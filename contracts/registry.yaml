@@ -39,7 +39,7 @@ amended:
       a configuration surface that does not exist. Invariant, code paths and
       tests are unchanged; whether such a variable should exist is a separate
       decision. Made with owner decision D (non-canonical default actions are
-      enforced as deny and reported, recorded as POL-005). POL-900's open
+      enforced as deny and reported, recorded as POL-007). POL-900's open
       question (boot-only derivation, and how a derived allow persists) is
       deliberately not resolved by this change.
   - id: CLU-004
@@ -381,7 +381,7 @@ contracts:
     validation: integration
     compatibility: "A replace-mode import that used to succeed can be refused, including a backup this system exported while its policy held a rule from a policy file, a snapshot, a restored version or an older release that the API refuses: an inert sourceIP, duplicate names or priorities, an unnamed rule, a missing, case-folded or unknown action, a Redirect with an empty, non-http or private target, a schedule timezone the node cannot load. The 400 names the rule and the reason. A backup of a valid policy restores on a node without DNS, with warnings; on a node without a timezone database its scheduled rules are refused until tzdata is installed. Stored policy, rollback and cluster sync are unaffected. Evaluation of an empty action is unchanged (POL-901)."
 
-  - id: POL-005
+  - id: POL-007
     area: policy
     status: enforced
     owner_approved: false
