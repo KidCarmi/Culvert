@@ -95,6 +95,18 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Security
 
+- **A plain-HTTP WebSocket upgrade no longer forwards the client's proxy
+  credential to the origin.** `handleWebSocket` serialised the client request
+  to the origin without the hop-by-hop strip the plain-HTTP and SSL-inspect
+  paths apply, so `Proxy-Authorization` — the local/LDAP password or OIDC
+  token the client presented to Culvert — reached whatever origin the request
+  named, in cleartext, whenever the request carried `Upgrade: websocket` and
+  `Connection: Upgrade` (whether or not the origin upgraded). The path now
+  strips hop-by-hop headers and restores only the `Connection: Upgrade` /
+  `Upgrade` pair. Operators whose users authenticate with Basic proxy
+  credentials and use `ws://` destinations should consider those credentials
+  exposed to those origins.
+
 - **A restarting control plane no longer hands data planes an empty
   configuration, and a restarting data plane no longer loses the control
   plane's state.** Cluster start-up ran before the node's configuration stores
