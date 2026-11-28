@@ -50,6 +50,40 @@ checked against `origin/main` rather than the working tree per the
 #2070, #2069, #2068, #2060, #2048) is a chaos sweep or claims a chaos id.
 This sweep took 131 and will not move.
 
+The 2026-11-28 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-11-28.md) —
+CHAOS-131 (THE IDENTITY THAT ADVANCED IN MEMORY ONLY). The cluster store states
+this round's rule twice and `RenewCert` honoured it in neither place.
+`ValidateAndConsumeToken` persists under the lock and RETURNS the error (B15),
+which is why `Enroll` fails closed before `SignCSR` on a broken store; and
+`cdr_lineage.go` writes the invariant down for the sibling credential domain —
+"the issued fingerprint is durable BEFORE any PEM is written … so no crash or
+persistence failure can leave *new PEMs on disk + an old durable fingerprint*".
+`RenewCert` signed the CSR, advanced the live `EnrolledNode`, logged
+`saveLocked()`'s failure WITHOUT returning, and handed the node the
+certificate. The peer installs it DESTRUCTIVELY, so the only copy of the
+credential the store still pins is gone — and nothing looks wrong, because the
+in-memory serial matches. Measured: the persist-failure line and
+"renewed cert for node" are CONSECUTIVE. The divergence detonates at the next
+CP restart, when the reloaded store pins the old serial and `verifyNodeCert`
+refuses the node on `cert serial mismatch` — after which every exit is closed
+by the same check (no renewal, no heartbeat, no copy of the pinned credential,
+and no re-enrollment while the STORED expiry is in the future), while the node
+KEEPS PROXYING on its last-good config. A security gateway that has silently
+stopped receiving policy, blocklist, threat-feed and revocation updates is a
+worse outcome than a node that fails. Two siblings in the same shape:
+`RegisterNode` returned VOID, so `Enroll` could not fail closed on a failed
+registration even in principle (latent, because the token write guards the
+common case — now pinned as a gate), and
+`recordExpiredNodeReenrollment` asserted "old serial added to CRL" in its audit
+Detail on the branch where that write had FAILED, which is the CHAOS-128 shape
+on the evidence trail for a token-driven identity swap. Shipped: the persist
+failure is terminal and the record is rolled back so memory never disagrees
+with the file; `RegisterNode` reports and rolls back; the CRL outcome is
+reported rather than assumed. No new alert type and no new API surface, so no
+GUI/API parity obligation. The round's one sentence: **memory advances, disk
+does not, and the only thing that notices is a log line.**
+
 **2026-11-21 — `CHAOS-126` CLAIMED (placeholder, commit one). Domain: the
 OBSERVABILITY PLANE'S OWN LOSS ACCOUNTING — the OTLP SPAN BUFFER at a
 collector failure and at a restart. `SpanExporter.push` DRAINS the ring buffer

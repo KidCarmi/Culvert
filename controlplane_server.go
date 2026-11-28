@@ -533,7 +533,17 @@ func (s *controlPlaneServer) Enroll(ctx context.Context, raw json.RawMessage) (j
 	// The decision is not changed — the token was valid and the enrollment
 	// proceeded.
 	droppedReenroll := priorNode == nil && globalClusterStore.NodeRecordWasDropped(req.NodeID)
-	globalClusterStore.RegisterNode(node)
+	// CHAOS-131b: an enrollment the store cannot record must not be handed a
+	// certificate. The token is already consumed at this point (that write is
+	// the one ValidateAndConsumeToken fails closed on), so the cost of the
+	// refusal is one spent token rather than a node identity that exists only
+	// in this process's memory.
+	if err := globalClusterStore.RegisterNode(node); err != nil {
+		logger.Printf("Enrollment: node %q NOT enrolled — the registration could not be persisted: %v",
+			sanitizeLog(req.NodeID), err)
+		return nil, status.Errorf(codes.Unavailable,
+			"enrollment could not be recorded durably; the token was consumed — issue a new one and retry once storage is healthy: %v", err)
+	}
 
 	if priorNode != nil {
 		recordExpiredNodeReenrollment(ctx, priorNode, node)
@@ -744,14 +754,24 @@ func recordExpiredNodeReenrollment(ctx context.Context, prior, replacement *Enro
 			sourceIP = host
 		}
 	}
+	// CHAOS-131c: the CRL outcome is REPORTED, not assumed. RevokeSerial
+	// appends in memory and then persists, so a failed write leaves the running
+	// process treating the serial as revoked while the file does not — the
+	// entry is gone at the next restart. The audit Detail used to assert "old
+	// serial added to CRL" on that branch too, which is the CHAOS-128 shape: a
+	// record claiming durable state that does not exist, on the evidence trail
+	// for a token-driven identity swap.
+	crlNote := "; old serial added to CRL"
 	if prior.CertSerial != "" && !globalClusterStore.IsRevoked(prior.CertSerial) {
 		if err := globalClusterStore.RevokeSerial(prior.CertSerial, prior.NodeID, "system", "superseded by expired-node re-enrollment"); err != nil {
 			logger.Printf("Enrollment: failed to add superseded serial %s to CRL for node %q: %v",
 				prior.CertSerial, sanitizeLog(prior.NodeID), err)
+			crlNote = "; CRL write FAILED — the superseded serial is revoked in memory but NOT durable and will be " +
+				"forgotten at the next restart: re-revoke it once storage is healthy"
 		}
 	}
-	detail := fmt.Sprintf("expired cert (serial=%s, expired %s) superseded by token re-enrollment (new serial=%s); old serial added to CRL",
-		prior.CertSerial, prior.CertExpiry.Format("2006-01-02"), replacement.CertSerial)
+	detail := fmt.Sprintf("expired cert (serial=%s, expired %s) superseded by token re-enrollment (new serial=%s)%s",
+		prior.CertSerial, prior.CertExpiry.Format("2006-01-02"), replacement.CertSerial, crlNote)
 	logger.Printf("Enrollment: node %q RE-ENROLLED after cert expiry from %q — %s",
 		sanitizeLog(prior.NodeID), sanitizeLog(sourceIP), detail)
 	now := time.Now()
@@ -821,16 +841,50 @@ func (s *controlPlaneServer) RenewCert(ctx context.Context, raw json.RawMessage)
 
 	// Update the enrolled node's cert serial and expiry.
 	// Hold lock through saveLocked() to prevent race with concurrent mutations (B14).
+	//
+	// CHAOS-131a: the persist failure is TERMINAL, and the record is rolled
+	// back to the identity the node still holds. It used to be log-only, which
+	// made this the one path that could leave "new PEMs on disk + an old
+	// durable fingerprint" — the exact state cdr_lineage.go engineered the
+	// sibling credential domain against. renewDPCert installs the response
+	// DESTRUCTIVELY (atomicWriteFile over certFile, and keyFile rewritten from
+	// the fresh CSR keypair), so the node's only copy of the credential this
+	// store still pins is gone the moment the response is honoured. Nothing
+	// looks wrong until the next CP restart reloads the old serial, after which
+	// verifyNodeCert refuses the node, RenewCert is unreachable (it verifies
+	// first), heartbeats stop, and re-enrollment is denied while the STORED
+	// expiry is in the future — all while the node keeps proxying on its
+	// last-good config. Refusing costs the node one renewal attempt against a
+	// credential that is still valid and still pinned.
 	globalClusterStore.mu.Lock()
-	if node, ok := globalClusterStore.st.Nodes[req.NodeID]; ok {
+	node, nodeKnown := globalClusterStore.st.Nodes[req.NodeID]
+	var priorSerial string
+	var priorExpiry time.Time
+	if nodeKnown {
+		priorSerial, priorExpiry = node.CertSerial, node.CertExpiry
 		node.CertSerial = serial
 		node.CertExpiry = expiry
 		globalClusterStore.st.Nodes[req.NodeID] = node
 	}
-	if err := globalClusterStore.saveLocked(); err != nil {
-		logger.Printf("RenewCert: failed to persist updated node: %v", err)
+	persistErr := globalClusterStore.saveLocked()
+	if persistErr != nil && nodeKnown {
+		node.CertSerial, node.CertExpiry = priorSerial, priorExpiry
+		globalClusterStore.st.Nodes[req.NodeID] = node
 	}
 	globalClusterStore.mu.Unlock()
+	if persistErr != nil {
+		// The signed certificate is orphaned: issued, never recorded, and so
+		// not revocable by a serial anyone can look up. Log it at issuance so
+		// the operator has the one copy that exists. The durable-write failure
+		// itself already reaches them through fileutil's write-failure
+		// observer (the storage_write_failed alert and storageDegraded()).
+		logger.Printf("RenewCert: REFUSED renewal for node %q — the new serial %s could not be persisted (%v). "+
+			"The node keeps serial %s, which this store still pins. The orphaned certificate %s was signed and "+
+			"never recorded; revoke it explicitly once storage is healthy.",
+			sanitizeLog(req.NodeID), serial, persistErr, priorSerial, serial)
+		return nil, status.Errorf(codes.Unavailable,
+			"certificate renewal could not be recorded durably; the existing certificate remains valid: %v", persistErr)
+	}
 
 	logger.Printf("RenewCert: renewed cert for node %q (serial=%s, expires=%s)", req.NodeID, serial, expiry.Format("2006-01-02"))
 
