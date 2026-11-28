@@ -99,7 +99,9 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   and listed (`other_lineage_nodes`) without holding anything. A version
   claim counts only from an enrolled node's own certificate. If the gate's
   state file is lost or unreadable on a promoted node, publication is held
-  (`state_unreadable`) until released. A failover in which no data plane
+  (`state_unreadable`) until released. A node on another lineage stays on its
+  configuration until an admin resolves it with the same release call. The
+  hold also covers identity-provider profile changes (not logins). A failover in which no data plane
   is ahead — the normal case — is not held and needs no action. Limits: when the
   previous leader failed for good before it could be demoted, its newer
   configuration exists only on the data planes that applied it, is never taken

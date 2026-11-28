@@ -284,3 +284,40 @@ leadership" covers only the activation callback. The hold page is dispatched out
 
 **Left as documented.** A peer without `HAPeerSnapshot` (an older build) cannot be reconciled with
 automatically: operator release. An older standby ignores `publish_gate` and does not inherit a hold.
+
+## Review round 2 (2026-11-28): rules that changed
+
+- **A blocklist fingerprint never binds a candidate to a lineage** (it covers only the blocklist). The
+  binding is the version inside the evidence's gap; a fingerprint a node states for that exact version is a
+  veto when it differs.
+- **The watermark and the inherited gate are one durable record** (`ha_applied_version.json`: applied
+  version, `lineage_recorded`, `inherited_gate`). After a standby restart a promotion starts from the
+  previous leader's gaps and hold exactly as it would have without the restart. A durable version with no
+  lineage record behind it is an unknown lineage: the gate opens from version 0.
+- **Adoption is decided on the live gate.** The gate is re-read after the candidates are fetched, under the
+  mutex the operator's release also takes, and evidence is resolved against the live list: a report the
+  adopted snapshot does not explain (another gap, a higher version, a different fingerprint at the adopted
+  version) stays recorded and keeps the hold.
+- **Other-lineage evidence is sticky and releasable.** A recorded report above this node's versions decides
+  for that node and version until resolved — also after this node's counter passes it — and
+  `POST /api/cluster/ha/publish-release` accepts a gate whose only evidence is another lineage, audited. It
+  remains not a hold: admin writes and other data planes are unaffected.
+- **A leader that restarted in lease mode preserves its last commit under a grant.** The version floor
+  (`cp_config_version.json`) also records `epoch` and `epoch_version`; the boot publish carries no epoch and
+  is not what is preserved. The lineage check still refuses an epoch-less snapshot.
+- **A live leader's refusal is an answer.** When the leader cannot persist the standby-sync record it
+  refuses with `CULVERT_LEADER_REFUSED`; a standby counts that as an answered round, with no bound (the
+  fault may outlast any grace and the leader is alive throughout). Only the first durable write of the
+  record gates a bundle; a failed `standby_addr` save never does. An older standby build does not know the
+  marker and counts such rounds as failures.
+- **Caller identity.** TLS is inspected first. The address label applies only to a connection with no TLS
+  at all; with TLS — including `--cluster-insecure` beside configured certificates — only an enrolled
+  certificate identifies a node.
+- **The write hold covers IdP profile mutations** (`POST /api/idp`, `PUT`/`DELETE /api/idp/{id}`,
+  `POST /api/idp/legacy-ldap/import`): they publish `ConfigSnapshot.IdPProfiles`. Login, logout, password
+  change, IdP discovery and connection tests are not refused. A sweep of the other ungated domains (auth,
+  support, dashboard, setup, observability, governance) found no other handler that publishes or changes
+  snapshot content.
+- **Small.** A hold released because its evidence is gone is audited. An unreadable gate is released
+  without a force flag (nothing can be adopted automatically). The in-memory `standby_synced` follows the
+  persisted value across a promotion and a demotion.

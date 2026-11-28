@@ -255,7 +255,11 @@ left on its configuration and listed under `publish_gate.other_lineage_nodes`;
 it does not hold publication. `publish_gate.durable: false` means the gate
 could not be written to disk and is being retried. `state_unreadable: true`
 means the gate file was lost or damaged on a promoted node: publication is
-held until you release it.
+held until you release it (no `force` needed: nothing can be adopted
+automatically). A node listed under `other_lineage_nodes` stays on its
+configuration until you resolve it with the same release call, which then
+gives it this node's configuration. Identity-provider profile changes are
+refused during a hold like other configuration changes; logins are not.
 
 ## Break-glass
 
