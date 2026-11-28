@@ -149,6 +149,15 @@ func (f *restoreFlow) noteHealthPassed() {
 // restoreStopStack is the stop_stack stage body. *stackTouched is set once the
 // operation has asked Docker to stop the stack, and not before.
 func (s *Server) restoreStopStack(ctx context.Context, f *restoreFlow, stackTouched *bool) (stdout, stderr []byte, err error) {
+	// First let a request an interrupted compose up/down left in dockerd run
+	// out (settle.go, ADR-0062 gap 8): an `up` the previous agent process sent
+	// could otherwise start the proxy on the data directory this operation is
+	// about to replace. Before the write-ahead, so an operation whose deadline
+	// ends first has neither stopped anything nor recorded that it did.
+	note, serr := s.settleInterrupted(ctx)
+	if serr != nil {
+		return nil, nil, fmt.Errorf("stop_stack: the stack was not stopped (nothing was changed): %w", serr)
+	}
 	// Write-ahead, fail-closed: an agent death after this point leaves the
 	// proxy down, and the record is the only thing that will say why. Not
 	// recorded, not stopped.
@@ -161,9 +170,9 @@ func (s *Server) restoreStopStack(ctx context.Context, f *restoreFlow, stackTouc
 	*stackTouched = true
 	res, rerr := s.composeDown(ctx) // marks the in-flight mutation and notes a cut (mutation.go)
 	if res == nil {
-		return nil, nil, rerr
+		return note, nil, rerr
 	}
-	return res.Stdout, res.Stderr, rerr
+	return append(note, res.Stdout...), res.Stderr, rerr
 }
 
 // restoreRunCommit is the run_cli_restore_commit stage body around commit, the
@@ -188,6 +197,15 @@ func (s *Server) restoreRunCommit(ctx context.Context, f *restoreFlow, commit fu
 // recovery paths the stage must keep saying what happened to the data.
 func (s *Server) restoreStartStack(ctx context.Context, f *restoreFlow) (stdout, stderr []byte, err error) {
 	committed := f != nil && f.committed
+	// The stop above already waited for what the previous process left, so
+	// this waits only when a compose command of THIS operation ended in an
+	// error (settle.go): a `compose down` killed through sudo may still be
+	// sending requests, and an `up` now would race it. On the ordinary path
+	// the window is over and this returns at once.
+	note, serr := s.settleInterrupted(ctx)
+	if serr != nil {
+		return nil, nil, fmt.Errorf("start_stack: the stack was not started: %w", serr)
+	}
 	if committed {
 		s.advanceRestoreStageBestEffort(f, journal.RestoreStageStarting)
 	}
@@ -196,9 +214,9 @@ func (s *Server) restoreStartStack(ctx context.Context, f *restoreFlow) (stdout,
 		s.advanceRestoreStageBestEffort(f, journal.RestoreStageStarted)
 	}
 	if res == nil {
-		return nil, nil, rerr
+		return note, nil, rerr
 	}
-	return res.Stdout, res.Stderr, rerr
+	return append(note, res.Stdout...), res.Stderr, rerr
 }
 
 // isRestoreRecord reports whether a journal record of this kind and mode is a
