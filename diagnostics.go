@@ -294,6 +294,9 @@ func buildOperatorContract() OperatorContract {
 	// Legacy PAC file newer than the active store at boot: edits being ignored.
 	// Contributes nothing unless startup found that state.
 	checks = append(checks, checkPACLegacyNewer()...)
+	// Data epoch marker unreadable, or written by a newer build, at boot.
+	// Contributes nothing when startup read a marker this build understands.
+	checks = append(checks, checkDataEpochPosture()...)
 	// Enabled alert webhooks whose latest delivery failed. Contributes nothing
 	// when every enabled webhook's latest recorded attempt succeeded.
 	checks = append(checks, checkAlertDelivery()...)
