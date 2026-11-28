@@ -30,7 +30,11 @@ const gateWatermark = 4242 // the Version of eligBundle: what the standby replic
 // promotedPair is a standby that replicated v4242 from its leader, lost it,
 // and promoted through the real loop. Its activation seeds the version counter
 // from the wall clock exactly as activateControlPlane does.
-func promotedPair(t *testing.T) *eligPair {
+func promotedPair(t *testing.T) *eligPair { return promotedPairWith(t, nil) }
+
+// promotedPairWith runs beforeOutage after the standby's good sync and before
+// its leader is lost.
+func promotedPairWith(t *testing.T, beforeOutage func(*eligPair)) *eligPair {
 	t.Helper()
 	p := newEligPair(t)
 	resetPublishGateForTest()
@@ -50,6 +54,9 @@ func promotedPair(t *testing.T) *eligPair {
 
 	p.leader.serve(p.good)
 	p.s.guardedSyncOnce()
+	if beforeOutage != nil {
+		beforeOutage(p)
+	}
 	if !p.outage(haStandbyMaxFail) || !p.h.IsLeader() {
 		t.Fatal("setup: the synced standby must promote")
 	}
@@ -65,6 +72,10 @@ func dpGetConfig(t *testing.T, k int64) (unchanged bool, snap ConfigSnapshot, er
 	t.Helper()
 	conn := startBufconnCP(t)(t, clusterClientCallOptions()...)
 	req, _ := json.Marshal(getConfigRequest{KnownVersion: k})
+	if k < 0 {
+		req = []byte(`{}`) // an older build: the request states no version at all
+		k = 0
+	}
 	var raw json.RawMessage
 	if ierr := conn.Invoke(context.Background(), methodGetConfig, json.RawMessage(req), &raw); ierr != nil {
 		return false, snap, ierr
@@ -120,7 +131,7 @@ func TestPublishGate_ConsistentFailoverProceedsWithoutHold(t *testing.T) {
 		t.Errorf("configuration changes must be accepted after a consistent failover; got %d", w.Code)
 	}
 	// An old data plane that sends no version is served as before.
-	if unchanged, _, err := dpGetConfig(t, 0); err != nil || unchanged {
+	if unchanged, _, err := dpGetConfig(t, -1); err != nil || unchanged {
 		t.Errorf("a data plane that states no version must be served when nothing is held (unchanged=%v err=%v)", unchanged, err)
 	}
 }
@@ -156,9 +167,15 @@ func TestPublishGate_AheadDataPlaneIsNeverRolledBack(t *testing.T) {
 	if unchanged, snap, err := dpGetConfig(t, gateWatermark); err != nil || unchanged || !snapHasLeaderConfig(snap) {
 		t.Errorf("a consistent data plane must keep being served during a hold (unchanged=%v err=%v)", unchanged, err)
 	}
-	// Unknown state during a hold: keep last-good.
-	if _, _, err := dpGetConfig(t, 0); status.Code(err) != codes.Unavailable {
+	// Unknown state during a hold (an older build that states no version):
+	// keep last-good.
+	if _, _, err := dpGetConfig(t, -1); status.Code(err) != codes.Unavailable {
 		t.Errorf("a data plane that states no version must get Unavailable during a hold; got %v", err)
+	}
+	// A node that explicitly holds NOTHING (fresh enrolment) has nothing to
+	// roll back: it is served, hold or not.
+	if unchanged, snap, err := dpGetConfig(t, 0); err != nil || unchanged || !snapHasLeaderConfig(snap) {
+		t.Errorf("a fresh node (known_version 0) must be served during a hold (unchanged=%v err=%v)", unchanged, err)
 	}
 
 	// The actionable diff.
@@ -175,31 +192,67 @@ func TestPublishGate_AheadDataPlaneIsNeverRolledBack(t *testing.T) {
 	}
 }
 
-// Evidence from the heartbeat (the authenticated per-node report), a version
-// above everything this node issued (a stale leader's separate lineage), and
-// two fingerprints for one version (no single state can explain both).
+func enrollGateNodes(ids ...string) {
+	for _, id := range ids {
+		globalClusterStore.RegisterNode(&EnrolledNode{NodeID: id, Status: "connected", CertSerial: "serial-" + id})
+	}
+}
+
+// Evidence inside the gap holds; two fingerprints for one version are a
+// conflict no single state can explain; and a version ABOVE everything this
+// node issued is another lineage — that node keeps its configuration, but one
+// data plane does not hold the cluster.
 func TestPublishGate_ConflictingFleetGenerations(t *testing.T) {
 	promotedPair(t)
+	enrollGateNodes("dp-own", "dp-a", "dp-b", "dp-c")
 	cur := globalConfigStore.Version()
-	if v := publishGateDecide("dp-own", "heartbeat", cur, 0, "fp-own"); v != gateServe {
+	if v := publishGateDecide("dp-own", "heartbeat", cur, 0, "fp-own", true); v != gateServe {
 		t.Fatalf("a node on this node's own version must be consistent; got %v", v)
 	}
-	if v := publishGateDecide("dp-a", "heartbeat", gateWatermark+2, 0, "fp-1"); v != gateKeepCurrent {
+	// Another lineage first: no hold, admin writes still accepted.
+	if v := publishGateDecide("dp-c", "heartbeat", cur+500, 7, "", true); v != gateKeepCurrent {
+		t.Fatalf("a node above the current version must keep its configuration; got %v", v)
+	}
+	if st := publishGateSnapshot(); st.Held || len(st.Foreign) != 1 {
+		t.Fatalf("one node on another lineage must NOT hold the cluster; got held=%v foreign=%d", st.Held, len(st.Foreign))
+	}
+	if w := haGateRequest(http.MethodPost, "/api/policy"); w.Code != http.StatusTeapot {
+		t.Fatalf("configuration changes must stay accepted; got %d", w.Code)
+	}
+	if unchanged, _, err := dpGetConfig(t, gateWatermark); err != nil || unchanged {
+		t.Fatalf("other data planes must stay served (unchanged=%v err=%v)", unchanged, err)
+	}
+	gate, _ := haStatusJSON(t)["publish_gate"].(map[string]any)
+	if nodes, _ := gate["other_lineage_nodes"].([]any); len(nodes) != 1 {
+		t.Errorf("the node must be shown in the diff; got %v", gate["other_lineage_nodes"])
+	}
+
+	if v := publishGateDecide("dp-a", "heartbeat", gateWatermark+2, 0, "fp-1", true); v != gateKeepCurrent {
 		t.Fatalf("heartbeat evidence of an unreplicated version must hold; got %v", v)
 	}
-	publishGateDecide("dp-b", "heartbeat", gateWatermark+2, 0, "fp-2")
-	publishGateDecide("dp-c", "heartbeat", cur+500, 7, "")
+	publishGateDecide("dp-b", "heartbeat", gateWatermark+2, 0, "fp-2", true)
 	st := publishGateSnapshot()
-	if !st.Held || len(st.Evidence) != 3 {
-		t.Fatalf("want a hold with three nodes; got %+v", st)
+	if !st.Held || len(st.Evidence) != 2 {
+		t.Fatalf("want a hold with two nodes; got %+v", st)
 	}
 	if c := publishGateConflict(st.Evidence); !strings.Contains(c, "two different blocklist fingerprints") {
 		t.Errorf("conflict not reported: %q", c)
 	}
 	// Idempotent: the same reports again change nothing.
-	publishGateDecide("dp-a", "heartbeat", gateWatermark+2, 0, "fp-1")
-	if again := publishGateSnapshot(); len(again.Evidence) != 3 || again.HeldSince != st.HeldSince {
+	publishGateDecide("dp-a", "heartbeat", gateWatermark+2, 0, "fp-1", true)
+	if again := publishGateSnapshot(); len(again.Evidence) != 2 || again.HeldSince != st.HeldSince {
 		t.Errorf("a repeated report must not grow or restart the hold: %+v", again)
+	}
+
+	// A node that is decommissioned (revoked) stops holding the cluster.
+	for _, id := range []string{"dp-a", "dp-b"} {
+		if err := globalClusterStore.RevokeNode(id, "test", "decommissioned"); err != nil {
+			t.Fatalf("revoke %s: %v", id, err)
+		}
+	}
+	publishGateDecide("dp-own", "heartbeat", cur, 0, "", true)
+	if st := publishGateSnapshot(); st.Held || len(st.Evidence) != 0 {
+		t.Fatalf("evidence from decommissioned nodes must be dropped and the hold released; got %+v", st)
 	}
 }
 
@@ -316,7 +369,7 @@ func TestPublishGate_HoldAndGapsAreInheritedAcrossASecondFailover(t *testing.T) 
 	if !st.Held || len(st.Evidence) != 1 || len(st.Gaps) != 2 || st.Gaps[0] != firstGap {
 		t.Fatalf("the second leader must inherit the hold, the evidence and the first gap; got %+v", st)
 	}
-	if v := publishGateDecide("dp-late", "heartbeat", gateWatermark+1, 0, ""); v != gateKeepCurrent {
+	if v := publishGateDecide("dp-late", "heartbeat", gateWatermark+1, 0, "", true); v != gateKeepCurrent {
 		t.Errorf("a straggler inside the FIRST failover's gap must still be kept; got %v", v)
 	}
 }
@@ -329,7 +382,7 @@ func TestPublishGate_NotArmedWithoutAPromotion(t *testing.T) {
 	if err := globalConfigStore.Update(ConfigSnapshot{BlockedHosts: []string{"plain.example"}}); err != nil {
 		t.Fatal(err)
 	}
-	if v := publishGateDecide("dp", "heartbeat", 999999999999, 0, ""); v != gateServe {
+	if v := publishGateDecide("dp", "heartbeat", 999999999999, 0, "", true); v != gateServe {
 		t.Fatalf("an unarmed gate must not classify anything; got %v", v)
 	}
 	if ok, _ := haPublishAuthorized(); !ok {

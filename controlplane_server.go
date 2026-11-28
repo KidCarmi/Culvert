@@ -357,7 +357,7 @@ func (s *controlPlaneServer) PushMetrics(ctx context.Context, raw json.RawMessag
 	nodeMetricsMu.Unlock()
 	// ADR-0064 part D: the heartbeat is the authenticated, per-node statement
 	// of the version a data plane runs — the publication gate's best evidence.
-	publishGateDecide(report.NodeID, "heartbeat", report.ConfigVersion, report.Epoch, report.SyncedFP)
+	publishGateDecide(report.NodeID, "heartbeat", report.ConfigVersion, report.Epoch, report.SyncedFP, true)
 
 	// Update heartbeat. M5 PR-B: carry the DP's reported build version so the
 	// cluster node list shows which culvert version each node is actually on.
@@ -1088,6 +1088,12 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 	// the deploy command), which the leader cannot dial — substitute the peer
 	// IP, keep the advertised port. No-op unless we are the leader and the
 	// address changed.
+	// ADR-0064 part C: persist-before-answer. That a standby has synced from
+	// this leader must be durable before the first bundle leaves; otherwise a
+	// restart could conclude that nothing else holds this cluster's state.
+	if err := globalHA.recordStandbySynced(); err != nil {
+		return nil, status.Errorf(codes.Unavailable, "leader could not record the standby sync durably; no bundle served: %v", err)
+	}
 	globalHA.RecordStandbyAddr(normalizeAdvertisedAddr(ctx, req.StandbyAddr))
 
 	// Build state bundle.
@@ -1573,7 +1579,9 @@ func haSyncGatedUnary(fn func(context.Context, json.RawMessage) (json.RawMessage
 		if err := dec(&raw); err != nil {
 			return nil, err
 		}
-		noteStandbyPollWhileRevalidating(raw)
+		if answer := noteStandbyPollWhileRevalidating(raw); answer != nil {
+			return nil, answer
+		}
 		if ok, reason := haServingAllowed(); !ok {
 			return nil, status.Errorf(codes.Unavailable, "HASync refused: %s", reason)
 		}
@@ -1591,11 +1599,38 @@ func wrapUnary(fn func(context.Context, json.RawMessage) (json.RawMessage, error
 	}
 }
 
-// gatePeerLabel names a config caller for the publication gate's diff: its
-// peer address (config requests carry no node ID).
-func gatePeerLabel(ctx context.Context) string {
-	if ip := peerSourceIP(ctx); ip != "" {
-		return "ip:" + ip
+// gateCallerIdentity names the caller of a config request for the publication
+// gate, and reports whether its statement about the version it holds may be
+// used as EVIDENCE. Only an authenticated, enrolled, non-revoked node counts,
+// under its own node ID: the Control Plane listener also admits certificate-less
+// bootstrap callers, and an unauthenticated version claim must never be able to
+// hold publication or block admin writes. With --cluster-insecure there is no
+// authentication of any caller at all; the peer address is then the best label
+// available. A variable so a test can supply an identity without mTLS.
+var gateCallerIdentity = func(ctx context.Context) (node string, authenticated bool) {
+	if clusterInsecure {
+		if ip := peerSourceIP(ctx); ip != "" {
+			return "ip:" + ip, true
+		}
+		return "ip:unknown", true
 	}
-	return "ip:unknown"
+	p, ok := peer.FromContext(ctx)
+	if !ok || p.AuthInfo == nil {
+		return "", false
+	}
+	tlsInfo, ok := p.AuthInfo.(credentials.TLSInfo)
+	if !ok || len(tlsInfo.State.PeerCertificates) == 0 {
+		return "", false
+	}
+	serial := tlsInfo.State.PeerCertificates[0].SerialNumber.Text(16)
+	if globalClusterStore.IsRevoked(serial) {
+		return "", false
+	}
+	nodes := globalClusterStore.ListNodes()
+	for i := range nodes {
+		if nodes[i].CertSerial == serial {
+			return nodes[i].NodeID, true
+		}
+	}
+	return "", false
 }

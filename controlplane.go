@@ -114,7 +114,9 @@ type getConfigDeltaReply struct {
 // config version it already holds so the CP can skip resending an unchanged
 // snapshot. Absent/zero (old DP, or first poll) means "send the full snapshot".
 type getConfigRequest struct {
-	KnownVersion int64 `json:"known_version,omitempty"`
+	// Always sent, 0 included: "I hold nothing" (a fresh node) must be
+	// distinguishable from a build that states no version (ADR-0064).
+	KnownVersion int64 `json:"known_version"`
 }
 
 // configUnchangedReply is the tiny GetConfig response the CP returns when the

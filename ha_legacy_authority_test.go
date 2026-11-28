@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -39,6 +40,9 @@ func newRevalFixture(t *testing.T, standbyAddr string) *revalFixture {
 	restore := swapGlobalHA(t)
 	resetLegacyAuthorityEvidence()
 	f := &revalFixture{}
+	prevAsync := haResumeAsync
+	haResumeAsync = func(resume func()) { resume() } // deterministic; the slow-resume test replaces it
+	t.Cleanup(func() { haResumeAsync = prevAsync })
 	prevProbe, prevSpawn := haProbePeerLeader, haIntentRetrySpawn
 	haProbePeerLeader = func(*haConfig) (uint64, bool) {
 		f.probes.Add(1)
@@ -231,17 +235,108 @@ func TestLegacyRestart_PeerLeadsLaterTermJoinsAsStandby(t *testing.T) {
 	}
 }
 
-// The peer serves as leader at a term NOT above ours: two leaders, neither
-// provably later. No automatic winner.
-func TestLegacyRestart_PeerLeadsSameTermFailsClosed(t *testing.T) {
-	f := newRevalFixture(t, revalStandby)
-	f.peerLeads, f.peerTerm = true, 5
-	if resumeLeadershipAttempt() {
-		t.Fatal("must not decide")
+// The peer answers as leader at a term that is NOT above ours (a standby that
+// never synced, promoted by hand, starts its own term count). It leads all the
+// same: this node yields and joins it — one leader, never two.
+func TestLegacyRestart_PeerLeadsAnyTermJoinsAsStandby(t *testing.T) {
+	for _, term := range []uint64{5, 1} {
+		f := newRevalFixture(t, revalStandby)
+		f.peerLeads, f.peerTerm = true, term
+		if !resumeLeadershipAttempt() {
+			t.Fatalf("peer term %d: joining decides the intent", term)
+		}
+		if st := globalHA.Status(); st.Role != "standby" {
+			t.Fatalf("peer term %d: resumed as %q beside a peer that answers as leader: two leaders", term, st.Role)
+		}
+		globalHA.Stop()
+	}
+}
+
+// "No standby ever synced from this node" rests on a DURABLE record, written
+// before the first bundle is answered, not on standby_addr: a standby build
+// that advertises no address has synced all the same.
+func TestLegacyRestart_SyncedStandbyWithoutAnAddressStillBlocksTheShortcut(t *testing.T) {
+	newRevalFixture(t, "")
+	cfg, _ := loadHAConfig()
+	cfg.StandbySynced = true
+	if err := saveHAConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if resumeLeadershipAttempt() || globalHA.IsLeader() {
+		t.Fatal("a leader that has served a standby resumed on 'no standby ever synced'")
 	}
 	assertRevalidating(t)
-	if r, _ := globalHA.intentGate(); !strings.Contains(r, "two leaders") {
-		t.Errorf("the reason must name the conflict; got %q", r)
+}
+
+// Persist-before-answer: the record is written by the HASync that serves the
+// first bundle, and a bundle is NOT served when it cannot be written.
+func TestHASync_RecordsTheStandbySyncDurablyBeforeAnswering(t *testing.T) {
+	tempHADir(t)
+	restore := swapGlobalHA(t)
+	t.Cleanup(func() { globalHA.Stop(); restore() })
+	origStore := globalConfigStore
+	t.Cleanup(func() { globalConfigStore = origStore; gcMarshalCache.reset(); gcDeltaRemainderCache.reset() })
+	globalConfigStore = &ConfigStore{}
+	gcMarshalCache.reset()
+	gcDeltaRemainderCache.reset()
+	if err := globalConfigStore.Update(ConfigSnapshot{BlockedHosts: []string{"sync-record.example"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := globalHA.EnableAsLeader("cp-leader.example:50051", true); err != nil {
+		t.Fatal(err)
+	}
+	token := globalHA.token
+	poll := func() error {
+		_, err := standbyPoll(t, map[string]any{"token": token, "role": "standby"}) // an old build: no standby_addr
+		return err
+	}
+
+	// The data directory becomes unwritable: no record, so no bundle.
+	origPath := clusterDBPathGlobal
+	clusterDBPathGlobal = filepath.Join(t.TempDir(), "missing-dir", "cluster.json")
+	if err := poll(); status.Code(err) != codes.Unavailable {
+		t.Fatalf("a bundle was served although the standby-sync record could not be persisted: %v", err)
+	}
+	clusterDBPathGlobal = origPath
+
+	if err := poll(); err != nil {
+		t.Fatalf("HASync: %v", err)
+	}
+	cfg, err := loadHAConfig()
+	if err != nil || !cfg.StandbySynced || cfg.StandbyAddr != "" {
+		t.Fatalf("the sync must be recorded durably, independent of standby_addr; got %+v err=%v", cfg, err)
+	}
+}
+
+// The resume a standby's poll triggers can be slower than the standby's HASync
+// deadline. The poll is answered AT ONCE with the "starting" status — an
+// answered round for the standby — and the resume completes in the background;
+// resume latency never becomes a failed round.
+func TestLegacyRestart_SlowResumeNeverCostsTheStandbyAFailedRound(t *testing.T) {
+	newRevalFixture(t, revalStandby)
+	resumeLeadershipAttempt()
+	release := make(chan struct{})
+	done := make(chan struct{})
+	prevResume := haBootResumeAsLeader
+	haBootResumeAsLeader = func(cfg *haConfig) bool { <-release; return prevResume(cfg) } // slower than any deadline
+	haResumeAsync = func(resume func()) { go func() { defer close(done); resume() }() }
+	t.Cleanup(func() { haBootResumeAsLeader = prevResume })
+
+	start := time.Now()
+	_, err := standbyPoll(t, map[string]any{"token": revalToken, "role": "standby", "term": 5})
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("the poll waited %s for the resume", elapsed)
+	}
+	if !isCPStartingStatus(err) || haLeaderAnswerOf(err) != haAnsweredStarting {
+		t.Fatalf("while the resume runs the poll must be answered with the starting status (an answered round); got %v", err)
+	}
+	if globalHA.IsLeader() {
+		t.Fatal("the test's resume was not slow")
+	}
+	close(release)
+	<-done
+	if !globalHA.IsLeader() {
+		t.Fatal("the background resume must complete")
 	}
 }
 

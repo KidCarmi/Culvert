@@ -77,13 +77,18 @@ func (h *HAState) preserveLedSnapshot(reason string) {
 	if h != haTopologySource() {
 		return
 	}
-	if ok, _ := globalConfigStore.ServableConfig(); !ok {
+	snap, ok := ledSnapshotToPreserve()
+	if !ok {
 		return
 	}
-	snap := globalConfigStore.Get()
 	h.mu.RLock()
 	term := h.term
 	h.mu.RUnlock()
+	if term == 0 {
+		if cfg, err := loadHAConfig(); err == nil && cfg != nil {
+			term = cfg.Term // a restarted leader that never resumed: the term it led
+		}
+	}
 	rec := haPreservedSnapshot{
 		Version: snap.Version, Term: term, Epoch: snap.Epoch,
 		SavedAt: time.Now().UTC().Format(time.RFC3339), Reason: reason, Snapshot: snap,
@@ -99,6 +104,37 @@ func (h *HAState) preserveLedSnapshot(reason string) {
 	}
 	logger.Printf("HA: preserved this node's committed configuration v%d (term %d) before re-entering standby (%s)",
 		snap.Version, term, sanitizeLog(reason))
+}
+
+// ledSnapshotToPreserve is what this node distributed as leader. Normally that
+// is the committed snapshot. A leader that RESTARTED and has not resumed has
+// published nothing in this process (publishing needs leadership); what it
+// led with is then in its loaded stores, at the version its durable version
+// floor records — the last version it issued.
+func ledSnapshotToPreserve() (ConfigSnapshot, bool) {
+	if ok, _ := globalConfigStore.ServableConfig(); ok {
+		return globalConfigStore.Get(), true
+	}
+	floor := persistedConfigVersionFloor()
+	if floor == 0 {
+		return ConfigSnapshot{}, false // never published anything, in any process
+	}
+	snap := CurrentConfigSnapshot()
+	snap.Version = floor
+	return snap, true
+}
+
+// persistedConfigVersionFloor reads the durable version floor (0: none).
+func persistedConfigVersionFloor() int64 {
+	data, err := os.ReadFile(filepath.Join(dataDir, cpConfigVersionFile))
+	if err != nil {
+		return 0
+	}
+	var st cpConfigVersionState
+	if json.Unmarshal(data, &st) != nil {
+		return 0
+	}
+	return st.Version
 }
 
 func loadPreservedSnapshot() (*haPreservedSnapshot, error) {
@@ -203,24 +239,71 @@ func contentFingerprint(snap ConfigSnapshot) string {
 	return sha256Hex(canon)
 }
 
-// reconcileRefusal explains why a fetched snapshot is not adopted ("" = adopt).
-func reconcileRefusal(st *publishGateState, rec *haPreservedSnapshot, ourTerm uint64, ourEpoch int64, currentFP string) string {
-	maxK := int64(0)
-	for i := range st.Evidence {
-		if st.Evidence[i].Version > maxK {
-			maxK = st.Evidence[i].Version
-		}
+// reconcileCandidates are the preserved snapshots that may hold what this node
+// lacks: its OWN (a node that led, was demoted and is leader again holds its
+// earlier leadership's state in its own file) and the peer's.
+func reconcileCandidates(ctx context.Context) (cands []*haPreservedSnapshot, fetchErr error) {
+	if own, err := loadPreservedSnapshot(); err == nil {
+		cands = append(cands, own)
 	}
+	peer, err := haFetchPeerSnapshot(ctx)
+	if err != nil {
+		return cands, err
+	}
+	return append(cands, peer), nil
+}
+
+// evidenceGap returns the index of the single gap that contains ALL held
+// evidence, and the highest reported version; ok is false when the evidence
+// spans several gaps or none (nothing one snapshot could explain).
+func evidenceGap(st *publishGateState) (gap int, maxK int64, ok bool) {
+	gap = -1
+	for i := range st.Evidence {
+		k := st.Evidence[i].Version
+		maxK = max(maxK, k)
+		found := -1
+		for g := range st.Gaps {
+			if k > st.Gaps[g].Above && k < st.Gaps[g].Below {
+				found = g
+			}
+		}
+		if found < 0 || (gap >= 0 && found != gap) {
+			return -1, maxK, false
+		}
+		gap = found
+	}
+	return gap, maxK, gap >= 0
+}
+
+// reconcileRefusal explains why a candidate is not adopted ("" = adopt).
+//
+// The candidate must be bound to the LINEAGE THAT ISSUED THE EVIDENCE. Being
+// numerically newer proves nothing: a later leader's snapshot has a higher
+// version and none of the missing state. So the candidate must either carry a
+// version inside the very gap the evidence lies in, at or above every reported
+// version, or have the blocklist fingerprint every reporting node states. And
+// it must differ from what this node already distributes — a snapshot with
+// this node's own content cannot be what the data planes are ahead with.
+func reconcileRefusal(st *publishGateState, rec *haPreservedSnapshot, ourTerm uint64, ourEpoch int64, currentFP string) string {
+	gap, maxK, ok := evidenceGap(st)
+	resuming := st.Phase == "reconciling" && st.AdoptingVersion == rec.Version
 	switch {
+	case st.Unreadable:
+		return "the publication gate state is unreadable: the bounds needed to verify any snapshot are gone"
 	case publishGateConflict(st.Evidence) != "":
 		return "the fleet reports conflicting generations: " + publishGateConflict(st.Evidence)
-	case rec.Version < maxK:
-		return fmt.Sprintf("the previous leader's preserved configuration (v%d) is older than a version a data plane reports (v%d)", rec.Version, maxK)
+	case !ok:
+		return "the reported versions do not lie in one unaccounted range: no single snapshot can explain them"
 	case rec.Term >= ourTerm:
 		return fmt.Sprintf("lineage: the preserved configuration is from term %d, not below this leader's term %d", rec.Term, ourTerm)
 	case ourEpoch != 0 && (rec.Epoch <= 0 || rec.Epoch >= ourEpoch):
 		return fmt.Sprintf("lineage: the preserved configuration carries fencing epoch %d, not below this leader's epoch %d", rec.Epoch, ourEpoch)
-	case (st.Phase != "reconciling" || st.AdoptingVersion != rec.Version) && currentFP != st.ContentFP:
+	case !resuming && contentFingerprint(rec.Snapshot) == st.ContentFP:
+		return "the preserved configuration has the content this leader already distributes: it is not the state the data planes are ahead with"
+	case !candidateInEvidenceLineage(st, rec, gap, maxK):
+		return fmt.Sprintf("the preserved configuration (v%d) is not from the lineage that issued the reported versions (up to v%d): "+
+			"it is neither inside their unaccounted range nor does it carry their blocklist fingerprint", rec.Version, maxK)
+	case !resuming && currentFP != st.ContentFP:
 		// Not checked when resuming an interrupted adoption of this very
 		// snapshot: the committed content may already be the adopted one, and
 		// nothing else can have changed it — operator mutations are refused for
@@ -230,6 +313,26 @@ func reconcileRefusal(st *publishGateState, rec *haPreservedSnapshot, ourTerm ui
 	return ""
 }
 
+// candidateInEvidenceLineage is the lineage binding of reconcileRefusal.
+func candidateInEvidenceLineage(st *publishGateState, rec *haPreservedSnapshot, gap int, maxK int64) bool {
+	g := st.Gaps[gap]
+	if rec.Version > g.Above && rec.Version < g.Below && rec.Version >= maxK {
+		return true
+	}
+	fp := blocklistSyncedFingerprint(rec.Snapshot.BlockedHosts)
+	stated := 0
+	for i := range st.Evidence {
+		if st.Evidence[i].SyncedFP == "" {
+			continue
+		}
+		if st.Evidence[i].SyncedFP != fp {
+			return false
+		}
+		stated++
+	}
+	return stated == len(st.Evidence) && stated > 0
+}
+
 // reconcilePublishHoldOnce makes one reconciliation attempt. It reports
 // whether the hold was released.
 func reconcilePublishHoldOnce(ctx context.Context) bool {
@@ -237,17 +340,20 @@ func reconcilePublishHoldOnce(ctx context.Context) bool {
 	if !st.Armed || !st.Held || !publishGateApplies() || !haLeadershipHeld() {
 		return false
 	}
-	rec, err := haFetchPeerSnapshot(ctx)
-	if err != nil {
-		notePublishReconcile("the previous leader's configuration could not be fetched: " + err.Error())
-		return false
-	}
+	cands, fetchErr := reconcileCandidates(ctx)
 	hs := globalHA.Status()
-	if why := reconcileRefusal(&st, rec, hs.Term, globalHA.CurrentEpoch(), contentFingerprint(globalConfigStore.Get())); why != "" {
-		notePublishReconcile(why)
-		return false
+	currentFP := contentFingerprint(globalConfigStore.Get())
+	why := ""
+	for _, rec := range cands {
+		if why = reconcileRefusal(&st, rec, hs.Term, globalHA.CurrentEpoch(), currentFP); why == "" {
+			return adoptPreservedSnapshot(st, rec)
+		}
 	}
-	return adoptPreservedSnapshot(st, rec)
+	if fetchErr != nil {
+		why = "the previous leader's configuration could not be fetched: " + fetchErr.Error()
+	}
+	notePublishReconcile(why)
+	return false
 }
 
 // adoptPreservedSnapshot applies, publishes and releases. Each step is safe to
@@ -259,12 +365,8 @@ func adoptPreservedSnapshot(before publishGateState, rec *haPreservedSnapshot) b
 		notePublishReconcile("the previous leader's configuration was refused by validation: " + err.Error())
 		return false
 	}
-	maxV := rec.Version
-	for i := range before.Evidence {
-		if before.Evidence[i].Version > maxV {
-			maxV = before.Evidence[i].Version
-		}
-	}
+	gap, maxK, _ := evidenceGap(&before)
+	maxV := max(rec.Version, maxK)
 	// CLU-002: strictly above every reported and known version — and one more,
 	// so the commit's delta base is a version no node holds (releasePublishHold).
 	globalConfigStore.raiseVersionAtLeast(maxV + 1)
@@ -276,7 +378,16 @@ func adoptPreservedSnapshot(before publishGateState, rec *haPreservedSnapshot) b
 
 	publishGate.mu.Lock()
 	g := &publishGate.st
-	g.Watermark, g.FirstOwn, g.Gaps = maxV, published, nil
+	// Only what the adopted snapshot's lineage PROVES it contains is accounted
+	// for: the evidence's own gap, up to the highest reported (and adopted)
+	// version. Every other gap — and the rest of this one — stays open: a
+	// node may still report a version from it.
+	if gap >= 0 && gap < len(g.Gaps) {
+		g.Gaps[gap].Above = max(g.Gaps[gap].Above, maxK)
+		if rec.Version > g.Gaps[gap].Above && rec.Version < g.Gaps[gap].Below {
+			g.Gaps[gap].Above = rec.Version
+		}
+	}
 	g.Held, g.HoldReason, g.HeldSince, g.Phase, g.ReconcileNote = false, "", "", "", ""
 	g.AdoptingVersion = 0
 	g.Evidence = nil

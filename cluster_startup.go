@@ -359,6 +359,7 @@ func resumeLeadershipAttempt() (decided bool) {
 		return false
 	}
 	globalHA.clearIntentUnknown()
+	resetLegacyAuthorityEvidence() // the attempt is over: its evidence is spent
 	logger.Printf("HA: resumed as leader from %s after restart (peer=%q)", haConfigFile, sanitizeLog(haCfg.PeerAddr))
 	return true
 }

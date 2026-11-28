@@ -182,7 +182,7 @@ func (h *HAState) unfencedLeader() bool {
 // haIntentPageDetail words the episode page: a read failure, or a legacy
 // restart whose authority could not be established.
 func haIntentPageDetail(err error) string {
-	if errors.Is(err, errLegacyAuthorityNotEstablished) || errors.Is(err, errLegacyPeerAlsoLeads) {
+	if errors.Is(err, errLegacyAuthorityNotEstablished) {
 		return err.Error() + "; this node did NOT resume leadership: leader-gated RPCs, CA issuance and " +
 			"distributed-configuration changes stay refused, the proxy keeps serving its last configuration, and the " +
 			"check is retried. If the standby is permanently gone, promote this node from the HA panel."

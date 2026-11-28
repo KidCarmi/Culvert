@@ -65,7 +65,8 @@ func TestPublishReconcile_AdoptsThePreviousLeadersConfigurationAutomatically(t *
 		t.Fatalf("a verifiable hold must reconcile without an operator; note=%q", publishGateSnapshot().ReconcileNote)
 	}
 	st := publishGateSnapshot()
-	if st.Held || st.Reconciled != reconAhead || len(st.Gaps) != 0 {
+	// The gap is not cleared: it is accounted for only up to the adopted version.
+	if st.Held || st.Reconciled != reconAhead || len(st.Gaps) != 1 || st.Gaps[0].Above != reconAhead {
 		t.Fatalf("gate after reconciliation = %+v", st)
 	}
 	if ok, why := haPublishAuthorized(); !ok {
@@ -106,7 +107,7 @@ func TestPublishReconcile_KeepsTheHoldWhenNotVerifiable(t *testing.T) {
 		}, "could not be fetched"},
 		{"preserved configuration older than a reported version", func(_ *testing.T, rec *haPreservedSnapshot) {
 			rec.Version = reconAhead - 1
-		}, "older than a version a data plane reports"},
+		}, "not from the lineage that issued the reported versions"},
 		{"lineage: not an older term", func(_ *testing.T, rec *haPreservedSnapshot) {
 			rec.Term = 99
 		}, "lineage"},
@@ -120,8 +121,9 @@ func TestPublishReconcile_KeepsTheHoldWhenNotVerifiable(t *testing.T) {
 			rec.Snapshot.PolicyRules = append(rec.Snapshot.PolicyRules, subjectMatchRule("ha-recon-unenforceable"))
 		}, "refused by validation"},
 		{"two fingerprints for one version", func(_ *testing.T, _ *haPreservedSnapshot) {
-			publishGateDecide("dp-x", "heartbeat", reconAhead-1, 0, "fp-1")
-			publishGateDecide("dp-y", "heartbeat", reconAhead-1, 0, "fp-2")
+			enrollGateNodes("dp-x", "dp-y")
+			publishGateDecide("dp-x", "heartbeat", reconAhead-1, 0, "fp-1", true)
+			publishGateDecide("dp-y", "heartbeat", reconAhead-1, 0, "fp-2", true)
 		}, "conflicting generations"},
 	}
 	for _, c := range cases {

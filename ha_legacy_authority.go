@@ -47,12 +47,6 @@ import (
 var errLegacyAuthorityNotEstablished = errors.New("exclusive HA leadership could not be established after the restart: " +
 	"the standby has neither polled this node nor answered as leader (no fencing lease is configured)")
 
-// errLegacyPeerAlsoLeads: the peer serves as leader at a term that is not
-// above ours — two leaders of the same or an older term. Neither may yield
-// automatically; an operator decides.
-var errLegacyPeerAlsoLeads = errors.New("the HA peer is serving as leader at a term that is not above this node's: " +
-	"two leaders exist and neither can be shown to be the later one")
-
 // haRoleRevalidating is the role a restarting legacy leader states in its
 // probe, so the probe is never mistaken for a standby's poll (two restarting
 // leaders probing each other must not each take the other for a standby).
@@ -65,6 +59,14 @@ var legacyAuthority struct {
 	standbyPollAt  time.Time // an authenticated standby poll arrived
 	operatorAssert bool      // an operator asserted leadership
 }
+
+// haStandbyPollFreshness bounds how long a standby's poll counts as evidence
+// that it has not promoted: a few sync intervals. A poll from before an
+// earlier, abandoned attempt must not establish authority minutes later.
+const haStandbyPollFreshness = 30 * time.Second
+
+// haResumeAsync runs the resume a standby's poll triggered. Test seam.
+var haResumeAsync = func(resume func()) { go resume() }
 
 // resumeAttemptMu serializes resumeLeadershipAttempt: the retry loop, the
 // standby poll that proves authority and an operator assertion all run it.
@@ -132,37 +134,41 @@ func legacyRestartAuthority(cfg *haConfig) legacyVerdict {
 	if globalHA.leaseConfigured() {
 		return legacyProceed // the lease is the authority (ADR-0005)
 	}
-	if cfg.StandbyAddr == "" {
-		return legacyProceed // evidence 1: no standby ever synced from this node
-	}
 	legacyAuthority.mu.Lock()
-	polled, asserted := !legacyAuthority.standbyPollAt.IsZero(), legacyAuthority.operatorAssert
+	polled := !legacyAuthority.standbyPollAt.IsZero() && time.Since(legacyAuthority.standbyPollAt) <= haStandbyPollFreshness
+	asserted := legacyAuthority.operatorAssert
 	legacyAuthority.mu.Unlock()
 	if asserted {
 		logger.Printf("HA: an operator asserted leadership — resuming as leader without evidence from the standby")
 		return legacyProceed
 	}
+	// The peer is asked first, whenever there is an address to ask: a peer
+	// that answers as LEADER — of any term, including a never-synced standby
+	// an operator promoted by hand — leads, and this node joins it.
+	if cfg.StandbyAddr != "" {
+		if term, answered := haProbePeerLeader(cfg); answered {
+			return joinPromotedPeer(cfg, term)
+		}
+	}
 	if polled {
 		logger.Printf("HA: the standby polled this node after the restart — it has not promoted; resuming as leader")
 		return legacyProceed // evidence 2
 	}
-	term, answered := haProbePeerLeader(cfg)
-	if !answered {
-		haIntentStillUnknown(errLegacyAuthorityNotEstablished)
-		return legacyUndecided
+	if cfg.StandbyAddr == "" && !cfg.StandbySynced {
+		// Evidence 1: no standby was ever served a bundle by this node (the
+		// record is written before the first bundle is answered), and none
+		// ever advertised an address. Nothing else holds this cluster's state.
+		return legacyProceed
 	}
-	if term <= cfg.Term {
-		haIntentStillUnknown(fmt.Errorf("%w (peer term %d, this node's term %d)", errLegacyPeerAlsoLeads, term, cfg.Term))
-		return legacyUndecided
-	}
-	return joinPromotedPeer(cfg, term)
+	haIntentStillUnknown(errLegacyAuthorityNotEstablished)
+	return legacyUndecided
 }
 
 // joinPromotedPeer makes this node a standby of the peer that promoted while
 // it was down (evidence 3).
 func joinPromotedPeer(cfg *haConfig, peerTerm uint64) legacyVerdict {
-	logger.Printf("HA: the standby promoted while this node was down (its term %d is above ours, %d) — "+
-		"joining it as standby instead of resuming leadership", peerTerm, cfg.Term)
+	logger.Printf("HA: the peer answers as leader (its term %d, ours %d) — it leads; joining it as standby instead of "+
+		"resuming leadership", peerTerm, cfg.Term)
 	globalHA.adoptPersistedForStandby(cfg)
 	if !globalHA.enterStandbyResync("peer leads a later term after this node's restart") {
 		haIntentStillUnknown(fmt.Errorf("the HA peer leads term %d but this node has no resync material to join it as standby", peerTerm))
@@ -208,29 +214,39 @@ type haStandbyPollRequest struct {
 
 // noteStandbyPollWhileRevalidating is called for every inbound HASync BEFORE
 // the leader gate. While this node is revalidating, an authenticated poll from
-// a standby is the evidence that establishes authority: it is recorded and the
-// resume is run at once, so the gate that follows sees a leader and this very
-// poll is answered.
-func noteStandbyPollWhileRevalidating(raw json.RawMessage) {
+// a standby is the evidence that establishes authority. It is recorded, the
+// resume is started in the BACKGROUND, and the poll is answered at once with
+// the "starting" status — which the standby counts as an answered round. The
+// resume can take longer than the standby's HASync deadline (a lease-less
+// resume persists state and may wait on I/O); answering inside it would turn
+// resume latency into failed rounds and, after three, a promotion against a
+// leader that was about to lead. The standby's next poll finds a leader.
+//
+// A non-nil error is the answer to return for this poll.
+func noteStandbyPollWhileRevalidating(raw json.RawMessage) error {
 	if !globalHA.legacyRevalidationPending() {
-		return
+		return nil
 	}
 	var req haStandbyPollRequest
 	if json.Unmarshal(raw, &req) != nil || (req.Role != "" && req.Role != "standby") {
-		return
+		return nil
 	}
 	cfg, err := loadHAConfig()
 	if action, aerr := haPersistedAction(cfg, err); aerr != nil || action != "leader" || cfg.Token == "" ||
 		subtle.ConstantTimeCompare([]byte(req.Token), []byte(cfg.Token)) != 1 {
-		return
+		return nil
 	}
 	if req.Term > cfg.Term {
-		return // a standby of a LATER term than ours is not our standby
+		return nil // a standby of a LATER term than ours is not our standby
 	}
 	legacyAuthority.mu.Lock()
 	legacyAuthority.standbyPollAt = time.Now()
 	legacyAuthority.mu.Unlock()
-	resumeLeadershipAttempt()
+	haResumeAsync(func() { resumeLeadershipAttempt() })
+	if globalHA.IsLeader() {
+		return nil // the resume already completed: serve this very poll
+	}
+	return cpStartingStatus("HASync")
 }
 
 // assertLegacyLeadership is the operator break-glass for a revalidating node

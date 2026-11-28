@@ -68,11 +68,15 @@ func haDistributionRefused() (reason string, refused bool) {
 	return "", false
 }
 
-// haPromotionsInFlight counts promote() calls between their start and their
-// end (beginPublishGateArming / armIfPromoted).
+// haPromotionsInFlight counts promotion ACTIVATIONS in progress: it is raised
+// only around a promote context's onPromote (runOnPromote), never across the
+// lease wait or the rest of promote(). The count is process-wide rather than a
+// field read off one HAState because the publish it excuses is made by the
+// activation, which does not know which HAState is promoting; a process has
+// one HA state, and only a standby ever runs an activation.
 var haPromotionsInFlight atomic.Int32
 
-// haPromotionCommitting reports whether a promotion of this node is in flight.
-// Its activation publish must commit before leadership is exposed (ADR-0005),
-// so it is the one publish made without haLeadershipHeld.
+// haPromotionCommitting reports whether a promotion's activation is running.
+// Its publish must commit before leadership is exposed (ADR-0005), so it is
+// the one publish made without haLeadershipHeld.
 func haPromotionCommitting() bool { return haPromotionsInFlight.Load() > 0 }

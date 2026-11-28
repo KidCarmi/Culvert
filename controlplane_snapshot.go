@@ -2313,3 +2313,14 @@ func (s *ConfigStore) raiseVersionAtLeast(v int64) {
 	}
 	s.mu.Unlock()
 }
+
+// revertVersionRaise undoes raiseVersionAtLeast(raised) when nothing has been
+// committed on it: the counter is still exactly raised, so it goes back to
+// prev. After any commit it is left alone (a version, once issued, stands).
+func (s *ConfigStore) revertVersionRaise(prev, raised int64) {
+	s.mu.Lock()
+	if s.version == raised && s.snap.Version <= prev {
+		s.version = prev
+	}
+	s.mu.Unlock()
+}

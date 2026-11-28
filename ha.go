@@ -62,18 +62,21 @@ import (
 
 // HAState tracks the HA status of this Control Plane instance.
 type HAState struct {
-	mu           sync.RWMutex
-	role         string         // "leader", "standby", or "" (HA disabled)
-	token        string         // shared HA token for authentication
-	peerAddr     string         // address of the other CP
-	standbyAddr  string         // leader-side: the standby's advertised address, learned via HASync (ADR-0005 S0 — failback target)
-	since        time.Time      // when current role was acquired
-	autoFailover bool           // standby self-promotes on leader loss (default OFF — see ADR-0004)
-	term         uint64         // leadership epoch — bumped on each promotion (ADR-0004 Slice 1c)
-	pc           promoteContext // params captured at StartAsStandby so a manual/planned promote can reuse them
-	stopCh       chan struct{}
-	wg           sync.WaitGroup // tracks the standby sync + lease keepalive goroutines (Stop joins them)
-	stopping     bool           // latched by Stop before signaling: refuses new loop spawns so the join cannot chase freshly-created channels
+	mu               sync.RWMutex
+	role             string         // "leader", "standby", or "" (HA disabled)
+	token            string         // shared HA token for authentication
+	peerAddr         string         // address of the other CP
+	standbySynced    bool           // leader-side: a standby has been served a bundle (persisted; ADR-0064)
+	publishGateArmed bool           // leader-side: a publication gate was armed for this leadership (persisted)
+	standbyAddrDirty bool           // the last standby_addr / standby_synced save failed: retry on the next HASync
+	standbyAddr      string         // leader-side: the standby's advertised address, learned via HASync (ADR-0005 S0 — failback target)
+	since            time.Time      // when current role was acquired
+	autoFailover     bool           // standby self-promotes on leader loss (default OFF — see ADR-0004)
+	term             uint64         // leadership epoch — bumped on each promotion (ADR-0004 Slice 1c)
+	pc               promoteContext // params captured at StartAsStandby so a manual/planned promote can reuse them
+	stopCh           chan struct{}
+	wg               sync.WaitGroup // tracks the standby sync + lease keepalive goroutines (Stop joins them)
+	stopping         bool           // latched by Stop before signaling: refuses new loop spawns so the join cannot chase freshly-created channels
 
 	// plannedPromotion (leader side) signals the standby, via the next HASync
 	// bundle, to perform a COORDINATED promotion — a planned handoff (e.g. a CP
@@ -291,6 +294,9 @@ func (h *HAState) snapshotConfigLocked() *haConfig {
 		AutoFailover: h.autoFailover,
 		Term:         h.term,
 		StandbyAddr:  h.standbyAddr,
+
+		StandbySynced:    h.standbySynced,
+		PublishGateArmed: h.publishGateArmed && h.role == "leader",
 	}
 }
 
@@ -305,15 +311,48 @@ func (h *HAState) RecordStandbyAddr(addr string) {
 		return
 	}
 	h.mu.Lock()
-	if h.role != "leader" || h.standbyAddr == addr {
+	if h.role != "leader" || (h.standbyAddr == addr && !h.standbyAddrDirty) {
 		h.mu.Unlock()
 		return
 	}
+	changed := h.standbyAddr != addr
 	h.standbyAddr = addr
 	cfg := h.snapshotConfigLocked()
 	h.mu.Unlock()
-	_ = saveHAConfig(cfg)
-	logger.Printf("HA: recorded standby address %q (failback target, ADR-0005 S0)", sanitizeLog(addr))
+	err := saveHAConfig(cfg)
+	h.mu.Lock()
+	h.standbyAddrDirty = err != nil // a failed save is retried on the next HASync
+	h.mu.Unlock()
+	if err != nil {
+		logger.Printf("HA: recording the standby address FAILED (%v) — retrying on the next sync", err)
+		return
+	}
+	if changed {
+		logger.Printf("HA: recorded standby address %q (failback target, ADR-0005 S0)", sanitizeLog(addr))
+	}
+}
+
+// recordStandbySynced makes durable, BEFORE a bundle is answered, that a
+// standby has synced from this leader (ADR-0064 part C). A leader that later
+// restarts must not conclude "no standby ever synced from me" because the
+// record was lost: on a failed save the bundle is not served.
+func (h *HAState) recordStandbySynced() error {
+	h.mu.Lock()
+	if h.role != "leader" || (h.standbySynced && !h.standbyAddrDirty) {
+		h.mu.Unlock()
+		return nil
+	}
+	h.standbySynced = true
+	cfg := h.snapshotConfigLocked()
+	h.mu.Unlock()
+	err := saveHAConfig(cfg)
+	h.mu.Lock()
+	h.standbyAddrDirty = err != nil
+	if err != nil {
+		h.standbySynced = false
+	}
+	h.mu.Unlock()
+	return err
 }
 
 // StandbyAddr returns the leader's recorded standby address (failback target),
@@ -557,6 +596,7 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 		h.term = termFromEpoch(h.leaseEpoch) // term collapses into the fencing epoch (ADR-0005 Finding 6)
 	}
 	h.standbyAddr = cfg.StandbyAddr // restore failback target across restart (ADR-0005 S0)
+	h.standbySynced, h.publishGateArmed = cfg.StandbySynced, cfg.PublishGateArmed
 	h.since = time.Now()
 	h.stopCh = make(chan struct{})
 	leaseConfigured := h.lease != nil
@@ -1145,6 +1185,7 @@ func (h *HAState) syncFromLeader(ctx context.Context, client *DataPlaneClient, t
 		h.markSyncOK() // ADR-0005 S4: freshness-gate input
 		if h == haTopologySource() {
 			setInheritedPublishGate(bundle.PublishGate) // ADR-0064 part D
+			noteAppliedLeaderVersion(bundle.Version)    // the gate's watermark: applied, not merely seen
 		}
 		// Seed the standby's epoch from the leader's term (ADR-0004 Slice 1c/1e,
 		// Codex P2): without this a standby starts at term 0, so its first
@@ -1304,8 +1345,6 @@ func (h *HAState) promote(reason string) {
 		logger.Printf("HA: promote (%s) requested but no promote context available — ignoring", reason)
 		return
 	}
-	defer h.beginPublishGateArming().armIfPromoted(h) // ADR-0064 part D: where this node's own versions begin
-
 	// ADR-0005 S2: every path to leadership goes through the fence. Denied
 	// or transport-unknown ⇒ no promotion. A grant whose onPromote then
 	// fails leaves an unkept lease that simply expires after its TTL
@@ -1315,6 +1354,8 @@ func (h *HAState) promote(reason string) {
 		logger.Printf("HA: promote (%s) blocked by the fencing lease — staying as standby", sanitizeLog(reason))
 		return
 	}
+	gate := h.beginPublishGateArming() // ADR-0064 part D: before the promotion's first commit
+	defer gate.finish(h)
 
 	// The new epoch is committed into the snapshot BEFORE onPromote starts
 	// the Control Plane listener, and advertised only after the leader role
@@ -1340,7 +1381,7 @@ func (h *HAState) promote(reason string) {
 	// grant taken just above is left unkept and simply expires after its TTL,
 	// exactly as the error branch already documents; haIssuanceAllowed is
 	// role-gated, so a standby holding an unrenewed grant issues nothing.
-	if !h.runOnPromote(pc) {
+	if !h.runOnPromote(pc) || !h.armGateOrUndo(gate, pc, reason, epoch) { // the gate is durable before the role is visible
 		return
 	}
 
@@ -1361,7 +1402,7 @@ func (h *HAState) promote(reason string) {
 		return
 	}
 	h.setTopologyLocked("leader", h.peerAddr, haTransitionPromote)
-	h.since = time.Now()
+	h.since, h.publishGateArmed = time.Now(), gate.active
 	if h.lease != nil {
 		h.term = termFromEpoch(h.leaseEpoch) // term collapses into the fencing epoch (ADR-0005 Finding 6)
 	} else {
@@ -1373,7 +1414,7 @@ func (h *HAState) promote(reason string) {
 		PeerAddr:     h.peerAddr,
 		Role:         "leader",
 		AutoFailover: h.autoFailover,
-		Term:         h.term,
+		Term:         h.term, PublishGateArmed: gate.active,
 	}
 	newTerm := h.term
 	promoteEpoch := h.leaseEpoch // fencing epoch in effect (0 in legacy mode)
@@ -1406,7 +1447,13 @@ func (h *HAState) promote(reason string) {
 // abandoned (its epoch is never advertised; the grant expires unkept).
 func (h *HAState) runOnPromote(pc promoteContext) bool {
 	var promoteErr error
-	panicked := runGuarded(haPromoteComponent, func() { promoteErr = pc.onPromote() })
+	panicked := runGuarded(haPromoteComponent, func() {
+		// The activation publish is the ONE publish made before the leader
+		// role is taken (ADR-0005); haPromotionCommitting is true only here.
+		haPromotionsInFlight.Add(1)
+		defer haPromotionsInFlight.Add(-1)
+		promoteErr = pc.onPromote()
+	})
 	if !panicked && promoteErr == nil {
 		return true
 	}
@@ -1558,6 +1605,15 @@ type haConfig struct {
 	AutoFailover bool   `json:"auto_failover"`          // standby self-promotes on leader loss (ADR-0004; default OFF)
 	Term         uint64 `json:"term"`                   // leadership epoch (ADR-0004 Slice 1c)
 	StandbyAddr  string `json:"standby_addr,omitempty"` // leader-side failback target (ADR-0005 S0)
+	// StandbySynced is the leader-side durable record that a standby has been
+	// served a state bundle (ADR-0064 part C): written BEFORE the first bundle
+	// is answered, independent of standby_addr, so a standby build that
+	// advertises no address counts too. Never cleared.
+	StandbySynced bool `json:"standby_synced,omitempty"`
+	// PublishGateArmed records that a publication gate was armed for this
+	// leadership (ADR-0064 part D): if its file is then missing or unreadable
+	// the gate fails closed instead of reading as "not armed".
+	PublishGateArmed bool `json:"publish_gate_armed,omitempty"`
 }
 
 func haConfigPath() string {

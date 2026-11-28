@@ -47,7 +47,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -100,6 +102,14 @@ type publishGateState struct {
 	// "reconciling" is installing: the journal a crash resumes from.
 	AdoptingVersion int64                 `json:"adopting_version,omitempty"`
 	Evidence        []publishGateEvidence `json:"evidence,omitempty"`
+	// Foreign is evidence ABOVE this node's current version: a version from a
+	// lineage this node knows nothing about. The reporter keeps its
+	// configuration (it is never rolled back) and the report is paged and
+	// shown, but it is NOT a hold: one data plane must not freeze the cluster.
+	Foreign []publishGateEvidence `json:"foreign,omitempty"`
+	// Unreadable marks a gate reconstructed because this node's HA config says
+	// a gate was armed and its file is missing or unreadable: fail closed.
+	Unreadable bool `json:"unreadable,omitempty"`
 }
 
 // publishGateGap is one unaccounted version range, bounds exclusive.
@@ -137,45 +147,84 @@ var publishGate struct {
 	// different node's gate.
 	loadedFrom string
 	alerted    bool // fire-once per hold
+	// notDurable: the last save failed. The in-memory state stays in force
+	// and the save is retried on every later use; the status says so.
+	notDurable bool
+	// pendingPage is a hold page decided under the lock, dispatched after it
+	// is released (the alert path must not run under a leaf lock).
+	pendingPage string
 }
 
 func haPublishGatePath() string {
 	return filepath.Join(filepath.Dir(haConfigPath()), haPublishGateFile)
 }
 
-// loadPublishGateLocked reads the persisted gate once per process (and again
-// after a test reset). A missing file is "not armed"; an unreadable one is
-// logged and treated as not armed — the gate is a safety net above the
-// existing behaviour, never a reason to stop serving.
+// loadPublishGateLocked reads the persisted gate once per gate file. A file
+// that is missing or unreadable is "not armed" ONLY on a node whose HA config
+// does not record an armed gate. Where it does — the node was promoted, and
+// the bounds that say which data planes may be served are gone — the gate
+// fails CLOSED: armed and held, with nothing servable until an operator
+// decides (the actionable diff says the gate state is unreadable).
 func loadPublishGateLocked() {
 	path := haPublishGatePath()
 	if publishGate.loadedFrom == path {
+		if publishGate.notDurable {
+			savePublishGateLocked() // retry a save that failed
+		}
 		return
 	}
 	publishGate.loadedFrom = path
 	publishGate.st = publishGateState{}
-	publishGate.alerted = false
+	publishGate.alerted, publishGate.notDurable, publishGate.pendingPage = false, false, ""
 	data, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
 	var st publishGateState
-	if jerr := json.Unmarshal(data, &st); jerr != nil {
-		logger.Printf("HA: publication gate state %s is unreadable (%v) — starting without it", haPublishGateFile, jerr)
+	if err == nil {
+		err = json.Unmarshal(data, &st)
+	}
+	if err == nil {
+		publishGate.st = st
 		return
 	}
-	publishGate.st = st
+	if !haConfigRecordsArmedGate() {
+		return // never promoted here: no gate
+	}
+	logger.Printf("HA: the publication gate state %s is missing or unreadable (%q) on a node whose HA config records an "+
+		"armed gate — FAILING CLOSED: publication is held until an operator releases it", haPublishGateFile, sanitizeLog(err.Error()))
+	now := time.Now().UTC().Format(time.RFC3339)
+	publishGate.st = publishGateState{
+		Armed: true, Held: true, Unreadable: true, ArmedAt: now, HeldSince: now,
+		// With no bounds, every version below the current one is unaccounted for.
+		Gaps:       []publishGateGap{{Above: 0, Below: globalConfigStore.Version() + 1}},
+		HoldReason: "publication is held: the publication gate state on this promoted control plane is missing or unreadable, so it cannot tell which data planes it may serve",
+	}
 }
 
-func savePublishGateLocked() {
-	data, err := json.MarshalIndent(publishGate.st, "", "  ")
-	if err != nil {
-		return
-	}
-	if werr := atomicWriteFile(haPublishGatePath(), data, 0o600); werr != nil {
-		logger.Printf("HA: persisting the publication gate failed: %v", werr)
-	}
+// haConfigRecordsArmedGate reports whether this node's persisted HA config
+// says a publication gate was armed for its leadership.
+func haConfigRecordsArmedGate() bool {
+	cfg, err := loadHAConfig()
+	return err == nil && cfg != nil && cfg.PublishGateArmed
 }
+
+func savePublishGateLocked() bool {
+	data, err := json.MarshalIndent(publishGate.st, "", "  ")
+	if err == nil {
+		err = haWritePublishGate(haPublishGatePath(), data)
+	}
+	if err != nil {
+		if !publishGate.notDurable {
+			logger.Printf("HA: persisting the publication gate FAILED (%v) — it stays in force in memory and the save is retried; "+
+				"a restart before it succeeds would lose it", err)
+		}
+		publishGate.notDurable = true
+		return false
+	}
+	publishGate.notDurable = false
+	return true
+}
+
+// haWritePublishGate writes the gate file. Test seam.
+var haWritePublishGate = func(path string, data []byte) error { return atomicWriteFile(path, data, 0o600) }
 
 // resetPublishGateForTest forgets the in-memory gate so the next use re-reads
 // the (test-scoped) file.
@@ -188,16 +237,15 @@ func resetPublishGateForTest() {
 	setInheritedPublishGate(nil)
 }
 
-// armPublishGate records the bounds of a promotion. Called by promote() once
-// the node leads. watermark is what this node replicated as a standby;
-// firstOwn the version its promotion committed. Idempotent for one term.
-func armPublishGate(watermark, firstOwn int64, term uint64, epoch int64) {
+// armPublishGate records the bounds of a promotion BEFORE the node takes the
+// leader role, and reports whether they are durable. watermark is what this
+// node replicated as a standby; firstOwn the version its promotion committed.
+// A promotion must not proceed on a gate that could not be persisted: a
+// restart would then serve every data plane with no bounds at all.
+func armPublishGate(watermark, firstOwn int64, term uint64, epoch int64) (durable bool) {
 	publishGate.mu.Lock()
 	defer publishGate.mu.Unlock()
 	loadPublishGateLocked()
-	if publishGate.st.Armed && publishGate.st.Term == term && publishGate.st.Epoch == epoch {
-		return
-	}
 	next := publishGateState{
 		Armed: true, Watermark: watermark, FirstOwn: firstOwn, Term: term, Epoch: epoch,
 		ArmedAt: time.Now().UTC().Format(time.RFC3339), ContentFP: contentFingerprint(globalConfigStore.Get()),
@@ -206,8 +254,9 @@ func armPublishGate(watermark, firstOwn int64, term uint64, epoch int64) {
 	// the evidence, are still true of the fleet.
 	if in := takeInheritedPublishGate(); in != nil && in.Armed {
 		next.Gaps = append(next.Gaps, in.Gaps...)
+		next.Foreign = append([]publishGateEvidence(nil), in.Foreign...)
 		if in.Held {
-			next.Held, next.HeldSince = true, in.HeldSince
+			next.Held, next.HeldSince, next.Unreadable = true, in.HeldSince, in.Unreadable
 			next.Evidence = append([]publishGateEvidence(nil), in.Evidence...)
 		}
 	}
@@ -219,8 +268,11 @@ func armPublishGate(watermark, firstOwn int64, term uint64, epoch int64) {
 		publishGate.st.HoldReason = publishHoldReasonLocked()
 	}
 	publishGate.alerted = false
-	savePublishGateLocked()
+	if !savePublishGateLocked() {
+		return false
+	}
 	logger.Printf("HA: publication gate armed for term %d (replicated watermark v%d, first own version v%d)", term, watermark, firstOwn)
+	return true
 }
 
 // disarmPublishGate drops the gate when this node stops leading (it re-enters
@@ -246,45 +298,128 @@ const (
 )
 
 // consistentLocked reports whether version k belongs to this node's lineage.
-func (st *publishGateState) consistent(k, current int64) bool {
-	if k > current {
-		return false
-	}
+// inGap reports whether version k lies inside an unaccounted range.
+func (st *publishGateState) inGap(k int64) bool {
 	for i := range st.Gaps {
 		if k > st.Gaps[i].Above && k < st.Gaps[i].Below {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // publishGateDecide classifies one data-plane report. node identifies the
-// reporter for the diff; k is the version it holds (0: not stated).
-func publishGateDecide(node, source string, k, epoch int64, fp string) publishGateVerdict {
+// reporter for the diff; k is the version it holds; stated is false when the
+// request carried no version at all (an older data-plane build).
+func publishGateDecide(node, source string, k, epoch int64, fp string, stated bool) publishGateVerdict {
 	if !publishGateApplies() {
 		return gateServe
 	}
+	verdict, page, held := publishGateDecideLocked(node, source, k, epoch, fp, stated)
+	if page != "" {
+		pagePublishHold(page) // outside the gate lock
+	}
+	if held {
+		ensurePublishReconcileLoop() // also resumes a hold loaded after a restart
+	}
+	return verdict
+}
+
+func publishGateDecideLocked(node, source string, k, epoch int64, fp string, stated bool) (verdict publishGateVerdict, page string, held bool) {
 	publishGate.mu.Lock()
 	defer publishGate.mu.Unlock()
 	loadPublishGateLocked()
 	st := &publishGate.st
+	defer func() { page, held, publishGate.pendingPage = publishGate.pendingPage, st.Held, "" }()
 	if !st.Armed {
-		return gateServe
+		return gateServe, "", false
 	}
-	if st.Held {
-		ensurePublishReconcileLoop() // also resumes a hold loaded after a restart
-	}
-	if k <= 0 {
+	pruneGateEvidenceLocked()
+	ev := publishGateEvidence{Node: node, Version: k, Epoch: epoch, SyncedFP: fp, Source: source}
+	switch {
+	case k <= 0 && stated:
+		// A node that SAYS it holds nothing (fresh enrolment) has nothing to
+		// roll back: it is served, hold or not.
+		return gateServe, "", false
+	case k <= 0:
 		if st.Held {
-			return gateUnavailable
+			return gateUnavailable, "", false // unknown state during a hold: keep last-good
 		}
-		return gateServe
+		return gateServe, "", false
+	case st.inGap(k):
+		recordGateEvidenceLocked(ev)
+		return gateKeepCurrent, "", false
+	case k > globalConfigStore.Version():
+		recordForeignEvidenceLocked(ev)
+		return gateKeepCurrent, "", false
 	}
-	if st.consistent(k, globalConfigStore.Version()) {
-		return gateServe
+	return gateServe, "", false
+}
+
+// recordForeignEvidenceLocked records a report above the current version. It
+// is paged once and shown, and that node keeps its configuration, but it does
+// not hold the cluster.
+func recordForeignEvidenceLocked(ev publishGateEvidence) {
+	st := &publishGate.st
+	ev.SeenAt = time.Now().UTC().Format(time.RFC3339)
+	for i := range st.Foreign {
+		if st.Foreign[i].Node == ev.Node {
+			if st.Foreign[i].Version != ev.Version {
+				st.Foreign[i] = ev
+				savePublishGateLocked()
+			}
+			return
+		}
 	}
-	recordGateEvidenceLocked(publishGateEvidence{Node: node, Version: k, Epoch: epoch, SyncedFP: fp, Source: source})
-	return gateKeepCurrent
+	if len(st.Foreign) >= maxPublishGateEvidence {
+		return
+	}
+	st.Foreign = append(st.Foreign, ev)
+	savePublishGateLocked()
+	logger.Printf("HA: %q reports config version v%d, ABOVE anything this control plane has issued (v%d): it is on another "+
+		"lineage. It keeps its configuration; publication is NOT held for it.", sanitizeLog(ev.Node), ev.Version, globalConfigStore.Version())
+	publishGate.pendingPage = fmt.Sprintf("a data plane (%s) reports configuration version v%d, above anything this control plane "+
+		"has issued; it keeps its configuration and is not served until that is resolved", ev.Node, ev.Version)
+}
+
+// pruneGateEvidenceLocked drops evidence reported under a node ID that is no
+// longer enrolled, or is revoked (decommissioned): a node that is gone cannot be
+// rolled back, and must not keep the cluster held. Reports identified only by
+// peer address are kept. A hold whose evidence is all gone is released.
+func pruneGateEvidenceLocked() {
+	st := &publishGate.st
+	if len(st.Evidence) == 0 && len(st.Foreign) == 0 {
+		return
+	}
+	enrolled := map[string]bool{}
+	nodes := globalClusterStore.ListNodes()
+	for i := range nodes {
+		// A revoked node is a decommissioned one: it is refused everywhere
+		// and will never be served again.
+		enrolled[nodes[i].NodeID] = !globalClusterStore.IsRevoked(nodes[i].CertSerial)
+	}
+	keep := func(evs []publishGateEvidence) []publishGateEvidence {
+		out := evs[:0]
+		for i := range evs {
+			if strings.Contains(evs[i].Node, ":") || enrolled[evs[i].Node] {
+				out = append(out, evs[i])
+			}
+		}
+		return out
+	}
+	before := len(st.Evidence) + len(st.Foreign)
+	st.Evidence, st.Foreign = keep(st.Evidence), keep(st.Foreign)
+	if len(st.Evidence)+len(st.Foreign) == before {
+		return
+	}
+	if st.Held && !st.Unreadable && len(st.Evidence) == 0 {
+		st.Held, st.HoldReason, st.HeldSince, st.Phase, st.ReconcileNote = false, "", "", "", ""
+		publishGate.alerted = false
+		logger.Printf("HA: publication hold released — every node that was ahead has been removed from the cluster")
+	} else if st.Held {
+		st.HoldReason = publishHoldReasonLocked()
+	}
+	savePublishGateLocked()
 }
 
 // recordGateEvidenceLocked stores (or refreshes) one report and enters HOLD.
@@ -330,13 +465,15 @@ func recordGateEvidenceLocked(ev publishGateEvidence) {
 	}
 	if !publishGate.alerted {
 		publishGate.alerted = true
-		pagePublishHold(st.HoldReason)
+		publishGate.pendingPage = st.HoldReason // dispatched by the caller after the lock is released
 	}
-	ensurePublishReconcileLoop()
 }
 
 func publishHoldReasonLocked() string {
 	st := &publishGate.st
+	if st.Unreadable {
+		return "publication is held: the publication gate state on this promoted control plane is missing or unreadable, so it cannot tell which data planes it may serve"
+	}
 	maxV := int64(0)
 	for i := range st.Evidence {
 		if st.Evidence[i].Version > maxV {
@@ -367,7 +504,13 @@ func addPublishGateStatus(resp map[string]any) {
 	}
 	gate := map[string]any{
 		"watermark": st.Watermark, "first_own_version": st.FirstOwn, "current_version": globalConfigStore.Version(),
-		"term": st.Term, "held": st.Held, "gaps": st.Gaps,
+		"term": st.Term, "held": st.Held, "gaps": st.Gaps, "durable": !publishGateNotDurable(),
+	}
+	if len(st.Foreign) != 0 {
+		gate["other_lineage_nodes"] = st.Foreign // kept on their configuration; not a hold
+	}
+	if st.Unreadable {
+		gate["state_unreadable"] = true
 	}
 	if st.Reconciled != 0 {
 		gate["reconciled_through"] = st.Reconciled
@@ -424,9 +567,9 @@ func releasePublishHold(actor string) (released bool, st publishGateState, err e
 		return false, st, nil
 	}
 	maxV := int64(0)
-	for i := range publishGate.st.Evidence {
-		if publishGate.st.Evidence[i].Version > maxV {
-			maxV = publishGate.st.Evidence[i].Version
+	for _, evs := range [][]publishGateEvidence{publishGate.st.Evidence, publishGate.st.Foreign} {
+		for i := range evs {
+			maxV = max(maxV, evs[i].Version)
 		}
 	}
 	publishGate.mu.Unlock()
@@ -452,7 +595,7 @@ func releasePublishHold(actor string) (released bool, st publishGateState, err e
 	g.Gaps = nil // every earlier version is superseded by this node's release
 	g.Held, g.HoldReason, g.HeldSince, g.Phase, g.ReconcileNote = false, "", "", "", ""
 	g.AdoptingVersion = 0
-	g.Evidence = nil
+	g.Evidence, g.Foreign, g.Unreadable = nil, nil, false
 	g.ContentFP = contentFingerprint(globalConfigStore.Get())
 	g.ReleasedBy, g.ReleasedAt = actor, time.Now().UTC().Format(time.RFC3339)
 	publishGate.alerted = false
@@ -466,27 +609,36 @@ func releasePublishHold(actor string) (released bool, st publishGateState, err e
 // version inside it can only be the previous leader's.
 const haPromotionVersionJump = 1 << 20
 
-// publishGateArming carries a promotion's bounds from its start to its end.
+// publishGateArming carries a promotion's bounds from its first commit to the
+// moment the role is taken.
 type publishGateArming struct {
 	active    bool
 	watermark int64
+	prev      int64 // the version counter before the jump
+	raised    int64 // the counter after the jump
+	armed     bool
 }
 
-// beginPublishGateArming is called at the start of promote(): it captures the
-// replicated watermark and asks the store to remember the promotion's first
-// commit. Only the process's own HA state arms the gate.
-func (h *HAState) beginPublishGateArming() publishGateArming {
-	haPromotionsInFlight.Add(1)
+// beginPublishGateArming is called once the promotion is allowed to commit
+// (the lease is acquired) and before its first commit: it captures the
+// replicated watermark, jumps the version counter and asks the store to
+// remember the first commit. Only the process's own HA state arms the gate.
+func (h *HAState) beginPublishGateArming() *publishGateArming {
 	if h != haTopologySource() {
-		return publishGateArming{}
+		return &publishGateArming{}
 	}
-	w := replicatedLeaderConfigVersion.Load()
+	// W is the last leader version this node fully APPLIED — not the highest
+	// version it has merely SEEN in a bundle (replicatedLeaderConfigVersion,
+	// advanced before the apply so the version floor clears it): a bundle
+	// that failed to apply leaves the content one version behind the counter.
+	w := appliedLeaderVersion()
 	// The promotion's first own version must be unmistakably above everything
 	// the previous leader can have issued and everything already reported:
 	// the wall-clock seed normally guarantees it, but a clock behind the old
 	// leader's counter would number it watermark+1 — the very number of the
 	// old leader's next, unreplicated version. Jump the counter instead.
-	floor := max(w, globalConfigStore.Version())
+	prev := globalConfigStore.Version()
+	floor := max(w, prev, replicatedLeaderConfigVersion.Load())
 	if in := takeInheritedPublishGate(); in != nil {
 		for i := range in.Evidence {
 			floor = max(floor, in.Evidence[i].Version)
@@ -494,37 +646,62 @@ func (h *HAState) beginPublishGateArming() publishGateArming {
 	}
 	globalConfigStore.raiseVersionAtLeast(floor + haPromotionVersionJump)
 	globalConfigStore.markNextCommit()
-	return publishGateArming{active: true, watermark: w}
+	return &publishGateArming{active: true, watermark: w, prev: prev, raised: floor + haPromotionVersionJump}
 }
 
-// armIfPromoted completes the arming when the promotion it was begun for made
-// this node the leader; a promotion that failed arms nothing.
-func (a publishGateArming) armIfPromoted(h *HAState) {
-	haPromotionsInFlight.Add(-1)
-	if !a.active || !h.IsLeader() {
-		globalConfigStoreUnmark(a.active)
-		return
+// armBeforeExposure arms and PERSISTS the gate after the promotion's commits
+// and before the leader role becomes visible, so no data plane is ever served
+// by an unarmed promoted node. False means the gate could not be made durable:
+// the promotion must not proceed.
+func (a *publishGateArming) armBeforeExposure(h *HAState, epoch int64) bool {
+	if !a.active {
+		return true
 	}
 	first := globalConfigStore.markedCommitVersion()
 	if first == 0 {
 		first = globalConfigStore.Version() + 1 // the promotion committed nothing: own versions start with the next commit
 	}
-	armPublishGate(a.watermark, first, h.Status().Term, h.CurrentEpoch())
+	h.mu.RLock()
+	term := h.term + 1
+	if h.lease != nil {
+		term = termFromEpoch(epoch)
+	}
+	h.mu.RUnlock()
+	a.armed = armPublishGate(a.watermark, first, term, epoch)
+	return a.armed
 }
 
-// globalConfigStoreUnmark disarms the commit mark of a promotion that did not
-// complete.
-func globalConfigStoreUnmark(active bool) {
-	if active {
-		globalConfigStore.markedCommitVersion()
+// finish runs when promote() returns. A promotion that did not make this node
+// the leader leaves nothing behind: the gate it armed is dropped, and the
+// version jump is undone when nothing was committed on it.
+func (a *publishGateArming) finish(h *HAState) {
+	if !a.active || h.IsLeader() {
+		return
 	}
+	globalConfigStore.markedCommitVersion() // disarm the mark
+	globalConfigStore.revertVersionRaise(a.prev, a.raised)
+	if a.armed {
+		disarmPublishGate()
+	}
+}
+
+// armGateOrUndo is promote()'s step between the activation and the exposure.
+func (h *HAState) armGateOrUndo(gate *publishGateArming, pc promoteContext, reason string, epoch int64) bool {
+	if gate.armBeforeExposure(h, epoch) {
+		return true
+	}
+	undoPromoteActivation(pc, reason)
+	h.dropStagedGrant()
+	h.promoted.Store(false)
+	logger.Printf("HA: promote (%s): the publication gate could not be made durable — staying as standby", sanitizeLog(reason))
+	return false
 }
 
 // publishGateForDataPlane applies the gate to one config request. It returns
 // keep=true when the caller must be told to keep what it has, or a non-nil
 // error when the caller's state is unknown during a hold.
-func publishGateForDataPlane(node, source string, k int64) (keep bool, err error) {
-	switch publishGateDecide(node, source, k, 0, "") {
+func publishGateForDataPlane(node, source string, k int64, stated bool) (keep bool, err error) {
+	switch publishGateDecide(node, source, k, 0, "", stated) {
 	case gateKeepCurrent:
 		return true, nil
 	case gateUnavailable:
@@ -660,11 +837,21 @@ func publishGateApplies() bool {
 // lifecycle gate's (nodeServingRefusal → haDistributionRefused).
 func withPublishGate(source string, fn func(context.Context, json.RawMessage) (json.RawMessage, error)) func(context.Context, json.RawMessage) (json.RawMessage, error) {
 	return func(ctx context.Context, req json.RawMessage) (json.RawMessage, error) {
-		var known struct {
-			KnownVersion int64 `json:"known_version"`
+		var stated struct {
+			KnownVersion *int64 `json:"known_version"` // nil: the request states no version (an older build)
 		}
-		_ = json.Unmarshal(req, &known) // tolerate empty/garbage: version 0
-		keep, err := publishGateForDataPlane(gatePeerLabel(ctx), source, known.KnownVersion)
+		_ = json.Unmarshal(req, &stated) // tolerate empty/garbage: not stated
+		var known struct{ KnownVersion int64 }
+		if stated.KnownVersion != nil {
+			known.KnownVersion = *stated.KnownVersion
+		}
+		node, authenticated := gateCallerIdentity(ctx)
+		if !authenticated {
+			// A bootstrap caller: its claim is ignored and the handler serves
+			// it exactly as before (redacted, rate-limited).
+			return fn(ctx, req)
+		}
+		keep, err := publishGateForDataPlane(node, source, known.KnownVersion, stated.KnownVersion != nil)
 		switch {
 		case err != nil:
 			return nil, err
@@ -689,4 +876,45 @@ func publishGated(method string, fn func(context.Context, json.RawMessage) (json
 		return withPublishGate(src, fn)
 	}
 	return fn
+}
+
+func publishGateNotDurable() bool {
+	publishGate.mu.Lock()
+	defer publishGate.mu.Unlock()
+	return publishGate.notDurable
+}
+
+// haAppliedVersionFile holds the last leader version this node fully applied
+// as a standby: the publication gate's watermark.
+const haAppliedVersionFile = "ha_applied_version.json"
+
+var appliedLeaderConfigVersion atomic.Int64
+
+func haAppliedVersionPath() string {
+	return filepath.Join(filepath.Dir(haConfigPath()), haAppliedVersionFile)
+}
+
+// noteAppliedLeaderVersion records, durably, the version of a bundle that was
+// applied in full (syncFromLeader, beside markSyncOK). Written only when it
+// moves, which is the rate of configuration changes, not of sync rounds.
+func noteAppliedLeaderVersion(v int64) {
+	if v <= appliedLeaderConfigVersion.Load() {
+		return
+	}
+	appliedLeaderConfigVersion.Store(v)
+	data, _ := json.Marshal(map[string]int64{"applied_leader_version": v})
+	if err := atomicWriteFile(haAppliedVersionPath(), data, 0o600); err != nil {
+		logger.Printf("HA: recording the applied leader version v%d failed: %v", v, err)
+	}
+}
+
+// appliedLeaderVersion is the watermark: the larger of what this process
+// applied and what an earlier process of this node recorded.
+func appliedLeaderVersion() int64 {
+	v := appliedLeaderConfigVersion.Load()
+	var rec map[string]int64
+	if data, err := os.ReadFile(haAppliedVersionPath()); err == nil && json.Unmarshal(data, &rec) == nil {
+		v = max(v, rec["applied_leader_version"])
+	}
+	return v
 }
