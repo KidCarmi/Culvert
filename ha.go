@@ -595,8 +595,8 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 	if h.lease != nil && leaseGranted {
 		h.term = termFromEpoch(h.leaseEpoch) // term collapses into the fencing epoch (ADR-0005 Finding 6)
 	}
-	h.standbyAddr = cfg.StandbyAddr // restore failback target across restart (ADR-0005 S0)
-	h.standbySynced, h.publishGateArmed = cfg.StandbySynced, cfg.PublishGateArmed
+	// Restore the failback target (ADR-0005 S0) and the durable ADR-0064 records.
+	h.standbyAddr, h.standbySynced, h.publishGateArmed = cfg.StandbyAddr, cfg.StandbySynced, cfg.PublishGateArmed
 	h.since = time.Now()
 	h.stopCh = make(chan struct{})
 	leaseConfigured := h.lease != nil
