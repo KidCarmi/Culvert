@@ -412,9 +412,12 @@ gaps and make the #2051 executor the single path every recovery takes.
   - The main app's `/api/maintenance-agent` passes `runtime_health` through
     (closed state set; anything else is shown as unknown; strings bounded)
     and the legacy Support panel shows it (2026-11-27).
-  - Not yet: latched alerts on it, which need a main-app poll of the agent
-    that does not exist today; the data-compatibility evidence in
-    `last_good.json` arrives with slice 6, which defines it.
+  - Latched alerts (2026-11-28): `maint_agent_runtime_unhealthy`, one page
+    per unhealthy or stale episode, from a main-app poller
+    (`maint_agent_runtime_alerts.go`) that reads the agent only while a
+    webhook subscribes, at the agent's own interval. The data-compatibility
+    evidence arrived with slice 6a (image labels and the data epoch), not in
+    `last_good.json`.
 
 **Slice 6 — policy-driven runtime recovery (default off).**
 - A runtime finding becomes a **synthetic record** in the same journal
@@ -517,8 +520,11 @@ gaps and make the #2051 executor the single path every recovery takes.
      PR 4); AGT-001 and AGT-009 amended. The main application's
      `/api/maintenance-agent` passes `runtime_recovery` through (closed
      policy and outcome sets, anything else shown as unknown; strings
-     bounded) and the legacy Support panel shows it (2026-11-28); no alert
-     fires on it yet.
+     bounded) and the legacy Support panel shows it (2026-11-28). Alerts:
+     `maint_agent_runtime_recovery`, every recovered or failed attempt, and
+     a refusal once per (reason, image); consumed only when delivered, and a
+     recent attempt is paged on first sight because a recovery restarts the
+     main app that would page it (same poller as slice 5's alert).
   4. *Real-Docker qualification* in all four cells, with negative controls.
      *As qualified (2026-11-28):* six rows (`test/agt900-e2e`, `^rr_`) pass
      in root and sudoers mode on the containerd and classic stores (24/24 on
