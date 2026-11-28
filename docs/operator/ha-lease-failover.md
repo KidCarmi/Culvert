@@ -267,7 +267,15 @@ means the gate file was lost or damaged on a promoted node: publication is
 held until you release it (no `force` needed: nothing can be adopted
 automatically). A node listed under `other_lineage_nodes` stays on its
 configuration until you resolve it with the same release call, which then
-gives it this node's configuration. Identity-provider profile changes are
+gives it this node's configuration. When such a node is recorded, this node
+moves its own version counter about a million past the reported version and
+lists the numbers it skipped under `publish_gate.other_lineage_ranges`: it
+never issues a number another lineage has used, and any node that later
+reports a version in such a range is kept on its configuration too. Reports
+a release or an adoption has covered are listed under
+`publish_gate.released_reports`; those nodes are served. Releasing a gate
+with `state_unreadable` removes only the placeholder range that stood for the
+lost bounds; ranges recorded by a later promotion stay. Identity-provider profile changes are
 refused during a hold like other configuration changes; logins are not.
 
 ## Break-glass

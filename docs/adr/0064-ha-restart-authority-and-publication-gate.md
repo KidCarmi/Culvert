@@ -359,6 +359,65 @@ available during a hold. Heartbeat evidence needs the node's own TLS identity. T
 runs without the mutex the release takes. A promotion's version floor includes inherited other-lineage
 versions.
 
+## Review round 4 (2026-11-28): reserve before the counter moves
+
+**This node never issues a version number another lineage has used, and a reservation is on disk before
+the counter moves.** Round 3 recorded the range a release or adoption skipped *after* it had raised the
+counter and committed, and bounded it by the version read after the publish. Three failures followed
+from that order, and a fourth from not reserving at all when an other-lineage report is recorded:
+
+- a crash between the commit and the gate save left the jump durable and the range lost;
+- a commit that landed concurrently with the publish fell inside the range, so a version this node
+  issued and served was classified as another lineage's;
+- an other-lineage report is not a hold, so ordinary commits walked one by one through that lineage's
+  numbers, and an unrecorded node of that lineage was then served.
+
+One mechanism replaces it. `reserveVersionsLocked(target)` runs under the gate lock and calls
+`ConfigStore.raiseVersionReserving`, which, under the store's own lock, hands the counter's previous
+value to a callback that appends the range `(previous, target]` to the gate and saves it, and moves the
+counter only if that save succeeded. The range is therefore bounded by the counter's own previous value
+and by the value it is raised to — never by a version read after a publish — and a reservation that
+cannot be saved moves nothing (a release then publishes nothing and reports the error).
+
+- **On an other-lineage report at F** the counter is raised to F plus the promotion jump (2^20), and the
+  skipped range is reserved. A recorded node that later reports beyond the reserved range reserves
+  again. A reservation that could not be saved is retried on that node's next report.
+- **A release and an adoption** reserve the same way before they publish.
+- **After a restart** the counter is raised above every reserved range when the gate is loaded, and the
+  gate is loaded before the first publish: a reservation is durable the moment it is made, the counter
+  only with the next commit.
+- **A promotion** that inherits reserved ranges numbers its first own version above them.
+
+Reserved ranges that touch or overlap are merged, and the list is bounded (32; beyond that the two
+nearest are joined, which reserves the versions between them as well — the conservative direction).
+The disk write happens under the store's version lock; it occurs only when an other-lineage report is
+first recorded or a release has to jump, never on an ordinary commit.
+
+**An unreadable gate's synthetic gap is marked, and a release drops only that one.** The gap that stands
+for "everything is unaccounted for" carries `synthetic: true`. Releasing an unreadable gate used to drop
+every gap, including a later promotion's own, well-known one.
+
+**An HA bundle carries a consistent pair.** `HASync` reads the committed configuration and the gate
+together under the mutex a release and an adoption hold while they apply, publish and update the gate
+(two reads; the bundle is built outside it). Read separately, an adoption between the two paired the
+pre-adoption configuration with the post-adoption gate, and the standby recorded that pair as its
+lineage.
+
+**No bundle leaves before the standby-sync record is durable.** The check and the first save of
+`standby_synced` are one critical section under a dedicated mutex, and the in-memory flag is set only
+after the save. Previously the flag was set first, so a second `HASync` that overlapped the first save
+was answered while the record was not yet on disk; a leader that crashed then would have restarted
+believing no standby had ever synced.
+
+**Also.** Released reports of nodes that are no longer enrolled, or are revoked, are pruned with the
+other evidence. The HA status shows `released_reports` and `other_lineage_ranges`, since both decide
+verdicts. The state a release returns shares no slice with the live gate on any path.
+
+**Operational consequence.** A single authenticated data plane that reports a version above everything
+this node has issued moves this node's version counter by about 2^20 past that version. Version numbers
+are opaque and monotonic, so this has no effect on consistent data planes; the range is visible under
+`other_lineage_ranges`.
+
 ### Upgrade note
 
 A standby that is upgraded to this version and restarts has no lineage record until its first successful

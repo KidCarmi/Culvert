@@ -103,7 +103,11 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   configuration until an admin resolves it with the same release call. A
   release resolves exactly the nodes it lists; a node that reports an
   unreplicated version afterwards holds publication again. Upgrade note: let
-  an upgraded standby complete one sync before taking the leader down. The
+  an upgraded standby complete one sync before taking the leader down. This
+  node never issues a version number another lineage has used: the skipped
+  range is saved before the version counter moves, the counter is raised past
+  a reported other-lineage version, and the ranges and the released reports
+  are shown in the HA status (`other_lineage_ranges`, `released_reports`). The
   hold also covers identity-provider profile changes (not logins). A failover in which no data plane
   is ahead — the normal case — is not held and needs no action. Limits: when the
   previous leader failed for good before it could be demoted, its newer
