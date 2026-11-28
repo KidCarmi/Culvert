@@ -365,12 +365,16 @@ func candidateInEvidenceLineage(st *publishGateState, rec *haPreservedSnapshot, 
 // re-read after the fetch — never against the copy taken before it — and under
 // publishResolveMu, which the operator's release also takes.
 func reconcilePublishHoldOnce(ctx context.Context) bool {
-	publishResolveMu.Lock()
-	defer publishResolveMu.Unlock()
 	if st := publishGateSnapshot(); !st.Armed || !st.Held || !publishGateApplies() || !haLeadershipHeld() {
 		return false
 	}
+	// The fetch is a network call with a deadline that scales with the
+	// snapshot: it runs WITHOUT the resolve mutex, so an operator's release is
+	// never stuck behind an unreachable peer. Everything after it is decided
+	// under the mutex, on the gate as it is then.
 	cands, fetchErr := reconcileCandidates(ctx)
+	publishResolveMu.Lock()
+	defer publishResolveMu.Unlock()
 	st := publishGateSnapshot() // the live gate, AFTER the fetch
 	if !st.Held {
 		return false
@@ -415,6 +419,7 @@ func adoptPreservedSnapshot(before publishGateState, rec *haPreservedSnapshot) b
 	maxV := max(rec.Version, maxK)
 	// CLU-002: strictly above every reported and known version — and one more,
 	// so the commit's delta base is a version no node holds (releasePublishHold).
+	curBefore := globalConfigStore.Version()
 	globalConfigStore.raiseVersionAtLeast(maxV + 1)
 	if err := publishCurrentConfigSnapshot(); err != nil {
 		notePublishReconcile("publishing the adopted configuration failed: " + err.Error())
@@ -442,8 +447,21 @@ func adoptPreservedSnapshot(before publishGateState, rec *haPreservedSnapshot) b
 			left = append(left, g.Evidence[i])
 		}
 	}
-	if gap >= 0 && gap < len(g.Gaps) && rec.Version > g.Gaps[gap].Above && rec.Version < g.Gaps[gap].Below {
+	// The bound never moves past an unexplained report: a node still listed
+	// at or below the adopted version keeps that version unaccounted for.
+	blocked := false
+	for i := range left {
+		blocked = blocked || (left[i].Version > adoptedGap.Above && left[i].Version <= rec.Version)
+	}
+	if !blocked && gap >= 0 && gap < len(g.Gaps) && rec.Version > g.Gaps[gap].Above && rec.Version < g.Gaps[gap].Below {
 		g.Gaps[gap].Above = rec.Version
+	}
+	// The explained reports are covered explicitly, so they are served even
+	// where the bound could not move; and the versions the publish jumped over
+	// were never issued here.
+	g.Released = append(withoutNodes(g.Released, explained), explained...)
+	if published > curBefore+1 {
+		g.ForeignRanges = append(g.ForeignRanges, publishGateGap{Above: curBefore, Below: published, Term: g.Term})
 	}
 	g.Evidence = left
 	g.Phase, g.AdoptingVersion, g.ReconcileNote = "", 0, ""

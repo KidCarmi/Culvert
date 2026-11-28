@@ -280,6 +280,7 @@ func TestPublishGate_HeartbeatThroughPushMetricsHoldsPublication(t *testing.T) {
 	clusterInsecure = true // no mTLS peer in the test context
 	t.Cleanup(func() { clusterInsecure = origInsecure })
 
+	gateCallerIdentity = func(context.Context) (string, bool) { return "dp-hb", true } // its enrolled certificate
 	push := func(v int64) {
 		raw, _ := json.Marshal(MetricsReport{NodeID: "dp-hb", ConfigVersion: v, Epoch: 0, SyncedFP: "fp-hb"})
 		if _, err := (&controlPlaneServer{}).PushMetrics(context.Background(), raw); err != nil {

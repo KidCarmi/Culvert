@@ -110,6 +110,15 @@ type publishGateState struct {
 	// Unreadable marks a gate reconstructed because this node's HA config says
 	// a gate was armed and its file is missing or unreadable: fail closed.
 	Unreadable bool `json:"unreadable,omitempty"`
+	// Released are the reports an operator's release explicitly covered: that
+	// node, at that version, may be served this node's configuration. Nothing
+	// else is implied — the gaps stay open for every other node.
+	Released []publishGateEvidence `json:"released,omitempty"`
+	// ForeignRanges are version ranges this node's counter JUMPED over (a
+	// release or an adoption publishes above every reported version). No
+	// version in them was ever issued here, so a report from one is another
+	// lineage, exactly like a report above the current version.
+	ForeignRanges []publishGateGap `json:"foreign_ranges,omitempty"`
 }
 
 // publishGateGap is one unaccounted version range, bounds exclusive.
@@ -265,6 +274,8 @@ func armPublishGate(watermark, firstOwn int64, term uint64, epoch int64) (durabl
 	if in := takeInheritedPublishGate(); in != nil && in.Armed {
 		next.Gaps = append(next.Gaps, in.Gaps...)
 		next.Foreign = append([]publishGateEvidence(nil), in.Foreign...)
+		next.Released = append([]publishGateEvidence(nil), in.Released...)
+		next.ForeignRanges = append([]publishGateGap(nil), in.ForeignRanges...)
 		if in.Held {
 			next.Held, next.HeldSince, next.Unreadable = true, in.HeldSince, in.Unreadable
 			next.Evidence = append([]publishGateEvidence(nil), in.Evidence...)
@@ -348,50 +359,137 @@ func publishGateDecideLocked(node, source string, k, epoch int64, fp string, sta
 		return gateServe, "", false
 	}
 	pruneGateEvidenceLocked()
-	ev := publishGateEvidence{Node: node, Version: k, Epoch: epoch, SyncedFP: fp, Source: source}
-	switch {
-	case foreignEntryDecidesLocked(node, k):
-		// A recorded other-lineage report decides for that node AND version
-		// until it is explicitly resolved — also once this node's own counter
-		// has passed the version, when it would otherwise look consistent and
-		// be silently overwritten.
-		return gateKeepCurrent, "", false
-	case k <= 0 && stated:
-		// A node that SAYS it holds nothing (fresh enrolment) has nothing to
-		// roll back: it is served, hold or not.
-		return gateServe, "", false
-	case k <= 0:
-		if st.Held {
-			return gateUnavailable, "", false // unknown state during a hold: keep last-good
-		}
-		return gateServe, "", false
-	case st.inGap(k):
-		recordGateEvidenceLocked(ev)
-		return gateKeepCurrent, "", false
-	case k > globalConfigStore.Version():
-		recordForeignEvidenceLocked(ev)
-		return gateKeepCurrent, "", false
+	if k <= 0 {
+		return decideNoVersionLocked(node, stated), "", false
 	}
-	return gateServe, "", false
+	return decideVersionLocked(publishGateEvidence{Node: node, Version: k, Epoch: epoch, SyncedFP: fp, Source: source}), "", false
 }
 
-// foreignEntryDecidesLocked reports whether node has a recorded other-lineage
-// entry for exactly version k. A node that now reports a DIFFERENT version
-// has moved: its entry is dropped and the report is classified afresh.
-func foreignEntryDecidesLocked(node string, k int64) bool {
+// decideNoVersionLocked handles a report that names no version. A node that
+// SAYS it holds nothing (fresh enrolment) has nothing to roll back: it is
+// served, hold or not, and any report recorded for it is resolved. A request
+// that states no version at all (an older build) is an unknown state: during a
+// hold it keeps its last-good.
+func decideNoVersionLocked(node string, stated bool) publishGateVerdict {
 	st := &publishGate.st
-	for i := range st.Foreign {
-		if st.Foreign[i].Node != node {
-			continue
-		}
-		if st.Foreign[i].Version == k {
+	if stated {
+		resolveNodeReportsLocked(node)
+		return gateServe
+	}
+	if st.Held {
+		return gateUnavailable
+	}
+	return gateServe
+}
+
+// decideVersionLocked classifies a report that names a version.
+//
+// THE RULE: a recorded, unresolved report decides — that node keeps its
+// configuration — BEFORE any version range is consulted. The ranges (gaps, the
+// current version) move with every release, adoption and commit; a node that
+// was recorded as holding state this node lacks does not stop holding it
+// because a counter moved. A report is resolved only by an explicit release
+// that covers it, an adoption that explains it, pruning (unenrolled or
+// revoked), or the node stating that it holds nothing.
+func decideVersionLocked(ev publishGateEvidence) publishGateVerdict {
+	st := &publishGate.st
+	switch {
+	case releasedReportLocked(ev.Node, ev.Version):
+		return gateServe // an operator's release covered exactly this report
+	case updateRecordedLocked(st.Evidence, ev), updateRecordedLocked(st.Foreign, ev):
+		return gateKeepCurrent
+	case st.inGap(ev.Version):
+		recordGateEvidenceLocked(ev)
+		return gateKeepCurrent
+	case ev.Version > globalConfigStore.Version() || inRanges(st.ForeignRanges, ev.Version):
+		recordForeignEvidenceLocked(ev)
+		return gateKeepCurrent
+	}
+	return gateServe
+}
+
+func inRanges(ranges []publishGateGap, k int64) bool {
+	for i := range ranges {
+		if k > ranges[i].Above && k < ranges[i].Below {
 			return true
 		}
-		st.Foreign = append(st.Foreign[:i], st.Foreign[i+1:]...)
+	}
+	return false
+}
+
+// updateRecordedLocked reports whether the node has an entry in evs, and keeps
+// it current IN PLACE: a node that now reports a different version is still
+// the node that was recorded — it stays sticky.
+func updateRecordedLocked(evs []publishGateEvidence, ev publishGateEvidence) bool {
+	for i := range evs {
+		if evs[i].Node != ev.Node {
+			continue
+		}
+		if evs[i].Version != ev.Version || (ev.SyncedFP != "" && evs[i].SyncedFP != ev.SyncedFP) {
+			evs[i].Version, evs[i].Source = ev.Version, ev.Source
+			if ev.SyncedFP != "" {
+				evs[i].SyncedFP = ev.SyncedFP
+			}
+			if ev.Epoch != 0 {
+				evs[i].Epoch = ev.Epoch
+			}
+			evs[i].SeenAt = time.Now().UTC().Format(time.RFC3339)
+			if publishGate.st.Held {
+				publishGate.st.HoldReason = publishHoldReasonLocked()
+			}
+			savePublishGateLocked()
+		}
+		return true
+	}
+	return false
+}
+
+// releasedReportLocked reports whether an operator's release covered this
+// node at this version. An entry for the node at ANOTHER version is spent (the
+// node has moved on) and is dropped.
+func releasedReportLocked(node string, k int64) bool {
+	st := &publishGate.st
+	for i := range st.Released {
+		if st.Released[i].Node != node {
+			continue
+		}
+		if st.Released[i].Version == k {
+			return true
+		}
+		st.Released = append(st.Released[:i:i], st.Released[i+1:]...)
 		savePublishGateLocked()
 		return false
 	}
 	return false
+}
+
+// resolveNodeReportsLocked drops every recorded report of a node that states
+// it holds nothing, and releases a hold that has no evidence left.
+func resolveNodeReportsLocked(node string) {
+	st := &publishGate.st
+	drop := func(evs []publishGateEvidence) []publishGateEvidence {
+		out := make([]publishGateEvidence, 0, len(evs))
+		for i := range evs {
+			if evs[i].Node != node {
+				out = append(out, evs[i])
+			}
+		}
+		return out
+	}
+	before := len(st.Evidence) + len(st.Foreign) + len(st.Released)
+	st.Evidence, st.Foreign, st.Released = drop(st.Evidence), drop(st.Foreign), drop(st.Released)
+	if len(st.Evidence)+len(st.Foreign)+len(st.Released) == before {
+		return
+	}
+	if st.Held && !st.Unreadable && len(st.Evidence) == 0 {
+		st.Held, st.HoldReason, st.HeldSince, st.Phase, st.ReconcileNote = false, "", "", "", ""
+		publishGate.alerted = false
+		publishGate.pendingAudit = "the publication hold was released automatically: the last node that reported a version this " +
+			"control plane never replicated now states that it holds no configuration"
+	} else if st.Held {
+		st.HoldReason = publishHoldReasonLocked()
+	}
+	savePublishGateLocked()
 }
 
 // recordForeignEvidenceLocked records a report above the current version. It
@@ -531,7 +629,13 @@ func publishGateSnapshot() publishGateState {
 	defer publishGate.mu.Unlock()
 	loadPublishGateLocked()
 	st := publishGate.st
+	// Every slice is copied: the lists are edited in place under the lock and
+	// the copy is read outside it.
 	st.Evidence = append([]publishGateEvidence(nil), st.Evidence...)
+	st.Foreign = append([]publishGateEvidence(nil), st.Foreign...)
+	st.Released = append([]publishGateEvidence(nil), st.Released...)
+	st.Gaps = append([]publishGateGap(nil), st.Gaps...)
+	st.ForeignRanges = append([]publishGateGap(nil), st.ForeignRanges...)
 	sort.Slice(st.Evidence, func(i, j int) bool { return st.Evidence[i].Node < st.Evidence[j].Node })
 	return st
 }
@@ -598,53 +702,102 @@ func publishGateForBundle() *publishGateState {
 // releasePublishHold is the operator's exception path: accept THIS node's
 // state as authoritative. The nodes ahead of it are then served and roll back.
 // Idempotent: releasing a gate that is not held changes nothing.
-func releasePublishHold(actor string) (released bool, st publishGateState, err error) {
+func releasePublishHold(actor string) (cleared []publishGateEvidence, st publishGateState, err error) {
 	publishResolveMu.Lock()
 	defer publishResolveMu.Unlock()
 	publishGate.mu.Lock()
 	loadPublishGateLocked()
+	g := &publishGate.st
 	// Releasable: a hold, or recorded other-lineage nodes (which hold nothing
 	// but are kept on their configuration until explicitly resolved).
-	if !publishGate.st.Armed || (!publishGate.st.Held && len(publishGate.st.Foreign) == 0) {
-		st = publishGate.st
+	if !g.Armed || (!g.Held && len(g.Foreign) == 0) {
+		st = *g
 		publishGate.mu.Unlock()
-		return false, st, nil
+		return nil, st, nil
 	}
+	// What this release covers, captured under the lock: exactly the reports
+	// recorded now. A report that arrives while the release publishes is not
+	// covered and stays.
+	cleared = append(append([]publishGateEvidence(nil), g.Evidence...), g.Foreign...)
+	unreadable := g.Unreadable
 	maxV := int64(0)
-	for _, evs := range [][]publishGateEvidence{publishGate.st.Evidence, publishGate.st.Foreign} {
-		for i := range evs {
-			maxV = max(maxV, evs[i].Version)
-		}
+	for i := range cleared {
+		maxV = max(maxV, cleared[i].Version)
 	}
 	publishGate.mu.Unlock()
 
 	// A data plane ignores a snapshot whose version is not above its own, so
-	// the release publishes ABOVE every reported version. Outside the gate lock:
-	// the publish marshals a snapshot.
-	// maxV+1, not maxV: the commit records the counter as the delta's BASE, and
-	// a node that reports maxV must not be offered a delta computed from THIS
-	// node's previous content — it holds different content. With the base one
-	// above everything reported, no node is at the base and each resyncs in full.
+	// the release publishes ABOVE every covered version — and one more: the
+	// commit records the counter as the delta's BASE, and a node that reports
+	// maxV must not be offered a delta computed from THIS node's previous
+	// content. Outside the gate lock: the publish marshals a snapshot.
+	curBefore := globalConfigStore.Version()
 	globalConfigStore.raiseVersionAtLeast(maxV + 1)
 	if perr := publishCurrentConfigSnapshot(); perr != nil {
-		return false, publishGateSnapshot(), fmt.Errorf("publishing this node's configuration as authoritative failed: %w", perr)
+		return nil, publishGateSnapshot(), fmt.Errorf("publishing this node's configuration as authoritative failed: %w", perr)
 	}
+	published := globalConfigStore.Version()
 
 	publishGate.mu.Lock()
 	defer publishGate.mu.Unlock()
-	g := &publishGate.st
-	// Everything reported so far is now BELOW this node's own range: the
-	// watermark moves up to it, and the own range restarts at the release.
-	g.Watermark, g.FirstOwn = maxV, globalConfigStore.Version()
-	g.Gaps = nil // every earlier version is superseded by this node's release
-	g.Held, g.HoldReason, g.HeldSince, g.Phase, g.ReconcileNote = false, "", "", "", ""
-	g.AdoptingVersion = 0
-	g.Evidence, g.Foreign, g.Unreadable = nil, nil, false
+	g = &publishGate.st
+	// The release resolves the covered reports and NOTHING else. The gaps, the
+	// watermark and the first own version stay: a node that later reports a
+	// version from the previous leader's lineage is still ahead of this one.
+	g.Evidence, g.Foreign = withoutReports(g.Evidence, cleared), withoutReports(g.Foreign, cleared)
+	g.Released = append(withoutNodes(g.Released, cleared), cleared...)
+	if published > curBefore+1 {
+		g.ForeignRanges = append(g.ForeignRanges, publishGateGap{Above: curBefore, Below: published, Term: g.Term})
+	}
+	if unreadable {
+		// The operator has accepted this node's state in place of the bounds
+		// that were lost; the synthetic "everything is unaccounted" gap goes.
+		g.Gaps, g.Unreadable = nil, false
+	}
+	g.Phase, g.AdoptingVersion, g.ReconcileNote = "", 0, ""
+	if len(g.Evidence) == 0 {
+		g.Held, g.HoldReason, g.HeldSince = false, "", ""
+		publishGate.alerted = false
+	} else {
+		g.HoldReason = publishHoldReasonLocked()
+	}
 	g.ContentFP = contentFingerprint(globalConfigStore.Get())
 	g.ReleasedBy, g.ReleasedAt = actor, time.Now().UTC().Format(time.RFC3339)
-	publishGate.alerted = false
 	savePublishGateLocked()
-	return true, *g, nil
+	st = *g
+	st.Evidence = append([]publishGateEvidence(nil), st.Evidence...)
+	return cleared, st, nil
+}
+
+// withoutReports returns evs minus the entries that match one of drop by node
+// AND version (a node whose report changed meanwhile is not the covered one).
+func withoutReports(evs, drop []publishGateEvidence) []publishGateEvidence {
+	out := make([]publishGateEvidence, 0, len(evs))
+	for i := range evs {
+		covered := false
+		for j := range drop {
+			covered = covered || (drop[j].Node == evs[i].Node && drop[j].Version == evs[i].Version)
+		}
+		if !covered {
+			out = append(out, evs[i])
+		}
+	}
+	return out
+}
+
+// withoutNodes returns evs minus every entry of a node named in drop.
+func withoutNodes(evs, drop []publishGateEvidence) []publishGateEvidence {
+	out := make([]publishGateEvidence, 0, len(evs))
+	for i := range evs {
+		named := false
+		for j := range drop {
+			named = named || drop[j].Node == evs[i].Node
+		}
+		if !named {
+			out = append(out, evs[i])
+		}
+	}
+	return out
 }
 
 // haPromotionVersionJump separates a promoted node's own versions from the
@@ -691,8 +844,10 @@ func (h *HAState) beginPublishGateArming() *publishGateArming {
 	prev := globalConfigStore.Version()
 	floor := max(w, prev, replicatedLeaderConfigVersion.Load())
 	if in := takeInheritedPublishGate(); in != nil {
-		for i := range in.Evidence {
-			floor = max(floor, in.Evidence[i].Version)
+		for _, evs := range [][]publishGateEvidence{in.Evidence, in.Foreign, in.Released} {
+			for i := range evs {
+				floor = max(floor, evs[i].Version) // every reported version, other lineages included
+			}
 		}
 	}
 	globalConfigStore.raiseVersionAtLeast(floor + haPromotionVersionJump)
@@ -804,20 +959,22 @@ func apiClusterHAPublishRelease(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	released, after, err := releasePublishHold(sessionAdmin(r))
+	// cleared is what the release ACTUALLY resolved, captured under its lock —
+	// not the copy read above, which a concurrent adoption may have changed.
+	cleared, after, err := releasePublishHold(sessionAdmin(r))
 	if err != nil {
 		http.Error(w, "release failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	released := cleared != nil || (before.Unreadable && !after.Unreadable)
 	jsonOK(w, map[string]any{
 		"ok": true, "released": released, "held": after.Held,
-		"rolled_back_nodes": append(append([]publishGateEvidence(nil), before.Evidence...), before.Foreign...),
-		"published_version": globalConfigStore.Version(),
+		"rolled_back_nodes": cleared, "published_version": globalConfigStore.Version(),
 	})
 	if !released {
 		return
 	}
-	diff, _ := json.Marshal(append(append([]publishGateEvidence(nil), before.Evidence...), before.Foreign...))
+	diff, _ := json.Marshal(cleared)
 	auditAdd(AuditEntry{
 		TS:     time.Now().UnixMilli(),
 		Time:   time.Now().Format("2006-01-02 15:04:05"),

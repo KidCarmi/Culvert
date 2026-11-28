@@ -46,6 +46,14 @@ const (
 	eligSharedSecret = "ha-elig-token" // #nosec G101 -- synthetic test fixture; never leaves this test
 )
 
+// eligDataPlane is the identity the gate sees for the test's data plane. Each
+// simulated data plane is a different node: the helpers that poll at a version
+// name the node after it (the gate keeps what it recorded per NODE).
+var eligDataPlane atomic.Value
+
+// eligDataPlaneAt makes the next poll come from the node "at version k".
+func eligDataPlaneAt(k int64) { eligDataPlane.Store(fmt.Sprintf("ip:dp-at-v%d", k)) }
+
 // eligLeader is the leader as the standby sees it over the wire.
 type eligLeader struct {
 	mu    sync.Mutex
@@ -102,7 +110,8 @@ func isolateEligGlobals(t *testing.T) {
 	// The bufconn data plane has no client certificate; give it the identity
 	// an enrolled node would have (the gate takes evidence only from one).
 	prevIdentity, prevApplied := gateCallerIdentity, appliedLeaderConfigVersion.Load()
-	gateCallerIdentity = func(context.Context) (string, bool) { return "ip:test-data-plane", true }
+	eligDataPlane.Store("ip:test-data-plane")
+	gateCallerIdentity = func(context.Context) (string, bool) { return eligDataPlane.Load().(string), true }
 	appliedLeaderConfigVersion.Store(0)
 	appliedLineageWritten.Store(nil)
 	prevAsync := haResumeAsync

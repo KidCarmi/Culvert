@@ -70,6 +70,7 @@ func promotedPairWith(t *testing.T, beforeOutage func(*eligPair)) *eligPair {
 // dpGetConfig is a data plane holding version k polling GetConfig.
 func dpGetConfig(t *testing.T, k int64) (unchanged bool, snap ConfigSnapshot, err error) {
 	t.Helper()
+	eligDataPlaneAt(k)
 	conn := startBufconnCP(t)(t, clusterClientCallOptions()...)
 	req, _ := json.Marshal(getConfigRequest{KnownVersion: k})
 	if k < 0 {
@@ -95,6 +96,7 @@ func dpGetConfig(t *testing.T, k int64) (unchanged bool, snap ConfigSnapshot, er
 
 func dpGetConfigDelta(t *testing.T, k int64) getConfigDeltaReply {
 	t.Helper()
+	eligDataPlaneAt(k)
 	conn := startBufconnCP(t)(t, clusterClientCallOptions()...)
 	req, _ := json.Marshal(getConfigDeltaRequest{KnownVersion: k})
 	var raw json.RawMessage

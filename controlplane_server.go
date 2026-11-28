@@ -357,7 +357,12 @@ func (s *controlPlaneServer) PushMetrics(ctx context.Context, raw json.RawMessag
 	nodeMetricsMu.Unlock()
 	// ADR-0064 part D: the heartbeat is the authenticated, per-node statement
 	// of the version a data plane runs — the publication gate's best evidence.
-	publishGateDecide(report.NodeID, "heartbeat", report.ConfigVersion, report.Epoch, report.SyncedFP, true)
+	// The reporter must be IDENTIFIED as that node, by the same TLS-first rule
+	// as a config request: verifyNode above also passes a certificate-less
+	// caller when --cluster-insecure is set.
+	if node, ok := heartbeatGateIdentity(ctx, report.NodeID); ok {
+		publishGateDecide(node, "heartbeat", report.ConfigVersion, report.Epoch, report.SyncedFP, true)
+	}
 
 	// Update heartbeat. M5 PR-B: carry the DP's reported build version so the
 	// cluster node list shows which culvert version each node is actually on.
@@ -1646,4 +1651,20 @@ var gateCallerIdentity = func(ctx context.Context) (node string, authenticated b
 		}
 	}
 	return "", false
+}
+
+// heartbeatGateIdentity names the sender of a heartbeat for the publication
+// gate. On a TLS connection the enrolled certificate must be that of the node
+// the report claims to be. Only on a connection with no TLS at all (a
+// genuinely insecure listener) is the peer address used instead — the same
+// label that node's config requests carry.
+func heartbeatGateIdentity(ctx context.Context, claimedNodeID string) (node string, ok bool) {
+	id, authenticated := gateCallerIdentity(ctx)
+	if !authenticated {
+		return "", false
+	}
+	if strings.HasPrefix(id, "ip:") {
+		return id, true
+	}
+	return id, id == claimedNodeID
 }

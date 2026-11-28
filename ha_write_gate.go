@@ -41,8 +41,14 @@ func haWriteGated(r *http.Request) bool {
 	if strings.HasPrefix(r.URL.Path, "/api/cluster/ha") {
 		return false // enable / promote / release: the recovery actions
 	}
+	if haGatedIdPProfilePath(r.URL.Path) {
+		// Decided by the HTTP method itself: the IdP router is registered for
+		// every method under one "mutating" entry, and its GETs (a profile, its
+		// groups) are reads that must stay available.
+		return haMutatingMethod(r.Method)
+	}
 	meta, ok := getC2Index().Lookup(r.URL.Path)
-	if !ok || (!haGatedWriteDomains[meta.Domain] && !haGatedIdPProfilePath(r.URL.Path)) {
+	if !ok || !haGatedWriteDomains[meta.Domain] {
 		return false
 	}
 	pol, ok := meta.PolicyForMethod(r.Method)
@@ -122,4 +128,13 @@ func haGatedIdPProfilePath(path string) bool {
 		return false
 	}
 	return strings.HasPrefix(path, "/api/idp/")
+}
+
+// haMutatingMethod reports whether an HTTP method changes state.
+func haMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	}
+	return false
 }
