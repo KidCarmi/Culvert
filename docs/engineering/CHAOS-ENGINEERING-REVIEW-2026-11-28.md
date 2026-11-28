@@ -268,18 +268,32 @@ Revision verified: this branch. Toolchain `go1.27.4` (`go.mod` `toolchain`).
 
 | Check | Command | Result |
 |---|---|---|
-| The six new gates | `go test -count=1 -v -run 'TestChaos131' .` | 6/6 PASS |
-| Red differential | as above, on the unfixed tree | 3 reproductions FAIL, 2 controls PASS |
+| The six new gates | `go test -count=1 -v -run 'TestChaos131' .` | **6/6 PASS** |
+| Red differential | the same gates on the unfixed tree | 3 reproductions FAIL, 2 controls PASS; the 131b gate does not compile against a void `RegisterNode` |
+| Race + determinism | `go test -race -shuffle=on -count=2 -run 'TestChaos131\|TestEnroll\|TestRegisterNode\|Reenroll' .` | PASS |
 | Affected domains | `go test -count=1 -run 'Enroll\|Cluster\|RenewCert\|Reenroll\|Revok\|Node\|CA\|Chaos' .` | PASS (211s) |
+| **Whole root package** | `go test -count=1 .` | **PASS (467s)** |
 | Build | `go build ./...` | OK |
+| Release build | `CGO_ENABLED=0 go build -ldflags="-s -w"` | OK |
+| Cross-build | `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build` | OK |
 | Vet | `go vet ./...` | clean |
+| Tidy drift | `go mod tidy -diff` | clean |
+| Lint, diff-scoped (the gate's own command) | `golangci-lint run --timeout=10m --new-from-rev origin/main`, v2.15.0 built with `go1.27.4` | **0 issues** |
+| Lint, full tree vs base | same binary, `origin/main` in a worktree | base **175**, head **175**, per-linter counts **identical** |
 | Contract impact | `go run ./cmd/contractcheck impact -base origin/main` | no contract `code` paths touched |
-| Guidance checker | `python3 docs/agent-context/check.py` | PASS |
+| Guidance checker | `python3 docs/agent-context/check.py` | PASS (exit 0) |
 
-Full results, including the whole-module run and the lint pair, are in the PR
-description for the exact SHA.
+**The full-tree pass earned its place.** Both edited functions were changed
+INSIDE their bodies, so their declaration lines are untouched and
+`--new-from-rev` is structurally unable to see a `cyclop`, `funlen` or
+`gocognit` regression in either — the exact case `conventions.md` describes.
+The pair confirms there is none: `cyclop` 25, `funlen` 8, `gocognit` 24,
+`nestif` 8 on both sides, and every other linter identical.
 
-**Not claimed:** no hosted Fast/Deep PR Gate verdict for this SHA. A passing
+**Not run / not claimed:** the sharded race path over the whole module,
+coverage floors, the `benchgate` lane (this change adds no wall-clock gate),
+the frontend tree and the `cmd/culvert-maint` module — none owns a contract
+this change touches. No hosted Fast/Deep PR Gate verdict for this SHA. A passing
 local selection is not aggregate CI approval. These paths have not been
 exercised against a real disk-full control plane — the injection is faithful to
 the *state* (the file keeps the bytes that last landed) but it is an injection.
