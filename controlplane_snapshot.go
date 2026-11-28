@@ -2323,16 +2323,15 @@ func (s *ConfigStore) markedCommitVersion() int64 {
 }
 
 // raiseVersionAtLeast lifts the version counter to v (never lowers it), so the
-// next commit is above v, and returns the counter as it was. The floor is
-// persisted by that commit.
-func (s *ConfigStore) raiseVersionAtLeast(v int64) (prev int64) {
+// next commit is above v. The floor is persisted by that commit. A raise that
+// SKIPS versions another lineage may have used goes through
+// raiseVersionReserving instead, which hands out the previous counter.
+func (s *ConfigStore) raiseVersionAtLeast(v int64) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	prev = s.version
 	if v > s.version {
 		s.version = v
 	}
-	return prev
+	s.mu.Unlock()
 }
 
 // raiseVersionReserving lifts the counter to target ATOMICALLY with a

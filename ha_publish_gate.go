@@ -841,13 +841,13 @@ func releasePublishHold(actor string) (cleared []publishGateEvidence, st publish
 		// The operator has accepted this node's state in place of the bounds
 		// that were lost: the SYNTHETIC "everything is unaccounted" gap goes.
 		// Real gaps — this promotion's own, inherited ones — stay.
-		real := make([]publishGateGap, 0, len(g.Gaps))
+		kept := make([]publishGateGap, 0, len(g.Gaps))
 		for i := range g.Gaps {
 			if !g.Gaps[i].Synthetic {
-				real = append(real, g.Gaps[i])
+				kept = append(kept, g.Gaps[i])
 			}
 		}
-		g.Gaps, g.Unreadable = real, false
+		g.Gaps, g.Unreadable = kept, false
 	}
 	g.Phase, g.AdoptingVersion, g.ReconcileNote = "", 0, ""
 	if len(g.Evidence) == 0 {
