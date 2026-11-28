@@ -405,6 +405,53 @@ func evidenceExplainedBy(ev *publishGateEvidence, gap publishGateGap, rec *haPre
 	return ev.SyncedFP == "" || ev.Version != rec.Version || ev.SyncedFP == recFP
 }
 
+// resolveAdoptionLocked settles the gate after an adopted snapshot has been
+// published. Evidence is resolved against the LIVE list: a report that arrived
+// while the snapshot was being applied, and that the snapshot does not
+// explain, stays recorded and keeps the hold. Only what the adopted lineage
+// PROVES it contains is accounted for: the evidence's own gap, up to the
+// adopted version — and never past a report it does not explain. Every other
+// gap, and the rest of this one, stays open. Caller holds publishGate.mu.
+func resolveAdoptionLocked(gap int, rec *haPreservedSnapshot, recFP string, curBefore, published int64) (explained []publishGateEvidence) {
+	g := &publishGate.st
+	var adoptedGap publishGateGap
+	inRange := gap >= 0 && gap < len(g.Gaps)
+	if inRange {
+		adoptedGap = g.Gaps[gap]
+	}
+	var left []publishGateEvidence
+	blocked := false
+	for i := range g.Evidence {
+		if evidenceExplainedBy(&g.Evidence[i], adoptedGap, rec, recFP) {
+			explained = append(explained, g.Evidence[i])
+			continue
+		}
+		left = append(left, g.Evidence[i])
+		blocked = blocked || (g.Evidence[i].Version > adoptedGap.Above && g.Evidence[i].Version <= rec.Version)
+	}
+	if !blocked && inRange && rec.Version > adoptedGap.Above && rec.Version < adoptedGap.Below {
+		g.Gaps[gap].Above = rec.Version
+	}
+	// The explained reports are covered explicitly, so they are served even
+	// where the bound could not move; and the versions the publish jumped over
+	// were never issued here.
+	g.Released = append(withoutNodes(g.Released, explained), explained...)
+	if published > curBefore+1 {
+		g.ForeignRanges = append(g.ForeignRanges, publishGateGap{Above: curBefore, Below: published, Term: g.Term})
+	}
+	g.Evidence = left
+	g.Phase, g.AdoptingVersion, g.ReconcileNote = "", 0, ""
+	g.Reconciled = rec.Version
+	g.ContentFP = contentFingerprint(globalConfigStore.Get())
+	if len(left) == 0 {
+		g.Held, g.HoldReason, g.HeldSince = false, "", ""
+		publishGate.alerted = false
+	} else {
+		g.HoldReason = publishHoldReasonLocked()
+	}
+	return explained
+}
+
 // adoptPreservedSnapshot applies, publishes and releases. Each step is safe to
 // repeat; the journal phase makes a crash resume here. Caller holds
 // publishResolveMu.
@@ -429,51 +476,8 @@ func adoptPreservedSnapshot(before publishGateState, rec *haPreservedSnapshot) b
 	recFP := blocklistSyncedFingerprint(rec.Snapshot.BlockedHosts)
 
 	publishGate.mu.Lock()
-	g := &publishGate.st
-	// Evidence is resolved against the LIVE list: a report that arrived while
-	// the snapshot was being applied, and that the snapshot does not explain,
-	// stays recorded and keeps the hold. Only what the adopted lineage PROVES
-	// it contains is accounted for: the evidence's own gap, up to the adopted
-	// version. Every other gap — and the rest of this one — stays open.
-	var adoptedGap publishGateGap
-	if gap >= 0 && gap < len(g.Gaps) {
-		adoptedGap = g.Gaps[gap]
-	}
-	var explained, left []publishGateEvidence
-	for i := range g.Evidence {
-		if evidenceExplainedBy(&g.Evidence[i], adoptedGap, rec, recFP) {
-			explained = append(explained, g.Evidence[i])
-		} else {
-			left = append(left, g.Evidence[i])
-		}
-	}
-	// The bound never moves past an unexplained report: a node still listed
-	// at or below the adopted version keeps that version unaccounted for.
-	blocked := false
-	for i := range left {
-		blocked = blocked || (left[i].Version > adoptedGap.Above && left[i].Version <= rec.Version)
-	}
-	if !blocked && gap >= 0 && gap < len(g.Gaps) && rec.Version > g.Gaps[gap].Above && rec.Version < g.Gaps[gap].Below {
-		g.Gaps[gap].Above = rec.Version
-	}
-	// The explained reports are covered explicitly, so they are served even
-	// where the bound could not move; and the versions the publish jumped over
-	// were never issued here.
-	g.Released = append(withoutNodes(g.Released, explained), explained...)
-	if published > curBefore+1 {
-		g.ForeignRanges = append(g.ForeignRanges, publishGateGap{Above: curBefore, Below: published, Term: g.Term})
-	}
-	g.Evidence = left
-	g.Phase, g.AdoptingVersion, g.ReconcileNote = "", 0, ""
-	g.Reconciled = rec.Version
-	g.ContentFP = contentFingerprint(globalConfigStore.Get())
-	if len(left) == 0 {
-		g.Held, g.HoldReason, g.HeldSince = false, "", ""
-		publishGate.alerted = false
-	} else {
-		g.HoldReason = publishHoldReasonLocked()
-	}
-	released := !g.Held
+	explained := resolveAdoptionLocked(gap, rec, recFP, curBefore, published)
+	released := !publishGate.st.Held
 	savePublishGateLocked()
 	publishGate.mu.Unlock()
 

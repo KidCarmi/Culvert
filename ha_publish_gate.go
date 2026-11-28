@@ -946,17 +946,7 @@ func apiClusterHAPublishRelease(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "release refused: this node does not hold HA leadership", http.StatusConflict)
 		return
 	}
-	// Only a hold that automatic reconciliation could still end is protected
-	// from an unforced release. An unreadable gate can never be reconciled
-	// automatically, and other-lineage nodes are not a hold at all.
-	if !req.Force && before.Held && !before.Unreadable && haPreviousLeaderReachable() {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusConflict)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"error": "the previous leader is reachable, so its newer configuration can still be adopted automatically; " +
-				"releasing now discards it. Repeat with {\"force\": true} to release anyway.",
-			"code": "ha_reconciliation_possible", "ahead_nodes": before.Evidence,
-		})
+	if refuseReleaseWhileReconcilable(w, req.Force, &before) {
 		return
 	}
 	// cleared is what the release ACTUALLY resolved, captured under its lock —
@@ -984,6 +974,24 @@ func apiClusterHAPublishRelease(w http.ResponseWriter, r *http.Request) {
 		Detail: fmt.Sprintf("operator released the publication hold (force=%v): this node's configuration was published as "+
 			"authoritative at v%d; nodes rolled back: %s", req.Force, globalConfigStore.Version(), auditCutString(string(diff), 1500)),
 	})
+}
+
+// refuseReleaseWhileReconcilable answers 409 when an unforced release would
+// discard state that automatic reconciliation could still adopt. Only a hold
+// is protected: an unreadable gate can never be reconciled automatically, and
+// other-lineage nodes are not a hold at all.
+func refuseReleaseWhileReconcilable(w http.ResponseWriter, force bool, before *publishGateState) bool {
+	if force || !before.Held || before.Unreadable || !haPreviousLeaderReachable() {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusConflict)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error": "the previous leader is reachable, so its newer configuration can still be adopted automatically; " +
+			"releasing now discards it. Repeat with {\"force\": true} to release anyway.",
+		"code": "ha_reconciliation_possible", "ahead_nodes": before.Evidence,
+	})
+	return true
 }
 
 // auditCutString bounds a detail fragment.
