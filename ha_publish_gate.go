@@ -42,6 +42,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -70,6 +71,10 @@ type publishGateEvidence struct {
 	SyncedFP string `json:"synced_fp,omitempty"` // its blocklist fingerprint (heartbeat)
 	Source   string `json:"source"`              // "heartbeat" | "get_config" | "get_config_delta" | "previous_leader"
 	SeenAt   string `json:"seen_at"`             // RFC3339, last report
+	// Implausible marks an other-lineage report so far above this node's
+	// versions that no reservation is made for it (maxForeignReservationSpan):
+	// the node is kept on its configuration, the counter does not move.
+	Implausible bool `json:"implausible,omitempty"`
 }
 
 // publishGateState is the persisted gate. Guarded by publishGate.mu.
@@ -119,6 +124,11 @@ type publishGateState struct {
 	// version in them was ever issued here, so a report from one is another
 	// lineage, exactly like a report above the current version.
 	ForeignRanges []publishGateGap `json:"foreign_ranges,omitempty"`
+	// ForeignRaised is how far data-plane reports have moved this node's
+	// version counter since the gate was armed. It is the budget that
+	// maxForeignReservationSpan bounds: reports can never move the counter
+	// further than that in total, whatever they claim and however often.
+	ForeignRaised int64 `json:"foreign_raised,omitempty"`
 }
 
 // publishGateGap is one unaccounted version range, bounds exclusive.
@@ -407,9 +417,7 @@ func decideVersionLocked(ev publishGateEvidence) publishGateVerdict {
 	case updateRecordedLocked(st.Evidence, ev):
 		return gateKeepCurrent
 	case updateRecordedLocked(st.Foreign, ev):
-		if !inRanges(st.ForeignRanges, ev.Version) && ev.Version > globalConfigStore.Version() {
-			reserveVersionsLocked(ev.Version + haPromotionVersionJump) // the lineage moved beyond what was reserved
-		}
+		reserveForRecordedForeignLocked(ev.Node) // the lineage may have moved beyond what was reserved
 		return gateKeepCurrent
 	case st.inGap(ev.Version):
 		recordGateEvidenceLocked(ev)
@@ -419,6 +427,23 @@ func decideVersionLocked(ev publishGateEvidence) publishGateVerdict {
 		return gateKeepCurrent
 	}
 	return gateServe
+}
+
+// reserveForRecordedForeignLocked re-evaluates the reservation for a recorded
+// other-lineage node whose report is above the counter and outside every
+// reserved range (it moved on, or an earlier reservation could not be saved).
+func reserveForRecordedForeignLocked(node string) {
+	st := &publishGate.st
+	for i := range st.Foreign {
+		ev := &st.Foreign[i]
+		if ev.Node != node || inRanges(st.ForeignRanges, ev.Version) || ev.Version <= globalConfigStore.Version() {
+			continue
+		}
+		was := ev.Implausible
+		if reserveForForeignLocked(ev) != was {
+			savePublishGateLocked()
+		}
+	}
 }
 
 func inRanges(ranges []publishGateGap, k int64) bool {
@@ -519,13 +544,72 @@ func recordForeignEvidenceLocked(ev publishGateEvidence) {
 	// This node must never issue a version number another lineage has used.
 	// Reserve that lineage's numbers — up to a jump above the reported one —
 	// and move the counter past them, so ordinary commits never walk through
-	// them. The reservation is on disk before the counter moves.
-	reserveVersionsLocked(ev.Version + haPromotionVersionJump)
+	// them. The reservation is on disk before the counter moves. A report
+	// beyond the plausibility budget reserves nothing and is paged as such.
+	implausible := reserveForForeignLocked(&st.Foreign[len(st.Foreign)-1])
 	savePublishGateLocked()
+	if implausible {
+		return
+	}
 	logger.Printf("HA: %q reports config version v%d, ABOVE anything this control plane has issued (v%d): it is on another "+
 		"lineage. It keeps its configuration; publication is NOT held for it.", sanitizeLog(ev.Node), ev.Version, cur)
 	publishGate.pendingPage = fmt.Sprintf("a data plane (%s) reports configuration version v%d, above anything this control plane "+
 		"has issued; it keeps its configuration and is not served until that is resolved", ev.Node, ev.Version)
+}
+
+// maxForeignReservationSpan bounds how far data-plane reports can move this
+// node's version counter, in total, per armed gate. A version is a number a
+// data plane states about itself: unbounded, one compromised enrolled node
+// reporting a version near MaxInt64 would push the counter to the top (or wrap
+// it) and the fleet, which accepts only versions above its own, would stop
+// taking configuration. Sixteen promotion jumps: a real other lineage is a
+// control plane seeded from the wall clock in seconds and moved by 2^20 per
+// promotion, so it sits within clock skew plus a few jumps of this one — 2^24
+// covers some 194 days of skew or sixteen promotions — while the whole budget
+// is under a hundredth of the wall-clock seed and 2^-39 of the version space.
+const maxForeignReservationSpan = 16 * haPromotionVersionJump
+
+// versionPlus is a + b for version arithmetic, REFUSING instead of wrapping:
+// ok is false for a negative operand or a sum that leaves no room for the
+// exclusive upper bound of a range (sum+1).
+func versionPlus(a, b int64) (sum int64, ok bool) {
+	if a < 0 || b < 0 || a > math.MaxInt64-1-b {
+		return 0, false
+	}
+	return a + b, true
+}
+
+// reserveForForeignLocked reserves the numbers of the lineage ev reports and
+// moves the counter above them — if that stays inside the budget. Beyond it
+// (or beyond what int64 arithmetic can express) nothing moves: the entry is
+// marked implausible and paged, and the node alone is kept on its
+// configuration. The budget is cumulative and per gate, so neither one huge
+// report nor many increasing ones can walk the counter. Reports whether the
+// entry is implausible. Caller holds publishGate.mu and saves.
+func reserveForForeignLocked(ev *publishGateEvidence) (implausible bool) {
+	st := &publishGate.st
+	cur := globalConfigStore.Version()
+	target, ok := versionPlus(ev.Version, haPromotionVersionJump)
+	if ok && target <= cur {
+		ev.Implausible = false
+		return false // nothing to skip
+	}
+	if !ok || target-cur > maxForeignReservationSpan-st.ForeignRaised {
+		if !ev.Implausible {
+			ev.Implausible = true
+			logger.Printf("HA: %q reports config version v%d, implausibly far above this control plane's v%d — no version "+
+				"is reserved for it and the version counter does not move. It keeps its configuration.",
+				sanitizeLog(ev.Node), ev.Version, cur)
+			publishGate.pendingPage = fmt.Sprintf("a data plane (%s) reports configuration version v%d, implausibly far above "+
+				"this control plane's v%d; it keeps its configuration and needs re-enrolment or a wipe", ev.Node, ev.Version, cur)
+		}
+		return true
+	}
+	if reserveVersionsLocked(target) {
+		st.ForeignRaised += target - cur
+		ev.Implausible = false
+	}
+	return false
 }
 
 // reserveVersionsLocked moves the version counter to at least target and
@@ -534,6 +618,9 @@ func recordForeignEvidenceLocked(ev publishGateEvidence) {
 // false when the reservation could not be persisted (the counter then did not
 // move). Caller holds publishGate.mu.
 func reserveVersionsLocked(target int64) bool {
+	if target < 0 || target >= math.MaxInt64-1 {
+		return false // target+1, the range's exclusive bound, must not wrap
+	}
 	refused := false
 	globalConfigStore.raiseVersionReserving(target, func(prev int64) bool {
 		st := &publishGate.st
@@ -809,9 +896,13 @@ func releasePublishHold(actor string) (cleared []publishGateEvidence, st publish
 	// covered and stays.
 	cleared = append(append([]publishGateEvidence(nil), g.Evidence...), g.Foreign...)
 	unreadable := g.Unreadable
+	// An implausible report bounds nothing: the release resolves the entry,
+	// but never numbers its publish after a version no reservation was made for.
 	maxV := int64(0)
 	for i := range cleared {
-		maxV = max(maxV, cleared[i].Version)
+		if !cleared[i].Implausible {
+			maxV = max(maxV, cleared[i].Version)
+		}
 	}
 	// A data plane ignores a snapshot whose version is not above its own, so
 	// the release publishes ABOVE every covered version — and one more: the
@@ -819,7 +910,8 @@ func releasePublishHold(actor string) (cleared []publishGateEvidence, st publish
 	// maxV must not be offered a delta computed from THIS node's previous
 	// content. The range the counter skips is reserved, durably, before it
 	// moves, bounded by the counter's own previous value.
-	reserved := reserveVersionsLocked(maxV + 1)
+	target, sane := versionPlus(maxV, 1)
+	reserved := sane && reserveVersionsLocked(target)
 	publishGate.mu.Unlock()
 	if !reserved {
 		return nil, publishGateSnapshot(), fmt.Errorf("the version range this release skips could not be recorded durably; nothing was published")
@@ -937,9 +1029,14 @@ func (h *HAState) beginPublishGateArming() *publishGateArming {
 	prev := globalConfigStore.Version()
 	floor := max(w, prev, replicatedLeaderConfigVersion.Load())
 	floor = inheritedVersionFloor(takeInheritedPublishGate(), floor)
-	globalConfigStore.raiseVersionAtLeast(floor + haPromotionVersionJump)
+	raised, ok := versionPlus(floor, haPromotionVersionJump)
+	if !ok {
+		raised = floor // no room for the jump: never wrap
+		logger.Printf("HA: the version counter (v%d) leaves no room for the promotion jump", floor)
+	}
+	globalConfigStore.raiseVersionAtLeast(raised)
 	globalConfigStore.markNextCommit()
-	return &publishGateArming{active: true, watermark: w, prev: prev, raised: floor + haPromotionVersionJump}
+	return &publishGateArming{active: true, watermark: w, prev: prev, raised: raised}
 }
 
 // inheritedVersionFloor raises floor above everything an inherited gate knows
@@ -949,13 +1046,22 @@ func inheritedVersionFloor(in *publishGateState, floor int64) int64 {
 	if in == nil {
 		return floor
 	}
+	// An implausible report, or any value that leaves no room for the
+	// promotion jump, bounds nothing: it must not carry the counter to the top.
+	raise := func(v int64) {
+		if _, ok := versionPlus(v, haPromotionVersionJump); ok {
+			floor = max(floor, v)
+		}
+	}
 	for _, evs := range [][]publishGateEvidence{in.Evidence, in.Foreign, in.Released} {
 		for i := range evs {
-			floor = max(floor, evs[i].Version)
+			if !evs[i].Implausible {
+				raise(evs[i].Version)
+			}
 		}
 	}
 	for i := range in.ForeignRanges {
-		floor = max(floor, in.ForeignRanges[i].Below-1)
+		raise(in.ForeignRanges[i].Below - 1)
 	}
 	return floor
 }
@@ -1065,6 +1171,7 @@ func apiClusterHAPublishRelease(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, map[string]any{
 		"ok": true, "released": released, "held": after.Held,
 		"rolled_back_nodes": cleared, "published_version": globalConfigStore.Version(),
+		"implausible_nodes": implausibleNodes(cleared),
 	})
 	if !released {
 		return
@@ -1077,8 +1184,31 @@ func apiClusterHAPublishRelease(w http.ResponseWriter, r *http.Request) {
 		Action: "cluster.ha-publish-release",
 		Object: "self",
 		Detail: fmt.Sprintf("operator released the publication hold (force=%v): this node's configuration was published as "+
-			"authoritative at v%d; nodes rolled back: %s", req.Force, globalConfigStore.Version(), auditCutString(string(diff), 1500)),
+			"authoritative at v%d; nodes rolled back: %s%s", req.Force, globalConfigStore.Version(),
+			auditCutString(string(diff), 1500), implausibleNote(cleared)),
 	})
+}
+
+// implausibleNodes lists the released nodes whose reported version was beyond
+// the reservation budget. The publish is NOT numbered after them, so they
+// will not accept it: they need re-enrolment or a wipe.
+func implausibleNodes(cleared []publishGateEvidence) []string {
+	nodes := []string{}
+	for i := range cleared {
+		if cleared[i].Implausible {
+			nodes = append(nodes, cleared[i].Node)
+		}
+	}
+	return nodes
+}
+
+func implausibleNote(cleared []publishGateEvidence) string {
+	nodes := implausibleNodes(cleared)
+	if len(nodes) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; %d node(s) reported an implausible version and were resolved without being published above — "+
+		"they need re-enrolment or a wipe: %s", len(nodes), auditCutString(strings.Join(nodes, ", "), 400))
 }
 
 // refuseReleaseWhileReconcilable answers 409 when an unforced release would

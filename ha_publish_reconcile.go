@@ -464,7 +464,8 @@ func adoptPreservedSnapshot(before publishGateState, rec *haPreservedSnapshot) b
 	// so the commit's delta base is a version no node holds (releasePublishHold).
 	// The range the counter skips is reserved durably before it moves.
 	publishGate.mu.Lock()
-	reserved := reserveVersionsLocked(maxV + 1)
+	target, sane := versionPlus(maxV, 1)
+	reserved := sane && reserveVersionsLocked(target)
 	publishGate.mu.Unlock()
 	if !reserved {
 		notePublishReconcile("the version range the adoption skips could not be recorded durably")

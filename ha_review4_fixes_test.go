@@ -9,7 +9,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -438,6 +440,131 @@ func TestReview4_PromotionFloorClearsInheritedReservedRanges(t *testing.T) {
 	a := haTopologySource().beginPublishGateArming()
 	if a.raised < top {
 		t.Fatalf("the promotion's version floor (%d) is inside an inherited reserved range (below %d)", a.raised, top)
+	}
+	globalConfigStore.markedCommitVersion()
+	globalConfigStore.revertVersionRaise(a.prev, a.raised)
+}
+
+// Follow-up — a version a data plane reports must not move this node's
+// counter without bound: one compromised enrolled node reporting a version
+// near MaxInt64 would push the counter to the top (or wrap it), and the fleet
+// would stop taking configuration.
+func TestReview4_ImplausibleReportMovesNoCounter(t *testing.T) {
+	promotedPair(t)
+	enrollGateNodes("dp-evil")
+	cur := globalConfigStore.Version()
+	huge := int64(math.MaxInt64 - 10)
+	v, page, _ := publishGateDecideLocked("dp-evil", "heartbeat", huge, 0, "", true)
+	if v != gateKeepCurrent {
+		t.Fatalf("the node must be kept on its configuration; verdict %v", v)
+	}
+	if got := globalConfigStore.Version(); got != cur {
+		t.Fatalf("a data plane's report of v%d moved the version counter from v%d to v%d", huge, cur, got)
+	}
+	st := publishGateSnapshot()
+	if len(st.Foreign) != 1 || st.Foreign[0].Node != "dp-evil" || !st.Foreign[0].Implausible || st.Held || len(st.ForeignRanges) != 0 {
+		t.Fatalf("the node must be recorded as implausible, with no hold and no reservation; got %+v", st)
+	}
+	if !strings.Contains(page, "dp-evil") || !strings.Contains(page, "implausibly") {
+		t.Fatalf("the implausible report must be paged with the node; got %q", page)
+	}
+	// Ordinary commits go on, at sane numbers, and consistent nodes are served.
+	if err := publishCurrentConfigSnapshot(); err != nil || globalConfigStore.Version() != cur+1 {
+		t.Fatalf("the next commit must be v%d; got v%d (err=%v)", cur+1, globalConfigStore.Version(), err)
+	}
+	if unchanged, _, err := dpGetConfig(t, cur); err != nil || unchanged {
+		t.Fatalf("a consistent node must still be served (unchanged=%v err=%v)", unchanged, err)
+	}
+}
+
+// Follow-up — the budget is cumulative: neither one node's repeated,
+// increasing reports nor many nodes can walk the counter past it.
+func TestReview4_RepeatedReportsCannotWalkTheCounter(t *testing.T) {
+	promotedPair(t)
+	enrollGateNodes("dp-walk", "dp-walk-2")
+	start := globalConfigStore.Version()
+	for i := 0; i < 200; i++ {
+		node := "dp-walk"
+		if i%2 == 1 {
+			node = "dp-walk-2"
+		}
+		k := globalConfigStore.Version() + haPromotionVersionJump/2 // always a little above the counter
+		if v := publishGateDecide(node, "heartbeat", k, 0, "", true); v != gateKeepCurrent {
+			t.Fatalf("report %d: verdict %v", i, v)
+		}
+	}
+	if moved := globalConfigStore.Version() - start; moved <= 0 || moved > maxForeignReservationSpan {
+		t.Fatalf("data-plane reports moved the counter by %d (budget %d)", moved, maxForeignReservationSpan)
+	}
+	if st := publishGateSnapshot(); st.ForeignRaised > maxForeignReservationSpan || !st.Foreign[0].Implausible {
+		t.Fatalf("the budget must be spent and the nodes marked implausible; got raised=%d %+v", st.ForeignRaised, st.Foreign)
+	}
+}
+
+// Follow-up — a release is never stuck on an implausible entry: it resolves
+// it, audited, and publishes at a sane version.
+func TestReview4_ReleaseWithAnImplausibleEntryPublishesAtASaneVersion(t *testing.T) {
+	promotedPair(t)
+	enrollGateNodes("dp-evil", "dp-far")
+	cur := globalConfigStore.Version()
+	publishGateDecide("dp-far", "heartbeat", cur+500, 0, "", true)
+	publishGateDecide("dp-evil", "heartbeat", math.MaxInt64-10, 0, "", true)
+	before := globalConfigStore.Version()
+	code, resp := postPublishRelease(t, `{}`)
+	if code != http.StatusOK || resp["released"] != true {
+		t.Fatalf("release = %d %v", code, resp)
+	}
+	if got := globalConfigStore.Version(); got != before+1 {
+		t.Fatalf("the release published v%d, want v%d (the counter was v%d)", got, before+1, before)
+	}
+	if nodes, _ := resp["implausible_nodes"].([]any); len(nodes) != 1 || nodes[0] != "dp-evil" {
+		t.Fatalf("the response must name the implausible node; got %v", resp["implausible_nodes"])
+	}
+	st := publishGateSnapshot()
+	if len(st.Foreign) != 0 || len(st.Released) != 2 {
+		t.Fatalf("both entries must be resolved; got foreign=%+v released=%+v", st.Foreign, st.Released)
+	}
+	if d := findAuditEntry(t, "cluster.ha-publish-release", "self").Detail; !strings.Contains(d, "dp-evil") ||
+		!strings.Contains(d, "re-enrolment or a wipe") {
+		t.Fatalf("the audit entry must record the implausible node and its remedy; got %q", d)
+	}
+}
+
+// Follow-up — version arithmetic refuses instead of wrapping, for the jump
+// and the reservation alike.
+func TestReview4_VersionArithmeticNeverWraps(t *testing.T) {
+	for _, c := range []struct {
+		a, b int64
+		ok   bool
+	}{
+		{10, 5, true}, {math.MaxInt64 - 10, haPromotionVersionJump, false}, {math.MaxInt64 - 2, 1, true},
+		{math.MaxInt64 - 1, 1, false}, {math.MaxInt64, 0, false}, {-1, 1, false}, {1, -1, false},
+	} {
+		if sum, ok := versionPlus(c.a, c.b); ok != c.ok || (ok && sum != c.a+c.b) || (!ok && sum != 0) {
+			t.Errorf("versionPlus(%d, %d) = %d, %v; want ok=%v", c.a, c.b, sum, ok, c.ok)
+		}
+	}
+	promotedPair(t)
+	cur := globalConfigStore.Version()
+	publishGate.mu.Lock()
+	for _, target := range []int64{math.MaxInt64, math.MaxInt64 - 1, -5} {
+		if reserveVersionsLocked(target) {
+			t.Errorf("a reservation up to v%d was accepted", target)
+		}
+	}
+	publishGate.mu.Unlock()
+	if got := globalConfigStore.Version(); got != cur {
+		t.Fatalf("the counter moved from v%d to v%d", cur, got)
+	}
+	// The promotion floor: inherited values near the top bound nothing, and
+	// the jump itself never wraps.
+	resetPublishGateForTest()
+	setInheritedPublishGate(&publishGateState{Armed: true,
+		Foreign:       []publishGateEvidence{{Node: "dp-evil", Version: math.MaxInt64 - 10, Implausible: true}, {Node: "ip:x", Version: math.MaxInt64 - 3}},
+		ForeignRanges: []publishGateGap{{Above: 10, Below: math.MaxInt64 - 5}}})
+	a := haTopologySource().beginPublishGateArming()
+	if a.raised <= 0 || a.raised > cur+2*haPromotionVersionJump {
+		t.Fatalf("the promotion's version floor is v%d (the counter was v%d)", a.raised, cur)
 	}
 	globalConfigStore.markedCommitVersion()
 	globalConfigStore.revertVersionRaise(a.prev, a.raised)
