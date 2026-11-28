@@ -249,6 +249,15 @@ left on its configuration and publication is **held**:
   `ha_reconciliation_possible`; bring that leader back as the leader instead,
   or repeat with `{"force": true}`.
 
+The release resolves exactly the nodes it lists in `rolled_back_nodes`.
+Nothing else changes: a node that later reports a version from the range this
+node never replicated holds publication again.
+
+**Upgrading:** let an upgraded standby complete one sync (`last_sync_ok`)
+before you take the leader down. A standby promoted before its first sync
+after the upgrade has no record of what it replicated and holds every data
+plane that reports a version, until you release.
+
 A failover in which no data plane is ahead is not held. A data plane that
 reports a version above everything this node has issued (another lineage) is
 left on its configuration and listed under `publish_gate.other_lineage_nodes`;

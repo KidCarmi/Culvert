@@ -321,3 +321,49 @@ automatically: operator release. An older standby ignores `publish_gate` and doe
 - **Small.** A hold released because its evidence is gone is audited. An unreadable gate is released
   without a force flag (nothing can be adopted automatically). The in-memory `standby_synced` follows the
   persisted value across a promotion and a demotion.
+
+## Review round 3 (2026-11-28): the rule the gate decides by
+
+**A recorded, unresolved report decides first.** The gate keeps what each node reported. A node with a
+recorded report keeps its configuration — before the gaps are consulted and before "above the current
+version" — because those ranges move with every release, adoption and commit, and a node that was
+recorded as holding state this node lacks does not stop holding it because a counter moved. A report is
+resolved only by:
+
+- an operator's release that covers it (that node, at that version, is then listed as released and
+  served);
+- an adoption that explains it;
+- pruning (the node is no longer enrolled, or is revoked);
+- the node itself stating that it holds nothing (`known_version: 0`).
+
+A node that reports a different version is updated in place and stays recorded, in a gap or on another
+lineage alike.
+
+**A release covers exactly the recorded reports.** `POST /api/cluster/ha/publish-release` resolves the
+reports recorded when it runs — captured under its lock, returned in the response and written to the audit
+entry — and nothing else. The gaps, the watermark and the first own version do not change (only an
+unreadable gate's synthetic gap is dropped). A node that reports a gap version afterwards holds
+publication again. A release whose only evidence is another lineage therefore changes nothing about the
+previous leader's lineage.
+
+**Versions this node jumps over are another lineage.** A release or an adoption publishes above every
+reported version; the range it skips was never issued here and is recorded, so a later report from it is
+treated like one above the current version (kept, paged, listed, no hold).
+
+**An adoption never moves a bound past a report it does not explain.** A report that arrives while a
+snapshot is being adopted, at or below the adopted version and not explained by it, keeps the gap bound
+where it was and keeps the hold. The reports the adoption does explain are covered explicitly.
+
+**Also.** IdP profile paths are gated by HTTP method (POST, PUT, PATCH, DELETE), so IdP reads stay
+available during a hold. Heartbeat evidence needs the node's own TLS identity. The reconciliation fetch
+runs without the mutex the release takes. A promotion's version floor includes inherited other-lineage
+versions.
+
+### Upgrade note
+
+A standby that is upgraded to this version and restarts has no lineage record until its first successful
+sync after the restart. If the leader is lost in that window and the standby is promoted (manually: it is
+not eligible for automatic promotion before a sync), its gate opens from version 0 and every data plane
+that reports a version is held. That is deliberate — an unbacked watermark is not trusted — and it is the
+same fail-closed outcome as a standby that never synced. Let an upgraded standby complete one sync
+(`last_sync_ok` on `GET /api/cluster/ha`) before taking the leader down.
