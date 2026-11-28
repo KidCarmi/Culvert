@@ -210,8 +210,11 @@ The TTL is the **failover-latency ↔ tolerance trade**:
 
 A leader that restarts does not resume on its saved role. It resumes when its
 standby polls it (within one ~5 s sync interval of the standby seeing it
-again), or at once when no standby ever synced from it. If the standby
-promoted meanwhile, the restarted node joins it as standby by itself. Until
+again), or at once when no standby ever synced from it. If the peer
+answers as leader (whatever its term), the restarted node joins it as standby
+by itself. The poll that establishes authority is answered "starting" and the
+next one, about 5 seconds later, is served. `ha_config.json` keeps
+`standby_synced`; restoring an older copy of that file loses it. Until
 one of these happens `GET /api/cluster/ha` reports `authority: revalidating`
 with `authority_reason` and `authority_action`, `/healthz` is 503, cluster
 RPCs that need a leader and admin configuration changes are refused (503
@@ -246,7 +249,13 @@ left on its configuration and publication is **held**:
   `ha_reconciliation_possible`; bring that leader back as the leader instead,
   or repeat with `{"force": true}`.
 
-A failover in which no data plane is ahead is not held.
+A failover in which no data plane is ahead is not held. A data plane that
+reports a version above everything this node has issued (another lineage) is
+left on its configuration and listed under `publish_gate.other_lineage_nodes`;
+it does not hold publication. `publish_gate.durable: false` means the gate
+could not be written to disk and is being retried. `state_unreadable: true`
+means the gate file was lost or damaged on a promoted node: publication is
+held until you release it.
 
 ## Break-glass
 

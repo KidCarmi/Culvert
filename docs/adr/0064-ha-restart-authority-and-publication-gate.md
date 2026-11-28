@@ -220,3 +220,65 @@ because `haPublishAuthorized()` is false: during a hold the gate itself answers 
 ones are served, ahead ones are told unchanged) and `HASync` stays served so the standby stays eligible and
 inherits the hold. A blanket `CULVERT_PUBLISH_NOT_AUTHORIZED` refusal there would freeze consistent data
 planes, which the owner ruled out.
+
+## Review round (2026-11-28): rules that changed
+
+These supersede the corresponding statements above.
+
+**Adoption is bound to the lineage that issued the evidence.** A snapshot being numerically newer and from
+an older term proves nothing: on a double failover the previous leader's preserved snapshot has a far
+higher version, an older term, and exactly the content the current leader already distributes — adopting
+it rolled back the data planes that were ahead. A candidate is adopted only if (1) all held evidence lies
+in ONE gap; (2) the candidate's version lies inside that gap, at or above every reported version, OR it
+carries the blocklist fingerprint that every reporting node states; (3) its content differs from what this
+node distributes; (4) term and epoch are older; (5) this node made no commits of its own; (6) validation
+accepts it. Candidates are this node's OWN preserved snapshot (a node that led, was demoted and leads
+again holds its earlier leadership's state there) and the peer's. An adoption closes only the evidence's
+gap, up to the adopted version; every other gap, and the rest of that one, stays open.
+
+**A restarted leader preserves from its stores.** A legacy leader that restarts publishes nothing before it
+resumes. When it joins a promoted peer it preserves its loaded stores at the version its durable version
+floor records, which is the last version it issued.
+
+**The gate is armed before the leader role is visible.** `promote()` arms and persists the gate between the
+activation and the exposure. A promotion whose gate cannot be made durable does not proceed (the activation
+is undone and the node stays a standby). The version jump happens after the lease is acquired, and is
+undone if the promotion commits nothing.
+
+**The watermark is the last APPLIED leader version** (`ha_applied_version.json`, written beside
+`markSyncOK`), not the highest version seen in a bundle, which is advanced before the apply.
+
+**Evidence comes only from authenticated nodes.** A version claim counts only from an enrolled, non-revoked
+node under its own ID (config requests by certificate, heartbeats by `verifyNode`). A certificate-less
+bootstrap caller is served as before and its claim is ignored. With `--cluster-insecure` no caller is
+authenticated at all and the peer address is the label.
+
+**Persistence fails closed.** `ha_config.json` records `publish_gate_armed`. If the gate file is then
+missing or unreadable, the gate is armed and held with `state_unreadable`, nothing is adopted
+automatically, and the operator release is the way out. On a node that was never promoted a missing file
+means no gate. A failed save keeps the state in force in memory, is retried on every use, and shows
+`durable: false`.
+
+**Only gap evidence holds.** A report above everything this node has issued is another lineage: that node
+is answered unchanged, paged once and listed under `other_lineage_nodes`, and nothing else changes — one
+data plane cannot freeze the cluster. Evidence from an unenrolled or revoked node is dropped, and a hold
+with no evidence left is released. A node that states `known_version: 0` is served during a hold; only a
+request that states no version at all (an older build) gets `Unavailable`. Data planes now always send the
+field.
+
+**Legacy restart authority.**
+- "No standby ever synced" rests on `standby_synced` in `ha_config.json`, written BEFORE the first bundle is
+  answered (no record, no bundle) and independent of `standby_addr`.
+- The peer is probed first whenever an address is known, and a peer that answers as leader of ANY term is
+  joined — including a never-synced standby an operator promoted by hand.
+- A standby's poll counts as evidence for 30 seconds and is reset when a resume attempt ends.
+- The poll that establishes authority is answered at once with the starting status; the resume runs in the
+  background, so resume latency is never a failed round for the standby.
+- **Limit:** restoring an older `ha_config.json` from a backup loses `standby_synced` and
+  `publish_gate_armed`; after such a restore, promote or release deliberately.
+
+**Also.** A SIGHUP configuration reload obeys the write hold. The promotion exception to "publishing needs
+leadership" covers only the activation callback. The hold page is dispatched outside the gate lock.
+
+**Left as documented.** A peer without `HAPeerSnapshot` (an older build) cannot be reconciled with
+automatically: operator release. An older standby ignores `publish_gate` and does not inherit a hold.

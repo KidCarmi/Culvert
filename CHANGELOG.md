@@ -91,8 +91,15 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   admin ends the hold with `POST /api/cluster/ha/publish-release` (audited;
   publishes this node's configuration to the nodes that were ahead; needs
   `{"force": true}` while the previous leader is still reachable).
-  Configuration changes are refused during a hold on purpose: a change made
-  then would turn a recoverable state into a conflict. A failover in which no data plane
+  Configuration changes (admin API and SIGHUP reload) are refused during a
+  hold on purpose: a change made then would turn a recoverable state into a
+  conflict. Only a data plane that reports a version inside the range this
+  node never replicated holds publication; one that reports a version above
+  everything this node has issued is left on its configuration, alerted on
+  and listed (`other_lineage_nodes`) without holding anything. A version
+  claim counts only from an enrolled node's own certificate. If the gate's
+  state file is lost or unreadable on a promoted node, publication is held
+  (`state_unreadable`) until released. A failover in which no data plane
   is ahead — the normal case — is not held and needs no action. Limits: when the
   previous leader failed for good before it could be demoted, its newer
   configuration exists only on the data planes that applied it, is never taken
@@ -107,7 +114,7 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   down, both led. The restarted node now resumes only when it has evidence: no
   standby ever synced from it, or its standby polls it (the poll is answered,
   so it does not count toward the standby's failover). If the peer answers as
-  leader of a later term the node joins it as standby by itself. A peer that
+  leader — of any term — the node joins it as standby by itself. A peer that
   merely cannot be reached proves nothing. **Operator-visible effect:** until
   then the node holds no HA role — `/healthz` is 503, leader-gated cluster
   RPCs and certificate issuance are refused, and admin changes to distributed
@@ -117,9 +124,10 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   revalidating` and the recovery action; `ha_resume_unfenced` fires once. A
   leader that restarts while its standby is permanently gone needs one
   operator action: promote it (HA panel or `POST /api/cluster/ha/promote`),
-  which is audited with a warning. Lease mode is unchanged. Remaining limit: a
+  which is audited with a warning. Lease mode is unchanged. Remaining limits: a
   standby whose polls reach the leader while every reply is lost can still
-  promote (only a fencing lease closes that). (ADR-0064; contract `CLU-008`.)
+  promote (only a fencing lease closes that); and restoring an older
+  `ha_config.json` loses the record that a standby has synced. (ADR-0064; contract `CLU-008`.)
 
 - **A restarting control plane no longer hands data planes an empty
   configuration, and a restarting data plane no longer loses the control

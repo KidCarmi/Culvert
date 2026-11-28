@@ -1103,7 +1103,7 @@ contracts:
     area: cluster-sync
     status: enforced
     owner_approved: false
-    invariant: "Without a fencing lease, a control plane whose persisted HA role is leader resumes leadership after a restart only on evidence of exclusive authority: no standby ever synced from it, its standby polls it, or an operator asserts it. A peer that answers as leader of a later term makes it join that peer as standby automatically. Peer unreachability is never evidence. Until authority is established the node holds no HA role: leader-gated RPCs, CA issuance and admin changes to distributed configuration are refused with the reason, /healthz is 503, and the proxy, admin reads and diagnostics keep working."
+    invariant: "Without a fencing lease, a control plane whose persisted HA role is leader resumes leadership after a restart only on evidence of exclusive authority: no standby ever synced from it, its standby polls it, or an operator asserts it. A peer that answers as leader of any term makes it join that peer as standby automatically. That a standby has synced is recorded durably before the first bundle is answered. Peer unreachability is never evidence. Until authority is established the node holds no HA role: leader-gated RPCs, CA issuance and admin changes to distributed configuration are refused with the reason, /healthz is 503, and the proxy, admin reads and diagnostics keep working."
     authority: "Legacy restart revalidation (ha_legacy_authority.go) over the persisted-intent gate (ha_intent.go) and the admin write gate (ha_write_gate.go)."
     code:
       - "ha_legacy_authority.go"
@@ -1123,7 +1123,10 @@ contracts:
       - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_SilentPeerFailsClosed}
       - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_StandbyPollEstablishesAuthorityAndIsAnswered}
       - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_PeerLeadsLaterTermJoinsAsStandby}
-      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_PeerLeadsSameTermFailsClosed}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_PeerLeadsAnyTermJoinsAsStandby}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_SyncedStandbyWithoutAnAddressStillBlocksTheShortcut}
+      - {file: "ha_legacy_authority_test.go", name: TestHASync_RecordsTheStandbySyncDurablyBeforeAnswering}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_SlowResumeNeverCostsTheStandbyAFailedRound}
       - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_OperatorAssertsLeadership}
       - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_LeaseModeIsNotSubjectToIt}
       - {file: "ha_legacy_authority_test.go", name: TestLegacyStandby_StartingLeaderIsAnAnsweredRound}
@@ -1136,7 +1139,7 @@ contracts:
     area: cluster-sync
     status: enforced
     owner_approved: false
-    invariant: "A control plane that became leader by an HA promotion never hands a data plane older configuration at a higher version. A data plane that reports a version the promoted node never replicated (between its replicated watermark and its first own version, or above its current version) is answered unchanged and keeps what it has; publication is then held: configuration changes are refused, consistent data planes keep being served, and the HA status lists the nodes and versions. A failover in which no data plane is ahead is never held. The hold and its bounds survive a restart and a second failover. A hold is reconciled automatically when, and only when, the previous leader's preserved configuration can be fetched from that control plane, covers every reported version, is of an older term (and fencing epoch), passes the same validation as any snapshot, and the new leader has committed no configuration of its own since its promotion; it is then published as a new version above every reported and known version. A demoted leader preserves its committed configuration on disk before a resync overwrites it. A node that holds the leader role without the fencing lease distributes no configuration at all (GetConfig, GetConfigDelta and HASync answer Unavailable CULVERT_PUBLISH_NOT_AUTHORIZED). Leadership and publishing authorization are separate: a hold does not remove leadership, and it never blocks a commit into the control plane's own store."
+    invariant: "A control plane that became leader by an HA promotion never hands a data plane older configuration at a higher version. An authenticated data plane that reports a version inside a range the promoted node never replicated (between the last leader version it applied and its first own version) is answered unchanged and keeps what it has; publication is then held; one that reports a version above the current version is answered unchanged without holding anything. Publication is then held: configuration changes are refused, consistent data planes keep being served, and the HA status lists the nodes and versions. A failover in which no data plane is ahead is never held. The hold and its bounds survive a restart and a second failover. The gate is armed and persisted before the leader role is visible, and a lost or unreadable gate file on a promoted node holds publication. A hold is reconciled automatically when, and only when, a preserved configuration (this node's own, or the previous leader's) belongs to the lineage that issued the reported versions — its version lies in their unaccounted range at or above each of them, or it carries the blocklist fingerprint they state — differs from what this node distributes, is of an older term (and fencing epoch), passes the same validation as any snapshot, and the new leader has committed no configuration of its own since its promotion; it is then published as a new version above every reported and known version. A demoted leader preserves its committed configuration on disk before a resync overwrites it. A node that holds the leader role without the fencing lease distributes no configuration at all (GetConfig, GetConfigDelta and HASync answer Unavailable CULVERT_PUBLISH_NOT_AUTHORIZED). Leadership and publishing authorization are separate: a hold does not remove leadership, and it never blocks a commit into the control plane's own store."
     authority: "Publication gate (ha_publish_gate.go) at the distribution doors (controlplane_server.go GetConfig, controlplane_delta.go GetConfigDelta, heartbeat)."
     code:
       - "ha_publish_gate.go"
@@ -1172,6 +1175,11 @@ contracts:
       - {file: "ha_publish_reconcile_test.go", name: TestPublishGate_HeartbeatThroughPushMetricsHoldsPublication}
       - {file: "ha_authority_scenarios_test.go", name: TestScenario_PartitionHealWithWritesOnBothSidesHoldsAndNeverRollsBack}
       - {file: "ha_authority_scenarios_test.go", name: TestScenario_LeaseLostMidPublishStopsPublicationAndDistribution}
+      - {file: "ha_review_fixes_test.go", name: TestReview_DoubleFailoverAdoptsOnlyTheLineageThatIssuedTheEvidence}
+      - {file: "ha_review_fixes_test.go", name: TestReview_GateIsArmedAndDurableBeforeTheLeaderRoleIsVisible}
+      - {file: "ha_review_fixes_test.go", name: TestReview_GatePersistenceFailsClosed}
+      - {file: "ha_review_fixes_test.go", name: TestReview_WatermarkIsTheAppliedVersionNotTheSeenOne}
+      - {file: "ha_review_fixes_test.go", name: TestReview_UnauthenticatedVersionClaimCannotHoldPublication}
     validation: integration
     compatibility: "Additive on the wire: the HA bundle gains publish_gate, ignored by older standbys (which then do not inherit a hold). A data plane build that sends no known_version is served as before unless a hold is active, when it receives Unavailable and keeps its last-good configuration. A control plane that was never promoted has no gate."
 
