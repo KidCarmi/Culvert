@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -320,7 +321,7 @@ func TestReview_StaleStandbyPollIsNotEvidence(t *testing.T) {
 // hold as an admin write. The reload callback is an inline closure, so this
 // pins the wiring at the source.
 func TestReview_SighupReloadConsultsTheWriteHold(t *testing.T) {
-	src, err := os.ReadFile("main.go")
+	src, err := os.ReadFile(filepath.Join(pkgSourceDir(), "main.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
