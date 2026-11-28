@@ -103,6 +103,21 @@ func TestReview_GateIsArmedAndDurableBeforeTheLeaderRoleIsVisible(t *testing.T) 
 	p.leader.serve(p.good)
 	p.s.guardedSyncOnce()
 
+	// When the gate FIRST reached the disk (the racing data plane below makes
+	// it be saved again later, so the file's own mtime says nothing).
+	var firstGateWrite atomic.Int64
+	prevWrite := haWritePublishGate
+	haWritePublishGate = func(path string, data []byte) error {
+		err := prevWrite(path, data)
+		if info, serr := os.Stat(path); err == nil && serr == nil {
+			// The file's own mtime, not time.Now(): file times come from the
+			// kernel's coarse clock, and the comparison below is with one.
+			firstGateWrite.CompareAndSwap(0, info.ModTime().UnixNano())
+		}
+		return err
+	}
+	t.Cleanup(func() { haWritePublishGate = prevWrite })
+
 	// A data plane ahead of the standby polls continuously across the promotion.
 	var served atomic.Int32
 	stop, done := make(chan struct{}), make(chan struct{})
@@ -132,15 +147,14 @@ func TestReview_GateIsArmedAndDurableBeforeTheLeaderRoleIsVisible(t *testing.T) 
 	if n := served.Load(); n != 0 {
 		t.Fatalf("a data plane ahead of the promoted node was served %d time(s) in the window before the gate was armed", n)
 	}
-	// Durable before visible: the gate file is not newer than the HA config
-	// that records the leader role, and that config records the armed gate.
-	gate, gerr := os.Stat(haPublishGatePath())
+	// Durable before visible: the gate was on disk before the HA config that
+	// records the leader role was written, and that config records the gate.
 	cfgInfo, cerr := os.Stat(haConfigPath())
-	if gerr != nil || cerr != nil {
-		t.Fatalf("stat: %v / %v", gerr, cerr)
+	if cerr != nil {
+		t.Fatalf("stat: %v", cerr)
 	}
-	if gate.ModTime().After(cfgInfo.ModTime()) {
-		t.Errorf("the gate was persisted (%s) after the leader role (%s)", gate.ModTime(), cfgInfo.ModTime())
+	if first := firstGateWrite.Load(); first == 0 || first > cfgInfo.ModTime().UnixNano() {
+		t.Errorf("the gate was first persisted at %d, after the leader role was recorded (%d)", first, cfgInfo.ModTime().UnixNano())
 	}
 	if cfg, err := loadHAConfig(); err != nil || !cfg.PublishGateArmed {
 		t.Errorf("the HA config must record the armed gate; got %+v err=%v", cfg, err)
