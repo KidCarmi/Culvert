@@ -413,8 +413,11 @@ before anything subscribed is reported once a webhook subscribes.
 A recovery restarts the proxy, and with it the console that sends these
 alerts. The restarted console therefore reports an attempt it sees for the
 first time when the attempt is less than an hour old, so a restart of the
-console within the hour after an attempt reports it once more. A console image
-that predates these alerts sends neither.
+console within the hour after an attempt reports it once more. An attempt
+made while the console is running is reported whatever its age when it is
+read: the console reads the agent at the agent's `runtime_health_interval`,
+which can be up to 24 hours. A console image that predates these alerts sends
+neither.
 
 ### After the agent stops during a restore
 

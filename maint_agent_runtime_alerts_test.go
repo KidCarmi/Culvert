@@ -209,3 +209,27 @@ func TestMaintAgentRuntimeAlerts_PollReadsOnlyWhenSubscribed(t *testing.T) {
 		t.Fatalf("fired %v", fired)
 	}
 }
+
+// An attempt that finished while this process was watching is news however
+// long the agent's interval spaces the reads (runtime_health_interval goes up
+// to 24h): the hour-long window bounds only what predates the first read.
+func TestMaintAgentRuntimeAlerts_LongIntervalKeepsLiveAttempts(t *testing.T) {
+	sub := rtSubscribedTo("maint_agent_runtime_recovery")
+	w := &maintAgentRuntimeWatch{}
+	t0 := time.Now().UTC().Add(-6 * time.Hour)
+	if got := w.evaluate(agentHealthDoc("gated", ""), t0, sub); len(got) != 0 {
+		t.Fatalf("first read paged: %v", got)
+	}
+	// Finished ten minutes after that read, first seen two hours after it.
+	at := t0.Add(10 * time.Minute)
+	if got := w.evaluate(agentAttemptDoc(at, "failed", "prior_not_ready", "x"), t0.Add(2*time.Hour), sub); len(got) != 1 {
+		t.Fatalf("an attempt made between two reads 2h apart was dropped: %v", got)
+	}
+	// History that predates the previous read stays history.
+	w2 := &maintAgentRuntimeWatch{}
+	_ = w2.evaluate(agentHealthDoc("gated", ""), t0, sub)
+	old := t0.Add(-2 * time.Hour)
+	if got := w2.evaluate(agentAttemptDoc(old, "failed", "prior_not_ready", "x"), t0.Add(2*time.Hour), sub); len(got) != 0 {
+		t.Fatalf("an attempt from before the previous read paged: %v", got)
+	}
+}

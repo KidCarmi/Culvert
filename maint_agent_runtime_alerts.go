@@ -43,7 +43,10 @@ package main
 // this process watches: a restart within that window pages the last attempt
 // once more (the same accepted trade as release_alerts.go's restart re-fire),
 // and a recovery that restarted this process is still reported by the next
-// one. A restored image that predates this file reports nothing.
+// one. The window bounds only attempts this process could not have seen
+// happen: one that finished after its previous read is news at any age,
+// because the reads are as far apart as the agent's interval (up to 24h).
+// A restored image that predates this file reports nothing.
 
 import (
 	"context"
@@ -59,9 +62,15 @@ const (
 	// maintAgentRuntimeIdlePoll: how often to look again while nothing
 	// subscribes, the agent cannot be read, or it reports no runtime health.
 	maintAgentRuntimeIdlePoll = 5 * time.Minute
-	// maintAgentRecoveryAlertWindow: an attempt older than this on first sight
-	// is history (it is in the panel), not news.
+	// maintAgentRecoveryAlertWindow: an attempt older than this that predates
+	// the previous read is history (it is in the panel), not news. It bounds
+	// only what this process could not have seen: an attempt that finished
+	// after the previous read is news however far apart the reads are (the
+	// agent's runtime_health_interval, which paces them, goes up to 24h).
 	maintAgentRecoveryAlertWindow = time.Hour
+	// maintAgentRecoveryReadSlack: an attempt stamped this close before the
+	// previous read may not have been in that read's report yet.
+	maintAgentRecoveryReadSlack = time.Minute
 )
 
 // maintAgentRuntimeFire is the dispatch seam (tests record). Dispatch is
@@ -95,6 +104,9 @@ type maintAgentRuntimeWatch struct {
 	lastRefusal string
 	// lastErr: the last poll error logged, so a steady failure logs once.
 	lastErr string
+	// lastReadAt: when the previous agent report was evaluated (zero before
+	// the first): attempts after it are news whatever their age.
+	lastReadAt time.Time
 }
 
 var maintAgentRuntime = &maintAgentRuntimeWatch{}
@@ -185,6 +197,7 @@ func (w *maintAgentRuntimeWatch) evaluate(doc agentStatusDoc, now time.Time, sub
 			out = append(out, p)
 		}
 	}
+	w.lastReadAt = now
 	return out
 }
 
@@ -217,7 +230,7 @@ func (w *maintAgentRuntimeWatch) evalHealth(rh *agentRuntimeHealth, subscribed f
 
 // evalRecovery is the per-attempt rule. Caller holds w.mu.
 func (w *maintAgentRuntimeWatch) evalRecovery(l *agentRecoveryAttempt, now time.Time, subscribed func(string) bool) (AlertPayload, bool) {
-	if l == nil || !l.At.After(w.lastAttemptAt) || now.Sub(l.At) > maintAgentRecoveryAlertWindow {
+	if l == nil || !l.At.After(w.lastAttemptAt) || w.isHistory(l.At, now) {
 		return AlertPayload{}, false
 	}
 	outcome := closedOrUnknown(agentRecoveryOutcomes, l.Outcome)
@@ -234,6 +247,16 @@ func (w *maintAgentRuntimeWatch) evalRecovery(l *agentRecoveryAttempt, now time.
 	}
 	w.lastAttemptAt, w.lastRefusal = l.At, refusal
 	return AlertPayload{Event: "maint_agent_runtime_recovery", Host: "maintenance-agent", Detail: recoveryDetail(l, outcome), Source: "maint_agent"}, true
+}
+
+// isHistory: an attempt this process could not have seen happen (it predates
+// the previous read, or there was none) and older than the window. Caller
+// holds w.mu.
+func (w *maintAgentRuntimeWatch) isHistory(at, now time.Time) bool {
+	if now.Sub(at) <= maintAgentRecoveryAlertWindow {
+		return false
+	}
+	return w.lastReadAt.IsZero() || !at.After(w.lastReadAt.Add(-maintAgentRecoveryReadSlack))
 }
 
 // recoveryDetail words one attempt. Agent strings are bounded.
