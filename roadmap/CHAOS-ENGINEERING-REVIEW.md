@@ -8,6 +8,48 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-11-28 — `CHAOS-131` CLAIMED (placeholder, commit one). Domain: the
+CLUSTER NODE IDENTITY'S COMMIT ORDER — what a data-plane node's credential
+becomes when the control plane's durable write fails at the moment of
+issuance. `RenewCert` (`controlplane_server.go:826-833`) signs the CSR,
+mutates the live `EnrolledNode` to the NEW serial, and then treats
+`globalClusterStore.saveLocked()` as LOG-ONLY: it does not return, does not
+restore the record, and hands the node the new certificate anyway. The peer
+installs it DESTRUCTIVELY — `renewDPCert` (`dp_enrollment.go:612-621`)
+`atomicWriteFile`s the new cert over `certFile` and rewrites `keyFile` with
+the fresh CSR keypair, so the old credential is gone — and the gateway then
+runs fine, because the in-memory serial matches. The divergence is latent
+until the next CP restart, when the store reloads the OLD serial from disk
+and `verifyNodeCert` (`controlplane_server.go:78-88`) refuses the node on
+`cert serial mismatch`. The node cannot renew (`RenewCert` calls
+`verifyNode` first), cannot heartbeat, holds no copy of the credential the
+CP still pins, and is not re-enrollable: `admitEnrollment`'s blanket denial
+only yields to `nodeCertExpired`, which reads the STORED (old) expiry. It
+keeps proxying on its last-good config the whole time. **The contract this
+breaks is the store's own.** `ValidateAndConsumeToken`
+(`enrollment.go:423-429`) persists under the lock and RETURNS the error —
+"persist while lock is held to prevent race between consumption and crash
+(B15)" — which is why `Enroll` fails closed before `SignCSR` on a broken
+store and `RenewCert`, which consumes no token, does not. And
+`cdr_lineage.go:6-24` writes the invariant down for the sibling domain:
+"the issued fingerprint is durable BEFORE any PEM is written … so no crash
+or persistence failure can leave *new PEMs on disk + an old durable
+fingerprint*". That is precisely the state this path produces. Siblings in
+the same class: `RegisterNode` (`enrollment.go:495-502`) returns VOID so
+`Enroll` cannot see its persist failure at all, and
+`recordExpiredNodeReenrollment` (`controlplane_server.go:746-752`) writes an
+audit `Detail` asserting "old serial added to CRL" on a branch where the
+`RevokeSerial` write may have failed — the CHAOS-128 shape in the
+enrollment domain.** Id claimed in this committed row before any code, and
+checked against `origin/main` rather than the working tree per the
+2026-09-25 amendment: `CHAOS-126` is the highest id anywhere on
+`origin/main` (at `0597679`). Of the open PRs, #2075 holds 127, #2119 holds
+128, #2125 holds 129 and #2133 holds 130; none of the remainder (#2150,
+#2146, #2143, #2132, #2131, #2130, #2126, #2124, #2123, #2122, #2117,
+#2116, #2115, #2093, #2090, #2084, #2079, #2074, #2073, #2072, #2071,
+#2070, #2069, #2068, #2060, #2048) is a chaos sweep or claims a chaos id.
+This sweep took 131 and will not move.
+
 **2026-11-21 — `CHAOS-126` CLAIMED (placeholder, commit one). Domain: the
 OBSERVABILITY PLANE'S OWN LOSS ACCOUNTING — the OTLP SPAN BUFFER at a
 collector failure and at a restart. `SpanExporter.push` DRAINS the ring buffer
