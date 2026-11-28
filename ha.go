@@ -68,7 +68,7 @@ type HAState struct {
 	peerAddr         string         // address of the other CP
 	standbySynced    bool           // leader-side: a standby has been served a bundle (persisted; ADR-0064)
 	publishGateArmed bool           // leader-side: a publication gate was armed for this leadership (persisted)
-	standbyAddrDirty bool           // the last standby_addr / standby_synced save failed: retry on the next HASync
+	standbyAddrDirty bool           // the last standby_addr save failed: retry on the next HASync (never gates a bundle)
 	standbyAddr      string         // leader-side: the standby's advertised address, learned via HASync (ADR-0005 S0 — failback target)
 	since            time.Time      // when current role was acquired
 	autoFailover     bool           // standby self-promotes on leader loss (default OFF — see ADR-0004)
@@ -338,7 +338,10 @@ func (h *HAState) RecordStandbyAddr(addr string) {
 // record was lost: on a failed save the bundle is not served.
 func (h *HAState) recordStandbySynced() error {
 	h.mu.Lock()
-	if h.role != "leader" || (h.standbySynced && !h.standbyAddrDirty) {
+	// Once the record is durable nothing here can refuse a bundle again: it
+	// is written once, and only that FIRST write gates the answer. It has its
+	// own outcome — a failed standby_addr save (RecordStandbyAddr) is not it.
+	if h.role != "leader" || h.standbySynced {
 		h.mu.Unlock()
 		return nil
 	}
@@ -346,12 +349,11 @@ func (h *HAState) recordStandbySynced() error {
 	cfg := h.snapshotConfigLocked()
 	h.mu.Unlock()
 	err := saveHAConfig(cfg)
-	h.mu.Lock()
-	h.standbyAddrDirty = err != nil
 	if err != nil {
-		h.standbySynced = false
+		h.mu.Lock()
+		h.standbySynced = false // not durable: the next HASync tries again
+		h.mu.Unlock()
 	}
-	h.mu.Unlock()
 	return err
 }
 
@@ -716,6 +718,7 @@ func (h *HAState) StartAsStandbyWithUndo(ctx context.Context, leaderAddr, token 
 	// lineage, before it has applied anything from the new leader.
 	h.lastSyncOK = time.Time{}
 	h.syncRefused = 0
+	h.standbySynced, h.publishGateArmed = false, false // leader-side records: the standby config saved below carries neither
 	h.pc = promoteContext{grpcAddr: grpcAddr, certFile: certFile, keyFile: keyFile, caFile: caFile,
 		onPromote: onPromote, undoPromote: undoPromote, set: true}
 	h.promoted.Store(false)
@@ -1184,8 +1187,9 @@ func (h *HAState) syncFromLeader(ctx context.Context, client *DataPlaneClient, t
 	if ok {
 		h.markSyncOK() // ADR-0005 S4: freshness-gate input
 		if h == haTopologySource() {
-			setInheritedPublishGate(bundle.PublishGate) // ADR-0064 part D
-			noteAppliedLeaderVersion(bundle.Version)    // the gate's watermark: applied, not merely seen
+			// ADR-0064 part D: the watermark (applied, not merely seen) and
+			// the leader's gate, one durable record.
+			noteAppliedLeaderLineage(bundle.Version, bundle.PublishGate)
 		}
 		// Seed the standby's epoch from the leader's term (ADR-0004 Slice 1c/1e,
 		// Codex P2): without this a standby starts at term 0, so its first
@@ -1402,7 +1406,7 @@ func (h *HAState) promote(reason string) {
 		return
 	}
 	h.setTopologyLocked("leader", h.peerAddr, haTransitionPromote)
-	h.since, h.publishGateArmed = time.Now(), gate.active
+	h.since, h.publishGateArmed, h.standbySynced = time.Now(), gate.active, false // as persisted just below
 	if h.lease != nil {
 		h.term = termFromEpoch(h.leaseEpoch) // term collapses into the fencing epoch (ADR-0005 Finding 6)
 	} else {

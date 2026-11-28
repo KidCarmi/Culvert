@@ -1092,7 +1092,11 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 	// this leader must be durable before the first bundle leaves; otherwise a
 	// restart could conclude that nothing else holds this cluster's state.
 	if err := globalHA.recordStandbySynced(); err != nil {
-		return nil, status.Errorf(codes.Unavailable, "leader could not record the standby sync durably; no bundle served: %v", err)
+		// Marked, so the standby reads it for what it is: a LIVE leader that
+		// answered and declined — not a leader that is gone. An unmarked
+		// Unavailable counts toward the standby's failover threshold, and a
+		// disk fault on a healthy leader would then promote its standby.
+		return nil, cpLeaderRefusedStatus("HASync", "the standby sync could not be recorded durably ("+err.Error()+"); no bundle served")
 	}
 	globalHA.RecordStandbyAddr(normalizeAdvertisedAddr(ctx, req.StandbyAddr))
 
@@ -1608,18 +1612,27 @@ func wrapUnary(fn func(context.Context, json.RawMessage) (json.RawMessage, error
 // authentication of any caller at all; the peer address is then the best label
 // available. A variable so a test can supply an identity without mTLS.
 var gateCallerIdentity = func(ctx context.Context) (node string, authenticated bool) {
-	if clusterInsecure {
+	p, ok := peer.FromContext(ctx)
+	tlsInfo, isTLS := credentials.TLSInfo{}, false
+	if ok && p.AuthInfo != nil {
+		tlsInfo, isTLS = p.AuthInfo.(credentials.TLSInfo)
+	}
+	if !isTLS {
+		// No TLS on this connection at all. Only --cluster-insecure runs such
+		// a listener; there is then no authentication of any caller and the
+		// peer address is the best label there is.
+		if !clusterInsecure {
+			return "", false
+		}
 		if ip := peerSourceIP(ctx); ip != "" {
 			return "ip:" + ip, true
 		}
 		return "ip:unknown", true
 	}
-	p, ok := peer.FromContext(ctx)
-	if !ok || p.AuthInfo == nil {
-		return "", false
-	}
-	tlsInfo, ok := p.AuthInfo.(credentials.TLSInfo)
-	if !ok || len(tlsInfo.State.PeerCertificates) == 0 {
+	// TLS is present — also when --cluster-insecure is set beside configured
+	// certificates (the listener then runs mTLS with optional client
+	// certificates): only an enrolled certificate identifies a node.
+	if len(tlsInfo.State.PeerCertificates) == 0 {
 		return "", false
 	}
 	serial := tlsInfo.State.PeerCertificates[0].SerialNumber.Text(16)

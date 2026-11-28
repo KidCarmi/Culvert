@@ -109,21 +109,42 @@ func (h *HAState) preserveLedSnapshot(reason string) {
 }
 
 // ledSnapshotToPreserve is what this node distributed as leader. Normally that
-// is the committed snapshot. A leader that RESTARTED and has not resumed has
-// published nothing in this process (publishing needs leadership); what it
-// led with is then in its loaded stores, at the version its durable version
-// floor records — the last version it issued.
+// is the committed snapshot. A leader that RESTARTED has not committed under
+// its own leadership in this process:
+//
+//   - legacy mode: it has published nothing (publishing needs leadership), so
+//     what it led with is in its loaded stores, at the version its durable
+//     version floor records;
+//   - lease mode: its boot publish carries NO fencing epoch (no grant is
+//     installed before the resume), and a snapshot without an epoch can never
+//     pass the lineage check. What it led with is the same content, at the
+//     version and epoch of its last commit under a grant — recorded durably
+//     beside the version floor.
 func ledSnapshotToPreserve() (ConfigSnapshot, bool) {
+	floor := bootVersionFloor()
 	if ok, _ := globalConfigStore.ServableConfig(); ok {
-		return globalConfigStore.Get(), true
+		snap := globalConfigStore.Get()
+		if snap.Epoch == 0 && haTopologySource().leaseConfigured() && floor.EpochVersion > 0 && floor.Epoch > 0 {
+			snap.Version, snap.Epoch = floor.EpochVersion, floor.Epoch
+		}
+		return snap, true
 	}
-	floor := persistedConfigVersionFloor()
-	if floor == 0 {
+	if floor.Version == 0 {
 		return ConfigSnapshot{}, false // never published anything, in any process
 	}
 	snap := CurrentConfigSnapshot()
-	snap.Version = floor
+	snap.Version = floor.Version
 	return snap, true
+}
+
+// bootVersionFloor is the durable version record as this process found it at
+// start (before its own commits moved it), or as it is on disk when the store
+// never armed persistence.
+func bootVersionFloor() cpConfigVersionState {
+	if st, ok := globalConfigStore.bootFloor(); ok {
+		return st
+	}
+	return cpConfigVersionState{Version: persistedConfigVersionFloor()}
 }
 
 // persistedConfigVersionFloor reads the durable version floor (0: none).
@@ -338,12 +359,22 @@ func candidateInEvidenceLineage(st *publishGateState, rec *haPreservedSnapshot, 
 
 // reconcilePublishHoldOnce makes one reconciliation attempt. It reports
 // whether the hold was released.
+//
+// The candidates are fetched over the network, which takes time during which
+// data planes keep reporting. So the decision is made against the LIVE gate,
+// re-read after the fetch — never against the copy taken before it — and under
+// publishResolveMu, which the operator's release also takes.
 func reconcilePublishHoldOnce(ctx context.Context) bool {
-	st := publishGateSnapshot()
-	if !st.Armed || !st.Held || !publishGateApplies() || !haLeadershipHeld() {
+	publishResolveMu.Lock()
+	defer publishResolveMu.Unlock()
+	if st := publishGateSnapshot(); !st.Armed || !st.Held || !publishGateApplies() || !haLeadershipHeld() {
 		return false
 	}
 	cands, fetchErr := reconcileCandidates(ctx)
+	st := publishGateSnapshot() // the live gate, AFTER the fetch
+	if !st.Held {
+		return false
+	}
 	hs := globalHA.Status()
 	currentFP := contentFingerprint(globalConfigStore.Get())
 	why := ""
@@ -359,8 +390,20 @@ func reconcilePublishHoldOnce(ctx context.Context) bool {
 	return false
 }
 
+// evidenceExplainedBy reports whether an adopted snapshot accounts for one
+// report: the report lies in the adopted gap at or below the adopted version,
+// and — when it states a blocklist fingerprint for that exact version — the
+// fingerprint is the adopted snapshot's.
+func evidenceExplainedBy(ev *publishGateEvidence, gap publishGateGap, rec *haPreservedSnapshot, recFP string) bool {
+	if ev.Version <= gap.Above || ev.Version >= gap.Below || ev.Version > rec.Version {
+		return false
+	}
+	return ev.SyncedFP == "" || ev.Version != rec.Version || ev.SyncedFP == recFP
+}
+
 // adoptPreservedSnapshot applies, publishes and releases. Each step is safe to
-// repeat; the journal phase makes a crash resume here.
+// repeat; the journal phase makes a crash resume here. Caller holds
+// publishResolveMu.
 func adoptPreservedSnapshot(before publishGateState, rec *haPreservedSnapshot) bool {
 	setPublishGatePhase("reconciling", rec.Version)
 	snap := rec.Snapshot
@@ -378,35 +421,51 @@ func adoptPreservedSnapshot(before publishGateState, rec *haPreservedSnapshot) b
 		return false
 	}
 	published := globalConfigStore.Version()
+	recFP := blocklistSyncedFingerprint(rec.Snapshot.BlockedHosts)
 
 	publishGate.mu.Lock()
 	g := &publishGate.st
-	// Only what the adopted snapshot's lineage PROVES it contains is accounted
-	// for: the evidence's own gap, up to the highest reported (and adopted)
-	// version. Every other gap — and the rest of this one — stays open: a
-	// node may still report a version from it.
+	// Evidence is resolved against the LIVE list: a report that arrived while
+	// the snapshot was being applied, and that the snapshot does not explain,
+	// stays recorded and keeps the hold. Only what the adopted lineage PROVES
+	// it contains is accounted for: the evidence's own gap, up to the adopted
+	// version. Every other gap — and the rest of this one — stays open.
+	var adoptedGap publishGateGap
 	if gap >= 0 && gap < len(g.Gaps) {
-		g.Gaps[gap].Above = max(g.Gaps[gap].Above, maxK)
-		if rec.Version > g.Gaps[gap].Above && rec.Version < g.Gaps[gap].Below {
-			g.Gaps[gap].Above = rec.Version
+		adoptedGap = g.Gaps[gap]
+	}
+	var explained, left []publishGateEvidence
+	for i := range g.Evidence {
+		if evidenceExplainedBy(&g.Evidence[i], adoptedGap, rec, recFP) {
+			explained = append(explained, g.Evidence[i])
+		} else {
+			left = append(left, g.Evidence[i])
 		}
 	}
-	g.Held, g.HoldReason, g.HeldSince, g.Phase, g.ReconcileNote = false, "", "", "", ""
-	g.AdoptingVersion = 0
-	g.Evidence = nil
+	if gap >= 0 && gap < len(g.Gaps) && rec.Version > g.Gaps[gap].Above && rec.Version < g.Gaps[gap].Below {
+		g.Gaps[gap].Above = rec.Version
+	}
+	g.Evidence = left
+	g.Phase, g.AdoptingVersion, g.ReconcileNote = "", 0, ""
 	g.Reconciled = rec.Version
 	g.ContentFP = contentFingerprint(globalConfigStore.Get())
-	publishGate.alerted = false
+	if len(left) == 0 {
+		g.Held, g.HoldReason, g.HeldSince = false, "", ""
+		publishGate.alerted = false
+	} else {
+		g.HoldReason = publishHoldReasonLocked()
+	}
+	released := !g.Held
 	savePublishGateLocked()
 	publishGate.mu.Unlock()
 
-	diff, _ := json.Marshal(before.Evidence)
-	logger.Printf("HA: publication hold RECONCILED automatically — adopted the previous leader's configuration v%d (term %d) "+
-		"and published it as v%d; the hold is released", rec.Version, rec.Term, published)
+	diff, _ := json.Marshal(explained)
+	logger.Printf("HA: adopted the previous leader's configuration v%d (term %d) and published it as v%d; hold released: %v",
+		rec.Version, rec.Term, published, released)
 	auditSystem("cluster.ha-auto-reconcile", "self", fmt.Sprintf(
 		"ha_auto_reconcile: adopted the previous leader's preserved configuration v%d (term %d, epoch %d) and published it as v%d; "+
-			"nodes that were ahead: %s", rec.Version, rec.Term, rec.Epoch, published, auditCutString(string(diff), 1500)))
-	return true
+			"hold released: %v; nodes it accounts for: %s", rec.Version, rec.Term, rec.Epoch, published, released, auditCutString(string(diff), 1500)))
+	return released
 }
 
 // setPublishGatePhase journals an adoption before anything is applied.

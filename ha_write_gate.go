@@ -42,7 +42,7 @@ func haWriteGated(r *http.Request) bool {
 		return false // enable / promote / release: the recovery actions
 	}
 	meta, ok := getC2Index().Lookup(r.URL.Path)
-	if !ok || !haGatedWriteDomains[meta.Domain] {
+	if !ok || !(haGatedWriteDomains[meta.Domain] || haGatedIdPProfilePath(r.URL.Path)) {
 		return false
 	}
 	pol, ok := meta.PolicyForMethod(r.Method)
@@ -105,4 +105,21 @@ func apiAssertLegacyLeadership(w http.ResponseWriter, r *http.Request) {
 		Object: "self",
 		Detail: "operator asserted leadership on a restarted legacy leader (term=" + strconv.FormatUint(st.Term, 10) + "); WARNING: " + warning,
 	})
+}
+
+// haGatedIdPProfilePath reports whether path is an Identity Provider PROFILE
+// mutation. The "auth" domain as a whole is not gated — login, logout,
+// sessions, password change, TOTP and the IdP login flows are independent
+// services and stay available — but IdP profiles are part of the distributed
+// snapshot (ConfigSnapshot.IdPProfiles) and their create, update, delete and
+// legacy-LDAP import handlers publish. Discovery and connection tests change
+// nothing and are not gated.
+func haGatedIdPProfilePath(path string) bool {
+	switch path {
+	case "/api/idp", "/api/idp/legacy-ldap/import":
+		return true
+	case "/api/idp/discover", "/api/idp/test", "/api/idp/legacy-ldap":
+		return false
+	}
+	return strings.HasPrefix(path, "/api/idp/")
 }

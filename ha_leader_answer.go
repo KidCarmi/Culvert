@@ -60,9 +60,25 @@ func haLeaderAnswerOf(err error) haLeaderAnswer {
 		return haAnsweredStarting
 	case isCPPublishNotAuthorizedStatus(err):
 		return haAnsweredHolding
+	case isCPLeaderRefusedStatus(err):
+		// ADR-0064: a live leader that answered and declined to serve a
+		// bundle (it could not make a required record durable). Not bounded
+		// by the starting grace: the fault may outlast it, and the leader is
+		// alive throughout.
+		return haAnsweredReply
 	case status.Code(err) == codes.PermissionDenied:
 		// ADR-0064: only a serving leader evaluates the HA token.
 		return haAnsweredReply
 	}
 	return haNoAnswer
 }
+
+// cpLeaderRefusedMarker marks a refusal sent by a LIVE LEADER that answered
+// and declined (code Unavailable). A standby counts it as an answered round.
+const cpLeaderRefusedMarker = "CULVERT_LEADER_REFUSED"
+
+func cpLeaderRefusedStatus(method, reason string) error {
+	return status.Errorf(codes.Unavailable, "%s: %s; %s is not served", cpLeaderRefusedMarker, reason, method)
+}
+
+func isCPLeaderRefusedStatus(err error) bool { return cpStatusHasMarker(err, cpLeaderRefusedMarker) }

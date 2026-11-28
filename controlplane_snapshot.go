@@ -508,6 +508,11 @@ type ConfigStore struct {
 	// markNextCommit (ADR-0064: where a promoted node's own versions begin).
 	markNext      bool
 	markedVersion int64
+	// floorAtBoot is the durable version record read when persistence was
+	// armed; fenced is the last commit made under a lease grant (persisted).
+	floorAtBoot   cpConfigVersionState
+	floorBootRead bool
+	fenced        cpConfigVersionState
 	subs          []chan struct{}
 	// lastPublishErr records the reason the most recent Update was REJECTED at
 	// commit (P1 commit-time validation) — an over-cap snapshot is not published,
@@ -571,6 +576,12 @@ const cpConfigVersionFile = "cp_config_version.json"
 
 type cpConfigVersionState struct {
 	Version int64 `json:"version"`
+	// Epoch / EpochVersion are the fencing epoch and version of the last
+	// commit this node made UNDER a lease grant (ADR-0064): what a leader that
+	// restarts must be able to state about its own leadership, because its
+	// boot publish carries no epoch. Zero in legacy mode.
+	Epoch        int64 `json:"epoch,omitempty"`
+	EpochVersion int64 `json:"epoch_version,omitempty"`
 }
 
 // replicatedLeaderConfigVersion is the highest config-snapshot Version an HA
@@ -623,8 +634,11 @@ func (s *ConfigStore) armVersionPersistence(path string) {
 		var st cpConfigVersionState
 		if jerr := json.Unmarshal(data, &st); jerr != nil {
 			logger.Printf("ControlPlane: config-version floor %s corrupt (%v) — reseeding from clock", path, jerr)
-		} else if st.Version > seed {
-			seed = st.Version
+		} else {
+			if !s.floorBootRead {
+				s.floorAtBoot, s.floorBootRead, s.fenced = st, true, st
+			}
+			seed = max(seed, st.Version)
 		}
 	case !os.IsNotExist(err):
 		logger.Printf("ControlPlane: config-version floor read failed (%v) — reseeding from clock", err)
@@ -649,7 +663,10 @@ func (s *ConfigStore) persistVersionLocked() {
 	if s.versionPath == "" {
 		return
 	}
-	data, err := json.Marshal(cpConfigVersionState{Version: s.version})
+	if s.snap.Epoch > 0 {
+		s.fenced.Epoch, s.fenced.EpochVersion = s.snap.Epoch, s.snap.Version
+	}
+	data, err := json.Marshal(cpConfigVersionState{Version: s.version, Epoch: s.fenced.Epoch, EpochVersion: s.fenced.EpochVersion})
 	if err == nil {
 		err = atomicWriteFile(s.versionPath, data, 0o600)
 	}
@@ -2323,4 +2340,12 @@ func (s *ConfigStore) revertVersionRaise(prev, raised int64) {
 		s.version = prev
 	}
 	s.mu.Unlock()
+}
+
+// bootFloor returns the durable version record as it was when this store
+// armed persistence (ok=false: it never did, or found none).
+func (s *ConfigStore) bootFloor() (cpConfigVersionState, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.floorAtBoot, s.floorBootRead
 }

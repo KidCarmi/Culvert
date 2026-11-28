@@ -313,7 +313,7 @@ func TestPublishGate_OperatorRelease(t *testing.T) {
 	if code != http.StatusOK || resp["released"] != true {
 		t.Fatalf("forced release = %d %v", code, resp)
 	}
-	if nodes, _ := resp["rolled_back_nodes"].([]any); len(nodes) != 1 { // both reports come from the same peer address
+	if nodes, _ := resp["rolled_back_nodes"].([]any); len(nodes) != 2 { // the node in the gap and the one on another lineage
 		t.Errorf("the response must show the diff; got %v", resp["rolled_back_nodes"])
 	}
 	entry := findAuditEntry(t, "cluster.ha-publish-release", "self")

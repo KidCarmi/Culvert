@@ -104,6 +104,7 @@ func isolateEligGlobals(t *testing.T) {
 	prevIdentity, prevApplied := gateCallerIdentity, appliedLeaderConfigVersion.Load()
 	gateCallerIdentity = func(context.Context) (string, bool) { return "ip:test-data-plane", true }
 	appliedLeaderConfigVersion.Store(0)
+	appliedLineageWritten.Store(nil)
 	prevAsync := haResumeAsync
 	haResumeAsync = func(resume func()) { resume() }
 	t.Cleanup(func() {

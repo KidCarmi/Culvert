@@ -133,10 +133,17 @@ func setInheritedPublishGate(st *publishGateState) {
 	inheritedPublishGate.mu.Unlock()
 }
 
-func takeInheritedPublishGate() *publishGateState {
+func takeInheritedPublishGateMemory() *publishGateState {
 	inheritedPublishGate.mu.Lock()
 	defer inheritedPublishGate.mu.Unlock()
 	return inheritedPublishGate.st
+}
+
+// takeInheritedPublishGate is the gate of the leader this node replicated:
+// from memory, or after a restart from the durable lineage record.
+func takeInheritedPublishGate() *publishGateState {
+	_, inherited, _ := appliedLeaderLineage()
+	return inherited
 }
 
 var publishGate struct {
@@ -153,6 +160,9 @@ var publishGate struct {
 	// pendingPage is a hold page decided under the lock, dispatched after it
 	// is released (the alert path must not run under a leaf lock).
 	pendingPage string
+	// pendingAudit is an audit detail decided under the lock (a hold released
+	// because its evidence is gone), written after the lock is released.
+	pendingAudit string
 }
 
 func haPublishGatePath() string {
@@ -319,6 +329,9 @@ func publishGateDecide(node, source string, k, epoch int64, fp string, stated bo
 	if page != "" {
 		pagePublishHold(page) // outside the gate lock
 	}
+	if detail := takePendingGateAudit(); detail != "" {
+		auditSystem("cluster.ha-publish-release", "self", detail)
+	}
 	if held {
 		ensurePublishReconcileLoop() // also resumes a hold loaded after a restart
 	}
@@ -337,6 +350,12 @@ func publishGateDecideLocked(node, source string, k, epoch int64, fp string, sta
 	pruneGateEvidenceLocked()
 	ev := publishGateEvidence{Node: node, Version: k, Epoch: epoch, SyncedFP: fp, Source: source}
 	switch {
+	case foreignEntryDecidesLocked(node, k):
+		// A recorded other-lineage report decides for that node AND version
+		// until it is explicitly resolved — also once this node's own counter
+		// has passed the version, when it would otherwise look consistent and
+		// be silently overwritten.
+		return gateKeepCurrent, "", false
 	case k <= 0 && stated:
 		// A node that SAYS it holds nothing (fresh enrolment) has nothing to
 		// roll back: it is served, hold or not.
@@ -354,6 +373,25 @@ func publishGateDecideLocked(node, source string, k, epoch int64, fp string, sta
 		return gateKeepCurrent, "", false
 	}
 	return gateServe, "", false
+}
+
+// foreignEntryDecidesLocked reports whether node has a recorded other-lineage
+// entry for exactly version k. A node that now reports a DIFFERENT version
+// has moved: its entry is dropped and the report is classified afresh.
+func foreignEntryDecidesLocked(node string, k int64) bool {
+	st := &publishGate.st
+	for i := range st.Foreign {
+		if st.Foreign[i].Node != node {
+			continue
+		}
+		if st.Foreign[i].Version == k {
+			return true
+		}
+		st.Foreign = append(st.Foreign[:i], st.Foreign[i+1:]...)
+		savePublishGateLocked()
+		return false
+	}
+	return false
 }
 
 // recordForeignEvidenceLocked records a report above the current version. It
@@ -416,6 +454,8 @@ func pruneGateEvidenceLocked() {
 		st.Held, st.HoldReason, st.HeldSince, st.Phase, st.ReconcileNote = false, "", "", "", ""
 		publishGate.alerted = false
 		logger.Printf("HA: publication hold released — every node that was ahead has been removed from the cluster")
+		publishGate.pendingAudit = "the publication hold was released automatically: every node that reported a version this " +
+			"control plane never replicated is no longer enrolled or is revoked"
 	} else if st.Held {
 		st.HoldReason = publishHoldReasonLocked()
 	}
@@ -559,9 +599,13 @@ func publishGateForBundle() *publishGateState {
 // state as authoritative. The nodes ahead of it are then served and roll back.
 // Idempotent: releasing a gate that is not held changes nothing.
 func releasePublishHold(actor string) (released bool, st publishGateState, err error) {
+	publishResolveMu.Lock()
+	defer publishResolveMu.Unlock()
 	publishGate.mu.Lock()
 	loadPublishGateLocked()
-	if !publishGate.st.Armed || !publishGate.st.Held {
+	// Releasable: a hold, or recorded other-lineage nodes (which hold nothing
+	// but are kept on their configuration until explicitly resolved).
+	if !publishGate.st.Armed || (!publishGate.st.Held && len(publishGate.st.Foreign) == 0) {
 		st = publishGate.st
 		publishGate.mu.Unlock()
 		return false, st, nil
@@ -631,7 +675,14 @@ func (h *HAState) beginPublishGateArming() *publishGateArming {
 	// version it has merely SEEN in a bundle (replicatedLeaderConfigVersion,
 	// advanced before the apply so the version floor clears it): a bundle
 	// that failed to apply leaves the content one version behind the counter.
-	w := appliedLeaderVersion()
+	w, _, known := appliedLeaderLineage()
+	if !known {
+		// A watermark with no record of the lineage behind it proves nothing:
+		// fail closed — every earlier version is unaccounted for (gap from 0).
+		logger.Printf("HA: this node's applied leader version v%d has no lineage record behind it — treating everything "+
+			"it replicated as unaccounted for (the publication gate opens from version 0)", w)
+		w = 0
+	}
 	// The promotion's first own version must be unmistakably above everything
 	// the previous leader can have issued and everything already reported:
 	// the wall-clock seed normally guarantees it, but a clock behind the old
@@ -732,15 +783,18 @@ func apiClusterHAPublishRelease(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&req) // an empty body is "not forced"
 	}
 	before := publishGateSnapshot()
-	if !before.Armed || !before.Held {
-		jsonOK(w, map[string]any{"ok": true, "released": false, "held": false, "detail": "publication is not held"})
+	if !before.Armed || (!before.Held && len(before.Foreign) == 0) {
+		jsonOK(w, map[string]any{"ok": true, "released": false, "held": false, "detail": "publication is not held and no node is recorded on another lineage"})
 		return
 	}
 	if !haLeadershipHeld() {
 		http.Error(w, "release refused: this node does not hold HA leadership", http.StatusConflict)
 		return
 	}
-	if !req.Force && haPreviousLeaderReachable() {
+	// Only a hold that automatic reconciliation could still end is protected
+	// from an unforced release. An unreadable gate can never be reconciled
+	// automatically, and other-lineage nodes are not a hold at all.
+	if !req.Force && before.Held && !before.Unreadable && haPreviousLeaderReachable() {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -756,13 +810,14 @@ func apiClusterHAPublishRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonOK(w, map[string]any{
-		"ok": true, "released": released, "held": after.Held, "rolled_back_nodes": before.Evidence,
+		"ok": true, "released": released, "held": after.Held,
+		"rolled_back_nodes": append(append([]publishGateEvidence(nil), before.Evidence...), before.Foreign...),
 		"published_version": globalConfigStore.Version(),
 	})
 	if !released {
 		return
 	}
-	diff, _ := json.Marshal(before.Evidence)
+	diff, _ := json.Marshal(append(append([]publishGateEvidence(nil), before.Evidence...), before.Foreign...))
 	auditAdd(AuditEntry{
 		TS:     time.Now().UnixMilli(),
 		Time:   time.Now().Format("2006-01-02 15:04:05"),
@@ -884,37 +939,89 @@ func publishGateNotDurable() bool {
 	return publishGate.notDurable
 }
 
-// haAppliedVersionFile holds the last leader version this node fully applied
-// as a standby: the publication gate's watermark.
+// haAppliedVersionFile holds, in ONE atomically written record, the last
+// leader version this node fully applied as a standby (the publication gate's
+// watermark) AND the gate of the leader it was applied from. They are one fact:
+// a watermark without the gaps that leader had open says "I hold everything up
+// to W" about a lineage that itself lacked versions — after a standby restart
+// a double failover would then serve the nodes the previous leader was holding.
 const haAppliedVersionFile = "ha_applied_version.json"
 
-var appliedLeaderConfigVersion atomic.Int64
+// haAppliedLineage is the durable record.
+type haAppliedLineage struct {
+	Applied int64 `json:"applied_leader_version"`
+	// Recorded is true on every record this build writes: it says Inherited is
+	// what the leader's gate WAS (nil: that leader had none), not "unknown".
+	Recorded  bool              `json:"lineage_recorded"`
+	Inherited *publishGateState `json:"inherited_gate,omitempty"`
+}
+
+var (
+	appliedLeaderConfigVersion atomic.Int64
+	// appliedLineageWritten is the JSON of the record last written, so the
+	// file is rewritten only when the version or the inherited gate moves.
+	appliedLineageWritten atomic.Pointer[string]
+)
 
 func haAppliedVersionPath() string {
 	return filepath.Join(filepath.Dir(haConfigPath()), haAppliedVersionFile)
 }
 
-// noteAppliedLeaderVersion records, durably, the version of a bundle that was
-// applied in full (syncFromLeader, beside markSyncOK). Written only when it
-// moves, which is the rate of configuration changes, not of sync rounds.
-func noteAppliedLeaderVersion(v int64) {
-	if v <= appliedLeaderConfigVersion.Load() {
+// noteAppliedLeaderLineage records, durably and atomically, the version of a
+// bundle that was applied in full together with the gate it carried
+// (syncFromLeader, beside markSyncOK). Written when either moves — the rate of
+// configuration changes and of gate changes, not of sync rounds.
+func noteAppliedLeaderLineage(v int64, gate *publishGateState) {
+	if v > appliedLeaderConfigVersion.Load() {
+		appliedLeaderConfigVersion.Store(v)
+	}
+	setInheritedPublishGate(gate)
+	rec := haAppliedLineage{Applied: appliedLeaderConfigVersion.Load(), Recorded: true, Inherited: gate}
+	data, err := json.Marshal(rec)
+	if err != nil {
 		return
 	}
-	appliedLeaderConfigVersion.Store(v)
-	data, _ := json.Marshal(map[string]int64{"applied_leader_version": v})
-	if err := atomicWriteFile(haAppliedVersionPath(), data, 0o600); err != nil {
-		logger.Printf("HA: recording the applied leader version v%d failed: %v", v, err)
+	now := haAppliedVersionPath() + "\n" + string(data) // per file: a different data directory is a different record
+	if last := appliedLineageWritten.Load(); last != nil && *last == now {
+		return
 	}
+	if err := atomicWriteFile(haAppliedVersionPath(), data, 0o600); err != nil {
+		logger.Printf("HA: recording the applied leader version v%d and its gate failed: %v", v, err)
+		return
+	}
+	appliedLineageWritten.Store(&now)
 }
 
-// appliedLeaderVersion is the watermark: the larger of what this process
-// applied and what an earlier process of this node recorded.
-func appliedLeaderVersion() int64 {
-	v := appliedLeaderConfigVersion.Load()
-	var rec map[string]int64
-	if data, err := os.ReadFile(haAppliedVersionPath()); err == nil && json.Unmarshal(data, &rec) == nil {
-		v = max(v, rec["applied_leader_version"])
+// appliedLeaderLineage is what this node knows of the lineage it replicated:
+// the watermark, the leader's gate, and whether that gate is KNOWN. In the
+// process that applied it, memory answers. After a restart the file does. A
+// durable version with no lineage record behind it (a file from before the
+// record existed, or a damaged one) is an UNKNOWN lineage: known=false, and
+// the caller fails closed.
+func appliedLeaderLineage() (w int64, inherited *publishGateState, known bool) {
+	if v := appliedLeaderConfigVersion.Load(); v > 0 {
+		return v, takeInheritedPublishGateMemory(), true
 	}
-	return v
+	data, err := os.ReadFile(haAppliedVersionPath())
+	if err != nil {
+		return 0, nil, true // never applied anything: nothing to be wrong about
+	}
+	var rec haAppliedLineage
+	if json.Unmarshal(data, &rec) != nil {
+		return 0, nil, false
+	}
+	return rec.Applied, rec.Inherited, rec.Recorded
 }
+
+func takePendingGateAudit() string {
+	publishGate.mu.Lock()
+	defer publishGate.mu.Unlock()
+	d := publishGate.pendingAudit
+	publishGate.pendingAudit = ""
+	return d
+}
+
+// publishResolveMu serializes the two ways a gate's evidence is resolved — the
+// operator's release and the automatic adoption — so neither acts on a state
+// the other is changing, and each audit entry describes what really happened.
+var publishResolveMu sync.Mutex
