@@ -292,9 +292,12 @@ For `indeterminate`:
   you when the conditions above hold.
 - Until one of these succeeds, do not run `docker compose up` by hand: it
   starts whatever image the tag is on.
-- An upgrade or rollback may wait up to `interrupted_settle` (75s by default)
-  after an agent start before it changes anything (an upgrade before its first
-  capture, a rollback in its `restart` step). That is deliberate: Docker may
+- An upgrade, rollback, restore or data rollback may wait up to
+  `interrupted_settle` (75s by default) after an agent start before it changes
+  anything (an upgrade before its first capture, an image rollback in its
+  `restart` step, a restore or data rollback before it stops the stack). A
+  restore that waits has stopped nothing yet: if its deadline ends first it
+  fails with the stack untouched. That is deliberate: Docker may
   still be stopping a container for a `compose up` / `compose down` that an
   earlier agent process did not see finish. It applies when such a command was
   left unfinished (a marker under `<state_dir>/mutation`), when an interrupted

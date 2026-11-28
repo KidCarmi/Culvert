@@ -730,7 +730,14 @@ gaps and make the #2051 executor the single path every recovery takes.
   reconcile). **Owner decision**: this changes startup behaviour for a
   misconfiguration that is otherwise silent.
 - Restore and data rollback wait out the settle window before `compose
-  down`, like apply and rollback.
+  down`, like apply and rollback. *As built (gap 8):* `restoreStopStack`
+  waits before its write-ahead, so an operation cut short has stopped
+  nothing and its record still says `preflight`; `restoreStartStack` waits
+  too, which matters only after a `compose down` of the same operation
+  ended in an error (the window restarts from that cut). The read-only
+  preflight runs before the wait. Data rollback reuses the same stages.
+  Tests: `restore_settle_test.go` (both kinds; each failed before the
+  change).
 - The documented operator workflows that bypass the agent stay supported;
   the runbook states which are safe only with no outstanding record, and
   status says when one is outstanding.
