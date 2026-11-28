@@ -15,7 +15,9 @@ package main
 //     that file over the cluster channel (HAPeerSnapshot: HA-token
 //     authenticated like HASync, answered only by a Control Plane, never by a
 //     data plane) and adopts it only when ALL of these hold:
-//       - its version covers every version reported inside a gap;
+//       - its version lies inside the one gap holding all the evidence, at or
+//         above every reported version (the blocklist fingerprint the data
+//         planes report is only a veto, never a substitute);
 //       - this node committed no configuration of its own since the promotion
 //         (its distributed content is still what the promotion published);
 //       - its term is below ours and, with a fencing lease, its epoch too;
@@ -279,9 +281,9 @@ func evidenceGap(st *publishGateState) (gap int, maxK int64, ok bool) {
 //
 // The candidate must be bound to the LINEAGE THAT ISSUED THE EVIDENCE. Being
 // numerically newer proves nothing: a later leader's snapshot has a higher
-// version and none of the missing state. So the candidate must either carry a
-// version inside the very gap the evidence lies in, at or above every reported
-// version, or have the blocklist fingerprint every reporting node states. And
+// version and none of the missing state. So the candidate must carry a version
+// inside the very gap the evidence lies in, at or above every reported version
+// (see candidateInEvidenceLineage for why a fingerprint cannot replace it). And
 // it must differ from what this node already distributes — a snapshot with
 // this node's own content cannot be what the data planes are ahead with.
 func reconcileRefusal(st *publishGateState, rec *haPreservedSnapshot, ourTerm uint64, ourEpoch int64, currentFP string) string {
@@ -302,7 +304,7 @@ func reconcileRefusal(st *publishGateState, rec *haPreservedSnapshot, ourTerm ui
 		return "the preserved configuration has the content this leader already distributes: it is not the state the data planes are ahead with"
 	case !candidateInEvidenceLineage(st, rec, gap, maxK):
 		return fmt.Sprintf("the preserved configuration (v%d) is not from the lineage that issued the reported versions (up to v%d): "+
-			"it is neither inside their unaccounted range nor does it carry their blocklist fingerprint", rec.Version, maxK)
+			"its version is not inside their unaccounted range at or above each of them, or a node at that version states a different blocklist fingerprint", rec.Version, maxK)
 	case !resuming && currentFP != st.ContentFP:
 		// Not checked when resuming an interrupted adoption of this very
 		// snapshot: the committed content may already be the adopted one, and
@@ -314,23 +316,24 @@ func reconcileRefusal(st *publishGateState, rec *haPreservedSnapshot, ourTerm ui
 }
 
 // candidateInEvidenceLineage is the lineage binding of reconcileRefusal.
+//
+// The version binding is required. The data planes' reported fingerprint
+// covers only the blocklist, so a matching fingerprint cannot stand in for it:
+// an older snapshot with the same blocklist but older policy would pass, and
+// adopting it would roll the ahead nodes back. The fingerprint is only a
+// further veto: where a node states one, the candidate must carry it.
 func candidateInEvidenceLineage(st *publishGateState, rec *haPreservedSnapshot, gap int, maxK int64) bool {
 	g := st.Gaps[gap]
-	if rec.Version > g.Above && rec.Version < g.Below && rec.Version >= maxK {
-		return true
+	if rec.Version <= g.Above || rec.Version >= g.Below || rec.Version < maxK {
+		return false
 	}
 	fp := blocklistSyncedFingerprint(rec.Snapshot.BlockedHosts)
-	stated := 0
 	for i := range st.Evidence {
-		if st.Evidence[i].SyncedFP == "" {
-			continue
-		}
-		if st.Evidence[i].SyncedFP != fp {
+		if st.Evidence[i].SyncedFP != "" && st.Evidence[i].Version == rec.Version && st.Evidence[i].SyncedFP != fp {
 			return false
 		}
-		stated++
 	}
-	return stated == len(st.Evidence) && stated > 0
+	return true
 }
 
 // reconcilePublishHoldOnce makes one reconciliation attempt. It reports

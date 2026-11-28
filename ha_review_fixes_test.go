@@ -354,3 +354,39 @@ func TestReview_SighupReloadConsultsTheWriteHold(t *testing.T) {
 		t.Fatal("the SIGHUP reload applies configuration without consulting haWriteHold")
 	}
 }
+
+// A blocklist fingerprint match is not lineage. The data planes' reported
+// fingerprint covers only the blocklist, so a candidate OUTSIDE the evidence's
+// gap whose blocklist matches the ahead node's — but whose policy is older —
+// must not be adopted: that would roll the ahead node back.
+func TestReview_BlocklistFingerprintAloneDoesNotBindACandidateToTheLineage(t *testing.T) {
+	heldPair(t)
+	st := publishGateSnapshot()
+	if len(st.Gaps) == 0 {
+		t.Fatal("setup: a gap")
+	}
+	older := previousLeaderPreserved(t)
+	older.Snapshot.PolicyRules = older.Snapshot.PolicyRules[:len(older.Snapshot.PolicyRules)-1] // no newer rule
+	older.Snapshot.PolicyRules = append(older.Snapshot.PolicyRules,
+		PolicyRule{Priority: 3, Name: "ha-recon-older-only", DestFQDN: "older.ha-recon.example", Action: ActionBlockPage})
+	older.Version = st.Gaps[0].Above // below the gap: not from the lineage that issued v4245
+	older.Snapshot.Version = older.Version
+	fp := blocklistSyncedFingerprint(older.Snapshot.BlockedHosts)
+	publishGate.mu.Lock()
+	for i := range publishGate.st.Evidence {
+		publishGate.st.Evidence[i].SyncedFP = fp // the ahead node states the very same blocklist
+	}
+	publishGate.mu.Unlock()
+	haFetchPeerSnapshot = func(context.Context) (*haPreservedSnapshot, error) { return older, nil }
+
+	if reconcilePublishHoldOnce(context.Background()) {
+		_, names := servedRuleNames(t, reconAhead)
+		t.Fatalf("adopted an older snapshot on a blocklist fingerprint match: the node at v%d was rolled back to rules [%s]", reconAhead, names)
+	}
+	if note := publishGateSnapshot().ReconcileNote; !strings.Contains(note, "not from the lineage") {
+		t.Errorf("the refusal must name the lineage; got %q", note)
+	}
+	if unchanged, _, _ := dpGetConfig(t, reconAhead); !unchanged {
+		t.Fatal("the node that is ahead was rolled back")
+	}
+}

@@ -229,8 +229,10 @@ These supersede the corresponding statements above.
 an older term proves nothing: on a double failover the previous leader's preserved snapshot has a far
 higher version, an older term, and exactly the content the current leader already distributes — adopting
 it rolled back the data planes that were ahead. A candidate is adopted only if (1) all held evidence lies
-in ONE gap; (2) the candidate's version lies inside that gap, at or above every reported version, OR it
-carries the blocklist fingerprint that every reporting node states; (3) its content differs from what this
+in ONE gap; (2) the candidate's version lies inside that gap, at or above every reported version, and a
+node reporting that exact version states no different blocklist fingerprint (the fingerprint covers only the
+blocklist, so a match is a veto check, never a substitute for the version binding: an older snapshot with the
+same blocklist and older policy would otherwise roll the ahead nodes back); (3) its content differs from what this
 node distributes; (4) term and epoch are older; (5) this node made no commits of its own; (6) validation
 accepts it. Candidates are this node's OWN preserved snapshot (a node that led, was demoted and leads
 again holds its earlier leadership's state there) and the peer's. An adoption closes only the evidence's
