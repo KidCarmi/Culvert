@@ -147,83 +147,88 @@ func TestReview_GateIsArmedAndDurableBeforeTheLeaderRoleIsVisible(t *testing.T) 
 	}
 }
 
-// MEDIUM a — gate persistence failed open.
+// MEDIUM a — gate persistence failed open: an unreadable or missing gate
+// file on a promoted node must hold publication.
 func TestReview_GatePersistenceFailsClosed(t *testing.T) {
-	t.Run("unreadable or missing file on a promoted node holds", func(t *testing.T) {
-		for _, damage := range []string{"corrupt", "missing"} {
-			promotedPair(t)
-			if damage == "corrupt" {
-				if err := os.WriteFile(haPublishGatePath(), []byte("{not json"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			} else if err := os.Remove(haPublishGatePath()); err != nil {
+	for _, damage := range []string{"corrupt", "missing"} {
+		promotedPair(t)
+		if damage == "corrupt" {
+			if err := os.WriteFile(haPublishGatePath(), []byte("{not json"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			publishGate.mu.Lock() // the restart
-			publishGate.st, publishGate.loadedFrom, publishGate.alerted = publishGateState{}, "", false
-			publishGate.mu.Unlock()
+		} else if err := os.Remove(haPublishGatePath()); err != nil {
+			t.Fatal(err)
+		}
+		publishGate.mu.Lock() // the restart
+		publishGate.st, publishGate.loadedFrom, publishGate.alerted = publishGateState{}, "", false
+		publishGate.mu.Unlock()
 
-			st := publishGateSnapshot()
-			if !st.Armed || !st.Held || !st.Unreadable {
-				t.Fatalf("%s gate file on a promoted node: got %+v, want armed + held (fail closed)", damage, st)
-			}
-			if ok, why := haPublishAuthorized(); ok || !strings.Contains(why, "missing or unreadable") {
-				t.Fatalf("%s: publishing must not be authorized; ok=%v why=%q", damage, ok, why)
-			}
-			if unchanged, _, _ := dpGetConfig(t, gateWatermark+1); !unchanged {
-				t.Fatalf("%s: a data plane was served with no bounds to check it against", damage)
-			}
-			if gate, _ := haStatusJSON(t)["publish_gate"].(map[string]any); gate["state_unreadable"] != true {
-				t.Errorf("%s: the status must say the gate state is unreadable; got %v", damage, gate)
-			}
-			// The operator's release is the way out.
-			if code, resp := postPublishRelease(t, `{"force":true}`); code != http.StatusOK || resp["released"] != true {
-				t.Fatalf("%s: release = %d %v", damage, code, resp)
-			}
+		st := publishGateSnapshot()
+		if !st.Armed || !st.Held || !st.Unreadable {
+			t.Fatalf("%s gate file on a promoted node: got %+v, want armed + held (fail closed)", damage, st)
 		}
-	})
-	t.Run("missing file on a never-promoted node is not armed", func(t *testing.T) {
-		isolateEligGlobals(t)
-		if st := publishGateSnapshot(); st.Armed {
-			t.Fatalf("a node that was never promoted has no gate; got %+v", st)
+		if ok, why := haPublishAuthorized(); ok || !strings.Contains(why, "missing or unreadable") {
+			t.Fatalf("%s: publishing must not be authorized; ok=%v why=%q", damage, ok, why)
 		}
-	})
-	t.Run("a promotion whose gate cannot be persisted does not proceed", func(t *testing.T) {
-		p := newEligPair(t)
-		p.leader.serve(p.good)
-		p.s.guardedSyncOnce()
-		prev := haWritePublishGate
-		haWritePublishGate = func(string, []byte) error { return errors.New("disk full") }
-		t.Cleanup(func() { haWritePublishGate = prev })
-		if p.outage(haStandbyMaxFail) || p.h.IsLeader() {
-			t.Fatal("the node took the leader role on a gate that is not durable")
-		}
-		haWritePublishGate = prev
-		if !p.outage(1) || !p.h.IsLeader() {
-			t.Fatal("the promotion must succeed once the gate can be persisted")
-		}
-	})
-	t.Run("a hold that cannot be saved stays in force, is retried and is reported", func(t *testing.T) {
-		promotedPair(t)
-		prev := haWritePublishGate
-		haWritePublishGate = func(string, []byte) error { return errors.New("disk full") }
-		t.Cleanup(func() { haWritePublishGate = prev })
 		if unchanged, _, _ := dpGetConfig(t, gateWatermark+1); !unchanged {
-			t.Fatal("the hold must take effect in memory")
+			t.Fatalf("%s: a data plane was served with no bounds to check it against", damage)
 		}
-		if gate, _ := haStatusJSON(t)["publish_gate"].(map[string]any); gate["held"] != true || gate["durable"] != false {
-			t.Fatalf("status must report the hold as not durable; got %v", gate)
+		if gate, _ := haStatusJSON(t)["publish_gate"].(map[string]any); gate["state_unreadable"] != true {
+			t.Errorf("%s: the status must say the gate state is unreadable; got %v", damage, gate)
 		}
-		haWritePublishGate = prev
-		dpGetConfig(t, gateWatermark+1) // any later use retries the save
-		if gate, _ := haStatusJSON(t)["publish_gate"].(map[string]any); gate["durable"] != true {
-			t.Fatalf("the save must be retried; got %v", gate)
+		// The operator's release is the way out.
+		if code, resp := postPublishRelease(t, `{"force":true}`); code != http.StatusOK || resp["released"] != true {
+			t.Fatalf("%s: release = %d %v", damage, code, resp)
 		}
-		data, err := os.ReadFile(haPublishGatePath())
-		if err != nil || !strings.Contains(string(data), `"held": true`) {
-			t.Fatalf("the hold is not on disk after the retry (err=%v)", err)
-		}
-	})
+	}
+}
+
+// MEDIUM a — a missing gate file on a node that was never promoted is no gate.
+func TestReview_NoGateOnANeverPromotedNode(t *testing.T) {
+	isolateEligGlobals(t)
+	if st := publishGateSnapshot(); st.Armed {
+		t.Fatalf("a node that was never promoted has no gate; got %+v", st)
+	}
+}
+
+// MEDIUM a / HIGH — a promotion whose gate cannot be persisted does not proceed.
+func TestReview_PromotionDoesNotProceedOnANonDurableGate(t *testing.T) {
+	p := newEligPair(t)
+	p.leader.serve(p.good)
+	p.s.guardedSyncOnce()
+	prev := haWritePublishGate
+	haWritePublishGate = func(string, []byte) error { return errors.New("disk full") }
+	t.Cleanup(func() { haWritePublishGate = prev })
+	if p.outage(haStandbyMaxFail) || p.h.IsLeader() {
+		t.Fatal("the node took the leader role on a gate that is not durable")
+	}
+	haWritePublishGate = prev
+	if !p.outage(1) || !p.h.IsLeader() {
+		t.Fatal("the promotion must succeed once the gate can be persisted")
+	}
+}
+
+// MEDIUM a — a hold that cannot be saved stays in force, is retried and is reported.
+func TestReview_HoldThatCannotBeSavedIsKeptRetriedAndReported(t *testing.T) {
+	promotedPair(t)
+	prev := haWritePublishGate
+	haWritePublishGate = func(string, []byte) error { return errors.New("disk full") }
+	t.Cleanup(func() { haWritePublishGate = prev })
+	if unchanged, _, _ := dpGetConfig(t, gateWatermark+1); !unchanged {
+		t.Fatal("the hold must take effect in memory")
+	}
+	if gate, _ := haStatusJSON(t)["publish_gate"].(map[string]any); gate["held"] != true || gate["durable"] != false {
+		t.Fatalf("status must report the hold as not durable; got %v", gate)
+	}
+	haWritePublishGate = prev
+	dpGetConfig(t, gateWatermark+1) // any later use retries the save
+	if gate, _ := haStatusJSON(t)["publish_gate"].(map[string]any); gate["durable"] != true {
+		t.Fatalf("the save must be retried; got %v", gate)
+	}
+	data, err := os.ReadFile(haPublishGatePath())
+	if err != nil || !strings.Contains(string(data), `"held": true`) {
+		t.Fatalf("the hold is not on disk after the retry (err=%v)", err)
+	}
 }
 
 // Codex P1-1 — the watermark was the highest version SEEN in a bundle, which
