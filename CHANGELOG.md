@@ -107,7 +107,10 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   node never issues a version number another lineage has used: the skipped
   range is saved before the version counter moves, the counter is raised past
   a reported other-lineage version, and the ranges and the released reports
-  are shown in the HA status (`other_lineage_ranges`, `released_reports`). The
+  are shown in the HA status (`other_lineage_ranges`, `released_reports`).
+  Data-plane reports can move the counter only within a fixed budget; a node
+  that reports a version beyond it is marked `implausible`, alerted on and
+  needs re-enrolment or a wipe. The
   hold also covers identity-provider profile changes (not logins). A failover in which no data plane
   is ahead — the normal case — is not held and needs no action. Limits: when the
   previous leader failed for good before it could be demoted, its newer

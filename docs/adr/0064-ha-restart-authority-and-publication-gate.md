@@ -413,10 +413,42 @@ believing no standby had ever synced.
 other evidence. The HA status shows `released_reports` and `other_lineage_ranges`, since both decide
 verdicts. The state a release returns shares no slice with the live gate on any path.
 
-**Operational consequence.** A single authenticated data plane that reports a version above everything
-this node has issued moves this node's version counter by about 2^20 past that version. Version numbers
-are opaque and monotonic, so this has no effect on consistent data planes; the range is visible under
-`other_lineage_ranges`.
+**A data plane's report moves the counter only within a budget.** A version is a number a data plane
+states about itself. Reserving up to "reported + 2^20" with no bound would let one compromised enrolled
+data plane report a version near the top of int64 and push this node's counter there (or wrap it); data
+planes accept only versions above their own, so the fleet would stop taking configuration. Two rules
+close that:
+
+- *Arithmetic refuses instead of wrapping.* One helper (`versionPlus`) computes every jump and
+  reservation target — the other-lineage record, a lineage that moved on, a release, an adoption, the
+  promotion floor and the inherited floor — and a reservation whose exclusive upper bound would wrap is
+  refused.
+- *`maxForeignReservationSpan` = 16 promotion jumps (2^24).* It is a cumulative budget per armed gate
+  (`foreign_raised`): the total distance data-plane reports have moved the counter. A report whose
+  reservation would exceed what is left reserves nothing. Why this size: a real other lineage is a
+  control plane whose counter was seeded from the wall clock in seconds and moved 2^20 per promotion,
+  so it lies within clock skew plus a few jumps of this one; 2^24 covers about 194 days of skew or
+  sixteen promotions. The whole budget is under one hundredth of today's wall-clock seed and 2^-39 of
+  the version space. Because it is cumulative, neither one node's repeated, increasing reports nor
+  many nodes can walk the counter past it; a new promotion arms a new gate and a new budget.
+
+A report beyond the budget is recorded as usual — that node alone is kept on its configuration, never a
+cluster hold — marked `implausible`, logged and paged with the node and the version. The counter does
+not move and no range is reserved. A promotion that inherits such an entry ignores it for its version
+floor.
+
+**A release is never stuck on an implausible entry.** Its publish version and its reservation ignore
+implausible entries; it still resolves them, and names them in the response (`implausible_nodes`) and
+in the audit entry with the remedy. A data plane that claims such a version will not accept a snapshot
+numbered below it: the remedy is re-enrolment or a wipe of that node, not a rollback of the fleet.
+
+**Operational consequences.** A plausible other-lineage report moves this node's counter about 2^20
+past the reported version, at most 2^24 in total per gate. Version numbers are opaque and monotonic,
+so this has no effect on consistent data planes; the ranges are visible under `other_lineage_ranges`.
+A genuine other lineage further away than the remaining budget is treated as implausible: its nodes
+stay on their configuration and are paged, and ordinary commits could in time reach its numbers — at
+one version per commit across more than 2^24 versions, and each of its nodes that reports is recorded
+and kept.
 
 ### Upgrade note
 

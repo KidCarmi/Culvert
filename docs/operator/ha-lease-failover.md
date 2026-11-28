@@ -275,7 +275,15 @@ reports a version in such a range is kept on its configuration too. Reports
 a release or an adoption has covered are listed under
 `publish_gate.released_reports`; those nodes are served. Releasing a gate
 with `state_unreadable` removes only the placeholder range that stood for the
-lost bounds; ranges recorded by a later promotion stay. Identity-provider profile changes are
+lost bounds; ranges recorded by a later promotion stay.
+
+Data-plane reports can move this node's version counter by about sixteen
+million in total, no further. A node that reports a version beyond that is
+listed with `"implausible": true`, alerted on, and kept on its configuration;
+nothing is reserved for it and the counter does not move. The release call
+resolves such an entry too and names it under `implausible_nodes`, but the
+node will not accept configuration numbered below the version it claims:
+re-enrol it or wipe its state. Identity-provider profile changes are
 refused during a hold like other configuration changes; logins are not.
 
 ## Break-glass
