@@ -42,7 +42,7 @@ func haWriteGated(r *http.Request) bool {
 		return false // enable / promote / release: the recovery actions
 	}
 	meta, ok := getC2Index().Lookup(r.URL.Path)
-	if !ok || !(haGatedWriteDomains[meta.Domain] || haGatedIdPProfilePath(r.URL.Path)) {
+	if !ok || (!haGatedWriteDomains[meta.Domain] && !haGatedIdPProfilePath(r.URL.Path)) {
 		return false
 	}
 	pol, ok := meta.PolicyForMethod(r.Method)
