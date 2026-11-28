@@ -595,7 +595,7 @@ func (s *Server) readRestoreCompat(ctx context.Context, priorRef string, in *rec
 // install whose sudoers file predates the read issues it only when it would
 // otherwise restore or resume.
 func (s *Server) readUpEvidence(ctx context.Context, in *reconcileInputsV2, proxyListed bool) upEvidence {
-	if !in.UpInterrupted || in.Kind != ops.KindUpgradeApply || in.Mode != "" {
+	if !in.UpInterrupted || !resumableKind(in.Kind, in.Mode) || in.Phase == journal.PhaseAdmitted {
 		return upEvidenceNotRead
 	}
 	if proxyListed && (!in.ResumeEnabled || !in.ContainerRunning) {

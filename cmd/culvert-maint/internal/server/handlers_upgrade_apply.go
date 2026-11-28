@@ -201,6 +201,22 @@ type upgradeApplyAccumulator struct {
 	rollbackSucceeded        bool
 	rollbackFailed           bool   // a rollback stage errored
 	rollbackSkipReason       string // post-restart skip: disabled / no_prior_digest / ambiguous_prior_digest
+
+	// recordKind / recordMode name the journal record this accumulator advances,
+	// for the two writes that may have to re-create a vanished record (the
+	// write-ahead barrier and the rollback arm). Empty: an upgrade. A standalone
+	// image rollback journals through the same accumulator (ADR-0062 gap 6,
+	// standalone_rollback_journal.go).
+	recordKind string
+	recordMode string
+}
+
+// recordKindMode is the kind and mode of the record acc advances.
+func (acc *upgradeApplyAccumulator) recordKindMode() (kind, mode string) {
+	if acc.recordKind == "" {
+		return ops.KindUpgradeApply, ""
+	}
+	return acc.recordKind, acc.recordMode
 }
 
 // buildUpgradeApplyStages constructs the destructive apply flow.

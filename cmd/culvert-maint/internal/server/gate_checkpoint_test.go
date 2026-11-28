@@ -214,14 +214,15 @@ func TestGateCheckpoint_LostFailedResultDoesNotBlockTheRollback(t *testing.T) {
 	}
 }
 
-// TestGateCheckpoint_StandaloneRollbackWritesNone: the standalone image
-// rollback's record carries no checkpoint. Its barrier and checkpoint are
-// decision changes and land with slice 7 (ADR-0062, slice 3b amendment).
-func TestGateCheckpoint_StandaloneRollbackWritesNone(t *testing.T) {
+// TestGateCheckpoint_StandaloneRollbackGatesInACheckpoint: the standalone image
+// rollback gates its target inside a gate:target checkpoint, begun before the
+// probe and on a record already past its write-ahead barrier (ADR-0062 gap 6;
+// until then it carried none, and its interruption needed an operator).
+func TestGateCheckpoint_StandaloneRollbackGatesInACheckpoint(t *testing.T) {
 	rig := startApplyRig(t)
 	defer rig.stop()
 	var mu sync.Mutex
-	var seen []*journal.Checkpoint
+	var seen []journal.Record
 	probes := 0
 	rig.onProbe = func(string) {
 		recs, err := rig.journal.List()
@@ -229,11 +230,11 @@ func TestGateCheckpoint_StandaloneRollbackWritesNone(t *testing.T) {
 		defer mu.Unlock()
 		probes++
 		if err == nil && len(recs) == 1 {
-			seen = append(seen, recs[0].Checkpoint)
+			seen = append(seen, recs[0])
 		}
 	}
 
-	op, _ := rig.rollbackAndWait(t, map[string]interface{}{"mode": "image", "image_ref": repo + "@sha256:" + digOld})
+	op, opID := rig.rollbackAndWait(t, map[string]interface{}{"mode": "image", "image_ref": repo + "@sha256:" + digOld})
 	if op["state"] != "succeeded" {
 		t.Fatalf("rollback state = %v (%v), want succeeded", op["state"], op["failure_reason"])
 	}
@@ -242,10 +243,17 @@ func TestGateCheckpoint_StandaloneRollbackWritesNone(t *testing.T) {
 	if probes == 0 || len(seen) == 0 {
 		t.Fatalf("the rollback's gate was not observed (probes=%d)", probes)
 	}
-	for _, c := range seen {
-		if c != nil {
-			t.Errorf("standalone rollback record carries a checkpoint %+v", *c)
+	for _, rec := range seen {
+		c := rec.Checkpoint
+		if c == nil || c.Step != journal.StepGateTarget || c.Result != "" || c.Attempts != 1 {
+			t.Errorf("during the gate: checkpoint %+v, want an open gate:target, attempt 1", c)
 		}
+		if rec.Phase != journal.PhaseRestarted || rec.PriorImageID == "" || rec.TargetRef == "" {
+			t.Errorf("during the gate: record phase=%s prior=%q target=%q, want restarted with prior and target", rec.Phase, rec.PriorImageID, rec.TargetRef)
+		}
+	}
+	if rec, _, _ := rig.journal.Read(opID); rec != nil {
+		t.Errorf("a rollback that passed its gate left its record: %+v", rec)
 	}
 }
 

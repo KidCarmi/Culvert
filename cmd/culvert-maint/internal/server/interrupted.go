@@ -354,10 +354,14 @@ func dockerStateOf(kind, mode string, phase journal.Phase) string {
 		return DockerStateDataIndeterminate
 	case kind == ops.KindUpgradeApply && safeBoundary(phase):
 		return DockerStateUnchanged
+	case kind == ops.KindRollbackCreate && mode == "image" && phase != journal.PhaseAdmitted && safeBoundary(phase):
+		// Past admission a standalone image rollback writes the same barrier
+		// before its tag move (ADR-0062 gap 6).
+		return DockerStateUnchanged
 	default:
-		// An upgrade at or past the barrier; an image rollback, which records
-		// no phase beyond admission although it moves the tag; or a kind this
-		// build does not know.
+		// An upgrade or image rollback at or past the barrier; an image
+		// rollback still at admission (an older agent moved the tag without
+		// recording progress); or a kind this build does not know.
 		return DockerStateIndeterminate
 	}
 }
@@ -402,8 +406,18 @@ func operatorActionBody(o *InterruptedOperation) string {
 	if o.PriorRef != "" {
 		rollback = actionRollbackKnown
 	}
+	again := "submit the upgrade again"
+	if o.Kind == ops.KindRollbackCreate {
+		again = "submit the same image rollback again"
+	}
 	switch o.RunningImage {
 	case RunningIsTarget:
+		if o.Kind == ops.KindRollbackCreate {
+			// A standalone image rollback always recreates and gates its
+			// target, also when that image is already running.
+			return "The proxy is running the rollback's target image, which the agent never health-gated. Submitting the same image " +
+				"rollback again health-gates it; to go back instead, " + rollback + "." + actionTail
+		}
 		// An apply of the image that is already running is reported
 		// already-current and skips the health gate, so it is not offered as
 		// a way to gate this image.
@@ -411,11 +425,11 @@ func operatorActionBody(o *InterruptedOperation) string {
 			"is reported already-current and does not gate it. Check the proxy's health yourself; to go back, " + rollback + "." + actionTail
 	case RunningIsPrior:
 		return "The proxy is still running the previous image. If pinned_tag.matches_running is false, the fixed tag is ahead of it " +
-			"on an image that never passed the health gate. Either submit the upgrade again (re-pins the target and health-gates it) or " +
+			"on an image that never passed the health gate. Either " + again + " (re-pins the target and health-gates it) or " +
 			rollback + "." + actionTail
 	default:
 		return "The fixed tag may be on an image that never passed the health gate. Compare pinned_tag and running_image in GET /v1/status, " +
-			"then either submit the upgrade again or " + rollback + "." + actionTail
+			"then either " + again + " or " + rollback + "." + actionTail
 	}
 }
 
