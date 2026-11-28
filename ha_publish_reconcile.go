@@ -412,7 +412,7 @@ func evidenceExplainedBy(ev *publishGateEvidence, gap publishGateGap, rec *haPre
 // PROVES it contains is accounted for: the evidence's own gap, up to the
 // adopted version — and never past a report it does not explain. Every other
 // gap, and the rest of this one, stays open. Caller holds publishGate.mu.
-func resolveAdoptionLocked(gap int, rec *haPreservedSnapshot, recFP string, curBefore, published int64) (explained []publishGateEvidence) {
+func resolveAdoptionLocked(gap int, rec *haPreservedSnapshot, recFP string) (explained []publishGateEvidence) {
 	g := &publishGate.st
 	var adoptedGap publishGateGap
 	inRange := gap >= 0 && gap < len(g.Gaps)
@@ -433,12 +433,8 @@ func resolveAdoptionLocked(gap int, rec *haPreservedSnapshot, recFP string, curB
 		g.Gaps[gap].Above = rec.Version
 	}
 	// The explained reports are covered explicitly, so they are served even
-	// where the bound could not move; and the versions the publish jumped over
-	// were never issued here.
+	// where the bound could not move.
 	g.Released = append(withoutNodes(g.Released, explained), explained...)
-	if published > curBefore+1 {
-		g.ForeignRanges = append(g.ForeignRanges, publishGateGap{Above: curBefore, Below: published, Term: g.Term})
-	}
 	g.Evidence = left
 	g.Phase, g.AdoptingVersion, g.ReconcileNote = "", 0, ""
 	g.Reconciled = rec.Version
@@ -466,8 +462,14 @@ func adoptPreservedSnapshot(before publishGateState, rec *haPreservedSnapshot) b
 	maxV := max(rec.Version, maxK)
 	// CLU-002: strictly above every reported and known version — and one more,
 	// so the commit's delta base is a version no node holds (releasePublishHold).
-	curBefore := globalConfigStore.Version()
-	globalConfigStore.raiseVersionAtLeast(maxV + 1)
+	// The range the counter skips is reserved durably before it moves.
+	publishGate.mu.Lock()
+	reserved := reserveVersionsLocked(maxV + 1)
+	publishGate.mu.Unlock()
+	if !reserved {
+		notePublishReconcile("the version range the adoption skips could not be recorded durably")
+		return false
+	}
 	if err := publishCurrentConfigSnapshot(); err != nil {
 		notePublishReconcile("publishing the adopted configuration failed: " + err.Error())
 		return false
@@ -476,7 +478,7 @@ func adoptPreservedSnapshot(before publishGateState, rec *haPreservedSnapshot) b
 	recFP := blocklistSyncedFingerprint(rec.Snapshot.BlockedHosts)
 
 	publishGate.mu.Lock()
-	explained := resolveAdoptionLocked(gap, rec, recFP, curBefore, published)
+	explained := resolveAdoptionLocked(gap, rec, recFP)
 	released := !publishGate.st.Held
 	savePublishGateLocked()
 	publishGate.mu.Unlock()

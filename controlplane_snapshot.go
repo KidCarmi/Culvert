@@ -1400,6 +1400,7 @@ func publishCurrentConfigSnapshot() error {
 	if !nodeLeadershipHeld() && !haPromotionCommitting() {
 		return globalConfigStore.rejectPublish(publishFull, errPublishWithoutLeadership)
 	}
+	ensureReservedVersionFloor() // ADR-0064: never issue a version another lineage has used
 	return globalConfigStore.UpdateFrom(CurrentConfigSnapshot)
 }
 
@@ -2322,13 +2323,35 @@ func (s *ConfigStore) markedCommitVersion() int64 {
 }
 
 // raiseVersionAtLeast lifts the version counter to v (never lowers it), so the
-// next commit is above v. The floor is persisted by that commit.
-func (s *ConfigStore) raiseVersionAtLeast(v int64) {
+// next commit is above v, and returns the counter as it was. The floor is
+// persisted by that commit.
+func (s *ConfigStore) raiseVersionAtLeast(v int64) (prev int64) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev = s.version
 	if v > s.version {
 		s.version = v
 	}
-	s.mu.Unlock()
+	return prev
+}
+
+// raiseVersionReserving lifts the counter to target ATOMICALLY with a
+// reservation: reserve is called with the counter as it is, under the store
+// lock, and the counter moves only if it returns true. The caller records and
+// PERSISTS the skipped range (prev, target] in reserve, so the record is on
+// disk before any version above prev can be issued, and its bounds are the
+// counter's own — never a value read after some other commit. Reports
+// raised=false when the counter is already at or above target (nothing is
+// skipped) or the reservation was refused.
+func (s *ConfigStore) raiseVersionReserving(target int64, reserve func(prev int64) bool) (prev int64, raised bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev = s.version
+	if target <= prev || !reserve(prev) {
+		return prev, false
+	}
+	s.version = target
+	return prev, true
 }
 
 // revertVersionRaise undoes raiseVersionAtLeast(raised) when nothing has been

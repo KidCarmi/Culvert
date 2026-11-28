@@ -1143,12 +1143,12 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 	// present and returns before writing anything.
 	mergeAndPersistRevocations(nil, "HA leader")
 
-	published := globalConfigStore.Get()
+	published, gate := haBundleConfigAndGate()
 	bundle := HAStateBundle{
 		ClusterState:   stateJSON,
 		CACertPEM:      string(globalClusterCA.CACertPEM()),
 		CAKeyEncrypted: caKeyEncrypted,
-		Config:         published, PublishGate: publishGateForBundle(), // ADR-0064: the standby inherits the gate
+		Config:         published, PublishGate: gate, // ADR-0064: the standby inherits the gate
 		Version:          published.Version,
 		PromoteRequested: globalHA.plannedPromotion.Load(),   // ADR-0004 Slice 1e: coordinated handoff
 		LeaderTerm:       globalHA.Status().Term,             // ADR-0004 Slice 1c/P2: seed standby epoch

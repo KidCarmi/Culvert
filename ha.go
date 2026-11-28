@@ -69,6 +69,7 @@ type HAState struct {
 	standbySynced    bool           // leader-side: a standby has been served a bundle (persisted; ADR-0064)
 	publishGateArmed bool           // leader-side: a publication gate was armed for this leadership (persisted)
 	standbyAddrDirty bool           // the last standby_addr save failed: retry on the next HASync (never gates a bundle)
+	standbySyncedMu  sync.Mutex     // serializes the first durable write of standbySynced (recordStandbySynced)
 	standbyAddr      string         // leader-side: the standby's advertised address, learned via HASync (ADR-0005 S0 — failback target)
 	since            time.Time      // when current role was acquired
 	autoFailover     bool           // standby self-promotes on leader loss (default OFF — see ADR-0004)
@@ -337,25 +338,32 @@ func (h *HAState) RecordStandbyAddr(addr string) {
 // restarts must not conclude "no standby ever synced from me" because the
 // record was lost: on a failed save the bundle is not served.
 func (h *HAState) recordStandbySynced() error {
+	// The check and the first save are ONE critical section: a second HASync
+	// that overlaps the first save waits here and sees the record only once
+	// it is on disk. No bundle leaves before that — a leader that crashed
+	// after serving one would otherwise restart believing no standby ever
+	// synced, and resume without revalidating.
+	h.standbySyncedMu.Lock()
+	defer h.standbySyncedMu.Unlock()
 	h.mu.Lock()
-	// Once the record is durable nothing here can refuse a bundle again: it
-	// is written once, and only that FIRST write gates the answer. It has its
-	// own outcome — a failed standby_addr save (RecordStandbyAddr) is not it.
 	if h.role != "leader" || h.standbySynced {
 		h.mu.Unlock()
 		return nil
 	}
-	h.standbySynced = true
 	cfg := h.snapshotConfigLocked()
+	cfg.StandbySynced = true
 	h.mu.Unlock()
-	err := saveHAConfig(cfg)
-	if err != nil {
-		h.mu.Lock()
-		h.standbySynced = false // not durable: the next HASync tries again
-		h.mu.Unlock()
+	if err := haSaveStandbySynced(cfg); err != nil {
+		return err // not durable: memory still says so, and the next HASync tries again
 	}
-	return err
+	h.mu.Lock()
+	h.standbySynced = true // only now: it is on disk
+	h.mu.Unlock()
+	return nil
 }
+
+// haSaveStandbySynced persists the standby-sync record. Test seam.
+var haSaveStandbySynced = saveHAConfig
 
 // StandbyAddr returns the leader's recorded standby address (failback target),
 // or "" if not yet learned.

@@ -126,7 +126,14 @@ type publishGateGap struct {
 	Above int64  `json:"above"` // the watermark replicated before the promotion
 	Below int64  `json:"below"` // the promotion's first own version
 	Term  uint64 `json:"term"`
+	// Synthetic marks the "everything is unaccounted for" gap of a gate whose
+	// state file was lost: the one gap an operator's release of an unreadable
+	// gate removes. Real gaps — this promotion's and inherited ones — stay.
+	Synthetic bool `json:"synthetic,omitempty"`
 }
+
+// maxForeignRanges bounds the reserved-range list.
+const maxForeignRanges = 32
 
 // inheritedPublishGate is the gate of the leader this node last replicated
 // from (carried in the HASync bundle). A standby that is promoted starts from
@@ -202,6 +209,7 @@ func loadPublishGateLocked() {
 	}
 	if err == nil {
 		publishGate.st = st
+		raiseFloorForReservationsLocked()
 		return
 	}
 	if !haConfigRecordsArmedGate() {
@@ -213,7 +221,7 @@ func loadPublishGateLocked() {
 	publishGate.st = publishGateState{
 		Armed: true, Held: true, Unreadable: true, ArmedAt: now, HeldSince: now,
 		// With no bounds, every version below the current one is unaccounted for.
-		Gaps:       []publishGateGap{{Above: 0, Below: globalConfigStore.Version() + 1}},
+		Gaps:       []publishGateGap{{Above: 0, Below: globalConfigStore.Version() + 1, Synthetic: true}},
 		HoldReason: "publication is held: the publication gate state on this promoted control plane is missing or unreadable, so it cannot tell which data planes it may serve",
 	}
 }
@@ -396,7 +404,12 @@ func decideVersionLocked(ev publishGateEvidence) publishGateVerdict {
 	switch {
 	case releasedReportLocked(ev.Node, ev.Version):
 		return gateServe // an operator's release covered exactly this report
-	case updateRecordedLocked(st.Evidence, ev), updateRecordedLocked(st.Foreign, ev):
+	case updateRecordedLocked(st.Evidence, ev):
+		return gateKeepCurrent
+	case updateRecordedLocked(st.Foreign, ev):
+		if !inRanges(st.ForeignRanges, ev.Version) && ev.Version > globalConfigStore.Version() {
+			reserveVersionsLocked(ev.Version + haPromotionVersionJump) // the lineage moved beyond what was reserved
+		}
 		return gateKeepCurrent
 	case st.inGap(ev.Version):
 		recordGateEvidenceLocked(ev)
@@ -498,24 +511,89 @@ func resolveNodeReportsLocked(node string) {
 func recordForeignEvidenceLocked(ev publishGateEvidence) {
 	st := &publishGate.st
 	ev.SeenAt = time.Now().UTC().Format(time.RFC3339)
-	for i := range st.Foreign {
-		if st.Foreign[i].Node == ev.Node {
-			if st.Foreign[i].Version != ev.Version {
-				st.Foreign[i] = ev
-				savePublishGateLocked()
-			}
-			return
-		}
-	}
 	if len(st.Foreign) >= maxPublishGateEvidence {
 		return
 	}
+	cur := globalConfigStore.Version()
 	st.Foreign = append(st.Foreign, ev)
+	// This node must never issue a version number another lineage has used.
+	// Reserve that lineage's numbers — up to a jump above the reported one —
+	// and move the counter past them, so ordinary commits never walk through
+	// them. The reservation is on disk before the counter moves.
+	reserveVersionsLocked(ev.Version + haPromotionVersionJump)
 	savePublishGateLocked()
 	logger.Printf("HA: %q reports config version v%d, ABOVE anything this control plane has issued (v%d): it is on another "+
-		"lineage. It keeps its configuration; publication is NOT held for it.", sanitizeLog(ev.Node), ev.Version, globalConfigStore.Version())
+		"lineage. It keeps its configuration; publication is NOT held for it.", sanitizeLog(ev.Node), ev.Version, cur)
 	publishGate.pendingPage = fmt.Sprintf("a data plane (%s) reports configuration version v%d, above anything this control plane "+
 		"has issued; it keeps its configuration and is not served until that is resolved", ev.Node, ev.Version)
+}
+
+// reserveVersionsLocked moves the version counter to at least target and
+// records the range it skips as another lineage's — durably, BEFORE the
+// counter moves, and bounded by the counter's own previous value. It reports
+// false when the reservation could not be persisted (the counter then did not
+// move). Caller holds publishGate.mu.
+func reserveVersionsLocked(target int64) bool {
+	refused := false
+	globalConfigStore.raiseVersionReserving(target, func(prev int64) bool {
+		st := &publishGate.st
+		saved := append([]publishGateGap(nil), st.ForeignRanges...)
+		st.ForeignRanges = mergeRanges(append(st.ForeignRanges, publishGateGap{Above: prev, Below: target + 1, Term: st.Term}))
+		if savePublishGateLocked() {
+			return true
+		}
+		st.ForeignRanges, refused = saved, true
+		return false
+	})
+	return !refused
+}
+
+// mergeRanges sorts ranges, merges the ones that touch or overlap, and keeps
+// the list bounded: beyond maxForeignRanges the two nearest are joined (their
+// hull is reserved — the conservative direction).
+func mergeRanges(rs []publishGateGap) []publishGateGap {
+	sort.Slice(rs, func(i, j int) bool { return rs[i].Above < rs[j].Above })
+	out := rs[:0]
+	for _, r := range rs {
+		if n := len(out); n > 0 && r.Above < out[n-1].Below {
+			out[n-1].Below = max(out[n-1].Below, r.Below)
+			continue
+		}
+		out = append(out, r)
+	}
+	for len(out) > maxForeignRanges {
+		nearest := 1
+		for i := 2; i < len(out); i++ {
+			if out[i].Above-out[i-1].Below < out[nearest].Above-out[nearest-1].Below {
+				nearest = i
+			}
+		}
+		out[nearest-1].Below = out[nearest].Below
+		out = append(out[:nearest], out[nearest+1:]...)
+	}
+	return out
+}
+
+// raiseFloorForReservationsLocked keeps the counter above every reserved
+// range after a restart: a reservation is durable the moment it is made, the
+// counter only with the next commit.
+func raiseFloorForReservationsLocked() {
+	floor := int64(0)
+	for i := range publishGate.st.ForeignRanges {
+		floor = max(floor, publishGate.st.ForeignRanges[i].Below-1)
+	}
+	if floor > 0 {
+		globalConfigStore.raiseVersionAtLeast(floor)
+	}
+}
+
+// ensureReservedVersionFloor loads the gate (once per gate file) before a
+// publish, so the reservations of an earlier process are honoured before this
+// one issues its first version.
+func ensureReservedVersionFloor() {
+	publishGate.mu.Lock()
+	loadPublishGateLocked()
+	publishGate.mu.Unlock()
 }
 
 // pruneGateEvidenceLocked drops evidence reported under a node ID that is no
@@ -524,7 +602,7 @@ func recordForeignEvidenceLocked(ev publishGateEvidence) {
 // peer address are kept. A hold whose evidence is all gone is released.
 func pruneGateEvidenceLocked() {
 	st := &publishGate.st
-	if len(st.Evidence) == 0 && len(st.Foreign) == 0 {
+	if len(st.Evidence) == 0 && len(st.Foreign) == 0 && len(st.Released) == 0 {
 		return
 	}
 	enrolled := map[string]bool{}
@@ -543,9 +621,9 @@ func pruneGateEvidenceLocked() {
 		}
 		return out
 	}
-	before := len(st.Evidence) + len(st.Foreign)
-	st.Evidence, st.Foreign = keep(st.Evidence), keep(st.Foreign)
-	if len(st.Evidence)+len(st.Foreign) == before {
+	before := len(st.Evidence) + len(st.Foreign) + len(st.Released)
+	st.Evidence, st.Foreign, st.Released = keep(st.Evidence), keep(st.Foreign), keep(st.Released)
+	if len(st.Evidence)+len(st.Foreign)+len(st.Released) == before {
 		return
 	}
 	if st.Held && !st.Unreadable && len(st.Evidence) == 0 {
@@ -628,16 +706,20 @@ func publishGateSnapshot() publishGateState {
 	publishGate.mu.Lock()
 	defer publishGate.mu.Unlock()
 	loadPublishGateLocked()
-	st := publishGate.st
-	// Every slice is copied: the lists are edited in place under the lock and
-	// the copy is read outside it.
-	st.Evidence = append([]publishGateEvidence(nil), st.Evidence...)
-	st.Foreign = append([]publishGateEvidence(nil), st.Foreign...)
-	st.Released = append([]publishGateEvidence(nil), st.Released...)
-	st.Gaps = append([]publishGateGap(nil), st.Gaps...)
-	st.ForeignRanges = append([]publishGateGap(nil), st.ForeignRanges...)
-	sort.Slice(st.Evidence, func(i, j int) bool { return st.Evidence[i].Node < st.Evidence[j].Node })
-	return st
+	return copyGateState(&publishGate.st)
+}
+
+// copyGateState returns st with every slice copied: the lists are edited in
+// place under the lock, and a copy is read outside it.
+func copyGateState(st *publishGateState) publishGateState {
+	c := *st
+	c.Evidence = append([]publishGateEvidence(nil), st.Evidence...)
+	c.Foreign = append([]publishGateEvidence(nil), st.Foreign...)
+	c.Released = append([]publishGateEvidence(nil), st.Released...)
+	c.Gaps = append([]publishGateGap(nil), st.Gaps...)
+	c.ForeignRanges = append([]publishGateGap(nil), st.ForeignRanges...)
+	sort.Slice(c.Evidence, func(i, j int) bool { return c.Evidence[i].Node < c.Evidence[j].Node })
+	return c
 }
 
 // addPublishGateStatus adds the actionable diff to an HA status response.
@@ -652,6 +734,13 @@ func addPublishGateStatus(resp map[string]any) {
 	}
 	if len(st.Foreign) != 0 {
 		gate["other_lineage_nodes"] = st.Foreign // kept on their configuration; not a hold
+	}
+	// Both decide verdicts, so an operator must be able to see them.
+	if len(st.Released) != 0 {
+		gate["released_reports"] = st.Released // covered by a release or an adoption: served
+	}
+	if len(st.ForeignRanges) != 0 {
+		gate["other_lineage_ranges"] = st.ForeignRanges // version ranges never issued here: a report from one is another lineage
 	}
 	if st.Unreadable {
 		gate["state_unreadable"] = true
@@ -711,7 +800,7 @@ func releasePublishHold(actor string) (cleared []publishGateEvidence, st publish
 	// Releasable: a hold, or recorded other-lineage nodes (which hold nothing
 	// but are kept on their configuration until explicitly resolved).
 	if !g.Armed || (!g.Held && len(g.Foreign) == 0) {
-		st = *g
+		st = copyGateState(g)
 		publishGate.mu.Unlock()
 		return nil, st, nil
 	}
@@ -724,19 +813,21 @@ func releasePublishHold(actor string) (cleared []publishGateEvidence, st publish
 	for i := range cleared {
 		maxV = max(maxV, cleared[i].Version)
 	}
-	publishGate.mu.Unlock()
-
 	// A data plane ignores a snapshot whose version is not above its own, so
 	// the release publishes ABOVE every covered version — and one more: the
 	// commit records the counter as the delta's BASE, and a node that reports
 	// maxV must not be offered a delta computed from THIS node's previous
-	// content. Outside the gate lock: the publish marshals a snapshot.
-	curBefore := globalConfigStore.Version()
-	globalConfigStore.raiseVersionAtLeast(maxV + 1)
+	// content. The range the counter skips is reserved, durably, before it
+	// moves, bounded by the counter's own previous value.
+	reserved := reserveVersionsLocked(maxV + 1)
+	publishGate.mu.Unlock()
+	if !reserved {
+		return nil, publishGateSnapshot(), fmt.Errorf("the version range this release skips could not be recorded durably; nothing was published")
+	}
+	// Outside the gate lock: the publish marshals a snapshot.
 	if perr := publishCurrentConfigSnapshot(); perr != nil {
 		return nil, publishGateSnapshot(), fmt.Errorf("publishing this node's configuration as authoritative failed: %w", perr)
 	}
-	published := globalConfigStore.Version()
 
 	publishGate.mu.Lock()
 	defer publishGate.mu.Unlock()
@@ -746,13 +837,17 @@ func releasePublishHold(actor string) (cleared []publishGateEvidence, st publish
 	// version from the previous leader's lineage is still ahead of this one.
 	g.Evidence, g.Foreign = withoutReports(g.Evidence, cleared), withoutReports(g.Foreign, cleared)
 	g.Released = append(withoutNodes(g.Released, cleared), cleared...)
-	if published > curBefore+1 {
-		g.ForeignRanges = append(g.ForeignRanges, publishGateGap{Above: curBefore, Below: published, Term: g.Term})
-	}
 	if unreadable {
 		// The operator has accepted this node's state in place of the bounds
-		// that were lost; the synthetic "everything is unaccounted" gap goes.
-		g.Gaps, g.Unreadable = nil, false
+		// that were lost: the SYNTHETIC "everything is unaccounted" gap goes.
+		// Real gaps — this promotion's own, inherited ones — stay.
+		real := make([]publishGateGap, 0, len(g.Gaps))
+		for i := range g.Gaps {
+			if !g.Gaps[i].Synthetic {
+				real = append(real, g.Gaps[i])
+			}
+		}
+		g.Gaps, g.Unreadable = real, false
 	}
 	g.Phase, g.AdoptingVersion, g.ReconcileNote = "", 0, ""
 	if len(g.Evidence) == 0 {
@@ -764,9 +859,7 @@ func releasePublishHold(actor string) (cleared []publishGateEvidence, st publish
 	g.ContentFP = contentFingerprint(globalConfigStore.Get())
 	g.ReleasedBy, g.ReleasedAt = actor, time.Now().UTC().Format(time.RFC3339)
 	savePublishGateLocked()
-	st = *g
-	st.Evidence = append([]publishGateEvidence(nil), st.Evidence...)
-	return cleared, st, nil
+	return cleared, copyGateState(g), nil
 }
 
 // withoutReports returns evs minus the entries that match one of drop by node
@@ -843,16 +936,28 @@ func (h *HAState) beginPublishGateArming() *publishGateArming {
 	// old leader's next, unreplicated version. Jump the counter instead.
 	prev := globalConfigStore.Version()
 	floor := max(w, prev, replicatedLeaderConfigVersion.Load())
-	if in := takeInheritedPublishGate(); in != nil {
-		for _, evs := range [][]publishGateEvidence{in.Evidence, in.Foreign, in.Released} {
-			for i := range evs {
-				floor = max(floor, evs[i].Version) // every reported version, other lineages included
-			}
-		}
-	}
+	floor = inheritedVersionFloor(takeInheritedPublishGate(), floor)
 	globalConfigStore.raiseVersionAtLeast(floor + haPromotionVersionJump)
 	globalConfigStore.markNextCommit()
 	return &publishGateArming{active: true, watermark: w, prev: prev, raised: floor + haPromotionVersionJump}
+}
+
+// inheritedVersionFloor raises floor above everything an inherited gate knows
+// of: every reported version (other lineages included) and every version
+// range reserved for another lineage.
+func inheritedVersionFloor(in *publishGateState, floor int64) int64 {
+	if in == nil {
+		return floor
+	}
+	for _, evs := range [][]publishGateEvidence{in.Evidence, in.Foreign, in.Released} {
+		for i := range evs {
+			floor = max(floor, evs[i].Version)
+		}
+	}
+	for i := range in.ForeignRanges {
+		floor = max(floor, in.ForeignRanges[i].Below-1)
+	}
+	return floor
 }
 
 // armBeforeExposure arms and PERSISTS the gate after the promotion's commits
@@ -1190,3 +1295,24 @@ func takePendingGateAudit() string {
 // operator's release and the automatic adoption — so neither acts on a state
 // the other is changing, and each audit entry describes what really happened.
 var publishResolveMu sync.Mutex
+
+// haBundleConfigAndGate captures the committed configuration and the gate as
+// ONE consistent pair for an HA bundle: both are read under publishResolveMu,
+// the boundary an adoption and a release hold while they apply, publish and
+// update the gate. Read separately, an overlapping adoption could pair the
+// pre-adoption configuration with the post-adoption gate — and the standby
+// records that pair durably as its lineage. The hold is two cheap reads; the
+// bundle is built outside it.
+func haBundleConfigAndGate() (ConfigSnapshot, *publishGateState) {
+	publishResolveMu.Lock()
+	defer publishResolveMu.Unlock()
+	cfg := globalConfigStore.Get()
+	if hook := haBundleBetweenReads; hook != nil {
+		hook()
+	}
+	return cfg, publishGateForBundle()
+}
+
+// haBundleBetweenReads, when non-nil, runs between the two reads of
+// haBundleConfigAndGate. Test seam only.
+var haBundleBetweenReads func()
