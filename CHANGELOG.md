@@ -9,6 +9,34 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A node certificate the control plane could not record is no longer issued
+  (`CHAOS-131`).** `RenewCert` signed the CSR, advanced the enrolled node to
+  the new serial in memory, and treated the durable write as advisory: it
+  logged the failure and returned the certificate anyway. The data plane does
+  not treat the reply as advisory — it writes the new certificate over its own
+  and rewrites its private key from the fresh keypair — so honouring the reply
+  destroyed the only copy of the credential the control plane still pinned.
+  Nothing looked wrong while the process lived, because the in-memory serial
+  matched. At the next control-plane restart the store reloaded the last serial
+  it had durably recorded and refused the node on a cert-serial mismatch, and
+  from there every exit was closed by the same check: it could not renew
+  (renewal verifies first), could not heartbeat, held no copy of the pinned
+  certificate, and could not re-enroll while its *stored* expiry was still in
+  the future — which it always is, because renewal runs before expiry. The
+  recovery window opened only when the superseded certificate would have
+  expired on its own, and throughout it the node kept proxying on its last-good
+  configuration: a gateway that had silently stopped receiving policy,
+  blocklist, threat-feed and revocation updates while still serving traffic.
+  Disk full, a read-only remount, a quota or an EIO on the control plane is the
+  whole trigger. A failed write is now terminal: the record is rolled back to
+  the certificate the node still holds, the renewal is refused with
+  `Unavailable` so the poller retries when storage recovers, and the signed-but-
+  unrecorded serial is logged with its remediation. Two siblings in the same
+  shape are fixed with it — `RegisterNode` returned no error at all, so
+  enrollment could not fail closed on a registration it failed to persist (the
+  token write already guarded the common case, which is now pinned by a test),
+  and the expired-node re-enrollment audit entry asserted "old serial added to
+  CRL" even on the branch where that write had failed.
 - **Restore now works on the Docker Compose deployment.** A restore commit
   swapped `/data` by renaming the directory itself, with its staging and
   backup directories beside it in `/`. In the shipped compose file `/data` is a
