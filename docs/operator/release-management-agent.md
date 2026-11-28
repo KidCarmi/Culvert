@@ -357,7 +357,8 @@ reported.
 The admin console shows the same state and the last-known-good image in the
 Support view's maintenance-agent panel, read through `GET
 /api/maintenance-agent` (`runtime_health`, absent when the agent's observer is
-off). No alert fires on it yet.
+off). To be paged, subscribe a webhook to `maint_agent_runtime_unhealthy` (see
+"Runtime alerts" below).
 
 ### Runtime recovery (`runtime_recovery`)
 
@@ -390,7 +391,30 @@ AGT-010.
 when, the image ids and, when an operation was begun, its `op_id`. The admin
 console shows it in the same Support panel, read through `GET
 /api/maintenance-agent` (`runtime_recovery`; a policy or outcome the console
-does not know is shown as `unknown`). No alert fires on it yet.
+does not know is shown as `unknown`). To be paged, subscribe a webhook to
+`maint_agent_runtime_recovery` (see "Runtime alerts" below).
+
+### Runtime alerts
+
+Two webhook events (Alerts panel, or `POST /api/alerts/webhooks`) report the
+two features above. Nothing is read from the agent unless a webhook subscribes
+to one of them; then the admin console reads `GET /v1/status` at the agent's
+own `runtime_health_interval` (never more often than once a minute), on the
+node where the agent runs.
+
+| Event | Fires | Again |
+|---|---|---|
+| `maint_agent_runtime_unhealthy` | when the agent reports the running proxy image `unhealthy` (no proxy, stopped, `/ready` failing) or `stale` (no reading for three intervals) | only after the agent has reported the image `gated`, or another image, in between |
+| `maint_agent_runtime_recovery` | for each runtime recovery that `recovered` or `failed`, and for a refusal (nothing was changed) | a refusal: only for a different reason or image, or after another outcome |
+
+A page is used up only when it reaches a webhook: a condition that began
+before anything subscribed is reported once a webhook subscribes.
+
+A recovery restarts the proxy, and with it the console that sends these
+alerts. The restarted console therefore reports an attempt it sees for the
+first time when the attempt is less than an hour old, so a restart of the
+console within the hour after an attempt reports it once more. A console image
+that predates these alerts sends neither.
 
 ### After the agent stops during a restore
 
