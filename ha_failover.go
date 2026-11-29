@@ -250,12 +250,21 @@ func (h *HAState) manualPromoteSyncWarning() string {
 	}
 	if lastSync.IsZero() {
 		return "this standby never completed a state sync from the leader: it was promoted on its own local " +
-			"configuration, which may be empty, and now publishes that to every data plane"
+			"configuration, which may be empty, and now publishes that to every data plane. " + manualPromoteSessionKeyWarning
 	}
 	return fmt.Sprintf("this standby's last successful state sync was %s (%s ago, beyond the %s freshness window): "+
-		"it was promoted on that state and now publishes it to every data plane",
-		lastSync.UTC().Format(time.RFC3339), now.Sub(lastSync).Round(time.Second), haPromoteFreshnessWindow)
+		"it was promoted on that state and now publishes it to every data plane. %s",
+		lastSync.UTC().Format(time.RFC3339), now.Sub(lastSync).Round(time.Second), haPromoteFreshnessWindow,
+		manualPromoteSessionKeyWarning)
 }
+
+// manualPromoteSessionKeyWarning is the session-key half of the stale-sync
+// warning (#2170 M1): a node that missed a rotation while it was down boots on
+// its own persisted (or YAML, or random) key until its first sync, and a
+// promotion now distributes that key to the fleet.
+const manualPromoteSessionKeyWarning = "Its session signing key is the one it booted on (its own persisted " +
+	"rotation, its config-file key or a random key) and may be a key the cluster rotated away from; " +
+	"rotate the session secret from the admin GUI after this promotion"
 
 // logManualPromoteSyncOverride records that a manual promotion is overriding
 // the automatic path's synchronization eligibility. No-op for an eligible node.

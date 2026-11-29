@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -692,5 +693,111 @@ func TestSessionSecretPersist_StaleFileOnFormerLeaderDoesNotResurrectDeadKey(t *
 		t.Errorf("restart resurrected the rotated-away key K1 instead of the cluster key K2")
 	} else if !bytes.Equal(got, k2) {
 		t.Error("restart did not come back on the cluster key K2")
+	}
+}
+
+// ── #2170 last round ───────────────────────────────────────────────────────
+
+// Codex P2: a corrupt file that could not be quarantined leaves a record and
+// no sibling; a successful rotation must clear it without a restart.
+func TestSessionSecretPersist_RotationClearsRecordWhenNoQuarantineSiblingExists(t *testing.T) {
+	dir := withSessionSecretState(t)
+	path := filepath.Join(dir, sessionSecretFileName)
+	// The rename-aside fails (nothing at path to move): the same record a
+	// read-only data directory leaves — QuarantineFailed, no sibling.
+	quarantineCorruptStateFile(sessionSecretStateKind, path, errSessionSecretCorrupt)
+	if rec := stateCorruptionRecordsSnapshot()[sessionSecretStateKind]; !rec.QuarantineFailed {
+		t.Fatalf("precondition: record = %+v, want QuarantineFailed", rec)
+	}
+	if len(sessionSecretQuarantineSiblings(path)) != 0 {
+		t.Fatal("precondition: a quarantine sibling exists")
+	}
+	rec := durServe(apiSessionSecret, durReq(t, http.MethodPost, "/api/session-secret", durActor(),
+		map[string]any{"secret": hex.EncodeToString(bytes.Repeat([]byte{0x22}, 32))}))
+	adminSettingsSaveWG.Wait()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rotation status = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	if _, ok := stateCorruptionRecordsSnapshot()[sessionSecretStateKind]; ok {
+		t.Error("a successful rotation left the state_file_session_secret record set (diagnostics and /ready?strict=1 keep failing until a restart)")
+	}
+	if _, ok := stateCorruptionSnapshot()[sessionSecretStateKind]; ok {
+		t.Error("a successful rotation left the /ready state_file_session_secret row set")
+	}
+}
+
+// L2: with CULVERT_SESSION_SECRET set locally, keys received from the leader
+// are never written to disk — on the standby always-path or the converge path.
+func TestSessionSecretPersist_EnvOverrideNeverPersistsReceivedKeys(t *testing.T) {
+	k1 := bytes.Repeat([]byte{0xa1}, 32)
+	k2 := bytes.Repeat([]byte{0xb2}, 32)
+	for name, staleFile := range map[string]bool{"HA standby, no file": false, "converge, existing file": true} {
+		t.Run(name, func(t *testing.T) {
+			durIsolateCommon(t)
+			dir := withSessionSecretState(t)
+			receivedSecretEnvSkipLog = sync.Once{}
+			t.Cleanup(func() { receivedSecretEnvSkipLog = sync.Once{} })
+			if staleFile {
+				writeSessionSecretFile(t, dir, k1, 0o600)
+			}
+			t.Setenv("CULVERT_SESSION_SECRET", hex.EncodeToString(bytes.Repeat([]byte{0x33}, 32)))
+			var refused bool
+			logged := captureLogger(t, func() {
+				refused = durRunApplyC(t, ConfigSnapshot{SessionHMAC: hex.EncodeToString(k2)}, durApplyRow{}, true)
+				applySnapshotSessionSecret(ConfigSnapshot{SessionHMAC: hex.EncodeToString(k2)})
+			})
+			if refused {
+				t.Fatal("applyHABundle refused the bundle")
+			}
+			if !bytes.Equal(session.SigningKey(), k2) {
+				t.Error("the received key is not live in memory")
+			}
+			got, err := readPersistedSessionSecret(filepath.Join(dir, sessionSecretFileName))
+			switch {
+			case err != nil:
+				t.Fatal(err)
+			case staleFile && !bytes.Equal(got, k1):
+				t.Error("with the env override set, the received key was written over the existing file")
+			case !staleFile && got != nil:
+				t.Error("with the env override set, the received key was persisted to disk")
+			}
+			if n := strings.Count(logged, "is used in memory only and is not persisted"); n != 1 {
+				t.Errorf("env-override skip logged %d times, want once; log:\n%s", n, logged)
+			}
+		})
+	}
+}
+
+// L4: a residual quarantine's detail uses the session-secret recovery text,
+// never the "EMPTY store / restore the quarantined file" wording.
+func TestSessionSecretPersist_ResidualQuarantineWording(t *testing.T) {
+	dir := withSessionSecretState(t)
+	path := filepath.Join(dir, sessionSecretFileName)
+	if err := os.WriteFile(path+".corrupt.1700000000", []byte("corrupt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	captureLogger(t, func() { noteResidualQuarantine(sessionSecretStateKind, path) })
+	detail := stateCorruptionSnapshot()[sessionSecretStateKind]
+	if detail == "" {
+		t.Fatal("no residual record")
+	}
+	if strings.Contains(detail, "EMPTY") || strings.Contains(detail, "repair/restore the quarantined file") {
+		t.Errorf("residual detail contradicts the session-secret recovery: %s", detail)
+	}
+	if !strings.Contains(detail, "a successful rotation deletes the quarantined copy") {
+		t.Errorf("residual detail lacks the session-secret recovery text: %s", detail)
+	}
+}
+
+// M1: a manual promotion of a node that has not synced says its session key
+// may be stale.
+func TestSessionSecretPersist_ManualPromoteWarningNamesTheSessionKey(t *testing.T) {
+	h := &HAState{}
+	if w := h.manualPromoteSyncWarning(); !strings.Contains(w, "session signing key") || !strings.Contains(w, "rotate the session secret") {
+		t.Errorf("never-synced manual-promote warning = %q, want the session-key note", w)
+	}
+	h.lastSyncOK = time.Now().Add(-24 * time.Hour)
+	if w := h.manualPromoteSyncWarning(); !strings.Contains(w, "session signing key") {
+		t.Errorf("stale-sync manual-promote warning = %q, want the session-key note", w)
 	}
 }

@@ -129,9 +129,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     holds `.session_secret` (for example a former leader) rewrites it to the
     key it receives, so its own older rotation can never come back when it
     restarts. A data plane without the file does not create one; its
-    last-good snapshot already carries the key. A failed write on these paths
-    keeps the key in memory, is logged and degrades storage health; it never
-    fails the sync.
+    last-good snapshot already carries the key. A node with
+    `CULVERT_SESSION_SECRET` set never writes a received key. A failed write
+    on these paths keeps the key in memory, is logged and degrades storage
+    health; it never fails the sync.
+  - **A node that was down during a rotation** boots on its own older key
+    until its first sync. After it rejoins, confirm it has synced. A manual
+    promotion of an unsynced node distributes that older key; the promotion
+    warning now says so, and you should rotate right after it.
   - **A persisted file that cannot be used fails closed.** The node does
     **not** fall back to the config-file key. It starts with a random key,
     which invalidates every session.
@@ -145,11 +150,15 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     - To recover, rotate from the GUI on the leader (a data plane or standby
       recovers when it next receives the cluster key) or set
       `CULVERT_SESSION_SECRET`. A successful rotation or received key deletes
-      the quarantined copies and clears the row; if that fails, delete
-      `.session_secret.corrupt.*` by hand after a valid key is in place.
+      the quarantined copies and clears the row (also when the copy could not
+      be made, for example on a read-only data directory); if the deletion
+      fails, delete `.session_secret.corrupt.*` by hand after a valid key is
+      in place.
   - The file is never in `admin_settings.json`, a config export, a config
     version, a support bundle or a backup. A restore refuses an archive that
-    carries it and keeps the node's own.
+    carries it and keeps the node's own. After a disaster-recovery restore
+    onto a fresh node, rotate the key: the archive's `session_secret` may be
+    one you rotated away from.
   - **Upgrade notes.** After you rotate once from the GUI, editing
     `session_secret` in `config.yaml` no longer changes the key; rotate from
     the GUI, or delete `.session_secret`, to go back to the YAML key. **If you

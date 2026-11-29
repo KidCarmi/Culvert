@@ -46,6 +46,8 @@ package main
 //     not create one — its last-good snapshot already carries the key at rest.
 //   - applyHABundle (HA standby): the received key is ALWAYS persisted, so a
 //     promoted standby restarts on the cluster key, not on YAML or random.
+//   - With CULVERT_SESSION_SECRET set locally neither path writes the file:
+//     env wins at every boot and is used to keep the key off disk.
 //   - A failed persist on either path keeps the key in memory, is logged and
 //     raises the storage-degraded signal (the AtomicWrite observer); it never
 //     fails the apply.
@@ -82,6 +84,10 @@ var errSessionSecretCorrupt = errors.New("persisted session secret is not a hex 
 // different keys.
 var sessionSecretRotateMu sync.Mutex
 
+// receivedSecretEnvSkipLog logs the env-override skip once per process (the
+// snapshot apply runs on every poll).
+var receivedSecretEnvSkipLog sync.Once
+
 // sessionSecretPath is the persisted file under the current data directory.
 func sessionSecretPath() string { return filepath.Join(dataDir, sessionSecretFileName) }
 
@@ -113,6 +119,10 @@ func sessionSecretQuarantineSiblings(path string) []string {
 func reconcileSessionSecretQuarantine() {
 	siblings := sessionSecretQuarantineSiblings(sessionSecretPath())
 	if len(siblings) == 0 {
+		// #2170 Codex P2: a corrupt file that could NOT be quarantined (or an
+		// unreadable one) leaves a record with no sibling; the valid key just
+		// written resolves it, so the record must not outlive it.
+		clearStateCorruptionKind(sessionSecretStateKind)
 		return
 	}
 	removed := 0
@@ -258,6 +268,14 @@ func installReceivedSessionSecret(key []byte, always bool, source string) {
 	sessionSecretRotateMu.Lock()
 	defer sessionSecretRotateMu.Unlock()
 	session.SetSigningKey(key)
+	if os.Getenv("CULVERT_SESSION_SECRET") != "" {
+		// #2170 L2: the env override wins at every boot, and operators set it
+		// precisely to keep the key off disk; never write the leader's key.
+		receivedSecretEnvSkipLog.Do(func() {
+			logger.Printf("Session: %s: CULVERT_SESSION_SECRET is set on this node — the session secret received from the leader is used in memory only and is not persisted", source)
+		})
+		return
+	}
 	path := sessionSecretPath()
 	existing, rerr := readPersistedSessionSecret(path)
 	// An unreconciled quarantine counts as a persisted rotation: writing the

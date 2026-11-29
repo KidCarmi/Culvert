@@ -148,6 +148,15 @@ func quarantineRecoveryText(kind string) string {
 	return fmt.Sprintf("running with an EMPTY %s store until the quarantined file or a backup is repaired, moved back, and the node restarted", kind)
 }
 
+// residualRecoveryText is quarantineRecoveryText for a quarantine left by a
+// PRIOR boot ("may be": the current file may already have been repaired).
+func residualRecoveryText(kind string) string {
+	if kind == sessionSecretStateKind {
+		return "the node may be " + quarantineRecoveryText(kind)
+	}
+	return fmt.Sprintf("the node may be running with an EMPTY %s store; repair/restore the quarantined file, then restart", kind)
+}
+
 // clearStateCorruptionKind drops the recorded corruption for kind once its
 // owner has RECONCILED it on observed evidence (the session secret: a valid
 // key written and every quarantined copy removed). Never on elapsed time.
@@ -259,7 +268,7 @@ func noteResidualQuarantinePaths(kind string, paths ...string) {
 		return
 	}
 
-	detail := fmt.Sprintf("%s state file %s has %d unreconciled quarantined sibling(s) from a prior corrupt load (e.g. %s) — the node may be running with an EMPTY %s store; repair/restore the quarantined file or remove it once reconciled, then restart", kind, path, len(matches), matches[0], kind)
+	detail := fmt.Sprintf("%s state file %s has %d unreconciled quarantined sibling(s) from a prior corrupt load (e.g. %s) — %s; remove the quarantined sibling(s) once reconciled", kind, path, len(matches), matches[0], residualRecoveryText(kind))
 	logger.Printf("StateCorruption: %q", sanitizeLog(detail))
 
 	stateCorruptionMu.Lock()
