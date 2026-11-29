@@ -340,7 +340,7 @@ type credentialCase struct {
 }
 
 var credentialCorpus = []credentialCase{
-	{"admin", "admin-pass", true},         // admin-console pair: HTTP accepts, SOCKS5 never
+	{"admin", "admin-pass", false},        // admin-console pair: neither listener (AUTH-005; asserted below)
 	{"admin", "wrong", false},             // admin-console, bad password
 	{"alice", "ldap-pass", false},         // registry LDAP
 	{"alice", "wrong", false},             // registry LDAP, bad password
@@ -380,6 +380,14 @@ func TestSOCKS5Identity_SharedResolverEqualsHTTPBasic(t *testing.T) {
 	}
 	if accepted != 1 {
 		t.Fatalf("expected exactly the LDAP credential to authenticate SOCKS5, got %d", accepted)
+	}
+	// AUTH-005 (#2048) made the admin-console pair a refusal on BOTH listeners,
+	// so its row above is parity by refusal. Assert the HTTP half directly:
+	// without it, an HTTP regression that accepted the pair again would only
+	// move the row to "HTTP accepts, SOCKS5 refuses" and fail as a parity
+	// split, not as the AUTH-005 breach it is.
+	if _, proceed, _ := httpBasicOutcome(t, "admin", "admin-pass"); proceed {
+		t.Error("HTTP proxy Basic accepted the admin-console credential (AUTH-005)")
 	}
 }
 
