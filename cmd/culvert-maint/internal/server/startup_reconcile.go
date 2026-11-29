@@ -34,7 +34,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -101,6 +103,10 @@ type ReconcileRecord struct {
 	// outcome above stays as history; a superseded record no longer counts
 	// toward the top-level recovery_required.
 	SupersededBy string `json:"superseded_by,omitempty"`
+	// Warnings: what a readiness probe of this record passed with but is not
+	// healthy (contract UPG-901: failing degraded rows complete the step and
+	// are recorded as a warning). Absent when there was none.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // ReconcileTracker holds the reconcile status shared with GET /v1/status.
@@ -353,11 +359,19 @@ func reconcileRecordMap(r *ReconcileRecord) map[string]interface{} {
 	for _, a := range r.Actions {
 		actions = append(actions, a)
 	}
-	return map[string]interface{}{
+	m := map[string]interface{}{
 		"source_op_id": r.OpID, "kind": r.Kind, "decision": r.Decision, "reason": r.Reason,
 		"outcome": r.Outcome, "actions": actions, "docker_reconciled": r.DockerReconciled,
 		"running_image": r.RunningImage, "pinned_tag": r.PinnedTag,
 	}
+	if len(r.Warnings) > 0 {
+		ws := make([]interface{}, 0, len(r.Warnings))
+		for _, w := range r.Warnings {
+			ws = append(ws, w)
+		}
+		m["warnings"] = ws
+	}
+	return m
 }
 
 // waitDockerReadable retries a read-only `compose ps` until Docker answers,
@@ -471,7 +485,7 @@ func (s *Server) reconcileOne(ctx context.Context, opID, recID string, dockerRea
 		s.readReconcileFacts(ctx, rec, &c.in, true)
 	}
 	if reconcileNeedsProbe(c.in) {
-		c.in.Probe = s.probeReadiness(ctx)
+		c.in.Probe = s.probeReadiness(ctx, c)
 	}
 	v := reconcileDecisionV2(c.in)
 	c.out.Decision, c.out.Reason = v.Action.String(), v.Reason
@@ -623,14 +637,25 @@ func (s *Server) readUpEvidence(ctx context.Context, in *reconcileInputsV2, prox
 	return upEvidenceAbsent
 }
 
-// probeReadiness runs the configured health probe once. Only ReadyOK counts.
-func (s *Server) probeReadiness(ctx context.Context) probeState {
+// probeReadiness runs the configured health probe once for c's record. Only
+// ReadyOK counts toward the decision. A probe that passed with failing
+// degraded rows (UPG-901) records them as a warning on c's record, which the
+// reconcile's operation result and GET /v1/status carry, and logs it.
+func (s *Server) probeReadiness(ctx context.Context, c *reconcileCase) probeState {
 	if s.opts.HealthProbeFactory == nil {
 		return probeNotRun
 	}
 	hr, err := s.opts.HealthProbeFactory().Run(ctx)
 	if err != nil || hr == nil || !hr.ReadyOK {
 		return probeNotReady
+	}
+	if len(hr.Degraded) > 0 && c != nil {
+		w := "readiness degraded: " + strings.Join(hr.Degraded, ",")
+		if !slices.Contains(c.out.Warnings, w) {
+			c.out.Warnings = append(c.out.Warnings, w)
+		}
+		log.Printf("culvert-maint: WARNING op %s: record %s passed readiness with failing degraded rows: %q",
+			c.opID, c.out.OpID, hr.Degraded)
 	}
 	return probeReady
 }
@@ -701,7 +726,7 @@ func (s *Server) retireIfServing(ctx context.Context, c *reconcileCase) Reconcil
 		c.out.Reason = "settle_not_established"
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	}
-	if s.probeReadiness(ctx) != probeReady {
+	if s.probeReadiness(ctx, c) != probeReady {
 		c.out.DockerReconciled = false
 		c.out.Reason = "not_ready_at_retirement"
 		return s.keepRecord(c, OutcomeRecoveryRequired)
@@ -744,7 +769,7 @@ func (s *Server) performStep(ctx context.Context, c *reconcileCase, op reconcile
 	case stepGate:
 		// A fresh gate of what this reconcile's `up` started. A failure stops
 		// here: no second `up`, the record is kept.
-		if s.probeReadiness(ctx) != probeReady {
+		if s.probeReadiness(ctx, c) != probeReady {
 			return errReconcileStep("prior_not_ready")
 		}
 		return nil
@@ -786,7 +811,7 @@ func (s *Server) probeStep(ctx context.Context, c *reconcileCase) error {
 	s.readReconcileFacts(ctx, c.rec, &now, false)
 	now.Probe = probeNotRun
 	if reconcileNeedsProbe(now) {
-		now.Probe = s.probeReadiness(ctx)
+		now.Probe = s.probeReadiness(ctx, c)
 	}
 	v := reconcileDecisionV2(now)
 	switch {

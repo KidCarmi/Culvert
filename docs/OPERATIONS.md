@@ -135,7 +135,7 @@ that is not at fault.
 | Load balancer / Kubernetes readinessProbe | `/ready` (or `/ready?strict=1` by choice) | `200` | serve (`200`); strict: `503` | serve |
 | Docker `HEALTHCHECK` and compose `healthcheck:` | `/health` | process alive | n/a: liveness only, never readiness | n/a |
 | Maintenance agent: upgrade health gate, image rollback gate, restore and data-rollback health check | `/ready`, polled up to 30 s | `2xx` and no critical row `fail` in the body | the operation completes; the warning (`WARNING degraded: <rows>`) is in the stage output, the operation log and the result's health summary | listed, no warning |
-| Maintenance agent: startup reconcile (converge) and resumed gates | `/ready` | as above | as above | as above |
+| Maintenance agent: startup reconcile (converge) and resumed gates | `/ready` | as above | the record completes; the warning (`readiness degraded: <rows>`) is in that record's `warnings`, in the `reconcile.startup` operation's result and in `GET /v1/status` `reconcile.records`, and in the agent log | listed, no warning |
 | Maintenance agent: runtime health observer and runtime recovery (AGT-010) | `/ready` | as above; a sample that does not pass is `not_ready` | the sample is ready: a degraded row never counts toward recovery | ignored |
 
 A `2xx` whose body nevertheless lists a failing critical row does not pass any

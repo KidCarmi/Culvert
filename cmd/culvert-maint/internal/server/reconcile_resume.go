@@ -175,7 +175,7 @@ func (s *Server) resumeGate(ctx context.Context, c *reconcileCase, v reconcileVe
 		c.out.Reason = "docker_changed_before_gate"
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	}
-	if s.probeReadiness(ctx) != probeReady {
+	if s.probeReadiness(ctx, c) != probeReady {
 		return s.resumeFailed(ctx, c, "unhealthy")
 	}
 	if !s.stillDecides(ctx, c, v) {

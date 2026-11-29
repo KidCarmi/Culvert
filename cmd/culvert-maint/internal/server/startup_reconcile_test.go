@@ -269,8 +269,9 @@ type reconRig struct {
 	al    *audit.Logger
 	world *reconWorld
 	rt    *ReconcileTracker
-	opts  Options      // to build the next agent process's server (restart)
-	ready *atomic.Bool // what /ready answers
+	opts  Options       // to build the next agent process's server (restart)
+	ready *atomic.Bool  // what /ready answers
+	body  *atomic.Value // the /ready body while ready (string; empty: none)
 }
 
 // restart models the next agent start on the same state_dir, audit log and
@@ -315,12 +316,15 @@ func newReconRig(t *testing.T, ready bool) *reconRig {
 	rn.SetExecHooksForTest(w.start, w.wait)
 	rdy := &atomic.Bool{}
 	rdy.Store(ready)
+	body := &atomic.Value{}
+	body.Store("")
 	hs := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
 		if !rdy.Load() {
 			rw.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		rw.WriteHeader(http.StatusOK)
+		_, _ = rw.Write([]byte(body.Load().(string)))
 	}))
 	t.Cleanup(hs.Close)
 	hu, _ := url.Parse(hs.URL)
@@ -338,7 +342,7 @@ func newReconRig(t *testing.T, ready bool) *reconRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = srv.Close(); _ = al.Close() })
-	return &reconRig{srv: srv, jnl: jnl, mgr: mgr, al: al, world: w, rt: NewReconcileTracker(), opts: opts, ready: rdy}
+	return &reconRig{srv: srv, jnl: jnl, mgr: mgr, al: al, world: w, rt: NewReconcileTracker(), opts: opts, ready: rdy, body: body}
 }
 
 // seed writes an interrupted upgrade record from cfgOld (digOld) to cfgNew (digNew).
