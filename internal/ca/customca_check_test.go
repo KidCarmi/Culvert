@@ -1,6 +1,7 @@
 package ca
 
 import (
+	"crypto/x509"
 	"errors"
 	"testing"
 	"time"
@@ -45,5 +46,26 @@ func TestCheckCustomCA_InstallsNothing(t *testing.T) {
 	}
 	if !cm.CACertForTest().Equal(before) {
 		t.Fatal("CheckCustomCA changed the installed CA")
+	}
+}
+
+// keyCertSign is the one key-usage bit that decides whether clients accept the
+// leaves: present-without-it is refused, an absent extension restricts nothing.
+func TestCAMayIssue(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		usage  x509.KeyUsage
+		refuse bool
+	}{
+		{"no keyUsage extension", 0, false},
+		{"certSign", x509.KeyUsageCertSign, false},
+		{"certSign and digitalSignature", x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, false},
+		{"digitalSignature only", x509.KeyUsageDigitalSignature, true},
+		{"cRLSign only", x509.KeyUsageCRLSign, true},
+	} {
+		err := caMayIssue(&x509.Certificate{KeyUsage: tc.usage})
+		if tc.refuse != errors.Is(err, ErrCAUnusable) {
+			t.Errorf("%s: err = %v, want refusal = %v", tc.name, err, tc.refuse)
+		}
 	}
 }
