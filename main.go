@@ -1428,6 +1428,13 @@ func installSignalHandlers(s *startupState) (quit, sighup chan os.Signal) {
 			logger.Println("SIGHUP received but no -config path set; ignoring")
 			return
 		}
+		// ADR-0064: a reload changes distributed configuration, so it obeys
+		// the same hold as an admin write (a node that cannot show it leads,
+		// or a leader that is not publish-authorized).
+		if reason, held := haWriteHold(); held {
+			logger.Printf("SIGHUP received — config reload REFUSED: %q; send SIGHUP again once the hold is cleared", sanitizeLog(reason))
+			return
+		}
 		logger.Printf("SIGHUP received — reloading config from %s", *s.configPath)
 		reloaded, err := loadFileConfig(*s.configPath)
 		if err != nil {

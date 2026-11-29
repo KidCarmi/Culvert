@@ -62,18 +62,27 @@ import (
 
 // HAState tracks the HA status of this Control Plane instance.
 type HAState struct {
-	mu           sync.RWMutex
-	role         string         // "leader", "standby", or "" (HA disabled)
-	token        string         // shared HA token for authentication
-	peerAddr     string         // address of the other CP
-	standbyAddr  string         // leader-side: the standby's advertised address, learned via HASync (ADR-0005 S0 — failback target)
-	since        time.Time      // when current role was acquired
-	autoFailover bool           // standby self-promotes on leader loss (default OFF — see ADR-0004)
-	term         uint64         // leadership epoch — bumped on each promotion (ADR-0004 Slice 1c)
-	pc           promoteContext // params captured at StartAsStandby so a manual/planned promote can reuse them
-	stopCh       chan struct{}
-	wg           sync.WaitGroup // tracks the standby sync + lease keepalive goroutines (Stop joins them)
-	stopping     bool           // latched by Stop before signaling: refuses new loop spawns so the join cannot chase freshly-created channels
+	mu               sync.RWMutex
+	role             string     // "leader", "standby", or "" (HA disabled)
+	token            string     // shared HA token for authentication
+	peerAddr         string     // address of the other CP
+	standbySynced    bool       // leader-side: a standby has been served a bundle (persisted; ADR-0064)
+	standbyAddrDirty bool       // the last standby_addr save failed: retry on the next HASync (never gates a bundle)
+	standbySyncedMu  sync.Mutex // serializes the first durable write of standbySynced (recordStandbySynced)
+	// transitionGen counts role transitions (setTopologyLocked). A writer of
+	// ha_config.json that snapshots its state under h.mu and writes after
+	// releasing it carries the generation it saw; saveConfigIfCurrent drops the
+	// write when a transition happened in between, so a slow writer can never
+	// put an earlier role's config back over a later one's.
+	transitionGen atomic.Uint64
+	standbyAddr   string         // leader-side: the standby's advertised address, learned via HASync (ADR-0005 S0 — failback target)
+	since         time.Time      // when current role was acquired
+	autoFailover  bool           // standby self-promotes on leader loss (default OFF — see ADR-0004)
+	term          uint64         // leadership epoch — bumped on each promotion (ADR-0004 Slice 1c)
+	pc            promoteContext // params captured at StartAsStandby so a manual/planned promote can reuse them
+	stopCh        chan struct{}
+	wg            sync.WaitGroup // tracks the standby sync + lease keepalive goroutines (Stop joins them)
+	stopping      bool           // latched by Stop before signaling: refuses new loop spawns so the join cannot chase freshly-created channels
 
 	// plannedPromotion (leader side) signals the standby, via the next HASync
 	// bundle, to perform a COORDINATED promotion — a planned handoff (e.g. a CP
@@ -177,12 +186,18 @@ type HAState struct {
 	syncPanics       int
 	syncPanicAlerted bool
 
-	// syncRefused counts CONSECUTIVE standby sync rounds in which the leader
-	// answered but its bundle was not applied (refused or failed in the apply
-	// path). Like a contained panic, such a round is this node's fault, not
-	// evidence that the leader is gone; in legacy mode it is kept out of the
-	// failure streak (noteRefusedRound). Reset by the next successful sync.
-	syncRefused int
+	// syncRefused counts the standby sync rounds SINCE THE LAST SUCCESSFUL SYNC
+	// (or since this node entered standby) in which the leader answered but
+	// its bundle was not applied (refused or failed in the apply path). Rounds
+	// the leader did not answer neither add to it nor reset it. Counted in
+	// legacy mode only (noteRefusedRound); always 0 with a fencing lease, where
+	// such a round is an ordinary failed round. Like a contained panic, the
+	// round is this node's fault, not evidence that the leader is gone.
+	// syncRefusedAlerted is its own fire-once latch, re-armed by the next
+	// successful sync: sharing the panic latch would let a refusal swallow the
+	// alert of a later panic, and the other way round.
+	syncRefusedAlerted bool
+	syncRefused        int
 
 	// testResumeUnreachableWait / testResumeRetryBackoff shorten THIS
 	// instance's resume-acquire budget for an unreachable fencing backend
@@ -221,8 +236,9 @@ type HAStatus struct {
 	SyncFailCount int    `json:"sync_fail_count,omitempty"` // standby-side: consecutive HASync failures since last success
 	LastSyncOK    string `json:"last_sync_ok,omitempty"`    // standby-side: RFC3339 of the last successful HASync apply
 	SyncPanics    int    `json:"sync_panics,omitempty"`     // standby-side: sync rounds contained by the panic guard (CHAOS-25)
-	// SyncRefused is the standby-side count of consecutive sync rounds in which
-	// the leader answered but its bundle was not applied; 0 after a success.
+	// SyncRefused is the standby-side number of sync rounds since the last
+	// successful sync in which the leader answered but its bundle was not
+	// applied. Legacy mode only; always 0 with a fencing lease.
 	SyncRefused int `json:"sync_refused,omitempty"`
 	// AutoPromoteBlocked is the standby-side reason an AUTOMATIC promotion
 	// would be refused right now on synchronization grounds (never synced, or
@@ -284,6 +300,8 @@ func (h *HAState) snapshotConfigLocked() *haConfig {
 		AutoFailover: h.autoFailover,
 		Term:         h.term,
 		StandbyAddr:  h.standbyAddr,
+
+		StandbySynced: h.standbySynced,
 	}
 }
 
@@ -298,16 +316,60 @@ func (h *HAState) RecordStandbyAddr(addr string) {
 		return
 	}
 	h.mu.Lock()
-	if h.role != "leader" || h.standbyAddr == addr {
+	if h.role != "leader" || (h.standbyAddr == addr && !h.standbyAddrDirty) {
 		h.mu.Unlock()
 		return
 	}
+	changed := h.standbyAddr != addr
 	h.standbyAddr = addr
-	cfg := h.snapshotConfigLocked()
+	cfg, gen := h.snapshotConfigLocked(), h.transitionGen.Load()
 	h.mu.Unlock()
-	_ = saveHAConfig(cfg)
-	logger.Printf("HA: recorded standby address %q (failback target, ADR-0005 S0)", sanitizeLog(addr))
+	err := h.saveConfigIfCurrent(cfg, gen)
+	h.mu.Lock()
+	h.standbyAddrDirty = err != nil // a failed save is retried on the next HASync
+	h.mu.Unlock()
+	if err != nil {
+		logger.Printf("HA: recording the standby address FAILED (%v) — retrying on the next sync", err)
+		return
+	}
+	if changed {
+		logger.Printf("HA: recorded standby address %q (failback target, ADR-0005 S0)", sanitizeLog(addr))
+	}
 }
+
+// recordStandbySynced makes durable, BEFORE a bundle is answered, that a
+// standby has synced from this leader (ADR-0064 part C). A leader that later
+// restarts must not conclude "no standby ever synced from me" because the
+// record was lost: on a failed save the bundle is not served.
+func (h *HAState) recordStandbySynced() error {
+	// The check and the first save are ONE critical section: a second HASync
+	// that overlaps the first save waits here and sees the record only once
+	// it is on disk. No bundle leaves before that — a leader that crashed
+	// after serving one would otherwise restart believing no standby ever
+	// synced, and resume without revalidating.
+	h.standbySyncedMu.Lock()
+	defer h.standbySyncedMu.Unlock()
+	h.mu.Lock()
+	if h.role != "leader" || h.standbySynced {
+		h.mu.Unlock()
+		return nil
+	}
+	cfg, gen := h.snapshotConfigLocked(), h.transitionGen.Load()
+	cfg.StandbySynced = true
+	h.mu.Unlock()
+	if err := haSaveStandbySynced(h, cfg, gen); err != nil {
+		return err // not durable: memory still says so, and the next HASync tries again
+	}
+	h.mu.Lock()
+	if h.transitionGen.Load() == gen {
+		h.standbySynced = true // only now: it is on disk, for this leadership
+	}
+	h.mu.Unlock()
+	return nil
+}
+
+// haSaveStandbySynced persists the standby-sync record. Test seam.
+var haSaveStandbySynced = func(h *HAState, cfg *haConfig, gen uint64) error { return h.saveConfigIfCurrent(cfg, gen) }
 
 // StandbyAddr returns the leader's recorded standby address (failback target),
 // or "" if not yet learned.
@@ -531,6 +593,12 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 		}
 		leaseGranted, epochRefused = resumeInstallOutcome(err)
 	}
+	// Re-persist the SAME values (idempotent; keeps the file canonical) BEFORE
+	// the leader role is exposed. Written after it, this save raced the first
+	// HASync the exposed leader served: recordStandbySynced put
+	// standby_synced=true on disk and this stale copy then took it away, while
+	// the in-memory flag stopped anyone repairing it (ADR-0064 part C).
+	_ = saveHAConfig(cfg)
 	h.mu.Lock()
 	if h.resumeClaimedLocked(guard, took) {
 		h.mu.Unlock()
@@ -549,17 +617,19 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 	if h.lease != nil && leaseGranted {
 		h.term = termFromEpoch(h.leaseEpoch) // term collapses into the fencing epoch (ADR-0005 Finding 6)
 	}
-	h.standbyAddr = cfg.StandbyAddr // restore failback target across restart (ADR-0005 S0)
+	// Restore the failback target (ADR-0005 S0) and the durable ADR-0064 record.
+	h.standbyAddr, h.standbySynced = cfg.StandbyAddr, cfg.StandbySynced
 	h.since = time.Now()
 	h.stopCh = make(chan struct{})
 	leaseConfigured := h.lease != nil
 	h.mu.Unlock()
+	if hook := haResumeExposedHook; hook != nil {
+		hook()
+	}
 	refusalPage.dispatch()
 	h.reportReadOnlyResume(epochRefused, leaseConfigured && !leaseGranted, foreignHolder)
 	h.startLeaseKeepalive()
 	h.republishTopology() // after the keepalive: renewal never waits on publication
-	// Re-persist the SAME values (idempotent; keeps the file canonical).
-	_ = saveHAConfig(cfg)
 	return true
 }
 
@@ -669,6 +739,7 @@ func (h *HAState) StartAsStandbyWithUndo(ctx context.Context, leaderAddr, token 
 	// lineage, before it has applied anything from the new leader.
 	h.lastSyncOK = time.Time{}
 	h.syncRefused = 0
+	h.standbySynced = false // a leader-side record: the standby config saved below does not carry it
 	h.pc = promoteContext{grpcAddr: grpcAddr, certFile: certFile, keyFile: keyFile, caFile: caFile,
 		onPromote: onPromote, undoPromote: undoPromote, set: true}
 	h.promoted.Store(false)
@@ -829,6 +900,7 @@ func (h *HAState) notePanicRound(leaderAddr string) {
 func (h *HAState) clearSyncPanicAlert() {
 	h.mu.Lock()
 	h.syncPanicAlerted = false
+	h.syncRefusedAlerted = false
 	h.syncRefused = 0
 	h.mu.Unlock()
 }
@@ -844,11 +916,11 @@ func (h *HAState) noteRefusedRound(leaderAddr string) {
 	h.mu.Lock()
 	h.syncRefused++
 	n := h.syncRefused
-	first := !h.syncPanicAlerted
-	h.syncPanicAlerted = true
+	first := !h.syncRefusedAlerted
+	h.syncRefusedAlerted = true
 	h.mu.Unlock()
 
-	logger.Printf("HA: the leader %q answered but its state bundle was NOT applied (consecutive_rounds=%d) — "+
+	logger.Printf("HA: the leader %q answered but its state bundle was NOT applied (rounds_since_last_sync=%d) — "+
 		"state replication is stalled although the leader is reachable. This round does not count toward "+
 		"the leader-unreachable threshold, so this node will not auto-promote against a live leader. See the "+
 		"preceding line for the refusal; fix it on the leader (or upgrade this standby) to resume replication.",
@@ -905,7 +977,12 @@ func (s *standbyLoopState) countSyncFailure() bool {
 // haStartingGrace, and such answers count as failures again. It also starts
 // the clock on the first one.
 func (s *standbyLoopState) startingGraceOver(answer haLeaderAnswer) bool {
-	if answer != haAnsweredStarting {
+	// A HOLDING answer (CULVERT_PUBLISH_NOT_AUTHORIZED) shares the grace and
+	// its clock (ADR-0064). A leader that keeps refusing to distribute must
+	// not be proof of a live, authoritative leader for ever: a legacy standby
+	// would then never fail over. Lease-mode standbys never reach here (every
+	// failed round counts; Acquire decides).
+	if answer != haAnsweredStarting && answer != haAnsweredHolding {
 		return false
 	}
 	if s.startingSince.IsZero() {
@@ -1092,12 +1169,17 @@ func (h *HAState) warnManualFailoverRequired(leaderAddr string) {
 func (h *HAState) syncFromLeader(ctx context.Context, client *DataPlaneClient, token string) (applied bool, leaderAnswered haLeaderAnswer) {
 	// ADR-0005 S0: advertise this standby's own address so the leader can record
 	// it as the failback target (the topology otherwise never tells the leader).
-	reqBytes, _ := json.Marshal(map[string]string{"token": token, "standby_addr": h.advertiseAddr()})
+	// role/term (ADR-0064 part C): the poll is this node's own statement that it
+	// is a standby, which a restarting legacy leader needs before it resumes.
+	reqBytes, _ := json.Marshal(map[string]any{
+		"token": token, "standby_addr": h.advertiseAddr(), "role": "standby", "term": h.Status().Term,
+	})
 	raw, err := client.call(ctx, methodHASync, json.RawMessage(reqBytes))
 	if err != nil {
 		logger.Printf("HA: HASync RPC error: %v", err)
-		// A leader that says it is STARTING answered: it is alive, which is
-		// the opposite of evidence that it is gone (ADR-0065).
+		// A leader that says it is STARTING answered (ADR-0065); so did one
+		// that holds publication or rejects this node's token (ADR-0064): it
+		// is alive, which is the opposite of evidence that it is gone.
 		return false, haLeaderAnswerOf(err)
 	}
 	// Record the HA bundle size so the NEXT HASync poll's deadline scales with
@@ -1279,7 +1361,6 @@ func (h *HAState) promote(reason string) {
 		logger.Printf("HA: promote (%s) requested but no promote context available — ignoring", reason)
 		return
 	}
-
 	// ADR-0005 S2: every path to leadership goes through the fence. Denied
 	// or transport-unknown ⇒ no promotion. A grant whose onPromote then
 	// fails leaves an unkept lease that simply expires after its TTL
@@ -1335,7 +1416,7 @@ func (h *HAState) promote(reason string) {
 		return
 	}
 	h.setTopologyLocked("leader", h.peerAddr, haTransitionPromote)
-	h.since = time.Now()
+	h.since, h.standbySynced = time.Now(), false // as persisted just below
 	if h.lease != nil {
 		h.term = termFromEpoch(h.leaseEpoch) // term collapses into the fencing epoch (ADR-0005 Finding 6)
 	} else {
@@ -1380,7 +1461,13 @@ func (h *HAState) promote(reason string) {
 // abandoned (its epoch is never advertised; the grant expires unkept).
 func (h *HAState) runOnPromote(pc promoteContext) bool {
 	var promoteErr error
-	panicked := runGuarded(haPromoteComponent, func() { promoteErr = pc.onPromote() })
+	panicked := runGuarded(haPromoteComponent, func() {
+		// The activation publish is the ONE publish made before the leader
+		// role is taken (ADR-0005); haPromotionCommitting is true only here.
+		haPromotionsInFlight.Add(1)
+		defer haPromotionsInFlight.Add(-1)
+		promoteErr = pc.onPromote()
+	})
 	if !panicked && promoteErr == nil {
 		return true
 	}
@@ -1532,6 +1619,11 @@ type haConfig struct {
 	AutoFailover bool   `json:"auto_failover"`          // standby self-promotes on leader loss (ADR-0004; default OFF)
 	Term         uint64 `json:"term"`                   // leadership epoch (ADR-0004 Slice 1c)
 	StandbyAddr  string `json:"standby_addr,omitempty"` // leader-side failback target (ADR-0005 S0)
+	// StandbySynced is the leader-side durable record that a standby has been
+	// served a state bundle (ADR-0064 part C): written BEFORE the first bundle
+	// is answered, independent of standby_addr, so a standby build that
+	// advertises no address counts too. Never cleared.
+	StandbySynced bool `json:"standby_synced,omitempty"`
 }
 
 func haConfigPath() string {
@@ -1540,6 +1632,56 @@ func haConfigPath() string {
 }
 
 func saveHAConfig(cfg *haConfig) error {
+	haConfigWriteMu.Lock()
+	defer haConfigWriteMu.Unlock()
+	return writeHAConfigLocked(cfg)
+}
+
+// haConfigWriteMu serializes EVERY writer of ha_config.json. It is a leaf
+// lock: some writers hold HAState.mu when they take it, none takes HAState.mu
+// under it.
+var haConfigWriteMu sync.Mutex
+
+// errHAConfigStale is saveConfigIfCurrent's refusal: the state the writer
+// snapshotted belongs to a role this node has since left.
+var errHAConfigStale = errors.New("the HA role changed while its config was being saved; the stale write was dropped")
+
+// haResumeExposedHook, when non-nil, runs right after a resume has made the
+// leader role visible. Test seam only.
+var haResumeExposedHook func()
+
+// saveConfigIfCurrent writes cfg unless a role transition has happened since
+// the caller snapshotted it at generation gen.
+func (h *HAState) saveConfigIfCurrent(cfg *haConfig, gen uint64) error {
+	haConfigWriteMu.Lock()
+	defer haConfigWriteMu.Unlock()
+	if h.transitionGen.Load() != gen {
+		return errHAConfigStale
+	}
+	return writeHAConfigLocked(cfg)
+}
+
+// keepStickyHAFacts returns cfg with the facts a stale copy must never take
+// away. standby_synced is scoped to the leadership it was recorded under —
+// the same HA token and term, as leader — and within that scope it is never
+// cleared: a writer whose snapshot predates the record (a resume re-persisting
+// what it loaded, a lease recovery) keeps it. A new term (a promotion), a new
+// token (a fresh EnableAsLeader) or the standby role is another scope and
+// inherits nothing.
+func keepStickyHAFacts(cfg, onDisk *haConfig) *haConfig {
+	if cfg.StandbySynced || onDisk == nil || !onDisk.StandbySynced || cfg.Role != "leader" || onDisk.Role != "leader" ||
+		cfg.Token != onDisk.Token || cfg.Term != onDisk.Term {
+		return cfg
+	}
+	kept := *cfg
+	kept.StandbySynced = true
+	return &kept
+}
+
+func writeHAConfigLocked(cfg *haConfig) error {
+	if onDisk, err := loadHAConfig(); err == nil {
+		cfg = keepStickyHAFacts(cfg, onDisk)
+	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
@@ -1757,6 +1899,7 @@ func apiClusterHA(w http.ResponseWriter, r *http.Request) {
 		// -ha-etcd-endpoints wiring; the endpoints themselves are startup
 		// config — read-once, restart-scoped — so the panel shows STATUS).
 		addLeaseHealth(resp, globalHA)
+		addAuthorityStatus(resp)
 		// M5: recent role-transition history (promotions + self-fences), newest
 		// first. Raw facts for the HA panel; empty when nothing has transitioned.
 		resp["failover_events"] = globalHAFailoverRing.Load().list()
@@ -1889,6 +2032,10 @@ func apiClusterHAPromote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !requireRole(w, r, RoleAdmin) {
+		return
+	}
+	if globalHA.legacyRevalidationPending() {
+		apiAssertLegacyLeadership(w, r)
 		return
 	}
 	// Read BEFORE promoting: once this node is leader the sync state it was

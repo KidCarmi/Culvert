@@ -1370,7 +1370,10 @@ func publishCurrentConfigSnapshot() error {
 	// (ha_authority.go). Publication AUTHORIZATION — whether what is committed
 	// may be served to the fleet — is a separate question, asked where a
 	// snapshot is handed out (nodeServingRefusal).
-	if !nodeLeadershipHeld() {
+	// A promotion in flight is the one publisher that does not hold leadership
+	// YET: ADR-0005 requires its activation publish to commit, carrying the new
+	// epoch, before the role is taken (ha_epoch_commit.go).
+	if !nodeLeadershipHeld() && !haPromotionCommitting() {
 		return globalConfigStore.rejectPublish(publishFull, errPublishWithoutLeadership)
 	}
 	return globalConfigStore.UpdateFrom(CurrentConfigSnapshot)

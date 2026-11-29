@@ -4729,6 +4729,7 @@ Firefox (all platforms):
       <div class="panel" style="margin-top:16px;display:none" id="cluster-ha-panel">
         <div class="panel-header"><span class="panel-title">High Availability</span></div>
         <div style="padding:20px">
+          <div class="banner warn" id="ha-authority-banner" role="alert" style="display:none;margin-bottom:16px;align-items:flex-start"></div>
           <div id="ha-disabled-section">
             <p style="color:var(--muted);font-size:.85rem;margin-bottom:16px">
               Enable Active/Passive HA to run a standby Control Plane that automatically takes over
@@ -19567,6 +19568,20 @@ async function promoteHA() {
   }
 }
 
+// haRenderAuthority - ADR-0064 part C: this node cannot show it leads (a
+// restarted leader without a fencing lease). Configuration changes are refused
+// meanwhile; say why and what to do. Server text is escaped (CWE-79).
+function haRenderAuthority(r) {
+  const box = document.getElementById('ha-authority-banner');
+  let html = '';
+  if (r.authority === 'revalidating') {
+    html = '<div style="flex:1;min-width:0"><strong>Leadership not established after restart.</strong> '
+      + escHtml(String(r.authority_reason || '')) + '<br>' + escHtml(String(r.authority_action || '')) + '</div>';
+  }
+  box.innerHTML = html;
+  box.style.display = html ? '' : 'none';
+}
+
 // haShowPromoteWarning - the promotion succeeded on a standby that had not
 // synced the old leader's configuration. Shown until dismissed; the same text
 // is in the audit entry. Server text is escaped (CWE-79).
@@ -19587,6 +19602,7 @@ async function loadHA(isCP) {
   try {
     const r = await api('/api/cluster/ha');
     if (!r) return;
+    haRenderAuthority(r);
     const disabledSec = document.getElementById('ha-disabled-section');
     const enabledSec = document.getElementById('ha-enabled-section');
     if (r.enabled) {

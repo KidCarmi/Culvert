@@ -73,6 +73,7 @@ func (h *HAState) setTopologyLocked(role, peer, transition string) {
 		return
 	}
 	h.role, h.peerAddr = role, peer
+	h.transitionGen.Add(1)   // ha_config.json writers that snapshotted before this are stale
 	h.syncFenceEpochLocked() // the stamp derives from the role: the role-less floor ends here
 	if h != haTopologySource() {
 		return

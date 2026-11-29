@@ -1079,6 +1079,16 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 	// the deploy command), which the leader cannot dial — substitute the peer
 	// IP, keep the advertised port. No-op unless we are the leader and the
 	// address changed.
+	// ADR-0064 part C: persist-before-answer. That a standby has synced from
+	// this leader must be durable before the first bundle leaves; otherwise a
+	// restart could conclude that nothing else holds this cluster's state.
+	if err := globalHA.recordStandbySynced(); err != nil {
+		// Marked, so the standby reads it for what it is: a LIVE leader that
+		// answered and declined — not a leader that is gone. An unmarked
+		// Unavailable counts toward the standby's failover threshold, and a
+		// disk fault on a healthy leader would then promote its standby.
+		return nil, cpLeaderRefusedStatus("HASync", "the standby sync could not be recorded durably ("+err.Error()+"); no bundle served")
+	}
 	globalHA.RecordStandbyAddr(normalizeAdvertisedAddr(ctx, req.StandbyAddr))
 
 	// Build state bundle.
@@ -1524,6 +1534,9 @@ func gatedUnary(method string, fn func(context.Context, json.RawMessage) (json.R
 	inner := wrapUnary(fn)
 	p, classified := cpRPCPolicies[method]
 	leaderGated := !classified || p.leaderGated
+	if method == "HASync" {
+		return haSyncGatedUnary(fn)
+	}
 	return func(srv any, ctx context.Context, dec func(any) error, ic grpc.UnaryServerInterceptor) (any, error) {
 		// Lifecycle first, for EVERY method: a node that has not finished
 		// starting answers CULVERT_NODE_STARTING and nothing else, and a
@@ -1540,6 +1553,32 @@ func gatedUnary(method string, fn func(context.Context, json.RawMessage) (json.R
 			return nil, status.Errorf(codes.Unavailable, "%s refused: %s", method, reason)
 		}
 		return inner(srv, ctx, dec, ic)
+	}
+}
+
+// haSyncGatedUnary is HASync's gated handler. It differs from the generic one
+// in ORDER only: the request is decoded first and shown to the legacy restart
+// revalidation (ADR-0064 part C), which may establish this node's leadership
+// from the standby's own poll, and only then is the leader gate evaluated — so
+// the poll that proves authority is itself answered.
+func haSyncGatedUnary(fn func(context.Context, json.RawMessage) (json.RawMessage, error)) func(any, context.Context, func(any) error, grpc.UnaryServerInterceptor) (any, error) {
+	return func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+		// Lifecycle first, as for every method (gatedUnary): a starting node
+		// answers CULVERT_NODE_STARTING and nothing else.
+		if refusal := nodeServingRefusal("HASync"); refusal != nil {
+			return nil, refusal
+		}
+		var raw json.RawMessage
+		if err := dec(&raw); err != nil {
+			return nil, err
+		}
+		if answer := noteStandbyPollWhileRevalidating(raw); answer != nil {
+			return nil, answer
+		}
+		if ok, reason := haServingAllowed(); !ok {
+			return nil, status.Errorf(codes.Unavailable, "HASync refused: %s", reason)
+		}
+		return fn(ctx, raw)
 	}
 }
 

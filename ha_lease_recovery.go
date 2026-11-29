@@ -409,9 +409,9 @@ func (h *HAState) completeLeaseRecovery(started time.Time, suppressed int) bool 
 	}
 	h.term = termFromEpoch(h.leaseEpoch)
 	epoch := h.leaseEpoch
-	cfg := h.snapshotConfigLocked()
+	cfg, gen := h.snapshotConfigLocked(), h.transitionGen.Load()
 	h.mu.Unlock()
-	_ = saveHAConfig(cfg)
+	_ = h.saveConfigIfCurrent(cfg, gen) // dropped if the role changed meanwhile: that transition persists its own
 	h.startLeaseKeepalive()
 
 	statHALeaseReacquired.Add(1)
