@@ -2482,6 +2482,22 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Changed
 
+- **Policy rules that share a priority now evaluate in stored order
+  (POL-001 amended).** Publication sorted with an unstable `sort.Slice`: it
+  left every already-sorted rulebase and every rulebase of 12 rules or fewer
+  untouched, but on a larger unsorted rulebase with ties (a policy file, a
+  config-version rollback, a CP snapshot, a gap add or a priority edit) it
+  could silently swap the evaluation order of tied rules nobody edited — so a
+  Drop stored before an Allow for the same host at the same priority could
+  lose to the Allow. Ties now keep the order of the policy file, snapshot or
+  backup; nothing is renumbered. The gauge `culvert_policy_priority_ties`
+  (rules sharing a priority) and the `policy_priority_ties` diagnostics row
+  report ties. `PUT /api/policy?priority=` (and the auth-rule equivalent) with
+  no body priority, 0 or a negative one now keeps the rule's current priority
+  instead of storing that value, which created ties at 0. Refusing new ties at
+  the draft commit and at a replace import at priority 0 is not part of this
+  change.
+
 - **A panicking feed round in `internal/feedsched` now reaches the crash plane,
   and the cold-start predicate can no longer kill the process.** The scheduler's
   `Config.OnPanic` seam was defined, documented and set by no production caller,
