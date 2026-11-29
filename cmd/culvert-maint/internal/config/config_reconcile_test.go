@@ -33,18 +33,27 @@ func TestLoad_ReconcileOnStartup(t *testing.T) {
 	}
 }
 
-// TestLoad_ResumeInterruptedGate (ADR-0062 slice 7): default false, also now
-// that converge is the default (owner decision 4 is unchanged); accepted with
-// converge, set or defaulted, refused (not ignored) with an explicit off.
+// TestLoad_ResumeInterruptedGate (ADR-0062 slice 7; owner direction of
+// 2026-11-29): default true with converge (set or by default), false with an
+// explicit off; an explicit false is the override and is kept; an explicit
+// true with off is refused, not ignored.
 func TestLoad_ResumeInterruptedGate(t *testing.T) {
-	cfg, err := Load(writeConfig(t, minimalValid))
-	if err != nil || cfg.ResumeInterruptedGate {
-		t.Fatalf("default: resume=%v err=%v, want false", cfg != nil && cfg.ResumeInterruptedGate, err)
-	}
-	for _, extra := range []string{"\nreconcile_on_startup = \"converge\"\nresume_interrupted_gate = true", "\nresume_interrupted_gate = true"} {
-		cfg, err = Load(writeConfig(t, minimalValid+extra))
-		if err != nil || !cfg.ResumeInterruptedGate {
-			t.Fatalf("%q: resume=%v err=%v, want true", extra, cfg != nil && cfg.ResumeInterruptedGate, err)
+	for _, tc := range []struct {
+		extra string
+		want  bool
+	}{
+		{"", true},
+		{"\nreconcile_on_startup = \"converge\"", true},
+		{"\nresume_interrupted_gate = true", true},
+		{"\nreconcile_on_startup = \"converge\"\nresume_interrupted_gate = true", true},
+		{"\nresume_interrupted_gate = false", false},
+		{"\nreconcile_on_startup = \"converge\"\nresume_interrupted_gate = false", false},
+		{"\nreconcile_on_startup = \"off\"", false},
+		{"\nreconcile_on_startup = \"off\"\nresume_interrupted_gate = false", false},
+	} {
+		cfg, err := Load(writeConfig(t, minimalValid+tc.extra))
+		if err != nil || cfg.ResumeInterruptedGate != tc.want {
+			t.Errorf("%q: resume=%v err=%v, want %v", tc.extra, cfg != nil && cfg.ResumeInterruptedGate, err, tc.want)
 		}
 	}
 	extra := "\nreconcile_on_startup = \"off\"\nresume_interrupted_gate = true"

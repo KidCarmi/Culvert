@@ -279,10 +279,15 @@ your operation cleared in the meantime is not touched.
 
 ### Resuming an interrupted health check (`resume_interrupted_gate`)
 
-Off by default. With `resume_interrupted_gate = true` (accepted only together
-with `reconcile_on_startup = "converge"`, set or by default; the agent refuses to start with `"off"`),
-an upgrade whose agent died **after** starting the new image and **before** its
-health check finished is no longer only reported. The next start runs that
+On by default with `reconcile_on_startup = "converge"` (set or by default).
+An upgrade whose agent died **after** starting the new image and **before** its
+health check finished is then not only reported.
+`resume_interrupted_gate = false` is the override that keeps such an upgrade
+reported (`recovery_required`, `target_live_ungated`); with
+`reconcile_on_startup = "off"` it is off, and an explicit `true` together with
+`"off"` makes the agent refuse to start. Until the release that made it the
+default it was off, so an install that never set the key now resumes such a
+check. The next start runs that
 check again, on what it reads from Docker now:
 
 - only for an upgrade the record shows as restarting or restarted, with the
@@ -331,8 +336,9 @@ For `indeterminate`:
   health-checked it. Submitting the same upgrade again is reported as already
   current and does **not** check it. Verify the proxy yourself, or roll back to
   `prior_ref`.
-  With `resume_interrupted_gate = true` the next start does this check for
-  you when the conditions above hold.
+  By default (`resume_interrupted_gate` on) the next start does this check for
+  you when the conditions above hold; you see this entry only when they do not,
+  or with the override `resume_interrupted_gate = false`.
 - Until one of these succeeds, do not run `docker compose up` by hand: it
   starts whatever image the tag is on.
 - An upgrade, rollback, restore or data rollback may wait up to

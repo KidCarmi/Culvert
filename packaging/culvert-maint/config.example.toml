@@ -157,13 +157,10 @@ proxy_repo = "ghcr.io/kidcarmi/culvert"
 
 # Resume an upgrade's interrupted health gate (contract AGT-900, ADR-0062
 # slice 7). Startup-only; there is no API to change it. Accepted only with
-# reconcile_on_startup = "converge" (set or by default); with "off" the agent
-# refuses to start.
-#   false (default) an upgrade whose agent died while health-checking the new
-#         image, or after starting it and before checking it, is reported
-#         (recovery_required, target_live_ungated) and the new image keeps
-#         serving unchecked until you act.
-#   true  the next start runs that health check itself, once: only when
+# reconcile_on_startup = "converge" (set or by default); true with "off" makes
+# the agent refuse to start.
+#   true  (default with converge) the next start runs that health check
+#         itself, once: only when
 #         container, tag and the pinned upgrade reference are on one image
 #         that carries the pinned digest (and, if the restart recorded the
 #         new image's id, it is that one), no rollback was armed, and no
@@ -177,9 +174,17 @@ proxy_repo = "ghcr.io/kidcarmi/culvert"
 #         upgrades.apply:resumed). Failed: the rollback is recorded and run
 #         in the same start, as for an armed rollback. The upgrade itself
 #         stays failed (agent_restart_interrupted); it is not replayed.
+#         Anything else (an image without the pinned digest, an id the
+#         restart did not record, an armed rollback, another start in
+#         between, a second interruption of a resumed check) is reported.
+#   false the operator's override: such an upgrade is reported
+#         (recovery_required, target_live_ungated) and the new image keeps
+#         serving unchecked until you act.
+# Until this release the default was false; an install that never set this
+# key now resumes such a check. With reconcile_on_startup = "off" it is false.
 # An agent older than this setting refuses to start with it present: remove
 # it before downgrading.
-#resume_interrupted_gate = false
+#resume_interrupted_gate = true
 
 # Watch the running proxy and record its health (ADR-0062 slice 5, contract
 # AGT-007). Startup-only; there is no API to change it. "0s" or absent (the

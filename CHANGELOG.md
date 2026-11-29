@@ -9,6 +9,22 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Changed
 
+- **The maintenance agent now finishes an upgrade's interrupted health check
+  by default (`resume_interrupted_gate`, contract `AGT-900`, ADR-0062 slice
+  7).** With `reconcile_on_startup = "converge"`, an upgrade or image rollback
+  whose agent died after starting the new image and before its health check
+  finished used to be reported (`target_live_ungated`) and the unchecked image
+  kept serving until an operator acted. The next start now runs that check
+  once, on what Docker shows: only for the image the operation pinned (its
+  digest, and the id the restart recorded), with no rollback armed, no other
+  start in between and, after a death inside `compose up`, only once Compose
+  is shown to have finished. Passed: the image is accepted with no Docker
+  change. Failed (including a failing critical readiness row): the image that
+  ran before is restored in the same start. Every other case is still
+  reported, and the operation is never replayed. **Upgrade note:** an install
+  whose `config.toml` does not set the key changes behaviour; set
+  `resume_interrupted_gate = false` to keep reporting only.
+  `runtime_recovery` stays off by default (`AGT-010`).
 - **The maintenance agent now recovers an interrupted upgrade or rollback by
   default (`reconcile_on_startup = "converge"`, contract `AGT-900`).** The old
   default `"off"` only reported such an operation and left the proxy as the
@@ -21,7 +37,7 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   tries again in the same process. **Upgrade note:** an install whose
   `config.toml` does not set the key changes behaviour; set
   `reconcile_on_startup = "off"` to keep reporting only (contract `AGT-004`).
-  `resume_interrupted_gate` and `runtime_recovery` stay off by default. Made the
+  `runtime_recovery` stays off by default. Made the
   default only after the combined real-Docker qualification of the ADR-0062
   closure (both privilege modes, both image stores, negative controls).
 

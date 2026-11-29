@@ -93,7 +93,9 @@ func TestRestorePrior_NoIntentNoRestore(t *testing.T) {
 }
 
 // TestRestorePrior_CaseA_AStartHasLooked: the agent died inside `up` after the
-// target came up. The next start finds the target running and only reports.
+// target came up. The next start, with resume_interrupted_gate = false (by
+// default it resumes the gate and adopts the target, and there is no record
+// left to restore), finds the target running and only reports.
 // Later the operator takes the stack down and the agent restarts: nothing may
 // be started, whatever the record once said.
 func TestRestorePrior_CaseA_AStartHasLooked(t *testing.T) {
@@ -102,6 +104,7 @@ func TestRestorePrior_CaseA_AStartHasLooked(t *testing.T) {
 	r.start()
 	opID := r.crashAt("up_after:1") // killed inside `compose up`; the target is running
 	r.converge("")
+	r.resumeOff() // the first start must only report: by default it resumes and adopts the target
 	r.clearCalls()
 	r.start()
 	assertConverge(t, r, opID, convergeCase{nil, false, "target_live_ungated", imgB, imgB, true})
@@ -274,8 +277,8 @@ func TestRestorePrior_CaseB_TwoRecordsTheOlderDoesNothing(t *testing.T) {
 // TestRestorePrior_CaseD_ClockBehindBeganChangesNothing: the agent died inside
 // `up` after the target came up, and at the next start the clock is behind the
 // intent's `began` (power loss, a corrected clock). The start still takes the
-// intent (the epoch decides, never the clock) and only reports the live
-// target. The operator then takes the stack down and the agent restarts with
+// intent (the epoch decides, never the clock) and, with the override
+// resume_interrupted_gate = false, only reports the live target. The operator then takes the stack down and the agent restarts with
 // the clock back in range: nothing is started.
 func TestRestorePrior_CaseD_ClockBehindBeganChangesNothing(t *testing.T) {
 	r := newCrashRig(t)
@@ -290,6 +293,7 @@ func TestRestorePrior_CaseD_ClockBehindBeganChangesNothing(t *testing.T) {
 		in["began"] = time.Now().Add(240 * time.Hour).UTC().Format(time.RFC3339Nano)
 	})
 	r.converge("")
+	r.resumeOff() // the first start must only report: by default it resumes and adopts the target
 	r.clearCalls()
 	r.start()
 	assertConverge(t, r, opID, convergeCase{nil, false, "target_live_ungated", imgB, imgB, true})
