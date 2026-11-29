@@ -618,14 +618,11 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 		h.term = termFromEpoch(h.leaseEpoch) // term collapses into the fencing epoch (ADR-0005 Finding 6)
 	}
 	// Restore the failback target (ADR-0005 S0) and the durable ADR-0064 record.
-	h.standbyAddr, h.standbySynced = cfg.StandbyAddr, cfg.StandbySynced
-	h.since = time.Now()
+	h.standbyAddr, h.standbySynced, h.since = cfg.StandbyAddr, cfg.StandbySynced, time.Now()
 	h.stopCh = make(chan struct{})
 	leaseConfigured := h.lease != nil
 	h.mu.Unlock()
-	if hook := haResumeExposedHook; hook != nil {
-		hook()
-	}
+	haResumeExposed()
 	refusalPage.dispatch()
 	h.reportReadOnlyResume(epochRefused, leaseConfigured && !leaseGranted, foreignHolder)
 	h.startLeaseKeepalive()
@@ -1649,6 +1646,12 @@ var errHAConfigStale = errors.New("the HA role changed while its config was bein
 // haResumeExposedHook, when non-nil, runs right after a resume has made the
 // leader role visible. Test seam only.
 var haResumeExposedHook func()
+
+func haResumeExposed() {
+	if hook := haResumeExposedHook; hook != nil {
+		hook()
+	}
+}
 
 // saveConfigIfCurrent writes cfg unless a role transition has happened since
 // the caller snapshotted it at generation gen.
