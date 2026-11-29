@@ -243,6 +243,10 @@ func (s *Server) PrepareStartupReconcile(t *ReconcileTracker) {
 	if !s.holdInstanceLock(t) {
 		return
 	}
+	if s.reconcileRetry == nil {
+		s.reconcileRetry = make(chan []string, 1)
+		s.reconcileRetryFirst, s.reconcileRetryMax = reconcileRetryFirst, reconcileRetryMax
+	}
 
 	recs, err := s.opts.Journal.List()
 	if err != nil {
@@ -306,6 +310,9 @@ func (s *Server) runStartupReconcile(opID string, recs []journal.Record) {
 			opID, r.OpID, r.Decision, r.Reason, r.Outcome, r.Actions)
 	}
 	s.finishStartupReconcile(opID, results, false)
+	// A record Docker could not be read for is decided again once it answers
+	// (startup_reconcile_retry.go).
+	s.queueReconcileRetry(deferredForDocker(results))
 }
 
 // finishStartupReconcile ends the reconcile.startup op: succeeded only when
@@ -436,8 +443,11 @@ func (s *Server) reconcileOne(ctx context.Context, opID, recID string, dockerRea
 	}
 	c := &reconcileCase{opID: opID, rec: rec, in: s.reconcileInputsFor(rec)}
 	// The attribution is taken here, once (ADR-0062 slice 4, obligation 1):
-	// whatever this record decides, it is not offered again in this process.
-	c.in.UpInterrupted = s.takeCommandAttribution(rec.OpID) == journal.MutationComposeUp
+	// whatever this record decides, it is not offered again in this process,
+	// except after a deferral, which decided nothing and acted on nothing: it
+	// is handed back for the retry (startup_reconcile_retry.go).
+	attributed := s.takeCommandAttribution(rec.OpID)
+	c.in.UpInterrupted = attributed == journal.MutationComposeUp
 	c.out = ReconcileRecord{OpID: rec.OpID, Kind: reportKind(rec.Kind)}
 	// Docker was tested and does not answer: there is nothing to observe, so
 	// there is nothing to wait for either. The settle wait exists to make
@@ -468,6 +478,7 @@ func (s *Server) reconcileOne(ctx context.Context, opID, recID string, dockerRea
 	c.out.RunningImage, c.out.PinnedTag = classOf(&c.in, c.in.RunningImageID), classOf(&c.in, c.in.TagImageID)
 	switch v.Action {
 	case actV2Defer:
+		s.returnCommandAttribution(rec.OpID, attributed)
 		return s.keepRecord(c, OutcomeDeferred)
 	case actV2RecoveryRequired:
 		return s.keepRecord(c, OutcomeRecoveryRequired)

@@ -241,6 +241,15 @@ gaps and make the #2051 executor the single path every recovery takes.
      (on freshness, mode, readability) lets a later start act on stale
      evidence. The cost, stated: a first start that defers forfeits a
      restore the evidence would have allowed; the record is then reported.
+     *Refined at ADR closure (2026-11-29):* within the same process the
+     deferred record is now decided again once Docker answers
+     (`startup_reconcile_retry.go`), and the deferral hands the in-memory
+     attribution back for that one retry. The durable consume above is
+     unchanged, so nothing crosses a restart; the attribution still drives
+     at most one decision that can act; and the retry restores only on the
+     same fresh Docker evidence a start needs (stack down, the `created`
+     container, tag on the prior or the target), which an operator's
+     `compose down` or hand `up` in between removes.
      Unlike the intent, the consume is NOT best-effort: if it cannot be
      written, the open intent stays on disk and the next start cannot tell
      itself from the first, so a start that reported in between (and an
@@ -352,6 +361,8 @@ gaps and make the #2051 executor the single path every recovery takes.
   operation, so a restore that dies in its own `up` is attributable once
   more; the attempt cap (2) ends it. A start that defers (Docker unreadable)
   has taken the attribution: the record is then reported, not restored.
+  *Refined at closure:* the deferral gives it back and the in-process retry
+  decides the record once Docker answers (see obligation 2 above).
 - **Docker's evidence (`restore_prior`, slice 4, after review B1).** The
   attribution cannot tell a death inside `compose up` from a `compose up`
   that returned while the state directory could not record it (disk full,

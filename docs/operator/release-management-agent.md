@@ -234,6 +234,16 @@ own `compose up`. A start that cannot wait out its settle window, or that dies
 before the restore's own `compose up`, forfeits the restore: the entry is then
 only reported. With the default `"off"` nothing is started.
 
+If Docker does not answer when the agent starts (dockerd still coming up), the
+reconcile waits up to 60 seconds, then defers each entry it could not read
+Docker for (`deferred`, reason `docker_unavailable`): nothing is changed and no
+attempt is used. It does not wait for the next agent start: the same agent
+checks Docker again after 30 seconds, then at doubling intervals up to every
+5 minutes, and once Docker answers it reconciles those entries exactly as a
+start would, as its own `reconcile.startup` operation. An operation you
+submit first keeps the maintenance lock; the retry waits for it. An entry
+your operation cleared in the meantime is not touched.
+
 ### Resuming an interrupted health check (`resume_interrupted_gate`)
 
 Off by default. With `resume_interrupted_gate = true` (accepted only together
