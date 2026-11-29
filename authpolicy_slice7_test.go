@@ -57,7 +57,10 @@ func (gateTestBackend) Name() string            { return "gate-test-backend" }
 func setupAuthGateTest(t *testing.T) {
 	t.Helper()
 	setupProxyTest(t)
-	cfg.SetProvider(gateTestBackend{})
+	// Restored on cleanup (installLegacyProviderForTest): a provider left on
+	// the global cfg made every later test that does not rebuild cfg see a
+	// configured, credential-capable node.
+	installLegacyProviderForTest(t, gateTestBackend{})
 	setAuthExemptDisabled(false)
 	t.Cleanup(func() { setAuthExemptDisabled(false) })
 }

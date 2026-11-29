@@ -239,7 +239,7 @@ func TestKillSwitchBackend_AdminRosterWithProxyProviderIsLive(t *testing.T) {
 	setupProxyTest(t)
 	loadRoster(t, adminRoster(t, RoleAdmin))
 	killSwitchProbeEnv(t)
-	cfg.SetProvider(gateTestBackend{})
+	installLegacyProviderForTest(t, gateTestBackend{})
 
 	if got := currentKillSwitchBackend(); got != killSwitchBackendLive {
 		t.Errorf("a loaded proxy provider is a live verifier: want killSwitchBackendLive (%d), got %d",
