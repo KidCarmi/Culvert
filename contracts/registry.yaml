@@ -1280,6 +1280,7 @@ contracts:
         - "a maintenance gate passing on a 2xx whose body lists a failing critical row"
         - "a failing degraded row reported as nothing (no warning)"
     tests:
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_resume_test.go", name: TestResume_DegradedReadinessIsRecordedAsAWarning}
       - {file: "readyz_dp_health_test.go", name: TestHandleReady_StrictGatesFailRows}
       - {file: "readiness_classes_test.go", name: TestReadiness_EveryRowIsClassified}
       - {file: "readiness_classes_test.go", name: TestReadiness_CriticalIsTheFormerGatingSet}

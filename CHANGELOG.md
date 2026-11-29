@@ -43,6 +43,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A resumed health check or startup reconcile that passed with a failing
+  degraded readiness row no longer drops the warning (contract `UPG-901`).**
+  The upgrade, rollback and restore gates already reported `WARNING degraded:
+  <rows>`; the reconcile's readiness probe kept only pass or fail. The record
+  now carries `warnings: ["readiness degraded: <rows>"]` in the
+  `reconcile.startup` operation result and `GET /v1/status`, and the agent logs
+  it. The pass/fail verdict is unchanged. Found by the real-Docker
+  requalification of the resume default.
 - **Restore now works on the Docker Compose deployment.** A restore commit
   swapped `/data` by renaming the directory itself, with its staging and
   backup directories beside it in `/`. In the shipped compose file `/data` is a

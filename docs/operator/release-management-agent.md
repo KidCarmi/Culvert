@@ -171,7 +171,9 @@ class from the body ([readiness classes](../OPERATIONS.md#ready-checks-map)):
   upgrade then rolls back, and the runtime observer counts the sample as
   `not_ready`;
 - a **degraded** row failing (the proxy still answers `200`) lets the step
-  complete, and the step's output says `WARNING degraded: <rows>`; for the
+  complete, and the step's output says `WARNING degraded: <rows>` (for the
+  startup reconcile and a resumed health check, the record's `warnings` say
+  `readiness degraded: <rows>`, in the operation result and `GET /v1/status`); for the
   runtime observer the sample is healthy, so a degraded row never triggers a
   runtime recovery;
 - an **advisory** row failing changes nothing.
