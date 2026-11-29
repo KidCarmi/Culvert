@@ -180,7 +180,7 @@ func TestProxyAuthNoAdmin_ProvidersBesideAdminAccount(t *testing.T) {
 	})
 	t.Run("legacy_oidc", func(t *testing.T) {
 		noAdminInstall(t)
-		cfg.SetProvider(tokenCheckingLegacyOIDC(t, "valid-token", introspectionResponse{Active: true, Sub: "dave-sub", Username: "dave"}))
+		installLegacyProviderForTest(t, tokenCheckingLegacyOIDC(t, "valid-token", introspectionResponse{Active: true, Sub: "dave-sub", Username: "dave"}))
 		assertHTTPBasicAuthenticates(t, "dave", "valid-token", "dave-sub", "oidc")
 		assertHTTPBasicRefused(t, noAdminUser, noAdminPass)
 	})
@@ -231,7 +231,28 @@ func installCachedLegacyLDAP(t *testing.T, user, pass string) {
 		t.Fatal(err)
 	}
 	a.cacheSet(cacheKey(user, pass), "", true, nil)
-	cfg.SetProvider(a)
+	installLegacyProviderForTest(t, a)
+}
+
+// installLegacyProviderForTest wires p as the legacy proxy provider on the
+// global cfg and restores it on cleanup. Wiring a provider also establishes the
+// durable proxy-authentication posture (AUTH-006), which has no way down in
+// production, so the cleanup swaps in a fresh ratchet too. Without both, the
+// provider and the established posture leaked into every later test that does
+// not rebuild cfg - under a shuffled order TestLoadAuth_SetsLocalBcrypt,
+// TestAPISetupComplete_* and TestChaos88_ControlSAMLOnlyRemovalStillRevokes
+// then failed (deep gate determinism, count=2 -shuffle=on).
+func installLegacyProviderForTest(t *testing.T, p AuthProvider) {
+	t.Helper()
+	owner := cfg
+	prev := owner.snapshotAuthBackend().provider
+	owner.SetProvider(p)
+	t.Cleanup(func() {
+		owner.SetProvider(prev)
+		if owner == cfg {
+			resetProxyAuthPostureForTest()
+		}
+	})
 }
 
 // TestProxyAuthNoAdmin_MissingProviderFailsClosed: a proxy provider that was
