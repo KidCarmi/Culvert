@@ -19,17 +19,16 @@ Culvert supports three deployment modes. Choose the one that fits your scale.
 Everything runs in one process — proxy, admin UI, policy engine, scanning.
 This is the default and works for most deployments.
 
-> **SOCKS5 caveat (legacy mode, contract SWG-901).** The examples in this guide
-> enable the optional SOCKS5 listener with `-socks5-port 1080`. Policy is **not
-> enforced** on SOCKS5 traffic: no policy rules, no default action, no
-> threat-feed check, no authentication rules or IdP-registry sign-in, and no
-> SSL inspection. SOCKS5 applies only the IP filter, rate and connection limits,
-> its own username/password check (local admin credential or legacy provider),
-> the blocklist, plugins and the private-destination (SSRF) guard, and it binds
-> every interface. **Omit `-socks5-port` (and the `1080` port mapping) unless
-> you need SOCKS5.** If you keep it, restrict who can reach the port and send
-> traffic that must follow policy through the HTTP/HTTPS proxy. See the
-> README's [Limitations & Known Gaps](../README.md#limitations--known-gaps).
+> **SOCKS5 caveat (contract SWG-901).** The examples in this guide enable the
+> optional SOCKS5 listener with `-socks5-port 1080`. By default
+> (`proxy.socks5_policy_mode: legacy`) access policy is **not enforced** on
+> SOCKS5 traffic: no policy rules, no default action and no SSL inspection. The
+> IP filter, rate and connection limits, LDAP USER/PASS (never an admin-console
+> account), the blocklist, the threat feed, plugins and the private-destination
+> (SSRF) guard always apply. Set `socks5_policy_mode: enforce` to have policy
+> decide SOCKS5 connections; see [SOCKS5 policy](operator/socks5-policy.md).
+> **Omit `-socks5-port` (and the `1080` port mapping) unless you need SOCKS5**,
+> and consider `-socks5-bind` to keep it off external interfaces.
 
 ### Docker Compose
 

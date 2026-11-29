@@ -218,6 +218,6 @@ Hand operators: [OPERATIONS-RUNBOOK.md](OPERATIONS-RUNBOOK.md), the Diagnostics 
 - No GUI/API or scheduled backup (GAP-BAK-01/02).
 - No support bundle (GAP-MON-01).
 - No turnkey air-gapped update; no customer-triggered rollback via GUI (GAP-UPD-01/02).
-- OCSP-only revocation (no CRL); SOCKS5 CONNECT-only, and SOCKS5 traffic is not policy-enforced - no policy rules, default action, threat-feed check, authentication rules or inspection (legacy mode, SWG-901; README limitations).
+- OCSP-only revocation (no CRL); SOCKS5 CONNECT-only; access policy applies to SOCKS5 only with `proxy.socks5_policy_mode: enforce` (the default, legacy, applies no policy rules, default action or inspection), and inspection never applies (SWG-901; README limitations).
 
 Every item above is a tracked gap with a workaround and a recommended fix in the [Gap Register](../engineering/ENTERPRISE-IMPLEMENTATION-GAP-REGISTER.md).

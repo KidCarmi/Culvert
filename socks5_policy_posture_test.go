@@ -99,3 +99,48 @@ func TestSOCKS5LegacyPolicyPosture_ReadinessUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// TestSOCKS5PolicyPosture_DerivedFromInstalledMode pins that the disclosure
+// follows the INSTALLED mode (integration of #2033 with #2045): legacy warns at
+// startup and in diagnostics; shadow warns in diagnostics only (its own startup
+// line comes from installSOCKS5PolicyMode); enforce reports OK and logs no
+// legacy warning. No row in any mode may describe the pre-#2045 identity path
+// (an admin-console credential authenticating SOCKS5), and every row names the
+// threat feed, which #2045 applies in every mode.
+func TestSOCKS5PolicyPosture_DerivedFromInstalledMode(t *testing.T) {
+	resetDiagVerdictGlobals(t)
+	prev := loadSOCKS5PolicyMode()
+	t.Cleanup(func() { setSOCKS5PolicyMode(prev) })
+
+	cases := []struct {
+		mode       socks5PolicyMode
+		wantStatus string
+		wantMsg    string
+		wantLog    bool
+	}{
+		{socks5PolicyLegacy, diagWarn, "legacy (not enforced)", true},
+		{socks5PolicyShadow, diagWarn, "shadow (evaluated, not enforced)", false},
+		{socks5PolicyEnforce, diagOK, "enforcement: enforce", false},
+	}
+	for _, tc := range cases {
+		withSOCKS5LegacyPolicyPostureReset(t)
+		setSOCKS5PolicyMode(tc.mode)
+		out := captureLogger(t, func() { logSOCKS5LegacyPolicyPosture(1080) })
+		if got := strings.Contains(out, "WARNING"); got != tc.wantLog {
+			t.Errorf("mode %d: startup warning logged=%v, want %v (%q)", tc.mode, got, tc.wantLog, out)
+		}
+		c := findDiagnosticCheck(buildOperatorContract(), socks5PolicyEnforcementCode)
+		if c == nil {
+			t.Fatalf("mode %d: row missing", tc.mode)
+		}
+		if c.Status != tc.wantStatus || !strings.Contains(c.Message, tc.wantMsg) {
+			t.Errorf("mode %d: row %s %q, want %s containing %q", tc.mode, c.Status, c.Message, tc.wantStatus, tc.wantMsg)
+		}
+		if strings.Contains(c.Message, "local admin credential") || !strings.Contains(c.Message, "never an admin-console account") {
+			t.Errorf("mode %d: row misstates SOCKS5 identity: %q", tc.mode, c.Message)
+		}
+		if !strings.Contains(c.Message, "threat feed") {
+			t.Errorf("mode %d: row must state the threat feed applies: %q", tc.mode, c.Message)
+		}
+	}
+}
