@@ -8,6 +8,43 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-11-29 — `CHAOS-132` CLAIMED (placeholder, commit one). Domain: the
+MAINTENANCE PLANE'S READING OF THE TRAFFIC VERDICT — `/ready`'s default
+verdict is the LOAD BALANCER's answer, and `cmd/culvert-maint` reuses that
+one answer as "is this IMAGE at fault?" for the upgrade gate, the image-rollback
+gate, the restore health check, the startup reconcile and — since ADR-0062
+slice 6 — the trigger of an AUTOMATIC IMAGE ROLLBACK. `readiness_classes.go`
+states the distinction itself ("the degraded rows report the ENVIRONMENT of the
+image … A degraded row that made maintenance fail … would make runtime recovery
+roll back an image that is not at fault") and then classifies `clamav` —
+a row about a SEPARATE CONTAINER's daemon, reached over TCP at
+`tcp:clamav:3310` — as CRITICAL, because that is what gated before the table
+existed (fail-closed scanning, CHAOS-116). The traffic verdict is right and
+must not move. What follows from feeding it to the maintenance plane is not:
+`health.classifyRows` puts `clamav` in `out.critical`, so `Result.Failed()` is
+true, so `targetHealthGate` sets `upgradeFailedPostRestart` and the INLINE
+ROLLBACK runs; `runtime_recovery = restore_last_gated` counts the same sample
+as `not_ready`, and `RuntimeRecoveryStreak` = 3 consecutive samples PUT BACK
+THE PREVIOUS IMAGE. A clamd restart is routine — `restart: unless-stopped`,
+a freshclam reload, an OOM, a full `/var/lib/clamav` — and none of it is the
+proxy image's fault, so the recovery cannot fix it and the node is left running
+an OLDER image than the one the operator installed. The compounding case is the
+probe BUDGET against the project's own cold-start expectation: the factory in
+`cmd/culvert-maint/main.go` takes every default, so the budget is 30 s with no
+operator override, while `docker-compose.yml` declares the clamav healthcheck
+`start_period: 300s` ("first run downloads ~250 MB of signatures") and the proxy
+`depends_on: clamav: condition: service_healthy` — so on any flow that runs
+`compose down` first (a restore, a data rollback) or on a node reboot, the
+proxy container is not even STARTED for the first 30 s and the gate reaches
+`ready_timeout` before the stack it is judging exists.** Id claimed in this
+committed row before any code was written, per the convention below and checked
+against `origin/main` rather than the working tree per the 2026-09-25 amendment:
+`CHAOS-126` is the highest id anywhere on `origin/main` (at `52a2e95`), and
+`CHAOS-127` … `CHAOS-131` are each held by an OPEN PR (#2015, #2119, #2125,
+#2133, #2155 respectively) — exactly the case the amendment exists for — so
+this sweep did NOT take the next id after main's highest. Of the other open PRs
+none is a chaos sweep. This sweep took 132 and will not move.
+
 **2026-11-21 — `CHAOS-126` CLAIMED (placeholder, commit one). Domain: the
 OBSERVABILITY PLANE'S OWN LOSS ACCOUNTING — the OTLP SPAN BUFFER at a
 collector failure and at a restart. `SpanExporter.push` DRAINS the ring buffer
