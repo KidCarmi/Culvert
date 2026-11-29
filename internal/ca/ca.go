@@ -598,7 +598,8 @@ func parseCustomCA(certPEM, keyPEM []byte) (*x509.Certificate, *ecdsa.PrivateKey
 
 // CheckCustomCA reports whether certPEM/keyPEM is a CA that LoadCustomCA would
 // accept AND that can sign a leaf right now. A certificate outside its own
-// validity window fails with an error wrapping ErrCAUnusable.
+// validity window, or one whose key usage forbids signing certificates, fails
+// with an error wrapping ErrCAUnusable.
 //
 // It is the gate for an operator-supplied CA that is about to REPLACE the
 // active one and be written over its bundle. LoadCustomCA itself does not look
@@ -610,7 +611,23 @@ func CheckCustomCA(certPEM, keyPEM []byte) error {
 	if err != nil {
 		return err
 	}
+	if err := caMayIssue(cert); err != nil {
+		return err
+	}
 	return caUsable(cert, time.Now())
+}
+
+// caMayIssue refuses a CA certificate whose keyUsage extension is present and
+// lacks keyCertSign (RFC 5280 §4.2.1.3). x509.CreateCertificate does not look
+// at the parent's key usage, so such a CA signs leaves without complaint and
+// every client rejects them; unlike an expired CA, nothing here notices. An
+// absent extension (KeyUsage == 0) restricts nothing and is accepted, which is
+// also how crypto/x509 verifies a chain.
+func caMayIssue(cert *x509.Certificate) error {
+	if cert.KeyUsage != 0 && cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return fmt.Errorf("%w: its key usage does not permit signing certificates (keyCertSign is not set)", ErrCAUnusable)
+	}
+	return nil
 }
 
 // ── CA Auto-Rotation ─────────────────────────────────────────────────────────
