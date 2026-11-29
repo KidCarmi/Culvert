@@ -156,6 +156,14 @@ func toPolicyRule(r *policyref.Rule) PolicyRule {
 		pr.SubjectMatch = &SubjectMatch{SchemaVersion: 1, All: []SubjectPredicate{
 			{Type: subjectPredicateCIDR, Values: []string{"0.0.0.0/0", "::/0"}}}}
 		pr.Auth = &AuthRuleSpec{Outcome: OutcomeCredentialRequired, Owner: "conformance", Reason: "reference vectors"}
+		// POL-005 (widened on main by #2080) refuses a WHOLE ruleset holding a
+		// CredentialRequired rule without a destination, where the store used to
+		// drop that one rule. A generated Stage-1 rule with no destination gets
+		// the broadest valid one; the access scan skips Stage-1 rules either way
+		// (R4), so no clause depends on it.
+		if pr.DestFQDN == "" {
+			pr.DestFQDN = "*"
+		}
 	}
 	return pr
 }
@@ -163,8 +171,9 @@ func toPolicyRule(r *policyref.Rule) PolicyRule {
 // publishedAuthRules counts the Stage-1 rules a store actually published.
 func publishedAuthRules(ps *PolicyStore) int {
 	n := 0
-	for _, r := range ps.List() {
-		if ruleTypeOf(&r) == ruleTypeAuth {
+	rules := ps.List()
+	for i := range rules {
+		if ruleTypeOf(&rules[i]) == ruleTypeAuth {
 			n++
 		}
 	}
@@ -178,6 +187,14 @@ func publish(rules []policyref.Rule) *PolicyStore {
 		in[i] = toPolicyRule(&rules[i])
 	}
 	ps.ReplaceAll(in)
+	// Every generated rule must be published. A refused or partly dropped
+	// ruleset would make every later comparison a comparison against an empty
+	// or different store, which surfaced once as thousands of "mismatches" with
+	// a correct model (#2029 on main after POL-005 widened). Fail at the cause.
+	if got := len(ps.List()); got != len(in) {
+		panic(fmt.Sprintf("conformance harness: the store published %d of %d generated rules; "+
+			"a publication gate changed, so the harness must generate valid rules", got, len(in)))
+	}
 	return ps
 }
 
