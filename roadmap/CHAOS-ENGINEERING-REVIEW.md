@@ -45,6 +45,72 @@ against `origin/main` rather than the working tree per the 2026-09-25 amendment:
 this sweep did NOT take the next id after main's highest. Of the other open PRs
 none is a chaos sweep. This sweep took 132 and will not move.
 
+The 2026-11-29 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-11-29.md) —
+CHAOS-132 (THE ONE ANSWER THAT WAS ASKED TWO QUESTIONS). `/ready`'s default
+verdict answers *should this node take traffic?* `cmd/culvert-maint` reads the
+same answer as *is this IMAGE at fault?*, and for TWO paths it acts on the
+second with NO OPERATOR IN THE LOOP by replacing the image.
+`readiness_classes.go` states the distinction two paragraphs above the table
+that breaks it — the degraded rows "report the ENVIRONMENT of the image … not
+whether the image works", and gating maintenance on one "would make runtime
+recovery roll back an image that is not at fault" — and `UPG-901`'s amended
+record repeats it as the owner's reason for choosing classes. The sentence is
+true of `clamav`, which is CRITICAL: scanning fails closed (`CHAOS-116`) so the
+503 is right and does not move, but clamd is a SEPARATE CONTAINER over TCP with
+its own restart policy, its own OOM and a ~250 MB signature load that this
+repository's own compose healthcheck allows `start_period: 300s` for. Measured
+on the production handler: a refused dial gives **503 with `clamav`
+fail/critical**, and the agent's probe reports **`ReadyOK=false`,
+`Degraded=[]`** — so with `runtime_recovery` on, **3 samples (three minutes at
+the minimum `runtime_health_interval`)** retagged and started the image the last
+upgrade replaced, up to `MaxRecoverAttempts` = 2, which cannot start a daemon in
+another container and leaves the node on an image THE OPERATOR NEVER INSTALLED;
+and a resumed gate (`resume_interrupted_gate`, default-on since 2026-11-29)
+wrote `rollback_armed` DURABLY and tagged and started the prior image in the
+same start — the case a HOST REBOOT produces, because Docker's restart policy
+does not honour `depends_on: condition: service_healthy` (only `compose up`
+does), so the proxy answers while clamd loads and the gate has 30 s (measured:
+`ready_timeout` at **28.0 s after 15 attempts**). Shipped: every CRITICAL row
+carries a FAULT SCOPE, `image` or `environment`, from one table covering exactly
+the critical rows, with `clamav` the only environment one; the probe reports
+`Critical`/`EnvCritical` of the LAST answer and `EnvironmentOnly`. **No verdict
+moves** — 503 for every failing critical row, and every gate an OPERATOR asked
+for still refuses one, so `UPG-901`'s forbidden transition is strengthened in
+wording and unchanged in behaviour. Only the two autonomous paths changed: such
+a sample is `unhealthy` with reason `not_ready_environment` (state and operator
+signal unchanged) and counts toward no streak; and a resumed gate failing that
+way arms nothing, calls no Docker and keeps its record at
+`resumed_gate_environment_not_ready` — it does NOT adopt the target either,
+because the gate did not pass. Fail-closed wherever attribution is impossible: a
+transport failure, a non-readiness body, an unscoped or unknown-scoped critical
+row and any image-scoped failing critical row all behave exactly as before, each
+with a negative control. **Refused, with reasons in §7:** no reclassification of
+`clamav` (it would serve unscanned traffic), no pass for an operator-initiated
+gate, no pre-change BASELINE probe (strictly better evidence and the sharper
+fix, but a new stage in a flow qualified kill-point by kill-point against real
+Docker — residual risk 1), no fourth probe state (it would move a decision table
+whose differential model covers 580,608 inputs and which is not at fault), no
+configurable budget (the right fix for 132c, but an operator-facing key whose
+default is an owner decision), and no new alert. **Mutation testing: 15
+mutations, 13 caught, and the two survivors are EQUIVALENT MUTANTS** — the
+assignment one guards runs exactly once, and the fields the other's term
+protects are only ever filled on the failing arm — so the honest finding is that
+two clauses are redundant by construction, now said so in the comment; the
+non-equivalent variant in that same area (a STICKY environment attribution
+surviving across probe attempts, the `CHAOS-126` shape) is caught. **Both
+narrowings NEED AN OWNER DECISION**: `AGT-010`'s trigger was approved as worded
+on 2026-11-28, so its `owner_approved` moves to false. **Carried forward:**
+CHAOS-132c is reported and NOT fixed (a hard-coded 30 s budget against a 300 s
+`start_period`, with no override, which still reports a SUCCEEDED restore or
+data rollback as `health_failed`); the attribution is static, with no baseline,
+so a new image that genuinely breaks its path to clamd now withholds a downgrade
+that would have been right; `session_secret` is scoped `image` although its
+secret lives in the `/data` volume, which a rollback does not fix either;
+`NotReadyStreak` has no recency of its own; nothing counts how often the
+narrowing fires; and the real-Docker qualification rows of `AGT-010`/`AGT-900`
+were not run for this change.
+
 **2026-11-21 — `CHAOS-126` CLAIMED (placeholder, commit one). Domain: the
 OBSERVABILITY PLANE'S OWN LOSS ACCOUNTING — the OTLP SPAN BUFFER at a
 collector failure and at a restart. `SpanExporter.push` DRAINS the ring buffer

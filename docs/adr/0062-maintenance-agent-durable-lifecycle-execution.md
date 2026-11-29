@@ -522,7 +522,13 @@ gaps and make the #2051 executor the single path every recovery takes.
      `runtime_health_interval` on. A separate loop (the observer stays
      non-mutating, AGT-007) acts after **3 consecutive kept `not_ready`
      samples** of the same running container and image (in memory; a
-     restart starts the count again). It begins the operation under the
+     restart starts the count again). *Amended (CHAOS-132):* a kept sample
+     whose every failing critical row the proxy scopes to the `environment`
+     (UPG-901 — today only `clamav`, a separate container's daemon) is
+     recorded `unhealthy` with the reason `not_ready_environment`, counts
+     toward no streak and breaks one: no image change can cure a fault
+     outside the image, and three minutes of a clamd outage used to put back
+     the image the last upgrade replaced. It begins the operation under the
      maintenance lock (operators get 409), writes the record fail-closed, and
      runs the plan through the startup executor's steps. Status reports it.
      *As built:* the observer hands each sample it kept to a counter and

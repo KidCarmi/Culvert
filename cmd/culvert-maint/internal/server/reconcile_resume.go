@@ -23,6 +23,16 @@ import (
 // reconcile runs that gate now, on fresh facts, and either adopts the target
 // or hands the record to #2051's armed-rollback finish. It never replays the
 // original `tag` or `up`.
+//
+// One exception to "hands the record to the armed-rollback finish", CHAOS-132:
+// a gate that failed with every failing critical row scoped OUTSIDE the image
+// (`clamav`, a separate container's daemon) arms nothing and changes nothing.
+// The record is kept and reported recovery_required like any other unproven
+// gate — the target is not adopted — but the node is not committed to an older
+// image over a dependency no image change can cure. The common case is a host
+// reboot: Docker's restart policy does not honour the compose file's
+// `depends_on: clamav: condition: service_healthy`, so the proxy answers while
+// clamd is still loading its signatures.
 
 // resumeMaxGateRuns caps the gate runs begun for one record: an interrupted
 // original plus one resumption (a gate that never began gets two, as none had
@@ -176,6 +186,29 @@ func (s *Server) resumeGate(ctx context.Context, c *reconcileCase, v reconcileVe
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	}
 	if s.probeReadiness(ctx, c) != probeReady {
+		if c.probeEnvOnly {
+			// CHAOS-132. The gate did NOT pass, and nothing here pretends
+			// it did: the record is kept and the start reports
+			// recovery_required, exactly as for any other unproven gate.
+			// What does not happen is the durable arming of a rollback —
+			// `resumeFailed` writes RollbackArmed and then tags and starts
+			// the prior image, which a daemon in another container cannot
+			// be cured by and which commits this node to an older image
+			// even if the agent dies mid-way. Changing nothing is the
+			// conservative action, and it leaves the target running for the
+			// operator to gate once the dependency is back.
+			//
+			// The gate checkpoint stays OPEN, exactly as a crash inside the
+			// gate leaves it, so the next start sees a checkpoint begun by an
+			// earlier start and REPORTS rather than resuming: this path trades
+			// autonomous convergence for never converging on the wrong image.
+			// The posture it lands in is the one slice 7 was added to improve
+			// on (target_live_ungated: the ungated target keeps serving, out of
+			// rotation while /ready is 503), which is a judgement call stated
+			// in the CHAOS-132 review's residual risk rather than a silent one.
+			c.out.Reason = "resumed_gate_environment_not_ready"
+			return s.keepRecord(c, OutcomeRecoveryRequired)
+		}
 		return s.resumeFailed(ctx, c, "unhealthy")
 	}
 	if !s.stillDecides(ctx, c, v) {
