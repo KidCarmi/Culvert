@@ -128,7 +128,7 @@ func e2eClosureCases(t *testing.T, e *e2eEnv) []e2eNamedCase {
 			e.caseCLReady(t, "cl_ready_advisory", "200\n"+advisory, true, nil, []string{"WARNING", "update_check"})
 		}},
 		e2eNamedCase{"cl_ready_plain", func() {
-			e.caseCLReady(t, "cl_ready_plain", "", true, []string{`ready_detail=\"200 200 OK after`}, []string{"WARNING", "critical row"})
+			e.caseCLReady(t, "cl_ready_plain", "", true, []string{`ready_detail="200 200 OK after`}, []string{"WARNING", "critical row"})
 		}},
 	)
 	return out
