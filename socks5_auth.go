@@ -159,11 +159,16 @@ func socks5Negotiate(conn net.Conn, clientIP string) (ProxyIdentity, bool) {
 	clear(passwd)
 	if !authOK {
 		reason := socks5AuthRefusalReason(user)
+		// Account, record and log BEFORE replying (the rule beside the CHAOS-69
+		// gate in socks5.go): the reply is what the client observes, so
+		// accounting that lands after it races any reader of statAuthFail or
+		// the request log - observed as a shuffle-order flake of
+		// TestSOCKS5Identity_WrongPasswordFailsLikeHTTP in the hosted gate.
 		noteSOCKS5AuthFailure(reason)
-		conn.Write([]byte{0x01, 0x01}) //nolint:errcheck // best-effort auth-failure reply before close
 		atomic.AddInt64(&statAuthFail, 1)
 		recordRequest(clientIP, "SOCKS5", "", "AUTH_FAIL", "", reason, "", "")
 		logger.Printf("SOCKS5 AUTH_FAIL %s {reason=%s}", clientIP, sanitizeLogFieldToken(reason))
+		conn.Write([]byte{0x01, 0x01}) //nolint:errcheck // best-effort auth-failure reply before close
 		return ProxyIdentity{}, false
 	}
 	conn.Write([]byte{0x01, 0x00}) //nolint:errcheck // best-effort auth-success reply; error surfaces on the next read
