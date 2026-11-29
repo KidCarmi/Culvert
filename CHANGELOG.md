@@ -104,8 +104,11 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   other path through the policy engine. The category index now uses one key
   for membership and classification. The URL lookup API (`/api/urlcat/lookup`)
   and request-log category of such a host now report the category instead of
-  none. Operators who entered category hosts with a trailing dot and block them
-  through a category group should review traffic to those hosts.
+  none. The change applies to every category-group rule, not only Deny: a
+  group **Allow** (or any other action) rule placed above other rules now also
+  matches such a host, as the equivalent `destCategory` rule always did.
+  Operators who entered category hosts with a trailing dot should review the
+  category-group rules that cover them.
 
 - **A restarting control plane no longer hands data planes an empty
   configuration, and a restarting data plane no longer loses the control
