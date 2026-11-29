@@ -26,21 +26,27 @@ import (
 // The undressed request runs first as a control: it proves the fixture would
 // observe the header if it were forwarded, and that the plain path strips it.
 func TestWebSocketUpgrade_DoesNotForwardProxyAuthorizationToOrigin(t *testing.T) {
-	const user, pass = "alice", "proxy-only-s3cret" //nolint:gosec // G101: fixture credential for a test-local account
+	const user, pass = "alice", "proxy-only-s3cret" //nolint:gosec // G101: fixture credential for a test-local directory user
 	cred := "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
 
 	originAddr, heads := startHeadRecordingOrigin(t)
 
 	allowLoopbackTunnel(t)
 	proxyURL := startTestProxy(t) // default-allow, real listener
-	// A real local account, so the credential below is one the proxy verifies.
+	// A credential the proxy verifies through a real provider (a legacy LDAP
+	// provider with a cached verdict, so no directory is dialled). Since
+	// AUTH-005 (#2048) an admin-console account no longer authenticates proxy
+	// traffic, so it can no longer stand in for the user's credential here; a
+	// directory password is also exactly the secret this leak exposed.
 	testCfg := cfg
-	if err := cfg.SetAuth(user, pass); err != nil {
-		t.Fatalf("SetAuth: %v", err)
-	}
+	installCachedLegacyLDAP(t, user, pass)
 	t.Cleanup(func() {
 		if cfg == testCfg {
-			_ = cfg.SetAuth("", "")
+			cfg.SetProvider(nil)
+			// Wiring the provider established the durable posture (AUTH-006),
+			// which has no way down; swap in a fresh ratchet so no later test
+			// inherits an established node without a provider.
+			resetProxyAuthPostureForTest()
 		}
 	})
 
