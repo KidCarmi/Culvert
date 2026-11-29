@@ -20,14 +20,25 @@
 | Concept | Lease mode | Legacy mode |
 |---|---|---|
 | **LeadershipHeld** | the etcd lease (ADR-0005, unchanged) | restart revalidation (part C) |
-| **PublishAuthorized** | reserved for part D; authorized today | reserved for part D; authorized today |
+| **PublishAuthorized** | the lease: a leader role without it distributes nothing (below); part D later | authorized; part D later |
 
 `haLeadershipHeld()` and `haPublishAuthorized() (ok, reason)` (`ha_authority.go`) are the two predicates
 the node-lifecycle surface reads. `haLeadershipHeld` now has its real answer: no HA role while the
 persisted intent is undecided or a legacy restart is revalidating; otherwise the leader role and, in
 lease mode, the fence. A promotion's own activation publish is the one publish made without it
 (`haPromotionCommitting`, raised only around the activation; ADR-0005 requires that commit before the
-role is taken). `haPublishAuthorized` still answers "authorized": the gate that will answer it is part D.
+role is taken).
+
+**A leader role without the lease distributes nothing.** In lease mode a restarted leader whose resume
+the lease denied, with no standby to join, keeps the leader role read-only (ADR-0005 S2).
+`haLeadershipHeld` refuses that node's publishes; `haPublishAuthorized` (through
+`haDistributionRefused`) refuses the other half — serving the snapshot it still holds. `GetConfig`,
+`GetConfigDelta` and `HASync` answer `Unavailable` marked `CULVERT_PUBLISH_NOT_AUTHORIZED`; data planes
+keep their last applied configuration, as on any failed poll; admin changes to distributed
+configuration and a SIGHUP reload are refused by the same predicate. A standby classifies the answer as
+a live leader holding, bounded by the starting grace so that a node which only ever refuses cannot
+block a legacy failover for ever. The lease stays the authority: once the node holds it, it serves
+again. The publication safety gate (part D) is to answer through the same predicate later.
 
 ## Part C — legacy restart revalidation
 
@@ -97,7 +108,7 @@ SIGHUP configuration reload consults the same predicate (`haWriteHold`) and is r
   leader does not promote its standby. A rejected HA token (`PermissionDenied`) is classified the same
   way: only a serving leader evaluates the token.
 
-**Lease mode is unchanged.** The lease is the authority; none of the above applies to a resume that has
+**Restart revalidation does not apply in lease mode.** The lease is the authority; none of the above applies to a resume that has
 a lease provider.
 
 **Residuals, stated.** A standby whose polls are all lost in transit while the leader hears them is

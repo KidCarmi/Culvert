@@ -25,7 +25,7 @@ var haGatedWriteDomains = map[string]bool{
 // haWriteHold reports why distributed-configuration writes are refused right
 // now, or held=false. One predicate, consulted by the admin write gate and the
 // SIGHUP reload: the legacy restart revalidation (part C), and whatever
-// haPublishAuthorized refuses (nothing today; the publication gate later).
+// haPublishAuthorized refuses (a leader role without the fencing lease).
 func haWriteHold() (reason string, held bool) {
 	if globalHA.legacyRevalidationPending() {
 		r, _ := globalHA.intentGate()

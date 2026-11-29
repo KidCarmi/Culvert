@@ -207,6 +207,19 @@ The TTL is the **failover-latency ↔ tolerance trade**:
 - **Standby also down during failover** — nothing promotes; the lease sits
   expired until a node returns and acquires it.
 
+## A leader role without the lease serves no configuration
+
+A restarted leader that the lease refused, with no standby to rejoin, keeps
+the leader role read-only. It now also distributes nothing: `GetConfig`,
+`GetConfigDelta` and `HASync` answer `Unavailable`
+(`CULVERT_PUBLISH_NOT_AUTHORIZED`), `GET /api/cluster/ha` shows
+`publish_authorized: false` with `publish_hold_reason`, and configuration
+changes (admin API and SIGHUP reload) are refused with 503 `ha_write_hold`.
+Data planes keep their last applied configuration, as on any failed poll; a
+data plane that has never received a configuration cannot get its first one
+from such a node. It ends when the node holds the lease again or joins the
+lease holder as standby.
+
 ## Restarting a leader in legacy mode (no lease)
 
 A leader that restarts does not resume on its saved role. It resumes when its

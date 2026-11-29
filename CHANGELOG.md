@@ -119,7 +119,19 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   and the HA endpoints are not) and a SIGHUP reload is refused. The proxy
   keeps serving its last configuration. A standby's poll is answered at once
   ("starting") while the resume runs in the background, so a slow resume
-  never costs the standby a failed round. Lease mode is unchanged.
+  never costs the standby a failed round. This revalidation does not apply
+  in lease mode, where the lease decides.
+- **A control plane that holds the leader role without the fencing lease no
+  longer serves configuration.** A restarted leader that the lease refused,
+  with no standby to rejoin, kept the leader role read-only but still answered
+  config polls and standby syncs from the snapshot it held. The lease is the
+  authority: such a node now answers `GetConfig`, `GetConfigDelta` and `HASync`
+  with `Unavailable` (`CULVERT_PUBLISH_NOT_AUTHORIZED`), publishes nothing and
+  refuses configuration changes (503 `ha_write_hold`; SIGHUP reload refused).
+  Data planes keep their last applied configuration, as on any failed poll. A
+  data plane that has never received a configuration cannot get its first one
+  from such a node. A legacy standby counts that answer as a live leader for
+  at most half the freshness window.
 - **The record that a standby has synced is durable before the first bundle
   leaves, and stays.** `standby_synced` is written to `ha_config.json` before
   the leader answers its first `HASync`, serialized so that an overlapping

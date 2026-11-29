@@ -1288,7 +1288,7 @@
             "type": "boolean"
           },
           "publish_authorized": {
-            "description": "Whether this leader may distribute configuration. Reserved for the publication safety gate; always true in this release.",
+            "description": "Whether this node may distribute configuration and accept changes to it. False for a node that holds the leader role without the fencing lease (publish_hold_reason says so).",
             "type": "boolean"
           },
           "role": {

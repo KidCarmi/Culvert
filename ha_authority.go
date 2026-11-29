@@ -8,8 +8,9 @@ import "sync/atomic"
 //
 //	haLeadershipHeld       the lease (lease mode) or the legacy restart
 //	                       revalidation (ha_legacy_authority.go)
-//	haPublishAuthorized    reserved for the publication safety gate (ADR-0064
-//	                       part D, deferred): authorized today
+//	haPublishAuthorized    a leader role without the lease distributes nothing;
+//	                       the publication safety gate (ADR-0064 part D,
+//	                       deferred) is to answer here too
 
 // haLeadershipHeld reports whether this node holds HA leadership for
 // leadership-dependent operations: the leader role, and in lease mode the
@@ -28,12 +29,33 @@ func haLeadershipHeld() bool {
 }
 
 // haPublishAuthorized reports whether this node may distribute a
-// configuration snapshot to data planes and standbys, with the reason when it
-// may not. It is NOT implied by leadership: the publication safety gate
-// (ADR-0064 part D) is to answer here. That gate is deferred, so today a
-// ready, leader-gated node serves its committed snapshot — as before this
-// file had real answers. Keep consumers on this predicate.
-func haPublishAuthorized() (ok bool, reason string) { return true, "" }
+// configuration snapshot to data planes and standbys, and accept changes to
+// it, with the reason when it may not. It is NOT implied by the leader role.
+// Today it has one refusal, haDistributionRefused; the publication safety gate
+// (ADR-0064 part D, deferred) is to answer here as well. Keep consumers on
+// this predicate.
+func haPublishAuthorized() (ok bool, reason string) {
+	if reason, refused := haDistributionRefused(); refused {
+		return false, reason
+	}
+	return true, ""
+}
+
+// haDistributionRefused reports whether this node must hand out NO
+// configuration at all — to data planes or to a standby: it holds the leader
+// ROLE without the fencing lease (a resume the lease denied, with no standby
+// to join — the ADR-0005 S2 stance). The lease is the authority, so a node
+// without it is a stale leader as far as anyone else can tell. haLeadershipHeld
+// already refuses that node's publishes; this refuses the other half, serving
+// the snapshot it still holds. GetConfig, GetConfigDelta and HASync answer
+// Unavailable CULVERT_PUBLISH_NOT_AUTHORIZED (nodeServingRefusal), and data
+// planes keep their last-good configuration, as on any failed poll.
+func haDistributionRefused() (reason string, refused bool) {
+	if globalHA.unfencedLeader() {
+		return "this node holds the HA leader role without the fencing lease, so it is not authorized to distribute configuration", true
+	}
+	return "", false
+}
 
 // haPromotionsInFlight counts promotion ACTIVATIONS in progress: it is raised
 // only around a promote context's onPromote (runOnPromote), never across the

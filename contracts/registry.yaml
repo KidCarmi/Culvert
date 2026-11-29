@@ -1118,11 +1118,12 @@ contracts:
     area: cluster-sync
     status: enforced
     owner_approved: false
-    invariant: "Without a fencing lease, a control plane whose persisted HA role is leader resumes leadership after a restart only on evidence of exclusive authority: no standby ever synced from it, its standby polls it, or an operator asserts it. A peer that answers as leader of any term makes it join that peer as standby automatically. That a standby has synced is recorded durably before the first bundle is answered, within the leadership (HA token and term) it was recorded under, and no later writer of the HA config clears it there; a leader that cannot record it answers a marked refusal that a standby counts as an answer, not as an unreachable leader. Peer unreachability is never evidence. Until authority is established the node holds no HA role: leader-gated RPCs, CA issuance and admin changes to distributed configuration are refused with the reason, /healthz is 503, and the proxy, admin reads and diagnostics keep working."
+    invariant: "Without a fencing lease, a control plane whose persisted HA role is leader resumes leadership after a restart only on evidence of exclusive authority: no standby ever synced from it, its standby polls it, or an operator asserts it. A peer that answers as leader of any term makes it join that peer as standby automatically. That a standby has synced is recorded durably before the first bundle is answered, within the leadership (HA token and term) it was recorded under, and no later writer of the HA config clears it there; a leader that cannot record it answers a marked refusal that a standby counts as an answer, not as an unreachable leader. Peer unreachability is never evidence. Until authority is established the node holds no HA role: leader-gated RPCs, CA issuance and admin changes to distributed configuration are refused with the reason, /healthz is 503, and the proxy, admin reads and diagnostics keep working. With a fencing lease, a node that holds the leader role without the lease distributes no configuration at all: GetConfig, GetConfigDelta and HASync answer Unavailable CULVERT_PUBLISH_NOT_AUTHORIZED, and it publishes nothing."
     authority: "Legacy restart revalidation (ha_legacy_authority.go) over the persisted-intent gate (ha_intent.go) and the admin write gate (ha_write_gate.go)."
     code:
       - "ha_legacy_authority.go"
       - "ha_write_gate.go"
+      - "ha_authority.go"
     configs:
       - "ha-auto-failover"
     transitions:
@@ -1132,6 +1133,7 @@ contracts:
       forbidden:
         - "resuming legacy leadership because the peer could not be reached"
         - "taking another restarting leader's probe for a standby's poll"
+        - "serving a configuration snapshot or a replication bundle from a leader role that does not hold the fencing lease"
         - "refusing reads, authentication, diagnostics or the HA recovery endpoints while revalidating"
     tests:
       - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_NoStandbyEverSyncedResumesAtOnce}
@@ -1158,8 +1160,9 @@ contracts:
       - {file: "ha_restart_authority_fixes_test.go", name: TestReview3_IdPReadsAreNotRefusedDuringAHold}
       - {file: "ha_restart_authority_fixes_test.go", name: TestReview_SighupReloadConsultsTheWriteHold}
       - {file: "ha_restart_authority_fixes_test.go", name: TestScenario_SimultaneousRestartOfTwoPersistedLeadersFailsClosed}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestStaleLeader_DeniedLeaseResumeDistributesNothing}
     validation: integration
-    compatibility: "A legacy HA leader that restarts while its standby is down or partitioned no longer leads until the standby polls it again (automatic) or an operator promotes it. An older standby build is recognised by its poll. Lease mode is unchanged."
+    compatibility: "A legacy HA leader that restarts while its standby is down or partitioned no longer leads until the standby polls it again (automatic) or an operator promotes it. An older standby build is recognised by its poll. In lease mode a leader role without the lease no longer serves configuration; a data plane that has never received one cannot get its first from such a node."
 
   - id: REC-001
     area: failure-recovery
