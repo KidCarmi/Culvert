@@ -126,11 +126,14 @@ type Config struct {
 	ReconcileOnStartup ReconcileMode
 
 	// ResumeInterruptedGate lets the converge reconcile resume an interrupted
-	// health gate of an upgrade's target (ADR-0062 slice 7, owner decision 4):
-	// the agent died while gating, or before gating, the target it had just
-	// started. Default false, accepted only with ReconcileConverge: converge
-	// users are qualified without it, and turning it on for them silently
-	// would change what their appliance does after a crash. Same GUI-parity
+	// health gate of an upgrade's target (ADR-0062 slice 7): the agent died
+	// while gating, or before gating, the target it had just started. Default
+	// true with ReconcileConverge (owner direction of 2026-11-29: complete a
+	// previously authorized operation whenever the existing evidence
+	// establishes that doing so is safe), false with ReconcileOff. An explicit
+	// false is the operator's override and keeps such a record reported; an
+	// explicit true with ReconcileOff is refused. The evidence a resume needs
+	// (server/reconcile_resume.go) is unchanged by the default. Same GUI-parity
 	// deferral as ReconcileOnStartup.
 	ResumeInterruptedGate bool
 
@@ -221,7 +224,7 @@ type rawConfig struct {
 	ProxyRepo           string   `toml:"proxy_repo"`
 	AllowPeers          []string `toml:"allow_peers"`
 	ReconcileOnStartup  string   `toml:"reconcile_on_startup"`
-	ResumeInterrupted   bool     `toml:"resume_interrupted_gate"`
+	ResumeInterrupted   *bool    `toml:"resume_interrupted_gate"` // nil: the mode's default
 	RuntimeHealth       string   `toml:"runtime_health_interval"`
 	RuntimeRecovery     string   `toml:"runtime_recovery"`
 }
@@ -539,11 +542,9 @@ func validate(raw *rawConfig) (*Config, error) {
 		return nil, err
 	}
 	cfg.ReconcileOnStartup = mode
-	if raw.ResumeInterrupted && mode != ReconcileConverge {
-		// A safety switch that is silently ignored misleads whoever set it.
-		return nil, fmt.Errorf(`resume_interrupted_gate = true requires reconcile_on_startup = %q`, ReconcileConverge)
+	if cfg.ResumeInterruptedGate, err = resolveResumeInterrupted(raw.ResumeInterrupted, mode); err != nil {
+		return nil, err
 	}
-	cfg.ResumeInterruptedGate = raw.ResumeInterrupted
 
 	if cfg.RuntimeHealthInterval, err = parseRuntimeHealthInterval(raw.RuntimeHealth); err != nil {
 		return nil, err
@@ -597,6 +598,21 @@ func parseRuntimeHealthInterval(raw string) (time.Duration, error) {
 		return 0, fmt.Errorf("config: runtime_health_interval must be 0 (off) or between %s and %s, got %s", minRuntimeHealthInterval, maxRuntimeHealthInterval, d)
 	}
 	return d, nil
+}
+
+// resolveResumeInterrupted maps resume_interrupted_gate onto its value for
+// mode. Absent: true with converge, false with off (an off agent runs no
+// reconcile, so there is nothing to resume). An explicit value wins, except
+// that an explicit true with off is refused: a safety switch that is silently
+// ignored misleads whoever set it.
+func resolveResumeInterrupted(v *bool, mode ReconcileMode) (bool, error) {
+	if v == nil {
+		return mode == ReconcileConverge, nil
+	}
+	if *v && mode != ReconcileConverge {
+		return false, fmt.Errorf(`resume_interrupted_gate = true requires reconcile_on_startup = %q`, ReconcileConverge)
+	}
+	return *v, nil
 }
 
 // validateReconcileMode maps reconcile_on_startup onto the closed set. Absent

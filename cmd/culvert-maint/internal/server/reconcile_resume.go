@@ -63,7 +63,8 @@ var (
 // means "no": the caller reports target_live_ungated exactly as before. Every
 // condition is a reason the agent may vouch for an image it has not gated:
 //
-//   - the owner switched it on (resume_interrupted_gate, converge only);
+//   - it is on (resume_interrupted_gate: the default under converge; false is
+//     the operator's override);
 //   - an upgrade at `restarted` or `restarting`, with the image identified on
 //     fresh facts (resumeIdentity): container, tag and the validated
 //     TargetRef on one id whose RepoDigests list the pinned digest, the check
