@@ -127,8 +127,7 @@ proxy_repo = "ghcr.io/kidcarmi/culvert"
 
 # What startup does with an image change a previous agent process left
 # unfinished (contract AGT-900). Startup-only; there is no API to change it.
-#   "off"      (default) report it in GET /v1/status and change nothing.
-#   "converge" also, while holding the maintenance lock: move the fixed tag
+#   "converge" (default) report it in GET /v1/status and also, while holding the maintenance lock: move the fixed tag
 #              back to the recorded previous image when the container still
 #              runs it; finish a rollback the journal proves was armed; or
 #              accept an upgrade the journal proves passed its health gate and
@@ -141,20 +140,25 @@ proxy_repo = "ghcr.io/kidcarmi/culvert"
 #              so is an action that fails its check, with what it changed left
 #              in place. It never pulls, never runs `down`, and never starts an
 #              image that has not passed the health gate (the target is never
-#              started here). If Docker cannot be read it defers.
+#              started here). If Docker cannot be read it defers, and
+#              decides again in the same process once Docker answers.
 #              A `compose down` run by hand after that crash removes the
 #              never-started container, so it is not undone. Left as the crash
 #              left it, the stack is restored. The restore needs the sudoers
 #              rule for `compose ps -a` shipped with this version; without it
 #              nothing is restored and the entry is reported.
+#   "off"      the operator's override: report it in GET /v1/status and change
+#              nothing in Docker (contract AGT-004).
+# Until the ADR-0062 closure the default was "off"; an install that never set
+# this key now runs "converge". Set "off" here to keep the old behaviour.
 # An agent older than this setting refuses to start with it present: remove
-# it before downgrading.
-#reconcile_on_startup = "off"
+# it before downgrading (such an agent runs "off").
+#reconcile_on_startup = "converge"
 
 # Resume an upgrade's interrupted health gate (contract AGT-900, ADR-0062
 # slice 7). Startup-only; there is no API to change it. Accepted only with
-# reconcile_on_startup = "converge"; with any other mode the agent refuses to
-# start.
+# reconcile_on_startup = "converge" (set or by default); with "off" the agent
+# refuses to start.
 #   false (default) an upgrade whose agent died while health-checking the new
 #         image, or after starting it and before checking it, is reported
 #         (recovery_required, target_live_ungated) and the new image keeps

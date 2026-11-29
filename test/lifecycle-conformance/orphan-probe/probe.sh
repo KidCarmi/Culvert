@@ -429,7 +429,7 @@ judge() { # $1 = label, rest = judge flags; moves the evidence aside
 
 if [ "$ONLY_CONVERGE" = 0 ]; then
 # ── 1. systemd semantics, with a child that ignores SIGTERM ──────────────────────────────
-install_agent ""
+install_agent 'reconcile_on_startup = "off"' # the off-mode measurement; converge is the default
 docker cp "$HERE/stubctl.sh" "$SYSD:/stubctl.sh" >/dev/null
 c1="$(docker exec "$SYSD" sh /stubctl.sh "TimeoutStopSec=15s" "sudo -n")"; echo "CONTROL shipped-shape $c1"
 c3="$(docker exec "$SYSD" sh /stubctl.sh "TimeoutStopSec=15s" "setsid")"; echo "CONTROL shipped-shape $c3"

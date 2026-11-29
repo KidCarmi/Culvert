@@ -409,8 +409,8 @@ func startupRecord(jnl *journal.Journal, al *audit.Logger, rec *journal.Record, 
 	return reportInterrupted(jnl, al, rec, proxyRepo, now), true
 }
 
-// armStartupReconcile wires the opt-in startup reconcile (contract AGT-900).
-// With the default "off" it does nothing and startup changes nothing in Docker
+// armStartupReconcile wires the startup reconcile (contract AGT-900; the
+// default since the ADR-0062 closure). With the explicit "off" it does nothing and startup changes nothing in Docker
 // (AGT-004). With "converge", initJournal has already marked and audited every
 // interrupted op; the reconcile is a separate op that takes the instance lock
 // and the maintenance lock here and starts its work once Serve has bound the

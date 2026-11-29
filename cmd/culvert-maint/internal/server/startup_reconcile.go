@@ -1,6 +1,6 @@
-// Opt-in startup reconcile (reconcile_on_startup = "converge"; contract AGT-900,
-// owner decision 1). With the default "off" nothing in this file runs and
-// startup reports and changes nothing (AGT-004).
+// Startup reconcile (reconcile_on_startup = "converge", the default since the
+// ADR-0062 closure; contract AGT-900). With the explicit override "off"
+// nothing in this file runs and startup reports and changes nothing (AGT-004).
 //
 // Ordering, so the report-only guarantees survive every outcome:
 //  1. main's initJournal runs unchanged: every record's op is marked

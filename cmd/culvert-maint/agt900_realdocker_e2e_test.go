@@ -540,8 +540,10 @@ image_allowlist = '^%s(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'
 proxy_repo = %q
 allow_peers = [%q]
 `, r.e.proj, p.sock, r.state, privMode, r.e.port, opTimeout, stageTimeout, regexp.QuoteMeta(r.e.repo), r.e.repo, strconv.Itoa(os.Geteuid()))
+	// The mode is always written: since converge became the default, an
+	// "off" agent needs the explicit override.
+	cfg += fmt.Sprintf("reconcile_on_startup = %q\n", mode)
 	if mode == "converge" {
-		cfg += "reconcile_on_startup = \"converge\"\n"
 		if r.resume {
 			cfg += "resume_interrupted_gate = true\n"
 		}
@@ -2001,7 +2003,7 @@ func (e *e2eEnv) caseDockerDown(t *testing.T, name string, second bool) {
 	r.killProc(r.a)
 }
 
-// caseOffMode: AGT-004 negative control. With the default "off" the restart
+// caseOffMode: AGT-004 negative control. With the explicit "off" override the restart
 // changes nothing in Docker, keeps the record and reports it.
 func (e *e2eEnv) caseOffMode(t *testing.T, name, target, point string) {
 	res := &e2eResult{name: name, expected: "no docker change, no reconcile in status, op failed(agent_restart_interrupted), record kept"}

@@ -109,12 +109,15 @@ type Config struct {
 
 	// ReconcileOnStartup selects what the agent does with an interrupted
 	// image change it finds in the crash journal at startup (contract
-	// AGT-900, owner decision 1). Default ReconcileOff: report only and
-	// change nothing in Docker (AGT-004). ReconcileConverge: additionally
+	// AGT-900). Default ReconcileConverge (owner direction of 2026-11-28,
+	// after the combined real-Docker qualification of ADR-0062's closure):
 	// run the conservative converge reconcile (server/startup_reconcile.go),
-	// which only retags to the recorded prior image, finishes a rollback the
-	// journal proves was armed, or adopts an upgrade the journal proves was
-	// verified; everything else is reported as recovery_required.
+	// which changes Docker only where the journal and Docker together prove
+	// what is safe (bring back the recorded prior image, finish an armed
+	// rollback, adopt a verified target), defers while Docker cannot be read,
+	// and reports everything else as recovery_required. ReconcileOff, set
+	// explicitly, is the operator's override: report only and change nothing
+	// in Docker (AGT-004).
 	//
 	// GUI-parity deferral (recorded, like other startup-only/host-trust keys):
 	// this is a host-local, startup-only safety switch in the agent's root-owned
@@ -169,9 +172,10 @@ const (
 type ReconcileMode string
 
 const (
-	// ReconcileOff reports interrupted operations and changes nothing (default).
+	// ReconcileOff reports interrupted operations and changes nothing. It is
+	// the explicit operator override; it is no longer the default.
 	ReconcileOff ReconcileMode = "off"
-	// ReconcileConverge runs the opt-in converge reconcile at startup.
+	// ReconcileConverge runs the converge reconcile at startup (the default).
 	ReconcileConverge ReconcileMode = "converge"
 )
 
@@ -596,15 +600,16 @@ func parseRuntimeHealthInterval(raw string) (time.Duration, error) {
 }
 
 // validateReconcileMode maps reconcile_on_startup onto the closed set. Absent
-// or empty is "off"; any other value — including a mode this build does not
+// or empty is "converge" (the default); "off" is kept as the explicit
+// override; any other value — including a mode this build does not
 // implement, such as an adopt-anything variant — fails Load, so a typo can
 // never silently leave the operator on a different behaviour than intended.
 func validateReconcileMode(v string) (ReconcileMode, error) {
 	switch ReconcileMode(v) {
-	case "", ReconcileOff:
-		return ReconcileOff, nil
-	case ReconcileConverge:
+	case "", ReconcileConverge:
 		return ReconcileConverge, nil
+	case ReconcileOff:
+		return ReconcileOff, nil
 	default:
 		return "", fmt.Errorf("config: reconcile_on_startup must be %q or %q, got %q", ReconcileOff, ReconcileConverge, v)
 	}

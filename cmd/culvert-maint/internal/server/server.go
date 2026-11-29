@@ -317,7 +317,7 @@ type Server struct {
 	listener net.Listener
 	httpSrv  *http.Server
 
-	// Opt-in startup reconcile (startup_reconcile.go). All nil unless
+	// Startup reconcile (startup_reconcile.go). All nil unless
 	// PrepareStartupReconcile ran (reconcile_on_startup = "converge").
 	// startupWork is started by Serve once the listener is bound;
 	// reconcileLock is the instance flock, held until Close.
