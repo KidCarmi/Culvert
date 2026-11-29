@@ -79,6 +79,7 @@ are TESTED unless an independent oracle also exists.
 | SOCKS5 applies blocklist → threat feed → plugin in the CONNECT order, in every mode | TESTED + mutation | #2046 differential; e2e T1; mutant a CAUGHT |
 | An Allow rule that requires inspection is refused on SOCKS5, never tunnelled uninspected | TESTED + mutation | #2045; e2e P5 verifies the CONNECT leaf chains to Culvert's CA; mutant b CAUGHT |
 | A SOCKS5 DOMAIN spelled with URL syntax or numeric IPv4 never reaches a denied destination | TESTED | `TestSOCKS5RawDomainSpelling_NeverReachesABlockedDestination` (with reach control) |
+| SOCKS5 applies the blocklist and plugins to an IPv6 (ATYP 0x04) destination, and dials it bracketed once | TESTED | `TestSOCKS5IPv6_BlocklistMatchesTheBareAddress`, `TestSOCKS5IPv6_DialTargetIsBracketedOnce` (#2169; both fail on main) |
 | SOCKS5 refuses zoned IPv6 in the DOMAIN form (#2055) | TESTED | `TestZonedIPv6Dest_SOCKS5DomainFormRefused`, which fails if #2045's extracted gate drops main's check (integration hazard found and closed) |
 | The SOCKS5 posture disclosure states the mode actually installed | TESTED | `TestSOCKS5PolicyPosture_DerivedFromInstalledMode` (fails 7 ways on #2033's code) |
 | SOCKS5 is policy-enforced by default | UNRESOLVED | SWG-901 open: default stays `legacy` until the owner flips it; enforce is opt-in |
@@ -123,4 +124,6 @@ are TESTED unless an independent oracle also exists.
 | D4 | #2045's extracted SOCKS5 gate would revert #2055's zoned-IPv6 refusal | naive integration | resolved in candidate `89f1494db` (main's gate carried into the extracted function) | `TestZonedIPv6Dest_SOCKS5DomainFormRefused` |
 | D5 | #2033's disclosure states a false SOCKS5 posture once #2045 lands | integration | candidate `afa1786a2` | `TestSOCKS5PolicyPosture_DerivedFromInstalledMode` |
 | D6–D9 | Four stale cross-PR oracles (#2035×#2048, #2046×#2048, #2047×#2048, #2060×main boot guard) | integration | candidate test commits | the corrected tests themselves, each with its negative control |
+| D11 | SOCKS5 IPv6 destinations skip the blocklist and plugins; the double-bracketed dial target masked it | main `f14e0db` | #2169 | two tests, both fail on main |
+| D12 | `handleWebSocket` over funlen only when #2035 and #2079 meet; `socks5Supervisor.run` over funlen after #2034 | integration / hosted reviewdog | candidate `c709d6c87` | full-tree funlen comparison against main |
 | D10 | #2029's harness compared against an empty store after POL-005 widened | main | #2166 | `publish()` refuses a partial publication |
