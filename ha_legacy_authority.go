@@ -393,15 +393,18 @@ func startProvingResume() (proving bool) {
 	return proving
 }
 
+// noteResumeAttemptStarted is called by every resume attempt once it holds
+// resumeAttemptMu: whatever evidence a queued poll brought, this attempt
+// reads it, so the next poll may queue one more.
+func noteResumeAttemptStarted() {
+	legacyAuthority.mu.Lock()
+	legacyAuthority.proving.queued = false
+	legacyAuthority.mu.Unlock()
+}
+
 // runProvingResume is the attempt a standby's poll started.
 func runProvingResume() {
-	resumeAttemptMu.Lock()
-	legacyAuthority.mu.Lock()
-	legacyAuthority.proving.queued = false // running: the next poll may queue one more
-	legacyAuthority.mu.Unlock()
-	decided := resumeLeadershipAttemptLocked()
-	resumeAttemptMu.Unlock()
-	if !decided {
+	if decided := resumeLeadershipAttempt(); !decided {
 		legacyAuthority.mu.Lock()
 		legacyAuthority.proving.failed = true
 		legacyAuthority.mu.Unlock()

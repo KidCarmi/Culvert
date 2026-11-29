@@ -324,12 +324,7 @@ func retryLeadershipResume() {
 func resumeLeadershipAttempt() (decided bool) {
 	resumeAttemptMu.Lock()
 	defer resumeAttemptMu.Unlock()
-	return resumeLeadershipAttemptLocked()
-}
-
-// resumeLeadershipAttemptLocked is resumeLeadershipAttempt with
-// resumeAttemptMu held by the caller.
-func resumeLeadershipAttemptLocked() (decided bool) {
+	noteResumeAttemptStarted() // a standby poll's queued attempt is now running
 	// The role-transition generation this attempt starts from: an HA
 	// transition (a fresh enable, a join) that lands while the peer is probed
 	// has persisted its own config, which the asserted scope below must not
