@@ -305,11 +305,15 @@ func decideImageRecordV2(in *reconcileInputsV2, ids v2ids) reconcileVerdictV2 {
 		return rr("container_not_running")
 	}
 	switch {
-	case in.Kind == ops.KindRollbackCreate:
+	case in.Kind == ops.KindRollbackCreate && in.Phase == journal.PhaseAdmitted:
+		// No progress recorded: an agent that predates ADR-0062 gap 6 wrote
+		// nothing else (and no barrier), or this one died before its capture.
 		return decideStandaloneRollbackV2(in, ids)
 	case in.Kind == ops.KindRuntimeRecover:
 		return decideRuntimeRecoverV2(in, ids)
 	case safeBoundary(in.Phase):
+		// An upgrade, or a standalone image rollback past admission: both write
+		// the same fail-closed barrier before the tag can move.
 		return decideSafePhaseV2(ids)
 	}
 	return decideDangerPhaseV2(in, ids)
@@ -412,9 +416,10 @@ func decideByIdentityV2(in *reconcileInputsV2, ids v2ids) reconcileVerdictV2 {
 //   - The fixed tag is on the prior or on the target: anywhere else, something
 //     other than this operation moved it.
 //
-// The kind and the phase are those of an upgrade (decideDangerPhaseV2 is only
-// reached for one); a restore, a data rollback or a standalone rollback never
-// gets here.
+// The kind and the phase are those of an upgrade or of a standalone image
+// rollback past admission, which records the same prior, barrier and phases
+// (ADR-0062 gap 6): the prior is then the image that ran before the rollback.
+// A restore or a data rollback never gets here.
 func stackDownV2(in *reconcileInputsV2, ids v2ids) reconcileVerdictV2 {
 	switch {
 	case !in.UpInterrupted:
@@ -514,10 +519,12 @@ func armedOnPriorV2(in *reconcileInputsV2) reconcileVerdictV2 {
 	}
 }
 
-// decideStandaloneRollbackV2 handles rollbacks.create mode=image. The record
-// names only the rollback target and stays at PhaseAdmitted (standalone
-// rollback writes no progress), so the journal proves nothing about how far it
-// got: only "the tag never moved" can be accepted without an operator.
+// decideStandaloneRollbackV2 handles a rollbacks.create mode=image record at
+// PhaseAdmitted. Such a record names only the rollback target: an agent that
+// predates ADR-0062 gap 6 never wrote more, and it moved the tag without a
+// barrier, so the journal proves nothing about how far it got: only "the tag
+// never moved" can be accepted without an operator. A record past admission is
+// decided as an upgrade (decideImageRecordV2).
 func decideStandaloneRollbackV2(in *reconcileInputsV2, ids v2ids) reconcileVerdictV2 {
 	if !in.RefValid {
 		return rr("invalid_record_ref")

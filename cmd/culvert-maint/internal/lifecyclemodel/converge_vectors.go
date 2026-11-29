@@ -28,8 +28,10 @@ var (
 	domV2Probe   = []string{probeNotRun, probeReady, probeNotReady}
 	// Slice 6: the record kind and, for runtime.recover, the compatibility verdict, as one
 	// domain: a verdict means nothing for an upgrade record, so it is not crossed with it.
+	// Gap 6 adds the standalone image rollback, which has no compatibility verdict.
 	domV2KindCompat = [][2]string{{"", ""}, {KindRuntimeRecover, compatModelOK},
-		{KindRuntimeRecover, compatModelUnknown}, {KindRuntimeRecover, compatModelIncompatible}}
+		{KindRuntimeRecover, compatModelUnknown}, {KindRuntimeRecover, compatModelIncompatible},
+		{KindStandaloneRollback, ""}}
 )
 
 // ReconcileV2Vectors is the V2 decision table over the bounded space: Expected holds one
