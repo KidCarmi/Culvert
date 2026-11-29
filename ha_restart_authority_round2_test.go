@@ -280,7 +280,10 @@ func TestLegacyHAPanel_OffersTheAssertionWhileRevalidating(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := string(data)
-	load := page[strings.Index(page, "async function loadHA(isCP) {"):]
+	_, load, found := strings.Cut(page, "async function loadHA(isCP) {")
+	if !found {
+		t.Fatal("loadHA moved: update this wall")
+	}
 	reval := strings.Index(load, "if (r.authority === 'revalidating') {")
 	enabled := strings.Index(load, "if (r.enabled) {")
 	if reval < 0 || enabled < 0 || reval > enabled {
@@ -297,9 +300,9 @@ func TestLegacyHAPanel_OffersTheAssertionWhileRevalidating(t *testing.T) {
 			t.Errorf("the click dispatch table lacks %q: the button would do nothing", action)
 		}
 	}
-	fn := page[strings.Index(page, "async function assertHALeadership() {"):]
-	fn = fn[:strings.Index(fn, "\n}\n")]
-	if !strings.Contains(fn, "confirmDanger(") || !strings.Contains(fn, "confirmWord: 'ASSERT'") || !strings.Contains(fn, "'/api/cluster/ha/promote', { method: 'POST' }") {
+	_, fn, found := strings.Cut(page, "async function assertHALeadership() {")
+	fn, _, _ = strings.Cut(fn, "\n}\n")
+	if !found || !strings.Contains(fn, "confirmDanger(") || !strings.Contains(fn, "confirmWord: 'ASSERT'") || !strings.Contains(fn, "'/api/cluster/ha/promote', { method: 'POST' }") {
 		t.Error("the assertion must use the Tier-3 confirmation ceremony and the promote endpoint")
 	}
 }

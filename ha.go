@@ -609,9 +609,7 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 		leaseGranted, epochRefused = resumeInstallOutcome(err)
 	}
 	h.setTopologyLocked("leader", cfg.PeerAddr, haTransitionResume)
-	h.token = cfg.Token
-	h.autoFailover = cfg.AutoFailover
-	h.term = cfg.Term
+	h.token, h.autoFailover, h.term = cfg.Token, cfg.AutoFailover, cfg.Term
 	if h.lease != nil && leaseGranted {
 		h.term = termFromEpoch(h.leaseEpoch) // term collapses into the fencing epoch (ADR-0005 Finding 6)
 	}
