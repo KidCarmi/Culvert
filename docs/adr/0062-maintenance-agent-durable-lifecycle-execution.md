@@ -3,10 +3,13 @@
 - Status: **Accepted** as the architectural direction, 2026-11-24 (owner
   decisions recorded below). Each slice still lands as its own production
   PR with tests, and a separate real-Docker qualification PR.
+  **Closed 2026-11-29**: all eight gaps are closed with code and executable
+  evidence, and converge is the default; see [Closure](#closure-2026-11-29)
+  for the traceability, the qualification and the remaining limitations.
 - Numbering: ADR-0061 is the highest file on main at 03241de8f. No open
   branch was found adding 0062; renumber if one has since.
 - Builds on: [ADR-0061](0061-maintenance-agent-crash-journal-lifecycle.md)
-  (crash journal, settle window), contract `AGT-900` (open), `AGT-004/005`,
+  (crash journal, settle window), contract `AGT-900` (open at the time; enforced at closure), `AGT-004/005`,
   PR #2051 (converge plan executor), PR #2093 (`restore_prior`), #2091
   (restore journal), #2088 (durable idempotency), #2076 (mutation marker).
 - Supersedes: the "runtime watchdog" proposal discussed for the
@@ -819,3 +822,65 @@ gaps and make the #2051 executor the single path every recovery takes.
 slice 2 → slice 1 and the instance lock → slice 3 → slice 4 (after #2051
 merges; #2093's `restore_prior` moves onto it) → slice 7 → slice 5 →
 slice 6.
+
+## Closure (2026-11-29)
+
+Status of every gap this ADR ranked, against main at bcad643 (#2159). "Closed" means
+the guarantee is in code, a registered unit or conformance test fails without
+it, and a real-Docker row on both privilege modes and both image stores shows
+it. A slice that shipped is not, by itself, a closed gap.
+
+| Gap | Status | Implementation (PR) | Executable evidence |
+|---|---|---|---|
+| 1. A failed terminal erased intent while Docker was in doubt | Closed | slice 1: `server/terminal_record.go`, `ops/terminal.go` (#2102) | `TestEndState_*` (`terminal_record_test.go`, every operation class), `TestInitJournal_KeptFailedRecord_ReportedWithItsReasonAuditedOnce`; real Docker: the kept-record rows of `test/agt900-e2e` (#2114, #2158) |
+| 2. Remove came before the terminal audit | Closed | slice 1 (#2102): `terminal_outcome` written first, audit, then remove; a start finishes a cut sequence | `TestTerminalCrash_KillAfterAuditBeforeSettle_NoDuplicate`, `TestInitJournal_KillAfterTerminalAudit_NoSecondEntry`, `TestInitJournal_EndedSucceededRecord_AuditedThenRemoved`; negative control `retire_before_audit` (#2158, re-expressed for the current `retire()`) |
+| 3. No health-gate checkpoint | Closed | slice 3b gate checkpoints (#2110, rules #2108); slice 7 forward resumption (#2118, #2120) | `TestGateCheckpoint_*`, `TestResume_*`; real Docker #2114 (checkpoints), #2121 (resumed gates), `cl_srb_gate_resume_on/off` (#2158) |
+| 4. Two recovery executors | Closed | slice 4: `restore_prior` as a plan on #2051's executor (#2109), command attribution (#2103) | `TestStartupReconcile_RestoreRechecksDockerBeforeItsUp` and the `restore_prior` suite; real Docker `cl_upgrade_inside_up_restore_prior`, `cl_srb_inside_own_up` (first real cuts inside `compose up`, #2158) |
+| 5. No schema version; downgrade dropped evidence | Closed | slice 2: schema version, lossless rewrite, fence (#2099) | `TestRewrite_KeepsKeysThisBuildDoesNotKnow`, `TestNewerSchema_IsNeverRewrittenOrRemoved`, `TestFence_GuardsFencedRecordsAgainstOlderAgents` |
+| 6. Standalone image rollback recorded only admission | Closed | `server/standalone_rollback_journal.go` on the existing barrier/checkpoint infrastructure (#2154) | `TestStandaloneRollback_EveryCrashPointConverges` (8 crash points), `TestStandaloneRollback_BarrierUnwritableMovesNothing`, decision property RV20 in `TestReconcileDecisionV2_ExhaustiveProperties`, lifecycle model `KindStandaloneRollback` with its regenerated baseline; real Docker `cl_srb_*` (7 rows) and mutant `cl_standalone_unjournaled` (#2158) |
+| 7. Coordination was per process | Closed in the agent; residual outside it | instance flock in every mode (#2100) | `TestConvergeRecovery_SecondInstanceRefusesToStart`, `TestOffMode_StatusAndStateUnchanged`. Residual (by design, "Not doing"): raw `docker`/`compose`, an installer or a reboot cannot be locked out; they are detected after the fact (`pinned_tag.matches_running`, `recovery_required`) |
+| 8. Restore and data rollback skipped the settle wait | Closed | `restoreStopStack`/`restoreStartStack` settle (#2151) | `restore_settle_test.go` (4 tests); real Docker `cl_restore_waits_settle`, `cl_datarb_settle_early_end`, mutant `cl_restore_no_settle` (#2158) |
+
+Work the owner directed at closure (2026-11-28), beyond the eight gaps:
+
+| Item | Status | Implementation (PR) | Executable evidence |
+|---|---|---|---|
+| Defer and retry temporary infrastructure failures | Done | in-process retry of `docker_unavailable` deferrals; the attribution is handed back after a deferral (#2157) | `TestReconcileRetry_*` (6 tests); real Docker `cl_retry_realign`, `cl_retry_restore_prior` with dockerd stopped at startup; mutants `cl_retry_not_queued`, `cl_attribution_not_returned` (#2158) |
+| UPG-901: readiness classes instead of a blind lenient→strict switch | Done | `readiness_classes.go` (proxy), `internal/health` (agent) (#2156) | `TestReadiness_*`, `TestHandleReady_RowsCarryTheirClass`, `TestProbe_ReadinessClasses`; real Docker `cl_ready_degraded/critical/advisory/plain`, mutant `cl_probe_ignores_body` (#2158) |
+| Converge becomes the default, explicit override kept | Done | `config.validateReconcileMode` (#2159) | `TestLoad_ReconcileOnStartup`, `TestConvergeRecovery_IsTheDefault` (fails when the old default is restored); AGT-900 now `enforced` |
+
+**Combined real-Docker qualification (#2158, SHA 789be8ab, production code
+identical to main 34702b0).** root/containerd, sudoers/containerd,
+root/classic, sudoers/classic: 83 rows each, 73 PASS, 0 FAIL, 0 ERROR, 10 GAP.
+Every GAP is the owner-strict "ungated image left running" check (see
+limitation 1). Negative control: 15 of 15 mutants caught (20 of 20 rows
+FAIL). After every converged `cl_` row a second start changes nothing in
+Docker, the journal or the audit trail (no duplicate mutations). Crash
+boundaries include real SIGKILLs of the agent's process tree inside its own
+`compose up`, held at the Docker API.
+
+**Remaining limitations (each deliberate and documented):**
+
+1. `resume_interrupted_gate` stays `false` by default (owner decision 4 on
+   slice 7). With it off, an upgrade whose agent died after starting the
+   target and before its gate finished is `recovery_required
+   (target_live_ungated)`: the 10 GAP rows. Turning it on is qualified
+   (#2121, `cl_srb_gate_resume_on`) but is an owner decision this closure
+   did not take.
+2. `runtime_recovery` stays `off` by default (AGT-010, owner decision).
+3. Raw Docker, installers and reboots bypass the agent (gap 7 residual).
+4. `restore_prior` needs the shipped sudoers rule for `compose ps -a` and a
+   Compose whose `ps --format json` carries labels (verified v5.7.1);
+   without either it reports instead of restoring.
+5. A standalone rollback record written by an agent before #2154 (still at
+   `admitted`) is only reported.
+6. "A restore whose deadline ends inside the settle window" is covered by a
+   unit test only: a valid configuration cannot reach it
+   (`interrupted_settle < operation_timeout`).
+7. Against a proxy image older than the readiness classes, a failing row of
+   a `200` answer is a warning, not a gate failure.
+8. Downgrade across slice 2 with outstanding records is unsupported; an
+   agent older than `reconcile_on_startup` refuses the key and runs `off`.
+9. The qualification uses a fake proxy image and private dockerd instances;
+   systemd kill semantics are measured separately by the orphan probe
+   (`test/lifecycle-conformance/orphan-probe`).
