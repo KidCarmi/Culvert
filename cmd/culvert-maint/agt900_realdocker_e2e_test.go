@@ -246,7 +246,8 @@ func (e *e2eEnv) ready() bool {
 // under the fixed tag, the target images are not local (the upgrade pulls).
 func (e *e2eEnv) reset() error {
 	_, _ = e.docker(e.composeArgs("down", "--remove-orphans")...)
-	for _, f := range []string{"hang_ready", "ready_hit", "fail_ready_prior", "fail_ready_good", "fail_ready_bad"} {
+	for _, f := range []string{"hang_ready", "ready_hit", "fail_ready_prior", "fail_ready_good", "fail_ready_bad",
+		"ready_classed_prior", "ready_classed_good", "ready_classed_bad"} {
 		_ = os.Remove(e.ctlFile(f))
 	}
 	// A case may have edited the override (ok_stale pins an image in it).
@@ -403,6 +404,9 @@ fi
 DOCKER_HOST='__HOST__'; export DOCKER_HOST
 SSL_CERT_FILE='__CA__'; export SSL_CERT_FILE
 [ -n "$C" ] || exec '__REAL__' "$@"
+# api_sock: the harness's Docker API interposer for this agent (a cut inside
+# compose up, agt900_realdocker_e2e_closure_test.go); it forwards everything else.
+if [ -f "$C/api_sock" ]; then DOCKER_HOST="unix://$(cat "$C/api_sock")"; export DOCKER_HOST; fi
 echo "$*" >> "$C/calls.log"
 printf 'uid=%s sudo_uid=%s sudo_cmd=%s\targv=%s\n' "$(id -u)" "${SUDO_UID:-}" "${SUDO_COMMAND:-}" "$*" >> "$C/priv.log"
 key() {
@@ -471,6 +475,9 @@ type e2eRig struct {
 	// resume: converge agents of this rig run with resume_interrupted_gate
 	// (ADR-0062 slice 7). A case may turn it off for one restart.
 	resume bool
+	// opTimeout replaces the operation_timeout of the rig's agent configs
+	// ("" = 15m).
+	opTimeout string
 }
 
 func newE2ERig(t *testing.T, e *e2eEnv, name string) *e2eRig {
@@ -507,6 +514,10 @@ func (r *e2eRig) newProc(tag, mode, stageTimeout string) *agentProc {
 			r.t.Fatal(err)
 		}
 	}
+	opTimeout := "15m"
+	if r.opTimeout != "" {
+		opTimeout = r.opTimeout
+	}
 	privMode := "docker_group_lab"
 	if r.e.mode == modeSudoers {
 		privMode = "sudoers" // the global shim is bind-mounted over /usr/bin/docker
@@ -522,13 +533,13 @@ socket_path = %q
 state_dir = %q
 privilege_mode = %q
 health_base_url = "http://127.0.0.1:%s"
-operation_timeout = "15m"
+operation_timeout = %q
 stage_timeout = %q
 allowed_backup_dir = "/backup"
 image_allowlist = '^%s(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'
 proxy_repo = %q
 allow_peers = [%q]
-`, r.e.proj, p.sock, r.state, privMode, r.e.port, stageTimeout, regexp.QuoteMeta(r.e.repo), r.e.repo, strconv.Itoa(os.Geteuid()))
+`, r.e.proj, p.sock, r.state, privMode, r.e.port, opTimeout, stageTimeout, regexp.QuoteMeta(r.e.repo), r.e.repo, strconv.Itoa(os.Geteuid()))
 	// The mode is always written: since converge became the default, an
 	// "off" agent needs the explicit override.
 	cfg += fmt.Sprintf("reconcile_on_startup = %q\n", mode)
@@ -966,7 +977,10 @@ func (r *e2eRig) crashOnVerified(target string) (string, string, error) {
 		if rerr == nil && bytes.Contains(b, needle) {
 			_ = p.cmd.Process.Signal(syscall.SIGKILL) // first, before anything else
 			r.killProc(p)
-			if m := r.record(opID); m != nil && recStr(m, "phase") == "verified" {
+			// A record that already carries the operation's terminal outcome
+			// (ADR-0062 slice 1) is past the window: the op ENDED, and the
+			// next start removes the record as an ended op's, not a reconcile.
+			if m := r.record(opID); m != nil && recStr(m, "phase") == "verified" && recStr(m, "terminal_outcome") == "" {
 				r.jcheck("after the crash")
 				return opID, "SIGKILL on journal phase verified (polled)", nil
 			}
@@ -2133,6 +2147,11 @@ func TestAGT900RealDocker(t *testing.T) {
 	for _, c := range e2eRuntimeRecoveryCases(t, e) {
 		all = append(all, named(c))
 	}
+	// ADR-0062 closure: gaps 6 and 8, the deferred-reconcile retry, UPG-901
+	// readiness classes (agt900_realdocker_e2e_closure_test.go).
+	for _, c := range e2eClosureCases(t, e) {
+		all = append(all, named(c))
+	}
 	names := make([]string, 0, len(all))
 	ran := 0
 	for _, c := range all {
@@ -2300,8 +2319,15 @@ func (r *e2eRig) checkRecord(id string, m map[string]interface{}, snap dockerSna
 	if att > 2 {
 		bad("reconcile_attempts %d above the cap 2", att)
 	}
-	if v := e2eNormID(recStr(m, "prior_image_id")); v != "" && v != e.id["prior"] {
-		bad("prior_image_id %.12s is not the prior image", v)
+	// prior_image_id is the image that ran before the operation: for an
+	// upgrade the prior image; for a standalone image rollback (ADR-0062 gap
+	// 6), which starts from an upgraded stack, the image its prior_ref names.
+	priorRole := "prior"
+	if recStr(m, "kind") == "rollbacks.create" {
+		priorRole = r.roleOfRef(recStr(m, "prior_ref"))
+	}
+	if v := e2eNormID(recStr(m, "prior_image_id")); v != "" && v != e.id[priorRole] {
+		bad("prior_image_id %.12s is not the %s image (prior_ref %s)", v, priorRole, recStr(m, "prior_ref"))
 	}
 	if v := e2eNormID(recStr(m, "target_image_id")); v != "" {
 		if role := r.roleOfRef(recStr(m, "target_ref")); v != e.id[role] {
@@ -2318,6 +2344,16 @@ func (r *e2eRig) checkRecord(id string, m map[string]interface{}, snap dockerSna
 	if snap.Err == "" && ok && phase < e2ePhaseOrder["restarting"] && recStr(m, "kind") == "upgrades.apply" {
 		if snap.Tag != e.id["prior"] || (snap.Image != "" && snap.Image != e.id["prior"]) {
 			bad("phase %s but Docker is %s", recStr(m, "phase"), e.describe(snap))
+		}
+	}
+	// ADR-0062 gap 6: a standalone image rollback past `admitted` writes the
+	// same fail-closed barrier before its tag move, so at captured/pulled the
+	// tag and the container are still on the image its record names as prior.
+	// (At `admitted` it may be a record of an agent before gap 6: no claim.)
+	if pid := e2eNormID(recStr(m, "prior_image_id")); snap.Err == "" && ok && pid != "" && recStr(m, "kind") == "rollbacks.create" &&
+		phase > e2ePhaseOrder["admitted"] && phase < e2ePhaseOrder["restarting"] {
+		if snap.Tag != pid || (snap.Image != "" && snap.Image != pid) {
+			bad("rollback at phase %s (prior %s) but Docker is %s", recStr(m, "phase"), e.class(pid), e.describe(snap))
 		}
 	}
 	return probs
