@@ -529,8 +529,10 @@ image_allowlist = '^%s(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'
 proxy_repo = %q
 allow_peers = [%q]
 `, r.e.proj, p.sock, r.state, privMode, r.e.port, stageTimeout, regexp.QuoteMeta(r.e.repo), r.e.repo, strconv.Itoa(os.Geteuid()))
+	// The mode is always written: since converge became the default, an
+	// "off" agent needs the explicit override.
+	cfg += fmt.Sprintf("reconcile_on_startup = %q\n", mode)
 	if mode == "converge" {
-		cfg += "reconcile_on_startup = \"converge\"\n"
 		if r.resume {
 			cfg += "resume_interrupted_gate = true\n"
 		}

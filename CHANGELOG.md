@@ -7,6 +7,24 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The maintenance agent now recovers an interrupted upgrade or rollback by
+  default (`reconcile_on_startup = "converge"`, contract `AGT-900`).** The old
+  default `"off"` only reported such an operation and left the proxy as the
+  crash left it, possibly down, until an operator acted. The next start now
+  brings back the image that was serving before, finishes a rollback the
+  journal proves was armed, or keeps an upgrade that had already passed its
+  health gate and digest check; it never pulls and never starts an image that
+  has not passed the health gate, and everything it cannot prove safe is still
+  reported as `recovery_required`. While Docker does not answer it defers and
+  tries again in the same process. **Upgrade note:** an install whose
+  `config.toml` does not set the key changes behaviour; set
+  `reconcile_on_startup = "off"` to keep reporting only (contract `AGT-004`).
+  `resume_interrupted_gate` and `runtime_recovery` stay off by default. Made the
+  default only after the combined real-Docker qualification of the ADR-0062
+  closure (both privilege modes, both image stores, negative controls).
+
 ### Fixed
 
 - **Restore now works on the Docker Compose deployment.** A restore commit

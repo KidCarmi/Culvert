@@ -37,7 +37,7 @@ func (r *crashRig) converge(stageTimeout string) {
 	if stageTimeout != "" {
 		cfg = strings.Replace(cfg, `stage_timeout = "1m"`, `stage_timeout = "`+stageTimeout+`"`, 1)
 	}
-	cfg += "reconcile_on_startup = \"converge\"\n"
+	cfg = strings.Replace(cfg, `reconcile_on_startup = "off"`, `reconcile_on_startup = "converge"`, 1)
 	if err := os.WriteFile(r.cfgPath, []byte(cfg), 0o600); err != nil { // #nosec G703 -- test-owned temp dir
 		r.t.Fatal(err)
 	}
@@ -203,6 +203,30 @@ func TestConvergeRecovery_EveryKillPoint(t *testing.T) {
 			assertConverge(t, r, opID, tc)
 		})
 	}
+}
+
+// TestConvergeRecovery_IsTheDefault (AGT-900; owner direction of 2026-11-28):
+// an agent whose config does not name reconcile_on_startup runs the converge
+// reconcile. A tag ahead of a container still on the prior image is realigned
+// and the record retired, exactly as with an explicit "converge".
+func TestConvergeRecovery_IsTheDefault(t *testing.T) {
+	r := newCrashRig(t)
+	r.start()
+	opID := r.crashAt("up_before:1")
+	raw, err := os.ReadFile(r.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := strings.Replace(string(raw), "reconcile_on_startup = \"off\"\n", "", 1)
+	if strings.Contains(cfg, "reconcile_on_startup") {
+		t.Fatal("the rig's config still names reconcile_on_startup: the test proves nothing")
+	}
+	if err := os.WriteFile(r.cfgPath, []byte(cfg), 0o600); err != nil { // #nosec G703 -- test-owned temp dir
+		t.Fatal(err)
+	}
+	r.clearCalls()
+	r.start()
+	assertConverge(t, r, opID, convergeExpect["tag_moved_before_up"])
 }
 
 // TestConvergeRecovery_VerifiedPhaseAdopts: A10. A record at `verified` with
@@ -433,8 +457,9 @@ func TestConvergeRecovery_CorruptRecordStillRefusesToServe(t *testing.T) {
 	}
 }
 
-// TestOffMode_StatusAndStateUnchanged: with the default "off" the status
-// payload carries no reconcile keys and no instance lock file is created.
+// TestOffMode_StatusAndStateUnchanged: with reconcile_on_startup = "off" (the
+// explicit override; the crash rig sets it) the status payload carries no
+// reconcile keys, and the instance lock is still held.
 func TestOffMode_StatusAndStateUnchanged(t *testing.T) {
 	r := newCrashRig(t)
 	r.start()

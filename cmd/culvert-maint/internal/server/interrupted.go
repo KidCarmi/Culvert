@@ -4,8 +4,8 @@
 // image change — or a restore (interrupted_restore.go) — was cut short. This
 // file turns one into what an operator needs in order to act: how far the operation got, whether Docker may have been
 // changed, which image a rollback would name, and what the agent itself did
-// about it — which, with the default reconcile_on_startup = "off", is nothing.
-// Acting on a record at boot is the separate, opt-in "converge" reconcile
+// about it — which, with reconcile_on_startup = "off", is nothing.
+// Acting on a record at boot is the separate "converge" reconcile (the default)
 // (startup_reconcile.go, contract AGT-900, ADR-0061).
 //
 // The journal is a file on disk, so every string in a record is unchecked
@@ -160,15 +160,15 @@ type InterruptedOperation struct {
 	// which does not consult Docker.
 	RunningImage string `json:"running_image,omitempty"`
 
-	// DockerReconciled is false unless the opt-in startup reconcile verified,
+	// DockerReconciled is false unless the startup reconcile verified,
 	// by image id, that it converged Docker for this record (see SetReconcile);
-	// with the default reconcile_on_startup = "off" it is always false. It is
+	// with reconcile_on_startup = "off" it is always false. It is
 	// stated rather than implied so a consumer cannot read "failed" as
 	// "rolled back".
 	DockerReconciled bool   `json:"docker_reconciled"`
 	OperatorAction   string `json:"operator_action"`
 
-	// ReconcileOutcome is the opt-in startup reconcile's outcome for this
+	// ReconcileOutcome is the startup reconcile's outcome for this
 	// record (reconcile_on_startup = "converge" only; absent otherwise). A
 	// record the reconcile converged is retired and no longer listed, so a
 	// listed one carries recovery_required, deferred, abandoned or

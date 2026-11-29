@@ -184,9 +184,20 @@ agent then treats each failing row of a `200` answer as a warning.
 ## After the agent stops during an upgrade or rollback
 
 If the agent process dies while an upgrade or rollback is running (crash, OOM
-kill, host power loss), the next start reports the operation and **changes
-nothing in Docker**. The agent does not roll back or finish the upgrade by
-itself ([ADR-0061](../adr/0061-maintenance-agent-crash-journal-lifecycle.md)).
+kill, host power loss), the next start reports the operation and, by default
+(`reconcile_on_startup = "converge"`), brings Docker back to a safe state
+where the journal and Docker together prove what that is: the image that was
+serving before, a rollback the journal proves was armed, or an upgrade that had
+already passed its health gate and digest check. It never pulls and never
+starts an image that has not passed the health gate; whatever it cannot prove
+safe is reported as `recovery_required` for you to resolve (see below and
+[ADR-0062](../adr/0062-maintenance-agent-durable-lifecycle-execution.md)).
+
+Until the ADR-0062 closure the default was `"off"`. An install whose
+`config.toml` never set the key now converges. To keep the old behaviour, set
+`reconcile_on_startup = "off"`: the next start then only reports and **changes
+nothing in Docker**
+([ADR-0061](../adr/0061-maintenance-agent-crash-journal-lifecycle.md)).
 
 Where to look:
 
@@ -207,7 +218,7 @@ What an entry tells you:
 | `journal_phase` | the last step the operation recorded |
 | `docker_state: unchanged` | it stopped before moving the image tag; submit it again if still wanted |
 | `docker_state: indeterminate` | it may have moved `culvert/proxy:pinned`, or started an image that was never health-checked |
-| `died_in_command` | `compose up` or `compose down`: the agent process died **inside** that command of this operation (killed, out of memory, power loss, or stopped while the command was still running: a `systemctl stop` waits for a running operation only up to its drain deadline). Shown by the agent process that found it, until that agent restarts; a restarted agent no longer shows it, because the state of the stack can no longer be put down to that command. Absent when the command had returned before the agent stopped, when the operation is known to have ended (its final audit entry exists), when the agent could not write to its state directory when the command began (unless an earlier command of the same operation is still recorded, see next), and when an older agent version was started in between. One case is reported although the command had returned: the state directory could not be written from the moment the command returned until the agent process ended; if the same operation was by then inside a later command, the name shown is the earlier command's. Only in `GET /v1/status`. With the default `reconcile_on_startup = "off"` it is information only; with `"converge"` see below |
+| `died_in_command` | `compose up` or `compose down`: the agent process died **inside** that command of this operation (killed, out of memory, power loss, or stopped while the command was still running: a `systemctl stop` waits for a running operation only up to its drain deadline). Shown by the agent process that found it, until that agent restarts; a restarted agent no longer shows it, because the state of the stack can no longer be put down to that command. Absent when the command had returned before the agent stopped, when the operation is known to have ended (its final audit entry exists), when the agent could not write to its state directory when the command began (unless an earlier command of the same operation is still recorded, see next), and when an older agent version was started in between. One case is reported although the command had returned: the state directory could not be written from the moment the command returned until the agent process ended; if the same operation was by then inside a later command, the name shown is the earlier command's. Only in `GET /v1/status`. With `reconcile_on_startup = "off"` it is information only; with `"converge"` (the default) see below |
 | `gate_checkpoint` | the operation's last health check: `step` is `gate:target` (the new image) or `gate:prior` (the automatic rollback's check of the previous image), `image_id` the image it checked, `attempts` how often it was begun, `result` `passed`, `failed:<detail>`, or absent when the agent stopped during the check. A value this agent version does not recognise is shown as `unrecognised`. Information only: the agent does not act on it |
 | `docker_state: data_indeterminate` | a restore or a data rollback: no image tag was involved; see [After the agent stops during a restore](#after-the-agent-stops-during-a-restore) |
 | `running_image` | what the proxy runs now: `target`, `prior`, `other`, or `unknown` if Docker could not be read |
@@ -215,7 +226,7 @@ What an entry tells you:
 | `prior_ref` | the image reference to give a rollback |
 | `operator_action` | the same guidance as below, for this entry |
 
-With `reconcile_on_startup = "converge"`, an entry whose `died_in_command` is
+With `reconcile_on_startup = "converge"` (the default), an entry whose `died_in_command` is
 `compose up` and whose proxy is **down** is brought back without you: the next
 start puts `culvert/proxy:pinned` back on the image that was serving before the
 upgrade, starts it, requires `/ready`, checks container and tag by image id,
@@ -247,14 +258,14 @@ were only stopped; and one where, after the crash, you ran `docker compose
 create`, `docker compose up --no-start`, or a `docker compose up` that failed to
 start the proxy. Each of these leaves the same `created` container. If you do
 not want the agent to bring the stack back, take it down with `docker compose
-down` before the agent starts, or leave `reconcile_on_startup` at `"off"`.
+down` before the agent starts, or set `reconcile_on_startup = "off"`.
 
 If any of that does not hold, or the restored proxy does not answer `/ready`,
 the entry stays with `recovery_required`. A restore that fails is tried at most
 once more, by the next start, and only if the agent died inside that restore's
 own `compose up`. A start that cannot wait out its settle window, or that dies
 before the restore's own `compose up`, forfeits the restore: the entry is then
-only reported. With the default `"off"` nothing is started.
+only reported. With `"off"` nothing is started.
 
 If Docker does not answer when the agent starts (dockerd still coming up), the
 reconcile waits up to 60 seconds, then defers each entry it could not read
@@ -269,7 +280,7 @@ your operation cleared in the meantime is not touched.
 ### Resuming an interrupted health check (`resume_interrupted_gate`)
 
 Off by default. With `resume_interrupted_gate = true` (accepted only together
-with `reconcile_on_startup = "converge"`; the agent refuses to start otherwise),
+with `reconcile_on_startup = "converge"`, set or by default; the agent refuses to start with `"off"`),
 an upgrade whose agent died **after** starting the new image and **before** its
 health check finished is no longer only reported. The next start runs that
 check again, on what it reads from Docker now:

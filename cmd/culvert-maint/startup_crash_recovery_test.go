@@ -288,6 +288,7 @@ allowed_backup_dir = "/backup"
 image_allowlist = '^registry\.test/agentb/proxy(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'
 proxy_repo = %q
 allow_peers = [%q]
+reconcile_on_startup = "off"
 `, filepath.Join(dir, "compose"), r.sock, r.state, hs.URL, crashRepo, strconv.Itoa(os.Geteuid()))
 	if err := os.WriteFile(r.cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
