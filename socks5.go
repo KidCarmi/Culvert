@@ -423,7 +423,11 @@ func handleSOCKS5(conn net.Conn) {
 		}
 		return
 	}
-	target := net.JoinHostPort(host, fmt.Sprintf("%d", port))
+	// host keeps the wire form (an ATYP 0x04 address is bracketed); every gate
+	// that compares an address, and the dial target, takes the bare form CONNECT
+	// sees after SplitHostPort (socks5BareHost).
+	bare := socks5BareHost(host)
+	target := net.JoinHostPort(bare, fmt.Sprintf("%d", port))
 
 	if cmd != 0x01 { // only CONNECT supported
 		socks5Reply(conn, 0x07)
@@ -562,7 +566,10 @@ func socks5LogFields(who ProxyIdentity) AuthLogFields {
 // without the SOCKS5 brackets — the form CONNECT's SplitHostPort produces.
 func socks5ContentBlocked(conn net.Conn, who ProxyIdentity, host string) bool {
 	clientIP := who.ClientIP
-	if bl.IsBlocked(host) {
+	// Blocklist and plugins compare the bare address, as CONNECT does
+	// (socks5BareHost; #2169).
+	bare := socks5BareHost(host)
+	if bl.IsBlocked(bare) {
 		atomic.AddInt64(&statBlocked, 1)
 		socks5Reply(conn, 0x02)
 		recordRequestAuth(clientIP, "SOCKS5", host, "BLOCKED", "", "", who.Identity, socks5LogFields(who))
@@ -578,7 +585,7 @@ func socks5ContentBlocked(conn net.Conn, who ProxyIdentity, host string) bool {
 			return true
 		}
 	}
-	if pluginDecision(clientIP, "SOCKS5", host) == DecisionBlock {
+	if pluginDecision(clientIP, "SOCKS5", bare) == DecisionBlock {
 		atomic.AddInt64(&statBlocked, 1)
 		socks5Reply(conn, 0x02)
 		recordRequestAuth(clientIP, "SOCKS5", host, "BLOCKED", "", "", who.Identity, socks5LogFields(who))
@@ -733,4 +740,18 @@ func socks5RelayPrefixed(client, dest net.Conn, early []byte, who ProxyIdentity,
 // socks5Reply sends a minimal SOCKS5 reply (IPv4 bind address 0.0.0.0:0).
 func socks5Reply(conn net.Conn, rep byte) {
 	conn.Write([]byte{0x05, rep, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}) //nolint:errcheck
+}
+
+// socks5BareHost returns host without the brackets parseSOCKS5Request puts
+// around an ATYP 0x04 (IPv6) address: the form HTTP CONNECT hands the same
+// gates after net.SplitHostPort. A blocklist entry "2001:db8::1" did not match
+// "[2001:db8::1]", and net.JoinHostPort bracketed the address a second time, so
+// the dial target was "[[2001:db8::1]]:443" and no IPv6 CONNECT could succeed
+// (it failed closed at the SSRF guard's resolution, masking the blocklist miss).
+// Names and IPv4 literals are returned unchanged.
+func socks5BareHost(host string) string {
+	if len(host) > 2 && host[0] == '[' && host[len(host)-1] == ']' {
+		return host[1 : len(host)-1]
+	}
+	return host
 }

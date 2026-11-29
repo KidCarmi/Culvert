@@ -463,6 +463,7 @@ var destinationSinks = map[string]string{
 	"socks5RuleWouldInspect":    "sslBypass.Matches: a pattern match returning a bool; logs nothing",
 	"recordSOCKS5Established":   "recordRequestAuth or recordStats only: structured JSONL, and recordStats' alert/top-host sinks take the redactDestinationHost form; logs nothing",
 	"socks5DestHostValidity":    "proxy_host_bounds.go; calls only destIPv6Zoned (netip parsing) and normalizeHostStrict — logs nothing, stores nothing; the refusal reason it returns is one of two constants, never destination bytes",
+	"socks5BareHost":            "socks5.go: strips the ATYP 0x04 brackets; returns a substring, logs nothing, stores nothing",
 	// CHAOS-69 destination-authority bound. All three receive the destination
 	// only to MEASURE it, which is the whole design decision behind the bound's
 	// log line: the LENGTH is what an operator needs to tell a probe from a
