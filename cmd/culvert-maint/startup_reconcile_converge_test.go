@@ -126,11 +126,11 @@ type convergeCase struct {
 
 // convergeExpect extends killPoints() (unchanged) with the converge outcome.
 var convergeExpect = map[string]convergeCase{
-	"admitted_at_capture":      {nil, true, "safe_boundary_unchanged", imgA, imgA, false},
-	"captured_at_resolve":      {nil, true, "safe_boundary_unchanged", imgA, imgA, false},
-	"resolved_at_pull":         {nil, true, "safe_boundary_unchanged", imgA, imgA, false},
-	"barrier_before_tag":       {nil, true, "already_on_prior", imgA, imgA, false},
-	"tag_moved_before_up":      {[]string{"tag:" + refA}, true, "tag_ahead_container_on_prior", imgA, imgA, false},
+	"admitted_at_capture": {nil, true, "safe_boundary_unchanged", imgA, imgA, false},
+	"captured_at_resolve": {nil, true, "safe_boundary_unchanged", imgA, imgA, false},
+	"resolved_at_pull":    {nil, true, "safe_boundary_unchanged", imgA, imgA, false},
+	"barrier_before_tag":  {nil, true, "already_on_prior", imgA, imgA, false},
+	"tag_moved_before_up": {[]string{"tag:" + refA}, true, "tag_ahead_container_on_prior", imgA, imgA, false},
 	// resume_interrupted_gate is on by default under converge: the gate the
 	// dead agent never finished is run now and the verified target adopted,
 	// with no Docker change. With the override false these are reported
