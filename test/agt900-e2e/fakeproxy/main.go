@@ -40,6 +40,16 @@
 //	                      the proxy container: the marker a migrating image
 //	                      would leave, or a malformed one.
 //
+//	app --restore /backup/agt900-e2e.tar.gz --mode <m> [...] [--confirm]
+//	                      the `cli` profile's restore (restore.commit and data
+//	                      rollback): the dry-run prints the RESTORE-PREFLIGHT
+//	                      verdict line (commit=ok); the commit changes nothing
+//	                      and exits 0
+//
+// While /ctl/ready_classed_<version> exists, that version's /ready answers its
+// content instead: the first line is the status code, the rest the body (the
+// proxy's classed readiness JSON, contract UPG-901), verbatim.
+//
 // Any other argument list (the shipped proxy command's -port/-ui-port/... flags)
 // is ignored and the server runs.
 //
@@ -54,6 +64,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -94,6 +105,19 @@ func readyHandler(w http.ResponseWriter, _ *http.Request) {
 	if _, err := os.Stat("/ctl/hang_ready"); err == nil {
 		_ = os.WriteFile("/ctl/ready_hit", []byte(version+"\n"), 0o644) // #nosec G306 -- test fixture
 		time.Sleep(10 * time.Second)
+	}
+	if b, err := os.ReadFile("/ctl/ready_classed_" + version); err == nil {
+		// The proxy's classed readiness report (contract UPG-901): first line
+		// the status code, the rest the JSON body, both verbatim.
+		code, body, _ := strings.Cut(string(b), "\n")
+		n, cerr := strconv.Atoi(strings.TrimSpace(code))
+		if cerr != nil {
+			n = http.StatusInternalServerError
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(n)
+		_, _ = fmt.Fprint(w, body)
+		return
 	}
 	if _, err := os.Stat("/ctl/fail_ready_" + version); err == nil || ready != "ok" {
 		http.Error(w, "not ready ("+version+")", http.StatusServiceUnavailable)
@@ -156,12 +180,37 @@ func multiCall() {
 			os.Exit(0)
 		}
 	}
+	if len(args) > 0 && args[0] == "--restore" {
+		restore(args)
+	}
 	for _, a := range args {
 		if strings.HasPrefix(a, "--restore") || strings.HasPrefix(a, "--backup") || strings.HasPrefix(a, "--cleanup") {
 			fmt.Fprintln(os.Stderr, "fakeproxy: the cli operations are not implemented")
 			os.Exit(1)
 		}
 	}
+}
+
+// restore is the `cli` profile's `--restore <path> --mode <m> [...] [--confirm]`
+// (the agent's restore.commit and data rollback): without --confirm the
+// read-only dry-run, which ends with the verdict line the agent's preflight
+// parses (restore_inplace.go in the root module); with it the commit, which
+// changes nothing here and reports success. Only the fixed backup the list
+// names is known.
+func restore(args []string) {
+	if len(args) < 2 || args[1] != "/backup/agt900-e2e.tar.gz" {
+		fmt.Fprintln(os.Stderr, "fakeproxy: unknown backup")
+		os.Exit(1)
+	}
+	for _, a := range args {
+		if a == "--confirm" {
+			fmt.Println("fakeproxy: restore committed (nothing changed)")
+			os.Exit(0)
+		}
+	}
+	fmt.Println("fakeproxy: restore dry-run of " + args[1])
+	fmt.Println("RESTORE-PREFLIGHT v1 commit=ok layout=in-place")
+	os.Exit(0)
 }
 
 func main() {

@@ -6,8 +6,12 @@ package main
 // cases of the real-Docker e2e (driven by test/agt900-e2e/run.sh, build tag
 // agt900_e2e, like agt900_realdocker_e2e_test.go whose rig they reuse):
 //
-//   - standalone `rollbacks.create` image records (S1/S2/S3 of the V2 matrix)
-//     and a data record (data_window_manual, Docker never read for it);
+//   - standalone `rollbacks.create` image records and a data record
+//     (data_window_manual, Docker never read for it). Since ADR-0062 gap 6 a
+//     standalone image rollback records its prior, barrier and phases, and a
+//     record past `admitted` is decided as an upgrade record; the S1/S2/S3
+//     rows of the V2 matrix now apply only to a record still at `admitted`
+//     (cl_srb_legacy_admitted in agt900_realdocker_e2e_closure_test.go);
 //   - the reconcile deadline: a record left `abandoned`, untouched;
 //   - the verify-to-audit window, hit deterministically by fault injection
 //     (strace SIGKILLs the agent at the entry of its audit write);
@@ -65,21 +69,29 @@ func e2eRecoveryCases(t *testing.T, e *e2eEnv) []e2eNamedCase {
 	stopped.status = "exited"
 	paused := rrKeep("container_not_running", "good", "prior")
 	paused.status = "paused"
+	// ADR-0062 gap 6 (standalone_rollback_journal.go): the record is at
+	// `captured` before the pull and at the `restarting` barrier before the
+	// tag; past `admitted` it is decided as an upgrade record
+	// (reconcile_decision_v2.go decideImageRecordV2), with the expectations of
+	// TestStandaloneRollback_EveryCrashPointConverges. These three rows used
+	// to expect the S1/S2/S3 verdicts of a record that never left `admitted`.
 	return []e2eNamedCase{
-		// S1: killed before the rollback's pull: the tag never moved.
+		// Killed before the rollback's pull: safe phase, Docker on the prior.
 		{"standalone_rb_before_pull", func() {
-			e.caseStandalone(t, "standalone_rb_before_pull", "pull_before:1",
-				standaloneX(xp("noop", "rollback_never_moved_tag", []string{}, "good", "good", true, "done", "")))
+			e.caseStandalone(t, "standalone_rb_before_pull", "pull_before:1", "captured",
+				standaloneX(xp("noop", "safe_boundary_unchanged", []string{}, "good", "good", true, "done", "")))
 		}},
-		// S2: killed after the rollback's retag, before its `up`.
+		// Killed after the rollback's retag, before its `up`: realigned to the
+		// image that ran before the rollback.
 		{"standalone_rb_tag_moved", func() {
-			e.caseStandalone(t, "standalone_rb_tag_moved", "up_before:1",
-				standaloneX(rrKeep("rollback_target_partially_applied", "prior", "good")))
+			e.caseStandalone(t, "standalone_rb_tag_moved", "up_before:1", "restarting",
+				standaloneX(xp("realign", "tag_ahead_container_on_prior", []string{"tag:good"}, "good", "good", true, "done", "")))
 		}},
-		// S3: killed after the rollback's `up`, before its gate.
+		// Killed after the rollback's `up` returned, before the agent saw it:
+		// the target runs ungated (the restart was never recorded): reported.
 		{"standalone_rb_up_done", func() {
-			e.caseStandalone(t, "standalone_rb_up_done", "up_after:1",
-				standaloneX(rrKeep("rollback_target_partially_applied", "prior", "prior")))
+			e.caseStandalone(t, "standalone_rb_up_done", "up_after:1", "restarting",
+				standaloneX(rrKeep("target_live_ungated", "prior", "prior")))
 		}},
 		{"data_rollback_record", func() { e.caseDataRecord(t, "data_rollback_record") }},
 		{"reconcile_deadline_abandoned", func() { e.caseDeadline(t, "reconcile_deadline_abandoned") }},
@@ -102,7 +114,7 @@ func e2eRecoveryCases(t *testing.T, e *e2eEnv) []e2eNamedCase {
 // caseStandalone: a successful upgrade to good, then a standalone image
 // rollback (POST /v1/rollbacks mode=image) to prior on a fresh agent process,
 // SIGKILLed at point; then a converge restart.
-func (e *e2eEnv) caseStandalone(t *testing.T, name, point string, x e2eExpect) {
+func (e *e2eEnv) caseStandalone(t *testing.T, name, point, wantPhase string, x e2eExpect) {
 	res := &e2eResult{name: name, expected: "standalone rollback to prior killed at " + point + "; restart: " + x.String()}
 	defer e.record(t, res)
 	if err := e.reset(); err != nil {
@@ -130,8 +142,9 @@ func (e *e2eEnv) caseStandalone(t *testing.T, name, point string, x e2eExpect) {
 	}
 	res.how = "upgrade to good succeeded; rollback " + how
 	rec := r.record(opID)
-	res.eq("crash record", "rollbacks.create/image/admitted target=prior",
-		fmt.Sprintf("%s/%s/%s target=%s", recStr(rec, "kind"), recStr(rec, "mode"), recStr(rec, "phase"), r.roleOfRef(recStr(rec, "target_ref"))))
+	res.eq("crash record", "rollbacks.create/image/"+wantPhase+" target=prior prior=good/good",
+		fmt.Sprintf("%s/%s/%s target=%s prior=%s/%s", recStr(rec, "kind"), recStr(rec, "mode"), recStr(rec, "phase"), r.roleOfRef(recStr(rec, "target_ref")),
+			e.roleOfID(recStr(rec, "prior_image_id")), r.roleOfRef(recStr(rec, "prior_ref"))))
 	o := r.restartConverge(opID, "2m")
 	r.assertConvergeObs(res, opID, x, &o)
 	r.killProc(r.a)
@@ -242,7 +255,7 @@ func nonPS(calls []string) []string {
 // abandoned. A later start (ready again) converges both.
 func (e *e2eEnv) caseDeadline(t *testing.T, name string) {
 	res := &e2eResult{name: name, expected: "stage_timeout 5s (deadline 10s), /ready stalled: A=recovery_required/verified_target_not_ready, " +
-		"B=recovery_required/deadline_elapsed:abandoned untouched, state abandoned, no Docker change; then A adopt + B noop/rollback_never_moved_tag, both retired"}
+		"B=recovery_required/deadline_elapsed:abandoned untouched, state abandoned, no Docker change; then A adopt + B noop/safe_boundary_unchanged, both retired"}
 	defer e.record(t, res)
 	r, opA, how, err := e.crashVerified(t, name, res)
 	if err != nil {
@@ -266,7 +279,8 @@ func (e *e2eEnv) caseDeadline(t *testing.T, name string) {
 		return
 	}
 	recA := r.record(opA)
-	res.eq("records before", "A=upgrades.apply/verified B=rollbacks.create/image/admitted",
+	// B is at `captured` (ADR-0062 gap 6: the capture precedes the pull).
+	res.eq("records before", "A=upgrades.apply/verified B=rollbacks.create/image/captured",
 		fmt.Sprintf("A=%s/%s B=%s", recStr(recA, "kind"), recStr(recA, "phase"), func() string {
 			m := r.record(opB)
 			return recStr(m, "kind") + "/" + recStr(m, "mode") + "/" + recStr(m, "phase")
@@ -362,7 +376,8 @@ func (e *e2eEnv) caseDeadline(t *testing.T, name string) {
 	res.observed += fmt.Sprintf("; then state=%s A=%s B=%s %s", st2, recordOf(v2, opA), recordOf(v2, opB), e.describe(final))
 	res.eq("reconcile state", "done", st2)
 	res.eq("A", "adopt/verified_target_live:converged", recordOf(v2, opA))
-	res.eq("B", "noop/rollback_never_moved_tag:converged", recordOf(v2, opB))
+	// B past admission is decided as an upgrade at a safe phase (gap 6).
+	res.eq("B", "noop/safe_boundary_unchanged:converged", recordOf(v2, opB))
 	res.eq("docker commands", "[]", "["+strings.Join(r.mutating(p4), ",")+"]")
 	res.eq("Docker", "tag=good run=good(running,ready)", e.describe(final))
 	for _, id := range []string{opA, opB} {
