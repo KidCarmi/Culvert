@@ -195,6 +195,24 @@ gaps and make the #2051 executor the single path every recovery takes.
     `passed` only withholds a resumption that is not needed.
 - Standalone image rollback records its prior (ref, image id) at capture
   and a barrier phase before its tag move, reusing `writeBarrier`.
+  *Not built with slice 3; built as gap 6 (2026-11-28):* the rollback
+  journals through the upgrade's own accumulator and writers
+  (`standalone_rollback_journal.go`): prior and target at `captured`,
+  `pulled`, the fail-closed barrier before `docker tag`, `restarted` with
+  the digest-verified target id, a gate:target checkpoint begun fail-closed,
+  `verified`. The shared rollback core journals only when given the
+  standalone record, so apply's inline rollback is unchanged. A record past
+  `admitted` is decided exactly as an upgrade record (realign, restore the
+  prior after a death inside its own `up`, resume its gate, adopt at
+  `verified`); one still at `admitted` keeps the old rule (only "the tag
+  never moved"), because an older agent wrote nothing else and no barrier
+  (property RV20, four mutants). The capture now waits out the settle
+  window first, as an upgrade's does. Evidence: the crash points of the
+  real flow (`TestStandaloneRollback_EveryCrashPointConverges`), the
+  lifecycle model's new kind (580,608 -> 725,760 inputs, no property
+  moved). Unchanged on purpose: no inline rollback of a rollback, no tag
+  realign after a failed `up`, no `installed.json` (AGT-009), and runtime
+  recovery's provenance stays "a kept upgrade record" (AGT-010).
 - The inline rollback's gate failure becomes durable in `checkpoint`
   before `rollback_pull` (today it is only an audit line until the
   best-effort arm), under the rule above.
@@ -325,7 +343,8 @@ gaps and make the #2051 executor the single path every recovery takes.
   record then decides; (2) the attribution is one input among the Docker
   facts and only turns a `stack_down` report into `restore_prior` or a more
   specific report (property RV18); (3) the verdict is reached only through
-  the upgrade branch, never for a restore-class or standalone record; (4)
+  the upgrade branch, never for a restore-class record or a standalone
+  record still at `admitted` (gap 6 lets one past admission take it); (4)
   stated residual: a state directory restored from such a backup, with the
   stack down and the tag still on that operation's prior or target, is
   restored to that operation's recorded prior image, gated and verified; (5)

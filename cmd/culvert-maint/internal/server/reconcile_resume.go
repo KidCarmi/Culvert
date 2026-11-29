@@ -83,7 +83,7 @@ var (
 //
 // rollback_armed never gets here (decideByIdentityV2 decides it first).
 func resumeGateV2(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
-	if !in.ResumeEnabled || in.Kind != ops.KindUpgradeApply || in.Mode != "" || in.RollbackArmed ||
+	if !in.ResumeEnabled || !resumableKind(in.Kind, in.Mode) || in.RollbackArmed ||
 		(in.UpInterrupted && in.UpEvidence != upEvidenceAbsent) {
 		return reconcileVerdictV2{}, false
 	}
@@ -107,6 +107,13 @@ func resumeGateV2(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
 		return reconcileVerdictV2{}, false
 	}
 	return verdictResumeInterrupted, true
+}
+
+// resumableKind: an upgrade, or a standalone image rollback, which gates its
+// target inside the same checkpoint (ADR-0062 gap 6). A failed resumed gate of
+// either goes back to the image that ran before the operation.
+func resumableKind(kind, mode string) bool {
+	return (kind == ops.KindUpgradeApply && mode == "") || (kind == ops.KindRollbackCreate && mode == "image")
 }
 
 // resumeIdentity is the image a resumed gate may vouch for, from fresh facts:
