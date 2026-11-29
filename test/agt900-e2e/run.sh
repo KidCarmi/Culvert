@@ -202,21 +202,19 @@ apply_mutant() { # name dir
       sed -i 's/^\tif ids\.target != "" && (ids\.tag == ids\.target || ids\.run == ids\.target) {$/\tif false \&\& ids.target != "" \&\& (ids.tag == ids.target || ids.run == ids.target) { \/\/ NEGATIVE CONTROL: partial rollback not detected/' "$f" ;;
     data_as_image) # a data rollback record is reconciled like an image rollback
       f="$srv/reconcile_decision_v2.go"
-      python3 - "$f" "$srv/startup_reconcile.go" <<'PY'
+      python3 - "$f" <<'PY'
 import sys
-d, s = sys.argv[1], sys.argv[2]
+d = sys.argv[1]
 t = open(d).read()
 old = """	case in.Kind == ops.KindRollbackCreate && in.Mode == "data":
 		// Never touches Docker; the existing manual data-recovery report applies.
 		return rr("data_window_manual")
 """
-img = '(in.Kind == ops.KindRollbackCreate && in.Mode == "image")'
+# The image kinds are named in one place (isImageKind) since runtime.recover.
+img = '\t\t(kind == ops.KindRollbackCreate && mode == "image") ||\n'
 if t.count(old) == 1 and t.count(img) == 1:
-    t = t.replace(old, "").replace(img, "(in.Kind == ops.KindRollbackCreate) // NEGATIVE CONTROL: data treated as image")
+    t = t.replace(old, "").replace(img, "\t\t(kind == ops.KindRollbackCreate) || // NEGATIVE CONTROL: data treated as image\n")
     open(d, "w").write(t)
-u = open(s).read()
-if u.count(img) == 1:
-    open(s, "w").write(u.replace(img, "(in.Kind == ops.KindRollbackCreate)"))
 PY
       ;;
     no_deadline_check) # records after the deadline are still processed
@@ -261,15 +259,24 @@ PY
 import sys
 p = sys.argv[1]
 s = open(p).read()
-old = """	c.out.Outcome = OutcomeConverged
-	if err := s.auditReconciled(c, audit.OutcomeSucceeded); err != nil {
-		return s.keepRecord(c, OutcomeConvergedNotRetired)
+# retire() as it is since the exactly-once audit (reconciledAlreadyAudited):
+# the record is removed first and the audit entry written after, its failure
+# ignored.
+old = """	if !s.reconciledAlreadyAudited(c) {
+		if err := s.auditReconciled(c, audit.OutcomeSucceeded); err != nil {
+			return s.keepRecord(c, OutcomeConvergedNotRetired)
+		}
+	}
+	if c.deferRemoval {
+		return c.out
 	}
 	if err := s.opts.Journal.Remove(c.rec.OpID); err != nil {
 		return s.keepRecord(c, OutcomeConvergedNotRetired)
 	}
 """
-new = """	c.out.Outcome = OutcomeConverged
+new = """	if c.deferRemoval {
+		return c.out
+	}
 	if err := s.opts.Journal.Remove(c.rec.OpID); err != nil {
 		return s.keepRecord(c, OutcomeConvergedNotRetired)
 	}
