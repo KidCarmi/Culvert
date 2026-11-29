@@ -245,6 +245,9 @@ func buildOperatorContract() OperatorContract {
 	// Contributes nothing in enforce mode or when release management is not
 	// composed on this node.
 	checks = append(checks, checkReleaseVerifyPosture()...)
+	// Release Management refused at startup (trust keys, Sigstore, empty ring,
+	// deployment binding). Contributes nothing once a serving manager loaded.
+	checks = append(checks, checkReleaseManagementDisabled()...)
 	// Break-glass admin-route metadata gate in shadow (CULVERT_C2_ENFORCE=false).
 	// Contributes nothing in the default enforce mode.
 	checks = append(checks, checkAdminRouteEnforcement()...)
