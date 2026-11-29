@@ -124,7 +124,12 @@ appliance could issue, or because a per-node cap was reached.
 1. Treat the affected admin sessions as potentially still live. The reliable
    way to invalidate every session at once is to change the session secret
    (`CULVERT_SESSION_SECRET` / `session_secret` / `/api/session-secret`), which
-   makes every existing cookie fail its signature check.
+   makes every existing cookie fail its signature check. A rotation through
+   `/api/session-secret` is persisted node-locally in `<dataDir>/.session_secret`
+   (0600) and survives a restart. It wins over `session_secret` but not over
+   `CULVERT_SESSION_SECRET`, so with the environment variable set, change it
+   there. A 500 "applied in memory but failed to persist" means the new key is
+   live but a restart would revert it; fix the data volume and rotate again.
 2. Check whether one cluster peer is pushing malformed revocation state — a
    node running an older build, or one whose revocations file was hand-edited
    or restored from elsewhere.

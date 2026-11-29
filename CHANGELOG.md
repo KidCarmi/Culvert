@@ -103,6 +103,31 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Security
 
+- **A session secret rotated from the admin GUI now survives a restart.**
+  `POST /api/session-secret` installed the new key in memory and returned 200,
+  but nothing wrote it down, so a restart went back to `session_secret` from
+  `config.yaml` or a random key. A YAML key the operator had rotated away from
+  became valid again. The rotated key is now written to its own node-local
+  file, `<dataDir>/.session_secret` (mode 0600, atomic write). Start-up order
+  is now `CULVERT_SESSION_SECRET` > the persisted rotation > `session_secret` >
+  random. A start where the environment variable shadows a persisted rotation
+  logs that it does. If the write fails, the door answers 500 "session secret
+  applied in memory but failed to persist" and audits
+  `settings.session_secret.unpersisted`. The new key stays in effect.
+  A persisted file that cannot be read, or holds no valid key, fails closed.
+  The node does **not** fall back to the config-file key. It starts with a
+  random key, which invalidates every session. A corrupt file is quarantined
+  (`.session_secret.corrupt.<ns>`); an unreadable one is left in place. Both
+  raise the `state_file_session_secret` row (on `/ready`, non-gating, and in
+  diagnostics) and the `state_file_corrupt` alert. Rotate again or set the
+  environment variable to recover. The file is never in `admin_settings.json`,
+  a config export, a config version, a support bundle or a backup. A restore
+  refuses an archive that carries it and keeps the node's own. Data planes and
+  HA standbys still install the control plane's key (`SessionHMAC`) in memory
+  only; that is unchanged. **Upgrade note:** after you rotate once from the
+  GUI, editing `session_secret` in `config.yaml` no longer changes the key.
+  Rotate from the GUI, or delete `.session_secret`, to go back to the YAML key.
+
 - **A restarting control plane no longer hands data planes an empty
   configuration, and a restarting data plane no longer loses the control
   plane's state.** Cluster start-up ran before the node's configuration stores

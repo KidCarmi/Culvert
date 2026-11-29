@@ -20,7 +20,6 @@ import (
 	"github.com/KidCarmi/Culvert/internal/pac"
 	"github.com/KidCarmi/Culvert/internal/reqlog"
 	"github.com/KidCarmi/Culvert/internal/secscan"
-	"github.com/KidCarmi/Culvert/internal/session"
 	"github.com/KidCarmi/Culvert/internal/urlcat"
 )
 
@@ -1909,8 +1908,19 @@ func apiSessionSecret(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Synchronized setter — rotation happens while concurrent requests
-		// compute session MACs (internal/session owns the lock).
-		session.SetSigningKey(key)
+		// compute session MACs (internal/session owns the lock). The key is
+		// then persisted to its own node-local 0600 file so a restart does
+		// not bring back the key rotated away from (session_secret_persist.go).
+		// Credential path: no config version, before or after this change.
+		if err := rotateSessionSecret(key); err != nil {
+			// 2E-A durability truth: the new key is live (existing sessions
+			// are already invalidated) but the 200 must not claim a rotation
+			// that a restart would revert.
+			logger.Printf("Session: rotated session secret persist error: %q", sanitizeLog(err.Error()))
+			auditEvent(r, "settings.session_secret.unpersisted", "rotated in memory; persist failed", "shared session key updated via GUI")
+			http.Error(w, "session secret applied in memory but failed to persist", http.StatusInternalServerError)
+			return
+		}
 		auditEvent(r, "settings.session_secret", "rotated", "shared session key updated via GUI")
 		adminSettingsSave()
 		jsonOK(w, map[string]any{"ok": true})

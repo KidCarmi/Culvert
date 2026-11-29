@@ -1324,18 +1324,19 @@ func durRestoreRewriteLoadState(t *testing.T) {
 	})
 }
 
-// ── Session secret: a GUI rotation is memory-only on the leader ─────────────
+// ── Session secret: a GUI rotation is durable on the leader ────────────────
 
-// TestDurabilityCharacterization_SessionSecretRotationNotPersisted pins the
-// session-secret defect: apiSessionSecret (ui_config.go) installs the rotated
-// key and runs the omnibus admin-settings save, but AdminSettings has no
-// session-secret field, so the save succeeds WITHOUT the key. A restart
-// resolves env > YAML > random and can bring back a key the operator rotated
-// away from.
+// TestDurabilityCharacterization_SessionSecretRotationPersisted is the
+// flipped session-secret row (it was ...RotationNotPersisted, which pinned
+// the defect: AdminSettings has no session-secret field, so the door's
+// omnibus save succeeded WITHOUT the key and a restart resolved env > YAML >
+// random, bringing back a key the operator rotated away from).
 //
-// Flipped by the session-secret PR (persist the rotated secret at rest in its
-// own 0600 file; precedence env > persisted > YAML > random).
-func TestDurabilityCharacterization_SessionSecretRotationNotPersisted(t *testing.T) {
+// The session-secret PR persists the rotated key at rest in its own 0600
+// file (<dataDir>/.session_secret) and resolves env > persisted > YAML >
+// random at boot. The door still commits no config version (credential
+// path) and still audits settings.session_secret.
+func TestDurabilityCharacterization_SessionSecretRotationPersisted(t *testing.T) {
 	durIsolateCommon(t)
 	withAdminSettingsDurableState(t)
 	origKey := session.SigningKey()
@@ -1345,13 +1346,18 @@ func TestDurabilityCharacterization_SessionSecretRotationNotPersisted(t *testing
 	settingsPath := durHealthyPath(t, "admin_settings.json")
 	swapAdminSettingsPath(t, settingsPath)
 	dir := filepath.Dir(settingsPath)
+	prevData := dataDir
+	dataDir = dir
+	t.Cleanup(func() { dataDir = prevData })
 
 	yamlKey := bytes.Repeat([]byte{0x11}, 32) // the session_secret in config.yaml
 	rotated := bytes.Repeat([]byte{0x22}, 32) // what the operator rotates to
 	rotatedHex := hex.EncodeToString(rotated)
+	yamlHex := hex.EncodeToString(yamlKey)
 
 	actor := durActor()
 	since := time.Now().UnixMilli()
+	versionsBefore := configVersions.Seq()
 	rec := durServe(apiSessionSecret, durReq(t, http.MethodPost, "/api/session-secret", actor, map[string]any{"secret": rotatedHex}))
 	adminSettingsSaveWG.Wait()
 	if rec.Code != http.StatusOK {
@@ -1360,45 +1366,79 @@ func TestDurabilityCharacterization_SessionSecretRotationNotPersisted(t *testing
 	if got := durAuditAction(actor, since); got != "settings.session_secret" {
 		t.Errorf("audit action = %q, want settings.session_secret", got)
 	}
+	if configVersions.Seq() != versionsBefore {
+		t.Error("the session-secret door committed a config version; it is a credential path and must not")
+	}
 	if !bytes.Equal(session.SigningKey(), rotated) {
 		t.Fatal("rotated key is not live")
 	}
 
-	// The omnibus save landed — and nothing under the data directory holds
-	// the rotated key.
-	if _, err := os.Stat(settingsPath); err != nil {
-		t.Fatalf("admin_settings.json not written by the rotation's save: %v", err)
-	}
+	// Exactly one file under the data directory holds the rotated key: its
+	// own 0600 file, never admin_settings.json.
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var holders []string
 	for _, e := range entries {
 		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if bytes.Contains(raw, []byte(rotatedHex)) {
-			t.Errorf("%s holds the rotated session secret — the %s has landed; update this row", e.Name(), flipSecret)
+			holders = append(holders, e.Name())
 		}
 	}
+	if !slices.Equal(holders, []string{sessionSecretFileName}) {
+		t.Fatalf("files holding the rotated key = %v, want only %s — the %s has regressed", holders, sessionSecretFileName, flipSecret)
+	}
+	fi, err := os.Stat(filepath.Join(dir, sessionSecretFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("%s mode = %o, want 0600", sessionSecretFileName, fi.Mode().Perm())
+	}
 
-	// Restart, with a YAML secret configured: YAML wins over the rotation.
-	initSessionSecret()
-	initSessionSecretFromConfig(hex.EncodeToString(yamlKey))
-	if got := session.SigningKey(); !bytes.Equal(got, yamlKey) {
-		t.Errorf("restart with YAML secret: key is not the YAML key (rotated=%v)", bytes.Equal(got, rotated))
+	boot := func(yaml string) []byte {
+		t.Helper()
+		if err := loadSession(resolveSessionStartupConfig(&FileConfig{SessionSecret: yaml}, "", 0)); err != nil {
+			t.Fatalf("loadSession: %v", err)
+		}
+		return session.SigningKey()
 	}
-	// Restart with neither env nor YAML: a random key, still not the rotation.
-	initSessionSecret()
-	initSessionSecretFromConfig("")
-	if bytes.Equal(session.SigningKey(), rotated) {
-		t.Error("restart without env/YAML came back with the rotated key")
+	// Restart with a YAML secret configured: the rotation wins over YAML.
+	if got := boot(yamlHex); !bytes.Equal(got, rotated) {
+		t.Errorf("restart with YAML secret: key is not the rotated key (yaml=%v)", bytes.Equal(got, yamlKey))
 	}
-	// Restart with the env override: env wins.
+	// Restart with neither env nor YAML: the rotation, not a random key.
+	if got := boot(""); !bytes.Equal(got, rotated) {
+		t.Error("restart without env/YAML did not come back with the rotated key")
+	}
+	// Restart with the env override: env still wins, and says so.
 	envKey := bytes.Repeat([]byte{0x33}, 32)
 	t.Setenv("CULVERT_SESSION_SECRET", hex.EncodeToString(envKey))
-	if !initSessionSecret() || !bytes.Equal(session.SigningKey(), envKey) {
+	var got []byte
+	logged := captureLogger(t, func() { got = boot(yamlHex) })
+	if !bytes.Equal(got, envKey) {
 		t.Error("restart with CULVERT_SESSION_SECRET: env key is not in effect")
+	}
+	if !strings.Contains(logged, "CULVERT_SESSION_SECRET overrides the session secret rotated via the admin GUI") {
+		t.Errorf("env override of a persisted secret was not logged; log:\n%s", logged)
+	}
+	if strings.Contains(logged, rotatedHex) || strings.Contains(logged, hex.EncodeToString(envKey)) {
+		t.Error("a session secret reached the log")
+	}
+
+	// YAML and random apply only when no persisted file exists.
+	t.Setenv("CULVERT_SESSION_SECRET", "")
+	if err := os.Remove(filepath.Join(dir, sessionSecretFileName)); err != nil {
+		t.Fatal(err)
+	}
+	if got := boot(yamlHex); !bytes.Equal(got, yamlKey) {
+		t.Error("no persisted file + YAML: key is not the YAML key")
+	}
+	if got := boot(""); bytes.Equal(got, rotated) || bytes.Equal(got, yamlKey) || len(got) != 32 {
+		t.Error("no persisted file, no YAML: key is not a fresh random key")
 	}
 }
