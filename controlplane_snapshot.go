@@ -1819,11 +1819,15 @@ func applySnapshotSessionSecret(snap ConfigSnapshot) {
 	key, err := hex.DecodeString(snap.SessionHMAC)
 	switch {
 	case err != nil:
-		logger.Printf("DataPlane: invalid session secret hex: %v", err)
+		// Fixed text: the decode error quotes a byte of the received secret.
+		logger.Printf("DataPlane: received session secret is not valid hex; keeping the current key")
 	case len(key) >= 32:
 		// Synchronized setter — this runs at runtime while concurrent
 		// requests compute session MACs (internal/session owns the lock).
-		session.SetSigningKey(key)
+		// A node that holds a persisted rotation rewrites it to this key, so
+		// its own stale rotation never returns on restart
+		// (session_secret_persist.go).
+		installReceivedSessionSecret(key, false, "DataPlane")
 		logger.Printf("DataPlane: session secret synced from control plane")
 	}
 }

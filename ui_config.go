@@ -20,7 +20,6 @@ import (
 	"github.com/KidCarmi/Culvert/internal/pac"
 	"github.com/KidCarmi/Culvert/internal/reqlog"
 	"github.com/KidCarmi/Culvert/internal/secscan"
-	"github.com/KidCarmi/Culvert/internal/session"
 	"github.com/KidCarmi/Culvert/internal/urlcat"
 )
 
@@ -1887,9 +1886,13 @@ func apiSessionSecret(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		shared := os.Getenv("CULVERT_SESSION_SECRET") != ""
-		jsonOK(w, map[string]any{"shared": shared})
+		jsonOK(w, map[string]any{"shared": shared, "persisted": sessionSecretPersisted()})
 	case http.MethodPost:
 		if !requireRole(w, r, RoleAdmin) {
+			return
+		}
+		if msg := sessionSecretRotationRefusal(); msg != "" {
+			http.Error(w, msg, http.StatusConflict)
 			return
 		}
 		var body struct {
@@ -1909,11 +1912,27 @@ func apiSessionSecret(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Synchronized setter — rotation happens while concurrent requests
-		// compute session MACs (internal/session owns the lock).
-		session.SetSigningKey(key)
-		auditEvent(r, "settings.session_secret", "rotated", "shared session key updated via GUI")
+		// compute session MACs (internal/session owns the lock). The key is
+		// then persisted to its own node-local 0600 file so a restart does
+		// not bring back the key rotated away from (session_secret_persist.go).
+		// Credential path: no config version, before or after this change.
+		detail := "shared session key updated via GUI"
+		envOverride := os.Getenv("CULVERT_SESSION_SECRET") != ""
+		if envOverride {
+			detail += "; CULVERT_SESSION_SECRET is set and overrides it at the next restart"
+		}
+		if err := rotateSessionSecret(key); err != nil {
+			// 2E-A durability truth: the new key is live (existing sessions
+			// are already invalidated) but the 200 must not claim a rotation
+			// that a restart would revert.
+			logger.Printf("Session: rotated session secret persist error: %q", sanitizeLog(err.Error()))
+			auditEvent(r, "settings.session_secret.unpersisted", "rotated in memory; persist failed", detail)
+			http.Error(w, "session secret applied in memory but failed to persist", http.StatusInternalServerError)
+			return
+		}
+		auditEvent(r, "settings.session_secret", "rotated", detail)
 		adminSettingsSave()
-		jsonOK(w, map[string]any{"ok": true})
+		jsonOK(w, map[string]any{"ok": true, "overridden_by_env": envOverride})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}

@@ -354,6 +354,8 @@ ui_allow_ips: []        # CIDRs allowed to access admin panel (empty = all). MER
 session_timeout_hours: 8  # Admin session lifetime (1–168 hours)
 session_secret: ""      # Hex (>=64 chars / 32 bytes) HMAC key for session cookies; set the SAME value on every node behind a
                         # load balancer. CULVERT_SESSION_SECRET takes priority when set — prefer the env var so the secret
-                        # stays out of the config file. A random per-start key (single node only) is used when neither is
+                        # stays out of the config file. A key rotated from the admin GUI is persisted in <dataDir>/.session_secret
+                        # and wins over this value (order: env > GUI rotation > this > random); delete that file to return here.
+                        # A random per-start key (single node only) is used when neither is
                         # set, or when this value is not valid hex of >=32 bytes (startup continues; the warning for an
                         # invalid value is logged unless log_level is ERROR, which suppresses it).
