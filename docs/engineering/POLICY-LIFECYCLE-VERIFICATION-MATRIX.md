@@ -126,4 +126,6 @@ are TESTED unless an independent oracle also exists.
 | D6–D9 | Four stale cross-PR oracles (#2035×#2048, #2046×#2048, #2047×#2048, #2060×main boot guard) | integration | candidate test commits | the corrected tests themselves, each with its negative control |
 | D11 | SOCKS5 IPv6 destinations skip the blocklist and plugins; the double-bracketed dial target masked it | main `f14e0db` | #2169 | two tests, both fail on main |
 | D12 | `handleWebSocket` over funlen only when #2035 and #2079 meet; `socks5Supervisor.run` over funlen after #2034 | integration / hosted reviewdog | candidate `c709d6c87` | full-tree funlen comparison against main |
+| D13 | SOCKS5 RFC 1929 failure replied before accounting and logging (#2045) | hosted race shard 1 | candidate `e3c7c8db7` | `TestSOCKS5Identity_WrongPasswordFailsLikeHTTP` under shuffle |
+| D14 | AUTH-005/006 test fixtures leaked a proxy provider and the posture (#2048, #2060) | deep determinism, count=2 shuffle | candidate `3ae2ee658`, `6522ac03f` | leak probe over 331 tests: 0 leakers; failing seed passes |
 | D10 | #2029's harness compared against an empty store after POL-005 widened | main | #2166 | `publish()` refuses a partial publication |
