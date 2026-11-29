@@ -15,7 +15,8 @@ package server
 //
 //   - only the records the previous pass deferred for docker_unavailable, and
 //     only while they are still in the journal (an operator's later upgrade or
-//     rollback may have retired them in between);
+//     rollback may have retired them in between); a record the journal cannot
+//     read right now stays pending, because a failed read is not a retirement;
 //   - after a wait of reconcileRetryFirst, doubling up to reconcileRetryMax,
 //     for as long as any remains deferred and the agent runs; each wake makes
 //     one read-only `compose ps` and nothing else unless Docker answers;
@@ -112,18 +113,25 @@ func (s *Server) retryDeferredReconcile(ids []string) []string {
 	if rerr != nil {
 		return ids // Docker still does not answer: nothing begun, nothing audited
 	}
-	var live []string
+	// Only a confirmed absence drops a record (an operator's later operation
+	// retired it). A read that fails proves nothing: the record stays pending
+	// and is tried again (Codex review on #2157).
+	var live, unreadable []string
 	for _, id := range ids {
-		if _, found, err := s.opts.Journal.Read(id); err == nil && found {
+		_, found, err := s.opts.Journal.Read(id)
+		switch {
+		case err != nil:
+			unreadable = append(unreadable, id)
+		case found:
 			live = append(live, id)
 		}
 	}
 	if len(live) == 0 {
-		return nil
+		return unreadable
 	}
 	op, err := s.opts.Ops.Begin(ops.KindReconcileStartup, AuditActorReconcile, "", map[string]interface{}{"records": len(live), "retry": true})
 	if err != nil {
-		return live // another operation holds the lock: try again later
+		return append(live, unreadable...) // another operation holds the lock: try again later
 	}
 	now := time.Now().UTC()
 	s.reconcileTracker.begin(op.ID, now)
@@ -141,5 +149,5 @@ func (s *Server) retryDeferredReconcile(ids []string) []string {
 			op.ID, r.OpID, r.Decision, r.Reason, r.Outcome, r.Actions)
 	}
 	s.finishStartupReconcile(op.ID, results, false)
-	return deferredForDocker(results)
+	return append(deferredForDocker(results), unreadable...)
 }

@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -164,5 +166,40 @@ func TestReconcileRetry_NoneWithoutADeferral(t *testing.T) {
 	r.runRetryUntil(t, 300*time.Millisecond, func() bool { return false })
 	if r.rt.Snapshot().OpID != before {
 		t.Error("a retry ran although nothing was deferred")
+	}
+}
+
+// TestReconcileRetry_KeepsAnUnreadableRecordPending: a journal read that fails
+// does not prove the record was retired. The record stays pending, and is
+// decided once the journal reads again (Codex review on #2157).
+func TestReconcileRetry_KeepsAnUnreadableRecordPending(t *testing.T) {
+	r := retryRig(t, func(r *reconRig) {
+		r.world.pinned = cfgNew
+		r.seed(t, journal.PhaseRestarting, nil)
+	})
+	r.setDockerDown(false)
+	path := filepath.Join(r.jnl.Dir(), testOpULID+".json")
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.jnl.Read(testOpULID); err == nil {
+		t.Fatal("a corrupt record reads without an error: the test proves nothing")
+	}
+	left := r.srv.retryDeferredReconcile([]string{testOpULID})
+	if err := os.WriteFile(path, good, 0o600); err != nil { //nolint:gosec // the test's own journal directory, not caller input
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(left, []string{testOpULID}) {
+		t.Fatalf("after an unreadable journal: pending = %v, want the record kept", left)
+	}
+	if c := r.world.calls(); len(c) != 0 {
+		t.Errorf("acted while the record could not be read: %v", c)
+	}
+	if left = r.srv.retryDeferredReconcile(left); len(left) != 0 || r.recordOnDisk(t) != nil {
+		t.Fatalf("once readable: pending = %v, record still on disk = %v", left, r.recordOnDisk(t) != nil)
 	}
 }
