@@ -975,7 +975,10 @@ func (r *e2eRig) crashOnVerified(target string) (string, string, error) {
 		if rerr == nil && bytes.Contains(b, needle) {
 			_ = p.cmd.Process.Signal(syscall.SIGKILL) // first, before anything else
 			r.killProc(p)
-			if m := r.record(opID); m != nil && recStr(m, "phase") == "verified" {
+			// A record that already carries the operation's terminal outcome
+			// (ADR-0062 slice 1) is past the window: the op ENDED, and the
+			// next start removes the record as an ended op's, not a reconcile.
+			if m := r.record(opID); m != nil && recStr(m, "phase") == "verified" && recStr(m, "terminal_outcome") == "" {
 				r.jcheck("after the crash")
 				return opID, "SIGKILL on journal phase verified (polled)", nil
 			}

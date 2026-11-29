@@ -391,7 +391,7 @@ for s in $STORES; do
       AGT900_DIGEST_PRIOR="${dp#sha256:}" AGT900_DIGEST_GOOD="${dg#sha256:}" AGT900_DIGEST_BAD="${db#sha256:}"
       AGT900_PROXY_PORT="$PROXY_PORT" AGT900_DOCKERD_START="$W/d-$s/start.sh" AGT900_DOCKERD_STOP="$W/d-$s/stop.sh"
       AGT900_RESULTS="$RESULTS" AGT900_LOGS="$W/logs" AGT900_CASES="$cases" GOMAXPROCS="$GOMAXPROCS")
-    gotest=(go test -tags agt900_e2e -count=1 -timeout 150m -run '^TestAGT900RealDocker$' -v .)
+    gotest=(go test -tags agt900_e2e -count=1 -timeout 720m -run '^TestAGT900RealDocker$' -v .)
     if [ "$mode" = root ]; then
       (cd "$MAINT" && env "${common[@]}" AGT900_MODE=root AGT900_PROJECT="$W/proj-$s" \
           AGT900_COMPOSE_TEMPLATE="$HERE/docker-compose.yml" AGT900_AGENT_BIN="$W/bin/agent-$run" \

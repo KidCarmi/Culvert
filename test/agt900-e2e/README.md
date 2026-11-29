@@ -371,9 +371,20 @@ case also gets I1 to I7, J and (sudoers mode) P.
 
 | Case | Setup | Expected |
 |---|---|---|
-| standalone_rb_before_pull | upgrade to good succeeds; on a fresh agent, `POST /v1/rollbacks mode=image` to prior is killed at `pull_before:1` | S1: `noop/rollback_never_moved_tag`, no Docker change, retired |
-| standalone_rb_tag_moved | the same rollback killed at `up_before:1` (tag on prior, good runs) | S2: `recovery_required/rollback_target_partially_applied`, nothing changed, kept |
-| standalone_rb_up_done | killed at `up_after:1` (tag and container on prior, not gated by the rollback) | S3: same as S2; OWNER-ungated GAP (the rollback's own gate never ran) |
+| standalone_rb_before_pull | upgrade to good succeeds; on a fresh agent, `POST /v1/rollbacks mode=image` to prior is killed at `pull_before:1` (record at `captured`) | `noop/safe_boundary_unchanged`, no Docker change, retired |
+| standalone_rb_tag_moved | the same rollback killed at `up_before:1` (record at the `restarting` barrier; tag on prior, good runs) | `realign/tag_ahead_container_on_prior`, `[tag:good]`, retired |
+| standalone_rb_up_done | killed at `up_after:1` (tag and container on prior, the restart not recorded) | `recovery_required/target_live_ungated`, nothing changed, kept; OWNER-ungated GAP (the rollback's own gate never ran) |
+
+Since ADR-0062 gap 6 (`standalone_rollback_journal.go`) a standalone image
+rollback records its prior, a fail-closed barrier, its phases and its gate,
+and a record past `admitted` is decided as an upgrade record
+(`reconcile_decision_v2.go`). The three rows above therefore expect the
+verdicts of `TestStandaloneRollback_EveryCrashPointConverges`; until
+`f9246ed` they expected the S1/S2/S3 verdicts of a record that never left
+`admitted`, which now apply only to a record an older agent left
+(`cl_srb_legacy_admitted`). `reconcile_deadline_abandoned`'s record B is at
+`captured` for the same reason and is decided `noop/safe_boundary_unchanged`
+on the final start.
 | data_rollback_record | `POST /v1/rollbacks mode=data` killed at its first Docker call after admission (`any_before:2`) | `recovery_required/data_window_manual`, kept, Docker unchanged, and **Docker never read for the record**: the reconcile's only container read is its wait-for-Docker, no fixed-tag or image-ref inspect |
 | reconcile_deadline_abandoned | A = upgrade killed at `verified`; B = standalone rollback killed at `pull_before:1` (B sorts after A); converge with `stage_timeout = "5s"` (deadline 10s) and `/ready` stalled, so A's adopt probe consumes the deadline | A `recovery_required/verified_target_not_ready`; B `recovery_required/deadline_elapsed`, outcome `abandoned`; state `abandoned`, op `failed(recovery_required)`; no Docker change; no Docker call after A's probe began; B's record carries no reconcile write. Next start (ready again): A `adopt`, B `noop/rollback_never_moved_tag`, both retired with one entry each |
 | verify_to_audit_window | realign held after the verify's last read, strace SIGKILL at the audit `write(2)` | no `:reconciled` entry, record kept with attempts 1, tag=prior run=prior; next start `noop/already_on_prior`, retired with exactly one entry |

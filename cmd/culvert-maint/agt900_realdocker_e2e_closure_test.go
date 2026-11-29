@@ -280,7 +280,7 @@ func (r *e2eRig) crashOpOnVerified(begin func(p *agentProc) (string, error)) (st
 		if rerr == nil && strings.Contains(string(b), string(needle)) {
 			_ = p.cmd.Process.Signal(syscall.SIGKILL)
 			r.killProc(p)
-			if m := r.record(opID); m != nil && recStr(m, "phase") == "verified" {
+			if m := r.record(opID); m != nil && recStr(m, "phase") == "verified" && recStr(m, "terminal_outcome") == "" { // not yet ended (slice 1)
 				r.jcheck("after the crash")
 				return opID, "SIGKILL on journal phase verified (polled)", nil
 			}
