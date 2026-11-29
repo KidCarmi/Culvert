@@ -324,6 +324,17 @@ func retryLeadershipResume() {
 func resumeLeadershipAttempt() (decided bool) {
 	resumeAttemptMu.Lock()
 	defer resumeAttemptMu.Unlock()
+	return resumeLeadershipAttemptLocked()
+}
+
+// resumeLeadershipAttemptLocked is resumeLeadershipAttempt with
+// resumeAttemptMu held by the caller.
+func resumeLeadershipAttemptLocked() (decided bool) {
+	// The role-transition generation this attempt starts from: an HA
+	// transition (a fresh enable, a join) that lands while the peer is probed
+	// has persisted its own config, which the asserted scope below must not
+	// replace.
+	gen := globalHA.transitionGen.Load()
 	haCfg, haErr := loadHAConfig()
 	action, err := haPersistedAction(haCfg, haErr)
 	if err != nil {
@@ -345,18 +356,16 @@ func resumeLeadershipAttempt() (decided bool) {
 		globalHA.clearIntentUnknown()
 		resetLegacyAuthorityEvidence() // decided: an assertion that met a leading peer is spent too
 		return true
-	case legacyUndecided, legacyNotStandby:
+	case legacyUndecided, legacyNotStandby, legacyPeerAlive:
 		globalHA.markIntentLegacy()
 		return false
 	case legacyAsserted:
-		// The assertion's new scope is persisted FIRST: the resume re-reads
-		// the file to confirm what it leads under, and an assertion that was
-		// made stays made if this attempt is interrupted.
-		haCfg = startAssertedScope(haCfg)
-		if err := saveHAConfig(haCfg); err != nil {
-			haIntentStillUnknown(fmt.Errorf("the asserted leadership could not be recorded: %w", err))
+		next, ok := persistAssertedScope(haCfg, gen)
+		if !ok {
+			globalHA.markIntentLegacy()
 			return false
 		}
+		haCfg = next
 	}
 	if !haBootResumeAsLeader(haCfg) {
 		// Lost to shutdown or a live HA transition (decided), or the

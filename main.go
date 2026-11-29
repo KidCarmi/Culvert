@@ -1910,8 +1910,9 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 func applyHotReload(fc *FileConfig) {
 	// ADR-0064: the DISTRIBUTED part of a reload obeys the same hold as an
 	// admin write (a node that cannot show it leads, a leader role without the
-	// lease, a standby). The node-local part — this node's own upstream proxy
-	// pool — is an independent service and still applies.
+	// lease). The node-local part — this node's own upstream proxy pool — is
+	// an independent service and still applies (the admin gate draws the same
+	// line per route: ha_write_classes.go).
 	if reason, held := haWriteHold(); held {
 		logger.Printf("Reload: distributed configuration (blocklist, policy, default action, rate limit, IP filter, "+
 			"rewrite rules) NOT reloaded: %q; node-local settings are applied. Send SIGHUP again once the hold is cleared",

@@ -32,6 +32,8 @@ type revalFixture struct {
 	probes    atomic.Int32
 	peerTerm  uint64 // what the peer answers the probe with
 	peerLeads bool   // whether the peer answers as leader at all
+	peerAlive bool   // whether it answers without leading (starting, refusing)
+	probedAt  string // the address last probed
 }
 
 func newRevalFixture(t *testing.T, standbyAddr string) *revalFixture {
@@ -44,9 +46,10 @@ func newRevalFixture(t *testing.T, standbyAddr string) *revalFixture {
 	haResumeAsync = func(resume func()) { resume() } // deterministic; the slow-resume test replaces it
 	t.Cleanup(func() { haResumeAsync = prevAsync })
 	prevProbe, prevSpawn := haProbePeerLeader, haIntentRetrySpawn
-	haProbePeerLeader = func(*haConfig) (uint64, bool) {
+	haProbePeerLeader = func(_ *haConfig, addr string) haPeerProbe {
 		f.probes.Add(1)
-		return f.peerTerm, f.peerLeads
+		f.probedAt = addr
+		return haPeerProbe{addr: addr, term: f.peerTerm, leads: f.peerLeads, alive: f.peerAlive && !f.peerLeads, detail: "scripted"}
 	}
 	haIntentRetrySpawn = func(func()) {} // the test drives the retries
 	t.Cleanup(func() {
@@ -327,7 +330,7 @@ func TestLegacyRestart_SlowResumeNeverCostsTheStandbyAFailedRound(t *testing.T) 
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("the poll waited %s for the resume", elapsed)
 	}
-	if !isCPStartingStatus(err) || !isCPLeaderProvingStatus(err) || haLeaderAnswerOf(err) != haAnsweredReply {
+	if !isCPStartingStatus(err) || !isCPLeaderProvingStatus(err) || haLeaderAnswerOf(err) != haAnsweredProving {
 		t.Fatalf("while the resume runs the poll must be answered with the starting status (an answered round); got %v", err)
 	}
 	if globalHA.IsLeader() {
@@ -352,7 +355,7 @@ func TestLegacyRestart_OperatorAssertsLeadership(t *testing.T) {
 	if w, _ := resp["warning"].(string); !strings.Contains(w, "two leaders") {
 		t.Errorf("the response must state the risk; got %q", w)
 	}
-	if d := promoteAuditDetail(t, 6); !strings.Contains(d, "operator asserted leadership") { // the assertion's new term
+	if d := promoteAuditDetail(t, 5+haAssertedTermStep); !strings.Contains(d, "operator asserted leadership") { // the assertion's new term
 		t.Errorf("audit detail = %q", d)
 	}
 }

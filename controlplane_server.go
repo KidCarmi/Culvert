@@ -1054,6 +1054,7 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 	var req struct {
 		Token       string `json:"token"`
 		StandbyAddr string `json:"standby_addr"`
+		Role        string `json:"role"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, fmt.Errorf("invalid request: %w", err)
@@ -1062,6 +1063,13 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 	// Verify HA token.
 	if !globalHA.VerifyToken(req.Token) {
 		return nil, status.Errorf(codes.PermissionDenied, "invalid HA token")
+	}
+	// ADR-0064 part C: a restarting legacy leader asks whether this node
+	// leads. It is answered with the term alone — no state bundle to export
+	// (the probe must not need a bundle-sized deadline), and nothing about the
+	// prober is recorded: it is not a standby.
+	if req.Role == haRoleRevalidating {
+		return haRevalidationProbeReply()
 	}
 
 	// Refuse to replicate an empty config to a standby when the leader's initial

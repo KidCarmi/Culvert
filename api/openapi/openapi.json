@@ -11243,7 +11243,7 @@
     },
     "/api/cluster/ha/promote": {
       "post": {
-        "description": "Promotes this node to HA leader (break-glass). Never refused because the standby is unsynchronized: when it never completed a state sync from the leader, or its last successful sync is older than the 10 minute freshness window, the 200 response carries a `warning` string naming that state, and the audit entry records it.",
+        "description": "Promotes this node to HA leader (break-glass). Never refused because the standby is unsynchronized: when it never completed a state sync from the leader, or its last successful sync is older than the 10 minute freshness window, the 200 response carries a `warning` string naming that state, and the audit entry records it. On a restarted leader without a fencing lease that is revalidating its authority (HA status `authority: revalidating`) it is the operator's assertion that the standby is gone (ADR-0064 part C): the peer is asked first, and the request is refused with 409 when it answers as leader (this node then joins it as standby) or answers at all without leading (starting or refusing: retry once it has settled). Otherwise the 200 response says whether the assertion was applied (`asserted`: a new term, with a `warning`) or a standby's poll resumed the node first (`asserted: false`, with a `message`).",
         "operationId": "promoteHA",
         "responses": {
           "200": {
@@ -11262,6 +11262,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [

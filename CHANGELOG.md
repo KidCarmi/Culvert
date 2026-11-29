@@ -116,19 +116,27 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   is 503, leader-gated cluster RPCs and CA issuance are refused, and changes to
   distributed configuration are refused — the admin API answers 503
   `ha_write_hold` (identity-provider profile mutations included; reads, logins
-  and the HA endpoints are not) and a SIGHUP reload skips them. The proxy
+  and the HA endpoints are not) and a SIGHUP reload skips them. The hold is
+  per route: settings that belong to the node itself (upstream proxies, log
+  level, syslog, metrics token, admin-UI allowlist, alert webhooks, OCSP,
+  YARA, scanner settings, certificates, CDR instances, release dispatch)
+  stay writable. The proxy
   keeps serving its last configuration. A standby's poll is answered at once
-  while the resume runs in the background, with a marker the standby counts
-  as an answer however long the leader's boot took, so neither a slow resume
-  nor a long boot can make that poll promote the standby. An operator's
-  assertion still asks the peer first — if it answers as leader the request
-  is refused (409) and the node joins it — and otherwise starts a new term
-  with no standby on record, so later restarts resume without an operator.
+  while the resume runs in the background, with a marker on which the
+  standby restarts its starting grace once, so a long boot cannot make that
+  poll promote the standby while a resume that keeps failing or hangs still
+  lets it fail over after the grace. An operator's assertion still asks the
+  peer first, on the scaled sync deadline: if it answers as leader the
+  request is refused (409) and the node joins it; if it answers without
+  leading (starting, refusing, slow) the request is refused (409) with a
+  retry message. Otherwise it starts a new term two above the old one (never
+  the standby's promotion term) with no standby on record, so later restarts
+  resume without an operator, and keeps the former standby as an address to
+  ask, so a wrong assertion heals by joining that peer once it answers as
+  leader.
   The HA panel offers the assertion while revalidating and hides the
   fresh-enable form. A SIGHUP reload during the hold skips only the
-  distributed settings and still applies node-local ones. Configuration
-  changes on an HA standby are now refused with the reason instead of being
-  committed locally and overwritten by the next sync. A publish refused
+  distributed settings and still applies node-local ones. A publish refused
   because the node does not lead no longer raises the "config snapshot
   rejected — reduce the oversized collection" alert. This revalidation does not apply
   in lease mode, where the lease decides.

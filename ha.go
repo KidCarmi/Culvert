@@ -75,14 +75,19 @@ type HAState struct {
 	// write when a transition happened in between, so a slow writer can never
 	// put an earlier role's config back over a later one's.
 	transitionGen atomic.Uint64
-	standbyAddr   string         // leader-side: the standby's advertised address, learned via HASync (ADR-0005 S0 — failback target)
-	since         time.Time      // when current role was acquired
-	autoFailover  bool           // standby self-promotes on leader loss (default OFF — see ADR-0004)
-	term          uint64         // leadership epoch — bumped on each promotion (ADR-0004 Slice 1c)
-	pc            promoteContext // params captured at StartAsStandby so a manual/planned promote can reuse them
-	stopCh        chan struct{}
-	wg            sync.WaitGroup // tracks the standby sync + lease keepalive goroutines (Stop joins them)
-	stopping      bool           // latched by Stop before signaling: refuses new loop spawns so the join cannot chase freshly-created channels
+	standbyAddr   string // leader-side: the standby's advertised address, learned via HASync (ADR-0005 S0 — failback target)
+	// formerStandbyAddr is the leader-side probe-only target an operator's
+	// assertion keeps (ADR-0064 part C, startAssertedScope): asked on a
+	// restart, never counted as a standby that synced. Cleared by any role
+	// transition and when a standby address is recorded in the new scope.
+	formerStandbyAddr string
+	since             time.Time      // when current role was acquired
+	autoFailover      bool           // standby self-promotes on leader loss (default OFF — see ADR-0004)
+	term              uint64         // leadership epoch — bumped on each promotion (ADR-0004 Slice 1c)
+	pc                promoteContext // params captured at StartAsStandby so a manual/planned promote can reuse them
+	stopCh            chan struct{}
+	wg                sync.WaitGroup // tracks the standby sync + lease keepalive goroutines (Stop joins them)
+	stopping          bool           // latched by Stop before signaling: refuses new loop spawns so the join cannot chase freshly-created channels
 
 	// plannedPromotion (leader side) signals the standby, via the next HASync
 	// bundle, to perform a COORDINATED promotion — a planned handoff (e.g. a CP
@@ -301,7 +306,8 @@ func (h *HAState) snapshotConfigLocked() *haConfig {
 		Term:         h.term,
 		StandbyAddr:  h.standbyAddr,
 
-		StandbySynced: h.standbySynced,
+		StandbySynced:     h.standbySynced,
+		FormerStandbyAddr: h.formerStandbyAddr,
 	}
 }
 
@@ -322,6 +328,7 @@ func (h *HAState) RecordStandbyAddr(addr string) {
 	}
 	changed := h.standbyAddr != addr
 	h.standbyAddr = addr
+	h.formerStandbyAddr = "" // a standby of THIS scope is on record: the probe-only target is superseded
 	cfg, gen := h.snapshotConfigLocked(), h.transitionGen.Load()
 	h.mu.Unlock()
 	err := h.saveConfigIfCurrent(cfg, gen)
@@ -615,6 +622,7 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 	}
 	// Restore the failback target (ADR-0005 S0) and the durable ADR-0064 record.
 	h.standbyAddr, h.standbySynced, h.since = cfg.StandbyAddr, cfg.StandbySynced, time.Now()
+	h.formerStandbyAddr = cfg.FormerStandbyAddr // the probe-only target of an asserted scope (part C)
 	h.stopCh = make(chan struct{})
 	leaseConfigured := h.lease != nil
 	h.mu.Unlock()
@@ -785,6 +793,11 @@ type standbyLoopState struct {
 	// starting" answers began (zero: not in one). It bounds how long such
 	// answers are taken as proof of life (haStartingGrace).
 	startingSince time.Time
+	// provingSeen marks that the current run has had its grace restarted by
+	// a "proving" answer (ADR-0064 part C). Once per run: a leader whose
+	// resume keeps failing or hangs answers "proving" on every poll, and
+	// restarting the clock each time would let it block failover for ever.
+	provingSeen bool
 
 	// syncFn overrides the leader-sync call. nil ⇒ the production path
 	// (h.syncFromLeader). It exists so the CHAOS-25 fault-injection tests can
@@ -802,7 +815,7 @@ func (s *standbyLoopState) sync() bool {
 	applied, answered := s.h.syncFromLeader(s.ctx, s.client, s.token)
 	s.leaderAnswered = answered
 	if applied {
-		s.startingSince = time.Time{} // a sync ends any run of "starting" answers
+		s.endStartingRun() // a sync ends any run of "starting" answers
 	}
 	return applied
 }
@@ -948,14 +961,14 @@ func (s *standbyLoopState) countSyncFailure() bool {
 	// every timeout would let it block failover for ever — the case the grace
 	// exists to bound.
 	if answer == haAnsweredReply {
-		s.startingSince = time.Time{}
+		s.endStartingRun()
 	}
 	if s.h.leaseConfigured() || answer == haNoAnswer || s.startingGraceOver(answer) {
 		s.setFail(s.failCount + 1)
 		return true
 	}
 	s.setFail(0)
-	if answer == haAnsweredStarting {
+	if answer == haAnsweredStarting || answer == haAnsweredProving {
 		logger.Printf("HA: the leader %q answered that it is still STARTING — it is alive; this round does not "+
 			"count toward the leader-unreachable threshold (for at most %s of such answers)",
 			sanitizeLog(s.leaderAddr), haStartingGrace)
@@ -975,13 +988,28 @@ func (s *standbyLoopState) startingGraceOver(answer haLeaderAnswer) bool {
 	// not be proof of a live, authoritative leader for ever: a legacy standby
 	// would then never fail over. Lease-mode standbys never reach here (every
 	// failed round counts; Acquire decides).
-	if answer != haAnsweredStarting && answer != haAnsweredHolding {
+	//
+	// A PROVING answer (ADR-0064 part C) is a starting answer whose grace
+	// restarts once, at the first proving answer of the run: the leader heard
+	// this standby and is resuming because of it, so a boot that already used
+	// up the grace must not let that very poll promote the standby — but a
+	// resume that then keeps failing or hangs is bounded like any start-up.
+	if answer != haAnsweredStarting && answer != haAnsweredHolding && answer != haAnsweredProving {
 		return false
+	}
+	if answer == haAnsweredProving && !s.provingSeen {
+		s.provingSeen = true
+		s.startingSince = time.Time{}
 	}
 	if s.startingSince.IsZero() {
 		s.startingSince = haStartingNow()
 	}
 	return haStartingNow().Sub(s.startingSince) > haStartingGrace
+}
+
+// endStartingRun ends the current run of starting/holding/proving answers.
+func (s *standbyLoopState) endStartingRun() {
+	s.startingSince, s.provingSeen = time.Time{}, false
 }
 
 // onSyncFailed is tick's tail for a round that did not apply: count it, and at
@@ -1617,6 +1645,11 @@ type haConfig struct {
 	// is answered, independent of standby_addr, so a standby build that
 	// advertises no address counts too. Never cleared.
 	StandbySynced bool `json:"standby_synced,omitempty"`
+	// FormerStandbyAddr is the standby address an operator's assertion
+	// cleared (ADR-0064 part C): a PROBE-ONLY target a later restart still
+	// asks, so a peer that did promote is found leading and joined. It never
+	// counts as a standby that synced. Additive; older builds ignore it.
+	FormerStandbyAddr string `json:"former_standby_addr,omitempty"`
 }
 
 func haConfigPath() string {

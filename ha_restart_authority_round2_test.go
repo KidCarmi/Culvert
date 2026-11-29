@@ -69,11 +69,12 @@ func TestAssertion_StartsANewScopeSoLaterRestartsResumeByThemselves(t *testing.T
 		t.Fatalf("the assertion failed: %d", code)
 	}
 	cfg, err := loadHAConfig()
-	if err != nil || cfg.StandbyAddr != "" || cfg.StandbySynced || cfg.Term != 6 {
-		t.Fatalf("the assertion must start a new scope (term 6, no standby on record); got term=%d standby_addr=%q standby_synced=%v (err=%v)",
-			cfg.Term, cfg.StandbyAddr, cfg.StandbySynced, err)
+	if err != nil || cfg.StandbyAddr != "" || cfg.StandbySynced || cfg.Term != 7 || cfg.FormerStandbyAddr != revalStandby {
+		t.Fatalf("the assertion must start a new scope (term 7, no standby on record, the former one kept as a probe target); "+
+			"got term=%d standby_addr=%q standby_synced=%v former=%q (err=%v)",
+			cfg.Term, cfg.StandbyAddr, cfg.StandbySynced, cfg.FormerStandbyAddr, err)
 	}
-	if d := promoteAuditDetail(t, 6); !strings.Contains(d, "a new term") || !strings.Contains(d, "cleared") {
+	if d := promoteAuditDetail(t, 7); !strings.Contains(d, "a new term") || !strings.Contains(d, "cleared") {
 		t.Errorf("the audit entry must say what the assertion did; got %q", d)
 	}
 	// A routine restart, the standby still gone: no operator this time.
@@ -157,16 +158,17 @@ func TestResume_AbortsWhenItsConfigCannotBeSaved(t *testing.T) {
 // LOW 5 — the poll that proves a revalidating leader's authority was answered
 // with the plain "starting" status, whose grace can already have run out
 // during a long boot: that very poll then counted as a failure and could
-// promote the standby. It now also carries a marker a standby counts as
-// answered with no time bound; a build that does not know the marker still
-// reads "starting".
+// promote the standby. It now also carries a marker on which a standby
+// restarts its grace (once per run: the bound is kept, see
+// TestLegacyStandby_AStuckProvingLeaderIsStillBounded); a build that does not
+// know the marker still reads "starting".
 func TestLegacyStandby_TheProvingPollNeverPromotesHoweverLongTheBootWas(t *testing.T) {
 	proving := cpProvingPollStatus()
 	if !isCPStartingStatus(proving) {
 		t.Fatal("an older standby must still read the proving answer as 'starting'")
 	}
-	if got := haLeaderAnswerOf(proving); got != haAnsweredReply {
-		t.Fatalf("classification = %v, want an answered round with no time bound", got)
+	if got := haLeaderAnswerOf(proving); got != haAnsweredProving {
+		t.Fatalf("classification = %v, want the proving answer", got)
 	}
 	p := newEligPair(t)
 	p.leader.serve(p.good)
@@ -215,25 +217,29 @@ func TestPublishWithoutLeadership_DoesNotPageARejectedSnapshot(t *testing.T) {
 	}
 }
 
-// LOW 6 (decision) — an HA standby's distributed configuration is the
-// leader's: a change made on the standby commits locally, cannot be published
-// and is overwritten by the next sync. It is held, with the reason.
-func TestStandby_DistributedConfigurationWritesAreHeld(t *testing.T) {
+// Round 3, F2 (a) — the standby write hold of the previous round is gone: it
+// refused settings that belong to the standby itself (its log level, its
+// upstream proxy, its alert webhooks) with "make the change on the leader",
+// where the change has no effect on the standby. A standby accepts admin
+// writes as it did before this change.
+func TestStandby_AdminWritesAreNotHeld(t *testing.T) {
 	p := newEligPair(t) // p.h is a standby
 	if p.h.Status().Role != "standby" {
 		t.Fatal("setup: want a standby")
 	}
-	w := haGateRequest(http.MethodPost, "/api/policy")
-	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "ha_write_hold") || !strings.Contains(w.Body.String(), "standby") {
-		t.Fatalf("a policy change on a standby = %d %q, want 503 ha_write_hold naming the standby role", w.Code, w.Body.String())
+	if reason, held := haWriteHold(); held {
+		t.Fatalf("a standby is held: %q", reason)
 	}
 	for _, c := range []struct{ method, path string }{
+		{http.MethodPut, "/api/settings/log-level"},
+		{http.MethodPost, "/api/upstream"},
+		{http.MethodPost, "/api/alerts/webhooks"},
+		{http.MethodPost, "/api/policy"},
 		{http.MethodGet, "/api/policy"},
-		{http.MethodPost, "/api/cluster/ha/promote"}, // the standby's own recovery action
-		{http.MethodPost, "/api/auth/login"},
+		{http.MethodPost, "/api/cluster/ha/promote"},
 	} {
 		if w := haGateRequest(c.method, c.path); w.Code != http.StatusTeapot {
-			t.Errorf("%s %s on a standby = %d, want it to reach its handler", c.method, c.path, w.Code)
+			t.Errorf("%s %s on a standby = %d %q, want it to reach its handler", c.method, c.path, w.Code, w.Body.String())
 		}
 	}
 }

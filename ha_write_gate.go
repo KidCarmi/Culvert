@@ -15,17 +15,13 @@ import (
 	"time"
 )
 
-// haGatedWriteDomains are the uiRoutes domains whose mutations change state a
-// leader distributes to the fleet (ConfigSnapshot content, cluster trust).
-var haGatedWriteDomains = map[string]bool{
-	"policy": true, "security": true, "settings": true, "pac": true,
-	"cdr": true, "mcp": true, "cluster": true, "release": true,
-}
-
 // haWriteHold reports why distributed-configuration writes are refused right
 // now, or held=false. One predicate, consulted by the admin write gate and the
 // SIGHUP reload: the legacy restart revalidation (part C), and whatever
-// haPublishAuthorized refuses (a leader role without the fencing lease).
+// haPublishAuthorized refuses (a leader role without the fencing lease). An HA
+// standby is NOT held: what it changes locally is its own business until the
+// next sync, as before this change (the HA bundle replaces only what it
+// carries), and its node-local settings are its own.
 func haWriteHold() (reason string, held bool) {
 	if globalHA.legacyRevalidationPending() {
 		r, _ := globalHA.intentGate()
@@ -34,16 +30,11 @@ func haWriteHold() (reason string, held bool) {
 	if ok, why := haPublishAuthorized(); !ok {
 		return why, true
 	}
-	if globalHA.Status().Role == "standby" {
-		// A standby's distributed configuration is the leader's: a change made
-		// here commits locally, cannot be published, and is overwritten by the
-		// next sync. Refuse it and say where to make it.
-		return "this node is an HA standby: its configuration is replicated from the leader, so make the change on the leader", true
-	}
 	return "", false
 }
 
-// haWriteGated reports whether r is a mutation this gate covers.
+// haWriteGated reports whether r is a mutation this gate covers: a mutating
+// method of a route classified DISTRIBUTED (ha_write_classes.go).
 func haWriteGated(r *http.Request) bool {
 	if strings.HasPrefix(r.URL.Path, "/api/cluster/ha") {
 		return false // enable / promote: the recovery actions
@@ -55,11 +46,11 @@ func haWriteGated(r *http.Request) bool {
 		return haMutatingMethod(r.Method)
 	}
 	meta, ok := getC2Index().Lookup(r.URL.Path)
-	if !ok || !haGatedWriteDomains[meta.Domain] {
+	if !ok {
 		return false
 	}
 	pol, ok := meta.PolicyForMethod(r.Method)
-	return ok && pol.Mutating
+	return ok && pol.Mutating && haRouteDistributed(meta.Path, meta.Domain)
 }
 
 // haWriteGateMiddleware refuses gated mutations with 503 and the reason.
@@ -88,8 +79,10 @@ func addAuthorityStatus(resp map[string]any) {
 		resp["authority_reason"] = reason
 		resp["authority_action"] = "Wait for the standby to poll this node (automatic), or restore it. " +
 			"If the standby is permanently gone, promote this node: POST /api/cluster/ha/promote. That asks the standby " +
-			"once more; if it answers as leader this node joins it instead. Otherwise this node leads a new term and " +
-			"forgets the standby, so later restarts resume by themselves until a standby syncs again."
+			"once more; if it answers as leader this node joins it instead, and if it answers at all (starting, " +
+			"refusing) the request is refused — retry once it has settled. Otherwise this node leads a new term and " +
+			"keeps the former standby only as an address to ask, so later restarts resume by themselves until a " +
+			"standby syncs again."
 	}
 	resp["leadership_held"] = haLeadershipHeld()
 	ok, why := haPublishAuthorized()
@@ -103,15 +96,31 @@ func addAuthorityStatus(resp map[string]any) {
 // is revalidating: the operator asserts that the standby is gone and this node
 // leads. Admin role was checked by the caller.
 func apiAssertLegacyLeadership(w http.ResponseWriter, r *http.Request) {
-	if !assertLegacyLeadership() {
-		refuseLegacyAssertion(w, r)
+	out := assertLegacyLeadership()
+	if !out.leads {
+		refuseLegacyAssertion(w, r, out.probe)
 		return
 	}
 	st := globalHA.Status()
-	warning := "leadership was asserted by an operator without evidence from the standby, which did not answer as " +
-		"leader when asked: if it promoted and is merely unreachable from here, two leaders now exist. This node " +
-		"now leads a new term with no standby on record"
-	jsonOK(w, map[string]any{"ok": true, "role": st.Role, "term": st.Term, "warning": warning})
+	if !out.asserted {
+		// Something else established leadership before the assertion was
+		// applied — a standby's poll (the resume keeps the term and the
+		// standby on record), or another HA action. Say so: the assertion
+		// did nothing.
+		msg := "this node leads, but not by this assertion: a standby's poll (or another HA action) established it " +
+			"first, so the assertion was not applied (no new term; a standby on record stays on record)"
+		jsonOK(w, map[string]any{"ok": true, "role": st.Role, "term": st.Term, "asserted": false, "message": msg})
+		auditAdd(AuditEntry{
+			TS: time.Now().UnixMilli(), Time: time.Now().Format("2006-01-02 15:04:05"), Actor: sessionAdmin(r),
+			Action: "cluster.ha-promote", Object: "self",
+			Detail: "operator assertion of leadership NOT APPLIED: " + msg + " (term=" + strconv.FormatUint(st.Term, 10) + ")",
+		})
+		return
+	}
+	warning := "leadership was asserted by an operator without evidence from the standby, which did not answer when " +
+		"asked: if it promoted and is merely unreachable from here, two leaders now exist. This node now leads a new " +
+		"term with no standby on record; the former standby is still asked on every restart, and is joined if it leads"
+	jsonOK(w, map[string]any{"ok": true, "role": st.Role, "term": st.Term, "asserted": true, "warning": warning})
 	auditAdd(AuditEntry{
 		TS:     time.Now().UnixMilli(),
 		Time:   time.Now().Format("2006-01-02 15:04:05"),
@@ -119,27 +128,38 @@ func apiAssertLegacyLeadership(w http.ResponseWriter, r *http.Request) {
 		Action: "cluster.ha-promote",
 		Object: "self",
 		Detail: "operator asserted leadership on a restarted legacy leader (term=" + strconv.FormatUint(st.Term, 10) +
-			"), a new term; the standby address and the standby-synced record were cleared; WARNING: " + warning,
+			"), a new term; the standby address and the standby-synced record were cleared (the former address is kept " +
+			"as a probe-only target); WARNING: " + warning,
 	})
 }
 
 // refuseLegacyAssertion answers an assertion that did not make this node the
 // leader. When the peer answered as leader the node has joined it as standby
 // (what a restart does on that evidence without any operator): the refusal
-// names the peer and its term, and the attempt is audited. Joining rather than
-// only refusing, because a node left gated beside a peer it knows is leading
-// serves nobody, and the join is the automatic outcome of that evidence anyway.
-func refuseLegacyAssertion(w http.ResponseWriter, r *http.Request) {
-	term, leads := legacyAssertionMetPeer()
-	if !leads {
+// names the peer and its term. When the peer answered without leading —
+// starting, refusing, holding, or slow on an established connection — it is
+// not gone: the refusal says so and asks for a retry. Both are audited.
+func refuseLegacyAssertion(w http.ResponseWriter, r *http.Request, probe haPeerProbe) {
+	if !probe.leads && !probe.alive {
 		http.Error(w, "promote failed: leadership could not be resumed (see logs)", http.StatusConflict)
 		return
 	}
 	st := globalHA.Status()
-	msg := "promote refused: the peer " + st.PeerAddr + " answers as HA leader (term " + strconv.FormatUint(term, 10) +
-		"), so it is not gone. This node did not take leadership"
-	if st.Role == "standby" {
-		msg += " and has joined that peer as standby"
+	peer := st.PeerAddr
+	if peer == "" {
+		peer = probe.addr // not standby (could not join): name the address that answered
+	}
+	var msg string
+	if probe.leads {
+		msg = "promote refused: the peer " + peer + " answers as HA leader (term " + strconv.FormatUint(probe.term, 10) +
+			"), so it is not gone. This node did not take leadership"
+		if st.Role == "standby" {
+			msg += " and has joined that peer as standby"
+		}
+	} else {
+		msg = "promote refused: the peer " + peer + " answers from its control-plane listener (" + probe.detail +
+			"), so it is not gone — it may be starting, or leading and refusing this node. This node did not take " +
+			"leadership. Retry once the peer has settled: if it leads, this node joins it by itself"
 	}
 	http.Error(w, msg, http.StatusConflict)
 	auditAdd(AuditEntry{

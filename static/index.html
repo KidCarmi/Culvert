@@ -19577,8 +19577,8 @@ async function promoteHA() {
 async function assertHALeadership() {
   const ok = await confirmDanger({
     title: 'Assert leadership on this Control Plane',
-    msg: 'Only do this if the standby is permanently gone. This node could not establish that it still leads after its restart. The standby is asked once more: if it answers as leader, the request is refused and this node joins it.',
-    impact: 'If the standby promoted and is merely unreachable from here, the cluster ends up with TWO leaders and diverging state (split-brain). This node then leads a new term and forgets the standby.',
+    msg: 'Only do this if the standby is permanently gone. This node could not establish that it still leads after its restart. The standby is asked once more: if it answers as leader, the request is refused and this node joins it; if it answers at all (starting, refusing), the request is refused and you can retry once it has settled.',
+    impact: 'If the standby promoted and is merely unreachable from here, the cluster ends up with TWO leaders and diverging state (split-brain). This node then leads a new term; the former standby is still asked on every restart and joined if it leads.',
     rollback: 'If the standby returns as a leader, demote one of the two and let it resync from the other.',
     confirmWord: 'ASSERT',
     okLabel: 'Assert leadership',
@@ -19591,7 +19591,8 @@ async function assertHALeadership() {
     if (!r) return;
     toast('This Control Plane leads again', 'success');
     await loadCluster();
-    haShowPromoteWarning(r.warning, 'Leadership asserted without evidence.');
+    if (r.asserted === false) haShowPromoteWarning(r.message, 'Assertion not applied.');
+    else haShowPromoteWarning(r.warning, 'Leadership asserted without evidence.');
   } catch(e) {
     toast('Assertion refused: ' + e.message, 'error');
     loadCluster();

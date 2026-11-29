@@ -228,14 +228,22 @@ standby polls it (within one ~5 s sync interval of the standby seeing it
 again), or at once when no standby ever synced from it. If the peer answers
 as leader (whatever its term), the restarted node joins it as standby by
 itself. The poll that establishes authority is answered "starting" and the
-next one, about 5 seconds later, is served.
+next one, about 5 seconds later, is served. If that resume keeps failing or
+hangs, the standby fails over after its starting grace (half the 10 minute
+freshness window, counted from the first such answer) like for any leader
+stuck in start-up.
 
 Until one of these happens `GET /api/cluster/ha` reports
 `authority: revalidating` with `authority_reason` and `authority_action`,
-`/healthz` is 503, cluster RPCs that need a leader are refused, and
-configuration changes are refused: the admin API answers 503 `ha_write_hold`
-(identity-provider profile changes included; reads and logins are not
-affected). A SIGHUP reload skips the distributed settings (blocklist, policy
+`/healthz` is 503, cluster RPCs that need a leader are refused, and changes
+to **distributed** configuration are refused: the admin API answers 503
+`ha_write_hold` (identity-provider profile changes included; reads and logins
+are not affected). This node's own settings stay writable — its upstream
+proxies, log level, syslog, metrics token, admin-UI allowlist, alert
+webhooks, OCSP, YARA and scanner settings, certificates, CDR instances and
+release dispatch. The split is per route (`ha_write_classes.go`): a route is
+held when what it writes is configuration data planes or the standby receive,
+or the cluster store or CA. A SIGHUP reload skips the distributed settings (blocklist, policy
 file, default action, rate limit, IP filter, rewrite rules), says so in the
 log, and still applies this node's own upstream proxy settings. The proxy
 keeps enforcing its last configuration.
@@ -247,19 +255,30 @@ the **Assert leadership** button in the HA panel's banner, or
 - It asks the standby once more. If the standby answers as leader, the
   request is refused (409, naming it and its term) and this node joins it as
   standby: the standby was not gone.
-- Otherwise this node leads a **new term** and forgets the standby
-  (`standby_addr` and `standby_synced` are cleared). Later restarts therefore
-  resume by themselves; you are not asked again unless a standby syncs from
-  this leader and is then lost again.
+- If the standby answers but not as leader — it is starting, or it leads and
+  refuses this node (disk fault, held publication, a different HA token), or
+  it is still answering when the probe times out — the request is refused
+  (409): the standby is not gone. Retry once it has settled; if it then leads,
+  this node joins it by itself.
+- If the standby polled this node just before, this node resumes on that
+  evidence instead (same term, standby kept) and the response says the
+  assertion was not applied (`asserted: false`).
+- Otherwise this node leads a **new term** (two above the old one, so it never
+  equals the term the standby would have promoted to) and forgets the standby
+  as a synced standby (`standby_addr` and `standby_synced` are cleared). Its
+  address is kept as `former_standby_addr`, which later restarts still ask: if
+  that node turns out to have promoted, the next restart finds it leading and
+  joins it. Later restarts otherwise resume by themselves; you are not asked
+  again unless a standby syncs from this leader and is then lost again.
 - The response and the audit entry carry a warning, because nothing can show
   that an unreachable standby did not promote.
 
 While a node is revalidating, do not use **Enable HA** on it: that creates a
 new HA token and orphans the standby. The panel hides that form in this state.
 
-Configuration changes are also refused on an HA **standby** (503
-`ha_write_hold`, "make the change on the leader"): a change made there was
-overwritten by the next sync anyway.
+An HA **standby** is not subject to this hold: its admin API accepts changes
+as before (its own log level, upstream proxies and alert webhooks are its
+own; a sync replaces only the replicated state).
 
 That a standby has synced is recorded in `ha_config.json` (`standby_synced`)
 before the leader answers its first sync. Restoring an older copy of that

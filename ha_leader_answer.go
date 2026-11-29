@@ -37,6 +37,11 @@ const (
 	haAnsweredReply                          // a bundle came back (applied or not), or the leader rejected our token
 	haAnsweredStarting                       // "I am starting" — alive, bounded by haStartingGrace
 	haAnsweredHolding                        // "publication not authorized" — a live leader deliberately holding
+	// haAnsweredProving: "I am resuming because of THIS poll" (a revalidating
+	// legacy leader, ADR-0064 part C). Alive and bounded by haStartingGrace
+	// like a starting answer, but the grace restarts from the first proving
+	// answer of the run: a long boot must not have used it up already.
+	haAnsweredProving
 )
 
 // haStartingGrace bounds how long an unbroken run of "starting" answers is
@@ -58,7 +63,7 @@ func haLeaderAnswerOf(err error) haLeaderAnswer {
 	switch {
 	case isCPLeaderProvingStatus(err):
 		// Before the starting case: the proving answer carries both markers.
-		return haAnsweredReply
+		return haAnsweredProving
 	case isCPStartingStatus(err):
 		return haAnsweredStarting
 	case isCPPublishNotAuthorizedStatus(err):
