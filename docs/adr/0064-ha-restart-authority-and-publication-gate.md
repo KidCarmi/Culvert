@@ -58,24 +58,24 @@ Residual, stated: a standby whose three polls are all lost in transit while the 
 ADR-0004 asymmetric-partition case; only a fence closes it. Lease mode is unchanged; tests are added for
 expiry during a slow start, a returning stale leader, asymmetric connectivity and partition heal.
 
-## Part D — publication safety gate (allowlist redesign, 2026-11-28 — DESIGN, not yet implemented)
+## Part D — publication safety gate (allowlist redesign — DESIGN revision 2, 2026-11-29, not yet implemented)
 
 > **Status of this section.** Owner decision of 2026-11-28: the gate is redesigned as an allowlist. This
-> section replaces the previous part D. The sections "Implementation record" and "Review round" 1–4 below
-> describe the implementation this design supersedes; they stay as history until the redesign lands, and
-> their gate rules (gaps decided by version number, `foreign_ranges`, the reservation budget, implausible
-> marking) are **withdrawn**. Part C is unchanged.
+> section replaces the previous part D. Revision 2 incorporates the owner's answers (bounded hold kept;
+> lineage-less data planes are unknown, with an upgrade order) and an independent design review (H1–H4,
+> M1–M8, L1–L5; each is marked where it is resolved). The sections "Implementation record" and "Review
+> round" 1–4 below describe the implementation this design supersedes; their gate rules (gaps decided by
+> version number, `foreign_ranges`, the reservation budget, implausible marking) are **withdrawn**.
+> Part C is unchanged.
 
 **The defect (unchanged).** A promoted node publishes what it holds at a version above everything the
 old leader issued. A data plane that had applied versions the standby never replicated is handed older
 content at a higher version: a silent rollback.
 
 **Why the redesign.** Rounds 1–4 decided by version number and, from round 4, let a version a data plane
-reported move, reserve and bound the control plane's own counter. Every finding of the last review
-(counter driven to the top of int64 through in-gap evidence; a fast path compared with a counter that
-reports had moved, so the fleet re-downloaded; merged ranges swallowing issued versions) is that one
-trust-boundary violation. A blocklist of "numbers that are not ours" also has to be complete to be safe;
-an allowlist of "what is provably ours" fails toward *keep your configuration*.
+reported move, reserve and bound the control plane's own counter. A blocklist of "numbers that are not
+ours" has to be complete to be safe; an allowlist of "what is provably ours" fails toward *keep your
+configuration*.
 
 ### The owner's invariants (verbatim)
 
@@ -92,265 +92,394 @@ an allowlist of "what is provably ours" fails toward *keep your configuration*.
 
 **ADR-0005 constraint (unchanged).** A promotion commits a snapshot stamped with the new epoch before the
 epoch is advertised. The gate never blocks a commit into the store; it gates distribution and operator
-mutations.
+mutations. (A commit *is* refused when its own durable record cannot be written — M4 — which is a disk
+fault, not a gate decision.)
 
 ### Concepts
 
-**Lineage.** A random 128-bit ID (`crypto/rand`, hex) for one *activation* of a control plane as leader:
-the first leadership of a fresh cluster, every promotion, and every process start that resumes
-leadership. It is persisted durably before that activation's first publish, and every snapshot the
-activation commits carries it (`ConfigSnapshot.lineage`). A lineage ID is an identifier, not a secret:
-every data plane the activation served knows it. Nothing below treats knowing one as authority.
+**Lineage.** A random 128-bit ID (`crypto/rand`) for one *activation* of a control plane as leader: the
+first leadership of a fresh cluster, every promotion, and every process start that resumes leadership.
+It is persisted durably before the activation's first publish; **a node that cannot persist a new
+lineage ID does not lead and does not publish** (M4). Every snapshot the activation commits carries it.
+A lineage ID is an identifier, not a secret.
 
-*Why a restart is a new lineage (refines the direction "per leadership stint").* A restore from backup is
-indistinguishable from a restart, and it brings back an older counter floor. After a promotion the
-counter runs 2^20 ahead of the wall-clock seed for about twelve days, so a restored leader that kept its
-lineage ID would re-issue `(lineage, version)` pairs it had already issued with other content. A new ID
-per activation makes that collision impossible by construction; the price is one ancestry entry per
-restart (bounded, below).
+A restart is a new lineage because a restore from backup is indistinguishable from a restart and brings
+back an older counter floor: after a promotion the counter runs 2^20 ahead of the wall-clock seed for
+about twelve days, so a kept ID could re-issue `(lineage, version)` with other content.
 
-**Ancestry record** (`ha_ancestry.json`; the "issuance record" of the direction, renamed for what it has
-to prove). An ordered list of segments `(lineage, first, last)`: exactly the versions whose content is
-an **ancestor of the content this node now holds**. It is not "every version this node ever issued":
+**Provenance tag (M1).** Provenance is verified, not self-stated. Each commit carries
+
+    digest = SHA-256(canonical snapshot content, provenance fields excluded)
+    tag    = kid ‖ HMAC-SHA-256(K_kid, "culvert-config-provenance-v1" ‖ lineage ‖ version ‖ digest)
+
+A data plane stores `(lineage, version, digest, tag)` beside its last applied version and states all
+four on `GetConfig`, `GetConfigDelta` and the heartbeat. It never holds `K` and never recomputes
+anything: it echoes. The control plane verifies the MAC over the stated triple, which needs no stored
+content. A valid tag proves that a control plane holding `K` committed that `(lineage, version,
+digest)`; it does not prove that *this* node holds it now (tags are not node-bound — every node served a
+snapshot has its tag). Consequences, used throughout:
+
+- a data plane can make the control plane act only on versions that **were really issued**;
+- an invalid, malformed or unverifiable tag is rejected as evidence: that node alone keeps its
+  configuration (class *unknown*);
+- the digest closes the old "Open" item: an adoption is checked end to end against what nodes hold.
+
+*Key.* `K` is 32 random bytes with a 4-byte key ID, generated with the cluster CA at the first
+leadership of a cluster (or at the first activation of a build that has none), stored encrypted at rest
+exactly as the CA private key is, and replicated in the `HASync` bundle the same way
+(`provenance_keys_encrypted`, sealed like `ca_key_encrypted`). *Rotation:* a keyring of at most four
+keys; commits sign with the newest; rotation is an explicit admin action (and accompanies a CA
+rotation); dropping a key makes its tags unverifiable, which turns trusted evidence into unknown — the
+safe direction. *Without a key:* a snapshot issued by an older build has no tag; a node holding one
+states none and is classified by lineage alone (trusted if in the record, otherwise unknown) and can
+never be gap evidence. *`--cluster-insecure`:* the bundle still seals `K`; tags are still verified; but
+evidence needs an authenticated enrolled node (unchanged rule), which that mode does not provide, so no
+report holds publication there — nodes are classified, never evidence.
+
+**Ancestry record** (`ha_ancestry.json`). An ordered list of segments `(lineage, first, last)`: exactly
+the versions whose content is an **ancestor of the content this node now holds**, plus the node's state
+word and the applied watermark, **in one atomic file** (it absorbs `ha_applied_version.json` and the
+version-floor file; today's separate, non-fatal watermark write is removed — H3).
 
 - *This activation's segment* is `(L_now, first own version, last committed version)`. `last` is written
-  durably before the commit becomes visible to distribution (the discipline the version-floor file has
-  today; the two records are merged into one write). A crash after the write and before the commit
-  leaves a `last` that was never distributed: harmless, no node can hold it.
-- *Earlier activations of this node* stay, as recorded, **only while this node has not resynchronised
-  from another leader**: on a plain restart its stores are a descendant of everything it issued.
-- *Replicated segments* arrive only in an `HASync` bundle, over the authenticated control-plane channel:
-  the bundle carries the leader's ancestry record, captured in the same critical section as the
-  configuration and the gate (the consistent pair of round 4, now a triple), and the standby stores it
-  with the leader's open segment **capped at the bundle version it fully applied** (the applied
-  watermark `W`). A bundle that fails to apply changes nothing.
-- *Resynchronising replaces.* A node that enters standby and applies a bundle **replaces** its record
-  with the leader's. Its own unreplicated tail is no longer ancestry of what it holds — that is the
-  divergent-history case, and the tail lives on only in its preserved snapshot.
-- *Adoption extends.* Adopting a preserved snapshot (below) extends that lineage's cap to the adopted
-  version: the adopted content is now this node's content.
+  durably **before the commit becomes visible; if the write fails the commit is refused** (M4; today
+  `persistVersionLocked` logs and continues). A crash after the write and before the commit leaves a
+  `last` that was never distributed and has no tag: harmless.
+- *Earlier activations of this node* stay only while it has not resynchronised from another leader.
+- *Resynchronising (H3).* Entering standby does nothing to the record. **Before the first store mutation
+  of the first bundle apply**, the record is rewritten durably with state `resyncing`: it trusts
+  nothing. Only after the apply is durable is the leader's record written, with the leader's open
+  segment **capped at the bundle version just applied** — the cap *is* the watermark, one field, one
+  write. A crash anywhere in between leaves `resyncing`; a node promoted in that state has an empty
+  record (fail closed: every node that states a version is unknown or, with a valid tag, evidence).
+- *Replicated segments* arrive only in an `HASync` bundle over the authenticated control-plane channel,
+  captured in the same critical section as the configuration and the gate.
+- *Adoption extends* the adopted lineage's cap (ordering below, M5).
 
-Retention: one segment per lineage, the newest 64. Compaction drops the oldest segment, which turns
-trusted versions into unknown ones — never the reverse. Nothing else shortens or widens a segment.
+Retention (M6): one segment per lineage, the newest 64, **except** that the promotion-source segment of
+the armed gate and every segment a recorded report refers to are pinned. Compaction only turns trusted
+into unknown. *Cost:* a node that last applied a version from a compacted segment (it has been offline
+across 64 activations) becomes unknown and needs an operator release.
 
-**The version counter** reads only trusted control-plane state: its own durable floor, the wall-clock
-seed, the applied watermark, the `last` values of the ancestry record, and the promotion jump (2^20,
-kept: data planes accept only a numerically higher version, and older builds know nothing of lineages).
+**The version counter** reads only trusted control-plane state: its durable floor, the wall-clock seed,
+the applied watermark, the `last` values of the ancestry record, and the promotion jump (2^20, kept).
 All arithmetic goes through `versionPlus`; `commitLocked` refuses a commit at the top of the range
 instead of wrapping. **No value reported by a data plane is ever an operand.**
 
+### When the gate is armed
+
+- **Every promotion**, before the leader role is visible (unchanged), with the promoted-from segment and
+  the gap window `(cap, cap + 2^20]` written into the gate at that moment from the trusted watermark
+  alone (L1).
+- **A resume where trusted state shows another node may have led (H2).** `resumeAsLeader` today restores
+  `publish_gate_armed` from disk only, so a leader that crashed, was replaced and comes back would
+  resume unarmed and, once its counter passed the fleet's, roll it back. A resume **arms as a promotion**
+  (new lineage, the 2^20 jump, promoted-from = this node's own last lineage, cap = its recorded `last`)
+  when any of these holds:
+  - lease mode: the epoch just acquired is above the one this node last held plus one (someone else
+    held the lease in between);
+  - legacy mode: a standby has synced (`standby_synced`) and authority was *asserted* (operator, or the
+    intent gate) rather than *proven* by part C's evidence;
+  - a revalidating legacy node is promoted manually.
+  A resume with none of these (same node, no interloper possible) continues the armed state it had.
+- **Disarm (M8).** A gate disarms on demotion (unchanged) and, automatically and audited, when it is no
+  longer needed: no hold, no recorded report, and **every enrolled, non-revoked data plane has, since the
+  arming, either reported a valid tag on a trusted segment or been released**. From then on no enrolled
+  node can be rolled back by numeric serving, and the control plane behaves as unarmed. Nodes that never
+  report block the automatic path; the bulk release (below) or unenrolling them clears it.
+
 ### Decision on an armed gate
 
-The gate is armed by an HA promotion, before the leader role is visible (unchanged). A request or a
-heartbeat from an authenticated, enrolled data plane states `(lineage, version)`.
+A report is `(lineage, version, digest, tag)` from an authenticated, enrolled data plane.
 
 | Report | Class | Answer to that node | Effect on others |
 |---|---|---|---|
 | `known_version: 0`, stated | holds nothing | served | none |
-| `(L, v)` inside a segment of the ancestry record | **trusted** | served (or `unchanged` when `v` is the committed version) | none |
-| a per-node entry an operator's release covered, same `(L, v)` | released | served | none |
-| `L` is the segment this node was promoted from, and `cap(L) < v < first own version` | **gap evidence** | `unchanged` (keeps its configuration) | publication **held**; reconciliation starts |
-| anything else: an unknown lineage, no lineage (older build), a known lineage outside its segment and outside the gap window | **unknown** | `unchanged` (keeps its configuration) | none |
+| `(L, v)` inside a segment of the ancestry record (tag valid, or absent for a key-less segment) | **trusted** | served (`unchanged` when `v` is the committed version) | none |
+| an entry an operator's release covered, same `(L, v)` | released | served | none |
+| **valid tag**, and not ancestry: the promoted-from lineage with `v` in the gap window, **or a lineage that is not in the record at all** | **gap evidence** | `unchanged` (keeps its configuration) | publication **held**; reconciliation starts |
+| anything else: no lineage (older build), no or invalid tag outside the record, a tagged version that trusted state says cannot exist (beyond the window on the promoted-from lineage; inside another segment's lineage but outside its range) | **unknown** | `unchanged` (keeps its configuration) | none |
 
-*The gap window is bounded by trusted state on both sides*: the cap is the applied watermark, the upper
-bound is this node's first own version. A previous leader cannot have issued beyond it (it advanced one
-version per commit from `W`; the promotion jumped 2^20). A claim above the window is unknown, not a hold.
+Why a lineage absent from the record is evidence (M1): the previous leader restarted (new lineage
+`L_A2`), issued versions, and died before its standby synced again. The standby never saw `L_A2`; only
+the tag proves a real control plane issued it. The same rule covers a second failover, where the
+unreplicated tail belongs to a lineage two promotions back.
 
-*A recorded report decides first* (the round 3 rule, where it still applies): a node recorded as gap
-evidence stays kept, whatever it reports next, until a release covers it, an adoption explains it, it is
-no longer enrolled, or it states `known_version: 0`.
+*Who may raise a hold (M3).* Gap evidence is accepted only from a node that **this leadership has never
+served a version at or above its first own version** (a node already on our lineage cannot honestly
+regress into a gap), and at most **once per node for the life of the armed gate**: the bar (node IDs
+whose report was refuted, released or adopted) is persisted in the gate and travels in the bundle, so a
+restart or a failover does not reset it. The served set is kept in memory and persisted in batches (at
+most once a minute); what a crash loses can cost one extra hold from a node that holds a genuine tag.
 
-*What is stored.* Gap evidence: one entry per enrolled node (capped, as today), persisted on first
-record; later changes for the same node are kept in memory and persisted at most once a minute. Unknown
-nodes: **nothing is persisted and nothing is kept per version** — an in-memory table of at most one entry
-per enrolled node ID (latest class, lineage, version), with an overflow counter, for the status page.
-Alerts: one per change of the aggregate state (first hold; the count of unknown nodes leaving or
-returning to zero; the count of nodes that cannot state a lineage), at most one per ten minutes, each
-with counts — never one per node or per report.
+*A recorded report decides first*: a node recorded as gap evidence stays kept until a release covers
+it, an adoption explains it, it is no longer enrolled, or it states `known_version: 0`.
+
+*What is stored.* Gap evidence: one entry per enrolled node, at most 256, persisted on first record;
+later changes for the same node are kept in memory and persisted at most once a minute. **When the cap
+overflows (L4)** an aggregate counter is kept instead of entries; nodes beyond it are still classified
+on every request (they still get `unchanged`), and a release covers "every node whose report is gap
+evidence", not only the listed ones. Unknown nodes: nothing persisted, nothing per version — an in-memory
+table of at most one entry per enrolled node ID with an overflow counter.
+
+*Alerts (L2).* One page on entering each aggregate condition (held; unknown nodes present; nodes that
+cannot state a lineage present; a tag that verifies but contradicts trusted state — possible key
+compromise), each with counts; a recovery notice only after the condition has been clear for ten
+minutes; no re-page while it flaps; never one per node or per report.
 
 **Fast path.** `unchanged` is answered, before any other work, when the request's version is **at or
-above the committed snapshot's version** (the committed version, not the counter). This is deliberately
-*not* "version and lineage equal" as the direction had it: a data plane accepts only a higher version,
-so a node at or above the committed version cannot apply what it would be sent, and serving it a full
-snapshot on every poll is exactly the repeated download invariant 5 forbids. Lineage decides the class
-(a node at `v ≥ committed` on another lineage is counted unknown), not the bytes on the wire. An unknown
-node below the committed version is answered `unchanged` as well. Healthy polling stays one tiny reply.
+above the committed snapshot's version** — the committed version, never the counter. A data plane
+accepts only a higher version, so serving such a node a snapshot would be a repeated download. Lineage
+and tag decide the class, not the bytes on the wire.
 
-**Delta path.** A delta is offered only when the request's `(lineage, version)` equals the base the delta
-ring recorded — lineage included — on an armed and an unarmed gate alike for builds that state a
-lineage. A numeric match on the base across two lineages would apply a blocklist delta to the wrong
-base; that is the one place where "numeric match is not proof" is a correctness bug even with no gate.
+**Wire specifics (M7).**
 
-**Unarmed gate** (a standalone or never-promoted control plane): behaviour is unchanged, with two
-corrections that are not behaviour changes for a healthy fleet — the fast path compares with the
-committed version, and deltas bind on lineage when the data plane states one.
+- The `unchanged` reply stops echoing the caller's own version as its only content. It carries explicit
+  `committed_version`, `committed_lineage`, `committed_digest` and `committed_tag`.
+- *Label bootstrap.* A data plane with no stored lineage adopts the label from an `unchanged` reply only
+  if its own version **equals `committed_version` and its synced blocklist fingerprint equals the one in
+  the reply** (the reply carries it); the label and tag are then stored. Only an **unarmed** leader
+  offers a label; an armed one never labels a node it cannot classify.
+- Delta replies carry the **target** lineage, digest and tag, which the data plane stores on apply.
+- Delta ring entries record the **lineage and version of the previously committed snapshot** as their
+  base (today `c.base` is the counter), and a delta is offered only when the request's `(lineage,
+  version)` equals that base — on unarmed gates too, for builds that state a lineage.
+- On an armed gate `GetConfigDelta` answers unknown and gap-evidence nodes **`unchanged`**, never
+  "resync": a resync would send them to `GetConfig` on every poll.
 
-### Hold, reconciliation, release
+**Unarmed gate:** behaviour is unchanged, with the fast path on the committed version and lineage-bound
+delta bases.
 
-**Hold** (unchanged in effect): data planes on trusted versions keep being served; operator mutations,
-SIGHUP reload and IdP profile mutations are refused with the reason; the status carries the diff.
+### Hold, reconciliation, refutation, release
 
-**Reconciliation binds on lineage and ancestry.** A candidate is a preserved snapshot (this node's own
-file, or the previous leader's over `HAPeerSnapshot`), which now carries its activation's lineage ID and
-the ancestry record it was committed under. It is adopted iff:
+**Hold** (owner decision: kept, bounded). Data planes on trusted versions keep being served; operator
+mutations, SIGHUP reload and IdP profile mutations are refused with the reason; the status carries the
+diff. The bounds: only a valid tag on a version that is not ancestry can raise it; one hold per node per
+armed gate; a node this leadership has served cannot; it never touches distribution to healthy nodes or
+the counter.
 
-- its lineage is the one this node was promoted from, and its version lies in the gap window, at or
-  above every recorded gap report;
-- this node's ancestry record, up to the promotion point, is a **prefix** of the candidate's (same
-  lineages, same `first`, the candidate's cap at or beyond ours) — a snapshot from a history that merely
-  shares a number is refused;
-- the fingerprint veto, the older-term/epoch check, the "no own configuration committed since the
-  promotion" check and normal snapshot validation hold as today.
+**Reconciliation — adoption first.** A candidate is a preserved snapshot (this node's own file, or the
+previous leader's over `HAPeerSnapshot`). It carries the lineage, digest and tag **of its last commit**
+and **the ancestry record as it stood at demotion** (H1). It is adopted iff:
 
-The adopted content is committed as an ordinary new version of the current lineage, **stamped with the
-current leader's epoch** (Codex P2: the preserved epoch is evidence for the checks above, never what the
-commit carries, and the data plane's epoch ratchet is neither reset nor consulted with the old value).
-The lineage's cap is extended to the adopted version; nodes inside it become trusted.
+- its tag verifies, and its lineage is the promoted-from lineage with its version in the gap window, or
+  a lineage absent from our record whose own record shows it descends from ours (next point);
+- **ancestry prefix (M6):** from our promotion-source segment onward, our record at the promotion point
+  is a prefix of the candidate's — same lineage and `first`, and the candidate's cap on that segment is
+  **at or above** ours (below ours means we hold commits it never saw: two descendants, a conflict);
+- older term and epoch, normal snapshot validation, and no configuration of our own committed since the
+  promotion, as today.
 
-**Refutation.** A reachable previous leader's ancestry record is trusted state too. If it shows that the
-lineage never issued the reported version (its `last` is below it), the report is refuted: the entry is
-dropped, the node becomes unknown, and a hold with no other evidence is released automatically, audited.
-A node whose report was refuted or released cannot hold publication again during this activation.
+*One dissenting report does not block adoption (M2).* Reports are checked individually against the
+candidate. A node whose valid tag is at or below the candidate's version on its lineage is explained and
+becomes trusted. A node whose report is *not* explained — a version above the candidate's, or a digest
+that differs at the candidate's own version — **stays kept, alone**; the adoption proceeds for everyone
+else. The blocklist-fingerprint check is no longer a veto on the adoption, only on that node. A
+remaining *valid* report keeps the hold (it is genuine unreplicated state beyond what was adopted); an
+unverifiable one never did hold.
 
-**Operator release** resolves exactly the recorded reports (unchanged) and publishes with an ordinary
-commit. It no longer needs to "publish above" anything: every gap report is below this node's first own
-version by construction. A release can also cover listed unknown nodes by ID (accepting that they will
-be handed this node's configuration if their version is below it); a node above the committed version
-cannot be served by any control-plane action and needs re-enrolment or a wipe.
+*Crash ordering (M5).* Journal phase `reconciling` → apply the candidate to the stores durably → write
+**one** ancestry record that carries both the extended cap of the adopted lineage and the new `last` of
+our own segment → make the commit visible → clear the phase. A crash before the record leaves the phase
+and repeats the apply (idempotent); a crash after it leaves a `last` that was never distributed.
 
-### Invariants → mechanism → test
+*Epoch (Codex P2).* The adopted content is committed as an ordinary new version of the current lineage
+**under the current leader's epoch**. The preserved epoch is evidence for the checks above; the data
+plane's epoch ratchet is neither reset nor shown the old value.
+
+**Refutation — only from the preserved record, only after adoption was tried (H1).** A previous leader
+that has resynchronised has *replaced* its live record, so its live `last` says nothing about what it
+issued while partitioned. A report is refuted only when the previous leader's **preserved** snapshot
+(its record at demotion) is in hand, no adoption applies, and that record shows the reported lineage
+ended below the reported version. With tags this can only mean a preserved file older than the node's
+last commits, so refutation is conservative: without a preserved record nothing is refuted and the hold
+waits for the operator. A refuted node becomes unknown and joins the bar.
+
+**Operator release** resolves the recorded reports — and, when the evidence cap overflowed, every node
+whose report is gap evidence (L4) — and publishes with an ordinary commit; every gap report is below our
+first own version by construction, so nothing is "published above" a reported number.
+
+**Bulk release of unknown nodes (H4, M8, owner decision 2).** `POST /api/cluster/ha/publish-release`
+with `{"unknown": "all"}` (or a list of node IDs) marks the named, currently unknown, enrolled nodes
+released: each is then served this node's configuration if its version is below the committed one.
+Admin only, audited with the node list and counts, refused while a hold could still be reconciled
+unless forced. A node at or above the committed version cannot be served by any control-plane action
+and needs re-enrolment or a wipe.
+
+### Upgrade order (H4, owner decision 2)
+
+A new-build standby that syncs from an old-build leader receives no ancestry and no key; promoted — even
+by a planned handoff — it starts with an empty record and every data plane is unknown. Therefore:
+
+1. **Data planes first.** Each must complete one poll against the still-unarmed leader, which labels it.
+2. **The leader, in place** (restart, not a failover). It generates the key if the cluster has none,
+   starts tagging, and labels the fleet on its next `unchanged` replies.
+3. **The standby last.** Its first sync brings the record and the key.
+
+A promotion that finds an empty record while data planes state lineages (or state none) **warns loudly
+and says why** — a page, the HA status line "promoted without an ancestry record: N data planes cannot
+be verified", and the audit log — and the bulk release is the documented way out. The operator guide
+and the CHANGELOG upgrade notes carry this order verbatim.
+
+**Cost, stated plainly.** On an armed gate a data plane that states no lineage is unknown: it keeps its
+configuration and receives nothing until it is released or the gate disarms. A failover in the middle
+of an out-of-order upgrade stops the whole fleet taking configuration (it is not rolled back, proxies
+keep serving) until an operator runs the bulk release.
+
+### `ha_config.json` writers (Codex P1, L3)
+
+Every writer goes through one mutex and one read-merge-write, guarded by a **transition generation**: a
+writer captures the generation when it snapshots its state and the write is dropped (and retried from
+fresh state) if a role transition happened in between, so a slow resume cannot overwrite what a later
+transition wrote. The sticky facts `standby_synced` and `publish_gate_armed` are **scoped to the HA
+token and term** they were recorded under: merged from disk only when both match, cleared only by the
+path that owns clearing them (entering standby), and never inherited by a fresh `EnableLeader`. The
+resume path persists its state before leadership is exposed.
+
+### Invariants → mechanism → test (re-checked after revision 2)
 
 | # | Mechanism | Proving test (planned) |
 |---|---|---|
-| 1 | No code path from `GetConfig`, `GetConfigDelta` or the heartbeat reaches the counter: `raiseVersionReserving`, `reserveVersionsLocked`, `foreign_ranges`, the budget and "publish above the reported version" are deleted; release and adoption use ordinary commits | `TestAllowlist_ReportsNeverMoveTheCounter` (adversarial table incl. `MaxInt64`, `MaxUint64` as raw JSON, negative, in-window, every lineage class; counter and floor file byte-identical) plus a source wall test: no function reachable from the report handlers calls a counter mutator |
-| 2 | Serve iff inside the ancestry record, which is written only by this node's commits, an applied `HASync` bundle and an adoption | `TestAllowlist_ServeRequiresAnAncestrySegment`; `TestAncestry_OnlyTrustedWriters` |
-| 3 | Counter operands: floor, wall clock, watermark, ancestry `last`, jump; `versionPlus`; `commitLocked` refuses at the top | `TestVersionAllocation_IgnoresFleetReports`; `TestCommit_RefusesInsteadOfWrapping` |
-| 4 | Unknown ⇒ `unchanged` to that node only; no hold, no persistence | `TestAllowlist_UnknownNodeKeepsItsConfigAndHealthyNodesAreServed` |
-| 5 | Hold only from a bounded window on a trusted lineage; refutation; one hold per node per activation; fast path on the committed version; per-node caps; aggregated alerts | `TestAllowlist_OneNodeCannotFreezeDownloadGrowOrPage` (10^5 hostile reports: counter, gate file size, page count, bytes served to healthy nodes) |
-| 6 | Class is decided on `(lineage, version)`; delta base binds on lineage; adoption requires an ancestry prefix | `TestAllowlist_SameNumberOtherLineageIsNotTrusted`; `TestDelta_BaseBindsOnLineage`; the provenance scenarios below |
+| 1 | No path from the three report doors reaches a counter mutator; reservation code deleted; release, bulk release and adoption use ordinary commits; a hold refuses mutations, it never moves a number | `TestAllowlist_ReportsNeverMoveTheCounter` (adversarial table; counter and ancestry file byte-identical) and a source wall test over the call graph of the report handlers |
+| 2 | Serve iff inside the ancestry record or released by an admin; the record is written only by own commits, an applied bundle and an adoption; arming and disarming read only trusted state plus verified tags | `TestAllowlist_ServeRequiresAnAncestrySegment`; `TestAncestry_OnlyTrustedWriters`; `TestResume_ArmsWhenAnotherNodeMayHaveLed` (H2) |
+| 3 | Counter operands: floor, wall clock, watermark, ancestry `last`, jump; `versionPlus`; `commitLocked` refuses at the top; a failed record write refuses the commit | `TestVersionAllocation_IgnoresFleetReports`; `TestCommit_RefusesInsteadOfWrapping`; `TestCommit_RefusedWhenTheRecordCannotBeWritten` (M4) |
+| 4 | Unknown ⇒ `unchanged` to that node only, on both doors; no hold, no persistence; a dissenting node never blocks an adoption | `TestAllowlist_UnknownNodeKeepsItsConfigAndHealthyNodesAreServed`; `TestAdoption_OneDissentingNodeIsKeptAlone` (M2) |
+| 5 | Holds only from a valid tag on a really issued, non-ancestral version; one per node per gate, persisted and replicated; served nodes cannot; fast path on the committed version; delta answers `unchanged`; caps with aggregate overflow; alert hysteresis | `TestAllowlist_OneNodeCannotFreezeDownloadGrowOrPage`; `TestHold_ForgedOrUnverifiableTagNeverHolds`; `TestHold_BarSurvivesRestartAndFailover` (M3) |
+| 6 | Class decided on `(lineage, version)` plus a MAC under a control-plane key; delta base binds on lineage; adoption needs a verified tag and an ancestry prefix; restart and restore start a new lineage; a resync trusts nothing until the apply is durable | `TestAllowlist_SameNumberOtherLineageIsNotTrusted`; `TestDelta_BaseBindsOnLineage`; `TestResync_CrashLeavesNothingTrusted` (H3); the provenance scenarios |
 
 ### Provenance argument
 
-- **Failover.** B applied bundles from A up to `W`; its record is A's record with A's open segment capped
-  at `W`, received over the authenticated channel together with the content at `W`. Every `(L_A, v ≤ W)`
-  is an ancestor of B's content. B's own segment starts at its first commit. Nothing else is trusted.
-- **Divergent histories.** A, partitioned, issues `(L_A, W+1…W+5)`. Those are in the gap window: nodes
-  holding them are kept and hold publication. When A returns it preserves `(L_A, W+5)` with its record,
-  then replaces its record with B's. B adopts iff B's record is a prefix of the preserved one — true for
-  A's real history, false for any snapshot that only shares numbers. If B has committed its own
-  configuration meanwhile there are two descendants and no automatic answer: the hold stays (operator).
-- **Restore from backup.** The restored node starts a new lineage; its record is the backup's. Nodes
-  that hold versions issued after the backup report a known lineage beyond its recorded `last`. On a
-  promoted (armed) node that is gap evidence when it falls in the window, otherwise unknown: either way
-  they are not rolled back silently. On an unarmed node behaviour is as today (a restore is an operator's
-  deliberate rollback); extending the gate to that case is out of scope and listed under Open.
-- **Restart.** New lineage, earlier segments kept: the stores on disk descend from everything committed
-  before the stop. A node whose record file is lost or unreadable trusts nothing but its new segment
-  (fail closed: every node that states a version is unknown until released).
-- **Second failover.** C's record is B's (which contains A's capped segment) capped at C's watermark,
-  plus C's own. Gap evidence against A's segment recorded by B travels in the bundle and still holds.
-  The window for a *new* hold is B's lineage only; `(L_A, v > cap)` reported for the first time to C is
-  unknown — C cannot bound it by trusted state.
+- **Failover.** B applied bundles from A up to `W`; its record is A's with A's open segment capped at
+  `W`, written only after that apply was durable. Every `(L_A, v ≤ W)` is an ancestor of B's content.
+- **Divergent histories.** A, partitioned, issues `(L_A, W+1…W+5)`, each with a tag under `K`. Nodes
+  holding them present valid tags in the gap window: kept, publication held. A returns, **preserves the
+  snapshot with its record and tag before its first resync mutation**, marks `resyncing`, applies B's
+  bundle, then takes B's record. B adopts iff B's record is a prefix of the preserved one (true for A's
+  real history, false for a snapshot that only shares numbers) and A's tip is at or above every valid
+  report; A's live record plays no part (H1). If B has committed configuration of its own, there are
+  two descendants and the hold stays for the operator.
+- **Previous leader restarted before dying.** Its tail is on `L_A2`, which B never replicated. Valid tags
+  on `L_A2` are gap evidence; its preserved snapshot, when it returns, carries a record that extends
+  B's prefix through `L_A` and `L_A2`, and is adopted.
+- **A returns after B led and died (H2).** A's resume sees the epoch gap (or asserted authority with a
+  synced standby) and arms as a promotion from its own last lineage. Nodes B served present valid tags
+  on `L_B`, absent from A's record: kept, held. B's preserved snapshot is adopted iff A's last version
+  is B's watermark (prefix); otherwise both sides committed and the operator decides.
+- **Restore from backup.** New lineage; the record is the backup's. On an armed node, nodes holding
+  versions issued after the backup present valid tags beyond the recorded `last` (in the window, or on a
+  later lineage): evidence, not rolled back. On an unarmed node behaviour is as today — tracked
+  follow-up, below.
+- **Restart.** New lineage, earlier segments kept: the stores descend from everything committed before
+  the stop. A lost or unreadable record trusts only the new segment.
+- **Crash during a resync (H3).** The record says `resyncing`: nothing is trusted, whatever mixture the
+  stores hold. A promotion from that state serves nobody who states a version until released.
+- **Second failover.** C's record is B's capped at C's watermark plus C's own; recorded evidence, the
+  bar and the pinned segments travel in the bundle. New evidence against an older lineage is accepted
+  on its tag, not on a window.
+
+**Residual (L5).** A hypervisor revert of a control-plane VM (disk *and* memory) resumes the same
+activation with the same lineage ID and an older counter: it can re-issue `(lineage, version)` with
+other content, and nothing inside the process can see that. The digest in the tag makes the collision
+detectable after the fact (a node presenting a valid tag whose digest differs from ours at the
+committed `(lineage, version)` raises the "tag contradicts trusted state" alert), not preventable.
+Reverting a control plane's memory image is unsupported and documented as such.
 
 ### Wire and persistence
 
 | Change | Compatibility |
 |---|---|
-| `ConfigSnapshot.lineage` | additive; older data planes ignore it |
-| `known_lineage` on `GetConfig` / `GetConfigDelta`, `config_lineage` on the heartbeat | additive; an older control plane ignores them |
-| data plane persists the lineage beside its last applied version | absent after an upgrade until the node next applies a snapshot |
-| `unchanged` replies from an **unarmed** leader carry the committed lineage; a data plane whose version equals the reply's adopts the label | lets an upgraded node learn its lineage without a download; this is the trust the unarmed path already extends |
-| `HAStateBundle.ancestry`; preserved snapshot gains `lineage` and `ancestry` | additive; a bundle without it leaves the standby with no record (fail closed on promotion); a preserved snapshot without it is never adopted |
-| `ha_ancestry.json` (merged with the version floor write) | new file; missing ⇒ nothing but the new segment is trusted |
-| `ha_publish_gate.json` loses `foreign`, `foreign_ranges`, `foreign_raised`, `implausible`, synthetic gaps | old fields are ignored on load; an armed gate from this branch's earlier builds loads as held (never released by an upgrade) |
-
-**Cost, stated plainly.** On an armed gate a data plane that states no lineage — an older build, or an
-upgraded node that has not applied or been labelled since — is unknown: it keeps its configuration and
-receives nothing until an operator releases it or the gate is disarmed. If a failover happens while the
-fleet is on older builds, the *whole fleet* stops taking configuration (it is not rolled back, and
-proxies keep serving). The operator guide must say: upgrade data planes first and let each complete one
-poll before a control plane that can be promoted is upgraded; the status shows "N data planes on builds
-that cannot prove lineage", and one aggregated alert says so.
+| `ConfigSnapshot.lineage`, `.digest`, `.provenance_tag` | additive; older data planes ignore them |
+| `known_lineage`, `known_digest`, `known_tag` on `GetConfig` / `GetConfigDelta`; `config_lineage`, `config_digest`, `config_tag` on the heartbeat | additive; an older control plane ignores them |
+| `unchanged` reply: `committed_version`, `committed_lineage`, `committed_digest`, `committed_tag`, `synced_fp` | additive; the existing `version` field keeps its meaning for older data planes |
+| delta reply: target lineage, digest, tag; ring entries: base lineage and version | in-memory ring; additive on the wire |
+| data plane stores lineage, digest and tag beside its last applied version | absent after an upgrade until the node is labelled or applies a snapshot |
+| `HAStateBundle.ancestry`, `.provenance_keys_encrypted`; gate gains the bar and the window | additive; a bundle without ancestry leaves the standby with an empty record |
+| preserved snapshot gains lineage, digest, tag and the ancestry record at demotion | one without them is never adopted and never refutes |
+| `ha_ancestry.json` replaces `ha_applied_version.json` and the version-floor file | read once for migration: the old watermark is **not** trusted as a cap (no lineage behind it); the floor is |
+| provenance keyring, stored like the CA key | generated on first activation of a build that has none |
+| `ha_publish_gate.json` loses `foreign`, `foreign_ranges`, `foreign_raised`, `implausible`, synthetic gaps | old fields ignored; an armed gate from this branch's earlier builds loads as held |
+| `ha_config.json` sticky facts gain token/term scope | an unscoped fact from an earlier build is honoured once and rewritten with its scope |
 
 ### Removed
 
 `ForeignRanges`, `ForeignRaised`, `maxForeignReservationSpan`, `Implausible`, `reserveVersionsLocked`,
 `reserveForForeignLocked`, `raiseVersionReserving`, `mergeRanges`, `raiseFloorForReservationsLocked`,
 `ensureReservedVersionFloor`, the other-lineage ("Foreign") evidence list and its paging, synthetic
-gaps, evidence versions in the promotion floor, "publish above every reported version" in release and
-adoption, and gap decisions by bare version number.
+gaps, evidence versions in the promotion floor, "publish above every reported version", gap decisions
+by bare version number, the blocklist fingerprint as an adoption veto, refutation from a live record,
+and the separate non-fatal watermark file.
 
 ### Kept
 
 The gate armed and durable before the role is visible; fail-closed persistence; evidence only from an
 authenticated enrolled node (TLS-first; a heartbeat counts only for the sender's own node); the write
-hold including IdP mutations; the live-leader refusal marker; `standbySyncedMu`; the consistent `HASync`
-capture; `versionPlus`; lineage-bound adoption (now on the ID and the ancestry prefix); the
-recorded-report rule for gap evidence; part C in full.
-
-### Also fixed with the redesign
-
-- **Codex P1 — `standby_synced` overwritten by resume.** Every writer of `ha_config.json` goes through
-  one mutex and one read-merge-write: the sticky facts (`standby_synced`, `publish_gate_armed`) are
-  merged from disk and can be cleared only by the path that owns clearing them (entering standby). The
-  resume path persists its state before leadership is exposed.
-- **Codex P2 — adoption under the current epoch** (above).
-- **Overflow.** `commitLocked` refuses at the top of the range; with reports out of the arithmetic the
-  only movers are commits, the seed and promotion jumps.
+hold including IdP mutations; the live-leader refusal marker; `standbySyncedMu`; the consistent
+`HASync` capture (now configuration, gate, ancestry and keys); `versionPlus`; lineage-bound adoption;
+the recorded-report rule; part C in full.
 
 ### Test plan (owner's acceptance criteria)
 
 Each test gets a negative control that disables the one mechanism it proves.
 
-1. *Adversarial reports*: `MaxInt64`, `MaxUint64` and beyond as raw JSON numbers, negatives, non-numbers,
-   every lineage shape (empty, malformed, oversized, another node's, the current one) on all three doors
-   — no counter movement, no gate write for unknown classes, the right class, no panic.
-2. *Repeated malicious reports*: 10^5 from one node, rotating versions and lineages, concurrent with
-   healthy polling — counter, floor file and ancestry file unchanged; gate file size bounded; at most
-   the aggregate alerts; every healthy node's replies stay `unchanged` or the one new version.
-3. *No unnecessary full downloads*: after any report sequence, a healthy node at the committed version
-   gets `unchanged` (byte-counted); an unknown node never receives a snapshot; after a promotion each
-   trusted node downloads exactly once.
-4. *Cross-lineage collisions*: two lineages with the same numeric version (forced by clock and seed) —
-   `GetConfig` class, delta base, adoption prefix check, and the unarmed delta path.
-5. *Unknown nodes later crossed by ordinary commits*: commit past an unknown node's version on an armed
-   gate — still `unchanged`, still unknown; the same node after a wipe (`known_version: 0`) is served.
-6. *Ancestry persistence, compaction, restart, promotion*: crash at every step of the write (before and
-   after the commit); unreadable and missing file; 65 activations (compaction turns trusted into
-   unknown only — property test over random segment lists); a standby's record after a failed apply; a
-   promotion inheriting the record; a resync replacing an ex-leader's record.
-7. *Concurrency*: polling, commits, adoption, release, promotion and demotion under `-race` with shuffled
-   interleavings; the `HASync` triple (configuration, gate, ancestry) is consistent under a concurrent
-   adoption; no bundle before the sync record is durable; resume cannot clear `standby_synced`.
-8. *Recovery from a hold*: gap evidence → previous leader returns → adoption → the held nodes are served
-   the adopted content at a new version (legacy and lease mode, including A(E1)→B(E2)→A(E3)); refutation
-   releases a hold raised by a false report; operator release when the previous leader is gone.
-9. *Provenance scenarios* end to end: failover, divergent histories with and without commits on both
-   sides, restore from backup on a promoted node, restart, second failover.
-10. *Compatibility*: older data plane on an unarmed gate (unchanged), on an armed gate (unknown, listed,
-    one aggregate alert); upgraded node learning its lineage from an unarmed `unchanged` reply; older
-    standby or ex-leader without ancestry (not adopted, fail closed).
+1. *Adversarial reports*: `MaxInt64`, `MaxUint64` and beyond as raw JSON, negatives, non-numbers; every
+   lineage, digest and tag shape (empty, malformed, oversized, truncated, wrong key ID, a valid tag
+   replayed with another version or digest) on all three doors — no counter movement, no gate write for
+   unknown classes, the right class, no panic.
+2. *Repeated malicious reports*: 10^5 from one node, rotating versions, lineages and tags (including
+   one genuine replayed tag), concurrent with healthy polling — counter and ancestry file unchanged;
+   gate file size bounded; at most one hold, then barred, across a restart and a failover; alerts
+   bounded by the hysteresis; healthy replies unaffected.
+3. *No unnecessary full downloads*: byte-counted — a healthy node at the committed version gets
+   `unchanged`; an unknown or gap node never receives a snapshot on `GetConfig` and never "resync" on
+   `GetConfigDelta`; after a promotion each trusted node downloads exactly once.
+4. *Cross-lineage collisions*: two lineages with the same numeric version — class, delta base (armed and
+   unarmed), adoption prefix, label bootstrap refused when the fingerprint differs.
+5. *Unknown nodes later crossed by ordinary commits*: still `unchanged`, still unknown; served after a
+   wipe (`known_version: 0`) or a bulk release.
+6. *Ancestry record*: a crash at every step of an ordinary commit, a resync (H3), an adoption (M5) and
+   an arming; an unreadable or missing file; a failed write refuses the commit and the leadership (M4);
+   65 activations with pinned segments (property test: compaction only shrinks the trusted set); a
+   promotion inheriting the record; migration from the old files.
+7. *Arming and disarming*: each H2 trigger arms on resume; a plain restart keeps its state; automatic
+   disarm only after every enrolled node is verified or released; a silent node blocks it.
+8. *Concurrency* under `-race` with shuffled interleavings: polling, commits, adoption, release,
+   promotion, demotion and resume; the `HASync` capture is consistent; no bundle before the sync record
+   is durable; resume cannot clear or inherit a sticky fact (Codex P1, L3).
+9. *Recovery from a hold*: adoption once the previous leader returns (legacy and lease, including
+   A(E1)→B(E2)→A(E3) committed under E3); a dissenting node kept alone (M2); refutation only from a
+   preserved record and only after adoption was tried (H1, with the reviewer's W+3 scenario as the
+   negative case); operator release; evidence-cap overflow (L4).
+10. *Provenance scenarios* end to end: every bullet of the provenance argument.
+11. *Keys*: generation, sealed replication, rotation with four keys, a dropped key, a cluster without a
+    key, `--cluster-insecure`.
+12. *Compatibility and upgrade order*: older data plane on an unarmed gate (unchanged) and on an armed
+    gate (unknown, one aggregate line and alert); the three-step order end to end; an out-of-order
+    promotion warns and is recovered by the bulk release.
 
-### Points for the owner
+### Tracked follow-ups (out of scope here)
 
-1. **Invariant 5 against the hold.** Gap evidence is still a data plane's word, and it still refuses
-   operator changes. A compromised enrolled node that knows the previous lineage ID (every node it served
-   does) can raise one hold. This design bounds it — trusted window, refutation by the previous leader,
-   one hold per node per activation, never any effect on distribution to healthy nodes — but does not
-   remove it: with the previous leader gone, that one hold needs one operator release. Removing it
-   entirely means no report ever holds, and an operator can then commit on top of a real unreplicated
-   tail, which turns a recoverable state into a conflict (against decision D). Which reading of
-   "fleet-wide configuration freeze" applies needs the owner's ruling.
-2. **Older builds on an armed gate.** As directed they are unknown, and the cost is a fleet that takes no
-   configuration after a failover during an upgrade. The alternative — classify a report without a
-   lineage by number against the trusted segments only — serves them, at the price invariant 6 names.
-3. **Restore on an unarmed leader** stays a silent rollback, as today.
+- **Restore from backup on an unarmed leader** stays a silent rollback, as today. Extending the
+  allowlist to a never-promoted control plane is a separate decision.
+- A data-plane "serve my last-good snapshot" RPC (*adopt from node X*) remains rejected: adopting
+  configuration from a data plane crosses the trust boundary the invariants draw.
+
+### Points for the reviewer
+
+1. **The gap window is now a consistency check, not the gate.** With provenance tags a hold needs a
+   valid tag, which already proves the version was issued; the window `(cap, cap + 2^20]` (L1) can then
+   only reject a tagged version that trusted state says cannot exist. I kept it, persisted at arming, as
+   exactly that check (and as the alert for a possible key compromise), and did not make it a
+   precondition for lineages absent from the record, which have no cap.
+2. **Automatic disarm (M8) requires every enrolled node to report.** One permanently offline, still
+   enrolled node keeps the gate armed until it is unenrolled or bulk-released. I think that is the right
+   default; a time-based disarm would hand that node a numeric rollback when it returns.
+3. **M4 changes behaviour outside HA:** an ordinary configuration save now fails when the version record
+   cannot be written, where today it logs and continues.
 
 ## Open (needs new evidence, not guessed)
 
-- A data-plane whole-snapshot fingerprint and the epoch each version was committed under would let the
-  gate verify adoption end to end instead of by version plus blocklist fingerprint.
-- A data-plane "serve my last-good snapshot" RPC would make *adopt from node X* possible.
+- Superseded by the allowlist design above: the whole-snapshot digest is now part of the provenance tag,
+  and *adopt from node X* is rejected, not open. See "Tracked follow-ups" in part D.
 
 ## Implementation record (2026-11-28)
 
