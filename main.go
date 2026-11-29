@@ -1428,13 +1428,6 @@ func installSignalHandlers(s *startupState) (quit, sighup chan os.Signal) {
 			logger.Println("SIGHUP received but no -config path set; ignoring")
 			return
 		}
-		// ADR-0064: a reload changes distributed configuration, so it obeys
-		// the same hold as an admin write (a node that cannot show it leads,
-		// or a leader that is not publish-authorized).
-		if reason, held := haWriteHold(); held {
-			logger.Printf("SIGHUP received — config reload REFUSED: %q; send SIGHUP again once the hold is cleared", sanitizeLog(reason))
-			return
-		}
 		logger.Printf("SIGHUP received — reloading config from %s", *s.configPath)
 		reloaded, err := loadFileConfig(*s.configPath)
 		if err != nil {
@@ -1443,7 +1436,7 @@ func installSignalHandlers(s *startupState) (quit, sighup chan os.Signal) {
 		}
 		reloaded.logDeprecatedRateLimitKey()
 		applyHotReload(reloaded)
-		logger.Println("Config reloaded successfully")
+		logger.Println("Config reload finished")
 	})
 	go reloader.run(appLifecycleCtx)
 	return quit, sighup
@@ -1915,6 +1908,27 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 // FileConfig. It only touches settings that can be changed without restarting
 // listeners (blocklist, policy, rewrite rules, rate limit, default action, etc.).
 func applyHotReload(fc *FileConfig) {
+	// ADR-0064: the DISTRIBUTED part of a reload obeys the same hold as an
+	// admin write (a node that cannot show it leads, a leader role without the
+	// lease, a standby). The node-local part — this node's own upstream proxy
+	// pool — is an independent service and still applies.
+	if reason, held := haWriteHold(); held {
+		logger.Printf("Reload: distributed configuration (blocklist, policy, default action, rate limit, IP filter, "+
+			"rewrite rules) NOT reloaded: %q; node-local settings are applied. Send SIGHUP again once the hold is cleared",
+			sanitizeLog(reason))
+		applyHotReloadNodeLocal(fc)
+		return
+	}
+	policyReloaded := applyHotReloadDistributed(fc)
+	applyHotReloadNodeLocal(fc)
+	// Last: a reloaded policy file is a change to the running rulebase and
+	// reaches the fleet now, with everything else this reload applied.
+	publishAfterPolicyFileReload(fc.Proxy.PolicyFile, policyReloaded)
+}
+
+// applyHotReloadDistributed applies the settings a leader distributes, and
+// reports whether the policy file was reloaded.
+func applyHotReloadDistributed(fc *FileConfig) (policyReloaded bool) {
 	// Blocklist
 	if fc.Proxy.Blocklist != "" {
 		if err := bl.Load(fc.Proxy.Blocklist); err != nil {
@@ -1925,7 +1939,7 @@ func applyHotReload(fc *FileConfig) {
 	}
 
 	// Policy rules
-	policyReloaded := hotReloadPolicyFile(fc.Proxy.PolicyFile)
+	policyReloaded = hotReloadPolicyFile(fc.Proxy.PolicyFile)
 
 	// Default action. Skipped when the policy file was refused: see
 	// hotReloadPolicyFile (POL-005).
@@ -1964,7 +1978,12 @@ func applyHotReload(fc *FileConfig) {
 		publishRewriteRules(fc.Rewrite)
 		logger.Printf("Reload: rewrite %d rules", len(fc.Rewrite))
 	}
+	return policyReloaded
+}
 
+// applyHotReloadNodeLocal applies the settings that belong to this node alone
+// and are never distributed.
+func applyHotReloadNodeLocal(fc *FileConfig) {
 	// Upstream proxy pool. Gated on a non-empty YAML list so a reload with no
 	// upstream section does not wipe GUI-configured proxies; resolution is
 	// shared with the startup slice (resolveUpstreamPoolStartupConfig).
@@ -1979,8 +1998,4 @@ func applyHotReload(fc *FileConfig) {
 		applyUpstreamProxy()
 		logger.Printf("Reload: upstream %s", formatUpstreamSummary(ucfg.Proxies))
 	}
-
-	// Last: a reloaded policy file is a change to the running rulebase and
-	// reaches the fleet now, with everything else this reload applied.
-	publishAfterPolicyFileReload(fc.Proxy.PolicyFile, policyReloaded)
 }

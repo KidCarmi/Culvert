@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -63,25 +62,6 @@ func TestReview_StaleStandbyPollIsNotEvidence(t *testing.T) {
 	legacyAuthority.mu.Unlock()
 	if !spent {
 		t.Error("the evidence must be reset when the resume attempt ends")
-	}
-}
-
-// LOW — a SIGHUP reload changes distributed configuration and obeys the same
-// hold as an admin write. The reload callback is an inline closure, so this
-// pins the wiring at the source.
-func TestReview_SighupReloadConsultsTheWriteHold(t *testing.T) {
-	src, err := os.ReadFile(filepath.Join(pkgSourceDir(), "main.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := string(src)
-	at := strings.Index(body, "newSighupReloader(sighup, func() {")
-	if at < 0 {
-		t.Fatal("the SIGHUP reload callback moved: update this wall")
-	}
-	end := strings.Index(body[at:], "applyHotReload(")
-	if end < 0 || !strings.Contains(body[at:at+end], "haWriteHold()") {
-		t.Fatal("the SIGHUP reload applies configuration without consulting haWriteHold")
 	}
 }
 

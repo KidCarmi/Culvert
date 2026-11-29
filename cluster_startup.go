@@ -343,10 +343,20 @@ func resumeLeadershipAttempt() (decided bool) {
 	switch legacyRestartAuthority(haCfg) {
 	case legacyJoined:
 		globalHA.clearIntentUnknown()
+		resetLegacyAuthorityEvidence() // decided: an assertion that met a leading peer is spent too
 		return true
 	case legacyUndecided, legacyNotStandby:
 		globalHA.markIntentLegacy()
 		return false
+	case legacyAsserted:
+		// The assertion's new scope is persisted FIRST: the resume re-reads
+		// the file to confirm what it leads under, and an assertion that was
+		// made stays made if this attempt is interrupted.
+		haCfg = startAssertedScope(haCfg)
+		if err := saveHAConfig(haCfg); err != nil {
+			haIntentStillUnknown(fmt.Errorf("the asserted leadership could not be recorded: %w", err))
+			return false
+		}
 	}
 	if !haBootResumeAsLeader(haCfg) {
 		// Lost to shutdown or a live HA transition (decided), or the

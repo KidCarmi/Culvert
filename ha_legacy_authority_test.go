@@ -327,7 +327,7 @@ func TestLegacyRestart_SlowResumeNeverCostsTheStandbyAFailedRound(t *testing.T) 
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("the poll waited %s for the resume", elapsed)
 	}
-	if !isCPStartingStatus(err) || haLeaderAnswerOf(err) != haAnsweredStarting {
+	if !isCPStartingStatus(err) || !isCPLeaderProvingStatus(err) || haLeaderAnswerOf(err) != haAnsweredReply {
 		t.Fatalf("while the resume runs the poll must be answered with the starting status (an answered round); got %v", err)
 	}
 	if globalHA.IsLeader() {
@@ -352,7 +352,7 @@ func TestLegacyRestart_OperatorAssertsLeadership(t *testing.T) {
 	if w, _ := resp["warning"].(string); !strings.Contains(w, "two leaders") {
 		t.Errorf("the response must state the risk; got %q", w)
 	}
-	if d := promoteAuditDetail(t, 5); !strings.Contains(d, "operator asserted leadership") {
+	if d := promoteAuditDetail(t, 6); !strings.Contains(d, "operator asserted leadership") { // the assertion's new term
 		t.Errorf("audit detail = %q", d)
 	}
 }

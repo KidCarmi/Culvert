@@ -5901,6 +5901,8 @@ document.addEventListener('click', e => {
     case 'loadGovernance':    loadGovernance(); break;
     case 'enableControlPlane': enableControlPlane(); break;
     case 'enableHA':          enableHA(); break;
+    case 'promoteHA':         promoteHA(); break;
+    case 'assertHALeadership': assertHALeadership(); break;
     case 'copyHADeployCmd':   copyHADeployCmd(); break;
     case 'loadClusterCA':     loadClusterCA(); break;
     case 'loadClusterConvergence': loadClusterConvergence(true); break;
@@ -19568,6 +19570,34 @@ async function promoteHA() {
   }
 }
 
+// assertHALeadership - ADR-0064 part C: the recovery action of a revalidating
+// node. Same endpoint and the same Tier-3 ceremony as a manual promotion. The
+// server asks the standby once more first: if it answers as leader the request
+// is refused with 409 naming it, and this node joins it instead.
+async function assertHALeadership() {
+  const ok = await confirmDanger({
+    title: 'Assert leadership on this Control Plane',
+    msg: 'Only do this if the standby is permanently gone. This node could not establish that it still leads after its restart. The standby is asked once more: if it answers as leader, the request is refused and this node joins it.',
+    impact: 'If the standby promoted and is merely unreachable from here, the cluster ends up with TWO leaders and diverging state (split-brain). This node then leads a new term and forgets the standby.',
+    rollback: 'If the standby returns as a leader, demote one of the two and let it resync from the other.',
+    confirmWord: 'ASSERT',
+    okLabel: 'Assert leadership',
+  });
+  if (!ok) return;
+  const btn = document.getElementById('ha-assert-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Asserting…'; }
+  try {
+    const r = await api('/api/cluster/ha/promote', { method: 'POST' });
+    if (!r) return;
+    toast('This Control Plane leads again', 'success');
+    await loadCluster();
+    haShowPromoteWarning(r.warning, 'Leadership asserted without evidence.');
+  } catch(e) {
+    toast('Assertion refused: ' + e.message, 'error');
+    loadCluster();
+  }
+}
+
 // haRenderAuthority - ADR-0064 part C: this node cannot show it leads (a
 // restarted leader without a fencing lease). Configuration changes are refused
 // meanwhile; say why and what to do. Server text is escaped (CWE-79).
@@ -19576,7 +19606,9 @@ function haRenderAuthority(r) {
   let html = '';
   if (r.authority === 'revalidating') {
     html = '<div style="flex:1;min-width:0"><strong>Leadership not established after restart.</strong> '
-      + escHtml(String(r.authority_reason || '')) + '<br>' + escHtml(String(r.authority_action || '')) + '</div>';
+      + escHtml(String(r.authority_reason || '')) + '<br>' + escHtml(String(r.authority_action || ''))
+      + '<div style="margin-top:10px"><button class="btn warn" id="ha-assert-btn" data-click="assertHALeadership">'
+      + 'Assert leadership (the standby is permanently gone)</button></div></div>';
   }
   box.innerHTML = html;
   box.style.display = html ? '' : 'none';
@@ -19585,12 +19617,12 @@ function haRenderAuthority(r) {
 // haShowPromoteWarning - the promotion succeeded on a standby that had not
 // synced the old leader's configuration. Shown until dismissed; the same text
 // is in the audit entry. Server text is escaped (CWE-79).
-function haShowPromoteWarning(warning) {
+function haShowPromoteWarning(warning, title) {
   const box = document.getElementById('ha-promote-warning');
   if (!warning) { box.style.display = 'none'; box.innerHTML = ''; return; }
-  box.innerHTML = '<div style="flex:1;min-width:0"><strong>Promoted on unsynchronized state.</strong> '
+  box.innerHTML = '<div style="flex:1;min-width:0"><strong>' + escHtml(title || 'Promoted on unsynchronized state.') + '</strong> '
     + escHtml(String(warning))
-    + ' Review the policy, blocklist and default action on this node before data planes rely on it.</div>'
+    + (title ? '' : ' Review the policy, blocklist and default action on this node before data planes rely on it.') + '</div>'
     + '<button class="btn ghost sm" data-click="haDismissPromoteWarning">Dismiss</button>';
   box.style.display = '';
 }
@@ -19605,6 +19637,15 @@ async function loadHA(isCP) {
     haRenderAuthority(r);
     const disabledSec = document.getElementById('ha-disabled-section');
     const enabledSec = document.getElementById('ha-enabled-section');
+    if (r.authority === 'revalidating') {
+      // A revalidating node holds no HA role, so "enabled" is false - but HA
+      // IS configured. Offering the fresh-enable form here would mint a new
+      // HA token and orphan the standby; the recovery action is the assert
+      // button in the authority banner.
+      disabledSec.style.display = 'none';
+      enabledSec.style.display = 'none';
+      return;
+    }
     if (r.enabled) {
       disabledSec.style.display = 'none';
       enabledSec.style.display = '';

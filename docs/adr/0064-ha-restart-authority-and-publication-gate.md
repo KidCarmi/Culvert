@@ -35,7 +35,7 @@ the lease denied, with no standby to join, keeps the leader role read-only (ADR-
 `haDistributionRefused`) refuses the other half — serving the snapshot it still holds. `GetConfig`,
 `GetConfigDelta` and `HASync` answer `Unavailable` marked `CULVERT_PUBLISH_NOT_AUTHORIZED`; data planes
 keep their last applied configuration, as on any failed poll; admin changes to distributed
-configuration and a SIGHUP reload are refused by the same predicate. A standby classifies the answer as
+configuration (and the distributed part of a SIGHUP reload) are refused by the same predicate. A standby classifies the answer as
 a live leader holding, bounded by the starting grace so that a node which only ever refuses cannot
 block a legacy failover for ever. The lease stays the authority: once the node holds it, it serves
 again. The publication safety gate (part D) is to answer through the same predicate later.
@@ -61,20 +61,36 @@ standby, a dead peer or a partition and proves nothing. The evidence that exists
 3. **The peer leads.** The restarted node probes the configured peer with `HASync`. An answer as leader
    of **any** term means the peer promoted (its term may have been reseeded, so a lower term proves
    nothing either way). → the node joins it as standby automatically, with no operator act.
-4. **An operator asserts it.** `POST /api/cluster/ha/promote` on a revalidating node resumes
-   leadership, audited, with a warning in the response and the audit entry: nothing can show that the
-   standby did not promote.
+4. **An operator asserts it.** `POST /api/cluster/ha/promote` on a revalidating node (the legacy HA
+   panel offers it in the authority banner, behind the same confirmation as a manual promotion).
+   - *The peer is still asked first.* An assertion says "the standby is gone"; a peer that answers as
+     leader is the proof that it is not. Rule 3 therefore runs before the assertion is applied: if the
+     peer answers as leader of any term, the node joins it as standby and the request is refused with
+     409 naming the peer and its term (audited). Joining rather than only refusing: it is what that
+     evidence does without an operator, and a node left gated beside a peer it knows is leading serves
+     nobody. The assertion applies only when the peer does not answer as leader.
+   - *It starts a new leadership scope.* `standby_addr` and `standby_synced` are cleared and the term is
+     bumped, and that config is persisted before the resume. Without this the resume restored both
+     records under the same token and term, rule 1 never applied again, and a permanently gone standby
+     meant an operator on every restart — the exception had become the routine. Now the next restart
+     resumes by rule 1, until a standby syncs again and is recorded in the new scope.
+   - It is audited with what it did and a warning in the response and the audit entry: nothing can
+     show that an unreachable standby did not promote.
 5. **None of these.** → authority NOT established. The node stays in the HA-gated state `ha_intent.go`
    defines: no HA role, leader-gated RPCs refused, CA issuance refused, `/healthz` 503, HA status
    `authority: revalidating` with a reason and an action. The attempt is retried with the existing
    capped backoff and paged once per episode (`ha_resume_unfenced`).
 
 **The poll is answered at once; the resume runs in the background.** The poll that establishes
-authority is answered `CULVERT_NODE_STARTING` immediately and the resume is started asynchronously
-(`haResumeAsync`, serialized by `resumeAttemptMu`); the next poll is served. A standby counts a starting
-answer as an answer (ADR-0065), so a slow resume never costs it a failed round. A leader that stays
-"starting" is alive only for `haStartingGrace` (half the freshness window): after that the rounds count
-again, the standby may fail over, and the late leader finds its peer leading and joins it (rule 3).
+authority is answered immediately and the resume is started asynchronously (`haResumeAsync`, serialized
+by `resumeAttemptMu`); the next poll is served. The answer is the `CULVERT_NODE_STARTING` status with an
+added marker, `CULVERT_LEADER_PROVING`. A standby that knows the marker counts the round as answered
+**with no time bound**: the leader heard it and is resuming because of it, so the starting grace — which
+a long boot may already have used up — must not let this very poll promote the standby. A standby build
+that does not know the marker reads "starting", as before. A leader that merely stays "starting"
+(no proving poll) is alive only for `haStartingGrace` (half the freshness window): after that the
+rounds count again, the standby may fail over, and the late leader finds its peer leading and joins it
+(rule 3).
 
 **Independent services stay available.** The proxy keeps enforcing its last configuration; admin reads,
 authentication, diagnostics, support and the HA endpoints (where the recovery actions are) are never
@@ -84,8 +100,23 @@ refused.
 domains a leader distributes (policy, security, settings, PAC, CDR, MCP, cluster, release) are refused
 with 503 `ha_write_hold` and the reason. Identity-provider **profile** mutations are gated by HTTP
 method (POST, PUT, PATCH, DELETE): their router is registered for every method under one entry, their
-handlers publish, and their reads, the IdP login flows, discovery and connection tests stay open. A
-SIGHUP configuration reload consults the same predicate (`haWriteHold`) and is refused with a log line.
+handlers publish, and their reads, the IdP login flows, discovery and connection tests stay open.
+
+The same predicate (`haWriteHold`) also holds on an **HA standby**: its distributed configuration is
+the leader's, so a change made there committed locally, could not be published and was overwritten by
+the next sync. It is refused with the reason ("make the change on the leader"); the standby's own
+recovery actions (the HA endpoints) are not.
+
+A SIGHUP reload consults the predicate for its **distributed part only** (blocklist, policy file,
+default action, rate limit, IP filter, rewrite rules). Node-local settings — this node's upstream proxy
+pool — are an independent service and are still applied; the log says which part was skipped and why.
+
+**A publish refused for want of leadership is not a rejected snapshot.** With `haLeadershipHeld` real,
+a standby, a revalidating node and a lease-mode leader in the moment before it self-fences have their
+publishes refused. That refusal has its own wording and does not go through `rejectPublish`: it does
+not page `config_snapshot_rejected` ("reduce the oversized collection"), since nothing is wrong with
+the configuration. It stays visible as the last publish error on the status surface (an existing
+contract test requires that), in its own words, until the next publish commits.
 
 **The `standby_synced` record** (rule 1 depends on it).
 
@@ -100,8 +131,11 @@ SIGHUP configuration reload consults the same predicate (`haWriteHold`) and is r
 - **Every writer of `ha_config.json` is serialized** (`haConfigWriteMu`). A writer that snapshots its
   state under the HA lock and writes after releasing it carries the role-transition generation it saw,
   and its write is dropped when a transition happened in between. A resume re-persists what it loaded
-  **before** the leader role is visible; written after, that save overwrote the record made by the
-  first sync the exposed leader served.
+  **before** the leader role is visible (written after, that save overwrote the record made by the
+  first sync the exposed leader served), **under the generation it started from**: an HA transition
+  that claimed the node during the lease commit window has persisted its own config, and the resume's
+  copy — the old token and peer — must not replace it. A stale or failed save aborts the resume; the
+  error is never ignored.
 - A leader that cannot write it serves no bundle and answers `Unavailable` marked
   `CULVERT_LEADER_REFUSED`. A standby classifies that as an answered round, not bounded by the starting
   grace (the fault can outlast it and the leader is alive throughout), so a disk fault on a healthy
@@ -113,7 +147,9 @@ a lease provider.
 
 **Residuals, stated.** A standby whose polls are all lost in transit while the leader hears them is
 ADR-0004's asymmetric-partition case; only a fence closes it. Restoring an older `ha_config.json` loses
-`standby_synced`, and the next restart then resumes by rule 1. An operator assertion is trusted.
+`standby_synced`, and the next restart then resumes by rule 1. An operator assertion is trusted when the
+peer does not answer: a standby that promoted and is unreachable from this node at that moment yields
+two leaders, which is why the assertion is a confirmed, audited break-glass.
 
 ## Part D — publication safety gate (deferred)
 

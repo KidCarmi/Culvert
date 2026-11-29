@@ -548,6 +548,7 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 	// decision to the recovery loop, which demotes on an AFFIRMATIVE read of a
 	// foreign holder (handleForeignFenceHolder) and otherwise completes the
 	// interrupted resume.
+	gen := h.transitionGen.Load() // the role this resume starts from (persistResumeBeforeExposure)
 	leaseGranted, foreignHolder := h.acquireLeaseForResume()
 	took := leaseGranted // whether this resume staged a grant it must install or abandon
 	// A grant taken by a resume that then aborts (revalidation failed,
@@ -593,12 +594,9 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 		}
 		leaseGranted, epochRefused = resumeInstallOutcome(err)
 	}
-	// Re-persist the SAME values (idempotent; keeps the file canonical) BEFORE
-	// the leader role is exposed. Written after it, this save raced the first
-	// HASync the exposed leader served: recordStandbySynced put
-	// standby_synced=true on disk and this stale copy then took it away, while
-	// the in-memory flag stopped anyone repairing it (ADR-0064 part C).
-	_ = saveHAConfig(cfg)
+	if !h.persistResumeBeforeExposure(cfg, gen, took) {
+		return false
+	}
 	h.mu.Lock()
 	if h.resumeClaimedLocked(guard, took) {
 		h.mu.Unlock()
@@ -1646,6 +1644,40 @@ var errHAConfigStale = errors.New("the HA role changed while its config was bein
 // haResumeExposedHook, when non-nil, runs right after a resume has made the
 // leader role visible. Test seam only.
 var haResumeExposedHook func()
+
+// persistResumeBeforeExposure writes the config the resume leads under BEFORE
+// the leader role is exposed, and reports whether the resume may go on.
+//
+// Before, not after: written after exposure, this save raced the first HASync
+// the exposed leader served — recordStandbySynced put standby_synced=true on
+// disk and the resume's copy then took it away.
+//
+// Guarded by the transition generation captured when the resume began: an HA
+// transition that claimed this node meanwhile (an admin enabling HA or joining
+// it to another leader during the lease commit window) has persisted ITS
+// config, and the resume's copy — the old token and peer — must not replace
+// it, or the next restart would restore them. A stale or failed save aborts
+// the resume and abandons its staged grant; the error is never ignored.
+func (h *HAState) persistResumeBeforeExposure(cfg *haConfig, gen uint64, took bool) bool {
+	if hook := haBeforeResumeSaveHook; hook != nil {
+		hook()
+	}
+	err := h.saveConfigIfCurrent(cfg, gen)
+	if err == nil {
+		return true
+	}
+	if errors.Is(err, errHAConfigStale) {
+		logger.Printf("HA: leadership resume abandoned — an HA transition claimed this node while it was resuming")
+	} else {
+		logger.Printf("HA: leadership resume abandoned — its HA config could not be saved: %v", err)
+	}
+	h.clearLeaseGrant(took)
+	return false
+}
+
+// haBeforeResumeSaveHook, when non-nil, runs just before a resume persists its
+// config. Test seam only.
+var haBeforeResumeSaveHook func()
 
 func haResumeExposed() {
 	if hook := haResumeExposedHook; hook != nil {

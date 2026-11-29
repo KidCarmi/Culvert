@@ -34,6 +34,12 @@ func haWriteHold() (reason string, held bool) {
 	if ok, why := haPublishAuthorized(); !ok {
 		return why, true
 	}
+	if globalHA.Status().Role == "standby" {
+		// A standby's distributed configuration is the leader's: a change made
+		// here commits locally, cannot be published, and is overwritten by the
+		// next sync. Refuse it and say where to make it.
+		return "this node is an HA standby: its configuration is replicated from the leader, so make the change on the leader", true
+	}
 	return "", false
 }
 
@@ -81,7 +87,9 @@ func addAuthorityStatus(resp map[string]any) {
 		resp["authority"] = state
 		resp["authority_reason"] = reason
 		resp["authority_action"] = "Wait for the standby to poll this node (automatic), or restore it. " +
-			"If the standby is permanently gone, promote this node: POST /api/cluster/ha/promote."
+			"If the standby is permanently gone, promote this node: POST /api/cluster/ha/promote. That asks the standby " +
+			"once more; if it answers as leader this node joins it instead. Otherwise this node leads a new term and " +
+			"forgets the standby, so later restarts resume by themselves until a standby syncs again."
 	}
 	resp["leadership_held"] = haLeadershipHeld()
 	ok, why := haPublishAuthorized()
@@ -96,12 +104,13 @@ func addAuthorityStatus(resp map[string]any) {
 // leads. Admin role was checked by the caller.
 func apiAssertLegacyLeadership(w http.ResponseWriter, r *http.Request) {
 	if !assertLegacyLeadership() {
-		http.Error(w, "promote failed: leadership could not be resumed (see logs)", http.StatusConflict)
+		refuseLegacyAssertion(w, r)
 		return
 	}
 	st := globalHA.Status()
-	warning := "leadership was asserted by an operator without evidence from the standby: if the standby " +
-		"promoted while this node was down, two leaders now exist"
+	warning := "leadership was asserted by an operator without evidence from the standby, which did not answer as " +
+		"leader when asked: if it promoted and is merely unreachable from here, two leaders now exist. This node " +
+		"now leads a new term with no standby on record"
 	jsonOK(w, map[string]any{"ok": true, "role": st.Role, "term": st.Term, "warning": warning})
 	auditAdd(AuditEntry{
 		TS:     time.Now().UnixMilli(),
@@ -109,7 +118,37 @@ func apiAssertLegacyLeadership(w http.ResponseWriter, r *http.Request) {
 		Actor:  sessionAdmin(r),
 		Action: "cluster.ha-promote",
 		Object: "self",
-		Detail: "operator asserted leadership on a restarted legacy leader (term=" + strconv.FormatUint(st.Term, 10) + "); WARNING: " + warning,
+		Detail: "operator asserted leadership on a restarted legacy leader (term=" + strconv.FormatUint(st.Term, 10) +
+			"), a new term; the standby address and the standby-synced record were cleared; WARNING: " + warning,
+	})
+}
+
+// refuseLegacyAssertion answers an assertion that did not make this node the
+// leader. When the peer answered as leader the node has joined it as standby
+// (what a restart does on that evidence without any operator): the refusal
+// names the peer and its term, and the attempt is audited. Joining rather than
+// only refusing, because a node left gated beside a peer it knows is leading
+// serves nobody, and the join is the automatic outcome of that evidence anyway.
+func refuseLegacyAssertion(w http.ResponseWriter, r *http.Request) {
+	term, leads := legacyAssertionMetPeer()
+	if !leads {
+		http.Error(w, "promote failed: leadership could not be resumed (see logs)", http.StatusConflict)
+		return
+	}
+	st := globalHA.Status()
+	msg := "promote refused: the peer " + st.PeerAddr + " answers as HA leader (term " + strconv.FormatUint(term, 10) +
+		"), so it is not gone. This node did not take leadership"
+	if st.Role == "standby" {
+		msg += " and has joined that peer as standby"
+	}
+	http.Error(w, msg, http.StatusConflict)
+	auditAdd(AuditEntry{
+		TS:     time.Now().UnixMilli(),
+		Time:   time.Now().Format("2006-01-02 15:04:05"),
+		Actor:  sessionAdmin(r),
+		Action: "cluster.ha-promote",
+		Object: "self",
+		Detail: "operator assertion of leadership REFUSED: " + sanitizeLog(msg),
 	})
 }
 

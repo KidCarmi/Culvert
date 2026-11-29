@@ -1118,7 +1118,7 @@ contracts:
     area: cluster-sync
     status: enforced
     owner_approved: false
-    invariant: "Without a fencing lease, a control plane whose persisted HA role is leader resumes leadership after a restart only on evidence of exclusive authority: no standby ever synced from it, its standby polls it, or an operator asserts it. A peer that answers as leader of any term makes it join that peer as standby automatically. That a standby has synced is recorded durably before the first bundle is answered, within the leadership (HA token and term) it was recorded under, and no later writer of the HA config clears it there; a leader that cannot record it answers a marked refusal that a standby counts as an answer, not as an unreachable leader. Peer unreachability is never evidence. Until authority is established the node holds no HA role: leader-gated RPCs, CA issuance and admin changes to distributed configuration are refused with the reason, /healthz is 503, and the proxy, admin reads and diagnostics keep working. With a fencing lease, a node that holds the leader role without the lease distributes no configuration at all: GetConfig, GetConfigDelta and HASync answer Unavailable CULVERT_PUBLISH_NOT_AUTHORIZED, and it publishes nothing."
+    invariant: "Without a fencing lease, a control plane whose persisted HA role is leader resumes leadership after a restart only on evidence of exclusive authority: no standby ever synced from it, its standby polls it, or an operator asserts it while the peer does not answer as leader. A peer that answers as leader of any term makes it join that peer as standby automatically, also against an operator's assertion, which is then refused naming the peer. A successful assertion starts a new leadership scope (the standby records are cleared and the term is bumped), so later restarts resume without an operator until a standby syncs again. A resume never replaces the persisted config of an HA transition that overtook it. That a standby has synced is recorded durably before the first bundle is answered, within the leadership (HA token and term) it was recorded under, and no later writer of the HA config clears it there; a leader that cannot record it answers a marked refusal that a standby counts as an answer, not as an unreachable leader. Peer unreachability is never evidence. Until authority is established the node holds no HA role: leader-gated RPCs, CA issuance and admin changes to distributed configuration are refused with the reason, /healthz is 503, and the proxy, admin reads and diagnostics keep working. With a fencing lease, a node that holds the leader role without the lease distributes no configuration at all: GetConfig, GetConfigDelta and HASync answer Unavailable CULVERT_PUBLISH_NOT_AUTHORIZED, and it publishes nothing."
     authority: "Legacy restart revalidation (ha_legacy_authority.go) over the persisted-intent gate (ha_intent.go) and the admin write gate (ha_write_gate.go)."
     code:
       - "ha_legacy_authority.go"
@@ -1128,11 +1128,14 @@ contracts:
       - "ha-auto-failover"
     transitions:
       permitted:
-        - "an operator asserting leadership on a revalidating node through the promote endpoint, audited with a warning"
+        - "an operator asserting leadership on a revalidating node through the promote endpoint when the peer does not answer as leader, audited with a warning"
+        - "applying the node-local part of a SIGHUP reload during the write hold"
         - "resuming at once in lease mode, where the lease is the authority"
       forbidden:
         - "resuming legacy leadership because the peer could not be reached"
         - "taking another restarting leader's probe for a standby's poll"
+        - "resuming leadership on an operator's assertion while the peer answers as leader"
+        - "paging a rejected-snapshot alert for a publish refused for want of leadership"
         - "serving a configuration snapshot or a replication bundle from a leader role that does not hold the fencing lease"
         - "refusing reads, authentication, diagnostics or the HA recovery endpoints while revalidating"
     tests:
@@ -1158,7 +1161,13 @@ contracts:
       - {file: "ha_restart_authority_fixes_test.go", name: TestReview_StaleStandbyPollIsNotEvidence}
       - {file: "ha_restart_authority_fixes_test.go", name: TestReview2_IdPProfileMutationsObeyTheWriteHold}
       - {file: "ha_restart_authority_fixes_test.go", name: TestReview3_IdPReadsAreNotRefusedDuringAHold}
-      - {file: "ha_restart_authority_fixes_test.go", name: TestReview_SighupReloadConsultsTheWriteHold}
+      - {file: "ha_restart_authority_round2_test.go", name: TestSighupReload_HoldGatesOnlyTheDistributedPart}
+      - {file: "ha_restart_authority_round2_test.go", name: TestAssertion_ProbesThePeerAndNeverOverridesALeadingOne}
+      - {file: "ha_restart_authority_round2_test.go", name: TestAssertion_StartsANewScopeSoLaterRestartsResumeByThemselves}
+      - {file: "ha_restart_authority_round2_test.go", name: TestResume_ClaimedByATransitionNeverPersistsItsStaleConfig}
+      - {file: "ha_restart_authority_round2_test.go", name: TestLegacyStandby_TheProvingPollNeverPromotesHoweverLongTheBootWas}
+      - {file: "ha_restart_authority_round2_test.go", name: TestPublishWithoutLeadership_DoesNotPageARejectedSnapshot}
+      - {file: "ha_restart_authority_round2_test.go", name: TestStandby_DistributedConfigurationWritesAreHeld}
       - {file: "ha_restart_authority_fixes_test.go", name: TestScenario_SimultaneousRestartOfTwoPersistedLeadersFailsClosed}
       - {file: "ha_restart_authority_fixes_test.go", name: TestStaleLeader_DeniedLeaseResumeDistributesNothing}
     validation: integration

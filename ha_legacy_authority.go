@@ -38,8 +38,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // errLegacyAuthorityNotEstablished gates a legacy leader resume that has no
@@ -57,7 +61,9 @@ const haRoleRevalidating = "leader-revalidating"
 var legacyAuthority struct {
 	mu             sync.Mutex
 	standbyPollAt  time.Time // an authenticated standby poll arrived
-	operatorAssert bool      // an operator asserted leadership
+	peerLeadsTerm  uint64    // the last decision found the peer leading, at this term
+	peerLeads      bool
+	operatorAssert bool // an operator asserted leadership
 }
 
 // haStandbyPollFreshness bounds how long a standby's poll counts as evidence
@@ -86,6 +92,7 @@ const (
 	legacyJoined                          // joined the peer as standby: decided, not leader
 	legacyUndecided                       // gated; retry
 	legacyNotStandby                      // peer leads but this node could not enter standby: gated
+	legacyAsserted                        // resume as leader on an operator's assertion: a NEW scope (startAssertedScope)
 )
 
 // haProbePeerLeader asks the recorded standby address whether it leads, and at
@@ -138,17 +145,24 @@ func legacyRestartAuthority(cfg *haConfig) legacyVerdict {
 	polled := !legacyAuthority.standbyPollAt.IsZero() && time.Since(legacyAuthority.standbyPollAt) <= haStandbyPollFreshness
 	asserted := legacyAuthority.operatorAssert
 	legacyAuthority.mu.Unlock()
-	if asserted {
-		logger.Printf("HA: an operator asserted leadership — resuming as leader without evidence from the standby")
-		return legacyProceed
-	}
 	// The peer is asked first, whenever there is an address to ask: a peer
 	// that answers as LEADER — of any term, including a never-synced standby
-	// an operator promoted by hand — leads, and this node joins it.
+	// an operator promoted by hand — leads, and this node joins it. An
+	// operator's assertion does not skip this: it says "the standby is gone",
+	// and a peer that answers as leader is the proof that it is not. Asserting
+	// over it would make two leaders.
 	if cfg.StandbyAddr != "" {
 		if term, answered := haProbePeerLeader(cfg); answered {
+			legacyAuthority.mu.Lock()
+			legacyAuthority.peerLeadsTerm, legacyAuthority.peerLeads = term, true
+			legacyAuthority.mu.Unlock()
 			return joinPromotedPeer(cfg, term)
 		}
+	}
+	if asserted {
+		logger.Printf("HA: an operator asserted leadership and the peer does not answer as leader — resuming as leader " +
+			"without evidence from the standby, as a new leadership scope")
+		return legacyAsserted
 	}
 	if polled {
 		logger.Printf("HA: the standby polled this node after the restart — it has not promoted; resuming as leader")
@@ -246,7 +260,28 @@ func noteStandbyPollWhileRevalidating(raw json.RawMessage) error {
 	if globalHA.IsLeader() {
 		return nil // the resume already completed: serve this very poll
 	}
-	return cpStartingStatus("HASync")
+	return cpProvingPollStatus()
+}
+
+// cpLeaderProvingMarker rides on the "starting" answer to the poll that
+// establishes a revalidating leader's authority. A standby that knows it
+// counts the round as answered with NO time bound: the leader heard it and is
+// resuming because of it, so the starting grace — which may already have run
+// out during a long boot — must not let this very poll promote the standby.
+// A standby build that does not know the marker still reads
+// CULVERT_NODE_STARTING, as before.
+const cpLeaderProvingMarker = "CULVERT_LEADER_PROVING"
+
+func cpProvingPollStatus() error {
+	return status.Errorf(codes.Unavailable, "%s; %s: this leader is resuming on the evidence of this poll",
+		status.Convert(cpStartingStatus("HASync")).Message(), cpLeaderProvingMarker)
+}
+
+// isCPLeaderProvingStatus: a starting answer (its marker stays the message
+// prefix, which is what an older standby matches) that also carries the
+// proving marker. Both are written by cpProvingPollStatus from fixed text.
+func isCPLeaderProvingStatus(err error) bool {
+	return isCPStartingStatus(err) && strings.Contains(status.Convert(err).Message(), cpLeaderProvingMarker+":")
 }
 
 // assertLegacyLeadership is the operator break-glass for a revalidating node
@@ -256,10 +291,34 @@ func assertLegacyLeadership() bool {
 		return false
 	}
 	legacyAuthority.mu.Lock()
-	legacyAuthority.operatorAssert = true
+	legacyAuthority.operatorAssert, legacyAuthority.peerLeads = true, false
 	legacyAuthority.mu.Unlock()
 	resumeLeadershipAttempt()
 	return globalHA.IsLeader()
+}
+
+// legacyAssertionMetPeer reports whether the last authority decision found
+// the peer answering as leader, and at which term (the assert endpoint names
+// it when it refuses).
+func legacyAssertionMetPeer() (term uint64, leads bool) {
+	legacyAuthority.mu.Lock()
+	defer legacyAuthority.mu.Unlock()
+	return legacyAuthority.peerLeadsTerm, legacyAuthority.peerLeads
+}
+
+// startAssertedScope turns the persisted config into the one an operator's
+// assertion resumes under: a NEW leadership scope. The assertion says the
+// standby is gone for good, so the record of it goes too — standby_addr and
+// standby_synced are cleared and the term is bumped (the record is scoped to
+// token and term, so nothing of the old scope is merged back). The next
+// restart then resumes at once on "no standby ever synced from this
+// leadership", until a standby syncs again. Without this the operator would be
+// needed on EVERY restart, for ever.
+func startAssertedScope(cfg *haConfig) *haConfig {
+	next := *cfg
+	next.StandbyAddr, next.StandbySynced = "", false
+	next.Term = cfg.Term + 1
+	return &next
 }
 
 // haAuthorityStatus is the HA status surface's view of leadership authority:

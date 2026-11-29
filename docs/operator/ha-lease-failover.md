@@ -214,7 +214,8 @@ the leader role read-only. It now also distributes nothing: `GetConfig`,
 `GetConfigDelta` and `HASync` answer `Unavailable`
 (`CULVERT_PUBLISH_NOT_AUTHORIZED`), `GET /api/cluster/ha` shows
 `publish_authorized: false` with `publish_hold_reason`, and configuration
-changes (admin API and SIGHUP reload) are refused with 503 `ha_write_hold`.
+changes are refused (admin API: 503 `ha_write_hold`; a SIGHUP reload skips
+the distributed settings).
 Data planes keep their last applied configuration, as on any failed poll; a
 data plane that has never received a configuration cannot get its first one
 from such a node. It ends when the node holds the lease again or joins the
@@ -234,12 +235,31 @@ Until one of these happens `GET /api/cluster/ha` reports
 `/healthz` is 503, cluster RPCs that need a leader are refused, and
 configuration changes are refused: the admin API answers 503 `ha_write_hold`
 (identity-provider profile changes included; reads and logins are not
-affected) and a SIGHUP reload is refused with a log line. The proxy keeps
-enforcing its last configuration.
+affected). A SIGHUP reload skips the distributed settings (blocklist, policy
+file, default action, rate limit, IP filter, rewrite rules), says so in the
+log, and still applies this node's own upstream proxy settings. The proxy
+keeps enforcing its last configuration.
 
-If the standby is permanently gone, promote the restarted node (HA panel or
-`POST /api/cluster/ha/promote`); the response and the audit entry carry a
-warning, because nothing can show that the standby did not promote.
+If the standby is permanently gone, assert leadership on the restarted node:
+the **Assert leadership** button in the HA panel's banner, or
+`POST /api/cluster/ha/promote`. What it does:
+
+- It asks the standby once more. If the standby answers as leader, the
+  request is refused (409, naming it and its term) and this node joins it as
+  standby: the standby was not gone.
+- Otherwise this node leads a **new term** and forgets the standby
+  (`standby_addr` and `standby_synced` are cleared). Later restarts therefore
+  resume by themselves; you are not asked again unless a standby syncs from
+  this leader and is then lost again.
+- The response and the audit entry carry a warning, because nothing can show
+  that an unreachable standby did not promote.
+
+While a node is revalidating, do not use **Enable HA** on it: that creates a
+new HA token and orphans the standby. The panel hides that form in this state.
+
+Configuration changes are also refused on an HA **standby** (503
+`ha_write_hold`, "make the change on the leader"): a change made there was
+overwritten by the next sync anyway.
 
 That a standby has synced is recorded in `ha_config.json` (`standby_synced`)
 before the leader answers its first sync. Restoring an older copy of that

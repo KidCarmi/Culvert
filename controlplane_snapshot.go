@@ -1374,7 +1374,7 @@ func publishCurrentConfigSnapshot() error {
 	// YET: ADR-0005 requires its activation publish to commit, carrying the new
 	// epoch, before the role is taken (ha_epoch_commit.go).
 	if !nodeLeadershipHeld() && !haPromotionCommitting() {
-		return globalConfigStore.rejectPublish(publishFull, errPublishWithoutLeadership)
+		return refusePublishWithoutLeadership()
 	}
 	return globalConfigStore.UpdateFrom(CurrentConfigSnapshot)
 }
@@ -1382,6 +1382,26 @@ func publishCurrentConfigSnapshot() error {
 // errPublishBeforeStoresLoaded: a publish was attempted before the start-up
 // sequence had loaded every configuration store.
 var errPublishBeforeStoresLoaded = fmt.Errorf("config publish refused: the node's configuration stores have not finished loading")
+
+// refusePublishWithoutLeadership refuses a publish made by a node that does
+// not hold leadership: a standby, a legacy leader still revalidating, or a
+// lease-mode leader in the moment before it self-fences. It is NOT a
+// commit-time rejection of an oversized snapshot, so it does not go through
+// rejectPublish: that pages config_snapshot_rejected ("reduce the oversized
+// collection"), which would send an operator to fix a configuration that has
+// nothing wrong with it. The refusal is logged in its own words, stays visible
+// as the last publish error (the CP status surface; cleared by the next
+// publish that commits), and pages nothing.
+func refusePublishWithoutLeadership() error {
+	s := globalConfigStore
+	s.mu.Lock()
+	s.lastPublishErr, s.lastPublishTS = errPublishWithoutLeadership.Error(), time.Now().UTC().Format(time.RFC3339)
+	curVer := s.version
+	s.mu.Unlock()
+	logWarnf("ControlPlane: config publish skipped — this node does not hold HA leadership (fleet stays on v%d); "+
+		"nothing is wrong with the configuration", curVer)
+	return errPublishWithoutLeadership
+}
 
 // errPublishWithoutLeadership: a publish was attempted by a node that does not
 // hold leadership.

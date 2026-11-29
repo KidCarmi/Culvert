@@ -116,10 +116,21 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   is 503, leader-gated cluster RPCs and CA issuance are refused, and changes to
   distributed configuration are refused — the admin API answers 503
   `ha_write_hold` (identity-provider profile mutations included; reads, logins
-  and the HA endpoints are not) and a SIGHUP reload is refused. The proxy
+  and the HA endpoints are not) and a SIGHUP reload skips them. The proxy
   keeps serving its last configuration. A standby's poll is answered at once
-  ("starting") while the resume runs in the background, so a slow resume
-  never costs the standby a failed round. This revalidation does not apply
+  while the resume runs in the background, with a marker the standby counts
+  as an answer however long the leader's boot took, so neither a slow resume
+  nor a long boot can make that poll promote the standby. An operator's
+  assertion still asks the peer first — if it answers as leader the request
+  is refused (409) and the node joins it — and otherwise starts a new term
+  with no standby on record, so later restarts resume without an operator.
+  The HA panel offers the assertion while revalidating and hides the
+  fresh-enable form. A SIGHUP reload during the hold skips only the
+  distributed settings and still applies node-local ones. Configuration
+  changes on an HA standby are now refused with the reason instead of being
+  committed locally and overwritten by the next sync. A publish refused
+  because the node does not lead no longer raises the "config snapshot
+  rejected — reduce the oversized collection" alert. This revalidation does not apply
   in lease mode, where the lease decides.
 - **A control plane that holds the leader role without the fencing lease no
   longer serves configuration.** A restarted leader that the lease refused,
@@ -127,7 +138,7 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   config polls and standby syncs from the snapshot it held. The lease is the
   authority: such a node now answers `GetConfig`, `GetConfigDelta` and `HASync`
   with `Unavailable` (`CULVERT_PUBLISH_NOT_AUTHORIZED`), publishes nothing and
-  refuses configuration changes (503 `ha_write_hold`; SIGHUP reload refused).
+  refuses configuration changes (503 `ha_write_hold`; a SIGHUP reload skips the distributed settings).
   Data planes keep their last applied configuration, as on any failed poll. A
   data plane that has never received a configuration cannot get its first one
   from such a node. A legacy standby counts that answer as a live leader for

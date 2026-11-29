@@ -56,6 +56,9 @@ var haStartingNow = time.Now
 // peer does not lead.
 func haLeaderAnswerOf(err error) haLeaderAnswer {
 	switch {
+	case isCPLeaderProvingStatus(err):
+		// Before the starting case: the proving answer carries both markers.
+		return haAnsweredReply
 	case isCPStartingStatus(err):
 		return haAnsweredStarting
 	case isCPPublishNotAuthorizedStatus(err):
