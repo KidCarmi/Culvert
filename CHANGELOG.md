@@ -27,6 +27,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **The image's default command now persists the admin roster.** The
+  Dockerfile `CMD` (what a bare `docker run -v culvert_data:/data …` runs) did
+  not pass `-ui-users-file`, so admin accounts lived in memory only even though
+  `/data` is a persistent volume. After any restart the first-run setup window
+  reopened and the admin API answered unauthenticated requests with full admin
+  rights until someone ran setup again. The `CMD` now passes
+  `-ui-users-file /data/ui_users.json`, the same path `docker-compose.yml` and
+  `docker-compose.ha.yml` already use, so moving between them keeps accounts.
 - **Restore now works on the Docker Compose deployment.** A restore commit
   swapped `/data` by renaming the directory itself, with its staging and
   backup directories beside it in `/`. In the shipped compose file `/data` is a
