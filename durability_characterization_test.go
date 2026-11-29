@@ -1,0 +1,1404 @@
+package main
+
+// durability_characterization_test.go — durability workstream PR1: evidence
+// only, no production change.
+//
+// Every row below breaks ONE store's persistence target, drives ONE path that
+// writes it, and pins what the code does TODAY:
+//
+//	(a) the operator door (the admin HTTP handler),
+//	(b) applyConfigSnapshot → applySnapshotMutations (the DP / follower apply),
+//	(c) applyHABundle (the HA standby resync, which calls (b)).
+//
+// For each it records the HTTP status or apply refusal, whether a config
+// version was committed, the audit action written, whether the change is live
+// in memory, what a fresh reload of that store's file returns, and whether the
+// CHAOS-45 durable-write observer saw the failure. Each row names the later PR
+// that is expected to flip it; when that PR lands, its row's `broken` outcome
+// is the red→green edit. A row whose outcome is ALREADY the target (the store
+// reports or refuses today) says "none" and is a control that must not
+// regress.
+//
+// Fault injection is the established "path inside a missing subdirectory"
+// technique (configversion_rollback_durability_test.go): AtomicWrite fails for
+// every uid, root included, with no chmod games.
+//
+// Assertion discipline (conventions.md, verification.md):
+//   - the CHAOS-45 signal is asserted through a storage-write SCOPE that must
+//     name the broken file — content, never a global count;
+//   - storageDegraded() is asserted only on the apply paths, where no later
+//     durable write in the same operation can legitimately clear it. On the
+//     doors that capture a config version, the version file's SUCCESSFUL write
+//     is recovery evidence for the process-wide flag ("recovery is
+//     process-wide, not per-path", storage_health.go), so the flag is already
+//     clear when the handler returns: the door rows pin the observer, not the
+//     flag;
+//   - audit is matched by action AND a per-row unique actor address, never by
+//     ring length;
+//   - every global a row touches is swapped for a fresh owner and restored.
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/KidCarmi/Culvert/internal/blocklist"
+	"github.com/KidCarmi/Culvert/internal/catgroup"
+	"github.com/KidCarmi/Culvert/internal/catoverride"
+	"github.com/KidCarmi/Culvert/internal/decryptprofile"
+	"github.com/KidCarmi/Culvert/internal/fileblock"
+	"github.com/KidCarmi/Culvert/internal/session"
+	"github.com/KidCarmi/Culvert/internal/threatfeed"
+)
+
+// ── Shared vocabulary ────────────────────────────────────────────────────────
+
+// Disk outcomes after a fresh reload of the store's target file.
+const (
+	durAbsent   = "absent"    // the target file does not exist: boot falls back
+	durMarker   = "marker"    // the file holds this row's change
+	durNoMarker = "no-marker" // the file exists but does not hold the change
+)
+
+// Flip labels: the later PR in the durability plan expected to change a row.
+const (
+	flipNone   = "none (already reports or refuses — control)"
+	flipPR3a   = "PR3a"
+	flipPR3b   = "PR3b"
+	flipPR3c   = "PR3c"
+	flipPR4    = "PR4"
+	flipPR5    = "PR5"
+	flipPR6    = "PR6"
+	flipPR7    = "PR7"
+	flipPR8    = "PR8"
+	flipSecret = "session-secret PR"
+)
+
+// durOutcome is what one run of a door or an apply produced.
+type durOutcome struct {
+	Status   int    // door: HTTP status (0 on the apply paths)
+	Refused  bool   // apply: applyConfigSnapshot error / applyHABundle false
+	Version  bool   // door: a config version was committed
+	Audit    string // door: the audit action written for this request ("" = none)
+	Live     bool   // the change is in memory after the run
+	Disk     string // durAbsent | durMarker | durNoMarker, after a fresh reload
+	Observed bool   // the CHAOS-45 observer reported THIS store's file failing
+}
+
+func (o durOutcome) String() string {
+	return fmt.Sprintf("{status=%d refused=%v version=%v audit=%q live=%v disk=%s observed=%v}",
+		o.Status, o.Refused, o.Version, o.Audit, o.Live, o.Disk, o.Observed)
+}
+
+// durStore is one persisted store slice: how to give it a fresh owner that
+// persists at a chosen path, and how to read its marker back from memory and
+// from a fresh reload of that path.
+type durStore struct {
+	file string
+	// bind installs a fresh owner persisting at path and restores the
+	// previous owner (and anything else it changed) on cleanup.
+	bind func(t *testing.T, path string)
+	// live reports whether the row's change is in memory.
+	live func() bool
+	// disk reports whether a FRESH owner loaded from path holds the change.
+	// Called only when the file exists.
+	disk func(t *testing.T, path string) bool
+}
+
+func durBrokenPath(t *testing.T, file string) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "missing-subdir", file)
+}
+
+func durHealthyPath(t *testing.T, file string) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), file)
+}
+
+func durDisk(t *testing.T, s durStore, path string) string {
+	t.Helper()
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return durAbsent
+		}
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	if s.disk(t, path) {
+		return durMarker
+	}
+	return durNoMarker
+}
+
+// durObserved runs fn inside a storage-write scope and reports whether the
+// CHAOS-45 observer named file among the failures seen while it ran.
+func durObserved(file string, fn func()) bool {
+	end := beginStorageWriteScope()
+	defer end()
+	fn()
+	for _, f := range end() {
+		if strings.HasPrefix(f, file+":") {
+			return true
+		}
+	}
+	return false
+}
+
+// durActorSeq hands every door request a unique client address so its audit
+// entry can be matched by content, never by ring length.
+var durActorSeq atomic.Int32
+
+func durActor() string {
+	n := durActorSeq.Add(1)
+	return fmt.Sprintf("198.18.%d.%d", (n/250)%250, n%250+1)
+}
+
+func durReq(t *testing.T, method, target, actor string, body any) *http.Request {
+	t.Helper()
+	var rd io.Reader = http.NoBody
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		rd = bytes.NewReader(raw)
+	}
+	r := httptest.NewRequestWithContext(t.Context(), method, target, rd)
+	r.Header.Set("Content-Type", "application/json")
+	r.RemoteAddr = actor + ":4711"
+	return adminCtx(r)
+}
+
+// durAuditAction returns the action of the newest audit entry written by
+// actor since the given millisecond timestamp ("" when there is none).
+func durAuditAction(actor string, since int64) string {
+	entries := auditGet() // newest first
+	for i := range entries {
+		if e := &entries[i]; e.TS >= since && strings.Contains(e.Actor, actor) {
+			return e.Action
+		}
+	}
+	return ""
+}
+
+// durIsolateCommon isolates the process-global state every row reaches:
+// storage health, the storage alert seam, config versions, the admission
+// owners, the policy store and the default action, and the external-auth
+// settings the apply path writes unconditionally.
+func durIsolateCommon(t *testing.T) {
+	t.Helper()
+	withCleanStorageWriteHealth(t)
+	captureStorageWriteAlerts(t)
+	snapshotConfigVersionsDir(t)
+	bindFreshAdmissionOwners(t)
+	snapshotPolicyStoreForTest(t)
+	t.Cleanup(resetDPLastSeenEpochForTest())
+
+	origAction := defaultPolicyAction()
+	t.Cleanup(func() { setDefaultPolicyAction(origAction) })
+	setDefaultPolicyAction("deny")
+
+	origBase, origTrust := proxyExternalBaseURL, trustForwardedHeaders
+	t.Cleanup(func() { proxyExternalBaseURL, trustForwardedHeaders = origBase, origTrust })
+
+	// The apply path always runs bl.ReplaceFeedEntries + bl.Save: give it a
+	// path-less owner so only the row's own store ever writes.
+	origBL := bl
+	bl = blocklist.New()
+	t.Cleanup(func() { bl = origBL })
+
+	swapOTLPGlobalsForTest(t)
+
+	// Admin settings: no persistence unless a row binds a path, and every
+	// detached save is drained before the path is restored.
+	swapAdminSettingsPath(t, "")
+}
+
+// ── Store slices ─────────────────────────────────────────────────────────────
+
+const (
+	durBLHost      = "dur-blocklist.example"
+	durSSLPattern  = "dur-sslbypass.example"
+	durCatName     = "dur-category"
+	durCatHost     = "dur-category.example"
+	durFPName      = "dur-fileprofile"
+	durDPIPattern  = "durdpi[0-9]{4}marker"
+	durCGName      = "dur-catgroup"
+	durDPName      = "dur-decryptprofile"
+	durFBExt       = ".durext"
+	durBWName      = "dur-bandwidth"
+	durNGName      = "dur-nodegroup"
+	durTombstone   = "dur-tombstone.example"
+	durAllowDomain = "dur-allowlist.example"
+	durPACHost     = "dur-pac.example"
+	durIdPID       = "dur-idp"
+	durRuleName    = "dur-policy-rule"
+	durNodeID      = "dur-cluster-node"
+)
+
+func durStoreBlocklist() durStore {
+	return durStore{
+		file: "blocklist.txt",
+		bind: func(t *testing.T, path string) {
+			orig := bl
+			fresh := blocklist.New()
+			_ = fresh.Load(path) // sets the persistence path; the file does not exist yet
+			bl = fresh
+			t.Cleanup(func() { bl = orig })
+		},
+		live: func() bool { return bl.IsBlocked(durBLHost) },
+		disk: func(t *testing.T, path string) bool {
+			fresh := blocklist.New()
+			if err := fresh.Load(path); err != nil {
+				t.Fatalf("reload blocklist: %v", err)
+			}
+			return fresh.IsBlocked(durBLHost)
+		},
+	}
+}
+
+func durStorePolicy() durStore {
+	return durStore{
+		file: "policy_rules.json",
+		bind: func(_ *testing.T, path string) {
+			// durIsolateCommon already snapshots and restores policyStore.
+			policyStore.ReplaceAll(nil)
+			policyStore.path = path
+		},
+		live: func() bool {
+			return slices.ContainsFunc(policyStore.List(), func(r PolicyRule) bool { return r.Name == durRuleName })
+		},
+		disk: func(t *testing.T, path string) bool {
+			return slices.ContainsFunc(reloadPolicyFile(t, path), func(r PolicyRule) bool { return r.Name == durRuleName })
+		},
+	}
+}
+
+func durStoreSSLBypass() durStore {
+	return durStore{
+		file: "ssl_bypass.json",
+		bind: func(t *testing.T, path string) {
+			origList, origPath := sslBypass.List(), sslBypass.Path()
+			sslBypass.SetPathForTest("")
+			_ = sslBypass.Set(nil)
+			sslBypass.SetPathForTest(path)
+			t.Cleanup(func() {
+				sslBypass.SetPathForTest("")
+				_ = sslBypass.Set(origList)
+				sslBypass.SetPathForTest(origPath)
+			})
+		},
+		live: func() bool { return slices.Contains(sslBypass.List(), durSSLPattern) },
+		disk: func(t *testing.T, path string) bool {
+			fresh := &SSLBypassMatcher{}
+			if err := fresh.Load(path); err != nil {
+				t.Fatalf("reload ssl bypass: %v", err)
+			}
+			return slices.Contains(fresh.List(), durSSLPattern)
+		},
+	}
+}
+
+func durCatHas(entries []CategoryEntry) bool {
+	return slices.ContainsFunc(entries, func(e CategoryEntry) bool {
+		return strings.EqualFold(e.Name, durCatName) && slices.Contains(e.Hosts, durCatHost)
+	})
+}
+
+func durStoreURLCategories() durStore {
+	return durStore{
+		file: "categories.json",
+		bind: func(t *testing.T, path string) {
+			orig := catStore
+			fresh := newCategoryStore(nil)
+			fresh.SetPathForTest(path)
+			catStore = fresh
+			t.Cleanup(func() { catStore = orig })
+		},
+		live: func() bool { return durCatHas(catStore.All()) },
+		disk: func(t *testing.T, path string) bool {
+			fresh := newCategoryStore(nil)
+			if err := fresh.Load(path); err != nil {
+				t.Fatalf("reload categories: %v", err)
+			}
+			return durCatHas(fresh.All())
+		},
+	}
+}
+
+func durStoreFileProfiles() durStore {
+	return durStore{
+		file: "file_profiles.json",
+		bind: func(t *testing.T, path string) {
+			orig := globalProfileStore
+			fresh := &FileProfileStore{}
+			fresh.SetPath(path)
+			globalProfileStore = fresh
+			t.Cleanup(func() { globalProfileStore = orig })
+		},
+		live: func() bool { return globalProfileStore.GetByName(durFPName) != nil },
+		disk: func(t *testing.T, path string) bool {
+			fresh := &FileProfileStore{}
+			if err := fresh.Load(path); err != nil {
+				t.Fatalf("reload file profiles: %v", err)
+			}
+			return fresh.GetByName(durFPName) != nil
+		},
+	}
+}
+
+func durStoreDPI() durStore {
+	return durStore{
+		file: "content_scan.json",
+		bind: func(t *testing.T, path string) {
+			orig := dpiScanner
+			fresh := newContentScanner(1 << 20)
+			fresh.SetPath(path)
+			dpiScanner = fresh
+			t.Cleanup(func() { dpiScanner = orig })
+		},
+		live: func() bool { return slices.Contains(dpiScanner.List(), durDPIPattern) },
+		disk: func(t *testing.T, path string) bool {
+			fresh := newContentScanner(1 << 20)
+			if err := fresh.Load(path); err != nil {
+				t.Fatalf("reload content scan: %v", err)
+			}
+			return slices.Contains(fresh.List(), durDPIPattern)
+		},
+	}
+}
+
+func durStoreCategoryGroups() durStore {
+	return durStore{
+		file: "category_groups.json",
+		bind: func(t *testing.T, path string) {
+			orig := globalCategoryGroups
+			fresh := catgroup.New()
+			fresh.SetPathForTest(path)
+			globalCategoryGroups = fresh
+			t.Cleanup(func() { globalCategoryGroups = orig })
+		},
+		live: func() bool { return globalCategoryGroups.GetByName(durCGName) != nil },
+		disk: func(t *testing.T, path string) bool {
+			fresh := catgroup.New()
+			if err := fresh.Load(path); err != nil {
+				t.Fatalf("reload category groups: %v", err)
+			}
+			return fresh.GetByName(durCGName) != nil
+		},
+	}
+}
+
+func durStoreDecryptProfiles() durStore {
+	return durStore{
+		file: "decryption_profiles.json",
+		bind: func(t *testing.T, path string) {
+			orig := globalDecryptionProfiles
+			fresh := decryptprofile.New()
+			fresh.SetPathForTest(path)
+			globalDecryptionProfiles = fresh
+			t.Cleanup(func() { globalDecryptionProfiles = orig })
+		},
+		live: func() bool { return globalDecryptionProfiles.GetByName(durDPName) != nil },
+		disk: func(t *testing.T, path string) bool {
+			fresh := decryptprofile.New()
+			if err := fresh.Load(path); err != nil {
+				t.Fatalf("reload decryption profiles: %v", err)
+			}
+			return fresh.GetByName(durDPName) != nil
+		},
+	}
+}
+
+func durStoreFileBlock() durStore {
+	return durStore{
+		file: "fileblock.json",
+		bind: func(t *testing.T, path string) {
+			orig := fileBlocker
+			fresh := fileblock.NewBlocker()
+			fresh.SetPath(path)
+			fileBlocker = fresh
+			t.Cleanup(func() { fileBlocker = orig })
+		},
+		live: func() bool { return slices.Contains(fileBlocker.List(), durFBExt) },
+		disk: func(_ *testing.T, path string) bool {
+			fresh := fileblock.NewBlocker()
+			fresh.SetPath(path) // SetPath also loads
+			return slices.Contains(fresh.List(), durFBExt)
+		},
+	}
+}
+
+func durStoreBandwidth() durStore {
+	return durStore{
+		file: "bandwidth.json",
+		bind: func(t *testing.T, path string) {
+			orig := globalBandwidth
+			globalBandwidth = NewBandwidthManager(path)
+			t.Cleanup(func() { globalBandwidth = orig })
+		},
+		live: func() bool {
+			return slices.ContainsFunc(globalBandwidth.List(), func(p BandwidthPolicy) bool { return p.Name == durBWName })
+		},
+		disk: func(_ *testing.T, path string) bool {
+			return slices.ContainsFunc(NewBandwidthManager(path).List(), func(p BandwidthPolicy) bool { return p.Name == durBWName })
+		},
+	}
+}
+
+func durStoreNodeGroups() durStore {
+	return durStore{
+		file: "node_groups.json",
+		bind: func(t *testing.T, path string) {
+			orig := globalNodeGroups
+			globalNodeGroups = NewNodeGroupStore(path)
+			t.Cleanup(func() { globalNodeGroups = orig })
+		},
+		live: func() bool { _, ok := globalNodeGroups.Get(durNGName); return ok },
+		disk: func(_ *testing.T, path string) bool { _, ok := NewNodeGroupStore(path).Get(durNGName); return ok },
+	}
+}
+
+func durStoreCategoryOverrides() durStore {
+	return durStore{
+		file: "category_overrides.json",
+		bind: func(t *testing.T, path string) {
+			orig := globalCategoryOverrides
+			fresh := catoverride.New()
+			fresh.SetPathForTest(path)
+			globalCategoryOverrides = fresh
+			t.Cleanup(func() { globalCategoryOverrides = orig })
+		},
+		live: func() bool { return slices.Contains(globalCategoryOverrides.Get().Tombstones, durTombstone) },
+		disk: func(t *testing.T, path string) bool {
+			fresh := catoverride.New()
+			if err := fresh.Load(path); err != nil {
+				t.Fatalf("reload category overrides: %v", err)
+			}
+			return slices.Contains(fresh.Get().Tombstones, durTombstone)
+		},
+	}
+}
+
+func durStoreThreatAllowlist() durStore {
+	return durStore{
+		file: "threatfeed.json",
+		bind: func(t *testing.T, path string) {
+			orig := globalThreatFeed
+			fresh := threatfeed.New()
+			fresh.SetDBPathForTest(path)
+			globalThreatFeed = fresh
+			t.Cleanup(func() { globalThreatFeed = orig })
+		},
+		live: func() bool { return globalThreatFeed.DomainAllowlisted(durAllowDomain) },
+		disk: func(t *testing.T, path string) bool {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read threat feed db: %v", err)
+			}
+			var db struct {
+				DomainAllowlist []string `json:"domain_allowlist"`
+			}
+			if err := json.Unmarshal(raw, &db); err != nil {
+				t.Fatalf("parse threat feed db: %v", err)
+			}
+			return slices.Contains(db.DomainAllowlist, durAllowDomain)
+		},
+	}
+}
+
+func durStorePACExclusions() durStore {
+	return durStore{
+		file: "pac.json",
+		bind: func(t *testing.T, path string) {
+			orig := pacStore
+			fresh := &PACStore{}
+			_ = fresh.Load(path) // sets the persistence path
+			pacStore = fresh
+			t.Cleanup(func() { pacStore = orig })
+		},
+		live: func() bool { return slices.Contains(pacStore.Get().Exclusions, durPACHost) },
+		disk: func(t *testing.T, path string) bool {
+			fresh := &PACStore{}
+			if err := fresh.Load(path); err != nil {
+				t.Fatalf("reload pac config: %v", err)
+			}
+			return slices.Contains(fresh.Get().Exclusions, durPACHost)
+		},
+	}
+}
+
+func durStoreIdP() durStore {
+	return durStore{
+		file: "idp_profiles.json",
+		bind: func(t *testing.T, path string) {
+			orig := idpRegistry
+			idpRegistry = &IdPRegistry{live: make(map[string]IdentityProvider), path: path}
+			t.Cleanup(func() { idpRegistry = orig })
+		},
+		live: func() bool { return idpRegistry.Get(durIdPID) != nil },
+		disk: func(t *testing.T, path string) bool {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read idp profiles: %v", err)
+			}
+			var ps []*IdPProfile
+			if err := json.Unmarshal(raw, &ps); err != nil {
+				t.Fatalf("parse idp profiles: %v", err)
+			}
+			return slices.ContainsFunc(ps, func(p *IdPProfile) bool { return p != nil && p.ID == durIdPID })
+		},
+	}
+}
+
+func durStoreClusterState() durStore {
+	return durStore{
+		file: "cluster.json",
+		bind: func(t *testing.T, path string) {
+			orig := globalClusterStore
+			globalClusterStore = &ClusterStore{path: path, st: ClusterState{
+				Nodes:   make(map[string]*EnrolledNode),
+				Tokens:  make(map[string]*EnrollToken),
+				Revoked: []RevokedCert{},
+			}}
+			t.Cleanup(func() { globalClusterStore = orig })
+		},
+		live: func() bool { _, ok := globalClusterStore.GetNode(durNodeID); return ok },
+		disk: func(t *testing.T, path string) bool {
+			fresh := &ClusterStore{}
+			if err := fresh.Load(path); err != nil {
+				t.Fatalf("reload cluster state: %v", err)
+			}
+			_, ok := fresh.GetNode(durNodeID)
+			return ok
+		},
+	}
+}
+
+// ── (b) / (c): the snapshot apply paths ──────────────────────────────────────
+
+// durApplyRow is one store slice on the apply paths. fill puts the row's
+// change into a snapshot that carries nothing else.
+type durApplyRow struct {
+	name  string
+	store durStore
+	fill  func(*ConfigSnapshot)
+	// broken is TODAY's outcome on (b) and (c) with the store's target
+	// broken. Status/Version/Audit stay zero on the apply paths.
+	broken durOutcome
+	// healthy is the outcome with a writable target (negative control).
+	healthy durOutcome
+	flipB   string // later PR expected to flip the (b) row
+	flipC   string // later PR expected to flip the (c) row
+	haOnly  bool   // the slice exists only in the HA bundle (cluster state)
+}
+
+// Outcome shorthands for the apply rows.
+var (
+	durVoidSave   = durOutcome{Live: true, Disk: durAbsent, Observed: true}
+	durHealthyAll = durOutcome{Live: true, Disk: durMarker}
+)
+
+func durApplyRows() []durApplyRow {
+	return []durApplyRow{
+		{
+			// controlplane_snapshot.go applySnapshotBlocklist: bl.Save() is void.
+			name: "blocklist feed entries", store: durStoreBlocklist(),
+			fill:   func(s *ConfigSnapshot) { s.BlockedHosts = []string{durBLHost} },
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+		},
+		{
+			// applySnapshotTrafficExceptBlocklist: policyStore.Save() is void
+			// (the operator door uses SaveErr — see the door rows).
+			name: "policy rules", store: durStorePolicy(),
+			fill: func(s *ConfigSnapshot) {
+				s.PolicyRules = ruleList{{Name: durRuleName, Priority: 1, Action: ActionAllow, DestFQDN: "dur-policy.example"}}
+			},
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+		},
+		{
+			name: "SSL bypass patterns", store: durStoreSSLBypass(),
+			fill:   func(s *ConfigSnapshot) { s.SSLBypassPatterns = []string{durSSLPattern} },
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+		},
+		{
+			name: "URL categories", store: durStoreURLCategories(),
+			fill: func(s *ConfigSnapshot) {
+				s.URLCategories = []CategoryEntry{{Name: durCatName, Hosts: []string{durCatHost}}}
+			},
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+		},
+		{
+			// FileProfileStore.ReplaceAll: deliberate FOLLOWER posture — memory
+			// wins on a wedged disk, the persist error is only logged
+			// (internal/fileblock/fileprofile.go). PR6 records it; the
+			// follower posture itself stays.
+			name: "file profiles", store: durStoreFileProfiles(),
+			fill: func(s *ConfigSnapshot) {
+				s.FileProfiles = []FileExtProfile{{ID: "dur-fileprofile-id", Name: durFPName, Extensions: []string{".durfp"}}}
+			},
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+		},
+		{
+			// dpiScanner.Save()'s error is discarded by the apply.
+			name: "DPI patterns", store: durStoreDPI(),
+			fill:   func(s *ConfigSnapshot) { s.DPIPatterns = []string{durDPIPattern} },
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+		},
+		{
+			name: "category groups", store: durStoreCategoryGroups(),
+			fill: func(s *ConfigSnapshot) {
+				s.CategoryGroups = []CategoryGroup{{ID: "durcatgroup1", Name: durCGName, Categories: []string{durCatName}}}
+			},
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+		},
+		{
+			name: "decryption profiles", store: durStoreDecryptProfiles(),
+			fill: func(s *ConfigSnapshot) {
+				s.DecryptionProfiles = []DecryptionProfile{{ID: "durdecrypt01", Name: durDPName}}
+			},
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+		},
+		{
+			name: "file-block extensions", store: durStoreFileBlock(),
+			fill:   func(s *ConfigSnapshot) { s.FileBlockExtensions = []string{durFBExt} },
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+		},
+		{
+			// internal/bandwidth saveLocked: logs the write error only.
+			name: "bandwidth policies", store: durStoreBandwidth(),
+			fill: func(s *ConfigSnapshot) {
+				s.BandwidthPolicies = []BandwidthPolicy{{Name: durBWName, LabelSelector: map[string]string{"env": "dur"}, MaxBytesPerSec: 1024}}
+			},
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+		},
+		{
+			// internal/nodegroup saveLocked: logs the write error only.
+			name: "node groups", store: durStoreNodeGroups(),
+			fill: func(s *ConfigSnapshot) {
+				s.NodeGroups = []NodeGroup{{Name: durNGName, LabelSelector: map[string]string{"env": "dur"}}}
+			},
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+		},
+		{
+			// applySnapshotSaaSFeed: the Save error is logged, the apply goes on.
+			name: "category overrides", store: durStoreCategoryOverrides(),
+			fill: func(s *ConfigSnapshot) {
+				s.CategoryOverrides = &CategoryOverrides{Tombstones: []string{durTombstone}}
+			},
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+		},
+		{
+			// "applied in memory but failed to persist" is logged; the apply
+			// goes on ("fail-safe apply").
+			name: "threat-feed domain allowlist", store: durStoreThreatAllowlist(),
+			fill:   func(s *ConfigSnapshot) { s.ThreatDomainAllowlist = []string{durAllowDomain} },
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+		},
+		{
+			// CHAOS-77: Store.Set is persist-before-swap, so the slice is
+			// DEFERRED — memory keeps the previous exclusions and the rest of
+			// the snapshot applies. Durable-or-nothing already: control.
+			name: "PAC exclusions", store: durStorePACExclusions(),
+			fill:    func(s *ConfigSnapshot) { s.PACExclusions = []string{durPACHost} },
+			broken:  durOutcome{Live: false, Disk: durAbsent, Observed: true},
+			healthy: durHealthyAll, flipB: flipNone, flipC: flipNone,
+		},
+		{
+			// syncSnapshotIdPBeforeApply → IdPRegistry.ReplaceAll persists
+			// before the swap: a failed write refuses the WHOLE apply, before
+			// any enforcement state is replaced. Control.
+			name: "IdP profiles", store: durStoreIdP(),
+			fill: func(s *ConfigSnapshot) {
+				// Disabled: nothing compiles, so the only refusable step is the
+				// persist. Same fixture shape as testOktaProfile.
+				s.IdPProfiles = []*IdPProfile{{ID: durIdPID, Name: "Durability IdP", Type: IdPTypeOIDC, Enabled: false,
+					OIDC: &OIDCProfileConfig{Issuer: "https://example.com", ClientID: "dur-client"}}}
+			},
+			broken:  durOutcome{Refused: true, Live: false, Disk: durAbsent, Observed: true},
+			healthy: durHealthyAll, flipB: flipNone, flipC: flipNone,
+		},
+		{
+			// ha.go applyHABundle → ClusterStore.ImportFullState: the save
+			// error is discarded (`_ = cs.saveLocked()`), the import stands
+			// and the resync reports success.
+			name: "cluster state (HA bundle only)", store: durStoreClusterState(), haOnly: true,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: "-", flipC: flipPR7,
+		},
+	}
+}
+
+const durHAClusterStateWithNode = `{"nodes":{"` + durNodeID + `":{"node_id":"` + durNodeID + `","status":"connected"}}}`
+
+// durRunApplyB runs path (b) and returns whether the apply refused.
+func durRunApplyB(t *testing.T, snap ConfigSnapshot) bool {
+	t.Helper()
+	bindFreshAdmissionOwners(t) // RISK-030: the apply mutates ipf/rl in place
+	return applyConfigSnapshot(snap) != nil
+}
+
+// durRunApplyC runs path (c). bindCluster is false when the row itself owns
+// the cluster store. It returns whether applyHABundle reported failure.
+func durRunApplyC(t *testing.T, snap ConfigSnapshot, row durApplyRow, bindCluster bool) bool {
+	t.Helper()
+	bindFreshAdmissionOwners(t) // RISK-030: the apply mutates ipf/rl in place
+	if bindCluster {
+		durStoreClusterState().bind(t, durHealthyPath(t, "cluster.json"))
+	}
+	resetReplicatedLeaderVersion(t)
+	origCS := globalConfigStore
+	globalConfigStore = &ConfigStore{}
+	t.Cleanup(func() { globalConfigStore = origCS })
+
+	clusterState := json.RawMessage(`{}`)
+	if row.haOnly {
+		clusterState = json.RawMessage(durHAClusterStateWithNode)
+	}
+	const leaderVersion = 4242
+	snap.Version = leaderVersion
+	ok := applyHABundle(&HAStateBundle{Version: leaderVersion, ClusterState: clusterState, Config: snap}, "dur-token")
+	// The replicated leader version is recorded up front on every resync
+	// (CHAOS-01), refused or not; it is memory-only (lost on restart — PR7).
+	if got := replicatedLeaderConfigVersion.Load(); got != leaderVersion {
+		t.Errorf("replicated leader version = %d, want %d recorded by the resync", got, leaderVersion)
+	}
+	return !ok
+}
+
+func durRunApplyRow(t *testing.T, row durApplyRow, path string, ha bool) durOutcome {
+	t.Helper()
+	durIsolateCommon(t)
+	row.store.bind(t, path)
+	snap := ConfigSnapshot{Version: 7}
+	if row.fill != nil {
+		row.fill(&snap)
+	}
+	var refused bool
+	observed := durObserved(row.store.file, func() {
+		if ha {
+			refused = durRunApplyC(t, snap, row, !row.haOnly)
+		} else {
+			refused = durRunApplyB(t, snap)
+		}
+	})
+	return durOutcome{
+		Refused:  refused,
+		Live:     row.store.live(),
+		Disk:     durDisk(t, row.store, path),
+		Observed: observed,
+	}
+}
+
+// TestDurabilityCharacterization_ApplyPaths pins paths (b) and (c) for every
+// persisted store slice, broken and healthy.
+func TestDurabilityCharacterization_ApplyPaths(t *testing.T) {
+	for _, row := range durApplyRows() {
+		for _, path := range []struct {
+			label string
+			ha    bool
+			flip  string
+		}{
+			{"b_applyConfigSnapshot", false, row.flipB},
+			{"c_applyHABundle", true, row.flipC},
+		} {
+			if row.haOnly && !path.ha {
+				continue
+			}
+			t.Run(path.label+"/"+row.name+"/broken", func(t *testing.T) {
+				got := durRunApplyRow(t, row, durBrokenPath(t, row.store.file), path.ha)
+				if got != row.broken {
+					t.Errorf("TODAY's outcome changed (flipped by %s): got %s, want %s", path.flip, got, row.broken)
+				}
+				// Negative control (CHAOS-45): every failed durable write on
+				// the apply path degrades the operator contract — nothing
+				// later in the same apply writes successfully.
+				if row.broken.Observed && !storageDegraded() {
+					t.Errorf("storageDegraded() = false after %s failed to persist on the apply path", row.store.file)
+				}
+			})
+			t.Run(path.label+"/"+row.name+"/healthy", func(t *testing.T) {
+				got := durRunApplyRow(t, row, durHealthyPath(t, row.store.file), path.ha)
+				if got != row.healthy {
+					t.Errorf("healthy-disk control: got %s, want %s (memory and the reloaded file must agree)", got, row.healthy)
+				}
+				if got.Live != (got.Disk == durMarker) {
+					t.Errorf("healthy-disk control: memory (%v) and reload (%s) disagree", got.Live, got.Disk)
+				}
+			})
+		}
+	}
+}
+
+// ── (a): the operator doors ──────────────────────────────────────────────────
+
+// durDoorRow is one operator door. call drives the handler once with a
+// unique actor and returns the recorder.
+type durDoorRow struct {
+	name   string
+	store  durStore
+	setup  func(t *testing.T) // extra isolation the door needs (optional)
+	call   func(t *testing.T, actor string) *httptest.ResponseRecorder
+	async  bool // the door persists through adminSettingsSave (detached)
+	broken durOutcome
+	// healthy is the negative control on a writable target.
+	healthy durOutcome
+	flip    string
+}
+
+func durRunDoorRow(t *testing.T, row durDoorRow, path string) durOutcome {
+	t.Helper()
+	durIsolateCommon(t)
+	if row.setup != nil {
+		row.setup(t)
+	}
+	row.store.bind(t, path)
+	actor := durActor()
+	since := time.Now().UnixMilli()
+	versionsBefore := configVersions.Seq()
+	var rec *httptest.ResponseRecorder
+	observed := durObserved(row.store.file, func() {
+		rec = row.call(t, actor)
+		if row.async {
+			adminSettingsSaveWG.Wait() // the detached save is part of this door's effect
+		}
+	})
+	return durOutcome{
+		Status:   rec.Code,
+		Version:  configVersions.Seq() > versionsBefore,
+		Audit:    durAuditAction(actor, since),
+		Live:     row.store.live(),
+		Disk:     durDisk(t, row.store, path),
+		Observed: observed,
+	}
+}
+
+func durServe(h http.HandlerFunc, r *http.Request) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	h(rec, r)
+	return rec
+}
+
+// durAdminSettingsStore is the admin_settings.json slice read through field.
+func durAdminSettingsStore(live func() bool, field func(AdminSettings) bool) durStore {
+	return durStore{
+		file: "admin_settings.json",
+		bind: func(t *testing.T, path string) { swapAdminSettingsPath(t, path) },
+		live: live,
+		disk: func(t *testing.T, path string) bool {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read admin settings: %v", err)
+			}
+			var s AdminSettings
+			if err := json.Unmarshal(raw, &s); err != nil {
+				t.Fatalf("parse admin settings: %v", err)
+			}
+			return field(s)
+		},
+	}
+}
+
+const (
+	durIPAdd   = "198.51.100.77"
+	durBaseURL = "https://dur-base.example"
+	durConnMax = 77
+)
+
+func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the table is the documentation
+	ok := func(version bool, audit string) durOutcome {
+		return durOutcome{Status: http.StatusOK, Version: version, Audit: audit, Live: true, Disk: durMarker}
+	}
+	// voidDoor: 200, the change is live, a version (when the door takes one)
+	// is committed over a store file that never landed.
+	voidDoor := func(version bool, audit string) durOutcome {
+		return durOutcome{Status: http.StatusOK, Version: version, Audit: audit, Live: true, Disk: durAbsent, Observed: true}
+	}
+	return []durDoorRow{
+		{
+			// ui_policy.go blocklistAdd → AddManualBulk → Save/saveManual,
+			// all `_ = AtomicWrite`.
+			name: "blocklist add", store: durStoreBlocklist(),
+			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
+				return durServe(blocklistAdd, durReq(t, http.MethodPost, "/api/blocklist", actor, map[string]any{"host": durBLHost}))
+			},
+			broken: voidDoor(true, "blocklist.add"), healthy: ok(true, "blocklist.add"), flip: flipPR3a,
+		},
+		{
+			// apiBlocklistMode → SetMode → saveMode (`.mode` sidecar), void.
+			// Node-local: the mode is not in the cluster snapshot.
+			name: "blocklist mode", store: durStore{
+				file: "blocklist.txt.mode",
+				bind: func(t *testing.T, path string) {
+					durStoreBlocklist().bind(t, strings.TrimSuffix(path, ".mode"))
+				},
+				live: func() bool { return bl.Mode() == "allow" },
+				disk: func(t *testing.T, path string) bool {
+					fresh := blocklist.New()
+					_ = fresh.Load(strings.TrimSuffix(path, ".mode")) // the main file is absent; the sidecar is read first
+					return fresh.Mode() == "allow"
+				},
+			},
+			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
+				return durServe(apiBlocklistMode, durReq(t, http.MethodPost, "/api/blocklist/mode", actor, map[string]any{"mode": "allow"}))
+			},
+			broken: voidDoor(true, "blocklist.mode"), healthy: ok(true, "blocklist.mode"), flip: flipPR3a,
+		},
+		{
+			// ui_policy.go apiSSLBypass POST → sslBypass.Save(), void.
+			name: "ssl bypass add", store: durStoreSSLBypass(),
+			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
+				return durServe(apiSSLBypass, durReq(t, http.MethodPost, "/api/ssl-bypass", actor, map[string]any{"pattern": durSSLPattern}))
+			},
+			broken: voidDoor(true, "ssl_bypass.add"), healthy: ok(true, "ssl_bypass.add"), flip: flipPR3b,
+		},
+		{
+			// ui_security.go apiFileblock POST → FileBlocker.Add → save, void.
+			name: "file-block extension add", store: durStoreFileBlock(),
+			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
+				return durServe(apiFileblock, durReq(t, http.MethodPost, "/api/fileblock", actor, map[string]any{"extension": durFBExt}))
+			},
+			broken: voidDoor(true, "fileblock.add"), healthy: ok(true, "fileblock.add"), flip: flipPR3b,
+		},
+		{
+			// bandwidth.go apiBandwidthPolicies POST → Add → saveLocked (log
+			// only). This door takes NO config version, even when healthy.
+			name: "bandwidth policy create", store: durStoreBandwidth(),
+			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
+				return durServe(apiBandwidthPolicies, durReq(t, http.MethodPost, "/api/bandwidth", actor, BandwidthPolicy{
+					Name: durBWName, LabelSelector: map[string]string{"env": "dur"}, MaxBytesPerSec: 1024,
+				}))
+			},
+			broken: voidDoor(false, "bandwidth.create"), healthy: ok(false, "bandwidth.create"), flip: flipPR3c,
+		},
+		{
+			// nodegroup.go createNodeGroupAPI → Add → saveLocked (log only).
+			// No config version, even when healthy.
+			name: "node group create", store: durStoreNodeGroups(),
+			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
+				return durServe(createNodeGroupAPI, durReq(t, http.MethodPost, "/api/node-groups", actor, NodeGroup{
+					Name: durNGName, LabelSelector: map[string]string{"env": "dur"},
+				}))
+			},
+			broken: voidDoor(false, "nodegroup.create"), healthy: ok(false, "nodegroup.create"), flip: flipPR3c,
+		},
+		{
+			// ui_policy.go apiDefaultAction → adminSettingsSave() (detached,
+			// error discarded) then saveConfigVersion.
+			name: "default action", async: true,
+			store: durAdminSettingsStore(
+				func() bool { return defaultPolicyAction() == "allow" },
+				func(s AdminSettings) bool { return s.DefaultAction == "allow" }),
+			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
+				return durServe(apiDefaultAction, durReq(t, http.MethodPost, "/api/policy/default", actor, map[string]any{"action": "allow"}))
+			},
+			broken: voidDoor(true, "policy.default_action"), healthy: ok(true, "policy.default_action"), flip: flipPR4,
+		},
+		{
+			// ui_security.go apiSecurity (IP filter + rate limit) →
+			// adminSettingsSave() then saveConfigVersion.
+			name: "security update (IP filter)", async: true,
+			store: durAdminSettingsStore(
+				func() bool { return slices.Contains(ipf.List(), durIPAdd) },
+				func(s AdminSettings) bool { return slices.Contains(s.IPFilterList, durIPAdd) }),
+			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
+				return durServe(apiSecurity, durReq(t, http.MethodPost, "/api/security", actor, map[string]any{"ipAdd": durIPAdd}))
+			},
+			broken: voidDoor(true, "security.update"), healthy: ok(true, "security.update"), flip: flipPR4,
+		},
+		{
+			// ui_config.go apiConnLimit → adminSettingsSave(); no version.
+			name: "connection limit", async: true,
+			setup: func(t *testing.T) {
+				orig := connLimiter
+				connLimiter = newConnLimiter()
+				t.Cleanup(func() { connLimiter = orig })
+			},
+			store: durAdminSettingsStore(
+				func() bool { return connLimiter.Enabled() && connLimiter.MaxPerIP() == durConnMax },
+				func(s AdminSettings) bool { return s.ConnLimitEnabled && s.ConnLimitMaxPerIP == durConnMax }),
+			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
+				return durServe(apiConnLimit, durReq(t, http.MethodPost, "/api/connlimit", actor, map[string]any{"maxPerIP": durConnMax}))
+			},
+			broken: voidDoor(false, "connlimit.update"), healthy: ok(false, "connlimit.update"), flip: flipPR4,
+		},
+		{
+			// ui_config.go apiNetworkSettings → adminSettingsSave(); no
+			// version on purpose (ui_config.go: not in the rollback surface).
+			name: "network settings (base URL)", async: true,
+			setup: func(t *testing.T) {
+				origCIDRs, origSANs := ListTrustedProxyCIDRs(), uiExtraSANs
+				t.Cleanup(func() {
+					_ = SetTrustedProxyCIDRs(origCIDRs)
+					uiExtraSANs = origSANs
+				})
+			},
+			store: durAdminSettingsStore(
+				func() bool { return proxyExternalBaseURL == durBaseURL },
+				func(s AdminSettings) bool { return s.BaseURL == durBaseURL }),
+			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
+				return durServe(apiNetworkSettings, durReq(t, http.MethodPost, "/api/settings/network", actor, map[string]any{"base_url": durBaseURL}))
+			},
+			broken: voidDoor(false, "settings.network"), healthy: ok(false, "settings.network"), flip: flipPR4,
+		},
+		{
+			// ui_config.go apiOTLPConfig disable branch → adminSettingsSave().
+			// The enable branch dials an off-box collector through the SSRF
+			// guard, so the door is characterized through the disable branch:
+			// the durable claim is "OTLP export is off".
+			name: "OTLP export (disable)", async: true,
+			store: durAdminSettingsStore(
+				func() bool { return !globalOTLP.Enabled() },
+				func(s AdminSettings) bool { return s.OTLPEndpoint == "" }),
+			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
+				return durServe(apiOTLPConfig, durReq(t, http.MethodPost, "/api/otlp", actor, map[string]any{"endpoint": ""}))
+			},
+			broken: voidDoor(false, "settings.otlp"), healthy: ok(false, "settings.otlp"), flip: flipPR4,
+		},
+		// ── Controls: doors that already report or refuse today. ──
+		{
+			// policy_mutation.go: running-policy persist via SaveErr,
+			// durable-or-nothing — the semantic mutation is rolled back.
+			name: "policy rule create (control)", store: durStorePolicy(),
+			setup: func(t *testing.T) { draftTestSetup(t) },
+			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
+				return durServe(apiPolicyCreate, durReq(t, http.MethodPost, "/api/policy", actor,
+					map[string]any{"name": durRuleName, "action": "Allow"}))
+			},
+			broken:  durOutcome{Status: http.StatusInternalServerError, Live: false, Disk: durAbsent, Observed: true},
+			healthy: ok(true, "policy.add"), flip: flipNone,
+		},
+		{
+			// ui_security.go apiContentScan: 2E-A — memory kept, 500, the
+			// `.unpersisted` audit, no version, no publish.
+			name: "DPI pattern add (control, 2E-A)", store: durStoreDPI(),
+			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
+				return durServe(apiContentScan, durReq(t, http.MethodPost, "/api/content-scan", actor, map[string]any{"pattern": durDPIPattern}))
+			},
+			broken: durOutcome{Status: http.StatusInternalServerError, Audit: "dpi.add.unpersisted",
+				Live: true, Disk: durAbsent, Observed: true},
+			healthy: ok(true, "dpi.add"), flip: flipNone,
+		},
+		{
+			// ui_security.go apiDomainAllowlist PUT: 2E-A, distinct audit.
+			name: "threat allowlist replace (control, 2E-A)", store: durStoreThreatAllowlist(),
+			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
+				return durServe(apiDomainAllowlist, durReq(t, http.MethodPut, "/api/threatfeed/allowlist", actor, map[string]any{"domains": []string{durAllowDomain}}))
+			},
+			broken: durOutcome{Status: http.StatusInternalServerError, Audit: "threatfeed.allowlist.update_unpersisted",
+				Live: true, Disk: durAbsent, Observed: true},
+			healthy: durOutcome{Status: http.StatusOK, Audit: "threatfeed.allowlist.update", Live: true, Disk: durMarker},
+			flip:    flipNone,
+		},
+	}
+}
+
+// TestDurabilityCharacterization_OperatorDoors pins path (a).
+func TestDurabilityCharacterization_OperatorDoors(t *testing.T) {
+	for _, row := range durDoorRows() {
+		t.Run(row.name+"/broken", func(t *testing.T) {
+			got := durRunDoorRow(t, row, durBrokenPath(t, row.store.file))
+			if got != row.broken {
+				t.Errorf("TODAY's outcome changed (flipped by %s): got %s, want %s", row.flip, got, row.broken)
+			}
+		})
+		t.Run(row.name+"/healthy", func(t *testing.T) {
+			got := durRunDoorRow(t, row, durHealthyPath(t, row.store.file))
+			if got != row.healthy {
+				t.Errorf("healthy-disk control: got %s, want %s", got, row.healthy)
+			}
+			if got.Live != (got.Disk == durMarker) {
+				t.Errorf("healthy-disk control: memory (%v) and reload (%s) disagree", got.Live, got.Disk)
+			}
+		})
+	}
+}
+
+// ── Commit visibility over a failed save (leader) ───────────────────────────
+
+// TestDurabilityCharacterization_CommitVisibleOverFailedSave pins the leader
+// half: the blocklist door returns 200 over a save that never landed, and the
+// NEXT publish (any unrelated one — the blocklist door does not publish)
+// captures live memory and commits a visible, version-advancing snapshot
+// carrying the non-durable host. The committed snapshot itself is never
+// persisted; only the version floor is.
+//
+// Flipped by PR5: the commit stays visible but records stores_durable=false
+// in the same write as the floor.
+func TestDurabilityCharacterization_CommitVisibleOverFailedSave(t *testing.T) {
+	durIsolateCommon(t)
+	store := durStoreBlocklist()
+	path := durBrokenPath(t, store.file)
+	store.bind(t, path)
+
+	rec := durServe(blocklistAdd, durReq(t, http.MethodPost, "/api/blocklist", durActor(), map[string]any{"host": durBLHost}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("blocklist door status = %d, want today's 200 over the failed save; body=%s", rec.Code, rec.Body.String())
+	}
+
+	floor := filepath.Join(t.TempDir(), cpConfigVersionFile)
+	cs := &ConfigStore{}
+	cs.armVersionPersistence(floor)
+	before := cs.Get().Version
+	if err := cs.UpdateFrom(CurrentConfigSnapshot); err != nil {
+		t.Fatalf("UpdateFrom: %v — today's commit does not consult store durability (%s)", err, flipPR5)
+	}
+	snap := cs.Get()
+	if snap.Version <= before {
+		t.Errorf("committed version %d did not advance past %d", snap.Version, before)
+	}
+	if !slices.Contains(snap.BlockedHosts, durBLHost) {
+		t.Errorf("committed snapshot does not carry %q — today's commit captures live memory", durBLHost)
+	}
+	raw, err := os.ReadFile(floor)
+	if err != nil {
+		t.Fatalf("version floor not written: %v", err)
+	}
+	var st map[string]any
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatalf("parse floor: %v", err)
+	}
+	if _, has := st["stores_durable"]; has {
+		t.Errorf("floor record %s already carries stores_durable — %s has landed; update this row", raw, flipPR5)
+	}
+	if got := durDisk(t, store, path); got != durAbsent {
+		t.Errorf("blocklist reload = %s, want %s: the committed host is not on disk", got, durAbsent)
+	}
+}
+
+// ── Standby restart loses the memory-only slices ────────────────────────────
+
+// TestDurabilityCharacterization_StandbyRestartLosesMemoryOnlySlices: an HA
+// standby applies a leader bundle whose memory-only slices differ from the
+// node's own boot settings, then "restarts". Nothing persists the bundle
+// (cluster_startup.go replays nothing), and the apply path never writes
+// admin_settings.json, so boot rebuilds those slices from the node's own
+// settings — not from the bundle it was serving.
+//
+// Flipped by PR7 (the standby persists the bundle and replays it at boot) and,
+// for a promoted node, PR8 (durable handover at promotion).
+func TestDurabilityCharacterization_StandbyRestartLosesMemoryOnlySlices(t *testing.T) {
+	durIsolateCommon(t)
+	withAdminSettingsDurableState(t)
+	origRewrite := rewriter.List()
+	t.Cleanup(func() { rewriter.SetRules(origRewrite) })
+	rewriter.SetRules(nil)
+	origKey := session.SigningKey()
+	t.Cleanup(func() { session.SetSigningKey(origKey) })
+	origConn := connLimiter
+	connLimiter = newConnLimiter()
+	t.Cleanup(func() { connLimiter = origConn })
+
+	// The node's own boot settings, as the operator last saved them.
+	boot := AdminSettings{
+		DefaultAction: "deny",
+		IPFilterMode:  "block",
+		IPFilterList:  []string{"192.0.2.10"},
+		RateLimitRPM:  100,
+		BaseURL:       "https://boot.example",
+	}
+	settingsPath := durHealthyPath(t, "admin_settings.json")
+	bootRaw, err := json.Marshal(boot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settingsPath, bootRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	swapAdminSettingsPath(t, settingsPath)
+
+	bundleKey := bytes.Repeat([]byte{0x5a}, 32)
+	snap := ConfigSnapshot{
+		DefaultAction: "allow",
+		IPFilterMode:  "allow",
+		IPList:        []string{"198.51.100.9"},
+		RateLimitRPM:  555,
+		ProxyBaseURL:  "https://bundle.example",
+		OTLPEndpoint:  "https://otlp.bundle.invalid",
+		RewriteRules:  []RewriteRule{{Host: "dur-rewrite.example", ReqSet: map[string]string{"X-Dur": "1"}}},
+		SessionHMAC:   hex.EncodeToString(bundleKey),
+	}
+	if durRunApplyC(t, snap, durApplyRow{}, true) {
+		t.Fatal("applyHABundle refused the bundle")
+	}
+
+	// 1. The standby is serving the bundle from memory.
+	live := map[string]bool{
+		"default action": defaultPolicyAction() == "allow",
+		"IP filter":      ipf.Mode() == "allow" && slices.Contains(ipf.List(), "198.51.100.9"),
+		"rate limit":     rl.Limit() == 555,
+		"base URL":       proxyExternalBaseURL == "https://bundle.example",
+		"OTLP":           globalOTLP.Endpoint() == "https://otlp.bundle.invalid",
+		"rewrite rules":  slices.ContainsFunc(rewriter.List(), func(r RewriteRule) bool { return r.Host == "dur-rewrite.example" }),
+		"session HMAC":   bytes.Equal(session.SigningKey(), bundleKey),
+	}
+	for slice, ok := range live {
+		if !ok {
+			t.Errorf("after the bundle apply, %s is not the bundle's value in memory", slice)
+		}
+	}
+
+	// 2. Nothing on the apply path wrote the node's boot source.
+	adminSettingsSaveWG.Wait()
+	after, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, bootRaw) {
+		t.Fatalf("admin_settings.json changed on the apply path (%s/%s landed?): %s", flipPR7, flipPR8, after)
+	}
+	if bytes.Contains(after, []byte(snap.SessionHMAC)) {
+		t.Error("admin_settings.json carries the bundle's session HMAC")
+	}
+
+	// 3. "Restart": fresh owners, then the boot replay of admin_settings.json
+	// for the slices it owns (applyAdminSecurity is LoadAdminSettings' own
+	// step for default action / IP filter / rate limit / conn limit /
+	// rewrite). The broader LoadAdminSettings also restarts syslog, the log
+	// store and the upstream pool, so base URL and OTLP are read at the
+	// field level, exactly as applyAdminNetwork / applyAdminServices gate
+	// them (BaseURL != "", OTLPEndpoint != "").
+	bindFreshAdmissionOwners(t)
+	setDefaultPolicyAction("deny")
+	rewriter.SetRules(nil)
+	proxyExternalBaseURL = ""
+	globalOTLP.Stop()
+	globalOTLPTraces.Stop()
+	durRestoreRewriteLoadState(t)
+	origRequireCommit := requireCommitEnabled()
+	t.Cleanup(func() { setRequireCommit(origRequireCommit) })
+
+	var s AdminSettings
+	if err := json.Unmarshal(after, &s); err != nil {
+		t.Fatal(err)
+	}
+	applyAdminSecurity(&s)
+	if s.BaseURL != "" {
+		SetProxyBaseURL(s.BaseURL)
+	}
+	if s.OTLPEndpoint != "" {
+		t.Errorf("boot settings carry an OTLP endpoint %q; want none", s.OTLPEndpoint)
+	}
+
+	restarted := map[string]bool{
+		"default action": defaultPolicyAction() == "deny",
+		"IP filter":      ipf.Mode() == "block" && slices.Contains(ipf.List(), "192.0.2.10") && !slices.Contains(ipf.List(), "198.51.100.9"),
+		"rate limit":     rl.Limit() == 100,
+		"base URL":       proxyExternalBaseURL == "https://boot.example",
+		"OTLP":           !globalOTLP.Enabled(),
+		"rewrite rules":  len(rewriter.List()) == 0,
+	}
+	for slice, ok := range restarted {
+		if !ok {
+			t.Errorf("after restart, %s is not the BOOT value — today a standby restart must lose the bundle's value (flipped by PR7)", slice)
+		}
+	}
+
+	// Session HMAC: boot resolves env > YAML > random (session.go); the
+	// bundle's key is in none of them.
+	t.Setenv("CULVERT_SESSION_SECRET", "")
+	initSessionSecret()
+	if bytes.Equal(session.SigningKey(), bundleKey) {
+		t.Error("after restart the signing key is still the bundle's — today it must come from env/YAML/random (flipped by PR7)")
+	}
+}
+
+// durRestoreRewriteLoadState snapshots the boot-time rewrite globals that
+// applyAdminSecurity writes, so the simulated boot does not leak them.
+func durRestoreRewriteLoadState(t *testing.T) {
+	t.Helper()
+	backfilled, owned, refused, ledger := rewriteIDsBackfilledAtLoad, rewriteSettingsOwnedAtLoad,
+		rewriteSettingsSliceRefusedAtLoad, rewriteSeedLedgerAtLoad
+	t.Cleanup(func() {
+		rewriteIDsBackfilledAtLoad, rewriteSettingsOwnedAtLoad = backfilled, owned
+		rewriteSettingsSliceRefusedAtLoad, rewriteSeedLedgerAtLoad = refused, ledger
+	})
+}
+
+// ── Session secret: a GUI rotation is memory-only on the leader ─────────────
+
+// TestDurabilityCharacterization_SessionSecretRotationNotPersisted pins the
+// session-secret defect: apiSessionSecret (ui_config.go) installs the rotated
+// key and runs the omnibus admin-settings save, but AdminSettings has no
+// session-secret field, so the save succeeds WITHOUT the key. A restart
+// resolves env > YAML > random and can bring back a key the operator rotated
+// away from.
+//
+// Flipped by the session-secret PR (persist the rotated secret at rest in its
+// own 0600 file; precedence env > persisted > YAML > random).
+func TestDurabilityCharacterization_SessionSecretRotationNotPersisted(t *testing.T) {
+	durIsolateCommon(t)
+	withAdminSettingsDurableState(t)
+	origKey := session.SigningKey()
+	t.Cleanup(func() { session.SetSigningKey(origKey) })
+	t.Setenv("CULVERT_SESSION_SECRET", "")
+
+	settingsPath := durHealthyPath(t, "admin_settings.json")
+	swapAdminSettingsPath(t, settingsPath)
+	dir := filepath.Dir(settingsPath)
+
+	yamlKey := bytes.Repeat([]byte{0x11}, 32) // the session_secret in config.yaml
+	rotated := bytes.Repeat([]byte{0x22}, 32) // what the operator rotates to
+	rotatedHex := hex.EncodeToString(rotated)
+
+	actor := durActor()
+	since := time.Now().UnixMilli()
+	rec := durServe(apiSessionSecret, durReq(t, http.MethodPost, "/api/session-secret", actor, map[string]any{"secret": rotatedHex}))
+	adminSettingsSaveWG.Wait()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rotation status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := durAuditAction(actor, since); got != "settings.session_secret" {
+		t.Errorf("audit action = %q, want settings.session_secret", got)
+	}
+	if !bytes.Equal(session.SigningKey(), rotated) {
+		t.Fatal("rotated key is not live")
+	}
+
+	// The omnibus save landed — and nothing under the data directory holds
+	// the rotated key.
+	if _, err := os.Stat(settingsPath); err != nil {
+		t.Fatalf("admin_settings.json not written by the rotation's save: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(raw, []byte(rotatedHex)) {
+			t.Errorf("%s holds the rotated session secret — the %s has landed; update this row", e.Name(), flipSecret)
+		}
+	}
+
+	// Restart, with a YAML secret configured: YAML wins over the rotation.
+	initSessionSecret()
+	initSessionSecretFromConfig(hex.EncodeToString(yamlKey))
+	if got := session.SigningKey(); !bytes.Equal(got, yamlKey) {
+		t.Errorf("restart with YAML secret: key is not the YAML key (rotated=%v)", bytes.Equal(got, rotated))
+	}
+	// Restart with neither env nor YAML: a random key, still not the rotation.
+	initSessionSecret()
+	initSessionSecretFromConfig("")
+	if bytes.Equal(session.SigningKey(), rotated) {
+		t.Error("restart without env/YAML came back with the rotated key")
+	}
+	// Restart with the env override: env wins.
+	envKey := bytes.Repeat([]byte{0x33}, 32)
+	t.Setenv("CULVERT_SESSION_SECRET", hex.EncodeToString(envKey))
+	if !initSessionSecret() || !bytes.Equal(session.SigningKey(), envKey) {
+		t.Error("restart with CULVERT_SESSION_SECRET: env key is not in effect")
+	}
+}
