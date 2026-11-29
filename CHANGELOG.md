@@ -103,6 +103,37 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Security
 
+- **A legacy HA leader no longer resumes leadership on its saved role alone
+  (ADR-0064 part C).** Without a fencing lease, a leader that restarted read
+  `role: leader` from `ha_config.json` and led again — also when its standby
+  had promoted while it was down. It now resumes only on evidence: no standby
+  ever synced from it, its standby polls it (a poll counts for 30 seconds), or
+  an operator asserts it with the promote endpoint (audited, with a warning).
+  If the configured peer answers as leader of any term, the node joins it as
+  standby by itself. That the peer cannot be reached is never evidence.
+  **Operator-visible effect:** until authority is established the node holds
+  no HA role: `GET /api/cluster/ha` shows `authority: revalidating`, `/healthz`
+  is 503, leader-gated cluster RPCs and CA issuance are refused, and changes to
+  distributed configuration are refused — the admin API answers 503
+  `ha_write_hold` (identity-provider profile mutations included; reads, logins
+  and the HA endpoints are not) and a SIGHUP reload is refused. The proxy
+  keeps serving its last configuration. A standby's poll is answered at once
+  ("starting") while the resume runs in the background, so a slow resume
+  never costs the standby a failed round. Lease mode is unchanged.
+- **The record that a standby has synced is durable before the first bundle
+  leaves, and stays.** `standby_synced` is written to `ha_config.json` before
+  the leader answers its first `HASync`, serialized so that an overlapping
+  second sync waits for it, independent of the standby-address record, and
+  scoped to the leadership (HA token and term) it was recorded under. Every
+  writer of `ha_config.json` is now serialized and carries a role-transition
+  generation; a resume persists what it loaded before the leader role is
+  visible. Previously a resume's last save could overwrite the record made by
+  the first sync it served. A leader that cannot write the record answers
+  `Unavailable` marked `CULVERT_LEADER_REFUSED`, which a standby counts as an
+  answer from a live leader (as it does a rejected HA token) instead of as an
+  unreachable one: a disk fault on a healthy leader no longer promotes its
+  standby.
+
 - **A restarting control plane no longer hands data planes an empty
   configuration, and a restarting data plane no longer loses the control
   plane's state.** Cluster start-up ran before the node's configuration stores

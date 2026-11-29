@@ -125,15 +125,20 @@ The TTL is the **failover-latency ↔ tolerance trade**:
     standby stays read-only until an operator promotes it manually. Either
     way, reaching 3/3 means "stop waiting and try", not "leadership taken".
   - `last_sync_ok` — RFC3339 timestamp of the last successful sync apply.
-  - `sync_refused` — consecutive rounds in which the leader **answered** but
-    this standby did not apply its bundle (refused, or failed while applying).
+  - `sync_refused` — rounds since the last successful sync (or since the node
+    entered standby) in which the leader **answered** but this standby did
+    not apply its bundle (refused, or failed while applying). Rounds the
+    leader did not answer neither add to it nor reset it; it is always 0 in
+    lease mode.
     The leader is up and replication is stalled; the log line before `HA: the
     leader … answered but its state bundle was NOT applied` names the refusal.
     In legacy mode these rounds do not count toward `sync_fail_count` and
     restart it, so the standby never promotes against a leader that is
     answering; the `ha_sync_panic` alert fires once. In lease mode they still
-    count (the lease decides). A leader that answers with an RPC error, such
-    as a rejected HA token, is counted as unreachable in both modes.
+    count (the lease decides). A leader that rejects the HA token, says it
+    is still starting, or answers the marked refusal `CULVERT_LEADER_REFUSED`
+    (it is alive but could not record the sync on its disk) also counts as
+    having answered; any other RPC error is counted as unreachable.
   - `auto_promote_blocked` — empty when an automatic promotion would not be
     refused on synchronization grounds; otherwise the reason (`no successful
     state sync yet …`, or `last state sync … ago exceeds the 10m0s freshness
@@ -201,6 +206,34 @@ The TTL is the **failover-latency ↔ tolerance trade**:
   re-enters standby against it.
 - **Standby also down during failover** — nothing promotes; the lease sits
   expired until a node returns and acquires it.
+
+## Restarting a leader in legacy mode (no lease)
+
+A leader that restarts does not resume on its saved role. It resumes when its
+standby polls it (within one ~5 s sync interval of the standby seeing it
+again), or at once when no standby ever synced from it. If the peer answers
+as leader (whatever its term), the restarted node joins it as standby by
+itself. The poll that establishes authority is answered "starting" and the
+next one, about 5 seconds later, is served.
+
+Until one of these happens `GET /api/cluster/ha` reports
+`authority: revalidating` with `authority_reason` and `authority_action`,
+`/healthz` is 503, cluster RPCs that need a leader are refused, and
+configuration changes are refused: the admin API answers 503 `ha_write_hold`
+(identity-provider profile changes included; reads and logins are not
+affected) and a SIGHUP reload is refused with a log line. The proxy keeps
+enforcing its last configuration.
+
+If the standby is permanently gone, promote the restarted node (HA panel or
+`POST /api/cluster/ha/promote`); the response and the audit entry carry a
+warning, because nothing can show that the standby did not promote.
+
+That a standby has synced is recorded in `ha_config.json` (`standby_synced`)
+before the leader answers its first sync. Restoring an older copy of that
+file loses the record, and the next restart then resumes at once. A leader
+that cannot write the record refuses the sync with `CULVERT_LEADER_REFUSED`;
+its standby treats that as an answer from a live leader and does not fail
+over because of it — fix the leader's disk.
 
 ## Break-glass
 
