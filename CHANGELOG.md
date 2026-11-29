@@ -95,6 +95,18 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Security
 
+- **A category-group Deny rule now blocks a host whose category lists it with
+  a trailing dot.** A category host entered as `example.com.` (the same name
+  as `example.com`) made the host a member of the category but classified it
+  as no category, and a `destCategoryGroup` rule decides from the
+  classification first, so a group Deny rule forwarded traffic that the
+  equivalent `destCategory` rule blocked — over plain HTTP, CONNECT and every
+  other path through the policy engine. The category index now uses one key
+  for membership and classification. The URL lookup API (`/api/urlcat/lookup`)
+  and request-log category of such a host now report the category instead of
+  none. Operators who entered category hosts with a trailing dot and block them
+  through a category group should review traffic to those hosts.
+
 - **SOCKS5 now checks the threat-intelligence feed, and no longer accepts the
   admin-console credential (SWG-901).** A SOCKS5 CONNECT to a domain on the
   threat feed was served; it is now refused, in every policy mode. SOCKS5
