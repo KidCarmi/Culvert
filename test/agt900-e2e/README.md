@@ -1,8 +1,8 @@
 # AGT-900 real-Docker e2e
 
 This is the evidence for contract **AGT-900** (`contracts/registry.yaml`): the
-maintenance agent's opt-in startup reconcile, `reconcile_on_startup =
-"converge"`, run against a **real Docker daemon**. It covers:
+maintenance agent's startup reconcile, `reconcile_on_startup =
+"converge"` (the default since #2159; `"off"` is the explicit override), run against a **real Docker daemon**. It covers:
 
 - every kill point of the fake-Docker suites
   (`cmd/culvert-maint/startup_crash_recovery_test.go` and
@@ -34,9 +34,11 @@ Every case runs in two execution modes:
 Every case is checked against the AGT-900 / AGT-004 / AGT-005 transitions on
 real Docker state.
 
-It is a manual evidence run. It is **not** a PR gate, and it changes neither the
-status of AGT-900 nor the default of `reconcile_on_startup`. The owner decides
-both.
+It is a manual evidence run. It is **not** a PR gate. The ADR-0062 closure
+qualification (#2158, below) is the evidence on which the owner's condition for
+making converge the default was met (#2159). The harness writes
+`reconcile_on_startup` explicitly for every agent it starts, so its `"off"`
+agents exercise the explicit override.
 
 ## Running
 
