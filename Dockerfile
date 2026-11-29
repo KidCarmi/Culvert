@@ -199,8 +199,12 @@ VOLUME ["/data"]
 
 EXPOSE 8080 9090
 
-# Liveness probe: /health (always 200 if process is alive)
-# Readiness probe: /ready (200 when all subsystems operational, 503 otherwise)
+# Liveness probe: /health (always 200 while the process is alive). This
+# HEALTHCHECK is liveness only: Docker's "healthy" never reflects readiness.
+# Readiness probe: /ready answers 503 only when a CRITICAL row fails; degraded
+# and advisory rows are reported in the body, each with its class, and still
+# answer 200 (/ready?strict=1 answers 503 on any failing row). See
+# docs/OPERATIONS.md, "/ready checks map".
 # Kubernetes: use /health for livenessProbe, /ready for readinessProbe
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s \
   CMD ["/bin/sh", "-c", "wget -qO- http://localhost:8080/health || exit 1"]

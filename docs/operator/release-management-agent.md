@@ -159,6 +159,28 @@ docker compose exec proxy ls -l /run/culvert-maint/culvert-maint.sock
 | `connect: no such file` for the socket | legacy socket path | agent on the old layout uses `/run/culvert-maint.sock`; set `CULVERT_MAINT_AGENT_URL` to match |
 | upgrade `failed` with `failure_reason: checkpoint_unwritable`, and the previous image is running again | the agent could not write to its state directory (usually a full disk) just before checking the new image's health, so it did not check it and rolled back instead. **The new image may have been healthy**: this is not a health failure | free space under `state_dir` (`df`, then the agent's own logs under `state_dir/operations`), then submit the upgrade again |
 
+## What the health gate requires (`/ready`)
+
+Every step of the agent that asks whether the proxy is healthy (the upgrade
+health gate, an image rollback's gate, the health check after a restore or a
+data rollback, the startup reconcile, a resumed gate, and the runtime health
+observer) polls the proxy's `/ready` for up to 30 seconds and reads each row's
+class from the body ([readiness classes](../OPERATIONS.md#ready-checks-map)):
+
+- a **critical** row failing (the proxy answers `503`) fails the step; an
+  upgrade then rolls back, and the runtime observer counts the sample as
+  `not_ready`;
+- a **degraded** row failing (the proxy still answers `200`) lets the step
+  complete, and the step's output says `WARNING degraded: <rows>`; for the
+  runtime observer the sample is healthy, so a degraded row never triggers a
+  runtime recovery;
+- an **advisory** row failing changes nothing.
+
+The agent never uses `/ready?strict=1`, and Docker's own `HEALTHCHECK`
+(`/health`) is liveness only: a container Docker calls healthy may still be
+not ready. A proxy image older than the classes reports rows without one; the
+agent then treats each failing row of a `200` answer as a warning.
+
 ## After the agent stops during an upgrade or rollback
 
 If the agent process dies while an upgrade or rollback is running (crash, OOM

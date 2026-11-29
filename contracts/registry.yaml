@@ -30,6 +30,8 @@ protected:
   - .github/workflows/product-contracts.yml
 
 amended:
+  - id: UPG-901
+    reason: "Owner decision of 2026-11-28: resolve the readiness contract by classifying each check by its operational consequence instead of switching the gate to strict readiness. The open question ('which readiness does an upgrade require?') is answered: the default verdict, read with each row's class. The recorded invariant 'the upgrade health gate fails when the new image is degraded' was never what the code did and is not what the owner chose: degraded rows report the node's environment, and failing maintenance on them would fail every DP upgrade during a CP outage and make runtime recovery roll back images that are not at fault. The entry moves to enforced with the class semantics, its transitions and new tests; TestHandleReady_StrictGatesFailRows stays listed. The default /ready verdict is unchanged for every state (pinned by the existing gating and report-only tests). owner_approved stays false: the owner approved the direction, not this wording."
   - id: AGT-900
     reason: "ADR-0062 gap 6. A standalone image rollback (rollbacks.create mode=image) used to record only its admission, so after a crash every state but 'the tag never moved' was recovery_required, including a rollback that finished and passed its gate. It now records what an upgrade records, through the same writers: the prior (running image id, digest, repo-bound reference) and the target at captured, the fail-closed write-ahead barrier before its tag move, restarted with the digest-verified target id, a gate:target checkpoint begun fail-closed, and verified. A record past admission is decided exactly as an upgrade record, so the converge reconcile may now realign, restore the prior after a death inside its own `compose up`, resume its interrupted gate (resume_interrupted_gate) and adopt it at verified, under the same conditions; permitted transitions 6 and 9 are widened by naming it. The invariant text is unchanged: it already covers any image change. A record still at admitted (an agent before gap 6 wrote nothing else and no barrier) is decided as before, now pinned by a new forbidden transition and property RV20 with four mutants. The lifecycle model gains the kind (580,608 -> 725,760 inputs, differential and baseline updated; no model property moved). New tests are added; no registered test of this contract was edited. owner_approved stays false."
   - id: AGT-005
@@ -1249,17 +1251,35 @@ contracts:
 
   - id: UPG-901
     area: upgrade
-    status: open
+    status: enforced
     owner_approved: false
-    invariant: "The upgrade health gate fails when the new image is degraded."
-    authority: "Maintenance agent health gate; readiness endpoint."
+    invariant: "Every /ready row carries one class, critical, degraded or advisory, from one table that names every row the proxy can write. The default /ready verdict is 503 exactly when a critical row fails, and the critical rows are those that gated it before classes existed (session_secret, config_snapshot_validator, shutdown, startup, clamav). Every maintenance-agent gate (upgrade, image rollback, restore and data-rollback health check, startup reconcile, resumed gate, runtime health) passes only on a 2xx whose body lists no failing critical row; failing degraded rows, and failing rows without a class, let the step complete and are recorded as a warning; failing advisory rows are only listed. /ready?strict=1 fails on any failing row. Docker's HEALTHCHECK probes /health, liveness only."
+    authority: "Owner decision 2026-11-28 (ADR-0062 closure): do not switch the gate to strict readiness; classify each check by its operational consequence. Readiness: healthcheck.go, readiness_classes.go; maintenance agent probe: cmd/culvert-maint/internal/health. Documented in docs/OPERATIONS.md (/ready checks map; How each consumer uses readiness)."
     code:
       - "healthcheck.go"
+      - "readiness_classes.go"
+      - "cmd/culvert-maint/internal/health/*.go"
       - "cmd/culvert-maint/internal/config/*.go"
+    configs: []
+    transitions:
+      permitted:
+        - "a maintenance step completing with failing degraded rows, recorded as a warning in its stage output and operation log"
+        - "adding a /ready row together with its class in readiness_classes.go"
+      forbidden:
+        - "a /ready row written with no class"
+        - "the default verdict failing on a degraded or advisory row, or passing with a critical row failing"
+        - "widening or narrowing the critical rows without an amended record"
+        - "a maintenance gate passing on a 2xx whose body lists a failing critical row"
+        - "a failing degraded row reported as nothing (no warning)"
     tests:
       - {file: "readyz_dp_health_test.go", name: TestHandleReady_StrictGatesFailRows}
-    question: "CONTRADICTION: /ready returns 200 while report-only rows fail (only ?strict=1 gates), the Dockerfile comment says otherwise, and the agent polls non-strict /ready. Which readiness does an upgrade require?"
-    compatibility: "Undecided; see question."
+      - {file: "readiness_classes_test.go", name: TestReadiness_EveryRowIsClassified}
+      - {file: "readiness_classes_test.go", name: TestReadiness_CriticalIsTheFormerGatingSet}
+      - {file: "readiness_classes_test.go", name: TestReadiness_DefaultVerdictIsTheCriticalRows}
+      - {file: "readiness_classes_test.go", name: TestHandleReady_RowsCarryTheirClass}
+      - {file: "cmd/culvert-maint/internal/health/classes_test.go", name: TestProbe_ReadinessClasses}
+    validation: unit
+    compatibility: "Additive: each /ready row gains a class field; no status code, row name or top-level field changes, and the default verdict is unchanged for every state (the critical rows are the former gating rows). A proxy image older than the classes sends rows without a class: the agent judges its 2xx as before and reports its failing rows as warnings. A newer agent against an older proxy, or an older agent against a newer proxy, gates exactly as before."
 
   - id: AGT-004
     area: agent-lifecycle

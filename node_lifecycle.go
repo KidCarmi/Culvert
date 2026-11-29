@@ -252,19 +252,19 @@ func startupHealthFieldValue() string {
 	return ""
 }
 
-// appendStartupReadinessCheck adds /ready's gating `startup` row and reports
-// whether it passes. No row for an unmanaged process.
-func appendStartupReadinessCheck(checks map[string]*readinessCheck) (ok bool) {
+// appendStartupReadinessCheck adds /ready's critical `startup` row.
+// No row for an unmanaged process.
+func appendStartupReadinessCheck(checks map[string]*readinessCheck) {
 	p := currentNodePhase()
 	switch p {
 	case nodePhaseUnmanaged:
-		return true
+		// No row: an unmanaged process has no lifecycle to report.
 	case nodePhaseReady:
 		checks["startup"] = &readinessCheck{Status: "ok"}
-		return true
 	default:
+		// Fails the default verdict: "startup" is a critical row
+		// (readiness_classes.go).
 		checks["startup"] = &readinessCheck{Status: "fail", Detail: "starting: " + p.String()}
-		return false
 	}
 }
 
