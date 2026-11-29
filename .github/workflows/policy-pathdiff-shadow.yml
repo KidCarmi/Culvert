@@ -9,7 +9,8 @@ name: Policy Path Differential (shadow)
 # evaluator, and a store reloaded from disk) and compares which rule decided.
 # Inputs come from a standard-library-only generator; results are compared with
 # reviewed baselines, so any change in behaviour, and any change to the verifier
-# itself, shows up as drift. See test/policy-pathdiff/README.md.
+# itself, shows up as drift. SOCKS5 (enforce) is a sixth observer with its own
+# baseline. See test/policy-pathdiff/README.md.
 #
 # No secrets, no network services, no Docker.
 
@@ -24,6 +25,8 @@ on:
       - "proxy_host_bounds.go"
       - "ui_policy.go"
       - "identity.go"
+      - "socks5*.go"
+      - "proxy_credential.go"
       - "internal/hostutil/**"
       - "internal/pathdiffgen/**"
       - "test/policy-pathdiff/**"
@@ -67,8 +70,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           changed="$(git diff --name-only "$BASE"...HEAD)"
-          ver="$(echo "$changed" | grep -E '^(internal/pathdiffgen/|test/policy-pathdiff/|policy_pathdiff_test\.go)' || true)"
-          prod="$(echo "$changed" | grep -E '^(policy\.go|policy_[a-z_]+\.go|authpolicy\.go|proxy\.go|proxy_host_bounds\.go|ui_policy\.go|internal/hostutil/)' | grep -v '_test\.go$' || true)"
+          ver="$(echo "$changed" | grep -E '^(internal/pathdiffgen/|test/policy-pathdiff/|policy_pathdiff(_socks5)?_test\.go)' || true)"
+          prod="$(echo "$changed" | grep -E '^(policy\.go|policy_[a-z_]+\.go|authpolicy\.go|proxy\.go|proxy_host_bounds\.go|ui_policy\.go|socks5[a-z_]*\.go|proxy_credential\.go|internal/hostutil/)' | grep -v '_test\.go$' || true)"
           if [ -n "$ver" ] && [ -n "$prod" ]; then
             echo "::warning title=Verifier and production changed together::This PR changes the path-differential verifier or its baselines AND the production paths it checks. Review the baseline diff as a behaviour change."
             printf 'verifier:\n%s\nproduction:\n%s\n' "$ver" "$prod"
