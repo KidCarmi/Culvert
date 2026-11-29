@@ -45,7 +45,7 @@ func TestSOCKS5RawDomainSpelling_NeverReachesABlockedDestination(t *testing.T) {
 	connect := func(host string) (reply byte, reachedOrigin bool) {
 		t.Helper()
 		before := hits.Load()
-		conn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+		conn, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(t.Context(), "tcp", ln.Addr().String())
 		if err != nil {
 			t.Fatal(err)
 		}
