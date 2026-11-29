@@ -103,6 +103,17 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Security
 
+- **SOCKS5 now applies the blocklist and plugins to IPv6 destinations, and
+  IPv6 SOCKS5 connections can succeed.** An IPv6 destination (ATYP 0x04)
+  reached the blocklist and plugin checks in brackets (`[2001:db8::1]`), so a
+  blocklist entry `2001:db8::1` never matched it, while HTTP CONNECT to the
+  same address was refused. The dial target was also bracketed twice
+  (`[[2001:db8::1]]:443`), so every IPv6 SOCKS5 CONNECT failed at resolution:
+  that accidental failure kept the blocklist miss from forwarding traffic, and
+  recorded it as a private-destination refusal. Both now use the bare
+  address, as CONNECT does. Clients that relied on IPv6 SOCKS5 failing should
+  note that it now connects when policy allows it.
+
 - **A restarting control plane no longer hands data planes an empty
   configuration, and a restarting data plane no longer loses the control
   plane's state.** Cluster start-up ran before the node's configuration stores
