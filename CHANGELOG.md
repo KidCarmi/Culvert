@@ -111,22 +111,52 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   file, `<dataDir>/.session_secret` (mode 0600, atomic write). Start-up order
   is now `CULVERT_SESSION_SECRET` > the persisted rotation > `session_secret` >
   random. A start where the environment variable shadows a persisted rotation
-  logs that it does. If the write fails, the door answers 500 "session secret
-  applied in memory but failed to persist" and audits
-  `settings.session_secret.unpersisted`. The new key stays in effect.
-  A persisted file that cannot be read, or holds no valid key, fails closed.
-  The node does **not** fall back to the config-file key. It starts with a
-  random key, which invalidates every session. A corrupt file is quarantined
-  (`.session_secret.corrupt.<ns>`); an unreadable one is left in place. Both
-  raise the `state_file_session_secret` row (on `/ready`, non-gating, and in
-  diagnostics) and the `state_file_corrupt` alert. Rotate again or set the
-  environment variable to recover. The file is never in `admin_settings.json`,
-  a config export, a config version, a support bundle or a backup. A restore
-  refuses an archive that carries it and keeps the node's own. Data planes and
-  HA standbys still install the control plane's key (`SessionHMAC`) in memory
-  only; that is unchanged. **Upgrade note:** after you rotate once from the
-  GUI, editing `session_secret` in `config.yaml` no longer changes the key.
-  Rotate from the GUI, or delete `.session_secret`, to go back to the YAML key.
+  logs that it does, and so does a start on a file whose mode allows group or
+  other access (the key is still used: chmod it to 600 and rotate).
+  - If the write fails, the door answers 500 "session secret applied in memory
+    but failed to persist" and audits `settings.session_secret.unpersisted`.
+    The new key stays in effect.
+  - With `CULVERT_SESSION_SECRET` set, a rotation still answers 200, now with
+    `"overridden_by_env": true`; the audit detail and the legacy UI warn that
+    the environment variable wins at the next restart. `GET` adds
+    `"persisted"`, and the status line no longer says "random key" after a
+    rotation.
+  - A rotation is refused with 409 on an HA standby and on a managed data
+    plane: both take the key from the leader, so rotate there.
+  - **Keys from the leader keep the file on the cluster key.** An HA standby
+    always persists the key in the leader's bundle, so a promoted standby
+    restarts on the cluster key, not on YAML or random. A node that already
+    holds `.session_secret` (for example a former leader) rewrites it to the
+    key it receives, so its own older rotation can never come back when it
+    restarts. A data plane without the file does not create one; its
+    last-good snapshot already carries the key. A failed write on these paths
+    keeps the key in memory, is logged and degrades storage health; it never
+    fails the sync.
+  - **A persisted file that cannot be used fails closed.** The node does
+    **not** fall back to the config-file key. It starts with a random key,
+    which invalidates every session.
+    - A corrupt file is quarantined to `.session_secret.corrupt.<ns>` and
+      raises the `state_file_session_secret` row on `/ready` (non-gating) and
+      in diagnostics, plus the `state_file_corrupt` alert. Later starts keep
+      failing closed to a random key, never YAML, while a quarantined copy
+      exists and no valid file replaced it.
+    - An unreadable file is left in place and raises the diagnostics row and
+      the alert only, not `/ready`.
+    - To recover, rotate from the GUI on the leader (a data plane or standby
+      recovers when it next receives the cluster key) or set
+      `CULVERT_SESSION_SECRET`. A successful rotation or received key deletes
+      the quarantined copies and clears the row; if that fails, delete
+      `.session_secret.corrupt.*` by hand after a valid key is in place.
+  - The file is never in `admin_settings.json`, a config export, a config
+    version, a support bundle or a backup. A restore refuses an archive that
+    carries it and keeps the node's own.
+  - **Upgrade notes.** After you rotate once from the GUI, editing
+    `session_secret` in `config.yaml` no longer changes the key; rotate from
+    the GUI, or delete `.session_secret`, to go back to the YAML key. **If you
+    downgrade** to a release without this change, a rotation made there is
+    not persisted while the older `.session_secret` stays on disk; upgrading
+    again would bring back that older key. Delete `.session_secret` before
+    upgrading again, or rotate again right after the upgrade.
 
 - **A restarting control plane no longer hands data planes an empty
   configuration, and a restarting data plane no longer loses the control

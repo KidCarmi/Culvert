@@ -1185,7 +1185,8 @@ func TestDurabilityCharacterization_CommitVisibleOverFailedSave(t *testing.T) {
 // settings — not from the bundle it was serving.
 //
 // Flipped by PR7 (the standby persists the bundle and replays it at boot) and,
-// for a promoted node, PR8 (durable handover at promotion).
+// for a promoted node, PR8 (durable handover at promotion). The session HMAC
+// slice is already flipped by the session-secret PR: the standby persists it.
 func TestDurabilityCharacterization_StandbyRestartLosesMemoryOnlySlices(t *testing.T) {
 	durIsolateCommon(t)
 	withAdminSettingsDurableState(t)
@@ -1215,6 +1216,9 @@ func TestDurabilityCharacterization_StandbyRestartLosesMemoryOnlySlices(t *testi
 		t.Fatal(err)
 	}
 	swapAdminSettingsPath(t, settingsPath)
+	prevData := dataDir
+	dataDir = filepath.Dir(settingsPath)
+	t.Cleanup(func() { dataDir = prevData })
 
 	bundleKey := bytes.Repeat([]byte{0x5a}, 32)
 	snap := ConfigSnapshot{
@@ -1303,12 +1307,17 @@ func TestDurabilityCharacterization_StandbyRestartLosesMemoryOnlySlices(t *testi
 		}
 	}
 
-	// Session HMAC: boot resolves env > YAML > random (session.go); the
-	// bundle's key is in none of them.
+	// Session HMAC: FLIPPED by the session-secret PR (#2170 F1/F2) — the
+	// standby persists the bundle's key (<dataDir>/.session_secret), and boot
+	// resolves env > persisted > YAML > random, so a promoted standby comes
+	// back on the cluster key, not on its YAML key.
 	t.Setenv("CULVERT_SESSION_SECRET", "")
-	initSessionSecret()
-	if bytes.Equal(session.SigningKey(), bundleKey) {
-		t.Error("after restart the signing key is still the bundle's — today it must come from env/YAML/random (flipped by PR7)")
+	yamlKey := bytes.Repeat([]byte{0x11}, 32)
+	if err := loadSession(resolveSessionStartupConfig(&FileConfig{SessionSecret: hex.EncodeToString(yamlKey)}, "", 0)); err != nil {
+		t.Fatalf("loadSession: %v", err)
+	}
+	if !bytes.Equal(session.SigningKey(), bundleKey) {
+		t.Errorf("after restart the signing key is not the bundle's (yaml=%v) — the %s has regressed", bytes.Equal(session.SigningKey(), yamlKey), flipSecret)
 	}
 }
 

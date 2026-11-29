@@ -134,6 +134,9 @@ func TestSessionSecretPersist_CorruptFileFailsClosedNotToYAML(t *testing.T) {
 			if len(body) > 0 && strings.Contains(logged, strings.TrimSpace(string(body))) {
 				t.Error("the persisted file's content reached the log")
 			}
+			if strings.Contains(logged, "EMPTY session_secret store") || !strings.Contains(logged, "a successful rotation deletes the quarantined copy") {
+				t.Errorf("quarantine detail does not describe the session-secret recovery; log:\n%s", logged)
+			}
 			assertSessionSecretQuarantined(t, path, body)
 		})
 	}
@@ -314,5 +317,380 @@ func TestSessionSecretPersist_NodeLocalArtifactPredicate(t *testing.T) {
 		if isNodeLocalKeyArtifactPath(p) {
 			t.Errorf("isNodeLocalKeyArtifactPath(%q) = true, want false", p)
 		}
+	}
+}
+
+// ── #2170 fix round: keys from the leader, local-rotation refusal, env
+// override, mode warning, and fail-closed across a quarantine ──────────────
+
+func setHARoleForTest(t *testing.T, role string) {
+	t.Helper()
+	globalHA.mu.Lock()
+	prev := globalHA.role
+	globalHA.role = role
+	globalHA.mu.Unlock()
+	t.Cleanup(func() {
+		globalHA.mu.Lock()
+		globalHA.role = prev
+		globalHA.mu.Unlock()
+	})
+}
+
+func setClusterRoleForTest(t *testing.T, role string) {
+	t.Helper()
+	clusterRoleMu.Lock()
+	prev := clusterRole.role
+	clusterRole.role = role
+	clusterRoleMu.Unlock()
+	t.Cleanup(func() {
+		clusterRoleMu.Lock()
+		clusterRole.role = prev
+		clusterRoleMu.Unlock()
+	})
+}
+
+func writeSessionSecretFile(t *testing.T, dir string, key []byte, perm os.FileMode) {
+	t.Helper()
+	path := filepath.Join(dir, sessionSecretFileName)
+	if err := os.WriteFile(path, []byte(hex.EncodeToString(key)+"\n"), perm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, perm); err != nil { // umask-proof
+		t.Fatal(err)
+	}
+}
+
+func persistedSessionSecretOnDisk(t *testing.T, dir string) []byte {
+	t.Helper()
+	key, err := readPersistedSessionSecret(filepath.Join(dir, sessionSecretFileName))
+	if err != nil {
+		t.Fatalf("read persisted secret: %v", err)
+	}
+	return key
+}
+
+// F1 + F2: an HA standby persists the bundle's key, so after promotion and a
+// restart it serves the cluster key — never its own stale rotation (F1) and
+// never its YAML key (F2).
+func TestSessionSecretPersist_HAStandbyPersistsBundleKeyAcrossPromotionRestart(t *testing.T) {
+	k0 := bytes.Repeat([]byte{0x11}, 32) // the node's YAML key
+	k1 := bytes.Repeat([]byte{0xa1}, 32) // its own earlier rotation (stale)
+	k2 := bytes.Repeat([]byte{0xb2}, 32) // the cluster key in the bundle
+	for name, staleFile := range map[string]bool{"F2 no file": false, "F1 stale own rotation": true} {
+		t.Run(name, func(t *testing.T) {
+			durIsolateCommon(t)
+			dir := withSessionSecretState(t)
+			if staleFile {
+				writeSessionSecretFile(t, dir, k1, 0o600)
+			}
+			snap := ConfigSnapshot{SessionHMAC: hex.EncodeToString(k2)}
+			if durRunApplyC(t, snap, durApplyRow{}, true) {
+				t.Fatal("applyHABundle refused the bundle")
+			}
+			if got := persistedSessionSecretOnDisk(t, dir); !bytes.Equal(got, k2) {
+				t.Fatalf("standby file after the resync holds k1=%v / nothing=%v, want the bundle key", bytes.Equal(got, k1), got == nil)
+			}
+			setHARoleForTest(t, "leader") // promoted, then restarted
+			got := sessionSecretBoot(t, hex.EncodeToString(k0))
+			switch {
+			case bytes.Equal(got, k1):
+				t.Error("promoted standby restarted on its own rotated-away key k1")
+			case bytes.Equal(got, k0):
+				t.Error("promoted standby restarted on its YAML key k0")
+			case !bytes.Equal(got, k2):
+				t.Error("promoted standby did not restart on the cluster key k2")
+			}
+		})
+	}
+}
+
+// F1.1: a data plane holding a stale file converges it on the snapshot apply.
+func TestSessionSecretPersist_DataPlaneStaleFileConvergesOnApply(t *testing.T) {
+	dir := withSessionSecretState(t)
+	k1 := bytes.Repeat([]byte{0xa1}, 32)
+	k2 := bytes.Repeat([]byte{0xb2}, 32)
+	writeSessionSecretFile(t, dir, k1, 0o600)
+	applySnapshotSessionSecret(ConfigSnapshot{SessionHMAC: hex.EncodeToString(k2)})
+	if !bytes.Equal(session.SigningKey(), k2) {
+		t.Fatal("the received key is not live")
+	}
+	if got := persistedSessionSecretOnDisk(t, dir); !bytes.Equal(got, k2) {
+		t.Fatalf("the stale file was not converged to the received key (still k1=%v)", bytes.Equal(got, k1))
+	}
+	if got := sessionSecretBoot(t, ""); !bytes.Equal(got, k2) {
+		t.Error("restart after the apply did not come back on the received key")
+	}
+}
+
+// F1.3: a data plane without the file does not create one.
+func TestSessionSecretPersist_DataPlaneWithoutFileWritesNone(t *testing.T) {
+	dir := withSessionSecretState(t)
+	k2 := bytes.Repeat([]byte{0xb2}, 32)
+	applySnapshotSessionSecret(ConfigSnapshot{SessionHMAC: hex.EncodeToString(k2)})
+	if !bytes.Equal(session.SigningKey(), k2) {
+		t.Fatal("the received key is not live")
+	}
+	if _, err := os.Stat(filepath.Join(dir, sessionSecretFileName)); !os.IsNotExist(err) {
+		t.Errorf("a data plane with no persisted rotation created one (stat err=%v)", err)
+	}
+}
+
+// F1.4: a failed persist on the HA path keeps the key in memory, degrades
+// storage health, and does not refuse the resync.
+func TestSessionSecretPersist_ReceivedKeyPersistFailureKeepsMemoryAndDegrades(t *testing.T) {
+	durIsolateCommon(t)
+	dir := withSessionSecretState(t)
+	dataDir = filepath.Join(dir, "missing-subdir")
+	k2 := bytes.Repeat([]byte{0xb2}, 32)
+	var refused bool
+	logged := captureLogger(t, func() {
+		refused = durRunApplyC(t, ConfigSnapshot{SessionHMAC: hex.EncodeToString(k2)}, durApplyRow{}, true)
+	})
+	if refused {
+		t.Fatal("a failed session-secret persist refused the HA resync")
+	}
+	if !bytes.Equal(session.SigningKey(), k2) {
+		t.Error("the received key is not live after a failed persist")
+	}
+	if !storageDegraded() {
+		t.Error("a failed session-secret persist did not degrade storage health")
+	}
+	if !strings.Contains(logged, "could not be persisted") {
+		t.Errorf("the failed persist was not logged; log:\n%s", logged)
+	}
+	if strings.Contains(logged, hex.EncodeToString(k2)) {
+		t.Error("the received secret reached the log")
+	}
+}
+
+// F1 (door): a local rotation is refused on an HA standby and on a managed
+// data plane, before anything changes.
+func TestSessionSecretPersist_RotationRefusedOnStandbyAndDataPlane(t *testing.T) {
+	for name, set := range map[string]func(*testing.T){
+		"HA standby":         func(t *testing.T) { setHARoleForTest(t, "standby") },
+		"managed data plane": func(t *testing.T) { setClusterRoleForTest(t, "data-plane") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := withSessionSecretState(t)
+			set(t)
+			before := session.SigningKey()
+			actor := durActor()
+			since := time.Now().UnixMilli()
+			rec := durServe(apiSessionSecret, durReq(t, http.MethodPost, "/api/session-secret", actor,
+				map[string]any{"secret": hex.EncodeToString(bytes.Repeat([]byte{0x99}, 32))}))
+			adminSettingsSaveWG.Wait()
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+			}
+			if !bytes.Equal(session.SigningKey(), before) {
+				t.Error("a refused rotation changed the live key")
+			}
+			if _, err := os.Stat(filepath.Join(dir, sessionSecretFileName)); !os.IsNotExist(err) {
+				t.Error("a refused rotation wrote the persisted file")
+			}
+			if got := durAuditAction(actor, since); got != "" {
+				t.Errorf("a refused rotation audited %q", got)
+			}
+		})
+	}
+}
+
+func auditDetailFor(actor string, since int64) string {
+	entries := auditGet()
+	for i := range entries {
+		if e := &entries[i]; e.TS >= since && strings.Contains(e.Actor, actor) {
+			return e.Detail
+		}
+	}
+	return ""
+}
+
+// F3: with CULVERT_SESSION_SECRET set the rotation still answers 200, says
+// the env wins at restart, and audits it; GET reports the persisted rotation.
+func TestSessionSecretPersist_EnvOverrideResponseAuditAndStatus(t *testing.T) {
+	withSessionSecretState(t)
+	get := func() map[string]any {
+		t.Helper()
+		rec := durServe(apiSessionSecret, durReq(t, http.MethodGet, "/api/session-secret", durActor(), nil))
+		var m map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+			t.Fatalf("GET body: %v (%s)", err, rec.Body.String())
+		}
+		return m
+	}
+	if m := get(); m["persisted"] != false {
+		t.Fatalf("GET before any rotation = %v, want persisted:false", m)
+	}
+	t.Setenv("CULVERT_SESSION_SECRET", hex.EncodeToString(bytes.Repeat([]byte{0x33}, 32)))
+	actor := durActor()
+	since := time.Now().UnixMilli()
+	rec := durServe(apiSessionSecret, durReq(t, http.MethodPost, "/api/session-secret", actor,
+		map[string]any{"secret": hex.EncodeToString(bytes.Repeat([]byte{0x44}, 32))}))
+	adminSettingsSaveWG.Wait()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["ok"] != true || body["overridden_by_env"] != true {
+		t.Errorf("response = %v, want ok:true overridden_by_env:true", body)
+	}
+	if d := auditDetailFor(actor, since); !strings.Contains(d, "CULVERT_SESSION_SECRET is set and overrides it") {
+		t.Errorf("audit detail = %q, want the env-override note", d)
+	}
+	if m := get(); m["persisted"] != true || m["shared"] != true {
+		t.Errorf("GET after the rotation = %v, want shared:true persisted:true", m)
+	}
+
+	t.Setenv("CULVERT_SESSION_SECRET", "")
+	rec = durServe(apiSessionSecret, durReq(t, http.MethodPost, "/api/session-secret", durActor(),
+		map[string]any{"secret": hex.EncodeToString(bytes.Repeat([]byte{0x45}, 32))}))
+	adminSettingsSaveWG.Wait()
+	body = map[string]any{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if body["overridden_by_env"] != false {
+		t.Errorf("response without the env = %v, want overridden_by_env:false", body)
+	}
+}
+
+// F5: a group/other-readable file is used, with a loud warning.
+func TestSessionSecretPersist_PermissiveFileModeWarnsButIsUsed(t *testing.T) {
+	dir := withSessionSecretState(t)
+	k1 := bytes.Repeat([]byte{0xa1}, 32)
+	writeSessionSecretFile(t, dir, k1, 0o644)
+	var got []byte
+	logged := captureLogger(t, func() { got = sessionSecretBoot(t, "") })
+	if !bytes.Equal(got, k1) {
+		t.Error("a permissive file was not used (it must warn, not fail closed)")
+	}
+	if !strings.Contains(logged, "WARNING: the persisted session secret") || !strings.Contains(logged, "0644") {
+		t.Errorf("no permissions warning; log:\n%s", logged)
+	}
+	if strings.Contains(logged, hex.EncodeToString(k1)) {
+		t.Error("the secret reached the log")
+	}
+}
+
+// Codex P1: after a quarantine the NEXT boot still fails closed (random, not
+// YAML) until a valid file replaces it; a rotation reconciles the
+// quarantine; the env override wins at every stage.
+func TestSessionSecretPersist_QuarantineKeepsFailingClosedUntilReconciled(t *testing.T) {
+	dir := withSessionSecretState(t)
+	path := filepath.Join(dir, sessionSecretFileName)
+	yamlKey := bytes.Repeat([]byte{0x11}, 32)
+	yamlHex := hex.EncodeToString(yamlKey)
+	envKey := bytes.Repeat([]byte{0x33}, 32)
+	envWins := func(stage string) {
+		t.Helper()
+		t.Setenv("CULVERT_SESSION_SECRET", hex.EncodeToString(envKey))
+		if got := sessionSecretBoot(t, yamlHex); !bytes.Equal(got, envKey) {
+			t.Errorf("%s: the env override did not win", stage)
+		}
+		t.Setenv("CULVERT_SESSION_SECRET", "")
+	}
+	if err := os.WriteFile(path, []byte("corrupt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	envWins("corrupt file")
+
+	boot1 := sessionSecretBoot(t, yamlHex)
+	if bytes.Equal(boot1, yamlKey) {
+		t.Fatal("boot 1: the corrupt file fell back to YAML")
+	}
+	if q := sessionSecretQuarantineSiblings(path); len(q) != 1 {
+		t.Fatalf("boot 1: quarantine copies = %v, want one", q)
+	}
+	envWins("unreconciled quarantine")
+
+	boot2 := sessionSecretBoot(t, yamlHex)
+	if bytes.Equal(boot2, yamlKey) {
+		t.Fatal("boot 2: an unreconciled quarantine fell back to the YAML key (the rotated-away key is valid again)")
+	}
+	if bytes.Equal(boot2, boot1) || len(boot2) != 32 {
+		t.Error("boot 2: not a fresh random key")
+	}
+	if _, ok := stateCorruptionRecordsSnapshot()[sessionSecretStateKind]; !ok {
+		t.Error("boot 2: no state_file_session_secret record")
+	}
+
+	rotated := bytes.Repeat([]byte{0x22}, 32)
+	rec := durServe(apiSessionSecret, durReq(t, http.MethodPost, "/api/session-secret", durActor(),
+		map[string]any{"secret": hex.EncodeToString(rotated)}))
+	adminSettingsSaveWG.Wait()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rotation status = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	if q := sessionSecretQuarantineSiblings(path); len(q) != 0 {
+		t.Errorf("the rotation did not reconcile the quarantine: %v", q)
+	}
+	if _, ok := stateCorruptionRecordsSnapshot()[sessionSecretStateKind]; ok {
+		t.Error("the rotation did not clear the state_file_session_secret record")
+	}
+	if got := sessionSecretBoot(t, yamlHex); !bytes.Equal(got, rotated) {
+		t.Error("boot 3: not the rotated key")
+	}
+	envWins("reconciled")
+}
+
+// Codex P1 on a data plane: a received cluster key reconciles an
+// unreconciled quarantine even with no canonical file.
+func TestSessionSecretPersist_DataPlaneReceivedKeyReconcilesQuarantine(t *testing.T) {
+	dir := withSessionSecretState(t)
+	path := filepath.Join(dir, sessionSecretFileName)
+	q := path + ".corrupt.1700000000"
+	if err := os.WriteFile(q, []byte("corrupt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k2 := bytes.Repeat([]byte{0xb2}, 32)
+	applySnapshotSessionSecret(ConfigSnapshot{SessionHMAC: hex.EncodeToString(k2)})
+	if got := persistedSessionSecretOnDisk(t, dir); !bytes.Equal(got, k2) {
+		t.Fatal("the received key was not persisted over an unreconciled quarantine")
+	}
+	if _, err := os.Stat(q); !os.IsNotExist(err) {
+		t.Error("the quarantined copy was not removed")
+	}
+	if got := sessionSecretBoot(t, hex.EncodeToString(bytes.Repeat([]byte{0x11}, 32))); !bytes.Equal(got, k2) {
+		t.Error("restart did not come back on the received key")
+	}
+}
+
+// F5: the invalid-hex log line on the snapshot path never quotes the secret.
+func TestSessionSecretPersist_SnapshotInvalidHexLogIsFixed(t *testing.T) {
+	withSessionSecretState(t)
+	bad := "zq" + strings.Repeat("ab", 31)
+	logged := captureLogger(t, func() { applySnapshotSessionSecret(ConfigSnapshot{SessionHMAC: bad}) })
+	if strings.Contains(logged, "'z'") || strings.Contains(logged, "U+007A") || strings.Contains(logged, "invalid byte") {
+		t.Errorf("the decode error (a byte of the received secret) reached the log: %s", logged)
+	}
+	if !strings.Contains(logged, "not valid hex") {
+		t.Errorf("no fixed invalid-hex log line: %s", logged)
+	}
+}
+
+// F1 reproducer (ported from the security review): a former leader's own
+// rotation K1 must not come back after it synced the cluster's newer K2.
+func TestSessionSecretPersist_StaleFileOnFormerLeaderDoesNotResurrectDeadKey(t *testing.T) {
+	dir := withSessionSecretState(t)
+	k1 := bytes.Repeat([]byte{0xA1}, 32)
+	k2 := bytes.Repeat([]byte{0xB2}, 32)
+	rec := durServe(apiSessionSecret, durReq(t, http.MethodPost, "/api/session-secret", durActor(),
+		map[string]any{"secret": hex.EncodeToString(k1)}))
+	adminSettingsSaveWG.Wait()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rotate: %d", rec.Code)
+	}
+	applySnapshotSessionSecret(ConfigSnapshot{SessionHMAC: hex.EncodeToString(k2)}) // standby sync
+	if !bytes.Equal(session.SigningKey(), k2) {
+		t.Fatal("standby did not install K2")
+	}
+	if raw, _ := os.ReadFile(filepath.Join(dir, sessionSecretFileName)); bytes.Contains(raw, []byte(hex.EncodeToString(k1))) {
+		t.Error("the file still holds the rotated-away key K1 after the sync")
+	}
+	if got := sessionSecretBoot(t, ""); bytes.Equal(got, k1) {
+		t.Errorf("restart resurrected the rotated-away key K1 instead of the cluster key K2")
+	} else if !bytes.Equal(got, k2) {
+		t.Error("restart did not come back on the cluster key K2")
 	}
 }

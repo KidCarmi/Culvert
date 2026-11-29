@@ -26,20 +26,34 @@ package main
 //     fall back to the config-file key (that is exactly the key the operator
 //     may have rotated away from). It keeps the fresh random key — every
 //     pre-existing cookie is invalid, the safe direction — and records the
-//     state-file degradation (state_file_session_secret on /ready and in
-//     diagnostics, plus the state_file_corrupt alert). A corrupt file is
-//     quarantined (moved aside, never deleted); an unreadable one is left
-//     untouched. Recovery: rotate again from the GUI (rewrites the file) or
-//     set CULVERT_SESSION_SECRET.
+//     state-file degradation. A CORRUPT file is quarantined (moved aside to
+//     .session_secret.corrupt.<ns>, never deleted) and raises
+//     state_file_session_secret on /ready (non-gating) and in diagnostics plus
+//     the state_file_corrupt alert; the row re-appears on every boot until the
+//     quarantined copy is deleted (noteResidualQuarantine). An UNREADABLE
+//     file is left untouched and raises the diagnostics row and the alert
+//     only (noteStateFileUnreadable does not feed /ready). Recovery: rotate
+//     again from the GUI (rewrites the file) or set CULVERT_SESSION_SECRET.
+//   - A file whose mode grants group/other access is still used, with a
+//     loud warning: refusing it would fail every boot closed over a chmod.
 //   - The secret value is never logged, audited or put in an error string.
 //
-// The CP→DP snapshot (ConfigSnapshot.SessionHMAC) and its apply path
-// (applySnapshotSessionSecret) are deliberately unchanged: a data plane or HA
-// standby that receives the leader's key installs it in memory only and does
-// not write this file. The leader re-sends it on every snapshot, and the
-// standby's restart durability is owned by the durability workstream (PR7/PR8).
+// Keys received from the leader. The CP→DP snapshot (SessionHMAC) and its
+// in-memory install are unchanged, and the file follows the cluster key so a
+// node's own stale rotation can never come back on restart (#2170 F1):
+//   - applySnapshotSessionSecret: a node that already HAS the file rewrites
+//     it to the received key when it differs. A data plane without one does
+//     not create one — its last-good snapshot already carries the key at rest.
+//   - applyHABundle (HA standby): the received key is ALWAYS persisted, so a
+//     promoted standby restarts on the cluster key, not on YAML or random.
+//   - A failed persist on either path keeps the key in memory, is logged and
+//     raises the storage-degraded signal (the AtomicWrite observer); it never
+//     fails the apply.
+//   - The GUI door refuses a local rotation on an HA standby or a managed
+//     data plane (409): it would diverge from the leader at the next sync.
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -63,9 +77,9 @@ const sessionSecretStateKind = "session_secret"
 // hold a usable key. Its text is bounded and never carries file content.
 var errSessionSecretCorrupt = errors.New("persisted session secret is not a hex key of at least 32 bytes")
 
-// sessionSecretRotateMu serializes the GUI door's apply+persist pair so two
-// concurrent rotations cannot leave memory on one key and the file on the
-// other.
+// sessionSecretRotateMu serializes every install+persist pair (the GUI door,
+// the snapshot apply and the HA resync) so memory and the file cannot end on
+// different keys.
 var sessionSecretRotateMu sync.Mutex
 
 // sessionSecretPath is the persisted file under the current data directory.
@@ -77,7 +91,42 @@ func persistSessionSecret(key []byte) error {
 	if err := fileutil.AtomicWrite(sessionSecretPath(), data, 0o600); err != nil {
 		return fmt.Errorf("persist session secret: %w", err)
 	}
+	reconcileSessionSecretQuarantine()
 	return nil
+}
+
+// sessionSecretQuarantineSiblings lists the unreconciled quarantined copies.
+func sessionSecretQuarantineSiblings(path string) []string {
+	m, err := filepath.Glob(globEscapeLiteral(path) + ".corrupt.*")
+	if err != nil {
+		return nil
+	}
+	return m
+}
+
+// reconcileSessionSecretQuarantine runs after a valid key has been written:
+// the quarantined copies held a corrupt key that will never be moved back, so
+// they are deleted (one fewer copy of secret material on disk) and the
+// state_file_session_secret record is cleared. A copy that cannot be removed
+// keeps the record, and the next boot keeps failing closed only while no
+// valid file exists — which it now does.
+func reconcileSessionSecretQuarantine() {
+	siblings := sessionSecretQuarantineSiblings(sessionSecretPath())
+	if len(siblings) == 0 {
+		return
+	}
+	removed := 0
+	for _, q := range siblings {
+		if err := os.Remove(q); err != nil {
+			logger.Printf("Session: could not remove the quarantined session secret %q: %q", sanitizeLog(q), sanitizeLog(err.Error()))
+			continue
+		}
+		removed++
+	}
+	logger.Printf("Session: a valid session secret is persisted; removed %d of %d quarantined copies", removed, len(siblings))
+	if removed == len(siblings) {
+		clearStateCorruptionKind(sessionSecretStateKind)
+	}
 }
 
 // rotateSessionSecret installs key and persists it under one lock. The key
@@ -126,7 +175,7 @@ func resolveSessionSigningKey(cfg sessionStartupConfig) {
 	noteResidualQuarantine(sessionSecretStateKind, path)
 	key, err := readPersistedSessionSecret(path)
 	if envSet {
-		if key != nil || err != nil {
+		if key != nil || err != nil || len(sessionSecretQuarantineSiblings(path)) > 0 {
 			logger.Printf("Session: CULVERT_SESSION_SECRET overrides the session secret rotated via the admin GUI and persisted in the data directory")
 		}
 		return
@@ -135,11 +184,19 @@ func resolveSessionSigningKey(cfg sessionStartupConfig) {
 	case err != nil:
 		failClosedPersistedSessionSecret(path, err)
 	case key != nil:
+		warnPermissiveSessionSecretFile(path)
 		session.SetSigningKey(key)
 		if cfg.Secret != "" {
 			logger.Printf("Session: the session secret rotated via the admin GUI overrides session_secret in the config file")
 		}
 		logger.Printf("Session: using the signing key rotated via the admin GUI (persisted in the data directory)")
+	case len(sessionSecretQuarantineSiblings(path)) > 0:
+		// #2170 Codex P1: a quarantine from an earlier boot is unreconciled
+		// and no valid file replaced it. The canonical file being absent is
+		// NOT "never rotated": falling back to YAML here would accept the
+		// rotated-away key on the second boot after the corruption.
+		logger.Printf("Session: a quarantined session secret (%q) is unreconciled and no valid replacement exists — NOT falling back to session_secret from the config file; using a fresh random signing key. Rotate the session secret from the admin GUI (this deletes the quarantined copy) or set CULVERT_SESSION_SECRET.",
+			sanitizeLog(path+".corrupt.*"))
 	default:
 		initSessionSecretFromConfig(cfg.Secret)
 	}
@@ -155,4 +212,82 @@ func failClosedPersistedSessionSecret(path string, err error) {
 		return
 	}
 	noteStateFileUnreadable(sessionSecretStateKind, path)
+}
+
+// warnPermissiveSessionSecretFile logs loudly when the persisted key is
+// group/other-accessible. Deliberately not fail-closed: the key is still the
+// operator's latest rotation, and another local account may already have read
+// it, so the remedy is a chmod and a rotation, not a boot on a random key.
+func warnPermissiveSessionSecretFile(path string) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return
+	}
+	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+		logger.Printf("Session: WARNING: the persisted session secret %q has permissions %#o (group/other access); another local account may have read it — run chmod 600 on it and rotate the session secret",
+			sanitizeLog(path), perm)
+	}
+}
+
+// sessionSecretPersisted reports whether this node holds a usable persisted
+// rotation (GET /api/session-secret). Never returns the key.
+func sessionSecretPersisted() bool {
+	key, err := readPersistedSessionSecret(sessionSecretPath())
+	return err == nil && key != nil
+}
+
+// sessionSecretRotationRefusal is the 409 text when this node must not rotate
+// the key locally ("" when it may): an HA standby or a managed data plane
+// would diverge from the leader at the next sync.
+func sessionSecretRotationRefusal() string {
+	if globalHA.Status().Role == "standby" {
+		return "session secret is replicated from the HA leader on this standby node; rotate it on the leader"
+	}
+	if isManagedDataPlane() {
+		return "session secret is control-plane managed on this data-plane node; rotate it on the control plane"
+	}
+	return ""
+}
+
+// installReceivedSessionSecret installs a key received from the leader and
+// keeps the persisted file on the cluster key. always=false (snapshot apply)
+// rewrites only an EXISTING file that differs; always=true (HA standby)
+// writes it whenever it differs or is absent. A failed write keeps the key in
+// memory and is logged; AtomicWrite's observer raises storage degradation.
+func installReceivedSessionSecret(key []byte, always bool, source string) {
+	sessionSecretRotateMu.Lock()
+	defer sessionSecretRotateMu.Unlock()
+	session.SetSigningKey(key)
+	path := sessionSecretPath()
+	existing, rerr := readPersistedSessionSecret(path)
+	// An unreconciled quarantine counts as a persisted rotation: writing the
+	// cluster key reconciles it, instead of leaving the node to fail closed
+	// to a random key at every boot.
+	present := existing != nil || rerr != nil || len(sessionSecretQuarantineSiblings(path)) > 0
+	switch {
+	case !always && !present:
+		return // a data plane without a persisted rotation does not create one
+	case rerr == nil && bytes.Equal(existing, key):
+		return
+	}
+	if err := persistSessionSecret(key); err != nil {
+		logger.Printf("Session: %s: the session secret received from the leader is in effect but could not be persisted (a restart would not use it): %q",
+			source, sanitizeLog(err.Error()))
+		return
+	}
+	logger.Printf("Session: %s: persisted the session secret received from the leader", source)
+}
+
+// adoptReplicatedSessionSecret is the HA-standby persist step, run after the
+// bundle's config applied: it persists the received key when it is the one
+// now installed.
+func adoptReplicatedSessionSecret(snapHMAC string) {
+	if snapHMAC == "" {
+		return
+	}
+	key, err := hex.DecodeString(snapHMAC)
+	if err != nil || len(key) < 32 || !bytes.Equal(session.SigningKey(), key) {
+		return
+	}
+	installReceivedSessionSecret(key, true, "HA")
 }

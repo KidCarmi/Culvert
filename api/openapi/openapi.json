@@ -4685,10 +4685,31 @@
         },
         "type": "object"
       },
+      "SessionSecretRotated": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "overridden_by_env": {
+            "description": "CULVERT_SESSION_SECRET is set, so the persisted rotation is overridden by the environment variable at the next restart.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
       "SessionSecretStatus": {
         "additionalProperties": false,
         "properties": {
+          "persisted": {
+            "description": "A key rotated through POST /api/session-secret is persisted on this node and is used at the next restart unless CULVERT_SESSION_SECRET is set.",
+            "type": "boolean"
+          },
           "shared": {
+            "description": "CULVERT_SESSION_SECRET is set (it wins over every other source).",
             "type": "boolean"
           }
         },
@@ -23183,7 +23204,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "post": {
-        "description": "Sets the shared session HMAC secret.",
+        "description": "Rotates the shared session HMAC secret: the key takes effect immediately (every existing admin session is invalidated) and is persisted on this node so it survives a restart. Refused (409) on an HA standby or a managed data plane, which take the key from the leader.",
         "operationId": "setSessionSecret",
         "requestBody": {
           "content": {
@@ -23200,8 +23221,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/SessionSecretRotated"
                 }
               }
             },
@@ -23212,6 +23232,12 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
+          "500": {
+            "description": "The new key is in effect but could not be persisted; a restart would revert it (audited settings.session_secret.unpersisted)."
           }
         },
         "security": [

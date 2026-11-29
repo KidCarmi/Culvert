@@ -4238,7 +4238,7 @@ export interface paths {
         put?: never;
         /**
          * Set session secret
-         * @description Sets the shared session HMAC secret.
+         * @description Rotates the shared session HMAC secret: the key takes effect immediately (every existing admin session is invalidated) and is persisted on this node so it survives a restart. Refused (409) on an HA standby or a managed data plane, which take the key from the leader.
          */
         post: operations["setSessionSecret"];
         delete?: never;
@@ -7104,8 +7104,16 @@ export interface components {
             rateLimitExemptDel?: string;
             rateLimitRPM?: number;
         };
+        SessionSecretRotated: {
+            ok: boolean;
+            /** @description CULVERT_SESSION_SECRET is set, so the persisted rotation is overridden by the environment variable at the next restart. */
+            overridden_by_env?: boolean;
+        };
         SessionSecretStatus: {
+            /** @description CULVERT_SESSION_SECRET is set (it wins over every other source). */
             shared: boolean;
+            /** @description A key rotated through POST /api/session-secret is persisted on this node and is used at the next restart unless CULVERT_SESSION_SECRET is set. */
+            persisted?: boolean;
         };
         SessionTimeout: {
             hours: number;
@@ -16913,13 +16921,19 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["SessionSecretRotated"];
                 };
             };
             400: components["responses"]["PlainBadRequest"];
             403: components["responses"]["PlainForbidden"];
+            409: components["responses"]["PlainConflict"];
+            /** @description The new key is in effect but could not be persisted; a restart would revert it (audited settings.session_secret.unpersisted). */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     getSessionTimeout: {

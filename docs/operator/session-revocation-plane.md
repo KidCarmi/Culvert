@@ -130,6 +130,13 @@ appliance could issue, or because a per-node cap was reached.
    `CULVERT_SESSION_SECRET`, so with the environment variable set, change it
    there. A 500 "applied in memory but failed to persist" means the new key is
    live but a restart would revert it; fix the data volume and rotate again.
+   Rotate on the control plane or HA leader: a standby or data plane refuses
+   the rotation (409) and keeps its file on the key it receives. If the
+   `state_file_session_secret` row reports a quarantined copy, the node is on
+   a random key and stays on one at every restart until a rotation (or a key
+   received from the leader) writes a valid file, which also deletes the
+   `.session_secret.corrupt.*` copy. If that deletion fails, remove the copy
+   by hand once a valid key is in place.
 2. Check whether one cluster peer is pushing malformed revocation state — a
    node running an older build, or one whose revocations file was hand-edited
    or restored from elsewhere.
