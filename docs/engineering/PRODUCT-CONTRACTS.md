@@ -88,7 +88,7 @@ owner approval. Audit limits are in §8.
 | Authn / authz | AUTH-001 to AUTH-004 | none recorded | OIDC/SAML/LDAP assertion validation, cookie attributes, lockout: not audited |
 | TLS inspection | TLS-001, TLS-002 | TLS-900 unloaded CA forwards uninspected; TLS-901 OCSP scope | SSL-bypass precedence over Inspect has no test found |
 | PKI | none on `main` | PKI-900 pending PR #1854; PKI-901 no golden vector for the bundle format | Cluster CA; key-at-rest |
-| Upgrades | UPG-001, UPG-002 | UPG-900 `min_upgrade_from` parsed, never enforced; UPG-901 health gate uses non-strict `/ready` | Image downgrade policy |
+| Upgrades | UPG-001, UPG-002, UPG-901 | UPG-900 `min_upgrade_from` parsed, never enforced | Image downgrade policy |
 | Backup / restore | BKP-001 to BKP-003 | none recorded | Backup envelope bytes have no golden vector; no schema-2 migration path |
 | Agent lifecycle | AGT-001 | AGT-900 crash reconcile decided but not wired | Journal corruption refusal |
 | Config compatibility | CFG-001, CFG-002 | CFG-900 no skew or downgrade policy | Config-version files carry no format version |
