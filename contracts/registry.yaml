@@ -32,6 +32,8 @@ protected:
 amended:
   - id: SWG-901
     reason: "Narrowed from 'SOCKS5 traffic is subject to the same policy evaluation as HTTP and CONNECT' to the enforce mode that now implements it (SWG-901 stage 3/enforce; design record roadmap/SWG-901-SOCKS5-ALIGNMENT-PROPOSAL.md §6.5), and widened to the threat feed (D7) and the shared credential resolver (D8) on its password-only channel with no admin-console fallback (owner direction 2026-11-23). Owner Decision 4 placed SOCKS5 inside the managed boundary; the default mode stays legacy until the owner decides otherwise, so the entry stays open with that question. Inspect refuses per the owner direction of 2026-11-23, which supersedes D5."
+  - id: POL-001
+    reason: "Integrated 2026-11-29 on current main (store-level part of #2037; the door-level refusal of NEW ties is deferred because POL-006 requires it in the shared uniqueness check). Owner decision C (policy semantics): rules with EQUAL priority now evaluate in stored order (policy file, config-version snapshot, backup or CP snapshot order). Publication used sort.Slice, which is the identity on every sorted input and stable for n <= 12, so steady-state rulebases keep exactly the order they had; only an unsorted input with ties at n >= 13 (gap add, priority edit or move on a tied rulebase, or the first load of a hand-edited unsorted file) used to get an unchosen pdqsort permutation. Proven by a differential test against the old comparator. Existing rules are never renumbered; culvert_policy_priority_ties and the policy_priority_ties diagnostics row report ties. There is no upgrade-time order warning: pre-customer, there is no installed base to migrate (owner, 2026-11-23)."
   - id: AGT-900
     reason: "Owner direction of 2026-11-29 (ADR-0062 closure accepted): resume_interrupted_gate becomes on by default under converge, so the agent completes an authorized upgrade's interrupted health gate whenever the existing evidence establishes that doing so is safe; the explicit false is kept as the override and an explicit true with off is still refused. Absent, it is true with converge and false with off (an off agent runs no reconcile). Only the default changes: every admission condition of a resume (fresh image identity with the pinned digest, the recorded id at restarted, no armed rollback, Compose shown finished after a death inside up, the epoch and two-gate-run cap), the journal semantics and the never-replay boundary are unchanged, and no refusal condition is relaxed. The invariant and the resume transition say 'on (the default under converge)' instead of '= true'. Registered tests edited: TestConvergeRecovery_EveryKillPoint now expects the three kill points between the target's start and its gate (up_done_unrecorded, restarted_at_health_gate, restarted_at_verify) to resume and retire with one :resumed entry and no Docker change, and checks no :reconciled entry is written for them; its previous expectation is now TestConvergeRecovery_ResumeOffOverrideReports (registered: every kill point with the override false, those three reported exactly as before). TestLoad_ResumeInterruptedGate pins absent, explicit and off. A mutant restoring the old default fails all three kill points. owner_approved stays false: the owner approved the behaviour, not this wording."
   - id: AGT-900
@@ -148,10 +150,11 @@ contracts:
     area: policy
     status: enforced
     owner_approved: false
-    invariant: "Enabled access rules are evaluated in priority order and the first match decides; no match returns no decision."
-    authority: "Policy engine (policy.go)."
+    invariant: "Enabled access rules are evaluated in priority order, rules with equal priority in stored order, and the first match decides; no match returns no decision."
+    authority: "Policy engine (policy.go, policy_tie_order.go)."
     code:
       - "policy.go"
+      - "policy_tie_order.go"
     configs: []
     transitions:
       permitted:
@@ -159,11 +162,20 @@ contracts:
       forbidden:
         - "a later rule overriding an earlier match"
         - "a disabled rule deciding a request"
+        - "a publication reordering rules that share a priority"
+        - "renumbering stored priorities without an explicit operator action"
     tests:
       - {file: "policy_test.go", name: TestPolicyStore_Evaluate_FirstMatch}
       - {file: "policy_flow_e2e_test.go", name: TestPolicyFlow_PriorityFirstMatchWins}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_StableSortMatchesLegacyWhereItMustAgree}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_UntouchedTiesKeepOrderAcrossWriters}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_LoadUnsortedTiedFileKeepsStoredOrder}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_ReplaceAllAndSnapshotKeepTieOrder}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_EvaluateUnchangedForSortedInputs}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_TiedDropStoredFirstDecides}
+      - {file: "policy_tie_api_test.go", name: TestPolicyTies_PutByPriorityWithoutBodyPriorityKeepsStoredSlot}
     validation: integration
-    compatibility: "Every stored rulebase depends on this order; changing it changes the meaning of existing customer policies."
+    compatibility: "Every stored rulebase depends on this order; changing it changes the meaning of existing customer policies. Ties already stored keep the order they have in the file, snapshot or backup; a tied rulebase that drifted under the old sort keeps its persisted (drifted) order."
 
   - id: POL-002
     area: policy
