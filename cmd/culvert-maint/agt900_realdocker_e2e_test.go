@@ -2003,7 +2003,7 @@ func (e *e2eEnv) caseDockerDown(t *testing.T, name string, second bool) {
 	r.killProc(r.a)
 }
 
-// caseOffMode: AGT-004 negative control. With the default "off" the restart
+// caseOffMode: AGT-004 negative control. With the explicit "off" override the restart
 // changes nothing in Docker, keeps the record and reports it.
 func (e *e2eEnv) caseOffMode(t *testing.T, name, target, point string) {
 	res := &e2eResult{name: name, expected: "no docker change, no reconcile in status, op failed(agent_restart_interrupted), record kept"}
