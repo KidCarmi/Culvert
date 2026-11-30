@@ -195,8 +195,8 @@ var configSurfaces = []configSurfaceRow{
 			{Struct: "ConfigSnapshot", Field: "SSLBypassPatterns", Apply: semNilSkipEmptyWipe}}},
 	{ID: "content_scan_patterns", Kind: kindConfig, Owner: "dpiScanner",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "content_scan_patterns",
-		ClusterSynced: true, SnapshotCap: maxSnapDPIPatterns,
-		Note: "invalid regex aborts patterns AND bypass hosts AND the shared envelope Save",
+		ClusterSynced: true, SnapshotCap: maxSnapDPIPatterns, WireWipeCapable: true,
+		Note: "invalid regex aborts patterns AND bypass hosts AND the shared envelope Save; ConfigSnapshot NO omitempty (W-RC2b): deleting the last pattern wipes DP patterns, including a DP's own content_scan_patterns YAML seed (a managed DP already refuses local edits: the CP is the single writer)",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "ContentScanPatterns", Apply: semValidatedSkip},
 			{Struct: "ConfigSnapshot", Field: "DPIPatterns", Apply: semNilSkipEmptyWipe}}},

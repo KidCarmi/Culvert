@@ -62,7 +62,7 @@ type ConfigSnapshot struct {
 	URLCategories     []CategoryEntry  `json:"url_categories"`
 	FileProfiles      []FileExtProfile `json:"file_profiles"`
 	RewriteRules      []RewriteRule    `json:"rewrite_rules"`
-	DPIPatterns       []string         `json:"dpi_patterns,omitempty"`
+	DPIPatterns       []string         `json:"dpi_patterns"`
 	MaxConnsPerIP     int              `json:"max_conns_per_ip"`
 
 	// HA: CP addresses that DPs should know about for automatic failover.
@@ -2203,7 +2203,7 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	}
 	snap.FileProfiles = fpSnap
 	snap.RewriteRules = nonNilSlice(rewriter.List())
-	snap.DPIPatterns = dpiScanner.List()
+	snap.DPIPatterns = nonNilSlice(dpiScanner.List())
 	snap.MaxConnsPerIP = connLimiter.MaxPerIP()
 
 	// HA: the CP addresses DPs auto-discover failover targets from. Carried
