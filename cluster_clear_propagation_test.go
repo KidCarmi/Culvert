@@ -75,6 +75,7 @@ func ccpMust(t *testing.T, err error) {
 func ccpFields() []ccpField {
 	return []ccpField{
 		ccpSSLBypass(),
+		ccpRewrite(),
 	}
 }
 
@@ -230,5 +231,26 @@ func TestClusterClearPropagation_ApplyHonoursEmptyAndAbsent(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func ccpRewrite() ccpField {
+	var saved []RewriteRule
+	return ccpField{wire: "rewrite_rules", door: "DELETE /api/rewrite?stableId=", slice: true,
+		seed: func(t *testing.T) {
+			w := ppDo(apiRewrite, "POST", "/api/rewrite", map[string]any{"host": "ccp-rw.example", "req_set": map[string]string{"X-Ccp": "1"}})
+			if w.Code >= 300 {
+				t.Fatalf("seed rewrite: %d %s", w.Code, w.Body.String())
+			}
+			saved = rewriter.List()
+		},
+		clear: func(t *testing.T) *httptest.ResponseRecorder {
+			if len(saved) != 1 {
+				t.Fatalf("control: %d seeded rewrite rules, want 1", len(saved))
+			}
+			return ppDo(apiRewrite, "DELETE", "/api/rewrite?stableId="+url.QueryEscape(saved[0].StableID), nil)
+		},
+		stale: func(*testing.T) { rewriter.SetRules(saved) },
+		count: func() int { return len(rewriter.List()) },
 	}
 }
