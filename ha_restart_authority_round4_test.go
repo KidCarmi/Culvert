@@ -306,8 +306,11 @@ func TestAssertion_OutcomeReadNeverHoldsTheEvidenceMutexAcrossTheRoleRead(t *tes
 	// be able to take legacyAuthority.mu, as evidenceCurrent does.
 	got := make(chan struct{})
 	go func() {
+		// The commit path's evidence check (evidenceCurrent) takes this
+		// mutex; all the test needs to know is that it can be taken.
 		legacyAuthority.mu.Lock()
-		legacyAuthority.mu.Unlock() //nolint:staticcheck // an empty critical section is the point: can the commit path take it?
+		_ = legacyAuthority.standbyPollAt.IsZero()
+		legacyAuthority.mu.Unlock()
 		close(got)
 	}()
 	select {
