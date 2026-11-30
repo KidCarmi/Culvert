@@ -34,7 +34,18 @@ type PolicySetting struct {
 	// Source is PolicySourceConfig when config.toml set the key and
 	// PolicySourceDefault when the effective value is this build's default.
 	Source string `json:"source"`
+	// Reason is set only when the effective value differs from what the
+	// configuration asks for because this process could not start the worker
+	// (PolicyReasonRuntimeHealthUnavailable). The effective value is then
+	// what actually runs, never what was configured.
+	Reason string `json:"reason,omitempty"`
 }
+
+// PolicyReasonRuntimeHealthUnavailable means runtime_health_interval (and with it
+// runtime_recovery, whose trigger and evidence live in the same store) is
+// configured on, but the runtime health store could not be opened at start,
+// so neither worker runs in this process (openRuntimeHealth).
+const PolicyReasonRuntimeHealthUnavailable = "runtime_health_store_unavailable"
 
 // The closed set of PolicySetting.Source.
 const (

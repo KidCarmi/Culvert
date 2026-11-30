@@ -1524,6 +1524,7 @@ components:
             configured: { type: string }
             effective: { type: string }
             source: { type: string, enum: [default, config, unknown] }
+            reason: { type: string, enum: [runtime_health_store_unavailable, unknown], description: 'Set only when the agent could not start this worker (its runtime health store could not be opened), so effective is off whatever is configured.' }
         runtime_recovery:
           type: object
           description: Whether the agent restores the image an upgrade of its own replaced when that image keeps failing its health check.
@@ -1533,6 +1534,7 @@ components:
             configured: { type: string, enum: ['off', restore_last_gated, unknown] }
             effective: { type: string, enum: ['off', restore_last_gated, unknown] }
             source: { type: string, enum: [default, config, unknown] }
+            reason: { type: string, enum: [runtime_health_store_unavailable, unknown], description: 'Set only when the agent could not start this worker (its runtime health store could not be opened), so effective is off whatever is configured.' }
     MaintAgentRuntimeRecovery:
       type: object
       description: >-

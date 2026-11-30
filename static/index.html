@@ -16702,6 +16702,13 @@ function renderMaintAgentPolicy(policy) {
     const eff = tr.insertCell();
     eff.textContent = String(s.effective || 'unknown');
     eff.style.fontWeight = '600';
+    if (s.reason === 'runtime_health_store_unavailable') {
+      // Configured on, but the agent could not start the worker: what runs is off.
+      eff.textContent += ' (not running: the agent could not open its runtime health store)';
+      eff.style.color = 'var(--warn, #f59e0b)';
+    } else if (s.reason) {
+      eff.textContent += ' (not running: unknown reason)';
+    }
     tr.insertCell().textContent = s.source === 'config' ? 'config.toml' : (s.source === 'default' ? 'agent default' : 'unknown');
     tr.insertCell().textContent = s.configured === undefined ? 'not set' : String(s.configured);
   }

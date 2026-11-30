@@ -45,6 +45,9 @@ type agentPolicySetting struct {
 	Configured *string `json:"configured,omitempty"`
 	Effective  string  `json:"effective"`
 	Source     string  `json:"source"`
+	// Reason explains an effective value that differs from the configured
+	// one because the agent could not start the worker. Closed set.
+	Reason string `json:"reason,omitempty"`
 }
 
 // The closed sets this build understands, per key. runtime_health_interval
@@ -89,8 +92,14 @@ func policySettingPayload(s agentPolicySetting, decode func(string) string) map[
 	if s.Configured != nil {
 		out["configured"] = decode(*s.Configured)
 	}
+	if s.Reason != "" {
+		out["reason"] = closedOrUnknown(agentPolicyReasons, s.Reason)
+	}
 	return out
 }
+
+// agentPolicyReasons is the closed set of PolicySetting.reason values.
+var agentPolicyReasons = map[string]bool{"runtime_health_store_unavailable": true}
 
 // maintAgentPolicyPayload shapes the agent's policy block for the admin API.
 func maintAgentPolicyPayload(p *agentPolicy) map[string]any {

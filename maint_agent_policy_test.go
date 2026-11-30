@@ -167,3 +167,27 @@ func jsBlock(t *testing.T, s, start, end string) string {
 	}
 	return s[i : i+j]
 }
+
+// TestAPIMaintAgentStatus_PolicyReasonIsClosed (ASTRA on #2183): the agent's
+// reason for a worker that did not start is relayed from a closed set; any
+// other value is unknown, and no reason is fabricated when absent.
+func TestAPIMaintAgentStatus_PolicyReasonIsClosed(t *testing.T) {
+	serveAgentStatus(t, `{"agent_version":"v3","privilege_mode":"sudoers","compose_stack_up":true,
+		"policy":{"config_digest":"`+agentPolicyDigest+`","agent_version":"v3",
+		"reconcile_on_startup":{"effective":"converge","source":"default"},
+		"resume_interrupted_gate":{"effective":"true","source":"default"},
+		"runtime_health_interval":{"configured":"1m","effective":"off","source":"config","reason":"runtime_health_store_unavailable"},
+		"runtime_recovery":{"configured":"restore_last_gated","effective":"off","source":"config","reason":"<b>x</b>"}}}`)
+	_, body := callAPIMaintAgentStatus(t)
+	pol, _ := body["policy"].(map[string]any)
+	hi, _ := pol["runtime_health_interval"].(map[string]any)
+	if hi["reason"] != "runtime_health_store_unavailable" || hi["effective"] != "off" {
+		t.Errorf("interval = %v, want effective off with the closed reason", hi)
+	}
+	if rr, _ := pol["runtime_recovery"].(map[string]any); rr["reason"] != "unknown" {
+		t.Errorf("an unknown reason passed through: %v", rr["reason"])
+	}
+	if rs, _ := pol["reconcile_on_startup"].(map[string]any); rs["reason"] != nil {
+		t.Errorf("reason fabricated: %v", rs)
+	}
+}

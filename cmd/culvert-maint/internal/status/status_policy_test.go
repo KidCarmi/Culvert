@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"culvert-maint/internal/config"
+	"culvert-maint/internal/runtimehealth"
 	"culvert-maint/internal/server"
 )
 
@@ -105,5 +106,41 @@ func TestSnapshot_PolicyIsTheLiveConfig(t *testing.T) {
 		if strings.Contains(string(raw), forbidden) {
 			t.Errorf("policy carries host-trust key %q: %s", forbidden, raw)
 		}
+	}
+}
+
+// TestPolicyStatus_ReportsWorkersThatDidNotStart (ASTRA on #2183): with
+// runtime_health_interval and runtime_recovery configured on but the runtime
+// health store not opened (openRuntimeHealth left the provider unwired), the
+// policy block must report what runs (off, with the reason), never the
+// configured intent. Wired, it reports the configured values and no reason.
+func TestPolicyStatus_ReportsWorkersThatDidNotStart(t *testing.T) {
+	cfg := loadPolicyConfig(t, "runtime_health_interval = \"1m\"\nruntime_recovery = \"restore_last_gated\"\n")
+	var st server.Status
+	(&Provider{cfg: cfg}).addPolicy(&st)
+	hi, rr := st.Policy.RuntimeHealthInterval, st.Policy.RuntimeRecovery
+	if hi.Effective != server.PolicyIntervalOff || hi.Reason != server.PolicyReasonRuntimeHealthUnavailable {
+		t.Errorf("interval with no store: effective=%q reason=%q, want off/%s", hi.Effective, hi.Reason, server.PolicyReasonRuntimeHealthUnavailable)
+	}
+	if rr.Effective != string(config.RecoveryOff) || rr.Reason != server.PolicyReasonRuntimeHealthUnavailable {
+		t.Errorf("recovery with no tracker: effective=%q reason=%q, want off/%s", rr.Effective, rr.Reason, server.PolicyReasonRuntimeHealthUnavailable)
+	}
+	if hi.Configured != "1m" || rr.Configured != "restore_last_gated" {
+		t.Errorf("configured values must still be reported: %q %q", hi.Configured, rr.Configured)
+	}
+
+	var wired server.Status
+	p := (&Provider{cfg: cfg}).WithRuntimeRecovery(server.NewRuntimeRecoveryTracker(), string(cfg.RuntimeRecovery))
+	hs, err := runtimehealth.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.WithRuntimeHealth(hs, cfg.RuntimeHealthInterval)
+	p.addPolicy(&wired)
+	if got := wired.Policy.RuntimeHealthInterval; got.Effective != "1m0s" || got.Reason != "" {
+		t.Errorf("wired interval: %+v", got)
+	}
+	if got := wired.Policy.RuntimeRecovery; got.Effective != "restore_last_gated" || got.Reason != "" {
+		t.Errorf("wired recovery: %+v", got)
 	}
 }

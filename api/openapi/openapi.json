@@ -2760,6 +2760,14 @@
               "effective": {
                 "type": "string"
               },
+              "reason": {
+                "description": "Set only when the agent could not start this worker (its runtime health store could not be opened), so effective is off whatever is configured.",
+                "enum": [
+                  "runtime_health_store_unavailable",
+                  "unknown"
+                ],
+                "type": "string"
+              },
               "source": {
                 "enum": [
                   "default",
@@ -2791,6 +2799,14 @@
                 "enum": [
                   "off",
                   "restore_last_gated",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "description": "Set only when the agent could not start this worker (its runtime health store could not be opened), so effective is off whatever is configured.",
+                "enum": [
+                  "runtime_health_store_unavailable",
                   "unknown"
                 ],
                 "type": "string"
