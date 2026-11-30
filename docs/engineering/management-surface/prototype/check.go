@@ -229,6 +229,13 @@ func runCheck(args []string) int {
 			bf = filepath.Join(*repo, bf)
 		}
 		problems = append(problems, checkBindings(head, bf)...)
+		if base != nil && *baseRev != "" && !filepath.IsAbs(*bindFile) {
+			baseSrc, err := exec.CommandContext(context.Background(), "git", "-C", *repo, "show", *baseRev+":"+*bindFile).Output()
+			headSrc, herr := os.ReadFile(bf)
+			if err == nil && herr == nil {
+				problems = append(problems, compareBindingVectors(baseSrc, headSrc, newRecordIDs(base, head))...)
+			}
+		}
 	}
 	if *spec != "" {
 		problems = append(problems, checkOpenAPI(os.DirFS(*repo), *spec, head)...)
@@ -850,6 +857,7 @@ func checkBindings(head *Manifest, file string) []string {
 		return []string{"bindings file does not parse: " + err.Error()}
 	}
 	rows := map[string][]string{} // capability → paths
+	vec := bindingVectors(src, f)
 	var p []string
 	var table *ast.CompositeLit
 	for _, d := range f.Decls {
@@ -963,6 +971,11 @@ func checkBindings(head *Manifest, file string) []string {
 			p = append(p, c.ID+": no behavioural binding row: the harness would not exercise it")
 			continue
 		}
+		// Probe vectors are part of the contract: an empty Invalid list makes
+		// the validation proof vacuous (ASTRA round 3).
+		if v := vec[c.ID]; len(v.valid) < 2 || len(v.invalid) < 1 {
+			p = append(p, fmt.Sprintf("%s: binding needs >= 2 Valid and >= 1 Invalid literal values (has %d, %d): the validation proof would be vacuous", c.ID, len(v.valid), len(v.invalid)))
+		}
 		if w := c.Surfaces["api_write"]; w != "" {
 			want := w[strings.Index(w, " ")+1:]
 			if paths[0] != want {
@@ -992,4 +1005,120 @@ func funcCalls(f *ast.File, name, callee string) bool {
 		return found
 	}
 	return false
+}
+
+type probeVectors struct {
+	valid, invalid []string // source text of each literal element
+	direct         bool
+}
+
+// bindingVectors returns, per capability id, the literal probe vectors of its
+// binding row.
+func bindingVectors(src []byte, f *ast.File) map[string]probeVectors {
+	out := map[string]probeVectors{}
+	text := func(n ast.Node) string { return string(src[n.Pos()-f.FileStart : n.End()-f.FileStart]) }
+	ast.Inspect(f, func(n ast.Node) bool {
+		row, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		id := ""
+		var v probeVectors
+		for _, kv := range row.Elts {
+			kve, ok := kv.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			key, _ := kve.Key.(*ast.Ident)
+			if key == nil {
+				continue
+			}
+			switch key.Name {
+			case "Capability":
+				if lit, ok := kve.Value.(*ast.BasicLit); ok {
+					id, _ = strconv.Unquote(lit.Value)
+				}
+			case "Valid", "Invalid":
+				if cl, ok := kve.Value.(*ast.CompositeLit); ok {
+					for _, e := range cl.Elts {
+						if key.Name == "Valid" {
+							v.valid = append(v.valid, text(e))
+						} else {
+							v.invalid = append(v.invalid, text(e))
+						}
+					}
+				}
+			case "Direct":
+				if b, ok := kve.Value.(*ast.Ident); ok && b.Name == "true" {
+					v.direct = true
+				}
+			}
+		}
+		if id != "" {
+			out[id] = v
+		}
+		return true
+	})
+	return out
+}
+
+// compareBindingVectors: against the base, a capability's probe vectors may
+// grow but not lose a value, and Direct may not be switched off, unless the
+// capability has a new amended record.
+func compareBindingVectors(baseSrc, headSrc []byte, recorded map[string]bool) []string {
+	parse := func(src []byte) map[string]probeVectors {
+		f, err := parser.ParseFile(token.NewFileSet(), "b.go", src, 0)
+		if err != nil {
+			return nil
+		}
+		return bindingVectors(src, f)
+	}
+	base, head := parse(baseSrc), parse(headSrc)
+	var p []string
+	for id, b := range base {
+		if recorded[id] {
+			continue
+		}
+		h := head[id]
+		for _, pair := range []struct {
+			name     string
+			was, now []string
+		}{{"Invalid", b.invalid, h.invalid}, {"Valid", b.valid, h.valid}} {
+			if gone := covered(pair.was, pair.now); len(gone) > 0 {
+				p = append(p, fmt.Sprintf("%s: %s probe values removed: %s (no new amended record)", id, pair.name, strings.Join(gone, ", ")))
+			}
+		}
+		if b.direct && !h.direct {
+			p = append(p, id+": Direct switched off: the host path would no longer be proven (no new amended record)")
+		}
+	}
+	return p
+}
+
+// covered returns the entries of base missing from head.
+func covered(base, head []string) []string {
+	in := set(head)
+	var missing []string
+	for _, b := range base {
+		if !in[b] {
+			missing = append(missing, b)
+		}
+	}
+	return missing
+}
+
+// newRecordIDs lists capability ids with an amended/retired record that the
+// head adds relative to the base.
+func newRecordIDs(base, head *Manifest) map[string]bool {
+	inBase := map[Record]bool{}
+	for _, r := range append(append([]Record{}, base.Amended...), base.Retired...) {
+		inBase[r] = true
+	}
+	out := map[string]bool{}
+	for _, r := range append(append([]Record{}, head.Amended...), head.Retired...) {
+		if !inBase[r] && strings.TrimSpace(r.Reason) != "" {
+			out[r.ID] = true
+		}
+	}
+	return out
 }

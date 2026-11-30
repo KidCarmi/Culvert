@@ -25,6 +25,11 @@ type binding struct {
 	Invalid    []any
 	Effective  func(*Plane) any
 	Secret     bool
+	// Direct marks a capability that a host path (file reload, SIGHUP) can
+	// also set; the harness then proves that path validates and audits too.
+	// It is a declared property, not inferred from the probe vectors (ASTRA
+	// round 3: emptying Invalid used to disable the direct-path check).
+	Direct bool
 }
 
 // mgmtBindings is a function returning a literal, not a variable, so no code
@@ -35,7 +40,7 @@ func mgmtBindings() []binding {
 			Valid: []any{false, true}, Invalid: []any{"yes", 1},
 			Effective: func(p *Plane) any { return p.Engine.Resume() }},
 		{Capability: "maint.recovery.runtime_health_interval", Path: "/api/maint/policy", Field: "runtime_health_interval_s",
-			Valid: []any{60, 5}, Invalid: []any{0, 4, 3601, -1, "30s"},
+			Valid: []any{60, 5}, Invalid: []any{0, 4, 3601, -1, "30s"}, Direct: true,
 			Effective: func(p *Plane) any { return p.Engine.Interval() }},
 		{Capability: "support.upload_token", Path: "/api/maint/policy", Field: "upload_token",
 			Valid: []any{"tok-SENTINEL-6f1c"}, Secret: true},
@@ -138,7 +143,7 @@ func TestManagementSurfaceConformance(t *testing.T) {
 					}
 				}
 				// Unsupported direct path: the host reload path must enforce the same rules.
-				if len(b.Invalid) > 0 && b.Field == "runtime_health_interval_s" {
+				if b.Direct {
 					bad := -1
 					audits := len(p.Audit)
 					if err := p.DirectReload(Settings{Interval: &bad}); err == nil {

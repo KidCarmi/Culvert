@@ -81,9 +81,9 @@ product-contracts architecture:
 - **All 49 negative controls** are caught: 39 static, against the real tree,
   and 10 behavioral, against an isolated fixture. One positive control (a
   correctly signed exemption) passes.
-- **The independent ASTRA review found 10 bypasses in round 1 and 7 in round 2.**
-  All 17 are fixed in the prototype or the design, each with a regression test
-  or a negative control (§15). One round-2 finding (type aliases) was hiding 10
+- **The independent ASTRA review found 10, then 7, then 3 bypasses in three
+  rounds.** All 20 are fixed in the prototype or the design, each with a
+  regression test or a negative control (§15). One round-2 finding (type aliases) was hiding 10
   real config keys in the inventory.
 - The negative controls also found **one hole in the prototype checker**, which
   was then fixed (§8).
@@ -538,9 +538,8 @@ on Culvert's patterns
 | + | Secret leaked through a route no binding names (ASTRA r1) | fixture `diag-leak`, generic crawler | ✓ | behavioral |
 
 Totals: 40 static (39 negative + 1 positive) and 10 behavioral, so 49
-negative controls caught and 1 positive control passing. §15 adds 12 regression
-tests from the ASTRA review (`prototype/astra_round1_test.go`,
-`astra_round2_test.go`). The unmodified
+negative controls caught and 1 positive control passing. §15 adds 16 regression
+tests from the ASTRA review (`prototype/astra_round{1,2,3}_test.go`). The unmodified
 real tree passes, and so does the correct fixture.
 
 **The controls found a hole in the checker.** NC05a first came back
@@ -848,3 +847,32 @@ and they become requirements for PR-1:
 Round 2 also confirms the round-1 lesson: two of its findings (#1 and #2) are
 again cases where the gate checked something other than what the runtime
 uses. A third round is requested on the follow-up commit.
+
+### Round 3 (on `479df45`)
+
+ASTRA attacked the two principles directly and found 3 places where they were
+not yet applied. Each new check fails on `479df45` and passes after the fix.
+
+| # | Sev | Bypass | Disposition | Evidence |
+|---|---|---|---|---|
+| 1 | P2 | `os.ExpandEnv("${CULVERT_NEW_SETTING}")`. The closed-world rule is only as complete as its *list* of declaration APIs, and the list was hand-written | Fixed. `os.ExpandEnv` names are parsed from constant arguments; a non-constant argument is a dynamic site. Passing an env reader to a function **outside** the analysed product packages (`os.Expand(s, os.Getenv)`) is now an alias: discovery never sees inside that function. The standard library's generic accessors are **computed** from std source by the same parameter-forwarding fixed point plus value-use detection, and pinned. A Go upgrade that adds one fails the build | `TestASTRA3_ExpandEnvAndExpandAreDeclarations`, `TestASTRA3_StdEnvAccessorsArePinned` (computes exactly `os.Getenv`, `os.LookupEnv`, `os.ExpandEnv`; non-vacuity asserted) |
+| 2 | P1 | `func init() { configSurfaces = append(configSurfaces, ...) }`. Immutability was applied to the binding table but not to the other registries the gate reads | Fixed with a **read-only proof** for every registry discovery reads (`uiRoutes`, `configSurfaces`). Every use must be a read; aliases (`s := reg`, `r := &reg[i]`) and the parameters of product functions it is passed to are tracked under the same rule. A value that shares no memory with the registry (a copied string field) is a read. Anything else counts as a write: assignment, append or copy, a pointer-receiver method, returning it, storing it in a composite, or passing it to a non-product function. The real tree **passes the proof** | `TestASTRA3_RegistryMustBeReadOnly`: 7 write shapes caught, read-only shapes accepted |
+| 3 | P2 | Emptying a binding's `Invalid` list made the validation proof vacuous, and with it the direct-path proof | Fixed. Probe vectors are contract: each managed binding needs at least 2 `Valid` and at least 1 `Invalid` literal. Against the base, a value may not be removed and `Direct` may not be switched off without a new amended record. The direct-path proof is keyed to the declared `Direct` property, not to the vectors | `TestASTRA3_ProbeVectorsAreContract` |
+
+**Writing the drift test exposed a gap in the test itself.** Its first version
+only looked for qualified references (`os.Getenv`). Inside package `os`,
+`ExpandEnv` refers to `Getenv` unqualified, so the test passed while finding
+nothing new. The non-vacuity assertion added for exactly this reason caught it.
+Every checker test that can pass by finding nothing now asserts that it found
+what is known to exist.
+
+**Trend:** 10 → 7 → 3 findings, falling severity, and each round's findings
+are narrower than the last. Round 3 found no new *class*: each finding was a
+place where the round-2 principles had not been applied yet. A fourth round is
+requested to test convergence.
+
+**Two more general rules for PR-1:**
+- The declaration-API set is **computed and pinned**, never only
+  hand-maintained.
+- Any registry, table or manifest the gate reads is either a function
+  returning a literal, or passes the read-only proof.

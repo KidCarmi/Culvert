@@ -26,6 +26,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -56,13 +57,17 @@ type Product struct {
 }
 
 type discoverer struct {
-	repo   string
-	fset   *token.FileSet
-	pkgs   map[string]*packages.Package // all loaded, by path
-	decls  []Decl
-	sinks  map[types.Object]map[int]bool // env-reading funcs → param index
-	isSink func(types.Object) (map[int]bool, bool)
-	issues []string
+	repo  string
+	fset  *token.FileSet
+	pkgs  map[string]*packages.Package // all loaded, by path
+	decls []Decl
+	sinks map[types.Object]map[int]bool // env-reading funcs → param index
+	// analyzed holds the product packages whose bodies discovery reads. A
+	// value passed into a function OUTSIDE this set (os.Expand(s, os.Getenv))
+	// is never followed, so it must count as an alias (ASTRA round 3).
+	analyzed map[string]bool
+	isSink   func(types.Object) (map[int]bool, bool)
+	issues   []string
 }
 
 func discover(repo string, products []Product) ([]Decl, []string, error) {
@@ -92,7 +97,14 @@ func discover(repo string, products []Product) ([]Decl, []string, error) {
 		if len(reach) == 0 {
 			return nil, nil, fmt.Errorf("product main %q not found in %s", p.MainPkg, p.ModuleDir)
 		}
+		if d.analyzed == nil {
+			d.analyzed = map[string]bool{}
+		}
+		for _, rp := range reach {
+			d.analyzed[rp.PkgPath] = true
+		}
 		d.findSinks(reach)
+		d.checkRegistriesReadOnly(reach)
 		for _, lp := range reach {
 			d.scan(p.Component, lp)
 		}
@@ -425,7 +437,19 @@ func (d *discoverer) call(comp string, p *packages.Package, call *ast.CallExpr, 
 		}
 		return
 	}
-	if key == "os.Environ" || key == "syscall.Environ" {
+	// os.ExpandEnv reads every $NAME / ${NAME} in its argument (ASTRA round 3).
+	if key == "os.ExpandEnv" && len(call.Args) == 1 {
+		if s, ok := constString(info, call.Args[0]); ok {
+			os.Expand(s, func(name string) string {
+				d.add(Decl{Kind: "env", Component: comp, Key: name, Pos: d.pos(call.Pos()), Detail: "via os.ExpandEnv"})
+				return ""
+			})
+		} else {
+			d.add(Decl{Kind: "env", Component: comp, Key: "dynamic@" + encl, Pos: d.pos(call.Pos()), Dynamic: true, Detail: "via os.ExpandEnv"})
+		}
+		return
+	}
+	if key == "os.Environ" || key == "syscall.Environ" || key == "os/exec.(Cmd).Environ" {
 		d.add(Decl{Kind: "environ", Component: comp, Key: encl, Pos: d.pos(call.Pos()), Dynamic: true})
 		return
 	}
@@ -689,7 +713,7 @@ func (d *discoverer) aliases(comp string, p *packages.Package, root ast.Node, en
 		// call, initialiser of a named variable) are resolved, not aliases.
 		switch x := n.(type) {
 		case *ast.CallExpr:
-			if _, ok := callee(p.TypesInfo, x).(*types.Func); ok {
+			if fn, ok := callee(p.TypesInfo, x).(*types.Func); ok && fn.Pkg() != nil && d.analyzed[fn.Pkg().Path()] {
 				for _, a := range x.Args {
 					called[ast.Unparen(a)] = true
 				}
@@ -778,6 +802,266 @@ func isDecoderFunc(fn *types.Func) bool {
 	for _, dp := range decoderPkgs {
 		if fn.Pkg().Path() == dp && (strings.HasPrefix(fn.Name(), "Decode") || strings.HasPrefix(fn.Name(), "Unmarshal")) {
 			return true
+		}
+	}
+	return false
+}
+
+// registryNames are the package-level tables discovery READS (route metadata,
+// config-surface rows). Whatever the gate extracts from their initialisers
+// must be what the program uses, so every use must be provably a read
+// (ASTRA round 3: `func init() { configSurfaces = append(configSurfaces, ...) }`
+// added a row the gate never saw). A function returning a literal satisfies
+// this by construction; a variable must pass this proof.
+var registryNames = map[string]bool{"uiRoutes": true, "configSurfaces": true}
+
+// checkRegistriesReadOnly proves that every use of each registry variable is a
+// read. Aliases (a local bound to the slice or to &elem) and the parameters of
+// product functions it is passed to are tracked with the same rule. Anything
+// the proof cannot classify counts as a write: an issue fails the gate.
+func (d *discoverer) checkRegistriesReadOnly(pkgs []*packages.Package) {
+	parents := map[ast.Node]ast.Node{}
+	type site struct {
+		p  *packages.Package
+		id *ast.Ident
+	}
+	uses := map[types.Object][]site{}
+	funcByObj := map[types.Object]*ast.FuncDecl{}
+	var roots []types.Object
+	for _, p := range pkgs {
+		for _, f := range p.Syntax {
+			var stack []ast.Node
+			ast.Inspect(f, func(n ast.Node) bool {
+				if n == nil {
+					stack = stack[:len(stack)-1]
+					return false
+				}
+				if len(stack) > 0 {
+					parents[n] = stack[len(stack)-1]
+				}
+				stack = append(stack, n)
+				switch x := n.(type) {
+				case *ast.Ident:
+					if o := p.TypesInfo.Uses[x]; o != nil {
+						uses[o] = append(uses[o], site{p, x})
+					}
+				case *ast.FuncDecl:
+					if o := p.TypesInfo.Defs[x.Name]; o != nil {
+						funcByObj[o] = x
+					}
+				case *ast.ValueSpec:
+					for _, nm := range x.Names {
+						if registryNames[nm.Name] && p.Types.Scope().Lookup(nm.Name) == p.TypesInfo.Defs[nm] {
+							roots = append(roots, p.TypesInfo.Defs[nm])
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	isRef := sharesMemory
+	for _, root := range roots {
+		seen := map[types.Object]bool{}
+		work := []types.Object{root}
+		for len(work) > 0 {
+			o := work[0]
+			work = work[1:]
+			if seen[o] {
+				continue
+			}
+			seen[o] = true
+			for _, s := range uses[o] {
+				why, alias := d.classifyUse(s.p, s.id, parents, funcByObj, isRef)
+				if why != "" {
+					d.issues = append(d.issues, fmt.Sprintf("registry %s is not provably read-only: %s at %s", root.Name(), why, d.pos(s.id.Pos())))
+				}
+				work = append(work, alias...)
+			}
+		}
+	}
+}
+
+// classifyUse returns why a use of a tracked object may write it ("" for a
+// read) and any objects that now alias it.
+func (d *discoverer) classifyUse(p *packages.Package, id *ast.Ident, parents map[ast.Node]ast.Node,
+	funcByObj map[types.Object]*ast.FuncDecl, isRef func(types.Type) bool) (string, []types.Object) {
+	info := p.TypesInfo
+	var cur ast.Node = id
+	// Climb the expression rooted at the use: x[i], x.f, x[a:b], (x), *x.
+	for {
+		par := parents[cur]
+		switch x := par.(type) {
+		case *ast.IndexExpr:
+			if x.X == cur {
+				cur = x
+				continue
+			}
+		case *ast.SelectorExpr:
+			if x.X == cur {
+				if sel := info.Selections[x]; sel != nil && sel.Kind() == types.MethodVal {
+					if _, ptr := sel.Obj().Type().(*types.Signature).Recv().Type().(*types.Pointer); ptr {
+						return "pointer-receiver method " + x.Sel.Name, nil
+					}
+				}
+				cur = x
+				continue
+			}
+		case *ast.SliceExpr:
+			if x.X == cur {
+				cur = x
+				continue
+			}
+		case *ast.ParenExpr, *ast.StarExpr:
+			cur = x
+			continue
+		}
+		break
+	}
+	expr, _ := cur.(ast.Expr)
+	// A value that shares no memory with the registry (a string field, a
+	// copied scalar struct) cannot write it, wherever it flows.
+	if expr != nil && !isRef(info.TypeOf(expr)) {
+		if as, ok := parents[cur].(*ast.AssignStmt); ok {
+			for _, l := range as.Lhs {
+				if l == cur {
+					return "assigned", nil
+				}
+			}
+		}
+		if _, ok := parents[cur].(*ast.IncDecStmt); ok {
+			return "incremented/decremented", nil
+		}
+		if u, ok := parents[cur].(*ast.UnaryExpr); !ok || u.Op.String() != "&" {
+			return "", nil
+		}
+	}
+	switch x := parents[cur].(type) {
+	case *ast.AssignStmt:
+		for _, l := range x.Lhs {
+			if l == cur {
+				return "assigned", nil
+			}
+		}
+		// Right-hand side: a reference-typed value bound to a name aliases it.
+		for j, r := range x.Rhs {
+			if r == cur && expr != nil && isRef(info.TypeOf(expr)) {
+				if j < len(x.Lhs) {
+					if lid, ok := x.Lhs[j].(*ast.Ident); ok {
+						if lo := info.Defs[lid]; lo != nil {
+							return "", []types.Object{lo}
+						}
+						if lo := info.Uses[lid]; lo != nil {
+							return "", []types.Object{lo}
+						}
+					}
+				}
+				return "aliased into a non-variable", nil
+			}
+		}
+		return "", nil
+	case *ast.ValueSpec:
+		for j, v := range x.Values {
+			if v == cur && expr != nil && isRef(info.TypeOf(expr)) && j < len(x.Names) {
+				return "", []types.Object{info.Defs[x.Names[j]]}
+			}
+		}
+		return "", nil
+	case *ast.IncDecStmt:
+		return "incremented/decremented", nil
+	case *ast.UnaryExpr:
+		if x.Op.String() == "&" {
+			// &reg[i]: the pointer must itself be bound to a tracked name.
+			if as, ok := parents[x].(*ast.AssignStmt); ok {
+				for j, r := range as.Rhs {
+					if r == x && j < len(as.Lhs) {
+						if lid, ok := as.Lhs[j].(*ast.Ident); ok {
+							if lo := info.Defs[lid]; lo != nil {
+								return "", []types.Object{lo}
+							}
+						}
+					}
+				}
+			}
+			return "address taken and not bound to a tracked name", nil
+		}
+		return "", nil
+	case *ast.CallExpr:
+		if x.Fun == cur {
+			return "", nil
+		}
+		fn := callee(info, x)
+		if b, ok := fn.(*types.Builtin); ok {
+			switch b.Name() {
+			case "len", "cap":
+				return "", nil
+			}
+			return "passed to builtin " + b.Name(), nil
+		}
+		f, ok := fn.(*types.Func)
+		if !ok || f.Pkg() == nil || !d.analyzed[f.Pkg().Path()] {
+			return "passed to a function outside the product (cannot prove it only reads)", nil
+		}
+		fd := funcByObj[f]
+		if fd == nil {
+			return "passed to a function without a body", nil
+		}
+		// Track the matching parameter with the same rule.
+		idx := -1
+		for j, a := range x.Args {
+			if a == cur {
+				idx = j
+			}
+		}
+		i := 0
+		for _, fl := range fd.Type.Params.List {
+			for _, n := range fl.Names {
+				if i == idx {
+					return "", []types.Object{info.Defs[n]}
+				}
+				i++
+			}
+			if len(fl.Names) == 0 {
+				i++
+			}
+		}
+		// The parameter belongs to a function of another package: its Defs
+		// live there. Look it up through the function's signature.
+		if sig, ok := f.Type().(*types.Signature); ok && idx >= 0 && idx < sig.Params().Len() {
+			return "", []types.Object{sig.Params().At(idx)}
+		}
+		return "passed in an unanalysable position", nil
+	case *ast.RangeStmt:
+		return "", nil
+	case *ast.ReturnStmt:
+		return "returned (callers would alias it)", nil
+	case *ast.CompositeLit, *ast.KeyValueExpr:
+		return "stored inside a composite value", nil
+	}
+	return "", nil
+}
+
+// sharesMemory reports whether a value of type t can alias the memory it was
+// read from: reference types, and aggregates containing one. Strings are
+// immutable and count as values.
+func sharesMemory(t types.Type) bool {
+	return sharesMemoryDepth(t, 0)
+}
+
+func sharesMemoryDepth(t types.Type, depth int) bool {
+	if t == nil || depth > 8 {
+		return true
+	}
+	switch u := types.Unalias(t).Underlying().(type) {
+	case *types.Slice, *types.Map, *types.Pointer, *types.Chan, *types.Signature, *types.Interface:
+		return true
+	case *types.Array:
+		return sharesMemoryDepth(u.Elem(), depth+1)
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			if sharesMemoryDepth(u.Field(i).Type(), depth+1) {
+				return true
+			}
 		}
 	}
 	return false
