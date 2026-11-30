@@ -76,6 +76,7 @@ func ccpFields() []ccpField {
 	return []ccpField{
 		ccpSSLBypass(),
 		ccpRewrite(),
+		ccpFileBlock(),
 	}
 }
 
@@ -252,5 +253,17 @@ func ccpRewrite() ccpField {
 		},
 		stale: func(*testing.T) { rewriter.SetRules(saved) },
 		count: func() int { return len(rewriter.List()) },
+	}
+}
+
+func ccpFileBlock() ccpField {
+	const ext = ".ccpx"
+	return ccpField{wire: "file_block_extensions", door: "DELETE /api/fileblock?ext=", slice: true,
+		seed: func(*testing.T) { fileBlocker.Add(ext) },
+		clear: func(*testing.T) *httptest.ResponseRecorder {
+			return ppDo(apiFileblock, "DELETE", "/api/fileblock?ext="+ext, nil)
+		},
+		stale: func(*testing.T) { fileBlocker.Add(ext) },
+		count: func() int { return fileBlocker.Count() },
 	}
 }
