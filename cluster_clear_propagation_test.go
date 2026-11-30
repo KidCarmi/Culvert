@@ -82,6 +82,7 @@ func ccpFields() []ccpField {
 		ccpCategoryGroups(),
 		ccpURLCategories(),
 		ccpFileProfiles(),
+		ccpDPI(),
 	}
 }
 
@@ -349,5 +350,17 @@ func ccpFileProfiles() ccpField {
 		},
 		stale: func(t *testing.T) { ccpMust(t, globalProfileStore.ReplaceAll(saved)) },
 		count: func() int { return len(globalProfileStore.List()) },
+	}
+}
+
+func ccpDPI() ccpField {
+	const p = "ccp-dpi-[0-9]+"
+	return ccpField{wire: "dpi_patterns", door: "DELETE /api/dpi?pattern=", slice: true,
+		seed: func(t *testing.T) { ccpMust(t, dpiScanner.Add(p)) },
+		clear: func(*testing.T) *httptest.ResponseRecorder {
+			return ppDo(apiContentScan, "DELETE", "/api/dpi?pattern="+url.QueryEscape(p), nil)
+		},
+		stale: func(t *testing.T) { ccpMust(t, dpiScanner.Set([]string{p})) },
+		count: func() int { return len(dpiScanner.List()) },
 	}
 }
