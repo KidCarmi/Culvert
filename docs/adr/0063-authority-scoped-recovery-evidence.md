@@ -47,7 +47,7 @@ daemon, framework or dependency.
    never feeds it, and never retires a record. A record whose recorded target
    id contradicts Docker is reported under its own reason.
 2. **Progress-aware budget (M3).** The existing fail-closed write-ahead also
-   writes `reconcile_open = true` and `reconcile_basis` (container id, running
+   writes `reconcile_open = <this attempt's number>` and `reconcile_basis` (container id, running
    image id, running, tag image id). A later start that finds the attempt
    still open and, after the settle window, Docker exactly at that basis,
    credits it as a no-effect interruption (`reconcile_noeffect`). The cap
@@ -57,8 +57,11 @@ daemon, framework or dependency.
 3. **Resume chain (M1).** `resume_chain` advances in the same write as
    `interrupted_seen`, only in a start running converge with
    `resume_interrupted_gate` in effect, and only while equal to it. An `off`
-   start, an override-`false` start, an older agent or a lost write breaks it
-   for good.
+   start, an override-`false` start or an older agent whose count is written
+   breaks it for good, and so does every start at the counter's cap. It
+   records configuration, not the absence of a report; a start whose own count
+   write fails leaves no trace (as for the epoch rule on `main`), so it
+   enforces owner decision D1 best-effort. Safety rests on (4) being adopt-only.
 4. **Adopt-only revalidation (M2).** When resume evidence is stale (another
    start counted the record since it was written) and the chain is intact,
    fresh identity holds, `compose ps -a` shows no never-started proxy container
@@ -72,25 +75,35 @@ daemon, framework or dependency.
 
 ## Invariants (in addition to ADR-0062's)
 
-- **AS-1 Authority scoping.** A Docker-mutating plan is derived from an
-  operation's evidence only while no start since it could have handed the
-  record off.
+- **AS-1 Authority scoping.** In the startup reconcile, a Docker-mutating plan
+  is derived from an operation's evidence only while no start since it could
+  have handed the record off. AGT-010 runtime recovery, separately authorized
+  by owner policy and its own fresh samples, may still act on any kept record,
+  as it does on `main`.
 - **AS-2 Non-laundering.** Evidence written on stale authority never becomes
   authorizing, whatever its epoch.
 - **AS-3 Monotone loss.** Losing any new field (older agent, failed write,
   downgrade) yields a decision at least as conservative. Hence no new fence.
-- **AS-4 Credit requires proof.** Open write-ahead + readable Docker after the
-  settle window + identical basis.
+- **AS-4 Credit requires proof.** The open marker names the last attempt
+  begun + readable Docker after the settle window + proxy container and fixed
+  tag at the recorded basis (other Compose services are not part of the
+  proof; the credit cap bounds that).
 
-Every fresh-evidence verdict of `main` is unchanged (checked exhaustively on
-336,752,640 inputs against an embedded copy of `main`'s `resumeGateV2`).
+Every fresh-evidence verdict of `main`'s `resumeGateV2` is unchanged (checked
+exhaustively on 336,752,640 inputs against an embedded copy of it).
+
+**Retiring is not free.** A kept upgrade record at `restarted` is AGT-010
+provenance; retiring it on adoption contracts runtime-recovery coverage. This
+is already true on `main` for fresh resumes (#2162). Phase 3 therefore waits for
+owner decision D3 (recommended: adoption *transfers* the record's provenance to
+`installed.json`, granting nothing new).
 
 ## GAPs
 
 | Closed | Mechanism | Retained | Reason |
 |---|---|---|---|
-| `repeat_rr_stable` | M1+M2 | `rs_refused_after_another_start`, `rs_ckpt_refused_after_override_start` | hand-off under an explicit override (owner decision D1) |
-| `rs_ckpt_refused_after_killed_start` | M1+M2 | `rs_resumed_gate_killed_exhausts` | killed vs failed-unrecorded gate indistinguishable in one failure domain (D2) |
+| `repeat_rr_stable` | M1+M2 | `rs_refused_after_another_start`, `rs_ckpt_refused_after_override_start` | owner policy D1 (an explicit override in between), not safety necessity |
+| `rs_ckpt_refused_after_killed_start` | M1+M2, after D3 | `rs_resumed_gate_killed_exhausts` | killed vs failed-unrecorded gate indistinguishable in one failure domain (D2) |
 | `repeat_rollback_exhaust` | M3 | `operator_retag_unarmed` | operator's partial action; who moved the tag is lost |
 | | | `rs_refused_target_id_mismatch` | contradictory evidence |
 | | | six explicit-`false` rows | operator control |
@@ -120,15 +133,25 @@ Every fresh-evidence verdict of `main` is unchanged (checked exhaustively on
 
 ## Order of work
 
-Phase 1 (visibility) → Phase 2 (budget) ∥ Phase 3 (chain, then revalidation).
+Phase 1 (visibility) → Phase 2 (budget) ∥ Phase 3 (chain, then revalidation;
+after D3).
 Each production PR separate from its four-cell real-Docker qualification.
 Details, acceptance criteria and the requalification strategy: package §10–11.
+
+## Review
+
+An independent adversarial review (package §14) found one blocking issue
+(F1, retirement removes AGT-010 provenance) and three correctness issues in
+the prototype or the claims (F2 chain at the counter cap, F3 lost writes, F4
+stale open marker). All four are accepted and reflected above; the prototype
+carries the F2 and F4 fixes.
 
 ## Owner decisions requested
 
 D1 hand-off under explicit `false` stays operator-owned (recommended: yes);
 D2 second failure domain for the gate-run cap (recommended: not now);
-D3 provenance on resumed adoption (separate decision);
+D3 adoption transfers AGT-010 provenance to `installed.json` (prerequisite of
+Phase 3; recommended: yes, as a transfer, also for fresh resumes);
 D4 durable failed gate result as rollback authority (separate decision);
 D5 operator `ack|retry|abort` endpoint (design after Phase 1);
 D6 revalidation governed by `resume_interrupted_gate` (recommended: yes).

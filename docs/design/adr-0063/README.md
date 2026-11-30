@@ -80,14 +80,19 @@ I reproduced all 14 on real Docker at `8bc65dd` (root/containerd; Docker
    default off). Today every one of the 14 refusals is visible only on
    `GET /v1/status` of the agent's local socket and in the audit log. This is
    the largest *operational* gap, independent of the 14 rows (§4).
-2. **A resumed adoption writes no `installed.json`.** `noteInstalledBestEffort`
-   (`runtime_provenance.go:17`) is called only from the forward upgrade flow.
-   After a resumed gate adopts a target and retires the record, runtime
-   recovery (AGT-010, if enabled) has neither of its two provenance sources
-   for that image, so a later runtime failure of a resumed target is reported,
-   not recovered. Not a safety defect (it narrows automation), but an
-   undocumented interaction. Changing it would *expand* AGT-010 and is listed
-   as owner decision D3, not proposed.
+2. **A resumed adoption removes runtime-recovery provenance.** AGT-010 takes
+   its provenance from `installed.json` *or from a kept upgrade record whose
+   `target_image_id` is the running image* (`runtime_recovery_admit.go:129`
+   `keptUpgradeFor`). `noteInstalledBestEffort` (`runtime_provenance.go:17`)
+   is called only from the forward upgrade flow. So when a resumed gate adopts
+   a target of a record at `restarted` and retires the record, runtime
+   recovery (if enabled) loses the one source it had for that image: a later
+   runtime failure of that image is reported, not recovered. This is already
+   the behaviour on `main` for every fresh resume of a `restarted` record
+   since #2162, and it is recorded nowhere. It is a *contraction* of AGT-010
+   coverage, not a safety defect, but any proposal that retires more records
+   extends it (independent review F1; owner decision D3, now a prerequisite of
+   Phase 3).
 3. **Image ids are store-dependent.** With the containerd image store the
    image "ID" is the index/manifest digest (`moby/daemon/containerd/image.go:62`,
    `image_inspect.go:95`); with the classic store it is the config digest. A
@@ -107,10 +112,10 @@ refusal protects; **Consequence** = what keeps serving.
 
 | Row | Sequence (harness) | Refusal (code) | Missing evidence | Invariant protected | Consequence |
 |---|---|---|---|---|---|
-| `repeat_rr_stable` | upgrade killed after `up` returned; two starts killed in their fact reads; third start | `resumeGateV2`: no checkpoint and `Seen != 1` (`reconcile_resume.go:100`) | proof that the two killed starts handed nothing to an operator | resume authority (which includes **rollback**) only on evidence no start has seen | ungated target (healthy in the row) serves; reported only on the socket |
+| `repeat_rr_stable` | upgrade killed after `up` returned; two starts killed in their fact reads; third start | `resumeGateV2`: no checkpoint and `Seen != 1` (`reconcile_resume.go:100`) | evidence that every start since ran under a configuration that would itself have resumed (it cannot prove that no start *reported*: review F9; adopt-only is what makes a report by such a start harmless) | resume authority (which includes **rollback**) only on evidence no start has seen | ungated target (healthy in the row) serves; reported only on the socket |
 | `rs_refused_after_another_start` | same crash; one start with explicit `resume_interrupted_gate = false` reported it; key removed; restart | same line | none is missing: the record **was** handed to the operator under an explicit operator choice | operator control: a report made because the operator asked for reports | same |
 | `rs_ckpt_refused_after_override_start` | killed in the gate (open checkpoint, epoch 0); override-false start reported; key removed; restart | `c.Epoch != in.Seen-1` (`:107`) | as above | as above | same |
-| `rs_ckpt_refused_after_killed_start` | killed in the gate; a default start killed in its fact read (counted, decided nothing); restart | `c.Epoch != in.Seen-1` | proof that the killed start decided nothing | resume authority only on unseen evidence | same |
+| `rs_ckpt_refused_after_killed_start` | killed in the gate; a default start killed in its fact read (counted, decided nothing); restart | `c.Epoch != in.Seen-1` | as above | resume authority only on unseen evidence | same |
 
 **Common root cause.** `interrupted_seen` conflates three different facts:
 "a start *observed* the record", "a start *published a decision* an operator
@@ -217,10 +222,20 @@ flowchart LR
 | **Gate-run cap reached** | not run (today; B2 residual) | not run |
 | explicit `false` | not run (Group D) | not run |
 
-Adoption changes nothing in Docker, so it needs no operation authority: only
-fresh observation facts and the *current* operator configuration. Rollback
-changes Docker, so it needs the operation's authority, which a hand-off may
-have transferred to the operator.
+Adoption changes nothing in Docker, so in the *startup reconcile* it needs no
+operation authority: only fresh observation facts and the *current* operator
+configuration. Rollback changes Docker, so it needs the operation's authority,
+which a hand-off may have transferred to the operator.
+
+Two qualifications from the independent review:
+- **Retiring is not free (F1).** A retired record stops being AGT-010
+  provenance (§1.3-2). Phase 3 therefore depends on owner decision D3.
+- **The scope is the startup reconcile (F1).** With `runtime_recovery` on, any
+  *kept* upgrade record, including a `revalidated_gate_failed_*` one, already
+  lets AGT-010 restore the prior at runtime after three not_ready samples, under
+  its own owner-approved policy, fresh samples, gated restore image and data
+  check. That is true on `main` for every kept record today and is not changed
+  here; AS-1 does not claim otherwise.
 
 ### 3.3 Record lifecycle (image-change record, with the proposed transitions)
 
@@ -323,9 +338,13 @@ executor (no new store, daemon or dependency):
 
 - **M1 resume chain** (`resume_chain` on the record): advanced in the *same
   write* as `interrupted_seen`, only by a start running converge with resume
-  in effect, and only while unbroken. Any off start, override-false start,
-  older agent or lost write breaks it permanently. It proves "every start since
-  the evidence was one that would itself have resumed".
+  in effect, and only while unbroken. Any off start, override-false start or
+  older agent whose count is written breaks it permanently; at the counter's
+  cap every start breaks it (review F2). It records *configuration*, not the
+  absence of a report (F9). A start whose own count write fails leaves no trace
+  at all, exactly as for `main`'s epoch rule, so enforcing D1 through the chain
+  is best-effort (F3); safety does not rest on it, because the stale path is
+  adopt-only.
 - **M2 revalidation** (new verdict `resume_gate/target_gate_revalidated`):
   stale evidence + intact chain + fresh identity + Compose shown finished
   (`compose ps -a` read on this path whatever the attribution says) + open or
@@ -397,7 +416,7 @@ chain. Kept only as a visibility option (§4).
 | # | GAP row | Group | O1 | **O2 mechanism** | O3 | Disposition |
 |---|---|---|---|---|---|---|
 | 1 | `repeat_rr_stable` | A | unsafe | **M1+M2** | unsafe | **Closed** (adopt-only) |
-| 2 | `rs_ckpt_refused_after_killed_start` | A | unsafe | **M1+M2** | unsafe | **Closed** (adopt-only) |
+| 2 | `rs_ckpt_refused_after_killed_start` | A | unsafe | **M1+M2** | unsafe | **Closed** (adopt-only), **after D3** (its record is at `restarted`: AGT-010 provenance, review F1) |
 | 3 | `repeat_rollback_exhaust` | B | unsafe | **M3** | unsafe | **Closed** (known-failed image replaced) |
 | 4 | `rs_refused_after_another_start` | A | — | chain broken by the override start | ack | Retained (D1) |
 | 5 | `rs_ckpt_refused_after_override_start` | A | — | chain broken by the override start | ack | Retained (D1) |
@@ -409,7 +428,7 @@ chain. Kept only as a visibility option (§4).
 
 Resolved together: 1 and 2 by the same pair (M1+M2). Independent mechanism: 3
 (M3) shares nothing with M1/M2 and can ship separately. Must remain refusals:
-4–14 (5 and 4 by owner decision; 6 by impossibility; 7, 8 by boundary; 9–14 by
+4–14 (4 and 5 by owner policy D1, not safety; 6 by impossibility; 7, 8 by boundary; 9–14 by
 operator control).
 
 ---
@@ -422,7 +441,7 @@ The task's non-negotiables, each with the mechanism or property that keeps it:
 
 | Invariant | How it holds |
 |---|---|
-| No weakening of a refusal without an equal or stronger replacement | Every fresh verdict of `main` is unchanged (NG1, 336,752,640 inputs). Revalidation only replaces a refusal with an *adopt-only* path; its failure branch is strictly weaker than today's fresh failure branch (no Docker change). |
+| No weakening of a refusal without an equal or stronger replacement | Every fresh-evidence verdict of `main`'s `resumeGateV2` is unchanged (NG1, 336,752,640 inputs; the scope is that function: M3 changes `reconcile_exhausted` by design, and the chain's upkeep is unit-tested, not model-checked, review F7). Revalidation only replaces a refusal with an *adopt-only* path; its failure branch is strictly weaker than today's fresh failure branch (no Docker change). |
 | No unauthorized maintenance actions | Revalidation never mutates Docker (NG2, plan has no mutating step); M3 credits only provably no-effect attempts and acts through the unchanged plan/recheck executor. |
 | No blind replay | Unchanged: plans re-decide from fresh facts before every step. |
 | No bypass of explicit configuration | NG3 (switch), NG4 (chain broken by any override-false or off start); mutant `ng_chain_unchecked`. |
@@ -431,21 +450,27 @@ The task's non-negotiables, each with the mechanism or property that keeps it:
 | No adoption without health verification | Revalidation adopts only after a fresh production gate and verify, identical to resume. |
 | No suppression of warnings/contradictions | C2 is refused; UPG-901 degraded warnings unchanged; new reasons are distinct, and Phase 1 surfaces them. |
 | No weakening of security/availability contracts | No new mutating surface; Phase 1 adds read-only fields. |
-| No expansion into AGT-010 | No provenance written; `installed.json` unchanged (D3 stays an owner decision). |
+| No expansion into AGT-010 | No provenance written. But retiring a `restarted` record *contracts* AGT-010 coverage (review F1, already true for `main`'s fresh resumes): Phase 3 may not land before D3 decides whether adoption transfers provenance to `installed.json`. |
 | No regression in qualified behaviour | Prototype: all existing unit tests pass except the one exhaustive property the new verdict amends by design; real-Docker regression rows identical (§8). |
 
 New properties introduced by the design:
 
-- **AS-1 Authority scoping.** A Docker-mutating plan may be derived from an
-  operation's evidence only while no start since that evidence could have
-  handed the record off.
+- **AS-1 Authority scoping.** In the startup reconcile, a Docker-mutating plan
+  may be derived from an operation's evidence only while no start since that
+  evidence could have handed the record off. (AGT-010 runtime recovery is a
+  separately authorized path with its own fresh evidence; see §3.2.)
 - **AS-2 Non-laundering.** Evidence written by a start acting on stale
   evidence is permanently non-authorizing (step `gate:target:revalidate`).
 - **AS-3 Monotone loss.** Loss of any new field (older agent, failed write,
   downgrade) yields a decision at least as conservative.
 - **AS-4 Credit requires proof.** An attempt is credited only when its
-  write-ahead is still open, Docker is readable after the settle window, and
-  the fresh basis equals the recorded one.
+  write-ahead is still open *for that attempt number* (`reconcile_open ==
+  reconcile_attempts`, so an attempt an older agent began and could not close
+  is never credited, review F4), Docker is readable after the settle window,
+  and the proxy container and fixed tag are exactly at the recorded basis.
+  This proves "proxy container and tag unchanged", not "nothing in the Compose
+  project changed": `compose up -d` covers every service (review F6). Both
+  imprecisions are bounded by the credit cap.
 
 ### 7.2 Counterexamples (each against a simpler design)
 
@@ -500,9 +525,14 @@ Owner decisions this package needs (none blocks Phases 1–3):
   second failure domain to allow one more gate run when the previous run
   provably ended without a failure in the same boot? Recommended: **not now**;
   revisit if field data shows repeated gate interruption.
-- **D3** Should a resumed or revalidated adoption write `installed.json`
-  (runtime-recovery provenance)? Recommended: separate decision; it expands
-  AGT-010.
+- **D3 (prerequisite of Phase 3)** When a resumed or revalidated adoption
+  retires a `restarted` record, should it *transfer* the AGT-010 provenance
+  the record carried, by writing `installed.json` (op id, X, its ref and
+  digest, replaced = the record's prior)? Recommended: **yes, as a transfer**:
+  it grants AGT-010 exactly the (source op, X, R) authority the kept record
+  already granted, no more; apply it to fresh resumes too, which removes the
+  contraction `main` has today. Requires an AGT-010 amendment and a real-Docker
+  row with `runtime_recovery` on.
 - **D4** Should a durable `gate:target failed` result count as `rollback_armed`
   for finishing a rollback? Recommended: separate decision; no current GAP row.
 - **D5** An operator `ack|retry|abort` endpoint for kept records (Option 3
@@ -554,19 +584,22 @@ first so that every new reason is visible before any new verdict can produce it.
 - Closure evidence: the row PASSes (no GAP) in all four cells; the mutant FAILs;
   a second start changes nothing (E).
 
-### Phase 3 — Authority-scoped revalidation (M1, M2). GAPs closed: `repeat_rr_stable`, `rs_ckpt_refused_after_killed_start`.
+### Phase 3 — Authority-scoped revalidation (M1, M2). GAPs closed: `repeat_rr_stable`, `rs_ckpt_refused_after_killed_start`. Requires owner decision D3.
 
 - **PR 3a.** `resume_chain` advanced with `interrupted_seen`; status shows it;
   nothing decides on it (record-and-report, as slice 3 did for checkpoints).
-- **PR 3b.** Verdict `target_gate_revalidated`, step `gate:target:revalidate`,
-  `revalidateFailed`, the stale-path `compose ps -a` read; RV19 amended to
+- **PR 3b.** Verdict `target_gate_revalidated`, step `gate:target:revalidate`
+  (also taught to `reportGateCheckpoint`, which reports unknown steps as
+  `unrecognised`, review F8), `revalidateFailed`, the stale-path
+  `compose ps -a` read, D3's provenance transfer if approved; RV19 amended to
   RV19′ + NG properties and mutants (chain, evidence, switch, laundering, cap).
   AGT-900 forbidden clause "seen by another agent start since it began"
   amended to "…except an adopt-only revalidation when every start since ran
   converge with resume in effect; never a rollback on such evidence".
 - **PR 3c.** Real Docker: the two closed rows, `rs_refused_after_another_start`
-  and `rs_ckpt_refused_after_override_start` (still refused), and the seven
-  `ng_` rows; mutants `ng_chain_unchecked`, `ng_stale_rolls_back`,
+  and `rs_ckpt_refused_after_override_start` (still refused), the seven
+  `ng_` rows, and a row with `runtime_recovery = "restore_last_gated"` proving
+  that a revalidated-then-degraded target is still recovered at runtime (D3); mutants `ng_chain_unchecked`, `ng_stale_rolls_back`,
   `ng_laundering`; `rs_epoch_unchecked` re-expressed for the split condition.
 
 ### 10.3 Migration and compatibility
@@ -611,7 +644,7 @@ For every production phase, on the exact merge SHA:
 
 | Row(s) | Why it remains a refusal | What would change it |
 |---|---|---|
-| `rs_refused_after_another_start`, `rs_ckpt_refused_after_override_start` | An intervening start ran under the operator's explicit `false` and handed the record to the operator. The agent cannot know the operator's off-Docker decision. | D1 (owner). |
+| `rs_refused_after_another_start`, `rs_ckpt_refused_after_override_start` | **Retained by policy, not by safety necessity** (review F9). An intervening start ran under the operator's explicit `false`; adopt-only revalidation would be safe in Docker terms, but adopting a record the operator asked to have reported is an operator-intent question. The chain enforces it best-effort only (F3). | D1 (owner). |
 | `rs_resumed_gate_killed_exhausts` | Impossibility under one failure domain: a killed gate run and a failed run whose result write failed are indistinguishable; re-gating risks adopting a target that failed (gate shopping). | D2: a second, independent failure domain (`/run`, same boot only). |
 | `operator_retag_unarmed` | Who moved the tag is permanently lost; adoption needs a forbidden tag move; finishing needs authorization the record lacks. | Nothing autonomous. An operator decision API (D5). |
 | `rs_refused_target_id_mismatch` | The record contradicts Docker; contradictory evidence authorizes nothing and is never erased. | Nothing; Phase 1 gives it its own reason. |
@@ -675,3 +708,31 @@ Primary sources, each checked by a research pass on 2026-11-30:
   containerd store `image.ID(img.Target.Digest)` —
   <https://github.com/moby/moby/blob/master/daemon/containerd/image.go>.
   → §1.3-3, CE13.
+
+---
+
+## 14. Independent review
+
+An independent Opus reviewer, briefed to break the proposal and given the
+code rather than these conclusions, checked every claim against the source
+and reran the prototype's model check (same 336,752,640 inputs, 0 violations).
+Its findings and their disposition:
+
+| # | Finding | Severity | Disposition |
+|---|---|---|---|
+| F1 | Retiring a `restarted` record removes AGT-010 provenance; AS-1 is false for runtime recovery | blocking (Phase 3) | Accepted. Verified at `runtime_recovery_admit.go:129`. D3 is now a prerequisite of Phase 3; AS-1 scoped to the startup reconcile; the pre-existing `main` contraction recorded (§1.3-2) |
+| F2 | At `maxInterruptedSeen` an ineligible start leaves the chain intact | should-fix | Accepted; prototype fixed (every start at the cap breaks the chain) |
+| F3 | An ineligible start whose count write fails is invisible to the chain | should-fix | Accepted; text corrected; D1 enforcement best-effort (same envelope as `main`'s epoch rule) |
+| F4 | A stale open marker (older agent began the next attempt, or the clear failed) credits a returned attempt | should-fix | Accepted; prototype fixed (`reconcile_open` = the attempt number); bound unchanged |
+| F5 | Results file was missing | should-fix | Added ([prototype-results.md](prototype-results.md)) |
+| F6 | AS-4 overstates "changed nothing" | note | Accepted; restated |
+| F7 | Model-check claim broader than what was checked | note | Accepted; scoped |
+| F8 | `/v1/status` shows the new step as `unrecognised` | note | Accepted; PR 3b scope |
+| F9 | The chain records configuration, not the absence of a report; rows 4/5 are kept by policy | note | Accepted; §2, §5, §12 rewritten |
+
+Verified sound by the reviewer: non-laundering (every checkpoint reader and
+writer), monotone loss for the chain and the new step on `8bc65dd` and pre-slice-2
+agents, the 5-attempt bound across mixed versions, flock before `initJournal`,
+no config reload, the visibility findings, and the three boundary/impossibility
+arguments (it additionally showed the agent itself can produce the
+`operator_retag_unarmed` state, which strengthens that boundary).
