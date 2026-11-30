@@ -61,6 +61,7 @@ import (
 
 	"culvert-maint/internal/journal"
 	"culvert-maint/internal/ops"
+	"culvert-maint/internal/runner"
 )
 
 // reconcileActionV2 is a V2 verdict's action.
@@ -216,6 +217,15 @@ type reconcileInputsV2 struct {
 	// prior requires compatOK.
 	Compat       compatVerdict
 	CompatReason string
+
+	// ProjectListed is every container `compose ps` listed in the fact read
+	// (runner.ProxyContainer.Listed): the basis a reconcile attempt acts from
+	// and the facts a later start compares with it (ADR-0063 Phase 2). nil:
+	// not identifiable, so no basis and no credit. Not a decision input.
+	ProjectListed []runner.ListedContainer
+	// NoEffect is the attempts credited as cut with no Docker change, this
+	// start's credit included (ADR-0063 Phase 2).
+	NoEffect int
 }
 
 // upEvidence is the Docker-side evidence of a death inside `compose up`.

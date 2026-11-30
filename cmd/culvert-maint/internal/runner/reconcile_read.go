@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -35,6 +36,59 @@ type ProxyContainer struct {
 	// RepoDigests are the image's `repo@sha256:…` references; best-effort, may
 	// be empty.
 	RepoDigests []string
+	// Listed is every container `compose ps` listed, of every service, sorted
+	// by id; nil when any entry lacked a service or an id (ADR-0063 Phase 2:
+	// the basis of a reconcile attempt). Read from the same output, no extra
+	// docker call.
+	Listed []ListedContainer
+}
+
+// ListedContainer is one container of the Compose project as `compose ps`
+// (or `compose ps -a`) lists it.
+type ListedContainer struct {
+	Service string `json:"service"`
+	ID      string `json:"id"`
+	State   string `json:"state"`
+}
+
+// listedOf returns entries as a sorted listing, or nil when one cannot be
+// identified (no service or no id).
+func listedOf(entries []psEntry) []ListedContainer {
+	out := make([]ListedContainer, 0, len(entries))
+	for i := range entries {
+		e := &entries[i]
+		if e.Service == "" || e.ID == "" {
+			return nil
+		}
+		out = append(out, ListedContainer{Service: e.Service, ID: e.ID, State: strings.ToLower(e.State)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// ProjectContainersAll is `compose ps -a`: every container of the Compose
+// project in any state (one-offs included), sorted by id. Read only where a
+// reconcile attempt may be credited as having changed nothing (ADR-0063
+// Phase 2); output that is not understood completely is an error, and an
+// error is never evidence. One read-only docker call.
+func (r *Runner) ProjectContainersAll(ctx context.Context) ([]ListedContainer, error) {
+	tmpl := templateByID(TemplateComposeStatusAll)
+	if tmpl == nil {
+		return nil, errors.New("runner: TemplateComposeStatusAll not registered")
+	}
+	ps, err := r.run(ctx, r.buildArgv(tmpl))
+	if err != nil {
+		return nil, fmt.Errorf("compose ps -a: %w", err)
+	}
+	entries, err := strictPSEntries(ps)
+	if err != nil {
+		return nil, fmt.Errorf("compose ps -a: %w", err)
+	}
+	l := listedOf(entries)
+	if l == nil && len(entries) > 0 {
+		return nil, errors.New("compose ps -a: a container without a service or an id")
+	}
+	return l, nil
 }
 
 // ReadProxyContainer reads the proxy container's presence, state and image.
@@ -47,12 +101,13 @@ func (r *Runner) ReadProxyContainer(ctx context.Context) (*ProxyContainer, error
 		return nil, fmt.Errorf("compose ps: %w", err)
 	}
 	if len(bytes.TrimSpace(ps.Stdout)) == 0 {
-		return &ProxyContainer{}, nil
+		return &ProxyContainer{Listed: []ListedContainer{}}, nil
 	}
 	entries, err := parsePSEntries(ps.Stdout)
 	if err != nil {
 		return nil, fmt.Errorf("compose ps: %w", err)
 	}
+	listed := listedOf(entries)
 	var proxies []psEntry
 	for i := range entries {
 		if entries[i].name() == proxyServiceName {
@@ -61,7 +116,7 @@ func (r *Runner) ReadProxyContainer(ctx context.Context) (*ProxyContainer, error
 	}
 	switch {
 	case len(proxies) == 0:
-		return &ProxyContainer{}, nil
+		return &ProxyContainer{Listed: listed}, nil
 	case len(proxies) > 1:
 		return nil, fmt.Errorf("compose ps: %d proxy containers", len(proxies))
 	case proxies[0].ID == "":
@@ -75,7 +130,8 @@ func (r *Runner) ReadProxyContainer(ctx context.Context) (*ProxyContainer, error
 	if err != nil {
 		return nil, fmt.Errorf("container inspect: %w", err)
 	}
-	pc := &ProxyContainer{Present: true, Running: strings.EqualFold(proxies[0].State, "running"), ContainerID: proxies[0].ID, ImageID: id}
+	pc := &ProxyContainer{Present: true, Running: strings.EqualFold(proxies[0].State, "running"), ContainerID: proxies[0].ID, ImageID: id,
+		Listed: listed}
 	if img, ierr := r.ComposeImageInspect(ctx, id); ierr == nil && img != nil {
 		pc.RepoDigests = repoDigestsFromImageInspect(img.Stdout)
 	}

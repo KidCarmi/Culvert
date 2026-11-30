@@ -58,6 +58,15 @@ type reconWorld struct {
 	upNoop int
 	// onTag is called (under the world's lock) right after a `docker tag`.
 	onTag func(w *reconWorld)
+	// recreated counts the proxy recreates of `compose up` (ADR-0063 Phase 2).
+	// With newIDOnRecreate the proxy container's id changes with each, as a
+	// real recreate's does (opt-in: the runtime-recovery tests predate it and
+	// follow one container across a recovery).
+	recreated       int
+	newIDOnRecreate bool
+	// others: further project containers both `compose ps` and `compose ps -a`
+	// list (a JSON object each, e.g. clamav).
+	others []string
 	// leftover: `compose ps -a` lists a "created" proxy container, what a
 	// death inside `compose up` leaves behind. Any `up` consumes it (a full
 	// one recreates, a tidy-only one removes it).
@@ -198,9 +207,12 @@ func (w *reconWorld) start(cmd *exec.Cmd) error {
 	case has("ps") && has("-a"):
 		w.answerPSAll(cmd)
 	case has("ps"):
+		var lines []string
 		if w.running != "" {
-			_, _ = cmd.Stdout.Write([]byte(`{"Service":"proxy","State":"running","ID":"abcdef012345"}`))
+			lines = append(lines, `{"Service":"proxy","State":"running","ID":"`+w.proxyID()+`"}`)
 		}
+		lines = append(lines, w.others...)
+		_, _ = cmd.Stdout.Write([]byte(strings.Join(lines, "\n")))
 	case has("{{json .Image}}"):
 		_, _ = cmd.Stdout.Write([]byte(`"sha256:` + w.running + `"`))
 	case has("image") && has("inspect"):
@@ -220,6 +232,9 @@ func (w *reconWorld) start(cmd *exec.Cmd) error {
 			break
 		}
 		if !w.upStale {
+			if w.running != w.pinned {
+				w.recreated++
+			}
 			w.running = w.pinned
 		}
 	}
@@ -236,8 +251,9 @@ func (w *reconWorld) answerPSAll(cmd *exec.Cmd) {
 	}
 	var lines []string
 	if w.running != "" {
-		lines = append(lines, `{"Service":"proxy","State":"running","ID":"abcdef012345"}`)
+		lines = append(lines, `{"Service":"proxy","State":"running","ID":"`+w.proxyID()+`"}`)
 	}
+	lines = append(lines, w.others...)
 	if w.leftover {
 		lines = append(lines, `{"Service":"proxy","State":"created","ID":"0123456789ab","Labels":"com.docker.compose.oneoff=False,com.docker.compose.service=proxy"}`)
 	}
@@ -245,6 +261,14 @@ func (w *reconWorld) answerPSAll(cmd *exec.Cmd) {
 		lines = append(lines, `{"Service":"proxy","State":"created","ID":"d0c4cf477b2d","Name":"culvert-proxy-run-33918bcd22bd","Labels":"com.docker.compose.oneoff=True,com.docker.compose.service=proxy"}`)
 	}
 	_, _ = cmd.Stdout.Write([]byte(strings.Join(lines, "\n")))
+}
+
+// proxyID is the proxy container's id: abcdef012345 until `up` recreates it.
+func (w *reconWorld) proxyID() string {
+	if w.recreated == 0 || !w.newIDOnRecreate {
+		return "abcdef012345"
+	}
+	return fmt.Sprintf("abcdef%06x", w.recreated)
 }
 
 func (w *reconWorld) wait(cmd *exec.Cmd) error {

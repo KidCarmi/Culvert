@@ -70,6 +70,18 @@ type State struct {
 	Audits   int
 	RcAct    string
 	RcOut    string
+	// ADR-0063 Phase 2 (progress-aware budget). Durable, in the record: Credits are
+	// the begun attempts later credited as cut with no Docker change; Open says the
+	// last attempt's write-ahead was never closed by a live process; BasisRun and
+	// BasisTag are the Docker identity that attempt acted from. The model's Docker is
+	// (Running, Tag): the code's basis is every project container plus the tag.
+	Credits  int
+	Open     bool
+	BasisRun string
+	BasisTag string
+	// NoEffCuts is a ghost counter (saturating at rcMaxCredit+1): the attempts cut by a
+	// crash with Docker still at their basis. Property R17 bounds Credits by it.
+	NoEffCuts int
 
 	// RT: the record is a runtime.recover record (ADR-0062 slice 6), written armed at
 	// restarted by the agent's own runtime recovery: prior P is the image an upgrade
@@ -584,12 +596,14 @@ func (Model) Observe(s State) map[string]any {
 		rec, _ = ReconcileSpec(ReconcileInputsForState(s))
 	}
 	if s.PC == pcCrashed {
-		rec2, _ = reconcileV2ForState(s, s.Attempts)
+		rec2, _ = reconcileV2ForState(s, rcDecisionAttempts(s))
 	}
 	return map[string]any{
 		"journal_armed": s.Armed, "converge": isConvergePC(s.PC), "attempts": float64(s.Attempts),
 		"rt": s.RT, "compat": s.Compat,
-		"acts": float64(s.Acts), "audits": float64(s.Audits), "rc_action": actionOf(s.RcAct), "rc_out": s.RcOut,
+		"acts": float64(s.Acts), "audits": float64(s.Audits), "credits": float64(s.Credits), "attempt_open": s.Open,
+		"at_attempt_basis": s.Open && s.Running == s.BasisRun && s.Tag == s.BasisTag,
+		"no_effect_cuts":   float64(s.NoEffCuts), "rc_action": actionOf(s.RcAct), "rc_out": s.RcOut,
 		"reconcile_v2": rec2,
 		"prior":        s.Prior, "same": s.Same, "backup": s.Backup, "rb": s.RB, "th": s.TH, "ph": s.PH,
 		"pc": s.PC, "running": s.Running, "tag": s.Tag, "jr": s.JR, "fail_stage": s.FailStage,

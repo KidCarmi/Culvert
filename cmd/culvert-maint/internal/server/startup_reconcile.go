@@ -43,6 +43,7 @@ import (
 	"culvert-maint/internal/audit"
 	"culvert-maint/internal/journal"
 	"culvert-maint/internal/ops"
+	"culvert-maint/internal/runner"
 )
 
 // AuditActorReconcile is the audit actor of the startup reconcile.
@@ -454,6 +455,9 @@ type reconcileCase struct {
 	// deferRemoval: retire audits but does not remove the record; the runtime
 	// recovery removes its own record after its terminal audit entry.
 	deferRemoval bool
+	// credit: this start credited the previous attempt as cut with no Docker
+	// change (noEffectCredit, ADR-0063 Phase 2).
+	credit bool
 }
 
 func (c *reconcileCase) auditKind() string {
@@ -514,6 +518,13 @@ func (s *Server) reconcileOne(ctx context.Context, opID, recID string, dockerRea
 			return s.keepRecord(c, OutcomeRecoveryRequired)
 		}
 		s.readReconcileFacts(ctx, rec, &c.in, true)
+		if s.noEffectCredit(ctx, rec, &c.in) {
+			c.credit = true
+			c.in.Attempts--
+			c.in.NoEffect++
+			log.Printf("culvert-maint: reconcile op %s: record %s: its last attempt (%d) was cut with the Compose project and the fixed tag exactly as it found them; it is credited as an interruption, not a failure (%d of %d credits)",
+				opID, rec.OpID, rec.ReconcileAttempts, c.in.NoEffect, maxNoEffectCredits)
+		}
 	}
 	if reconcileNeedsProbe(c.in) {
 		c.in.Probe = s.probeReadiness(ctx, c)
@@ -545,8 +556,12 @@ func (s *Server) reconcileOne(ctx context.Context, opID, recID string, dockerRea
 // treated as exhausted.
 func (s *Server) reconcileInputsFor(rec *journal.Record) reconcileInputsV2 {
 	valid, _ := validateReconcileRefs(rec, s.opts.Cfg.ProxyRepo)
-	attempts := rec.ReconcileAttempts
-	if attempts < 0 {
+	// ADR-0063 Phase 2: the cap is on effective attempts (begun - credited).
+	// Anything implausible (negative, more credits than attempts or than the
+	// cap) is content from a file that no build wrote: exhausted.
+	attempts := rec.ReconcileAttempts - rec.ReconcileNoEffect
+	if rec.ReconcileAttempts < 0 || rec.ReconcileNoEffect < 0 || rec.ReconcileNoEffect > rec.ReconcileAttempts ||
+		rec.ReconcileNoEffect > maxNoEffectCredits {
 		attempts = maxReconcileAttempts
 	}
 	return reconcileInputsV2{
@@ -557,6 +572,7 @@ func (s *Server) reconcileInputsFor(rec *journal.Record) reconcileInputsV2 {
 		Attempts: attempts, MaxAttempts: maxReconcileAttempts,
 		ResumeEnabled: s.opts.Cfg.ResumeInterruptedGate, Seen: rec.InterruptedSeen,
 		Ck: ckFactsOf(rec.Checkpoint), ResumeAudited: s.resumeAudited(rec),
+		NoEffect: rec.ReconcileNoEffect,
 	}
 }
 
@@ -595,6 +611,7 @@ func (s *Server) readReconcileFacts(ctx context.Context, rec *journal.Record, in
 	}
 	in.DockerReadable, in.TagImageID = true, tag
 	in.RunningImageID, in.ContainerRunning, in.RunningDigests = "", false, nil
+	in.ProjectListed = pc.Listed
 	if pc.Present {
 		in.RunningImageID, in.ContainerRunning, in.RunningDigests = pc.ImageID, pc.Running, pc.RepoDigests
 	}
@@ -706,7 +723,15 @@ func (s *Server) stillDecides(ctx context.Context, c *reconcileCase, v reconcile
 // by image id.
 func (s *Server) act(ctx context.Context, c *reconcileCase, v reconcileVerdictV2) ReconcileRecord {
 	now := time.Now().UTC()
-	c.rec.ReconcileAttempts = c.in.Attempts + 1
+	// ADR-0063 Phase 2: begun attempts stay monotonic (an older agent reads
+	// them as before and stops sooner); this start's credit becomes durable in
+	// this same fail-closed write, together with the open marker (this
+	// attempt's number) and the basis it acts from (nil when the listing was
+	// not identifiable: such an attempt can never be credited).
+	c.rec.ReconcileAttempts++
+	c.rec.ReconcileNoEffect = c.in.NoEffect
+	c.rec.ReconcileOpen = c.rec.ReconcileAttempts
+	c.rec.ReconcileBasis = basisOf(&c.in)
 	c.rec.LastReconcileAt = &now
 	c.rec.ReconcileDecision = v.Action.String() + "/" + v.Reason
 	if err := s.opts.Journal.Write(*c.rec); err != nil {
@@ -918,6 +943,16 @@ func (s *Server) reconciledAlreadyAudited(c *reconcileCase) bool {
 func (s *Server) keepRecord(c *reconcileCase, outcome string) ReconcileRecord {
 	c.out.Outcome = outcome
 	if c.rec != nil {
+		// ADR-0063 Phase 2: this attempt returned to a live process, so it is
+		// not a cut one; a credit decided by this start is kept even when it
+		// did not act. With Docker unreadable nothing was decided: the open
+		// marker is left for a start that can read it.
+		if c.in.DockerReadable {
+			if c.credit {
+				c.rec.ReconcileNoEffect = c.in.NoEffect
+			}
+			c.rec.ReconcileOpen = 0
+		}
 		c.rec.ReconcileDecision = c.out.Decision + "/" + c.out.Reason
 		c.rec.ReconcileOutcome = outcome
 		if err := s.opts.Journal.Write(*c.rec); err != nil {
@@ -948,6 +983,13 @@ func (s *Server) auditReconciled(c *reconcileCase, outcome audit.Outcome) error 
 	}
 	if outcome == audit.OutcomeFailed {
 		ev.FailureReason = string(ops.ReasonRecoveryRequired)
+	}
+	if c.credit {
+		// ADR-0063 Phase 2: the budget decision is part of the record of what
+		// the reconcile did, never silent.
+		ev.Params["credited_no_effect"] = true
+		ev.Params["attempts_begun"] = c.rec.ReconcileAttempts
+		ev.Params["attempts_credited"] = c.in.NoEffect
 	}
 	if err := s.opts.Audit.Write(ev); err != nil {
 		return fmt.Errorf("audit: %w", err)
@@ -1016,4 +1058,81 @@ func (s *Server) observeKept(ctx context.Context, results []ReconcileRecord) {
 		s.reconcileTracker.put(*r)
 	}
 	log.Printf("culvert-maint: reconcile: the running proxy was observed %s after the kept record(s) were decided (observation only; nothing was decided on it)", obs)
+}
+
+// maxNoEffectCredits bounds the attempts credited as cut with no Docker change
+// (ADR-0063 Phase 2), so a deterministic death before every Docker change still
+// ends: at most maxReconcileAttempts + maxNoEffectCredits attempts are begun.
+const maxNoEffectCredits = 3
+
+// basisOf is the Docker state an attempt acts from: the fixed tag and every
+// listed container. nil when the listing could not be identified.
+func basisOf(in *reconcileInputsV2) *journal.ReconcileBasis {
+	if in.ProjectListed == nil || !in.DockerReadable {
+		return nil
+	}
+	b := &journal.ReconcileBasis{TagID: normID(in.TagImageID), Containers: make([]journal.BasisContainer, 0, len(in.ProjectListed))}
+	for _, l := range in.ProjectListed {
+		b.Containers = append(b.Containers, journal.BasisContainer{Service: l.Service, ID: l.ID, State: l.State})
+	}
+	return b
+}
+
+// noEffectCredit (ADR-0063 Phase 2; owner requirement 2) decides whether the
+// previous attempt is credited as an interruption rather than charged as a
+// failure. Every condition is required:
+//
+//   - its write-ahead is still open and names it (ReconcileOpen ==
+//     ReconcileAttempts): it never returned to a live process, and no later
+//     attempt (an older agent's, which cannot close it) was begun;
+//   - Docker was read after the settle window, so nothing the dead process
+//     asked for can still be pending;
+//   - the fixed tag and every container `compose ps` lists are exactly the
+//     recorded basis (same ids, services and states);
+//   - `compose ps -a` (read only now, only here) lists no container outside the
+//     basis: no "created" or "exited" leftover of a recreate that was cut;
+//   - fewer than maxNoEffectCredits credits so far.
+//
+// What it proves is scoped: no LASTING change to the agent-managed Compose
+// project or the tag. It is not proof that nothing happened (a transient effect
+// fully undone cannot be seen); a credit only decides the budget and the start
+// still decides every step on fresh facts, so it never skips or replays a step.
+func (s *Server) noEffectCredit(ctx context.Context, rec *journal.Record, in *reconcileInputsV2) bool {
+	b := rec.ReconcileBasis
+	switch {
+	case rec.ReconcileOpen < 1 || rec.ReconcileOpen != rec.ReconcileAttempts, b == nil, !in.DockerReadable,
+		rec.ReconcileNoEffect >= maxNoEffectCredits, rec.ReconcileNoEffect < 0,
+		rec.ReconcileAttempts-rec.ReconcileNoEffect < 1:
+		return false
+	case b.TagID == "" || b.TagID != normID(in.TagImageID), !basisEqual(b.Containers, in.ProjectListed):
+		return false
+	}
+	all, err := s.opts.Runner.ProjectContainersAll(ctx)
+	if err != nil {
+		log.Printf("culvert-maint: WARN: op %s: the project listing (compose ps -a) could not be read, so the cut attempt is charged, not credited: %q",
+			rec.OpID, err.Error())
+		return false
+	}
+	known := make(map[string]bool, len(b.Containers))
+	for _, c := range b.Containers {
+		known[c.ID] = true
+	}
+	for _, c := range all {
+		if !known[c.ID] {
+			return false
+		}
+	}
+	return true
+}
+
+func basisEqual(b []journal.BasisContainer, l []runner.ListedContainer) bool {
+	if l == nil || len(b) != len(l) {
+		return false
+	}
+	for i := range b {
+		if b[i].ID != l[i].ID || b[i].Service != l[i].Service || b[i].State != l[i].State {
+			return false
+		}
+	}
+	return true
 }

@@ -157,8 +157,24 @@ type Record struct {
 	// (write-ahead): no durable count, no action. A deferred or report-only
 	// verdict does not count. It is content from an unauthenticated file: the
 	// reconciler treats a negative value as exhausted.
-	ReconcileAttempts int        `json:"reconcile_attempts,omitempty"`
-	LastReconcileAt   *time.Time `json:"last_reconcile_at,omitempty"`
+	ReconcileAttempts int `json:"reconcile_attempts,omitempty"`
+	// Progress-aware budget (ADR-0063 Phase 2). ReconcileAttempts above stays
+	// the monotonic count of attempts BEGUN (an older agent reads it as before
+	// and stops at its cap: the conservative side). ReconcileNoEffect counts
+	// the begun attempts later credited as interruptions: cut by the process
+	// dying (ReconcileOpen still names that attempt) with every container of
+	// the Compose project and the fixed tag exactly at ReconcileBasis after the
+	// settle window. A credit is a budget decision, not a claim that nothing
+	// happened: a transient effect fully undone cannot be seen, and is bounded
+	// by the credit cap. Effective attempts = ReconcileAttempts -
+	// ReconcileNoEffect. Every key lost by an older agent means "no credit".
+	ReconcileNoEffect int `json:"reconcile_noeffect,omitempty"`
+	// ReconcileOpen is the ReconcileAttempts value of the attempt whose
+	// write-ahead was never closed by a live process (0: none open). An
+	// attempt an older agent begins raises ReconcileAttempts past it.
+	ReconcileOpen   int             `json:"reconcile_open,omitempty"`
+	ReconcileBasis  *ReconcileBasis `json:"reconcile_basis,omitempty"`
+	LastReconcileAt *time.Time      `json:"last_reconcile_at,omitempty"`
 	// ReconcileDecision is "<action>/<reason>" of the last decision; and
 	// ReconcileOutcome the outcome of the last reconcile of a record that was
 	// kept. Diagnostics only: nothing reads them back to decide.
@@ -497,4 +513,19 @@ func fsyncDir(dir string) error {
 		return fmt.Errorf("journal: fsync dir: %w", err)
 	}
 	return nil
+}
+
+// ReconcileBasis is the Docker state a reconcile attempt acted from (ADR-0063
+// Phase 2): the fixed tag's image id and every container `compose ps` listed,
+// sorted by id. Content of an unauthenticated file: compared, never acted on.
+type ReconcileBasis struct {
+	TagID      string           `json:"tag_id"`
+	Containers []BasisContainer `json:"containers"`
+}
+
+// BasisContainer is one listed container of a ReconcileBasis.
+type BasisContainer struct {
+	Service string `json:"service"`
+	ID      string `json:"id"`
+	State   string `json:"state"`
 }
