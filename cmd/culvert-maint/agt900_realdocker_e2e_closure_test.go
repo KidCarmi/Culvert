@@ -66,7 +66,7 @@ type clStandalone struct {
 	point  string // a crashOp point, "verified" (polled) or "cut_up" (inside the rollback's compose up)
 	phase  string // the record's phase right after the kill
 	ckpt   *e2eCkpt
-	resume bool
+	resume e2eResume
 	legacy bool // rewrite the record to the shape an agent before gap 6 leaves
 	expect e2eExpect
 }
@@ -87,10 +87,13 @@ func e2eClosureCases(t *testing.T, e *e2eEnv) []e2eNamedCase {
 			expect: srbPrior(xp("realign", "tag_ahead_container_on_prior", []string{"tag:good"}, "good", "good", true, "done", ""))},
 		// (c) inside its own `compose up`, Compose's created container left
 		{name: "cl_srb_inside_own_up", point: "cut_up", phase: "restarting", ckpt: ckNone, expect: restore},
-		// (d) inside the rollback's health gate, resume_interrupted_gate off / on
-		{name: "cl_srb_gate_resume_off", point: "ready@up_after:1", phase: "restarted", ckpt: gateOpen,
+		// (d) inside the rollback's health gate: resume_interrupted_gate the
+		// override false (reported), no key (#2162: on by default), true
+		{name: "cl_srb_gate_resume_off", point: "ready@up_after:1", phase: "restarted", ckpt: gateOpen, resume: resumeOff,
 			expect: srbPrior(rrKeep("target_live_ungated", "prior", "prior"))},
-		{name: "cl_srb_gate_resume_on", point: "ready@up_after:1", phase: "restarted", ckpt: gateOpen, resume: true,
+		{name: "cl_srb_gate_resume_default", point: "ready@up_after:1", phase: "restarted", ckpt: gateOpen,
+			expect: srbPrior(xp("resume_gate", "target_gate_interrupted", []string{}, "prior", "prior", true, "done", ""))},
+		{name: "cl_srb_gate_resume_on", point: "ready@up_after:1", phase: "restarted", ckpt: gateOpen, resume: resumeOn,
 			expect: srbPrior(xp("resume_gate", "target_gate_interrupted", []string{}, "prior", "prior", true, "done", ""))},
 		// (e) at `verified`, before the record's removal
 		{name: "cl_srb_verified_adopt", point: "verified", phase: "verified",
@@ -105,19 +108,14 @@ func e2eClosureCases(t *testing.T, e *e2eEnv) []e2eNamedCase {
 		c := c
 		out = append(out, e2eNamedCase{c.name, func() { e.caseCLStandalone(t, c) }})
 	}
-	degraded := `{"status":"ready","uptime":"1m","version":"good","checks":{"policy_store":{"status":"ok","class":"critical"},` +
-		`"ca_expiry":{"status":"fail","detail":"expires in 3d","class":"degraded"},"update_check":{"status":"fail","class":"advisory"}}}`
-	critical := `{"status":"ready","uptime":"1m","version":"good","checks":{"policy_store":{"status":"fail","class":"critical"},` +
-		`"ca_expiry":{"status":"ok","class":"degraded"}}}`
-	advisory := `{"status":"ready","uptime":"1m","version":"good","checks":{"policy_store":{"status":"ok","class":"critical"},` +
-		`"update_check":{"status":"fail","class":"advisory"}}}`
+	degraded, critical, advisory := e2eReadyDegraded, e2eReadyCritical, e2eReadyAdvisory
 	out = append(out,
 		e2eNamedCase{"cl_upgrade_inside_up_restore_prior", func() { e.caseCLUpgradeInsideUp(t, "cl_upgrade_inside_up_restore_prior", upRestore) }},
 		e2eNamedCase{"cl_restore_waits_settle", func() { e.caseCLRestoreSettle(t, "cl_restore_waits_settle", false) }},
 		e2eNamedCase{"cl_datarb_settle_early_end", func() { e.caseCLRestoreSettle(t, "cl_datarb_settle_early_end", true) }},
 		e2eNamedCase{"cl_restore_deadline_config_refused", func() { e.caseCLSettleConfigRefused(t, "cl_restore_deadline_config_refused") }},
-		e2eNamedCase{"cl_retry_realign", func() { e.caseCLRetry(t, "cl_retry_realign", false, xRealign) }},
-		e2eNamedCase{"cl_retry_restore_prior", func() { e.caseCLRetry(t, "cl_retry_restore_prior", true, upRestore) }},
+		e2eNamedCase{"cl_retry_realign", func() { e.caseCLRetry(t, "cl_retry_realign", retryTagAhead, xRealign) }},
+		e2eNamedCase{"cl_retry_restore_prior", func() { e.caseCLRetry(t, "cl_retry_restore_prior", retryInsideUp, upRestore) }},
 		e2eNamedCase{"cl_ready_degraded", func() {
 			e.caseCLReady(t, "cl_ready_degraded", "200\n"+degraded, true, []string{"WARNING degraded: ca_expiry"}, []string{"update_check"})
 		}},
@@ -138,7 +136,7 @@ func e2eClosureCases(t *testing.T, e *e2eEnv) []e2eNamedCase {
 
 // upgradeToGood: a fresh rig whose stack runs good after a successful upgrade,
 // with a fresh converge agent started (empty journal) to take the rollback.
-func (e *e2eEnv) upgradeToGood(t *testing.T, name string, res *e2eResult, resume bool) (*e2eRig, error) {
+func (e *e2eEnv) upgradeToGood(t *testing.T, name string, res *e2eResult, resume e2eResume) (*e2eRig, error) {
 	if err := e.reset(); err != nil {
 		return nil, fmt.Errorf("reset: %w", err)
 	}
@@ -662,7 +660,7 @@ func (e *e2eEnv) caseCLRestoreSettle(t *testing.T, name string, dataRollback boo
 	}
 	res := &e2eResult{name: name, expected: exp}
 	defer e.record(t, res)
-	r, err := e.upgradeToGood(t, name, res, false)
+	r, err := e.upgradeToGood(t, name, res, resumeDefault)
 	if err != nil {
 		res.err = err.Error()
 		return
@@ -832,11 +830,15 @@ func (e *e2eEnv) caseCLSettleConfigRefused(t *testing.T, name string) {
 // the SAME agent process decides the record again in a reconcile.startup
 // retry operation and converges it exactly once, without a restart.
 //
-//	insideUp=false: the upgrade was killed with the tag ahead (realign).
-//	insideUp=true: the upgrade was killed inside its own compose up (created
+//	retryTagAhead: the upgrade was killed with the tag ahead (realign).
+//	retryInsideUp: the upgrade was killed inside its own compose up (created
 //	  container left, nothing running): restore_prior, which needs the
 //	  death-inside-up attribution the deferral handed back.
-func (e *e2eEnv) caseCLRetry(t *testing.T, name string, insideUp bool, x e2eExpect) {
+//	retryGate: the upgrade was killed inside its health gate (restarted, an
+//	  open gate:target checkpoint): the retry resumes that gate (#2162:
+//	  resume_interrupted_gate is on by default), exactly once.
+func (e *e2eEnv) caseCLRetry(t *testing.T, name string, kind e2eRetryKind, x e2eExpect) {
+	insideUp := kind == retryInsideUp
 	res := &e2eResult{name: name, expected: "dockerd stopped at start: defer/docker_unavailable, no change; dockerd back: the same process retries (reconcile.startup retry) -> " +
 		x.String() + "; second start: no change"}
 	defer e.record(t, res)
@@ -855,9 +857,12 @@ func (e *e2eEnv) caseCLRetry(t *testing.T, name string, insideUp bool, x e2eExpe
 	r.start("converge", "2m")
 	var opID, how string
 	var err error
-	if insideUp {
+	switch kind {
+	case retryInsideUp:
 		opID, how, err = r.crashInsideUp(func(p *agentProc) (string, error) { return r.apply(p, "good") })
-	} else {
+	case retryGate:
+		opID, how, err = r.crash("good", "ready@up_after:1")
+	default:
 		opID, how, err = r.crash("good", "up_before:1")
 	}
 	if err != nil {
@@ -943,6 +948,15 @@ func (e *e2eEnv) caseCLRetry(t *testing.T, name string, insideUp bool, x e2eExpe
 		r.assertQuietRestart(res, opID)
 	}
 }
+
+// e2eRetryKind is the interrupted record a caseCLRetry row defers and retries.
+type e2eRetryKind int
+
+const (
+	retryTagAhead e2eRetryKind = iota
+	retryInsideUp
+	retryGate
+)
 
 // assertRetryAudit: the startup pass is audited started -> failed
 // (recovery_required: deferred), the retry as its own reconcile.startup

@@ -425,6 +425,7 @@ var destinationSinks = map[string]string{
 	"socks5Relay":            "byte relay; its only destination sink is recordTunnelClose — structured JSONL",
 	"socks5RelayPrefixed":    "socks5Relay's body (socks5Relay delegates to it); its only destination sink is recordTunnelClose — structured JSONL",
 	"socks5GuardAndDial":     "walled itself: it is in socks5WalledFuncs, so both walls inspect its log sites and its own destination sinks",
+	"socks5BareHost":         "socks5.go: strips the ATYP 0x04 brackets; returns a substring, logs nothing, stores nothing",
 	"JoinHostPort":           "net; string construction only",
 	"DialContext":            "net.Dialer; the error it returns is sanitised at the log site",
 	"sanitizeLog":            "the sanitiser itself",
