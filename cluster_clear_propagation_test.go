@@ -80,6 +80,7 @@ func ccpFields() []ccpField {
 		ccpNodeGroups(),
 		ccpBandwidth(),
 		ccpCategoryGroups(),
+		ccpURLCategories(),
 	}
 }
 
@@ -314,5 +315,22 @@ func ccpCategoryGroups() ccpField {
 		},
 		stale: func(*testing.T) { globalCategoryGroups.ReplaceAll(saved) },
 		count: func() int { return len(globalCategoryGroups.List()) },
+	}
+}
+
+// ccpURLCategories: the fixture holds exactly one category, gate-cat; the group
+// that references it is removed first so the delete is not refused.
+func ccpURLCategories() ccpField {
+	var saved []CategoryEntry
+	return ccpField{wire: "url_categories", door: "DELETE /api/urlcat?name=", slice: true,
+		seed: func(*testing.T) {
+			globalCategoryGroups.ReplaceAll(nil)
+			saved = catStore.All()
+		},
+		clear: func(*testing.T) *httptest.ResponseRecorder {
+			return ppDo(apiURLCat, "DELETE", "/api/urlcat?name=gate-cat", nil)
+		},
+		stale: func(*testing.T) { catStore.ReplaceAll(saved) },
+		count: func() int { return len(catStore.All()) },
 	}
 }
