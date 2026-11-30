@@ -169,7 +169,8 @@ class from the body ([readiness classes](../OPERATIONS.md#ready-checks-map)):
 
 - a **critical** row failing (the proxy answers `503`) fails the step; an
   upgrade then rolls back, and the runtime observer counts the sample as
-  `not_ready`;
+  `not_ready` — **unless every failing critical row is scoped `environment`**
+  (see below);
 - a **degraded** row failing (the proxy still answers `200`) lets the step
   complete, and the step's output says `WARNING degraded: <rows>` (for the
   startup reconcile and a resumed health check, the record's `warnings` say
@@ -182,6 +183,40 @@ The agent never uses `/ready?strict=1`, and Docker's own `HEALTHCHECK`
 (`/health`) is liveness only: a container Docker calls healthy may still be
 not ready. A proxy image older than the classes reports rows without one; the
 agent then treats each failing row of a `200` answer as a warning.
+
+### When the fault is outside the image
+
+A critical row also says where its fault lives
+([fault scope](../OPERATIONS.md#fault-scope-chaos-132)): `image`, or
+`environment` for a fault outside the image. Today `clamav` is the only
+`environment` row — the daemon is a separate container, so its restart, its OOM
+and its signature load are neither caused nor cured by the proxy image.
+
+**Every step you asked for behaves exactly as above**: an upgrade, an image
+rollback and the health check after a restore or a data rollback still fail on
+a failing critical row of either scope, and the proxy still answers `503`, so
+the node stays out of rotation and never serves unscanned traffic. The scope
+only changes the two things the agent does **by itself**:
+
+- the **runtime health observer** records such a reading as `unhealthy` with
+  the reason `not_ready_environment`. The state, the log line, `GET /v1/status`
+  and the `maint_agent_runtime_unhealthy` webhook are unchanged — you are still
+  told the node is unhealthy — but it counts toward no recovery streak, so a
+  ClamAV outage no longer makes the agent put back the previous proxy image
+  (which could not have started the daemon anyway);
+- a **resumed health gate** keeps its record and reports
+  `recovery_required` / `resumed_gate_environment_not_ready` instead of rolling
+  back. It does **not** accept the image either: the gate did not pass. Submit
+  the upgrade again, or run the rollback yourself, once the dependency is back
+  — `GET /v1/status` lists the record until you do. This matters most after a
+  host reboot, because Docker's restart policy does not honour the compose
+  file's `depends_on: clamav: condition: service_healthy` (only `compose up`
+  does), so the proxy answers while `clamd` is still loading its signatures.
+
+Anything the agent cannot attribute to the environment behaves exactly as it
+always has: a proxy that does not answer at all, a body that is not the
+readiness report, a critical row with no scope (an older proxy image), and any
+`image`-scoped failing critical row.
 
 ## After the agent stops during an upgrade or rollback
 

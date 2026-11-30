@@ -34,6 +34,30 @@
 // operation completes with the warning recorded wherever ReadyDetail goes.
 // Failing advisory rows are only listed in Advisory. A body that is not the
 // readiness JSON is judged by its status code alone, as before.
+//
+// Fault scope (CHAOS-132). A class says what a row's failure means for the
+// NODE. It does not say whether the IMAGE is at fault, and one critical row —
+// `clamav`, a separate container's daemon over TCP — routinely fails for a
+// reason no image change can cure. Every critical row therefore also carries a
+// scope, `image` or `environment`, and this package reports it:
+//
+//   - every GATE verdict is unchanged. A failing critical row fails the probe
+//     whatever its scope, so an upgrade, an image rollback, a restore health
+//     check and a resumed gate still refuse to pass one (UPG-901). An operator
+//     asked for those, and a clear refusal is the right answer to "we could not
+//     verify this".
+//   - `Critical` and `EnvCritical` name the failing critical rows of the last
+//     answer, and `EnvironmentOnly` reports the one case the agent's two
+//     AUTONOMOUS image-change paths must not act on: the probe failed, the far
+//     end named failing critical rows, and every one of them is outside the
+//     image. A transport failure names none, so an unreachable proxy is never
+//     an environmental excuse.
+//   - a row with no scope is treated as the image's, so a proxy image older
+//     than the scopes behaves exactly as it did before them.
+//
+// Only the LAST answer is reported. A probe that spent its budget watching a
+// daemon come back and then lost the socket must not hand a caller the earlier,
+// more forgiving reading.
 package health
 
 import (
@@ -71,6 +95,29 @@ type Result struct {
 	Degraded []string
 	// Advisory names the failing advisory rows of that answer. Sorted.
 	Advisory []string
+	// Critical names the failing CRITICAL rows of the LAST /ready answer:
+	// empty on a pass (a pass has none by construction) and empty when the
+	// last answer was not the readiness JSON. Sorted.
+	Critical []string
+	// EnvCritical is the subset of Critical the proxy scoped to the
+	// environment — a fault outside the image (CHAOS-132). Sorted.
+	EnvCritical []string
+}
+
+// EnvironmentOnly reports that the probe failed, the far end named at least one
+// failing critical row, and EVERY one of them is scoped to the environment: the
+// node is correctly refusing traffic, and nothing in this answer implicates the
+// image. It is the condition the agent's two autonomous image-change paths
+// require to be FALSE before they replace an image, and nothing else reads it:
+// no gate verdict depends on it.
+//
+// It is deliberately false for a transport failure, a non-readiness body and an
+// unscoped critical row, so every answer this build cannot attribute keeps the
+// behaviour it had before scopes existed. The !ReadyOK term is redundant by
+// construction — only the failing arm fills these fields — and is kept as the
+// clause that still holds if that ever changes.
+func (r *Result) EnvironmentOnly() bool {
+	return !r.ReadyOK && len(r.Critical) > 0 && len(r.EnvCritical) == len(r.Critical)
 }
 
 // Failed reports whether the probe should be treated as a failure for
@@ -160,13 +207,14 @@ func (p Probe) Run(ctx context.Context) (*Result, error) {
 	for {
 		attempts++
 		ok, detail, body := probeReadyOnce(ctx, client, readyURL, p.RequestTimeout)
-		var rows readinessRows
-		if ok {
-			rows = classifyRows(body)
-			if len(rows.critical) > 0 {
-				ok = false
-				detail = fmt.Sprintf("%s but critical row(s) failing: %s", detail, strings.Join(rows.critical, ","))
-			}
+		// Every answer is classified, a 503 included: the failing CRITICAL
+		// rows of a refusal are what tells the autonomous paths whether the
+		// image is implicated, and before CHAOS-132 a non-2xx body was read
+		// and then thrown away.
+		rows := classifyRows(body)
+		if ok && len(rows.critical) > 0 {
+			ok = false
+			detail = fmt.Sprintf("%s but critical row(s) failing: %s", detail, strings.Join(rows.critical, ","))
 		}
 		if ok {
 			res.ReadyOK = true
@@ -177,10 +225,19 @@ func (p Probe) Run(ctx context.Context) (*Result, error) {
 			}
 			break
 		}
-		// Budget exhausted? Stop.
+		// Budget exhausted? Stop. The LAST answer's critical rows are the
+		// ones reported: an earlier, more forgiving reading describes a
+		// state the node has since left.
 		if time.Now().Add(p.PollInterval).After(deadline) {
 			res.ReadyOK = false
+			res.Critical, res.EnvCritical = rows.critical, rows.envCritical
 			res.ReadyDetail = fmt.Sprintf("ready_timeout: last=%s after %d attempt(s) in %s", detail, attempts, time.Since(start).Truncate(time.Millisecond))
+			if len(rows.envCritical) > 0 {
+				res.ReadyDetail += "; environment-scoped critical: " + strings.Join(rows.envCritical, ",")
+			}
+			if res.EnvironmentOnly() {
+				res.ReadyDetail += "; no row implicates the image"
+			}
 			break
 		}
 		// Sleep with cancellation awareness.
@@ -202,14 +259,23 @@ func (p Probe) Run(ctx context.Context) (*Result, error) {
 	return res, nil
 }
 
+// scopeEnvironment is the proxy's fault scope for a critical row whose fault is
+// outside the image (readiness_classes.go, readinessScopeEnvironment). The
+// other scope, image, needs no constant here: anything that is not this one is
+// treated as the image's.
+const scopeEnvironment = "environment"
+
 // readyBodyLimit bounds what is read of a /ready body. The proxy's report is a
 // few kilobytes; anything longer is not read past this, and a truncated body
 // is not the readiness JSON (judged by status code alone).
 const readyBodyLimit = 64 << 10
 
-// readinessRows are the failing rows of one /ready answer, by class.
+// readinessRows are the failing rows of one /ready answer, by class, plus the
+// subset of the critical ones the far end scoped to the environment. A row is
+// in BOTH critical and envCritical: the scope narrows what an autonomous image
+// change may act on, never what a gate accepts.
 type readinessRows struct {
-	critical, degraded, advisory []string
+	critical, degraded, advisory, envCritical []string
 }
 
 // classifyRows reads the failing rows of a /ready body by the class the proxy
@@ -219,6 +285,7 @@ func classifyRows(body []byte) readinessRows {
 		Checks map[string]struct {
 			Status string `json:"status"`
 			Class  string `json:"class"`
+			Scope  string `json:"scope"`
 		} `json:"checks"`
 	}
 	var out readinessRows
@@ -233,6 +300,13 @@ func classifyRows(body []byte) readinessRows {
 		switch c.Class {
 		case "critical":
 			out.critical = append(out.critical, name)
+			// Only an EXPLICIT environment scope narrows anything. A row
+			// with no scope, or one naming a scope this build does not
+			// know, is the image's: the fail-closed reading, and the one a
+			// proxy older than CHAOS-132 gets.
+			if c.Scope == scopeEnvironment {
+				out.envCritical = append(out.envCritical, name)
+			}
 		case "advisory":
 			out.advisory = append(out.advisory, name)
 		default: // degraded, or no class (a proxy before UPG-901): a warning
@@ -242,6 +316,7 @@ func classifyRows(body []byte) readinessRows {
 	sort.Strings(out.critical)
 	sort.Strings(out.degraded)
 	sort.Strings(out.advisory)
+	sort.Strings(out.envCritical)
 	return out
 }
 

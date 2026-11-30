@@ -9,6 +9,48 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Changed
 
+- **An autonomous image change now needs evidence that implicates the image
+  (`CHAOS-132`, contracts `UPG-901`/`AGT-010`/`AGT-900`).** `/ready` answers one
+  question for a load balancer — should this node take traffic? — and the
+  maintenance agent read that same answer as if it answered a second one: is
+  this image at fault? For four of the five critical rows the two coincide. For
+  `clamav` they do not: scanning fails closed (`CHAOS-116`), so a node that
+  cannot reach the daemon correctly answers `503` — but clamd is a **separate
+  container** over TCP (`-clamav-addr tcp:clamav:3310`) with its own restart
+  policy, its own OOM and a ~250 MB signature load, and nothing the proxy image
+  does can cause or cure any of it. Measured on the production handler: a
+  refused dial gives `503` with `clamav` failing as `critical`, the agent's
+  probe reports `ReadyOK=false`, and from there, with no operator in the loop,
+  two paths replaced the image. With `runtime_recovery = restore_last_gated`,
+  three consecutive samples — **three minutes** at the minimum
+  `runtime_health_interval` — put back the image the last upgrade replaced, up
+  to twice, which cannot start a daemon in another container and leaves the node
+  running an image the operator never installed. And a resumed gate
+  (`resume_interrupted_gate`, on by default under converge) wrote
+  `rollback_armed` **durably** and tagged and started the previous image in the
+  same start — the case a host reboot produces, because Docker's restart policy
+  does not honour the compose file's
+  `depends_on: clamav: condition: service_healthy` (only `compose up` does), so
+  the proxy answers while clamd loads the signatures the compose healthcheck
+  allows `start_period: 300s` for, against a probe budget of 30 s (measured:
+  `ready_timeout` at 28.0 s after 15 attempts). Each critical `/ready` row now
+  carries a **fault scope**, `image` or `environment`, from one table covering
+  exactly the critical rows, and `clamav` is the only `environment` one. **No
+  verdict moves:** `/ready` still answers `503` for every failing critical row,
+  and every maintenance gate an operator asked for — upgrade, image rollback,
+  restore and data-rollback health check — still refuses to pass one, whatever
+  its scope. Only the two autonomous paths changed: a sample whose every failing
+  critical row is environment-scoped is recorded `unhealthy` with the reason
+  `not_ready_environment` (the state and the operator's signal are unchanged)
+  and counts toward no recovery streak; and a resumed gate that fails that way
+  arms nothing, calls no Docker and keeps its record, reporting
+  `recovery_required` / `resumed_gate_environment_not_ready` — it does **not**
+  adopt the target either. Fail-closed by default: a transport failure, a body
+  that is not the readiness JSON, a critical row with no scope (a proxy image
+  older than this) or an unknown scope, and any image-scoped failing critical
+  row all behave exactly as before, each pinned by a negative control. **Both
+  narrowings need an owner decision:** `AGT-010`'s trigger was approved as
+  worded on 2026-11-28, so its `owner_approved` moves to false.
 - **The maintenance agent now finishes an upgrade's interrupted health check
   by default (`resume_interrupted_gate`, contract `AGT-900`, ADR-0062 slice
   7).** With `reconcile_on_startup = "converge"`, an upgrade or image rollback

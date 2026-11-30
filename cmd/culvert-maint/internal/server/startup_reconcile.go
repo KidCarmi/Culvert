@@ -423,6 +423,12 @@ type reconcileCase struct {
 	// deferRemoval: retire audits but does not remove the record; the runtime
 	// recovery removes its own record after its terminal audit entry.
 	deferRemoval bool
+	// probeEnvOnly: the last probe of this record FAILED and every failing
+	// critical row it named is outside the image (CHAOS-132). Set by
+	// probeReadiness on every call, so it always describes the most recent
+	// probe. Read only by the resumed gate, which must not arm a rollback on
+	// an answer that does not implicate the image it would replace.
+	probeEnvOnly bool
 }
 
 func (c *reconcileCase) auditKind() string {
@@ -638,14 +644,23 @@ func (s *Server) readUpEvidence(ctx context.Context, in *reconcileInputsV2, prox
 }
 
 // probeReadiness runs the configured health probe once for c's record. Only
-// ReadyOK counts toward the decision. A probe that passed with failing
-// degraded rows (UPG-901) records them as a warning on c's record, which the
-// reconcile's operation result and GET /v1/status carry, and logs it.
+// ReadyOK counts toward the decision, so the verdict table and the lifecycle
+// model see exactly the two outcomes they always did. A probe that passed with
+// failing degraded rows (UPG-901) records them as a warning on c's record,
+// which the reconcile's operation result and GET /v1/status carry, and logs it.
+//
+// A FAILED probe additionally records on the case whether the answer
+// implicated the image (CHAOS-132). That is not a third probe state: it is
+// read only by the resumed gate, which arms a durable rollback on a failure
+// and must not do so over a fault outside the image it would replace.
 func (s *Server) probeReadiness(ctx context.Context, c *reconcileCase) probeState {
 	if s.opts.HealthProbeFactory == nil {
 		return probeNotRun
 	}
 	hr, err := s.opts.HealthProbeFactory().Run(ctx)
+	if c != nil {
+		c.probeEnvOnly = err == nil && hr != nil && hr.EnvironmentOnly()
+	}
 	if err != nil || hr == nil || !hr.ReadyOK {
 		return probeNotReady
 	}
