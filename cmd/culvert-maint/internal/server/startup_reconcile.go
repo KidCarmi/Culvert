@@ -744,8 +744,13 @@ func (s *Server) act(ctx context.Context, c *reconcileCase, v reconcileVerdictV2
 	for i, st := range reconcilePlan(v) {
 		if st.op.mutates() && !s.stillDecides(ctx, c, st.expect) {
 			if i == 0 {
-				// Nothing was changed yet: no audit entry, like any report-only verdict.
+				// Nothing was changed yet: no audit entry, like any report-only
+				// verdict, unless the write-ahead made a credit durable, which is
+				// always audited (ADR-0063 Phase 2).
 				c.out.Reason = "docker_changed_before_action"
+				if c.credit {
+					_ = s.auditReconciled(c, audit.OutcomeFailed) // best-effort: the record is kept either way
+				}
 				return s.keepRecord(c, OutcomeRecoveryRequired)
 			}
 			c.out.Reason = "docker_changed_before_" + st.op.String()
@@ -946,14 +951,13 @@ func (s *Server) reconciledAlreadyAudited(c *reconcileCase) bool {
 func (s *Server) keepRecord(c *reconcileCase, outcome string) ReconcileRecord {
 	c.out.Outcome = outcome
 	if c.rec != nil {
-		// ADR-0063 Phase 2: this attempt returned to a live process, so it is
-		// not a cut one; a credit decided by this start is kept even when it
-		// did not act. With Docker unreadable nothing was decided: the open
-		// marker is left for a start that can read it.
+		// ADR-0063 Phase 2: the previous attempt has now been decided on (or
+		// this start's own attempt returned to a live process), so its marker
+		// is closed. A credit becomes durable only through act's write-ahead,
+		// which is always audited; a start that credited but did not act drops
+		// the credit and the cut attempt stays charged (the conservative side).
+		// With Docker unreadable nothing was decided: the marker is kept.
 		if c.in.DockerReadable {
-			if c.credit {
-				c.rec.ReconcileNoEffect = c.in.NoEffect
-			}
 			c.rec.ReconcileOpen = 0
 		}
 		c.rec.ReconcileDecision = c.out.Decision + "/" + c.out.Reason
@@ -1104,6 +1108,10 @@ func basisOf(in *reconcileInputsV2) *journal.ReconcileBasis {
 func (s *Server) noEffectCredit(ctx context.Context, rec *journal.Record, in *reconcileInputsV2) bool {
 	b := rec.ReconcileBasis
 	switch {
+	case !s.fullSettleElapsed():
+		// The settle wait can end early (no proxy listed) or be configured
+		// off: then nothing proves the dead process's commands are over.
+		return false
 	case rec.ReconcileOpen < 1 || rec.ReconcileOpen != rec.ReconcileAttempts, b == nil, !in.DockerReadable,
 		rec.ReconcileNoEffect >= maxNoEffectCredits, rec.ReconcileNoEffect < 0,
 		rec.ReconcileAttempts-rec.ReconcileNoEffect < 1:
@@ -1127,6 +1135,18 @@ func (s *Server) noEffectCredit(ctx context.Context, rec *journal.Record, in *re
 		}
 	}
 	return true
+}
+
+// fullSettleElapsed reports whether the whole configured settle window has
+// passed since this process started and since any compose command of this
+// process was cut, whatever ended the settle wait. A window of 0 never does.
+func (s *Server) fullSettleElapsed() bool {
+	w := s.opts.Cfg.InterruptedSettle
+	if w <= 0 || time.Since(s.startedAt) < w {
+		return false
+	}
+	cut := s.mutationCutAt.Load()
+	return cut == nil || time.Since(*cut) >= w
 }
 
 func basisEqual(b []journal.BasisContainer, l []runner.ListedContainer) bool {
