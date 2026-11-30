@@ -220,7 +220,7 @@ safety property is load-bearing on real Docker: removing it changes Docker.
 | Evidence | Result |
 |---|---|
 | Baseline (`main`) | 14/14 GAP rows reproduced, identical to #2176 |
-| Prototype, real Docker | 36 distinct rows across runs 1–3: 0 contract failures (the only FAIL is J's old line, amended); 3 GAP rows closed; 11 retained with unchanged reasons; 7 adversarial rows as designed |
+| Prototype, real Docker | 35 distinct rows across runs 1–3: 0 contract failures (the only FAIL is J's old line, amended); 3 GAP rows closed; 11 retained with unchanged reasons; 7 adversarial rows as designed |
 | Negative control, real Docker | 4/4 mutants caught, 6/6 rows FAIL, 0 ERROR |
 | Model check | 336,752,640 inputs, 0 violations; 5/5 mutants caught; bound exact |
 | Unit suites | all pass except the one property the new verdict amends by design |

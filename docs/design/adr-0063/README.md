@@ -505,7 +505,7 @@ Full tables, commands and raw logs: [prototype-results.md](prototype-results.md)
 - **Lifecycle conformance** (`-tags lifecycle_conformance`): all pass on both
   trees; the model does not yet know the new mechanisms (PR 2a/3b scope).
 - **Real Docker** (root/containerd, Docker 29.9.3, Compose 5.7.1): baseline 14/14
-  GAP reproduced; on the prototype, 36 distinct rows with 0 contract failures:
+  GAP reproduced; on the prototype, 35 distinct rows with 0 contract failures:
   the three claimed closures converge, the eleven retained refusals keep their
   reasons, the seven adversarial rows behave as designed (a stale target that
   fails its fresh gate is reported with Docker unchanged; no laundering after a
