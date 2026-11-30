@@ -133,8 +133,9 @@ type ConfigSnapshot struct {
 	// diverging from the siblings' wire-dead []-wipe posture.
 	DecryptionProfiles []DecryptionProfile `json:"decryption_profiles"`
 
-	// Global file-block extension list (day-3 audit CRIT-2).
-	FileBlockExtensions []string `json:"file_block_extensions,omitempty"`
+	// Global file-block extension list (day-3 audit CRIT-2). NO omitempty
+	// (WireWipeCapable, W-RC2b): removing the last extension must reach DPs.
+	FileBlockExtensions []string `json:"file_block_extensions"`
 
 	// OTLP endpoint for metrics + traces export (day-3 audit CRIT-3).
 	OTLPEndpoint string `json:"otlp_endpoint,omitempty"`
@@ -2249,7 +2250,7 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	snap.DecryptionProfiles = globalDecryptionProfiles.List()
 
 	// Global file-block extensions (CRIT-2: DP nodes need the blocklist).
-	snap.FileBlockExtensions = fileBlocker.List()
+	snap.FileBlockExtensions = nonNilSlice(fileBlocker.List())
 
 	// OTLP endpoint (CRIT-3: DP nodes need the endpoint to export spans/metrics).
 	snap.OTLPEndpoint = globalOTLP.Endpoint()

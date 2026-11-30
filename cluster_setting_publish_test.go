@@ -441,7 +441,7 @@ func cspDoors() []cspDoor {
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiFileblock, "POST", "/api/fileblock", map[string]any{"extension": ".cspx"})
 			}},
-		{name: "DELETE /api/fileblock?ext=", view: cspViewFileBlock, live: cspLiveFileBlock, wireDeadClear: "file_block_extensions",
+		{name: "DELETE /api/fileblock?ext=", view: cspViewFileBlock, live: cspLiveFileBlock,
 			seed: func(t *testing.T) { cspSeed(t, func() { fileBlocker.Add(".cspdel") }) },
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiFileblock, "DELETE", "/api/fileblock?ext=.cspdel", nil)

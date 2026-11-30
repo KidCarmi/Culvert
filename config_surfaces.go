@@ -202,7 +202,8 @@ var configSurfaces = []configSurfaceRow{
 			{Struct: "ConfigSnapshot", Field: "DPIPatterns", Apply: semNilSkipEmptyWipe}}},
 	{ID: "file_block_extensions", Kind: kindConfig, Owner: "fileBlocker",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "file_block_extensions",
-		ClusterSynced: true, SnapshotCap: maxSnapFileBlockExtensions,
+		ClusterSynced: true, SnapshotCap: maxSnapFileBlockExtensions, WireWipeCapable: true,
+		Note: "ConfigSnapshot NO omitempty (W-RC2b): removing the last extension wipes DP extensions, including a DP's own YAML/built-in default seed",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "FileBlockExtensions", Apply: semAlwaysReplace},
 			{Struct: "ConfigSnapshot", Field: "FileBlockExtensions", Apply: semNilSkipEmptyWipe}}},
