@@ -820,7 +820,15 @@ func cspAgree(t *testing.T, when, blPath string) {
 	}
 }
 
-func TestClusterSettingPublish_DurableAcrossControlPlaneRestart(t *testing.T) {
+// TestClusterSettingPublish_DurableAcrossRestartAndCrash proves (a) and (c):
+//
+//  1. after accepted changes, each setting is the same persisted, enforced and
+//     published — and again after a control-plane restart, at a version above
+//     every earlier one (CLU-002);
+//  2. a change applied and persisted whose publish never happened (refused
+//     here: the process is about to die) is carried by the restarted control
+//     plane's activation publish.
+func TestClusterSettingPublish_DurableAcrossRestartAndCrash(t *testing.T) {
 	blPath := cspControlPlane(t)
 	versionPath := filepath.Join(t.TempDir(), cpConfigVersionFile)
 	cspArmStore(t, versionPath)
@@ -836,7 +844,6 @@ func TestClusterSettingPublish_DurableAcrossControlPlaneRestart(t *testing.T) {
 	}
 	cspAgree(t, "after the accepted changes", blPath)
 	vBefore := globalConfigStore.Version()
-
 	cspRestart(t, versionPath, blPath)
 	if v := globalConfigStore.Version(); v <= vBefore {
 		t.Errorf("restarted control plane published v%d, not above v%d it published before (CLU-002)", v, vBefore)
@@ -845,36 +852,27 @@ func TestClusterSettingPublish_DurableAcrossControlPlaneRestart(t *testing.T) {
 	if defaultPolicyAction() != "allow" || !slices.Contains(bl.List(), "csp-restart.example") {
 		t.Errorf("control: the restart did not replay the persisted change (default=%s)", defaultPolicyAction())
 	}
-}
 
-// ── crash between local apply/persist and publish ────────────────────────────
-
-// TestClusterSettingPublish_CrashBeforePublishConvergesOnRestart: the change is
-// applied and persisted, the publish never happens (here: refused — the
-// process is about to die), and the process restarts. The restarted control
-// plane's activation publish carries the persisted value at a higher version.
-func TestClusterSettingPublish_CrashBeforePublishConvergesOnRestart(t *testing.T) {
-	blPath := cspControlPlane(t)
-	versionPath := filepath.Join(t.TempDir(), cpConfigVersionFile)
-	cspArmStore(t, versionPath)
-	vBefore := globalConfigStore.Version()
-
+	// The crash window: persisted, never published.
+	vBefore = globalConfigStore.Version()
 	prev := nodeLeadershipHeld
 	nodeLeadershipHeld = func() bool { return false }
-	w := ppDo(apiDefaultAction, "POST", "/api/default-action", map[string]any{"action": "allow"})
+	w := ppDo(apiSecurity, "POST", "/api/security", map[string]any{"ipAdd": "198.51.100.22"})
 	nodeLeadershipHeld = prev
 	if w.Code >= 300 {
-		t.Fatalf("edit: %d %s", w.Code, w.Body.String())
+		t.Fatalf("crash-window edit: %d %s", w.Code, w.Body.String())
 	}
-	if got := cspServed(t).DefaultAction; got != "deny" {
-		t.Fatalf("control: the crash window must leave the fleet on the old value, served %q", got)
+	if got := cspServed(t).IPList; slices.Contains(got, "198.51.100.22") {
+		t.Fatalf("control: the crash window must leave the fleet on the old value, served %v", got)
 	}
-
 	cspRestart(t, versionPath, blPath)
 	if v := globalConfigStore.Version(); v <= vBefore {
 		t.Errorf("restarted control plane published v%d, not above v%d", v, vBefore)
 	}
 	cspAgree(t, "after the crash and restart", blPath)
+	if !slices.Contains(cspServed(t).IPList, "198.51.100.22") {
+		t.Error("the restarted control plane did not publish the change persisted before the crash")
+	}
 }
 
 // ── publication refused ──────────────────────────────────────────────────────
@@ -1112,17 +1110,25 @@ func cspDataPlane(t *testing.T) (dp *DataPlaneClient, poll func()) {
 	return dp, poll
 }
 
-// TestClusterSettingPublish_DataPlaneConverges drives the real DP poll. The
-// control plane and the "data plane" share this process, so after each admin
-// edit the DP-side value is put back to what a separate data plane would still
-// hold; the poll must then install the control plane's new value.
-func TestClusterSettingPublish_DataPlaneConverges(t *testing.T) {
+// TestClusterSettingPublish_DataPlaneConvergesInOrder proves (e) and (f) on
+// the real DP poll. The control plane and the "data plane" share this process,
+// so after each admin edit the DP-side value is put back to what a separate
+// data plane would still hold; the poll must then install the control plane's
+// new value at a strictly higher version. Finally a stale answer carrying the
+// first snapshot (a lagging standby, a replayed response) is not applied over
+// the newer one.
+func TestClusterSettingPublish_DataPlaneConvergesInOrder(t *testing.T) {
 	cspControlPlane(t)
 	dp, poll := cspDataPlane(t)
 	poll()
 	if dp.lastVersion.Load() != globalConfigStore.Version() {
 		t.Fatalf("control: first poll applied v%d, committed v%d", dp.lastVersion.Load(), globalConfigStore.Version())
 	}
+	staleRaw, err := json.Marshal(globalConfigStore.Get())
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleVersion := globalConfigStore.Version()
 	steps := []struct {
 		name    string
 		edit    func() *httptest.ResponseRecorder
@@ -1164,50 +1170,22 @@ func TestClusterSettingPublish_DataPlaneConverges(t *testing.T) {
 			t.Fatalf("%s: control — the data-plane value was not reset", s.name)
 		}
 		poll()
-		if !s.applied() {
+		if !s.applied() || dp.lastVersion.Load() <= before {
 			t.Errorf("%s: after the admin change and a data-plane poll the data plane still enforces the old value (applied v%d, was v%d, committed v%d)",
 				s.name, dp.lastVersion.Load(), before, globalConfigStore.Version())
 			s.edit() // put the CP back on the new value for the next step's precondition
 		}
 	}
-}
 
-// TestClusterSettingPublish_DataPlaneNeverAppliesAnOlderSnapshot: versions a
-// settings publish commits are strictly increasing, and once a data plane has
-// applied the newer one, a stale answer carrying the older snapshot (a lagging
-// standby, a replayed response) is not applied over it.
-func TestClusterSettingPublish_DataPlaneNeverAppliesAnOlderSnapshot(t *testing.T) {
-	cspControlPlane(t)
-	dp, poll := cspDataPlane(t)
-	poll()
-	oldRaw, err := json.Marshal(globalConfigStore.Get())
-	if err != nil {
-		t.Fatal(err)
-	}
-	vOld := globalConfigStore.Version()
-
-	if w := ppDo(apiDefaultAction, "POST", "/api/default-action", map[string]any{"action": "allow"}); w.Code >= 300 {
-		t.Fatalf("edit: %d %s", w.Code, w.Body.String())
-	}
-	vNew := globalConfigStore.Version()
-	if vNew <= vOld {
-		t.Fatalf("the settings publish committed v%d, not above v%d", vNew, vOld)
-	}
-	setDefaultPolicyAction("deny") // the separate data plane's value
-	poll()
-	if dp.lastVersion.Load() != vNew || defaultPolicyAction() != "allow" {
-		t.Fatalf("the data plane did not apply v%d (lastVersion v%d, default %q)", vNew, dp.lastVersion.Load(), defaultPolicyAction())
-	}
-
-	// A stale full answer: the older snapshot.
+	newest := dp.lastVersion.Load()
 	dp.callForTest = func(_ context.Context, method string, _ json.RawMessage) (json.RawMessage, error) {
 		if method == methodGetConfigDelta {
 			return nil, errors.New("delta unavailable")
 		}
-		return oldRaw, nil
+		return staleRaw, nil
 	}
 	poll()
-	if dp.lastVersion.Load() != vNew || defaultPolicyAction() != "allow" {
-		t.Errorf("a stale v%d answer was applied over v%d (lastVersion v%d, default %q)", vOld, vNew, dp.lastVersion.Load(), defaultPolicyAction())
+	if dp.lastVersion.Load() != newest || defaultPolicyAction() != "allow" {
+		t.Errorf("a stale v%d answer was applied over v%d (lastVersion v%d, default %q)", staleVersion, newest, dp.lastVersion.Load(), defaultPolicyAction())
 	}
 }

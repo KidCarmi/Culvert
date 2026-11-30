@@ -1154,13 +1154,11 @@ contracts:
       - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_EveryDoorPublishes}
       - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_NodeLocalSettingsDoNotPublish}
       - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_OnlyOnAControlPlane}
-      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_DurableAcrossControlPlaneRestart}
-      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_CrashBeforePublishConvergesOnRestart}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_DurableAcrossRestartAndCrash}
       - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_RefusedPublishIsSurfacedAndConverges}
       - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_OverlappingEditCannotBeOverwritten}
       - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_ParallelEditsConverge}
-      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_DataPlaneConverges}
-      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_DataPlaneNeverAppliesAnOlderSnapshot}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_DataPlaneConvergesInOrder}
     validation: integration
     compatibility: "No wire or on-disk change. Data planes see a new snapshot version per accepted settings change instead of at the next unrelated publish. A 204 settings door whose publish is refused answers 200 with cluster_publish_rejected (the DPI-removal precedent); a JSON-object door adds the field. The default-auth-outcome snapshot field stays an informational mirror that data planes do not enforce."
 
