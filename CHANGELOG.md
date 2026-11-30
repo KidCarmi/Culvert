@@ -107,8 +107,11 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   (ADR-0064 part C).** Without a fencing lease, a leader that restarted read
   `role: leader` from `ha_config.json` and led again — also when its standby
   had promoted while it was down. It now resumes only on evidence: no standby
-  ever synced from it, its standby polls it (a poll counts for 30 seconds), or
-  an operator asserts it with the promote endpoint (audited, with a warning).
+  ever synced from it; its standby **promises** not to promote for 60 seconds
+  (granted on the standby's own poll, persisted by the standby before it is
+  sent, authenticated with the HA token both ways), and the node commits
+  within 45 seconds of asking, measured on its own clock; or an operator
+  asserts it with the promote endpoint (audited, with a warning).
   If the configured peer answers as leader of any term, the node joins it as
   standby by itself. That the peer cannot be reached is never evidence.
   **Operator-visible effect:** until authority is established the node holds
@@ -121,11 +124,17 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   level, syslog, metrics token, admin-UI allowlist, alert webhooks, OCSP,
   YARA, scanner settings, certificates, CDR instances, release dispatch)
   stay writable. The proxy
-  keeps serving its last configuration. A standby's poll is answered at once
-  while the resume runs in the background, with a marker on which the
-  standby restarts its starting grace once, so a long boot cannot make that
-  poll promote the standby while a resume that keeps failing or hangs still
-  lets it fail over after the grace. An operator's assertion still asks the
+  keeps serving its last configuration. While a legacy standby holds such a
+  promise it does not promote — automatically or on a manual promote, which
+  answers 409 `promise_pending` with the remaining time unless the request
+  carries `{"break_promise": true}` (audited; use it only when the leader is
+  known to be down) — and does not page for a manual failover; when a promise
+  ends without a sync the standby needs three fresh failed rounds. An
+  auto-failover standby promises for at most 5 minutes per episode. The HA
+  status shows `promise_status` on the leader and `promise_remaining_s` /
+  `promise_refused` on the standby. **Upgrade the standby first:** an older
+  standby never promises, so a new legacy leader beside it waits for the
+  standby's own failover (then joins it) or for an operator. An operator's assertion still asks the
   peer first, on the scaled sync deadline: if it answers as leader the
   request is refused (409) and the node joins it; if it answers without
   leading (starting, refusing, slow) the request is refused (409) with a
@@ -134,11 +143,8 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   resume without an operator, and keeps the former standby as an address to
   ask, so a wrong assertion heals by joining that peer once it answers as
   leader.
-  It fails closed: it never resumes by itself on time alone. A standby's poll
-  counts only within 2 minutes of the first poll answered after the restart
-  (well inside the standby's 5 minute grace); later, only the peer leading
-  (joined automatically) or an operator's assertion ends the revalidation.
-  The distributed-configuration hold is armed at boot, before the Control
+  It fails closed: it never resumes by itself on time alone, and a standby's
+  poll is never evidence by itself. The distributed-configuration hold is armed at boot, before the Control
   Plane listener (and, after a failed first bind, the admin API) can take a
   request. Every step that commits a leadership decision (exposing the
   leader role, adopting a peer and entering standby, persisting a scope or
@@ -153,10 +159,7 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   (15 s to 300 s). A peer that rejects this cluster's HA token is not gone
   for a restart either; the refusal names the safe exit (redeploy this node as
   a standby of the node that leads; take HA off only once that node no longer
-  serves the fleet). The poll window survives a restart of the node (persisted
-  before the first proving answer), an older standby build's window runs from
-  the process start, and a standby with automatic failover off (stated in its
-  poll, an additive field) is accepted at any time. Legacy mode still cannot guarantee a single
+  serves the fleet). Legacy mode still cannot guarantee a single
   leader; the fencing lease is the supported way to get exclusive leadership.
   The HA panel offers the assertion while revalidating and hides the
   fresh-enable form. A SIGHUP reload during the hold skips only the

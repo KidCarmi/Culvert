@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -42,11 +43,9 @@ func newRevalFixture(t *testing.T, standbyAddr string) *revalFixture {
 	restore := swapGlobalHA(t)
 	resetLegacyAuthorityEvidence()
 	f := &revalFixture{}
-	prevAsync, prevStart := haResumeAsync, haProcessStart
+	prevAsync := haResumeAsync
 	haResumeAsync = func(resume func()) { resume() } // deterministic; the slow-resume test replaces it
-	started := time.Now()                            // this "process" started with the fixture
-	haProcessStart = func() time.Time { return started }
-	t.Cleanup(func() { haResumeAsync, haProcessStart = prevAsync, prevStart })
+	t.Cleanup(func() { haResumeAsync = prevAsync })
 	prevProbe, prevSpawn := haProbePeerLeader, haIntentRetrySpawn
 	haProbePeerLeader = func(_ *haConfig, addr string) haPeerProbe {
 		f.probes.Add(1)
@@ -68,6 +67,34 @@ func newRevalFixture(t *testing.T, standbyAddr string) *revalFixture {
 		t.Fatalf("persist leader config: %v", err)
 	}
 	return f
+}
+
+// revalPoll is the recorded standby's poll body.
+func revalPoll() map[string]any {
+	return map[string]any{"token": revalToken, "role": "standby", "term": 5, "standby_addr": revalStandby}
+}
+
+// grantFor builds the recorded standby's grant for the request a poll's
+// answer carried (the MAC as the standby computes it).
+func grantFor(t *testing.T, token string, answer error) haPromiseGrant {
+	t.Helper()
+	r, ok := parsePromiseRequest(answer)
+	if !ok {
+		t.Fatalf("the answer carries no promise request: %v", answer)
+	}
+	return haPromiseGrant{Nonce: hex.EncodeToString(r.Nonce), Term: r.Term, DurMS: r.DurMS,
+		MAC: hex.EncodeToString(haPromiseMAC(token, haPromiseGrantLabel, r.Nonce, r.Term, r.DurMS))}
+}
+
+// standbyGrantsPromise runs the promise exchange as the recorded standby: its
+// poll gets a request, its next poll carries the grant. It returns the answer
+// to the second poll.
+func standbyGrantsPromise(t *testing.T) (json.RawMessage, error) {
+	t.Helper()
+	_, answer := standbyPoll(t, revalPoll())
+	body := revalPoll()
+	body["promise"] = grantFor(t, revalToken, answer)
+	return standbyPoll(t, body)
 }
 
 // standbyPoll sends an HASync through the REAL gated handler, as the peer.
@@ -186,16 +213,20 @@ func TestLegacyRestart_StandbyPollEstablishesAuthorityAndIsAnswered(t *testing.T
 		}
 	}
 
-	raw, err := standbyPoll(t, map[string]any{"token": revalToken, "role": "standby", "term": 5, "standby_addr": revalStandby})
+	// A poll alone is not evidence: it is answered with a promise request.
+	if _, err := standbyPoll(t, revalPoll()); globalHA.IsLeader() || !isCPStartingStatus(err) {
+		t.Fatalf("a poll without a promise must not resume; got %v leader=%v", err, globalHA.IsLeader())
+	}
+	raw, err := standbyGrantsPromise(t)
 	if err != nil {
-		t.Fatalf("the standby's own poll must be ANSWERED (a refusal would count toward its failover): %v", err)
+		t.Fatalf("the poll carrying the standby's promise must be ANSWERED with a bundle: %v", err)
 	}
 	var bundle HAStateBundle
 	if json.Unmarshal(raw, &bundle) != nil || bundle.LeaderTerm != 5 {
 		t.Fatalf("want a bundle from the leader of term 5; got term %d", bundle.LeaderTerm)
 	}
 	if !globalHA.IsLeader() || globalHA.legacyRevalidationPending() {
-		t.Fatal("the standby's poll must establish leadership automatically, with no operator act")
+		t.Fatal("the standby's promise must establish leadership automatically, with no operator act")
 	}
 	if st := haStatusJSON(t); st["authority"] != nil || st["leadership_held"] != true {
 		t.Errorf("status must clear once authority is established; got %v", st)
@@ -205,14 +236,22 @@ func TestLegacyRestart_StandbyPollEstablishesAuthorityAndIsAnswered(t *testing.T
 	}
 }
 
-// An older standby build sends no role: only a standby calls HASync, so it counts.
-func TestLegacyRestart_OldStandbyPollWithoutRoleCounts(t *testing.T) {
+// Mixed versions, new leader and older standby: the older standby reads the
+// request as a plain "starting" answer and never sends a promise, so the
+// leader never resumes on rule 2 (fail closed) — however many polls arrive.
+func TestLegacyRestart_AnOlderStandbyThatSendsNoPromiseDoesNotResume(t *testing.T) {
 	newRevalFixture(t, revalStandby)
 	resumeLeadershipAttempt()
-	_, _ = standbyPoll(t, map[string]any{"token": revalToken, "standby_addr": revalStandby})
-	if !globalHA.IsLeader() {
-		t.Fatal("a poll from a standby build that sends no role must establish authority")
+	for i := 0; i < 20; i++ {
+		_, err := standbyPoll(t, map[string]any{"token": revalToken, "standby_addr": revalStandby}) // no role, no promise
+		if !isCPStartingStatus(err) || haLeaderAnswerOf(err) != haAnsweredStarting {
+			t.Fatalf("an older standby must read the answer as plain starting; got %v", err)
+		}
 	}
+	if resumeLeadershipAttempt() || globalHA.IsLeader() {
+		t.Fatal("polls without a promise established authority")
+	}
+	assertRevalidating(t)
 }
 
 // Evidence 3: the peer promoted while this node was down. Join it, automatically,
@@ -313,10 +352,10 @@ func TestHASync_RecordsTheStandbySyncDurablyBeforeAnswering(t *testing.T) {
 	}
 }
 
-// The resume a standby's poll triggers can be slower than the standby's HASync
-// deadline. The poll is answered AT ONCE with the "starting" status — an
-// answered round for the standby — and the resume completes in the background;
-// resume latency never becomes a failed round.
+// The resume a standby's grant triggers can be slower than the standby's
+// HASync deadline. The poll is answered AT ONCE with the "starting" status —
+// an answered round for the standby — and the resume completes in the
+// background; resume latency never becomes a failed round.
 func TestLegacyRestart_SlowResumeNeverCostsTheStandbyAFailedRound(t *testing.T) {
 	newRevalFixture(t, revalStandby)
 	resumeLeadershipAttempt()
@@ -328,11 +367,11 @@ func TestLegacyRestart_SlowResumeNeverCostsTheStandbyAFailedRound(t *testing.T) 
 	t.Cleanup(func() { haBootResumeAsLeader = prevResume })
 
 	start := time.Now()
-	_, err := standbyPoll(t, map[string]any{"token": revalToken, "role": "standby", "term": 5})
+	_, err := standbyGrantsPromise(t)
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("the poll waited %s for the resume", elapsed)
 	}
-	if !isCPStartingStatus(err) || !isCPLeaderProvingStatus(err) || haLeaderAnswerOf(err) != haAnsweredProving {
+	if !isCPStartingStatus(err) || haLeaderAnswerOf(err) != haAnsweredStarting {
 		t.Fatalf("while the resume runs the poll must be answered with the starting status (an answered round); got %v", err)
 	}
 	if globalHA.IsLeader() {

@@ -1584,7 +1584,7 @@ func haSyncGatedUnary(fn func(context.Context, json.RawMessage) (json.RawMessage
 			// The poller gave up: a poll delivered late is not evidence.
 			return nil, status.FromContextError(err).Err()
 		}
-		if answer := noteStandbyPollWhileRevalidating(raw); answer != nil {
+		if answer := noteStandbyPollWhileRevalidating(ctx, raw); answer != nil {
 			return nil, answer
 		}
 		if ok, reason := haServingAllowed(); !ok {

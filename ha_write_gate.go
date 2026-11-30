@@ -81,7 +81,8 @@ func addAuthorityStatus(resp map[string]any) {
 	if state, reason := haAuthorityStatus(); state != "" {
 		resp["authority"] = state
 		resp["authority_reason"] = reason
-		resp["authority_action"] = "Wait for the standby to poll this node (automatic), or restore it. " +
+		resp["promise_status"] = promiseStatus() // rule 2: the standby promise (ADR-0064 part C)
+		resp["authority_action"] = "Wait for the standby to poll this node and promise not to promote (automatic), or restore it. " +
 			"If the standby is permanently gone, promote this node: POST /api/cluster/ha/promote. That asks the standby " +
 			"once more; if it answers as leader this node joins it instead, and if it answers at all (starting, " +
 			"refusing, rejecting the token) the request is refused — retry once it has settled, or, if it never will, " +

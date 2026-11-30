@@ -356,7 +356,6 @@ func resumeLeadershipAttempt() (decided bool) {
 	if haBootResumeAsLeader(haCfg) {
 		globalHA.clearIntentUnknown()
 		resetLegacyAuthorityEvidence() // the attempt is over: its evidence is spent
-		clearRevalidationStart()       // resolved: the next restart opens a fresh window
 		logger.Printf("HA: resumed as leader from %s after restart (peer=%q)", haConfigFile, sanitizeLog(haCfg.PeerAddr))
 		return true
 	}
@@ -394,7 +393,6 @@ func decideLeadershipResume(a *haLeadershipAttempt) (haCfg *haConfig, done, deci
 	case legacyJoined:
 		globalHA.clearIntentUnknown()
 		resetLegacyAuthorityEvidence() // decided: an assertion that met a leading peer is spent too
-		clearRevalidationStart()
 		return nil, true, true
 	case legacyStopping:
 		return nil, true, true // the node is stopping: nothing more to decide
@@ -450,7 +448,6 @@ func haIntentDecidedNotLeader(action string) bool {
 			"Control Plane listener's first bind", haConfigFile)
 	}
 	globalHA.clearIntentUnknown()
-	clearRevalidationStart() // decided: whatever revalidation was open is over
 	return true
 }
 

@@ -17,11 +17,10 @@ package main
 //     standby_synced record, and no standby address): no other node holds
 //     this cluster's state, and CLU-004 forbids promoting such a node
 //     automatically. Authority is established at once.
-//  2. The peer POLLS this node EARLY in the revalidation: an authenticated
-//     HASync that says role=standby (or carries no role: an older standby
-//     build), inside haPollWindow of this revalidation's first proving answer.
-//     Only a standby polls; a node that promoted stops. A later poll does not
-//     count: the standby could promote before a decision on it took effect.
+//  2. The recorded standby PROMISES not to promote (ha_promise.go): asked in
+//     the answer to its poll, persisted by it before it is sent on its next
+//     poll, and used only before S + D − M on this node's own clock. A poll
+//     alone is never evidence.
 //  3. The peer ANSWERS this node's probe as leader (any term): it promoted.
 //     This node joins it as standby (enterStandbyResync) — automatic,
 //     idempotent, no operator act. A peer that answers from its Control
@@ -47,7 +46,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -59,7 +57,7 @@ import (
 // errLegacyAuthorityNotEstablished gates a legacy leader resume that has no
 // evidence of exclusive authority yet.
 var errLegacyAuthorityNotEstablished = errors.New("exclusive HA leadership could not be established after the restart: " +
-	"the standby has neither polled this node nor answered as leader (no fencing lease is configured)")
+	"the standby has granted no promise not to promote and does not answer as leader (no fencing lease is configured)")
 
 // haRoleRevalidating is the role a restarting legacy leader states in its
 // probe, so the probe is never mistaken for a standby's poll (two restarting
@@ -68,56 +66,17 @@ var errLegacyAuthorityNotEstablished = errors.New("exclusive HA leadership could
 const haRoleRevalidating = "leader-revalidating"
 
 // legacyAuthorityState is the evidence gathered since this process started.
-// Guarded by mu; leaf lock.
+// Guarded by mu; leaf lock (never held while HAState.mu is taken, and never
+// taken under it).
 var legacyAuthority struct {
 	mu             sync.Mutex
-	standbyPollAt  time.Time    // an authenticated standby poll arrived INSIDE the poll window
-	firstProvingAt time.Time    // this revalidation's first proving answer: the poll window opens here (persisted: ha_revalidation_window.go)
-	windowOpener   time.Time    // the start of the process that opened the window
-	pollBase       time.Time    // where the recorded poll's deadline is measured from
-	pollNoFailover bool         // the recorded poll came from a standby that states auto_failover=false
-	lastProbe      haPeerProbe  // what the last decision's probe of the peer found
-	operatorAssert bool         // an operator asserted leadership: one-shot, consumed by the attempt that reads it
-	assertProbe    haPeerProbe  // what the attempt that read the assertion found
-	assertedScopes uint64       // asserted scopes persisted by this process (the assert endpoint reports whether ITS assertion took effect)
-	proving        provingState // the resume a standby's poll started
+	promise        legacyPromise // the standby promise (ha_promise.go)
+	lastProbe      haPeerProbe   // what the last decision's probe of the peer found
+	operatorAssert bool          // an operator asserted leadership: one-shot, consumed by the attempt that reads it
+	assertProbe    haPeerProbe   // what the attempt that read the assertion found
+	assertedScopes uint64        // asserted scopes persisted by this process (the assert endpoint reports whether ITS assertion took effect)
+	resumeQueued   bool          // a grant-started attempt waits for resumeAttemptMu: further grants coalesce onto it
 }
-
-// provingState tracks the resume that standby polls start while this node
-// revalidates (noteStandbyPollWhileRevalidating).
-type provingState struct {
-	queued bool // an attempt is spawned and waits for resumeAttemptMu: further polls coalesce onto it
-	failed bool // a poll-started attempt ended without a decision: later polls are no longer answered "proving"
-}
-
-// haStandbyPollFreshness bounds how long a standby's poll counts as evidence
-// that it has not promoted: a few sync intervals. A poll from before an
-// earlier, abandoned attempt must not establish authority minutes later.
-const haStandbyPollFreshness = 30 * time.Second
-
-// haPollWindow is how long after this revalidation's FIRST proving answer a
-// standby's poll still counts as evidence (rule 2). Later polls do not count,
-// are answered with the plain starting status and start nothing: only the
-// peer leading (a join) or an operator's assertion can then end the
-// revalidation.
-//
-// Derivation. The standby restarts its starting grace (haStartingGrace,
-// 5 min) once, at the first proving answer it receives — which is not before
-// this node sent it, so its promotion can come no earlier than
-// firstProvingAt + haStartingGrace, plus the failed rounds it then counts
-// (haStandbyMaxFail ticks, ~15 s). A poll-based decision must take effect
-// before that. It may take effect until haPollCommitDeadline after the first
-// proving answer: the window (2 min), plus the poll's freshness (30 s) the
-// decision may lean on, plus 30 s for the resume's own steps (a config save,
-// a snapshot publish). 2 min + 30 s + 30 s = 3 min leaves 2 min of margin
-// inside the 5 min grace (more than the standby's own counting of three
-// failed rounds), and the window is long enough for a healthy standby,
-// polling every ~5 s, to poll many times.
-const haPollWindow = 2 * time.Minute
-
-// haPollCommitDeadline is the last moment, after the first proving answer, a
-// poll-based decision may take effect (see haPollWindow).
-const haPollCommitDeadline = haPollWindow + haStandbyPollFreshness + 30*time.Second
 
 // haResumeAsync runs the resume a standby's poll triggered. Test seam.
 var haResumeAsync = func(resume func()) { go resume() }
@@ -128,11 +87,8 @@ var resumeAttemptMu sync.Mutex
 
 func resetLegacyAuthorityEvidence() {
 	legacyAuthority.mu.Lock()
-	legacyAuthority.standbyPollAt = time.Time{}
-	legacyAuthority.firstProvingAt, legacyAuthority.windowOpener = time.Time{}, time.Time{}
-	legacyAuthority.pollBase, legacyAuthority.pollNoFailover = time.Time{}, false
+	legacyAuthority.promise = legacyPromise{}
 	legacyAuthority.operatorAssert = false
-	legacyAuthority.proving.failed = false
 	legacyAuthority.mu.Unlock()
 }
 
@@ -211,7 +167,11 @@ func probePeerLeader(cfg *haConfig, addr string) haPeerProbe {
 		client.mu.Unlock()
 	}()
 	// The probe's own deadline, not callDeadline's (see haProbeDeadline).
-	ctx, cancel := context.WithTimeout(context.Background(), haProbeDeadline())
+	parent := context.Background()
+	if pc := haProbeParent.Load(); pc != nil {
+		parent = *pc // cancelled when a standby's grant arrives (ha_promise.go)
+	}
+	ctx, cancel := context.WithTimeout(parent, haProbeDeadline())
 	defer cancel()
 	req, _ := json.Marshal(map[string]any{"token": cfg.Token, "role": haRoleRevalidating, "term": cfg.Term})
 	client.mu.Lock()
@@ -281,45 +241,36 @@ func legacyDecide(a *haLeadershipAttempt, cfg *haConfig) legacyVerdict {
 	if globalHA.leaseConfigured() {
 		return legacyProceed // the lease is the authority (ADR-0005)
 	}
+	// Rule 2 first, before any probe (M1): a valid promise from the recorded
+	// standby means it has not promoted and will not for the rest of the
+	// bound — no probe is needed, and none may eat the bound.
+	if deadline, ok := takeValidGrant(); ok {
+		return legacyProceedOnPromise(a, deadline)
+	}
 	// The peer is asked first, whenever there is an address to ask: a peer
 	// that answers as LEADER — of any term, including a never-synced standby
 	// an operator promoted by hand — leads, and this node joins it. An
 	// operator's assertion does not skip this: it says "the standby is gone",
-	// and a peer that answers is the proof that it is not.
+	// and a peer that answers is the proof that it is not. A grant arriving
+	// during the probe cancels it (ha_promise.go).
 	var probe haPeerProbe
 	if addr := legacyProbeTarget(cfg); addr != "" {
-		probe = haProbePeerLeader(cfg, addr)
+		probe = runPromiseProbe(cfg, addr)
 	}
 	probedAt := haDecisionNow()
-	// The poll and the assertion are read AFTER the probe, which can take a
-	// while: a poll is evidence only while it is fresh, and only inside the
-	// poll window (haPollWindow).
 	legacyAuthority.mu.Lock()
 	legacyAuthority.lastProbe = probe
-	pollAt, pollBase, noFailover := legacyAuthority.standbyPollAt, legacyAuthority.pollBase, legacyAuthority.pollNoFailover
-	if pollBase.IsZero() {
-		pollBase = pollAt // the window opens with the first recorded poll
-	}
-	polled := !pollAt.IsZero() && probedAt.Sub(pollAt) <= haStandbyPollFreshness
 	asserted := legacyAuthority.operatorAssert
 	if asserted {
 		legacyAuthority.assertProbe = probe // what THIS assertion met (the endpoint reports it)
 	}
+	refused := legacyAuthority.promise.refused
 	legacyAuthority.mu.Unlock()
 	if probe.leads {
 		return joinPromotedPeer(a, cfg, probe) // a step down: no deadline
 	}
-	if polled {
-		// Evidence beats an assertion: with it the resume keeps the standby
-		// on record, and no new scope is needed. It must take effect before
-		// the standby could promote (haPollCommitDeadline) — unless the
-		// standby stated that it has automatic failover off: it cannot
-		// promote on its own, so its poll has no deadline.
-		if !noFailover {
-			a.deadline = pollBase.Add(haPollCommitDeadline)
-		}
-		logger.Printf("HA: the standby polled this node early in the revalidation — it has not promoted; resuming as leader")
-		return legacyProceed // evidence 2
+	if deadline, ok := takeValidGrant(); ok {
+		return legacyProceedOnPromise(a, deadline) // granted while the probe ran
 	}
 	if asserted {
 		a.deadline = probedAt.Add(haDecisionMaxAge)
@@ -340,8 +291,21 @@ func legacyDecide(a *haLeadershipAttempt, cfg *haConfig) legacyVerdict {
 		}
 		return legacyProceed
 	}
+	if refused != "" {
+		haIntentStillUnknown(fmt.Errorf("%w; the standby refused its promise: %s", errLegacyAuthorityNotEstablished, refused))
+		return legacyUndecided
+	}
 	haIntentStillUnknown(errLegacyAuthorityNotEstablished)
 	return legacyUndecided
+}
+
+// legacyProceedOnPromise resumes on the standby's promise; the commit must
+// take effect before the promise's bound (S + D − M).
+func legacyProceedOnPromise(a *haLeadershipAttempt, deadline time.Time) legacyVerdict {
+	a.deadline = deadline
+	logger.Printf("HA: the standby promised not to promote — resuming as leader (the commit must land within %s)",
+		time.Until(deadline).Round(time.Second))
+	return legacyProceed // rule 2
 }
 
 // legacyPeerNotGone words why a peer that answered without leading is not
@@ -432,26 +396,25 @@ func (h *HAState) markIntentLegacy() {
 
 // haStandbyPollRequest is the part of an HASync request the revalidation reads.
 type haStandbyPollRequest struct {
-	Token string `json:"token"`
-	Role  string `json:"role"`
-	Term  uint64 `json:"term"`
-	// AutoFailover is the standby's own statement of whether it promotes by
-	// itself (additive; absent = it may — fail closed).
-	AutoFailover *bool `json:"auto_failover"`
+	Token       string `json:"token"`
+	Role        string `json:"role"`
+	Term        uint64 `json:"term"`
+	StandbyAddr string `json:"standby_addr"`
+	// Promise is the standby's grant (rule 2); PromiseRefused its stated
+	// reason for not granting. Both additive.
+	Promise        *haPromiseGrant `json:"promise"`
+	PromiseRefused string          `json:"promise_refused"`
 }
 
 // noteStandbyPollWhileRevalidating is called for every inbound HASync BEFORE
 // the leader gate. While this node is revalidating, an authenticated poll from
-// a standby is the evidence that establishes authority. It is recorded, the
-// resume is started in the BACKGROUND, and the poll is answered at once with
-// the "starting" status — which the standby counts as an answered round. The
-// resume can take longer than the standby's HASync deadline (a lease-less
-// resume persists state and may wait on I/O); answering inside it would turn
-// resume latency into failed rounds and, after three, a promotion against a
-// leader that was about to lead. The standby's next poll finds a leader.
+// a standby is answered with the starting status carrying a PROMISE REQUEST
+// (ha_promise.go); a poll from the recorded standby that carries a valid grant
+// starts the resume in the BACKGROUND (coalesced), and is answered at once —
+// the standby's next poll finds a leader. A poll is never evidence by itself.
 //
 // A non-nil error is the answer to return for this poll.
-func noteStandbyPollWhileRevalidating(raw json.RawMessage) error {
+func noteStandbyPollWhileRevalidating(ctx context.Context, raw json.RawMessage) error {
 	if !globalHA.legacyRevalidationPending() {
 		return nil
 	}
@@ -465,107 +428,48 @@ func noteStandbyPollWhileRevalidating(raw json.RawMessage) error {
 		return nil
 	}
 	if req.Term > cfg.Term {
-		return nil // a standby of a LATER term than ours is not our standby
+		return nil // a standby of a LATER term than ours is not our standby: no request
 	}
-	if !recordWindowedPoll(cfg, req) {
-		// Past the poll window: the poll is not evidence, starts nothing and
-		// is answered with the plain starting status, which the standby
-		// bounds with its grace — this node does not hold failover off.
-		return cpStartingStatus("HASync")
+	legacyAuthority.mu.Lock()
+	if req.PromiseRefused != "" && fromRecordedStandby(ctx, cfg, req.StandbyAddr) {
+		legacyAuthority.promise.refused = sanitizeLog(req.PromiseRefused)
 	}
-	proving := startProvingResume()
-	if globalHA.IsLeader() {
-		return nil // the resume already completed: serve this very poll
+	accepted := acceptPromiseGrantLocked(ctx, cfg, req.Promise, req.StandbyAddr)
+	answer := promiseRequestAnswerLocked(cfg)
+	legacyAuthority.mu.Unlock()
+	if accepted {
+		startPromiseResume()
+		if globalHA.IsLeader() {
+			return nil // the resume already completed: serve this very poll
+		}
 	}
-	if !proving {
-		// A resume this evidence started has already failed: the plain
-		// starting answer, bounded by the standby's grace — a leader that
-		// cannot resume must not hold failover off.
-		return cpStartingStatus("HASync")
-	}
-	return cpProvingPollStatus()
+	return answer
 }
 
-// recordWindowedPoll records an authenticated standby poll as evidence if it
-// arrived inside the poll window, opening (and persisting) the window on the
-// first one — the first proving answer follows it at once. A standby that
-// states auto_failover=false cannot promote by itself: its poll counts at any
-// time. Reports whether the poll counts.
-func recordWindowedPoll(cfg *haConfig, req haStandbyPollRequest) bool {
-	now := haDecisionNow()
+// startPromiseResume starts the resume a grant established, unless one is
+// already queued behind resumeAttemptMu (grants coalesce onto it, so a hung
+// resume does not pile up one goroutine per poll).
+func startPromiseResume() {
 	legacyAuthority.mu.Lock()
-	defer legacyAuthority.mu.Unlock()
-	first, opener, ok := openRevalidationWindowLocked(cfg, now)
-	if !ok {
-		return false
-	}
-	base := haPollWindowBase(first, opener, req.Role == "")
-	noFailover := req.AutoFailover != nil && !*req.AutoFailover
-	if !noFailover && now.Sub(base) > haPollWindow {
-		return false
-	}
-	legacyAuthority.standbyPollAt, legacyAuthority.pollBase, legacyAuthority.pollNoFailover = now, base, noFailover
-	return true
-}
-
-// startProvingResume starts the resume a standby's poll established, unless
-// one is already queued behind resumeAttemptMu (polls coalesce onto it, so a
-// hung resume does not pile up one goroutine per poll). It reports whether
-// the poll may be answered "proving": no attempt started this way has ended
-// without a decision in this revalidation.
-func startProvingResume() (proving bool) {
-	legacyAuthority.mu.Lock()
-	proving = !legacyAuthority.proving.failed
-	spawn := !legacyAuthority.proving.queued
-	legacyAuthority.proving.queued = true
+	spawn := !legacyAuthority.resumeQueued
+	legacyAuthority.resumeQueued = true
 	legacyAuthority.mu.Unlock()
-	if !spawn {
-		return proving
+	if spawn {
+		haResumeAsync(runPromiseResume)
 	}
-	haResumeAsync(runProvingResume)
-	legacyAuthority.mu.Lock()
-	proving = !legacyAuthority.proving.failed
-	legacyAuthority.mu.Unlock()
-	return proving
 }
 
 // noteResumeAttemptStarted is called by every resume attempt once it holds
-// resumeAttemptMu: whatever evidence a queued poll brought, this attempt
-// reads it, so the next poll may queue one more.
+// resumeAttemptMu: whatever grant a queued poll brought, this attempt reads
+// it, so the next grant may queue one more.
 func noteResumeAttemptStarted() {
 	legacyAuthority.mu.Lock()
-	legacyAuthority.proving.queued = false
+	legacyAuthority.resumeQueued = false
 	legacyAuthority.mu.Unlock()
 }
 
-// runProvingResume is the attempt a standby's poll started.
-func runProvingResume() {
-	if decided := resumeLeadershipAttempt(); !decided {
-		legacyAuthority.mu.Lock()
-		legacyAuthority.proving.failed = true
-		legacyAuthority.mu.Unlock()
-	}
-}
-
-// cpLeaderProvingMarker rides on the "starting" answer to a poll inside the
-// poll window, while no resume a poll started has failed. After the window
-// polls get the plain starting answer. A standby that knows it restarts
-// its starting grace once, at the first such answer: a long boot must not have
-// used the grace up, but a resume that keeps failing or hangs is still bounded.
-// A standby build that does not know the marker reads CULVERT_NODE_STARTING.
-const cpLeaderProvingMarker = "CULVERT_LEADER_PROVING"
-
-func cpProvingPollStatus() error {
-	return status.Errorf(codes.Unavailable, "%s; %s: this leader is resuming on the evidence of this poll",
-		status.Convert(cpStartingStatus("HASync")).Message(), cpLeaderProvingMarker)
-}
-
-// isCPLeaderProvingStatus: a starting answer (its marker stays the message
-// prefix, which is what an older standby matches) that also carries the
-// proving marker. Both are written by cpProvingPollStatus from fixed text.
-func isCPLeaderProvingStatus(err error) bool {
-	return isCPStartingStatus(err) && strings.Contains(status.Convert(err).Message(), cpLeaderProvingMarker+":")
-}
+// runPromiseResume is the attempt a grant started.
+func runPromiseResume() { resumeLeadershipAttempt() }
 
 // haRevalidationProbeReply is a leader's answer to a revalidating peer's
 // probe: its term, and nothing of the state bundle. The prober is not a

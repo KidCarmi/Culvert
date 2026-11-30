@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -152,38 +151,6 @@ func TestResume_AbortsWhenItsConfigCannotBeSaved(t *testing.T) {
 	clusterDBPathGlobal = good
 	if resumed || globalHA.IsLeader() {
 		t.Fatal("a resume whose HA config could not be saved took the leader role")
-	}
-}
-
-// LOW 5 — the poll that proves a revalidating leader's authority was answered
-// with the plain "starting" status, whose grace can already have run out
-// during a long boot: that very poll then counted as a failure and could
-// promote the standby. It now also carries a marker on which a standby
-// restarts its grace (once per run: the bound is kept, see
-// TestLegacyStandby_AStuckProvingLeaderIsStillBounded); a build that does not
-// know the marker still reads "starting".
-func TestLegacyStandby_TheProvingPollNeverPromotesHoweverLongTheBootWas(t *testing.T) {
-	proving := cpProvingPollStatus()
-	if !isCPStartingStatus(proving) {
-		t.Fatal("an older standby must still read the proving answer as 'starting'")
-	}
-	if got := haLeaderAnswerOf(proving); got != haAnsweredProving {
-		t.Fatalf("classification = %v, want the proving answer", got)
-	}
-	p := newEligPair(t)
-	p.leader.serve(p.good)
-	p.s.guardedSyncOnce()
-	p.s.client = &DataPlaneClient{callForTest: func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
-		return nil, proving
-	}}
-	p.s.startingSince = time.Now().Add(-haStartingGrace * 3) // the leader's boot outlasted the grace
-	for i := 0; i < haStandbyMaxFail*4; i++ {
-		if p.s.guardedTick() || p.h.IsLeader() {
-			t.Fatalf("round %d: the standby promoted on the leader's proving answer (the grace had run out during its boot)", i)
-		}
-	}
-	if got := p.h.Status().SyncFailCount; got != 0 {
-		t.Errorf("sync_fail_count = %d, want 0", got)
 	}
 }
 

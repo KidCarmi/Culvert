@@ -1273,7 +1273,7 @@
         "description": "High-availability status.",
         "properties": {
           "authority": {
-            "description": "Present as \"revalidating\" while a restarted leader without a fencing lease has not established exclusive leadership; authority_reason and authority_action accompany it.",
+            "description": "Present as \"revalidating\" while a restarted leader without a fencing lease has not established exclusive leadership; authority_reason, authority_action and promise_status accompany it.",
             "type": "string"
           },
           "auto_promote_blocked": {
@@ -1286,6 +1286,18 @@
           "leadership_held": {
             "description": "Whether this node holds HA leadership for leadership-dependent operations.",
             "type": "boolean"
+          },
+          "promise_refused": {
+            "description": "Standby only. Why this standby last refused its revalidating leader a promise (lease mode, promoted, term mismatch, cap reached, write failed).",
+            "type": "string"
+          },
+          "promise_remaining_s": {
+            "description": "Standby only. Seconds left on this standby's promise not to promote, given to its revalidating leader (ADR-0064 part C); absent when it holds none. A manual promote is refused with 409 promise_pending meanwhile unless the request carries {\"break_promise\": true}.",
+            "type": "integer"
+          },
+          "promise_status": {
+            "description": "Revalidating leader only. The state of the standby promise this node needs to resume (ADR-0064 part C): requested, granted (committing), or refused with the standby's reason.",
+            "type": "string"
           },
           "publish_authorized": {
             "description": "Whether this node may distribute configuration and accept changes to it. False for a node that holds the leader role without the fencing lease (publish_hold_reason says so).",
@@ -11264,8 +11276,24 @@
     },
     "/api/cluster/ha/promote": {
       "post": {
-        "description": "Promotes this node to HA leader (break-glass). Never refused because the standby is unsynchronized: when it never completed a state sync from the leader, or its last successful sync is older than the 10 minute freshness window, the 200 response carries a `warning` string naming that state, and the audit entry records it. On a restarted leader without a fencing lease that is revalidating its authority (HA status `authority: revalidating`) it is the operator's assertion that the standby is gone (ADR-0064 part C): the peer is asked first, and the request is refused with 409 when it answers as leader (this node then joins it as standby) or answers at all without leading (starting or refusing: retry once it has settled). Otherwise the 200 response says whether the assertion was applied (`asserted`: a new term, with a `warning`) or a standby's poll resumed the node first (`asserted: false`, with a `message`).",
+        "description": "Promotes this node to HA leader (break-glass). Never refused because the standby is unsynchronized: when it never completed a state sync from the leader, or its last successful sync is older than the 10 minute freshness window, the 200 response carries a `warning` string naming that state, and the audit entry records it. On a restarted leader without a fencing lease that is revalidating its authority (HA status `authority: revalidating`) it is the operator's assertion that the standby is gone (ADR-0064 part C): the peer is asked first, and the request is refused with 409 when it answers as leader (this node then joins it as standby) or answers at all without leading (starting or refusing: retry once it has settled). Otherwise the 200 response says whether the assertion was applied (`asserted`: a new term, with a `warning`) or a standby's poll resumed the node first (`asserted: false`, with a `message`). On a legacy standby that has promised its revalidating leader not to promote, the request is refused with 409 `promise_pending` and the remaining time, unless the body is `{\"break_promise\": true}` (audited; an operator-made split brain if that leader is alive).",
         "operationId": "promoteHA",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "break_promise": {
+                    "description": "Legacy standby only: promote although this standby promised its revalidating leader not to (ADR-0064 part C). Audited. Use only when that leader is known to be down — against a live leader it makes two leaders.",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "200": {
             "content": {

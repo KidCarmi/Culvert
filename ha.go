@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -69,6 +70,15 @@ type HAState struct {
 	standbySynced    bool       // leader-side: a standby has been served a bundle (persisted; ADR-0064)
 	standbyAddrDirty bool       // the last standby_addr save failed: retry on the next HASync (never gates a bundle)
 	standbySyncedMu  sync.Mutex // serializes the first durable write of standbySynced (recordStandbySynced)
+	// promiseMu guards promise (ADR-0064 part C, ha_promise_standby.go). It
+	// makes a grant and a promotion mutually exclusive; it is taken BEFORE mu
+	// and never under it.
+	promiseMu   sync.Mutex
+	promise     standbyPromise
+	promiseView atomic.Pointer[standbyPromiseView]
+	// appliedTerm is the LeaderTerm of the last bundle applied in this
+	// standby stint (0: none); reset by startAsStandby. The promise's scope.
+	appliedTerm atomic.Uint64
 	// transitionGen counts role transitions (setTopologyLocked). A writer of
 	// ha_config.json that snapshots its state under h.mu and writes after
 	// releasing it carries the generation it saw; saveConfigIfCurrent drops the
@@ -245,6 +255,10 @@ type HAStatus struct {
 	// successful sync in which the leader answered but its bundle was not
 	// applied. Legacy mode only; always 0 with a fencing lease.
 	SyncRefused int `json:"sync_refused,omitempty"`
+	// PromiseRemainingS is the standby-side time left on its promise not to
+	// promote (ADR-0064 part C); PromiseRefused its last refusal reason.
+	PromiseRemainingS int    `json:"promise_remaining_s,omitempty"`
+	PromiseRefused    string `json:"promise_refused,omitempty"`
 	// AutoPromoteBlocked is the standby-side reason an AUTOMATIC promotion
 	// would be refused right now on synchronization grounds (never synced, or
 	// last sync beyond the freshness window); "" when it would not be, or when
@@ -275,6 +289,12 @@ func (h *HAState) Status() HAStatus {
 		s.SyncFailCount = h.syncFailCount
 		s.SyncPanics = h.syncPanics
 		s.SyncRefused = h.syncRefused
+		if v := h.promiseView.Load(); v != nil {
+			s.PromiseRefused = v.refused
+			if d := v.expiry.Sub(haPromiseNow()); !v.expiry.IsZero() && d > 0 {
+				s.PromiseRemainingS = int(d.Round(time.Second) / time.Second)
+			}
+		}
 		s.AutoPromoteBlocked = h.autoPromoteBlockedLocked()
 		if !h.lastSyncOK.IsZero() {
 			s.LastSyncOK = h.lastSyncOK.Format(time.RFC3339)
@@ -800,6 +820,9 @@ var errStandbyStopping = errors.New("HA stop in progress")
 func (h *HAState) startAsStandby(ctx context.Context, leaderAddr, token string,
 	grpcAddr, certFile, keyFile, caFile string, autoFailover bool,
 	onPromote func() error, undoPromote func(), precheck func() error) error {
+	// The promise on disk is loaded first, before the promote context exists
+	// and before the loop or the promote API can act (ADR-0064 part C, M4).
+	h.loadPromiseAtStandbyStart(token)
 	h.mu.Lock()
 	if precheck != nil {
 		if err := precheck(); err != nil {
@@ -878,11 +901,6 @@ type standbyLoopState struct {
 	// starting" answers began (zero: not in one). It bounds how long such
 	// answers are taken as proof of life (haStartingGrace).
 	startingSince time.Time
-	// provingSeen marks that the current run has had its grace restarted by
-	// a "proving" answer (ADR-0064 part C). Once per run: a leader whose
-	// resume keeps failing or hangs answers "proving" on every poll, and
-	// restarting the clock each time would let it block failover for ever.
-	provingSeen bool
 
 	// syncFn overrides the leader-sync call. nil ⇒ the production path
 	// (h.syncFromLeader). It exists so the CHAOS-25 fault-injection tests can
@@ -1053,7 +1071,7 @@ func (s *standbyLoopState) countSyncFailure() bool {
 		return true
 	}
 	s.setFail(0)
-	if answer == haAnsweredStarting || answer == haAnsweredProving {
+	if answer == haAnsweredStarting {
 		logger.Printf("HA: the leader %q answered that it is still STARTING — it is alive; this round does not "+
 			"count toward the leader-unreachable threshold (for at most %s of such answers)",
 			sanitizeLog(s.leaderAddr), haStartingGrace)
@@ -1073,18 +1091,8 @@ func (s *standbyLoopState) startingGraceOver(answer haLeaderAnswer) bool {
 	// not be proof of a live, authoritative leader for ever: a legacy standby
 	// would then never fail over. Lease-mode standbys never reach here (every
 	// failed round counts; Acquire decides).
-	//
-	// A PROVING answer (ADR-0064 part C) is a starting answer whose grace
-	// restarts once, at the first proving answer of the run: the leader heard
-	// this standby and is resuming because of it, so a boot that already used
-	// up the grace must not let that very poll promote the standby — but a
-	// resume that then keeps failing or hangs is bounded like any start-up.
-	if answer != haAnsweredStarting && answer != haAnsweredHolding && answer != haAnsweredProving {
+	if answer != haAnsweredStarting && answer != haAnsweredHolding {
 		return false
-	}
-	if answer == haAnsweredProving && !s.provingSeen {
-		s.provingSeen = true
-		s.startingSince = time.Time{}
 	}
 	if s.startingSince.IsZero() {
 		s.startingSince = haStartingNow()
@@ -1092,9 +1100,9 @@ func (s *standbyLoopState) startingGraceOver(answer haLeaderAnswer) bool {
 	return haStartingNow().Sub(s.startingSince) > haStartingGrace
 }
 
-// endStartingRun ends the current run of starting/holding/proving answers.
+// endStartingRun ends the current run of starting/holding answers.
 func (s *standbyLoopState) endStartingRun() {
-	s.startingSince, s.provingSeen = time.Time{}, false
+	s.startingSince = time.Time{}
 }
 
 // onSyncFailed is tick's tail for a round that did not apply: count it, and at
@@ -1174,6 +1182,12 @@ func (h *HAState) standbyLoop(ctx context.Context, stopCh chan struct{}, leaderA
 // (legacyAutoPromote); otherwise warn once and stay read-only until an
 // operator acts.
 func (s *standbyLoopState) onMaxFail() bool {
+	// ADR-0064 part C: a promise to a revalidating leader blocks promotion
+	// and the manual-failover page; one that has just ended restarts the
+	// failure count.
+	if s.h.promiseRestrains(s) {
+		return false
+	}
 	if s.h.leaseConfigured() {
 		return s.h.leaseAutoPromote()
 	}
@@ -1277,15 +1291,19 @@ func (h *HAState) syncFromLeader(ctx context.Context, client *DataPlaneClient, t
 	// it as the failback target (the topology otherwise never tells the leader).
 	// role/term (ADR-0064 part C): the poll is this node's own statement that it
 	// is a standby, which a restarting legacy leader needs before it resumes.
-	// auto_failover (additive): a standby that does not promote by itself
-	// lets a revalidating leader accept its poll at any time.
-	st := h.Status()
-	reqBytes, _ := json.Marshal(map[string]any{
-		"token": token, "standby_addr": h.advertiseAddr(), "role": "standby", "term": st.Term, "auto_failover": st.AutoFailover,
-	})
+	// promise / promise_refused (additive): this standby's answer to a
+	// revalidating leader's promise request (ADR-0064 part C).
+	poll := map[string]any{"token": token, "standby_addr": h.advertiseAddr(), "role": "standby", "term": h.Status().Term}
+	if grant, refused := h.promiseForPoll(); grant != nil {
+		poll["promise"] = grant
+	} else if refused != "" {
+		poll["promise_refused"] = refused
+	}
+	reqBytes, _ := json.Marshal(poll)
 	raw, err := client.call(ctx, methodHASync, json.RawMessage(reqBytes))
 	if err != nil {
 		logger.Printf("HA: HASync RPC error: %v", err)
+		h.considerPromiseRequest(err, token) // a revalidating leader asks for a promise
 		// A leader that says it is STARTING answered (ADR-0065); so did one
 		// that holds publication or rejects this node's token (ADR-0064): it
 		// is alive, which is the opposite of evidence that it is gone.
@@ -1312,6 +1330,8 @@ func (h *HAState) syncFromLeader(ctx context.Context, client *DataPlaneClient, t
 	ok := applyHABundle(&bundle, token)
 	if ok {
 		h.markSyncOK() // ADR-0005 S4: freshness-gate input
+		h.appliedTerm.Store(bundle.LeaderTerm)
+		h.endPromiseEpisode() // the leader is serving: any promise episode is over
 		// Seed the standby's epoch from the leader's term (ADR-0004 Slice 1c/1e,
 		// Codex P2): without this a standby starts at term 0, so its first
 		// promotion reports term 1 — identical to the original leader's term 1,
@@ -1464,9 +1484,22 @@ func applyReplicatedCA(certPEM []byte, caKeyEncrypted, token string) error {
 // start) runs at most once, so a manual/planned promote cannot race the sync
 // loop's auto-promote. On an onPromote failure the guard is reset so a later
 // attempt can retry.
-func (h *HAState) promote(reason string) {
+//
+// breakPromise (an operator's explicit, audited override; at most one value)
+// promotes although this standby promised a revalidating leader not to
+// (ADR-0064 part C). promote returns errPromisePending when a promise blocked
+// it; the other callers ignore the result, as before.
+func (h *HAState) promote(reason string, breakPromise ...bool) error {
 	if !h.promoted.CompareAndSwap(false, true) {
-		return // already promoted (or another trigger won the race)
+		return nil // already promoted (or another trigger won the race)
+	}
+	// ADR-0064 part C: right after the once-guard, under promiseMu — a grant
+	// and a promotion are mutually exclusive, whichever comes first, for
+	// every caller (automatic, manual, planned, lease).
+	if err := h.promiseBlocksPromotion(len(breakPromise) > 0 && breakPromise[0]); err != nil {
+		h.promoted.Store(false)
+		logger.Printf("HA: promote (%s) refused: %v", sanitizeLog(reason), err)
+		return err
 	}
 	h.mu.RLock()
 	pc := h.pc
@@ -1474,7 +1507,7 @@ func (h *HAState) promote(reason string) {
 	if !pc.set || pc.onPromote == nil {
 		h.promoted.Store(false)
 		logger.Printf("HA: promote (%s) requested but no promote context available — ignoring", reason)
-		return
+		return nil
 	}
 	// ADR-0005 S2: every path to leadership goes through the fence. Denied
 	// or transport-unknown ⇒ no promotion. A grant whose onPromote then
@@ -1483,7 +1516,7 @@ func (h *HAState) promote(reason string) {
 	if !h.acquireLeaseForLeadership(reason) {
 		h.promoted.Store(false)
 		logger.Printf("HA: promote (%s) blocked by the fencing lease — staying as standby", sanitizeLog(reason))
-		return
+		return nil
 	}
 
 	// The new epoch is committed into the snapshot BEFORE onPromote starts
@@ -1497,7 +1530,7 @@ func (h *HAState) promote(reason string) {
 	if err != nil {
 		h.promoted.Store(false) // allow a later retry (we are provably not leader here)
 		logger.Printf("HA: promote (%q): %q — staying as standby", sanitizeLog(reason), sanitizeLog(haInstallError("promote", err).Error()))
-		return
+		return nil
 	}
 
 	logger.Printf("HA: promoting to leader (%s)", reason)
@@ -1511,7 +1544,7 @@ func (h *HAState) promote(reason string) {
 	// exactly as the error branch already documents; haIssuanceAllowed is
 	// role-gated, so a standby holding an unrenewed grant issues nothing.
 	if !h.runOnPromote(pc) {
-		return
+		return nil
 	}
 
 	h.mu.Lock()
@@ -1528,7 +1561,7 @@ func (h *HAState) promote(reason string) {
 		undoPromoteActivation(pc, reason)
 		h.promoted.Store(false)
 		logger.Printf("HA: promote (%s): %v — staying as standby", sanitizeLog(reason), haInstallError("promote", err))
-		return
+		return nil
 	}
 	h.setTopologyLocked("leader", h.peerAddr, haTransitionPromote)
 	h.since, h.standbySynced = time.Now(), false // as persisted just below
@@ -1568,6 +1601,7 @@ func (h *HAState) promote(reason string) {
 	h.republishTopology()   // after the keepalive: renewal never waits on publication
 
 	logger.Printf("HA: now serving as leader (promoted from standby, term=%d)", newTerm)
+	return nil
 }
 
 // runOnPromote runs the promote context's onPromote, contained, and reports
@@ -1615,7 +1649,26 @@ func undoPromoteActivation(pc promoteContext, reason string) {
 // explicit promotion is a deliberate, coordinated action, not an unattended
 // reaction to leader silence, so it carries no split-brain surprise. Returns an
 // error if this node is not a promotable standby.
-func (h *HAState) PromoteManually() error {
+func (h *HAState) PromoteManually() error { return h.PromoteManuallyWith(false) }
+
+// promoteBreaksPromise reads the operator's explicit override of a standby's
+// promise: POST /api/cluster/ha/promote {"break_promise": true} (API-only,
+// ADR-0064 part C).
+func promoteBreaksPromise(r *http.Request) bool {
+	var body struct {
+		BreakPromise bool `json:"break_promise"`
+	}
+	if r.Body == nil || r.ContentLength == 0 {
+		return false
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body) //nolint:errcheck // an absent or malformed body means no override
+	return body.BreakPromise
+}
+
+// PromoteManuallyWith is PromoteManually; breakPromise overrides a valid
+// promise this standby gave a revalidating leader (otherwise it is refused
+// with errPromisePending and the remaining time).
+func (h *HAState) PromoteManuallyWith(breakPromise bool) error {
 	h.mu.RLock()
 	role := h.role
 	ctxSet := h.pc.set
@@ -1627,7 +1680,9 @@ func (h *HAState) PromoteManually() error {
 		return fmt.Errorf("cannot promote: no promote context (node was not started as a standby)")
 	}
 	h.logManualPromoteSyncOverride()
-	h.promote("manual promotion")
+	if err := h.promote("manual promotion", breakPromise); err != nil {
+		return err
+	}
 	if !h.IsLeader() {
 		return fmt.Errorf("promotion did not complete (see logs)")
 	}
@@ -2211,13 +2266,17 @@ func apiClusterHAPromote(w http.ResponseWriter, r *http.Request) {
 	// Read BEFORE promoting: once this node is leader the sync state it was
 	// promoted on is no longer reported.
 	syncWarning := globalHA.manualPromoteSyncWarning()
-	if err := globalHA.PromoteManually(); err != nil {
+	breakPromise := promoteBreaksPromise(r)
+	if err := globalHA.PromoteManuallyWith(breakPromise); err != nil {
 		// Inline-sanitize the engine error (CWE-117) before it reaches the log
 		// via the response path; the message names only role/context, no input.
 		http.Error(w, "promote failed: "+err.Error(), http.StatusConflict)
 		return
 	}
 	resp, detail := manualPromoteOutcome(globalHA.Status(), syncWarning)
+	if breakPromise {
+		detail = "PROMISE BROKEN (operator override of the standby's promise to its revalidating leader); " + detail
+	}
 	jsonOK(w, resp)
 
 	auditAdd(AuditEntry{

@@ -17,64 +17,6 @@ import (
 	"github.com/KidCarmi/Culvert/internal/alerts"
 )
 
-// openPollWindowAt opens this revalidation's poll window at the given moment
-// (as the first proving answer would have).
-func openPollWindowAt(at time.Time) {
-	legacyAuthority.mu.Lock()
-	legacyAuthority.firstProvingAt = at
-	legacyAuthority.mu.Unlock()
-}
-
-// ── the poll window ────────────────────────────────────────────────────────
-
-// A poll after the window is not evidence: it is answered with the plain
-// starting status (never "proving"), starts no resume, and the node stays
-// revalidating — it does not resume by itself on time-based evidence.
-func TestLegacyRestart_APollAfterTheWindowDoesNotResume(t *testing.T) {
-	newRevalFixture(t, revalStandby)
-	if resumeLeadershipAttempt() {
-		t.Fatal("setup: the node must be revalidating")
-	}
-	openPollWindowAt(time.Now().Add(-haPollWindow - time.Second))
-	var spawned int
-	haResumeAsync = func(resume func()) { spawned++; resume() }
-	_, err := standbyPoll(t, map[string]any{"token": revalToken, "role": "standby", "term": 5})
-	if globalHA.IsLeader() {
-		t.Fatal("a poll after the window resumed leadership: the standby could already be promoting")
-	}
-	if !isCPStartingStatus(err) || isCPLeaderProvingStatus(err) {
-		t.Fatalf("a late poll must get the plain starting answer (bounded by the standby's grace); got %v", err)
-	}
-	if spawned != 0 {
-		t.Errorf("a late poll started %d resume attempt(s)", spawned)
-	}
-	if resumeLeadershipAttempt() || globalHA.IsLeader() {
-		t.Fatal("the retry resumed on a late poll")
-	}
-	assertRevalidating(t)
-}
-
-// Control: a poll inside the window proves authority and resumes.
-func TestLegacyRestart_APollInsideTheWindowResumes(t *testing.T) {
-	newRevalFixture(t, revalStandby)
-	resumeLeadershipAttempt()
-	openPollWindowAt(time.Now().Add(-haPollWindow + 10*time.Second))
-	if _, err := standbyPoll(t, map[string]any{"token": revalToken, "role": "standby", "term": 5}); err != nil && !isCPStartingStatus(err) {
-		t.Fatalf("poll: %v", err)
-	}
-	if !globalHA.IsLeader() {
-		t.Fatal("a poll inside the window must establish authority")
-	}
-}
-
-// The window is well inside the standby's grace, with room for the commit.
-func TestLegacyRestart_ThePollWindowFitsInsideTheStandbysGrace(t *testing.T) {
-	if haPollCommitDeadline+haStandbyMaxFail*10*time.Second >= haStartingGrace {
-		t.Fatalf("a poll-based decision may take effect until %s after the first proving answer; the standby may "+
-			"promote from %s on: no margin", haPollCommitDeadline, haStartingGrace)
-	}
-}
-
 // ── R5-4: a fresh enable never replaces a held role ────────────────────────
 
 // The node joins its promoted peer; an HA enable that lands afterwards is

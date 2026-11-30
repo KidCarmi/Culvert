@@ -494,60 +494,7 @@ func TestHAWriteClasses_NodeLocalHandlersDoNotPublish(t *testing.T) {
 	}
 }
 
-// ── F3: the proving answer is bounded ───────────────────────────────────────
-
-// A leader whose resume keeps failing or hangs answers "proving" on every
-// poll. The first proving answer restarts the standby's grace — a long boot
-// does not promote it — but the grace still ends, and then the standby
-// promotes: a stuck leader cannot block failover for ever.
-func TestLegacyStandby_AStuckProvingLeaderIsStillBounded(t *testing.T) {
-	p := newEligPair(t)
-	advance := slClock(t)
-	p.leader.serve(p.good)
-	p.s.guardedSyncOnce()
-	p.s.client = &DataPlaneClient{callForTest: func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
-		return nil, cpProvingPollStatus()
-	}}
-	p.s.startingSince = haStartingNow().Add(-haStartingGrace * 3) // the boot outlasted the grace
-	for i := 0; i < haStandbyMaxFail*4; i++ {
-		if p.s.guardedTick() || p.h.IsLeader() {
-			t.Fatalf("round %d: promoted on the proving answer right after a long boot", i)
-		}
-		advance(5 * time.Second)
-	}
-	advance(haStartingGrace)
-	promoted := false
-	for i := 0; i < 2*haStandbyMaxFail && !promoted; i++ {
-		promoted = p.s.guardedTick()
-		advance(5 * time.Second)
-	}
-	if !promoted || !p.h.IsLeader() {
-		t.Fatalf("a leader stuck answering 'proving' past the grace still blocks failover (sync_fail_count %d)", p.h.Status().SyncFailCount)
-	}
-}
-
-// Once a resume a poll started has failed, the leader stops answering
-// "proving": the plain starting answer, bounded by the standby's grace.
-func TestLegacyRestart_AFailedProvingResumeStopsAnsweringProving(t *testing.T) {
-	newRevalFixture(t, revalStandby)
-	resumeLeadershipAttempt()
-	prev := haBootResumeAsLeader
-	haBootResumeAsLeader = func(*haConfig) bool { return false } // a read-only disk, say
-	t.Cleanup(func() { haBootResumeAsLeader = prev })
-	for i := 0; i < 3; i++ {
-		_, err := standbyPoll(t, map[string]any{"token": revalToken, "role": "standby", "term": 5})
-		if !isCPStartingStatus(err) {
-			t.Fatalf("poll %d: want the starting answer, got %v", i, err)
-		}
-		if isCPLeaderProvingStatus(err) {
-			t.Fatalf("poll %d: a leader whose resume FAILED still answers 'proving'", i)
-		}
-	}
-	haBootResumeAsLeader = prev
-	if _, err := standbyPoll(t, map[string]any{"token": revalToken, "role": "standby", "term": 5}); err != nil || !globalHA.IsLeader() {
-		t.Fatalf("once the fault clears the next poll must resume and be served; err=%v leader=%v", err, globalHA.IsLeader())
-	}
-}
+// ── the resume a grant starts ──────────────────────────────────────────────
 
 // Polls during a hung resume coalesce onto one queued attempt: no goroutine
 // pile-up on resumeAttemptMu, and every poll is still answered at once.
@@ -563,11 +510,14 @@ func TestLegacyRestart_PollsCoalesceOntoAHungResume(t *testing.T) {
 		go func() { defer finished.Add(1); resume() }()
 	}
 	t.Cleanup(func() { haBootResumeAsLeader = prev })
-	for i := 0; i < 20; i++ {
+	_, answer := standbyPoll(t, revalPoll())
+	granted := revalPoll()
+	granted["promise"] = grantFor(t, revalToken, answer)
+	for i := 0; i < 20; i++ { // the standby keeps sending its grant while the resume hangs
 		start := time.Now()
-		_, err := standbyPoll(t, map[string]any{"token": revalToken, "role": "standby", "term": 5})
-		if time.Since(start) > 2*time.Second || !isCPLeaderProvingStatus(err) {
-			t.Fatalf("poll %d: want an immediate proving answer while the resume is in flight; got %v", i, err)
+		_, err := standbyPoll(t, granted)
+		if time.Since(start) > 2*time.Second || !isCPStartingStatus(err) {
+			t.Fatalf("poll %d: want an immediate starting answer while the resume is in flight; got %v", i, err)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -731,15 +681,16 @@ func TestAssertion_IsSpentOnceItsScopeIsSaved(t *testing.T) {
 	}
 }
 
-// A standby's poll that resumed the node before the assertion was applied is
-// reported as such: no new term, the standby kept, and the response and audit
-// say so.
+// A standby's promise that resumed the node before the assertion was applied
+// is reported as such: no new term, the standby kept, and the response and
+// audit say so.
 func TestAssertion_ReportsWhenAPollResumedTheNodeFirst(t *testing.T) {
 	newRevalFixture(t, revalStandby)
 	resumeLeadershipAttempt()
-	legacyAuthority.mu.Lock()
-	legacyAuthority.standbyPollAt = time.Now() // the poll arrived just before the click
-	legacyAuthority.mu.Unlock()
+	haResumeAsync = func(func()) {} // the grant arrives just before the click; the assertion's attempt reads it
+	if _, err := standbyGrantsPromise(t); !isCPStartingStatus(err) {
+		t.Fatalf("setup: %v", err)
+	}
 	code, resp := postHAPromote(t)
 	if code != http.StatusOK || !globalHA.IsLeader() {
 		t.Fatalf("setup: %d %v", code, resp)

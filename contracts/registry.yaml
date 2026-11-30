@@ -31,7 +31,7 @@ protected:
 
 amended:
   - id: CLU-004
-    reason: "ADR-0064 part C (owner decision of 2026-11-28), widening in the same direction, no registered test edited. In legacy mode a sync round counts as answered — and so not toward the leader-unreachable threshold — not only when a bundle came back and was not applied, but also when the leader rejects the HA token (PermissionDenied), answers the marked live-leader refusal CULVERT_LEADER_REFUSED (it could not record the standby sync durably; not bounded), reports CULVERT_PUBLISH_NOT_AUTHORIZED, or reports CULVERT_NODE_STARTING (also when it carries CULVERT_LEADER_PROVING, on which the grace restarts once per run); the last two for at most half the freshness window of one run, after which such rounds count again so neither a leader hung in start-up nor one that keeps refusing can block failover. Starting and holding answers never refresh the last-successful-sync time. The refusal alert has its own fire-once latch. The eligibility predicate itself is unchanged. Tests added in ha_legacy_authority_test.go, ha_legacy_refused_bundle_test.go and ha_restart_authority_fixes_test.go. Not owner-approved wording."
+    reason: "ADR-0064 part C (owner decision of 2026-11-28), widening in the same direction, no registered test edited. In legacy mode a sync round counts as answered — and so not toward the leader-unreachable threshold — not only when a bundle came back and was not applied, but also when the leader rejects the HA token (PermissionDenied), answers the marked live-leader refusal CULVERT_LEADER_REFUSED (it could not record the standby sync durably; not bounded), reports CULVERT_PUBLISH_NOT_AUTHORIZED, or reports CULVERT_NODE_STARTING; the last two for at most half the freshness window of one run, after which such rounds count again so neither a leader hung in start-up nor one that keeps refusing can block failover. Starting and holding answers never refresh the last-successful-sync time. The refusal alert has its own fire-once latch. The eligibility predicate itself is unchanged. Rule-2 standby promise (owner decision of round 7, ADR-0064 part C): while a legacy standby holds a valid promise given to its revalidating leader, it does not promote — automatic failover is blocked (promote() itself refuses, for every caller), a manual promote is refused with 409 promise_pending unless the operator passes the audited break_promise override — and the manual-failover page is suppressed; when the promise ends without a sync the failure streak restarts at 0 (the starting-grace clock is not reset). An auto-failover standby's promised time per episode is capped at the starting grace, so the worst case of a dead leader grows by at most one promise duration. The earlier CULVERT_LEADER_PROVING grace restart is removed. Tests added in ha_legacy_authority_test.go, ha_legacy_refused_bundle_test.go, ha_restart_authority_fixes_test.go and ha_promise_test.go (TestPromise_WhilePromisedTheStandbyNeitherPromotesNorPages, TestPromise_AnEndedPromiseRestartsTheFailureCount, TestPromise_AGrantAndAManualPromoteNeverBothWin, TestPromise_TheEpisodeCapAppliesOnlyWithAutomaticFailover). Not owner-approved wording."
   - id: POL-001
     reason: "Integrated 2026-11-29 on current main (store-level part of #2037; the door-level refusal of NEW ties is deferred because POL-006 requires it in the shared uniqueness check). Owner decision C (policy semantics): rules with EQUAL priority now evaluate in stored order (policy file, config-version snapshot, backup or CP snapshot order). Publication used sort.Slice, which is the identity on every sorted input and stable for n <= 12, so steady-state rulebases keep exactly the order they had; only an unsorted input with ties at n >= 13 (gap add, priority edit or move on a tied rulebase, or the first load of a hand-edited unsorted file) used to get an unchosen pdqsort permutation. Proven by a differential test against the old comparator. Existing rules are never renumbered; culvert_policy_priority_ties and the policy_priority_ties diagnostics row report ties. There is no upgrade-time order warning: pre-customer, there is no installed base to migrate (owner, 2026-11-23)."
   - id: AGT-900
@@ -1130,14 +1130,15 @@ contracts:
     area: cluster-sync
     status: enforced
     owner_approved: false
-    invariant: "Without a fencing lease, a control plane whose persisted HA role is leader resumes leadership after a restart only on evidence of exclusive authority: no standby ever synced from it, its standby polls it within a fixed window of the revalidation's first proving answer (well inside the standby's starting grace; the window's start is persisted before that answer and reused across restarts of this node within the same revalidation; an older standby build's window runs from the process start; later polls are not evidence, except from a standby that states it has automatic failover off, and the node never resumes by itself on time alone), or an operator asserts it while the peer does not answer as leader. A peer that answers as leader of any term makes it join that peer as standby automatically, also against an operator's assertion, which is then refused naming the peer. A peer that answers without a leader reply (any answer a standby classifies as a live leader, or a deadline or frame limit on an established connection) is not gone: an assertion is then refused. A successful assertion starts a new leadership scope (the standby records are cleared, the former standby address is kept only as a probe target that never counts as a synced standby, and the term moves to one the standby cannot have promoted to), is consumed by the attempt that reads it, and is saved only if no HA transition overtook the attempt, so later restarts resume without an operator until a standby syncs again, and join the former standby if it is found leading. Every step that commits a leadership decision (persisting a scope or config, exposing the leader role, adopting a peer and its token, entering standby) re-checks it atomically with its effect under the attempt's starting role-transition generation: an HA transition or role claim since the attempt began refuses it, and a decision past its deadline is not applied (the node stays revalidating), never applied late; so a resume never replaces the persisted config of an HA transition that overtook it and never exposes the role after a stall during which the standby promoted, also when this node restarted during the revalidation. A peer that rejects this cluster's HA token is not gone, for a restart as for an assertion; the exit offered is redeploying this node as a standby, and taking HA off only once that peer no longer serves the fleet. Legacy mode cannot guarantee a single leader; the fencing lease is the supported way to get exclusive leadership. That a standby has synced is recorded durably before the first bundle is answered, within the leadership (HA token and term) it was recorded under, and no later writer of the HA config clears it there; a leader that cannot record it answers a marked refusal that a standby counts as an answer, not as an unreachable leader. Peer unreachability is never evidence. Until authority is established the node holds no HA role: leader-gated RPCs, CA issuance and admin changes to distributed configuration (per route: ConfigSnapshot or HA-bundle state) are refused with the reason, /healthz is 503, and the proxy, admin reads, diagnostics and node-local settings keep working. The answer to the poll that proves authority is bounded: a standby restarts its starting grace once on it, and the leader stops sending it once a resume it started has failed or the poll window has closed. The distributed-configuration hold of a persisted legacy leader is armed at boot, before the Control Plane listener binds. With a fencing lease, a node that holds the leader role without the lease distributes no configuration at all: GetConfig, GetConfigDelta and HASync answer Unavailable CULVERT_PUBLISH_NOT_AUTHORIZED, and it publishes nothing."
+    invariant: "Without a fencing lease, a control plane whose persisted HA role is leader resumes leadership after a restart only on evidence of exclusive authority: no standby ever synced from it, its recorded standby grants a promise not to promote (persisted by the standby before it is sent, authenticated with the HA token in both directions, scoped to the term of the last bundle it applied) and the resume commits before the bound the leader measures on its own monotonic clock from issuing the request (S + D − M; no timestamp crosses the wire; a poll alone is never evidence and the node never resumes by itself on time alone), or an operator asserts it while the peer does not answer as leader. A peer that answers as leader of any term makes it join that peer as standby automatically, also against an operator's assertion, which is then refused naming the peer. A peer that answers without a leader reply (any answer a standby classifies as a live leader, or a deadline or frame limit on an established connection) is not gone: an assertion is then refused. A successful assertion starts a new leadership scope (the standby records are cleared, the former standby address is kept only as a probe target that never counts as a synced standby, and the term moves to one the standby cannot have promoted to), is consumed by the attempt that reads it, and is saved only if no HA transition overtook the attempt, so later restarts resume without an operator until a standby syncs again, and join the former standby if it is found leading. Every step that commits a leadership decision (persisting a scope or config, exposing the leader role, adopting a peer and its token, entering standby) re-checks it atomically with its effect under the attempt's starting role-transition generation: an HA transition or role claim since the attempt began refuses it, and a decision past its deadline is not applied (the node stays revalidating), never applied late; so a resume never replaces the persisted config of an HA transition that overtook it and never exposes the role after a stall during which the standby promoted, also when this node restarted during the revalidation. A peer that rejects this cluster's HA token is not gone, for a restart as for an assertion; the exit offered is redeploying this node as a standby, and taking HA off only once that peer no longer serves the fleet. Legacy mode cannot guarantee a single leader; the fencing lease is the supported way to get exclusive leadership. That a standby has synced is recorded durably before the first bundle is answered, within the leadership (HA token and term) it was recorded under, and no later writer of the HA config clears it there; a leader that cannot record it answers a marked refusal that a standby counts as an answer, not as an unreachable leader. Peer unreachability is never evidence. Until authority is established the node holds no HA role: leader-gated RPCs, CA issuance and admin changes to distributed configuration (per route: ConfigSnapshot or HA-bundle state) are refused with the reason, /healthz is 503, and the proxy, admin reads, diagnostics and node-local settings keep working. The distributed-configuration hold of a persisted legacy leader is armed at boot, before the Control Plane listener binds. With a fencing lease, a node that holds the leader role without the lease distributes no configuration at all: GetConfig, GetConfigDelta and HASync answer Unavailable CULVERT_PUBLISH_NOT_AUTHORIZED, and it publishes nothing."
     authority: "Legacy restart revalidation (ha_legacy_authority.go) over the persisted-intent gate (ha_intent.go) and the admin write gate (ha_write_gate.go)."
     code:
       - "ha_legacy_authority.go"
       - "ha_write_gate.go"
       - "ha_write_classes.go"
       - "ha_leadership_commit.go"
-      - "ha_revalidation_window.go"
+      - "ha_promise.go"
+      - "ha_promise_standby.go"
       - "ha_authority.go"
     configs:
       - "ha-auto-failover"
@@ -1154,11 +1155,12 @@ contracts:
         - "holding a node-local admin setting during the revalidation, or any admin write on an HA standby"
         - "letting a revalidating leader's proving answer block a standby's failover beyond the starting grace"
         - "committing a leadership decision after an HA transition since its attempt began, or after its deadline"
-        - "resuming legacy leadership on a standby poll received after the poll window"
+        - "resuming legacy leadership on a standby poll that carries no valid promise from the recorded standby, or after the promise's bound"
+        - "a standby granting a promise it has not persisted, or granting while promoted, promoting or in lease mode"
+        - "a standby promoting (automatically, manually or on a planned handoff) while it holds a valid promise, except by the audited break_promise override"
         - "accepting a distributed-configuration admin change from a persisted legacy leader before its authority decision has resolved, including during a delayed first bind"
         - "replacing a held HA role with a fresh HA enable"
-        - "opening a fresh poll window on a restart inside the same revalidation"
-        - "counting a standby poll whose window start could not be persisted"
+        - "resuming on a grant issued to an earlier incarnation of this leader"
         - "paging a rejected-snapshot alert for a publish refused for want of leadership"
         - "serving a configuration snapshot or a replication bundle from a leader role that does not hold the fencing lease"
         - "refusing reads, authentication, diagnostics or the HA recovery endpoints while revalidating"
@@ -1182,14 +1184,13 @@ contracts:
       - {file: "ha_restart_authority_fixes_test.go", name: TestSyncRecord_ResumeDoesNotOverwriteIt}
       - {file: "ha_restart_authority_fixes_test.go", name: TestSyncRecord_StaleWriterKeepsItAndOtherScopesDoNotInheritIt}
       - {file: "ha_restart_authority_fixes_test.go", name: TestHAConfigWriters_AStaleWriteIsDroppedAfterARoleTransition}
-      - {file: "ha_restart_authority_fixes_test.go", name: TestReview_StaleStandbyPollIsNotEvidence}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestReview_AGrantPastItsBoundIsNotEvidence}
       - {file: "ha_restart_authority_fixes_test.go", name: TestReview2_IdPProfileMutationsObeyTheWriteHold}
       - {file: "ha_restart_authority_fixes_test.go", name: TestReview3_IdPReadsAreNotRefusedDuringAHold}
       - {file: "ha_restart_authority_round2_test.go", name: TestSighupReload_HoldGatesOnlyTheDistributedPart}
       - {file: "ha_restart_authority_round2_test.go", name: TestAssertion_ProbesThePeerAndNeverOverridesALeadingOne}
       - {file: "ha_restart_authority_round2_test.go", name: TestAssertion_StartsANewScopeSoLaterRestartsResumeByThemselves}
       - {file: "ha_restart_authority_round2_test.go", name: TestResume_ClaimedByATransitionNeverPersistsItsStaleConfig}
-      - {file: "ha_restart_authority_round2_test.go", name: TestLegacyStandby_TheProvingPollNeverPromotesHoweverLongTheBootWas}
       - {file: "ha_restart_authority_round2_test.go", name: TestPublishWithoutLeadership_DoesNotPageARejectedSnapshot}
       - {file: "ha_restart_authority_round2_test.go", name: TestStandby_AdminWritesAreNotHeld}
       - {file: "ha_restart_authority_round3_test.go", name: TestAssertionProbe_AStartingPeerIsNotGone}
@@ -1202,8 +1203,6 @@ contracts:
       - {file: "ha_restart_authority_round3_test.go", name: TestHAWriteClasses_EveryCandidateRouteIsClassified}
       - {file: "ha_restart_authority_round3_test.go", name: TestHAWriteClasses_TheTableMatchesConfigSnapshotAndTheHABundle}
       - {file: "ha_restart_authority_round3_test.go", name: TestHAWriteClasses_NodeLocalHandlersDoNotPublish}
-      - {file: "ha_restart_authority_round3_test.go", name: TestLegacyStandby_AStuckProvingLeaderIsStillBounded}
-      - {file: "ha_restart_authority_round3_test.go", name: TestLegacyRestart_AFailedProvingResumeStopsAnsweringProving}
       - {file: "ha_restart_authority_round3_test.go", name: TestLegacyRestart_PollsCoalesceOntoAHungResume}
       - {file: "ha_restart_authority_round3_test.go", name: TestAssertion_TheFormerPeerThatLeadsIsJoinedOnTheNextRestart}
       - {file: "ha_restart_authority_round3_test.go", name: TestAssertion_TheFormerPeerThatPollsAsStandbyIsRecorded}
@@ -1215,21 +1214,29 @@ contracts:
       - {file: "ha_restart_authority_round4_test.go", name: TestCommit_AStalledResumeSaveNeverExposesTheRoleAfterTheStandbyPromoted}
       - {file: "ha_restart_authority_round4_test.go", name: TestCommit_AResumeInsideTheBoundCompletes}
       - {file: "ha_restart_authority_round4_test.go", name: TestCommit_AStallAfterTheSaveIsCaughtAtExposure}
-      - {file: "ha_restart_authority_round5_test.go", name: TestLegacyRestart_APollAfterTheWindowDoesNotResume}
-      - {file: "ha_restart_authority_round5_test.go", name: TestLegacyRestart_APollInsideTheWindowResumes}
-      - {file: "ha_restart_authority_round5_test.go", name: TestLegacyRestart_ThePollWindowFitsInsideTheStandbysGrace}
       - {file: "ha_restart_authority_round5_test.go", name: TestCommit_AnEnableAfterAJoinIsRefused}
       - {file: "ha_restart_authority_round5_test.go", name: TestCommit_TheStandbySaveIsGenerationGuarded}
       - {file: "ha_restart_authority_round5_test.go", name: TestLeaseRecovery_AForeignHolderSeenWhileStoppingDoesNotPage}
       - {file: "ha_restart_authority_round5_test.go", name: TestLegacyBoot_TheWriteHoldIsArmedBeforeTheFirstBind}
       - {file: "ha_restart_authority_round5_test.go", name: TestLegacyRestart_AJoinDuringStopIsDecided}
-      - {file: "ha_restart_authority_round6_test.go", name: TestR6_LeaderRestartMidRevalidationKeepsTheOriginalWindow}
-      - {file: "ha_restart_authority_round6_test.go", name: TestR6_AnOlderStandbysWindowRunsFromTheProcessStart}
-      - {file: "ha_restart_authority_round6_test.go", name: TestR6_TheWindowRecordIsClearedWhenTheRevalidationResolves}
-      - {file: "ha_restart_authority_round6_test.go", name: TestR6_AWindowThatCannotBeRecordedFailsClosed}
-      - {file: "ha_restart_authority_round6_test.go", name: TestR6_AStandbyWithoutAutoFailoverIsAcceptedAfterTheWindow}
-      - {file: "ha_restart_authority_round6_test.go", name: TestR6_TheStandbysPollStatesItsAutoFailover}
-      - {file: "ha_restart_authority_round6_test.go", name: TestR6_AnAbandonedPollIsNotEvidence}
+      - {file: "ha_promise_test.go", name: TestPromise_TheStandbyPersistsBeforeItGrants}
+      - {file: "ha_promise_test.go", name: TestPromise_AnUnauthenticatedRequestIsRefused}
+      - {file: "ha_promise_test.go", name: TestPromise_AGrantAndAManualPromoteNeverBothWin}
+      - {file: "ha_promise_test.go", name: TestPromise_BreakPromisePromotesAndIsAudited}
+      - {file: "ha_promise_test.go", name: TestPromise_WhilePromisedTheStandbyNeitherPromotesNorPages}
+      - {file: "ha_promise_test.go", name: TestPromise_AnEndedPromiseRestartsTheFailureCount}
+      - {file: "ha_promise_test.go", name: TestPromise_ARestartedStandbyHonoursThePromiseOnDisk}
+      - {file: "ha_promise_test.go", name: TestPromise_TheEpisodeCapAppliesOnlyWithAutomaticFailover}
+      - {file: "ha_promise_test.go", name: TestPromise_ScopeIsTheLastAppliedTerm}
+      - {file: "ha_promise_test.go", name: TestPromise_ALeaseModeStandbyRefuses}
+      - {file: "ha_promise_test.go", name: TestPromise_AnAppliedSyncEndsTheEpisode}
+      - {file: "ha_promise_test.go", name: TestPromise_AnOlderLeaderGetsTheStandbysOldBehaviour}
+      - {file: "ha_promise_test.go", name: TestPromise_AGrantInAnAbandonedPollStillRestrains}
+      - {file: "ha_promise_test.go", name: TestPromise_TheLeaderAcceptsAGrantOnlyFromTheRecordedStandby}
+      - {file: "ha_promise_test.go", name: TestPromise_TheLeaderIgnoresAForgedOrStaleGrant}
+      - {file: "ha_promise_test.go", name: TestPromise_ANewIncarnationNeedsItsOwnGrant}
+      - {file: "ha_promise_test.go", name: TestPromise_ARefusalIsShownOnTheLeader}
+      - {file: "ha_promise_test.go", name: TestPromise_AGrantCancelsARunningProbe}
       - {file: "ha_restart_authority_round4_test.go", name: TestCommit_AFreshEnableDuringTheProbeIsNotUndoneByAJoin}
       - {file: "ha_restart_authority_round4_test.go", name: TestCommit_EveryCommitPointGoesThroughTheHelper}
       - {file: "ha_restart_authority_round4_test.go", name: TestAssertionProbe_APeerSlowerThanFifteenSecondsIsJoinedOnALargeConfig}
@@ -1239,7 +1246,7 @@ contracts:
       - {file: "ha_restart_authority_fixes_test.go", name: TestScenario_SimultaneousRestartOfTwoPersistedLeadersFailsClosed}
       - {file: "ha_restart_authority_fixes_test.go", name: TestStaleLeader_DeniedLeaseResumeDistributesNothing}
     validation: integration
-    compatibility: "A legacy HA leader that restarts while its standby is down or partitioned no longer leads until the standby polls it early in the revalidation (automatic), the standby promotes and the node joins it (automatic), or an operator promotes it; it never resumes by itself on time alone. Enabling HA on a node that already holds an HA role is refused with 409. An older standby build is recognised by its poll. In lease mode a leader role without the lease no longer serves configuration; a data plane that has never received one cannot get its first from such a node."
+    compatibility: "A legacy HA leader that restarts while its standby is down or partitioned no longer leads until the standby promises not to promote (automatic, on its next poll), the standby promotes and the node joins it (automatic), or an operator promotes it; a standby of an older build never promises, so upgrade the standby first; it never resumes by itself on time alone. Enabling HA on a node that already holds an HA role is refused with 409. An older standby build is recognised by its poll. In lease mode a leader role without the lease no longer serves configuration; a data plane that has never received one cannot get its first from such a node."
 
   - id: REC-001
     area: failure-recovery

@@ -232,22 +232,28 @@ A leader that restarts does not resume on its saved role, and it **never
 resumes by itself on time alone** (it fails closed). It resumes:
 
 - at once, when no standby ever synced from it;
-- when its standby polls it **early** — within 2 minutes of the first poll
-  it answers after the restart (the standby polls every ~5 s, so a standby
-  that is up does so many times). Later polls do not count: by then the
-  standby may be about to promote. A standby whose automatic failover is
-  **off** says so in its poll and is accepted at any time. The 2 minutes are
-  remembered across a restart of this node (in `ha_revalidation_start.json`
-  next to `ha_config.json`, removed once the node resumes or joins);
+- when its standby **promises** not to promote. The restarted node asks in
+  its answer to the standby's poll; the standby writes the promise to
+  `ha_promise.json` (next to its `ha_config.json`) and sends it on its next
+  poll, about 5 seconds later; the node then has 45 seconds, on its own
+  clock, to resume. Nothing needs doing: a standby that is up does this on
+  its own. An older standby build never promises — **upgrade the standby
+  first**;
 - never otherwise without you. If the peer answers as leader (whatever its
   term), the restarted node joins it as standby by itself — that is always
   safe.
 
-The poll that establishes authority is answered "starting" and the next one,
-about 5 seconds later, is served. If that resume keeps failing or hangs, the
-standby fails over after its starting grace (half the 10 minute freshness
-window, counted from the first such answer) like for any leader stuck in
-start-up, and the restarted node then joins it.
+While the standby holds a promise (60 seconds, renewed while the leader
+asks): it does not fail over and does not page; a manual promote on it
+answers 409 `promise_pending` with the remaining time; `GET /api/cluster/ha`
+on it shows `promise_remaining_s` (and `promise_refused` when it refused,
+with the reason). With automatic failover it promises for at most 5 minutes
+per episode, then fails over as usual (if its last sync is recent enough).
+If a leader is **stuck** while it keeps the standby promised, **stop that
+leader and wait one minute**: the standby is then free. `POST
+/api/cluster/ha/promote` with `{"break_promise": true}` on the standby
+overrides the promise (audited, API only) — use it only when the leader is
+known to be down: against a live leader it makes two leaders.
 
 The hold below starts at boot, before the Control Plane listener is up: if
 that listener's first bind fails, the admin API already refuses distributed
@@ -316,7 +322,7 @@ silent one.
 A decision is taken on evidence and applied a little later; it is applied
 only if it still holds. If an HA transition happened meanwhile (for example
 an **Enable HA**), the decision is dropped. If it would take effect too late
-(a resume on a poll more than 3 minutes after the first poll answered, or an
+(a resume more than 45 s after the node asked for the promise, or an
 assertion more than 60 s after its probe — a stalled disk, for example), it
 is not applied and the node stays revalidating: the next check joins the
 standby if it promoted, and a dropped assertion has to be repeated. **Enable

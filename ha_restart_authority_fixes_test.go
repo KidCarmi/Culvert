@@ -41,27 +41,31 @@ func TestScenario_SimultaneousRestartOfTwoPersistedLeadersFailsClosed(t *testing
 	}
 }
 
-// LOW — a standby's poll is evidence only while it is fresh.
-func TestReview_StaleStandbyPollIsNotEvidence(t *testing.T) {
+// A grant is evidence only until its bound (S + D − M on the leader's own
+// clock): an attempt after the bound does not resume on it, and the evidence
+// is spent once a resume ends.
+func TestReview_AGrantPastItsBoundIsNotEvidence(t *testing.T) {
 	newRevalFixture(t, revalStandby)
-	legacyAuthority.mu.Lock()
-	legacyAuthority.standbyPollAt = time.Now().Add(-haStandbyPollFreshness - time.Second)
-	legacyAuthority.mu.Unlock()
+	resumeLeadershipAttempt()
+	haResumeAsync = func(func()) {} // the grant is recorded; the test runs the attempts
+	advance := decisionClock(t)
+	if _, err := standbyGrantsPromise(t); !isCPStartingStatus(err) {
+		t.Fatalf("setup: %v", err)
+	}
+	advance(haPromiseDuration - haPromiseMargin)
+	if _, ok := takeValidGrant(); ok {
+		t.Fatal("a grant past its bound is still offered as evidence")
+	}
 	if resumeLeadershipAttempt() || globalHA.IsLeader() {
-		t.Fatal("a poll from before the freshness window established authority")
+		t.Fatal("a grant past its bound established authority")
 	}
-	// A fresh one does, and the evidence is spent once the resume ends.
-	legacyAuthority.mu.Lock()
-	legacyAuthority.standbyPollAt = time.Now()
-	legacyAuthority.mu.Unlock()
-	if !resumeLeadershipAttempt() || !globalHA.IsLeader() {
-		t.Fatal("control: a fresh poll must establish authority")
+	// Control: a fresh grant does, and the evidence is spent after the resume.
+	haResumeAsync = func(resume func()) { resume() }
+	if _, err := standbyGrantsPromise(t); err != nil || !globalHA.IsLeader() {
+		t.Fatalf("control: a fresh grant must establish authority; err=%v", err)
 	}
-	legacyAuthority.mu.Lock()
-	spent := legacyAuthority.standbyPollAt.IsZero()
-	legacyAuthority.mu.Unlock()
-	if !spent {
-		t.Error("the evidence must be reset when the resume attempt ends")
+	if _, ok := takeValidGrant(); ok {
+		t.Error("the evidence must be reset when the resume ends")
 	}
 }
 

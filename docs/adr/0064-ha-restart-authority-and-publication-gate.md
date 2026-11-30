@@ -49,9 +49,10 @@ standby had promoted while the node was down, both led.
 restarting legacy leader **never resumes leadership by itself on time-based evidence**. An earlier round
 let it re-decide on its own after a stalled step and accepted a standby's poll at any time; review then
 found windows in which such a decision could take effect after the standby had promoted. Those
-self-healing parts are removed. The node stays revalidating — answering polls "starting"/"proving",
-holding distributed-configuration writes, distributing nothing — until one of the rules below resolves
-it.
+self-healing parts are removed, and the leader-side poll window that replaced them (rounds 5–6) is
+replaced in turn by an explicit agreement with the standby (rule 2). The node stays revalidating —
+answering polls "starting" with a promise request, holding distributed-configuration writes,
+distributing nothing — until one of the rules below resolves it.
 
 **What can prove exclusive authority without a lease.** A standby that has not promoted runs no Control
 Plane listener, so the restarted leader cannot ask it anything; an unanswered dial is equally a healthy
@@ -61,43 +62,11 @@ standby, a dead peer or a partition and proves nothing. The evidence that exists
 1. **No standby has ever synced from this leadership** — the durable `standby_synced` record is absent
    and no standby address is recorded. No other node holds this cluster's state or CA, and CLU-004
    forbids automatic promotion of a node that never synced. → authority established.
-2. **The peer polls us — early in the revalidation only.** *(To be replaced by the standby promise —
-   see "Rule 2 redesign" below; this item describes the current code.)* A standby only calls `HASync` while it is a
-   standby; a node that promoted stops. An authenticated `HASync` from the peer, at most
-   `haStandbyPollFreshness` (30 s) old, is the peer's own statement that it is a standby — but it
-   counts only inside **`haPollWindow` = 2 min** of this revalidation's first "proving" answer, and a
-   decision resting on it must take effect within **`haPollCommitDeadline` = 3 min** of that answer.
-   Later polls are not evidence, are answered with the plain starting status and start nothing; only
-   rules 3 and 4 can then resolve the state. The request carries `role` and `term` (additive; a poll
-   from an older build that states no role counts, a probe that states `revalidating` does not). →
-   authority established.
-   - *Why 2 min.* The standby restarts its starting grace (`haStartingGrace`, 5 min) once, at the first
-     proving answer it receives, which is not before this node sent it; it cannot promote before
-     `firstProving + 5 min` plus the three failed rounds it then counts (~15 s). A decision on a poll
-     takes effect at the latest at `firstProving + window + freshness (30 s) + 30 s` for the resume's own
-     steps = 3 min, leaving 2 min of margin. The window is still 24 sync intervals long, so a healthy
-     standby that is up polls many times inside it. The window opens on the first poll, so a standby
-     that was down from the start opens it when it returns. It matters only for a standby that polled
-     and then left (or whose polls were answered while this node could not resume): its later polls are
-     not evidence; if it has auto-failover it promotes after its grace and this node joins it (rule 3).
-   - *A standby without automatic failover is accepted at any time.* Its poll states `auto_failover`
-     (additive; a poll without it, from an older build, counts as auto-failover on — fail closed). A
-     standby that states `false` cannot promote by itself, so its poll needs no window and its decision
-     no deadline; a leader fault longer than the window then does not need an operator. Only an
-     operator could promote it meanwhile, which is the operator's act.
-   - *The window survives a restart of this node.* The standby restarts its grace once per unbroken
-     run of starting answers, and rounds this node does not answer while it restarts do not end that
-     run. So a second incarnation must not open a fresh window: the start is persisted
-     (`ha_revalidation_start.json`, next to `ha_config.json`, scoped to the HA token's fingerprint and
-     the term) **before** the first proving answer is sent, reused by a later incarnation of the same
-     revalidation, and removed when the revalidation resolves (a resume, a join, a persisted role that
-     is not leader). If it cannot be written the poll counts for nothing and is answered "starting"
-     (fail closed). Wall-clock steps across a restart are a stated residual.
-   - *An older-build standby* (its poll states no role) does not know the proving marker and never
-     restarts its grace: it runs from the first "starting" answer this node's early listener gave it.
-     Its window is measured from the earlier of this process's start and the start of the process
-     that opened the window — no later than that first answer. A previous incarnation that answered
-     only "starting" and never opened a window is not remembered (residual).
+2. **The recorded standby promises not to promote.** Specified in full in "Rule 2: the standby promise"
+   below. The revalidating leader answers the standby's poll with a promise request; the standby
+   persists a promise not to promote for D and sends the grant on its next poll; the leader resumes only
+   while `now < S + D − M` on its own monotonic clock, S being when it issued the request. A poll alone is
+   never evidence. → authority established.
 3. **The peer leads.** The restarted node probes the configured peer with `HASync`, stating the role
    `leader-revalidating`. A leader of this build answers that probe with its term alone — no state
    bundle, and the prober is not recorded as a standby; an older build answers with its whole bundle,
@@ -162,22 +131,12 @@ standby, a dead peer or a partition and proves nothing. The evidence that exists
    `authority: revalidating` with a reason and an action. The attempt is retried with the existing
    capped backoff and paged once per episode (`ha_resume_unfenced`).
 
-**The poll is answered at once; the resume runs in the background.** A poll inside the window is
-answered immediately and the resume is started asynchronously (`haResumeAsync`, serialized
-by `resumeAttemptMu`); the next poll is served. Polls that arrive while an attempt is already queued
-coalesce onto it, so a hung resume does not pile up one goroutine per poll. The answer is the
-`CULVERT_NODE_STARTING` status with an added marker, `CULVERT_LEADER_PROVING`, sent only while no attempt
-a poll started has ended without a decision; after such a failure the leader answers the plain starting
-status. **The proving answer is bounded.** A standby that knows the marker restarts its starting grace
-once, at the first proving answer of a run: the leader heard it and is resuming because of it, so a long
-boot that used the grace up must not let this very poll promote the standby — but a resume that then
-keeps failing (a read-only disk) or hangs is bounded like any start-up, because a leader that serves no
-data plane must not block failover for ever (the reason the grace exists). After the poll window every
-poll gets the plain starting answer, so a node stuck past the window never extends the standby's grace:
-the standby's single restart happened at the first proving answer, inside the window. A standby build
-that does not know the marker reads "starting", as before. After `haStartingGrace` (half the freshness window) the
-rounds count again, the standby may fail over, and the late leader finds its peer leading and joins it
-(rule 3).
+**The poll is answered at once; the resume runs in the background.** A poll carrying a valid grant is
+answered immediately and the resume is started asynchronously (`haResumeAsync`, serialized by
+`resumeAttemptMu`); the standby's next poll is served. Grants that arrive while an attempt is already
+queued coalesce onto it, so a hung resume does not pile up one goroutine per poll. Every answer during
+revalidation is the `CULVERT_NODE_STARTING` status (an older standby reads it as before) carrying the
+promise request.
 
 **The hold is armed at boot.** A readable persisted legacy leader arms the distributed-configuration
 write hold (`haIntentGateState.bootHold`) in `startControlPlaneWithHAResume`, **before** the Control
@@ -262,14 +221,13 @@ generation:
 - a state commit runs under `HAState.mu` and also requires no role held and no shutdown; a config commit
   runs under `haConfigWriteMu` (a transition that bumps the generation after the check persists its own
   config after this write);
-- a decision with a deadline is applied only before it: a poll-based decision before
-  `haPollCommitDeadline` after the first proving answer, an assertion within `haDecisionMaxAge` (60 s) of
-  the probe that found the peer silent. A join (a step down), "no standby ever synced" and lease-mode
+- a decision with a deadline is applied only before it: a promise-based decision before `S + D − M`, an
+  assertion within `haDecisionMaxAge` (60 s) of the probe that found the peer silent. A join (a step down), "no standby ever synced" and lease-mode
   decisions have none.
 
 A refused commit has no effect and **the node stays revalidating**: nothing re-decides on its own (the
 earlier "start over from fresh evidence" loop is removed). The retry loop keeps probing, so a peer that
-promoted is joined; a fresh poll counts only inside the window; an assertion refused for a passed
+promoted is joined; a fresh grant needs a fresh request; an assertion refused for a passed
 deadline is lost and must be repeated on a fresh probe. The re-check reads only the attempt and
 `HAState` fields, never `legacyAuthority.mu`, which stays a leaf (an earlier version took it under
 `HAState.mu` and could deadlock against the assertion endpoint).
@@ -286,8 +244,8 @@ The commit points, each routed through the helper (a source-wall test checks it)
 | `resumeAsLeader` → `resumeJoinForeignHolder` | adopting the config and entering standby against a foreign fence holder (lease mode) |
 
 `resumeLeadershipAttempt`, `decideLeadershipResume`, `legacyDecide`, `legacyAssertionVerdict`,
-`assertLegacyLeadership`, the poll path (`noteStandbyPollWhileRevalidating`, `recordWindowedPoll`,
-`startProvingResume`, `runProvingResume`) and the assertion endpoint decide but commit nothing directly;
+`assertLegacyLeadership`, the poll path (`noteStandbyPollWhileRevalidating`, `acceptPromiseGrantLocked`,
+`promiseRequestAnswerLocked`, `startPromiseResume`, `runPromiseResume`) and the assertion endpoint decide but commit nothing directly;
 the source wall forbids every effect (config writes, role changes, standby entry, `EnableAsLeader`) in
 them and requires every effect in a commit point to sit inside the helper's closure.
 
@@ -313,7 +271,8 @@ data-plane or standalone mode during the revalidation — a step down, but one t
 **What an operator does when the standby is gone.**
 
 1. Look at `GET /api/cluster/ha` (or the HA panel): `authority: revalidating`, with the reason.
-2. If the standby is coming back: start it. If it polls inside the window this node resumes; if it
+2. If the standby is coming back: start it. On its first polls it promises not to promote and this node
+   resumes; if it
    promoted (auto-failover), this node joins it by itself. Nothing else to do.
 3. If the standby is gone for good: **Assert leadership** (HA panel) or `POST /api/cluster/ha/promote`.
    This node asks the standby once more: it joins it if it leads, refuses (409) if it answers at all,
@@ -331,12 +290,11 @@ data-plane or standalone mode during the revalidation — a step down, but one t
 6. Use the fencing lease (ADR-0005) where this is not acceptable: it is the supported way to get
    exclusive leadership without an operator.
 
-### Rule 2 redesign: the standby promise (DESIGN — accepted for review, not yet implemented)
+### Rule 2: the standby promise
 
-**Status.** Owner decision of round 7. This section specifies the replacement for the leader-side poll
-window of rule 2 (above, and `ha_revalidation_window.go`). Until it is implemented, the text above
-describes the code; once implemented, rule 2 above is rewritten to point here and the window text is
-deleted.
+**Status.** Owner decision of round 7, revised after the design review, implemented in
+`ha_promise.go` (wire format, the leader's side) and `ha_promise_standby.go` (the standby's side). It
+replaced the leader-side poll window of rounds 5–6, which is deleted.
 
 **Why the window is replaced.** The window is the leader's estimate of a countdown that runs on the
 standby (its starting grace, its failure count, its lease mode, its auto-failover setting, its own
@@ -674,14 +632,16 @@ snapshots, no version jump on promotion, no release endpoint, and no change to w
 ## Compatibility
 
 A legacy HA leader that restarts while its standby is down or partitioned no longer leads until the
-standby polls it again (automatic) or an operator promotes it. The `role` and `term` fields of the
-`HASync` request and `standby_synced` and `former_standby_addr` in `ha_config.json` are additive. An
-older standby is recognised by its poll; an older standby that receives `CULVERT_LEADER_REFUSED` counts it
+standby promises not to promote (automatic, on its next poll), the standby promotes and the node joins it
+(automatic), or an operator promotes it. The `role`, `term`, `promise` and `promise_refused` fields of the
+`HASync` request, the promise request in the starting answer, `ha_promise.json` on the standby, and
+`standby_synced` and `former_standby_addr` in `ha_config.json` are additive. **Upgrade the standby
+first:** an older standby never grants a promise; an older standby that receives `CULVERT_LEADER_REFUSED` counts it
 as a failed round, as it did the unmarked refusal before. An older leader answers the revalidation probe
 with its full bundle, which the probe's scaled deadline allows for; a newer leader answers it with
 `{"leader_term": N, "revalidation_probe": true}`.
 
-**Standby promise (rule 2, once implemented): upgrade the standby first.** A new legacy leader resumes
+**Standby promise (rule 2): upgrade the standby first.** A new legacy leader resumes
 on rule 2 only on a promise, which an older standby never grants (it reads the request as a plain
 "starting" answer); the leader then joins the standby once it promotes (automatic failover) or waits
 for an operator. An older leader with a new standby behaves exactly as before (it sends no request and

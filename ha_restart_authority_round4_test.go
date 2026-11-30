@@ -34,12 +34,12 @@ func decisionClock(t *testing.T) (advance func(time.Duration)) {
 
 // ── Codex P1-A: a resume never takes effect late ───────────────────────────
 
-// A standby's poll (inside the window) proves authority and the resume
-// starts; its config save then stalls past the standby's grace, during which
-// the standby promotes. The decision's deadline has passed: the save is
-// refused, the role is never exposed, and the node stays revalidating — it
-// does not re-decide on its own. The next attempt (the retry loop) probes,
-// finds the peer leading and joins it.
+// A standby's promise proves authority and the resume starts; its config
+// save then stalls past the promise's bound, during which the promise expires
+// and the standby could promote. The decision's deadline has passed: the save
+// is refused, the role is never exposed, and the node stays revalidating —
+// it does not re-decide on its own. The next attempt probes, finds the peer
+// leading and joins it.
 func TestCommit_AStalledResumeSaveNeverExposesTheRoleAfterTheStandbyPromoted(t *testing.T) {
 	f := newRevalFixture(t, revalStandby)
 	advance := decisionClock(t)
@@ -48,13 +48,13 @@ func TestCommit_AStalledResumeSaveNeverExposesTheRoleAfterTheStandbyPromoted(t *
 	}
 	haBeforeResumeSaveHook = func() {
 		haBeforeResumeSaveHook = nil
-		advance(haStartingGrace + time.Minute) // the save stalls; the standby promotes
+		advance(haPromiseDuration + time.Minute) // the save stalls; the promise expires; the standby promotes
 		f.peerLeads, f.peerTerm = true, 6
 	}
 	t.Cleanup(func() { haBeforeResumeSaveHook = nil })
-	_, _ = standbyPoll(t, map[string]any{"token": revalToken, "role": "standby", "term": 5})
+	_, _ = standbyGrantsPromise(t)
 	if globalHA.IsLeader() {
-		t.Fatal("a resume whose save stalled past the grace exposed the leader role after the standby promoted: two leaders")
+		t.Fatal("a resume whose save stalled past the promise exposed the leader role after the standby could promote: two leaders")
 	}
 	assertRevalidating(t) // fail closed, no self-healing re-decide
 	resumeLeadershipAttempt()
@@ -73,27 +73,27 @@ func TestCommit_AStallAfterTheSaveIsCaughtAtExposure(t *testing.T) {
 	}
 	haAfterResumeSaveHook = func() {
 		haAfterResumeSaveHook = nil
-		advance(haStartingGrace + time.Minute)
+		advance(haPromiseDuration + time.Minute)
 		f.peerLeads, f.peerTerm = true, 6
 	}
 	t.Cleanup(func() { haAfterResumeSaveHook = nil })
-	_, _ = standbyPoll(t, map[string]any{"token": revalToken, "role": "standby", "term": 5})
+	_, _ = standbyGrantsPromise(t)
 	if globalHA.IsLeader() {
-		t.Fatal("the exposure applied a decision whose deadline passed while the save stalled")
+		t.Fatal("the exposure applied a decision whose bound passed while the save stalled")
 	}
 	assertRevalidating(t)
 }
 
-// Control: a resume whose save is merely slow (inside the deadline) completes.
+// Control: a resume whose save is merely slow (inside the bound) completes.
 func TestCommit_AResumeInsideTheBoundCompletes(t *testing.T) {
 	newRevalFixture(t, revalStandby)
 	advance := decisionClock(t)
 	resumeLeadershipAttempt()
-	haBeforeResumeSaveHook = func() { haBeforeResumeSaveHook = nil; advance(haPollCommitDeadline / 4) }
+	haBeforeResumeSaveHook = func() { haBeforeResumeSaveHook = nil; advance((haPromiseDuration - haPromiseMargin) / 4) }
 	t.Cleanup(func() { haBeforeResumeSaveHook = nil })
-	_, _ = standbyPoll(t, map[string]any{"token": revalToken, "role": "standby", "term": 5})
+	_, _ = standbyGrantsPromise(t)
 	if !globalHA.IsLeader() {
-		t.Fatal("a resume inside the decision deadline must complete")
+		t.Fatal("a resume inside the promise's bound must complete")
 	}
 }
 
@@ -216,8 +216,8 @@ func TestCommit_EveryCommitPointGoesThroughTheHelper(t *testing.T) {
 	}
 	for _, fn := range []string{
 		"resumeLeadershipAttempt", "decideLeadershipResume", "legacyDecide", "legacyAssertionVerdict",
-		"assertLegacyLeadership", "assertionOutcome", "noteStandbyPollWhileRevalidating", "recordWindowedPoll",
-		"startProvingResume", "runProvingResume", "apiAssertLegacyLeadership", "refuseLegacyAssertion",
+		"assertLegacyLeadership", "assertionOutcome", "noteStandbyPollWhileRevalidating", "acceptPromiseGrantLocked",
+		"promiseRequestAnswerLocked", "startPromiseResume", "runPromiseResume", "apiAssertLegacyLeadership", "refuseLegacyAssertion",
 	} {
 		haWallNoDirectCommit(t, fn, get(fn))
 	}
@@ -428,7 +428,7 @@ func TestAssertion_OutcomeReadNeverHoldsTheEvidenceMutexAcrossTheRoleRead(t *tes
 	go func() {
 		// All the test needs to know is that the mutex can be taken.
 		legacyAuthority.mu.Lock()
-		_ = legacyAuthority.standbyPollAt.IsZero()
+		_ = legacyAuthority.resumeQueued
 		legacyAuthority.mu.Unlock()
 		close(got)
 	}()

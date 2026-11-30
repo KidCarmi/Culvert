@@ -2,7 +2,7 @@ package main
 
 // ha_leadership_commit.go — ADR-0064 part C, the uniform commit rule.
 //
-// A leadership decision is taken on evidence (a standby's poll, a probe of
+// A leadership decision is taken on evidence (a standby's promise, a probe of
 // the peer, the persisted config, an operator's assertion, the fencing
 // lease) and then COMMITTED: a config is persisted, the leader role is
 // exposed, a peer's config and token are adopted and standby is entered.
@@ -17,7 +17,7 @@ package main
 //     this also proves that no role was claimed since the attempt began);
 //   - for a state commit, under HAState.mu: no role is held and neither stop
 //     nor shutdown has begun;
-//   - a decision that has a deadline (one resting on a standby's poll or on
+//   - a decision that has a deadline (one resting on a standby's promise or on
 //     an operator's assertion) is applied only before it.
 //
 // A refused commit has no effect, and the attempt ends undecided: the node
@@ -48,7 +48,7 @@ import (
 // haDecisionMaxAge bounds how long after its evidence an assertion's decision
 // may take effect: an operator asserted against a probe that found the peer
 // silent, and a resume that stalls past this is not applied on that old
-// probe. (A poll-based decision has its own deadline, haPollCommitDeadline.)
+// probe. (A promise-based decision has its own deadline, S + D − M.)
 const haDecisionMaxAge = 60 * time.Second
 
 // haDecisionNow is the clock decisions are timed on. Test seam.

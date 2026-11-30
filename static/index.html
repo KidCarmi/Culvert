@@ -19571,6 +19571,9 @@ async function promoteHA() {
     haShowPromoteWarning(r.warning);
     loadCluster();
   } catch(e) {
+    // A standby that promised its revalidating leader not to promote answers
+    // 409 promise_pending with the remaining time; the override is API-only
+    // (ADR-0064 part C: a one-click split brain must not be the easy path).
     toast('Promote failed: ' + e.message, 'error');
   } finally {
     btn.disabled = false; btn.textContent = 'Promote this Control Plane to Leader';
@@ -19615,6 +19618,7 @@ function haRenderAuthority(r) {
   if (r.authority === 'revalidating') {
     html = '<div style="flex:1;min-width:0"><strong>Leadership not established after restart.</strong> '
       + escHtml(String(r.authority_reason || '')) + '<br>' + escHtml(String(r.authority_action || ''))
+      + (r.promise_status ? '<br>Standby promise: ' + escHtml(String(r.promise_status)) : '')
       + '<div style="margin-top:10px"><button class="btn warn" id="ha-assert-btn" data-click="assertHALeadership">'
       + 'Assert leadership (the standby is permanently gone)</button></div></div>';
   }
