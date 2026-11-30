@@ -228,15 +228,27 @@ arbitrates, so the rules below narrow the windows in which two leaders can
 exist and make the node fail closed when it cannot tell, but do not close
 them. Configure the fencing lease when you need exclusive leadership.
 
-A leader that restarts does not resume on its saved role. It resumes when its
-standby polls it (within one ~5 s sync interval of the standby seeing it
-again), or at once when no standby ever synced from it. If the peer answers
-as leader (whatever its term), the restarted node joins it as standby by
-itself. The poll that establishes authority is answered "starting" and the
-next one, about 5 seconds later, is served. If that resume keeps failing or
-hangs, the standby fails over after its starting grace (half the 10 minute
-freshness window, counted from the first such answer) like for any leader
-stuck in start-up.
+A leader that restarts does not resume on its saved role, and it **never
+resumes by itself on time alone** (it fails closed). It resumes:
+
+- at once, when no standby ever synced from it;
+- when its standby polls it **early** — within 2 minutes of the first poll
+  it answers after the restart (the standby polls every ~5 s, so a standby
+  that is up does so many times). Later polls do not count: by then the
+  standby may be about to promote;
+- never otherwise without you. If the peer answers as leader (whatever its
+  term), the restarted node joins it as standby by itself — that is always
+  safe.
+
+The poll that establishes authority is answered "starting" and the next one,
+about 5 seconds later, is served. If that resume keeps failing or hangs, the
+standby fails over after its starting grace (half the 10 minute freshness
+window, counted from the first such answer) like for any leader stuck in
+start-up, and the restarted node then joins it.
+
+The hold below starts at boot, before the Control Plane listener is up: if
+that listener's first bind fails, the admin API already refuses distributed
+changes while the node waits for the bind.
 
 Until one of these happens `GET /api/cluster/ha` reports
 `authority: revalidating` with `authority_reason` and `authority_action`,
@@ -253,7 +265,9 @@ file, default action, rate limit, IP filter, rewrite rules), says so in the
 log, and still applies this node's own upstream proxy settings. The proxy
 keeps enforcing its last configuration.
 
-If the standby is permanently gone, assert leadership on the restarted node:
+**What to do when the standby is gone.** If it is coming back, start it:
+this node resumes on its early poll, or joins it if it promoted. If it is
+gone for good, assert leadership on the restarted node:
 the **Assert leadership** button in the HA panel's banner, or
 `POST /api/cluster/ha/promote`. What it does:
 
@@ -291,11 +305,12 @@ silent one.
 
 A decision is taken on evidence and applied a little later; it is applied
 only if it still holds. If an HA transition happened meanwhile (for example
-an **Enable HA**), the decision is dropped. If its evidence is more than 60 s
-old by the time it would take effect (a stalled disk, for example), it is
-discarded and taken again from a fresh probe: a resume that stalls while the
-standby promotes ends with this node joining the standby, not leading beside
-it.
+an **Enable HA**), the decision is dropped. If it would take effect too late
+(a resume on a poll more than 3 minutes after the first poll answered, or an
+assertion more than 60 s after its probe — a stalled disk, for example), it
+is not applied and the node stays revalidating: the next check joins the
+standby if it promoted, and a dropped assertion has to be repeated. **Enable
+HA** is refused (409) on a node that already holds an HA role.
 
 While a node is revalidating, do not use **Enable HA** on it: that creates a
 new HA token and orphans the standby. The panel hides that form in this state.

@@ -34,12 +34,12 @@ func decisionClock(t *testing.T) (advance func(time.Duration)) {
 
 // ── Codex P1-A: a resume never takes effect late ───────────────────────────
 
-// A standby's poll proves authority and the resume starts; its config save
-// then stalls past the standby's starting grace, during which the standby
-// promotes. When the save finally completes, the decision is older than
-// haDecisionMaxAge: it is discarded, the attempt starts over with a fresh
-// probe, finds the peer leading and joins it — the old leader role is never
-// exposed.
+// A standby's poll (inside the window) proves authority and the resume
+// starts; its config save then stalls past the standby's grace, during which
+// the standby promotes. The decision's deadline has passed: the save is
+// refused, the role is never exposed, and the node stays revalidating — it
+// does not re-decide on its own. The next attempt (the retry loop) probes,
+// finds the peer leading and joins it.
 func TestCommit_AStalledResumeSaveNeverExposesTheRoleAfterTheStandbyPromoted(t *testing.T) {
 	f := newRevalFixture(t, revalStandby)
 	advance := decisionClock(t)
@@ -48,35 +48,51 @@ func TestCommit_AStalledResumeSaveNeverExposesTheRoleAfterTheStandbyPromoted(t *
 	}
 	haBeforeResumeSaveHook = func() {
 		haBeforeResumeSaveHook = nil
-		// The save stalls; meanwhile the grace runs out and the standby
-		// promotes. The save then completes (the hook returns).
-		advance(haStartingGrace + time.Minute)
+		advance(haStartingGrace + time.Minute) // the save stalls; the standby promotes
 		f.peerLeads, f.peerTerm = true, 6
 	}
 	t.Cleanup(func() { haBeforeResumeSaveHook = nil })
-	before := f.probes.Load()
 	_, _ = standbyPoll(t, map[string]any{"token": revalToken, "role": "standby", "term": 5})
 	if globalHA.IsLeader() {
 		t.Fatal("a resume whose save stalled past the grace exposed the leader role after the standby promoted: two leaders")
 	}
-	if f.probes.Load() == before+1 {
-		t.Error("the stale decision was not re-taken from a fresh probe")
-	}
-	if st := globalHA.Status(); st.Role != "standby" || st.PeerAddr != revalStandby {
-		t.Fatalf("the fresh decision must join the peer that promoted; got role=%q peer=%q", st.Role, st.PeerAddr)
+	assertRevalidating(t) // fail closed, no self-healing re-decide
+	if resumeLeadershipAttempt(); globalHA.Status().Role != "standby" || globalHA.Status().PeerAddr != revalStandby {
+		t.Fatalf("the retry must join the peer that promoted; got %+v", globalHA.Status())
 	}
 }
 
-// Control: a resume whose save is merely slow (inside the bound) completes.
+// R5-3: the persist check PASSES and the stall comes after the save, before
+// the exposure: the exposure's own re-check refuses it.
+func TestCommit_AStallAfterTheSaveIsCaughtAtExposure(t *testing.T) {
+	f := newRevalFixture(t, revalStandby)
+	advance := decisionClock(t)
+	if resumeLeadershipAttempt() {
+		t.Fatal("setup: the node must be revalidating")
+	}
+	haAfterResumeSaveHook = func() {
+		haAfterResumeSaveHook = nil
+		advance(haStartingGrace + time.Minute)
+		f.peerLeads, f.peerTerm = true, 6
+	}
+	t.Cleanup(func() { haAfterResumeSaveHook = nil })
+	_, _ = standbyPoll(t, map[string]any{"token": revalToken, "role": "standby", "term": 5})
+	if globalHA.IsLeader() {
+		t.Fatal("the exposure applied a decision whose deadline passed while the save stalled")
+	}
+	assertRevalidating(t)
+}
+
+// Control: a resume whose save is merely slow (inside the deadline) completes.
 func TestCommit_AResumeInsideTheBoundCompletes(t *testing.T) {
 	newRevalFixture(t, revalStandby)
 	advance := decisionClock(t)
 	resumeLeadershipAttempt()
-	haBeforeResumeSaveHook = func() { haBeforeResumeSaveHook = nil; advance(haDecisionMaxAge / 2) }
+	haBeforeResumeSaveHook = func() { haBeforeResumeSaveHook = nil; advance(haPollCommitDeadline / 4) }
 	t.Cleanup(func() { haBeforeResumeSaveHook = nil })
 	_, _ = standbyPoll(t, map[string]any{"token": revalToken, "role": "standby", "term": 5})
 	if !globalHA.IsLeader() {
-		t.Fatal("a resume inside the decision bound must complete")
+		t.Fatal("a resume inside the decision deadline must complete")
 	}
 }
 
@@ -85,7 +101,7 @@ func TestCommit_AResumeInsideTheBoundCompletes(t *testing.T) {
 // An admin enables HA afresh while the peer is probed, and the probe then
 // returns "leads". The join must not restore the old token and enter standby
 // against the old peer: the attempt's generation moved, the commit is refused
-// and the restarted attempt finds the role claimed.
+// and the attempt finds the role claimed.
 func TestCommit_AFreshEnableDuringTheProbeIsNotUndoneByAJoin(t *testing.T) {
 	f := newRevalFixture(t, revalStandby)
 	resumeLeadershipAttempt()
@@ -116,9 +132,10 @@ func TestCommit_AFreshEnableDuringTheProbeIsNotUndoneByAJoin(t *testing.T) {
 	}
 }
 
-// Every commit point routes through the helper, and no decision path commits
-// on its own (a source wall: a new commit point must use the helper).
-func TestCommit_EveryCommitPointGoesThroughTheHelper(t *testing.T) {
+// haWallFuncs parses the package's non-test functions (methods included,
+// keyed by name).
+func haWallFuncs(t *testing.T) map[string]*ast.FuncDecl {
+	t.Helper()
 	fset := token.NewFileSet()
 	files, err := filepath.Glob(filepath.Join(pkgSourceDir(), "*.go"))
 	if err != nil {
@@ -139,47 +156,133 @@ func TestCommit_EveryCommitPointGoesThroughTheHelper(t *testing.T) {
 			}
 		}
 	}
-	calls := func(fn string) map[string]bool {
+	return funcs
+}
+
+func haCallName(c *ast.CallExpr) string {
+	switch f := c.Fun.(type) {
+	case *ast.Ident:
+		return f.Name
+	case *ast.SelectorExpr:
+		return f.Sel.Name
+	}
+	return ""
+}
+
+// haHelperClosures returns the function literals passed to the commit helper
+// in fd: the only places a commit's effect may run.
+func haHelperClosures(fd *ast.FuncDecl) []*ast.FuncLit {
+	var lits []*ast.FuncLit
+	ast.Inspect(fd, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok {
+			if name := haCallName(c); name == "commitLeadershipDecision" || name == "commitLeadershipDecisionLocked" {
+				for _, arg := range c.Args {
+					if lit, ok := arg.(*ast.FuncLit); ok {
+						lits = append(lits, lit)
+					}
+				}
+			}
+		}
+		return true
+	})
+	return lits
+}
+
+// haEffects are the calls that commit a leadership decision's effect.
+var haEffects = map[string]bool{
+	"saveHAConfig": true, "saveConfigIfCurrent": true, "writeHAConfigLocked": true, "setTopologyLocked": true,
+	"exposeGrantLocked": true, "enterStandbyResync": true, "StartAsStandby": true, "StartAsStandbyWithUndo": true,
+	"startAsStandby": true, "EnableAsLeader": true, "ResumeAsLeader": true,
+}
+
+// Every commit point routes through the helper, its effects run only inside
+// the helper's closure, and no decision path commits on its own (a source
+// wall: a new commit point must use the helper).
+func TestCommit_EveryCommitPointGoesThroughTheHelper(t *testing.T) {
+	funcs := haWallFuncs(t)
+	get := func(fn string) *ast.FuncDecl {
 		fd := funcs[fn]
 		if fd == nil {
 			t.Fatalf("%s is gone: update this wall", fn)
 		}
-		out := map[string]bool{}
-		ast.Inspect(fd, func(n ast.Node) bool {
-			if c, ok := n.(*ast.CallExpr); ok {
-				switch f := c.Fun.(type) {
-				case *ast.Ident:
-					out[f.Name] = true
-				case *ast.SelectorExpr:
-					out[f.Sel.Name] = true
-				}
+		return fd
+	}
+	within := func(pos token.Pos, lits []*ast.FuncLit) bool {
+		for _, l := range lits {
+			if pos >= l.Pos() && pos < l.End() {
+				return true
 			}
-			return true
-		})
-		return out
+		}
+		return false
 	}
-	helper := func(c map[string]bool) bool {
-		return c["commitLeadershipDecision"] || c["commitLeadershipDecisionLocked"]
-	}
+	// Commit points: they call the helper; every effect sits inside its
+	// closure; a checked standby entry always carries a precheck.
 	for _, fn := range []string{
 		"joinPromotedPeer", "persistAssertedScope", "persistResumeBeforeExposure",
 		"commitResumeGrant", "resumeAsLeader", "resumeJoinForeignHolder",
 	} {
-		if !helper(calls(fn)) {
+		fd := get(fn)
+		lits := haHelperClosures(fd)
+		if len(lits) == 0 {
 			t.Errorf("commit point %s does not go through commitLeadershipDecision", fn)
 		}
+		ast.Inspect(fd, func(n ast.Node) bool {
+			c, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			name := haCallName(c)
+			if haEffects[name] && !within(c.Pos(), lits) {
+				t.Errorf("%s calls %s outside the commit helper's closure", fn, name)
+			}
+			if name == "startAsStandbyChecked" {
+				if id, ok := c.Args[len(c.Args)-1].(*ast.Ident); ok && id.Name == "nil" {
+					t.Errorf("%s enters standby with no precheck: a commit that bypasses the helper", fn)
+				}
+			}
+			return true
+		})
 	}
-	direct := []string{"saveHAConfig", "saveConfigIfCurrent", "setTopologyLocked", "enterStandbyResync", "StartAsStandby", "StartAsStandbyWithUndo"}
+	// Decision paths, the poll path and the API handlers commit nothing
+	// directly.
+	forbidden := map[string]bool{"startAsStandbyChecked": true}
+	for k := range haEffects {
+		forbidden[k] = true
+	}
 	for _, fn := range []string{
 		"resumeLeadershipAttempt", "decideLeadershipResume", "legacyDecide", "legacyAssertionVerdict",
-		"joinPromotedPeer", "assertLegacyLeadership", "persistAssertedScope", "persistResumeBeforeExposure", "resumeJoinForeignHolder",
+		"assertLegacyLeadership", "assertionOutcome", "noteStandbyPollWhileRevalidating", "recordWindowedPoll",
+		"startProvingResume", "runProvingResume", "apiAssertLegacyLeadership", "refuseLegacyAssertion",
 	} {
-		c := calls(fn)
-		for _, d := range direct {
-			if c[d] {
-				t.Errorf("%s calls %s directly: a commit that bypasses commitLeadershipDecision", fn, d)
+		ast.Inspect(get(fn), func(n ast.Node) bool {
+			if c, ok := n.(*ast.CallExpr); ok && forbidden[haCallName(c)] {
+				t.Errorf("%s calls %s directly: a commit that bypasses commitLeadershipDecision", fn, haCallName(c))
 			}
+			return true
+		})
+	}
+	// The standby transition persists under its own generation.
+	for fn, want := range map[string]string{"startAsStandby": "persistStandbyConfig", "persistStandbyConfig": "saveConfigIfCurrent"} {
+		saw := map[string]bool{}
+		ast.Inspect(get(fn), func(n ast.Node) bool {
+			if c, ok := n.(*ast.CallExpr); ok {
+				saw[haCallName(c)] = true
+			}
+			return true
+		})
+		if !saw[want] || saw["saveHAConfig"] {
+			t.Errorf("%s must persist through %s (generation-guarded), never saveHAConfig", fn, want)
 		}
+	}
+	// R5-1: the helper's re-check never takes legacyAuthority.mu, which
+	// therefore stays a leaf no HAState.mu section takes.
+	for _, fn := range []string{"commitLeadershipDecision", "commitLeadershipDecisionLocked", "checkLocked", "evidenceCurrent"} {
+		ast.Inspect(get(fn), func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && id.Name == "legacyAuthority" {
+				t.Errorf("%s reads legacyAuthority: it runs under HAState.mu, and legacyAuthority.mu must stay a leaf", fn)
+			}
+			return true
+		})
 	}
 }
 
@@ -302,12 +405,13 @@ func TestAssertion_OutcomeReadNeverHoldsTheEvidenceMutexAcrossTheRoleRead(t *tes
 	// in the inverted order it would be holding it.)
 	waitForBlockedOnHAStateMu(t)
 
-	// While the outcome read waits for HAState.mu, the commit path must still
-	// be able to take legacyAuthority.mu, as evidenceCurrent does.
+	// While the outcome read waits for HAState.mu, legacyAuthority.mu must
+	// still be free: it is a leaf, never held across a role read. (The commit
+	// path no longer takes it at all — TestCommit_EveryCommitPointGoesThroughTheHelper
+	// pins that — so this guards the other half of the order.)
 	got := make(chan struct{})
 	go func() {
-		// The commit path's evidence check (evidenceCurrent) takes this
-		// mutex; all the test needs to know is that it can be taken.
+		// All the test needs to know is that the mutex can be taken.
 		legacyAuthority.mu.Lock()
 		_ = legacyAuthority.standbyPollAt.IsZero()
 		legacyAuthority.mu.Unlock()

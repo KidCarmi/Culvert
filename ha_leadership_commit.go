@@ -15,14 +15,13 @@ package main
 //   - the role-transition generation is the one the attempt started from
 //     (every role change goes through setTopologyLocked, which bumps it, so
 //     this also proves that no role was claimed since the attempt began);
-//   - for a state commit, under HAState.mu: no role is held and shutdown has
-//     not begun;
-//   - for a legacy decision, its evidence is still current: not older than
-//     haDecisionMaxAge, and the poll it rests on (if any) not spent.
+//   - for a state commit, under HAState.mu: no role is held and neither stop
+//     nor shutdown has begun;
+//   - a decision that has a deadline (one resting on a standby's poll or on
+//     an operator's assertion) is applied only before it.
 //
-// A refused commit has no effect. A decision that is merely too OLD is
-// discarded and the attempt starts over from fresh evidence (a new probe);
-// it is never applied late.
+// A refused commit has no effect, and the attempt ends undecided: the node
+// stays revalidating (fail closed). Nothing re-decides on its own in a loop.
 //
 // Commit points (each calls commitLeadershipDecision):
 //   - joinPromotedPeer: adopt the peer and its token, enter standby
@@ -31,9 +30,14 @@ package main
 //   - resumeAsLeader: persist the resumed config (persistResumeBeforeExposure),
 //     commit a staged lease grant (commitResumeGrant), expose the leader role,
 //     and — lease mode — adopt the config and enter standby against a foreign
-//     fence holder.
-// resumeLeadershipAttempt and assertLegacyLeadership commit nothing directly:
-// they decide and call the above.
+//     fence holder (resumeJoinForeignHolder).
+// resumeLeadershipAttempt, decideLeadershipResume, legacyDecide and
+// assertLegacyLeadership commit nothing directly: they decide and call the
+// above.
+//
+// Lock order: the helper's re-check reads only the attempt itself and the
+// HAState fields — never legacyAuthority.mu — so legacyAuthority.mu stays a
+// leaf that no HAState.mu section takes.
 
 import (
 	"errors"
@@ -41,48 +45,36 @@ import (
 	"time"
 )
 
-// haDecisionMaxAge bounds how old a legacy decision's evidence may be when it
-// takes effect. It must be well inside haStartingGrace (5 min): while a
-// revalidating leader resumes, its standby is held off by "starting" /
-// "proving" answers for at most that grace and may then promote. A decision
-// applied later than the grace could expose a role beside a peer that
-// promoted in the meantime. 60 s is a fifth of the grace — room for the
-// in-process steps of a resume (a config save, a snapshot publish) on a
-// healthy disk, and far from the bound a stalled disk would cross. The probe
-// itself does not count against it: the evidence is timed from when the
-// probe answered (or the standby polled).
+// haDecisionMaxAge bounds how long after its evidence an assertion's decision
+// may take effect: an operator asserted against a probe that found the peer
+// silent, and a resume that stalls past this is not applied on that old
+// probe. (A poll-based decision has its own deadline, haPollCommitDeadline.)
 const haDecisionMaxAge = 60 * time.Second
 
 // haDecisionNow is the clock decisions are timed on. Test seam.
 var haDecisionNow = time.Now
 
-// haDecisionRestarts bounds how many times one resume attempt starts over
-// after a stale decision before it leaves the node gated for the retry loop.
-const haDecisionRestarts = 2
-
-// errLeadershipDecisionStale: the decision is older than haDecisionMaxAge or
-// the evidence it rests on is spent. Discarded; the attempt starts over.
-var errLeadershipDecisionStale = errors.New("the leadership decision is no longer current (its evidence is too old); " +
-	"discarded — the attempt starts over from fresh evidence")
+// errLeadershipDecisionStale: the decision's deadline has passed. It is not
+// applied; the node stays revalidating.
+var errLeadershipDecisionStale = errors.New("the leadership decision's deadline has passed (its evidence could be overtaken); " +
+	"not applied — the node stays revalidating")
 
 // errLeadershipClaimed: an HA transition (a role claim, a fresh enable, a
-// join) or shutdown happened since the attempt began. The commit is refused.
+// join) or stop/shutdown happened since the attempt began. The commit is
+// refused.
 var errLeadershipClaimed = errors.New("an HA transition claimed this node since the leadership attempt began; the decision is not applied")
 
 // haLeadershipAttempt is one resume attempt's claim on the decision it takes.
 type haLeadershipAttempt struct {
 	gen uint64 // transition generation when the attempt began
-	// legacy: the decision rests on legacy evidence and is bounded by
-	// haDecisionMaxAge. False for a lease-mode resume (the lease is the
-	// authority and has its own checks) and for an unconditional resume.
-	legacy    bool
-	decidedAt time.Time // when the evidence the decision rests on was observed
-	pollAt    time.Time // the standby poll it rests on, if any
+	// deadline, when non-zero, is the last moment the decision may take
+	// effect (haDecisionNow clock). Zero: none (a join, which is a step down;
+	// "no standby ever synced"; lease mode, where the lease decides).
+	deadline time.Time
 	// unconditional: ResumeAsLeader (guard == nil). Its state commits are
 	// not re-checked beyond shutdown (resumeClaimedLocked), as before; its
 	// config save still is, under the generation it started from.
 	unconditional bool
-	stale         atomic.Bool
 }
 
 // activeLeadershipAttempt is the attempt resumeLeadershipAttempt is running
@@ -94,28 +86,10 @@ func beginLeadershipAttempt() *haLeadershipAttempt {
 	return &haLeadershipAttempt{gen: globalHA.transitionGen.Load()}
 }
 
-// decided records the evidence a legacy decision rests on.
-func (a *haLeadershipAttempt) decided(at, pollAt time.Time) {
-	a.legacy, a.decidedAt, a.pollAt = true, at, pollAt
-}
-
-// evidenceCurrent reports whether a legacy decision may still take effect.
+// evidenceCurrent reports whether the decision may still take effect.
 func (a *haLeadershipAttempt) evidenceCurrent() error {
-	if !a.legacy {
-		return nil
-	}
-	if haDecisionNow().Sub(a.decidedAt) > haDecisionMaxAge {
-		a.stale.Store(true)
+	if !a.deadline.IsZero() && haDecisionNow().After(a.deadline) {
 		return errLeadershipDecisionStale
-	}
-	if !a.pollAt.IsZero() {
-		legacyAuthority.mu.Lock()
-		spent := legacyAuthority.standbyPollAt.IsZero()
-		legacyAuthority.mu.Unlock()
-		if spent {
-			a.stale.Store(true)
-			return errLeadershipDecisionStale
-		}
 	}
 	return nil
 }
@@ -125,7 +99,10 @@ func (a *haLeadershipAttempt) checkLocked(h *HAState) error {
 	if a.unconditional {
 		return nil
 	}
-	if h.shutdown || h.stopping || h.transitionGen.Load() != a.gen || h.role != "" {
+	if h.shutdown || h.stopping {
+		return errStandbyStopping // the node is going away: decided, nothing to retry
+	}
+	if h.transitionGen.Load() != a.gen || h.role != "" {
 		return errLeadershipClaimed
 	}
 	return a.evidenceCurrent()

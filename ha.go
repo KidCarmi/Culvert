@@ -425,6 +425,9 @@ func (h *HAState) VerifyToken(token string) bool {
 // the standby deploy command carries it. Returns the generated token for
 // inclusion in the standby deploy command.
 func (h *HAState) EnableAsLeader(peerAddr string, autoFailover bool) (string, error) {
+	if h.Status().Role != "" {
+		return "", errHARoleHeld // early, before any lease work; re-checked under h.mu below
+	}
 	// ADR-0005 S2: even HA genesis must hold the fence when a lease backend
 	// is configured — otherwise the first leader never acquires, never
 	// keepalives, and has no write authority. No-op in legacy mode.
@@ -441,6 +444,14 @@ func (h *HAState) EnableAsLeader(peerAddr string, autoFailover bool) (string, er
 		return "", haInstallError("enable", err)
 	}
 	h.mu.Lock()
+	if h.role != "" {
+		// A role was taken since the check above (a join, a resume): a fresh
+		// enable must never replace it — the role's own config and token
+		// stand (ADR-0064 part C).
+		h.clearLeaseGrantLocked(true)
+		h.mu.Unlock()
+		return "", errHARoleHeld
+	}
 	if page, err := h.exposeGrantLocked(haTransitionEnable, epoch); err != nil {
 		h.mu.Unlock()
 		page.dispatch() // off h.mu (haDeferredPage)
@@ -475,6 +486,9 @@ func (h *HAState) EnableAsLeader(peerAddr string, autoFailover bool) (string, er
 	logger.Printf("HA: enabled as leader (peer=%q, auto_failover=%v, term=%d)", logPeerAddr, autoFailover, term)
 	return token, nil
 }
+
+// errHARoleHeld: EnableAsLeader on a node that already holds an HA role.
+var errHARoleHeld = errors.New("HA is already enabled on this node (it holds an HA role); disable HA first to enable it afresh")
 
 // ResumeAsLeader restores leader state from a persisted haConfig on restart
 // WITHOUT bumping the term — it is the same leadership epoch continuing, not a
@@ -600,6 +614,9 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 	}
 	if !h.persistResumeBeforeExposure(a, cfg, took) {
 		return false
+	}
+	if hook := haAfterResumeSaveHook; hook != nil {
+		hook()
 	}
 	var refusalPage *haDeferredPage // dispatched after the unlock (haDeferredPage)
 	var leaseConfigured bool
@@ -757,7 +774,22 @@ func (h *HAState) StartAsStandbyWithUndo(ctx context.Context, leaderAddr, token 
 	_ = h.startAsStandby(ctx, leaderAddr, token, grpcAddr, certFile, keyFile, caFile, autoFailover, onPromote, undoPromote, nil)
 }
 
-// errStandbyStopping: a stop is in progress; standby is not entered.
+// haBeforeStandbySaveHook, when non-nil, runs just before startAsStandby
+// persists its config. Test seam only.
+var haBeforeStandbySaveHook func()
+
+// persistStandbyConfig saves the config a standby transition persists, under
+// that transition's generation (saveConfigIfCurrent).
+func (h *HAState) persistStandbyConfig(cfg *haConfig, gen uint64) {
+	if hook := haBeforeStandbySaveHook; hook != nil {
+		hook()
+	}
+	if err := h.saveConfigIfCurrent(cfg, gen); err != nil {
+		logger.Printf("HA: the standby config was not saved: %v", err)
+	}
+}
+
+// errStandbyStopping: a stop or shutdown is in progress; no role is entered.
 var errStandbyStopping = errors.New("HA stop in progress")
 
 // startAsStandby is StartAsStandbyWithUndo with an optional precheck run
@@ -806,17 +838,14 @@ func (h *HAState) startAsStandby(ctx context.Context, leaderAddr, token string,
 	// misuse — the latch is set under this same mutex before Wait starts, so
 	// passing the check guarantees this Add happens-before it.
 	h.wg.Add(1)
+	gen := h.transitionGen.Load() // after this transition's own bump
 	h.mu.Unlock()
 	h.republishTopology()
 
-	// Persist HA config so standby restarts know HA is enabled.
-	_ = saveHAConfig(&haConfig{
-		Enabled:      true,
-		Token:        token,
-		PeerAddr:     leaderAddr,
-		Role:         "standby",
-		AutoFailover: autoFailover,
-	})
+	// Persist HA config so standby restarts know HA is enabled — under the
+	// generation of THIS transition: one that overtook it (a stop, an enable)
+	// has persisted its own config, which this write must not replace.
+	h.persistStandbyConfig(&haConfig{Enabled: true, Token: token, PeerAddr: leaderAddr, Role: "standby", AutoFailover: autoFailover}, gen)
 
 	logger.Printf("HA: starting as standby (leader=%q, auto_failover=%v)", sanitizeLog(leaderAddr), autoFailover)
 
@@ -1770,6 +1799,10 @@ func (h *HAState) persistResumeBeforeExposure(a *haLeadershipAttempt, cfg *haCon
 	return false
 }
 
+// haAfterResumeSaveHook, when non-nil, runs between a resume's config save
+// and its exposure. Test seam only.
+var haAfterResumeSaveHook func()
+
 // haBeforeResumeSaveHook, when non-nil, runs just before a resume persists its
 // config. Test seam only.
 var haBeforeResumeSaveHook func()
@@ -2118,6 +2151,10 @@ func apiClusterHAEnable(w http.ResponseWriter, r *http.Request) {
 	// Enable as leader and generate token. With a fencing-lease backend
 	// configured this is Acquire-gated (ADR-0005 S2) and can fail.
 	token, err := globalHA.EnableAsLeader(req.LeaderAddr, req.AutoFailover)
+	if errors.Is(err, errHARoleHeld) {
+		http.Error(w, err.Error(), http.StatusConflict) // a role was taken since the check above
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return

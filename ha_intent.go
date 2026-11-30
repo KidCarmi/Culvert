@@ -41,6 +41,13 @@ type haIntentGateState struct {
 	// (ha_legacy_authority.go): the config was read; what is unknown is
 	// whether this node still leads.
 	legacy bool
+	// bootHold is armed at boot for a readable persisted LEGACY leader, before
+	// the Control Plane listener (and so the admin API, when the first bind
+	// fails) can take a request: until the authority decision resolves, the
+	// admin write gate holds distributed configuration (haWriteHold). It
+	// gates nothing else — the activation's initial publish of this node's
+	// own stores must still commit. clearIntentUnknown disarms it.
+	bootHold bool
 }
 
 // haIntentPageAfter is how many failed reads in one episode page: one
@@ -77,6 +84,21 @@ func (h *HAState) noteIntentUnreadable(err error) (page bool, episode uint64) {
 		return true, g.episode
 	}
 	return false, g.episode
+}
+
+// armBootRevalidationHold arms the boot write hold (haIntentGateState.bootHold).
+func (h *HAState) armBootRevalidationHold() {
+	h.mu.Lock()
+	h.intent.bootHold = true
+	h.mu.Unlock()
+}
+
+// bootRevalidationHeld reports whether the boot write hold is armed and no HA
+// role has been taken since.
+func (h *HAState) bootRevalidationHeld() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.intent.bootHold && h.role == ""
 }
 
 // clearIntentUnknown ends the episode: a read decided the intent. The episode

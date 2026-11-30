@@ -134,14 +134,21 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   resume without an operator, and keeps the former standby as an address to
   ask, so a wrong assertion heals by joining that peer once it answers as
   leader.
-  Every step that commits a leadership decision (exposing the leader role,
-  adopting a peer and entering standby, persisting a scope or config) now
-  re-checks it atomically with its effect: an HA transition since the
-  attempt began refuses it, and a decision whose evidence is more than 60 s
-  old is discarded and taken again from a fresh probe, so a resume that
-  stalls while the standby promotes joins the standby instead of leading
-  beside it, and a probe in flight across a fresh **Enable HA** no longer
-  turns the newly enabled leader back into a standby under the old token.
+  It fails closed: it never resumes by itself on time alone. A standby's poll
+  counts only within 2 minutes of the first poll answered after the restart
+  (well inside the standby's 5 minute grace); later, only the peer leading
+  (joined automatically) or an operator's assertion ends the revalidation.
+  The distributed-configuration hold is armed at boot, before the Control
+  Plane listener (and, after a failed first bind, the admin API) can take a
+  request. Every step that commits a leadership decision (exposing the
+  leader role, adopting a peer and entering standby, persisting a scope or
+  config) re-checks it atomically with its effect: an HA transition since the
+  attempt began refuses it, and a decision past its deadline is not applied
+  (the node stays revalidating), so a resume that stalls while the standby
+  promotes never leads beside it, and a probe in flight across a fresh
+  **Enable HA** no longer turns the newly enabled leader back into a standby.
+  **Enable HA** is refused (409) on a node that already holds an HA role, and
+  a standby's config save no longer overwrites a transition that overtook it.
   The probe's deadline is sized from this node's own published snapshot
   (15 s to 300 s). A peer that rejects this cluster's HA token is not gone
   for a restart either; the refusal names the exit (disable HA on this node,

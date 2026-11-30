@@ -289,18 +289,19 @@ func manualPromoteOutcome(status HAStatus, syncWarning string) (resp map[string]
 
 // enterStandbyResync re-enters standby mode against the S0-recorded
 // ex-standby after a demotion (self-fence or unfenced resume). Returns
-// false when the failback target or the resync material is missing — the
-// caller stays in the S2 passive stance. onPromote is a NO-OP: a demoted
+// errNoStandbyTarget when the failback target or the resync material is
+// missing — the caller stays in the S2 passive stance — and
+// errStandbyStopping when a stop is in progress. onPromote is a NO-OP: a demoted
 // leader's CP gRPC server never stopped, and S3's role-gated issuance
 // keeps writes fenced while it stands by.
-func (h *HAState) enterStandbyResync(reason string) bool {
+func (h *HAState) enterStandbyResync(reason string) error {
 	h.mu.RLock()
 	target := h.standbyAddr
 	token := h.token
 	rc := h.resync
 	autoFailover := h.autoFailover
 	h.mu.RUnlock()
-	return h.startAsStandbyChecked(target, token, autoFailover, rc, reason, nil) == nil
+	return h.startAsStandbyChecked(target, token, autoFailover, rc, reason, nil)
 }
 
 // errNoStandbyTarget: there is no recorded peer address, or no resync

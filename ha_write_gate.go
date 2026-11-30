@@ -27,6 +27,10 @@ func haWriteHold() (reason string, held bool) {
 		r, _ := globalHA.intentGate()
 		return r, true
 	}
+	if globalHA.bootRevalidationHeld() {
+		return "this node restarted as HA leader without a fencing lease and has not yet established that it still " +
+			"leads (its Control Plane listener is not bound, or the check is running)", true
+	}
 	if ok, why := haPublishAuthorized(); !ok {
 		return why, true
 	}
