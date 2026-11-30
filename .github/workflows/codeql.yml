@@ -98,7 +98,7 @@ jobs:
         # silent loss of SAST coverage rather than a finding. Dependabot
         # updates these three as separate ecosystems, so a bump can land on
         # one and not the others; codeql_action_pin_test.go pins them equal.
-        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v3
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v3
         with:
           languages: go
           # Use the extended security-and-quality query suite for maximum coverage.
