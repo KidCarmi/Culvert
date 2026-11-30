@@ -580,7 +580,12 @@ first so that every new reason is visible before any new verdict can produce it.
 - **PR 2c.** Real Docker: `repeat_rollback_exhaust` (now converges),
   `repeat_tag_ahead_exhaust` (expectation changes), `ng_noeffect_bounded`,
   mutant `ng_noeffect_uncapped`; `no_write_ahead` retargeted (its row
-  `repeat_tag_ahead_exhaust` no longer exhausts).
+  `repeat_tag_ahead_exhaust` no longer exhausts). The harness's journal
+  invariant J encodes the old cap (`reconcile_attempts ≤ 2`,
+  `agt900_realdocker_e2e_test.go:2393`); it is amended, not removed, to
+  effective attempts ≤ 2, credits in [0, attempts] and ≤ 3, begun ≤ 5, credits
+  monotonic (found by the prototype run: `ng_noeffect_bounded` failed only J's
+  old line).
 - Closure evidence: the row PASSes (no GAP) in all four cells; the mutant FAILs;
   a second start changes nothing (E).
 
@@ -636,7 +641,9 @@ For every production phase, on the exact merge SHA:
 6. `go run ./cmd/contractcheck impact -base origin/main`: AGT-900 amendment
    records with reasons; new reporting contract for Phase 1.
 7. Row-expectation diff reviewed explicitly: only the rows listed in each
-   phase may change.
+   phase may change. Harness invariants that encode a changed contract (J's
+   attempt cap in Phase 2) are amended to the new contract, never deleted,
+   and the amendment is reviewed like a contract change.
 
 ---
 
