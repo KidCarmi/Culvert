@@ -79,6 +79,7 @@ func ccpFields() []ccpField {
 		ccpFileBlock(),
 		ccpNodeGroups(),
 		ccpBandwidth(),
+		ccpCategoryGroups(),
 	}
 }
 
@@ -299,5 +300,19 @@ func ccpBandwidth() ccpField {
 		},
 		stale: func(*testing.T) { globalBandwidth.ReplaceAll(saved) },
 		count: func() int { return len(globalBandwidth.List()) },
+	}
+}
+
+// ccpCategoryGroups: the fixture (refGateSetup) holds exactly one group,
+// gate-group, which no rule references.
+func ccpCategoryGroups() ccpField {
+	var saved []CategoryGroup
+	return ccpField{wire: "category_groups", door: "DELETE /api/category-groups?name=", slice: true,
+		seed: func(*testing.T) { saved = globalCategoryGroups.List() },
+		clear: func(*testing.T) *httptest.ResponseRecorder {
+			return ppDo(apiCategoryGroups, "DELETE", "/api/category-groups?name=gate-group", nil)
+		},
+		stale: func(*testing.T) { globalCategoryGroups.ReplaceAll(saved) },
+		count: func() int { return len(globalCategoryGroups.List()) },
 	}
 }
