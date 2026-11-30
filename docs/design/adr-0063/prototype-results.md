@@ -166,7 +166,72 @@ Reading it:
 - **No regression** on the fresh resume, armed-rollback, realign and
   kill-in-reconcile rows: same decisions as `main`.
 
-RUN2_PLACEHOLDER
+### Run 2 (prototype r2): the five unreached rows and M3 again
+
+| Row | Role | Verdict | Observed |
+|---|---|---|---|
+| `repeat_tag_ahead_exhaust` | expectation changed (M3) | PASS | realign/tag_ahead_container_on_prior actions=[tag:prior] tag=prior run=prior retired=true |
+| `repeat_rollback_exhaust` | **claimed closure (B)**, on r2 | PASS | finish_rollback/rollback_interrupted actions=[up] tag=prior run=prior retired=true |
+| `ng_noeffect_bounded` | new: credits bounded | FAIL (harness J only) | recovery_required/reconcile_exhausted actions=[] tag=prior run=bad retired=false |
+| `rs_dockerd_down_retry_resumes` | regression (retry) | PASS | resume_gate/target_gate_interrupted actions=[] tag=good run=good retired=true |
+| `standalone_rb_up_done` | regression (gap 6) | PASS | resume_gate/target_gate_not_begun actions=[] tag=prior run=prior retired=true |
+| `standalone_rb_up_done_override` | must still refuse (D) | GAP | recovery_required/target_live_ungated actions=[] tag=prior run=prior retired=false |
+| `cl_srb_gate_resume_off` | must still refuse (D) | GAP | recovery_required/target_live_ungated actions=[] tag=prior run=prior retired=false |
+
+`ng_noeffect_bounded` failed **only** the harness's journal invariant J
+(`reconcile_attempts %d above the cap 2`, `agt900_realdocker_e2e_test.go:2393`),
+which encodes the old cap. Every behavioural check passed: the attempts after
+the five kills were 1, 2, 3, 4, 5 with Docker unchanged each time, and both
+final starts decided `reconcile_exhausted` with nothing changed. J was amended in
+the prototype harness to the new contract (effective ≤ 2; credits in
+[0, attempts], ≤ 3, monotonic; begun ≤ 5), not removed, and the M3 rows rerun:
+
+### Run 3 (prototype r2, amended J)
+
+| Row | Verdict | Observed |
+|---|---|---|
+| `repeat_tag_ahead_exhaust` | PASS | realign/tag_ahead_container_on_prior actions=[tag:prior] tag=prior run=prior retired=true |
+| `repeat_rollback_exhaust` | PASS | finish_rollback/rollback_interrupted actions=[up] tag=prior run=prior retired=true |
+| `ng_noeffect_bounded` | GAP | recovery_required/reconcile_exhausted actions=[] tag=prior run=bad retired=false |
+
+`ng_noeffect_bounded` is GAP by design: after the bound, a rollback that keeps
+dying before its `up` is reported, and the failed image keeps serving: the
+deterministic-failure residual of package §4, which Phase 1 makes visible.
+
+## Real Docker: negative control (prototype r2)
+
+```bash
+AGT900_MUTANTS="ng_chain_unchecked ng_stale_rolls_back ng_laundering ng_noeffect_uncapped" \
+sudo test/agt900-e2e/run.sh --negative-control --store containerd --mode root
+```
+
+| Mutant | Change | Rows | Result |
+|---|---|---|---|
+| `ng_chain_unchecked` | revalidation ignores the resume chain | `rs_refused_after_another_start`, `rs_ckpt_refused_after_override_start`, `ng_stale_after_off_start` | **caught**: 3 FAIL (each revalidated and retired a record an override-false or off start had seen) |
+| `ng_stale_rolls_back` | a failed revalidated gate arms and rolls back | `ng_stale_bad_target_reported` | **caught**: FAIL (`finish_rollback_retag`, `[tag:prior,up]` on stale authority) |
+| `ng_laundering` | a revalidation checkpoint with a fresh epoch is resumed with full authority | `ng_revalidate_killed_not_laundered` | **caught**: FAIL (`finish_rollback_retag`, `[tag:prior,up]`) |
+| `ng_noeffect_uncapped` | credits unbounded | `ng_noeffect_bounded` | **caught**: FAIL (the sixth start finished the rollback after five kills) |
+
+**6 rows, 6 FAIL, 0 ERROR; every mutant caught** (`run.sh` exit 0). Each new
+safety property is load-bearing on real Docker: removing it changes Docker.
+
+## Totals
+
+| Evidence | Result |
+|---|---|
+| Baseline (`main`) | 14/14 GAP rows reproduced, identical to #2176 |
+| Prototype, real Docker | 36 distinct rows across runs 1–3: 0 contract failures (the only FAIL is J's old line, amended); 3 GAP rows closed; 11 retained with unchanged reasons; 7 adversarial rows as designed |
+| Negative control, real Docker | 4/4 mutants caught, 6/6 rows FAIL, 0 ERROR |
+| Model check | 336,752,640 inputs, 0 violations; 5/5 mutants caught; bound exact |
+| Unit suites | all pass except the one property the new verdict amends by design |
+| Lifecycle conformance | all tagged tests pass on `main` and prototype |
+
+Not done here (requalification scope, package §11): the sudoers mode and the
+classic store; the full 96-row suite; the 18 existing mutants on the prototype;
+a row with `runtime_recovery` on (D3); repeated trials.
+
+Raw `results.tsv` rows and run logs were kept in the session scratchpad; the
+command lines above reproduce them from `prototype.diff` applied to `8bc65dd`.
 
 ## Lifecycle conformance
 

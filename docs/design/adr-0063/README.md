@@ -502,8 +502,16 @@ Full tables, commands and raw logs: [prototype-results.md](prototype-results.md)
 - **Existing unit suite** on the prototype: every test passes except
   `TestReconcileResume_ExhaustiveProperties`, which reports the new verdict as
   "unknown reason": the intended, explicit RV19 amendment.
-- **Real Docker**: see the results file for the closed rows, the retained
-  rows, the regression rows and the seven adversarial rows.
+- **Lifecycle conformance** (`-tags lifecycle_conformance`): all pass on both
+  trees; the model does not yet know the new mechanisms (PR 2a/3b scope).
+- **Real Docker** (root/containerd, Docker 29.9.3, Compose 5.7.1): baseline 14/14
+  GAP reproduced; on the prototype, 36 distinct rows with 0 contract failures:
+  the three claimed closures converge, the eleven retained refusals keep their
+  reasons, the seven adversarial rows behave as designed (a stale target that
+  fails its fresh gate is reported with Docker unchanged; no laundering after a
+  killed revalidation; credits end at exactly 5 attempts). The one FAIL was the
+  harness invariant J encoding the old cap; amended (not removed), it passes.
+- **Real-Docker negative control**: 4/4 new mutants caught (6/6 rows FAIL).
 
 ---
 
