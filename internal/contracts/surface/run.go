@@ -195,6 +195,10 @@ func (r *Report) Write(w io.Writer, enforcing bool) error {
 		mode = "enforcing"
 	}
 	fmt.Fprintf(&b, "Management Surface Contract (%s)\n", mode)
+	// ADR-0066 requirement 1: static declaration coverage is never a claim of
+	// management integrity. Until the behavioural harness proves real-product
+	// effects, every report says what "sound" covers.
+	b.WriteString("scope: declaration coverage only; this is NOT behavioural proof of management integrity\n")
 	fmt.Fprintf(&b, "declarations: %d (%s)\n", len(r.Declarations), r.kindCounts())
 	fmt.Fprintf(&b, "capabilities: %d (%s)\n", r.Capabilities, countList(r.ByClass))
 	fmt.Fprintf(&b, "debt entries: %d; unclassified baseline claims: %d\n", r.Debt, r.BaselineClaims)
@@ -205,7 +209,7 @@ func (r *Report) Write(w io.Writer, enforcing bool) error {
 		fmt.Fprintf(&b, "PROBLEM %s\n", p)
 	}
 	if r.Sound() {
-		b.WriteString("result: sound\n")
+		b.WriteString("result: sound (declaration coverage)\n")
 	} else {
 		fmt.Fprintf(&b, "result: %d problem(s)\n", len(r.Problems))
 	}

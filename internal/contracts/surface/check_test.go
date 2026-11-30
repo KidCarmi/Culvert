@@ -139,7 +139,8 @@ func TestReport_IsDeterministic(t *testing.T) {
 	if err := r.Write(&b, false); err != nil {
 		t.Fatal(err)
 	}
-	if a.String() != b.String() || !strings.Contains(a.String(), "report-only") || !strings.Contains(a.String(), "result: 2 problem(s)") {
+	if a.String() != b.String() || !strings.Contains(a.String(), "report-only") || !strings.Contains(a.String(), "result: 2 problem(s)") ||
+		!strings.Contains(a.String(), "NOT behavioural proof") {
 		t.Fatalf("report:\n%s", a.String())
 	}
 }
