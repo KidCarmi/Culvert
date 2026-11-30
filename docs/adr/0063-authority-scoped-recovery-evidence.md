@@ -1,8 +1,11 @@
 # ADR-0063: Authority-scoped recovery evidence for the maintenance agent
 
-- Status: **Proposed** (2026-11-30). Architecture only; no production change
-  may land before this ADR is accepted. Analysis, alternatives, coverage and
-  prototype evidence: [architecture package](../design/adr-0063/README.md).
+- Status: **Accepted** 2026-11-30 with the owner decisions and additional
+  requirements recorded in [Owner direction](#owner-direction-2026-11-30),
+  which amend the decision below where they differ. Each phase lands as its own
+  production PR, separate from its real-Docker qualification. Analysis,
+  alternatives, coverage and prototype evidence:
+  [architecture package](../design/adr-0063/README.md).
 - Numbering: 0064 is claimed by open PR #2171 and 0065 is on main; 0063 is free
   at `8bc65dd`.
 - Builds on: [ADR-0062](0062-maintenance-agent-durable-lifecycle-execution.md)
@@ -146,7 +149,83 @@ the prototype or the claims (F2 chain at the counter cap, F3 lost writes, F4
 stale open marker). All four are accepted and reflected above; the prototype
 carries the F2 and F4 fixes.
 
-## Owner decisions requested
+## Owner direction (2026-11-30)
+
+Decisions:
+
+- **D1 yes.** A record a start reported under an explicit `false` (or in
+  `off`) stays the operator's: the resume chain breaks there and revalidation
+  never adopts it. `rs_refused_after_another_start` and
+  `rs_ckpt_refused_after_override_start` stay refusals by product policy.
+- **D2 deferred.** No second failure domain for the gate-run cap without
+  demonstrated operational need; `rs_resumed_gate_killed_exhausts` stays a
+  refusal.
+- **D3 yes.** On every adoption that retires an upgrade record carrying AGT-010
+  provenance (fresh resume, revalidation, and adopt at `verified`), the
+  provenance is transferred to `installed.json`, crash-consistently and
+  without expanding recovery authority (below).
+- **D4** investigated and designed separately; durable failure evidence must
+  never resurrect expired mutation authority.
+- **D5 yes.** A supported operator recovery workflow (ack / retry / abort, RBAC,
+  audit, explicit authorization) is designed after Phase 1, as its own ADR.
+- **D6 yes.** `resume_interrupted_gate` stays the governing control for resume
+  and revalidation; an explicit `false` turns off both.
+
+Additional requirements, and what each changes in the design:
+
+1. **Visibility must not depend only on the main application.** The main
+   application runs in the very proxy container whose image may be the ungated
+   or failed one. Phase 1 therefore has an agent-side channel that works with
+   the main application down: a durable `state_dir/recovery_status.json`
+   written by every reconcile (atomic, bounded, ids and closed reasons only), a
+   periodic journald WARNING while any record is kept, and
+   `culvert-maint --recovery-status`, which reads that file with neither the
+   agent nor the main application running (exit 0 clear, 2 recovery required,
+   1 unknown). The main-application API, GUI and alert are added on top.
+2. **Identical observed Docker state is not proof that no side effect
+   occurred.** The no-effect credit is a *budget* decision, never a claim about
+   history, and never a reason to skip or replay a step (every step still
+   re-decides from fresh facts). Its proof obligation is scoped to what the
+   agent can observe: the attempt never returned to a live process (attempt
+   numbered open marker), Docker was readable after the settle window, and
+   *every container of the Compose project* (`compose ps -a`: id, service,
+   state) and the fixed tag are exactly at the attempt's recorded basis. That
+   proves "no lasting change to agent-managed Docker state", not "nothing
+   happened"; a transient effect fully undone (an operator moving the tag back)
+   can be credited, bounded by the credit cap. No `compose ps -a` (sudoers file
+   without the rule) means no credit.
+3. **Never retire before the replacement provenance is durably committed and
+   verified.** Retirement of a record that carries AGT-010 provenance is: (1)
+   write `installed.json` atomically (temp, fsync, rename, directory fsync)
+   naming exactly the record's (op id, X, X's validated ref and digest,
+   replaced = the record's prior id and ref); (2) read it back and require it to
+   be byte-for-byte that content; (3) audit; (4) remove the record. A failure at
+   (1) or (2) keeps the record (`provenance_transfer_failed`), so AGT-010 keeps
+   its source. A crash anywhere leaves either the record or the committed file
+   (or both, which name the same authority). Transfer happens only when the
+   record itself satisfies AGT-010's kept-record predicate; a record that was not
+   provenance creates none.
+4. **Explicitly tested:** failed persistence (unwritable journal, unwritable
+   `installed.json`, unwritable status file), interrupted provenance transfer
+   (a kill between each step above), downgrade compatibility (records and files
+   read by the `8bc65dd` agent), operator intervention between starts, and
+   delayed Docker effects (a kill inside the reconcile's own `compose up`, held
+   at the Docker API).
+5. **Full four-cell real-Docker qualification** of the combined implementation
+   (root/sudoers × containerd/classic), with every negative control and repeated
+   crash-boundary trials.
+6. **Operator-controlled refusals are supported product behaviour.** The
+   qualification reports them as `REFUSAL` rows with an explicit expectation,
+   not as engineering debt. The harness keeps the owner-strict check visible for
+   rows whose refusal is not operator-controlled.
+
+Implementation order (separate PRs): Phase 1 agent visibility; Phase 1
+main-application visibility; Phase 2 progress-aware budget; Phase 3a provenance
+transfer (D3, also fixes the existing `main` contraction for fresh resumes);
+Phase 3b resume chain and revalidation; one four-cell qualification PR for the
+combined implementation; D4 and D5 design documents.
+
+## Owner decisions requested (superseded by the direction above)
 
 D1 hand-off under explicit `false` stays operator-owned (recommended: yes);
 D2 second failure domain for the gate-run cap (recommended: not now);
