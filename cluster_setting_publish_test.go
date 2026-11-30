@@ -169,40 +169,6 @@ type cspDoor struct {
 	edit func() *httptest.ResponseRecorder
 	view func(ConfigSnapshot) string // the setting as data planes are served it
 	live func() string               // the setting as this control plane enforces it
-	// wireDeadClear names the ConfigSnapshot wire field of a door whose edit
-	// CLEARS that field (its last entry, or an empty scalar). The field is
-	// `omitempty`, so the cleared value is never sent and a data plane keeps
-	// its previous copy: a recorded CLU-010 exception (wire-dead clear,
-	// config_surfaces.go WireWipeCapable), not a passing door. The list only
-	// shrinks: a door listed here that starts converging fails until its entry
-	// is removed, so the exception cannot outlive its fix.
-	wireDeadClear string
-}
-
-// cspWantWireDead pins a recorded wire-dead clear: the wire field is still
-// `omitempty` and a data plane still keeps its previous value. Either changing
-// (the clear now reaches the fleet) fails until the door's wireDeadClear entry
-// is removed.
-func cspWantWireDead(t *testing.T, d cspDoor, applied, live string) {
-	t.Helper()
-	snapType := reflect.TypeFor[ConfigSnapshot]()
-	omits := false
-	found := false
-	for i := range snapType.NumField() {
-		name, opts, _ := strings.Cut(snapType.Field(i).Tag.Get("json"), ",")
-		if name == d.wireDeadClear {
-			found, omits = true, strings.Contains(","+opts+",", ",omitempty,")
-		}
-	}
-	if !found {
-		t.Errorf("%s: wireDeadClear names %q, which is not a ConfigSnapshot wire field", d.name, d.wireDeadClear)
-		return
-	}
-	if !omits || applied == live {
-		t.Errorf("%s: recorded as a wire-dead clear of %q, but the clear now reaches data planes "+
-			"(omitempty=%v, data plane holds %q, control plane %q); remove its wireDeadClear entry",
-			d.name, d.wireDeadClear, omits, applied, live)
-	}
 }
 
 func cspSorted(in []string) string {
@@ -234,11 +200,9 @@ func cspWantPublished(t *testing.T, d cspDoor) {
 		t.Errorf("%s: the admin API accepted the change and the control plane enforces %q, but data planes are served %q",
 			d.name, live, served)
 	}
-	applied := d.view(cspAppliedOver(t, dpBefore))
-	switch {
-	case d.wireDeadClear != "":
-		cspWantWireDead(t, d, applied, live)
-	case applied != live:
+	// No exceptions: every door's clear reaches data planes (W-RC2b removed the
+	// recorded wire-dead clears; CLU-010 forbids recording a new one).
+	if applied := d.view(cspAppliedOver(t, dpBefore)); applied != live {
 		t.Errorf("%s: the control plane enforces %q, but a data plane that applies the served snapshot holds %q "+
 			"(an omitted field keeps the data plane's previous value)", d.name, live, applied)
 	}
@@ -471,7 +435,7 @@ func cspDoors() []cspDoor {
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiOTLPConfig, "POST", "/api/otlp", map[string]any{"endpoint": "http://127.0.0.1:1/csp"})
 			}},
-		{name: "POST /api/otlp (disable)", view: cspViewOTLP, live: cspLiveOTLP, wireDeadClear: "otlp_endpoint",
+		{name: "POST /api/otlp (disable)", view: cspViewOTLP, live: cspLiveOTLP,
 			seed: func(t *testing.T) {
 				cspSeed(t, func() { globalOTLP.Configure("http://127.0.0.1:1/csp-off", nil) })
 			},
