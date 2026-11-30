@@ -2669,6 +2669,158 @@
         ],
         "type": "object"
       },
+      "MaintAgentPolicy": {
+        "additionalProperties": false,
+        "description": "The maintenance agent's recovery policy as its running process applies it (read-only). For each of the four recovery policy keys: `configured`, the value the agent's config.toml sets (absent when the key is not set); `effective`, the value the agent runs with; and `source`, `config` when config.toml sets it or `default` when it is the default of the agent build named by `agent_version`. Every key is startup-only: a config.toml edited since the agent last started is not reflected until it restarts, and `config_digest` identifies the file it loaded. A value this build does not know is reported as unknown. Host-trust settings (peers, socket, state directory, compose files, health endpoint, settle window) are never reported here.",
+        "properties": {
+          "agent_version": {
+            "type": "string"
+          },
+          "config_digest": {
+            "description": "sha256:<hex> of the config.toml the agent loaded at its last start, or unknown.",
+            "type": "string"
+          },
+          "reconcile_on_startup": {
+            "additionalProperties": false,
+            "description": "What the agent does at start with an operation its previous process left unfinished (converge, or off to report only).",
+            "properties": {
+              "configured": {
+                "enum": [
+                  "off",
+                  "converge",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "effective": {
+                "enum": [
+                  "off",
+                  "converge",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "source": {
+                "enum": [
+                  "default",
+                  "config",
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "effective",
+              "source"
+            ],
+            "type": "object"
+          },
+          "resume_interrupted_gate": {
+            "additionalProperties": false,
+            "description": "Whether the startup reconcile resumes an upgrade's health gate the previous process did not finish.",
+            "properties": {
+              "configured": {
+                "enum": [
+                  "true",
+                  "false",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "effective": {
+                "enum": [
+                  "true",
+                  "false",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "source": {
+                "enum": [
+                  "default",
+                  "config",
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "effective",
+              "source"
+            ],
+            "type": "object"
+          },
+          "runtime_health_interval": {
+            "additionalProperties": false,
+            "description": "How often the runtime health observer samples the running proxy, as a Go duration (for example 5m0s), or off.",
+            "properties": {
+              "configured": {
+                "type": "string"
+              },
+              "effective": {
+                "type": "string"
+              },
+              "source": {
+                "enum": [
+                  "default",
+                  "config",
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "effective",
+              "source"
+            ],
+            "type": "object"
+          },
+          "runtime_recovery": {
+            "additionalProperties": false,
+            "description": "Whether the agent restores the image an upgrade of its own replaced when that image keeps failing its health check.",
+            "properties": {
+              "configured": {
+                "enum": [
+                  "off",
+                  "restore_last_gated",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "effective": {
+                "enum": [
+                  "off",
+                  "restore_last_gated",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "source": {
+                "enum": [
+                  "default",
+                  "config",
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "effective",
+              "source"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "config_digest",
+          "agent_version",
+          "reconcile_on_startup",
+          "resume_interrupted_gate",
+          "runtime_health_interval",
+          "runtime_recovery"
+        ],
+        "type": "object"
+      },
       "MaintAgentRuntimeHealth": {
         "additionalProperties": false,
         "description": "What the maintenance agent's non-mutating runtime health observer last saw (ADR-0062 slice 5, contract AGT-007), relative to the image running now. A state this build does not know is reported as unknown. Image ids and digests only; never a container id.",
@@ -2805,8 +2957,11 @@
       },
       "MaintAgentStatus": {
         "additionalProperties": true,
-        "description": "Health of the CP-local maintenance agent, read from its GET /v1/status. `available:false` means the agent could not be reached or is not configured, with `reason` carrying the cause; otherwise carries agent_version, privilege_mode(+privilege_warning), and compose_stack_up(+compose_error), `runtime_health` when the agent's runtime health observer is on, and `runtime_recovery` when its runtime recovery is on. When the agent's crash-recovery journal holds unresolved records it also carries interrupted_operations (op_id, kind, journal_phase, docker_state, running_image, died_in_command, terminal_outcome, reconcile_outcome, docker_reconciled, prior_ref, restart_safe, operator_action, started_at; at most 20, with interrupted_operations_truncated set to the agent's count when more), interrupted_operations_error when the journal could not be read, recovery_required, and pinned_tag_matches_running. Each is absent when the agent reports nothing for it.",
+        "description": "Health of the CP-local maintenance agent, read from its GET /v1/status. `available:false` means the agent could not be reached or is not configured, with `reason` carrying the cause; otherwise carries agent_version, privilege_mode(+privilege_warning), and compose_stack_up(+compose_error), `runtime_health` when the agent's runtime health observer is on, and `runtime_recovery` when its runtime recovery is on. When the agent's crash-recovery journal holds unresolved records it also carries interrupted_operations (op_id, kind, journal_phase, docker_state, running_image, died_in_command, terminal_outcome, reconcile_outcome, docker_reconciled, prior_ref, restart_safe, operator_action, started_at; at most 20, with interrupted_operations_truncated set to the agent's count when more), interrupted_operations_error when the journal could not be read, recovery_required, and pinned_tag_matches_running. Each is absent when the agent reports nothing for it. `policy` is the agent's recovery policy, absent when the agent predates it.",
         "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/MaintAgentPolicy"
+          },
           "runtime_health": {
             "$ref": "#/components/schemas/MaintAgentRuntimeHealth"
           },

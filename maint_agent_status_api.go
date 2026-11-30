@@ -67,6 +67,10 @@ type agentStatusDoc struct {
 	// 6). Absent when the agent's runtime_recovery is off or the agent
 	// predates it.
 	RuntimeRecovery *agentRuntimeRecovery `json:"runtime_recovery,omitempty"`
+	// Policy is the agent's recovery policy: configured, effective and source
+	// of each recovery policy key (maint_agent_policy.go). Absent when the
+	// agent predates it.
+	Policy *agentPolicy `json:"policy,omitempty"`
 }
 
 // agentRuntimeRecovery is the agent's runtime recovery as surfaced to an
@@ -328,6 +332,9 @@ func buildMaintAgentStatusPayload(ctx context.Context) map[string]any {
 	}
 	if doc.RuntimeRecovery != nil {
 		out["runtime_recovery"] = runtimeRecoveryPayload(doc.RuntimeRecovery)
+	}
+	if doc.Policy != nil {
+		out["policy"] = maintAgentPolicyPayload(doc.Policy)
 	}
 	addMaintAgentRecoveryFields(out, &doc)
 	return out
