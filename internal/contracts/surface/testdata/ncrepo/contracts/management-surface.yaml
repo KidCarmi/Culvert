@@ -1,0 +1,125 @@
+# Fixture manifest: the BASE of every negative control. Sound against the
+# unmodified fixture tree.
+version: 1
+owners: ["maintenance-agent", "control-plane", "security", "platform"]
+products:
+  - component: proxy
+    module_dir: "."
+    main: "example.com/culvert"
+  - component: maint
+    module_dir: "cmd/agent"
+    main: "culvert-maint"
+tools:
+  - path: "example.com/culvert/cmd/tool"
+    reason: "fixture tool"
+capabilities:
+  - id: maint.recovery.resume_interrupted_gate
+    class: customer_managed
+    owner: maintenance-agent
+    claims:
+      - "file:maint:toml:resume_interrupted_gate"
+  - id: maint.recovery.runtime_recovery
+    class: customer_managed
+    owner: maintenance-agent
+    claims:
+      - "file:maint:toml:runtime_recovery"
+    surfaces:
+      effective_state: "proxy:GET /api/maintenance-agent"
+  - id: maint.host.trust_boundary
+    class: bootstrap
+    owner: maintenance-agent
+    claims:
+      - "file:maint:toml:allow_peers[]"
+      - "file:maint:toml:interrupted_settle"
+      - "flag:maint:default:-config"
+    doc: "packaging/agent/config.example.toml"
+  - id: maint.action.rollback
+    class: operational_action
+    owner: maintenance-agent
+    claims:
+      - "route:maint:POST /v1/rollbacks"
+  - id: maint.action.backup
+    class: operational_action
+    owner: maintenance-agent
+    claims:
+      - "route:maint:POST /v1/backups"
+      - "route:maint:GET /v1/backups"
+    surfaces:
+      api_write: "proxy:POST /api/backups"
+      api_read: "proxy:GET /api/backups"
+    tests:
+      rbac: {file: "backups_api_test.go", name: "TestAPIBackupsCreate_RequiresAdmin"}
+  - id: proxy.secret.session_secret
+    class: secret
+    owner: security
+    claims:
+      - "env:proxy:CULVERT_SESSION_SECRET"
+    doc: "docs/OPERATIONS.md"
+  - id: proxy.secret.kek
+    class: secret
+    owner: security
+    claims:
+      - "env:proxy:CULVERT_KEK"
+    doc: "docs/OPERATIONS.md"
+  - id: proxy.breakglass.authbypass_disable
+    class: break_glass
+    owner: security
+    claims:
+      - "env:proxy:CULVERT_AUTHBYPASS_DISABLE"
+    rationale: "Host-level kill switch; must not be writable from the admin API it protects against."
+    doc: "docs/operator/kill-switch.md"
+  - id: baseline.proxy.env
+    class: unclassified
+    owner: platform
+    claims:
+      - "env:proxy:CULVERT_C2_ENFORCE"
+  - id: baseline.proxy.file.log_level
+    class: unclassified
+    owner: platform
+    claims:
+      - "file:proxy:yaml:log_level"
+      - "file:proxy:yaml:cluster.lease_ttl_seconds"
+  - id: baseline.proxy.persisted.rate
+    class: unclassified
+    owner: platform
+    claims:
+      - "surface:proxy:rate_limit_rpm"
+  - id: baseline.proxy.routes
+    class: unclassified
+    owner: platform
+    claims:
+      - "route:proxy:/scan"
+      - "route:proxy:dynamic@main.main"
+  - id: baseline.maint.file.log_retention_days
+    class: unclassified
+    owner: platform
+    claims:
+      - "file:maint:toml:log_retention_days"
+debt:
+  - capability: maint.recovery.resume_interrupted_gate
+    root_cause: RC1-agent-policy-no-management-plane
+    missing: ["api_read", "api_write", "gui", "effective_state", "tests.applies", "tests.rbac", "tests.audit", "tests.persists", "tests.invalid", "tests.gui"]
+  - capability: maint.recovery.runtime_recovery
+    root_cause: RC1-agent-policy-no-management-plane
+    missing: ["api_read", "api_write", "gui", "tests.applies", "tests.rbac", "tests.audit", "tests.persists", "tests.invalid", "tests.gui"]
+  - capability: maint.host.trust_boundary
+    root_cause: RC2-effective-config-not-surfaced
+    missing: ["effective_state"]
+  - capability: maint.action.rollback
+    root_cause: RC3-agent-actions-not-proxied
+    missing: ["api_write", "tests.rbac", "tests.audit"]
+  - capability: maint.action.backup
+    root_cause: RC5-contract-tests-unregistered
+    missing: ["tests.audit"]
+  - capability: proxy.secret.session_secret
+    root_cause: RC5-contract-tests-unregistered
+    missing: ["tests.redacted"]
+  - capability: proxy.secret.kek
+    root_cause: RC5-contract-tests-unregistered
+    missing: ["tests.redacted"]
+  - capability: proxy.breakglass.authbypass_disable
+    root_cause: RC2-effective-config-not-surfaced
+    missing: ["effective_state", "tests.surfaced"]
+exemptions: []
+amended: []
+retired: []
