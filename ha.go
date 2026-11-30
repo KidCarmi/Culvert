@@ -621,8 +621,8 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 		h.term = termFromEpoch(h.leaseEpoch) // term collapses into the fencing epoch (ADR-0005 Finding 6)
 	}
 	// Restore the failback target (ADR-0005 S0) and the durable ADR-0064 record.
-	h.standbyAddr, h.standbySynced, h.since = cfg.StandbyAddr, cfg.StandbySynced, time.Now()
-	h.formerStandbyAddr = cfg.FormerStandbyAddr // the probe-only target of an asserted scope (part C)
+	// formerStandbyAddr: the probe-only target of an asserted scope (part C).
+	h.standbyAddr, h.standbySynced, h.formerStandbyAddr, h.since = cfg.StandbyAddr, cfg.StandbySynced, cfg.FormerStandbyAddr, time.Now()
 	h.stopCh = make(chan struct{})
 	leaseConfigured := h.lease != nil
 	h.mu.Unlock()
