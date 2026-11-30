@@ -461,6 +461,10 @@ type reconcileCase struct {
 	// credit: this start credited the previous attempt as cut with no Docker
 	// change (noEffectCredit, ADR-0063 Phase 2).
 	credit bool
+	// adopting: this retirement keeps the record's target running (adopt at
+	// verified, or a resumed or revalidated gate that passed): its AGT-010
+	// provenance is transferred before the record goes (ADR-0063 D3).
+	adopting bool
 }
 
 func (c *reconcileCase) auditKind() string {
@@ -543,6 +547,7 @@ func (s *Server) reconcileOne(ctx context.Context, opID, recID string, dockerRea
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	case actV2Noop, actV2Adopt:
 		// Nothing to change: confirm Docker still says the same, then retire.
+		c.adopting = v.Action == actV2Adopt
 		if !s.stillDecides(ctx, c, v) {
 			c.out.Reason = "docker_changed_during_reconcile"
 			return s.keepRecord(c, OutcomeRecoveryRequired)
@@ -908,6 +913,15 @@ func (s *Server) retire(c *reconcileCase) ReconcileRecord {
 	// A kept record of an operation that ended: its own terminal entry first
 	// (normally already done by initJournal), or it is not retired.
 	if c.rec.TerminalOutcome != "" && ensureTerminalAudited(s.opts.Audit, c.rec, s.opts.Cfg.ProxyRepo) != nil {
+		return s.keepRecord(c, OutcomeConvergedNotRetired)
+	}
+	// ADR-0063 D3 (owner requirement 3): an adopting retirement first commits
+	// and verifies the AGT-010 provenance the record carries; the audit entry
+	// and the removal follow only then.
+	if err := s.transferProvenance(c); err != nil {
+		log.Printf("culvert-maint: WARN: op %s: the record's runtime-recovery provenance could not be transferred to installed.json, so the record is kept: %q",
+			c.rec.OpID, err.Error())
+		c.out.Reason = "provenance_transfer_failed"
 		return s.keepRecord(c, OutcomeConvergedNotRetired)
 	}
 	if !s.reconciledAlreadyAudited(c) {

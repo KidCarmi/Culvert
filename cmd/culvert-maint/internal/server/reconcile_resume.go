@@ -56,6 +56,9 @@ var (
 	// the succeeded `:resumed` entry and was killed before removing the record.
 	// Only the removal is left; no gate is run again and no attempt is spent.
 	verdictResumeRetire = reconcileVerdictV2{actV2ResumeGate, "resumed_not_retired"}
+	// verdictResumePassedRetire: the record's gate:target checkpoint already
+	// says passed on this image with fresh epoch (ADR-0063 D3).
+	verdictResumePassedRetire = reconcileVerdictV2{actV2ResumeGate, "gate_passed_not_retired"}
 )
 
 // resumeGateV2 decides whether an ungated live target (container and tag on
@@ -96,6 +99,15 @@ func resumeGateV2(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
 		return verdictResumeRetire, true
 	}
 	c := in.Ck
+	if c.Present && c.Step == journal.StepGateTarget && c.Result == journal.CheckpointPassed &&
+		normID(c.ImageID) == id && c.Epoch == in.Seen-1 {
+		// ADR-0063 D3: a gate this record's own run or resumption passed on
+		// this exact image, freshly identified, and only the retirement was
+		// left (the start died, or could not commit the provenance transfer or
+		// the audit). No gate is run again and no attempt is spent; the
+		// retirement still needs a fresh ready probe and the transfer.
+		return verdictResumePassedRetire, true
+	}
 	if !c.Present {
 		if in.Seen != 1 {
 			return reconcileVerdictV2{}, false
@@ -156,7 +168,8 @@ func resumeIdentity(in *reconcileInputsV2, ids v2ids) (string, bool) {
 // A failed gate or verify goes to resumeFailed.
 func (s *Server) resumeGate(ctx context.Context, c *reconcileCase, v reconcileVerdictV2) ReconcileRecord {
 	c.auditSuffix = ":resumed"
-	if v == verdictResumeRetire {
+	c.adopting = true // a passed gate keeps the target running (ADR-0063 D3)
+	if v == verdictResumeRetire || v == verdictResumePassedRetire {
 		c.out.DockerReconciled = true
 		return s.retireIfServing(ctx, c)
 	}
@@ -184,6 +197,14 @@ func (s *Server) resumeGate(ctx context.Context, c *reconcileCase, v reconcileVe
 	}
 	if !s.verifiedOnTarget(ctx, c) {
 		return s.resumeFailed(ctx, c, "verify")
+	}
+	// ADR-0063 D3: the pass is durable before the retirement, best-effort, so
+	// a retirement that cannot complete (the provenance transfer, the audit, a
+	// crash) is finished by the next start without a gate it may no longer
+	// run. Lost, the next start reports the record as before.
+	c.rec.EndCheckpoint(journal.StepGateTarget, journal.CheckpointPassed, time.Now().UTC())
+	if err := s.opts.Journal.Write(*c.rec); err != nil {
+		log.Printf("culvert-maint: WARN: op %s: could not record the passed resumed gate: %v", c.rec.OpID, err)
 	}
 	c.out.DockerReconciled = true
 	return s.retireIfServing(ctx, c)
@@ -215,6 +236,7 @@ func (s *Server) resumeFailed(ctx context.Context, c *reconcileCase, detail stri
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	}
 	c.out.Reason = "resumed_gate_failed_" + detail
+	c.adopting = false // what follows is the rollback, not an adoption
 	if err := s.auditReconciled(c, audit.OutcomeFailed); err != nil {
 		// Best effort: the rollback must not wait on the audit log.
 		log.Printf("culvert-maint: WARN: op %s: could not audit the failed resumed gate: %v", c.rec.OpID, err)

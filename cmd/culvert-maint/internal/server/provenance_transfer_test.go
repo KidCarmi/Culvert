@@ -1,0 +1,207 @@
+package server
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"culvert-maint/internal/audit"
+	"culvert-maint/internal/journal"
+	"culvert-maint/internal/runtimehealth"
+)
+
+// ADR-0063 D3: an adopting retirement transfers the AGT-010 provenance the
+// record carried to installed.json, committed and verified before the record
+// goes; a record that carried none creates none.
+
+func (r *reconRig) installed(t *testing.T) *runtimehealth.Installed {
+	t.Helper()
+	st, err := runtimehealth.Open(r.opts.Cfg.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := st.ReadInstalled()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+// countStart is what initJournal does at a real agent start before the
+// reconcile runs (the rig's restart does not): count the record as seen.
+func (r *reconRig) countStart(t *testing.T) {
+	t.Helper()
+	rec := r.recordOnDisk(t)
+	rec.InterruptedSeen++
+	if err := r.jnl.Write(*rec); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantProvenance(t *testing.T, in *runtimehealth.Installed) {
+	t.Helper()
+	if in == nil {
+		t.Fatal("no installed.json")
+	}
+	if in.OpID != testOpULID || in.ImageID != "sha256:"+cfgNew || in.Ref != repo+"@sha256:"+digNew || in.Digest != "sha256:"+digNew ||
+		in.ReplacedImageID != "sha256:"+cfgOld || in.ReplacedRef != repo+"@sha256:"+digOld {
+		t.Errorf("installed.json = %+v, want exactly the record's provenance", in)
+	}
+}
+
+func TestProvenance_TransferredOnResumedAdoption(t *testing.T) {
+	r := newReconRig(t, true)
+	r.enableResume()
+	seedUngatedTT(t, r, 1, openTargetGate(1, 0))
+	if got := r.run(t); got.Decision != "resume_gate" || got.Outcome != OutcomeConverged {
+		t.Fatalf("result = %+v", got)
+	}
+	if r.recordOnDisk(t) != nil {
+		t.Fatal("record not retired")
+	}
+	wantProvenance(t, r.installed(t))
+}
+
+func TestProvenance_TransferredOnVerifiedAdopt(t *testing.T) {
+	r := newReconRig(t, true)
+	r.setWorld(cfgNew, cfgNew)
+	r.seed(t, journal.PhaseVerified, func(rec *journal.Record) { rec.TargetImageID = "sha256:" + cfgNew })
+	if got := r.run(t); got.Decision != "adopt" || got.Outcome != OutcomeConverged {
+		t.Fatalf("result = %+v", got)
+	}
+	wantProvenance(t, r.installed(t))
+}
+
+// A record at restarting has no recorded target id: AGT-010 never treated it
+// as provenance, so its adoption creates none (no expansion), and an
+// installed.json already there is left exactly as it was.
+func TestProvenance_NoneCreatedForARecordThatWasNotProvenance(t *testing.T) {
+	r := newReconRig(t, true)
+	r.enableResume()
+	st, err := runtimehealth.Open(r.opts.Cfg.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := runtimehealth.Installed{OpID: "01ARZ3NDEKTSV4RRFFQ69G5FAZ", Kind: "upgrades.apply", ImageID: "sha256:" + cfgOld,
+		Ref: repo + "@sha256:" + digOld, Digest: "sha256:" + digOld, ReplacedImageID: "sha256:" + cfgMid(), InstalledAt: time.Now().UTC()}
+	if err := st.WriteInstalled(other); err != nil {
+		t.Fatal(err)
+	}
+	seedUngatedTT(t, r, 1, nil)
+	seedRestarting(t, r)
+	if got := r.run(t); got.Decision != "resume_gate" || got.Outcome != OutcomeConverged {
+		t.Fatalf("result = %+v", got)
+	}
+	if in := r.installed(t); in == nil || in.OpID != other.OpID || in.ImageID != other.ImageID {
+		t.Errorf("installed.json = %+v, want the earlier one untouched", in)
+	}
+}
+
+// A resumed gate that fails becomes a rollback: nothing is transferred.
+func TestProvenance_NotTransferredWhenTheResumedGateFails(t *testing.T) {
+	r := newReconRig(t, false)
+	r.enableResume()
+	seedUngatedTT(t, r, 1, openTargetGate(1, 0))
+	r.run(t)
+	if in := r.installed(t); in != nil {
+		t.Errorf("installed.json = %+v after a rollback, want none", in)
+	}
+}
+
+// Owner requirement 3 and 4 (failed persistence): the record is never retired
+// before its provenance is committed. With installed.json unwritable the
+// record is kept, unaudited as succeeded; once writable, the next start
+// transfers and retires it with exactly one entry.
+func TestProvenance_FailedPersistenceKeepsTheRecord(t *testing.T) {
+	r := newReconRig(t, true)
+	r.enableResume()
+	healthDir := filepath.Join(r.opts.Cfg.StateDir, "health")
+	if err := os.WriteFile(healthDir, []byte("not a directory"), 0o600); err != nil { // the store cannot be opened
+		t.Fatal(err)
+	}
+	seedUngatedTT(t, r, 1, openTargetGate(1, 0))
+	got := r.run(t)
+	if got.Outcome != OutcomeConvergedNotRetired || got.Reason != "provenance_transfer_failed" {
+		t.Fatalf("result = %+v, want converged_not_retired/provenance_transfer_failed", got)
+	}
+	if r.recordOnDisk(t) == nil {
+		t.Fatal("record retired without its provenance")
+	}
+	if n := auditEntries(t, r, ":resumed"); n[audit.OutcomeSucceeded] != 0 {
+		t.Errorf("succeeded :resumed entries = %d before the transfer, want 0", n[audit.OutcomeSucceeded])
+	}
+	if err := os.Remove(healthDir); err != nil {
+		t.Fatal(err)
+	}
+	if ck := r.recordOnDisk(t).Checkpoint; ck == nil || ck.Result != "passed" {
+		t.Fatalf("checkpoint = %+v, want the pass recorded before the retirement", ck)
+	}
+	r.restart(t)
+	r.countStart(t)
+	if got := r.run(t); got.Outcome != OutcomeConverged || got.Reason != "gate_passed_not_retired" {
+		t.Fatalf("second start = %+v, want only the retirement finished", got)
+	}
+	wantProvenance(t, r.installed(t))
+	if n := auditEntries(t, r, ":resumed"); n[audit.OutcomeSucceeded] != 1 {
+		t.Errorf("succeeded :resumed entries = %d, want exactly 1", n[audit.OutcomeSucceeded])
+	}
+}
+
+// Owner requirement 4 (interrupted provenance transfer): committed, then the
+// audit cannot be written (the cut a crash between the two leaves). The record
+// stays; the next start finishes it once, and the provenance is the same.
+func TestProvenance_InterruptedAfterCommitIsFinishedOnce(t *testing.T) {
+	r := newReconRig(t, true)
+	r.enableResume()
+	seedUngatedTT(t, r, 1, openTargetGate(1, 0))
+	_ = r.al.Close() // the audit write after the commit fails
+	got := r.run(t)
+	if got.Outcome != OutcomeConvergedNotRetired || r.recordOnDisk(t) == nil {
+		t.Fatalf("result = %+v, want the record kept", got)
+	}
+	wantProvenance(t, r.installed(t))
+	al, err := audit.New(r.al.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = al.Close() })
+	r.al, r.opts.Audit = al, al
+	r.restart(t)
+	r.countStart(t)
+	if got := r.run(t); got.Outcome != OutcomeConverged || r.recordOnDisk(t) != nil {
+		t.Fatalf("second start = %+v", got)
+	}
+	wantProvenance(t, r.installed(t))
+	if n := auditEntries(t, r, ":resumed"); n[audit.OutcomeSucceeded] != 1 {
+		t.Errorf("succeeded :resumed entries = %d, want exactly 1", n[audit.OutcomeSucceeded])
+	}
+}
+
+// AGT-010 finds the transferred provenance with the same source op, so its
+// per-(source, image) attempt count carries on, and the same restore image.
+func TestProvenance_RuntimeRecoveryFindsTheSameSource(t *testing.T) {
+	r := newReconRig(t, true)
+	r.enableResume()
+	st, err := runtimehealth.Open(r.opts.Cfg.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.srv.opts.RuntimeHealth = st
+	seedUngatedTT(t, r, 1, openTargetGate(1, 0))
+	before, why := r.srv.recoverySource("sha256:" + cfgNew)
+	if why != "" {
+		t.Fatalf("kept record not provenance before the adoption: %s", why)
+	}
+	r.run(t)
+	after, why := r.srv.recoverySource("sha256:" + cfgNew)
+	if why != "" {
+		t.Fatalf("no provenance after the adoption: %s", why)
+	}
+	if after.sourceOpID != before.sourceOpID || normID(after.r.ImageID) != normID(before.r.ImageID) {
+		t.Errorf("provenance changed: before %+v after %+v", before, after)
+	}
+}
+
+// cfgMid is a third image id, for a provenance record of an unrelated install.
+func cfgMid() string { return "3333333333333333333333333333333333333333333333333333333333333333" }

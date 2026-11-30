@@ -103,6 +103,9 @@ func forEachResumeDims(base reconcileInputsV2, fn func(*reconcileInputsV2) bool)
 		{Present: true, Step: journal.StepGateTarget, Attempts: 1, Epoch: 1, ImageID: "sha256:" + imgOther},
 		{Present: true, Step: journal.StepGateTarget, Attempts: 1, Epoch: 1, ImageID: ""},
 		{Present: true, Step: journal.StepGateTarget, Result: journal.CheckpointPassed, Attempts: 1, Epoch: 1, ImageID: tid},
+		// ADR-0063 D3: a pass at every epoch, and a pass on another image
+		{Present: true, Step: journal.StepGateTarget, Result: journal.CheckpointPassed, Attempts: 2, Epoch: 0, ImageID: tid},
+		{Present: true, Step: journal.StepGateTarget, Result: journal.CheckpointPassed, Attempts: 2, Epoch: 0, ImageID: "sha256:" + imgOther},
 		{Present: true, Step: journal.StepGateTarget, Result: "failed:unhealthy", Attempts: 1, Epoch: 1, ImageID: tid},
 		{Present: true, Step: journal.StepGatePrior, Attempts: 1, Epoch: 1, ImageID: tid},
 	}
@@ -168,6 +171,17 @@ func resumeViolation(in *reconcileInputsV2, decide func(reconcileInputsV2) recon
 		if !in.ResumeAudited {
 			return "RV19 resumed_not_retired without the :resumed entry"
 		}
+	case verdictResumePassedRetire:
+		// ADR-0063 D3: only the retirement of a gate that passed on this exact
+		// image, with no start but this one since the pass.
+		switch {
+		case !ck.Present || ck.Step != journal.StepGateTarget || ck.Result != journal.CheckpointPassed:
+			return "RV19 gate_passed_not_retired only from a gate:target checkpoint that passed"
+		case normID(ck.ImageID) != ids.target:
+			return "RV19 gate_passed_not_retired: the pass must name the target id"
+		case ck.Epoch != in.Seen-1:
+			return "RV19 gate_passed_not_retired only with no start but this one since the pass"
+		}
 	case verdictResumeNotBegun:
 		if ck.Present || in.Seen != 1 {
 			return "RV19 a gate that never began resumes only at interrupted_seen 1, with no checkpoint"
@@ -229,7 +243,7 @@ func TestReconcileResume_ExhaustiveProperties(t *testing.T) {
 		t.Fatal("the resume region is empty: the generator never reaches an upgrade at restarted with container and tag agreeing")
 	}
 	for _, w := range []string{"resume_gate/target_gate_interrupted", "resume_gate/target_gate_not_begun",
-		"resume_gate/resumed_not_retired", "recovery_required/target_live_ungated",
+		"resume_gate/resumed_not_retired", "resume_gate/gate_passed_not_retired", "recovery_required/target_live_ungated",
 		"resume at " + string(journal.PhaseRestarted), "resume at " + string(journal.PhaseRestarting), "resume after a cut up"} {
 		if seen[w] == 0 {
 			t.Errorf("VACUOUS: verdict %q never produced", w)
@@ -345,6 +359,20 @@ func resumeMutants() []resumeMutant {
 				(in.Phase == journal.PhaseRestarted || (in.Phase == journal.PhaseRestarting && ids.tid == ""))
 			return ids.target, ok
 		})},
+		{"retires a passed gate whatever the epoch", func(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
+			if open(in, ids) && !in.UpInterrupted && in.Ck.Present && in.Ck.Step == journal.StepGateTarget &&
+				in.Ck.Result == journal.CheckpointPassed && normID(in.Ck.ImageID) == ids.target {
+				return verdictResumePassedRetire, true
+			}
+			return resumeGateV2(in, ids)
+		}},
+		{"retires a pass on another image", func(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
+			x := *in
+			if x.Ck.Present && x.Ck.Result == journal.CheckpointPassed {
+				x.Ck.ImageID = "sha256:" + ids.target
+			}
+			return resumeGateV2(&x, ids)
+		}},
 		{"retires without the :resumed entry", func(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
 			if open(in, ids) && !in.UpInterrupted && in.Ck.Present && in.Ck.Result == journal.CheckpointPassed {
 				return verdictResumeRetire, true
