@@ -114,8 +114,10 @@ type ConfigSnapshot struct {
 	// clear the registry of every enrolling node.
 	IdPProfiles []*IdPProfile `json:"idp_profiles"`
 
-	// Bandwidth / QoS policies synced from CP to DP.
-	BandwidthPolicies []BandwidthPolicy `json:"bandwidth_policies,omitempty"`
+	// Bandwidth / QoS policies synced from CP to DP. NO omitempty
+	// (WireWipeCapable, W-RC2b): deleting the last policy must reach DPs. nil
+	// (the CP's store not constructed) stays absent ⇒ DP keeps its copy.
+	BandwidthPolicies []BandwidthPolicy `json:"bandwidth_policies"`
 
 	// Node group definitions synced from CP to DP. NO omitempty
 	// (WireWipeCapable, W-RC2b): deleting the last group must reach DPs. nil
@@ -2239,7 +2241,7 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 
 	// Bandwidth / QoS policies.
 	if globalBandwidth != nil {
-		snap.BandwidthPolicies = globalBandwidth.List()
+		snap.BandwidthPolicies = nonNilSlice(globalBandwidth.List())
 	}
 
 	// Node groups.

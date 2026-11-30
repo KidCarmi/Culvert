@@ -487,7 +487,7 @@ func cspDoors() []cspDoor {
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiBandwidthPolicies, "POST", "/api/cluster/bandwidth", map[string]any{"name": "csp-bw", "max_bytes_per_sec": 1 << 20, "label_selector": map[string]string{"site": "a"}})
 			}},
-		{name: "DELETE /api/cluster/bandwidth?name=", view: cspViewBandwidth, live: cspLiveBandwidth, wireDeadClear: "bandwidth_policies",
+		{name: "DELETE /api/cluster/bandwidth?name=", view: cspViewBandwidth, live: cspLiveBandwidth,
 			seed: func(t *testing.T) {
 				cspSeed(t, func() {
 					if _, err := globalBandwidth.Add(BandwidthPolicy{Name: "csp-bw-del", MaxBytesPerSec: 1 << 20, LabelSelector: map[string]string{"site": "b"}}); err != nil {
