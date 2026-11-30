@@ -6,6 +6,9 @@
   **Closed 2026-11-29**: all eight gaps are closed with code and executable
   evidence, and converge is the default; see [Closure](#closure-2026-11-29)
   for the traceability, the qualification and the remaining limitations.
+  **2026-11-30**: `resume_interrupted_gate` is on by default under converge
+  (#2162), qualified on real Docker in all four cells (#2176); the workstream
+  is closed.
 - Numbering: ADR-0061 is the highest file on main at 03241de8f. No open
   branch was found adding 0062; renumber if one has since.
 - Builds on: [ADR-0061](0061-maintenance-agent-crash-journal-lifecycle.md)
@@ -665,6 +668,10 @@ gaps and make the #2051 executor the single path every recovery takes.
     without resumption; turning it on for them silently would change what
     their appliance does after a crash. It is independently qualified, as
     owner decision 4 asks.
+    *Amended 2026-11-30 (#2162, owner direction):* absent, the switch now
+    follows the mode, `true` with converge and `false` with off; an explicit
+    `false` is the operator's override; an explicit `true` with off is still
+    refused. The admission rules below are unchanged by the default.
   - **Epoch, precisely.** The start counts `interrupted_seen` before the
     reconcile decides. "No start but this one has seen the record since the
     gate began" is therefore `checkpoint.epoch == interrupted_seen - 1`; for a
@@ -848,6 +855,8 @@ Work the owner directed at closure (2026-11-28), beyond the eight gaps:
 | Defer and retry temporary infrastructure failures | Done | in-process retry of `docker_unavailable` deferrals; the attribution is handed back after a deferral (#2157) | `TestReconcileRetry_*` (6 tests); real Docker `cl_retry_realign`, `cl_retry_restore_prior` with dockerd stopped at startup; mutants `cl_retry_not_queued`, `cl_attribution_not_returned` (#2158) |
 | UPG-901: readiness classes instead of a blind lenient→strict switch | Done | `readiness_classes.go` (proxy), `internal/health` (agent) (#2156) | `TestReadiness_*`, `TestHandleReady_RowsCarryTheirClass`, `TestProbe_ReadinessClasses`; real Docker `cl_ready_degraded/critical/advisory/plain`, mutant `cl_probe_ignores_body` (#2158) |
 | Converge becomes the default, explicit override kept | Done | `config.validateReconcileMode` (#2159) | `TestLoad_ReconcileOnStartup`, `TestConvergeRecovery_IsTheDefault` (fails when the old default is restored); AGT-900 now `enforced` |
+| Resume an interrupted gate by default, explicit `false` kept (2026-11-29 direction) | Done | `config.resolveResumeInterrupted` (#2162); admission in `server/reconcile_resume.go` unchanged | `TestLoad_ResumeInterruptedGate` (absent/explicit/off; true with off refused), `convergeExpect` (three kill points now resume), `TestConvergeRecovery_ResumeOffOverrideReports`; real Docker #2176 (below); AGT-900 amended |
+| A resumed gate that passes with failing degraded rows records a warning (UPG-901; found by the #2176 qualification) | Done | `ReconcileRecord.Warnings`, `probeReadiness` (#2163) | `TestResume_DegradedReadinessIsRecordedAsAWarning` (fails with the recording removed); real Docker `rs_resumed_ready_degraded` |
 
 **Combined real-Docker qualification (#2158, SHA 789be8ab, production code
 identical to main 34702b0).** root/containerd, sudoers/containerd,
@@ -859,14 +868,55 @@ Docker, the journal or the audit trail (no duplicate mutations). Crash
 boundaries include real SIGKILLs of the agent's process tree inside its own
 `compose up`, held at the Docker API.
 
+**Resume-by-default qualification (#2176, SHA 5ee362b5, production code
+identical to main f14e0db, which carries #2162 and #2163).** All four cells:
+96 rows each (83 + 13 new), 82 PASS, 0 FAIL, 0 ERROR, 14 GAP, every per-row
+verdict identical across cells; every GAP is the owner-strict "no ungated
+image left running" check. Negative control: 18 of 18 mutants caught (35 of 35
+rows FAIL), including `rs_default_off` (default not applied), `rs_override_ignored`
+(explicit `false` ignored) and `rs_epoch_unchecked` (stale checkpoint resumed).
+The second-start no-change check now follows every converged row. Covered:
+repeated interruption (`rs_resumed_gate_killed_exhausts`,
+`rs_not_begun_killed_then_resumed`), stale evidence (`rs_ckpt_refused_*`,
+`rs_refused_after_another_start`, `rs_refused_target_id_mismatch`), a failing
+critical row on a resumed gate (`rs_resumed_ready_critical_rolls_back`: the
+prior image is restored in the same start), a passing resumed gate with and
+without degraded rows, dockerd down at start then the in-process retry
+resuming once (`rs_dockerd_down_retry_resumes`), and configuration migration
+(a record first reported under the override is refused after the key is
+removed, because the epoch moved; `false` with the mode absent reports; `true`
+with off refuses to start). The systemd orphan probe passed all 16 jobs on
+main 90ce22c (run 46289314622). An image lacking the pinned digest cannot be
+produced by the harness (a rewritten `target_digest` is refused earlier as
+`invalid_record_ref`); `TestResume_RefusedWhenTheImageLacksThePinnedDigest`
+covers it.
+
+Disposition of the ten GAPs of #2158:
+
+| Row | Now | Why |
+|---|---|---|
+| `up_done_unrecorded`, `restarted_at_health_gate`, `restarted_at_verify`, `standalone_rb_up_done` | Eliminated: `resume_gate`, retired once, one `:resumed` audit, second start clean | the evidence admits a resume |
+| `operator_retag_unarmed` | Safety boundary | tag on prior with no armed rollback is decided before any resume (`tag_on_prior_rollback_unproven`) |
+| `repeat_rollback_exhaust` | Safety boundary | armed rollback attempt cap; a resume never applies to an armed record |
+| `repeat_rr_stable`, `rs_refused_after_another_start` | Safety boundary | another start saw the record with no checkpoint (`interrupted_seen != 1`): the evidence is stale |
+| `rs_resumed_gate_killed_exhausts` | Safety boundary | gate-run cap (`resumeMaxGateRuns`) |
+| `cl_srb_gate_resume_off` | Operator override | explicit `false` |
+
+The eight new GAP rows are refusals by design: the four `_override` rows and
+`rs_override_false_mode_absent` (explicit `false`), the two
+`rs_ckpt_refused_*` rows (epoch moved) and `rs_refused_target_id_mismatch`
+(the recorded id names another image). No refusal condition was relaxed.
+
 **Remaining limitations (each deliberate and documented):**
 
-1. `resume_interrupted_gate` stays `false` by default (owner decision 4 on
-   slice 7). With it off, an upgrade whose agent died after starting the
-   target and before its gate finished is `recovery_required
-   (target_live_ungated)`: the 10 GAP rows. Turning it on is qualified
-   (#2121, `cl_srb_gate_resume_on`) but is an owner decision this closure
-   did not take.
+1. *Resolved 2026-11-30:* `resume_interrupted_gate` is on by default under
+   converge (#2162, #2176). What still reports `recovery_required` after a
+   death between starting a target and finishing its gate is exactly the
+   safety boundaries in the table above, plus an explicit `false`.
+   Compatibility: an existing `config.toml` with the key set loads and
+   behaves as before; one with `reconcile_on_startup = "off"` runs no
+   reconcile; only a converge install without the key changes behaviour
+   (release note and operator guide say to set `false` to keep reporting).
 2. `runtime_recovery` stays `off` by default (AGT-010, owner decision).
 3. Raw Docker, installers and reboots bypass the agent (gap 7 residual).
 4. `restore_prior` needs the shipped sudoers rule for `compose ps -a` and a

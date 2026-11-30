@@ -116,7 +116,7 @@ func quarantineCorruptStateFile(kind, path string, parseErr error) string {
 		qpath = ""
 		detail = fmt.Sprintf("%s state file %s is corrupt (%v) and could not be quarantined (%v) — the next save WILL OVERWRITE it; copy it elsewhere now, then restore it or a backup and restart", kind, path, parseErr, err)
 	} else {
-		detail = fmt.Sprintf("%s state file %s is corrupt (%v) — quarantined to %s; running with an EMPTY %s store until the quarantined file or a backup is repaired, moved back, and the node restarted", kind, path, parseErr, qpath, kind)
+		detail = fmt.Sprintf("%s state file %s is corrupt (%v) — quarantined to %s; %s", kind, path, parseErr, qpath, quarantineRecoveryText(kind))
 	}
 	logger.Printf("StateCorruption: %q", sanitizeLog(detail))
 
@@ -136,6 +136,35 @@ func quarantineCorruptStateFile(kind, path string, parseErr error) string {
 
 	deferStartupAlert("state_file_corrupt", AlertPayload{Detail: detail, Source: "storage"})
 	return qpath
+}
+
+// quarantineRecoveryText is what the node runs with after a quarantine, and
+// how to recover. Most kinds hold a store that a backup can repair; the
+// session secret is a key, and its quarantined copy is never moved back.
+func quarantineRecoveryText(kind string) string {
+	if kind == sessionSecretStateKind {
+		return "running with a fresh random session signing key (every existing admin session is invalid; the config-file session_secret is NOT used) until the session secret is rotated from the admin GUI on the leader or CULVERT_SESSION_SECRET is set; a successful rotation deletes the quarantined copy"
+	}
+	return fmt.Sprintf("running with an EMPTY %s store until the quarantined file or a backup is repaired, moved back, and the node restarted", kind)
+}
+
+// residualRecoveryText is quarantineRecoveryText for a quarantine left by a
+// PRIOR boot ("may be": the current file may already have been repaired).
+func residualRecoveryText(kind string) string {
+	if kind == sessionSecretStateKind {
+		return "the node may be " + quarantineRecoveryText(kind)
+	}
+	return fmt.Sprintf("the node may be running with an EMPTY %s store; repair/restore the quarantined file, then restart", kind)
+}
+
+// clearStateCorruptionKind drops the recorded corruption for kind once its
+// owner has RECONCILED it on observed evidence (the session secret: a valid
+// key written and every quarantined copy removed). Never on elapsed time.
+func clearStateCorruptionKind(kind string) {
+	stateCorruptionMu.Lock()
+	defer stateCorruptionMu.Unlock()
+	delete(stateCorruptionByKind, kind)
+	delete(stateCorruptionRecordByKind, kind)
 }
 
 // noteStateFileUnreadable records that an EXISTING state file could not be
@@ -239,7 +268,7 @@ func noteResidualQuarantinePaths(kind string, paths ...string) {
 		return
 	}
 
-	detail := fmt.Sprintf("%s state file %s has %d unreconciled quarantined sibling(s) from a prior corrupt load (e.g. %s) — the node may be running with an EMPTY %s store; repair/restore the quarantined file or remove it once reconciled, then restart", kind, path, len(matches), matches[0], kind)
+	detail := fmt.Sprintf("%s state file %s has %d unreconciled quarantined sibling(s) from a prior corrupt load (e.g. %s) — %s; remove the quarantined sibling(s) once reconciled", kind, path, len(matches), matches[0], residualRecoveryText(kind))
 	logger.Printf("StateCorruption: %q", sanitizeLog(detail))
 
 	stateCorruptionMu.Lock()
