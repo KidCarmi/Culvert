@@ -180,8 +180,8 @@ var configSurfaces = []configSurfaceRow{
 			{Struct: "ConfigSnapshot", Field: "DefaultAction", Apply: semSkipIfZero}}},
 	{ID: "rewrite_rules", Kind: kindConfig, Owner: "rewriter",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "rewrite_rules",
-		AdminDurable: true, ClusterSynced: true, SnapshotCap: maxSnapRewriteRules,
-		Note: "diff keys on Host only (in-place op edits on the same host are invisible); Rule.ID is a runtime handle reassigned by SetRules — not config identity",
+		AdminDurable: true, ClusterSynced: true, SnapshotCap: maxSnapRewriteRules, WireWipeCapable: true,
+		Note: "diff keys on Host only (in-place op edits on the same host are invisible); Rule.ID is a runtime handle reassigned by SetRules — not config identity; ConfigSnapshot NO omitempty (W-RC2b): deleting the last rule wipes DP rules, including rules a DP loaded from its own admin_settings (follower semantics, 2D-C §39)",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "RewriteRules", Apply: semAlwaysReplace},
 			{Struct: "AdminSettings", Field: "RewriteRules"},

@@ -360,7 +360,7 @@ func cspDoors() []cspDoor {
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiRewrite, "POST", "/api/rewrite", map[string]any{"host": "csp-rw.example", "req_set": map[string]string{"X-Csp": "1"}})
 			}},
-		{name: "DELETE /api/rewrite?stableId=", view: cspViewRewrite, live: cspLiveRewrite, wireDeadClear: "rewrite_rules",
+		{name: "DELETE /api/rewrite?stableId=", view: cspViewRewrite, live: cspLiveRewrite,
 			seed: func(t *testing.T) {
 				w := ppDo(apiRewrite, "POST", "/api/rewrite", map[string]any{"host": "csp-rw-del.example", "req_set": map[string]string{"X-Csp": "1"}})
 				if w.Code >= 300 {

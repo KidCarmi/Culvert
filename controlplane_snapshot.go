@@ -61,7 +61,7 @@ type ConfigSnapshot struct {
 	SSLBypassPatterns []string         `json:"ssl_bypass_patterns"`
 	URLCategories     []CategoryEntry  `json:"url_categories,omitempty"`
 	FileProfiles      []FileExtProfile `json:"file_profiles,omitempty"`
-	RewriteRules      []RewriteRule    `json:"rewrite_rules,omitempty"`
+	RewriteRules      []RewriteRule    `json:"rewrite_rules"`
 	DPIPatterns       []string         `json:"dpi_patterns,omitempty"`
 	MaxConnsPerIP     int              `json:"max_conns_per_ip"`
 
@@ -2198,7 +2198,7 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 		fpSnap[i] = *p
 	}
 	snap.FileProfiles = fpSnap
-	snap.RewriteRules = rewriter.List()
+	snap.RewriteRules = nonNilSlice(rewriter.List())
 	snap.DPIPatterns = dpiScanner.List()
 	snap.MaxConnsPerIP = connLimiter.MaxPerIP()
 
