@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -261,5 +262,39 @@ func TestBudget_ACreditIsNeverDurableUnaudited(t *testing.T) {
 	}
 	if rec := r2.recordOnDisk(t); rec == nil || rec.ReconcileNoEffect != 0 || rec.ReconcileOpen != 0 {
 		t.Errorf("record = %+v, want the credit dropped and the marker closed", rec)
+	}
+}
+
+// Codex review of #2189: an attempt that RETURNS (its up failed without
+// effect) closes its marker; a transient write failure at that close is
+// retried, so a later start never takes the returned attempt for a cut one.
+func TestBudget_AReturnedAttemptClosesItsMarkerThroughATransientFailure(t *testing.T) {
+	r := newReconRig(t, true)
+	seedArmedTP(t, r, func(rec *journal.Record) { rec.ReconcileAttempts = 1 })
+	r.world.failCmd = "up"
+	failed := false // the first write that records the outcome fails, once
+	r.jnl.SetWriteHookForTest(func(rec journal.Record) error {
+		if rec.ReconcileOutcome != "" && !failed {
+			failed = true
+			return errors.New("transient")
+		}
+		return nil
+	})
+	got := r.run(t)
+	r.jnl.SetWriteHookForTest(nil)
+	if !failed {
+		t.Fatal("the outcome write was never attempted")
+	}
+	if got.Outcome == OutcomeConverged {
+		t.Fatalf("result = %+v, want the failed up kept", got)
+	}
+	rec := r.recordOnDisk(t)
+	if rec == nil || rec.ReconcileAttempts != 2 || rec.ReconcileOpen != 0 {
+		t.Fatalf("record = %+v, want attempt 2 charged and its marker closed", rec)
+	}
+	r.world.failCmd = ""
+	r.restart(t)
+	if got := r.run(t); got.Outcome == OutcomeConverged || len(r.world.calls()) != 0 {
+		t.Errorf("next start = %+v calls %v, want no credit and no third attempt", got, r.world.calls())
 	}
 }
