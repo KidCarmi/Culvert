@@ -14,6 +14,7 @@ import (
 	"go/token"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -284,4 +285,59 @@ func TestAssertion_WarningCarriesTheSessionKeyNote(t *testing.T) {
 	if w, _ := resp["warning"].(string); !strings.Contains(w, manualPromoteSessionKeyWarning) {
 		t.Errorf("the assertion warning lacks the session-key note; got %q", w)
 	}
+}
+
+// Codex P1 (round 4): the assertion's outcome read must not hold
+// legacyAuthority.mu while it reads the HA role. The commit path holds
+// HAState.mu and then takes legacyAuthority.mu (evidenceCurrent); holding them
+// in the opposite order deadlocked a failed assertion against a poll-driven
+// retry, and with it HA status, transitions and shutdown.
+func TestAssertion_OutcomeReadNeverHoldsTheEvidenceMutexAcrossTheRoleRead(t *testing.T) {
+	// Stand in for the commit path: it holds HAState.mu (write).
+	globalHA.mu.Lock()
+	done := make(chan legacyAssertionOutcome, 1)
+	go func() { done <- assertionOutcome(0) }()
+	// Let the outcome read reach its role read and block there on HAState.mu.
+	// (In the fixed order it has already released legacyAuthority.mu by then;
+	// in the inverted order it would be holding it.)
+	waitForBlockedOnHAStateMu(t)
+
+	// While the outcome read waits for HAState.mu, the commit path must still
+	// be able to take legacyAuthority.mu, as evidenceCurrent does.
+	got := make(chan struct{})
+	go func() {
+		legacyAuthority.mu.Lock()
+		legacyAuthority.mu.Unlock() //nolint:staticcheck // an empty critical section is the point: can the commit path take it?
+		close(got)
+	}()
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		globalHA.mu.Unlock()
+		t.Fatal("lock inversion: the assertion outcome read held legacyAuthority.mu while waiting for HAState.mu, " +
+			"so a commit path holding HAState.mu could never take legacyAuthority.mu (deadlock)")
+	}
+	globalHA.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the assertion outcome read did not finish once HAState.mu was released")
+	}
+}
+
+// waitForBlockedOnHAStateMu waits until some goroutine is parked acquiring
+// HAState.mu for reading (IsLeader), so the lock-order test observes the outcome
+// read at its role read rather than racing ahead of it.
+func waitForBlockedOnHAStateMu(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		if strings.Contains(string(buf[:n]), "(*HAState).IsLeader") {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("the assertion outcome read never reached its HA role read")
 }

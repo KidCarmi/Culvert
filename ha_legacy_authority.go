@@ -516,16 +516,23 @@ func assertLegacyLeadership() legacyAssertionOutcome {
 	if hook := haAfterAssertionAttemptHook; hook != nil {
 		hook()
 	}
+	return assertionOutcome(before)
+}
+
+// assertionOutcome consumes the assertion and reports what it did. Lock
+// order: the commit path holds HAState.mu and then takes legacyAuthority.mu
+// (evidenceCurrent), so this must never hold legacyAuthority.mu while it
+// reads the HA role. The evidence is copied under the mutex, the mutex is
+// released, and only then is the role read.
+func assertionOutcome(before uint64) legacyAssertionOutcome {
 	legacyAuthority.mu.Lock()
-	defer legacyAuthority.mu.Unlock()
 	legacyAuthority.operatorAssert = false // one-shot, whatever the attempt did
-	return legacyAssertionOutcome{
-		leads:    globalHA.IsLeader(),
-		asserted: legacyAuthority.assertedScopes != before,
-		// The probe of the attempt that read THIS assertion, captured by that
-		// attempt under the mutex — not whatever probe ran last.
-		probe: legacyAuthority.assertProbe,
-	}
+	asserted := legacyAuthority.assertedScopes != before
+	// The probe of the attempt that read THIS assertion, captured by that
+	// attempt under the mutex — not whatever probe ran last.
+	probe := legacyAuthority.assertProbe
+	legacyAuthority.mu.Unlock()
+	return legacyAssertionOutcome{leads: globalHA.IsLeader(), asserted: asserted, probe: probe}
 }
 
 // persistAssertedScope records the new scope an assertion starts, BEFORE the
