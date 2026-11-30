@@ -105,3 +105,17 @@ sudo test/agt900-e2e/run.sh --store containerd --mode root --keep --cases '<rows
 ```
 
 PROTO_TABLE_PLACEHOLDER
+
+## Lifecycle conformance
+
+`go test -tags lifecycle_conformance` (the tag CI's shadow and mutation jobs
+use) on `main` and on the prototype r2, all tagged tests: the whole
+`internal/lifecyclemodel` package, `TestModelConformance_ApplyFlow`,
+`_CrashPoints`, `_ReconcileDecision`, `TestOrphanSurvival_CrashVectors`,
+`_ReapedControl`, `TestOrphanClassifier_Later`: **all pass on both.**
+
+What this does and does not show: no existing model property, crash vector or
+orphan property is disturbed. It does **not** verify the new mechanisms:
+`TestModelConformance_ReconcileDecision` pins the original V1 table, and the
+lifecycle model knows neither revalidation nor attempt credits. Adding them
+(with mutants) is PR 2a / PR 3b scope (package §10).
