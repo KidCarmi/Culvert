@@ -944,6 +944,24 @@ passed after the fix.
 All earlier `TestASTRA1-4_*` regressions are kept. The real tree's inventory
 is unchanged by the round-5 discovery rules (1,091 declarations, same ids).
 
+### Round 6 (production, on `5e83c0c`)
+
+All four findings were in the governance layer added by round 5. Each
+`TestASTRA6_*` regression failed on `5e83c0c` and passes after the fix.
+
+| # | Sev | Bypass | Disposition | Evidence |
+|---|---|---|---|---|
+| 1 | P1 | The governance digest bound only head content, so an approval of signer transition K→K+A also authorized K+B→K+A (silently removing B), or reinstated a revoked key | Fixed. The digest binds the resolved base commit and, per changed governed path, the base entry (git mode, blob id or absent) and the head entry (git mode, SHA-256 or deleted), plus before/after projections and owners/tools/products: one transition from one base | `TestASTRA6_ApprovalBindsOneTransitionFromOneBase` (cmd/contractcheck) |
+| 2 | P1 | A record's digest did not bind the binding row, so one signed probe-vector removal excused any further removal | Fixed. The record digest binds the full transition the comparisons read: base and head capability, base and head binding rows (path, `Valid`, `Invalid`, `Direct`) | `TestASTRA6_RecordApprovalBindsTheBindingRow` |
+| 3 | P1 | The trusted job runs `.github/actions/setup-go-cache` before verifying signatures; it was not governed, so a merged change to it could rewrite the signer list at run time | Fixed as a class: the governance surface is the job's executable closure, derived mechanically from the base and head workflow (local actions recursively, every path a step names, the checker's `go/packages` build closure and its `go.mod`/`go.sum` projection, the TypeScript lockfile entry). A self-test fails if the workflow names a repository path the surface does not cover | `TestASTRA6_LocalActionOfTheTrustedJobIsGoverned` (cmd/contractcheck), `TestASTRA6_GovernanceSurfaceCoversEveryWorkflowReference`, `TestASTRA6_CheckerBuildClosureGovernsOnlyItsModules` |
+| 4 | P1 | A governed file replaced by a symlink to an ungoverned file with identical bytes kept its digest; later edits to the target added authority | Fixed. A governed path that is or passes through a symlink, or is not a regular file, is refused outright; the git mode is in the digest; `verify-approvals.sh` refuses a symlinked or non-regular signer list | `TestASTRA6_GovernedSymlinkIsRefused` (cmd/contractcheck), `TestASTRA6_VerifyApprovalsRefusesASymlinkedSignerList` |
+
+The derivation is bounded by what it can read: a step that computes a path at
+run time (`$VAR/file`) is not resolved, so workflow paths stay literal (a
+comment in the workflow says so) and the self-test checks every literal. The
+real tree's surface run is unchanged: sound against `e4e8435` (no base
+manifest) and against `HEAD`.
+
 ## 16. Owner decisions and implementation plan (2026-11-30)
 
 ### 16.1 Decisions
@@ -999,18 +1017,51 @@ authorizes:
 4. **Bounded.** Policies expire within 12 months. An expired policy
    authorizes nothing.
 
-**Governance surface and signer bootstrap (ASTRA round 5).**
-- The governance surface is: `contracts/approvals/allowed_signers`,
-  `contracts/standing-policies/**`, `internal/contracts/**` (the checker, its
-  extractor and `verify-approvals.sh`), `cmd/contractcheck/**`,
-  `.github/workflows/product-contracts.yml`, and the manifest's `owners`,
-  `tools` and `products`.
-- Any change to it needs an approval by a key in the **base** signer list over
-  the **governance digest**: SHA-256 of the JSON of every changed governance
-  path (from `git diff --name-only --no-renames -z <base>`, the impact
-  command's hardened listing), sorted, each with the SHA-256 of its head
-  content or `"deleted"`, plus the base and head values of `owners`, `tools`
-  and `products`. Content hashes are SHA-256 rather than git's SHA-1 blob ids.
+**Governance surface and signer bootstrap (ASTRA rounds 5 and 6).**
+
+Principle: **the governance boundary is the trusted job's executable closure,
+derived mechanically, and an approval authorizes exactly one transition from
+one base.**
+
+- **The surface is derived, not listed** (`governance_surface.go`), from both
+  the base and the head copies of `.github/workflows/product-contracts.yml`:
+  - the workflow file itself;
+  - every local action it uses (`uses: ./...`), recursively, as a whole
+    directory (today `.github/actions/setup-go-cache`);
+  - every repository path a step names: in `run:` scripts executed from the
+    workspace root or prefixed with `$GITHUB_WORKSPACE`, in `with:`/`env:`
+    values and in local actions' input defaults (the signer list,
+    `verify-approvals.sh`, `frontend/extract.js`, `./cmd/contractcheck`);
+  - the checker's build closure: every in-repository package `go/packages`
+    finds in the import closure of `./cmd/contractcheck` (all non-test files
+    directly in each package directory, so a new file is covered) and its
+    embedded files;
+  - the files the checker reads from the base itself: the signer list and
+    `contracts/standing-policies/`;
+  - three partially governed files, by projection: `go.mod` (the `go`,
+    `toolchain` and `godebug` lines and the require/replace lines of modules
+    in the checker's closure), `go.sum` (those modules' lines) and
+    `frontend/package-lock.json` (the `typescript` entry the job installs). A
+    bump of a module the checker does not import needs no signature;
+  - and the manifest's `owners`, `tools` and `products`.
+
+  `TestASTRA6_GovernanceSurfaceCoversEveryWorkflowReference` tokenizes every
+  string of the real workflow and its local actions with an independent rule
+  and fails if one names a repository path the derived surface does not cover,
+  so the boundary cannot drift when the workflow is edited.
+- **The governance digest binds one transition from one base**: the resolved
+  base commit; for every changed governed path (from
+  `git diff --name-only --no-renames -z <base>`, the impact command's hardened
+  listing), sorted, its base entry (git mode and blob id, or absent) and head
+  entry (git mode and SHA-256 of its content, or deleted); for each changed
+  projection, the SHA-256 of the base and head projections; and the base and
+  head `owners`, `tools` and `products`. An approval of signer transition
+  K→K+A therefore does not authorize K+B→K+A, nor the reinstatement of a
+  revoked key from another base.
+- **Regular files only.** A governed path that is, or passes through, a
+  symlink, or is any other non-regular file, is refused outright, signed or
+  not; the git mode is part of the digest. `verify-approvals.sh` refuses a
+  non-regular or symlinked signer list.
 - **Bootstrap.** While the base signer list is empty nobody can sign. The
   change that installs the first key(s) is reported as `SIGNER BOOTSTRAP
   (trust on first use)` on a dedicated line, never accepted silently: the
@@ -1020,8 +1071,11 @@ authorizes:
   governance change made while the base list is empty is reported as not
   approvable until the owner's key is installed.
 - **Records.** An `amended`/`retired` record excuses a weakening only when a
-  base signer approved its digest: `{record id, reason, head capability or
-  null when retired}`. Unsigned records excuse nothing.
+  base signer approved its digest: the record id and reason plus the exact
+  transition the comparison reads for that capability (base and head manifest
+  entries, base and head binding rows with path, `Valid`, `Invalid` and
+  `Direct`). Unsigned records excuse nothing, and a signature excuses exactly
+  the weakening it describes.
 - The rule applies once the base has a manifest; the change introducing the
   manifest has nothing to compare. In report-only mode these are `PROBLEM`
   lines; `-enforce` fails on them.
@@ -1066,6 +1120,12 @@ The trusted `pull_request_target` job:
   PR-supplied binary. TypeScript comes from the base lockfile, installed with
   scripts disabled, outside the PR tree.
 - **Permissions:** `contents: read`, `persist-credentials: false`, no secrets.
+- **Governed closure:** everything this job executes or reads from the base
+  (the workflow, its local actions, the scripts and files its steps name, the
+  checker's build closure and its build inputs in `go.mod`/`go.sum`, the
+  TypeScript lockfile entry) is the governance surface of §16.2, derived
+  mechanically from the workflow; a change to it needs a base-key signature
+  over that exact transition.
 
 **Residual.** Module downloads are network I/O on the trusted runner, but they
 are not code execution. Isolating them further, for example in a separate job
