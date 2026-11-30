@@ -21,6 +21,21 @@ package main
 //	                                (reason, image), because the agent
 //	                                re-evaluates a steady refusal every
 //	                                three samples.
+//	maint_agent_recovery_required — the agent reports that an operator must
+//	                                act on an interrupted or failed operation
+//	                                (ADR-0063 Phase 1; agent contract
+//	                                AGT-011). A CONDITION per record: one page
+//	                                per (op, reason) while the agent reports
+//	                                recovery_required; the episode ends when it
+//	                                reports clear (pending and unknown do not
+//	                                end it, so an agent restart does not
+//	                                re-page). This is the
+//	                                main-application channel only: the agent
+//	                                also reports it without this process
+//	                                (its log, state_dir/recovery_status.json,
+//	                                `culvert-maint --recovery-status`), because
+//	                                this process runs in the very proxy whose
+//	                                image may be the one at fault.
 //
 // Why a poller, and why only while someone subscribes. The main app reads the
 // agent only when an admin opens the panel, and each GET /v1/status runs a
@@ -86,6 +101,8 @@ var maintAgentRuntimeSubscribed = func(event string) bool {
 		return alertStore().HasSubscriber("maint_agent_runtime_unhealthy")
 	case "maint_agent_runtime_recovery":
 		return alertStore().HasSubscriber("maint_agent_runtime_recovery")
+	case "maint_agent_recovery_required":
+		return alertStore().HasSubscriber("maint_agent_recovery_required")
 	}
 	return false
 }
@@ -107,6 +124,9 @@ type maintAgentRuntimeWatch struct {
 	// lastReadAt: when the previous agent report was evaluated (zero before
 	// the first): attempts after it are news whatever their age.
 	lastReadAt time.Time
+	// recoveryPaged: the (op|reason) keys paged in the current
+	// recovery_required episode; reset when the agent reports anything else.
+	recoveryPaged map[string]bool
 }
 
 var maintAgentRuntime = &maintAgentRuntimeWatch{}
@@ -131,7 +151,8 @@ func startMaintAgentRuntimeAlerts(ctx context.Context) {
 // poll reads the agent once (when anything subscribes) and returns how long to
 // wait before the next read.
 func (w *maintAgentRuntimeWatch) poll(ctx context.Context) time.Duration {
-	if !maintAgentRuntimeSubscribed("maint_agent_runtime_unhealthy") && !maintAgentRuntimeSubscribed("maint_agent_runtime_recovery") {
+	if !maintAgentRuntimeSubscribed("maint_agent_runtime_unhealthy") && !maintAgentRuntimeSubscribed("maint_agent_runtime_recovery") &&
+		!maintAgentRuntimeSubscribed("maint_agent_recovery_required") {
 		return maintAgentRuntimeIdlePoll
 	}
 	ep, ok := resolveLocalMaintAgentEndpoint()
@@ -197,7 +218,60 @@ func (w *maintAgentRuntimeWatch) evaluate(doc agentStatusDoc, now time.Time, sub
 			out = append(out, p)
 		}
 	}
+	out = append(out, w.evalRecoveryRequired(doc, subscribed)...)
 	w.lastReadAt = now
+	return out
+}
+
+// evalRecoveryRequired is the per-record recovery_required rule. Caller holds
+// w.mu. A page is consumed only when it is dispatched (subscribed): a record
+// that needed an operator before anything subscribed is paged once a
+// subscriber exists.
+func (w *maintAgentRuntimeWatch) evalRecoveryRequired(doc agentStatusDoc, subscribed func(string) bool) []AlertPayload {
+	rc, ok := recoveryPayload(doc)
+	switch {
+	case !ok || rc["state"] == "clear":
+		w.recoveryPaged = nil // the episode ended: a later one pages again
+		return nil
+	case rc["state"] != "recovery_required":
+		// pending (every agent start passes through it while its reconcile
+		// runs) or unknown: no news, and the episode is not over, so a crash
+		// loop does not re-page the same record at every restart.
+		return nil
+	}
+	if !subscribed("maint_agent_recovery_required") {
+		return nil
+	}
+	if w.recoveryPaged == nil {
+		w.recoveryPaged = map[string]bool{}
+	}
+	recs, _ := rc["records"].([]map[string]any)
+	observed, _ := rc["observed_readiness"].(string)
+	var out []AlertPayload
+	page := func(key, detail string) {
+		if w.recoveryPaged[key] {
+			return
+		}
+		w.recoveryPaged[key] = true
+		out = append(out, AlertPayload{Event: "maint_agent_recovery_required", Host: "maintenance-agent", Detail: detail, Source: "maint_agent"})
+	}
+	if len(recs) == 0 {
+		page("agent", "maintenance agent: an operator must act on an interrupted or failed operation (details: GET /api/maintenance-agent, or `culvert-maint --recovery-status` on the host)")
+		return out
+	}
+	for _, m := range recs {
+		op, _ := m["op_id"].(string)
+		reason, _ := m["reason"].(string)
+		if reason == "" {
+			reason, _ = m["outcome"].(string)
+		}
+		kind, _ := m["kind"].(string)
+		detail := fmt.Sprintf("maintenance agent: an operator must act on %s op %s (%s)", kind, op, reason)
+		if observed != "" {
+			detail += "; the running proxy was observed " + observed
+		}
+		page(op+"|"+reason, detail)
+	}
 	return out
 }
 

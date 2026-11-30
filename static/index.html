@@ -16642,6 +16642,25 @@ function renderMaintAgentStatus(data) {
       rows.push(['Last recovery', lt]);
     }
   }
+  // ADR-0063 Phase 1: must an operator act on an interrupted or failed
+  // operation? The agent reports this itself too (culvert-maint
+  // --recovery-status on the host), since this page runs in the proxy whose
+  // image may be the one at fault.
+  const rc = data.recovery;
+  if (rc && rc.state) {
+    const color = rc.state === 'clear' ? 'var(--green)' : (rc.state === 'recovery_required' ? 'var(--red)' : 'var(--orange, var(--red))');
+    let txt = '<span style="color:' + color + ';font-weight:600">' + escHtml(String(rc.state).replace(/_/g, ' ')) + '</span>';
+    if (rc.state !== 'clear') txt += ' - ' + escHtml(String(rc.count)) + ' record(s), mode ' + escHtml(String(rc.mode));
+    if (rc.observed_readiness) txt += ' - running proxy observed ' + escHtml(String(rc.observed_readiness).replace(/_/g, ' '));
+    rows.push(['Operator action', txt]);
+    (rc.records || []).forEach(function(r) {
+      let rt = escHtml(String(r.kind || '')) + ' op ' + escHtml(String(r.op_id || ''));
+      if (r.reason) rt += ': ' + escHtml(String(r.reason));
+      else if (r.outcome) rt += ': ' + escHtml(String(r.outcome));
+      if (r.terminal_outcome) rt += ' (ended ' + escHtml(String(r.terminal_outcome)) + ')';
+      rows.push(['', rt]);
+    });
+  }
   let warning = '';
   if (data.privilege_warning) {
     warning = '<p class="hint" style="color:var(--red);font-weight:600">' + escHtml(String(data.privilege_warning)) + '</p>';
@@ -20139,6 +20158,7 @@ function resetBlockPage() {
              runtime recovery. The poller reads the agent only while one of
              these is subscribed, so an event missing here never fires. -->
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_runtime_unhealthy" title="Fires once when the maintenance agent reports the running proxy image unhealthy or stale; again only after it has been healthy (or another image) in between."> Proxy runtime unhealthy (agent)</label>
+        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_recovery_required" title="Fires once per record when the maintenance agent reports that an operator must act on an interrupted or failed upgrade, rollback or restore (for example an image left running that no health gate passed). The agent also reports this itself, without this application: its log and culvert-maint --recovery-status on the host."> Operator action required (agent)</label>
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_runtime_recovery" title="Fires when the maintenance agent's runtime recovery restores the previous image or fails to, and once per distinct reason when it refuses to act."> Runtime recovery attempt (agent)</label>
         <!-- Adaptive decryption-exclusion alerts: the store filters on exact event
              names (or "*"), so these must be listed here for GUI-managed webhooks

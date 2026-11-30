@@ -460,6 +460,14 @@ node where the agent runs.
 |---|---|---|
 | `maint_agent_runtime_unhealthy` | when the agent reports the running proxy image `unhealthy` (no proxy, stopped, `/ready` failing) or `stale` (no reading for three intervals) | only after the agent has reported the image `gated`, or another image, in between |
 | `maint_agent_runtime_recovery` | for each runtime recovery that `recovered` or `failed`, and for a refusal (nothing was changed) | a refusal: only for a different reason or image, or after another outcome |
+| `maint_agent_recovery_required` | once per record (op and reason) when the agent reports that an operator must act on an interrupted or failed upgrade, rollback or restore | again only after the agent reported clear in between (an agent restart does not re-page) |
+
+`maint_agent_recovery_required` is the main application's channel only. The
+agent reports the same thing without the main application: its log
+(`WARNING recovery_status=recovery_required`), `state_dir/recovery_status.json`
+and `culvert-maint --recovery-status` (see "Is an operator needed?" above).
+Monitor that too: the main application runs in the proxy container whose image
+may be the one at fault.
 
 A page is used up only when it reaches a webhook: a condition that began
 before anything subscribed is reported once a webhook subscribes.
