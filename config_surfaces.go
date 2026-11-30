@@ -310,15 +310,15 @@ var configSurfaces = []configSurfaceRow{
 			{Struct: "ConfigSnapshot", Field: "MaxConnsPerIP", Apply: semSkipIfZero}}},
 	{ID: "category_groups", Kind: kindConfig, Owner: "globalCategoryGroups",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "category_groups", DiffNilGuarded: true,
-		ClusterSynced: true, SnapshotCap: maxSnapCategoryGroups,
-		Note: "apply ordered after url_categories, before policy_rules (import and rollback both); import never wipes (merge = upsert-by-name)",
+		ClusterSynced: true, SnapshotCap: maxSnapCategoryGroups, WireWipeCapable: true,
+		Note: "apply ordered after url_categories, before policy_rules (import and rollback both); import never wipes (merge = upsert-by-name); ConfigSnapshot NO omitempty (W-RC2b): deleting the last group wipes DP groups",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "CategoryGroups", Apply: semNilSkipEmptyWipe},
 			{Struct: "ConfigSnapshot", Field: "CategoryGroups", Apply: semNilSkipEmptyWipe}}},
 	{ID: "decryption_profiles", Kind: kindConfig, Owner: "globalDecryptionProfiles",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "decryption_profiles", DiffNilGuarded: true,
 		ClusterSynced: true, SnapshotCap: maxSnapDecryptionProfiles, WireWipeCapable: true,
-		Note: "named 'how to decrypt' object referenced per rule; apply ordered before policy_rules (import and rollback); import never wipes (merge = upsert-by-name); configBackup field has NO omitempty; ConfigSnapshot field ALSO has NO omitempty (WireWipeCapable) — unlike category_groups, an empty set propagates CP→DP so a last-profile delete clears stale profiles on DP nodes (these govern security-relevant cert/H2/TLS settings)",
+		Note: "named 'how to decrypt' object referenced per rule; apply ordered before policy_rules (import and rollback); import never wipes (merge = upsert-by-name); configBackup field has NO omitempty; ConfigSnapshot field ALSO has NO omitempty (WireWipeCapable) — an empty set propagates CP→DP so a last-profile delete clears stale profiles on DP nodes (these govern security-relevant cert/H2/TLS settings)",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "DecryptionProfiles", Apply: semNilSkipEmptyWipe},
 			{Struct: "ConfigSnapshot", Field: "DecryptionProfiles", Apply: semNilSkipEmptyWipe}}},

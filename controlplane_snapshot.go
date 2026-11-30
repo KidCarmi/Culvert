@@ -124,17 +124,17 @@ type ConfigSnapshot struct {
 	// (the CP's store not constructed) stays absent ⇒ DP keeps its copy.
 	NodeGroups []NodeGroup `json:"node_groups"`
 
-	// Category groups for policy rules.
-	CategoryGroups []CategoryGroup `json:"category_groups,omitempty"`
+	// Category groups for policy rules. NO omitempty (WireWipeCapable,
+	// W-RC2b): deleting the last group must reach DPs.
+	CategoryGroups []CategoryGroup `json:"category_groups"`
 
 	// Named decryption profiles referenced per policy rule. NO omitempty
-	// (WireWipeCapable): unlike category_groups, an empty set MUST propagate CP→DP so
-	// deleting the last profile clears stale copies on data-plane nodes. These
-	// profiles govern security-relevant settings (cert verification, native H2, TLS
-	// floor) — a DP that retained a stale profile would apply looser settings than
-	// the CP intends (a rule re-referencing the deleted name resolves the ghost on
-	// the DP instead of the fail-safe fallback). The security-sensitivity justifies
-	// diverging from the siblings' wire-dead []-wipe posture.
+	// (WireWipeCapable): an empty set MUST propagate CP→DP so deleting the last
+	// profile clears stale copies on data-plane nodes. These profiles govern
+	// security-relevant settings (cert verification, native H2, TLS floor) — a
+	// DP that retained a stale profile would apply looser settings than the CP
+	// intends (a rule re-referencing the deleted name resolves the ghost on the
+	// DP instead of the fail-safe fallback).
 	DecryptionProfiles []DecryptionProfile `json:"decryption_profiles"`
 
 	// Global file-block extension list (day-3 audit CRIT-2). NO omitempty
@@ -2250,7 +2250,7 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	}
 
 	// Category groups.
-	snap.CategoryGroups = globalCategoryGroups.List()
+	snap.CategoryGroups = nonNilSlice(globalCategoryGroups.List())
 	snap.DecryptionProfiles = globalDecryptionProfiles.List()
 
 	// Global file-block extensions (CRIT-2: DP nodes need the blocklist).

@@ -636,11 +636,11 @@ func cspObjectDoors() []cspDoor {
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiCategoryGroups, "PUT", "/api/category-groups?id="+groupID("gate-group"), map[string]any{"name": "gate-group", "categories": []string{"csp-cat2"}})
 			}},
-		{name: "DELETE /api/category-groups?id=", view: cspViewGroups, live: cspLiveGroups, wireDeadClear: "category_groups",
+		{name: "DELETE /api/category-groups?id=", view: cspViewGroups, live: cspLiveGroups,
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiCategoryGroups, "DELETE", "/api/category-groups?id="+groupID("gate-group"), nil)
 			}},
-		{name: "DELETE /api/category-groups?name=", view: cspViewGroups, live: cspLiveGroups, wireDeadClear: "category_groups",
+		{name: "DELETE /api/category-groups?name=", view: cspViewGroups, live: cspLiveGroups,
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiCategoryGroups, "DELETE", "/api/category-groups?name=gate-group", nil)
 			}},
