@@ -16,10 +16,13 @@ package main
 // the snapshot apply) against the real CP RPC handlers.
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -32,6 +35,7 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"github.com/KidCarmi/Culvert/internal/fileblock"
+	"github.com/KidCarmi/Culvert/internal/session"
 	"github.com/KidCarmi/Culvert/internal/ssrf"
 )
 
@@ -93,7 +97,8 @@ func cspIsolateSettingStores(t *testing.T) string {
 
 // cspServed is the snapshot a full poll is answered with, read both ways a
 // data plane can get it (the unenrolled GetConfig path and the enrolled
-// marshal cache); the two must agree.
+// marshal cache); the two must agree on the version. Returns the ENROLLED
+// view: the unenrolled one redacts the session secret.
 func cspServed(t *testing.T) ConfigSnapshot {
 	t.Helper()
 	raw, err := (&controlPlaneServer{}).GetConfig(context.Background(), json.RawMessage(`{}`))
@@ -114,7 +119,7 @@ func cspServed(t *testing.T) ConfigSnapshot {
 	if enrolled.Version != snap.Version {
 		t.Errorf("an enrolled poller is served v%d, an unenrolled one v%d", enrolled.Version, snap.Version)
 	}
-	return snap
+	return enrolled
 }
 
 // cspDoor is one admin door onto one cluster-synced setting.
@@ -427,7 +432,204 @@ func cspDoors() []cspDoor {
 				return ppDo(apiBandwidthPolicies, "DELETE", "/api/cluster/bandwidth?name=csp-bw-del", nil)
 			}},
 	}
-	return slices.Concat(blocklistDoors, policyDoors, urlcatDoors, securityDoors, configDoors, clusterDoors)
+	return slices.Concat(blocklistDoors, policyDoors, urlcatDoors, securityDoors, configDoors, clusterDoors,
+		cspFeedDoors(), cspObjectDoors(), cspSecretDoors())
+}
+
+// cspFeedSyncer binds a fresh blocklist feed syncer to the live blocklist.
+func cspFeedSyncer(t *testing.T) {
+	t.Helper()
+	ensureBlocklistStartupTestLogger(t)
+	swapFeedSyncer(t, newBlocklistSyncer(bl))
+}
+
+// cspFeedDoors: the blocklist-feed doors that change the blocklist itself
+// (the feed CONFIGURATION is node-local: TestClusterSettingPublish_NodeLocalSettingsDoNotPublish).
+func cspFeedDoors() []cspDoor {
+	const feed = "https://feeds.example/csp-purge.txt"
+	return []cspDoor{
+		{name: "DELETE /api/blocklist/feed?purge=entries", view: cspViewBlocklist, live: cspLiveBlocklist,
+			seed: func(t *testing.T) {
+				cspFeedSyncer(t)
+				blFeedSyncer.SetFeed(feed, 0)
+				cspSeed(t, func() { bl.MergeFromLines([]string{"csp-feed-a.example"}, feed) })
+			},
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiBlocklistFeed, "DELETE", "/api/blocklist/feed?purge=entries&url="+url.QueryEscape(feed), nil)
+			}},
+		{name: "POST /api/blocklist/feed/sync", view: cspViewBlocklist, live: cspLiveBlocklist,
+			seed: func(t *testing.T) {
+				cspFeedSyncer(t)
+				allowLoopbackSSRF(t)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte("csp-sync-a.example\ncsp-sync-b.example\n"))
+				}))
+				t.Cleanup(srv.Close)
+				blFeedSyncer.SetFeed(srv.URL, 0)
+				cspSyncURL = srv.URL
+			},
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiBlocklistFeedSync, "POST", "/api/blocklist/feed/sync?url="+url.QueryEscape(cspSyncURL), nil)
+			}},
+	}
+}
+
+// cspSyncURL is the loopback feed the sync door's seed started (doors run
+// sequentially, one subtest at a time).
+var cspSyncURL string
+
+func cspViewGroups(s ConfigSnapshot) string { return cspGroupSummary(s.CategoryGroups) }
+func cspLiveGroups() string                 { return cspGroupSummary(globalCategoryGroups.List()) }
+func cspGroupSummary(gs []CategoryGroup) string {
+	out := make([]string, 0, len(gs))
+	for i := range gs {
+		out = append(out, gs[i].Name+"="+cspSorted(gs[i].Categories))
+	}
+	return cspSorted(out)
+}
+func cspViewDecrypt(s ConfigSnapshot) string { return cspDecryptSummary(s.DecryptionProfiles) }
+func cspLiveDecrypt() string                 { return cspDecryptSummary(globalDecryptionProfiles.List()) }
+func cspDecryptSummary(ps []DecryptionProfile) string {
+	out := make([]string, 0, len(ps))
+	for i := range ps {
+		out = append(out, ps[i].Name+"="+ps[i].CertVerification)
+	}
+	return cspSorted(out)
+}
+func cspViewFileProfiles(s ConfigSnapshot) string { return cspFileProfileSummary(s.FileProfiles) }
+func cspLiveFileProfiles() string {
+	ps := globalProfileStore.List()
+	out := make([]FileExtProfile, len(ps))
+	for i, p := range ps {
+		out[i] = *p
+	}
+	return cspFileProfileSummary(out)
+}
+func cspFileProfileSummary(ps []FileExtProfile) string {
+	out := make([]string, 0, len(ps))
+	for i := range ps {
+		out = append(out, ps[i].Name+"="+cspSorted(ps[i].Extensions))
+	}
+	return cspSorted(out)
+}
+
+// cspObjectDoors: the shared policy objects the snapshot carries (category
+// groups, decryption profiles, file profiles). Edits that rename an object
+// rules reference already published (CLU-003); every other object edit did not.
+func cspObjectDoors() []cspDoor {
+	groupID := func(name string) string {
+		if g := globalCategoryGroups.GetByName(name); g != nil {
+			return g.ID
+		}
+		return "missing"
+	}
+	profID := func(name string) string {
+		if p := globalDecryptionProfiles.GetByName(name); p != nil {
+			return p.ID
+		}
+		return "missing"
+	}
+	seedFP := func(t *testing.T) {
+		dcProfileStoreIsolate(t)
+		cspSeed(t, func() {
+			if _, err := globalProfileStore.Create("csp-fp", []string{".exe"}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	fpID := func() string {
+		for _, p := range globalProfileStore.List() {
+			if p.Name == "csp-fp" {
+				return p.ID
+			}
+		}
+		return "missing"
+	}
+	return []cspDoor{
+		{name: "POST /api/category-groups", view: cspViewGroups, live: cspLiveGroups,
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiCategoryGroups, "POST", "/api/category-groups", map[string]any{"name": "csp-group", "categories": []string{"gate-cat"}})
+			}},
+		{name: "PUT /api/category-groups (by name)", view: cspViewGroups, live: cspLiveGroups,
+			seed: func(t *testing.T) {
+				cspSeed(t, func() {
+					catStore.ReplaceAll(append(catStore.All(), CategoryEntry{Name: "csp-cat2", Hosts: []string{"c2.example"}}))
+				})
+			},
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiCategoryGroups, "PUT", "/api/category-groups", map[string]any{"name": "gate-group", "categories": []string{"gate-cat", "csp-cat2"}})
+			}},
+		{name: "PUT /api/category-groups?id= (content, no rule rewritten)", view: cspViewGroups, live: cspLiveGroups,
+			seed: func(t *testing.T) {
+				cspSeed(t, func() {
+					catStore.ReplaceAll(append(catStore.All(), CategoryEntry{Name: "csp-cat2", Hosts: []string{"c2.example"}}))
+				})
+			},
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiCategoryGroups, "PUT", "/api/category-groups?id="+groupID("gate-group"), map[string]any{"name": "gate-group", "categories": []string{"csp-cat2"}})
+			}},
+		{name: "DELETE /api/category-groups?id=", view: cspViewGroups, live: cspLiveGroups,
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiCategoryGroups, "DELETE", "/api/category-groups?id="+groupID("gate-group"), nil)
+			}},
+		{name: "DELETE /api/category-groups?name=", view: cspViewGroups, live: cspLiveGroups,
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiCategoryGroups, "DELETE", "/api/category-groups?name=gate-group", nil)
+			}},
+		{name: "POST /api/decryption-profiles", view: cspViewDecrypt, live: cspLiveDecrypt,
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiDecryptionProfiles, "POST", "/api/decryption-profiles", map[string]any{"name": "csp-prof", "certVerification": "strict"})
+			}},
+		{name: "PUT /api/decryption-profiles (by name)", view: cspViewDecrypt, live: cspLiveDecrypt,
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiDecryptionProfiles, "PUT", "/api/decryption-profiles", map[string]any{"name": "gate-prof", "certVerification": "skip"})
+			}},
+		{name: "PUT /api/decryption-profiles?id= (content, no rule rewritten)", view: cspViewDecrypt, live: cspLiveDecrypt,
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiDecryptionProfiles, "PUT", "/api/decryption-profiles?id="+profID("gate-prof"), map[string]any{"name": "gate-prof", "certVerification": "strict"})
+			}},
+		{name: "DELETE /api/decryption-profiles?id=", view: cspViewDecrypt, live: cspLiveDecrypt,
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiDecryptionProfiles, "DELETE", "/api/decryption-profiles?id="+profID("gate-prof"), nil)
+			}},
+		{name: "DELETE /api/decryption-profiles?name=", view: cspViewDecrypt, live: cspLiveDecrypt,
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiDecryptionProfiles, "DELETE", "/api/decryption-profiles?name=gate-prof", nil)
+			}},
+		{name: "POST /api/fileblock/profiles", view: cspViewFileProfiles, live: cspLiveFileProfiles,
+			seed: func(t *testing.T) { dcProfileStoreIsolate(t); cspSeed(t, func() {}) },
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiFileblockProfiles, "POST", "/api/fileblock/profiles", map[string]any{"name": "csp-fp-new", "extensions": []string{".js"}})
+			}},
+		{name: "PUT /api/fileblock/profiles?id= (content, no rule rewritten)", view: cspViewFileProfiles, live: cspLiveFileProfiles,
+			seed: seedFP,
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiFileblockProfiles, "PUT", "/api/fileblock/profiles?id="+fpID(), map[string]any{"name": "csp-fp", "extensions": []string{".exe", ".msi"}})
+			}},
+		{name: "DELETE /api/fileblock/profiles?id=", view: cspViewFileProfiles, live: cspLiveFileProfiles,
+			seed: seedFP,
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiFileblockProfiles, "DELETE", "/api/fileblock/profiles?id="+fpID(), nil)
+			}},
+	}
+}
+
+// cspSecretDoors: the shared session secret (ConfigSnapshot.SessionHMAC,
+// served to enrolled data planes only).
+func cspSecretDoors() []cspDoor {
+	return []cspDoor{
+		{name: "POST /api/session-secret", view: func(s ConfigSnapshot) string { return s.SessionHMAC },
+			live: func() string { return hex.EncodeToString(session.SigningKey()) },
+			seed: func(t *testing.T) {
+				origDir, origKey := dataDir, session.SigningKey()
+				dataDir = t.TempDir()
+				t.Cleanup(func() { dataDir = origDir; session.SetSigningKey(origKey) })
+				cspSeed(t, func() { session.SetSigningKey(bytes.Repeat([]byte{0x11}, 32)) })
+			},
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiSessionSecret, "POST", "/api/session-secret", map[string]any{"secret": strings.Repeat("ab", 32)})
+			}},
+	}
 }
 
 // TestClusterSettingPublish_EveryDoorPublishes: each door, through the real
@@ -453,22 +655,50 @@ func TestClusterSettingPublish_EveryDoorPublishes(t *testing.T) {
 //   - blocklist exceptions (the .exceptions sidecar)
 //   - blocklist mode (config_surfaces.go row blocklist_mode: no ConfigSnapshot binding)
 func TestClusterSettingPublish_NodeLocalSettingsDoNotPublish(t *testing.T) {
+	const feed = "http://127.0.0.1:1/csp-feed.txt"
+	feedSeed := func(t *testing.T) {
+		cspFeedSyncer(t)
+		allowLoopbackSSRF(t) // the upsert's inline SSRF guard
+	}
+	hasFeed := func() bool {
+		for _, f := range blFeedSyncer.Feeds() {
+			if f.URL == feed {
+				return true
+			}
+		}
+		return false
+	}
 	cases := []struct {
 		name    string
+		seed    func(t *testing.T)
 		edit    func() *httptest.ResponseRecorder
 		changed func() bool
 	}{
-		{"PUT /api/authpolicy/killswitch",
+		// The feed CONFIGURATION (blocklist_feeds row: admin-durable, not
+		// cluster-synced). The entries a sync imports are snapshot-bound and
+		// published by the sync and purge doors (cspFeedDoors).
+		{"POST /api/blocklist/feed (feed config)", feedSeed,
+			func() *httptest.ResponseRecorder {
+				return ppDo(apiBlocklistFeed, "POST", "/api/blocklist/feed", map[string]any{"url": feed, "interval": "off"})
+			},
+			hasFeed},
+		{"DELETE /api/blocklist/feed (config only, no purge)",
+			func(t *testing.T) { feedSeed(t); blFeedSyncer.SetFeed(feed, 0) },
+			func() *httptest.ResponseRecorder {
+				return ppDo(apiBlocklistFeed, "DELETE", "/api/blocklist/feed?url="+url.QueryEscape(feed), nil)
+			},
+			func() bool { return !hasFeed() }},
+		{"PUT /api/authpolicy/killswitch", nil,
 			func() *httptest.ResponseRecorder {
 				return ppDo(apiAuthPolicyKillSwitch, "PUT", "/api/authpolicy/killswitch", map[string]any{"disabled": true})
 			},
 			authExemptDisabledRuntimeState},
-		{"POST /api/blocklist/exceptions",
+		{"POST /api/blocklist/exceptions", nil,
 			func() *httptest.ResponseRecorder {
 				return ppDo(apiBlocklistExceptions, "POST", "/api/blocklist/exceptions", map[string]any{"host": "csp-exc.example"})
 			},
 			func() bool { return slices.Contains(bl.ListExceptions(), "csp-exc.example") }},
-		{"POST /api/blocklist/mode",
+		{"POST /api/blocklist/mode", nil,
 			func() *httptest.ResponseRecorder {
 				return ppDo(apiBlocklistMode, "POST", "/api/blocklist/mode", map[string]any{"mode": "allow"})
 			},
@@ -477,6 +707,9 @@ func TestClusterSettingPublish_NodeLocalSettingsDoNotPublish(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cspControlPlane(t)
+			if tc.seed != nil {
+				tc.seed(t)
+			}
 			v0 := globalConfigStore.Version()
 			if w := tc.edit(); w.Code >= 300 {
 				t.Fatalf("handler answered %d: %s", w.Code, w.Body.String())
