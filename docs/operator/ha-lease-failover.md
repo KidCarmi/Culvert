@@ -223,6 +223,11 @@ lease holder as standby.
 
 ## Restarting a leader in legacy mode (no lease)
 
+Legacy mode cannot guarantee a single leader: nothing outside the two nodes
+arbitrates, so the rules below narrow the windows in which two leaders can
+exist and make the node fail closed when it cannot tell, but do not close
+them. Configure the fencing lease when you need exclusive leadership.
+
 A leader that restarts does not resume on its saved role. It resumes when its
 standby polls it (within one ~5 s sync interval of the standby seeing it
 again), or at once when no standby ever synced from it. If the peer answers
@@ -256,10 +261,15 @@ the **Assert leadership** button in the HA panel's banner, or
   request is refused (409, naming it and its term) and this node joins it as
   standby: the standby was not gone.
 - If the standby answers but not as leader — it is starting, or it leads and
-  refuses this node (disk fault, held publication, a different HA token), or
-  it is still answering when the probe times out — the request is refused
-  (409): the standby is not gone. Retry once it has settled; if it then leads,
-  this node joins it by itself.
+  refuses this node (disk fault, held publication), or it rejects this
+  cluster's HA token (it was re-enabled under another token or runs with HA
+  off, and still serves data planes), or it is still answering when the probe
+  times out — the request is refused (409): the standby is not gone. Retry
+  once it has settled; if it then leads, this node joins it by itself. If it
+  never will (the host was repurposed, or it is stuck in start-up), **disable
+  HA on this node, or redeploy this node as a standby of the node that
+  leads**. The same holds on a restart after an assertion when the former
+  standby answers that way.
 - If the standby polled this node just before, this node resumes on that
   evidence instead (same term, standby kept) and the response says the
   assertion was not applied (`asserted: false`).
@@ -271,7 +281,21 @@ the **Assert leadership** button in the HA panel's banner, or
   joins it. Later restarts otherwise resume by themselves; you are not asked
   again unless a standby syncs from this leader and is then lost again.
 - The response and the audit entry carry a warning, because nothing can show
-  that an unreachable standby did not promote.
+  that an unreachable standby did not promote, and the session-key note a
+  manual promotion carries (rotate the session secret afterwards).
+
+The probe waits as long as a standby would for this node's configuration
+(15 s plus about 2 s per MiB of the published snapshot, at most 300 s), so an
+older peer that answers with its whole state bundle is not mistaken for a
+silent one.
+
+A decision is taken on evidence and applied a little later; it is applied
+only if it still holds. If an HA transition happened meanwhile (for example
+an **Enable HA**), the decision is dropped. If its evidence is more than 60 s
+old by the time it would take effect (a stalled disk, for example), it is
+discarded and taken again from a fresh probe: a resume that stalls while the
+standby promotes ends with this node joining the standby, not leading beside
+it.
 
 While a node is revalidating, do not use **Enable HA** on it: that creates a
 new HA token and orphans the standby. The panel hides that form in this state.

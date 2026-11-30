@@ -325,57 +325,83 @@ func resumeLeadershipAttempt() (decided bool) {
 	resumeAttemptMu.Lock()
 	defer resumeAttemptMu.Unlock()
 	noteResumeAttemptStarted() // a standby poll's queued attempt is now running
-	// The role-transition generation this attempt starts from: an HA
-	// transition (a fresh enable, a join) that lands while the peer is probed
-	// has persisted its own config, which the asserted scope below must not
-	// replace.
-	gen := globalHA.transitionGen.Load()
-	haCfg, haErr := loadHAConfig()
-	action, err := haPersistedAction(haCfg, haErr)
-	if err != nil {
-		haIntentStillUnknown(err)
-		return false
-	}
-	if action != "leader" {
-		return haIntentDecidedNotLeader(action)
-	}
-	if role := globalHA.Status().Role; role != "" {
-		logger.Printf("HA: this node already holds HA role %q — not resuming leadership from %s on the "+
-			"Control Plane listener's first bind", role, haConfigFile)
-		globalHA.clearIntentUnknown()
-		return true
-	}
-	// ADR-0064 part C: in legacy mode the persisted role is not authority.
-	switch legacyRestartAuthority(haCfg) {
-	case legacyJoined:
-		globalHA.clearIntentUnknown()
-		resetLegacyAuthorityEvidence() // decided: an assertion that met a leading peer is spent too
-		return true
-	case legacyUndecided, legacyNotStandby, legacyPeerAlive:
-		globalHA.markIntentLegacy()
-		return false
-	case legacyAsserted:
-		next, ok := persistAssertedScope(haCfg, gen)
-		if !ok {
-			globalHA.markIntentLegacy()
-			return false
+	defer activeLeadershipAttempt.Store(nil)
+	// A decision that a commit point finds overtaken or too old is discarded
+	// and the attempt starts over from fresh evidence (ha_leadership_commit.go):
+	// never applied late.
+	for restart := 0; ; restart++ {
+		// The attempt captures the role-transition generation it starts from:
+		// every commit of its decision re-checks it.
+		a := beginLeadershipAttempt()
+		activeLeadershipAttempt.Store(a)
+		haCfg, done, decided := decideLeadershipResume(a)
+		if done {
+			if a.stale.Load() && restart < haDecisionRestarts {
+				continue
+			}
+			return decided
 		}
-		haCfg = next
-	}
-	if !haBootResumeAsLeader(haCfg) {
+		if haBootResumeAsLeader(haCfg) {
+			globalHA.clearIntentUnknown()
+			resetLegacyAuthorityEvidence() // the attempt is over: its evidence is spent
+			logger.Printf("HA: resumed as leader from %s after restart (peer=%q)", haConfigFile, sanitizeLog(haCfg.PeerAddr))
+			return true
+		}
 		// Lost to shutdown or a live HA transition (decided), or the
 		// revalidation after the lease acquisition did not confirm the
 		// persisted config — its re-read failed or changed it: decide again.
 		if globalHA.shuttingDown() || globalHA.Status().Role != "" {
 			return true
 		}
+		if a.stale.Load() && restart < haDecisionRestarts {
+			continue
+		}
 		haIntentStillUnknown(errHAIntentNotRevalidated)
 		return false
 	}
-	globalHA.clearIntentUnknown()
-	resetLegacyAuthorityEvidence() // the attempt is over: its evidence is spent
-	logger.Printf("HA: resumed as leader from %s after restart (peer=%q)", haConfigFile, sanitizeLog(haCfg.PeerAddr))
-	return true
+}
+
+// decideLeadershipResume is one decision on the persisted HA intent within
+// attempt a. done: the attempt ended here with decided; otherwise haCfg is
+// the config to resume leadership under.
+func decideLeadershipResume(a *haLeadershipAttempt) (haCfg *haConfig, done, decided bool) {
+	haCfg, haErr := loadHAConfig()
+	action, err := haPersistedAction(haCfg, haErr)
+	if err != nil {
+		haIntentStillUnknown(err)
+		return nil, true, false
+	}
+	if action != "leader" {
+		return nil, true, haIntentDecidedNotLeader(action)
+	}
+	if role := globalHA.Status().Role; role != "" {
+		logger.Printf("HA: this node already holds HA role %q — not resuming leadership from %s on the "+
+			"Control Plane listener's first bind", role, haConfigFile)
+		globalHA.clearIntentUnknown()
+		return nil, true, true
+	}
+	// ADR-0064 part C: in legacy mode the persisted role is not authority.
+	switch legacyDecide(a, haCfg) {
+	case legacyJoined:
+		globalHA.clearIntentUnknown()
+		resetLegacyAuthorityEvidence() // decided: an assertion that met a leading peer is spent too
+		return nil, true, true
+	case legacyStale:
+		a.stale.Store(true)
+		globalHA.markIntentLegacy()
+		return nil, true, false
+	case legacyUndecided, legacyNotStandby, legacyPeerAlive:
+		globalHA.markIntentLegacy()
+		return nil, true, false
+	case legacyAsserted:
+		next, ok := persistAssertedScope(a, haCfg)
+		if !ok {
+			globalHA.markIntentLegacy()
+			return nil, true, false
+		}
+		haCfg = next
+	}
+	return haCfg, false, false
 }
 
 // errHAIntentNotRevalidated: the resume's post-acquisition revalidation did

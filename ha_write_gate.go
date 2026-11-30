@@ -80,7 +80,8 @@ func addAuthorityStatus(resp map[string]any) {
 		resp["authority_action"] = "Wait for the standby to poll this node (automatic), or restore it. " +
 			"If the standby is permanently gone, promote this node: POST /api/cluster/ha/promote. That asks the standby " +
 			"once more; if it answers as leader this node joins it instead, and if it answers at all (starting, " +
-			"refusing) the request is refused — retry once it has settled. Otherwise this node leads a new term and " +
+			"refusing, rejecting the token) the request is refused — retry once it has settled, or, if it never will, " +
+			"disable HA on this node or redeploy it as a standby of the node that leads. Otherwise this node leads a new term and " +
 			"keeps the former standby only as an address to ask, so later restarts resume by themselves until a " +
 			"standby syncs again."
 	}
@@ -119,7 +120,8 @@ func apiAssertLegacyLeadership(w http.ResponseWriter, r *http.Request) {
 	}
 	warning := "leadership was asserted by an operator without evidence from the standby, which did not answer when " +
 		"asked: if it promoted and is merely unreachable from here, two leaders now exist. This node now leads a new " +
-		"term with no standby on record; the former standby is still asked on every restart, and is joined if it leads"
+		"term with no standby on record; the former standby is still asked on every restart, and is joined if it leads. " +
+		manualPromoteSessionKeyWarning
 	jsonOK(w, map[string]any{"ok": true, "role": st.Role, "term": st.Term, "asserted": true, "warning": warning})
 	auditAdd(AuditEntry{
 		TS:     time.Now().UnixMilli(),
@@ -137,8 +139,10 @@ func apiAssertLegacyLeadership(w http.ResponseWriter, r *http.Request) {
 // leader. When the peer answered as leader the node has joined it as standby
 // (what a restart does on that evidence without any operator): the refusal
 // names the peer and its term. When the peer answered without leading —
-// starting, refusing, holding, or slow on an established connection — it is
-// not gone: the refusal says so and asks for a retry. Both are audited.
+// starting, refusing, holding, rejecting the token, or slow on an established
+// connection — it is not gone: the refusal says so, asks for a retry and names
+// the exit (disable HA here, or redeploy this node as a standby). Both are
+// audited.
 func refuseLegacyAssertion(w http.ResponseWriter, r *http.Request, probe haPeerProbe) {
 	if !probe.leads && !probe.alive {
 		http.Error(w, "promote failed: leadership could not be resumed (see logs)", http.StatusConflict)
@@ -157,9 +161,11 @@ func refuseLegacyAssertion(w http.ResponseWriter, r *http.Request, probe haPeerP
 			msg += " and has joined that peer as standby"
 		}
 	} else {
-		msg = "promote refused: the peer " + peer + " answers from its control-plane listener (" + probe.detail +
-			"), so it is not gone — it may be starting, or leading and refusing this node. This node did not take " +
-			"leadership. Retry once the peer has settled: if it leads, this node joins it by itself"
+		// One rule for every answer that is not a leader reply, a rejected
+		// token included (legacyPeerNotGone): the peer is not gone, and the
+		// exit does not depend on whether it ever settles.
+		msg = "promote refused: the peer " + peer + " " + legacyPeerNotGone(probe) + ". This node did not take " +
+			"leadership; if the peer leads once it has settled, this node joins it by itself"
 	}
 	http.Error(w, msg, http.StatusConflict)
 	auditAdd(AuditEntry{

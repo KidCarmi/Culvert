@@ -148,7 +148,7 @@ var haRouteClasses = map[string]haRouteClass{
 	"/api/upstream/health":     haLocal("this node's upstream proxy pool"),
 	"/api/upstream/entries":    haLocal("this node's upstream proxy pool"),
 	"/api/upstream/entries/":   haLocal("this node's upstream proxy pool"),
-	"/api/cluster/mode":        haLocal("this node's own control-plane listener"),
+	"/api/cluster/mode":        haDist("snapshot:cp_addresses"), // activating the control plane publishes the snapshot (activateControlPlane)
 	"/api/cluster/tokens":      haDist("bundle:cluster_state"),
 	"/api/cluster/revoke":      haDist("bundle:cluster_state"),
 	"/api/cluster/labels":      haDist("bundle:cluster_state"),

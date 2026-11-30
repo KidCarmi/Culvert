@@ -555,7 +555,9 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 	// decision to the recovery loop, which demotes on an AFFIRMATIVE read of a
 	// foreign holder (handleForeignFenceHolder) and otherwise completes the
 	// interrupted resume.
-	gen := h.transitionGen.Load() // the role this resume starts from (persistResumeBeforeExposure)
+	// The attempt this resume commits under (ha_leadership_commit.go): every
+	// commit point below re-checks it atomically with its effect.
+	a := resumeAttemptFor(guard, h.transitionGen.Load())
 	leaseGranted, foreignHolder := h.acquireLeaseForResume()
 	took := leaseGranted // whether this resume staged a grant it must install or abandon
 	// A grant taken by a resume that then aborts (revalidation failed,
@@ -570,16 +572,11 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 		return false
 	}
 	if !leaseGranted && h.leaseConfigured() && foreignHolder {
-		h.mu.Lock()
-		if h.resumeClaimedLocked(guard, took) {
-			h.mu.Unlock()
+		joined, claimed := h.resumeJoinForeignHolder(a, cfg, guard, took)
+		if claimed {
 			return false
 		}
-		h.token = cfg.Token
-		h.standbyAddr = cfg.StandbyAddr
-		h.autoFailover = cfg.AutoFailover
-		h.mu.Unlock()
-		if h.enterStandbyResync("unfenced leader resume") {
+		if joined {
 			return true
 		}
 	}
@@ -596,36 +593,33 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 	if leaseGranted {
 		var aborted bool
 		var err error
-		if epoch, aborted, err = h.commitResumeGrant(guard, took); aborted {
+		if epoch, aborted, err = h.commitResumeGrant(a, guard, took); aborted {
 			return false
 		}
 		leaseGranted, epochRefused = resumeInstallOutcome(err)
 	}
-	if !h.persistResumeBeforeExposure(cfg, gen, took) {
-		return false
-	}
-	h.mu.Lock()
-	if h.resumeClaimedLocked(guard, took) {
-		h.mu.Unlock()
+	if !h.persistResumeBeforeExposure(a, cfg, took) {
 		return false
 	}
 	var refusalPage *haDeferredPage // dispatched after the unlock (haDeferredPage)
-	if leaseGranted {
-		var err error
-		refusalPage, err = h.exposeGrantLocked(haTransitionResume, epoch)
-		leaseGranted, epochRefused = resumeInstallOutcome(err)
+	var leaseConfigured bool
+	if err := commitLeadershipDecision(h, a, haCommitState, "resume: expose the leader role", func() error {
+		if h.resumeClaimedLocked(guard, took) {
+			return errLeadershipClaimed
+		}
+		if leaseGranted {
+			var err error
+			refusalPage, err = h.exposeGrantLocked(haTransitionResume, epoch)
+			leaseGranted, epochRefused = resumeInstallOutcome(err)
+		}
+		h.setTopologyLocked("leader", cfg.PeerAddr, haTransitionResume)
+		h.restoreResumedLeaderLocked(cfg, leaseGranted)
+		leaseConfigured = h.lease != nil
+		return nil
+	}); err != nil {
+		h.clearLeaseGrant(took) // a refused check left the staged grant: abandon it (idempotent)
+		return false
 	}
-	h.setTopologyLocked("leader", cfg.PeerAddr, haTransitionResume)
-	h.token, h.autoFailover, h.term = cfg.Token, cfg.AutoFailover, cfg.Term
-	if h.lease != nil && leaseGranted {
-		h.term = termFromEpoch(h.leaseEpoch) // term collapses into the fencing epoch (ADR-0005 Finding 6)
-	}
-	// Restore the failback target (ADR-0005 S0) and the durable ADR-0064 record.
-	// formerStandbyAddr: the probe-only target of an asserted scope (part C).
-	h.standbyAddr, h.standbySynced, h.formerStandbyAddr, h.since = cfg.StandbyAddr, cfg.StandbySynced, cfg.FormerStandbyAddr, time.Now()
-	h.stopCh = make(chan struct{})
-	leaseConfigured := h.lease != nil
-	h.mu.Unlock()
 	haResumeExposed()
 	refusalPage.dispatch()
 	h.reportReadOnlyResume(epochRefused, leaseConfigured && !leaseGranted, foreignHolder)
@@ -634,15 +628,56 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 	return true
 }
 
+// restoreResumedLeaderLocked restores what a resume leads under, right after
+// it took the leader role. Caller holds h.mu (write) inside the resume's
+// commit (commitLeadershipDecision).
+func (h *HAState) restoreResumedLeaderLocked(cfg *haConfig, leaseGranted bool) {
+	h.token, h.autoFailover, h.term = cfg.Token, cfg.AutoFailover, cfg.Term
+	if h.lease != nil && leaseGranted {
+		h.term = termFromEpoch(h.leaseEpoch) // term collapses into the fencing epoch (ADR-0005 Finding 6)
+	}
+	// Restore the failback target (ADR-0005 S0) and the durable ADR-0064 record.
+	// formerStandbyAddr: the probe-only target of an asserted scope (part C).
+	h.standbyAddr, h.standbySynced, h.formerStandbyAddr, h.since = cfg.StandbyAddr, cfg.StandbySynced, cfg.FormerStandbyAddr, time.Now()
+	h.stopCh = make(chan struct{})
+}
+
+// resumeJoinForeignHolder is the lease-mode resume that found a live foreign
+// fence holder: it adopts the persisted config and enters standby against the
+// recorded standby address, in ONE commit (startAsStandbyChecked runs the
+// re-check inside its critical section). claimed: the resume lost to a
+// transition or shutdown and must stop; joined: it is now a standby.
+func (h *HAState) resumeJoinForeignHolder(a *haLeadershipAttempt, cfg *haConfig, guard func() bool, took bool) (joined, claimed bool) {
+	rc := h.resyncMaterial()
+	err := h.startAsStandbyChecked(cfg.StandbyAddr, cfg.Token, cfg.AutoFailover, rc, "unfenced leader resume", func() error {
+		return commitLeadershipDecisionLocked(h, a, "resume: join the foreign fence holder", func() error {
+			if h.resumeClaimedLocked(guard, took) {
+				return errLeadershipClaimed
+			}
+			return nil
+		})
+	})
+	switch {
+	case err == nil:
+		return true, false
+	case errors.Is(err, errLeadershipClaimed), errors.Is(err, errLeadershipDecisionStale), errors.Is(err, errStandbyStopping):
+		return false, true
+	}
+	return false, false // no address or material: resume read-only instead
+}
+
 // commitResumeGrant is the resume's commit of its staged grant, outside h.mu:
 // an early claim check (abandoning the grant if the resume lost), the
 // keepalive on the staged grant, then the stamped commit. aborted: the resume
 // must not proceed; err: commitGrant's failure, for resumeInstallOutcome.
-func (h *HAState) commitResumeGrant(guard func() bool, took bool) (epoch int64, aborted bool, err error) {
-	h.mu.Lock()
-	aborted = h.resumeClaimedLocked(guard, took) // abandons the staged grant when it returns true
-	h.mu.Unlock()
-	if aborted {
+func (h *HAState) commitResumeGrant(a *haLeadershipAttempt, guard func() bool, took bool) (epoch int64, aborted bool, err error) {
+	if cerr := commitLeadershipDecision(h, a, haCommitState, "resume: commit the staged lease grant", func() error {
+		if h.resumeClaimedLocked(guard, took) { // abandons the staged grant when it returns true
+			return errLeadershipClaimed
+		}
+		return nil
+	}); cerr != nil {
+		h.clearLeaseGrant(took)
 		return 0, true, nil
 	}
 	h.startLeaseKeepalive() // renews the staged grant; renewing exposes nothing
@@ -719,13 +754,33 @@ func (h *HAState) StartAsStandby(ctx context.Context, leaderAddr, token string,
 func (h *HAState) StartAsStandbyWithUndo(ctx context.Context, leaderAddr, token string,
 	grpcAddr, certFile, keyFile, caFile string, autoFailover bool,
 	onPromote func() error, undoPromote func()) {
+	_ = h.startAsStandby(ctx, leaderAddr, token, grpcAddr, certFile, keyFile, caFile, autoFailover, onPromote, undoPromote, nil)
+}
+
+// errStandbyStopping: a stop is in progress; standby is not entered.
+var errStandbyStopping = errors.New("HA stop in progress")
+
+// startAsStandby is StartAsStandbyWithUndo with an optional precheck run
+// under h.mu immediately before the role changes: a non-nil error refuses
+// the transition with no effect (the leadership commit rule,
+// ha_leadership_commit.go: adopting a peer and entering standby is ONE
+// commit).
+func (h *HAState) startAsStandby(ctx context.Context, leaderAddr, token string,
+	grpcAddr, certFile, keyFile, caFile string, autoFailover bool,
+	onPromote func() error, undoPromote func(), precheck func() error) error {
 	h.mu.Lock()
+	if precheck != nil {
+		if err := precheck(); err != nil {
+			h.mu.Unlock()
+			return err
+		}
+	}
 	if h.stopping || h.shutdown {
 		// Stop() is joining our goroutines — spawning a new sync loop here
 		// would hand it a channel the in-flight stopLoops already missed.
 		h.mu.Unlock()
 		logger.Printf("HA: stop in progress — not (re-)entering standby against %s", sanitizeLog(leaderAddr))
-		return
+		return errStandbyStopping
 	}
 	h.setTopologyLocked("standby", leaderAddr, haTransitionStandby)
 	h.token = token
@@ -769,6 +824,7 @@ func (h *HAState) StartAsStandbyWithUndo(ctx context.Context, leaderAddr, token 
 		defer h.wg.Done() // Add is in the locked section above
 		h.standbyLoop(ctx, stopCh, leaderAddr, token, certFile, keyFile, caFile)
 	}()
+	return nil
 }
 
 // haStandbyMaxFail is the number of consecutive HASync failures (≈ maxFail × 5s)
@@ -1695,15 +1751,17 @@ var haResumeExposedHook func()
 // config, and the resume's copy — the old token and peer — must not replace
 // it, or the next restart would restore them. A stale or failed save aborts
 // the resume and abandons its staged grant; the error is never ignored.
-func (h *HAState) persistResumeBeforeExposure(cfg *haConfig, gen uint64, took bool) bool {
+func (h *HAState) persistResumeBeforeExposure(a *haLeadershipAttempt, cfg *haConfig, took bool) bool {
 	if hook := haBeforeResumeSaveHook; hook != nil {
 		hook()
 	}
-	err := h.saveConfigIfCurrent(cfg, gen)
+	err := commitLeadershipDecision(h, a, haCommitPersist, "resume: persist the resumed config", func() error {
+		return writeHAConfigLocked(cfg)
+	})
 	if err == nil {
 		return true
 	}
-	if errors.Is(err, errHAConfigStale) {
+	if errors.Is(err, errLeadershipClaimed) || errors.Is(err, errLeadershipDecisionStale) {
 		logger.Printf("HA: leadership resume abandoned — an HA transition claimed this node while it was resuming")
 	} else {
 		logger.Printf("HA: leadership resume abandoned — its HA config could not be saved: %v", err)

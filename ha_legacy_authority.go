@@ -69,6 +69,7 @@ var legacyAuthority struct {
 	standbyPollAt  time.Time    // an authenticated standby poll arrived
 	lastProbe      haPeerProbe  // what the last decision's probe of the peer found
 	operatorAssert bool         // an operator asserted leadership: one-shot, consumed by the attempt that reads it
+	assertProbe    haPeerProbe  // what the attempt that read the assertion found
 	assertedScopes uint64       // asserted scopes persisted by this process (the assert endpoint reports whether ITS assertion took effect)
 	proving        provingState // the resume a standby's poll started
 }
@@ -109,6 +110,7 @@ const (
 	legacyNotStandby                      // peer leads but this node could not enter standby: gated
 	legacyAsserted                        // resume as leader on an operator's assertion: a NEW scope (startAssertedScope)
 	legacyPeerAlive                       // an assertion met a peer that answers without leading: refused, gated
+	legacyStale                           // a commit found the decision overtaken or too old: start over
 )
 
 // haPeerProbe is what one probe of the peer found.
@@ -132,11 +134,23 @@ type haPeerProbe struct {
 // production is probePeerLeader.
 var haProbePeerLeader = probePeerLeader
 
-// haProbeCallCap caps the probe call. The effective deadline is the scaled
-// HASync deadline the client applies itself (callDeadline: 15 s to 300 s), so
-// an older-build peer that answers the probe with its full state bundle is
-// given the time a standby gives it. A variable so a test can shorten it.
-var haProbeCallCap = dpConfigMaxDeadline
+// haProbeDeadline is the probe's own deadline: an older-build peer answers the
+// probe with its whole state bundle, so the probe is given the time a standby
+// gives that bundle — scaledConfigDeadline (15 s base plus the size at a
+// starved-link floor, capped at 300 s) of THIS node's own published snapshot,
+// the best size estimate a restarted node has (the data-plane size history
+// that callDeadline scales from is empty on a restarted leader). A newer peer
+// answers with its term alone, well inside it. A variable so a test can
+// shorten it.
+var haProbeDeadline = func() time.Duration {
+	var size int64
+	if globalConfigStore != nil {
+		if raw, err := json.Marshal(globalConfigStore.Get()); err == nil {
+			size = int64(len(raw))
+		}
+	}
+	return scaledConfigDeadline(size)
+}
 
 func probePeerLeader(cfg *haConfig, addr string) haPeerProbe {
 	p := haPeerProbe{addr: addr}
@@ -157,15 +171,16 @@ func probePeerLeader(cfg *haConfig, addr string) haPeerProbe {
 		}
 		client.mu.Unlock()
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), haProbeCallCap)
+	// The probe's own deadline, not callDeadline's (see haProbeDeadline).
+	ctx, cancel := context.WithTimeout(context.Background(), haProbeDeadline())
 	defer cancel()
 	req, _ := json.Marshal(map[string]any{"token": cfg.Token, "role": haRoleRevalidating, "term": cfg.Term})
-	raw, err := client.call(ctx, methodHASync, json.RawMessage(req))
-	if err != nil {
-		client.mu.Lock()
-		established := client.conn != nil && client.conn.GetState() == connectivity.Ready
-		client.mu.Unlock()
-		return classifyProbeError(p, err, established)
+	client.mu.Lock()
+	conn := client.conn
+	client.mu.Unlock()
+	var raw json.RawMessage
+	if err := conn.Invoke(ctx, methodHASync, json.RawMessage(req), &raw); err != nil {
+		return classifyProbeError(p, err, conn.GetState() == connectivity.Ready)
 	}
 	var reply struct {
 		LeaderTerm uint64 `json:"leader_term"`
@@ -214,15 +229,19 @@ func legacyProbeTarget(cfg *haConfig) string {
 	return cfg.FormerStandbyAddr
 }
 
-// legacyRestartAuthority decides one resume attempt of a persisted LEADER.
+// legacyRestartAuthority decides one resume attempt of a persisted LEADER, in
+// an attempt of its own (tests; resumeLeadershipAttempt uses legacyDecide).
 func legacyRestartAuthority(cfg *haConfig) legacyVerdict {
+	return legacyDecide(beginLeadershipAttempt(), cfg)
+}
+
+// legacyDecide decides one resume attempt of a persisted LEADER and records
+// on a the evidence the decision rests on; every commit of it goes through
+// commitLeadershipDecision (ha_leadership_commit.go).
+func legacyDecide(a *haLeadershipAttempt, cfg *haConfig) legacyVerdict {
 	if globalHA.leaseConfigured() {
 		return legacyProceed // the lease is the authority (ADR-0005)
 	}
-	legacyAuthority.mu.Lock()
-	polled := !legacyAuthority.standbyPollAt.IsZero() && time.Since(legacyAuthority.standbyPollAt) <= haStandbyPollFreshness
-	asserted := legacyAuthority.operatorAssert
-	legacyAuthority.mu.Unlock()
 	// The peer is asked first, whenever there is an address to ask: a peer
 	// that answers as LEADER — of any term, including a never-synced standby
 	// an operator promoted by hand — leads, and this node joins it. An
@@ -232,18 +251,30 @@ func legacyRestartAuthority(cfg *haConfig) legacyVerdict {
 	if addr := legacyProbeTarget(cfg); addr != "" {
 		probe = haProbePeerLeader(cfg, addr)
 	}
+	probedAt := haDecisionNow()
+	// The poll and the assertion are read AFTER the probe, which can take a
+	// while: a poll is evidence only while it is fresh.
 	legacyAuthority.mu.Lock()
 	legacyAuthority.lastProbe = probe
+	pollAt := legacyAuthority.standbyPollAt
+	polled := !pollAt.IsZero() && probedAt.Sub(pollAt) <= haStandbyPollFreshness
+	asserted := legacyAuthority.operatorAssert
+	if asserted {
+		legacyAuthority.assertProbe = probe // what THIS assertion met (the endpoint reports it)
+	}
 	legacyAuthority.mu.Unlock()
 	if probe.leads {
-		return joinPromotedPeer(cfg, probe)
+		a.decided(probedAt, time.Time{})
+		return joinPromotedPeer(a, cfg, probe)
 	}
 	if polled {
 		// Evidence beats an assertion: with it the resume keeps the standby
 		// on record, and no new scope is needed.
+		a.decided(pollAt, pollAt)
 		logger.Printf("HA: the standby polled this node after the restart — it has not promoted; resuming as leader")
 		return legacyProceed // evidence 2
 	}
+	a.decided(probedAt, time.Time{})
 	if asserted {
 		return legacyAssertionVerdict(probe)
 	}
@@ -251,12 +282,13 @@ func legacyRestartAuthority(cfg *haConfig) legacyVerdict {
 		// Evidence 1: no standby was ever served a bundle in this leadership
 		// scope (the record is written before the first bundle is answered),
 		// and none advertised an address. A FORMER standby (a probe-only
-		// target) that still answers from its listener as one of this
-		// cluster's nodes — starting, refusing, holding — may lead: wait for
-		// it to settle rather than resume beside it.
-		if probe.alive && !probe.foreignToken {
-			haIntentStillUnknown(fmt.Errorf("%w; the former standby %s answers without leading (%s) — waiting for it to settle",
-				errLegacyAuthorityNotEstablished, probe.addr, probe.detail))
+		// target) that still answers from its listener — starting, refusing,
+		// holding, or rejecting this cluster's token — may lead: wait for it
+		// to settle rather than resume beside it (the same rule as for an
+		// assertion, legacyPeerNotGone).
+		if probe.alive {
+			haIntentStillUnknown(fmt.Errorf("%w; the former standby %s %s",
+				errLegacyAuthorityNotEstablished, probe.addr, legacyPeerNotGone(probe)))
 			return legacyUndecided
 		}
 		return legacyProceed
@@ -265,15 +297,33 @@ func legacyRestartAuthority(cfg *haConfig) legacyVerdict {
 	return legacyUndecided
 }
 
+// legacyPeerNotGone words why a peer that answered without leading is not
+// gone, and the way out. ONE rule for every answer, the token rejection
+// included: a control plane that rejects this cluster's HA token (it was
+// re-enabled under another token, or runs with HA off) still serves data
+// planes from that address, so resuming beside it is two control planes
+// leading the same fleet. Whether it settles is outside this node's view;
+// the exit does not depend on it: disable HA on this node, or redeploy it as
+// a standby of the node that leads.
+func legacyPeerNotGone(probe haPeerProbe) string {
+	what := "answers from its control-plane listener without leading (" + probe.detail + ")"
+	if probe.foreignToken {
+		what = "rejects this cluster's HA token (" + probe.detail + "): it serves under another HA token or with HA off"
+	}
+	return what + ", so it is not gone. Retry once it has settled; if it never will, disable HA on this node or " +
+		"redeploy this node as a standby of the node that leads"
+}
+
 // legacyAssertionVerdict applies an operator's assertion, unless the peer
-// answered: a peer that is starting, refusing or slow is not gone.
+// answered: a peer that is starting, refusing, slow or under another token is
+// not gone.
 func legacyAssertionVerdict(probe haPeerProbe) legacyVerdict {
 	if probe.alive {
 		legacyAuthority.mu.Lock()
 		legacyAuthority.operatorAssert = false // refused: the assertion is spent
 		legacyAuthority.mu.Unlock()
-		haIntentStillUnknown(fmt.Errorf("%w; an operator assertion was refused: the peer %s answers (%s), so it is not gone",
-			errLegacyAuthorityNotEstablished, probe.addr, probe.detail))
+		haIntentStillUnknown(fmt.Errorf("%w; an operator assertion was refused: the peer %s %s",
+			errLegacyAuthorityNotEstablished, probe.addr, legacyPeerNotGone(probe)))
 		return legacyPeerAlive
 	}
 	logger.Printf("HA: an operator asserted leadership and the peer does not answer — resuming as leader " +
@@ -282,27 +332,30 @@ func legacyAssertionVerdict(probe haPeerProbe) legacyVerdict {
 }
 
 // joinPromotedPeer makes this node a standby of the peer that promoted while
-// it was down (evidence 3).
-func joinPromotedPeer(cfg *haConfig, probe haPeerProbe) legacyVerdict {
+// it was down (evidence 3). Adopting the peer and its token and entering
+// standby are ONE commit, re-checked inside the transition's critical section
+// (a fresh HA enable during the probe wins; the attempt then starts over).
+func joinPromotedPeer(a *haLeadershipAttempt, cfg *haConfig, probe haPeerProbe) legacyVerdict {
 	logger.Printf("HA: the peer answers as leader (its term %d, ours %d) — it leads; joining it as standby instead of "+
 		"resuming leadership", probe.term, cfg.Term)
-	globalHA.adoptPersistedForStandby(cfg, probe.addr)
-	if !globalHA.enterStandbyResync("peer leads after this node's restart") {
+	h := globalHA
+	err := h.startAsStandbyChecked(probe.addr, cfg.Token, cfg.AutoFailover, h.resyncMaterial(),
+		"peer leads after this node's restart", func() error {
+			return commitLeadershipDecisionLocked(h, a, "restart: join the peer that leads", func() error {
+				h.standbyAddr = probe.addr
+				return nil
+			})
+		})
+	switch {
+	case err == nil:
+	case errors.Is(err, errLeadershipClaimed), errors.Is(err, errLeadershipDecisionStale), errors.Is(err, errStandbyStopping):
+		return legacyStale
+	default:
 		haIntentStillUnknown(fmt.Errorf("the HA peer leads term %d but this node has no resync material to join it as standby", probe.term))
 		return legacyNotStandby
 	}
 	globalHAFailoverRing.Load().record("leader", "standby", "restart: peer leads a later term", 0, time.Now())
 	return legacyJoined
-}
-
-// adoptPersistedForStandby loads what enterStandbyResync reads from the
-// persisted leader config; peer is the address that answered as leader.
-func (h *HAState) adoptPersistedForStandby(cfg *haConfig, peer string) {
-	h.mu.Lock()
-	h.token = cfg.Token
-	h.standbyAddr = peer
-	h.autoFailover = cfg.AutoFailover
-	h.mu.Unlock()
 }
 
 // legacyRevalidationPending reports whether this node is a restarted legacy
@@ -445,6 +498,10 @@ type legacyAssertionOutcome struct {
 	probe    haPeerProbe // what the peer answered
 }
 
+// haAfterAssertionAttemptHook, when non-nil, runs between the assertion's
+// attempt and the read of its outcome. Test seam only.
+var haAfterAssertionAttemptHook func()
+
 // assertLegacyLeadership is the operator break-glass for a revalidating node
 // whose standby is gone for good.
 func assertLegacyLeadership() legacyAssertionOutcome {
@@ -452,17 +509,22 @@ func assertLegacyLeadership() legacyAssertionOutcome {
 		return legacyAssertionOutcome{}
 	}
 	legacyAuthority.mu.Lock()
-	legacyAuthority.operatorAssert, legacyAuthority.lastProbe = true, haPeerProbe{}
+	legacyAuthority.operatorAssert, legacyAuthority.assertProbe = true, haPeerProbe{}
 	before := legacyAuthority.assertedScopes
 	legacyAuthority.mu.Unlock()
 	resumeLeadershipAttempt()
+	if hook := haAfterAssertionAttemptHook; hook != nil {
+		hook()
+	}
 	legacyAuthority.mu.Lock()
 	defer legacyAuthority.mu.Unlock()
 	legacyAuthority.operatorAssert = false // one-shot, whatever the attempt did
 	return legacyAssertionOutcome{
 		leads:    globalHA.IsLeader(),
 		asserted: legacyAuthority.assertedScopes != before,
-		probe:    legacyAuthority.lastProbe,
+		// The probe of the attempt that read THIS assertion, captured by that
+		// attempt under the mutex — not whatever probe ran last.
+		probe: legacyAuthority.assertProbe,
 	}
 }
 
@@ -475,9 +537,11 @@ func assertLegacyLeadership() legacyAssertionOutcome {
 // write must not replace. The assertion is consumed either way — a failed
 // resume after the save does not bump the term again on the next attempt,
 // which now resumes the saved scope by rule 1.
-func persistAssertedScope(cfg *haConfig, gen uint64) (*haConfig, bool) {
+func persistAssertedScope(a *haLeadershipAttempt, cfg *haConfig) (*haConfig, bool) {
 	next := startAssertedScope(cfg)
-	err := globalHA.saveConfigIfCurrent(next, gen)
+	err := commitLeadershipDecision(globalHA, a, haCommitPersist, "assertion: persist the new leadership scope", func() error {
+		return writeHAConfigLocked(next)
+	})
 	legacyAuthority.mu.Lock()
 	legacyAuthority.operatorAssert = false
 	if err == nil {

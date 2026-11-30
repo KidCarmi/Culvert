@@ -61,8 +61,10 @@ standby, a dead peer or a partition and proves nothing. The evidence that exists
 3. **The peer leads.** The restarted node probes the configured peer with `HASync`, stating the role
    `leader-revalidating`. A leader of this build answers that probe with its term alone — no state
    bundle, and the prober is not recorded as a standby; an older build answers with its whole bundle,
-   so the probe runs on the scaled `HASync` deadline a standby uses (15 s to 300 s), not the 5 s tight
-   one. An answer as leader of **any** term means the peer promoted (its term may have been reseeded, so
+   so the probe has its **own** deadline: `scaledConfigDeadline` of the size of this node's own
+   published snapshot (15 s base plus the size at a 512 KiB/s floor, capped at 300 s) — the best size
+   estimate a restarted node has, since the data-plane size history the client's `callDeadline` scales
+   from is empty on a restarted leader. It bypasses `callDeadline`. An answer as leader of **any** term means the peer promoted (its term may have been reseeded, so
    a lower term proves nothing either way). → the node joins it as standby automatically, with no
    operator act.
    - *An answer without a leader reply is not absence.* A standby that has not promoted runs no
@@ -98,9 +100,17 @@ standby, a dead peer or a partition and proves nothing. The evidence that exists
    - *The former standby stays a probe target.* Its address is kept as `former_standby_addr`, which
      later restarts still ask but which never counts as a standby that synced. A wrong assertion
      therefore heals: the peer that did promote is found leading on a later attempt and joined. A
-     former standby that answers without leading (starting, refusing) makes the restart wait for it to
-     settle; one that rejects the token does not (it is not this cluster's leader). A standby that
+     former standby that answers without leading makes the restart wait for it to settle — under the
+     same rule as an assertion (below). A standby that
      returns as a standby polls, is served and is recorded, and the probe target is dropped.
+   - *One rule for a peer that answers without leading, a rejected token included.* Rule 1 (a former
+     standby) and the assertion treat every such answer the same: the peer is not gone. That includes
+     `PermissionDenied`: a control plane that rejects this cluster's HA token was re-enabled under
+     another token or runs with HA off, and either way it still serves data planes from that address,
+     so resuming beside it is two control planes leading one fleet. Whether such a peer ever "settles"
+     is outside this node's view, so the refusal (409, and the gated state's reason) names the exit that
+     does not depend on it: **disable HA on this node, or redeploy it as a standby of the node that
+     leads.**
    - *It is spent.* The assertion is consumed by the attempt that reads it, whatever that attempt does:
      a resume that fails after the scope save does not move the term again on its retries.
    - It is audited with what it did and a warning in the response and the audit entry: nothing can
@@ -140,7 +150,9 @@ instances file, release dispatch, and evaluation-only routes (simulations, valid
 Node-local routes stay writable: they are independent services. Tests cross-check the table: every
 mutating route of the candidate domains is classified, every named field exists, every `ConfigSnapshot`
 field is written by some distributed route (or is recorded as not route-written), and no node-local
-handler calls a publisher. An unclassified route of a candidate domain is held (fail closed).
+handler **reaches** a publisher through any chain of calls (a name-based call graph of the package, so
+an over-approximation: `/api/cluster/mode` is distributed because the control-plane activation it
+starts publishes the snapshot; the HA recovery routes are the recorded exception, never held). An unclassified route of a candidate domain is held (fail closed).
 Identity-provider **profile** mutations are gated by HTTP method (POST, PUT, PATCH, DELETE): their
 router is registered for every method under one entry, their handlers publish, and their reads, the IdP
 login flows, discovery and connection tests stay open.
@@ -186,8 +198,59 @@ contract test requires that), in its own words, until the next publish commits.
   leader does not promote its standby. A rejected HA token (`PermissionDenied`) is classified the same
   way: only a serving leader evaluates the token.
 
+**The commit rule** (`ha_leadership_commit.go`). A leadership decision is taken on evidence and then
+committed, and between the two time passes (a probe on a slow link, a stalled disk, a lease
+acquisition) while the world moves (an admin enables HA afresh, the standby promotes). One rule replaces
+the per-race patches: **every step that commits a leadership decision re-checks it atomically with its
+effect**, through one helper, `commitLeadershipDecision`, under the attempt's starting role-transition
+generation:
+
+- the generation is the one the attempt began with. Every HA role change goes through
+  `setTopologyLocked`, which bumps it, so an unchanged generation also proves that no role was claimed;
+- a state commit runs under `HAState.mu` and also requires no role held and no shutdown; a config commit
+  runs under `haConfigWriteMu` (a transition that bumps the generation after the check persists its own
+  config after this write);
+- a legacy decision's evidence must still be current: not older than `haDecisionMaxAge` (60 s), timed
+  from when the probe answered or the standby polled, and the poll it rests on not spent.
+
+The bound is a fifth of `haStartingGrace` (5 min), the longest a standby is held off by "starting" or
+"proving" answers before it may promote: a decision applied later than the grace could expose a role
+beside a peer that promoted meanwhile. A refused commit has no effect. A decision that is merely too old
+is **discarded and the attempt starts over from fresh evidence** (a new probe), up to twice before the
+node stays gated for the retry loop; it is never applied late.
+
+The commit points, each routed through the helper (a source-wall test checks it):
+
+| Where | What it commits |
+|---|---|
+| `joinPromotedPeer` | adopting the peer and its token and entering standby — one critical section (`startAsStandby`'s precheck) |
+| `persistAssertedScope` | persisting an assertion's new scope |
+| `resumeAsLeader` → `persistResumeBeforeExposure` | persisting the config the resume leads under |
+| `resumeAsLeader` → `commitResumeGrant` | committing a staged lease grant (lease mode) |
+| `resumeAsLeader` (exposure) | exposing the leader role, token and term |
+| `resumeAsLeader` → `resumeJoinForeignHolder` | adopting the config and entering standby against a foreign fence holder (lease mode) |
+
+`resumeLeadershipAttempt`, `decideLeadershipResume`, `legacyDecide`, `legacyAssertionVerdict` and
+`assertLegacyLeadership` decide but commit nothing directly. In lease mode the decision rests on the
+lease, which has its own checks, so the age bound does not apply there; the generation and claim checks
+do. An unconditional `ResumeAsLeader` (no attempt) re-checks only its config save's generation and
+shutdown, as before.
+
+This closes two races found in review: a resume whose config save stalled past the grace, during which
+the standby promoted, then exposed the old leader role (its decision is now too old: it starts over,
+finds the peer leading and joins it); and a join whose probe was in flight across a fresh HA enable,
+which restored the old token and entered standby against the old peer (the generation moved: the join
+is refused and the attempt finds the role claimed).
+
 **Restart revalidation does not apply in lease mode.** The lease is the authority; none of the above applies to a resume that has
 a lease provider.
+
+**Residual risk: legacy mode cannot guarantee a single leader.** Without a fencing lease nothing
+outside the two nodes arbitrates. Every rule above narrows the windows in which two leaders can exist
+and makes the node fail closed when it cannot tell, but none closes them: evidence is observed at one
+moment and acted on at another, a partition can hide a promoted peer from every probe, and an operator
+assertion is trusted when the peer does not answer. Lease mode (ADR-0005) is the supported way to get
+exclusive leadership; legacy mode is best-effort and is documented as such.
 
 **Residuals, stated.** A standby whose polls are all lost in transit while the leader hears them is
 ADR-0004's asymmetric-partition case; only a fence closes it. Restoring an older `ha_config.json` loses

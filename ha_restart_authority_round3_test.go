@@ -15,7 +15,6 @@ import (
 	"go/token"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -199,10 +198,10 @@ func TestAssertionProbe_APeerThatOutlastsTheDeadlineOnALiveConnectionIsNotGone(t
 		<-ctx.Done()
 		return nil, ctx.Err()
 	})
+	prev := haProbeDeadline
+	haProbeDeadline = func() time.Duration { return 300 * time.Millisecond }
+	t.Cleanup(func() { haProbeDeadline = prev })
 	newRealProbeFixture(t, peer.addr)
-	prev := haProbeCallCap
-	haProbeCallCap = 300 * time.Millisecond
-	t.Cleanup(func() { haProbeCallCap = prev })
 	code, body := postHAPromoteRaw(t)
 	if code != http.StatusConflict || globalHA.IsLeader() || !strings.Contains(body, "not gone") {
 		t.Fatalf("a peer that answers too slowly on a live connection must refuse the assertion; got %d %q", code, body)
@@ -340,7 +339,6 @@ var haSnapshotFieldsNotWrittenByARoute = map[string]string{
 	"updated_at":     "stamped on publish",
 	"ca_fingerprint": "derived from the cluster CA (held: /api/ca/rotate, /api/cluster/ca)",
 	"policy_version": "derived from the running policy store",
-	"cp_addresses":   "derived from the HA topology",
 	"idp_profiles":   "held by haGatedIdPProfilePath (the IdP router is in the auth domain)",
 }
 
@@ -386,53 +384,113 @@ var haPublishers = map[string]bool{
 	"publishIfRunningPolicyChangedSince": true, "withClusterPublishRejection": true,
 }
 
-// A handler classified node-local must not itself publish: a direct call to a
-// publisher is proof that its state is distributed.
-func TestHAWriteClasses_NodeLocalHandlersDoNotPublish(t *testing.T) {
-	handlers := map[string]string{} // handler → path
-	for i := range uiRoutes {
-		if c, ok := haRouteClasses[uiRoutes[i].Path]; ok && len(c.carries) == 0 {
-			handlers[uiRoutes[i].Handler] = uiRoutes[i].Path
-		}
-	}
-	dir := pkgSourceDir()
-	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+// haCallGraph maps every non-test function of the package to the names it
+// calls or references (function values included). Methods are keyed "M.name"
+// and a selector call x.f() points at "M.f": a name-based over-approximation,
+// so a reachability it finds is a lead, and one it does not find is absent.
+func haCallGraph(t *testing.T) map[string]map[string]bool {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(pkgSourceDir(), "*.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
-	found := 0
+	graph := map[string]map[string]bool{}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
 		}
-		src, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		af, err := parser.ParseFile(fset, f, src, 0)
+		af, err := parser.ParseFile(fset, f, nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, d := range af.Decls {
 			fd, ok := d.(*ast.FuncDecl)
-			if !ok || fd.Recv != nil || handlers[fd.Name.Name] == "" {
+			if !ok {
 				continue
 			}
-			found++
-			ast.Inspect(fd, func(n ast.Node) bool {
-				if call, ok := n.(*ast.CallExpr); ok {
-					if id, ok := call.Fun.(*ast.Ident); ok && haPublishers[id.Name] {
-						t.Errorf("%s (%s) is classified node-local but calls %s: its state is distributed",
-							fd.Name.Name, handlers[fd.Name.Name], id.Name)
-					}
+			name := fd.Name.Name
+			if fd.Recv != nil {
+				name = "M." + name
+			}
+			out := graph[name]
+			if out == nil {
+				out = map[string]bool{}
+				graph[name] = out
+			}
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				switch c := n.(type) {
+				case *ast.SelectorExpr:
+					out["M."+c.Sel.Name] = true
+				case *ast.Ident:
+					out[c.Name] = true
 				}
 				return true
 			})
 		}
 	}
+	return graph
+}
+
+// haReachesPublisher returns the call path from root to a publisher, if any.
+func haReachesPublisher(graph map[string]map[string]bool, root string) []string {
+	parent := map[string]string{root: ""}
+	queue := []string{root}
+	for len(queue) > 0 {
+		n := queue[0]
+		queue = queue[1:]
+		if haPublishers[n] {
+			var path []string
+			for x := n; x != ""; x = parent[x] {
+				path = append([]string{x}, path...)
+			}
+			return path
+		}
+		for c := range graph[n] {
+			if _, seen := parent[c]; seen {
+				continue
+			}
+			if _, defined := graph[c]; defined || haPublishers[c] {
+				parent[c] = n
+				queue = append(queue, c)
+			}
+		}
+	}
+	return nil
+}
+
+// haRecoveryRoutes are node-local in the table because the gate never holds
+// them (ha_write_gate.go: the HA recovery actions), although they publish.
+var haRecoveryRoutes = map[string]bool{"/api/cluster/ha": true, "/api/cluster/ha/promote": true}
+
+// A handler classified node-local must not reach a publisher, directly or
+// through any chain of calls: reaching one is proof that its state is
+// distributed.
+func TestHAWriteClasses_NodeLocalHandlersDoNotPublish(t *testing.T) {
+	graph := haCallGraph(t)
+	found := 0
+	for i := range uiRoutes {
+		r := &uiRoutes[i]
+		c, ok := haRouteClasses[r.Path]
+		if !ok || len(c.carries) > 0 || haRecoveryRoutes[r.Path] {
+			continue
+		}
+		if _, defined := graph[r.Handler]; !defined {
+			continue
+		}
+		found++
+		if path := haReachesPublisher(graph, r.Handler); path != nil {
+			t.Errorf("%s (%s) is classified node-local but reaches a publisher: %s — its state is distributed",
+				r.Handler, r.Path, strings.Join(path, " → "))
+		}
+	}
 	if found == 0 {
 		t.Fatal("found none of the node-local handlers: the scan is broken")
+	}
+	// The scan sees through calls: the control-plane activation reaches the
+	// publish only indirectly.
+	if haReachesPublisher(graph, "apiClusterMode") == nil {
+		t.Fatal("the transitive scan no longer finds apiClusterMode → … → publishCurrentConfigSnapshot: it is broken")
 	}
 }
 
@@ -539,7 +597,16 @@ func restartRevalNode(t *testing.T) {
 // A wrong assertion heals: the peer that did promote (unreachable during the
 // assertion) is asked again on the next restart, found leading, and joined.
 func TestAssertion_TheFormerPeerThatLeadsIsJoinedOnTheNextRestart(t *testing.T) {
-	addr := downAddr(t)
+	// ONE listener holds the port for the whole test (no free-then-rebind
+	// window): while the peer is "down" it drops every connection, which the
+	// probe sees as no answer; once it is back it serves gRPC.
+	inner, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lis := &gatedListener{Listener: inner}
+	addr := inner.Addr().String()
+	peer := startFakeHAPeerOn(t, lis, leaderReply(6))
 	newRealProbeFixture(t, addr)
 	if code, _ := postHAPromote(t); code != http.StatusOK || !globalHA.IsLeader() {
 		t.Fatalf("setup: the assertion must apply while nothing answers; got %d", code)
@@ -547,11 +614,7 @@ func TestAssertion_TheFormerPeerThatLeadsIsJoinedOnTheNextRestart(t *testing.T) 
 	if cfg, _ := loadHAConfig(); cfg.FormerStandbyAddr != addr || cfg.StandbyAddr != "" || cfg.StandbySynced {
 		t.Fatalf("the former standby must be kept as a probe-only target; got %+v", cfg)
 	}
-	lis, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr) // the promoted peer is back, leading
-	if err != nil {
-		t.Fatalf("the reserved port was taken meanwhile: %v", err)
-	}
-	peer := startFakeHAPeerOn(t, lis, leaderReply(6))
+	lis.up.Store(true) // the promoted peer is back, leading
 	restartRevalNode(t)
 	if !resumeLeadershipAttempt() {
 		t.Fatal("the restart must decide")
@@ -561,6 +624,22 @@ func TestAssertion_TheFormerPeerThatLeadsIsJoinedOnTheNextRestart(t *testing.T) 
 	}
 	if st := globalHA.Status(); st.Role != "standby" || st.PeerAddr != addr {
 		t.Fatalf("the restart must join the former standby that leads; got role=%q peer=%q", st.Role, st.PeerAddr)
+	}
+}
+
+// gatedListener drops every accepted connection until up is set.
+type gatedListener struct {
+	net.Listener
+	up atomic.Bool
+}
+
+func (l *gatedListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil || l.up.Load() {
+			return c, err
+		}
+		_ = c.Close() //nolint:errcheck // a dropped connection is the point
 	}
 }
 

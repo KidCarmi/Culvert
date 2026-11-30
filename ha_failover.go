@@ -23,6 +23,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -299,25 +300,35 @@ func (h *HAState) enterStandbyResync(reason string) bool {
 	rc := h.resync
 	autoFailover := h.autoFailover
 	h.mu.RUnlock()
+	return h.startAsStandbyChecked(target, token, autoFailover, rc, reason, nil) == nil
+}
 
+// errNoStandbyTarget: there is no recorded peer address, or no resync
+// material, to enter standby against.
+var errNoStandbyTarget = errors.New("no recorded peer address or resync material to enter standby against")
+
+// startAsStandbyChecked enters standby against target with token. precheck,
+// when non-nil, runs under h.mu immediately before the role changes and can
+// refuse the transition (the leadership commit rule); the peer's address and
+// token are adopted in that same critical section, never before it.
+func (h *HAState) startAsStandbyChecked(target, token string, autoFailover bool, rc haResyncContext, reason string, precheck func() error) error {
 	if target == "" {
 		logger.Printf("HA: no recorded standby address — cannot resync after %s (staying passive; ADR-0005 S0)", sanitizeLog(reason))
-		return false
+		return errNoStandbyTarget
 	}
 	if !rc.set {
 		logger.Printf("HA: no resync material recorded — cannot resync after %s (staying passive)", sanitizeLog(reason))
-		return false
+		return errNoStandbyTarget
 	}
 	ctx := rc.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	logger.Printf("HA: re-entering standby against recorded ex-standby %s (%s)", sanitizeLog(target), sanitizeLog(reason))
-	h.StartAsStandby(ctx, target, token,
+	return h.startAsStandby(ctx, target, token,
 		rc.grpcAddr, rc.certFile, rc.keyFile, rc.caFile, autoFailover,
 		func() error { return nil }, // CP gRPC server already running
-	)
-	return true
+		nil, precheck)
 }
 
 // acquireLeaseForResume is acquireLeaseForLeadership plus RETRY handling for

@@ -134,6 +134,19 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   resume without an operator, and keeps the former standby as an address to
   ask, so a wrong assertion heals by joining that peer once it answers as
   leader.
+  Every step that commits a leadership decision (exposing the leader role,
+  adopting a peer and entering standby, persisting a scope or config) now
+  re-checks it atomically with its effect: an HA transition since the
+  attempt began refuses it, and a decision whose evidence is more than 60 s
+  old is discarded and taken again from a fresh probe, so a resume that
+  stalls while the standby promotes joins the standby instead of leading
+  beside it, and a probe in flight across a fresh **Enable HA** no longer
+  turns the newly enabled leader back into a standby under the old token.
+  The probe's deadline is sized from this node's own published snapshot
+  (15 s to 300 s). A peer that rejects this cluster's HA token is not gone
+  for a restart either; the refusal names the exit (disable HA on this node,
+  or redeploy it as a standby). Legacy mode still cannot guarantee a single
+  leader; the fencing lease is the supported way to get exclusive leadership.
   The HA panel offers the assertion while revalidating and hides the
   fresh-enable form. A SIGHUP reload during the hold skips only the
   distributed settings and still applies node-local ones. A publish refused
