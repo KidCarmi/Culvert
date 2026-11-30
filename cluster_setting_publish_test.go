@@ -124,24 +124,40 @@ func cspServed(t *testing.T) ConfigSnapshot {
 }
 
 // cspAppliedOver is what a data plane that was serving prev holds after it
-// applies the snapshot the control plane serves now. The served JSON is
-// decoded OVER prev, not into a zero value: a field the wire omits (an
-// `omitempty` slice that became empty, an `omitempty` string that became "")
-// leaves prev's value in place, exactly as the data plane's nil/empty-skip
-// apply keeps its current copy. Decoding into a zero value made an omitted
-// field indistinguishable from an authoritative empty one, so a door whose
-// clear never reaches the fleet still passed (Codex review of #2187). Slices
-// and scalars, which every door view reads, are replaced by json.Unmarshal;
-// maps would merge, and no view reads one.
+// applies the snapshot the control plane serves now. A data plane decodes each
+// poll into a fresh snapshot (fetchAndApply) and then applies it field by field
+// with the empty-value semantics config_surfaces.go records for the field's
+// ConfigSnapshot binding; this models exactly that. A field the apply SKIPS
+// when it is zero (semNilSkipEmptyWipe: a nil slice, i.e. absent or omitted
+// from the wire; semSkipIfZero / semValidatedSkip: "" or 0) keeps prev's
+// value; a non-nil empty slice is an authoritative wipe; a semAlwaysReplace
+// field takes the served value even when the wire omitted it ("" stops the
+// OTLP exporter). Decoding into a zero value alone made an omitted field
+// indistinguishable from an authoritative empty one, so a door whose clear
+// never reaches the fleet passed (Codex review of #2187); decoding over prev
+// alone kept an omitted always-replace scalar the data plane actually clears.
 func cspAppliedOver(t *testing.T, prev ConfigSnapshot) ConfigSnapshot {
 	t.Helper()
 	cached, err := gcMarshalCache.serve(globalClusterCA.CACertFingerprint())
 	if err != nil {
 		t.Fatalf("enrolled marshal cache: %v", err)
 	}
-	dp := prev
+	var dp ConfigSnapshot
 	if err := json.Unmarshal(cached, &dp); err != nil {
-		t.Fatalf("decode served snapshot over the data plane's previous one: %v", err)
+		t.Fatalf("decode served snapshot: %v", err)
+	}
+	prevV, dpV := reflect.ValueOf(prev), reflect.ValueOf(&dp).Elem()
+	for i := range configSurfaces {
+		bindings := configSurfaces[i].Bindings
+		for j := range bindings {
+			b := &bindings[j]
+			if b.Struct != "ConfigSnapshot" || b.Apply == semNA || b.Apply == semAlwaysReplace {
+				continue
+			}
+			if f := dpV.FieldByName(b.Field); f.IsZero() {
+				f.Set(prevV.FieldByName(b.Field))
+			}
+		}
 	}
 	return dp
 }

@@ -31,6 +31,7 @@ import (
 	"testing"
 
 	"github.com/KidCarmi/Culvert/internal/scanner"
+	"github.com/KidCarmi/Culvert/internal/ssrf"
 )
 
 // ccpField is one cluster-synced setting and the admin door that clears it.
@@ -84,6 +85,7 @@ func ccpFields() []ccpField {
 		ccpFileProfiles(),
 		ccpDPI(),
 		ccpPolicyRules(),
+		ccpOTLP(),
 	}
 }
 
@@ -383,5 +385,28 @@ func ccpPolicyRules() ccpField {
 		},
 		stale: func(*testing.T) { policyStore.ReplaceAll(saved) },
 		count: func() int { return len(policyStore.List()) },
+	}
+}
+
+// ccpOTLP: a scalar. Disabling publishes "" (omitempty drops it from the
+// wire), and the data plane's apply treats an empty endpoint as an active stop
+// (config_surfaces.go otlp_endpoint: semAlwaysReplace).
+func ccpOTLP() ccpField {
+	const ep = "http://127.0.0.1:1/ccp"
+	return ccpField{wire: "otlp_endpoint", door: "POST /api/otlp (disable)",
+		seed: func(t *testing.T) {
+			t.Cleanup(ssrf.AllowLoopbackForTest())
+			globalOTLP.Configure(ep, nil)
+		},
+		clear: func(*testing.T) *httptest.ResponseRecorder {
+			return ppDo(apiOTLPConfig, "POST", "/api/otlp", map[string]any{"endpoint": ""})
+		},
+		stale: func(*testing.T) { globalOTLP.Configure(ep, nil) },
+		count: func() int {
+			if globalOTLP.Enabled() {
+				return 1
+			}
+			return 0
+		},
 	}
 }
