@@ -117,8 +117,10 @@ type ConfigSnapshot struct {
 	// Bandwidth / QoS policies synced from CP to DP.
 	BandwidthPolicies []BandwidthPolicy `json:"bandwidth_policies,omitempty"`
 
-	// Node group definitions synced from CP to DP.
-	NodeGroups []NodeGroup `json:"node_groups,omitempty"`
+	// Node group definitions synced from CP to DP. NO omitempty
+	// (WireWipeCapable, W-RC2b): deleting the last group must reach DPs. nil
+	// (the CP's store not constructed) stays absent ⇒ DP keeps its copy.
+	NodeGroups []NodeGroup `json:"node_groups"`
 
 	// Category groups for policy rules.
 	CategoryGroups []CategoryGroup `json:"category_groups,omitempty"`
@@ -2242,7 +2244,7 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 
 	// Node groups.
 	if globalNodeGroups != nil {
-		snap.NodeGroups = globalNodeGroups.List()
+		snap.NodeGroups = nonNilSlice(globalNodeGroups.List())
 	}
 
 	// Category groups.

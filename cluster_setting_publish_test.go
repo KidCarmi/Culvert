@@ -472,7 +472,7 @@ func cspDoors() []cspDoor {
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiNodeGroups, "POST", "/api/node-groups", map[string]any{"name": "csp-group", "label_selector": map[string]string{"site": "a"}})
 			}},
-		{name: "DELETE /api/node-groups?name=", view: cspViewNodeGroups, live: cspLiveNodeGroups, wireDeadClear: "node_groups",
+		{name: "DELETE /api/node-groups?name=", view: cspViewNodeGroups, live: cspLiveNodeGroups,
 			seed: func(t *testing.T) {
 				cspSeed(t, func() {
 					if _, err := globalNodeGroups.Add(NodeGroup{Name: "csp-group-del", LabelSelector: map[string]string{"site": "b"}}); err != nil {

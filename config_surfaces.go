@@ -596,7 +596,8 @@ var configSurfaces = []configSurfaceRow{
 		ClusterSynced: true, SnapshotCap: maxSnapBandwidthPolicies,
 		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "BandwidthPolicies", Apply: semNilSkipEmptyWipe}}},
 	{ID: "node_groups", Kind: kindConfig, Owner: "globalNodeGroups",
-		ClusterSynced: true, SnapshotCap: maxSnapNodeGroups,
+		ClusterSynced: true, SnapshotCap: maxSnapNodeGroups, WireWipeCapable: true,
+		Note:     "ConfigSnapshot NO omitempty (W-RC2b): deleting the last group wipes DP groups; a CP whose store is not constructed sends nil (absent)",
 		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "NodeGroups", Apply: semNilSkipEmptyWipe}}},
 }
 
