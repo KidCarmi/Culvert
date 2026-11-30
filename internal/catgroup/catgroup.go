@@ -134,6 +134,11 @@ type Store struct {
 	order  []string          // insertion order for stable list output
 	path   string
 
+	// emptyAuth: the current groups, EMPTY included, came from a parsed file
+	// or a mutation in this process (EmptyAuthoritative). Set by
+	// bumpRevLocked; MutateDurable's rollback puts the previous value back.
+	emptyAuth atomic.Bool
+
 	// byID maps each group's stable ID to its CURRENT lowercase name key in
 	// groups, so an ID-addressed lookup is one map probe instead of a walk of
 	// every group.
@@ -348,6 +353,7 @@ func New() *Store {
 // someone has to remember. catgroup_byid_index_test.go pins that no bare
 // s.rev.Add(1) survives outside this function.
 func (s *Store) bumpRevLocked() {
+	s.emptyAuth.Store(true)
 	s.rev.Add(1)
 	s.reindexByIDLocked()
 	s.publishLocked()
@@ -609,11 +615,12 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 		return &VersionConflictError{Current: cur, Asserted: *ifVersion}
 	}
 	prev := s.List() // value snapshot for the rollback path
+	prevAuth := s.emptyAuth.Load()
 	if err := fn(); err != nil {
 		// fn is ATOMIC-or-nothing too: a composed mutation (content update +
 		// rename) that fails partway (e.g. rename collision after the content
 		// applied) must not half-land — restore the pre-mutation state.
-		s.restoreSnapshot(prev, cur)
+		s.restoreSnapshot(prev, cur, prevAuth)
 		return err
 	}
 	s.mu.Lock()
@@ -629,7 +636,7 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 			obs.Warnf("CategoryGroups: mutation persisted but parent-dir sync failed: %v", err)
 			return nil
 		}
-		s.restoreSnapshot(prev, cur)
+		s.restoreSnapshot(prev, cur, prevAuth)
 		return fmt.Errorf("%w: %w", ErrPersist, err)
 	}
 	return nil
@@ -637,8 +644,9 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 
 // restoreSnapshot reinstalls a pre-mutation value snapshot and generation (the
 // MutateDurable rollback path). Rebuilds indexes like ReplaceAll but does NOT
-// bump version (the failed mutation never happened).
-func (s *Store) restoreSnapshot(groups []Group, version int64) {
+// bump version (the failed mutation never happened), and puts back whether
+// the empty state was authoritative (EmptyAuthoritative).
+func (s *Store) restoreSnapshot(groups []Group, version int64, emptyAuth bool) {
 	built := make(map[string]*Group, len(groups))
 	order := make([]string, 0, len(groups))
 	for i := range groups {
@@ -653,8 +661,16 @@ func (s *Store) restoreSnapshot(groups []Group, version int64) {
 	s.order = order
 	s.version = version
 	s.bumpRevLocked() // contents may have changed twice (mutate + restore) — memo readers must refresh
+	s.emptyAuth.Store(emptyAuth)
 	s.mu.Unlock()
 }
+
+// EmptyAuthoritative reports whether an EMPTY group set is a real state
+// rather than a failed or missing restore: true once Load parsed an existing file, or once any
+// mutation has changed the contents in this process. A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (s *Store) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
 
 // List returns a copy of all groups (safe for JSON serialization).
 func (s *Store) List() []Group {

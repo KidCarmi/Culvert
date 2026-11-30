@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -60,6 +61,9 @@ type FileProfileStore struct {
 	mu       sync.RWMutex
 	profiles []*FileExtProfile
 	path     string
+	// emptyAuth: the current profiles, EMPTY included, came from a parsed
+	// file or a mutation in this process (EmptyAuthoritative).
+	emptyAuth atomic.Bool
 }
 
 // builtInProfiles seeds the store on first use so existing policy rules that
@@ -182,6 +186,7 @@ func (s *FileProfileStore) Load(path string) error {
 		return fmt.Errorf("refusing persisted profile set: %w", err)
 	}
 	s.profiles = loaded
+	s.emptyAuth.Store(true)
 	return nil
 }
 
@@ -212,6 +217,13 @@ func (s *FileProfileStore) Save() error {
 	defer s.mu.Unlock()
 	return s.saveLocked()
 }
+
+// EmptyAuthoritative reports whether an EMPTY profile set is a real state
+// rather than a failed or missing restore: true once Load parsed an existing file, or once any
+// mutation has changed the contents in this process. A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (s *FileProfileStore) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
 
 // List returns a copy of all profiles.
 func (s *FileProfileStore) List() []*FileExtProfile {
@@ -245,6 +257,7 @@ func (s *FileProfileStore) ReplaceAll(profiles []FileExtProfile) error {
 		p := profiles[i]
 		s.profiles[i] = &p
 	}
+	s.emptyAuth.Store(true)
 	if err := s.saveLocked(); err != nil {
 		obs.Printf("FileProfileStore: ReplaceAll persist: %v", err)
 	}
@@ -372,10 +385,12 @@ func (s *FileProfileStore) commitLocked(target []*FileExtProfile) error {
 				return err // hard failure: memory and restart truth stay OLD
 			}
 			s.profiles = target
+			s.emptyAuth.Store(true)
 			return err // landed content: new truth, degraded durability surfaced
 		}
 	}
 	s.profiles = target
+	s.emptyAuth.Store(true)
 	return nil
 }
 

@@ -41,6 +41,9 @@ type ContentScanner struct {
 	set      atomic.Pointer[patternSet]
 	path     string // optional JSON file path for persistence
 	maxBytes int64  // max bytes buffered per response (default 1 MiB)
+	// emptyAuth: the current contents, EMPTY included, came from a parsed
+	// file or a mutation in this process (EmptyAuthoritative).
+	emptyAuth atomic.Bool
 
 	// writeFile overrides Save's durable-publication step (nil ⇒
 	// fileutil.AtomicWrite). Test-only seam so the publication boundary can be
@@ -158,6 +161,7 @@ func (s *ContentScanner) Set(patterns []string) error {
 	}
 	s.mu.Lock()
 	s.set.Store(&patternSet{raw: append([]string(nil), patterns...), compiled: compiled})
+	s.emptyAuth.Store(true)
 	s.mu.Unlock()
 	return nil
 }
@@ -317,6 +321,7 @@ func (s *ContentScanner) Add(pattern string) error {
 		raw:      append(append([]string(nil), cur.raw...), pattern),
 		compiled: append(append([]*regexp.Regexp(nil), cur.compiled...), re),
 	})
+	s.emptyAuth.Store(true)
 	s.mu.Unlock()
 	return nil
 }
@@ -340,10 +345,18 @@ func (s *ContentScanner) Remove(pattern string) bool {
 		next.raw = append(append(next.raw, cur.raw[:i]...), cur.raw[i+1:]...)
 		next.compiled = append(append(next.compiled, cur.compiled[:i]...), cur.compiled[i+1:]...)
 		s.set.Store(next)
+		s.emptyAuth.Store(true)
 		return true
 	}
 	return false
 }
+
+// EmptyAuthoritative reports whether an EMPTY pattern list is a real state
+// rather than a failed or missing restore: true once Load parsed an existing file, or once any
+// mutation has changed the contents in this process. A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (s *ContentScanner) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
 
 // List returns a snapshot of all raw pattern strings.
 func (s *ContentScanner) List() []string {

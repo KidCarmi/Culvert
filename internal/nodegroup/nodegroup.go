@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
@@ -32,6 +33,9 @@ type Store struct {
 	mu     sync.RWMutex
 	groups []Group
 	path   string
+	// emptyAuth: the current contents, EMPTY included, came from a parsed
+	// file or a mutation in this process (EmptyAuthoritative).
+	emptyAuth atomic.Bool
 }
 
 // NewStore loads (or creates) a Store backed by path.
@@ -42,6 +46,8 @@ func NewStore(path string) *Store {
 		if err2 := json.Unmarshal(data, &s.groups); err2 != nil {
 			obs.Printf("NodeGroups: failed to parse %q: %v", obs.Sanitize(path), err2)
 			s.groups = nil
+		} else {
+			s.emptyAuth.Store(true)
 		}
 	}
 	if s.groups == nil {
@@ -56,6 +62,13 @@ func NewStore(path string) *Store {
 	}
 	return s
 }
+
+// EmptyAuthoritative reports whether an EMPTY group set is a real state
+// rather than a failed or missing restore: true once the store parsed its file, or once any
+// mutation has changed the contents in this process. A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (s *Store) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
 
 // Get returns a copy of a named group and true if found.
 func (s *Store) Get(name string) (Group, bool) {
@@ -104,6 +117,7 @@ func (s *Store) Add(g Group) (Group, error) {
 	}
 	g.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	s.groups = append(s.groups, g)
+	s.emptyAuth.Store(true)
 	s.saveLocked()
 	return g, nil
 }
@@ -115,6 +129,7 @@ func (s *Store) Delete(name string) bool {
 	for i, g := range s.groups {
 		if g.Name == name {
 			s.groups = append(s.groups[:i], s.groups[i+1:]...)
+			s.emptyAuth.Store(true)
 			s.saveLocked()
 			return true
 		}
@@ -147,6 +162,7 @@ func (s *Store) ReplaceAll(groups []Group) {
 	defer s.mu.Unlock()
 	s.groups = make([]Group, len(groups))
 	copy(s.groups, groups)
+	s.emptyAuth.Store(true)
 	s.saveLocked()
 }
 

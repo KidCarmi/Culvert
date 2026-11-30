@@ -815,10 +815,10 @@ func snapshotDirectCaptureOwners(t *testing.T) map[string]string {
 		if !ok {
 			return true
 		}
-		// nonNilSlice(<ident>.Method(...)) is the same direct capture: the
-		// wrapper only turns an empty nil result into [] for the wire.
-		if id, isIdent := call.Fun.(*ast.Ident); isIdent && id.Name == "nonNilSlice" && len(call.Args) == 1 {
-			if inner, isCall := call.Args[0].(*ast.CallExpr); isCall {
+		// wireList(field, <ident>.Method(...), authoritative) is the same
+		// direct capture: the wrapper only decides how an EMPTY list is sent.
+		if id, isIdent := call.Fun.(*ast.Ident); isIdent && id.Name == "wireList" && len(call.Args) == 3 {
+			if inner, isCall := call.Args[1].(*ast.CallExpr); isCall {
 				call = inner
 			}
 		}

@@ -54,7 +54,9 @@ type ConfigSnapshot struct {
 	// (an older CP) keeps the DP's copy and an explicit [] wipes it. With
 	// omitempty a cleared list never left the CP — deleting the last entry was
 	// published, but every DP kept enforcing its stale copy. The capture
-	// (CurrentConfigSnapshot, nonNilSlice) sends an empty store as [].
+	// (CurrentConfigSnapshot, wireList) sends an empty store as [] only when
+	// its owner proves the empty state (parsed from an existing file, or
+	// changed in this process); an unproven empty store is sent as absent.
 	DefaultAction     string           `json:"default_action"` // "allow" or "deny"
 	PolicyRules       ruleList         `json:"policy_rules"`   // ordered policy rules
 	PolicyVersion     int64            `json:"policy_version"` // monotonic policy version
@@ -2155,15 +2157,37 @@ func setDPLastGoodConfigSnapshotSaveError(version int64, err error) {
 	dpLastGoodConfigSnapshotState.Store(st)
 }
 
-// nonNilSlice returns s, or an empty non-nil slice when s is nil, so a
-// WireWipeCapable ConfigSnapshot field serializes an empty store as [] (an
-// explicit wipe on data planes) rather than null (absent: data planes keep
-// their copy).
-func nonNilSlice[S ~[]E, E any](s S) S {
-	if s == nil {
+// wireList is the capture of a WireWipeCapable ConfigSnapshot list (W-RC2b,
+// CLU-010). A non-empty list is sent as is. An EMPTY one is sent as [] (an
+// authoritative clear: every data plane wipes its copy) only when its owner
+// reports the empty state authoritative — parsed from an existing file, or
+// produced by a mutation in this process. Otherwise it is sent as nil
+// (absent: data planes keep their copy), because a store that came up empty
+// from a missing, unreadable or corrupt file restored nothing, and publishing
+// that as a clear would wipe the fleet on the strength of a failed load.
+func wireList[S ~[]E, E any](field string, s S, emptyAuthoritative bool) S {
+	if len(s) > 0 {
+		return s
+	}
+	if emptyAuthoritative {
 		return S{}
 	}
-	return s
+	noteUnprovenEmptyList(field)
+	return nil
+}
+
+// unprovenEmptyLogged records the fields noteUnprovenEmptyList has reported,
+// so each is logged once per process rather than on every publish.
+var unprovenEmptyLogged sync.Map
+
+// noteUnprovenEmptyList reports, once per field, a list captured as absent
+// because it is empty without proof.
+func noteUnprovenEmptyList(field string) {
+	if _, seen := unprovenEmptyLogged.LoadOrStore(field, true); seen {
+		return
+	}
+	logger.Printf("ConfigSnapshot: %s is empty but was neither loaded from an existing file nor changed since start-up; "+
+		"it is published as absent, so data planes keep their own copy (a deliberate clear is published as one)", field)
 }
 
 // CurrentConfigSnapshot builds a ConfigSnapshot from the current live state.
@@ -2189,21 +2213,21 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	// concurrent mutation pair generation-P rules with a generation-P+1
 	// version in the published snapshot.
 	snap.DefaultAction = defaultPolicyAction()
-	// The WireWipeCapable slices are captured non-nil (nonNilSlice) so an
-	// empty store serializes as [] and reaches DPs as an explicit wipe.
+	// The WireWipeCapable lists go through wireList: an empty list is a
+	// clear only when its owner's empty state is authoritative.
 	ps := policyStore.SnapshotWithVersion()
-	snap.PolicyRules = nonNilSlice(ps.Rules)
+	snap.PolicyRules = wireList("policy_rules", ps.Rules, policyStore.EmptyAuthoritative())
 	snap.PolicyVersion = ps.Version
-	snap.SSLBypassPatterns = nonNilSlice(sslBypass.List())
-	snap.URLCategories = nonNilSlice(catStore.All())
+	snap.SSLBypassPatterns = wireList("ssl_bypass_patterns", sslBypass.List(), sslBypass.EmptyAuthoritative())
+	snap.URLCategories = wireList("url_categories", catStore.All(), catStore.EmptyAuthoritative())
 	profiles := globalProfileStore.List()
 	fpSnap := make([]FileExtProfile, len(profiles))
 	for i, p := range profiles {
 		fpSnap[i] = *p
 	}
-	snap.FileProfiles = fpSnap
-	snap.RewriteRules = nonNilSlice(rewriter.List())
-	snap.DPIPatterns = nonNilSlice(dpiScanner.List())
+	snap.FileProfiles = wireList("file_profiles", fpSnap, globalProfileStore.EmptyAuthoritative())
+	snap.RewriteRules = wireList("rewrite_rules", rewriter.List(), rewriter.EmptyAuthoritative())
+	snap.DPIPatterns = wireList("dpi_patterns", dpiScanner.List(), dpiScanner.EmptyAuthoritative())
 	snap.MaxConnsPerIP = connLimiter.MaxPerIP()
 
 	// HA: the CP addresses DPs auto-discover failover targets from. Carried
@@ -2240,20 +2264,20 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 
 	// Bandwidth / QoS policies.
 	if globalBandwidth != nil {
-		snap.BandwidthPolicies = nonNilSlice(globalBandwidth.List())
+		snap.BandwidthPolicies = wireList("bandwidth_policies", globalBandwidth.List(), globalBandwidth.EmptyAuthoritative())
 	}
 
 	// Node groups.
 	if globalNodeGroups != nil {
-		snap.NodeGroups = nonNilSlice(globalNodeGroups.List())
+		snap.NodeGroups = wireList("node_groups", globalNodeGroups.List(), globalNodeGroups.EmptyAuthoritative())
 	}
 
 	// Category groups.
-	snap.CategoryGroups = nonNilSlice(globalCategoryGroups.List())
+	snap.CategoryGroups = wireList("category_groups", globalCategoryGroups.List(), globalCategoryGroups.EmptyAuthoritative())
 	snap.DecryptionProfiles = globalDecryptionProfiles.List()
 
 	// Global file-block extensions (CRIT-2: DP nodes need the blocklist).
-	snap.FileBlockExtensions = nonNilSlice(fileBlocker.List())
+	snap.FileBlockExtensions = wireList("file_block_extensions", fileBlocker.List(), fileBlocker.EmptyAuthoritative())
 
 	// OTLP endpoint (CRIT-3: DP nodes need the endpoint to export spans/metrics).
 	snap.OTLPEndpoint = globalOTLP.Endpoint()

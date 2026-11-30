@@ -36,6 +36,8 @@ func TestRuleView_MutatorInventoryIsComplete(t *testing.T) {
 		// RLock). It takes no write lock and changes nothing, so it needs no
 		// publish.
 		"StateSnapshot": true,
+		// EmptyAuthoritative reads an atomic flag publishLocked sets.
+		"EmptyAuthoritative": true,
 	}
 	known := make(map[string]bool, len(viewMutators))
 	for _, m := range viewMutators {

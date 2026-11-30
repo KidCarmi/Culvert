@@ -187,6 +187,11 @@ type Rewriter struct {
 	// view is the lock-free read path's snapshot of rules. Nil until the first
 	// publish; ApplyRequest/ApplyResponse treat nil and empty identically.
 	view atomic.Pointer[ruleView]
+
+	// emptyAuth: the current contents, EMPTY included, were installed in this
+	// process (EmptyAuthoritative). Set by publishLocked, which every mutator
+	// calls; the owner restoring admin_settings installs through SetRules.
+	emptyAuth atomic.Bool
 }
 
 // NewRewriter returns a Rewriter with ID assignment starting at 1.
@@ -198,6 +203,7 @@ func NewRewriter() *Rewriter {
 // for writing; the view is swapped before the lock is released so a reader can
 // never observe a mutation that has not been published.
 func (rw *Rewriter) publishLocked() {
+	rw.emptyAuth.Store(true)
 	if len(rw.rules) == 0 {
 		// Publish an explicit empty view rather than leaving a stale one: a
 		// mutator that empties the rule set must stop applying immediately.
@@ -246,6 +252,13 @@ func (rw *Rewriter) SetRules(rules []Rule) (backfilled int) {
 	rw.publishLocked()
 	return backfilled
 }
+
+// EmptyAuthoritative reports whether an EMPTY rule set is a real state
+// rather than a failed or missing restore: true once the rules were installed from a saved source (admin_settings, a YAML seed), or once any
+// mutation has changed the contents in this process. A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (rw *Rewriter) EmptyAuthoritative() bool { return rw.emptyAuth.Load() }
 
 // List returns a snapshot of the current rules.
 func (rw *Rewriter) List() []Rule {

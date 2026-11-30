@@ -78,6 +78,11 @@ type FileBlocker struct {
 	// mutation. Nil until the first publish, which is indistinguishable from an
 	// empty set — the shape a zero-valued FileBlocker already had.
 	view atomic.Pointer[blockerView]
+
+	// emptyAuth: the current contents, EMPTY included, came from a parsed
+	// file or a mutation in this process (EmptyAuthoritative). Set by
+	// publishLocked, which every mutator and a parsed SetPath load call.
+	emptyAuth atomic.Bool
 }
 
 // blockerView is the immutable snapshot the per-transaction checks read. Its
@@ -101,6 +106,7 @@ func (fb *FileBlocker) publishLocked() {
 		cp[ext] = on
 	}
 	fb.view.Store(&blockerView{extensions: cp})
+	fb.emptyAuth.Store(true)
 }
 
 // NewBlocker returns an empty, ready-to-use FileBlocker. package main holds the
@@ -222,6 +228,13 @@ func (fb *FileBlocker) Remove(ext string) {
 	fb.save()
 	fb.mu.Unlock()
 }
+
+// EmptyAuthoritative reports whether an EMPTY extension set is a real state
+// rather than a failed or missing restore: true once SetPath parsed an existing file, or once any
+// mutation has changed the contents in this process. A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (fb *FileBlocker) EmptyAuthoritative() bool { return fb.emptyAuth.Load() }
 
 // List returns a snapshot of the blocked extensions.
 func (fb *FileBlocker) List() []string {

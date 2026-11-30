@@ -309,6 +309,11 @@ type PolicyStore struct {
 	// false (the GUI warning stays up) until a later write succeeds. Only a
 	// successful SaveErr, or a later Load, clears it.
 	adoptUnsaved atomic.Bool
+	// emptyAuth: the running rules, EMPTY included, came from a parsed policy
+	// file or a mutation in this process (bumpVersion). A missing file adopted
+	// as a fresh install restored nothing and leaves it false
+	// (EmptyAuthoritative).
+	emptyAuth atomic.Bool
 	// rulesetRefused records the most recent ruleset refused whole for an
 	// unrecognized ruleType (policy_ruletype_gate.go). Cleared when a later
 	// Load or ReplaceAll accepts one. Diagnostic state; never feeds evaluation.
@@ -377,8 +382,16 @@ func (ps *PolicyStore) Persisted() bool {
 	return ps.path != "" && !ps.adoptUnsaved.Load()
 }
 
+// EmptyAuthoritative reports whether an EMPTY rulebase is a real state
+// rather than a failed or missing restore: true once Load parsed an existing policy file, or once any
+// mutation has changed the contents in this process. A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (ps *PolicyStore) EmptyAuthoritative() bool { return ps.emptyAuth.Load() }
+
 // bumpVersion must be called under ps.mu.Lock().
 func (ps *PolicyStore) bumpVersion() {
+	ps.emptyAuth.Store(true)
 	ps.version++
 	ps.updatedAt = time.Now().UTC().Format(time.RFC3339)
 }
@@ -508,6 +521,7 @@ func (ps *PolicyStore) Load(path string) error {
 	ps.sortLocked()
 	// A successfully parsed, existing file is durable by definition.
 	ps.adoptUnsaved.Store(false)
+	ps.emptyAuth.Store(true)
 	ps.mu.Unlock()
 	// Restore persisted version from sidecar .meta file.
 	ps.loadMeta()

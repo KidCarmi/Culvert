@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
@@ -40,6 +41,9 @@ type Manager struct {
 	policies []Policy
 	path     string
 	limiters map[string]*tokenBucket // keyed by policy name
+	// emptyAuth: the current contents, EMPTY included, came from a parsed
+	// file or a mutation in this process (EmptyAuthoritative).
+	emptyAuth atomic.Bool
 }
 
 // tokenBucket implements a simple token bucket for bandwidth limiting.
@@ -96,6 +100,8 @@ func NewManager(path string) *Manager {
 		if jerr := json.Unmarshal(data, &m.policies); jerr != nil {
 			obs.Printf("Bandwidth: failed to parse %s: %v", path, jerr)
 			m.policies = nil
+		} else {
+			m.emptyAuth.Store(true)
 		}
 	}
 	if m.policies == nil {
@@ -120,6 +126,13 @@ func NewManager(path string) *Manager {
 	obs.Printf("Bandwidth: loaded %d policies from %s", len(m.policies), path)
 	return m
 }
+
+// EmptyAuthoritative reports whether an EMPTY policy set is a real state
+// rather than a failed or missing restore: true once the store parsed its file, or once any
+// mutation has changed the contents in this process. A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (m *Manager) EmptyAuthoritative() bool { return m.emptyAuth.Load() }
 
 // List returns a copy of all policies.
 func (m *Manager) List() []Policy {
@@ -166,6 +179,7 @@ func (m *Manager) Add(p Policy) (Policy, error) {
 	if p.MaxBytesPerSec > 0 {
 		m.limiters[p.Name] = newTokenBucket(p.MaxBytesPerSec)
 	}
+	m.emptyAuth.Store(true)
 	m.saveLocked()
 	return p, nil
 }
@@ -175,13 +189,15 @@ func (m *Manager) Delete(name string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	for i, p := range m.policies {
-		if p.Name == name {
-			m.policies = append(m.policies[:i], m.policies[i+1:]...)
-			delete(m.limiters, name)
-			m.saveLocked()
-			return true
+	for i := range m.policies {
+		if m.policies[i].Name != name {
+			continue
 		}
+		m.policies = append(m.policies[:i], m.policies[i+1:]...)
+		delete(m.limiters, name)
+		m.emptyAuth.Store(true)
+		m.saveLocked()
+		return true
 	}
 	return false
 }
@@ -285,6 +301,7 @@ func (m *Manager) ReplaceAll(policies []Policy) {
 			m.limiters[p.Name] = newTokenBucket(p.MaxBytesPerSec)
 		}
 	}
+	m.emptyAuth.Store(true)
 	m.saveLocked()
 	obs.Printf("Bandwidth: replaced all policies (%d total)", len(m.policies))
 }

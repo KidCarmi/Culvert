@@ -19,7 +19,114 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/KidCarmi/Culvert/internal/catgroup"
+	"github.com/KidCarmi/Culvert/internal/fileblock"
+	"github.com/KidCarmi/Culvert/internal/rewrite"
+	"github.com/KidCarmi/Culvert/internal/scanner"
 )
+
+// cupOwner loads one WireWipeCapable list's owner from path the way start-up
+// does and reports how many entries it holds and whether its empty state is
+// authoritative.
+type cupOwner struct {
+	wire string
+	load func(path string) (n int, authoritative bool)
+}
+
+func cupOwners() []cupOwner {
+	return []cupOwner{
+		{"policy_rules", func(p string) (int, bool) {
+			s := &PolicyStore{}
+			_ = s.Load(p)
+			return len(s.List()), s.EmptyAuthoritative()
+		}},
+		{"ssl_bypass_patterns", func(p string) (int, bool) {
+			s := &SSLBypassMatcher{}
+			_ = s.Load(p)
+			return len(s.List()), s.EmptyAuthoritative()
+		}},
+		{"url_categories", func(p string) (int, bool) {
+			s := newCategoryStore(nil)
+			_ = s.Load(p)
+			return len(s.All()), s.EmptyAuthoritative()
+		}},
+		{"file_profiles", func(p string) (int, bool) {
+			s := &FileProfileStore{}
+			_ = s.Load(p)
+			return len(s.List()), s.EmptyAuthoritative()
+		}},
+		{"dpi_patterns", func(p string) (int, bool) {
+			s := scanner.New(1 << 20)
+			_ = s.Load(p)
+			return len(s.List()), s.EmptyAuthoritative()
+		}},
+		{"bandwidth_policies", func(p string) (int, bool) {
+			s := NewBandwidthManager(p)
+			return len(s.List()), s.EmptyAuthoritative()
+		}},
+		{"node_groups", func(p string) (int, bool) {
+			s := NewNodeGroupStore(p)
+			return len(s.List()), s.EmptyAuthoritative()
+		}},
+		{"category_groups", func(p string) (int, bool) {
+			s := catgroup.New()
+			_ = s.Load(p)
+			return len(s.List()), s.EmptyAuthoritative()
+		}},
+		{"file_block_extensions", func(p string) (int, bool) {
+			s := fileblock.NewBlocker() // start-up seeds YAML/defaults first; none here
+			s.SetPath(p)
+			return s.Count(), s.EmptyAuthoritative()
+		}},
+	}
+}
+
+// TestClusterUnprovenEmpty_LoadOutcomes is the per-owner load audit: a
+// missing, unreadable-as-JSON or never-loaded store that comes up EMPTY is not
+// authoritative (published as absent); an existing file that parses as an
+// empty list is. Owners that seed defaults on a missing file (URL categories,
+// file profiles) come up non-empty, which never publishes a clear.
+func TestClusterUnprovenEmpty_LoadOutcomes(t *testing.T) {
+	for _, o := range cupOwners() {
+		t.Run(o.wire, func(t *testing.T) {
+			dir := t.TempDir()
+			missing := filepath.Join(dir, "missing.json")
+			corrupt := filepath.Join(dir, "corrupt.json")
+			empty := filepath.Join(dir, "empty.json")
+			ccpMust(t, os.WriteFile(corrupt, []byte("{not json"), 0o600))
+			ccpMust(t, os.WriteFile(empty, []byte("[]"), 0o600))
+			for _, tc := range []struct {
+				name, path string
+				wantAuth   bool
+			}{{"missing file", missing, false}, {"corrupt file", corrupt, false}, {"parsed empty file", empty, true}} {
+				if tc.name == "missing file" {
+					_ = os.Remove(missing) // an adopt-on-missing owner may have written it on an earlier case
+				}
+				n, auth := o.load(tc.path)
+				if n > 0 {
+					if tc.wantAuth {
+						t.Errorf("%s: %s loaded %d entries, want an empty store", o.wire, tc.name, n)
+					}
+					continue // defaults seeded: non-empty is never a clear
+				}
+				if auth != tc.wantAuth {
+					t.Errorf("%s: %s left the store empty with EmptyAuthoritative=%v, want %v", o.wire, tc.name, auth, tc.wantAuth)
+				}
+			}
+		})
+	}
+	t.Run("rewrite_rules", func(t *testing.T) {
+		rw := rewrite.NewRewriter()
+		if rw.EmptyAuthoritative() {
+			t.Error("a rewriter nothing was installed into reports an authoritative empty rule set")
+		}
+		rw.SetRules(nil) // admin_settings with the saved sentinel and no rules
+		if !rw.EmptyAuthoritative() {
+			t.Error("an installed empty rule set is not authoritative")
+		}
+	})
+}
 
 // cupWantDataPlaneKeeps polls and requires the data plane to have applied the
 // committed version while still holding want entries, and its last-known-good

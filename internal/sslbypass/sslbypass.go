@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/hostutil"
@@ -43,6 +44,9 @@ type Matcher struct {
 	raw      []string  // raw strings for persistence and API listing
 	compiled []pattern // pre-compiled for fast matching
 	path     string    // optional JSON file path for persistence
+	// emptyAuth: the current contents, EMPTY included, came from a parsed
+	// file or a mutation in this process (EmptyAuthoritative).
+	emptyAuth atomic.Bool
 }
 
 func compilePattern(p string) (pattern, error) {
@@ -77,6 +81,7 @@ func (m *Matcher) Set(patterns []string) error {
 	m.mu.Lock()
 	m.raw = append([]string(nil), patterns...)
 	m.compiled = compiled
+	m.emptyAuth.Store(true)
 	m.mu.Unlock()
 	return nil
 }
@@ -137,6 +142,7 @@ func (m *Matcher) Add(p string) error {
 	}
 	m.raw = append(m.raw, p)
 	m.compiled = append(m.compiled, bp)
+	m.emptyAuth.Store(true)
 	return nil
 }
 
@@ -148,11 +154,19 @@ func (m *Matcher) Remove(p string) bool {
 		if existing == p {
 			m.raw = append(m.raw[:i], m.raw[i+1:]...)
 			m.compiled = append(m.compiled[:i], m.compiled[i+1:]...)
+			m.emptyAuth.Store(true)
 			return true
 		}
 	}
 	return false
 }
+
+// EmptyAuthoritative reports whether an EMPTY pattern list is a real state
+// rather than a failed or missing restore: true once Load parsed an existing file, or once any
+// mutation has changed the contents in this process. A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (m *Matcher) EmptyAuthoritative() bool { return m.emptyAuth.Load() }
 
 // List returns a snapshot of all raw patterns.
 func (m *Matcher) List() []string {
