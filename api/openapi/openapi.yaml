@@ -828,7 +828,22 @@ components:
       required: [shared]
       additionalProperties: false
       properties:
-        shared: { type: boolean }
+        shared:
+          type: boolean
+          description: CULVERT_SESSION_SECRET is set (it wins over every other source).
+        persisted:
+          type: boolean
+          description: A key rotated through POST /api/session-secret is persisted on this node and is used at the next restart unless CULVERT_SESSION_SECRET is set.
+
+    SessionSecretRotated:
+      type: object
+      required: [ok]
+      additionalProperties: false
+      properties:
+        ok: { type: boolean }
+        overridden_by_env:
+          type: boolean
+          description: CULVERT_SESSION_SECRET is set, so the persisted rotation is overridden by the environment variable at the next restart.
 
     # ── Slice 3 tranche 3: blocklist/urlcat/fileblock/scan read-model schemas ──────
     HostList:
@@ -5206,7 +5221,11 @@ paths:
       operationId: setSessionSecret
       tags: [settings]
       summary: Set session secret
-      description: Sets the shared session HMAC secret.
+      description: >-
+        Rotates the shared session HMAC secret: the key takes effect immediately
+        (every existing admin session is invalidated) and is persisted on this
+        node so it survives a restart. Refused (409) on an HA standby or a
+        managed data plane, which take the key from the leader.
       security:
         - sessionCookie: []
         - basicAuth: []
@@ -5228,9 +5247,11 @@ paths:
           description: Updated.
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/SessionSecretRotated' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
+        '500': { description: 'The new key is in effect but could not be persisted; a restart would revert it (audited settings.session_secret.unpersisted).' }
 
   /api/blocklist/exceptions:
     get:

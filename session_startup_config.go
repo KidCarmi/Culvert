@@ -9,6 +9,10 @@ type sessionStartupConfig struct {
 	// Secret is the configured HMAC signing secret (empty ⇒ keep the
 	// random key seeded by initSessionSecret()).
 	Secret string
+	// PersistedSecretFile is the node-local file holding a session secret
+	// rotated through the admin GUI (<dataDir>/.session_secret). Empty ⇒ no
+	// persisted-secret lookup (env > Secret > random only).
+	PersistedSecretFile string
 	// RevocationsFile is the persistence path for the revocation list.
 	// Empty ⇒ in-memory only; revocations reset on restart.
 	RevocationsFile string
@@ -17,13 +21,15 @@ type sessionStartupConfig struct {
 }
 
 // resolveSessionStartupConfig is the single startup-time reader of
-// fc.SessionSecret and fc.SessionTimeoutHours. revocationsFlag and
+// fc.SessionSecret and fc.SessionTimeoutHours (the persisted-secret path
+// derives from dataDir, resolved before this runs). revocationsFlag and
 // sessionHrsFlag are the dereferenced --revocations-file and
 // --session-timeout CLI overrides.
 func resolveSessionStartupConfig(fc *FileConfig, revocationsFlag string, sessionHrsFlag int) sessionStartupConfig {
 	return sessionStartupConfig{
-		Secret:          fc.SessionSecret,
-		RevocationsFile: revocationsFlag,
-		TimeoutHours:    firstNonZero(sessionHrsFlag, fc.SessionTimeoutHours),
+		Secret:              fc.SessionSecret,
+		PersistedSecretFile: sessionSecretPath(),
+		RevocationsFile:     revocationsFlag,
+		TimeoutHours:        firstNonZero(sessionHrsFlag, fc.SessionTimeoutHours),
 	}
 }

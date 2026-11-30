@@ -1307,6 +1307,12 @@ func applyHABundle(bundle *HAStateBundle, token string) bool {
 	// armVersionPersistence at promotion.
 	globalConfigStore.seedReplicatedSnapshot(bundle.Config)
 
+	// Persist the leader's session key on the standby (#2170 F1/F2): a
+	// promoted standby must restart on the cluster key, never on its own
+	// stale rotation, its YAML key or a random one. A failed write is logged
+	// and degrades storage health; it does not refuse the resync.
+	adoptReplicatedSessionSecret(bundle.Config.SessionHMAC)
+
 	// Apply the leader's session revocations (CHAOS-68). This runs AFTER the
 	// bundle has been accepted, so it inherits the same trust decision as the
 	// CA, the cluster state and the config — one boundary, not two.

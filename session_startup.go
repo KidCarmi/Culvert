@@ -11,18 +11,16 @@ import (
 	"github.com/KidCarmi/Culvert/internal/session"
 )
 
-// loadSession applies cfg: seed the random session secret, override it
-// from config if provided, attach the revocations file (if any) and load
+// loadSession applies cfg: resolve the session secret (env > persisted GUI
+// rotation > config > random), attach the revocations file (if any) and load
 // existing entries, then apply the TTL. Returns a non-fatal error only
 // for the revocations-load path; callers typically log and continue.
 func loadSession(cfg sessionStartupConfig) error {
-	// Only fall through to the config-file secret when CULVERT_SESSION_SECRET
-	// did not already supply the key — an explicit env value must win over
-	// config.yaml's session_secret, not the other way around (session.go's
-	// documented priority: env > config file > random).
-	if envSet := initSessionSecret(); !envSet {
-		initSessionSecretFromConfig(cfg.Secret)
-	}
+	// Precedence: CULVERT_SESSION_SECRET > the GUI-rotated key persisted in
+	// the data directory > config.yaml's session_secret > random. An
+	// unusable persisted file fails closed to the random key, never to the
+	// config-file key (session_secret_persist.go).
+	resolveSessionSigningKey(cfg)
 
 	if cfg.RevocationsFile != "" {
 		if err := loadPersistedRevocations(cfg.RevocationsFile); err != nil {
