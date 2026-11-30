@@ -962,6 +962,19 @@ comment in the workflow says so) and the self-test checks every literal. The
 real tree's surface run is unchanged: sound against `e4e8435` (no base
 manifest) and against `HEAD`.
 
+### Round 7 (production, on `cf763a0`)
+
+All three findings were in the checker's **build inputs**, the part of the
+governance surface round 6 derived from go.mod/go.sum text. Each `TestASTRA7_*`
+regression failed on `cf763a0` and passes after the fix. The class closed:
+**govern the effective build, not its textual inputs.**
+
+| # | Sev | Bypass | Disposition | Evidence |
+|---|---|---|---|---|
+| 1 | P1 | A checker dependency replaced by an in-repository module was left out of the go.mod projection, so staging an unused module in one unsigned PR and activating it through go.mod in another was ungoverned | Fixed. The projection is now the **effective build list**: `./cmd/contractcheck`'s closure loaded with go/packages from the base (materialized from git) and the head under the hardened environment, binding every module's path, version, replacement (module path and version; for a directory inside the checkout, its path and the mode and SHA-256 of every file the build reads there, whose package directories are also governed) and go.sum lines, plus go.mod's `go`, `toolchain` and `godebug`. A go.mod change that leaves it unchanged stays free | `TestASTRA7_InRepoReplacementOfACheckerDependencyIsGoverned` (cmd/contractcheck), reworked `TestASTRA6_CheckerBuildClosureGovernsOnlyItsModules` |
+| 2 | P1 | Projected files skipped the regular-file and ancestor-symlink checks, so a symlink to an ungoverned file with identical bytes passed | Fixed. Every governed path, full or projected (go.mod, go.sum, `frontend/package-lock.json`, files read through a directory replacement), is checked before it is read, and projected entries carry the mode | `TestASTRA7_ProjectedPathSymlinkIsRefused` (cmd/contractcheck) |
+| 3 | P1 | A PR-added `go.work` substituting a checker dependency was ungoverned, and the trusted `go build` ran without `GOWORK=off`, so after merge it would build the substitute | Fixed both ways. Every go invocation of the trusted job runs with `GOWORK=off`, `GOENV=off`, an explicit `GOFLAGS` (`-mod=readonly`; only the PR-data step uses `-mod=mod`), `CGO_ENABLED=0` and an asserted `GOTOOLCHAIN=local`; the checker's own `go list` calls append the same. `go.work`, `go.work.sum` and `vendor/` are governed in full. Discovery failure no longer skips the governance rule | `TestASTRA7_GoWorkIsGoverned` (cmd/contractcheck), `TestASTRA7_TrustedGoInvocationsAreHardened` (also asserted by the round-6 boundary self-test) |
+
 ## 16. Owner decisions and implementation plan (2026-11-30)
 
 ### 16.1 Decisions
@@ -1032,17 +1045,20 @@ one base.**
     workspace root or prefixed with `$GITHUB_WORKSPACE`, in `with:`/`env:`
     values and in local actions' input defaults (the signer list,
     `verify-approvals.sh`, `frontend/extract.js`, `./cmd/contractcheck`);
-  - the checker's build closure: every in-repository package `go/packages`
-    finds in the import closure of `./cmd/contractcheck` (all non-test files
-    directly in each package directory, so a new file is covered) and its
-    embedded files;
+  - the checker's **effective build** (round 7): its import closure loaded
+    with go/packages from the base and the head under the hardened
+    environment. In-repository packages are governed as directories (all
+    non-test files directly inside); every module is bound with its path,
+    version, replacement (for a directory inside the checkout: the mode and
+    SHA-256 of every file the build reads there) and go.sum lines, plus
+    go.mod's `go`, `toolchain` and `godebug`;
+  - `go.work`, `go.work.sum` and `vendor/` in full;
   - the files the checker reads from the base itself: the signer list and
     `contracts/standing-policies/`;
-  - three partially governed files, by projection: `go.mod` (the `go`,
-    `toolchain` and `godebug` lines and the require/replace lines of modules
-    in the checker's closure), `go.sum` (those modules' lines) and
-    `frontend/package-lock.json` (the `typescript` entry the job installs). A
-    bump of a module the checker does not import needs no signature;
+  - `go.mod` and `go.sum` only through the effective build (a bump of a
+    module the checker does not import needs no signature), and
+    `frontend/package-lock.json` by projection (the `typescript` entry the job
+    installs);
   - and the manifest's `owners`, `tools` and `products`.
 
   `TestASTRA6_GovernanceSurfaceCoversEveryWorkflowReference` tokenizes every
@@ -1058,9 +1074,10 @@ one base.**
   head `owners`, `tools` and `products`. An approval of signer transition
   K→K+A therefore does not authorize K+B→K+A, nor the reinstatement of a
   revoked key from another base.
-- **Regular files only.** A governed path that is, or passes through, a
-  symlink, or is any other non-regular file, is refused outright, signed or
-  not; the git mode is part of the digest. `verify-approvals.sh` refuses a
+- **Regular files only.** A governed path, full or projected, that is, or
+  passes through, a symlink, or is any other non-regular file, is refused
+  outright, signed or not, before it is read; the git mode is part of the
+  digest. `verify-approvals.sh` refuses a
   non-regular or symlinked signer list.
 - **Bootstrap.** While the base signer list is empty nobody can sign. The
   change that installs the first key(s) is reported as `SIGNER BOOTSTRAP
@@ -1120,6 +1137,15 @@ The trusted `pull_request_target` job:
   PR-supplied binary. TypeScript comes from the base lockfile, installed with
   scripts disabled, outside the PR tree.
 - **Permissions:** `contents: read`, `persist-credentials: false`, no secrets.
+- **Trusted build: govern the effective build, not its textual inputs.**
+  Every go invocation of the job (the checker build, the module-cache lookup,
+  the surface run) sets `GOWORK=off`, `GOENV=off`, `CGO_ENABLED=0` and an
+  explicit `GOFLAGS` (`-mod=readonly`, except `-mod=mod` for the step that
+  loads `./pr` as data) and asserts `GOTOOLCHAIN=local`;
+  `TestASTRA7_TrustedGoInvocationsAreHardened` fails if one does not. The
+  governance digest binds the checker's effective build list (§16.2), so any
+  route to a different dependency (a require or replace edit, an in-repository
+  replacement, a go.sum change, a workspace) is a governed transition.
 - **Governed closure:** everything this job executes or reads from the base
   (the workflow, its local actions, the scripts and files its steps name, the
   checker's build closure and its build inputs in `go.mod`/`go.sum`, the
