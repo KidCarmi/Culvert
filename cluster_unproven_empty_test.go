@@ -184,6 +184,41 @@ func TestClusterUnprovenEmpty_MissingPolicyFileDoesNotWipeDataPlaneRules(t *test
 	cupWantDataPlaneKeeps(t, dp, poll, "policy_rules", func() int { return len(policyStore.List()) }, 1)
 }
 
+// TestClusterUnprovenEmpty_MissingPolicyFileSurvivesTwoRestarts: the first
+// restart with the policy file gone must not leave behind an empty file that
+// the SECOND restart then parses as an authoritative empty rulebase.
+func TestClusterUnprovenEmpty_MissingPolicyFileSurvivesTwoRestarts(t *testing.T) {
+	cspControlPlane(t)
+	path := filepath.Join(t.TempDir(), "policy.json")
+	orig := policyStore
+	t.Cleanup(func() { policyStore = orig })
+	established := &PolicyStore{}
+	ccpMust(t, established.Load(path))
+	policyStore = established
+	ppCreate(t, "cup-rule-2")
+	dp, poll := cspDataPlane(t)
+	poll()
+	saved := policyStore.List()
+	if len(saved) != 1 {
+		t.Fatalf("control: the established control plane runs %d rules, want 1", len(saved))
+	}
+	ccpMust(t, os.Remove(path))
+	for restart := 1; restart <= 2; restart++ {
+		restarted := &PolicyStore{}
+		ccpMust(t, restarted.Load(path))
+		policyStore = restarted
+		if err := publishCurrentConfigSnapshot(); err != nil {
+			t.Fatalf("restart %d: activation publish: %v", restart, err)
+		}
+		policyStore.ReplaceAll(saved) // the separate data plane's own rules
+		t.Logf("restart %d", restart)
+		cupWantDataPlaneKeeps(t, dp, poll, "policy_rules", func() int { return len(policyStore.List()) }, 1)
+		if t.Failed() {
+			t.Fatalf("restart %d published the control plane's unrestored empty rulebase as a clear", restart)
+		}
+	}
+}
+
 // TestClusterUnprovenEmpty_CorruptBandwidthFileDoesNotWipeDataPlanePolicies:
 // the control plane restarts with bandwidth.json corrupt. NewManager logs the
 // parse error and comes up empty, which restored nothing.
