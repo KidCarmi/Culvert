@@ -184,10 +184,10 @@ index 9e6fea5..9b4d907 100644
  const (
  	CheckpointPassed = "passed"
 diff --git a/cmd/culvert-maint/internal/journal/journal.go b/cmd/culvert-maint/internal/journal/journal.go
-index 6056e7a..caad0ab 100644
+index 6056e7a..0ecf3fb 100644
 --- a/cmd/culvert-maint/internal/journal/journal.go
 +++ b/cmd/culvert-maint/internal/journal/journal.go
-@@ -158,6 +158,23 @@ type Record struct {
+@@ -158,6 +158,26 @@ type Record struct {
  	// verdict does not count. It is content from an unauthenticated file: the
  	// reconciler treats a negative value as exhausted.
  	ReconcileAttempts int        `json:"reconcile_attempts,omitempty"`
@@ -199,7 +199,10 @@ index 6056e7a..caad0ab 100644
 +	// conservative. ReconcileOpen/ReconcileBasis: the write-ahead's open marker
 +	// and the Docker identity it acted from; cleared when the attempt returns.
 +	ReconcileNoEffect int             `json:"reconcile_noeffect,omitempty"`
-+	ReconcileOpen     bool            `json:"reconcile_open,omitempty"`
++	// ReconcileOpen is the ReconcileAttempts value of the attempt still open
++	// (review F4): any later attempt, including one an older agent begins and
++	// cannot close, raises ReconcileAttempts past it, so it is never credited.
++	ReconcileOpen     int             `json:"reconcile_open,omitempty"`
 +	ReconcileBasis    *ReconcileBasis `json:"reconcile_basis,omitempty"`
 +	// ResumeChain (ADR-0063 PROTOTYPE): the highest interrupted_seen up to
 +	// which EVERY agent start counted the record with converge and
@@ -211,7 +214,7 @@ index 6056e7a..caad0ab 100644
  	LastReconcileAt   *time.Time `json:"last_reconcile_at,omitempty"`
  	// ReconcileDecision is "<action>/<reason>" of the last decision; and
  	// ReconcileOutcome the outcome of the last reconcile of a record that was
-@@ -498,3 +515,12 @@ func fsyncDir(dir string) error {
+@@ -498,3 +518,12 @@ func fsyncDir(dir string) error {
  	}
  	return nil
  }
@@ -363,10 +366,10 @@ index 8b95607..d2ed475 100644
  // this start: converge runs only at startup, so leaving the rollback for the
 diff --git a/cmd/culvert-maint/internal/server/reconcile_revalidate_proto_test.go b/cmd/culvert-maint/internal/server/reconcile_revalidate_proto_test.go
 new file mode 100644
-index 0000000..36e0064
+index 0000000..1e0fd09
 --- /dev/null
 +++ b/cmd/culvert-maint/internal/server/reconcile_revalidate_proto_test.go
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,276 @@
 +package server
 +
 +// ADR-0063 PROTOTYPE: exhaustive properties of stale-evidence revalidation,
@@ -612,7 +615,7 @@ index 0000000..36e0064
 +		// act's write-ahead, then the process dies before the Docker change
 +		rec.ReconcileAttempts++
 +		rec.ReconcileNoEffect = noEff
-+		rec.ReconcileOpen, rec.ReconcileBasis = true, basis
++		rec.ReconcileOpen, rec.ReconcileBasis = rec.ReconcileAttempts, basis
 +		begun++
 +	}
 +	if begun != maxReconcileAttempts+maxNoEffectAttempts {
@@ -624,11 +627,17 @@ index 0000000..36e0064
 +		t.Fatal("credited an attempt that returned")
 +	}
 +	// A changed Docker (another container) is never credited.
-+	rec3 := &journal.Record{ReconcileAttempts: 1, ReconcileOpen: true, ReconcileBasis: basis}
++	rec3 := &journal.Record{ReconcileAttempts: 1, ReconcileOpen: 1, ReconcileBasis: basis}
 +	in3 := in
 +	in3.RunningContainerID = "d"
 +	if noEffectCredit(rec3, &in3) {
 +		t.Fatal("credited an attempt after which Docker changed")
++	}
++	// Review F4: an older agent began attempt 2 and could not close the marker
++	// of attempt 1; the marker no longer names the last attempt.
++	rec5 := &journal.Record{ReconcileAttempts: 2, ReconcileOpen: 1, ReconcileBasis: basis}
++	if noEffectCredit(rec5, &in) {
++		t.Fatal("credited a stale open marker after another attempt began")
 +	}
 +	// Unreadable Docker is never credited.
 +	in4 := in
@@ -638,7 +647,7 @@ index 0000000..36e0064
 +	}
 +}
 diff --git a/cmd/culvert-maint/internal/server/startup_reconcile.go b/cmd/culvert-maint/internal/server/startup_reconcile.go
-index 406a6ae..6d17035 100644
+index 406a6ae..350ac90 100644
 --- a/cmd/culvert-maint/internal/server/startup_reconcile.go
 +++ b/cmd/culvert-maint/internal/server/startup_reconcile.go
 @@ -423,6 +423,9 @@ type reconcileCase struct {
@@ -731,7 +740,7 @@ index 406a6ae..6d17035 100644
 +	// in the same fail-closed write, with the open marker and its basis.
 +	c.rec.ReconcileAttempts++
 +	c.rec.ReconcileNoEffect = c.in.NoEffect
-+	c.rec.ReconcileOpen = true
++	c.rec.ReconcileOpen = c.rec.ReconcileAttempts
 +	c.rec.ReconcileBasis = basisOf(&c.in)
  	c.rec.LastReconcileAt = &now
  	c.rec.ReconcileDecision = v.Action.String() + "/" + v.Reason
@@ -746,7 +755,7 @@ index 406a6ae..6d17035 100644
 +			if c.credit {
 +				c.rec.ReconcileNoEffect = c.in.NoEffect
 +			}
-+			c.rec.ReconcileOpen = false
++			c.rec.ReconcileOpen = 0
 +		}
  		c.rec.ReconcileDecision = c.out.Decision + "/" + c.out.Reason
  		c.rec.ReconcileOutcome = outcome
@@ -775,7 +784,7 @@ index 406a6ae..6d17035 100644
 +// Ignore on DisruptionTarget is the precedent). Bounded by maxNoEffectAttempts.
 +func noEffectCredit(rec *journal.Record, in *reconcileInputsV2) bool {
 +	b := rec.ReconcileBasis
-+	if !rec.ReconcileOpen || b == nil || !in.DockerReadable || rec.ReconcileNoEffect >= maxNoEffectAttempts ||
++	if rec.ReconcileOpen < 1 || rec.ReconcileOpen != rec.ReconcileAttempts || b == nil || !in.DockerReadable || rec.ReconcileNoEffect >= maxNoEffectAttempts ||
 +		rec.ReconcileAttempts-rec.ReconcileNoEffect < 1 {
 +		return false
 +	}
@@ -783,7 +792,7 @@ index 406a6ae..6d17035 100644
 +	return b.ContainerID != "" && *b == *now
 +}
 diff --git a/cmd/culvert-maint/main.go b/cmd/culvert-maint/main.go
-index c8e53c6..52fcb12 100644
+index c8e53c6..fd64f81 100644
 --- a/cmd/culvert-maint/main.go
 +++ b/cmd/culvert-maint/main.go
 @@ -148,6 +148,9 @@ func run(configPath string) error {
@@ -807,7 +816,7 @@ index c8e53c6..52fcb12 100644
  // reportInterrupted does the per-record startup work and returns the op
  // descriptor to mark. Every write here is best-effort: a full or read-only
  // state_dir must not stop the agent from coming up and saying, in memory, what
-@@ -447,6 +454,11 @@ func reportInterrupted(jnl *journal.Journal, al *audit.Logger, rec *journal.Reco
+@@ -447,7 +454,16 @@ func reportInterrupted(jnl *journal.Journal, al *audit.Logger, rec *journal.Reco
  		rec.InterruptedAt = &now
  	}
  	if rec.InterruptedSeen < maxInterruptedSeen {
@@ -817,8 +826,13 @@ index c8e53c6..52fcb12 100644
 +			rec.ResumeChain++
 +		}
  		rec.InterruptedSeen++
++	} else {
++		// Review F2: at the cap the count stops, so an ineligible start would
++		// leave no trace; the chain is broken for good instead.
++		rec.ResumeChain = -1
  	}
  	desc := server.DescribeInterrupted(rec, proxyRepo)
+ 	actor := desc.Actor
 diff --git a/test/agt900-e2e/run.sh b/test/agt900-e2e/run.sh
 index 27f831d..dbc93e5 100755
 --- a/test/agt900-e2e/run.sh

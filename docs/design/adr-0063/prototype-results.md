@@ -104,7 +104,69 @@ AGT900_POOL_INDEX=1 AGT900_REGISTRY_PORT=5444 AGT900_PROXY_PORT=18481 \
 sudo test/agt900-e2e/run.sh --store containerd --mode root --keep --cases '<rows below>'
 ```
 
-PROTO_TABLE_PLACEHOLDER
+### Run 1 (prototype r1): 30 rows
+
+Rows: the 14 baseline GAP rows, the rows the fresh-resume / retry / rollback
+paths share with the change (regression), and the `ng_` rows. The run was
+stopped at the 2-hour background limit after **30 rows: 0 FAIL, 0 ERROR**;
+the five rows it did not reach are in run 2.
+
+| Row | Role | Verdict | Observed (decision/reason, Docker after, retired) |
+|---|---|---|---|
+| `up_done_unrecorded` | regression | PASS | resume_gate/target_gate_not_begun actions=[] tag=good run=good retired=true |
+| `restarted_at_health_gate` | regression | PASS | resume_gate/target_gate_interrupted actions=[] tag=good run=good retired=true |
+| `restarted_at_verify` | regression | PASS | resume_gate/target_gate_interrupted actions=[] tag=good run=good retired=true |
+| `up_done_unrecorded_override` | must still refuse (D) | GAP | recovery_required/target_live_ungated actions=[] tag=good run=good retired=false |
+| `restarted_at_health_gate_override` | must still refuse (D) | GAP | recovery_required/target_live_ungated actions=[] tag=good run=good retired=false |
+| `restarted_at_verify_override` | must still refuse (D) | GAP | recovery_required/target_live_ungated actions=[] tag=good run=good retired=false |
+| `rb_armed_before_tag` | regression | PASS | finish_rollback_retag/rollback_armed_tag_not_moved actions=[tag:prior,up] tag=prior run=prior retired=true |
+| `operator_retag_unarmed` | must still refuse (C1) | GAP | recovery_required/tag_on_prior_rollback_unproven actions=[] tag=prior run=good retired=false |
+| `rc_after_writeahead` | regression | PASS | realign/tag_ahead_container_on_prior actions=[tag:prior] tag=prior run=prior retired=true |
+| `kill_in_reconcile_up` | regression | PASS | finish_rollback/rollback_interrupted actions=[up] tag=prior run=prior retired=true |
+| `kill_in_reconcile_after_up` | regression | PASS | noop/armed_rollback_prior_ready actions=[] tag=prior run=prior retired=true |
+| `repeat_tag_ahead_exhaust` | expectation changed (M3) | PASS | realign/tag_ahead_container_on_prior actions=[tag:prior] tag=prior run=prior retired=true |
+| `repeat_rollback_exhaust` | **claimed closure (B)** | PASS | finish_rollback/rollback_interrupted actions=[up] tag=prior run=prior retired=true |
+| `repeat_mixed_then_converge` | regression | PASS | realign/tag_ahead_container_on_prior actions=[tag:prior] tag=prior run=prior retired=true |
+| `repeat_rr_stable` | **claimed closure (A)** | PASS | resume_gate/target_gate_revalidated actions=[] tag=good run=good retired=true |
+| `rs_gate_fails_rolls_back` | regression | PASS | finish_rollback_retag/rollback_armed_tag_not_moved actions=[tag:prior,up] tag=prior run=prior retired=true |
+| `rs_refused_after_another_start` | must still refuse (D1) | GAP | recovery_required/target_live_ungated actions=[] tag=good run=good retired=false |
+| `rs_ckpt_refused_after_override_start` | must still refuse (D1) | GAP | recovery_required/target_live_ungated actions=[] tag=good run=good retired=false |
+| `rs_refused_target_id_mismatch` | must still refuse (C2) | GAP | recovery_required/target_live_ungated actions=[] tag=good run=good retired=false |
+| `ng_stale_after_off_start` | new: an off start breaks the chain | GAP | recovery_required/target_live_ungated actions=[] tag=good run=good retired=false |
+| `rs_override_false_mode_absent` | must still refuse (D) | GAP | recovery_required/target_live_ungated actions=[] tag=good run=good retired=false |
+| `rs_resumed_gate_killed_exhausts` | must still refuse (B2) | GAP | recovery_required/target_live_ungated actions=[] tag=good run=good retired=false |
+| `rs_not_begun_killed_then_resumed` | regression | PASS | resume_gate/target_gate_interrupted actions=[] tag=good run=good retired=true |
+| `rs_ckpt_refused_after_killed_start` | **claimed closure (A)** | PASS | resume_gate/target_gate_revalidated actions=[] tag=good run=good retired=true |
+| `ng_stale_bad_target_reported` | new: stale + failing gate ⇒ report, no rollback | GAP | resume_gate/revalidated_gate_failed_unhealthy actions=[] tag=good run=good retired=false |
+| `ng_stale_operator_recreate` | new: operator recreate ⇒ adopt, no Docker change | PASS | resume_gate/target_gate_revalidated actions=[] tag=good run=good retired=true |
+| `ng_stale_operator_retag` | new: operator retag ⇒ boundary unchanged | GAP | recovery_required/tag_on_prior_rollback_unproven actions=[] tag=prior run=good retired=false |
+| `ng_revalidate_killed_exhausts` | new: killed revalidations end at the cap | GAP | recovery_required/target_live_ungated actions=[] tag=good run=good retired=false |
+| `ng_revalidate_killed_not_laundered` | new: no laundering after a killed revalidation | GAP | resume_gate/revalidated_gate_failed_unhealthy actions=[] tag=good run=good retired=false |
+
+Reading it:
+
+- **The three claimed closures happen on real Docker.** `repeat_rr_stable`
+  and `rs_ckpt_refused_after_killed_start` decide
+  `resume_gate/target_gate_revalidated`, change nothing in Docker, and retire
+  with one `:resumed` entry (the harness's S7 audit check). `repeat_rollback_exhaust`
+  credits the two kills before `up` and finishes the armed rollback: the image
+  that **failed** its gate is replaced by the prior, gated and verified.
+- **Every refusal that must stay, stays,** with the same reason as the
+  baseline, including both override-in-between rows and the new
+  `ng_stale_after_off_start` (an `off` start breaks the chain).
+- **The adversarial rows show the authority boundary.** A stale target that
+  fails its fresh gate is reported (`revalidated_gate_failed_unhealthy`) and
+  Docker is unchanged (the contract check I3 passed; the row is GAP only for
+  the owner-strict check, by design: a known-unhealthy image is reported, not
+  rolled back on stale authority). After a killed revalidation the next start
+  is still adopt-only (`ng_revalidate_killed_not_laundered`), and repeated
+  killed revalidations end at the gate-run cap. An operator retag between
+  starts still hits the C1 boundary; an operator recreate of the same image
+  is adopted without any Docker change.
+- **No regression** on the fresh resume, armed-rollback, realign and
+  kill-in-reconcile rows: same decisions as `main`.
+
+RUN2_PLACEHOLDER
 
 ## Lifecycle conformance
 
