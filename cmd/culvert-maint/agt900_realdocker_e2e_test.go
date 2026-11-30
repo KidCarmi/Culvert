@@ -2253,6 +2253,7 @@ var e2ePhaseOrder = map[string]int{"admitted": 0, "captured": 1, "resolved": 2, 
 // e2eHist is what jcheck last saw of one record.
 type e2eHist struct {
 	phase, attempts, seen int
+	noeffect              int // ADR-0063 Phase 2
 	retired               bool
 }
 
@@ -2375,6 +2376,7 @@ func (r *e2eRig) checkRecord(id string, m map[string]interface{}, snap dockerSna
 		bad("invalid phase %q", recStr(m, "phase"))
 	}
 	att, seen := recInt(m, "reconcile_attempts"), recInt(m, "interrupted_seen")
+	noe := recInt(m, "reconcile_noeffect") // ADR-0063 Phase 2
 	if h, had := r.hist[id]; had {
 		if h.retired {
 			bad("a retired record reappeared")
@@ -2388,10 +2390,22 @@ func (r *e2eRig) checkRecord(id string, m map[string]interface{}, snap dockerSna
 		if seen < h.seen {
 			bad("interrupted_seen went backwards (%d -> %d)", h.seen, seen)
 		}
+		if noe < h.noeffect {
+			bad("reconcile_noeffect went backwards (%d -> %d)", h.noeffect, noe)
+		}
 	}
-	r.hist[id] = e2eHist{phase: phase, attempts: att, seen: seen}
-	if att > 2 {
-		bad("reconcile_attempts %d above the cap 2", att)
+	r.hist[id] = e2eHist{phase: phase, attempts: att, seen: seen, noeffect: noe}
+	// ADR-0063 Phase 2: the cap is on EFFECTIVE attempts (begun - credited);
+	// credits are at most 3, so at most 5 are ever begun. Amended, not removed.
+	switch {
+	case noe < 0 || noe > att:
+		bad("reconcile_noeffect %d outside [0, reconcile_attempts %d]", noe, att)
+	case att-noe > 2:
+		bad("effective reconcile attempts %d above the cap 2", att-noe)
+	case noe > 3:
+		bad("reconcile_noeffect %d above the credit cap 3", noe)
+	case att > 5:
+		bad("reconcile_attempts %d above the absolute bound 5", att)
 	}
 	// prior_image_id is the image that ran before the operation: for an
 	// upgrade the prior image; for a standalone image rollback (ADR-0062 gap
@@ -2529,12 +2543,23 @@ func e2eKillSeqs() []e2eKillSeq {
 		{name: "rc_fr_in_verify_last_read", target: "bad", crashAt: "up_before:2",
 			holds: []e2eHold{onPrior("image_after:13", 1)}, final: xArmedOnPrior},
 		// item 2, repeated restarts on one record
+		// ADR-0063 Phase 2: both kills cut an attempt before its Docker change
+		// (the project and the tag unchanged after the full settle window, the
+		// write-ahead still open): credited as interruptions, so the third
+		// start acts and converges.
 		{name: "repeat_tag_ahead_exhaust", target: "good", crashAt: "up_before:1",
 			holds: []e2eHold{unchanged("tag_before:1", 1), unchanged("tag_before:1", 2)},
-			final: rrKeep("reconcile_exhausted", "good", "prior"), finals: 2, finalAttempts: 2},
+			final: xRealign},
 		{name: "repeat_rollback_exhaust", target: "bad", crashAt: "up_before:2",
 			holds: []e2eHold{unchanged("up_before:1", 1), unchanged("up_before:1", 2)},
-			final: rrKeep("reconcile_exhausted", "prior", "bad"), finals: 2, finalAttempts: 2},
+			final: xFinish},
+		// ADR-0063 Phase 2: a death before the Docker change at every start is
+		// credited at most three times: at most 2 + 3 attempts begun, then the
+		// record is reported (the failed image is left, and reported).
+		{name: "ng_noeffect_bounded", target: "bad", crashAt: "up_before:2",
+			holds: []e2eHold{{"up_before:1", 1, "unchanged"}, {"up_before:1", 2, "unchanged"}, {"up_before:1", 3, "unchanged"},
+				{"up_before:1", 4, "unchanged"}, {"up_before:1", 5, "unchanged"}},
+			final: rrKeep("reconcile_exhausted", "prior", "bad"), finals: 2, finalAttempts: 5},
 		{name: "repeat_mixed_then_converge", target: "good", crashAt: "up_before:1",
 			holds: []e2eHold{unchanged("ps_before:2", 0), unchanged("tag_before:1", 1), unchanged("ps_before:2", 1)},
 			final: xRealign},

@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"culvert-maint/internal/journal"
 )
@@ -19,6 +20,10 @@ const clamavLine = `{"Service":"clamav","State":"running","ID":"c1a0c1a0c1a0"}`
 // prior; the failed target still runs (T/P armed). finish_rollback is [up, gate].
 func seedArmedTP(t *testing.T, r *reconRig, mod func(*journal.Record)) {
 	t.Helper()
+	// A credit needs the whole settle window to have passed since this
+	// process started (fullSettleElapsed): a tiny window that has.
+	r.opts.Cfg.InterruptedSettle = time.Millisecond
+	time.Sleep(2 * time.Millisecond)
 	r.world.running, r.world.pinned = cfgNew, cfgOld
 	r.seed(t, journal.PhaseRestarted, func(rec *journal.Record) {
 		rec.RollbackArmed = true
@@ -88,6 +93,11 @@ func TestBudget_AnythingElseIsCharged(t *testing.T) {
 			func(w *reconWorld) { w.others = []string{clamavLine} }},
 		{"another service appeared", cutAt(2, 0, tpBasis()), func(w *reconWorld) { w.others = []string{clamavLine} }},
 		{"another service stopped", cutAt(2, 0, tpBasis(other)), nil},
+		// review of #2189: the basis is (id, service, state), not ids only
+		{"the same container in another state", cutAt(2, 0, tpBasis(journal.BasisContainer{Service: "clamav", ID: "c1a0c1a0c1a0", State: "paused"})),
+			func(w *reconWorld) { w.others = []string{clamavLine} }},
+		{"the same container id under another service", cutAt(2, 0, tpBasis(journal.BasisContainer{Service: "worker", ID: "c1a0c1a0c1a0", State: "running"})),
+			func(w *reconWorld) { w.others = []string{clamavLine} }},
 		{"compose ps -a lists a leftover", cutAt(2, 0, tpBasis()), func(w *reconWorld) { w.leftover = true }},
 		{"compose ps -a cannot be read", cutAt(2, 0, tpBasis()), func(w *reconWorld) { w.psAllFail = true }},
 		{"no basis was recorded", cutAt(2, 0, nil), nil},
@@ -189,5 +199,67 @@ func TestBudget_UnidentifiableListingLeavesNoBasis(t *testing.T) {
 	r.run(t)
 	if open == nil || open.ReconcileOpen != 1 || open.ReconcileBasis != nil {
 		t.Fatalf("write-ahead = %+v, want open with no basis", open)
+	}
+}
+
+// Review of #2189: the settle wait can end early or be configured off; a
+// credit needs the whole window to have passed.
+func TestBudget_NoCreditWithoutTheFullSettleWindow(t *testing.T) {
+	for _, w := range []time.Duration{0, time.Hour} {
+		r := newReconRig(t, true)
+		seedArmedTP(t, r, cutAt(2, 0, tpBasis()))
+		r.opts.Cfg.InterruptedSettle = w
+		got := r.run(t)
+		// 0: decided at once, charged (exhausted). 1h: the settle wait cannot
+		// complete first (settle_wait_cut_short). Either way: not credited,
+		// nothing changed.
+		if got.Outcome != OutcomeRecoveryRequired || len(r.world.calls()) != 0 {
+			t.Errorf("window %s: %+v calls %v, want no action", w, got, r.world.calls())
+		}
+		if rec := r.recordOnDisk(t); rec == nil || rec.ReconcileNoEffect != 0 {
+			t.Errorf("window %s: record %+v, want no credit", w, rec)
+		}
+	}
+}
+
+// Review of #2189: a credit is never durable without an audit entry. A start
+// that credits and then does not act leaves the attempt charged; one whose
+// write-ahead made the credit durable and that stopped before any change
+// audits it.
+func TestBudget_ACreditIsNeverDurableUnaudited(t *testing.T) {
+	r := newReconRig(t, false) // the armed prior is not ready: no retirement
+	seedArmedTP(t, r, cutAt(2, 0, tpBasis()))
+	r.world.onPS = func(n int) {
+		if n == 3 { // the recheck before the up: Docker changed under the plan
+			r.world.mu.Lock()
+			r.world.pinned = cfgNew
+			r.world.mu.Unlock()
+		}
+	}
+	got := r.run(t)
+	if got.Reason != "docker_changed_before_action" {
+		t.Fatalf("result = %+v", got)
+	}
+	rec := r.recordOnDisk(t)
+	b, _ := os.ReadFile(r.al.Path())
+	if rec.ReconcileNoEffect != 1 {
+		t.Fatalf("record = %+v, want the credit durable through the write-ahead", rec)
+	}
+	if !strings.Contains(string(b), `"credited_no_effect":true`) {
+		t.Errorf("credit durable with no audit entry: %s", b)
+	}
+	// A start that credits (Docker exactly at the basis) and then decides not
+	// to act on something that is not Docker (here a record reference that no
+	// longer validates) persists no credit.
+	r2 := newReconRig(t, true)
+	seedArmedTP(t, r2, func(rec *journal.Record) {
+		cutAt(2, 0, tpBasis())(rec)
+		rec.PriorRef = repo + "-evil@sha256:" + digOld
+	})
+	if got := r2.run(t); got.Reason != "invalid_record_ref" {
+		t.Fatalf("second case = %+v, want a report-only decision", got)
+	}
+	if rec := r2.recordOnDisk(t); rec == nil || rec.ReconcileNoEffect != 0 || rec.ReconcileOpen != 0 {
+		t.Errorf("record = %+v, want the credit dropped and the marker closed", rec)
 	}
 }
