@@ -62,6 +62,14 @@ func runSurface(args []string, out io.Writer) error {
 		return err
 	}
 	defer closeFE()
+	if in.Governance != nil && in.Base != nil {
+		dir, err := materializeBase(in.Governance.Base.Commit())
+		defer os.RemoveAll(dir) //nolint:errcheck // best-effort cleanup of a temp dir
+		if err != nil {
+			return err
+		}
+		in.Governance.BaseTree = dir
+	}
 	rep := surface.Run(*in)
 	if f.inventory != "" {
 		var b bytes.Buffer

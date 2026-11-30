@@ -44,8 +44,23 @@ jobs:
 
       - uses: ./.github/actions/setup-go-cache
 
+      # Every go invocation of this job runs hardened (ASTRA round 7, enforced
+      # by TestASTRA7_TrustedGoInvocationsAreHardened): GOWORK=off so no
+      # go.work substitutes a dependency, GOENV=off so no go env file applies,
+      # GOFLAGS set here so nothing inherited changes resolution (-mod=readonly:
+      # the build list is exactly go.mod/go.sum), CGO_ENABLED=0, and the
+      # toolchain asserted local (setup-go exports GOTOOLCHAIN=local; this
+      # workflow may not assign it, see toolchain_consistency_test.go).
       - name: Build the checker from the base branch
-        run: go build -o "$RUNNER_TEMP/contractcheck" ./cmd/contractcheck
+        env:
+          GOWORK: "off"
+          GOENV: "off"
+          CGO_ENABLED: "0"
+          GOFLAGS: "-mod=readonly"
+        run: |
+          set -euo pipefail
+          [ "$(go env GOTOOLCHAIN)" = local ] || { echo "::error::the Go toolchain is not pinned"; exit 1; }
+          go build -o "$RUNNER_TEMP/contractcheck" ./cmd/contractcheck
 
       - name: Assess contract impact
         working-directory: pr
@@ -76,7 +91,15 @@ jobs:
       - name: Locate the base module cache (surface contract)
         id: modcache
         continue-on-error: true
-        run: echo "dir=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+        env:
+          GOWORK: "off"
+          GOENV: "off"
+          CGO_ENABLED: "0"
+          GOFLAGS: "-mod=readonly"
+        run: |
+          set -euo pipefail
+          [ "$(go env GOTOOLCHAIN)" = local ] || { echo "::error::the Go toolchain is not pinned"; exit 1; }
+          echo "dir=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
 
       # The TypeScript compiler at exactly the version and integrity hash the
       # BASE frontend/package-lock.json pins, installed into an empty temp

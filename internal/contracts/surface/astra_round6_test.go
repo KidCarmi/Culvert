@@ -92,7 +92,7 @@ func TestASTRA6_VerifyApprovalsRefusesASymlinkedSignerList(t *testing.T) {
 func TestASTRA6_GovernanceSurfaceCoversEveryWorkflowReference(t *testing.T) {
 	const repo = "../../.."
 	opts := Options{Env: append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=readonly")}
-	gs, problems := deriveSurface(repo, &GovernanceInput{Base: &mapBase{commit: "none"}, Options: opts})
+	gs, problems := deriveSurface(repo, &GovernanceInput{Base: &mapBase{commit: "none"}, BaseTree: repo, Options: opts})
 	if len(problems) > 0 {
 		t.Fatalf("deriving the real surface: %v", problems)
 	}
@@ -118,6 +118,13 @@ func TestASTRA6_GovernanceSurfaceCoversEveryWorkflowReference(t *testing.T) {
 		"internal/contracts/surface/frontend/extract.js", "frontend/package-lock.json", "go.mod"} {
 		if !found[must] {
 			t.Errorf("self-test did not find the reference %s (found %v)", must, sortedMapKeys(found))
+		}
+	}
+	// Round 7: the boundary also requires every trusted go invocation to run
+	// under the hardened environment the effective-build projection assumes.
+	for _, st := range trustedGoSteps(t, repo) {
+		for _, why := range hardeningGaps(st.Env, st.WD, st.Run) {
+			t.Errorf("trusted step %q runs go without %s", st.Name, why)
 		}
 	}
 	for _, pkg := range []string{"cmd/contractcheck", "internal/contracts", "internal/contracts/surface"} {
@@ -178,39 +185,49 @@ func yamlStrings(v any) []string {
 	return out
 }
 
-// Finding 3, the checker's build inputs: a go.mod change to a module in the
-// checker's closure is governed; an ordinary bump of a module only the
-// product uses is not.
+// Finding 3, the checker's build inputs (reworked in round 7 to bind the
+// effective build): a change to a module in the checker's closure is
+// governed; an ordinary bump of a module only the product uses is not.
 func TestASTRA6_CheckerBuildClosureGovernsOnlyItsModules(t *testing.T) {
 	root := t.TempDir()
-	repo := filepath.Join(root, "repo")
-	gomod := func(other string) string {
+	gomod := func(ckdep, other string) string {
 		return "module example.com/fx\n\ngo 1.25\n\nrequire (\n\texample.com/ckdep v0.0.0\n\texample.com/other v0.0.0\n)\n\n" +
-			"replace example.com/ckdep => ../ckdep\n\nreplace example.com/other => ../" + other + "\n"
+			"replace example.com/ckdep => ../" + ckdep + "\n\nreplace example.com/other => ../" + other + "\n"
 	}
-	writeFiles(t, repo, map[string]string{
-		"go.mod":                    gomod("other"),
-		"cmd/contractcheck/main.go": "package main\n\nimport _ \"example.com/ckdep\"\n\nfunc main() {}\n",
-		"main.go":                   "package main\n\nimport _ \"example.com/other\"\n\nfunc main() {}\n",
-	})
-	for _, m := range []string{"ckdep", "other", "other2"} {
-		writeFiles(t, filepath.Join(root, m), map[string]string{"go.mod": "module example.com/" + strings.TrimSuffix(m, "2") + "\n\ngo 1.25\n", "x.go": "package " + strings.TrimSuffix(m, "2") + "\n"})
+	tree := func(name, ckdep, other string) string {
+		dir := filepath.Join(root, name, "repo")
+		writeFiles(t, dir, map[string]string{
+			"go.mod":                    gomod(ckdep, other),
+			"cmd/contractcheck/main.go": "package main\n\nimport _ \"example.com/ckdep\"\n\nfunc main() {}\n",
+			"main.go":                   "package main\n\nimport _ \"example.com/other\"\n\nfunc main() {}\n",
+		})
+		for _, m := range []string{"ckdep", "ckdep2", "other", "other2"} {
+			mod := strings.TrimSuffix(m, "2")
+			writeFiles(t, filepath.Join(root, name, m), map[string]string{"go.mod": "module example.com/" + mod + "\n\ngo 1.25\n", "x.go": "package " + mod + "\n"})
+		}
+		return dir
 	}
-	view := &mapBase{commit: "c0ffee", files: map[string]string{"go.mod": gomod("other"), SignersPath: "k ssh-ed25519 AAAA\n"}}
-	g := &GovernanceInput{Base: view, Changed: []string{"go.mod"}, Options: testOptions()}
-	writeFile(t, filepath.Join(repo, "go.mod"), gomod("other2"))
-	gs, problems := deriveSurface(repo, g)
-	if len(problems) > 0 {
-		t.Fatal(problems)
+	base := tree("base", "ckdep", "other")
+	view := &mapBase{commit: "c0ffee", files: map[string]string{"go.mod": gomod("ckdep", "other"), SignersPath: "k ssh-ed25519 AAAA\n"}}
+	entriesFor := func(head string) []GovernanceEntry {
+		g := &GovernanceInput{Base: view, BaseTree: base, Changed: []string{"go.mod"}, Options: testOptions()}
+		gs, problems := deriveSurface(head, g)
+		if len(problems) > 0 {
+			t.Fatal(problems)
+		}
+		if !gs.covers("cmd/contractcheck/new.go") || gs.covers("cmd/contractcheck/main_test.go") {
+			t.Fatal("the checker package directory is not governed as a build input")
+		}
+		entries, refused := governanceEntries(head, g, gs)
+		if len(refused) > 0 {
+			t.Fatal(refused)
+		}
+		return entries
 	}
-	if entries, _ := governanceEntries(repo, g, gs); len(entries) != 0 {
+	if entries := entriesFor(tree("bump", "ckdep", "other2")); len(entries) != 0 {
 		t.Fatalf("a bump of a module the checker does not import is governed: %v", entries)
 	}
-	if !gs.covers("cmd/contractcheck/new.go") || gs.covers("cmd/contractcheck/main_test.go") {
-		t.Fatal("the checker package directory is not governed as a build input")
-	}
-	view.files["go.mod"] = strings.Replace(gomod("other2"), "=> ../ckdep", "=> ../ckdep2", 1)
-	if entries, _ := governanceEntries(repo, g, gs); len(entries) != 1 || entries[0].Path != "go.mod#checker-build" {
+	if entries := entriesFor(tree("swap", "ckdep2", "other")); len(entries) != 1 || entries[0].Path != "effective build of ./cmd/contractcheck" {
 		t.Fatalf("a change to the checker's own dependency is not governed: %v", entries)
 	}
 }

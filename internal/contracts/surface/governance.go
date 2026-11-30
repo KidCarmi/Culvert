@@ -58,6 +58,9 @@ type GovernanceInput struct {
 	// tree (`git diff --name-only --no-renames -z <base>`).
 	Changed []string
 	Base    BaseView
+	// BaseTree is a materialized copy of the base revision, used only to load
+	// the checker's effective build there ("" when unavailable).
+	BaseTree string
 	// Workflow is the trusted workflow (default DefaultWorkflow) and Checker
 	// the checker's main package (default DefaultCheckerPackage).
 	Workflow string
@@ -170,15 +173,12 @@ func governanceEntries(repo string, g *GovernanceInput, gs *govSurface) (entries
 			continue
 		}
 		seen[p] = true
-		if sel, ok := gs.selector(p); ok {
-			if e, changed := selectorEntry(repo, g.Base, p, sel); changed {
-				entries = append(entries, e)
-			}
+		sel, projected := gs.selector(p)
+		if !projected && !projectedByBuild[p] && !gs.covers(p) {
 			continue
 		}
-		if !gs.covers(p) {
-			continue
-		}
+		// Every governed path, full or projected, is checked before it is
+		// read (ASTRA round 7): regular file, no symlink in its ancestry.
 		before, whyB := baseEntry(g.Base, p)
 		after, whyH := headEntry(repo, p)
 		for _, why := range []string{whyB, whyH} {
@@ -186,18 +186,45 @@ func governanceEntries(repo string, g *GovernanceInput, gs *govSurface) (entries
 				refused = append(refused, why)
 			}
 		}
-		entries = append(entries, GovernanceEntry{Path: p, Before: before, After: after})
+		switch {
+		case projectedByBuild[p]:
+			// Bound through the effective-build entry.
+		case projected:
+			if e, changed := selectorEntry(repo, g.Base, p, sel, before, after); changed {
+				entries = append(entries, e)
+			}
+		default:
+			entries = append(entries, GovernanceEntry{Path: p, Before: before, After: after})
+		}
+	}
+	if !bytes.Equal(gs.buildBefore, gs.buildAfter) {
+		entries = append(entries, GovernanceEntry{Path: "effective build of " + checkerLabel(g),
+			Before: "sha256:" + sha256Hex(gs.buildBefore), After: "sha256:" + sha256Hex(gs.buildAfter)})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 	return entries, uniqSorted(refused)
 }
 
-func selectorEntry(repo string, base BaseView, p string, sel projection) (GovernanceEntry, bool) {
+// selectorEntry binds a projected path: the projection of each side and its
+// mode (the first field of the entry state).
+func selectorEntry(repo string, base BaseView, p string, sel projection, beforeState, afterState string) (GovernanceEntry, bool) {
 	baseBytes, _ := base.ReadFile(p)
-	headBytes, _ := os.ReadFile(filepath.Join(repo, filepath.FromSlash(p))) // #nosec G304 -- a fixed governed path
-	before, after := sel.project(baseBytes), sel.project(headBytes)
-	return GovernanceEntry{Path: p + "#" + sel.name, Before: "sha256:" + sha256Hex(before), After: "sha256:" + sha256Hex(after)},
-		!bytes.Equal(before, after)
+	headBytes, _ := os.ReadFile(filepath.Join(repo, filepath.FromSlash(p))) // #nosec G304 -- a fixed governed path, checked regular above
+	before := modeOf(beforeState) + " sha256:" + sha256Hex(sel.project(baseBytes))
+	after := modeOf(afterState) + " sha256:" + sha256Hex(sel.project(headBytes))
+	return GovernanceEntry{Path: p + "#" + sel.name, Before: before, After: after}, before != after
+}
+
+func modeOf(state string) string {
+	mode, _, _ := strings.Cut(state, " ")
+	return mode
+}
+
+func checkerLabel(g *GovernanceInput) string {
+	if g.Checker != "" {
+		return g.Checker
+	}
+	return DefaultCheckerPackage
 }
 
 // checkGovernance applies the governance rule. It is only called with a base

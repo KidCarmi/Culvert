@@ -43,9 +43,10 @@ type Options struct {
 	// package so fixtures need no module download).
 	Decoders map[string]string
 	// Env is the environment `go list` runs with; nil inherits the process
-	// environment. GOOS=linux, GOARCH=amd64 and CGO_ENABLED=0 are always
-	// appended: the shipped build, and no C toolchain is ever invoked on the
-	// analysed sources.
+	// environment. GOOS=linux, GOARCH=amd64, CGO_ENABLED=0, GOWORK=off and
+	// GOENV=off are always appended: the shipped build, no C toolchain is
+	// ever invoked on the analysed sources, and nothing in the tree redirects
+	// module resolution.
 	Env []string
 }
 
@@ -96,7 +97,9 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 	if env == nil {
 		env = os.Environ()
 	}
-	env = append(append([]string{}, env...), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0")
+	// GOWORK=off and GOENV=off: a go.work or go env file in the analysed
+	// tree cannot redirect what is loaded (ASTRA round 7).
+	env = append(append([]string{}, env...), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0", "GOWORK=off", "GOENV=off")
 	for _, p := range products {
 		if err := d.product(p, env); err != nil {
 			return nil, err

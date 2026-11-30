@@ -69,6 +69,11 @@ func Run(in RunInput) *Report {
 	inv, err := Discover(in.Repo, Scope(head, base), in.Options)
 	if err != nil {
 		r.Problems = append(r.Problems, "discovery failed: "+err.Error())
+		// The governance rule does not depend on discovery: a change that
+		// breaks loading must not also hide a governance change.
+		if base != nil && in.Governance != nil {
+			r.Problems = append(r.Problems, checkGovernance(in.Repo, in.Governance, base, head, set(in.Approved))...)
+		}
 		return r
 	}
 	r.evaluate(in, head, base, inv)

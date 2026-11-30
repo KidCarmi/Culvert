@@ -1,19 +1,14 @@
 package surface
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/goccy/go-yaml"
-	"golang.org/x/mod/modfile"
-	"golang.org/x/tools/go/packages"
 )
 
 // The governance surface is the trusted job's executable closure, derived
@@ -28,22 +23,30 @@ import (
 //     $GITHUB_WORKSPACE), in `with:` and `env:` values, and in local actions'
 //     input defaults (the verify-approvals script, the TypeScript extractor,
 //     the signer list, ...);
-//   - the checker's build: every in-repository package in the import closure
-//     of ./cmd/contractcheck (all non-test files directly in its directory, so
-//     a new file is covered too) and its embedded files;
+//   - the checker's EFFECTIVE build, not its textual inputs (ASTRA round 7):
+//     the import closure of ./cmd/contractcheck loaded with go/packages from
+//     the base and the head trees under the hardened environment (GOWORK=off,
+//     GOENV=off, GOFLAGS=-mod=readonly, CGO_ENABLED=0, GOTOOLCHAIN=local).
+//     Every in-repository package of it is governed as a directory (all
+//     non-test files directly inside, so a new file is covered), and every
+//     module of it is bound in the effective-build projection: path, version,
+//     replacement (module path and version, or for a directory replacement its
+//     path and the mode and SHA-256 of every file the build reads there) and
+//     its go.sum lines, plus go.mod's go, toolchain and godebug lines. A
+//     go.mod or go.sum change that leaves the projection unchanged (a bump of
+//     a module the checker does not import) needs no signature;
+//   - every other module-resolution input in full: go.work, go.work.sum and
+//     vendor/;
 //   - the files the checker itself reads from the base: the signer list and
 //     contracts/standing-policies/;
-//   - and three partially governed files, by projection: go.mod (the go,
-//     toolchain and godebug lines and the require/replace lines of modules in
-//     the checker's closure), go.sum (those modules' lines) and
-//     frontend/package-lock.json (the typescript entry the job installs). An
-//     ordinary bump of a module the checker does not import needs no
-//     signature.
+//   - and frontend/package-lock.json by projection: the typescript entry the
+//     job installs.
+//
+// Every governed path, full or projected, must be a regular file with no
+// symlink in its ancestry before it is read.
 //
 // The workflow and its actions are read from BOTH the base and the head, so a
-// change cannot drop a reference it relies on. The checker closure is computed
-// on the head tree: adding a package to it, or removing one, requires editing
-// a file already in it.
+// change cannot drop a reference it relies on; so is the checker's closure.
 
 const (
 	// DefaultWorkflow is the trusted gate workflow.
@@ -52,7 +55,15 @@ const (
 	DefaultCheckerPackage = "./cmd/contractcheck"
 )
 
-var checkerReadDirs = []string{"contracts/standing-policies"}
+var (
+	governedDirs = []string{"contracts/standing-policies", "vendor"}
+	// moduleResolutionFiles are governed in full: the trusted build ignores
+	// them (GOWORK=off, -mod=readonly), so any change is unexplained.
+	moduleResolutionFiles = []string{"go.work", "go.work.sum", "vendor/modules.txt"}
+	// projectedByBuild are the module-resolution inputs bound through the
+	// effective-build projection instead of their bytes.
+	projectedByBuild = map[string]bool{"go.mod": true, "go.sum": true}
+)
 
 // projection is the governed part of a partially governed file.
 type projection struct {
@@ -61,10 +72,13 @@ type projection struct {
 }
 
 type govSurface struct {
-	files     map[string]bool
-	dirs      map[string]bool // whole directory trees
-	pkgDirs   map[string]bool // non-test files directly inside
-	selectors map[string]projection
+	// buildBefore and buildAfter are the checker's effective-build
+	// projections at the base and the head.
+	buildBefore, buildAfter []byte
+	files                   map[string]bool
+	dirs                    map[string]bool // whole directory trees
+	pkgDirs                 map[string]bool // non-test files directly inside
+	selectors               map[string]projection
 }
 
 func (gs *govSurface) covers(p string) bool {
@@ -122,7 +136,7 @@ func (b baseTree) Exists(p string) bool {
 // deriveSurface computes the governance surface for this change.
 func deriveSurface(repo string, g *GovernanceInput) (gs *govSurface, problems []string) {
 	gs = &govSurface{files: map[string]bool{SignersPath: true}, dirs: map[string]bool{}, pkgDirs: map[string]bool{}}
-	for _, d := range checkerReadDirs {
+	for _, d := range governedDirs {
 		gs.dirs[d] = true
 	}
 	wf, checker := g.Workflow, g.Checker
@@ -139,16 +153,49 @@ func deriveSurface(repo string, g *GovernanceInput) (gs *govSurface, problems []
 			problems = append(problems, "governance: cannot read the trusted workflow: "+err.Error())
 		}
 	}
-	mods, err := gs.addCheckerClosure(repo, checker, g.Options)
-	if err != nil {
-		problems = append(problems, "governance: the checker's build closure could not be computed: "+err.Error())
+	for _, f := range moduleResolutionFiles {
+		gs.files[f] = true
 	}
-	gs.selectors = map[string]projection{
-		"go.mod":                     {name: "checker-build", project: func(b []byte) []byte { return goModProjection(b, mods) }},
-		"go.sum":                     {name: "checker-build", project: func(b []byte) []byte { return goSumProjection(b, mods) }},
-		"frontend/package-lock.json": {name: "typescript", project: typescriptProjection},
-	}
+	gs.selectors = map[string]projection{"frontend/package-lock.json": {name: "typescript", project: typescriptProjection}}
+	problems = append(problems, gs.addEffectiveBuilds(repo, g, checker)...)
 	return gs, problems
+}
+
+// addEffectiveBuilds loads the checker's effective build at the head and the
+// base, governs the in-repository packages of both and records the two
+// projections.
+func (gs *govSurface) addEffectiveBuilds(repo string, g *GovernanceInput, checker string) []string {
+	var problems []string
+	after, err := loadEffectiveBuild(repo, checker, g.Options)
+	switch {
+	case err != nil:
+		problems = append(problems, "governance: the checker's effective build at the head could not be computed: "+err.Error())
+	case after != nil:
+		problems = append(problems, after.refused...)
+		gs.addPkgDirs(after.pkgDirs)
+		gs.buildAfter = after.projection()
+	}
+	if g.BaseTree == "" {
+		if after != nil {
+			problems = append(problems, "governance: no base tree was supplied, so the checker's effective build was not compared")
+		}
+		return problems
+	}
+	before, err := loadEffectiveBuild(g.BaseTree, checker, g.Options)
+	switch {
+	case err != nil:
+		problems = append(problems, "governance: the checker's effective build at the base could not be computed: "+err.Error())
+	case before != nil:
+		gs.addPkgDirs(before.pkgDirs)
+		gs.buildBefore = before.projection()
+	}
+	return problems
+}
+
+func (gs *govSurface) addPkgDirs(dirs []string) {
+	for _, d := range dirs {
+		gs.pkgDirs[d] = true
+	}
 }
 
 // workflowWalk collects what a workflow or action references in one view.
@@ -256,107 +303,6 @@ func (w *workflowWalk) tokens(s, wd string) {
 
 func isShellSeparator(r rune) bool {
 	return strings.ContainsRune(" \t\r\n;|&<>()'\"`=,:", r)
-}
-
-// addCheckerClosure governs every in-repository package the checker imports
-// and returns the external modules of its closure.
-func (gs *govSurface) addCheckerClosure(repo, pkg string, opts Options) (map[string]bool, error) {
-	mods := map[string]bool{}
-	repo, err := filepath.Abs(repo)
-	if err != nil {
-		return mods, err
-	}
-	if resolved, err := filepath.EvalSymlinks(repo); err == nil {
-		repo = resolved
-	}
-	if fi, err := os.Stat(filepath.Join(repo, filepath.FromSlash(pkg))); err != nil || !fi.IsDir() {
-		return mods, nil // no checker in this tree (fixtures)
-	}
-	env := opts.Env
-	if env == nil {
-		env = os.Environ()
-	}
-	cfg := &packages.Config{Dir: repo, Env: append(append([]string{}, env...), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0"),
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedModule | packages.NeedImports | packages.NeedDeps | packages.NeedEmbedFiles}
-	roots, err := packages.Load(cfg, pkg)
-	if err != nil {
-		return mods, err
-	}
-	var errs []string
-	packages.Visit(roots, nil, func(p *packages.Package) {
-		for _, e := range p.Errors {
-			errs = append(errs, e.Error())
-		}
-		gs.addClosurePackage(repo, p, mods)
-	})
-	if len(errs) > 0 {
-		return mods, fmt.Errorf("%s", strings.Join(uniqSorted(errs), "; "))
-	}
-	return mods, nil
-}
-
-func (gs *govSurface) addClosurePackage(repo string, p *packages.Package, mods map[string]bool) {
-	if p.Module == nil || len(p.GoFiles) == 0 {
-		return // standard library
-	}
-	rel, err := filepath.Rel(repo, filepath.Dir(p.GoFiles[0]))
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		mods[p.Module.Path] = true
-		return
-	}
-	gs.pkgDirs[filepath.ToSlash(rel)] = true
-	for _, f := range p.EmbedFiles {
-		if r, err := filepath.Rel(repo, f); err == nil {
-			gs.files[filepath.ToSlash(r)] = true
-		}
-	}
-}
-
-func goModProjection(b []byte, mods map[string]bool) []byte {
-	f, err := modfile.Parse("go.mod", b, nil)
-	if err != nil {
-		return b // unparsable: every change counts
-	}
-	out := struct {
-		Go, Toolchain string
-		Godebug       []string
-		Require       map[string]string
-		Replace       map[string]string
-	}{Require: map[string]string{}, Replace: map[string]string{}}
-	if f.Go != nil {
-		out.Go = f.Go.Version
-	}
-	if f.Toolchain != nil {
-		out.Toolchain = f.Toolchain.Name
-	}
-	for _, d := range f.Godebug {
-		out.Godebug = append(out.Godebug, d.Key+"="+d.Value)
-	}
-	sort.Strings(out.Godebug)
-	for _, r := range f.Require {
-		if mods[r.Mod.Path] {
-			out.Require[r.Mod.Path] = r.Mod.Version
-		}
-	}
-	for _, r := range f.Replace {
-		if mods[r.Old.Path] {
-			out.Replace[r.Old.Path+"@"+r.Old.Version] = r.New.Path + "@" + r.New.Version
-		}
-	}
-	j, _ := json.Marshal(out)
-	return j
-}
-
-func goSumProjection(b []byte, mods map[string]bool) []byte {
-	var lines []string
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	for sc.Scan() {
-		if f := strings.Fields(sc.Text()); len(f) > 0 && mods[f[0]] {
-			lines = append(lines, sc.Text())
-		}
-	}
-	sort.Strings(lines)
-	return []byte(strings.Join(lines, "\n"))
 }
 
 func typescriptProjection(b []byte) []byte {
