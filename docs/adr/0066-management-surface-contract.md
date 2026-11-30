@@ -1,7 +1,9 @@
 # ADR-0066: Management Surface Contract
 
-- Status: **Proposed**, 2026-11-30. Not accepted. Changes no production
-  behavior, gate or registry.
+- Status: **Accepted with conditions**, 2026-11-30 (owner decisions D1–D5 and
+  requirements 1–7, recorded in [§16 of the design](../engineering/MANAGEMENT-SURFACE-CONTRACT.md#16-owner-decisions-and-implementation-plan-2026-11-30)).
+  This document changes no production behavior, gate or registry. Blocking
+  enforcement waits for real-product behavioral verification (requirement 1).
 - Numbering: ADR-0065 is the highest file on main at `6c86db6`. ADR-0063 and
   ADR-0064 are claimed by open pull requests (#2060; #2146/#2171), so this
   takes 0066.
@@ -103,8 +105,24 @@ framework.
   decision, and the behavioral harness has so far run on a fixture plus one
   real probe.
 
-## Owner decisions requested
+## Owner decisions (2026-11-30)
 
-D1 to D5 in §14 of the design: the classes, signed approval, the agent policy
-write path, the class of the three agent recovery keys, and the priority of the
-fleet-publish defect (RC2).
+- **D1** The classification model is accepted.
+- **D2** Cryptographic owner authorization is accepted for genuine contract
+  weakening, security exceptions and exposure-boundary changes, without a
+  recurring human bottleneck for ordinary work. Routine classifications go
+  through narrowly scoped, signed **standing policies** that agents cannot
+  author, widen or use to authorize exceptions.
+- **D3** Customer-facing recovery visibility now; the secure management write
+  path is designed as the target. Read-only visibility is an intermediate
+  milestone.
+- **D4** Recovery policies that are legitimate customer operational decisions
+  are `customer_managed`. Unqualified runtime recovery and internal safety
+  invariants are not exposed for parity's sake.
+- **D5** RC2 is a security-relevant fleet-consistency defect with its own
+  remediation workstream. Every suspected handler defect is proven by a
+  failing test first, and consistency, failure handling, crash recovery,
+  concurrency, ordering and convergence are proven, not assumed.
+
+The seven additional requirements and the resulting plan are in §16 of the
+design.
