@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/goccy/go-yaml"
@@ -187,11 +188,18 @@ func checkOpenAPI(tree fs.FS, specPath string, head *Manifest) []string {
 		var cur any = doc
 		for _, part := range strings.Split(ref[2:], "/") {
 			part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
-			m, ok := cur.(map[string]any)
-			if !ok {
+			switch c := cur.(type) {
+			case map[string]any:
+				cur = c[part]
+			case []any: // numeric JSON-pointer segment (ASTRA round 2)
+				i, err := strconv.Atoi(part)
+				if err != nil || i < 0 || i >= len(c) {
+					return nil
+				}
+				cur = c[i]
+			default:
 				return nil
 			}
-			cur = m[part]
 		}
 		return cur
 	}
@@ -201,7 +209,13 @@ func checkOpenAPI(tree fs.FS, specPath string, head *Manifest) []string {
 		switch x := v.(type) {
 		case map[string]any:
 			if ref, ok := x["$ref"].(string); ok && inResp {
-				if target := resolve(ref); target != nil && !onStack[ref] {
+				target := resolve(ref)
+				if target == nil {
+					// Fail closed: a response reference the gate cannot
+					// follow could hide anything (ASTRA round 2).
+					p = append(p, fmt.Sprintf("openapi %s: response $ref %q cannot be resolved", trail, ref))
+				}
+				if target != nil && !onStack[ref] {
 					onStack[ref] = true
 					walk(target, trail+"->"+ref, true)
 					delete(onStack, ref)

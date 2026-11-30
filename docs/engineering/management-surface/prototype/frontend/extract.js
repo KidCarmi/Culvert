@@ -34,6 +34,7 @@ const program = ts.createProgram(files, {
 const checker = program.getTypeChecker();
 const clientFile = path.join(src, "api", "client.ts");
 const gated = new Set(["apiRequest", "apiDownloadRequest"]);
+const RAW_TRANSPORTS = new Set(["XMLHttpRequest", "EventSource", "WebSocket"]);
 const out = [];
 const rel = (sf, pos) => `${path.relative(root, sf.fileName)}:${sf.getLineAndCharacterOfPosition(pos).line + 1}`;
 
@@ -109,8 +110,24 @@ for (const sf of program.getSourceFiles()) {
         }
       }
     }
-    if (!inClient && ts.isNewExpression(n) && ts.isIdentifier(n.expression) && ["XMLHttpRequest", "EventSource", "WebSocket"].includes(n.expression.text)) {
-      out.push(["bypass", rel(sf, n.getStart()), "", "", `new ${n.expression.text} outside the gated client`]);
+    // Raw transports, by the LAST name of the constructor expression so a
+    // qualified form (`new window.XMLHttpRequest()`, ASTRA round 2) counts too.
+    // Any constructor value that resolves to the lib declaration is caught by
+    // the value scan below.
+    if (!inClient && ts.isNewExpression(n)) {
+      const e = n.expression;
+      const last = ts.isIdentifier(e) ? e.text : ts.isPropertyAccessExpression(e) ? e.name.text : "";
+      if (RAW_TRANSPORTS.has(last)) out.push(["bypass", rel(sf, n.getStart()), "", "", `new ${e.getText()} outside the gated client`]);
+    }
+    if (!inClient && ts.isIdentifier(n) && RAW_TRANSPORTS.has(n.text) && !isDeclName(n)) {
+      const p = n.parent;
+      const isCtor = ts.isNewExpression(p) && p.expression === n;
+      const isQualCtor = ts.isPropertyAccessExpression(p) && p.name === n && ts.isNewExpression(p.parent) && p.parent.expression === p;
+      const sym = resolve(checker.getSymbolAtLocation(n));
+      const decl = sym && sym.declarations && sym.declarations[0];
+      if (!isCtor && !isQualCtor && decl && decl.getSourceFile().isDeclarationFile && !ts.isTypeReferenceNode(p) && !ts.isExpressionWithTypeArguments(p)) {
+        out.push(["bypass", rel(sf, n.getStart()), "", "", `${n.text} used as a value outside the gated client`]);
+      }
     }
     if (!inClient && ts.isPropertyAccessExpression(n) && n.name.text === "sendBeacon") {
       out.push(["bypass", rel(sf, n.getStart()), "", "", "navigator.sendBeacon outside the gated client"]);

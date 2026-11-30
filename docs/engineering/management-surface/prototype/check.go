@@ -753,7 +753,7 @@ func operatorMentions(tree fsFS, key string) string {
 // is followed conservatively. Calls into other packages are not followed; a
 // registered test that skips through another package is the residual (§13).
 func reachableSkip(tree fsFS, dir string, root *ast.FuncDecl) string {
-	funcs := map[string][]*ast.FuncDecl{}
+	funcs := map[string][]*ast.BlockStmt{}
 	entries, _ := fs.ReadDir(tree, dir)
 	fset := token.NewFileSet()
 	for _, e := range entries {
@@ -769,20 +769,40 @@ func reachableSkip(tree fsFS, dir string, root *ast.FuncDecl) string {
 			continue
 		}
 		for _, d := range f.Decls {
-			if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
-				funcs[fd.Name.Name] = append(funcs[fd.Name.Name], fd)
+			switch x := d.(type) {
+			case *ast.FuncDecl:
+				if x.Body != nil {
+					funcs[x.Name.Name] = append(funcs[x.Name.Name], x.Body)
+				}
+			case *ast.GenDecl:
+				// `var skipSurface = func(t *testing.T) { t.SkipNow() }`,
+				// reached through t.Run(name, skipSurface) (ASTRA round 2).
+				for _, sp := range x.Specs {
+					if vs, ok := sp.(*ast.ValueSpec); ok {
+						for i, v := range vs.Values {
+							if i < len(vs.Names) {
+								ast.Inspect(v, func(n ast.Node) bool {
+									if fl, ok := n.(*ast.FuncLit); ok {
+										funcs[vs.Names[i].Name] = append(funcs[vs.Names[i].Name], fl.Body)
+									}
+									return true
+								})
+							}
+						}
+					}
+				}
 			}
 		}
 	}
-	seen := map[*ast.FuncDecl]bool{}
-	var visit func(fd *ast.FuncDecl, trail string) string
-	visit = func(fd *ast.FuncDecl, trail string) string {
-		if seen[fd] {
+	seen := map[*ast.BlockStmt]bool{}
+	var visit func(body *ast.BlockStmt, trail string) string
+	visit = func(body *ast.BlockStmt, trail string) string {
+		if seen[body] {
 			return ""
 		}
-		seen[fd] = true
+		seen[body] = true
 		found := ""
-		ast.Inspect(fd.Body, func(n ast.Node) bool {
+		ast.Inspect(body, func(n ast.Node) bool {
 			if found != "" {
 				return false
 			}
@@ -801,7 +821,7 @@ func reachableSkip(tree fsFS, dir string, root *ast.FuncDecl) string {
 				return false
 			}
 			for _, callee := range funcs[name] {
-				if via := visit(callee, trail+callee.Name.Name+" -> "); via != "" {
+				if via := visit(callee, trail+name+" -> "); via != "" {
 					found = via
 					return false
 				}
@@ -810,7 +830,7 @@ func reachableSkip(tree fsFS, dir string, root *ast.FuncDecl) string {
 		})
 		return found
 	}
-	return visit(root, "")
+	return visit(root.Body, "")
 }
 
 // checkBindings ties the manifest to the behavioural harness's binding table
@@ -831,56 +851,76 @@ func checkBindings(head *Manifest, file string) []string {
 	}
 	rows := map[string][]string{} // capability → paths
 	var p []string
-	found := false
+	var table *ast.CompositeLit
 	for _, d := range f.Decls {
-		gd, ok := d.(*ast.GenDecl)
-		if !ok {
-			continue
-		}
-		for _, sp := range gd.Specs {
-			vs, ok := sp.(*ast.ValueSpec)
-			if !ok || len(vs.Names) != 1 || (vs.Names[0].Name != "mgmtBindings" && vs.Names[0].Name != "bindings") || len(vs.Values) != 1 {
+		switch x := d.(type) {
+		case *ast.GenDecl:
+			// A package variable can be reassigned (`func init() { bindings =
+			// nil }`) after the gate read its initialiser (ASTRA round 2), so
+			// the table must be a function returning a literal.
+			for _, sp := range x.Specs {
+				if vs, ok := sp.(*ast.ValueSpec); ok {
+					for _, n := range vs.Names {
+						if n.Name == "mgmtBindings" || n.Name == "bindings" {
+							return []string{"binding table is a variable: declare it as func mgmtBindings() []binding { return []binding{...} } so it cannot be reassigned"}
+						}
+					}
+				}
+			}
+		case *ast.FuncDecl:
+			if x.Recv != nil || x.Name.Name != "mgmtBindings" {
 				continue
 			}
-			found = true
-			cl, ok := vs.Values[0].(*ast.CompositeLit)
-			if !ok {
-				return []string{"binding table is not a composite literal"}
+			if x.Body == nil || len(x.Body.List) != 1 {
+				return []string{"func mgmtBindings must be a single return of a composite literal"}
 			}
-			for _, el := range cl.Elts {
-				row, ok := el.(*ast.CompositeLit)
-				if !ok {
-					p = append(p, "binding table: non-literal row (rows must be static so the gate can read them)")
-					continue
-				}
-				id, pth := "", ""
-				for _, kv := range row.Elts {
-					kve, ok := kv.(*ast.KeyValueExpr)
-					if !ok {
-						continue
-					}
-					lit, ok := kve.Value.(*ast.BasicLit)
-					if !ok || lit.Kind != token.STRING {
-						continue
-					}
-					v, _ := strconv.Unquote(lit.Value)
-					switch kve.Key.(*ast.Ident).Name {
-					case "Capability":
-						id = v
-					case "Path":
-						pth = v
-					}
-				}
-				if id == "" {
-					p = append(p, "binding table: row without a literal Capability id")
-					continue
-				}
-				rows[id] = append(rows[id], pth)
+			ret, ok := x.Body.List[0].(*ast.ReturnStmt)
+			if !ok || len(ret.Results) != 1 {
+				return []string{"func mgmtBindings must be a single return of a composite literal"}
+			}
+			if table, ok = ret.Results[0].(*ast.CompositeLit); !ok {
+				return []string{"func mgmtBindings must return a composite literal"}
 			}
 		}
 	}
-	if !found {
-		return []string{"binding table (var mgmtBindings) not found in " + filepath.Base(file)}
+	if table == nil {
+		return []string{"binding table func mgmtBindings not found in " + filepath.Base(file)}
+	}
+	// The registered harness tests must actually consume the table.
+	for _, name := range []string{"TestManagementSurfaceConformance", "TestSecretNonDisclosureCrawler"} {
+		if !funcCalls(f, name, "mgmtBindings") {
+			p = append(p, name+" does not range over mgmtBindings(): the table would not be exercised")
+		}
+	}
+	for _, el := range table.Elts {
+		row, ok := el.(*ast.CompositeLit)
+		if !ok {
+			p = append(p, "binding table: non-literal row (rows must be static so the gate can read them)")
+			continue
+		}
+		id, pth := "", ""
+		for _, kv := range row.Elts {
+			kve, ok := kv.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			lit, ok := kve.Value.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				continue
+			}
+			v, _ := strconv.Unquote(lit.Value)
+			switch kve.Key.(*ast.Ident).Name {
+			case "Capability":
+				id = v
+			case "Path":
+				pth = v
+			}
+		}
+		if id == "" {
+			p = append(p, "binding table: row without a literal Capability id")
+			continue
+		}
+		rows[id] = append(rows[id], pth)
 	}
 	debt := map[string]map[string]bool{}
 	for _, d := range head.Debt {
@@ -903,6 +943,15 @@ func checkBindings(head *Manifest, file string) []string {
 	}
 	for i := range head.Capabilities {
 		c := &head.Capabilities[i]
+		// A secret must be bound too: the non-disclosure crawler seeds its
+		// sentinels from the rows, so an unbound secret is never checked
+		// (ASTRA round 2).
+		if c.Class == "secret" && !debt[c.ID]["tests.redacted"] {
+			if _, ok := rows[c.ID]; !ok {
+				p = append(p, c.ID+": secret has no binding row: the non-disclosure crawler would not seed it")
+			}
+			continue
+		}
 		if c.Class != "customer_managed" && c.Class != "advanced_admin" {
 			continue
 		}
@@ -922,4 +971,25 @@ func checkBindings(head *Manifest, file string) []string {
 		}
 	}
 	return p
+}
+
+// funcCalls reports whether the top-level function name in f calls callee.
+func funcCalls(f *ast.File, name, callee string) bool {
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Name.Name != name || fd.Body == nil {
+			continue
+		}
+		found := false
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			if c, ok := n.(*ast.CallExpr); ok {
+				if id, ok := c.Fun.(*ast.Ident); ok && id.Name == callee {
+					found = true
+				}
+			}
+			return !found
+		})
+		return found
+	}
+	return false
 }

@@ -66,6 +66,11 @@ type discoverer struct {
 }
 
 func discover(repo string, products []Product) ([]Decl, []string, error) {
+	// Positions are reported relative to the repository, so resolve it first:
+	// filepath.Rel fails between a relative root and absolute file names.
+	if abs, err := filepath.Abs(repo); err == nil {
+		repo = abs
+	}
 	d := &discoverer{repo: repo, fset: token.NewFileSet(), pkgs: map[string]*packages.Package{}}
 	for _, p := range products {
 		cfg := &packages.Config{
@@ -466,9 +471,13 @@ func (d *discoverer) call(comp string, p *packages.Package, call *ast.CallExpr, 
 				if !ok {
 					continue
 				}
-				if _, ok := ptr.Elem().Underlying().(*types.Struct); ok {
+				if _, ok := types.Unalias(ptr.Elem()).Underlying().(*types.Struct); ok {
+					before := len(d.decls)
 					d.walkSchema(comp, format, ptr.Elem(), "", map[*types.Named]bool{}, d.pos(call.Pos()))
-					walked = true
+					// Fail closed: a walk that yields no key (an alias the
+					// walker missed, an empty struct) leaves the site dynamic
+					// (ASTRA round 2).
+					walked = walked || len(d.decls) > before
 				}
 			}
 			if !walked {
@@ -481,6 +490,7 @@ func (d *discoverer) call(comp string, p *packages.Package, call *ast.CallExpr, 
 
 // walkSchema emits a "file" declaration for each leaf key of a decoded type.
 func (d *discoverer) walkSchema(comp, format string, t types.Type, prefix string, seen map[*types.Named]bool, site string) {
+	t = types.Unalias(t) // `type Config = struct{...}` (ASTRA round 2)
 	switch tt := t.(type) {
 	case *types.Pointer:
 		d.walkSchema(comp, format, tt.Elem(), prefix, seen, site)
@@ -755,5 +765,20 @@ func registrarKind(o types.Object) string {
 			return "flag"
 		}
 	}
+	// Decoder functions and methods (`decode := yaml.Unmarshal`, ASTRA round
+	// 2). The rule is closed-world: every reference to a declaration API that
+	// is not a direct call is itself a declaration, whatever the API.
+	if fn, ok := o.(*types.Func); ok && fn.Pkg() != nil && isDecoderFunc(fn) {
+		return "file"
+	}
 	return ""
+}
+
+func isDecoderFunc(fn *types.Func) bool {
+	for _, dp := range decoderPkgs {
+		if fn.Pkg().Path() == dp && (strings.HasPrefix(fn.Name(), "Decode") || strings.HasPrefix(fn.Name(), "Unmarshal")) {
+			return true
+		}
+	}
+	return false
 }

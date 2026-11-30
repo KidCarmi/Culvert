@@ -350,7 +350,14 @@ capabilities:
     class: unclassified
     owner: platform
     claims:
-      - "file:proxy:yaml:rewrite[]"
+      - "file:proxy:yaml:rewrite[].host"
+      - "file:proxy:yaml:rewrite[].id"
+      - "file:proxy:yaml:rewrite[].req_add.*"
+      - "file:proxy:yaml:rewrite[].req_remove[]"
+      - "file:proxy:yaml:rewrite[].req_set.*"
+      - "file:proxy:yaml:rewrite[].resp_add.*"
+      - "file:proxy:yaml:rewrite[].resp_remove[]"
+      - "file:proxy:yaml:rewrite[].resp_set.*"
   - id: baseline.proxy.file.security
     class: unclassified
     owner: platform
@@ -409,7 +416,10 @@ capabilities:
     class: unclassified
     owner: platform
     claims:
-      - "file:proxy:yaml:upstream"
+      - "file:proxy:yaml:upstream.circuit_breaker.threshold"
+      - "file:proxy:yaml:upstream.circuit_breaker.timeout"
+      - "file:proxy:yaml:upstream.health_interval"
+      - "file:proxy:yaml:upstream.proxies[].url"
   - id: baseline.maint.flags
     class: unclassified
     owner: platform

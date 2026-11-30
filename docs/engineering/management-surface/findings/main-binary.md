@@ -1,6 +1,6 @@
 # Culvert main binary: operator settings inventory, findings
 
-Revision inspected: `8bc65dd` (clean worktree, `/home/user/Culvert`). Read-only. Companion table:
+Revision inspected: `8bc65dd` (clean worktree, the repository root). Read-only. Companion table:
 `main_settings.tsv` (174 logical-setting rows, 15 columns). Helper outputs: `work/` (AST dumps of
 `configSurfaces`, `uiRoutes`, struct fields, a handler call-graph scan, GUI path maps).
 

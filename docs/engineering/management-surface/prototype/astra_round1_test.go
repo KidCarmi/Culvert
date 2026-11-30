@@ -96,8 +96,9 @@ func TestASTRA1_BindingRowRemovalIsCaught(t *testing.T) {
 	dir := t.TempDir()
 	with := filepath.Join(dir, "with.go")
 	without := filepath.Join(dir, "without.go")
-	os.WriteFile(with, []byte("package b\nvar bindings = []binding{\n{Capability: \"maint.recovery.resume_interrupted_gate\", Path: \"/api/maint/policy\"},\n}\n"), 0o600)
-	os.WriteFile(without, []byte("package b\nvar bindings = []binding{\n}\n"), 0o600)
+	harness := "func TestManagementSurfaceConformance(t *testing.T) { _ = mgmtBindings() }\nfunc TestSecretNonDisclosureCrawler(t *testing.T) { _ = mgmtBindings() }\n"
+	os.WriteFile(with, []byte("package b\nfunc mgmtBindings() []binding {\nreturn []binding{\n{Capability: \"maint.recovery.resume_interrupted_gate\", Path: \"/api/maint/policy\"},\n}\n}\n"+harness), 0o600)
+	os.WriteFile(without, []byte("package b\nfunc mgmtBindings() []binding {\nreturn []binding{\n}\n}\n"+harness), 0o600)
 	if ps := checkBindings(head, with); len(ps) != 0 {
 		t.Fatalf("complete table rejected: %v", ps)
 	}

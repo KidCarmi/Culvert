@@ -27,15 +27,19 @@ type binding struct {
 	Secret     bool
 }
 
-var bindings = []binding{
-	{Capability: "maint.recovery.resume_interrupted_gate", Path: "/api/maint/policy", Field: "resume_interrupted_gate",
-		Valid: []any{false, true}, Invalid: []any{"yes", 1},
-		Effective: func(p *Plane) any { return p.Engine.Resume() }},
-	{Capability: "maint.recovery.runtime_health_interval", Path: "/api/maint/policy", Field: "runtime_health_interval_s",
-		Valid: []any{60, 5}, Invalid: []any{0, 4, 3601, -1, "30s"},
-		Effective: func(p *Plane) any { return p.Engine.Interval() }},
-	{Capability: "support.upload_token", Path: "/api/maint/policy", Field: "upload_token",
-		Valid: []any{"tok-SENTINEL-6f1c"}, Secret: true},
+// mgmtBindings is a function returning a literal, not a variable, so no code
+// can empty or replace the table after the gate has read it (ASTRA round 2).
+func mgmtBindings() []binding {
+	return []binding{
+		{Capability: "maint.recovery.resume_interrupted_gate", Path: "/api/maint/policy", Field: "resume_interrupted_gate",
+			Valid: []any{false, true}, Invalid: []any{"yes", 1},
+			Effective: func(p *Plane) any { return p.Engine.Resume() }},
+		{Capability: "maint.recovery.runtime_health_interval", Path: "/api/maint/policy", Field: "runtime_health_interval_s",
+			Valid: []any{60, 5}, Invalid: []any{0, 4, 3601, -1, "30s"},
+			Effective: func(p *Plane) any { return p.Engine.Interval() }},
+		{Capability: "support.upload_token", Path: "/api/maint/policy", Field: "upload_token",
+			Valid: []any{"tok-SENTINEL-6f1c"}, Secret: true},
+	}
 }
 
 func do(t *testing.T, h http.Handler, role, method, path string, body any) *httptest.ResponseRecorder {
@@ -71,7 +75,7 @@ func effectiveFromGET(t *testing.T, h http.Handler, field string) (configured, e
 }
 
 func TestManagementSurfaceConformance(t *testing.T) {
-	for _, b := range bindings {
+	for _, b := range mgmtBindings() {
 		b := b
 		t.Run(b.Capability, func(t *testing.T) {
 			dir := t.TempDir()
@@ -196,7 +200,7 @@ func TestSecretNonDisclosureCrawler(t *testing.T) {
 	p := NewPlane(filepath.Join(t.TempDir(), "s.json"))
 	h := p.Handler()
 	var sentinels []string
-	for _, b := range bindings {
+	for _, b := range mgmtBindings() {
 		if !b.Secret {
 			continue
 		}
