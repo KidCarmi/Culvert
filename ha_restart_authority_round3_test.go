@@ -65,7 +65,7 @@ func startFakeHAPeerOn(t *testing.T, lis net.Listener, answer func(ctx context.C
 
 func startFakeHAPeer(t *testing.T, answer func(ctx context.Context, req map[string]any) (json.RawMessage, error)) *fakeHAPeer {
 	t.Helper()
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	lis, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,8 +223,8 @@ func TestAssertionProbe_ADownPeerLetsTheAssertionApply(t *testing.T) {
 // not recorded as a standby that synced. Driven through the real gRPC service
 // registration on a real listener, by the real probe.
 func TestHASync_ARevalidationProbeIsAnsweredWithTheTermAlone(t *testing.T) {
-	token := leaderForSyncRecordTest(t)
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	haToken := leaderForSyncRecordTest(t)
+	lis, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestHASync_ARevalidationProbeIsAnsweredWithTheTermAlone(t *testing.T) {
 	t.Cleanup(srv.Stop)
 	globalHA.SetResyncMaterial(context.Background(), ":50051", "", "", "")
 
-	raw, err := standbyPoll(t, map[string]any{"token": token, "role": haRoleRevalidating, "term": 1})
+	raw, err := standbyPoll(t, map[string]any{"token": haToken, "role": haRoleRevalidating, "term": 1})
 	if err != nil {
 		t.Fatalf("the probe must be answered: %v", err)
 	}
@@ -248,7 +248,7 @@ func TestHASync_ARevalidationProbeIsAnsweredWithTheTermAlone(t *testing.T) {
 	if diskStandbySynced(t) {
 		t.Error("a probe recorded the prober as a standby that synced")
 	}
-	got := probePeerLeader(&haConfig{Token: token}, lis.Addr().String())
+	got := probePeerLeader(&haConfig{Token: haToken}, lis.Addr().String())
 	if !got.leads || got.term != globalHA.Status().Term {
 		t.Fatalf("the real probe against a real leader = %+v, want leads at term %d", got, globalHA.Status().Term)
 	}
@@ -547,7 +547,7 @@ func TestAssertion_TheFormerPeerThatLeadsIsJoinedOnTheNextRestart(t *testing.T) 
 	if cfg, _ := loadHAConfig(); cfg.FormerStandbyAddr != addr || cfg.StandbyAddr != "" || cfg.StandbySynced {
 		t.Fatalf("the former standby must be kept as a probe-only target; got %+v", cfg)
 	}
-	lis, err := net.Listen("tcp", addr) // the promoted peer is back, leading
+	lis, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr) // the promoted peer is back, leading
 	if err != nil {
 		t.Fatalf("the reserved port was taken meanwhile: %v", err)
 	}
