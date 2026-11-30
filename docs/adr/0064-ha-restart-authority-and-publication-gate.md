@@ -393,64 +393,91 @@ exists:
 
 - **Request** — in the leader's starting answer to `HASync` (status message, the established marker
   pattern; `CULVERT_NODE_STARTING` stays the prefix so older standbys are unaffected):
-  `CULVERT_PROMISE_REQUEST nonce=<32 hex> term=<leader term> dur_ms=<D> mac=<hex>`, where
-  `mac = HMAC-SHA256(HA token, "culvert-promise-request\x00" || nonce || term || dur_ms)`. The MAC is the
+  `CULVERT_PROMISE_REQUEST nonce=<32 hex> term=<leader term> dur_ms=<D> mac=<64 hex>`, where
+  `mac = HMAC-SHA256(key = the HA token's UTF-8 bytes, msg = "culvert-promise-request" || 0x00 ||
+  nonce (16 raw bytes) || term (uint64, big-endian) || dur_ms (uint64, big-endian))`. The nonce comes
+  from `crypto/rand`; MACs are compared with `hmac.Equal`. Fixed-width integers make the encoding
+  unambiguous. The MAC is the
   leader's proof of the token: the standby verifies it before granting. (Today the standby authenticates
   only by sending the token; the leader never proves it. The promise is a commitment by the standby, so
   the requester must be authenticated too — "authenticated like HASync", in the direction that needs
   it.) `CULVERT_LEADER_PROVING` is retired.
 - **Grant** — a new field in the standby's `HASync` request JSON:
-  `"promise": {"nonce": "<the request's nonce>", "term": <the standby's synced term>, "dur_ms": <D as
-  granted>, "mac": "<HMAC-SHA256(HA token, "culvert-promise-grant\x00" || nonce || term || dur_ms)>"}`.
-  A leader of an older build ignores the field. A grant with an unknown or superseded nonce, a bad MAC,
-  or `dur_ms` smaller than requested is ignored (no resume, no error to the standby).
-- **Refusal** — the standby simply sends no `promise` field; its poll still carries `role`/`term`. The
-  leader keeps answering with the (same or a fresh) request.
+  `"promise": {"nonce": "<the request's nonce>", "term": <the request's term>, "dur_ms": <D as
+  granted>, "mac": "<64 hex>"}`, with the MAC built as for the request over the label
+  `"culvert-promise-grant"`. A leader of an older build ignores the field. A grant with an unknown or
+  superseded nonce, a bad MAC, `dur_ms` smaller than requested, or from a poller that is not the
+  recorded standby (below) is ignored (no resume, no error to the standby).
+- **Refusal** — the standby sends no `promise` field and an additive `"promise_refused": "<reason>"`
+  (lease mode, promoted or promoting, term mismatch, cap reached, write failed). The leader keeps
+  answering with the (same or a fresh) request and shows the reason in its HA status
+  (`authority_reason`, `promise_status`). The standby's HA status shows the promise it holds and its
+  remaining time (`promise_remaining_s`) and its last refusal (`promise_refused`).
 - The poll's `auto_failover` field (round 6) is **removed**: nothing reads it.
 
 #### Scope: which leader a standby promises to
 
 The standby grants to a request whose MAC verifies with its own HA token (same cluster) and whose
-`term` equals the term the standby last synced from (`h.term`, seeded from the bundle's `LeaderTerm`).
-If the standby has not synced since it started (`h.term == 0`, e.g. it restarted while the leader was
-down), it grants on the token alone: a standby that never synced in this stint cannot have promoted
-in it, and the promise only restrains it. A request with `term` below the standby's term (an older
-leader than the one it followed) or above it is refused. The asserted scope (T+2) never needs a
-promise: it has no synced standby (rule 1).
+`term` equals the term of the last bundle it **applied in this standby stint** (`appliedTerm`: set
+when a bundle applies, reset to 0 in `startAsStandby`; never `h.term`, which a former leader carries
+from its own leader role). If it has applied none in this stint (`appliedTerm == 0`, e.g. it
+restarted, or just joined a promoted peer whose first bundle never applied), it grants on the token
+alone: it polls only the leader address it is configured for, and it cannot have promoted in a stint
+in which it never synced without an operator. A request whose `term` differs from a non-zero
+`appliedTerm` is refused. The asserted scope (T+2) never needs a promise: it has no synced standby
+(rule 1).
+
+**The leader accepts a grant only from its recorded standby.** The poll's advertised `standby_addr`,
+normalised against the observed peer exactly as the leader records it, must equal the persisted
+`standby_addr`, and when that address's host is an IP literal the observed peer IP must match it. A
+grant from any other poller (a second node deployed with the same token) does not count; for it the
+rules fall back to the probe of the recorded standby.
 
 #### The standby's state machine
 
 States: `none` → `promised(nonce, expiry_mono, episode)` → `none` (expiry, or the episode ends).
 
-- **Grant** (on a request in an answer to its poll): preconditions — role standby, `promoted == false`,
-  no promotion in flight (the `promote` path holds its once-guard), not lease mode, MAC and scope valid,
-  and the episode cap not reached (below). Then: write `ha_promise.json` (next to `ha_config.json`,
-  atomic write with fsync of file and directory: `{token_sha256, term, nonce, dur_ms, episode_start}`),
-  and **only after the write succeeds** set the in-memory expiry `now_mono + D` and send the grant on the
-  next poll. A failed write refuses (no grant).
-- **While promised:** `onMaxFail` does not promote and does not page `ha_manual_failover_required`
-  (it logs that a promise to the revalidating leader is pending, with its remaining time); the failure
-  count still runs. `PromoteManually` returns 409 `promise_pending` with the expiry, unless the request
-  carries `{"break_promise": true}`, which is audited (`cluster.ha-promote`, "PROMISE BROKEN") and then
-  promotes as today. A planned promotion (`PromoteRequested`) cannot arrive: a revalidating leader sends
-  no bundle.
-- **Renewal:** a new request while promised is a new grant (persist, then extend the expiry), within
-  the episode cap.
-- **Episode and cap** — a stuck leader must not keep a standby from failing over for ever:
-  the episode starts at the first grant of an unbroken starting run and ends when a sync applies (the
-  leader resumed) or the standby promotes. A standby **with automatic failover** grants at most for
-  `haStartingGrace` (5 min) of promised time per episode; after that it refuses, the promises expire
-  within D, and its normal grace/failure logic (whose grace has been running all along) promotes it.
-  A standby **without** automatic failover has no cap: it never promotes by itself, and a manual promote
-  has the break-promise override, so renewing only keeps the operator's 409 informative.
-- **Restart of the standby:** at boot, a readable `ha_promise.json` of its own scope means "promised":
-  the expiry is set to `boot_mono + D` (the full D from boot — no wall clock is consulted, so a restart
-  can only lengthen the restraint, which is the safe direction) and the episode cap continues from the
-  remaining budget only conservatively (reset to a fresh episode; documented as an availability, not a
-  safety, residual). An unreadable or corrupt file is treated the same way (promised for D from boot):
-  fail closed for split-brain, bounded by D.
-- **End:** on expiry the file is removed lazily; on a successful sync or on promotion it is removed at
-  once.
+- **One lock, `promiseMu`, makes granting and promoting mutually exclusive.** The grant holds it across
+  "role == standby && !promoted && not lease mode → scope and cap → persist → set expiry". `promote()`
+  **itself** — not `PromoteManually` or `onMaxFail`, so every caller (automatic, manual, planned,
+  lease) is covered — takes `promiseMu` right after its once-guard CAS and, while a promise is valid,
+  aborts (resetting `promoted`) unless it was called with `breakPromise`. Either order is safe: a grant
+  that ran first is seen by the promote and stops it; a promote whose CAS ran first is seen by the
+  grant (`promoted == true`) and refused. Lock order: `promiseMu` is never taken under `HAState.mu`.
+- **Grant** (on a request in an answer to its poll): under `promiseMu`, with the preconditions above
+  and a valid MAC, scope and cap: write `ha_promise.json` (next to `ha_config.json`, atomic write with
+  fsync of file and directory: `{token_sha256, term, nonce, dur_ms}` — no timestamp), and **only after
+  the write succeeds** set the in-memory expiry `now_mono + D` and send the grant on the next poll. A
+  failed write refuses (no grant, `promise_refused: "write failed"`).
+- **While promised:** no promotion (`promote()` refuses) and no `ha_manual_failover_required` page
+  (`onMaxFail` logs the pending promise and its remaining time instead); the failure count still runs.
+  A manual promote returns 409 `promise_pending` with the remaining time, unless the request carries
+  `{"break_promise": true}`, which is audited (`cluster.ha-promote`, "PROMISE BROKEN") and promotes as
+  today. A planned promotion (`PromoteRequested`) cannot arrive: a revalidating leader sends no bundle.
+- **When a promise ends** (it expires without a sync), the failure count is reset to 0, so
+  `haStandbyMaxFail` **fresh** failed rounds are needed before the standby promotes. `startingSince`
+  (the grace clock) is not reset — a stuck leader cannot extend itself past the freshness window that
+  way. Without this reset a failure count that ran up under the promise would promote on the first
+  failed round after the expiry, beside a leader that committed inside its bound.
+- **Renewal:** a request with the same nonce, or a fresh one, while promised renews: it is persisted
+  again and the expiry extended to `now_mono + D`, in the same episode.
+- **Episode and cap** — a stuck leader must not keep a standby from failing over for ever. The episode
+  starts at the first grant of an unbroken starting run and ends when a sync applies (the leader
+  resumed) or the standby promotes. *Promised time* is the monotonic time from the episode's first
+  grant to the current expiry. A standby **with automatic failover** refuses a grant that would make it
+  exceed `haStartingGrace` (5 min); the promise then expires within D, the failure count restarts (as
+  above), and its ordinary grace/failure logic decides — it promotes **if it is still eligible** (its
+  last sync inside `haPromoteFreshnessWindow`, 10 min; otherwise it pages for an operator, as today). A
+  standby **without** automatic failover has no cap: it never promotes by itself, and a manual promote
+  has the break-promise override.
+- **Restart of the standby, and its boot ordering.** `startAsStandby` loads `ha_promise.json` under
+  `promiseMu` **before** it sets the promote context and before the standby loop or the promote API can
+  act. A file of its own scope (token fingerprint) means "promised": the expiry is `now_mono + D` (the
+  full D from the load — no wall clock is consulted, so a restart can only lengthen the restraint, the
+  safe direction), and a fresh episode starts (an availability, not a safety, residual). An unreadable
+  or corrupt file is treated the same way (fail closed, bounded by D). A readable file of another token
+  is not this cluster's and is removed.
+- **End:** on expiry the file is removed; on a successful sync or on promotion it is removed at once.
 
 #### The leader's side
 
@@ -458,10 +485,20 @@ States: `none` → `promised(nonce, expiry_mono, episode)` → `none` (expiry, o
   request. One request is outstanding at a time: `(nonce, S)`. A fresh request (new nonce, new S) is
   issued when `now_mono ≥ S + D − M` (the old one can no longer be used). S is read from the monotonic
   clock in the handler before it returns the answer.
-- A poll carrying a valid grant for the outstanding nonce starts the resume (background, coalesced, as
-  today) with the decision deadline `S + D − M`. No probe is needed for a promise-based decision: a
-  node that grants has not promoted. (A grant from the recorded standby supersedes the probe; the
-  probe still runs for every other path.)
+- A poll from the recorded standby carrying a valid grant for the outstanding nonce records it and
+  starts the resume (background, coalesced, as today) with the decision deadline `S + D − M`.
+- **The grant is read before any probe and skips it**: a node that grants has not promoted. An attempt
+  that is already probing when a grant arrives has its probe **cancelled** (the probe's context is
+  registered while it runs), re-reads the grant and proceeds on it, so the retry loop never holds
+  `resumeAttemptMu` across a probe while a grant waits. A peer found *leading* still wins (a join is a
+  step down).
+- **Steps between grant and exposure, and their latency** against `D − M = 45 s`: verifying the grant
+  in the poll handler (microseconds); the coalesced resume taking `resumeAttemptMu` (immediate, or the
+  time for a running probe to observe its cancellation — milliseconds); loading `ha_config.json`
+  (milliseconds); `legacyDecide` reading the grant (no probe); `persistResumeBeforeExposure`, one
+  fsync'd write (milliseconds to ~100 ms on a healthy disk); the exposure under `HAState.mu`
+  (microseconds). A healthy leader commits in well under a second; only a stalled disk approaches the
+  bound, and then the commit is refused.
 - The commit helper refuses any commit after the deadline; the node then stays revalidating and the
   next poll carries a fresh request. There is no leader-side persistence: a restarted leader issues a
   new request with its own S; whatever promise the standby still holds only restrains it longer.
@@ -499,7 +536,7 @@ States: `none` → `promised(nonce, expiry_mono, episode)` → `none` (expiry, o
 | The standby crashes after persisting, before sending | On boot it honours the file for D from boot; the leader never received the grant, re-requests. |
 | The leader crashes after receiving a grant (before or after commit) | The next incarnation issues its own request with its own S; the old promise only restrains the standby longer. If the first incarnation had exposed and served a bundle, the episode ended. **C7-1 cannot happen**: no state of the first incarnation is reused. |
 | Two persisted leaders restart together | Neither is a standby; neither polls; no promise; both stay revalidating (TestScenario_SimultaneousRestart) — operator. |
-| The operator promotes the standby during a promise | 409 `promise_pending` with the remaining time; with `break_promise` it promotes, audited, and the operator owns the risk (the leader may commit within its window). The 409 tells them how long to wait instead. |
+| The operator promotes the standby during a promise | 409 `promise_pending` with the remaining time; with `break_promise` it promotes, audited, and the operator owns the risk (the leader may commit within its window). The 409 tells them how long to wait instead. A manual promote racing a grant is serialised by `promiseMu` inside `promote()`: never both. |
 | The promise expires before the leader committed | The helper refuses the commit; the node stays revalidating; a fresh request follows (within the cap). |
 | The standby is itself revalidating | Then it is a persisted *leader*, not a standby: it does not poll and cannot grant. Two revalidating leaders resolve as in the row above. |
 | A standby that already promoted | It does not poll (a leader does not) and would refuse; the leader's probe finds it leading and joins (rule 3). |
@@ -530,11 +567,15 @@ States: `none` → `promised(nonce, expiry_mono, episode)` → `none` (expiry, o
 and the poll-as-evidence fields (`standbyPollAt`, `pollBase`, `pollNoFailover`, `firstProvingAt`,
 `windowOpener`); `ha_revalidation_window.go` with `ha_revalidation_start.json`, `clearRevalidationStart`
 and the `haProcessStart` seam; `recordWindowedPoll`; the `auto_failover` poll field and its exemption;
-the older-build process-start rule; `CULVERT_LEADER_PROVING`, `haAnsweredProving` and the standby's
-`provingSeen` grace restart (the promise replaces the grace interplay: a valid promise blocks
-promotion outright, and an expired one leaves the ordinary bounded grace); `proving.failed` (a failed
-attempt simply leaves the next poll a request); the tests of all of these (rounds 5 and 6 window tests,
-R6 reproducers) — replaced by the plan below.
+the older-build process-start rule; `CULVERT_LEADER_PROVING` with `cpProvingPollStatus` and
+`isCPLeaderProvingStatus`, `haAnsweredProving` (in `haLeaderAnswerOf` and `countSyncFailure`) and the
+standby's `provingSeen` grace restart (the promise replaces the grace interplay: a valid promise blocks
+promotion outright, and an expired one restarts the failure count under the ordinary bounded grace);
+`proving.failed`; the tests of all of these (rounds 5 and 6 window tests, R6 reproducers) — replaced by
+the plan below; the window text in rule 2, the Compatibility section, the operator guide, the
+CHANGELOG and the CLU-004 amendment reason. **Kept:** the `req.Term > cfg.Term` filter in the poll
+path — a poll stating a later term than this leader's comes from a standby of a later leader; it gets no
+request.
 
 **Kept**: rule 1 and the durable `standby_synced` record with `standbySyncedMu`; rule 3 (join) and the
 probe with its own scaled deadline and the token rule; rule 4 (assertion, T+2, `former_standby_addr`,
@@ -561,6 +602,15 @@ stay (the standby's term is the grant's scope).
   it is gone for good, assert (the probe refuses if it answers); redeploy this node with `--ha-join` if
   the peer leads elsewhere; take HA off only once the peer no longer serves the fleet; use the lease
   where this is not acceptable.
+- **A leader stuck while it holds promises.** A standby without automatic failover pages nothing while
+  promised; the leader's `ha_resume_unfenced` page and HA status show it. The safe exit is to **stop
+  the stuck leader and wait D** — the standby is then free, and promotes (automatic failover) or can be
+  promoted by hand. `break_promise` against a leader that is alive but stuck is exactly the split brain
+  this design prevents; use it only when the leader is known to be down.
+- **`break_promise` is API-only** (`POST /api/cluster/ha/promote` with `{"break_promise": true}`): a
+  GUI-parity exception recorded in the same way as the other break-glass HA actions. The legacy panel's
+  promote shows the 409 with the remaining time and the API instruction; a one-click override in the GUI
+  would make the split-brain path the easy one.
 
 #### Test plan
 
@@ -630,3 +680,10 @@ older standby is recognised by its poll; an older standby that receives `CULVERT
 as a failed round, as it did the unmarked refusal before. An older leader answers the revalidation probe
 with its full bundle, which the probe's scaled deadline allows for; a newer leader answers it with
 `{"leader_term": N, "revalidation_probe": true}`.
+
+**Standby promise (rule 2, once implemented): upgrade the standby first.** A new legacy leader resumes
+on rule 2 only on a promise, which an older standby never grants (it reads the request as a plain
+"starting" answer); the leader then joins the standby once it promotes (automatic failover) or waits
+for an operator. An older leader with a new standby behaves exactly as before (it sends no request and
+ignores the new poll fields). The `promise`, `promise_refused` poll fields and the request marker are
+additive.
