@@ -107,7 +107,7 @@ func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 		r.Problems = append(r.Problems, err.Error())
 	}
 	r.Problems = append(r.Problems, Check(CheckInput{Head: head, Base: base, Decls: inv.Decls, Tree: os.DirFS(in.Repo),
-		Approved: set(in.Approved), Today: in.Today, Frontend: fe})...)
+		Approved: set(in.Approved), Today: in.Today, Frontend: fe, Bindings: in.Bindings})...)
 	if fe != nil {
 		gui := in.GUIComponent
 		if gui == "" {
@@ -118,7 +118,7 @@ func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 	r.bindings(in, head, base)
 	r.openAPI(in, head)
 	if base != nil && in.Governance != nil {
-		r.Problems = append(r.Problems, checkGovernance(os.DirFS(in.Repo), in.Governance, base, head, set(in.Approved))...)
+		r.Problems = append(r.Problems, checkGovernance(in.Repo, in.Governance, base, head, set(in.Approved))...)
 	}
 	r.Problems = uniqSorted(r.Problems)
 	sort.Strings(r.Notes)
@@ -183,7 +183,7 @@ func (r *Report) bindings(in RunInput, head, base *Manifest) {
 	}
 	r.Problems = append(r.Problems, CheckBindings(head, in.Bindings.Name, in.Bindings.Head)...)
 	if base != nil && in.Bindings.Base != nil {
-		r.Problems = append(r.Problems, CompareBindingVectors(in.Bindings.Base, in.Bindings.Head, newRecords(base, head, set(in.Approved)).excused)...)
+		r.Problems = append(r.Problems, CompareBindingVectors(in.Bindings.Base, in.Bindings.Head, newRecords(base, head, set(in.Approved), in.Bindings).excused)...)
 	}
 }
 

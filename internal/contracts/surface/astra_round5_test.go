@@ -6,7 +6,6 @@ package surface
 // cmd/contractcheck, plus the governance unit tests below.
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,9 +16,9 @@ import (
 func TestASTRA5_GovernanceDigestBindsTheChange(t *testing.T) {
 	baseM := fixtureManifest(t)
 	head := edit(t, string(baseM), "\"security\", \"platform\"]", "\"security\", \"platform\", \"me\"]")
-	signers := []byte("owner@culvert namespaces=\"culvert-mgmt-approval\" ssh-ed25519 AAAA\n")
+	view := &mapBase{commit: "c0ffee", files: map[string]string{SignersPath: "owner@culvert namespaces=\"culvert-mgmt-approval\" ssh-ed25519 AAAA\n"}}
 	in := RunInput{Repo: fixtureDir, Head: []byte(head), Base: baseM, Today: testToday,
-		Governance: &GovernanceInput{BaseSigners: signers}}
+		Governance: &GovernanceInput{Base: view, Options: testOptions()}}
 	inv := fixtureInventory(t, fixtureDir, []byte(head), "")
 	r := Evaluate(in, inv)
 	if !hasProblem(r.Problems, "governance change to the manifest's owners/tools/products needs an owner approval") {
@@ -33,20 +32,18 @@ func TestASTRA5_GovernanceDigestBindsTheChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in.Approved = []string{GovernanceDigest(nil, bm, hm)}
+	in.Approved = []string{GovernanceDigest("c0ffee", nil, bm, hm)}
 	if r := Evaluate(in, inv); hasProblem(r.Problems, "governance change") {
 		t.Fatalf("approved owner-list change still reported: %v", r.Problems)
 	}
-	// A changed governance file binds its content; a deleted one binds "deleted".
+	// A changed governed file binds its content; a deleted one binds "deleted".
 	tree := copyTree(t, fixtureDir)
-	writeFile(t, filepath.Join(tree, "internal", "contracts", "x.go"), "package contracts\n")
-	present := governancePaths(os.DirFS(tree), []string{"internal/contracts/x.go", "README.md"})
-	gone := governancePaths(os.DirFS(tree), []string{"internal/contracts/gone.go"})
-	if len(present) != 1 || !strings.HasPrefix(present[0].Content, "sha256:") || gone[0].Content != "deleted" {
-		t.Fatalf("governance paths: %v %v", present, gone)
-	}
-	if GovernanceDigest(present, bm, bm) == GovernanceDigest(gone, bm, bm) {
-		t.Fatal("digest does not bind the changed paths")
+	writeFile(t, filepath.Join(tree, "contracts", "standing-policies", "sp.yaml"), "id: SP-1\n")
+	gs, _ := deriveSurface(tree, &GovernanceInput{Base: view})
+	g := &GovernanceInput{Base: view, Changed: []string{"contracts/standing-policies/sp.yaml", "contracts/standing-policies/gone.yaml", "README.md"}}
+	entries, refused := governanceEntries(tree, g, gs)
+	if len(refused) != 0 || len(entries) != 2 || entries[0].After != "deleted" || !strings.HasPrefix(entries[1].After, "100644 sha256:") {
+		t.Fatalf("governance entries: %v %v", entries, refused)
 	}
 	// The change that introduces the manifest has no base to compare.
 	in.Base, in.Approved = nil, nil
@@ -76,7 +73,12 @@ func TestASTRA5_UnsignedRecordExcusesNothing(t *testing.T) {
 	// Positive control: the owner signs the record's digest, which binds the
 	// record to the exact weakened capability it accepts.
 	c.approve = func(h *Manifest) []string {
-		return []string{RecordDigest(h.Amended[0], h.capabilityByID()["maint.action.backup"])}
+		bm, err := ParseManifest(fixtureManifest(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := h.Amended[0]
+		return []string{RecordDigest(r, RecordTransition{BaseCapability: bm.capabilityByID()[r.ID], HeadCapability: h.capabilityByID()[r.ID]})}
 	}
 	if r := c.run(t); !r.Sound() {
 		t.Fatalf("an owner-approved record did not excuse its weakening: %v", r.Problems)
@@ -95,11 +97,7 @@ func TestASTRA5_UnsignedRecordDoesNotExcuseProbeVectorRemoval(t *testing.T) {
 	if !hasProblem(r.Problems, "Invalid probe values removed: 4") || !hasProblem(r.Problems, "Direct switched off") {
 		t.Fatalf("an unsigned amended record excused probe-vector removal: %v", r.Problems)
 	}
-	hm, err := ParseManifest(in.Head)
-	if err != nil {
-		t.Fatal(err)
-	}
-	in.Approved = []string{RecordDigest(hm.Amended[0], hm.capabilityByID()["maint.recovery.runtime_recovery"])}
+	in.Approved = recordApproval(t, in)
 	if r := Evaluate(in, fixtureInventory(t, fixtureDir, in.Head, "")); !r.Sound() {
 		t.Fatalf("an owner-approved record did not excuse probe-vector removal: %v", r.Problems)
 	}

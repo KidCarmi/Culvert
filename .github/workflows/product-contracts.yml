@@ -121,11 +121,15 @@ jobs:
       # An approval is an OpenSSH signature over a digest, by a key in the
       # BASE contracts/approvals/allowed_signers (empty until the owner adds
       # theirs). Only digests whose signatures verify are passed on. The signer
-      # list is itself governed (ASTRA round 5): the checker reports any change
-      # to it, to the gate's code or workflow, or to the manifest's owners,
-      # tools or products unless a BASE key signed that change's governance
-      # digest, and reports the change that installs the first key as a
-      # trust-on-first-use SIGNER BOOTSTRAP the owner must author and merge.
+      # list is itself governed (ASTRA rounds 5 and 6): the checker derives the
+      # governance boundary from THIS job's executable closure (this file, the
+      # local actions it uses, every repository path its steps name, the
+      # checker's build closure) and reports any change to it, or to the
+      # manifest's owners/tools/products, unless a BASE key signed that exact
+      # transition from this base. A symlinked governed path is refused, and
+      # the change installing the first key is a trust-on-first-use SIGNER
+      # BOOTSTRAP the owner must author and merge. Keep every path a step
+      # reads or runs literal, so the derivation (and its self-test) sees it.
       - name: Verify approval signatures against the base signers (surface contract)
         id: approvals
         continue-on-error: true

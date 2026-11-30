@@ -128,18 +128,23 @@ type records struct {
 	unsigned map[string][]string // capability id -> digests of its unapproved new records
 }
 
-func newRecords(base, head *Manifest, approved map[string]bool) records {
+func newRecords(base, head *Manifest, approved map[string]bool, bindings *BindingsInput) records {
 	inBase := map[Record]bool{}
 	for _, r := range append(append([]Record{}, base.Amended...), base.Retired...) {
 		inBase[r] = true
 	}
 	rs := records{excused: map[string]bool{}, unsigned: map[string][]string{}}
-	hc := head.capabilityByID()
+	bc, hc := base.capabilityByID(), head.capabilityByID()
+	var baseRows, headRows map[string]BindingRow
+	if bindings != nil {
+		baseRows, headRows = parseRows(bindings.Base), parseRows(bindings.Head)
+	}
 	for _, r := range append(append([]Record{}, head.Amended...), head.Retired...) {
 		if inBase[r] || strings.TrimSpace(r.Reason) == "" {
 			continue
 		}
-		d := RecordDigest(r, hc[r.ID])
+		d := RecordDigest(r, RecordTransition{BaseCapability: bc[r.ID], HeadCapability: hc[r.ID],
+			BaseBinding: rowPtr(baseRows, r.ID), HeadBinding: rowPtr(headRows, r.ID)})
 		if approved[d] {
 			rs.excused[r.ID] = true
 		} else {
@@ -156,4 +161,11 @@ func (rs records) note(id string) string {
 		return "no new amended/retired record"
 	}
 	return "its new amended/retired record is not approved: an owner signature is needed over digest " + strings.Join(rs.unsigned[id], ", ")
+}
+
+func rowPtr(rows map[string]BindingRow, id string) *BindingRow {
+	if r, ok := rows[id]; ok {
+		return &r
+	}
+	return nil
 }

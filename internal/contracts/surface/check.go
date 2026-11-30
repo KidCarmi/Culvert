@@ -24,6 +24,9 @@ type CheckInput struct {
 	Today string
 	// Frontend is the frontend extract; nil when not supplied.
 	Frontend *Frontend
+	// Bindings is the binding table at base and head; records are signed
+	// over the capability's binding rows too. Nil when not checked.
+	Bindings *BindingsInput
 }
 
 // checker accumulates problems for one Check run.
@@ -79,7 +82,7 @@ func Check(in CheckInput) []string {
 	c.exemptions()
 	c.unclaimed()
 	if in.Base != nil {
-		c.problems = append(c.problems, compareBase(in.Base, in.Head, c.tests, in.Approved)...)
+		c.problems = append(c.problems, compareBase(in.Base, in.Head, c.tests, in.Approved, in.Bindings)...)
 	}
 	return uniqSorted(c.problems)
 }

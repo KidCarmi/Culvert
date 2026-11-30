@@ -21,8 +21,34 @@ const (
 )
 
 type probeVectors struct {
+	path           string
 	valid, invalid []string // source text of each literal element
 	direct         bool
+}
+
+// BindingRow is one capability's row of the binding table, as the gate reads
+// it: the route path, the literal probe vectors and Direct.
+type BindingRow struct {
+	Path           string
+	Valid, Invalid []string
+	Direct         bool
+}
+
+// parseRows reads the binding rows of a binding-table source (nil when src is
+// nil or does not parse).
+func parseRows(src []byte) map[string]BindingRow {
+	if src == nil {
+		return nil
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), "bindings.go", src, 0)
+	if err != nil {
+		return nil
+	}
+	out := map[string]BindingRow{}
+	for id, v := range bindingVectors(src, f) {
+		out[id] = BindingRow{Path: v.path, Valid: v.valid, Invalid: v.invalid, Direct: v.direct}
+	}
+	return out
 }
 
 type bindingRow struct {
@@ -265,6 +291,10 @@ func rowVectors(row *ast.CompositeLit, text func(ast.Node) string) (string, prob
 		case "Direct":
 			b, ok := val.(*ast.Ident)
 			v.direct = ok && b.Name == "true"
+		case "Path":
+			if lit, ok := val.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				v.path, _ = strconv.Unquote(lit.Value)
+			}
 		}
 	}
 	return id, v

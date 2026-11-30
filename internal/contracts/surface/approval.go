@@ -139,13 +139,22 @@ func hasExemption(list []Exemption, e *Exemption) bool {
 	return false
 }
 
+// RecordTransition is everything the base comparison and the probe-vector
+// comparison read for one capability: its base and head manifest entries
+// (nil when absent) and its base and head binding rows (nil when absent).
+type RecordTransition struct {
+	BaseCapability, HeadCapability *Capability
+	BaseBinding, HeadBinding       *BindingRow
+}
+
 // RecordDigest is the content digest an amended/retired record's approval
-// signs: the record and the head capability it excuses (nil when retired),
-// so the signature covers exactly the weakened state it accepts.
-func RecordDigest(r Record, head *Capability) string {
+// signs: the record and the exact transition it excuses (ASTRA rounds 5 and
+// 6), so a signature excuses exactly the weakening it describes and nothing
+// further.
+func RecordDigest(r Record, t RecordTransition) string {
 	return digestOf(struct {
 		Kind       string
 		ID, Reason string
-		Capability *Capability
-	}{"record", r.ID, r.Reason, head})
+		Transition RecordTransition
+	}{"record", r.ID, r.Reason, t})
 }

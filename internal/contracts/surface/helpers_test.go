@@ -107,3 +107,56 @@ func copyTree(t *testing.T, src string) string {
 	}
 	return dst
 }
+
+// mapBase is a BaseView over in-memory files (all regular, mode 100644).
+type mapBase struct {
+	commit string
+	files  map[string]string
+}
+
+func (m *mapBase) Commit() string { return m.commit }
+
+func (m *mapBase) Entry(p string) (GitEntry, bool) {
+	s, ok := m.files[p]
+	if !ok {
+		return GitEntry{}, false
+	}
+	return GitEntry{Mode: "100644", Blob: "blob-" + sha256Hex([]byte(s))[:12]}, true
+}
+
+func (m *mapBase) ReadFile(p string) ([]byte, error) {
+	s, ok := m.files[p]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return []byte(s), nil
+}
+
+func (m *mapBase) IsDir(p string) bool {
+	for f := range m.files {
+		if strings.HasPrefix(f, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// recordApproval returns what the owner signs to approve the head's first
+// amended record in this exact input.
+func recordApproval(t *testing.T, in RunInput) []string {
+	t.Helper()
+	hm, err := ParseManifest(in.Head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bm, err := ParseManifest(in.Base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := hm.Amended[0]
+	tr := RecordTransition{BaseCapability: bm.capabilityByID()[r.ID], HeadCapability: hm.capabilityByID()[r.ID]}
+	if in.Bindings != nil {
+		tr.BaseBinding, tr.HeadBinding = rowPtr(parseRows(in.Bindings.Base), r.ID), rowPtr(parseRows(in.Bindings.Head), r.ID)
+	}
+	return []string{RecordDigest(r, tr)}
+}

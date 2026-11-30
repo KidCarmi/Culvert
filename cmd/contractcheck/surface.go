@@ -126,17 +126,18 @@ func surfaceInput(f *surfaceFlags) (*surface.RunInput, func(), error) {
 }
 
 // governanceInput lists the paths changed since base, with the same hardened
-// git diff the impact command uses, and reads the BASE signer list.
+// git diff the impact command uses, and a read-only view of the base revision
+// (no checkout: git objects only).
 func governanceInput(base string) (*surface.GovernanceInput, error) {
 	changed, err := changedFiles(base)
 	if err != nil {
 		return nil, err
 	}
-	signers, err := showAtRev(base, surface.SignersPath)
+	view, err := newGitBase(base)
 	if err != nil {
 		return nil, err
 	}
-	return &surface.GovernanceInput{Changed: changed, BaseSigners: signers}, nil
+	return &surface.GovernanceInput{Changed: changed, Base: view}, nil
 }
 
 func bindingsInput(f *surfaceFlags) (*surface.BindingsInput, error) {

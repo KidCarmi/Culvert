@@ -6,18 +6,26 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io/fs"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 )
 
-// The governance surface (ASTRA round 5, design §16.2): the files and manifest
-// fields that decide who may approve what and what the gate checks. Any
-// change to it needs an approval signed by a key in the BASE signer list,
-// over a digest of exactly what changed. Without this a pull request could add
-// its own key to the signer list unsigned, and every later approval it signed
-// would verify once merged.
+// The governance rule (ASTRA rounds 5 and 6, design §16.2 and §16.4).
+//
+// Principle: the governance boundary is the trusted job's executable closure,
+// derived mechanically (governance_surface.go), and an approval authorizes
+// exactly one transition from one base.
+//
+// Any change to the governance surface needs an approval signed by a key in
+// the BASE signer list over a digest that binds the base commit, every changed
+// governed path's base entry (git mode and blob id, or absent) and head entry
+// (git mode and SHA-256 of its content, or deleted), the base and head
+// projections of the partially governed files, and the base and head
+// owners/tools/products. A governed path must be a regular file: a symlink or
+// any other file type is refused outright, signed or not.
 //
 // Bootstrap: while the BASE signer list is empty nobody can sign, so the
 // change that installs the first key(s) is reported as a trust-on-first-use
@@ -28,14 +36,20 @@ import (
 // SignersPath is the allowed-signers file, read from the BASE revision.
 const SignersPath = "contracts/approvals/allowed_signers"
 
-// governanceGlobs are the governance paths; "dir/**" is everything under dir.
-// The verify-approvals script lives under internal/contracts.
-var governanceGlobs = []string{
-	SignersPath,
-	"contracts/standing-policies/**",
-	"internal/contracts/**",
-	"cmd/contractcheck/**",
-	".github/workflows/product-contracts.yml",
+// GitEntry is a tree entry at the base revision.
+type GitEntry struct {
+	Mode string // git file mode: 100644, 100755, 120000, ...
+	Blob string // git object id
+}
+
+// BaseView reads the base revision without a checkout (git objects in the
+// command, a map in tests).
+type BaseView interface {
+	Commit() string
+	Entry(path string) (GitEntry, bool)
+	ReadFile(path string) ([]byte, error)
+	// IsDir reports whether path is a directory at the base.
+	IsDir(path string) bool
 }
 
 // GovernanceInput is what the governance rule needs beyond the manifests.
@@ -43,51 +57,21 @@ type GovernanceInput struct {
 	// Changed lists every path that differs between the base and the working
 	// tree (`git diff --name-only --no-renames -z <base>`).
 	Changed []string
-	// BaseSigners is the base revision's allowed-signers file; nil when the
-	// base has none.
-	BaseSigners []byte
+	Base    BaseView
+	// Workflow is the trusted workflow (default DefaultWorkflow) and Checker
+	// the checker's main package (default DefaultCheckerPackage).
+	Workflow string
+	Checker  string
+	// Options carries the environment for computing the checker's closure.
+	Options Options
 }
 
-// GovernancePath is one changed governance path and the SHA-256 of its head
-// content, or "deleted".
-type GovernancePath struct {
-	Path    string `json:"path"`
-	Content string `json:"content"`
-}
-
-func isGovernancePath(p string) bool {
-	for _, g := range governanceGlobs {
-		if dir, ok := strings.CutSuffix(g, "/**"); ok {
-			if strings.HasPrefix(p, dir+"/") {
-				return true
-			}
-		} else if p == g {
-			return true
-		}
-	}
-	return false
-}
-
-// governancePaths returns the changed governance paths with their head
-// content hashes, sorted by path.
-func governancePaths(tree fs.FS, changed []string) []GovernancePath {
-	var out []GovernancePath
-	seen := map[string]bool{}
-	for _, p := range changed {
-		p = path.Clean(p)
-		if seen[p] || !isGovernancePath(p) {
-			continue
-		}
-		seen[p] = true
-		content := "deleted"
-		if b, err := fs.ReadFile(tree, p); err == nil {
-			h := sha256.Sum256(b)
-			content = "sha256:" + hex.EncodeToString(h[:])
-		}
-		out = append(out, GovernancePath{Path: p, Content: content})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
-	return out
+// GovernanceEntry is one changed governed path (or projection) and its state
+// before and after the change.
+type GovernanceEntry struct {
+	Path   string `json:"path"`
+	Before string `json:"before"`
+	After  string `json:"after"`
 }
 
 type governedFields struct {
@@ -106,15 +90,20 @@ func sameJSON(a, b any) bool {
 	return errA == nil && errB == nil && bytes.Equal(ja, jb)
 }
 
-// GovernanceDigest is the content digest a governance approval signs: every
-// changed governance path with its head content (or "deleted"), and the base
-// and head values of the manifest's owners, tools and products.
-func GovernanceDigest(paths []GovernancePath, base, head *Manifest) string {
+// GovernanceDigest is the content digest a governance approval signs. It binds
+// one transition (entries, manifest fields before and after) from one base.
+func GovernanceDigest(baseCommit string, entries []GovernanceEntry, base, head *Manifest) string {
 	return digestOf(struct {
 		Kind          string
-		Paths         []GovernancePath
+		BaseCommit    string
+		Entries       []GovernanceEntry
 		Before, After governedFields
-	}{"governance", paths, fieldsOf(base), fieldsOf(head)})
+	}{"governance", baseCommit, entries, fieldsOf(base), fieldsOf(head)})
+}
+
+func sha256Hex(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
 }
 
 // signerKeys counts key lines (not blank, not a # comment) in an
@@ -129,41 +118,128 @@ func signerKeys(b []byte) int {
 	return n
 }
 
-// checkGovernance applies the governance rule. It is only called with a base
-// manifest: the change that introduces the manifest has nothing to compare.
-func checkGovernance(tree fs.FS, g *GovernanceInput, base, head *Manifest, approved map[string]bool) []string {
-	paths := governancePaths(tree, g.Changed)
-	fieldsChanged := !sameJSON(fieldsOf(base), fieldsOf(head))
-	if len(paths) == 0 && !fieldsChanged {
-		return nil
-	}
-	digest := GovernanceDigest(paths, base, head)
-	what := describeGovernance(paths, fieldsChanged)
-	if signerKeys(g.BaseSigners) == 0 {
-		headSigners, err := fs.ReadFile(tree, SignersPath)
-		if err == nil && signerKeys(headSigners) > 0 {
-			return []string{fmt.Sprintf("SIGNER BOOTSTRAP (trust on first use): this change installs the first approval signer(s) in %s "+
-				"and changes %s; the base has no signer, so nobody can approve it. Only the owner may author and merge it; "+
-				"every later governance change needs a signature by a base key (digest %s)", SignersPath, what, digest)}
+// headEntry describes a path in the working tree as git would: its mode and
+// the SHA-256 of its content. A symlink anywhere on the path, or any file type
+// other than a regular file, is refused (ASTRA round 6).
+func headEntry(repo, p string) (state, refused string) {
+	parts := strings.Split(p, "/")
+	for i := range parts {
+		sub := strings.Join(parts[:i+1], "/")
+		fi, err := os.Lstat(filepath.Join(repo, filepath.FromSlash(sub)))
+		if err != nil {
+			return "deleted", ""
 		}
-		return []string{fmt.Sprintf("governance change to %s needs an owner approval bound to digest %s, "+
-			"but the base has no approval signer yet: the owner must install their key first", what, digest)}
+		switch {
+		case fi.Mode()&os.ModeSymlink != 0:
+			return "symlink", sub + " is a symlink"
+		case i < len(parts)-1 && !fi.IsDir():
+			return "deleted", ""
+		case i == len(parts)-1 && !fi.Mode().IsRegular():
+			return "irregular", sub + " is not a regular file"
+		}
 	}
-	if approved[digest] {
-		return nil
+	b, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(p))) // #nosec G304 -- a repository-relative path from git diff
+	if err != nil {
+		return "unreadable", p + " cannot be read"
 	}
-	return []string{fmt.Sprintf("governance change to %s needs an owner approval bound to digest %s, signed by a key in the BASE %s",
-		what, digest, SignersPath)}
+	mode := "100644"
+	if fi, err := os.Lstat(filepath.Join(repo, filepath.FromSlash(p))); err == nil && fi.Mode().Perm()&0o111 != 0 {
+		mode = "100755"
+	}
+	return mode + " sha256:" + sha256Hex(b), ""
 }
 
-func describeGovernance(paths []GovernancePath, fieldsChanged bool) string {
+func baseEntry(v BaseView, p string) (state, refused string) {
+	e, ok := v.Entry(p)
+	if !ok {
+		return "absent", ""
+	}
+	if e.Mode != "100644" && e.Mode != "100755" {
+		return e.Mode + " git:" + e.Blob, p + " is not a regular file at the base (mode " + e.Mode + ")"
+	}
+	return e.Mode + " git:" + e.Blob, ""
+}
+
+// governanceEntries returns the changed governed paths with their before and
+// after states, sorted, and the reasons any of them is refused.
+func governanceEntries(repo string, g *GovernanceInput, gs *govSurface) (entries []GovernanceEntry, refused []string) {
+	seen := map[string]bool{}
+	for _, p := range g.Changed {
+		p = path.Clean(filepath.ToSlash(p))
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		if sel, ok := gs.selector(p); ok {
+			if e, changed := selectorEntry(repo, g.Base, p, sel); changed {
+				entries = append(entries, e)
+			}
+			continue
+		}
+		if !gs.covers(p) {
+			continue
+		}
+		before, whyB := baseEntry(g.Base, p)
+		after, whyH := headEntry(repo, p)
+		for _, why := range []string{whyB, whyH} {
+			if why != "" {
+				refused = append(refused, why)
+			}
+		}
+		entries = append(entries, GovernanceEntry{Path: p, Before: before, After: after})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
+	return entries, uniqSorted(refused)
+}
+
+func selectorEntry(repo string, base BaseView, p string, sel projection) (GovernanceEntry, bool) {
+	baseBytes, _ := base.ReadFile(p)
+	headBytes, _ := os.ReadFile(filepath.Join(repo, filepath.FromSlash(p))) // #nosec G304 -- a fixed governed path
+	before, after := sel.project(baseBytes), sel.project(headBytes)
+	return GovernanceEntry{Path: p + "#" + sel.name, Before: "sha256:" + sha256Hex(before), After: "sha256:" + sha256Hex(after)},
+		!bytes.Equal(before, after)
+}
+
+// checkGovernance applies the governance rule. It is only called with a base
+// manifest: the change that introduces the manifest has nothing to compare.
+func checkGovernance(repo string, g *GovernanceInput, base, head *Manifest, approved map[string]bool) []string {
+	gs, problems := deriveSurface(repo, g)
+	entries, refused := governanceEntries(repo, g, gs)
+	for _, why := range refused {
+		problems = append(problems, "governance path refused: "+why+": governed paths must be regular files, signed or not")
+	}
+	fieldsChanged := !sameJSON(fieldsOf(base), fieldsOf(head))
+	if len(entries) == 0 && !fieldsChanged {
+		return problems
+	}
+	digest := GovernanceDigest(g.Base.Commit(), entries, base, head)
+	what := describeGovernance(entries, fieldsChanged)
+	baseSigners, _ := g.Base.ReadFile(SignersPath)
+	if signerKeys(baseSigners) == 0 {
+		headSigners, err := os.ReadFile(filepath.Join(repo, SignersPath)) // #nosec G304 -- a fixed path
+		if err == nil && signerKeys(headSigners) > 0 {
+			return append(problems, fmt.Sprintf("SIGNER BOOTSTRAP (trust on first use): this change installs the first approval signer(s) in %s "+
+				"and changes %s; the base has no signer, so nobody can approve it. Only the owner may author and merge it; "+
+				"every later governance change needs a signature by a base key (digest %s)", SignersPath, what, digest))
+		}
+		return append(problems, fmt.Sprintf("governance change to %s needs an owner approval bound to digest %s, "+
+			"but the base has no approval signer yet: the owner must install their key first", what, digest))
+	}
+	if approved[digest] {
+		return problems
+	}
+	return append(problems, fmt.Sprintf("governance change to %s needs an owner approval bound to digest %s (this transition from base %s), signed by a key in the BASE %s",
+		what, digest, g.Base.Commit(), SignersPath))
+}
+
+func describeGovernance(entries []GovernanceEntry, fieldsChanged bool) string {
 	var parts []string
-	for i, p := range paths {
+	for i, e := range entries {
 		if i == 10 {
-			parts = append(parts, fmt.Sprintf("and %d more path(s)", len(paths)-10))
+			parts = append(parts, fmt.Sprintf("and %d more path(s)", len(entries)-10))
 			break
 		}
-		parts = append(parts, p.Path)
+		parts = append(parts, e.Path)
 	}
 	if fieldsChanged {
 		parts = append(parts, "the manifest's owners/tools/products")

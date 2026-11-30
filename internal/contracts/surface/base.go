@@ -10,9 +10,9 @@ import (
 // digest the owner signed (ASTRA round 5: an unsigned record excuses nothing);
 // the unclassified baseline may not gain entries or claims; debt may only
 // shrink.
-func compareBase(base, head *Manifest, tests *testChecker, approved map[string]bool) []string {
+func compareBase(base, head *Manifest, tests *testChecker, approved map[string]bool, bindings *BindingsInput) []string {
 	var p []string
-	rs := newRecords(base, head, approved)
+	rs := newRecords(base, head, approved, bindings)
 	hc := head.capabilityByID()
 	for i := range base.Capabilities {
 		b := &base.Capabilities[i]

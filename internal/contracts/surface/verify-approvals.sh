@@ -19,7 +19,11 @@ signers=$1
 dir=$2
 ns=culvert-mgmt-approval
 
-[ -f "$signers" ] || exit 0
+# The signer list must be a regular file, never a symlink: a symlink could
+# point the base's trust root at an ungoverned file (ASTRA round 6).
+if [ ! -f "$signers" ] || [ -L "$signers" ]; then
+	exit 0
+fi
 [ -d "$dir" ] || exit 0
 
 for sig in "$dir"/*.sig; do
