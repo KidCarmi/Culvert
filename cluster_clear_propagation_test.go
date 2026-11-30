@@ -77,6 +77,7 @@ func ccpFields() []ccpField {
 		ccpSSLBypass(),
 		ccpRewrite(),
 		ccpFileBlock(),
+		ccpNodeGroups(),
 	}
 }
 
@@ -265,5 +266,21 @@ func ccpFileBlock() ccpField {
 		},
 		stale: func(*testing.T) { fileBlocker.Add(ext) },
 		count: func() int { return fileBlocker.Count() },
+	}
+}
+
+func ccpNodeGroups() ccpField {
+	var saved []NodeGroup
+	return ccpField{wire: "node_groups", door: "DELETE /api/node-groups?name=", slice: true,
+		seed: func(t *testing.T) {
+			_, err := globalNodeGroups.Add(NodeGroup{Name: "ccp-group", LabelSelector: map[string]string{"site": "a"}})
+			ccpMust(t, err)
+			saved = globalNodeGroups.List()
+		},
+		clear: func(*testing.T) *httptest.ResponseRecorder {
+			return ppDo(apiNodeGroups, "DELETE", "/api/node-groups?name=ccp-group", nil)
+		},
+		stale: func(*testing.T) { globalNodeGroups.ReplaceAll(saved) },
+		count: func() int { return len(globalNodeGroups.List()) },
 	}
 }
