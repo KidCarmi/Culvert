@@ -89,10 +89,11 @@ type configSurfaceRow struct {
 	// EMPTY state must actually propagate CP→DP (clearing the last entry wipes
 	// the DP's copy). That requires the JSON tag to OMIT `omitempty` — else Go
 	// drops a non-nil empty slice on the wire and the DP reads it as nil→skip,
-	// keeping stale state. Today only rate_limit_exempt. Every OTHER
-	// semNilSkipEmptyWipe field keeps `omitempty`, so its []-wipe is
-	// intentionally wire-dead (an operator clearing the list must push a
-	// non-empty replacement); SnapshotWireWipe pins both postures.
+	// keeping stale state. The capture must also send the empty state as a
+	// non-nil slice (nonNilSlice), or it serializes as null (absent). A
+	// semNilSkipEmptyWipe field that keeps `omitempty` has a wire-dead
+	// []-wipe: clearing it never reaches data planes (CLU-010 forbids a door
+	// onto one). SnapshotWireWipe pins tag and flag together.
 	WireWipeCapable bool
 	Note            string // constraint the flags can't express (ordering, validation, known gaps)
 	// RollbackExclusion is the operator-facing reason a kindConfig row is
@@ -187,7 +188,8 @@ var configSurfaces = []configSurfaceRow{
 			{Struct: "ConfigSnapshot", Field: "RewriteRules", Apply: semNilSkipEmptyWipe}}},
 	{ID: "ssl_bypass", Kind: kindConfig, Owner: "sslBypass",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "ssl_bypass",
-		ClusterSynced: true, SnapshotCap: maxSnapSSLBypassPatterns,
+		ClusterSynced: true, SnapshotCap: maxSnapSSLBypassPatterns, WireWipeCapable: true,
+		Note: "ConfigSnapshot NO omitempty (W-RC2b): deleting the last pattern wipes DP patterns, including a DP's own ssl_bypass_patterns YAML seed (more inspection, not less)",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "SSLBypass", Apply: semAlwaysReplace},
 			{Struct: "ConfigSnapshot", Field: "SSLBypassPatterns", Apply: semNilSkipEmptyWipe}}},

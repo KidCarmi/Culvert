@@ -48,10 +48,17 @@ type ConfigSnapshot struct {
 	CAFingerprint         string   `json:"ca_fingerprint,omitempty"` // cluster CA SHA-256 fingerprint; DP triggers renewal when this changes
 
 	// Full policy sync — all policy state pushed from CP to DP.
+	//
+	// A slice in this struct WITHOUT omitempty is WireWipeCapable (W-RC2b,
+	// CLU-010): the DP apply is nil-skip / non-nil-replace, so an absent field
+	// (an older CP) keeps the DP's copy and an explicit [] wipes it. With
+	// omitempty a cleared list never left the CP — deleting the last entry was
+	// published, but every DP kept enforcing its stale copy. The capture
+	// (CurrentConfigSnapshot, nonNilSlice) sends an empty store as [].
 	DefaultAction     string           `json:"default_action"`         // "allow" or "deny"
 	PolicyRules       ruleList         `json:"policy_rules,omitempty"` // ordered policy rules
 	PolicyVersion     int64            `json:"policy_version"`         // monotonic policy version
-	SSLBypassPatterns []string         `json:"ssl_bypass_patterns,omitempty"`
+	SSLBypassPatterns []string         `json:"ssl_bypass_patterns"`
 	URLCategories     []CategoryEntry  `json:"url_categories,omitempty"`
 	FileProfiles      []FileExtProfile `json:"file_profiles,omitempty"`
 	RewriteRules      []RewriteRule    `json:"rewrite_rules,omitempty"`
@@ -2143,6 +2150,17 @@ func setDPLastGoodConfigSnapshotSaveError(version int64, err error) {
 	dpLastGoodConfigSnapshotState.Store(st)
 }
 
+// nonNilSlice returns s, or an empty non-nil slice when s is nil, so a
+// WireWipeCapable ConfigSnapshot field serializes an empty store as [] (an
+// explicit wipe on data planes) rather than null (absent: data planes keep
+// their copy).
+func nonNilSlice[S ~[]E, E any](s S) S {
+	if s == nil {
+		return S{}
+	}
+	return s
+}
+
 // CurrentConfigSnapshot builds a ConfigSnapshot from the current live state.
 // Used by the Control Plane to serve the initial configuration.
 func CurrentConfigSnapshot() ConfigSnapshot {
@@ -2166,10 +2184,12 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	// concurrent mutation pair generation-P rules with a generation-P+1
 	// version in the published snapshot.
 	snap.DefaultAction = defaultPolicyAction()
+	// The WireWipeCapable slices are captured non-nil (nonNilSlice) so an
+	// empty store serializes as [] and reaches DPs as an explicit wipe.
 	ps := policyStore.SnapshotWithVersion()
 	snap.PolicyRules = ps.Rules
 	snap.PolicyVersion = ps.Version
-	snap.SSLBypassPatterns = sslBypass.List()
+	snap.SSLBypassPatterns = nonNilSlice(sslBypass.List())
 	cats := catStore.All()
 	snap.URLCategories = cats
 	profiles := globalProfileStore.List()

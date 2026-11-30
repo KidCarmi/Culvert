@@ -345,7 +345,7 @@ func cspDoors() []cspDoor {
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiSSLBypass, "POST", "/api/ssl-bypass", map[string]any{"pattern": "*.csp-ssl.example"})
 			}},
-		{name: "DELETE /api/ssl-bypass", view: cspViewSSL, live: cspLiveSSL, wireDeadClear: "ssl_bypass_patterns",
+		{name: "DELETE /api/ssl-bypass", view: cspViewSSL, live: cspLiveSSL,
 			seed: func(t *testing.T) {
 				cspSeed(t, func() {
 					if err := sslBypass.Add("*.csp-ssl-del.example"); err != nil {

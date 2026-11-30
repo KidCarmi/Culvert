@@ -815,6 +815,13 @@ func snapshotDirectCaptureOwners(t *testing.T) map[string]string {
 		if !ok {
 			return true
 		}
+		// nonNilSlice(<ident>.Method(...)) is the same direct capture: the
+		// wrapper only turns an empty nil result into [] for the wire.
+		if id, isIdent := call.Fun.(*ast.Ident); isIdent && id.Name == "nonNilSlice" && len(call.Args) == 1 {
+			if inner, isCall := call.Args[0].(*ast.CallExpr); isCall {
+				call = inner
+			}
+		}
 		sel, ok := call.Fun.(*ast.SelectorExpr)
 		if !ok {
 			return true
