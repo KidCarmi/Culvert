@@ -207,70 +207,22 @@ func TestCommit_EveryCommitPointGoesThroughTheHelper(t *testing.T) {
 		}
 		return fd
 	}
-	within := func(pos token.Pos, lits []*ast.FuncLit) bool {
-		for _, l := range lits {
-			if pos >= l.Pos() && pos < l.End() {
-				return true
-			}
-		}
-		return false
-	}
-	// Commit points: they call the helper; every effect sits inside its
-	// closure; a checked standby entry always carries a precheck.
 	for _, fn := range []string{
 		"joinPromotedPeer", "persistAssertedScope", "persistResumeBeforeExposure",
 		"commitResumeGrant", "resumeAsLeader", "resumeJoinForeignHolder",
 	} {
-		fd := get(fn)
-		lits := haHelperClosures(fd)
-		if len(lits) == 0 {
-			t.Errorf("commit point %s does not go through commitLeadershipDecision", fn)
-		}
-		ast.Inspect(fd, func(n ast.Node) bool {
-			c, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			name := haCallName(c)
-			if haEffects[name] && !within(c.Pos(), lits) {
-				t.Errorf("%s calls %s outside the commit helper's closure", fn, name)
-			}
-			if name == "startAsStandbyChecked" {
-				if id, ok := c.Args[len(c.Args)-1].(*ast.Ident); ok && id.Name == "nil" {
-					t.Errorf("%s enters standby with no precheck: a commit that bypasses the helper", fn)
-				}
-			}
-			return true
-		})
-	}
-	// Decision paths, the poll path and the API handlers commit nothing
-	// directly.
-	forbidden := map[string]bool{"startAsStandbyChecked": true}
-	for k := range haEffects {
-		forbidden[k] = true
+		haWallCommitPoint(t, fn, get(fn))
 	}
 	for _, fn := range []string{
 		"resumeLeadershipAttempt", "decideLeadershipResume", "legacyDecide", "legacyAssertionVerdict",
 		"assertLegacyLeadership", "assertionOutcome", "noteStandbyPollWhileRevalidating", "recordWindowedPoll",
 		"startProvingResume", "runProvingResume", "apiAssertLegacyLeadership", "refuseLegacyAssertion",
 	} {
-		ast.Inspect(get(fn), func(n ast.Node) bool {
-			if c, ok := n.(*ast.CallExpr); ok && forbidden[haCallName(c)] {
-				t.Errorf("%s calls %s directly: a commit that bypasses commitLeadershipDecision", fn, haCallName(c))
-			}
-			return true
-		})
+		haWallNoDirectCommit(t, fn, get(fn))
 	}
 	// The standby transition persists under its own generation.
 	for fn, want := range map[string]string{"startAsStandby": "persistStandbyConfig", "persistStandbyConfig": "saveConfigIfCurrent"} {
-		saw := map[string]bool{}
-		ast.Inspect(get(fn), func(n ast.Node) bool {
-			if c, ok := n.(*ast.CallExpr); ok {
-				saw[haCallName(c)] = true
-			}
-			return true
-		})
-		if !saw[want] || saw["saveHAConfig"] {
+		if saw := haWallCalls(get(fn)); !saw[want] || saw["saveHAConfig"] {
 			t.Errorf("%s must persist through %s (generation-guarded), never saveHAConfig", fn, want)
 		}
 	}
@@ -283,6 +235,68 @@ func TestCommit_EveryCommitPointGoesThroughTheHelper(t *testing.T) {
 			}
 			return true
 		})
+	}
+}
+
+// haWallCalls is the set of names fd calls.
+func haWallCalls(fd *ast.FuncDecl) map[string]bool {
+	saw := map[string]bool{}
+	ast.Inspect(fd, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok {
+			saw[haCallName(c)] = true
+		}
+		return true
+	})
+	return saw
+}
+
+// haWallCommitPoint: fd calls the helper, every effect sits inside its
+// closure, and a checked standby entry always carries a precheck.
+func haWallCommitPoint(t *testing.T, fn string, fd *ast.FuncDecl) {
+	t.Helper()
+	lits := haHelperClosures(fd)
+	if len(lits) == 0 {
+		t.Errorf("commit point %s does not go through commitLeadershipDecision", fn)
+	}
+	within := func(pos token.Pos) bool {
+		for _, l := range lits {
+			if pos >= l.Pos() && pos < l.End() {
+				return true
+			}
+		}
+		return false
+	}
+	ast.Inspect(fd, func(n ast.Node) bool {
+		c, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		name := haCallName(c)
+		if haEffects[name] && !within(c.Pos()) {
+			t.Errorf("%s calls %s outside the commit helper's closure", fn, name)
+		}
+		if name == "startAsStandbyChecked" && haLastArgIsNil(c) {
+			t.Errorf("%s enters standby with no precheck: a commit that bypasses the helper", fn)
+		}
+		return true
+	})
+}
+
+func haLastArgIsNil(c *ast.CallExpr) bool {
+	if len(c.Args) == 0 {
+		return false
+	}
+	id, ok := c.Args[len(c.Args)-1].(*ast.Ident)
+	return ok && id.Name == "nil"
+}
+
+// haWallNoDirectCommit: a decision, poll or API path commits nothing itself.
+func haWallNoDirectCommit(t *testing.T, fn string, fd *ast.FuncDecl) {
+	t.Helper()
+	for name := range haWallCalls(fd) {
+		if haEffects[name] || name == "startAsStandbyChecked" {
+			t.Errorf("%s calls %s directly: a commit that bypasses commitLeadershipDecision", fn, name)
+		}
 	}
 }
 
