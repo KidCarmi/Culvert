@@ -99,13 +99,7 @@ func resumeGateV2(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
 		return verdictResumeRetire, true
 	}
 	c := in.Ck
-	if c.Present && c.Step == journal.StepGateTarget && c.Result == journal.CheckpointPassed &&
-		normID(c.ImageID) == id && c.Epoch == in.Seen-1 {
-		// ADR-0063 D3: a gate this record's own run or resumption passed on
-		// this exact image, freshly identified, and only the retirement was
-		// left (the start died, or could not commit the provenance transfer or
-		// the audit). No gate is run again and no attempt is spent; the
-		// retirement still needs a fresh ready probe and the transfer.
+	if passedOnThisImage(in, id) {
 		return verdictResumePassedRetire, true
 	}
 	if !c.Present {
@@ -120,6 +114,19 @@ func resumeGateV2(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
 		return reconcileVerdictV2{}, false
 	}
 	return verdictResumeInterrupted, true
+}
+
+// passedOnThisImage (ADR-0063 D3): the record's gate:target checkpoint was
+// closed as passed (only ever after the gate AND the digest verify passed, by
+// the forward upgrade or a resumption) on this exact, freshly identified image,
+// by the process just before this start, and only the retirement was left (the
+// process died, or could not commit the provenance transfer or the audit). No
+// gate is run again and no attempt is spent; the retirement still needs a
+// fresh ready probe and the transfer.
+func passedOnThisImage(in *reconcileInputsV2, id string) bool {
+	c := in.Ck
+	return c.Present && c.Step == journal.StepGateTarget && c.Result == journal.CheckpointPassed &&
+		normID(c.ImageID) == id && c.Epoch == in.Seen-1
 }
 
 // resumableKind: an upgrade, or a standalone image rollback, which gates its

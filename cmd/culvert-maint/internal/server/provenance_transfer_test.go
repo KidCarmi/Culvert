@@ -205,3 +205,59 @@ func TestProvenance_RuntimeRecoveryFindsTheSameSource(t *testing.T) {
 
 // cfgMid is a third image id, for a provenance record of an unrelated install.
 func cfgMid() string { return "3333333333333333333333333333333333333333333333333333333333333333" }
+
+// passedTargetGate is the checkpoint the forward upgrade (or a resumption)
+// closes as passed only after the gate AND the digest verify passed.
+func passedTargetGate(attempts, epoch int) *journal.Checkpoint {
+	ck := openTargetGate(attempts, epoch)
+	at := time.Now().UTC()
+	ck.Result, ck.ResultAt = journal.CheckpointPassed, &at
+	return ck
+}
+
+// The forward upgrade closes gate:target as passed after its gate and digest
+// verify, and its next write is phase verified. Killed between the two, the
+// pass is as strong as verified: the next start (and only the next) finishes
+// the retirement on fresh identity and a fresh ready probe, without a gate it
+// could no longer run (attempts already at the cap), and transfers the
+// provenance. With resume_interrupted_gate = false (D6) it stays reported.
+func TestProvenance_ForwardPassBeforeVerifiedIsAdopted(t *testing.T) {
+	r := newReconRig(t, true)
+	r.enableResume()
+	seedUngatedTT(t, r, 1, passedTargetGate(resumeMaxGateRuns, 0))
+	got := r.run(t)
+	if got.Decision != "resume_gate" || got.Reason != "gate_passed_not_retired" || got.Outcome != OutcomeConverged {
+		t.Fatalf("result = %+v, want resume_gate/gate_passed_not_retired converged", got)
+	}
+	if c := r.world.calls(); len(c) != 0 {
+		t.Errorf("mutating calls = %v, want none", c)
+	}
+	wantProvenance(t, r.installed(t))
+	if n := auditEntries(t, r, ":resumed"); n[audit.OutcomeSucceeded] != 1 {
+		t.Errorf("succeeded :resumed entries = %d, want 1", n[audit.OutcomeSucceeded])
+	}
+
+	for _, tc := range []struct {
+		name string
+		seen int
+		off  bool
+	}{
+		{"override false", 1, true},
+		{"a start already passed since the pass", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReconRig(t, true)
+			r.enableResume()
+			if tc.off {
+				r.opts.Cfg.ResumeInterruptedGate = false
+			}
+			seedUngatedTT(t, r, tc.seen, passedTargetGate(1, 0))
+			if got := r.run(t); got.Outcome != OutcomeRecoveryRequired || got.Reason != "target_live_ungated" {
+				t.Fatalf("result = %+v, want recovery_required/target_live_ungated", got)
+			}
+			if r.recordOnDisk(t) == nil {
+				t.Fatal("record retired")
+			}
+		})
+	}
+}

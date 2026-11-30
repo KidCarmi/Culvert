@@ -75,12 +75,9 @@ func (s *Server) transferProvenance(c *reconcileCase) error {
 	if normID(c.in.RunningImageID) != normID(want.ImageID) {
 		return nil
 	}
-	st := s.opts.RuntimeHealth
-	if st == nil {
-		var err error
-		if st, err = runtimehealth.Open(s.opts.Cfg.StateDir); err != nil {
-			return fmt.Errorf("open the provenance store: %w", err)
-		}
+	st, err := s.provenanceStore()
+	if err != nil {
+		return err
 	}
 	if err := st.WriteInstalled(want); err != nil {
 		return fmt.Errorf("write installed.json: %w", err)
@@ -89,9 +86,29 @@ func (s *Server) transferProvenance(c *reconcileCase) error {
 	if err != nil {
 		return fmt.Errorf("read installed.json back: %w", err)
 	}
-	if got == nil || got.OpID != want.OpID || got.Kind != want.Kind || got.ImageID != want.ImageID || got.Ref != want.Ref ||
-		got.Digest != want.Digest || got.ReplacedImageID != want.ReplacedImageID || got.ReplacedRef != want.ReplacedRef {
+	if !sameProvenance(got, &want) {
 		return errProvenanceMismatch
 	}
 	return nil
+}
+
+// provenanceStore is the runtime health store, opened on the state directory
+// when the observer is off (the transfer does not depend on it).
+func (s *Server) provenanceStore() (*runtimehealth.Store, error) {
+	if s.opts.RuntimeHealth != nil {
+		return s.opts.RuntimeHealth, nil
+	}
+	st, err := runtimehealth.Open(s.opts.Cfg.StateDir)
+	if err != nil {
+		return nil, fmt.Errorf("open the provenance store: %w", err)
+	}
+	return st, nil
+}
+
+// sameProvenance: every field that carries authority is equal (InstalledAt
+// is not authority).
+func sameProvenance(got, want *runtimehealth.Installed) bool {
+	return got != nil && got.OpID == want.OpID && got.Kind == want.Kind && got.ImageID == want.ImageID &&
+		got.Ref == want.Ref && got.Digest == want.Digest &&
+		got.ReplacedImageID == want.ReplacedImageID && got.ReplacedRef == want.ReplacedRef
 }

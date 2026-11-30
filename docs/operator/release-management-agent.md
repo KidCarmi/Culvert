@@ -482,6 +482,16 @@ else is reported and changes nothing. A hand retag or a hand `compose up` is
 never acted on. See `packaging/culvert-maint/config.example.toml` and contract
 AGT-010.
 
+An upgrade that the startup reconcile finishes for you (it adopts the new image
+after the agent stopped mid-upgrade, with or without re-running the health
+check) keeps that install's provenance: before the agent removes the upgrade's
+record it writes the same provenance to `<state_dir>/health/installed.json` and
+reads it back. If it cannot, the record stays (`converged_not_retired`,
+reason `provenance_transfer_failed`) and the next start finishes it, so runtime
+recovery never loses track of what this agent installed. Nothing new becomes
+recoverable this way: a record that did not already let runtime recovery act
+writes nothing (contract AGT-009).
+
 `GET /v1/status` gains `runtime_recovery` (absent when off): the policy, the
 `threshold` and how many failed readings in a row have been seen
 (`not_ready_streak`), whether a recovery is `running`, and the `last` attempt:
