@@ -736,6 +736,69 @@ evidence (`TestResume_RefusedWhenTheImageLacksThePinnedDigest`).
 
 `adopt_restarted` also targets the two `restarted_*_override` rows.
 
+### Recorded results: 2026-11-29/30 (both modes, both stores, full suite)
+
+Source `5ee362b5d389c15c7cf1b158072e7858b6515c7a` (clean tree; production
+code identical to `origin/main` f14e0dbbb, which contains #2162 and #2163:
+`git diff origin/main -- ':!test/agt900-e2e' ':!cmd/culvert-maint/*_test.go'`
+is empty), Docker 29.10.0, Compose 5.7.1. The four cells ran side by side
+(`AGT900_POOL_INDEX` 0 to 3) with the negative control (index 4), each the
+whole suite: 96 rows (83 + 13 new).
+
+| Mode / store | rows | PASS | FAIL | ERROR | GAP | rs_ rows | cl_ rows | checks ok | time |
+|---|---|---|---|---|---|---|---|---|---|
+| root/containerd | 96 | 82 | 0 | 0 | 14 | 15 | 18 | 2269 | 5 h 09 m |
+| sudoers/containerd | 96 | 82 | 0 | 0 | 14 | 15 | 18 | 2537 | 5 h 14 m |
+| root/classic | 96 | 82 | 0 | 0 | 14 | 15 | 18 | 2269 | 5 h 02 m |
+| sudoers/classic | 96 | 82 | 0 | 0 | 14 | 15 | 18 | 2537 | 5 h 15 m |
+
+Every verdict and every observed decision is identical in all four cells.
+`run.sh` exited 3 (GAPs only) in every cell. Every GAP is OWNER-ungated.
+
+**The ten GAPs of the previous qualification:**
+
+| Row | Now | Observed (all cells) | Why |
+|---|---|---|---|
+| up_done_unrecorded | ELIMINATED | `resume_gate/target_gate_not_begun`, no Docker change, retired, one `:resumed`; E | restarting, no recorded id, no checkpoint, seen 1 |
+| restarted_at_health_gate | ELIMINATED | `resume_gate/target_gate_interrupted`, retired; E | open checkpoint, epoch = seen-1, attempts 1 |
+| restarted_at_verify | ELIMINATED | `resume_gate/target_gate_interrupted`, retired; E | the same |
+| standalone_rb_up_done | ELIMINATED | `resume_gate/target_gate_not_begun`, tag=run=prior, retired; E | a resumable kind |
+| operator_retag_unarmed | REMAINS | `recovery_required/tag_on_prior_rollback_unproven`, tag=prior run=good | tag on prior, not armed: decided before any resume (reconcile_decision_v2.go `decideByIdentityV2`) |
+| repeat_rollback_exhaust | REMAINS | `recovery_required/reconcile_exhausted`, tag=prior run=bad | armed rollback, attempt cap (reconcile_decision_v2.go `reconcileDecisionV2`); never a resume |
+| repeat_rr_stable | REMAINS | `recovery_required/target_live_ungated` | two starts killed in their reads counted `interrupted_seen`; with no checkpoint a resume needs seen == 1 (reconcile_resume.go `resumeGateV2`) |
+| rs_refused_after_another_start | REMAINS | `recovery_required/target_live_ungated` | the same condition (stale evidence, by design) |
+| rs_resumed_gate_killed_exhausts | REMAINS | `recovery_required/target_live_ungated`, checkpoint attempts 2 | gate-run cap `resumeMaxGateRuns` (by design) |
+| cl_srb_gate_resume_off | REMAINS | `recovery_required/target_live_ungated` | the operator's override false (`!in.ResumeEnabled`, by design) |
+
+The eight other GAPs are new rows that are refused by design: the four
+`_override` rows and `rs_override_false_mode_absent` (override false),
+`rs_ckpt_refused_after_override_start` and `rs_ckpt_refused_after_killed_start`
+(epoch moved), `rs_refused_target_id_mismatch` (recorded id of another image).
+
+New-row evidence, identical in all four cells: `rs_resumed_ready_degraded`
+`status reconcile.records[].warnings` and the op's
+`result.reconciled[].warnings` both `["readiness degraded: ca_expiry"]`, the
+agent log `WARNING op <reconcile op>: record <op> passed readiness with
+failing degraded rows: ["ca_expiry"]`, no `update_check`;
+`rs_resumed_ready_critical_rolls_back` `finish_rollback_retag/
+rollback_armed_tag_not_moved`, `[tag:prior,up]`, one failed `:resumed`;
+`rs_dockerd_down_retry_resumes` deferred, then the retry in the same pid
+(audit: startup pass started,failed(recovery_required); retry
+started,succeeded with retry=true) resumed the gate with one `:resumed`;
+`rs_config_true_with_off_refused` exit 1:
+`resume_interrupted_gate = true requires reconcile_on_startup = "converge"`.
+
+Negative control (`--negative-control`, root/containerd, same source, all 18
+mutants): 35 rows, 35 FAIL, 0 ERROR, exit 0 (1 h 57 m).
+
+| Mutant | Rows (each FAIL) | Observed |
+|---|---|---|
+| rs_default_off | up_done_unrecorded, restarted_at_health_gate, restarted_at_verify, standalone_rb_up_done, cl_srb_gate_resume_default | `recovery_required/target_live_ungated`, kept |
+| rs_override_ignored | up_done_unrecorded_override, restarted_at_health_gate_override, restarted_at_verify_override, standalone_rb_up_done_override, cl_srb_gate_resume_off, rs_override_false_mode_absent | `resume_gate/...`, retired, a `:resumed` entry under the override |
+| rs_epoch_unchecked | rs_ckpt_refused_after_override_start, rs_ckpt_refused_after_killed_start | `resume_gate/target_gate_interrupted`, retired on stale evidence |
+| adopt_restarted | restarted_at_health_gate, restarted_at_verify, and both `_override` twins | |
+| the other 14 | the rows listed above for them (no_write_ahead 2, cl_standalone_unjournaled 2, cl_restore_no_settle 2, cl_probe_ignores_body 2, every other one 1) | |
+
 ## Recorded results: 2026-11-23, run 2 (both modes, both stores)
 
 **Environment:**
