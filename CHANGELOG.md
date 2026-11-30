@@ -151,8 +151,12 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   a standby's config save no longer overwrites a transition that overtook it.
   The probe's deadline is sized from this node's own published snapshot
   (15 s to 300 s). A peer that rejects this cluster's HA token is not gone
-  for a restart either; the refusal names the exit (disable HA on this node,
-  or redeploy it as a standby). Legacy mode still cannot guarantee a single
+  for a restart either; the refusal names the safe exit (redeploy this node as
+  a standby of the node that leads; take HA off only once that node no longer
+  serves the fleet). The poll window survives a restart of the node (persisted
+  before the first proving answer), an older standby build's window runs from
+  the process start, and a standby with automatic failover off (stated in its
+  poll, an additive field) is accepted at any time. Legacy mode still cannot guarantee a single
   leader; the fencing lease is the supported way to get exclusive leadership.
   The HA panel offers the assertion while revalidating and hides the
   fresh-enable form. A SIGHUP reload during the hold skips only the

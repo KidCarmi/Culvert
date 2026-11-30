@@ -235,7 +235,10 @@ resumes by itself on time alone** (it fails closed). It resumes:
 - when its standby polls it **early** — within 2 minutes of the first poll
   it answers after the restart (the standby polls every ~5 s, so a standby
   that is up does so many times). Later polls do not count: by then the
-  standby may be about to promote;
+  standby may be about to promote. A standby whose automatic failover is
+  **off** says so in its poll and is accepted at any time. The 2 minutes are
+  remembered across a restart of this node (in `ha_revalidation_start.json`
+  next to `ha_config.json`, removed once the node resumes or joins);
 - never otherwise without you. If the peer answers as leader (whatever its
   term), the restarted node joins it as standby by itself — that is always
   safe.
@@ -280,10 +283,17 @@ the **Assert leadership** button in the HA panel's banner, or
   off, and still serves data planes), or it is still answering when the probe
   times out — the request is refused (409): the standby is not gone. Retry
   once it has settled; if it then leads, this node joins it by itself. If it
-  never will (the host was repurposed, or it is stuck in start-up), **disable
-  HA on this node, or redeploy this node as a standby of the node that
-  leads**. The same holds on a restart after an assertion when the former
-  standby answers that way.
+  never will:
+  - while that node still serves this fleet, **redeploy this node as its
+    standby** (`--ha-join` with its address and HA token) — the safe exit;
+  - only once it no longer serves this fleet (repurposed or decommissioned),
+    take HA off this node: stop it, remove `ha_config.json` (next to the
+    cluster DB in its data directory) and start it again. Do not do this while
+    the other node still serves the fleet: this node would come up as a
+    second, ungated control plane in front of the same data planes.
+
+  The same holds on a restart after an assertion when the former standby
+  answers that way.
 - If the standby polled this node just before, this node resumes on that
   evidence instead (same term, standby kept) and the response says the
   assertion was not applied (`asserted: false`).

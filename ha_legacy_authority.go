@@ -72,7 +72,10 @@ const haRoleRevalidating = "leader-revalidating"
 var legacyAuthority struct {
 	mu             sync.Mutex
 	standbyPollAt  time.Time    // an authenticated standby poll arrived INSIDE the poll window
-	firstProvingAt time.Time    // this revalidation's first proving answer: the poll window opens here
+	firstProvingAt time.Time    // this revalidation's first proving answer: the poll window opens here (persisted: ha_revalidation_window.go)
+	windowOpener   time.Time    // the start of the process that opened the window
+	pollBase       time.Time    // where the recorded poll's deadline is measured from
+	pollNoFailover bool         // the recorded poll came from a standby that states auto_failover=false
 	lastProbe      haPeerProbe  // what the last decision's probe of the peer found
 	operatorAssert bool         // an operator asserted leadership: one-shot, consumed by the attempt that reads it
 	assertProbe    haPeerProbe  // what the attempt that read the assertion found
@@ -126,7 +129,8 @@ var resumeAttemptMu sync.Mutex
 func resetLegacyAuthorityEvidence() {
 	legacyAuthority.mu.Lock()
 	legacyAuthority.standbyPollAt = time.Time{}
-	legacyAuthority.firstProvingAt = time.Time{}
+	legacyAuthority.firstProvingAt, legacyAuthority.windowOpener = time.Time{}, time.Time{}
+	legacyAuthority.pollBase, legacyAuthority.pollNoFailover = time.Time{}, false
 	legacyAuthority.operatorAssert = false
 	legacyAuthority.proving.failed = false
 	legacyAuthority.mu.Unlock()
@@ -292,9 +296,9 @@ func legacyDecide(a *haLeadershipAttempt, cfg *haConfig) legacyVerdict {
 	// poll window (haPollWindow).
 	legacyAuthority.mu.Lock()
 	legacyAuthority.lastProbe = probe
-	pollAt, firstProving := legacyAuthority.standbyPollAt, legacyAuthority.firstProvingAt
-	if firstProving.IsZero() {
-		firstProving = pollAt // the window opens with the first recorded poll
+	pollAt, pollBase, noFailover := legacyAuthority.standbyPollAt, legacyAuthority.pollBase, legacyAuthority.pollNoFailover
+	if pollBase.IsZero() {
+		pollBase = pollAt // the window opens with the first recorded poll
 	}
 	polled := !pollAt.IsZero() && probedAt.Sub(pollAt) <= haStandbyPollFreshness
 	asserted := legacyAuthority.operatorAssert
@@ -308,8 +312,12 @@ func legacyDecide(a *haLeadershipAttempt, cfg *haConfig) legacyVerdict {
 	if polled {
 		// Evidence beats an assertion: with it the resume keeps the standby
 		// on record, and no new scope is needed. It must take effect before
-		// the standby could promote (haPollCommitDeadline).
-		a.deadline = firstProving.Add(haPollCommitDeadline)
+		// the standby could promote (haPollCommitDeadline) — unless the
+		// standby stated that it has automatic failover off: it cannot
+		// promote on its own, so its poll has no deadline.
+		if !noFailover {
+			a.deadline = pollBase.Add(haPollCommitDeadline)
+		}
 		logger.Printf("HA: the standby polled this node early in the revalidation — it has not promoted; resuming as leader")
 		return legacyProceed // evidence 2
 	}
@@ -342,16 +350,21 @@ func legacyDecide(a *haLeadershipAttempt, cfg *haConfig) legacyVerdict {
 // re-enabled under another token, or runs with HA off) still serves data
 // planes from that address, so resuming beside it is two control planes
 // leading the same fleet. Whether it settles is outside this node's view;
-// the exit does not depend on it: disable HA on this node, or redeploy it as
-// a standby of the node that leads.
+// the exit does not depend on it: redeploy this node as a standby of the node
+// that leads (safe). Taking HA off this node is safe ONLY once the peer no
+// longer serves this fleet: a node without ha_config.json comes up as a
+// plain, ungated control plane, and beside a peer that still serves the
+// fleet that is two control planes in front of it.
 func legacyPeerNotGone(probe haPeerProbe) string {
 	what := "answers from its control-plane listener without leading (" + probe.detail + ")"
 	if probe.foreignToken {
 		what = "rejects this cluster's HA token (" + probe.detail + "): it serves under another HA token or with HA off"
 	}
-	return what + ", so it is not gone. Retry once it has settled; if it never will, disable HA on this node " +
-		"(stop it, remove ha_config.json from its data directory, start it again) or redeploy this node as a standby " +
-		"of the node that leads (--ha-join)"
+	return what + ", so it is not gone. Retry once it has settled. If it never will: redeploy this node as a standby " +
+		"of the node that leads (--ha-join with its address and HA token) — the safe exit. Disable HA on this node " +
+		"(stop it, remove ha_config.json next to its cluster DB, start it again) ONLY once that peer no longer serves " +
+		"this fleet (repurposed or decommissioned): beside a peer that still does, it would be a second control plane " +
+		"in front of the same data planes"
 }
 
 // legacyAssertionVerdict applies an operator's assertion, unless the peer
@@ -422,6 +435,9 @@ type haStandbyPollRequest struct {
 	Token string `json:"token"`
 	Role  string `json:"role"`
 	Term  uint64 `json:"term"`
+	// AutoFailover is the standby's own statement of whether it promotes by
+	// itself (additive; absent = it may — fail closed).
+	AutoFailover *bool `json:"auto_failover"`
 }
 
 // noteStandbyPollWhileRevalidating is called for every inbound HASync BEFORE
@@ -451,7 +467,7 @@ func noteStandbyPollWhileRevalidating(raw json.RawMessage) error {
 	if req.Term > cfg.Term {
 		return nil // a standby of a LATER term than ours is not our standby
 	}
-	if !recordWindowedPoll() {
+	if !recordWindowedPoll(cfg, req) {
 		// Past the poll window: the poll is not evidence, starts nothing and
 		// is answered with the plain starting status, which the standby
 		// bounds with its grace — this node does not hold failover off.
@@ -471,19 +487,24 @@ func noteStandbyPollWhileRevalidating(raw json.RawMessage) error {
 }
 
 // recordWindowedPoll records an authenticated standby poll as evidence if it
-// arrived inside the poll window, opening the window on the first one (the
-// first proving answer follows it at once). Reports whether it counts.
-func recordWindowedPoll() bool {
+// arrived inside the poll window, opening (and persisting) the window on the
+// first one — the first proving answer follows it at once. A standby that
+// states auto_failover=false cannot promote by itself: its poll counts at any
+// time. Reports whether the poll counts.
+func recordWindowedPoll(cfg *haConfig, req haStandbyPollRequest) bool {
 	now := haDecisionNow()
 	legacyAuthority.mu.Lock()
 	defer legacyAuthority.mu.Unlock()
-	if legacyAuthority.firstProvingAt.IsZero() {
-		legacyAuthority.firstProvingAt = now
-	}
-	if now.Sub(legacyAuthority.firstProvingAt) > haPollWindow {
+	first, opener, ok := openRevalidationWindowLocked(cfg, now)
+	if !ok {
 		return false
 	}
-	legacyAuthority.standbyPollAt = now
+	base := haPollWindowBase(first, opener, req.Role == "")
+	noFailover := req.AutoFailover != nil && !*req.AutoFailover
+	if !noFailover && now.Sub(base) > haPollWindow {
+		return false
+	}
+	legacyAuthority.standbyPollAt, legacyAuthority.pollBase, legacyAuthority.pollNoFailover = now, base, noFailover
 	return true
 }
 

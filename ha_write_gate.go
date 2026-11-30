@@ -85,7 +85,8 @@ func addAuthorityStatus(resp map[string]any) {
 			"If the standby is permanently gone, promote this node: POST /api/cluster/ha/promote. That asks the standby " +
 			"once more; if it answers as leader this node joins it instead, and if it answers at all (starting, " +
 			"refusing, rejecting the token) the request is refused — retry once it has settled, or, if it never will, " +
-			"disable HA on this node or redeploy it as a standby of the node that leads. Otherwise this node leads a new term and " +
+			"redeploy this node as a standby of the node that leads (--ha-join); disable HA here only once that peer no " +
+			"longer serves this fleet. Otherwise this node leads a new term and " +
 			"keeps the former standby only as an address to ask, so later restarts resume by themselves until a " +
 			"standby syncs again."
 	}
@@ -145,8 +146,8 @@ func apiAssertLegacyLeadership(w http.ResponseWriter, r *http.Request) {
 // names the peer and its term. When the peer answered without leading —
 // starting, refusing, holding, rejecting the token, or slow on an established
 // connection — it is not gone: the refusal says so, asks for a retry and names
-// the exit (disable HA here, or redeploy this node as a standby). Both are
-// audited.
+// the exit (redeploy this node as a standby; disable HA here only once the
+// peer no longer serves this fleet). Both are audited.
 func refuseLegacyAssertion(w http.ResponseWriter, r *http.Request, probe haPeerProbe) {
 	if !probe.leads && !probe.alive {
 		http.Error(w, "promote failed: leadership could not be resumed (see logs)", http.StatusConflict)

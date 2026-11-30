@@ -75,9 +75,28 @@ standby, a dead peer or a partition and proves nothing. The evidence that exists
      `firstProving + 5 min` plus the three failed rounds it then counts (~15 s). A decision on a poll
      takes effect at the latest at `firstProving + window + freshness (30 s) + 30 s` for the resume's own
      steps = 3 min, leaving 2 min of margin. The window is still 24 sync intervals long, so a healthy
-     standby that is up polls many times inside it. A standby that comes back after the window (it was
-     down too) is not taken as evidence: if it has auto-failover it promotes after its grace and this
-     node joins it (rule 3); otherwise the operator decides (rule 4).
+     standby that is up polls many times inside it. The window opens on the first poll, so a standby
+     that was down from the start opens it when it returns. It matters only for a standby that polled
+     and then left (or whose polls were answered while this node could not resume): its later polls are
+     not evidence; if it has auto-failover it promotes after its grace and this node joins it (rule 3).
+   - *A standby without automatic failover is accepted at any time.* Its poll states `auto_failover`
+     (additive; a poll without it, from an older build, counts as auto-failover on — fail closed). A
+     standby that states `false` cannot promote by itself, so its poll needs no window and its decision
+     no deadline; a leader fault longer than the window then does not need an operator. Only an
+     operator could promote it meanwhile, which is the operator's act.
+   - *The window survives a restart of this node.* The standby restarts its grace once per unbroken
+     run of starting answers, and rounds this node does not answer while it restarts do not end that
+     run. So a second incarnation must not open a fresh window: the start is persisted
+     (`ha_revalidation_start.json`, next to `ha_config.json`, scoped to the HA token's fingerprint and
+     the term) **before** the first proving answer is sent, reused by a later incarnation of the same
+     revalidation, and removed when the revalidation resolves (a resume, a join, a persisted role that
+     is not leader). If it cannot be written the poll counts for nothing and is answered "starting"
+     (fail closed). Wall-clock steps across a restart are a stated residual.
+   - *An older-build standby* (its poll states no role) does not know the proving marker and never
+     restarts its grace: it runs from the first "starting" answer this node's early listener gave it.
+     Its window is measured from the earlier of this process's start and the start of the process
+     that opened the window — no later than that first answer. A previous incarnation that answered
+     only "starting" and never opened a window is not remembered (residual).
 3. **The peer leads.** The restarted node probes the configured peer with `HASync`, stating the role
    `leader-revalidating`. A leader of this build answers that probe with its term alone — no state
    bundle, and the prober is not recorded as a standby; an older build answers with its whole bundle,
@@ -129,8 +148,10 @@ standby, a dead peer or a partition and proves nothing. The evidence that exists
      another token or runs with HA off, and either way it still serves data planes from that address,
      so resuming beside it is two control planes leading one fleet. Whether such a peer ever "settles"
      is outside this node's view, so the refusal (409, and the gated state's reason) names the exit that
-     does not depend on it: **disable HA on this node, or redeploy it as a standby of the node that
-     leads.**
+     does not depend on it: **redeploy this node as a standby of the node that leads** (`--ha-join`).
+     Taking HA off this node is safe only once that peer no longer serves this fleet: a node without
+     `ha_config.json` comes up as a plain, ungated control plane, and beside a peer that still serves
+     the fleet that is two control planes in front of it.
    - *It is spent.* The assertion is consumed by the attempt that reads it, whatever that attempt does:
      a resume that fails after the scope save does not move the term again on its retries.
    - It is audited with what it did and a warning in the response and the audit entry: nothing can
@@ -297,10 +318,16 @@ data-plane or standalone mode during the revalidation — a step down, but one t
    This node asks the standby once more: it joins it if it leads, refuses (409) if it answers at all,
    and otherwise leads a new term (T+2) with the former standby kept as an address to ask on later
    restarts. Rebuild a standby afterwards.
-4. If the peer answers but will never settle (the host was repurposed, re-keyed, or is stuck in
-   start-up): take this node out of HA (stop it, remove `ha_config.json` from its data directory, start
-   it again) or redeploy it as a standby of the node that leads (`--ha-join`).
-5. Use the fencing lease (ADR-0005) where this is not acceptable: it is the supported way to get
+4. If the peer answers but will never settle (re-keyed, running with HA off, or stuck in start-up):
+   - while it still serves this fleet, **redeploy this node as its standby** (`--ha-join` with that
+     node's address and HA token). That is the safe exit.
+   - only once it no longer serves this fleet (repurposed or decommissioned) may HA be taken off this
+     node: stop it, remove `ha_config.json` (next to the cluster DB in its data directory), start it
+     again. Doing that while the peer still serves the fleet puts two control planes in front of it.
+5. If the Control Plane listener never starts (the activation refused outright — an empty address, a
+   listener already starting), the boot hold cannot clear: the node logs that distributed changes stay
+   refused, and the exit is a restart with a working listener (fail closed).
+6. Use the fencing lease (ADR-0005) where this is not acceptable: it is the supported way to get
    exclusive leadership without an operator.
 
 **Restart revalidation does not apply in lease mode.** The lease is the authority; none of the above applies to a resume that has

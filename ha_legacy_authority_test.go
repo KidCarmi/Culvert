@@ -42,9 +42,11 @@ func newRevalFixture(t *testing.T, standbyAddr string) *revalFixture {
 	restore := swapGlobalHA(t)
 	resetLegacyAuthorityEvidence()
 	f := &revalFixture{}
-	prevAsync := haResumeAsync
+	prevAsync, prevStart := haResumeAsync, haProcessStart
 	haResumeAsync = func(resume func()) { resume() } // deterministic; the slow-resume test replaces it
-	t.Cleanup(func() { haResumeAsync = prevAsync })
+	started := time.Now()                            // this "process" started with the fixture
+	haProcessStart = func() time.Time { return started }
+	t.Cleanup(func() { haResumeAsync, haProcessStart = prevAsync, prevStart })
 	prevProbe, prevSpawn := haProbePeerLeader, haIntentRetrySpawn
 	haProbePeerLeader = func(_ *haConfig, addr string) haPeerProbe {
 		f.probes.Add(1)

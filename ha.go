@@ -1277,8 +1277,11 @@ func (h *HAState) syncFromLeader(ctx context.Context, client *DataPlaneClient, t
 	// it as the failback target (the topology otherwise never tells the leader).
 	// role/term (ADR-0064 part C): the poll is this node's own statement that it
 	// is a standby, which a restarting legacy leader needs before it resumes.
+	// auto_failover (additive): a standby that does not promote by itself
+	// lets a revalidating leader accept its poll at any time.
+	st := h.Status()
 	reqBytes, _ := json.Marshal(map[string]any{
-		"token": token, "standby_addr": h.advertiseAddr(), "role": "standby", "term": h.Status().Term,
+		"token": token, "standby_addr": h.advertiseAddr(), "role": "standby", "term": st.Term, "auto_failover": st.AutoFailover,
 	})
 	raw, err := client.call(ctx, methodHASync, json.RawMessage(reqBytes))
 	if err != nil {

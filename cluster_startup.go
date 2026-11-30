@@ -240,6 +240,14 @@ func startControlPlaneWithHAResume(cfg clusterStartupConfig, ctx context.Context
 		// the supervisor owns. Still not fatal: a misconfigured cluster plane
 		// must not cost this node's traffic.
 		logErrorf("ControlPlane: not enabled: %v — this node continues as a standalone gateway", err)
+		if globalHA.bootRevalidationHeld() {
+			// The leadership decision runs on the listener's first bind, which
+			// will now never happen: the boot write hold cannot clear. Fail
+			// closed and say so — the exit is a restart.
+			logErrorf("HA: this node is a persisted HA leader whose authority was never checked (the Control Plane " +
+				"listener did not start) — distributed configuration changes stay refused until the node is restarted " +
+				"with a working Control Plane listener")
+		}
 	}
 }
 
@@ -348,6 +356,7 @@ func resumeLeadershipAttempt() (decided bool) {
 	if haBootResumeAsLeader(haCfg) {
 		globalHA.clearIntentUnknown()
 		resetLegacyAuthorityEvidence() // the attempt is over: its evidence is spent
+		clearRevalidationStart()       // resolved: the next restart opens a fresh window
 		logger.Printf("HA: resumed as leader from %s after restart (peer=%q)", haConfigFile, sanitizeLog(haCfg.PeerAddr))
 		return true
 	}
@@ -385,6 +394,7 @@ func decideLeadershipResume(a *haLeadershipAttempt) (haCfg *haConfig, done, deci
 	case legacyJoined:
 		globalHA.clearIntentUnknown()
 		resetLegacyAuthorityEvidence() // decided: an assertion that met a leading peer is spent too
+		clearRevalidationStart()
 		return nil, true, true
 	case legacyStopping:
 		return nil, true, true // the node is stopping: nothing more to decide
@@ -440,6 +450,7 @@ func haIntentDecidedNotLeader(action string) bool {
 			"Control Plane listener's first bind", haConfigFile)
 	}
 	globalHA.clearIntentUnknown()
+	clearRevalidationStart() // decided: whatever revalidation was open is over
 	return true
 }
 

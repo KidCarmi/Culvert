@@ -1580,6 +1580,10 @@ func haSyncGatedUnary(fn func(context.Context, json.RawMessage) (json.RawMessage
 		if err := dec(&raw); err != nil {
 			return nil, err
 		}
+		if err := ctx.Err(); err != nil {
+			// The poller gave up: a poll delivered late is not evidence.
+			return nil, status.FromContextError(err).Err()
+		}
 		if answer := noteStandbyPollWhileRevalidating(raw); answer != nil {
 			return nil, answer
 		}

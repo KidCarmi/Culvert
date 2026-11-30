@@ -362,11 +362,11 @@ func TestLegacyRestart_AFormerPeerUnderAnotherTokenIsNotGone(t *testing.T) {
 		t.Fatal("rule 1 resumed beside a former standby that rejects this cluster's token")
 	}
 	reason, _ := globalHA.intentGate()
-	if !strings.Contains(reason, "disable HA on this node") || !strings.Contains(reason, "redeploy this node as a standby") {
+	if !strings.Contains(reason, "redeploy this node as a standby") || !strings.Contains(reason, "ONLY once that peer no longer serves this fleet") {
 		t.Errorf("the gated state must name the exit; got %q", reason)
 	}
 	code, body := postHAPromoteRaw(t)
-	if code != http.StatusConflict || globalHA.IsLeader() || !strings.Contains(body, "disable HA on this node") ||
+	if code != http.StatusConflict || globalHA.IsLeader() || !strings.Contains(body, "--ha-join") ||
 		!strings.Contains(body, "HA token") {
 		t.Fatalf("an assertion over a token-rejecting peer must be refused naming the exit; got %d %q", code, body)
 	}
