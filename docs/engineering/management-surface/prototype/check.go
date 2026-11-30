@@ -13,6 +13,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -26,6 +27,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,6 +48,10 @@ type Capability struct {
 	Tests     map[string]TestRef `yaml:"tests"`
 	Rationale string             `yaml:"rationale"`
 	Doc       string             `yaml:"doc"`
+	// ApprovalExpires is the last date the owner's signature may be USED to
+	// enter a low-requirement class. It is part of the signed digest, so an
+	// archived signature cannot be replayed after it (ASTRA round 1).
+	ApprovalExpires string `yaml:"approval_expires"`
 }
 
 type Debt struct {
@@ -128,6 +134,7 @@ var classes = map[string]classRule{
 	"readonly_state": {
 		requiredSurfaces:  []string{"api_read"},
 		forbiddenSurfaces: []string{"api_write"},
+		claimKinds:        []string{"route"}, // a setting is never "status" (ASTRA round 1)
 	},
 	// unclassified is the migration class: it exists only to carry the
 	// baseline of declarations that predate the contract. It may never be
@@ -137,6 +144,7 @@ var classes = map[string]classRule{
 	"operational_action": {
 		requiredSurfaces: []string{"api_write"},
 		requiredTests:    []string{"rbac", "audit"},
+		claimKinds:       []string{"route"},
 	},
 }
 
@@ -159,6 +167,7 @@ func runCheck(args []string) int {
 	baseRev := fs.String("base", "", "git revision of the base manifest (optional)")
 	approvals := fs.String("approvals", "", "file of approved exemption digests, one per line (built by the trusted workflow)")
 	feFile := fs.String("frontend", "", "frontend extractor TSV (optional)")
+	bindFile := fs.String("bindings", "", "Go file holding the behavioural binding table (var mgmtBindings or bindings); absolute or repo-relative")
 	spec := fs.String("openapi", "api/openapi/openapi.yaml", "OpenAPI spec, relative to repo ('' to skip)")
 	today := fs.String("today", time.Now().UTC().Format("2006-01-02"), "date for expiry checks")
 	_ = fs.Parse(args)
@@ -213,6 +222,13 @@ func runCheck(args []string) int {
 		feTests = fe.tests
 		problems = append(problems, checkFrontend(fe, head, decls)...)
 		problems = append(problems, recheckTSTests(head)...)
+	}
+	if *bindFile != "" {
+		bf := *bindFile
+		if !filepath.IsAbs(bf) {
+			bf = filepath.Join(*repo, bf)
+		}
+		problems = append(problems, checkBindings(head, bf)...)
 	}
 	if *spec != "" {
 		problems = append(problems, checkOpenAPI(os.DirFS(*repo), *spec, head)...)
@@ -368,7 +384,13 @@ func check(head, base *Manifest, decls []Decl, tree fsFS, approved map[string]bo
 					}
 				}
 			}
-			if grew && !approved[capabilityDigest(c)] {
+			if !grew {
+				continue
+			}
+			if msg := approvalWindow(c.ApprovalExpires, today); msg != "" {
+				bad("%s: entering low-requirement class %s: approval_expires %s", c.ID, c.Class, msg)
+			}
+			if !approved[capabilityDigest(c)] {
 				bad("%s: entering low-requirement class %s needs an owner approval bound to digest %s", c.ID, c.Class, capabilityDigest(c))
 			}
 		}
@@ -561,10 +583,41 @@ func containsExemption(list []Exemption, e Exemption) bool {
 	return false
 }
 
-// exemptionDigest binds an approval to the exact exemption content.
+// exemptionDigest binds an approval to the exact exemption content. The
+// content is JSON-encoded, not joined with separators: a claim containing the
+// separator must not collide with two claims (ASTRA round 1).
 func exemptionDigest(e Exemption) string {
-	h := sha256.Sum256([]byte(strings.Join([]string{e.ID, strings.Join(e.Claims, ","), e.Reason, e.Owner, e.Expires}, "\x00")))
-	return hex.EncodeToString(h[:8])
+	return digestOf(struct {
+		Kind                   string
+		ID                     string
+		Claims                 []string
+		Reason, Owner, Expires string
+	}{"exemption", e.ID, e.Claims, e.Reason, e.Owner, e.Expires})
+}
+
+func digestOf(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err) // plain structs of strings always marshal
+	}
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:16])
+}
+
+// approvalWindow checks that an approval use-by date is set, in the future
+// and within the horizon.
+func approvalWindow(date, today string) string {
+	exp, err := time.Parse("2006-01-02", date)
+	now, _ := time.Parse("2006-01-02", today)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("%q is not a date (required)", date)
+	case !exp.After(now):
+		return "has passed (" + date + "): the signature can no longer be used"
+	case exp.Sub(now) > maxExemptionDays*24*time.Hour:
+		return fmt.Sprintf("is beyond the %d-day horizon", maxExemptionDays)
+	}
+	return ""
 }
 
 func set(xs []string) map[string]bool {
@@ -633,17 +686,8 @@ func checkTest(tree fsFS, t TestRef) string {
 	}
 	for _, d := range file.Decls {
 		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name.Name == t.Name && fd.Body != nil {
-			skip := false
-			ast.Inspect(fd.Body, func(n ast.Node) bool {
-				if c, ok := n.(*ast.CallExpr); ok {
-					if s, ok := c.Fun.(*ast.SelectorExpr); ok && (s.Sel.Name == "Skip" || s.Sel.Name == "Skipf" || s.Sel.Name == "SkipNow") {
-						skip = true
-					}
-				}
-				return !skip
-			})
-			if skip {
-				return fmt.Sprintf("test %s can skip itself", t.Name)
+			if via := reachableSkip(tree, path.Dir(path.Clean(t.File)), fd); via != "" {
+				return fmt.Sprintf("test %s can skip itself (%s)", t.Name, via)
 			}
 			return ""
 		}
@@ -656,8 +700,12 @@ var exemptingClasses = map[string]bool{"internal_invariant": true, "bootstrap": 
 func capabilityDigest(c *Capability) string {
 	cl := append([]string{}, c.Claims...)
 	sort.Strings(cl)
-	h := sha256.Sum256([]byte(strings.Join([]string{c.ID, c.Class, c.Owner, strings.Join(cl, ","), c.Rationale}, "\x00")))
-	return hex.EncodeToString(h[:8])
+	return digestOf(struct {
+		Kind                            string
+		ID, Class, Owner                string
+		Claims                          []string
+		Rationale, Doc, ApprovalExpires string
+	}{"capability", c.ID, c.Class, c.Owner, cl, c.Rationale, c.Doc, c.ApprovalExpires})
 }
 
 // leafKey turns a declaration id into the token an operator would see.
@@ -695,4 +743,183 @@ func operatorMentions(tree fsFS, key string) string {
 		})
 	}
 	return found
+}
+
+// reachableSkip reports how a registered test can reach a Skip, Skipf or
+// SkipNow call: in its own body, or through any function or method of the same
+// package directory it calls, transitively (ASTRA round 1: a helper-delegated
+// skip passed the body-only scan). Calls are matched by NAME across every
+// function and method in the directory, so a method value or an interface call
+// is followed conservatively. Calls into other packages are not followed; a
+// registered test that skips through another package is the residual (§13).
+func reachableSkip(tree fsFS, dir string, root *ast.FuncDecl) string {
+	funcs := map[string][]*ast.FuncDecl{}
+	entries, _ := fs.ReadDir(tree, dir)
+	fset := token.NewFileSet()
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+			continue
+		}
+		src, err := fs.ReadFile(tree, path.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		f, err := parser.ParseFile(fset, e.Name(), src, parser.SkipObjectResolution)
+		if err != nil {
+			continue
+		}
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
+				funcs[fd.Name.Name] = append(funcs[fd.Name.Name], fd)
+			}
+		}
+	}
+	seen := map[*ast.FuncDecl]bool{}
+	var visit func(fd *ast.FuncDecl, trail string) string
+	visit = func(fd *ast.FuncDecl, trail string) string {
+		if seen[fd] {
+			return ""
+		}
+		seen[fd] = true
+		found := ""
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			if found != "" {
+				return false
+			}
+			var name string
+			switch x := n.(type) {
+			case *ast.SelectorExpr:
+				name = x.Sel.Name
+			case *ast.Ident:
+				name = x.Name
+			default:
+				return true
+			}
+			switch name {
+			case "Skip", "Skipf", "SkipNow":
+				found = trail + name
+				return false
+			}
+			for _, callee := range funcs[name] {
+				if via := visit(callee, trail+callee.Name.Name+" -> "); via != "" {
+					found = via
+					return false
+				}
+			}
+			return true
+		})
+		return found
+	}
+	return visit(root, "")
+}
+
+// checkBindings ties the manifest to the behavioural harness's binding table
+// (ASTRA round 1: protecting the harness function did not protect its rows).
+// Every customer_managed / advanced_admin capability whose "applies" test is
+// not recorded debt must have exactly one row with its id, and the row's path
+// must be the capability's api_write route; a row may not name an unknown
+// capability or one whose class has no write surface. Because the debt list
+// can only shrink, deleting a row later fails here without any registry edit.
+func checkBindings(head *Manifest, file string) []string {
+	src, err := os.ReadFile(file)
+	if err != nil {
+		return []string{"bindings file unreadable: " + err.Error()}
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), file, src, 0)
+	if err != nil {
+		return []string{"bindings file does not parse: " + err.Error()}
+	}
+	rows := map[string][]string{} // capability → paths
+	var p []string
+	found := false
+	for _, d := range f.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, sp := range gd.Specs {
+			vs, ok := sp.(*ast.ValueSpec)
+			if !ok || len(vs.Names) != 1 || (vs.Names[0].Name != "mgmtBindings" && vs.Names[0].Name != "bindings") || len(vs.Values) != 1 {
+				continue
+			}
+			found = true
+			cl, ok := vs.Values[0].(*ast.CompositeLit)
+			if !ok {
+				return []string{"binding table is not a composite literal"}
+			}
+			for _, el := range cl.Elts {
+				row, ok := el.(*ast.CompositeLit)
+				if !ok {
+					p = append(p, "binding table: non-literal row (rows must be static so the gate can read them)")
+					continue
+				}
+				id, pth := "", ""
+				for _, kv := range row.Elts {
+					kve, ok := kv.(*ast.KeyValueExpr)
+					if !ok {
+						continue
+					}
+					lit, ok := kve.Value.(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						continue
+					}
+					v, _ := strconv.Unquote(lit.Value)
+					switch kve.Key.(*ast.Ident).Name {
+					case "Capability":
+						id = v
+					case "Path":
+						pth = v
+					}
+				}
+				if id == "" {
+					p = append(p, "binding table: row without a literal Capability id")
+					continue
+				}
+				rows[id] = append(rows[id], pth)
+			}
+		}
+	}
+	if !found {
+		return []string{"binding table (var mgmtBindings) not found in " + filepath.Base(file)}
+	}
+	debt := map[string]map[string]bool{}
+	for _, d := range head.Debt {
+		debt[d.Capability] = set(d.Missing)
+	}
+	byID := map[string]*Capability{}
+	for i := range head.Capabilities {
+		byID[head.Capabilities[i].ID] = &head.Capabilities[i]
+	}
+	for id := range rows {
+		c := byID[id]
+		switch {
+		case c == nil:
+			p = append(p, fmt.Sprintf("binding row names unknown capability %q", id))
+		case c.Class != "customer_managed" && c.Class != "advanced_admin" && c.Class != "secret":
+			p = append(p, fmt.Sprintf("binding row for %s capability %s: only managed capabilities and secrets are bound", c.Class, id))
+		case len(rows[id]) > 1:
+			p = append(p, fmt.Sprintf("capability %s has %d binding rows, want 1", id, len(rows[id])))
+		}
+	}
+	for i := range head.Capabilities {
+		c := &head.Capabilities[i]
+		if c.Class != "customer_managed" && c.Class != "advanced_admin" {
+			continue
+		}
+		if debt[c.ID]["tests.applies"] {
+			continue
+		}
+		paths, ok := rows[c.ID]
+		if !ok {
+			p = append(p, c.ID+": no behavioural binding row: the harness would not exercise it")
+			continue
+		}
+		if w := c.Surfaces["api_write"]; w != "" {
+			want := w[strings.Index(w, " ")+1:]
+			if paths[0] != want {
+				p = append(p, fmt.Sprintf("%s: binding path %q is not the api_write route %q", c.ID, paths[0], want))
+			}
+		}
+	}
+	return p
 }

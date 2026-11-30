@@ -1,9 +1,11 @@
 control	defect	result	evidence
-NC05	gui-wrong-field	CAUGHT	harness_test.go:154: gui: control for maint.recovery.resume_interrupted_gate does not send field resume_interrupted_gate (sends map[runtime_health_interval_s:false])
-NC06	no-apply	CAUGHT	harness_test.go:113: applies: wrote true, engine uses false
-NC07	no-validation	CAUGHT	harness_test.go:129: invalid: 0 accepted (204)
-NC08	no-rbac	CAUGHT	harness_test.go:84: RBAC: "viewer" write got 204, want 403
-NC09	no-audit	CAUGHT	harness_test.go:101: audit: write of false produced no attributable audit entry
-NC10	no-persist	CAUGHT	harness_test.go:121: persists: wrote true, after restart engine uses false
-NC12	secret-leak	CAUGHT	harness_test.go:107: secret: GET response contains the secret value
-NC16	direct-bypass	CAUGHT	harness_test.go:140: direct path: invalid value accepted outside the API
+NC05	gui-wrong-field	CAUGHT	harness_test.go:159: gui: the control's request PUT /api/maint/policy map[runtime_health_interval_s:false] was refused: 400
+NC05b	gui-wrong-method (ASTRA r1)	CAUGHT	harness_test.go:162: gui: operating the control for false left the engine at true (request GET /api/maint/policy map[resume_interrupted_gate:false])
+NC06	no-apply	CAUGHT	harness_test.go:114: applies: wrote true, engine uses false
+NC07	no-validation	CAUGHT	harness_test.go:130: invalid: 0 accepted (204)
+NC08	no-rbac	CAUGHT	harness_test.go:85: RBAC: "viewer" write got 204, want 403
+NC09	no-audit	CAUGHT	harness_test.go:102: audit: write of false produced no attributable audit entry
+NC10	no-persist	CAUGHT	harness_test.go:122: persists: wrote true, after restart engine uses false
+NC12	secret-leak	CAUGHT	harness_test.go:108: secret: GET response contains the secret value
+NC12c	diag-leak (ASTRA r1)	CAUGHT	harness_test.go:213: secret disclosed by GET /api/maint/diagnostics
+NC16	direct-bypass	CAUGHT	harness_test.go:141: direct path: invalid value accepted outside the API

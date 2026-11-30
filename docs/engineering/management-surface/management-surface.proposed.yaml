@@ -76,7 +76,6 @@ capabilities:
     claims:
       - "route:maint:POST /v1/backups"
       - "route:maint:GET /v1/backups"
-      - "env:maint:dynamic@server.readPassphraseFromEnv"
     surfaces:
       api_write: "proxy:POST /api/backups"
       api_read: "proxy:GET /api/backups"
@@ -102,6 +101,12 @@ capabilities:
       - "env:proxy:CULVERT_AUTHBYPASS_DISABLE"
     rationale: "Host-level kill switch that disables authentication-bypass rules when the admin plane itself is untrusted; must not be writable from the admin API it protects against."
     doc: "docs/operator/authentication-kill-switch.md"
+  - id: maint.secret.backup_passphrase_ref
+    class: secret
+    owner: maintenance-agent
+    claims:
+      - "env:maint:dynamic@server.readPassphraseFromEnv"
+    doc: "docs/operator/release-management-agent.md"
   - id: baseline.maint.env
     class: unclassified
     owner: platform
@@ -856,4 +861,7 @@ debt:
   - capability: proxy.breakglass.authbypass_disable
     root_cause: RC2-effective-config-not-surfaced
     missing: ["effective_state", "tests.surfaced"]
+  - capability: maint.secret.backup_passphrase_ref
+    root_cause: RC1-agent-policy-no-management-plane
+    missing: ["tests.redacted"]
 exemptions: []

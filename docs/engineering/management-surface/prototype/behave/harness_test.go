@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -145,15 +146,22 @@ func TestManagementSurfaceConformance(t *testing.T) {
 						t.Errorf("direct path: a host reload changed the setting without an audit record")
 					}
 				}
-				// GUI -> API: the control bound to this capability changes exactly this capability.
-				m, path, body := GUIControl(b.Capability, b.Valid[0])
-				if path != b.Path {
-					t.Errorf("gui: control posts to %s, capability API is %s", path, b.Path)
+				// GUI -> API -> engine: EXECUTE the request the control produces
+				// (ASTRA round 1: inspecting it was not enough). Start from the
+				// other valid value so a no-op cannot pass.
+				if len(b.Valid) > 1 {
+					do(t, h, "admin", "PUT", b.Path, map[string]any{b.Field: b.Valid[1]})
+					m, path, body := GUIControl(b.Capability, b.Valid[0])
+					if path != b.Path {
+						t.Errorf("gui: control posts to %s, capability API is %s", path, b.Path)
+					}
+					if w := do(t, h, "admin", m, path, body); w.Code/100 != 2 {
+						t.Errorf("gui: the control's request %s %s %v was refused: %d", m, path, body, w.Code)
+					}
+					if got := b.Effective(p); !eq(got, b.Valid[0]) {
+						t.Errorf("gui: operating the control for %v left the engine at %v (request %s %s %v)", b.Valid[0], got, m, path, body)
+					}
 				}
-				if _, ok := body[b.Field]; !ok {
-					t.Errorf("gui: control for %s does not send field %s (sends %v)", b.Capability, b.Field, body)
-				}
-				_ = m
 			}
 		})
 	}
@@ -176,5 +184,34 @@ func TestManagementSurfaceConcurrentWrites(t *testing.T) {
 	conf, eff, _ := effectiveFromGET(t, h, "runtime_health_interval_s")
 	if !eq(conf, eff) || !eq(p.Restart().Engine.Interval(), eff) {
 		t.Fatalf("concurrent writes diverged: configured=%v effective=%v persisted=%v", conf, eff, p.Restart().Engine.Interval())
+	}
+}
+
+// Secrets: a generic crawler, independent of bindings and annotations (ASTRA
+// round 1). Every secret gets a sentinel; EVERY read route of the plane is
+// fetched at the highest role; no response may contain a sentinel. A new
+// route, or an existing one changed to echo a secret, is covered without anyone
+// declaring it.
+func TestSecretNonDisclosureCrawler(t *testing.T) {
+	p := NewPlane(filepath.Join(t.TempDir(), "s.json"))
+	h := p.Handler()
+	var sentinels []string
+	for _, b := range bindings {
+		if !b.Secret {
+			continue
+		}
+		s := fmt.Sprintf("SENTINEL-%s-7d1e", b.Field)
+		sentinels = append(sentinels, s)
+		if w := do(t, h, "admin", "PUT", b.Path, map[string]any{b.Field: s}); w.Code/100 != 2 {
+			t.Fatalf("seed %s: %d", b.Capability, w.Code)
+		}
+	}
+	for _, route := range ReadRoutes() {
+		body := do(t, h, "admin", "GET", route, nil).Body.String()
+		for _, s := range sentinels {
+			if strings.Contains(body, s) {
+				t.Errorf("secret disclosed by GET %s", route)
+			}
+		}
 	}
 }

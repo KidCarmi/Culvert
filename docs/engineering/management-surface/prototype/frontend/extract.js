@@ -37,6 +37,11 @@ const gated = new Set(["apiRequest", "apiDownloadRequest"]);
 const out = [];
 const rel = (sf, pos) => `${path.relative(root, sf.fileName)}:${sf.getLineAndCharacterOfPosition(pos).line + 1}`;
 
+function isDeclName(n) {
+  const p = n.parent;
+  return (p && p.name === n && (ts.isVariableDeclaration(p) || ts.isFunctionDeclaration(p) || ts.isParameter(p) ||
+    ts.isPropertyAssignment(p) || ts.isMethodDeclaration(p) || ts.isPropertyDeclaration(p) || ts.isBindingElement(p)));
+}
 function resolve(sym) {
   while (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
   return sym;
@@ -80,6 +85,35 @@ for (const sf of program.getSourceFiles()) {
       } else if (ts.isIdentifier(n.expression) && n.expression.text === "fetch" && path.resolve(sf.fileName) !== clientFile) {
         out.push(["bypass", rel(sf, n.getStart()), "", "", "direct fetch() outside the gated client"]);
       }
+    }
+    // ASTRA round 1: a gated client function or fetch used as a VALUE
+    // (`const send = apiRequest`, `{ go: fetch }`) hides every later call made
+    // through it, and `window.fetch` / raw transports bypass the client.
+    // Report them; the gate fails on any row of these kinds.
+    const inClient = path.resolve(sf.fileName) === clientFile;
+    if (!inClient && ts.isIdentifier(n) && !isDeclName(n)) {
+      const sym = resolve(checker.getSymbolAtLocation(n));
+      const decl = sym && sym.declarations && sym.declarations[0];
+      const isGated = decl && path.resolve(decl.getSourceFile().fileName) === clientFile && gated.has(sym.name);
+      const isFetch = decl && sym.name === "fetch" && decl.getSourceFile().isDeclarationFile;
+      const p = n.parent;
+      const isCallee = ts.isCallExpression(p) && p.expression === n;
+      const isQualifiedCallee = ts.isPropertyAccessExpression(p) && p.name === n && ts.isCallExpression(p.parent) && p.parent.expression === p;
+      const isImport = ts.isImportSpecifier(p) || ts.isImportClause(p) || ts.isExportSpecifier(p);
+      if ((isGated || isFetch) && !isImport) {
+        if (isFetch && (isCallee || isQualifiedCallee)) {
+          // fetch( ) and window.fetch( ) are both direct transport calls
+          if (isQualifiedCallee) out.push(["bypass", rel(sf, n.getStart()), "", "", "qualified fetch() outside the gated client"]);
+        } else if (!isCallee && !isQualifiedCallee) {
+          out.push(["bypass", rel(sf, n.getStart()), "", "", `${sym.name} used as a value (calls through it cannot be resolved)`]);
+        }
+      }
+    }
+    if (!inClient && ts.isNewExpression(n) && ts.isIdentifier(n.expression) && ["XMLHttpRequest", "EventSource", "WebSocket"].includes(n.expression.text)) {
+      out.push(["bypass", rel(sf, n.getStart()), "", "", `new ${n.expression.text} outside the gated client`]);
+    }
+    if (!inClient && ts.isPropertyAccessExpression(n) && n.name.text === "sendBeacon") {
+      out.push(["bypass", rel(sf, n.getStart()), "", "", "navigator.sendBeacon outside the gated client"]);
     }
     if (ts.isJsxAttribute(n) && n.name.getText() === "data-capability") {
       const v = n.initializer;

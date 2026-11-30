@@ -454,15 +454,26 @@ func (d *discoverer) call(comp string, p *packages.Package, call *ast.CallExpr, 
 			if strings.Contains(dp, "toml") {
 				format = "toml"
 			}
+			// Every decode site is a declaration. A struct target (named or
+			// anonymous) is walked to its leaf keys; any other target (a map,
+			// an interface, a value whose type is not visible here) has no
+			// static schema, so the SITE becomes a dynamic declaration the
+			// manifest must claim (ASTRA round 1: anonymous-struct targets
+			// were skipped).
+			walked := false
 			for _, a := range call.Args {
-				t := info.TypeOf(a)
-				if ptr, ok := t.(*types.Pointer); ok {
-					if n, ok := ptr.Elem().(*types.Named); ok {
-						if _, ok := n.Underlying().(*types.Struct); ok {
-							d.walkSchema(comp, format, n, "", map[*types.Named]bool{}, d.pos(call.Pos()))
-						}
-					}
+				ptr, ok := info.TypeOf(a).(*types.Pointer)
+				if !ok {
+					continue
 				}
+				if _, ok := ptr.Elem().Underlying().(*types.Struct); ok {
+					d.walkSchema(comp, format, ptr.Elem(), "", map[*types.Named]bool{}, d.pos(call.Pos()))
+					walked = true
+				}
+			}
+			if !walked {
+				d.add(Decl{Kind: "file", Component: comp, Key: format + ":dynamic@" + encl, Pos: d.pos(call.Pos()), Dynamic: true,
+					Detail: "decode target has no static struct schema"})
 			}
 		}
 	}
@@ -688,6 +699,13 @@ func (d *discoverer) aliases(comp string, p *packages.Package, root ast.Node, en
 		}
 		return true
 	})
+	callee := map[ast.Expr]bool{}
+	ast.Inspect(root, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok {
+			callee[ast.Unparen(c.Fun)] = true
+		}
+		return true
+	})
 	ast.Inspect(root, func(n ast.Node) bool {
 		var id *ast.Ident
 		var whole ast.Expr
@@ -702,11 +720,20 @@ func (d *discoverer) aliases(comp string, p *packages.Package, root ast.Node, en
 		default:
 			return true
 		}
-		if called[whole] {
-			return true
-		}
 		o := p.TypesInfo.Uses[id]
 		if o == nil {
+			return true
+		}
+		// A route or flag registrar used as a value (`register :=
+		// mux.HandleFunc`, `define := flag.String`) hides every later
+		// registration made through it. Unlike env readers, those calls are
+		// not followed, so any non-call use is a declaration (ASTRA round 1).
+		if kind := registrarKind(o); kind != "" && !callee[whole] {
+			d.add(Decl{Kind: kind, Component: comp, Key: "alias@" + encl + ":" + o.Name(), Pos: d.pos(id.Pos()), Dynamic: true,
+				Detail: kind + " registrar used as a value"})
+			return true
+		}
+		if called[whole] {
 			return true
 		}
 		if _, ok := d.isSink(o); ok {
@@ -714,4 +741,19 @@ func (d *discoverer) aliases(comp string, p *packages.Package, root ast.Node, en
 		}
 		return true
 	})
+}
+
+// registrarKind reports whether o is a flag-definition or route-registration
+// function or method, and which declaration kind it produces.
+func registrarKind(o types.Object) string {
+	switch objKey(o) {
+	case "net/http.(ServeMux).HandleFunc", "net/http.(ServeMux).Handle", "net/http.HandleFunc", "net/http.Handle":
+		return "route"
+	}
+	if fn, ok := o.(*types.Func); ok && fn.Pkg() != nil && fn.Pkg().Path() == "flag" {
+		if _, ok := flagDefs[fn.Name()]; ok {
+			return "flag"
+		}
+	}
+	return ""
 }

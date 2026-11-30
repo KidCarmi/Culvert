@@ -78,9 +78,11 @@ product-contracts architecture:
 **What the prototype showed.**
 - On the real tree it discovers **1,053 declarations**. Every one is classified
   or baselined.
-- **All 47 negative controls** are caught: 39 static, against the real tree,
-  and 8 behavioral, against an isolated fixture. One positive control (a
+- **All 49 negative controls** are caught: 39 static, against the real tree,
+  and 10 behavioral, against an isolated fixture. One positive control (a
   correctly signed exemption) passes.
+- **The independent ASTRA review found 10 bypasses in round 1.** All 10 are
+  fixed in the prototype or the design, each with a regression test (§15).
 - The negative controls also found **one hole in the prototype checker**, which
   was then fixed (§8).
 - Discovery found **four environment variables that a `os.Getenv(` text search
@@ -405,6 +407,14 @@ An exemption, or entering a low-requirement class (`internal_invariant`,
   culvert-mgmt-approval`) over the entry's content digest, by a key in the
   **base** branch's allowed-signers file. The signature is committed as
   `contracts/approvals/<digest>.sig`.
+- The digest is SHA-256 over the **JSON encoding** of every field, not a
+  separator-joined string, so one claim containing a separator cannot collide
+  with two claims (ASTRA r1).
+- For a low-requirement class, the signed content includes `approval_expires`:
+  a use-by date at most 180 days out, after which the signature cannot be used.
+  A retired entry restored later with an archived signature fails (ASTRA r1).
+  Once in the base, the entry needs no re-signing; only entering, changing the
+  class or adding claims does.
 
 The trusted gate verifies each signature and passes only verified digests to the
 checker. Widening an approved entry changes its digest, which voids the
@@ -433,6 +443,17 @@ capabilities, surfaces or tests needs no approval. Owner decision D2 (§14).
 | GUI | TypeScript compiler. A call is an API call only if its callee **resolves through imports** to `apiRequest`/`apiDownloadRequest`; the method is read from the options' type. `fetch()` outside the client is a bypass. `data-capability` must be a literal | Disconnected controls, bypasses and unknown or forbidden bindings fail (NC05a–b, NC11b, NC15f) |
 | OpenAPI | Parsed YAML; `x-culvert-capability` annotations | Internal or secret exposure in the schema fails (NC11d, NC12b) |
 
+**Added after ASTRA round 1:**
+- Every decode site is a declaration. An anonymous-struct target is walked like
+  a named one. A target with no static schema (a map or an interface) makes the
+  site a dynamic declaration that must be claimed.
+- A route registrar or flag definer used as a **value** (`register :=
+  mux.HandleFunc`, `define := flag.String`) is a declaration in itself.
+- In the GUI extractor, a gated client function or `fetch` used as a value,
+  `window.fetch`, `new XMLHttpRequest`/`EventSource`/`WebSocket` and
+  `navigator.sendBeacon` are bypass rows, and the gate fails on them. The real
+  tree has none.
+
 **Controlled declaration paths** (where static discovery cannot be complete, the
 architecture narrows the ways in and the checker enforces that):
 
@@ -459,7 +480,7 @@ architecture narrows the ways in and the checker enforces that):
 | Missing server-side validation | Required `invalid` test; harness sends declared invalid values and asserts 400 with no engine change | Behavioral |
 | Missing authorization or audit contracts | Route classification `min_role`/`mutating`/`audit_expected` (existing gate); required `rbac`/`audit` tests; harness asserts 401/403 with no change, and one attributable audit entry | Static + behavioral |
 | Unrecorded weakening of existing coverage | Base manifest is the reference: class change, surface removal, claim move or capability removal needs a new `amended`/`retired` record | Static |
-| Removal of required behavioral tests | Base-registered tests must exist, be in the default build and be unable to skip; the same applies to frontend tests through the TS extract | Static |
+| Removal of required behavioral tests | Base-registered tests must exist, be in the default build and be unable to reach `Skip*` **transitively** through same-package helpers; the same applies to frontend tests through the TS extract. The gate reads the harness's binding table and requires one row per managed capability whose `applies` test is not debt, with the row's path equal to the `api_write` route. Deleting a row fails without any registry edit (ASTRA r1) | Static |
 | Unapproved exemptions | Base owner, 180-day horizon, signed digest; low-requirement classes treated the same | Static + signature verification |
 
 ## 7. Static vs behavioral verification boundary (deliverable 6)
@@ -478,7 +499,7 @@ architecture narrows the ways in and the checker enforces that):
 | Survives restart, including zero/off | Partial (sentinel field exists) | ✓ restart cycle |
 | Migration preserves intent | ✗ | ✓ old-format fixture loaded, then effective value checked |
 | Configured vs effective distinguishable | Schema shape | ✓ |
-| Secret never returned | Schema (`writeOnly`, not in responses) | ✓ sentinel scan of GET, export, diagnostics and the support bundle |
+| Secret never returned | Schema (`writeOnly`, not under a response, `$ref` followed) | ✓ **generic crawler**: every `secret` capability is seeded with a sentinel, then **every** GET route in `uiRoutes`, plus export, diagnostics and the support bundle, is fetched at admin role. The crawler is independent of bindings and annotations, so an existing route changed to echo a secret is caught without anyone declaring it (ASTRA r1) |
 | Concurrent writes safe | ✗ | ✓ race lane, configured = effective = persisted |
 | Direct paths (SIGHUP, file, env) obey the same rules | Partial (env/file declarations claimed) | ✓ direct-path invocation with invalid input and audit check |
 
@@ -511,9 +532,12 @@ on Culvert's patterns
 | 14 | Unapproved exemption | NC14a unsigned; NC14b signed by a non-base key; NC14d widened after signing; NC14e beyond horizon; NC14f slipped into baseline; NC14g new key declared `bootstrap` unsigned; **NC14c positive control:** owner-signed passes | ✓×6, positive ✓ | static + signature |
 | 15 | Weaken or bypass the gate | NC15a self-added owner; NC15b new binary declared a tool; NC15c invented class; NC15d misspelled field; NC15e mux route outside `uiRoutes`; NC15f GUI `fetch()` bypass; NC15g debt deleted without delivery; NC15h manifest deleted | ✓×8 | static |
 | + | Direct path bypasses validation and audit | fixture `direct-bypass` | ✓ | behavioral |
+| + | GUI control sends the right field with the wrong method (ASTRA r1) | fixture `gui-wrong-method` | ✓ | behavioral |
+| + | Secret leaked through a route no binding names (ASTRA r1) | fixture `diag-leak`, generic crawler | ✓ | behavioral |
 
-Totals: 40 static (39 negative + 1 positive) and 8 behavioral, so 47
-negative controls caught and 1 positive control passing. The unmodified
+Totals: 40 static (39 negative + 1 positive) and 10 behavioral, so 49
+negative controls caught and 1 positive control passing. §15 adds 7 regression
+tests from the ASTRA review (`prototype/astra_round1_test.go`). The unmodified
 real tree passes, and so does the correct fixture.
 
 **The controls found a hole in the checker.** NC05a first came back
@@ -636,9 +660,9 @@ The proposed manifest
 ([management-surface.proposed.yaml](management-surface/management-surface.proposed.yaml),
 generated by `prototype/gen/genmanifest.py` from the discovered declarations):
 
-- **10 classified reference capabilities.** They exercise five of the classes
+- **11 classified reference capabilities.** They exercise five of the classes
   (`customer_managed`, `bootstrap`, `operational_action`, `secret`,
-  `break_glass`) and carry 9 explicit debt entries tagged with a root cause.
+  `break_glass`) and carry 10 explicit debt entries tagged with a root cause.
   `internal_invariant` and the class rules are exercised by the negative
   controls.
 - **394 claims frozen in 83 `unclassified` groups**, grouped by component,
@@ -721,7 +745,19 @@ Each step is independently mergeable and leaves main green.
 6. **`go/packages` on PR content** performs module resolution (§10).
 7. **The worker findings (W)** are code-cited but not all re-verified. Each
    remediation PR must start by turning its finding into a failing test.
-8. **The behavioral harness ran only on a fixture**, plus one real probe.
+8. **Transitive skip detection stays within one package directory.** It
+   matches calls by name, which is conservative for method values and interface
+   calls. A skip reached through *another* package's helper is not seen
+   statically. Complement: the race lane runs registered tests with `-json`,
+   and a `skip` result for a registered test fails that job.
+9. **Annotation completeness is a design rule, not prototype code yet.** The
+   rule: every property of every mutating request schema must carry
+   `x-culvert-capability: <id>` or `"-"` (data, not a setting), so a new
+   writable field cannot arrive unannotated. Today that is a baseline of 516
+   request properties in 131 operations, to be ratcheted down like the
+   manifest baseline (PR-1/PR-7). Until then, a handler that starts writing an
+   internal knob through an *existing* field is caught only behaviorally.
+10. **The behavioral harness ran only on a fixture**, plus one real probe.
    Porting it to Culvert handlers (PR-3) is where its real cost appears:
    per-binding accessors, restart simulation and DP fixtures.
 
@@ -734,3 +770,37 @@ Each step is independently mergeable and leaves main green.
 | D3 | Agent recovery policy: read-only visibility only, or also an overlay write path | Visibility now (PR-5); write path after a separate threat review |
 | D4 | Class of `resume_interrupted_gate`, `reconcile_on_startup`, `runtime_recovery`: `customer_managed` (proposed) or `advanced_admin` | `customer_managed`: the owner direction treats them as operator overrides |
 | D5 | Priority of RC2 (fleet publish) relative to this workstream | Fix before PR-2: it is a live security posture divergence |
+
+## 15. Independent review: ASTRA round 1
+
+Codex reviewed `1228d3c` adversarially at our request and posted 10 concrete
+bypasses. All 10 were verified against the prototype, and none was already
+admitted in §13. Disposition at the follow-up commit:
+
+| # | Sev | Bypass | Disposition | Evidence |
+|---|---|---|---|---|
+| 1 | P1 | An existing route changed to return a secret, with no annotation and no `data-capability`, passes the static checks | **Runtime:** generic secret crawler over every read route, required for the `secret` class (§7). **Static:** annotation-completeness rule with a 516-property baseline (§13.9) | `behave` `TestSecretNonDisclosureCrawler`; defect `diag-leak` caught |
+| 2 | P2 | Digest ambiguity: one claim `A,B` collides with claims `A` and `B` | Fixed: JSON-encoded digest | `TestASTRA1_DigestIsUnambiguous` |
+| 3 | P1 | Deleting a binding row leaves the harness green; registering the test function does not protect its rows | Fixed: the checker extracts the binding table and requires one row per managed capability, path = `api_write` | `TestASTRA1_BindingRowRemovalIsCaught` |
+| 4 | P2 | A low-requirement approval has no expiry, so it can be replayed after retirement | Fixed: `approval_expires` use-by date inside the signed digest | `TestASTRA1_LowRequirementApprovalCannotBeReplayed` |
+| 5 | P2 | GUI: `const send = apiRequest`, client stored in an object, `window.fetch` | Fixed: value uses, qualified fetch and raw transports are bypass rows | Codex's shapes reproduced: 4 bypass rows; 0 on the real tree |
+| 6 | P2 | The harness inspected the GUI request but never sent it; a GET-instead-of-PUT control passed | Fixed: the harness executes the control's request and asserts the engine value | defect `gui-wrong-method` caught |
+| 7 | P2 | A skip delegated to a helper passed the body-only scan | Fixed: transitive same-package scan; cross-package skips stay residual §13.8 | `TestASTRA1_DelegatedSkipIsFound`; no false positive on the real registered test |
+| 8 | P2 | `yaml.Unmarshal(b, &anonStruct)` was invisible | Fixed: any struct target is walked; schema-less targets become dynamic sites | `TestASTRA1_DiscoveryFollowsAnonymousTargetsAndRegistrarValues` |
+| 9 | P1 | `register := mux.HandleFunc` / `define := flag.String` were invisible | Fixed: registrars used as values are declarations | same test |
+| 10 | P1 | `readonly_state`/`operational_action` accepted an env setting: an unsigned way around the gated classes | Fixed: both classes are route-only. This forced one real reclassification: the agent's passphrase env read is now a `secret` capability | `TestASTRA1_StatusAndActionClassesAreRouteOnly` |
+
+After the fixes:
+- the real tree is still sound: 1,053 declarations, 94 capabilities, 10 debt
+  entries
+- all 40 static controls give the same result
+- all 10 behavioral controls are caught
+- `go test -race ./...` passes in the prototype module
+
+**What round 1 says about the design.** Three of the four P1s were *evidence
+the PR author could omit*: an annotation, a binding row, a declaration kind.
+The durable rule is that **every requirement must be checked against something
+the gate extracts itself, never against something the PR supplies.** Where that
+is impossible statically, the requirement needs a generic behavioral check that
+does not depend on per-capability declarations (the crawler). A second round is
+requested on the follow-up commit.

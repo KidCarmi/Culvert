@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/goccy/go-yaml"
@@ -176,10 +177,36 @@ func checkOpenAPI(tree fs.FS, specPath string, head *Manifest) []string {
 	}
 	annotated := map[string]bool{}
 	var p []string
+	// A component reached through $ref from a response IS in that response
+	// (ASTRA round 1): follow local references, keeping the response context,
+	// with a stack guard against reference cycles.
+	resolve := func(ref string) any {
+		if !strings.HasPrefix(ref, "#/") {
+			return nil
+		}
+		var cur any = doc
+		for _, part := range strings.Split(ref[2:], "/") {
+			part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
+			m, ok := cur.(map[string]any)
+			if !ok {
+				return nil
+			}
+			cur = m[part]
+		}
+		return cur
+	}
+	onStack := map[string]bool{}
 	var walk func(v any, trail string, inResp bool)
 	walk = func(v any, trail string, inResp bool) {
 		switch x := v.(type) {
 		case map[string]any:
+			if ref, ok := x["$ref"].(string); ok && inResp {
+				if target := resolve(ref); target != nil && !onStack[ref] {
+					onStack[ref] = true
+					walk(target, trail+"->"+ref, true)
+					delete(onStack, ref)
+				}
+			}
 			if id, ok := x["x-culvert-capability"].(string); ok {
 				annotated[id] = true
 				c := byID[id]
@@ -205,6 +232,8 @@ func checkOpenAPI(tree fs.FS, specPath string, head *Manifest) []string {
 		}
 	}
 	walk(doc, "", false)
+	sort.Strings(p)
+	p = uniqStrings(p)
 	for i := range head.Capabilities {
 		c := &head.Capabilities[i]
 		if (c.Class == "customer_managed" || c.Class == "advanced_admin") && c.Surfaces["api_write"] != "" && !annotated[c.ID] {
@@ -212,4 +241,14 @@ func checkOpenAPI(tree fs.FS, specPath string, head *Manifest) []string {
 		}
 	}
 	return p
+}
+
+func uniqStrings(xs []string) []string {
+	var out []string
+	for i, x := range xs {
+		if i == 0 || x != xs[i-1] {
+			out = append(out, x)
+		}
+	}
+	return out
 }

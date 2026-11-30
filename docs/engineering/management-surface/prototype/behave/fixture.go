@@ -222,8 +222,26 @@ func (p *Plane) Handler() http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
 	})
+	// A second read surface that has nothing to do with the secret: the
+	// generic crawler must cover it although no binding names it.
+	mux.HandleFunc("/api/maint/diagnostics", func(w http.ResponseWriter, r *http.Request) {
+		if !requireRole(w, r, Viewer) {
+			return
+		}
+		p.mu.Lock()
+		d := map[string]any{"upload_token_set": p.settings.UploadToken != nil, "audit_entries": len(p.Audit)}
+		if Defect == "diag-leak" && p.settings.UploadToken != nil {
+			d["upload_token"] = *p.settings.UploadToken
+		}
+		p.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(d)
+	})
 	return mux
 }
+
+// ReadRoutes lists every GET route the plane serves. In Culvert this is the
+// uiRoutes table, not a list the harness author chooses.
+func ReadRoutes() []string { return []string{"/api/maint/policy", "/api/maint/diagnostics"} }
 
 // ---- GUI layer --------------------------------------------------------------
 
@@ -239,5 +257,9 @@ func GUIControl(capability string, value any) (method, path string, body map[str
 	if Defect == "gui-wrong-field" && strings.HasSuffix(capability, "resume_interrupted_gate") {
 		field = "runtime_health_interval_s"
 	}
-	return http.MethodPut, "/api/maint/policy", map[string]any{field: value}
+	method = http.MethodPut
+	if Defect == "gui-wrong-method" {
+		method = http.MethodGet
+	}
+	return method, "/api/maint/policy", map[string]any{field: value}
 }
