@@ -1,0 +1,856 @@
+diff --git a/cmd/culvert-maint/agt900_realdocker_e2e_test.go b/cmd/culvert-maint/agt900_realdocker_e2e_test.go
+index 20497cc..2483f58 100644
+--- a/cmd/culvert-maint/agt900_realdocker_e2e_test.go
++++ b/cmd/culvert-maint/agt900_realdocker_e2e_test.go
+@@ -1764,6 +1764,9 @@ type e2eKillSeq struct {
+ 	resume                e2eResume
+ 	// finalCkpt, if set, is the record's gate checkpoint after the finals.
+ 	finalCkpt *e2eCkpt
++	// preFinal (ADR-0063 prototype), if set, changes the state after the last
++	// hold and before the finals (an operator, or the target's health).
++	preFinal func(r *e2eRig, opID string) (string, error)
+ }
+ 
+ func (s e2eKillSeq) expected() string {
+@@ -1883,6 +1886,13 @@ func (e *e2eEnv) runKillSeq(t *testing.T, s e2eKillSeq, res *e2eResult) error {
+ 		res.eq("attempts after the kill", strconv.Itoa(h.attempts), strconv.Itoa(recInt(r.record(opID), "reconcile_attempts")))
+ 		res.how += "; reconcile killed at " + h.point
+ 	}
++	if s.preFinal != nil {
++		what, perr := s.preFinal(r, opID)
++		if perr != nil {
++			return fmt.Errorf("preFinal: %w", perr)
++		}
++		res.how += "; then " + what
++	}
+ 	n := s.finals
+ 	if n == 0 {
+ 		n = 1
+@@ -2197,6 +2207,10 @@ func TestAGT900RealDocker(t *testing.T) {
+ 		s := s
+ 		all = append(all, named{s.name, func() { e.caseKillSeq(t, s) }})
+ 	}
++	for _, s := range e2eNGKillSeqs() {
++		s := s
++		all = append(all, named{s.name, func() { e.caseKillSeq(t, s) }})
++	}
+ 	all = append(all,
+ 		named{"rs_config_true_with_off_refused", func() { e.caseResumeConfigRefused(t, "rs_config_true_with_off_refused") }},
+ 		// dockerd down at start with a gate-interrupted record: deferred, then
+@@ -2529,18 +2543,23 @@ func e2eKillSeqs() []e2eKillSeq {
+ 		{name: "rc_fr_in_verify_last_read", target: "bad", crashAt: "up_before:2",
+ 			holds: []e2eHold{onPrior("image_after:13", 1)}, final: xArmedOnPrior},
+ 		// item 2, repeated restarts on one record
++		// ADR-0063 prototype: both kills cut an attempt before its Docker change
++		// (Docker unchanged after the settle window, the write-ahead still
++		// open): credited as interruptions, so the third start acts.
+ 		{name: "repeat_tag_ahead_exhaust", target: "good", crashAt: "up_before:1",
+ 			holds: []e2eHold{unchanged("tag_before:1", 1), unchanged("tag_before:1", 2)},
+-			final: rrKeep("reconcile_exhausted", "good", "prior"), finals: 2, finalAttempts: 2},
++			final: xRealign},
+ 		{name: "repeat_rollback_exhaust", target: "bad", crashAt: "up_before:2",
+ 			holds: []e2eHold{unchanged("up_before:1", 1), unchanged("up_before:1", 2)},
+-			final: rrKeep("reconcile_exhausted", "prior", "bad"), finals: 2, finalAttempts: 2},
++			final: xFinish},
+ 		{name: "repeat_mixed_then_converge", target: "good", crashAt: "up_before:1",
+ 			holds: []e2eHold{unchanged("ps_before:2", 0), unchanged("tag_before:1", 1), unchanged("ps_before:2", 1)},
+ 			final: xRealign},
++		// ADR-0063 prototype: the two killed starts ran converge with resume in
++		// effect (resume_chain intact): the stale gate is revalidated, adopt-only.
+ 		{name: "repeat_rr_stable", target: "good", crashAt: "up_after:1",
+ 			holds: []e2eHold{unchanged("ps_before:2", 0), unchanged("image_before:3", 0)},
+-			final: rrKeep("target_live_ungated", "good", "good"), finals: 2, finalAttempts: 0},
++			final: xResumed("target_gate_revalidated")},
+ 	}
+ }
+ 
+@@ -2744,6 +2763,9 @@ func e2eResumeCases() []e2eConverge {
+ 		// the recorded id names another image than the one container and tag run
+ 		{name: "rs_refused_target_id_mismatch", target: "good", point: "ready@up_after:1", mutate: forgeTargetID,
+ 			expect: rrKeep("target_live_ungated", "good", "good"), ckpt: ckTargetOpen("good")},
++		// ADR-0063 prototype: an off start in between breaks the resume chain
++		{name: "ng_stale_after_off_start", target: "good", point: "up_after:1", mutate: startOnceOff,
++			expect: rrKeep("target_live_ungated", "good", "good"), ckpt: ckNone},
+ 		// the override false with reconcile_on_startup absent (= converge):
+ 		// the reconcile runs and reports
+ 		{name: "rs_override_false_mode_absent", target: "good", point: "up_after:1", resume: resumeOff, omitMode: true,
+@@ -2767,11 +2789,76 @@ func e2eResumeKillSeqs() []e2eKillSeq {
+ 		// stale evidence: a default start killed in its fact read (before it
+ 		// decided anything) counted interrupted_seen; the open checkpoint's
+ 		// epoch is then no longer interrupted_seen-1 at the next start
++		// ADR-0063 prototype: revalidated (chain intact), adopt-only
+ 		{name: "rs_ckpt_refused_after_killed_start", target: "good", crashAt: "ready@up_after:1",
+ 			holds: []e2eHold{{point: "ps_before:2", attempts: 0, docker: "unchanged"}},
++			final: xResumed("target_gate_revalidated")},
++	}
++}
++
++// e2eNGKillSeqs: ADR-0063 prototype adversarial rows and negative controls.
++func e2eNGKillSeqs() []e2eKillSeq {
++	failed := xp("resume_gate", "revalidated_gate_failed_unhealthy", []string{}, "good", "good", false, "recovery_required", "")
++	failed.resumeFailed = true
++	return []e2eKillSeq{
++		// stale evidence and a target that fails the fresh gate: the stale
++		// operation's authority is NOT reused, nothing is armed or rolled back,
++		// Docker is unchanged, the record reports a known-unhealthy target.
++		{name: "ng_stale_bad_target_reported", target: "good", crashAt: "up_after:1",
++			holds: []e2eHold{{point: "ps_before:2", attempts: 0, docker: "unchanged"}},
++			preFinal: failReadyGood, final: failed, finalAttempts: 0,
++			finalCkpt: &e2eCkpt{step: "gate:target:revalidate", result: "failed:unhealthy", image: "good"}},
++		// an operator recreated the target container by hand between starts:
++		// revalidation changes nothing in Docker and adopts on a fresh gate
++		{name: "ng_stale_operator_recreate", target: "good", crashAt: "up_after:1",
++			holds: []e2eHold{{point: "ps_before:2", attempts: 0, docker: "unchanged"}},
++			preFinal: operatorRecreate, final: xResumed("target_gate_revalidated")},
++		// an operator moved the tag to the prior between starts: unchanged
++		// boundary (tag_on_prior_rollback_unproven), no revalidation
++		{name: "ng_stale_operator_retag", target: "good", crashAt: "up_after:1",
++			holds: []e2eHold{{point: "ps_before:2", attempts: 0, docker: "unchanged"}},
++			preFinal: operatorRetag, final: rrKeep("tag_on_prior_rollback_unproven", "prior", "good")},
++		// the revalidated gate itself is killed while probing: the gate-run cap
++		// still ends it (checkpoint attempts 2), nothing changed in Docker
++		{name: "ng_revalidate_killed_exhausts", target: "good", crashAt: "up_after:1",
++			holds: []e2eHold{{point: "ps_before:2", attempts: 0, docker: "unchanged"},
++				{point: "ready@ps_after:5", attempts: 0, docker: "unchanged"},
++				{point: "ready@ps_after:5", attempts: 0, docker: "unchanged"}},
+ 			final: rrKeep("target_live_ungated", "good", "good"), finalAttempts: 0,
+-			finalCkpt: &e2eCkpt{step: "gate:target", image: "good"}},
++			finalCkpt: &e2eCkpt{step: "gate:target:revalidate", image: "good", attempts: 2}},
++		// no laundering: a killed revalidation re-stamps the checkpoint epoch, so
++		// the next start finds it "fresh"; it must still be adopt-only. The
++		// target then fails: reported, NOT rolled back (Docker unchanged).
++		{name: "ng_revalidate_killed_not_laundered", target: "good", crashAt: "up_after:1",
++			holds: []e2eHold{{point: "ps_before:2", attempts: 0, docker: "unchanged"},
++				{point: "ready@ps_after:5", attempts: 0, docker: "unchanged"}},
++			preFinal: failReadyGood, final: failed, finalAttempts: 0,
++			finalCkpt: &e2eCkpt{step: "gate:target:revalidate", result: "failed:unhealthy", image: "good", attempts: 2}},
++		// a death before the Docker change on every start: credited at most
++		// three times, so at most 2 + 3 attempts are begun, then exhausted
++		{name: "ng_noeffect_bounded", target: "bad", crashAt: "up_before:2",
++			holds: []e2eHold{{"up_before:1", 1, "unchanged"}, {"up_before:1", 2, "unchanged"}, {"up_before:1", 3, "unchanged"},
++				{"up_before:1", 4, "unchanged"}, {"up_before:1", 5, "unchanged"}},
++			final: rrKeep("reconcile_exhausted", "prior", "bad"), finals: 2, finalAttempts: 5},
++	}
++}
++
++// operatorRecreate: `docker compose up -d --force-recreate` by hand (the same
++// image, a new container).
++func operatorRecreate(r *e2eRig, _ string) (string, error) {
++	_, err := r.e.docker(r.e.composeArgs("up", "-d", "--force-recreate")...)
++	return "operator ran `docker compose up -d --force-recreate`", err
++}
++
++// startOnceOff: one agent start with reconcile_on_startup = "off" sees the record.
++func startOnceOff(r *e2eRig, _ string) (string, error) {
++	p := r.start("off", "2m")
++	if v, _, err := p.waitStatus(); err != nil || v.Reconcile != nil {
++		r.killProc(p)
++		return "", fmt.Errorf("off-mode start: %v (reconcile %v)", err, v.Reconcile != nil)
+ 	}
++	r.killProc(p)
++	return "one start with reconcile_on_startup = \"off\" reported it", nil
+ }
+ 
+ // caseResumeConfigRefused: an explicit resume_interrupted_gate = true with
+diff --git a/cmd/culvert-maint/internal/journal/checkpoint.go b/cmd/culvert-maint/internal/journal/checkpoint.go
+index 9e6fea5..9b4d907 100644
+--- a/cmd/culvert-maint/internal/journal/checkpoint.go
++++ b/cmd/culvert-maint/internal/journal/checkpoint.go
+@@ -44,8 +44,26 @@ type Checkpoint struct {
+ const (
+ 	StepGateTarget = "gate:target" // the upgrade's gate of the target it just started
+ 	StepGatePrior  = "gate:prior"  // the inline rollback's gate of the prior image
++	// StepGateRevalidate (ADR-0063 PROTOTYPE): a gate of the target begun on
++	// STALE evidence. Never authorizes anything but adoption, at any later
++	// start: a re-stamped epoch must not launder stale evidence into a fresh
++	// resume (which may roll back). An agent that predates it does not resume
++	// an unknown step, so no fence is needed.
++	StepGateRevalidate = "gate:target:revalidate"
+ )
+ 
++// BeginRevalidation (ADR-0063 PROTOTYPE) begins a revalidation gate run,
++// continuing the gate-run count of a gate:target or earlier revalidation
++// checkpoint, so the gate-run cap spans both.
++func (r *Record) BeginRevalidation(imageID string, now time.Time) {
++	attempts := 1
++	if c := r.Checkpoint; c != nil && (c.Step == StepGateTarget || c.Step == StepGateRevalidate) && c.Attempts > 0 {
++		attempts = c.Attempts + 1
++	}
++	r.Checkpoint = &Checkpoint{Step: StepGateRevalidate, IntentAt: now, Attempts: attempts,
++		Epoch: r.InterruptedSeen, ImageID: imageID}
++}
++
+ // Checkpoint results.
+ const (
+ 	CheckpointPassed = "passed"
+diff --git a/cmd/culvert-maint/internal/journal/journal.go b/cmd/culvert-maint/internal/journal/journal.go
+index 6056e7a..caad0ab 100644
+--- a/cmd/culvert-maint/internal/journal/journal.go
++++ b/cmd/culvert-maint/internal/journal/journal.go
+@@ -158,6 +158,23 @@ type Record struct {
+ 	// verdict does not count. It is content from an unauthenticated file: the
+ 	// reconciler treats a negative value as exhausted.
+ 	ReconcileAttempts int        `json:"reconcile_attempts,omitempty"`
++	// ADR-0063 PROTOTYPE (not production). ReconcileNoEffect counts begun
++	// attempts later proven to have changed nothing in Docker and to have been
++	// cut by the process dying (ReconcileOpen still set, ReconcileBasis equal to
++	// the fresh facts after the settle window). Effective attempts are
++	// ReconcileAttempts - ReconcileNoEffect. Lost by an older agent = 0: more
++	// conservative. ReconcileOpen/ReconcileBasis: the write-ahead's open marker
++	// and the Docker identity it acted from; cleared when the attempt returns.
++	ReconcileNoEffect int             `json:"reconcile_noeffect,omitempty"`
++	ReconcileOpen     bool            `json:"reconcile_open,omitempty"`
++	ReconcileBasis    *ReconcileBasis `json:"reconcile_basis,omitempty"`
++	// ResumeChain (ADR-0063 PROTOTYPE): the highest interrupted_seen up to
++	// which EVERY agent start counted the record with converge and
++	// resume_interrupted_gate in effect. Advanced only in the same write as
++	// interrupted_seen and only when it was equal to it, so an off start, an
++	// override-false start, an older agent or a lost write breaks the chain
++	// for good. Lost = 0 = broken: conservative.
++	ResumeChain int `json:"resume_chain,omitempty"`
+ 	LastReconcileAt   *time.Time `json:"last_reconcile_at,omitempty"`
+ 	// ReconcileDecision is "<action>/<reason>" of the last decision; and
+ 	// ReconcileOutcome the outcome of the last reconcile of a record that was
+@@ -498,3 +515,12 @@ func fsyncDir(dir string) error {
+ 	}
+ 	return nil
+ }
++
++// ReconcileBasis is the Docker identity a reconcile attempt acted from
++// (ADR-0063 PROTOTYPE).
++type ReconcileBasis struct {
++	ContainerID string `json:"container_id"`
++	RunningID   string `json:"running_id"`
++	Running     bool   `json:"running"`
++	TagID       string `json:"tag_id"`
++}
+diff --git a/cmd/culvert-maint/internal/server/reconcile_decision_v2.go b/cmd/culvert-maint/internal/server/reconcile_decision_v2.go
+index 973b027..334cb99 100644
+--- a/cmd/culvert-maint/internal/server/reconcile_decision_v2.go
++++ b/cmd/culvert-maint/internal/server/reconcile_decision_v2.go
+@@ -216,6 +216,15 @@ type reconcileInputsV2 struct {
+ 	// prior requires compatOK.
+ 	Compat       compatVerdict
+ 	CompatReason string
++
++	// ADR-0063 PROTOTYPE. Chain: the record's resume_chain (every start up to
++	// it ran converge with resume in effect). RunningContainerID: the proxy
++	// container's id from the fact read (the no-effect basis). NoEffect: the
++	// attempts credited as cut with no Docker change, this start's credit
++	// included.
++	Chain              int
++	RunningContainerID string
++	NoEffect           int
+ }
+ 
+ // upEvidence is the Docker-side evidence of a death inside `compose up`.
+diff --git a/cmd/culvert-maint/internal/server/reconcile_resume.go b/cmd/culvert-maint/internal/server/reconcile_resume.go
+index 8b95607..d2ed475 100644
+--- a/cmd/culvert-maint/internal/server/reconcile_resume.go
++++ b/cmd/culvert-maint/internal/server/reconcile_resume.go
+@@ -98,18 +98,55 @@ func resumeGateV2(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
+ 	c := in.Ck
+ 	if !c.Present {
+ 		if in.Seen != 1 {
+-			return reconcileVerdictV2{}, false
++			return revalidateV2(in)
+ 		}
+ 		return verdictResumeNotBegun, true
+ 	}
+ 	switch {
+-	case c.Step != journal.StepGateTarget, c.Result != "", normID(c.ImageID) != id,
+-		c.Epoch != in.Seen-1, c.Attempts < 1, c.Attempts >= resumeMaxGateRuns:
++	case (c.Step != journal.StepGateTarget && c.Step != journal.StepGateRevalidate), c.Result != "", normID(c.ImageID) != id,
++		c.Attempts < 1, c.Attempts >= resumeMaxGateRuns:
+ 		return reconcileVerdictV2{}, false
++	case c.Step == journal.StepGateRevalidate, c.Epoch != in.Seen-1:
++		// a revalidation checkpoint stays non-authorizing whatever its epoch
++		return revalidateV2(in)
+ 	}
+ 	return verdictResumeInterrupted, true
+ }
+ 
++// verdictRevalidate (ADR-0063 PROTOTYPE): the gate evidence is stale (another
++// start counted the record since it was written), so the operation's
++// authority to change Docker is not reused. A fresh gate may still establish
++// the one fact adoption needs; on failure nothing is armed or rolled back.
++var verdictRevalidate = reconcileVerdictV2{actV2ResumeGate, "target_gate_revalidated"}
++
++// revalidateV2: every start since the evidence ran converge with resume in
++// effect (Chain >= Seen: no off start, no override-false start, no older
++// agent, no lost count), Compose is shown to have finished (no never-started
++// proxy container, read on this path whatever the attribution says), and the
++// checkpoint, if any, is not from a later start than this one's predecessor.
++// The caller has already required resumeIdentity, an open gate:target
++// checkpoint on that id below the cap (or none), and no armed rollback.
++func revalidateV2(in *reconcileInputsV2) (reconcileVerdictV2, bool) {
++	if in.Chain < in.Seen || in.UpEvidence != upEvidenceAbsent || (in.Ck.Present && in.Ck.Epoch > in.Seen-1) {
++		return reconcileVerdictV2{}, false
++	}
++	return verdictRevalidate, true
++}
++
++// staleResumeCandidate (ADR-0063 PROTOTYPE): the record could be revalidated if
++// Docker agrees, so the Compose listing is worth reading. Decided from the
++// record and the container's presence only.
++func staleResumeCandidate(in *reconcileInputsV2) bool {
++	if !in.ResumeEnabled || !resumableKind(in.Kind, in.Mode) || in.RollbackArmed || in.Chain < in.Seen ||
++		(in.Phase != journal.PhaseRestarted && in.Phase != journal.PhaseRestarting) {
++		return false
++	}
++	if !in.Ck.Present {
++		return in.Seen != 1
++	}
++	return in.Ck.Step == journal.StepGateRevalidate || in.Ck.Epoch != in.Seen-1
++}
++
+ // resumableKind: an upgrade, or a standalone image rollback, which gates its
+ // target inside the same checkpoint (ADR-0062 gap 6). A failed resumed gate of
+ // either goes back to the image that ran before the operation.
+@@ -163,7 +200,11 @@ func (s *Server) resumeGate(ctx context.Context, c *reconcileCase, v reconcileVe
+ 	id, _ := resumeIdentity(&c.in, idsOf(&c.in)) // decided resume_gate on these facts
+ 	c.resumeID = id
+ 	now := time.Now().UTC()
+-	c.rec.BeginCheckpoint(journal.StepGateTarget, "sha256:"+id, now)
++	if v == verdictRevalidate {
++		c.rec.BeginRevalidation("sha256:"+id, now)
++	} else {
++		c.rec.BeginCheckpoint(journal.StepGateTarget, "sha256:"+id, now)
++	}
+ 	c.rec.LastReconcileAt = &now
+ 	c.rec.ReconcileDecision = v.Action.String() + "/" + v.Reason
+ 	if err := s.opts.Journal.Write(*c.rec); err != nil {
+@@ -176,6 +217,9 @@ func (s *Server) resumeGate(ctx context.Context, c *reconcileCase, v reconcileVe
+ 		return s.keepRecord(c, OutcomeRecoveryRequired)
+ 	}
+ 	if s.probeReadiness(ctx, c) != probeReady {
++		if v == verdictRevalidate {
++			return s.revalidateFailed(c, "unhealthy")
++		}
+ 		return s.resumeFailed(ctx, c, "unhealthy")
+ 	}
+ 	if !s.stillDecides(ctx, c, v) {
+@@ -183,6 +227,9 @@ func (s *Server) resumeGate(ctx context.Context, c *reconcileCase, v reconcileVe
+ 		return s.keepRecord(c, OutcomeRecoveryRequired)
+ 	}
+ 	if !s.verifiedOnTarget(ctx, c) {
++		if v == verdictRevalidate {
++			return s.revalidateFailed(c, "verify")
++		}
+ 		return s.resumeFailed(ctx, c, "verify")
+ 	}
+ 	c.out.DockerReconciled = true
+@@ -199,6 +246,20 @@ func (s *Server) verifiedOnTarget(ctx context.Context, c *reconcileCase) bool {
+ 	return after.DockerReadable && ok && c.resumeID != "" && id == c.resumeID
+ }
+ 
++// revalidateFailed (ADR-0063 PROTOTYPE): a gate run on stale evidence failed.
++// The stale operation's authority is not reused: nothing is armed, nothing in
++// Docker changes. The result is recorded (best-effort, with the record) so no
++// later start resumes it, and the record is reported as a target that failed
++// a fresh gate: known unhealthy, not merely ungated.
++func (s *Server) revalidateFailed(c *reconcileCase, detail string) ReconcileRecord {
++	c.rec.EndCheckpoint(journal.StepGateRevalidate, journal.CheckpointFailedPrefix+detail, time.Now().UTC())
++	c.out.Reason = "revalidated_gate_failed_" + detail
++	if err := s.auditReconciled(c, audit.OutcomeFailed); err != nil {
++		log.Printf("culvert-maint: WARN: op %s: could not audit the failed revalidated gate: %v", c.rec.OpID, err)
++	}
++	return s.keepRecord(c, OutcomeRecoveryRequired)
++}
++
+ // resumeFailed: the resumed gate (or its verify) failed. The result and
+ // rollback_armed are written FAIL-CLOSED, then the record is decided again in
+ // this start: converge runs only at startup, so leaving the rollback for the
+diff --git a/cmd/culvert-maint/internal/server/reconcile_revalidate_proto_test.go b/cmd/culvert-maint/internal/server/reconcile_revalidate_proto_test.go
+new file mode 100644
+index 0000000..36e0064
+--- /dev/null
++++ b/cmd/culvert-maint/internal/server/reconcile_revalidate_proto_test.go
+@@ -0,0 +1,270 @@
++package server
++
++// ADR-0063 PROTOTYPE: exhaustive properties of stale-evidence revalidation,
++// checked against main's resumeGateV2 (copied verbatim below as the oracle).
++// Not production evidence; a feasibility experiment.
++
++import (
++	"fmt"
++	"testing"
++
++	"culvert-maint/internal/journal"
++	"culvert-maint/internal/ops"
++)
++
++// resumeGateV2Main is resumeGateV2 as on main 8bc65dd (the oracle).
++func resumeGateV2Main(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
++	if !in.ResumeEnabled || !resumableKind(in.Kind, in.Mode) || in.RollbackArmed ||
++		(in.UpInterrupted && in.UpEvidence != upEvidenceAbsent) {
++		return reconcileVerdictV2{}, false
++	}
++	id, ok := resumeIdentity(in, ids)
++	if !ok {
++		return reconcileVerdictV2{}, false
++	}
++	if in.ResumeAudited {
++		return verdictResumeRetire, true
++	}
++	c := in.Ck
++	if !c.Present {
++		if in.Seen != 1 {
++			return reconcileVerdictV2{}, false
++		}
++		return verdictResumeNotBegun, true
++	}
++	switch {
++	case c.Step != journal.StepGateTarget, c.Result != "", normID(c.ImageID) != id,
++		c.Epoch != in.Seen-1, c.Attempts < 1, c.Attempts >= resumeMaxGateRuns:
++		return reconcileVerdictV2{}, false
++	}
++	return verdictResumeInterrupted, true
++}
++
++// ngBases: the resume-region bases, deduplicated on exactly the fields the
++// resume functions read from a base (kind, mode, phase, armed, running, the
++// identity view, the digest condition). Two bases equal on these get the same
++// verdict from both functions for every NG dimension, so this loses nothing.
++func ngBases() []reconcileInputsV2 {
++	seen := map[string]bool{}
++	var out []reconcileInputsV2
++	for _, b := range resumeRegionBases() {
++		ids := idsOf(&b)
++		k := fmt.Sprintf("%s|%s|%s|%v|%v|%+v|%v", b.Kind, b.Mode, b.Phase, b.RollbackArmed, b.ContainerRunning, ids,
++			digestListed(b.RunningDigests, b.TargetDigest))
++		if !seen[k] {
++			seen[k] = true
++			out = append(out, b)
++		}
++	}
++	return out
++}
++
++// forEachNGDims varies, over one resume-region base, everything revalidation
++// reads: the switch, interrupted_seen, the chain, the checkpoint (both steps),
++// the :resumed entry, the attribution and the Compose evidence.
++func forEachNGDims(base reconcileInputsV2, fn func(*reconcileInputsV2) bool) bool {
++	tid := base.TargetLocalID
++	var cks []ckFacts
++	cks = append(cks, ckFacts{})
++	for _, step := range []string{journal.StepGateTarget, journal.StepGateRevalidate, journal.StepGatePrior} {
++		for _, at := range []int{0, 1, 2} {
++			for _, ep := range []int{0, 1, 2, 3, 5} {
++				for _, res := range []string{"", journal.CheckpointPassed, "failed:unhealthy"} {
++					for _, img := range []string{tid, "sha256:" + imgOther, ""} {
++						cks = append(cks, ckFacts{Present: true, Step: step, Attempts: at, Epoch: ep, Result: res, ImageID: img})
++					}
++				}
++			}
++		}
++	}
++	evs := []upEvidence{upEvidenceNotRead, upEvidenceUnreadable, upEvidenceAbsent, upEvidencePresent}
++	for _, on := range []bool{false, true} {
++		for _, seen := range []int{0, 1, 2, 3, 4} {
++			for _, chain := range []int{0, 1, 2, 3, 4, 5} {
++				for _, ck := range cks {
++					for _, audited := range []bool{false, true} {
++						for _, cut := range []bool{false, true} {
++							for _, ev := range evs {
++								in := base
++								in.ResumeEnabled, in.Seen, in.Chain, in.Ck, in.ResumeAudited = on, seen, chain, ck, audited
++								in.UpInterrupted, in.UpEvidence = cut, ev
++								if !fn(&in) {
++									return false
++								}
++							}
++						}
++					}
++				}
++			}
++		}
++	}
++	return true
++}
++
++// ngViolation: the ADR-0063 properties, on any resume function.
++func ngViolation(in *reconcileInputsV2, resume func(*reconcileInputsV2, v2ids) (reconcileVerdictV2, bool)) string {
++	ids := idsOf(in)
++	got, gok := resume(in, ids)
++	want, wok := resumeGateV2Main(in, ids)
++	isRevalidateCk := in.Ck.Present && in.Ck.Step == journal.StepGateRevalidate
++	switch {
++	case wok && !isRevalidateCk && (!gok || got != want):
++		// NG1: everything main resumes (fresh evidence) is decided exactly as on main.
++		return "NG1 a fresh-evidence verdict of main changed"
++	case !gok:
++		return ""
++	case got != verdictRevalidate && (wok == false || got != want):
++		// NG2: the only verdict added is revalidation.
++		return "NG2 a resume verdict main would not give, other than revalidation"
++	case got == verdictRevalidate && !in.ResumeEnabled:
++		return "NG3 revalidation with resume_interrupted_gate off (explicit false honoured)"
++	case got == verdictRevalidate && in.Chain < in.Seen:
++		return "NG4 revalidation although a start since the evidence did not run converge with resume (chain broken)"
++	case got == verdictRevalidate && in.UpEvidence != upEvidenceAbsent:
++		return "NG5 revalidation without Compose shown finished (no never-started container), whatever the attribution"
++	case got == verdictRevalidate && in.RollbackArmed:
++		return "NG6 revalidation of an armed record"
++	case got == verdictRevalidate && in.Ck.Present &&
++		(in.Ck.Result != "" || in.Ck.Attempts < 1 || in.Ck.Attempts >= resumeMaxGateRuns || in.Ck.Epoch > in.Seen-1):
++		return "NG7 revalidation from a closed, capped, or future checkpoint"
++	case (got == verdictResumeInterrupted || got == verdictResumeNotBegun) && isRevalidateCk:
++		return "NG8 a revalidation checkpoint laundered into a fresh (rollback-authorizing) resume"
++	}
++	if _, idok := resumeIdentity(in, ids); !idok {
++		return "NG9 a resume verdict without fresh identity"
++	}
++	return ""
++}
++
++func TestProtoRevalidate_ExhaustiveProperties(t *testing.T) {
++	n, fails, reval, fresh := 0, 0, 0, 0
++	bases := ngBases()
++	t.Logf("%d distinct bases", len(bases))
++	for _, base := range bases {
++		forEachNGDims(base, func(in *reconcileInputsV2) bool {
++			n++
++			if v := ngViolation(in, resumeGateV2); v != "" {
++				if fails < 10 {
++					t.Errorf("PROPERTY %s\n input=%+v", v, *in)
++				}
++				fails++
++			}
++			if v, ok := resumeGateV2(in, idsOf(in)); ok {
++				if v == verdictRevalidate {
++					reval++
++				} else {
++					fresh++
++				}
++			}
++			return true
++		})
++	}
++	if reval == 0 || fresh == 0 {
++		t.Fatalf("VACUOUS: revalidate=%d fresh=%d", reval, fresh)
++	}
++	t.Logf("%d inputs; revalidate verdicts %d, fresh resume verdicts %d, violations %d", n, reval, fresh, fails)
++}
++
++func TestProtoRevalidate_NegativeControls(t *testing.T) {
++	mutants := map[string]func(*reconcileInputsV2, v2ids) (reconcileVerdictV2, bool){
++		"chain unchecked": func(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
++			x := *in
++			x.Chain = 1 << 20
++			return resumeGateV2(&x, ids)
++		},
++		"evidence unchecked": func(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
++			x := *in
++			if !x.UpInterrupted {
++				x.UpEvidence = upEvidenceAbsent
++			}
++			return resumeGateV2(&x, ids)
++		},
++		"switch ignored": func(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
++			x := *in
++			v, ok := resumeGateV2(&x, ids)
++			if !ok && !x.ResumeEnabled {
++				x.ResumeEnabled = true
++				if v2, ok2 := resumeGateV2(&x, ids); ok2 && v2 == verdictRevalidate {
++					return v2, true
++				}
++			}
++			return v, ok
++		},
++		"laundering (revalidate step read as gate:target)": func(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
++			x := *in
++			if x.Ck.Step == journal.StepGateRevalidate {
++				x.Ck.Step = journal.StepGateTarget
++			}
++			return resumeGateV2(&x, ids)
++		},
++		"cap ignored": func(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
++			x := *in
++			if x.Ck.Present && x.Ck.Attempts >= resumeMaxGateRuns {
++				x.Ck.Attempts = 1
++			}
++			return resumeGateV2(&x, ids)
++		},
++	}
++	for name, m := range mutants {
++		caught := false
++		for _, base := range ngBases() {
++			forEachNGDims(base, func(in *reconcileInputsV2) bool {
++				caught = ngViolation(in, m) != ""
++				return !caught
++			})
++			if caught {
++				break
++			}
++		}
++		if !caught {
++			t.Errorf("mutant %q survived the NG properties", name)
++		}
++	}
++}
++
++// TestProtoNoEffect_Bounded: the attempts a record can ever begin under the
++// credit rule are bounded by maxReconcileAttempts + maxNoEffectAttempts, for
++// every sequence of no-effect cuts.
++func TestProtoNoEffect_Bounded(t *testing.T) {
++	rec := &journal.Record{Kind: ops.KindUpgradeApply}
++	basis := &journal.ReconcileBasis{ContainerID: "c", RunningID: "a", Running: true, TagID: "b"}
++	in := reconcileInputsV2{DockerReadable: true, RunningContainerID: "c", RunningImageID: "a", ContainerRunning: true, TagImageID: "b"}
++	begun := 0
++	for start := 0; start < 100; start++ {
++		eff := rec.ReconcileAttempts - rec.ReconcileNoEffect
++		noEff := rec.ReconcileNoEffect
++		if noEffectCredit(rec, &in) {
++			eff--
++			noEff++
++		}
++		if eff >= maxReconcileAttempts {
++			break // exhausted
++		}
++		// act's write-ahead, then the process dies before the Docker change
++		rec.ReconcileAttempts++
++		rec.ReconcileNoEffect = noEff
++		rec.ReconcileOpen, rec.ReconcileBasis = true, basis
++		begun++
++	}
++	if begun != maxReconcileAttempts+maxNoEffectAttempts {
++		t.Fatalf("begun %d attempts, want exactly %d", begun, maxReconcileAttempts+maxNoEffectAttempts)
++	}
++	// An attempt that returned to a live process (open cleared) is never credited.
++	rec2 := &journal.Record{ReconcileAttempts: 1, ReconcileBasis: basis}
++	if noEffectCredit(rec2, &in) {
++		t.Fatal("credited an attempt that returned")
++	}
++	// A changed Docker (another container) is never credited.
++	rec3 := &journal.Record{ReconcileAttempts: 1, ReconcileOpen: true, ReconcileBasis: basis}
++	in3 := in
++	in3.RunningContainerID = "d"
++	if noEffectCredit(rec3, &in3) {
++		t.Fatal("credited an attempt after which Docker changed")
++	}
++	// Unreadable Docker is never credited.
++	in4 := in
++	in4.DockerReadable = false
++	if noEffectCredit(rec3, &in4) {
++		t.Fatal("credited an attempt with Docker unreadable")
++	}
++}
+diff --git a/cmd/culvert-maint/internal/server/startup_reconcile.go b/cmd/culvert-maint/internal/server/startup_reconcile.go
+index 406a6ae..6d17035 100644
+--- a/cmd/culvert-maint/internal/server/startup_reconcile.go
++++ b/cmd/culvert-maint/internal/server/startup_reconcile.go
+@@ -423,6 +423,9 @@ type reconcileCase struct {
+ 	// deferRemoval: retire audits but does not remove the record; the runtime
+ 	// recovery removes its own record after its terminal audit entry.
+ 	deferRemoval bool
++	// credit (ADR-0063 PROTOTYPE): this start credited the previous attempt as
++	// cut with no Docker change (noEffectCredit).
++	credit bool
+ }
+ 
+ func (c *reconcileCase) auditKind() string {
+@@ -483,6 +486,11 @@ func (s *Server) reconcileOne(ctx context.Context, opID, recID string, dockerRea
+ 			return s.keepRecord(c, OutcomeRecoveryRequired)
+ 		}
+ 		s.readReconcileFacts(ctx, rec, &c.in, true)
++		if noEffectCredit(rec, &c.in) {
++			c.credit = true
++			c.in.Attempts--
++			c.in.NoEffect++
++		}
+ 	}
+ 	if reconcileNeedsProbe(c.in) {
+ 		c.in.Probe = s.probeReadiness(ctx, c)
+@@ -514,8 +522,10 @@ func (s *Server) reconcileOne(ctx context.Context, opID, recID string, dockerRea
+ // treated as exhausted.
+ func (s *Server) reconcileInputsFor(rec *journal.Record) reconcileInputsV2 {
+ 	valid, _ := validateReconcileRefs(rec, s.opts.Cfg.ProxyRepo)
+-	attempts := rec.ReconcileAttempts
+-	if attempts < 0 {
++	// ADR-0063 PROTOTYPE: effective attempts = begun - credited as no-effect.
++	attempts := rec.ReconcileAttempts - rec.ReconcileNoEffect
++	if rec.ReconcileAttempts < 0 || rec.ReconcileNoEffect < 0 || rec.ReconcileNoEffect > rec.ReconcileAttempts ||
++		rec.ReconcileNoEffect > maxNoEffectAttempts {
+ 		attempts = maxReconcileAttempts
+ 	}
+ 	return reconcileInputsV2{
+@@ -526,6 +536,7 @@ func (s *Server) reconcileInputsFor(rec *journal.Record) reconcileInputsV2 {
+ 		Attempts: attempts, MaxAttempts: maxReconcileAttempts,
+ 		ResumeEnabled: s.opts.Cfg.ResumeInterruptedGate, Seen: rec.InterruptedSeen,
+ 		Ck: ckFactsOf(rec.Checkpoint), ResumeAudited: s.resumeAudited(rec),
++		Chain: rec.ResumeChain, NoEffect: rec.ReconcileNoEffect,
+ 	}
+ }
+ 
+@@ -564,8 +575,10 @@ func (s *Server) readReconcileFacts(ctx context.Context, rec *journal.Record, in
+ 	}
+ 	in.DockerReadable, in.TagImageID = true, tag
+ 	in.RunningImageID, in.ContainerRunning, in.RunningDigests = "", false, nil
++	in.RunningContainerID = ""
+ 	if pc.Present {
+ 		in.RunningImageID, in.ContainerRunning, in.RunningDigests = pc.ImageID, pc.Running, pc.RepoDigests
++		in.RunningContainerID = pc.ContainerID
+ 	}
+ 	if readEvidence {
+ 		in.UpEvidence = s.readUpEvidence(ctx, in, pc.Present)
+@@ -620,12 +633,24 @@ func (s *Server) readRestoreCompat(ctx context.Context, priorRef string, in *rec
+ // install whose sudoers file predates the read issues it only when it would
+ // otherwise restore or resume.
+ func (s *Server) readUpEvidence(ctx context.Context, in *reconcileInputsV2, proxyListed bool) upEvidence {
+-	if !in.UpInterrupted || !resumableKind(in.Kind, in.Mode) || in.Phase == journal.PhaseAdmitted {
++	if !in.UpInterrupted {
++		// ADR-0063 PROTOTYPE: a stale gate is revalidated only on Docker's own
++		// evidence that Compose finished, whatever the (consumed) attribution.
++		if proxyListed && in.ContainerRunning && staleResumeCandidate(in) {
++			return s.readCreatedLeftover(ctx)
++		}
++		return upEvidenceNotRead
++	}
++	if !resumableKind(in.Kind, in.Mode) || in.Phase == journal.PhaseAdmitted {
+ 		return upEvidenceNotRead
+ 	}
+ 	if proxyListed && (!in.ResumeEnabled || !in.ContainerRunning) {
+ 		return upEvidenceNotRead
+ 	}
++	return s.readCreatedLeftover(ctx)
++}
++
++func (s *Server) readCreatedLeftover(ctx context.Context) upEvidence {
+ 	left, err := s.opts.Runner.ProxyCreatedLeftover(ctx)
+ 	switch {
+ 	case err != nil:
+@@ -675,7 +700,13 @@ func (s *Server) stillDecides(ctx context.Context, c *reconcileCase, v reconcile
+ // by image id.
+ func (s *Server) act(ctx context.Context, c *reconcileCase, v reconcileVerdictV2) ReconcileRecord {
+ 	now := time.Now().UTC()
+-	c.rec.ReconcileAttempts = c.in.Attempts + 1
++	// ADR-0063 PROTOTYPE: begun attempts stay monotonic (an older agent reads
++	// them as before: more conservative); this start's credit is made durable
++	// in the same fail-closed write, with the open marker and its basis.
++	c.rec.ReconcileAttempts++
++	c.rec.ReconcileNoEffect = c.in.NoEffect
++	c.rec.ReconcileOpen = true
++	c.rec.ReconcileBasis = basisOf(&c.in)
+ 	c.rec.LastReconcileAt = &now
+ 	c.rec.ReconcileDecision = v.Action.String() + "/" + v.Reason
+ 	if err := s.opts.Journal.Write(*c.rec); err != nil {
+@@ -887,6 +918,14 @@ func (s *Server) reconciledAlreadyAudited(c *reconcileCase) bool {
+ func (s *Server) keepRecord(c *reconcileCase, outcome string) ReconcileRecord {
+ 	c.out.Outcome = outcome
+ 	if c.rec != nil {
++		// ADR-0063 PROTOTYPE: the attempt returned to a live process, so it is
++		// not a cut one; a credit decided here but not acted on is kept.
++		if c.in.DockerReadable {
++			if c.credit {
++				c.rec.ReconcileNoEffect = c.in.NoEffect
++			}
++			c.rec.ReconcileOpen = false
++		}
+ 		c.rec.ReconcileDecision = c.out.Decision + "/" + c.out.Reason
+ 		c.rec.ReconcileOutcome = outcome
+ 		if err := s.opts.Journal.Write(*c.rec); err != nil {
+@@ -940,3 +979,30 @@ func classOf(in *reconcileInputsV2, id string) string {
+ 		return RunningIsOther
+ 	}
+ }
++
++// maxNoEffectAttempts (ADR-0063 PROTOTYPE) bounds the attempts credited as cut
++// with no Docker change, so a deterministic death before the mutation still
++// ends: at most maxReconcileAttempts + maxNoEffectAttempts are ever begun.
++const maxNoEffectAttempts = 3
++
++// basisOf is the Docker identity an attempt acts from.
++func basisOf(in *reconcileInputsV2) *journal.ReconcileBasis {
++	return &journal.ReconcileBasis{ContainerID: in.RunningContainerID, RunningID: normID(in.RunningImageID),
++		Running: in.ContainerRunning, TagID: normID(in.TagImageID)}
++}
++
++// noEffectCredit (ADR-0063 PROTOTYPE): the previous attempt was begun (its
++// write-ahead is durable and still open: it never returned to a live process)
++// and Docker, read after the settle window, is exactly what it acted from.
++// Such an attempt was cut by the process dying and changed nothing, so it is
++// an interruption, not a failure of the plan (Kubernetes Job podFailurePolicy
++// Ignore on DisruptionTarget is the precedent). Bounded by maxNoEffectAttempts.
++func noEffectCredit(rec *journal.Record, in *reconcileInputsV2) bool {
++	b := rec.ReconcileBasis
++	if !rec.ReconcileOpen || b == nil || !in.DockerReadable || rec.ReconcileNoEffect >= maxNoEffectAttempts ||
++		rec.ReconcileAttempts-rec.ReconcileNoEffect < 1 {
++		return false
++	}
++	now := basisOf(in)
++	return b.ContainerID != "" && *b == *now
++}
+diff --git a/cmd/culvert-maint/main.go b/cmd/culvert-maint/main.go
+index c8e53c6..52fcb12 100644
+--- a/cmd/culvert-maint/main.go
++++ b/cmd/culvert-maint/main.go
+@@ -148,6 +148,9 @@ func run(configPath string) error {
+ 	mgr := ops.NewManagerWithTTL(nil, idempTTL)
+ 	initIdempotency(cfg.StateDir, mgr, idempTTL)
+ 
++	// ADR-0063 PROTOTYPE: production would inject this; a package variable keeps
++	// the prototype's diff away from every test caller of initJournal.
++	resumeChainEligible = cfg.ReconcileOnStartup == config.ReconcileConverge && cfg.ResumeInterruptedGate
+ 	jnl, diedIn, err := initJournal(cfg.StateDir, mgr, al, cfg.ProxyRepo)
+ 	if err != nil {
+ 		return err
+@@ -433,6 +436,10 @@ func armStartupReconcile(cfg *config.Config, stp *status.Provider, srv *server.S
+ // count stops, the reporting does not.
+ const maxInterruptedSeen = 1_000_000
+ 
++// resumeChainEligible (ADR-0063 PROTOTYPE): this start runs the converge
++// reconcile with resume_interrupted_gate in effect.
++var resumeChainEligible bool
++
+ // reportInterrupted does the per-record startup work and returns the op
+ // descriptor to mark. Every write here is best-effort: a full or read-only
+ // state_dir must not stop the agent from coming up and saying, in memory, what
+@@ -447,6 +454,11 @@ func reportInterrupted(jnl *journal.Journal, al *audit.Logger, rec *journal.Reco
+ 		rec.InterruptedAt = &now
+ 	}
+ 	if rec.InterruptedSeen < maxInterruptedSeen {
++		// ADR-0063 PROTOTYPE: the resume chain advances in the SAME write as
++		// the count, and only while unbroken (equal to the count before it).
++		if resumeChainEligible && rec.ResumeChain == rec.InterruptedSeen {
++			rec.ResumeChain++
++		}
+ 		rec.InterruptedSeen++
+ 	}
+ 	desc := server.DescribeInterrupted(rec, proxyRepo)
+diff --git a/test/agt900-e2e/run.sh b/test/agt900-e2e/run.sh
+index 27f831d..dbc93e5 100755
+--- a/test/agt900-e2e/run.sh
++++ b/test/agt900-e2e/run.sh
+@@ -196,11 +196,30 @@ declare -A MUTANT_CASES=(
+   [rs_default_off]='^(up_done_unrecorded|restarted_at_health_gate|restarted_at_verify|standalone_rb_up_done|cl_srb_gate_resume_default)$'
+   [rs_override_ignored]='^(up_done_unrecorded_override|restarted_at_health_gate_override|restarted_at_verify_override|standalone_rb_up_done_override|cl_srb_gate_resume_off|rs_override_false_mode_absent)$'
+   [rs_epoch_unchecked]='^(rs_ckpt_refused_after_override_start|rs_ckpt_refused_after_killed_start)$'
++  # ADR-0063 PROTOTYPE
++  [ng_chain_unchecked]='^(rs_refused_after_another_start|rs_ckpt_refused_after_override_start|ng_stale_after_off_start)$'
++  [ng_stale_rolls_back]='^(ng_stale_bad_target_reported)$'
++  [ng_laundering]='^(ng_revalidate_killed_not_laundered)$'
++  [ng_noeffect_uncapped]='^(ng_noeffect_bounded)$'
+ )
+ MUTANTS_ALL="adopt_restarted no_write_ahead retire_before_audit standalone_partial_noop data_as_image no_deadline_check no_running_check rr_compat_always_ok rr_installed_any_image rr_no_trigger cl_standalone_unjournaled cl_restore_no_settle cl_retry_not_queued cl_attribution_not_returned cl_probe_ignores_body rs_default_off rs_override_ignored rs_epoch_unchecked"
+ apply_mutant() { # name dir
+   local srv="$2/internal/server" f
+   case "$1" in
++    ng_chain_unchecked) # revalidation ignores the resume chain (an off/override/older start in between)
++      f="$srv/reconcile_resume.go"
++      sed -i 's/^\tif in\.Chain < in\.Seen || in\.UpEvidence != upEvidenceAbsent ||/\tif in.UpEvidence != upEvidenceAbsent || \/\/ NEGATIVE CONTROL: chain unchecked\n\t\t/' "$f"
++      sed -i 's/in\.RollbackArmed || in\.Chain < in\.Seen ||$/in.RollbackArmed || \/\/ NEGATIVE CONTROL: chain unchecked/' "$f" ;;
++    ng_stale_rolls_back) # a failed revalidated gate arms and rolls back on the stale authority
++      f="$srv/reconcile_resume.go"
++      sed -i 's/^\t\t\treturn s\.revalidateFailed(c, "unhealthy")$/\t\t\treturn s.resumeFailed(ctx, c, "unhealthy") \/\/ NEGATIVE CONTROL: stale authority reused/' "$f" ;;
++    ng_laundering) # a revalidation checkpoint with a fresh epoch is resumed with full authority
++      f="$srv/reconcile_resume.go"
++      sed -i 's/^\tcase c\.Step == journal\.StepGateRevalidate, c\.Epoch != in\.Seen-1:$/\tcase c.Epoch != in.Seen-1: \/\/ NEGATIVE CONTROL: laundering/' "$f"
++      sed -i 's/^\treturn in\.Ck\.Step == journal\.StepGateRevalidate || in\.Ck\.Epoch != in\.Seen-1$/\treturn in.Ck.Epoch != in.Seen-1 \/\/ NEGATIVE CONTROL: laundering/' "$f" ;;
++    ng_noeffect_uncapped) # no-effect credits are unbounded
++      f="$srv/startup_reconcile.go"
++      sed -i 's/^const maxNoEffectAttempts = 3$/const maxNoEffectAttempts = 1000 \/\/ NEGATIVE CONTROL: uncapped/' "$f" ;;
+     standalone_partial_noop) # a partially applied standalone rollback is not detected
+       f="$srv/reconcile_decision_v2.go"
+       sed -i 's/^\tif ids\.target != "" && (ids\.tag == ids\.target || ids\.run == ids\.target) {$/\tif false \&\& ids.target != "" \&\& (ids.tag == ids.target || ids.run == ids.target) { \/\/ NEGATIVE CONTROL: partial rollback not detected/' "$f" ;;
