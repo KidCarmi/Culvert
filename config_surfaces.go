@@ -324,8 +324,8 @@ var configSurfaces = []configSurfaceRow{
 			{Struct: "ConfigSnapshot", Field: "DecryptionProfiles", Apply: semNilSkipEmptyWipe}}},
 	{ID: "url_categories", Kind: kindConfig, Owner: "catStore",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "url_categories", DiffNilGuarded: true,
-		ClusterSynced: true, SnapshotCap: maxSnapURLCategories,
-		Note: "admin-managed Layer 1 only (communityDB untouched); import never wipes",
+		ClusterSynced: true, SnapshotCap: maxSnapURLCategories, WireWipeCapable: true,
+		Note: "admin-managed Layer 1 only (communityDB untouched); import never wipes; ConfigSnapshot NO omitempty (W-RC2b): deleting the last admin category wipes DP admin categories",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "URLCategories", Apply: semNilSkipEmptyWipe},
 			{Struct: "ConfigSnapshot", Field: "URLCategories", Apply: semNilSkipEmptyWipe}}},

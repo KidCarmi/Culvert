@@ -59,7 +59,7 @@ type ConfigSnapshot struct {
 	PolicyRules       ruleList         `json:"policy_rules,omitempty"` // ordered policy rules
 	PolicyVersion     int64            `json:"policy_version"`         // monotonic policy version
 	SSLBypassPatterns []string         `json:"ssl_bypass_patterns"`
-	URLCategories     []CategoryEntry  `json:"url_categories,omitempty"`
+	URLCategories     []CategoryEntry  `json:"url_categories"`
 	FileProfiles      []FileExtProfile `json:"file_profiles,omitempty"`
 	RewriteRules      []RewriteRule    `json:"rewrite_rules"`
 	DPIPatterns       []string         `json:"dpi_patterns,omitempty"`
@@ -2195,8 +2195,7 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	snap.PolicyRules = ps.Rules
 	snap.PolicyVersion = ps.Version
 	snap.SSLBypassPatterns = nonNilSlice(sslBypass.List())
-	cats := catStore.All()
-	snap.URLCategories = cats
+	snap.URLCategories = nonNilSlice(catStore.All())
 	profiles := globalProfileStore.List()
 	fpSnap := make([]FileExtProfile, len(profiles))
 	for i, p := range profiles {
