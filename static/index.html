@@ -370,6 +370,7 @@ select.input { appearance: none; background-image: url("data:image/svg+xml,%3Csv
 }
 .toast.success { border-left: 3px solid var(--green); }
 .toast.error   { border-left: 3px solid var(--red); }
+.toast.warning { border-left: 3px solid var(--orange); }
 @keyframes slideIn { from { opacity:0; transform: translateX(20px); } }
 /* ─── Empty state ────────────────────────────────────────────────────────── */
 .empty-state {
@@ -11231,9 +11232,11 @@ async function loadSessionSecret() {
     const d = await api('/api/session-secret');
     const el = document.getElementById('s-session-key-status');
     if (d.shared) {
-      el.innerHTML = '<span style="color:var(--green)">Shared signing key is active (multi-node ready)</span>';
+      el.innerHTML = '<span style="color:var(--green)">Shared signing key from CULVERT_SESSION_SECRET is active (multi-node ready)</span>';
+    } else if (d.persisted) {
+      el.innerHTML = '<span style="color:var(--green)">Signing key rotated from this console is persisted on this node (survives restart)</span>';
     } else {
-      el.innerHTML = '<span style="color:var(--orange)">Using random key (single-node only - sessions lost on restart)</span>';
+      el.innerHTML = '<span style="color:var(--orange)">No rotated key persisted - the key comes from session_secret in config.yaml, or is random per start (single-node only - sessions lost on restart)</span>';
     }
   } catch(_) {}
 }
@@ -11252,12 +11255,16 @@ async function saveSessionSecret() {
   });
   if (!ok) return;
   try {
-    await api('/api/session-secret', {
+    const res = await api('/api/session-secret', {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({secret: secret})
     });
     document.getElementById('s-session-key').value = '';
-    toast('Session signing key updated', 'success');
+    if (res && res.overridden_by_env) {
+      toast('Session signing key rotated for now, but CULVERT_SESSION_SECRET is set and will override it at the next restart. Change the environment variable to make the rotation stick.', 'warning');
+    } else {
+      toast('Session signing key updated', 'success');
+    }
     loadSessionSecret();
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
@@ -12684,9 +12691,9 @@ function toast(msg, type='success') {
   const el = document.createElement('div');
   el.className = 'toast ' + type;
   // msg often carries server-provided error text - always escape (CWE-79).
-  el.innerHTML = (type === 'success' ? '✓' : '✗') + ' ' + escHtml(msg);
+  el.innerHTML = (type === 'success' ? '✓' : type === 'warning' ? '⚠' : '✗') + ' ' + escHtml(msg);
   document.getElementById('toasts').appendChild(el);
-  setTimeout(() => el.remove(), 3000);
+  setTimeout(() => el.remove(), type === 'warning' ? 10000 : 3000);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
