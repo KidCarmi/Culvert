@@ -81,6 +81,7 @@ func ccpFields() []ccpField {
 		ccpBandwidth(),
 		ccpCategoryGroups(),
 		ccpURLCategories(),
+		ccpFileProfiles(),
 	}
 }
 
@@ -332,5 +333,21 @@ func ccpURLCategories() ccpField {
 		},
 		stale: func(*testing.T) { catStore.ReplaceAll(saved) },
 		count: func() int { return len(catStore.All()) },
+	}
+}
+
+func ccpFileProfiles() ccpField {
+	var saved []FileExtProfile
+	return ccpField{wire: "file_profiles", door: "DELETE /api/fileblock/profiles?id=", slice: true,
+		seed: func(t *testing.T) {
+			p, err := globalProfileStore.Create("ccp-fp", []string{".exe"})
+			ccpMust(t, err)
+			saved = []FileExtProfile{*p}
+		},
+		clear: func(*testing.T) *httptest.ResponseRecorder {
+			return ppDo(apiFileblockProfiles, "DELETE", "/api/fileblock/profiles?id="+url.QueryEscape(saved[0].ID), nil)
+		},
+		stale: func(t *testing.T) { ccpMust(t, globalProfileStore.ReplaceAll(saved)) },
+		count: func() int { return len(globalProfileStore.List()) },
 	}
 }
