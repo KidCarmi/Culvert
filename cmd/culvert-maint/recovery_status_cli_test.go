@@ -16,45 +16,62 @@ import (
 )
 
 // `culvert-maint --recovery-status` (ADR-0063 Phase 1, AGT-011): the exit code
-// is the monitoring contract. 0 clear, 2 recovery required or pending (or
-// records the summary does not cover), 1 unknown.
+// is the monitoring contract: 0 clear, 1 pending, 2 recovery required, 3
+// unknown. A journal record the summary does not cover is pending while the
+// agent runs (an operation began since) and required when no agent does.
 func TestPrintRecoveryStatus_ExitCodes(t *testing.T) {
-	file := func(state string, n int) *status.RecoveryFile {
-		f := &status.RecoveryFile{Schema: 1, WrittenAt: time.Now().UTC(), AgentVersion: "t",
-			RecoverySummary: server.RecoverySummary{State: state, Mode: "converge", Count: n, Records: []server.RecoveryEntry{}}}
-		for range n {
-			f.Records = append(f.Records, server.RecoveryEntry{OpID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", Kind: "upgrades.apply",
+	const a, b = "01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+	file := func(state string, covered ...string) *status.RecoveryFile {
+		f := &status.RecoveryFile{Schema: 1, WrittenAt: time.Now().UTC(), AgentVersion: "t", JournalIDs: covered,
+			RecoverySummary: server.RecoverySummary{State: state, Mode: "converge", Records: []server.RecoveryEntry{}}}
+		if state != server.RecoveryClear {
+			f.Count = 1
+			f.Records = append(f.Records, server.RecoveryEntry{OpID: a, Kind: "upgrades.apply",
 				Outcome: "recovery_required", Decision: "recovery_required", Reason: "target_live_ungated"})
 		}
 		return f
 	}
+	up := func() bool { return true }
+	down := func() bool { return false }
 	missing := status.ErrRecoveryFileMissing
 	for _, tc := range []struct {
-		name    string
-		f       *status.RecoveryFile
-		ferr    error
-		records int
-		code    int
-		says    string
+		name  string
+		f     *status.RecoveryFile
+		ferr  error
+		ids   []string
+		jerr  error
+		agent func() bool
+		code  int
+		says  string
 	}{
-		{"clear", file(server.RecoveryClear, 0), nil, 0, 0, "clear"},
-		{"required", file(server.RecoveryRequiredState, 1), nil, 1, 2, "target_live_ungated"},
-		{"pending", file(server.RecoveryPending, 1), nil, 1, 2, "pending"},
-		{"unknown", file(server.RecoveryUnknown, 0), nil, 0, 1, "unknown"},
-		{"never published, empty journal", nil, missing, 0, 0, "clear"},
-		// no agent has published since the record appeared: never "clear"
-		{"never published, records present", nil, missing, 1, 2, "no readable summary"},
-		{"stale clear summary, records present", file(server.RecoveryClear, 0), nil, 2, 2, "does not list"},
-		{"unreadable summary", nil, errors.New("parse"), 1, 2, "no readable summary"},
-		{"journal unreadable", nil, missing, -1, 1, "unknown"},
+		{"clear", file(server.RecoveryClear), nil, []string{}, nil, up, 0, "clear"},
+		{"required", file(server.RecoveryRequiredState, a), nil, []string{a}, nil, up, 2, "target_live_ungated"},
+		{"pending", file(server.RecoveryPending, a), nil, []string{a}, nil, up, 1, "pending"},
+		{"unknown", file(server.RecoveryUnknown, a), nil, []string{a}, nil, up, 3, "unknown"},
+		{"never published, empty journal", nil, missing, []string{}, nil, down, 0, "clear"},
+		{"never published, records, agent down", nil, missing, []string{a}, nil, down, 2, "nobody will decide"},
+		{"never published, records, agent up", nil, missing, []string{a}, nil, up, 1, "an operation began"},
+		// review of #2186, finding 6: an operation in flight is not an alarm
+		{"clear summary, operation began since, agent up", file(server.RecoveryClear), nil, []string{b}, nil, up, 1, "does not cover"},
+		{"clear summary, uncovered record, agent down", file(server.RecoveryClear), nil, []string{b}, nil, down, 2, "nobody will decide"},
+		{"covered in-flight record", file(server.RecoveryClear, b), nil, []string{b}, nil, down, 0, "clear"},
+		{"records gone since a required summary", file(server.RecoveryRequiredState, a), nil, []string{}, nil, down, 0, "nothing is left"},
+		{"journal unreadable", nil, missing, nil, errors.New("eperm"), up, 3, "unknown"},
 	} {
 		var out bytes.Buffer
-		if code := printRecoveryStatus(&out, tc.f, tc.ferr, tc.records); code != tc.code {
+		if code := printRecoveryStatus(&out, tc.f, tc.ferr, tc.ids, tc.jerr, tc.agent); code != tc.code {
 			t.Errorf("%s: exit %d, want %d (%s)", tc.name, code, tc.code, out.String())
 		}
 		if !strings.Contains(out.String(), tc.says) {
 			t.Errorf("%s: output %q lacks %q", tc.name, out.String(), tc.says)
 		}
+	}
+	// A truncated covered list covers nothing for sure.
+	f := file(server.RecoveryClear, a)
+	f.JournalIDsTruncated = true
+	var out bytes.Buffer
+	if code := printRecoveryStatus(&out, f, nil, []string{a}, nil, down); code != 2 {
+		t.Errorf("truncated coverage, agent down: exit %d, want 2", code)
 	}
 }
 
@@ -72,14 +89,14 @@ func TestRecoveryStatusCLI_ReadsStateDirAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if code := recoveryStatusCLI(cfgPath, &out); code != 2 {
-		t.Fatalf("required: exit %d: %s", code, out.String())
+	if code := recoveryStatusCLI(cfgPath, &out); code != 0 {
+		t.Fatalf("a required summary over an empty journal: exit %d, want 0 (nothing left): %s", code, out.String())
 	}
 	if _, err := os.Stat(filepath.Join(dir, "reconcile")); !errors.Is(err, os.ErrNotExist) {
 		t.Error("the CLI created the journal directory: it must only read")
 	}
 	out.Reset()
-	if code := recoveryStatusCLI(filepath.Join(dir, "missing.toml"), &out); code != 1 {
+	if code := recoveryStatusCLI(filepath.Join(dir, "missing.toml"), &out); code != 3 {
 		t.Errorf("bad config: exit %d", code)
 	}
 }

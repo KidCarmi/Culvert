@@ -1,6 +1,7 @@
 package status
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -204,24 +205,100 @@ func TestRecoveryPublisher_WarnsWhileRequiredAndSaysClearOnce(t *testing.T) {
 	}
 }
 
-func TestJournalRecordCount_SkipsFencesAndTemps(t *testing.T) {
+func TestJournalRecordIDs_SkipsExactlyTheFencesAndTemps(t *testing.T) {
 	dir := t.TempDir()
-	if n := JournalRecordCount(dir); n != 0 {
-		t.Fatalf("no journal dir: %d", n)
+	if ids, err := JournalRecordIDs(dir); err != nil || len(ids) != 0 {
+		t.Fatalf("no journal dir: %v %v", ids, err)
 	}
 	rd := filepath.Join(dir, "reconcile")
 	if err := os.MkdirAll(rd, 0o750); err != nil {
 		t.Fatal(err)
 	}
+	// 00000000000000000000000002 is a valid ULID name, not a fence (review of
+	// #2186): it must be listed.
 	for _, n := range []string{recTestOp + ".json", "00000000000000000000000000.json", "00000000000000000000000001.json",
-		".tmp-x.json", "notes.txt"} {
+		"00000000000000000000000002.json", ".tmp-x.json", "notes.txt", "short.json"} {
 		if err := os.WriteFile(filepath.Join(rd, n), []byte("{}"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if n := JournalRecordCount(dir); n != 1 {
-		t.Errorf("count = %d, want 1", n)
+	ids, err := JournalRecordIDs(dir)
+	if err != nil || strings.Join(ids, ",") != "00000000000000000000000002,"+recTestOp {
+		t.Errorf("ids = %v %v", ids, err)
 	}
+}
+
+// The file is replaced, never rewritten in place: a reader holding the old
+// one keeps a complete file (review of #2186: a plain os.WriteFile passed the
+// earlier test).
+func TestWriteRecoveryFile_ReplacesTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), RecoveryStatusFile)
+	f := &RecoveryFile{Schema: 1, RecoverySummary: server.RecoverySummary{State: server.RecoveryClear, Records: []server.RecoveryEntry{}}}
+	if err := WriteRecoveryFile(path, f); err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	before, _ := held.Stat()
+	f.State = server.RecoveryRequiredState
+	if err := WriteRecoveryFile(path, f); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(before, after) {
+		t.Error("the file was rewritten in place: a concurrent reader could see a partial file")
+	}
+	old, _ := os.ReadFile(held.Name()) // the path now names the new file
+	if !strings.Contains(string(old), "recovery_required") {
+		t.Errorf("new content not at the path: %s", old)
+	}
+}
+
+// Run publishes at once, again on Kick, and sweeps a temp file a crash left.
+func TestRecoveryPublisher_RunPublishesAtStartOnKickAndSweeps(t *testing.T) {
+	p, jnl := providerWithJournal(t)
+	p.cfg.ReconcileOnStartup = config.ReconcileOff
+	dir := filepath.Dir(jnl.Dir()) // state_dir: the journal and the file share it
+	leak := filepath.Join(dir, ".recovery-123.tmp")
+	if err := os.WriteFile(leak, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sink := &logSink{}
+	pub := newTestPublisher(p, dir, sink)
+	pub.every = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { pub.Run(ctx); close(done) }()
+	waitFor(t, func() bool { _, err := ReadRecoveryFile(filepath.Join(dir, RecoveryStatusFile)); return err == nil })
+	if _, err := os.Stat(leak); !os.IsNotExist(err) {
+		t.Error("the leaked temp file was not swept")
+	}
+	seedInterrupted(t, jnl)
+	pub.Kick()
+	waitFor(t, func() bool {
+		f, err := ReadRecoveryFile(filepath.Join(dir, RecoveryStatusFile))
+		return err == nil && f.State == server.RecoveryRequiredState && len(f.JournalIDs) == 1
+	})
+	cancel()
+	<-done
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if ok() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("condition not reached")
 }
 
 // failingBin is a docker stand-in that records any call and fails.

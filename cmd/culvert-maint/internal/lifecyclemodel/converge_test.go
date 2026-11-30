@@ -113,7 +113,9 @@ func convergeMutants() []struct {
 			}
 		})}},
 		{"act without the durable write-ahead attempt", "R8", convergeMutant{step: after(at(pcRcDecide, evRcDecide), func(s, t *State) {
-			t.Attempts = s.Attempts
+			// the whole write-ahead is missing: the count, and (ADR-0063 Phase 2)
+			// the open marker and the basis written in the same write
+			t.Attempts, t.Open, t.BasisRun, t.BasisTag = s.Attempts, s.Open, s.BasisRun, s.BasisTag
 		})}},
 		{"audit the retirement again after a crash", "R9", convergeMutant{step: after(at(pcRcAudit, evRcAudit), func(s, t *State) {
 			t.Audits = min(s.Audits+1, 2)

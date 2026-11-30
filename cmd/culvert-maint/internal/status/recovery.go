@@ -48,8 +48,21 @@ type RecoveryFile struct {
 	Schema       int       `json:"schema"`
 	WrittenAt    time.Time `json:"written_at"`
 	AgentVersion string    `json:"agent_version"`
+	// JournalIDs are the journal records this summary was computed over,
+	// reported or deliberately left out (an operation of this process still
+	// running, or one ended safe that startup is cleaning up). A reader that
+	// finds a record not among them knows the summary does not cover it.
+	// At most maxCoveredIDs; JournalIDsTruncated says the list was cut.
+	JournalIDs          []string `json:"journal_ids"`
+	JournalIDsTruncated bool     `json:"journal_ids_truncated,omitempty"`
 	server.RecoverySummary
 }
+
+// maxCoveredIDs bounds RecoveryFile.JournalIDs.
+const maxCoveredIDs = 256
+
+// fenceNames are the journal's schema fences (journal.List skips exactly these).
+var fenceNames = map[string]bool{"00000000000000000000000000.json": true, "00000000000000000000000001.json": true}
 
 // addRecovery fills Status.Recovery. Called last by Snapshot, after
 // addInterrupted and addReconcile, so it summarizes exactly what the rest of
@@ -79,12 +92,15 @@ func (p *Provider) RecoverySnapshot() server.RecoverySummary {
 
 // RecoveryPublisher writes the durable summary and the journald warning.
 type RecoveryPublisher struct {
-	p     *Provider
-	path  string
-	every time.Duration
-	now   func() time.Time
-	logf  func(string, ...interface{})
-	kick  chan struct{}
+	p         *Provider
+	path      string
+	stateDir  string
+	every     time.Duration
+	busyEvery time.Duration
+	busy      func() bool
+	now       func() time.Time
+	logf      func(string, ...interface{})
+	kick      chan struct{}
 
 	mu        sync.Mutex
 	lastErr   string // the last write error logged, to log a persisting one once
@@ -92,13 +108,24 @@ type RecoveryPublisher struct {
 }
 
 // RecoveryPublishInterval is how often the summary is republished (and the
-// warning repeated) without a change.
-const RecoveryPublishInterval = 5 * time.Minute
+// warning repeated) without a change; RecoveryPublishBusyInterval while an
+// operation holds the maintenance lock, so a record it writes is covered soon.
+const (
+	RecoveryPublishInterval     = 5 * time.Minute
+	RecoveryPublishBusyInterval = 15 * time.Second
+)
 
 // NewRecoveryPublisher publishes p's summary to state_dir/recovery_status.json.
 func NewRecoveryPublisher(p *Provider, stateDir string) *RecoveryPublisher {
-	return &RecoveryPublisher{p: p, path: filepath.Join(stateDir, RecoveryStatusFile), every: RecoveryPublishInterval,
+	return &RecoveryPublisher{p: p, path: filepath.Join(stateDir, RecoveryStatusFile), stateDir: stateDir,
+		every: RecoveryPublishInterval, busyEvery: RecoveryPublishBusyInterval, busy: func() bool { return false },
 		now: time.Now, logf: log.Printf, kick: make(chan struct{}, 1)}
+}
+
+// WithBusy sets what says an operation holds the maintenance lock. Returns r.
+func (r *RecoveryPublisher) WithBusy(busy func() bool) *RecoveryPublisher {
+	r.busy = busy
+	return r
 }
 
 // Kick asks for a publish now (a reconcile pass finished). Never blocks.
@@ -109,19 +136,36 @@ func (r *RecoveryPublisher) Kick() {
 	}
 }
 
-// Run publishes at once, on every Kick and every interval, until ctx ends.
+// Run publishes at once, on every Kick and every interval (the busy interval
+// while an operation holds the lock), until ctx ends. A temp file a crash left
+// between create and rename is swept first.
 func (r *RecoveryPublisher) Run(ctx context.Context) {
+	sweepRecoveryTemps(r.stateDir)
 	r.Publish()
-	t := time.NewTicker(r.every)
-	defer t.Stop()
 	for {
+		wait := r.every
+		if r.busy() {
+			wait = r.busyEvery
+		}
+		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return
 		case <-t.C:
 		case <-r.kick:
+			t.Stop()
 		}
 		r.Publish()
+	}
+}
+
+// sweepRecoveryTemps removes leftovers of WriteRecoveryFile cut between its
+// create and its rename. Best-effort.
+func sweepRecoveryTemps(dir string) {
+	ms, _ := filepath.Glob(filepath.Join(dir, ".recovery-*.tmp"))
+	for _, m := range ms {
+		_ = os.Remove(m)
 	}
 }
 
@@ -129,8 +173,16 @@ func (r *RecoveryPublisher) Run(ctx context.Context) {
 // fails is logged (once per distinct error) and retried at the next publish;
 // it never stops the agent and never changes what the agent decides.
 func (r *RecoveryPublisher) Publish() server.RecoverySummary {
+	ids, idsErr := JournalRecordIDs(r.stateDir) // listed before the summary: never claims a record it did not see
 	sum := r.p.RecoverySnapshot()
-	f := RecoveryFile{Schema: recoveryFileSchema, WrittenAt: r.now().UTC(), AgentVersion: server.Version, RecoverySummary: sum}
+	f := RecoveryFile{Schema: recoveryFileSchema, WrittenAt: r.now().UTC(), AgentVersion: server.Version, RecoverySummary: sum,
+		JournalIDs: []string{}}
+	if idsErr == nil {
+		if len(ids) > maxCoveredIDs {
+			ids, f.JournalIDsTruncated = ids[:maxCoveredIDs], true
+		}
+		f.JournalIDs = ids
+	}
 	err := WriteRecoveryFile(r.path, &f)
 	r.mu.Lock()
 	switch key := stableErrKey(err); {
@@ -249,28 +301,28 @@ func ReadRecoveryFile(path string) (*RecoveryFile, error) {
 	return &f, nil
 }
 
-// JournalRecordCount counts the operation records in state_dir/reconcile
-// without opening the journal (which creates directories): a read-only
-// directory listing that skips the schema fences and temp files. -1 when the
-// directory cannot be read.
-func JournalRecordCount(stateDir string) int {
+// JournalRecordIDs lists the operation records in state_dir/reconcile without
+// opening the journal (which creates directories): a read-only directory
+// listing that skips exactly the schema fences, temp files and anything that
+// is not a <26 characters>.json name, sorted.
+func JournalRecordIDs(stateDir string) ([]string, error) {
 	ents, err := os.ReadDir(filepath.Join(stateDir, "reconcile"))
 	if errors.Is(err, os.ErrNotExist) {
-		return 0
+		return []string{}, nil
 	}
 	if err != nil {
-		return -1
+		return nil, fmt.Errorf("journal directory: %w", err)
 	}
-	n := 0
+	ids := []string{}
 	for _, e := range ents {
 		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") ||
-			strings.HasPrefix(name, "0000000000000000000000000") {
+		if e.IsDir() || fenceNames[name] || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") ||
+			len(name) != 26+len(".json") {
 			continue
 		}
-		n++
+		ids = append(ids, strings.TrimSuffix(name, ".json"))
 	}
-	return n
+	return ids, nil
 }
 
 // stableErrKey names a write failure without its paths (the temp file's name

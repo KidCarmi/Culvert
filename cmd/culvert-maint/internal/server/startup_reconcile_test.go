@@ -207,12 +207,7 @@ func (w *reconWorld) start(cmd *exec.Cmd) error {
 	case has("ps") && has("-a"):
 		w.answerPSAll(cmd)
 	case has("ps"):
-		var lines []string
-		if w.running != "" {
-			lines = append(lines, `{"Service":"proxy","State":"running","ID":"`+w.proxyID()+`"}`)
-		}
-		lines = append(lines, w.others...)
-		_, _ = cmd.Stdout.Write([]byte(strings.Join(lines, "\n")))
+		w.answerPS(cmd)
 	case has("{{json .Image}}"):
 		_, _ = cmd.Stdout.Write([]byte(`"sha256:` + w.running + `"`))
 	case has("image") && has("inspect"):
@@ -239,6 +234,17 @@ func (w *reconWorld) start(cmd *exec.Cmd) error {
 		}
 	}
 	return nil
+}
+
+// answerPS answers `compose ps` (called under the world's lock): the running
+// proxy and the other listed services.
+func (w *reconWorld) answerPS(cmd *exec.Cmd) {
+	var lines []string
+	if w.running != "" {
+		lines = append(lines, `{"Service":"proxy","State":"running","ID":"`+w.proxyID()+`"}`)
+	}
+	lines = append(lines, w.others...)
+	_, _ = cmd.Stdout.Write([]byte(strings.Join(lines, "\n")))
 }
 
 // answerPSAll answers `compose ps -a` (called under the world's lock): the

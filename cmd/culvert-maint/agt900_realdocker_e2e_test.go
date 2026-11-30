@@ -2743,7 +2743,7 @@ func e2eResumeCases() []e2eConverge {
 			expect: rrKeep("target_live_ungated", "good", "good"), ckpt: ckTargetOpen("good")},
 		// the recorded id names another image than the one container and tag run
 		{name: "rs_refused_target_id_mismatch", target: "good", point: "ready@up_after:1", mutate: forgeTargetID,
-			expect: rrKeep("target_live_ungated", "good", "good"), ckpt: ckTargetOpen("good")},
+			expect: rrKeep("recorded_target_id_contradicts_docker", "good", "good"), ckpt: ckTargetOpen("good")}, // ADR-0063 Phase 1: reason only
 		// the override false with reconcile_on_startup absent (= converge):
 		// the reconcile runs and reports
 		{name: "rs_override_false_mode_absent", target: "good", point: "up_after:1", resume: resumeOff, omitMode: true,

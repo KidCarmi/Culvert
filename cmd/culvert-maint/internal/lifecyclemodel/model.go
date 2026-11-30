@@ -582,7 +582,7 @@ var ObservedFields = []string{"prior", "same", "backup", "rb", "th", "ph", "pc",
 	"terminal", "danger_phase", "rollback_armed", "tag_ahead", "serving_healthy", "jr_rank", "rb_resolved",
 	"stopped", "reconcile",
 	"journal_armed", "converge", "attempts", "acts", "audits", "rc_action", "rc_out", "reconcile_v2",
-	"rt", "compat"}
+	"rt", "compat", "credits", "attempt_open", "at_attempt_basis", "no_effect_cuts"}
 
 // Observe projects a state onto the named fields the properties are written against.
 // Values are string, bool or float64.

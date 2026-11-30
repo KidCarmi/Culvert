@@ -716,7 +716,7 @@ got tag=good run=prior`).
 | rs_resumed_ready_degraded | a resumed gate reading 200 with failing degraded (ca_expiry) and advisory (update_check) rows adopts the target; the warning `readiness degraded: ca_expiry` is in `GET /v1/status` `reconcile.records[].warnings`, in the reconcile op's `result.reconciled[].warnings` and in the agent log; the advisory row is not warned about |
 | rs_ckpt_refused_after_override_start | config migration: an open checkpoint first seen by an agent with the override, then started on the default, is refused (epoch != interrupted_seen-1) |
 | rs_ckpt_refused_after_killed_start | a default start killed in its fact read moved the epoch: the next start refuses |
-| rs_refused_target_id_mismatch | a recorded `target_image_id` naming another image (forged by the harness; J told) is refused (resumeIdentity) |
+| rs_refused_target_id_mismatch | a recorded `target_image_id` naming another image (forged by the harness; J told) is refused (resumeIdentity); since ADR-0063 Phase 1 reported as `recorded_target_id_contradicts_docker` (same action) |
 | rs_override_false_mode_absent | `resume_interrupted_gate = false` with no `reconcile_on_startup`: the reconcile runs (converge) and reports |
 | rs_config_true_with_off_refused | `= true` with `"off"`: the agent exits 1 naming both settings, no socket, no Docker call |
 | rs_dockerd_down_retry_resumes | dockerd stopped at start with a gate-interrupted record: `defer/docker_unavailable`, no attempt; dockerd back: the same process's retry resumes the gate once (one `:resumed`); E |

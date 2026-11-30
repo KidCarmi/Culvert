@@ -48,9 +48,11 @@ type RecoverySummary struct {
 	Mode string `json:"mode"`
 	// Count is the number of journal records reported, exact.
 	Count int `json:"count"`
-	// ObservedReadiness is the last post-reconcile observation of the running
-	// proxy, when one was taken.
+	// ObservedReadiness and ObservedAt are the newest post-reconcile
+	// observation of the running proxy that a listed record carries (never one
+	// taken for records no longer listed).
 	ObservedReadiness string          `json:"observed_readiness,omitempty"`
+	ObservedAt        *time.Time      `json:"observed_at,omitempty"`
 	Records           []RecoveryEntry `json:"records"`
 	Truncated         bool            `json:"truncated,omitempty"`
 }
@@ -61,10 +63,11 @@ type RecoveryEntry struct {
 	Kind string `json:"kind"`
 	// Outcome and Reason are the startup reconcile's (converge), empty when it
 	// has not decided the record. Under "off" Outcome is "reported".
-	Outcome           string `json:"outcome,omitempty"`
-	Decision          string `json:"decision,omitempty"`
-	Reason            string `json:"reason,omitempty"`
-	ObservedReadiness string `json:"observed_readiness,omitempty"`
+	Outcome           string     `json:"outcome,omitempty"`
+	Decision          string     `json:"decision,omitempty"`
+	Reason            string     `json:"reason,omitempty"`
+	ObservedReadiness string     `json:"observed_readiness,omitempty"`
+	ObservedAt        *time.Time `json:"observed_at,omitempty"`
 	// TerminalOutcome is set for an operation that ended failed and kept its
 	// record (ADR-0062 slice 1).
 	TerminalOutcome string     `json:"terminal_outcome,omitempty"`
@@ -89,9 +92,12 @@ func BuildRecoverySummary(converge bool, interrupted []InterruptedOperation, jou
 	}
 	out.Count = len(interrupted)
 	out.Records, out.Truncated = recoveryEntries(converge, interrupted, rt)
-	out.State = recoveryState(converge, len(interrupted), rt, required)
-	if out.State != RecoveryClear && rt != nil {
-		out.ObservedReadiness = rt.Snapshot().ObservedReadiness
+	out.State = recoveryState(converge, out.Records, len(interrupted), rt, required)
+	for i := range out.Records {
+		e := &out.Records[i]
+		if e.ObservedAt != nil && (out.ObservedAt == nil || e.ObservedAt.After(*out.ObservedAt)) {
+			out.ObservedReadiness, out.ObservedAt = e.ObservedReadiness, e.ObservedAt
+		}
 	}
 	return out
 }
@@ -111,7 +117,8 @@ func recoveryEntries(converge bool, interrupted []InterruptedOperation, rt *Reco
 			e.Outcome = OutcomeReported
 		case rt != nil:
 			if r, ok := rt.RecordFor(io.OpID); ok {
-				e.Outcome, e.Decision, e.Reason, e.ObservedReadiness = r.Outcome, r.Decision, r.Reason, r.ObservedReadiness
+				e.Outcome, e.Decision, e.Reason = r.Outcome, r.Decision, r.Reason
+				e.ObservedReadiness, e.ObservedAt = r.ObservedReadiness, r.ObservedAt
 			}
 		}
 		entries = append(entries, e)
@@ -120,24 +127,43 @@ func recoveryEntries(converge bool, interrupted []InterruptedOperation, rt *Reco
 }
 
 // recoveryState: clear with no record; under off every record is the
-// operator's; under converge the reconcile's recovery_required, or a reconcile
-// that will not decide in this process, is; anything else is pending.
-func recoveryState(converge bool, records int, rt *ReconcileTracker, required *bool) string {
+// operator's; under converge the reconcile's recovery_required is. A record is
+// pending only while a reconcile that may still decide it has not: before it
+// starts, while it runs, or while it waits for Docker (deferred). A listed
+// record the reconcile has finished without deciding (it could not list the
+// journal, was skipped, abandoned, or the record is newer than the pass) is
+// nobody's to decide in this process, so it is the operator's: never pending
+// forever (review of #2186, finding 3).
+func recoveryState(converge bool, entries []RecoveryEntry, records int, rt *ReconcileTracker, required *bool) string {
 	switch {
 	case records == 0:
 		return RecoveryClear
-	case !converge, required != nil && *required:
-		return RecoveryRequiredState
-	case rt != nil && reconcileWillNotDecide(rt.Snapshot().State):
-		// The reconcile did not run and will not in this process: nobody will
-		// decide these records, so they are the operator's, not pending.
+	case !converge, required != nil && *required, rt == nil:
 		return RecoveryRequiredState
 	}
-	return RecoveryPending
-}
-
-// reconcileWillNotDecide: tracker states in which this process's reconcile
-// ended without deciding (or could not start).
-func reconcileWillNotDecide(state string) bool {
-	return state == ReconcileSkippedInstance || state == ReconcileLockUnavailable || state == ReconcileAbandoned
+	switch st := rt.Snapshot().State; st {
+	case ReconcileNotStarted, ReconcileInProgress:
+		return RecoveryPending
+	case ReconcileDeferred, ReconcileDone, ReconcileRecoveryNeeded:
+		for i := range entries {
+			if entries[i].Outcome == "" {
+				return RecoveryRequiredState // finished, and never decided this one
+			}
+		}
+		if len(entries) < records {
+			return RecoveryRequiredState // cut by the bound: assume the worst
+		}
+		if st == ReconcileDeferred {
+			return RecoveryPending
+		}
+		for i := range entries {
+			if entries[i].Outcome == OutcomeDeferred {
+				return RecoveryPending
+			}
+		}
+		return RecoveryRequiredState
+	}
+	// skipped_second_instance, lock_unavailable, abandoned, or a state this
+	// build does not know: nobody will decide these records here.
+	return RecoveryRequiredState
 }

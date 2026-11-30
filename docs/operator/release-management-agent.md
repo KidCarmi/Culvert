@@ -299,19 +299,23 @@ application runs in the proxy container whose image may be the one that was
 not health-checked.
 
 - `sudo -u culvert-maint culvert-maint --config /etc/culvert-maint/config.toml --recovery-status`
-  prints the state and every record that needs you, and exits `0` clear, `2`
-  recovery required or pending, `1` unknown. It reads only `state_dir`, so it
-  works with the agent stopped; it never reports clear while the journal still
-  holds a record its last summary does not list. Suitable for a monitoring
-  check.
+  prints the state and every record that needs you, and exits like a
+  monitoring plugin: `0` clear, `1` pending (a reconcile or an operation is
+  still deciding), `2` recovery required, `3` unknown. It reads only
+  `state_dir` (and checks whether the agent's socket accepts a connection), so
+  it works with the agent stopped. A journal record its last summary does not
+  cover is `1` while the agent runs (an operation began since; the agent
+  republishes every 15 seconds while one runs) and `2` when no agent does.
 - `state_dir/recovery_status.json` is the same summary, rewritten at every
-  start, after every reconcile and every 5 minutes.
+  start, after every reconcile, every 5 minutes and every 15 seconds while an
+  operation runs.
 - While recovery is required the agent logs a `WARNING recovery_status=recovery_required`
   line (and one per record) every 5 minutes, so journald/syslog forwarding
   carries it off the appliance.
 - `GET /v1/status` `recovery` is the same summary; with a kept record and the
-  proxy running, `observed_readiness` (`ready`, `ready_degraded`, `not_ready`)
-  says whether the image that keeps serving answers ready. That observation is
+  proxy running, `observed_readiness` (`ready`, `ready_degraded`, `not_ready`,
+  or `not_probed` when the probe could not run) and `observed_at` say whether
+  the image that keeps serving answered ready, and when. That observation is
   information only: nothing is decided on it.
 
 A record whose recorded target image id contradicts the image that runs is

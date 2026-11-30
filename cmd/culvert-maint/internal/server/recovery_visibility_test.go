@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"culvert-maint/internal/journal"
 )
@@ -95,8 +97,11 @@ func TestBuildRecoverySummary(t *testing.T) {
 	yes, no := true, false
 	io := func(id string) InterruptedOperation { return InterruptedOperation{OpID: id, Kind: "upgrades.apply"} }
 	rt := NewReconcileTracker()
-	rt.put(ReconcileRecord{OpID: "A", Outcome: OutcomeRecoveryRequired, Decision: "recovery_required", Reason: "target_live_ungated", ObservedReadiness: ObservedReady})
+	obsAt := time.Now().UTC()
+	rt.put(ReconcileRecord{OpID: "A", Outcome: OutcomeRecoveryRequired, Decision: "recovery_required", Reason: "target_live_ungated",
+		ObservedReadiness: ObservedReady, ObservedAt: &obsAt})
 	rt.setObserved(ObservedReady)
+	rt.setState(ReconcileRecoveryNeeded)
 	for _, tc := range []struct {
 		name     string
 		converge bool
@@ -109,7 +114,8 @@ func TestBuildRecoverySummary(t *testing.T) {
 		{"journal unreadable", true, nil, true, nil, RecoveryUnknown},
 		{"off reports every record", false, []InterruptedOperation{io("A")}, false, nil, RecoveryRequiredState},
 		{"converge required", true, []InterruptedOperation{io("A")}, false, &yes, RecoveryRequiredState},
-		{"converge undecided", true, []InterruptedOperation{io("B")}, false, &no, RecoveryPending},
+		// a pass that finished without deciding B: the operator's (finding 3)
+		{"converge, finished without deciding", true, []InterruptedOperation{io("B")}, false, &no, RecoveryRequiredState},
 	} {
 		var tr *ReconcileTracker
 		if tc.converge {
@@ -139,5 +145,87 @@ func TestBuildRecoverySummary(t *testing.T) {
 	s = BuildRecoverySummary(false, many, false, nil, nil)
 	if len(s.Records) != MaxRecoveryEntries || !s.Truncated || s.Count != MaxRecoveryEntries+5 {
 		t.Errorf("bound: %d records, truncated %v, count %d", len(s.Records), s.Truncated, s.Count)
+	}
+}
+
+// SetOnFinish: every finished pass calls the hook (main.go wires the recovery
+// publisher's Kick to it), outside the tracker's lock.
+func TestReconcileTracker_FinishCallsTheHookOutsideTheLock(t *testing.T) {
+	rt := NewReconcileTracker()
+	called := make(chan string, 2)
+	rt.SetOnFinish(func() { called <- rt.Snapshot().State }) // would deadlock under the lock
+	rt.finish(ReconcileDone, time.Now().UTC())
+	rt.finish(ReconcileRecoveryNeeded, time.Now().UTC())
+	if a, b := <-called, <-called; a != ReconcileDone || b != ReconcileRecoveryNeeded {
+		t.Errorf("hook saw %s, %s", a, b)
+	}
+}
+
+// Review of #2186, finding 3: a record the reconcile has finished without
+// deciding (it could not list the journal, or the record appeared after the
+// pass) is never "pending" forever: nobody in this process will decide it.
+func TestRecoverySummary_NeverPendingForever(t *testing.T) {
+	no := false
+	op := func(id string) InterruptedOperation { return InterruptedOperation{OpID: id, Kind: "upgrades.apply"} }
+	for _, tc := range []struct {
+		state string
+		put   []ReconcileRecord
+		want  string
+	}{
+		{ReconcileNotStarted, nil, RecoveryPending},
+		{ReconcileInProgress, nil, RecoveryPending},
+		{ReconcileRecoveryNeeded, nil, RecoveryRequiredState}, // could not list the journal
+		{ReconcileDone, nil, RecoveryRequiredState},           // the record appeared after the pass
+		{ReconcileDeferred, []ReconcileRecord{{OpID: "A", Outcome: OutcomeDeferred}}, RecoveryPending},
+		{ReconcileDone, []ReconcileRecord{{OpID: "A", Outcome: OutcomeDeferred}}, RecoveryPending},
+		{ReconcileSkippedInstance, nil, RecoveryRequiredState},
+		{"a-state-from-a-later-build", nil, RecoveryRequiredState},
+	} {
+		rt := NewReconcileTracker()
+		rt.setState(tc.state)
+		for _, r := range tc.put {
+			rt.put(r)
+		}
+		if s := BuildRecoverySummary(true, []InterruptedOperation{op("A")}, false, rt, &no); s.State != tc.want {
+			t.Errorf("tracker %s with %v: %s, want %s", tc.state, tc.put, s.State, tc.want)
+		}
+	}
+}
+
+// Review of #2186, finding 5: the summary shows only an observation a listed
+// record carries, the newest one, with its time; an observation taken for a
+// record no longer listed is not shown.
+func TestRecoverySummary_ObservationOnlyFromListedRecords(t *testing.T) {
+	yes := true
+	rt := NewReconcileTracker()
+	rt.setState(ReconcileRecoveryNeeded)
+	old, newer := time.Now().UTC().Add(-time.Hour), time.Now().UTC()
+	rt.put(ReconcileRecord{OpID: "GONE", Outcome: OutcomeRecoveryRequired, ObservedReadiness: ObservedReady, ObservedAt: &newer})
+	rt.put(ReconcileRecord{OpID: "A", Outcome: OutcomeRecoveryRequired, ObservedReadiness: ObservedNotReady, ObservedAt: &old})
+	rt.put(ReconcileRecord{OpID: "B", Outcome: OutcomeRecoveryRequired})
+	s := BuildRecoverySummary(true, []InterruptedOperation{{OpID: "A"}, {OpID: "B"}}, false, rt, &yes)
+	if s.ObservedReadiness != ObservedNotReady || s.ObservedAt == nil || !s.ObservedAt.Equal(old) {
+		t.Errorf("summary observed %q at %v, want the listed record's not_ready at %v", s.ObservedReadiness, s.ObservedAt, old)
+	}
+	s = BuildRecoverySummary(true, []InterruptedOperation{{OpID: "B"}}, false, rt, &yes)
+	if s.ObservedReadiness != "" || s.ObservedAt != nil {
+		t.Errorf("an observation shown although no listed record carries one: %q", s.ObservedReadiness)
+	}
+}
+
+// Review of #2186, finding 4: a probe that ran out of time observed nothing:
+// not_probed, never not_ready.
+func TestObserveKept_OutOfTimeIsNotProbed(t *testing.T) {
+	prev := observeKeptBudget
+	observeKeptBudget = time.Millisecond
+	t.Cleanup(func() { observeKeptBudget = prev })
+	r := newReconRig(t, false) // /ready 503 until the probe's budget would end
+	seedUngatedTT(t, r, 1, openTargetGate(1, 0))
+	got := r.run(t)
+	if got.ObservedReadiness != ObservedNotProbed || got.ObservedAt == nil {
+		t.Errorf("observed %q at %v, want not_probed with its time", got.ObservedReadiness, got.ObservedAt)
+	}
+	if observedOf(nil, context.Canceled) != ObservedNotProbed {
+		t.Error("a probe error must be not_probed")
 	}
 }
