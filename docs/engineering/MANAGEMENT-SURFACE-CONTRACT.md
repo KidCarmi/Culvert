@@ -1,7 +1,7 @@
 # Management Surface Contract: product-wide management integrity
 
-Status: **proposal, not ratified.** Architecture review artifact for
-[ADR-0066](../adr/0066-management-surface-contract.md). No production behavior,
+Status: **accepted with conditions** (owner decisions of 2026-11-30, §16).
+Architecture record for [ADR-0066](../adr/0066-management-surface-contract.md). No production behavior,
 customer-facing control, CI gate or registry entry changes in this change. The
 prototype and the proposed manifest live under
 [management-surface/](management-surface/README.md) and are not wired into any
@@ -926,3 +926,181 @@ the defect class it targets also hides inside the gate's own assumptions.
 
 The prototype cannot show that the class is closed. The trend shows it is
 being closed by rules rather than by patterns.
+
+## 16. Owner decisions and implementation plan (2026-11-30)
+
+### 16.1 Decisions
+
+| # | Decision | Consequence in this design |
+|---|---|---|
+| D1 | Classification model accepted | Nine classes (§5.1, including `dependency` from ASTRA r4) |
+| D2 | Signed owner authorization for weakening, security exceptions and exposure-boundary changes; no recurring bottleneck for ordinary work | Standing policies, §16.2 |
+| D3 | Recovery visibility now; secure write path designed as the target | Workstream W-D3: read-only `policy` block (built on #2116), then the overlay write path |
+| D4 | Legitimate recovery decisions are customer-managed; unqualified runtime recovery and safety invariants are not exposed | `reconcile_on_startup`, `resume_interrupted_gate`, `runtime_health_interval`: `customer_managed`. `runtime_recovery`: `customer_managed` for its **qualified values only**; unqualified modes stay off the write surface. `interrupted_settle` and the host trust keys: `bootstrap` (§9) |
+| D5 | RC2 is security-relevant; separate workstream; failing test first; prove consistency properties | Workstream W-RC2, §16.5 |
+
+### 16.2 Standing policies (D2): no bottleneck, no self-authorization
+
+**Problem.** A signature on every low-requirement classification would make
+the owner a bottleneck for routine work: a new secret env var, a well-known
+transitive dependency.
+
+**Mechanism.** A standing policy is a signed YAML document in
+`contracts/standing-policies/`. Its signature is verified against the **base**
+allowed-signers file, exactly like an approval. It pre-authorizes one narrow,
+mechanically checkable kind of classification:
+
+```yaml
+id: SP-001
+expires: 2027-05-31            # at most 12 months, then it must be re-signed
+authorizes:
+  class: secret                 # the only field the policy grants
+  claims_match: '^env:proxy:CULVERT_[A-Z0-9_]+_(PASSPHRASE|KEK|TOKEN|SECRET)$'
+  requires: [doc, tests.redacted]   # evidence the gate extracts itself
+```
+
+**Rules the checker enforces:**
+1. **Restrictive direction only.** A standing policy may pre-authorize
+   `secret` (adds prohibitions) and `dependency` for a module path matching a
+   pinned allowlist, when the module is already in the **base** `go.sum`
+   (a transitive dependency becoming direct).
+
+   It can **never** pre-authorize any of these; each still needs a per-entry
+   signature:
+   - `internal_invariant`, `bootstrap` or `break_glass` (they *remove* surface
+     requirements)
+   - an exemption
+   - a class change of an existing capability
+   - debt growth
+   - any change to owners, tools, signers, standing policies, the checker or
+     the workflow
+2. **Agents cannot widen authority.** Policies, owners and signers are read
+   from the base. A policy added or changed in the same PR authorizes nothing
+   until it is merged with a per-entry owner signature over its own digest.
+3. **Visible use.** Every use is listed in the job summary with the policy ID,
+   so routine pre-authorization is auditable, not silent.
+4. **Bounded.** Policies expire within 12 months. An expired policy
+   authorizes nothing.
+
+**Escalation matrix (requirement 5).** Everything else stays fully autonomous.
+
+| Change | Gate outcome |
+|---|---|
+| New capability with full surfaces and tests; new route; new customer setting with its surfaces | Passes, no human |
+| Reclassifying out of `unclassified` into a full-requirement class; shrinking debt | Passes, no human |
+| A classification inside a standing policy's scope | Passes, listed |
+| Exemption; entry into `internal_invariant`/`bootstrap`/`break_glass`; weakening (class downgrade, surface/test removal, probe-vector removal); exposure-boundary change; new external dependency outside policy scope; any gate/signer/policy change | Owner signature |
+
+### 16.3 Activation criteria (requirement 1)
+
+Static declaration coverage alone never proves management integrity. The gate
+becomes **blocking** only when all of these hold:
+- the real-product harness (PR-3) binds at least one real capability per
+  managed class
+- it proves at least one data-plane convergence path against a real DP apply
+- the harness self-test (§16.6) is green
+
+Until then PR-1 runs **report-only**. Its summary states "declaration coverage
+only; no behavioral proof" in so many words.
+
+### 16.4 Trusted analyzer environment (requirement 2)
+
+The trusted `pull_request_target` job:
+- **Toolchain:** builds the checker and loads PR sources with the toolchain
+  pinned by the **base** `go.mod`, with `GOTOOLCHAIN=local`. A PR `go.mod`
+  `toolchain` or `go` line cannot select or download a toolchain; a newer `go`
+  line makes loading fail closed.
+- **Go environment:**
+  - `GOWORK=off`, so a PR `go.work` cannot redirect resolution
+  - `GOENV=off`
+  - `GOFLAGS=-mod=mod`
+  - `CGO_ENABLED=0`, so no C toolchain runs on PR sources
+  - `GOPROXY=https://proxy.golang.org` and `GOSUMDB=sum.golang.org`, so module
+    downloads are checksum-verified data
+  - `GOPRIVATE`, `GONOSUMDB` and `GOINSECURE` empty
+- **Never executed:** `go generate`, `go test`, `go run`, npm scripts or any
+  PR-supplied binary. TypeScript comes from the base lockfile, installed with
+  scripts disabled, outside the PR tree.
+- **Permissions:** `contents: read`, `persist-credentials: false`, no secrets.
+
+**Residual.** Module downloads are network I/O on the trusted runner, but they
+are not code execution. Isolating them further, for example in a separate job
+with a base-populated module cache and no network for the analysis, is a PR-2
+hardening option.
+
+### 16.5 RC2 remediation workstream (D5)
+
+Separate branch and PR, sequenced so the proof comes first:
+1. A **failing test per suspected handler** (§3 RC2 list). A suspicion that does
+   not reproduce is reported as such and kept as a regression guard.
+2. Property tests:
+   - durable consistency: persisted = enforced = published, including after a
+     CP restart
+   - publication failure: refusal is deterministic and surfaced, never a
+     silent split
+   - crash recovery: a crash between local apply and publish converges on
+     restart
+   - concurrency: concurrent writes publish the last persisted state
+   - ordering: monotonic versions, and a DP never applies an older snapshot
+     over a newer one
+   - fleet convergence: a real DP apply path
+3. Then the remediation at the handler/mutation layer on the existing publish
+   entry point. It does **not** touch the publication gate of #2146
+   (ADR-0064), so the two compose. The invariant is registered as an enforced
+   product contract.
+
+### 16.6 Behavioral evidence protection (requirement 4)
+
+| Threat | Protection |
+|---|---|
+| Vacuous test (no assertion, empty probes) | Probe-vector minimums and base comparison (ASTRA r3). Each harness phase counts its assertions, and a capability with zero executed assertions fails. Non-vacuity assertions in every checker test that can pass by finding nothing |
+| Incorrect effective-state accessor | `Effective` must be a **reference to a function owned by the data-path package** (static check: the accessor's body may only call functions from the owner listed in the manifest's `owner_accessor`). For cluster-synced capabilities, the harness also reads the value back from the **published snapshot and a DP apply**, not only the CP |
+| Removed assertions or modified harness | The harness files are product-contract code paths. Their AST fingerprint (assertion call sites per phase) is compared with the base, and removing an assertion needs an amended record. Mutation self-test (next row) |
+| Harness proves nothing at all | **Harness self-test:** for each bound capability, a fault-injection seam (build-tagged test hook in the handler's commit path) drops the apply, the persist, the audit or the publish in turn. The harness must fail for each fault. Run in the race lane |
+| Data-path effect | Where a capability changes traffic handling (default action, blocklist, IP filter), the binding includes a data-path probe: a request through the real proxy handler before and after |
+
+### 16.7 Coverage roadmap and explicitly bounded channels (requirement 3)
+
+| Channel | Status | Plan / bound |
+|---|---|---|
+| Go env, flags, YAML/TOML, routes, registries, modules | Prototype → PR-1 | Bounded: reflection, `any`-typed decode targets (reported as dynamic sites), cgo |
+| Build variants | Bounded: linux/amd64, default tags | PR-1: run discovery for each supported `GOOS/GOARCH` and release build tag set; the union must be claimed |
+| JSON configuration (AdminSettings, persisted stores) | Via `configSurfaces` rows | PR-7: JSON decode sites into persisted types become `file:json:` declarations, like YAML |
+| Installers (`scripts/install.sh`, agent `install.sh`) | Inventory only | PR-8: shell AST (`mvdan.cc/sh`) extraction of `${CULVERT_*}` knobs and prompts → `installer:` declarations |
+| Compose, systemd, Dockerfiles | Inventory only | PR-8: structured parse (YAML; systemd INI; Dockerfile AST) of `environment:`/`Environment=`/`ENV`/`CMD` flags → declarations; a `CMD` flag must be a claimed flag |
+| Legacy GUI (`static/index.html`) | Worker extractor proven (TS compiler, JS mode) | PR-6: promote it into the frontend extract; `data-capability` required on legacy controls of managed capabilities |
+| React GUI | Prototype → PR-1 | Done in prototype |
+| External module internals | Declared, not analysed (§13.10) | Optional read-only analysis of module-cache sources |
+
+Any channel not listed is **unsupported**. The report states the supported
+channel list on every run, so silence cannot be read as coverage.
+
+### 16.8 Coordination (requirement 6)
+
+- **#2116** (interrupted operations on the Support panel) is the base of W-D3.
+  The policy block extends the same relay (`agentStatusDoc`) and card; no
+  second status path.
+- **#2146 / ADR-0064** (publication safety gate) owns publication authority.
+  W-RC2 changes only the handler layer and uses the existing publish entry
+  point.
+- **The ADR-0062 Recovery GAP workstream** owns agent recovery semantics.
+  W-D3 reads the resolved config; it never re-derives defaults or adds
+  recovery behavior.
+
+There is one management architecture: settings flow through the admin API,
+the existing persistence, and versioning and publication. The agent overlay
+(W-D3 milestone 2) is reached only through a typed admin API endpoint, never
+directly.
+
+### 16.9 Workstreams and order
+
+| ID | Scope | Behavior change |
+|---|---|---|
+| W-PR1 | `internal/contracts/surface` + `contractcheck surface` + report-only trusted step + all ASTRA regressions + committed baseline | CI report only |
+| W-RC2 | Failing tests → fleet-publish remediation + product contract | Yes (security fix) |
+| W-D3 | Policy visibility on #2116 + recovery alert; write-path design | Yes (additive visibility) |
+| W-PR3 | Real-product harness, harness self-test, DP convergence fixture | Tests |
+| W-PR2 | Blocking activation (after §16.3 criteria) + standing policies | CI |
+
+**ASTRA (requirement 7)** reviews each production PR adversarially. All 18
+prototype regressions move into the production test suite permanently.
