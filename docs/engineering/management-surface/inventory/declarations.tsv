@@ -3,9 +3,9 @@ env:maint:dynamic@runner.buildEnvWithOverlay	env	maint	dynamic@runner.buildEnvWi
 env:maint:dynamic@server.readPassphraseFromEnv	env	maint	dynamic@server.readPassphraseFromEnv	true	cmd/culvert-maint/internal/server/handlers_d16b.go:129	via os.Getenv
 env:proxy:CULVERT_ALLOW_MULTIPLE_WRITERS	env	proxy	CULVERT_ALLOW_MULTIPLE_WRITERS	false	datadir_writer_lock.go:185	via os.Getenv
 env:proxy:CULVERT_AUTHBYPASS_DISABLE	env	proxy	CULVERT_AUTHBYPASS_DISABLE	false	authpolicy.go:371	via os.Getenv
-env:proxy:CULVERT_BACKUP_PASSPHRASE	env	proxy	CULVERT_BACKUP_PASSPHRASE	false	main.go:693, main.go:558	via os.Getenv
+env:proxy:CULVERT_BACKUP_PASSPHRASE	env	proxy	CULVERT_BACKUP_PASSPHRASE	false	main.go:558, main.go:693	via os.Getenv
 env:proxy:CULVERT_C2_ENFORCE	env	proxy	CULVERT_C2_ENFORCE	false	ui_metadata_enforcement.go:90	via os.Getenv
-env:proxy:CULVERT_CA_PASSPHRASE	env	proxy	CULVERT_CA_PASSPHRASE	false	main.go:1070, main.go:548, main.go:1117	via os.Getenv
+env:proxy:CULVERT_CA_PASSPHRASE	env	proxy	CULVERT_CA_PASSPHRASE	false	main.go:1070, main.go:1117, main.go:548	via os.Getenv
 env:proxy:CULVERT_CA_PROVENANCE	env	proxy	CULVERT_CA_PROVENANCE	false	main.go:1071	via os.Getenv
 env:proxy:CULVERT_CDR_CLIENT_KEY_ENCRYPT	env	proxy	CULVERT_CDR_CLIENT_KEY_ENCRYPT	false	cdr_client_keyatrest.go:59	via os.Getenv
 env:proxy:CULVERT_CLUSTER_CA_ENCRYPT	env	proxy	CULVERT_CLUSTER_CA_ENCRYPT	false	cluster_ca_keyatrest.go:60	via os.Getenv
@@ -14,7 +14,7 @@ env:proxy:CULVERT_DATA_DIR	env	proxy	CULVERT_DATA_DIR	false	data_dir.go:59	via o
 env:proxy:CULVERT_DP_NODE_KEY_ENCRYPT	env	proxy	CULVERT_DP_NODE_KEY_ENCRYPT	false	dp_node_keyatrest.go:59	via os.Getenv
 env:proxy:CULVERT_EXPERIMENTAL_UI	env	proxy	CULVERT_EXPERIMENTAL_UI	false	ui.go:132	via os.Getenv
 env:proxy:CULVERT_HA_TOKEN	env	proxy	CULVERT_HA_TOKEN	false	main.go:979	via os.Getenv
-env:proxy:CULVERT_KEK	env	proxy	CULVERT_KEK	false	dp_node_keyatrest.go:76, cluster_ca_keyatrest.go:82, cdr_client_keyatrest.go:73, keyatrest_diagnostics.go:78	via github.com/KidCarmi/Culvert/internal/secret.ResolveProvider
+env:proxy:CULVERT_KEK	env	proxy	CULVERT_KEK	false	cdr_client_keyatrest.go:73, cluster_ca_keyatrest.go:82, dp_node_keyatrest.go:76, keyatrest_diagnostics.go:78	via github.com/KidCarmi/Culvert/internal/secret.ResolveProvider
 env:proxy:CULVERT_LOG_PASSPHRASE	env	proxy	CULVERT_LOG_PASSPHRASE	false	main.go:1117	via os.Getenv
 env:proxy:CULVERT_MAINT_AGENT_URL	env	proxy	CULVERT_MAINT_AGENT_URL	false	release_wiring.go:131, backups_api.go:55	via github.com/KidCarmi/Culvert.getenv
 env:proxy:CULVERT_MCP_DISTRIBUTION_TRUST_KEYS	env	proxy	CULVERT_MCP_DISTRIBUTION_TRUST_KEYS	false	mcp_distribution_startup.go:43	via os.Getenv
@@ -23,13 +23,13 @@ env:proxy:CULVERT_MCP_LIVE_DEPS	env	proxy	CULVERT_MCP_LIVE_DEPS	false	mcp_observ
 env:proxy:CULVERT_MCP_SHADOW_READY	env	proxy	CULVERT_MCP_SHADOW_READY	false	mcp_shadow_startup.go:151	via os.Getenv
 env:proxy:CULVERT_PUBLIC_IP	env	proxy	CULVERT_PUBLIC_IP	false	internal/uitls/uitls.go:160	via os.Getenv
 env:proxy:CULVERT_RELEASE_CATALOG_TRUST_KEYS	env	proxy	CULVERT_RELEASE_CATALOG_TRUST_KEYS	false	bootstrap_resolve.go:201, release_wiring.go:136	via os.Getenv
-env:proxy:CULVERT_RELEASE_CATALOG_URL	env	proxy	CULVERT_RELEASE_CATALOG_URL	false	bootstrap_resolve.go:239, release_wiring.go:146	via os.Getenv
+env:proxy:CULVERT_RELEASE_CATALOG_URL	env	proxy	CULVERT_RELEASE_CATALOG_URL	false	release_wiring.go:146, bootstrap_resolve.go:239	via github.com/KidCarmi/Culvert.getenv
 env:proxy:CULVERT_RELEASE_CATALOG_VERIFY	env	proxy	CULVERT_RELEASE_CATALOG_VERIFY	false	release_wiring.go:144	via github.com/KidCarmi/Culvert.getenv
 env:proxy:CULVERT_RELEASE_PROXY_REPO	env	proxy	CULVERT_RELEASE_PROXY_REPO	false	release_wiring.go:127, bootstrap_resolve.go:255	via github.com/KidCarmi/Culvert.getenv
 env:proxy:CULVERT_RELEASE_REFRESH_INTERVAL	env	proxy	CULVERT_RELEASE_REFRESH_INTERVAL	false	release_wiring.go:145	via github.com/KidCarmi/Culvert.getenv
 env:proxy:CULVERT_RELEASE_SIGSTORE_IDENTITY	env	proxy	CULVERT_RELEASE_SIGSTORE_IDENTITY	false	release_catalog_sigstore.go:245	via github.com/KidCarmi/Culvert.getenv
 env:proxy:CULVERT_RELEASE_SIGSTORE_TRUSTED_ROOT	env	proxy	CULVERT_RELEASE_SIGSTORE_TRUSTED_ROOT	false	release_catalog_sigstore.go:278	via github.com/KidCarmi/Culvert.getenv
-env:proxy:CULVERT_SESSION_SECRET	env	proxy	CULVERT_SESSION_SECRET	false	ui_config.go:1888, session_secret_persist.go:271, session.go:46, ui_config.go:1920	via os.Getenv
+env:proxy:CULVERT_SESSION_SECRET	env	proxy	CULVERT_SESSION_SECRET	false	session.go:46, ui_config.go:1920, ui_config.go:1888, session_secret_persist.go:271	via os.Getenv
 env:proxy:CULVERT_TAC_ACTIVE_KEY_ID	env	proxy	CULVERT_TAC_ACTIVE_KEY_ID	false	support_tac_trust.go:199	via os.Getenv
 env:proxy:CULVERT_TAC_TRUST_KEYS	env	proxy	CULVERT_TAC_TRUST_KEYS	false	support_tac_trust.go:160	via os.Getenv
 env:proxy:GOMEMLIMIT	env	proxy	GOMEMLIMIT	false	memory_backstop.go:78	via os.Getenv
@@ -312,6 +312,33 @@ main:proxy:github.com/KidCarmi/Culvert/cmd/cireport	main	proxy	github.com/KidCar
 main:proxy:github.com/KidCarmi/Culvert/cmd/contractcheck	main	proxy	github.com/KidCarmi/Culvert/cmd/contractcheck	false	cmd/contractcheck	
 main:proxy:github.com/KidCarmi/Culvert/cmd/mcp-observe-acceptance	main	proxy	github.com/KidCarmi/Culvert/cmd/mcp-observe-acceptance	false	cmd/mcp-observe-acceptance	
 main:proxy:github.com/KidCarmi/Culvert/cmd/rootshard	main	proxy	github.com/KidCarmi/Culvert/cmd/rootshard	false	cmd/rootshard	
+module:maint:github.com/BurntSushi/toml	module	maint	github.com/BurntSushi/toml	false	go.mod	v1.6.0
+module:maint:github.com/oklog/ulid/v2	module	maint	github.com/oklog/ulid/v2	false	go.mod	v2.1.2
+module:proxy:github.com/KidCarmi/Sluice	module	proxy	github.com/KidCarmi/Sluice	false	go.mod	v0.2.1-0.20260902055746-d6d4394ab74f
+module:proxy:github.com/andybalholm/brotli	module	proxy	github.com/andybalholm/brotli	false	go.mod	v1.3.0
+module:proxy:github.com/beevik/etree	module	proxy	github.com/beevik/etree	false	go.mod	v1.8.1
+module:proxy:github.com/dgraph-io/badger/v4	module	proxy	github.com/dgraph-io/badger/v4	false	go.mod	v4.9.6
+module:proxy:github.com/go-ldap/ldap/v3	module	proxy	github.com/go-ldap/ldap/v3	false	go.mod	v3.4.15
+module:proxy:github.com/goccy/go-yaml	module	proxy	github.com/goccy/go-yaml	false	go.mod	v1.19.2
+module:proxy:github.com/golang-jwt/jwt/v4	module	proxy	github.com/golang-jwt/jwt/v4	false	go.mod	v4.5.2
+module:proxy:github.com/golang-jwt/jwt/v5	module	proxy	github.com/golang-jwt/jwt/v5	false	go.mod	v5.3.1
+module:proxy:github.com/google/uuid	module	proxy	github.com/google/uuid	false	go.mod	v1.6.0
+module:proxy:github.com/klauspost/compress	module	proxy	github.com/klauspost/compress	false	go.mod	v1.20.4
+module:proxy:github.com/mattermost/xml-roundtrip-validator	module	proxy	github.com/mattermost/xml-roundtrip-validator	false	go.mod	v0.1.0
+module:proxy:github.com/oklog/ulid/v2	module	proxy	github.com/oklog/ulid/v2	false	go.mod	v2.1.2
+module:proxy:github.com/oschwald/geoip2-golang	module	proxy	github.com/oschwald/geoip2-golang	false	go.mod	v1.13.0
+module:proxy:github.com/russellhaering/goxmldsig	module	proxy	github.com/russellhaering/goxmldsig	false	go.mod	v1.6.0
+module:proxy:github.com/sigstore/protobuf-specs	module	proxy	github.com/sigstore/protobuf-specs	false	go.mod	v0.5.2
+module:proxy:github.com/sigstore/sigstore-go	module	proxy	github.com/sigstore/sigstore-go	false	go.mod	v1.4.0
+module:proxy:go.etcd.io/etcd/api/v3	module	proxy	go.etcd.io/etcd/api/v3	false	go.mod	v3.7.3
+module:proxy:go.etcd.io/etcd/client/v3	module	proxy	go.etcd.io/etcd/client/v3	false	go.mod	v3.7.3
+module:proxy:golang.org/x/crypto	module	proxy	golang.org/x/crypto	false	go.mod	v0.59.0
+module:proxy:golang.org/x/net	module	proxy	golang.org/x/net	false	go.mod	v0.62.0
+module:proxy:golang.org/x/sys	module	proxy	golang.org/x/sys	false	go.mod	v0.50.0
+module:proxy:golang.org/x/text	module	proxy	golang.org/x/text	false	go.mod	v0.44.0
+module:proxy:google.golang.org/grpc	module	proxy	google.golang.org/grpc	false	go.mod	v1.85.0
+module:proxy:google.golang.org/protobuf	module	proxy	google.golang.org/protobuf	false	go.mod	v1.36.12
+proof:proxy:uiRoutes@main.buildMetadataIndex	proof	proxy	uiRoutes@main.buildMetadataIndex	true	ui_metadata_enforcement.go:301, ui_metadata_enforcement.go:304, ui_metadata_enforcement.go:302, ui_metadata_enforcement.go:299, ui_metadata_enforcement.go:298, ui_metadata_enforcement.go:306	registry uiRoutes not provably read-only: aliased into a non-variable
 route:maint:/	route	maint	/	false	cmd/culvert-maint/internal/server/server.go:625	
 route:maint:/v1/	route	maint	/v1/	false	cmd/culvert-maint/internal/server/server.go:619	
 route:maint:GET /v1/audit	route	maint	GET /v1/audit	false	cmd/culvert-maint/internal/server/server.go:602	
@@ -953,6 +980,7 @@ route:proxy:PUT /api/support/upload/config	route	proxy	PUT /api/support/upload/c
 route:proxy:PUT /api/traffic/redaction	route	proxy	PUT /api/traffic/redaction	false	ui_routes_meta.go:321	uiRoutes
 route:proxy:PUT /api/upstream/entries/	route	proxy	PUT /api/upstream/entries/	false	ui_routes_meta.go:692	uiRoutes
 route:proxy:PUT /api/urlcat	route	proxy	PUT /api/urlcat	false	ui_routes_meta.go:362	uiRoutes
+route:proxy:dynamic@saml.Handler	route	proxy	dynamic@saml.Handler	true	third_party/saml/identity_provider.go:197, third_party/saml/identity_provider.go:196	
 surface:proxy:admin_settings_schema	surface	proxy	admin_settings_schema	false	config_surfaces.go:281	kindMeta
 surface:proxy:alert_webhooks	surface	proxy	alert_webhooks	false	config_surfaces.go:265	kindConfig
 surface:proxy:auth_enabled	surface	proxy	auth_enabled	false	config_surfaces.go:147	kindMeta

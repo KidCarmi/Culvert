@@ -93,7 +93,10 @@ func discover(repo string, products []Product) ([]Decl, []string, error) {
 				d.issues = append(d.issues, fmt.Sprintf("load error %s: %v", lp.PkgPath, e))
 			}
 		}
-		reach := reachable(loaded, p.MainPkg)
+		reach, external := reachable(loaded, p.MainPkg, d.repo)
+		for mod, v := range external {
+			d.add(Decl{Kind: "module", Component: p.Component, Key: mod, Pos: "go.mod", Detail: v})
+		}
 		if len(reach) == 0 {
 			return nil, nil, fmt.Errorf("product main %q not found in %s", p.MainPkg, p.ModuleDir)
 		}
@@ -104,7 +107,7 @@ func discover(repo string, products []Product) ([]Decl, []string, error) {
 			d.analyzed[rp.PkgPath] = true
 		}
 		d.findSinks(reach)
-		d.checkRegistriesReadOnly(reach)
+		d.checkRegistriesReadOnly(p.Component, reach)
 		for _, lp := range reach {
 			d.scan(p.Component, lp)
 		}
@@ -140,9 +143,15 @@ func dedupe(in []Decl) []Decl {
 	return out
 }
 
-// reachable returns the packages of the same module transitively imported by
-// main, main included. Test-only packages are not imported, so not product.
-func reachable(loaded []*packages.Package, main string) []*packages.Package {
+// reachable returns the packages discovery must ANALYSE: every package
+// transitively imported by main whose source lives inside the checkout,
+// whatever module it belongs to. Scoping by module path let a PR move a reader
+// into a local module (`replace example.com/knobs => ./knobs`) and out of the
+// inspection boundary (ASTRA round 4). Packages from OUTSIDE the checkout
+// (the module cache, or a replace pointing outside the repository) execute in
+// the product but are not analysed: they are returned as modules, and each
+// becomes a declaration the manifest must claim.
+func reachable(loaded []*packages.Package, main, repo string) ([]*packages.Package, map[string]string) {
 	var root *packages.Package
 	for _, p := range loaded {
 		if p.PkgPath == main {
@@ -150,13 +159,32 @@ func reachable(loaded []*packages.Package, main string) []*packages.Package {
 		}
 	}
 	if root == nil || root.Module == nil {
-		return nil
+		return nil, nil
 	}
-	mod := root.Module.Path
+	inRepo := func(p *packages.Package) bool {
+		for _, f := range append(append([]string{}, p.GoFiles...), p.CompiledGoFiles...) {
+			if rel, err := filepath.Rel(repo, f); err == nil && !strings.HasPrefix(rel, "..") {
+				return true
+			}
+		}
+		return false
+	}
 	seen := map[string]*packages.Package{}
+	external := map[string]string{}
 	var walk func(*packages.Package)
 	walk = func(p *packages.Package) {
-		if seen[p.PkgPath] != nil || p.Module == nil || p.Module.Path != mod {
+		if seen[p.PkgPath] != nil {
+			return
+		}
+		if p.Module == nil { // standard library
+			return
+		}
+		if !inRepo(p) {
+			v := p.Module.Version
+			if p.Module.Replace != nil {
+				v = "replace " + p.Module.Replace.Path + " " + p.Module.Replace.Version
+			}
+			external[p.Module.Path] = v
 			return
 		}
 		seen[p.PkgPath] = p
@@ -170,7 +198,7 @@ func reachable(loaded []*packages.Package, main string) []*packages.Package {
 		out = append(out, p)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].PkgPath < out[j].PkgPath })
-	return out
+	return out, external
 }
 
 func (d *discoverer) add(x Decl) { d.decls = append(d.decls, x) }
@@ -819,7 +847,7 @@ var registryNames = map[string]bool{"uiRoutes": true, "configSurfaces": true}
 // read. Aliases (a local bound to the slice or to &elem) and the parameters of
 // product functions it is passed to are tracked with the same rule. Anything
 // the proof cannot classify counts as a write: an issue fails the gate.
-func (d *discoverer) checkRegistriesReadOnly(pkgs []*packages.Package) {
+func (d *discoverer) checkRegistriesReadOnly(comp string, pkgs []*packages.Package) {
 	parents := map[ast.Node]ast.Node{}
 	type site struct {
 		p  *packages.Package
@@ -874,7 +902,19 @@ func (d *discoverer) checkRegistriesReadOnly(pkgs []*packages.Package) {
 			for _, s := range uses[o] {
 				why, alias := d.classifyUse(s.p, s.id, parents, funcByObj, isRef)
 				if why != "" {
-					d.issues = append(d.issues, fmt.Sprintf("registry %s is not provably read-only: %s at %s", root.Name(), why, d.pos(s.id.Pos())))
+					// A proof failure is a DECLARATION, keyed by registry and
+					// enclosing function: an existing one sits in the frozen
+					// baseline, a new one is unclaimed and fails, and fixing
+					// one shrinks the debt (ASTRA round 4).
+					encl := s.p.Name + ".<pkg-var>"
+					for n := ast.Node(s.id); n != nil; n = parents[n] {
+						if fd, ok := n.(*ast.FuncDecl); ok {
+							encl = s.p.Name + "." + fd.Name.Name
+							break
+						}
+					}
+					d.add(Decl{Kind: "proof", Component: comp, Key: root.Name() + "@" + encl, Pos: d.pos(s.id.Pos()), Dynamic: true,
+						Detail: "registry " + root.Name() + " not provably read-only: " + why})
 				}
 				work = append(work, alias...)
 			}
@@ -1032,7 +1072,20 @@ func (d *discoverer) classifyUse(p *packages.Package, id *ast.Ident, parents map
 		}
 		return "passed in an unanalysable position", nil
 	case *ast.RangeStmt:
-		return "", nil
+		// `for _, r := range reg { r.Methods[0] = ... }`: the copied element
+		// still shares the backing storage of its reference fields (ASTRA
+		// round 4). Track the iteration variables that share memory.
+		var al []types.Object
+		for _, e := range []ast.Expr{x.Key, x.Value} {
+			if id, ok := e.(*ast.Ident); ok && id.Name != "_" {
+				if o := info.Defs[id]; o != nil && isRef(o.Type()) {
+					al = append(al, o)
+				} else if o := info.Uses[id]; o != nil && isRef(o.Type()) {
+					al = append(al, o)
+				}
+			}
+		}
+		return "", al
 	case *ast.ReturnStmt:
 		return "returned (callers would alias it)", nil
 	case *ast.CompositeLit, *ast.KeyValueExpr:

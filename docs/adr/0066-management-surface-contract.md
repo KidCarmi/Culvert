@@ -52,7 +52,7 @@ framework.
    compiler.
 2. **Mandatory classification.** Every declaration is claimed by exactly one
    capability in `contracts/management-surface.yaml`. Each capability carries
-   one of eight classes. The class requirements and prohibitions are code,
+   one of nine classes (eight plus `dependency` for modules outside the checkout, added after ASTRA round 4). The class requirements and prohibitions are code,
    built from the base branch.
 3. **A ratchet.** The base manifest is the reference. Debt and the
    `unclassified` baseline can only shrink. Weakening needs a new

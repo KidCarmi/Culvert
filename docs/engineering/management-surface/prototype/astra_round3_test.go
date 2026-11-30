@@ -85,9 +85,18 @@ func ids(rs []row) (out []string) {
 	return out
 }
 `
-	_, issues := discoverModule(t, decl+"\nfunc main() { _ = ids(configSurfaces); _ = len(configSurfaces) }\n")
-	if len(issues) != 0 {
-		t.Fatalf("read-only uses flagged: %v", issues)
+	proofs := func(decls []Decl) []string {
+		var out []string
+		for _, d := range decls {
+			if d.Kind == "proof" && strings.HasPrefix(d.Key, "configSurfaces@") {
+				out = append(out, d.Key+": "+d.Detail)
+			}
+		}
+		return out
+	}
+	decls, issues := discoverModule(t, decl+"\nfunc main() { _ = ids(configSurfaces); _ = len(configSurfaces) }\n")
+	if len(issues) != 0 || len(proofs(decls)) != 0 {
+		t.Fatalf("read-only uses flagged: %v %v", issues, proofs(decls))
 	}
 	for name, body := range map[string]string{
 		"init append":        "func init() { configSurfaces = append(configSurfaces, row{ID: \"b\"}) }\nfunc main() {}\n",
@@ -98,13 +107,9 @@ func ids(rs []row) (out []string) {
 		"shared slice field": "func main() { t := configSurfaces[0].Tags; t[0] = \"x\" }\n",
 		"to std function":    "func main() { copy(configSurfaces, []row{}) }\n",
 	} {
-		_, issues := discoverModule(t, decl+body)
-		found := false
-		for _, i := range issues {
-			found = found || strings.Contains(i, "registry configSurfaces is not provably read-only")
-		}
-		if !found {
-			t.Errorf("%s: write not detected (issues %v)", name, issues)
+		decls, _ := discoverModule(t, decl+body)
+		if len(proofs(decls)) == 0 {
+			t.Errorf("%s: write not detected (no proof declaration)", name)
 		}
 	}
 }

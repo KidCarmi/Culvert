@@ -528,6 +528,45 @@ capabilities:
       - "flag:proxy:main.runBootstrapResolve:-proxy-repo"
       - "flag:proxy:main.runBootstrapResolve:-stage-dir"
       - "flag:proxy:main.runBootstrapResolve:-timeout"
+  - id: baseline.maint.module
+    class: unclassified
+    owner: platform
+    claims:
+      - "module:maint:github.com/BurntSushi/toml"
+      - "module:maint:github.com/oklog/ulid/v2"
+  - id: baseline.proxy.module
+    class: unclassified
+    owner: platform
+    claims:
+      - "module:proxy:github.com/KidCarmi/Sluice"
+      - "module:proxy:github.com/andybalholm/brotli"
+      - "module:proxy:github.com/beevik/etree"
+      - "module:proxy:github.com/dgraph-io/badger/v4"
+      - "module:proxy:github.com/go-ldap/ldap/v3"
+      - "module:proxy:github.com/goccy/go-yaml"
+      - "module:proxy:github.com/golang-jwt/jwt/v4"
+      - "module:proxy:github.com/golang-jwt/jwt/v5"
+      - "module:proxy:github.com/google/uuid"
+      - "module:proxy:github.com/klauspost/compress"
+      - "module:proxy:github.com/mattermost/xml-roundtrip-validator"
+      - "module:proxy:github.com/oklog/ulid/v2"
+      - "module:proxy:github.com/oschwald/geoip2-golang"
+      - "module:proxy:github.com/russellhaering/goxmldsig"
+      - "module:proxy:github.com/sigstore/protobuf-specs"
+      - "module:proxy:github.com/sigstore/sigstore-go"
+      - "module:proxy:go.etcd.io/etcd/api/v3"
+      - "module:proxy:go.etcd.io/etcd/client/v3"
+      - "module:proxy:golang.org/x/crypto"
+      - "module:proxy:golang.org/x/net"
+      - "module:proxy:golang.org/x/sys"
+      - "module:proxy:golang.org/x/text"
+      - "module:proxy:google.golang.org/grpc"
+      - "module:proxy:google.golang.org/protobuf"
+  - id: baseline.proxy.proof
+    class: unclassified
+    owner: platform
+    claims:
+      - "proof:proxy:uiRoutes@main.buildMetadataIndex"
   - id: baseline.maint.routes
     class: unclassified
     owner: platform
@@ -550,6 +589,7 @@ capabilities:
       - "route:proxy:/health"
       - "route:proxy:/scan"
       - "route:proxy:/status"
+      - "route:proxy:dynamic@saml.Handler"
   - id: baseline.proxy.persisted.admin
     class: unclassified
     owner: platform

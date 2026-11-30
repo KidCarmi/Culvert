@@ -136,6 +136,13 @@ var classes = map[string]classRule{
 		forbiddenSurfaces: []string{"api_write"},
 		claimKinds:        []string{"route"}, // a setting is never "status" (ASTRA round 1)
 	},
+	// dependency claims a module that executes in a product binary but lies
+	// outside the checkout, so discovery does not analyse it (ASTRA round 4).
+	// It is a low-requirement class: adding one needs a signed approval.
+	"dependency": {
+		claimKinds:    []string{"module"},
+		needRationale: true,
+	},
 	// unclassified is the migration class: it exists only to carry the
 	// baseline of declarations that predate the contract. It may never be
 	// introduced (compareBase rejects a new or grown unclassified entry) and
@@ -702,7 +709,7 @@ func checkTest(tree fsFS, t TestRef) string {
 	return fmt.Sprintf("test %s is not defined in %s", t.Name, t.File)
 }
 
-var exemptingClasses = map[string]bool{"internal_invariant": true, "bootstrap": true, "break_glass": true, "secret": true}
+var exemptingClasses = map[string]bool{"internal_invariant": true, "bootstrap": true, "break_glass": true, "secret": true, "dependency": true}
 
 func capabilityDigest(c *Capability) string {
 	cl := append([]string{}, c.Claims...)

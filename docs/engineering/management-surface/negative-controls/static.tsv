@@ -26,7 +26,7 @@ NC13e	registered RBAC test made skippable	TestAPIBackupsCreate_RequiresAdmin can
 NC13f	test dropped from the manifest (function kept)	maint.action.backup: test rbac changed or removed	CAUGHT	FAIL maint.action.backup: test rbac changed or removed (no new amended/retired record)
 NC14a	new exemption without owner approval	EX-001: new or changed exemption without an owner approval	CAUGHT	FAIL EX-001: new or changed exemption without an owner approval bound to digest 3dbd284d3d780f63e18ad0566b409913
 NC14b	exemption 'approved' with a key not in the base signer list	EX-001: new or changed exemption without an owner approval	CAUGHT	FAIL EX-001: new or changed exemption without an owner approval bound to digest 3dbd284d3d780f63e18ad0566b409913
-NC14c	POSITIVE CONTROL: exemption with a valid owner signature passes	^management surface contract: .* sound	CAUGHT	management surface contract: 1064 declarations, 94 capabilities, 10 debt entries, sound
+NC14c	POSITIVE CONTROL: exemption with a valid owner signature passes	^management surface contract: .* sound	CAUGHT	management surface contract: 1092 declarations, 97 capabilities, 10 debt entries, sound
 NC14d	approved exemption widened after signing	EX-001: new or changed exemption without an owner approval	CAUGHT	FAIL EX-001: new or changed exemption without an owner approval bound to digest bf692cf3783cd33c043a61d38096a33c
 NC14e	exemption beyond the 180-day horizon	exemption expiry beyond the 180-day horizon	CAUGHT	FAIL EX-001: exemption expiry beyond the 180-day horizon
 NC14f	new key slipped into the frozen unclassified baseline	unclassified baseline may not gain claims	CAUGHT	FAIL baseline.maint.file.log_retention_days: the unclassified baseline may not gain claims (file:maint:toml:auto_prune)
