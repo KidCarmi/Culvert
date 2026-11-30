@@ -41,6 +41,7 @@ import (
 	"time"
 
 	"culvert-maint/internal/audit"
+	"culvert-maint/internal/health"
 	"culvert-maint/internal/journal"
 	"culvert-maint/internal/ops"
 )
@@ -111,9 +112,11 @@ type ReconcileRecord struct {
 	// healthy (contract UPG-901: failing degraded rows complete the step and
 	// are recorded as a warning). Absent when there was none.
 	Warnings []string `json:"warnings,omitempty"`
-	// ObservedReadiness: for a kept record, the read-only observation of the
-	// running proxy after the decision (observeKept). Reporting only.
-	ObservedReadiness string `json:"observed_readiness,omitempty"`
+	// ObservedReadiness and ObservedAt: for a kept record, the read-only
+	// observation of the running proxy after the decision (observeKept), and
+	// when it was taken. Reporting only.
+	ObservedReadiness string     `json:"observed_readiness,omitempty"`
+	ObservedAt        *time.Time `json:"observed_at,omitempty"`
 }
 
 // ReconcileTracker holds the reconcile status shared with GET /v1/status.
@@ -972,9 +975,10 @@ func classOf(in *reconcileInputsV2, id string) string {
 	}
 }
 
-// observeKeptBudget bounds the post-reconcile readiness observation. A var so
-// a test can shorten it.
-var observeKeptBudget = 30 * time.Second
+// observeKeptBudget bounds the post-reconcile readiness observation; the
+// reconcile still holds the maintenance lock while it runs, so it is short. A
+// var so a test can shorten it.
+var observeKeptBudget = 15 * time.Second
 
 // observeKept takes ONE read-only readiness observation of the running proxy
 // after every record of the pass was decided, when at least one image-change
@@ -999,21 +1003,35 @@ func (s *Server) observeKept(ctx context.Context, results []ReconcileRecord) {
 	}
 	octx, cancel := context.WithTimeout(ctx, observeKeptBudget)
 	defer cancel()
-	obs := ObservedNotReady
-	if hr, err := s.opts.HealthProbeFactory().Run(octx); err == nil && hr != nil && hr.ReadyOK {
-		obs = ObservedReady
-		if len(hr.Degraded) > 0 {
-			obs = ObservedReadyDegraded
-		}
+	obs := observedOf(s.opts.HealthProbeFactory().Run(octx))
+	if octx.Err() != nil && obs != ObservedReady && obs != ObservedReadyDegraded {
+		// The budget (or the reconcile's deadline) ran out: nothing was
+		// observed, which is not the same as "not ready".
+		obs = ObservedNotProbed
 	}
+	at := time.Now().UTC()
 	s.reconcileTracker.setObserved(obs)
 	for i := range results {
 		r := &results[i]
 		if r.Outcome == OutcomeConverged {
 			continue
 		}
-		r.ObservedReadiness = obs
+		r.ObservedReadiness, r.ObservedAt = obs, &at
 		s.reconcileTracker.put(*r)
 	}
 	log.Printf("culvert-maint: reconcile: the running proxy was observed %s after the kept record(s) were decided (observation only; nothing was decided on it)", obs)
+}
+
+// observedOf classifies one probe run. An error (the probe could not run, or
+// its configuration is invalid) observed nothing.
+func observedOf(hr *health.Result, err error) string {
+	switch {
+	case err != nil || hr == nil:
+		return ObservedNotProbed
+	case hr.ReadyOK && len(hr.Degraded) > 0:
+		return ObservedReadyDegraded
+	case hr.ReadyOK:
+		return ObservedReady
+	}
+	return ObservedNotReady
 }
