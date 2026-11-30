@@ -55,9 +55,9 @@ type ConfigSnapshot struct {
 	// omitempty a cleared list never left the CP — deleting the last entry was
 	// published, but every DP kept enforcing its stale copy. The capture
 	// (CurrentConfigSnapshot, nonNilSlice) sends an empty store as [].
-	DefaultAction     string           `json:"default_action"`         // "allow" or "deny"
-	PolicyRules       ruleList         `json:"policy_rules,omitempty"` // ordered policy rules
-	PolicyVersion     int64            `json:"policy_version"`         // monotonic policy version
+	DefaultAction     string           `json:"default_action"` // "allow" or "deny"
+	PolicyRules       ruleList         `json:"policy_rules"`   // ordered policy rules
+	PolicyVersion     int64            `json:"policy_version"` // monotonic policy version
 	SSLBypassPatterns []string         `json:"ssl_bypass_patterns"`
 	URLCategories     []CategoryEntry  `json:"url_categories"`
 	FileProfiles      []FileExtProfile `json:"file_profiles"`
@@ -2192,7 +2192,7 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	// The WireWipeCapable slices are captured non-nil (nonNilSlice) so an
 	// empty store serializes as [] and reaches DPs as an explicit wipe.
 	ps := policyStore.SnapshotWithVersion()
-	snap.PolicyRules = ps.Rules
+	snap.PolicyRules = nonNilSlice(ps.Rules)
 	snap.PolicyVersion = ps.Version
 	snap.SSLBypassPatterns = nonNilSlice(sslBypass.List())
 	snap.URLCategories = nonNilSlice(catStore.All())

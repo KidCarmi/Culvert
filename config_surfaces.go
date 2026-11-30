@@ -165,8 +165,8 @@ var configSurfaces = []configSurfaceRow{
 			{Struct: "ConfigSnapshot", Field: "BlockedHosts", Apply: semAlwaysReplace}}},
 	{ID: "policy_rules", Kind: kindConfig, Owner: "policyStore",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "policy_rules",
-		ClusterSynced: true, SnapshotCap: maxSnapPolicyRules,
-		Note: "rollback validates per-rule (invalid rules silently dropped); apply ordered AFTER url_categories → category_groups; diff keys on Priority and compares Name only",
+		ClusterSynced: true, SnapshotCap: maxSnapPolicyRules, WireWipeCapable: true,
+		Note: "rollback validates per-rule (invalid rules silently dropped); apply ordered AFTER url_categories → category_groups; diff keys on Priority and compares Name only; ConfigSnapshot NO omitempty (W-RC2b): deleting the last running rule wipes DP rules, which then enforce the synced default action as the CP does",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "PolicyRules", Apply: semAlwaysReplace},
 			{Struct: "ConfigSnapshot", Field: "PolicyRules", Apply: semNilSkipEmptyWipe}}},
