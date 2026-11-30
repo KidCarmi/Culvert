@@ -927,6 +927,23 @@ the defect class it targets also hides inside the gate's own assumptions.
 The prototype cannot show that the class is closed. The trend shows it is
 being closed by rules rather than by patterns.
 
+### Round 5 (production, on `9f00bbb`)
+
+The first round against the production implementation (PR-1, #2184). Each
+`TestASTRA5_*` regression was written first and failed on `9f00bbb`, then
+passed after the fix.
+
+| # | Sev | Bypass | Disposition | Evidence |
+|---|---|---|---|---|
+| 1 | P1 | The signer list was unauthenticated: PR A adds an agent key to `allowed_signers` unsigned; once merged, PR B's exemption signed by it verifies | Fixed. Any change to the **governance surface** (the signer list, `contracts/standing-policies/**`, `internal/contracts/**`, `cmd/contractcheck/**`, the gate workflow, and the manifest's `owners`/`tools`/`products`) needs an approval by a BASE key over a governance digest (§16.2). The change installing the first key is reported as `SIGNER BOOTSTRAP (trust on first use)` | `TestASTRA5_SignerListChangeNeedsBaseSignature`, `TestASTRA5_SignerBootstrapIsReported` (cmd/contractcheck), `TestASTRA5_GovernanceDigestBindsTheChange` |
+| 2 | P1 | An unsigned `amended`/`retired` record excused any weakening: a class downgrade, surface or test removal, probe-vector removal | Fixed. A record excuses a weakening only when its digest (`{record id, reason, head capability or null}`) is approved by a base signer; an unsigned record excuses nothing and the report names the digest to sign. The same rule governs probe vectors | `TestASTRA5_UnsignedRecordExcusesNothing`, `TestASTRA5_UnsignedRecordDoesNotExcuseProbeVectorRemoval` |
+| 3 | P2 | `expand := os.ExpandEnv`, `all := os.Environ` (and `syscall.Environ`, `(*exec.Cmd).Environ`) used as values were invisible | Fixed by applying the closed-world rule to every declaration API: a non-call reference to a special env reader is an alias declaration, and no initialiser is followed for an API the fixed point does not model | `TestASTRA5_SpecialEnvReadersAsValuesAreDeclarations` |
+| 4 | P2 | Route registration through an interface receiver (`var r reg = mux; r.HandleFunc("/x", h)`) | Fixed both ways: a call or method value of an interface method named `Handle`/`HandleFunc` with a string first parameter is a route declaration (constant pattern, dynamic site or alias); converting a value whose method set holds net/http's registrar methods to such an interface is a `conversion@` route declaration wherever the target type is static (assignment, typed var, argument, explicit conversion, return, composite element, send). Bound: a concrete router type from another library is not recognised by name; its module is a `dependency` declaration | `TestASTRA5_RouteRegistrationThroughAnInterface` |
+| 5 | P2 | PR-controlled strings were written verbatim into the fenced job summary, so a newline and a fence forged content | Fixed. Every interpolated value is escaped onto one line (CR, LF, other controls, U+2028/U+2029, bidi overrides and isolates rendered as escapes) and capped at 2,000 runes; `-summary` emits the report inside a fence longer than any backtick run in it, and errors go to the job log only | `TestASTRA5_ReportEscapesUntrustedText`, `TestASTRA5_SummaryModeIsFenced` |
+
+All earlier `TestASTRA1-4_*` regressions are kept. The real tree's inventory
+is unchanged by the round-5 discovery rules (1,091 declarations, same ids).
+
 ## 16. Owner decisions and implementation plan (2026-11-30)
 
 ### 16.1 Decisions
@@ -981,6 +998,33 @@ authorizes:
    so routine pre-authorization is auditable, not silent.
 4. **Bounded.** Policies expire within 12 months. An expired policy
    authorizes nothing.
+
+**Governance surface and signer bootstrap (ASTRA round 5).**
+- The governance surface is: `contracts/approvals/allowed_signers`,
+  `contracts/standing-policies/**`, `internal/contracts/**` (the checker, its
+  extractor and `verify-approvals.sh`), `cmd/contractcheck/**`,
+  `.github/workflows/product-contracts.yml`, and the manifest's `owners`,
+  `tools` and `products`.
+- Any change to it needs an approval by a key in the **base** signer list over
+  the **governance digest**: SHA-256 of the JSON of every changed governance
+  path (from `git diff --name-only --no-renames -z <base>`, the impact
+  command's hardened listing), sorted, each with the SHA-256 of its head
+  content or `"deleted"`, plus the base and head values of `owners`, `tools`
+  and `products`. Content hashes are SHA-256 rather than git's SHA-1 blob ids.
+- **Bootstrap.** While the base signer list is empty nobody can sign. The
+  change that installs the first key(s) is reported as `SIGNER BOOTSTRAP
+  (trust on first use)` on a dedicated line, never accepted silently: the
+  owner installs their key in a pull request they author and merge
+  themselves. Every later signer change needs a base-key signature, so key
+  rotation is a new key added in a change signed by an old key. Any other
+  governance change made while the base list is empty is reported as not
+  approvable until the owner's key is installed.
+- **Records.** An `amended`/`retired` record excuses a weakening only when a
+  base signer approved its digest: `{record id, reason, head capability or
+  null when retired}`. Unsigned records excuse nothing.
+- The rule applies once the base has a manifest; the change introducing the
+  manifest has nothing to compare. In report-only mode these are `PROBLEM`
+  lines; `-enforce` fails on them.
 
 **Escalation matrix (requirement 5).** Everything else stays fully autonomous.
 
