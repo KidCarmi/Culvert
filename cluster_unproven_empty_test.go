@@ -76,3 +76,31 @@ func TestClusterUnprovenEmpty_MissingPolicyFileDoesNotWipeDataPlaneRules(t *test
 	policyStore.ReplaceAll(saved) // the separate data plane's own rules
 	cupWantDataPlaneKeeps(t, dp, poll, "policy_rules", func() int { return len(policyStore.List()) }, 1)
 }
+
+// TestClusterUnprovenEmpty_CorruptBandwidthFileDoesNotWipeDataPlanePolicies:
+// the control plane restarts with bandwidth.json corrupt. NewManager logs the
+// parse error and comes up empty, which restored nothing.
+func TestClusterUnprovenEmpty_CorruptBandwidthFileDoesNotWipeDataPlanePolicies(t *testing.T) {
+	cspControlPlane(t)
+	path := filepath.Join(t.TempDir(), "bandwidth.json")
+	globalBandwidth = NewBandwidthManager(path) // cspIsolateSettingStores restores the original
+	_, err := globalBandwidth.Add(BandwidthPolicy{Name: "cup-bw", MaxBytesPerSec: 1 << 20, LabelSelector: map[string]string{"site": "a"}})
+	ccpMust(t, err)
+	if err := publishCurrentConfigSnapshot(); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	dp, poll := cspDataPlane(t)
+	poll()
+	saved := globalBandwidth.List()
+	if len(saved) != 1 {
+		t.Fatalf("control: the established control plane holds %d bandwidth policies, want 1", len(saved))
+	}
+
+	ccpMust(t, os.WriteFile(path, []byte("{not json"), 0o600))
+	globalBandwidth = NewBandwidthManager(path)
+	if err := publishCurrentConfigSnapshot(); err != nil {
+		t.Fatalf("activation publish: %v", err)
+	}
+	globalBandwidth.ReplaceAll(saved) // the separate data plane's own policies
+	cupWantDataPlaneKeeps(t, dp, poll, "bandwidth_policies", func() int { return len(globalBandwidth.List()) }, 1)
+}
