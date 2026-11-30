@@ -441,6 +441,7 @@ func cspFeedSyncer(t *testing.T) {
 	t.Helper()
 	ensureBlocklistStartupTestLogger(t)
 	swapFeedSyncer(t, newBlocklistSyncer(bl))
+	t.Cleanup(adminSettingsSaveWG.Wait) // runs before the restore above: a detached save reads blFeedSyncer
 }
 
 // cspFeedDoors: the blocklist-feed doors that change the blocklist itself
@@ -624,6 +625,7 @@ func cspSecretDoors() []cspDoor {
 				origDir, origKey := dataDir, session.SigningKey()
 				dataDir = t.TempDir()
 				t.Cleanup(func() { dataDir = origDir; session.SetSigningKey(origKey) })
+				t.Cleanup(adminSettingsSaveWG.Wait) // drain detached saves before the restore
 				cspSeed(t, func() { session.SetSigningKey(bytes.Repeat([]byte{0x11}, 32)) })
 			},
 			edit: func() *httptest.ResponseRecorder {
