@@ -167,6 +167,21 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     again would bring back that older key. Delete `.session_secret` before
     upgrading again, or rotate again right after the upgrade.
 
+- **A category-group Deny rule now blocks a host whose category lists it with
+  a trailing dot.** A category host entered as `example.com.` (the same name
+  as `example.com`) made the host a member of the category but classified it
+  as no category, and a `destCategoryGroup` rule decides from the
+  classification first, so a group Deny rule forwarded traffic that the
+  equivalent `destCategory` rule blocked — over plain HTTP, CONNECT and every
+  other path through the policy engine. The category index now uses one key
+  for membership and classification. The URL lookup API (`/api/urlcat/lookup`)
+  and request-log category of such a host now report the category instead of
+  none. The change applies to every category-group rule, not only Deny: a
+  group **Allow** (or any other action) rule placed above other rules now also
+  matches such a host, as the equivalent `destCategory` rule always did.
+  Operators who entered category hosts with a trailing dot should review the
+  category-group rules that cover them.
+
 - **A restarting control plane no longer hands data planes an empty
   configuration, and a restarting data plane no longer loses the control
   plane's state.** Cluster start-up ran before the node's configuration stores
