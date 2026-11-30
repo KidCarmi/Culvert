@@ -371,7 +371,13 @@ func blocklistFeedDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	auditEvent(r, "blocklist.feed.delete", feedURL, fmt.Sprintf("purged %d attributed entries", purged))
 	adminSettingsSave()
-	jsonOK(w, map[string]any{"ok": true, "purged": purged})
+	// The feed configuration is node-local; a purge changes the blocklist the
+	// snapshot carries.
+	var pubErr error
+	if r.URL.Query().Get("purge") == "entries" {
+		pubErr = publishClusterSettingChange("blocklist.feed.delete")
+	}
+	writeClusterSettingResult(w, map[string]any{"ok": true, "purged": purged}, pubErr)
 }
 
 // POST /api/blocklist/feed/sync        → sync all feeds now (synchronous)
@@ -393,11 +399,14 @@ func apiBlocklistFeedSync(w http.ResponseWriter, r *http.Request) {
 		count, err = blFeedSyncer.SyncAll()
 	}
 	auditEvent(r, "blocklist.feed.sync", feedURL, "")
+	// Published on the error path too: a multi-feed sync can merge some feeds
+	// before one fails, and what merged is enforced here.
+	pubErr := publishClusterSettingChange("blocklist.feed.sync")
 	if err != nil {
 		http.Error(w, "sync failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	jsonOK(w, map[string]any{"ok": true, "domains_synced": count})
+	writeClusterSettingResult(w, map[string]any{"ok": true, "domains_synced": count}, pubErr)
 }
 
 // GET /api/blocklist/exceptions        → list all exception hosts
@@ -526,7 +535,8 @@ func apiCategoryGroups(w http.ResponseWriter, r *http.Request) {
 		}
 		auditEvent(r, "category-group.create", g.Name, fmt.Sprintf("%d categories", len(g.Categories)))
 		saveConfigVersion(sessionAdmin(r), "category-group.create")
-		jsonOK(w, map[string]any{"ok": true, "group": g, "version": globalCategoryGroups.Version()})
+		pubErr := publishClusterSettingChange("category-group.create")
+		writeClusterSettingResult(w, map[string]any{"ok": true, "group": g, "version": globalCategoryGroups.Version()}, pubErr)
 
 	case http.MethodPut:
 		if !requireRole(w, r, RoleOperator) {
@@ -562,7 +572,8 @@ func apiCategoryGroups(w http.ResponseWriter, r *http.Request) {
 		}
 		auditEvent(r, "category-group.update", body.Name, fmt.Sprintf("%d categories", len(body.Categories)))
 		saveConfigVersion(sessionAdmin(r), "category-group.update")
-		jsonOK(w, map[string]any{"ok": true})
+		pubErr := publishClusterSettingChange("category-group.update")
+		writeClusterSettingResult(w, map[string]any{"ok": true}, pubErr)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
@@ -594,7 +605,8 @@ func apiCategoryGroups(w http.ResponseWriter, r *http.Request) {
 			}
 			auditEventDiffID(r, "category-group.delete", name, id, "", nil, nil)
 			saveConfigVersion(sessionAdmin(r), "category-group.delete")
-			jsonOK(w, map[string]any{"ok": true, "version": globalCategoryGroups.Version()})
+			pubErr := publishClusterSettingChange("category-group.delete")
+			writeClusterSettingResult(w, map[string]any{"ok": true, "version": globalCategoryGroups.Version()}, pubErr)
 			return
 		}
 		name := strings.TrimSpace(r.URL.Query().Get("name"))
@@ -615,7 +627,8 @@ func apiCategoryGroups(w http.ResponseWriter, r *http.Request) {
 		}
 		auditEvent(r, "category-group.delete", name, "")
 		saveConfigVersion(sessionAdmin(r), "category-group.delete")
-		jsonOK(w, map[string]any{"ok": true})
+		pubErr := publishClusterSettingChange("category-group.delete")
+		writeClusterSettingResult(w, map[string]any{"ok": true}, pubErr)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -668,7 +681,6 @@ func apiCategoryGroupUpdateByID(w http.ResponseWriter, r *http.Request, id, name
 	// 2xx with a known-failed durable domain — and converges at the next
 	// restart via reconcileObjectRefNames (the object store owns name truth).
 	var cascadeErr error
-	policyGen := runningPolicyGeneration()
 	if renamed {
 		cascadeErr = cascadeCategoryGroupRenameDurable(id, before.Name, newName)
 		detail += ", renamed from " + sanitizeLog(before.Name)
@@ -685,9 +697,9 @@ func apiCategoryGroupUpdateByID(w http.ResponseWriter, r *http.Request, id, name
 	}
 	auditEventDiffID(r, "category-group.update", auditName, id, detail, nil, nil)
 	saveConfigVersion(sessionAdmin(r), "category-group.update")
-	// A rename that rewrote running rules changed the served rulebase.
-	pubErr := publishIfRunningPolicyChangedSince(policyGen, "category-group.rename")
-	jsonOK(w, withClusterPublishRejection(map[string]any{"ok": true, "version": globalCategoryGroups.Version()}, pubErr))
+	// The group is in the snapshot (and a rename rewrote running rules).
+	pubErr := publishClusterSettingChange("category-group.update")
+	writeClusterSettingResult(w, map[string]any{"ok": true, "version": globalCategoryGroups.Version()}, pubErr)
 }
 
 // cascadeCategoryGroupRenameDurable cascades a category-group rename onto
@@ -758,7 +770,8 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 		}
 		auditEvent(r, "decryption-profile.create", created.Name, "")
 		saveConfigVersion(sessionAdmin(r), "decryption-profile.create")
-		jsonOK(w, map[string]any{"ok": true, "profile": created, "version": globalDecryptionProfiles.Version()})
+		pubErr := publishClusterSettingChange("decryption-profile.create")
+		writeClusterSettingResult(w, map[string]any{"ok": true, "profile": created, "version": globalDecryptionProfiles.Version()}, pubErr)
 
 	case http.MethodPut:
 		if !requireRole(w, r, RoleOperator) {
@@ -816,7 +829,6 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 			// a truthful 500 (never 2xx with a known-failed durable domain), and
 			// converges at the next restart via reconcileObjectRefNames.
 			var cascadeErr error
-			policyGen := runningPolicyGeneration()
 			if renamed {
 				if n := policyStore.CascadeDecryptionProfileRename(id, before.Name, newName); n > 0 {
 					if perr := policyStore.SaveErr(); perr != nil && !errors.Is(perr, fileutil.ErrReplacedNotSynced) {
@@ -844,9 +856,9 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 			}
 			auditEventDiffID(r, "decryption-profile.update", auditName, id, detail, nil, nil)
 			saveConfigVersion(sessionAdmin(r), "decryption-profile.update")
-			// A rename that rewrote running rules changed the served rulebase.
-			pubErr := publishIfRunningPolicyChangedSince(policyGen, "decryption-profile.rename")
-			jsonOK(w, withClusterPublishRejection(map[string]any{"ok": true, "version": globalDecryptionProfiles.Version()}, pubErr))
+			// The profile is in the snapshot (and a rename rewrote running rules).
+			pubErr := publishClusterSettingChange("decryption-profile.update")
+			writeClusterSettingResult(w, map[string]any{"ok": true, "version": globalDecryptionProfiles.Version()}, pubErr)
 			return
 		}
 		if err := globalDecryptionProfiles.MutateDurable(nil, func() error {
@@ -856,7 +868,8 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 		}
 		auditEvent(r, "decryption-profile.update", p.Name, "")
 		saveConfigVersion(sessionAdmin(r), "decryption-profile.update")
-		jsonOK(w, map[string]any{"ok": true})
+		pubErr := publishClusterSettingChange("decryption-profile.update")
+		writeClusterSettingResult(w, map[string]any{"ok": true}, pubErr)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
@@ -888,7 +901,8 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 			}
 			auditEventDiffID(r, "decryption-profile.delete", name, id, "", nil, nil)
 			saveConfigVersion(sessionAdmin(r), "decryption-profile.delete")
-			jsonOK(w, map[string]any{"ok": true, "version": globalDecryptionProfiles.Version()})
+			pubErr := publishClusterSettingChange("decryption-profile.delete")
+			writeClusterSettingResult(w, map[string]any{"ok": true, "version": globalDecryptionProfiles.Version()}, pubErr)
 			return
 		}
 		name := strings.TrimSpace(r.URL.Query().Get("name"))
@@ -909,7 +923,8 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 		}
 		auditEvent(r, "decryption-profile.delete", name, "")
 		saveConfigVersion(sessionAdmin(r), "decryption-profile.delete")
-		jsonOK(w, map[string]any{"ok": true})
+		pubErr := publishClusterSettingChange("decryption-profile.delete")
+		writeClusterSettingResult(w, map[string]any{"ok": true}, pubErr)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

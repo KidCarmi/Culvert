@@ -738,7 +738,8 @@ func apiFileblockProfiles(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		auditEvent(r, "fileprofile.create", prof.Name, fmt.Sprintf("%d extensions", len(prof.Extensions)))
-		jsonOK(w, prof)
+		pubErr := publishClusterSettingChange("fileprofile.create")
+		writeClusterSettingResult(w, prof, pubErr)
 
 	case http.MethodPut:
 		if !requireRole(w, r, RoleOperator) {
@@ -792,7 +793,8 @@ func apiFileblockProfileDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auditEvent(r, "fileprofile.delete", id, "")
-	w.WriteHeader(http.StatusNoContent)
+	pubErr := publishClusterSettingChange("fileprofile.delete")
+	writeClusterSettingNoContent(w, map[string]any{"deleted": id}, pubErr)
 }
 
 // apiFileblockProfileUpdate is the PUT branch of apiFileblockProfiles (the
@@ -833,7 +835,6 @@ func apiFileblockProfileUpdate(w http.ResponseWriter, r *http.Request) {
 	// 2xx over a known-failed durable domain — and converges at the next
 	// restart via reconcileObjectRefNames.
 	var cascadeErr error
-	policyGen := runningPolicyGeneration()
 	if renamed {
 		cascadeErr = cascadeFileProfileRenameDurable(id, beforeName, newName)
 		detail += ", renamed from " + sanitizeLog(beforeName)
@@ -845,9 +846,9 @@ func apiFileblockProfileUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auditEvent(r, "fileprofile.update", body.Name, detail)
-	// A rename that rewrote running rules changed the served rulebase.
-	pubErr := publishIfRunningPolicyChangedSince(policyGen, "fileprofile.rename")
-	jsonOK(w, withClusterPublishRejection(map[string]any{"ok": true, "revision": globalProfileStore.Revision()}, pubErr))
+	// The profile is in the snapshot (and a rename rewrote running rules).
+	pubErr := publishClusterSettingChange("fileprofile.update")
+	writeClusterSettingResult(w, map[string]any{"ok": true, "revision": globalProfileStore.Revision()}, pubErr)
 }
 
 func apiSecScanStatus(w http.ResponseWriter, r *http.Request) {

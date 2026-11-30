@@ -1932,7 +1932,10 @@ func apiSessionSecret(w http.ResponseWriter, r *http.Request) {
 		}
 		auditEvent(r, "settings.session_secret", "rotated", detail)
 		adminSettingsSave()
-		jsonOK(w, map[string]any{"ok": true, "overridden_by_env": envOverride})
+		// Deliberate secret sync (session_hmac row): cross-node sessions need
+		// every enrolled data plane on the rotated key.
+		pubErr := publishClusterSettingChange("settings.session_secret")
+		writeClusterSettingResult(w, map[string]any{"ok": true, "overridden_by_env": envOverride}, pubErr)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
