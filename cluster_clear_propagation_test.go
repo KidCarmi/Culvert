@@ -83,6 +83,7 @@ func ccpFields() []ccpField {
 		ccpURLCategories(),
 		ccpFileProfiles(),
 		ccpDPI(),
+		ccpPolicyRules(),
 	}
 }
 
@@ -362,5 +363,25 @@ func ccpDPI() ccpField {
 		},
 		stale: func(t *testing.T) { ccpMust(t, dpiScanner.Set([]string{p})) },
 		count: func() int { return len(dpiScanner.List()) },
+	}
+}
+
+// ccpPolicyRules: deleting the last running policy rule. CLU-003's doors
+// publish it; this is whether the published clear reaches the fleet.
+func ccpPolicyRules() ccpField {
+	var saved []PolicyRule
+	return ccpField{wire: "policy_rules", door: "DELETE /api/policy?id=", slice: true,
+		seed: func(t *testing.T) {
+			ppCreate(t, "ccp-rule")
+			saved = policyStore.List()
+		},
+		clear: func(t *testing.T) *httptest.ResponseRecorder {
+			if len(saved) != 1 {
+				t.Fatalf("control: %d seeded rules, want 1", len(saved))
+			}
+			return ppDo(apiPolicyDelete, "DELETE", "/api/policy?id="+url.QueryEscape(saved[0].ID), nil)
+		},
+		stale: func(*testing.T) { policyStore.ReplaceAll(saved) },
+		count: func() int { return len(policyStore.List()) },
 	}
 }
