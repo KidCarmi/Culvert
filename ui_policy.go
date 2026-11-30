@@ -34,7 +34,8 @@ func blocklistCleanupUnattributed(w http.ResponseWriter, r *http.Request) {
 	logger.Printf("UI: removed %d unattributed blocklist entries", removed)
 	auditEvent(r, "blocklist.cleanup.unattributed", fmt.Sprintf("%d host(s)", removed), "")
 	saveConfigVersion(sessionAdmin(r), "blocklist.cleanup.unattributed")
-	jsonOK(w, map[string]any{"removed": removed})
+	pubErr := publishClusterSettingChange("blocklist.cleanup.unattributed")
+	writeClusterSettingResult(w, map[string]any{"removed": removed}, pubErr)
 }
 
 func apiBlocklist(w http.ResponseWriter, r *http.Request) {
@@ -172,9 +173,10 @@ func blocklistAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	auditEvent(r, "blocklist.add", fmt.Sprintf("%d host(s)", added), strings.Join(body.Hosts, ", "))
 	saveConfigVersion(sessionAdmin(r), "blocklist.add")
+	pubErr := publishClusterSettingChange("blocklist.add")
 	// Additive operator feedback only (blocklist_add_feedback.go): what was
 	// stored, audited and versioned above is unchanged.
-	jsonOK(w, outcome.response(valid, added))
+	writeClusterSettingResult(w, outcome.response(valid, added), pubErr)
 }
 
 func blocklistDelete(w http.ResponseWriter, r *http.Request) {
@@ -202,7 +204,8 @@ func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 			logger.Printf("UI: bulk unblocked %d host(s)", removed)
 			auditEvent(r, "blocklist.bulk_remove", fmt.Sprintf("%d host(s)", removed), "")
 			saveConfigVersion(sessionAdmin(r), "blocklist.bulk_remove")
-			jsonOK(w, map[string]any{"removed": removed})
+			pubErr := publishClusterSettingChange("blocklist.bulk_remove")
+			writeClusterSettingResult(w, map[string]any{"removed": removed}, pubErr)
 			return
 		}
 		http.Error(w, "missing host param or hosts body", http.StatusBadRequest)
@@ -213,7 +216,8 @@ func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 	logger.Printf("UI: unblocked %q", sanitizeLog(host))
 	auditEvent(r, "blocklist.remove", host, "")
 	saveConfigVersion(sessionAdmin(r), "blocklist.remove")
-	w.WriteHeader(http.StatusNoContent)
+	pubErr := publishClusterSettingChange("blocklist.remove")
+	writeClusterSettingNoContent(w, map[string]any{"removed": host}, pubErr)
 }
 
 // GET/POST /api/blocklist/mode — switch between "block" and "allow" modes.
@@ -1173,7 +1177,8 @@ func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,
 			recomposeSignedFeedTaxonomy()
 			auditEvent(r, "urlcat.create", body.Name, fmt.Sprintf("%d host(s)", len(body.Hosts)))
 			saveConfigVersion(sessionAdmin(r), "urlcat.create")
-			jsonOK(w, map[string]any{"name": body.Name, "revision": catStore.ContentFingerprint()})
+			pubErr := publishClusterSettingChange("urlcat.create")
+			writeClusterSettingResult(w, map[string]any{"name": body.Name, "revision": catStore.ContentFingerprint()}, pubErr)
 			return
 		}
 		if err := catStore.Set(body.Name, body.Hosts, false); err != nil {
@@ -1186,7 +1191,8 @@ func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,
 		recomposeSignedFeedTaxonomy()
 		auditEvent(r, "urlcat.create", body.Name, fmt.Sprintf("%d host(s)", len(body.Hosts)))
 		saveConfigVersion(sessionAdmin(r), "urlcat.create")
-		jsonOK(w, map[string]string{"name": body.Name})
+		pubErr := publishClusterSettingChange("urlcat.create")
+		writeClusterSettingResult(w, map[string]string{"name": body.Name}, pubErr)
 
 	case http.MethodPut:
 		if !requireRole(w, r, RoleOperator) {
@@ -1226,7 +1232,8 @@ func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,
 			recomposeSignedFeedTaxonomy()
 			auditEvent(r, "urlcat.update", name, fmt.Sprintf("%d host(s)", len(body.Hosts)))
 			saveConfigVersion(sessionAdmin(r), "urlcat.update")
-			jsonOK(w, map[string]any{"name": name, "revision": catStore.ContentFingerprint()})
+			pubErr := publishClusterSettingChange("urlcat.update")
+			writeClusterSettingResult(w, map[string]any{"name": name, "revision": catStore.ContentFingerprint()}, pubErr)
 			return
 		}
 		// Preserve builtIn flag when updating.
@@ -1246,7 +1253,8 @@ func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,
 		recomposeSignedFeedTaxonomy()
 		auditEvent(r, "urlcat.update", name, fmt.Sprintf("%d host(s)", len(body.Hosts)))
 		saveConfigVersion(sessionAdmin(r), "urlcat.update")
-		jsonOK(w, map[string]string{"name": name})
+		pubErr := publishClusterSettingChange("urlcat.update")
+		writeClusterSettingResult(w, map[string]string{"name": name}, pubErr)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
@@ -1293,7 +1301,8 @@ func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,
 			recomposeSignedFeedTaxonomy()
 			auditEvent(r, "urlcat.delete", name, "")
 			saveConfigVersion(sessionAdmin(r), "urlcat.delete")
-			w.WriteHeader(http.StatusNoContent)
+			pubErr := publishClusterSettingChange("urlcat.delete")
+			writeClusterSettingNoContent(w, map[string]any{"name": name}, pubErr)
 			return
 		}
 		if err := catStore.Delete(name); err != nil {
@@ -1305,7 +1314,8 @@ func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,
 		recomposeSignedFeedTaxonomy()
 		auditEvent(r, "urlcat.delete", name, "")
 		saveConfigVersion(sessionAdmin(r), "urlcat.delete")
-		w.WriteHeader(http.StatusNoContent)
+		pubErr := publishClusterSettingChange("urlcat.delete")
+		writeClusterSettingNoContent(w, map[string]any{"name": name}, pubErr)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1349,7 +1359,8 @@ func apiURLCatHost(w http.ResponseWriter, r *http.Request) {
 			recomposeSignedFeedTaxonomy()
 			auditEvent(r, "urlcat.host.add", body.Category, body.Host)
 			saveConfigVersion(sessionAdmin(r), "urlcat.host.add")
-			jsonOK(w, map[string]any{"category": body.Category, "host": body.Host, "revision": catStore.ContentFingerprint()})
+			pubErr := publishClusterSettingChange("urlcat.host.add")
+			writeClusterSettingResult(w, map[string]any{"category": body.Category, "host": body.Host, "revision": catStore.ContentFingerprint()}, pubErr)
 			return
 		}
 		if err := catStore.AddHost(body.Category, body.Host); err != nil {
@@ -1361,7 +1372,8 @@ func apiURLCatHost(w http.ResponseWriter, r *http.Request) {
 		recomposeSignedFeedTaxonomy()
 		auditEvent(r, "urlcat.host.add", body.Category, body.Host)
 		saveConfigVersion(sessionAdmin(r), "urlcat.host.add")
-		jsonOK(w, map[string]string{"category": body.Category, "host": body.Host})
+		pubErr := publishClusterSettingChange("urlcat.host.add")
+		writeClusterSettingResult(w, map[string]string{"category": body.Category, "host": body.Host}, pubErr)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
@@ -1390,7 +1402,8 @@ func apiURLCatHost(w http.ResponseWriter, r *http.Request) {
 			recomposeSignedFeedTaxonomy()
 			auditEvent(r, "urlcat.host.remove", category, host)
 			saveConfigVersion(sessionAdmin(r), "urlcat.host.remove")
-			w.WriteHeader(http.StatusNoContent)
+			pubErr := publishClusterSettingChange("urlcat.host.remove")
+			writeClusterSettingNoContent(w, map[string]any{"category": category, "host": host}, pubErr)
 			return
 		}
 		if err := catStore.RemoveHost(category, host); err != nil {
@@ -1400,7 +1413,8 @@ func apiURLCatHost(w http.ResponseWriter, r *http.Request) {
 		recomposeSignedFeedTaxonomy()
 		auditEvent(r, "urlcat.host.remove", category, host)
 		saveConfigVersion(sessionAdmin(r), "urlcat.host.remove")
-		w.WriteHeader(http.StatusNoContent)
+		pubErr := publishClusterSettingChange("urlcat.host.remove")
+		writeClusterSettingNoContent(w, map[string]any{"category": category, "host": host}, pubErr)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1763,7 +1777,8 @@ func apiRewriteAdd(w http.ResponseWriter, r *http.Request) {
 	logger.Printf("UI: rewrite rule added stableId=%s host=%q", sanitizeLog(added.StableID), sanitizeLog(added.Host))
 	auditEvent(r, "rewrite.add", fmt.Sprintf("stableId=%s host=%s", added.StableID, added.Host), "")
 	saveConfigVersion(sessionAdmin(r), "rewrite.add")
-	jsonOK(w, added)
+	pubErr := publishClusterSettingChange("rewrite.add")
+	writeClusterSettingResult(w, added, pubErr)
 }
 
 // apiRewriteRemove is the DELETE branch of apiRewrite (the caller has already
@@ -1822,7 +1837,8 @@ func apiRewriteRemove(w http.ResponseWriter, r *http.Request) {
 	logger.Printf("UI: rewrite rule removed stableId=%s", sanitizeLog(removedStable))
 	auditEvent(r, "rewrite.remove", "stableId="+removedStable, "")
 	saveConfigVersion(sessionAdmin(r), "rewrite.remove")
-	w.WriteHeader(http.StatusNoContent)
+	pubErr := publishClusterSettingChange("rewrite.remove")
+	writeClusterSettingNoContent(w, map[string]any{"stableId": removedStable}, pubErr)
 }
 
 // rewriteRulesWithout returns current minus the FIRST rule addressed by
@@ -3004,7 +3020,8 @@ func apiDefaultAction(w http.ResponseWriter, r *http.Request) {
 		adminSettingsSave()
 		saveConfigVersion(sessionAdmin(r), "policy.default_action")
 		logger.Printf("UI: default policy action set to %q", body.Action)
-		jsonOK(w, map[string]string{"defaultAction": defaultPolicyAction()})
+		pubErr := publishClusterSettingChange("policy.default_action")
+		writeClusterSettingResult(w, map[string]string{"defaultAction": defaultPolicyAction()}, pubErr)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -3095,7 +3112,8 @@ func apiSSLBypass(w http.ResponseWriter, r *http.Request) {
 		auditEvent(r, "ssl_bypass.add", fmt.Sprintf("%d pattern(s)", added),
 			strings.Join(body.Patterns, ", "))
 		saveConfigVersion(sessionAdmin(r), "ssl_bypass.add")
-		jsonOK(w, map[string]any{"added": added})
+		pubErr := publishClusterSettingChange("ssl_bypass.add")
+		writeClusterSettingResult(w, map[string]any{"added": added}, pubErr)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
@@ -3111,7 +3129,8 @@ func apiSSLBypass(w http.ResponseWriter, r *http.Request) {
 		logger.Printf("UI: ssl bypass removed %q", pattern)
 		auditEvent(r, "ssl_bypass.remove", pattern, "")
 		saveConfigVersion(sessionAdmin(r), "ssl_bypass.remove")
-		w.WriteHeader(http.StatusNoContent)
+		pubErr := publishClusterSettingChange("ssl_bypass.remove")
+		writeClusterSettingNoContent(w, map[string]any{"removed": pattern}, pubErr)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

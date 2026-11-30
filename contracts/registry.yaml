@@ -1124,6 +1124,44 @@ contracts:
     validation: integration
     compatibility: "A legacy HA pair with --ha-auto-failover whose standby has not synced (never, not since its last restart, or not within 10 minutes) no longer fails over by itself; the operator promotes it manually. The evidence of a successful sync is held in memory only, so it does not survive a standby restart. Lease-mode decisions are unchanged except one: a leader that was demoted (self-fence, or a foreign lease holder observed) and re-entered standby no longer auto-promotes until it has applied one bundle from its new leader; before, it could within 10 minutes of the sync it made before it led."
 
+  - id: CLU-010
+    area: cluster-sync
+    status: enforced
+    owner_approved: false
+    invariant: "On a control plane, an admin-accepted change to a setting the configuration snapshot carries (default action, blocklist, SSL bypass, rewrite rules, URL categories and their hosts, IP filter mode and list, rate limit and its exemptions, file-block extensions, the per-IP connection cap, the OTLP endpoint, the default-auth-outcome mirror, node groups, bandwidth policies) is published to the fleet when the request is accepted, once per request, after the handler's own audit, persistence and configuration version. Persisted, enforced and published values agree after the request and after a control-plane restart. When the publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the accepted local change stands, nothing is committed, the fleet stays on the last valid snapshot, and the refusal is returned to the caller as cluster_publish_rejected and, except for the start-up ordering refusal, latched in LastPublishError and alerted. Settings with no snapshot field (the Auth Exempt runtime kill switch, blocklist exceptions, blocklist mode) are node-local and publish nothing; a standalone gateway or a data plane publishes nothing."
+    authority: "Cluster-synced settings publication (cluster_setting_publish.go) over the control-plane snapshot store (controlplane_snapshot.go publishCurrentConfigSnapshot); the admin handlers are its doors."
+    code:
+      - "cluster_setting_publish.go"
+      - "ui_policy.go"
+      - "ui_security.go"
+      - "ui_config.go"
+      - "nodegroup.go"
+      - "bandwidth.go"
+    configs: []
+    transitions:
+      permitted:
+        - "adding a cluster-synced settings door that publishes through publishClusterSettingChange"
+        - "moving a setting into the snapshot together with a door that publishes it"
+      forbidden:
+        - "an admin-accepted cluster-synced setting that is enforced on the control plane but not published"
+        - "a door publishing before its own persistence, or more than once per request"
+        - "a refused publish answered without cluster_publish_rejected, or rolled into a silent success"
+        - "publishing from a standalone gateway or a data plane"
+        - "publishing a node-local setting by inventing a snapshot field for it without an owner decision"
+    tests:
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_EveryDoorPublishes}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_NodeLocalSettingsDoNotPublish}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_OnlyOnAControlPlane}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_DurableAcrossControlPlaneRestart}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_CrashBeforePublishConvergesOnRestart}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_RefusedPublishIsSurfacedAndConverges}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_OverlappingEditCannotBeOverwritten}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_ParallelEditsConverge}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_DataPlaneConverges}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_DataPlaneNeverAppliesAnOlderSnapshot}
+    validation: integration
+    compatibility: "No wire or on-disk change. Data planes see a new snapshot version per accepted settings change instead of at the next unrelated publish. A 204 settings door whose publish is refused answers 200 with cluster_publish_rejected (the DPI-removal precedent); a JSON-object door adds the field. The default-auth-outcome snapshot field stays an informational mirror that data planes do not enforce."
+
   - id: REC-001
     area: failure-recovery
     status: enforced

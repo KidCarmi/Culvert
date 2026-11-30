@@ -321,7 +321,8 @@ func apiSecurity(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("mode=%s rpm=%d", ipf.Mode(), rl.Limit()))
 		adminSettingsSave()
 		saveConfigVersion(sessionAdmin(r), "security.update")
-		jsonOK(w, map[string]any{"ok": true})
+		pubErr := publishClusterSettingChange("security.update")
+		writeClusterSettingResult(w, map[string]any{"ok": true}, pubErr)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -635,7 +636,8 @@ func apiFileblock(w http.ResponseWriter, r *http.Request) {
 		}
 		auditEvent(r, "fileblock.add", fmt.Sprintf("%d extension(s)", added), "")
 		saveConfigVersion(sessionAdmin(r), "fileblock.add")
-		jsonOK(w, map[string]any{"added": added})
+		pubErr := publishClusterSettingChange("fileblock.add")
+		writeClusterSettingResult(w, map[string]any{"added": added}, pubErr)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
@@ -650,7 +652,8 @@ func apiFileblock(w http.ResponseWriter, r *http.Request) {
 		logger.Printf("UI: file block extension removed %q", sanitizeLog(ext))
 		auditEvent(r, "fileblock.remove", ext, "")
 		saveConfigVersion(sessionAdmin(r), "fileblock.remove")
-		w.WriteHeader(http.StatusNoContent)
+		pubErr := publishClusterSettingChange("fileblock.remove")
+		writeClusterSettingNoContent(w, map[string]any{"removed": ext}, pubErr)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
