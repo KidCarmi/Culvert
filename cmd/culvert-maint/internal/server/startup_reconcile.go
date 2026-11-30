@@ -1,6 +1,6 @@
-// Opt-in startup reconcile (reconcile_on_startup = "converge"; contract AGT-900,
-// owner decision 1). With the default "off" nothing in this file runs and
-// startup reports and changes nothing (AGT-004).
+// Startup reconcile (reconcile_on_startup = "converge", the default since the
+// ADR-0062 closure; contract AGT-900). With the explicit override "off"
+// nothing in this file runs and startup reports and changes nothing (AGT-004).
 //
 // Ordering, so the report-only guarantees survive every outcome:
 //  1. main's initJournal runs unchanged: every record's op is marked
@@ -34,7 +34,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -101,6 +103,10 @@ type ReconcileRecord struct {
 	// outcome above stays as history; a superseded record no longer counts
 	// toward the top-level recovery_required.
 	SupersededBy string `json:"superseded_by,omitempty"`
+	// Warnings: what a readiness probe of this record passed with but is not
+	// healthy (contract UPG-901: failing degraded rows complete the step and
+	// are recorded as a warning). Absent when there was none.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // ReconcileTracker holds the reconcile status shared with GET /v1/status.
@@ -243,6 +249,10 @@ func (s *Server) PrepareStartupReconcile(t *ReconcileTracker) {
 	if !s.holdInstanceLock(t) {
 		return
 	}
+	if s.reconcileRetry == nil {
+		s.reconcileRetry = make(chan []string, 1)
+		s.reconcileRetryFirst, s.reconcileRetryMax = reconcileRetryFirst, reconcileRetryMax
+	}
 
 	recs, err := s.opts.Journal.List()
 	if err != nil {
@@ -306,6 +316,9 @@ func (s *Server) runStartupReconcile(opID string, recs []journal.Record) {
 			opID, r.OpID, r.Decision, r.Reason, r.Outcome, r.Actions)
 	}
 	s.finishStartupReconcile(opID, results, false)
+	// A record Docker could not be read for is decided again once it answers
+	// (startup_reconcile_retry.go).
+	s.queueReconcileRetry(deferredForDocker(results))
 }
 
 // finishStartupReconcile ends the reconcile.startup op: succeeded only when
@@ -346,11 +359,19 @@ func reconcileRecordMap(r *ReconcileRecord) map[string]interface{} {
 	for _, a := range r.Actions {
 		actions = append(actions, a)
 	}
-	return map[string]interface{}{
+	m := map[string]interface{}{
 		"source_op_id": r.OpID, "kind": r.Kind, "decision": r.Decision, "reason": r.Reason,
 		"outcome": r.Outcome, "actions": actions, "docker_reconciled": r.DockerReconciled,
 		"running_image": r.RunningImage, "pinned_tag": r.PinnedTag,
 	}
+	if len(r.Warnings) > 0 {
+		ws := make([]interface{}, 0, len(r.Warnings))
+		for _, w := range r.Warnings {
+			ws = append(ws, w)
+		}
+		m["warnings"] = ws
+	}
+	return m
 }
 
 // waitDockerReadable retries a read-only `compose ps` until Docker answers,
@@ -391,6 +412,24 @@ type reconcileCase struct {
 	// pass removes the "created" leftover), so rechecks keep the up evidence
 	// read before it instead of reading it again.
 	ownUpReturned bool
+	// auditSuffix names this record's audit entry ("" = ":reconciled"); a
+	// resumed gate is audited as ":resumed" (reconcile_resume.go).
+	auditSuffix string
+	// resumeID: the image id a resume_gate verdict gates (resumeIdentity).
+	resumeID string
+	// actor is the audit actor of the per-record entry ("" = the reconcile);
+	// a runtime recovery runs the same plan as itself (runtime_recovery.go).
+	actor string
+	// deferRemoval: retire audits but does not remove the record; the runtime
+	// recovery removes its own record after its terminal audit entry.
+	deferRemoval bool
+}
+
+func (c *reconcileCase) auditKind() string {
+	if c.auditSuffix != "" {
+		return reportKind(c.rec.Kind) + c.auditSuffix
+	}
+	return reportKind(c.rec.Kind) + ":reconciled"
 }
 
 // reconcileOne decides and (maybe) acts on one record, and returns its result.
@@ -418,8 +457,11 @@ func (s *Server) reconcileOne(ctx context.Context, opID, recID string, dockerRea
 	}
 	c := &reconcileCase{opID: opID, rec: rec, in: s.reconcileInputsFor(rec)}
 	// The attribution is taken here, once (ADR-0062 slice 4, obligation 1):
-	// whatever this record decides, it is not offered again in this process.
-	c.in.UpInterrupted = s.takeCommandAttribution(rec.OpID) == journal.MutationComposeUp
+	// whatever this record decides, it is not offered again in this process,
+	// except after a deferral, which decided nothing and acted on nothing: it
+	// is handed back for the retry (startup_reconcile_retry.go).
+	attributed := s.takeCommandAttribution(rec.OpID)
+	c.in.UpInterrupted = attributed == journal.MutationComposeUp
 	c.out = ReconcileRecord{OpID: rec.OpID, Kind: reportKind(rec.Kind)}
 	// Docker was tested and does not answer: there is nothing to observe, so
 	// there is nothing to wait for either. The settle wait exists to make
@@ -443,13 +485,14 @@ func (s *Server) reconcileOne(ctx context.Context, opID, recID string, dockerRea
 		s.readReconcileFacts(ctx, rec, &c.in, true)
 	}
 	if reconcileNeedsProbe(c.in) {
-		c.in.Probe = s.probeReadiness(ctx)
+		c.in.Probe = s.probeReadiness(ctx, c)
 	}
 	v := reconcileDecisionV2(c.in)
 	c.out.Decision, c.out.Reason = v.Action.String(), v.Reason
 	c.out.RunningImage, c.out.PinnedTag = classOf(&c.in, c.in.RunningImageID), classOf(&c.in, c.in.TagImageID)
 	switch v.Action {
 	case actV2Defer:
+		s.returnCommandAttribution(rec.OpID, attributed)
 		return s.keepRecord(c, OutcomeDeferred)
 	case actV2RecoveryRequired:
 		return s.keepRecord(c, OutcomeRecoveryRequired)
@@ -460,6 +503,8 @@ func (s *Server) reconcileOne(ctx context.Context, opID, recID string, dockerRea
 			return s.keepRecord(c, OutcomeRecoveryRequired)
 		}
 		return s.retireIfServing(ctx, c)
+	case actV2ResumeGate:
+		return s.resumeGate(ctx, c, v)
 	}
 	return s.act(ctx, c, v)
 }
@@ -479,7 +524,21 @@ func (s *Server) reconcileInputsFor(rec *journal.Record) reconcileInputsV2 {
 		TargetDigest: rec.TargetDigest, TargetImageID: reportImageID(rec.TargetImageID),
 		PriorImageID: reportImageID(rec.PriorImageID), RollbackArmed: rec.RollbackArmed,
 		Attempts: attempts, MaxAttempts: maxReconcileAttempts,
+		ResumeEnabled: s.opts.Cfg.ResumeInterruptedGate, Seen: rec.InterruptedSeen,
+		Ck: ckFactsOf(rec.Checkpoint), ResumeAudited: s.resumeAudited(rec),
 	}
+}
+
+// resumeAudited reports whether this op already has a succeeded `:resumed`
+// entry. Read only where it can matter (resume on, an upgrade at restarted).
+// An unreadable log answers false: the gate is then resumed again rather than
+// a retirement assumed.
+func (s *Server) resumeAudited(rec *journal.Record) bool {
+	if !s.opts.Cfg.ResumeInterruptedGate || s.opts.Audit == nil || (rec.Phase != journal.PhaseRestarted && rec.Phase != journal.PhaseRestarting) {
+		return false
+	}
+	found, err := audit.HasSucceeded(s.opts.Audit.Path(), rec.OpID, reportKind(rec.Kind)+":resumed")
+	return err == nil && found
 }
 
 // readReconcileFacts fills the Docker half of in. A record's references reach
@@ -488,9 +547,11 @@ func (s *Server) reconcileInputsFor(rec *journal.Record) reconcileInputsV2 {
 // UpEvidence afresh (otherwise the value in in is kept; see
 // reconcileCase.ownUpReturned).
 func (s *Server) readReconcileFacts(ctx context.Context, rec *journal.Record, in *reconcileInputsV2, readEvidence bool) {
-	imageKind := (in.Kind == ops.KindUpgradeApply && in.Mode == "") || (in.Kind == ops.KindRollbackCreate && in.Mode == "image")
 	in.DockerReadable = false
-	if !imageKind {
+	// Compatibility is evidence of this read only: a recheck never inherits
+	// an earlier verdict (the zero value, unknown, refuses every restore).
+	in.Compat, in.CompatReason = compatUnknown, ""
+	if !isImageKind(in.Kind, in.Mode) {
 		return
 	}
 	pc, err := s.opts.Runner.ReadProxyContainer(ctx)
@@ -509,6 +570,14 @@ func (s *Server) readReconcileFacts(ctx context.Context, rec *journal.Record, in
 	if readEvidence {
 		in.UpEvidence = s.readUpEvidence(ctx, in, pc.Present)
 	}
+	s.readRecordImages(ctx, rec, in)
+}
+
+// readRecordImages fills the local image ids of the record's validated
+// references and, for a runtime.recover record, the restore target's
+// compatibility with the data. Nothing is read for a record whose references
+// failed validation.
+func (s *Server) readRecordImages(ctx context.Context, rec *journal.Record, in *reconcileInputsV2) {
 	in.TargetLocalID, in.PriorLocalID = "", ""
 	if !in.RefValid {
 		return
@@ -523,15 +592,38 @@ func (s *Server) readReconcileFacts(ctx context.Context, rec *journal.Record, in
 			in.PriorLocalID = id
 		}
 	}
+	if in.Kind == ops.KindRuntimeRecover {
+		s.readRestoreCompat(ctx, rec.PriorRef, in)
+	}
+}
+
+// readRestoreCompat fills in.Compat for a runtime.recover record: the restore
+// target's data-epoch labels against the data epoch (slice 6a). Called only
+// after validateReconcileRefs accepted the record, so PriorRef is repo-bound.
+// Anything that cannot be read is unknown, never compatible.
+func (s *Server) readRestoreCompat(ctx context.Context, priorRef string, in *reconcileInputsV2) {
+	in.Compat, in.CompatReason = compatUnknown, compatReasonLabelsUnreadable
+	if priorRef == "" {
+		return
+	}
+	rng, rerr := s.opts.Runner.ImageDataEpochRange(ctx, priorRef)
+	de, derr := s.opts.Runner.ReadDataEpoch(ctx)
+	in.Compat, in.CompatReason = dataCompat(rng, rerr, de, derr)
 }
 
 // readUpEvidence reads the Docker-side evidence of a death inside `compose up`
 // (reconcileInputsV2.UpEvidence), only where it can decide anything: an
 // upgrade this start attributed to such a death, with no proxy container
-// listed. Everywhere else it is not read, so an install whose sudoers file
-// predates the read issues it only when it would otherwise restore.
+// listed (restore_prior), or, with resume_interrupted_gate, with the proxy
+// container running (resume_gate needs Compose to have finished: no
+// never-started container left). Everywhere else it is not read, so an
+// install whose sudoers file predates the read issues it only when it would
+// otherwise restore or resume.
 func (s *Server) readUpEvidence(ctx context.Context, in *reconcileInputsV2, proxyListed bool) upEvidence {
-	if !in.UpInterrupted || proxyListed || in.Kind != ops.KindUpgradeApply || in.Mode != "" {
+	if !in.UpInterrupted || !resumableKind(in.Kind, in.Mode) || in.Phase == journal.PhaseAdmitted {
+		return upEvidenceNotRead
+	}
+	if proxyListed && (!in.ResumeEnabled || !in.ContainerRunning) {
 		return upEvidenceNotRead
 	}
 	left, err := s.opts.Runner.ProxyCreatedLeftover(ctx)
@@ -545,14 +637,25 @@ func (s *Server) readUpEvidence(ctx context.Context, in *reconcileInputsV2, prox
 	return upEvidenceAbsent
 }
 
-// probeReadiness runs the configured health probe once. Only ReadyOK counts.
-func (s *Server) probeReadiness(ctx context.Context) probeState {
+// probeReadiness runs the configured health probe once for c's record. Only
+// ReadyOK counts toward the decision. A probe that passed with failing
+// degraded rows (UPG-901) records them as a warning on c's record, which the
+// reconcile's operation result and GET /v1/status carry, and logs it.
+func (s *Server) probeReadiness(ctx context.Context, c *reconcileCase) probeState {
 	if s.opts.HealthProbeFactory == nil {
 		return probeNotRun
 	}
 	hr, err := s.opts.HealthProbeFactory().Run(ctx)
 	if err != nil || hr == nil || !hr.ReadyOK {
 		return probeNotReady
+	}
+	if len(hr.Degraded) > 0 && c != nil {
+		w := "readiness degraded: " + strings.Join(hr.Degraded, ",")
+		if !slices.Contains(c.out.Warnings, w) {
+			c.out.Warnings = append(c.out.Warnings, w)
+		}
+		log.Printf("culvert-maint: WARNING op %s: record %s passed readiness with failing degraded rows: %q",
+			c.opID, c.out.OpID, hr.Degraded)
 	}
 	return probeReady
 }
@@ -623,7 +726,7 @@ func (s *Server) retireIfServing(ctx context.Context, c *reconcileCase) Reconcil
 		c.out.Reason = "settle_not_established"
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	}
-	if s.probeReadiness(ctx) != probeReady {
+	if s.probeReadiness(ctx, c) != probeReady {
 		c.out.DockerReconciled = false
 		c.out.Reason = "not_ready_at_retirement"
 		return s.keepRecord(c, OutcomeRecoveryRequired)
@@ -666,7 +769,7 @@ func (s *Server) performStep(ctx context.Context, c *reconcileCase, op reconcile
 	case stepGate:
 		// A fresh gate of what this reconcile's `up` started. A failure stops
 		// here: no second `up`, the record is kept.
-		if s.probeReadiness(ctx) != probeReady {
+		if s.probeReadiness(ctx, c) != probeReady {
 			return errReconcileStep("prior_not_ready")
 		}
 		return nil
@@ -708,7 +811,7 @@ func (s *Server) probeStep(ctx context.Context, c *reconcileCase) error {
 	s.readReconcileFacts(ctx, c.rec, &now, false)
 	now.Probe = probeNotRun
 	if reconcileNeedsProbe(now) {
-		now.Probe = s.probeReadiness(ctx)
+		now.Probe = s.probeReadiness(ctx, c)
 	}
 	v := reconcileDecisionV2(now)
 	switch {
@@ -753,6 +856,9 @@ func (s *Server) retire(c *reconcileCase) ReconcileRecord {
 			return s.keepRecord(c, OutcomeConvergedNotRetired)
 		}
 	}
+	if c.deferRemoval {
+		return c.out
+	}
 	if err := s.opts.Journal.Remove(c.rec.OpID); err != nil {
 		return s.keepRecord(c, OutcomeConvergedNotRetired)
 	}
@@ -768,7 +874,7 @@ func (s *Server) reconciledAlreadyAudited(c *reconcileCase) bool {
 	if s.opts.Audit == nil || c.rec == nil {
 		return false
 	}
-	found, err := audit.HasSucceeded(s.opts.Audit.Path(), c.rec.OpID, reportKind(c.rec.Kind)+":reconciled")
+	found, err := audit.HasSucceeded(s.opts.Audit.Path(), c.rec.OpID, c.auditKind())
 	if err != nil {
 		log.Printf("culvert-maint: WARN: could not check the audit log for a prior retirement of %s; writing the entry: %v", c.rec.OpID, err)
 		return false
@@ -797,8 +903,12 @@ func (s *Server) auditReconciled(c *reconcileCase, outcome audit.Outcome) error 
 	for _, a := range c.out.Actions {
 		actions = append(actions, a)
 	}
+	actor := c.actor
+	if actor == "" {
+		actor = AuditActorReconcile
+	}
 	ev := audit.Event{
-		Actor: AuditActorReconcile, OpID: c.rec.OpID, Kind: reportKind(c.rec.Kind) + ":reconciled",
+		Actor: actor, OpID: c.rec.OpID, Kind: c.auditKind(),
 		Params: map[string]interface{}{
 			"reconcile_op_id": c.opID, "decision": c.out.Decision, "reason": c.out.Reason,
 			"actions": actions, "running_image": c.out.RunningImage, "pinned_tag": c.out.PinnedTag,

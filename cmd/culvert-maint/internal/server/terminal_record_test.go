@@ -143,8 +143,9 @@ func TestEndState_ImageRollback_FailedBeforeTagMove_Removed(t *testing.T) {
 }
 
 // rollbacks.create mode=image row 2: failed in rollback_restart (its `up`), the
-// stage that moves the tag: kept. Its phase is still admitted — the phase
-// proves nothing for this class.
+// stage that moves the tag: kept. Since ADR-0062 gap 6 the record proves how far
+// it got: the write-ahead barrier (restarting) and the prior it would be
+// decided against.
 func TestEndState_ImageRollback_FailedInRestart_Kept(t *testing.T) {
 	rig := modelRig(t)
 	defer rig.stop()
@@ -154,8 +155,9 @@ func TestEndState_ImageRollback_FailedInRestart_Kept(t *testing.T) {
 		t.Fatalf("op = %v", op["state"])
 	}
 	assertKept(t, rig.journal, rig.auditPath, opID, ops.KindRollbackCreate, "failed:command_error")
-	if rec, _, _ := rig.journal.Read(opID); rec == nil || rec.Phase != journal.PhaseAdmitted {
-		t.Errorf("kept record = %+v, want phase admitted (this class writes no later phase)", rec)
+	rec, _, _ := rig.journal.Read(opID)
+	if rec == nil || rec.Phase != journal.PhaseRestarting || rec.PriorImageID == "" || rec.PriorRef == "" || rec.TargetRef == "" {
+		t.Errorf("kept record = %+v, want phase restarting with the prior and the target recorded", rec)
 	}
 }
 

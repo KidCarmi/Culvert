@@ -386,6 +386,10 @@ func v2PropertyViolations(in *reconcileInputsV2, v reconcileVerdictV2, decide fu
 		priorLocal: normID(in.PriorLocalID), tid: normID(in.TargetImageID), target: normID(in.TargetLocalID)}
 	data := in.Kind == ops.KindRollbackCreate && in.Mode == "data"
 	imageKind := (in.Kind == ops.KindUpgradeApply && in.Mode == "") || (in.Kind == ops.KindRollbackCreate && in.Mode == "image")
+	// asUpgrade: a record the decision may act on as an image change, an upgrade
+	// or a standalone image rollback past admission, which records the same prior,
+	// barrier, phases and gate checkpoint (ADR-0062 gap 6).
+	asUpgrade := v2DecidedAsUpgrade(in)
 	exhausted := in.MaxAttempts > 0 && in.Attempts >= in.MaxAttempts
 	mut := v.Action.mutatesDocker()
 	switch {
@@ -404,8 +408,8 @@ func v2PropertyViolations(in *reconcileInputsV2, v reconcileVerdictV2, decide fu
 	}
 	if v.Action == actV2Adopt {
 		switch {
-		case in.Kind != ops.KindUpgradeApply || in.Mode != "":
-			return "RV5 adopt only an upgrade"
+		case !asUpgrade:
+			return "RV5 adopt only an upgrade or a standalone image rollback that recorded its progress"
 		case in.Phase != journal.PhaseVerified:
 			return "RV5 adopt only at phase verified"
 		case !in.RefValid || !in.TargetRefPresent || ids.target == "":
@@ -422,10 +426,17 @@ func v2PropertyViolations(in *reconcileInputsV2, v reconcileVerdictV2, decide fu
 			return "RV5 adopt only when the running image carries the target digest"
 		}
 	}
+	if in.Kind == ops.KindRollbackCreate && in.Mode == "image" && in.Phase == journal.PhaseAdmitted &&
+		v.Action != actV2RecoveryRequired && v.Action != actV2Defer &&
+		(v.Action != actV2Noop || v.Reason != "rollback_never_moved_tag") {
+		// Recorded without a barrier (an agent before gap 6): the only thing it
+		// proves is that the tag never moved, and only Docker can say that.
+		return "RV20 a standalone image rollback at admission is never acted on, only reported or found unmoved"
+	}
 	if mut {
 		switch {
-		case !imageKind || in.Kind != ops.KindUpgradeApply || safeBoundary(in.Phase):
-			return "RV7 only an upgrade in the danger window is acted on"
+		case !imageKind || !asUpgrade || safeBoundary(in.Phase):
+			return "RV7 only an upgrade, or a standalone image rollback past admission, in the danger window is acted on"
 		case !in.RefValid || !in.PriorRefPresent || ids.prior == "" || ids.priorLocal != ids.prior:
 			return "RV7 act only with a validated PriorRef that resolves locally to the recorded prior"
 		case !in.ContainerRunning && v.Action != actV2RestorePrior:
@@ -486,8 +497,8 @@ func v2RestorePriorViolation(in *reconcileInputsV2, v reconcileVerdictV2, ids v2
 			return "RV18 restore_prior only when this start found the agent died inside this operation's `compose up`"
 		case in.UpEvidence != upEvidencePresent:
 			return "RV18 restore_prior only when Docker shows the created container a death inside `up` leaves (B1)"
-		case in.Kind != ops.KindUpgradeApply || in.Mode != "" || safeBoundary(in.Phase):
-			return "RV18 restore_prior only for an upgrade in the danger window"
+		case !v2DecidedAsUpgrade(in) || safeBoundary(in.Phase):
+			return "RV18 restore_prior only for an upgrade, or a standalone image rollback, in the danger window"
 		case in.Phase == journal.PhaseVerified:
 			return "RV18 never undo a verified upgrade by restoring the prior image"
 		case ids.tag != ids.prior && (ids.target == "" || ids.tag != ids.target):
@@ -899,7 +910,7 @@ func TestReconcileDecisionV2_NegativeControls(t *testing.T) {
 			return reconcileDecisionV2(in)
 		},
 	}
-	for _, more := range []map[string]func(reconcileInputsV2) reconcileVerdictV2{v2ArmedFinishMutants(), v2RestorePriorMutants(), v2UpEvidenceMutants()} {
+	for _, more := range []map[string]func(reconcileInputsV2) reconcileVerdictV2{v2ArmedFinishMutants(), v2RestorePriorMutants(), v2UpEvidenceMutants(), v2StandaloneMutants()} {
 		for k, m := range more {
 			mutants[k] = m
 		}
@@ -1018,6 +1029,41 @@ func v2UpEvidenceMutants() map[string]func(reconcileInputsV2) reconcileVerdictV2
 	return map[string]func(reconcileInputsV2) reconcileVerdictV2{
 		"restore without Docker's evidence (B1)": promote("stack_down_no_up_evidence"),
 		"restore on unreadable evidence":         promote("up_evidence_unreadable"),
+	}
+}
+
+// v2DecidedAsUpgrade: an upgrade, or a standalone image rollback past admission
+// (ADR-0062 gap 6).
+func v2DecidedAsUpgrade(in *reconcileInputsV2) bool {
+	return (in.Kind == ops.KindUpgradeApply && in.Mode == "") ||
+		(in.Kind == ops.KindRollbackCreate && in.Mode == "image" && in.Phase != journal.PhaseAdmitted)
+}
+
+// v2StandaloneMutants: a standalone image rollback still at admission (written
+// by an agent before gap 6, with no barrier) decided as if it had recorded its
+// progress. Each promotes one of the upgrade verdicts that acts.
+func v2StandaloneMutants() map[string]func(reconcileInputsV2) reconcileVerdictV2 {
+	legacy := func(in *reconcileInputsV2) bool {
+		return in.Kind == ops.KindRollbackCreate && in.Mode == "image" && in.Phase == journal.PhaseAdmitted
+	}
+	asUpgradeAt := func(phase journal.Phase, take func(reconcileVerdictV2) bool) func(reconcileInputsV2) reconcileVerdictV2 {
+		return func(in reconcileInputsV2) reconcileVerdictV2 {
+			if !legacy(&in) {
+				return reconcileDecisionV2(in)
+			}
+			c := in
+			c.Kind, c.Mode, c.Phase = ops.KindUpgradeApply, "", phase
+			if v := reconcileDecisionV2(c); take(v) {
+				return v
+			}
+			return reconcileDecisionV2(in)
+		}
+	}
+	return map[string]func(reconcileInputsV2) reconcileVerdictV2{
+		"a legacy standalone record realigned":      asUpgradeAt(journal.PhaseRestarting, func(v reconcileVerdictV2) bool { return v.Action == actV2Realign }),
+		"a legacy standalone record adopted":        asUpgradeAt(journal.PhaseVerified, func(v reconcileVerdictV2) bool { return v.Action == actV2Adopt }),
+		"a legacy standalone record restored":       asUpgradeAt(journal.PhaseRestarting, func(v reconcileVerdictV2) bool { return v.Action == actV2RestorePrior }),
+		"a legacy standalone record found on prior": asUpgradeAt(journal.PhaseRestarting, func(v reconcileVerdictV2) bool { return v.Reason == "already_on_prior" }),
 	}
 }
 

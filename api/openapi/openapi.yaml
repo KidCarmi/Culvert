@@ -828,7 +828,22 @@ components:
       required: [shared]
       additionalProperties: false
       properties:
-        shared: { type: boolean }
+        shared:
+          type: boolean
+          description: CULVERT_SESSION_SECRET is set (it wins over every other source).
+        persisted:
+          type: boolean
+          description: A key rotated through POST /api/session-secret is persisted on this node and is used at the next restart unless CULVERT_SESSION_SECRET is set.
+
+    SessionSecretRotated:
+      type: object
+      required: [ok]
+      additionalProperties: false
+      properties:
+        ok: { type: boolean }
+        overridden_by_env:
+          type: boolean
+          description: CULVERT_SESSION_SECRET is set, so the persisted rotation is overridden by the environment variable at the next restart.
 
     # ── Slice 3 tranche 3: blocklist/urlcat/fileblock/scan read-model schemas ──────
     HostList:
@@ -1200,6 +1215,8 @@ components:
       properties:
         enabled: { type: boolean }
         role: { type: string }
+        auto_promote_blocked: { type: string, description: 'Standby only. Empty when an automatic promotion would not be refused on synchronization grounds; otherwise the reason (no successful state sync yet in this standby stint, or the last one is older than the 10 minute freshness window). Evaluated on every read. Always empty when the node has no automatic failover path.' }
+        sync_refused: { type: integer, description: 'Standby only. Consecutive sync rounds in which the leader answered but this standby did not apply its state bundle; 0 after a successful sync. Replication is stalled while it is non-zero.' }
     SupportStatus:
       type: object
       description: Supportability status (debug level, bundle state, retention).
@@ -1443,7 +1460,9 @@ components:
         /v1/status. `available:false` means the agent could not be reached
         or is not configured, with `reason` carrying the cause; otherwise
         carries agent_version, privilege_mode(+privilege_warning), and
-        compose_stack_up(+compose_error). When the agent's crash-recovery
+        compose_stack_up(+compose_error), `runtime_health` when the agent's
+        runtime health observer is on, and `runtime_recovery` when its
+        runtime recovery is on. When the agent's crash-recovery
         journal holds unresolved records it also carries
         interrupted_operations (op_id, kind, journal_phase, docker_state,
         running_image, died_in_command, terminal_outcome, reconcile_outcome,
@@ -1454,6 +1473,65 @@ components:
         pinned_tag_matches_running. Each is absent when the agent reports
         nothing for it.
       additionalProperties: true
+      properties:
+        runtime_health: { $ref: '#/components/schemas/MaintAgentRuntimeHealth' }
+        runtime_recovery: { $ref: '#/components/schemas/MaintAgentRuntimeRecovery' }
+    MaintAgentRuntimeRecovery:
+      type: object
+      description: >-
+        The maintenance agent's runtime recovery (ADR-0062 slice 6, contract
+        AGT-010): it restores the image an upgrade of its own replaced when
+        that image keeps failing its health check. Policy, how many
+        consecutive failed checks of the threshold have been seen, whether a
+        recovery is running, and the last attempt. A policy or outcome this
+        build does not know is reported as unknown. Image ids only; never a
+        container id.
+      required: [policy, threshold, not_ready_streak, running]
+      additionalProperties: false
+      properties:
+        policy: { type: string, enum: ['off', restore_last_gated, unknown] }
+        threshold: { type: integer }
+        not_ready_streak: { type: integer }
+        running: { type: boolean }
+        last:
+          type: object
+          description: The last evaluation that went past the trigger. A refusal begins no operation (no op_id).
+          required: [at, outcome, reason]
+          additionalProperties: false
+          properties:
+            at: { type: string, format: date-time }
+            op_id: { type: string }
+            outcome: { type: string, enum: [refused, recovered, failed, unknown] }
+            reason: { type: string }
+            image_id: { type: string }
+            restore_image_id: { type: string }
+    MaintAgentRuntimeHealth:
+      type: object
+      description: >-
+        What the maintenance agent's non-mutating runtime health observer
+        last saw (ADR-0062 slice 5, contract AGT-007), relative to the image
+        running now. A state this build does not know is reported as
+        unknown. Image ids and digests only; never a container id.
+      required: [state, interval_seconds]
+      additionalProperties: false
+      properties:
+        state: { type: string, enum: [gated, ungated, unhealthy, unknown, stale] }
+        reason: { type: string }
+        observed_at: { type: string, format: date-time }
+        image_id: { type: string }
+        interval_seconds: { type: integer, format: int64 }
+        error: { type: string }
+        last_good:
+          type: object
+          description: The last image the production health gate passed with its container and image unchanged across the probe; no failed or unknown observation removes it.
+          required: [image_id, ref, digest, passed_at]
+          additionalProperties: false
+          properties:
+            image_id: { type: string }
+            ref: { type: string }
+            digest: { type: string }
+            passed_at: { type: string, format: date-time }
+        last_good_error: { type: string }
     UpstreamConfig:
       type: object
       description: >-
@@ -5149,7 +5227,11 @@ paths:
       operationId: setSessionSecret
       tags: [settings]
       summary: Set session secret
-      description: Sets the shared session HMAC secret.
+      description: >-
+        Rotates the shared session HMAC secret: the key takes effect immediately
+        (every existing admin session is invalidated) and is persisted on this
+        node so it survives a restart. Refused (409) on an HA standby or a
+        managed data plane, which take the key from the leader.
       security:
         - sessionCookie: []
         - basicAuth: []
@@ -5171,9 +5253,11 @@ paths:
           description: Updated.
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/SessionSecretRotated' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
+        '500': { description: 'The new key is in effect but could not be persisted; a restart would revert it (audited settings.session_secret.unpersisted).' }
 
   /api/blocklist/exceptions:
     get:
@@ -10295,7 +10379,12 @@ paths:
       operationId: promoteHA
       tags: [cluster]
       summary: Promote to leader
-      description: Promotes this node to HA leader (break-glass).
+      description: >-
+        Promotes this node to HA leader (break-glass). Never refused because
+        the standby is unsynchronized: when it never completed a state sync
+        from the leader, or its last successful sync is older than the 10
+        minute freshness window, the 200 response carries a `warning` string
+        naming that state, and the audit entry records it.
       security:
         - sessionCookie: []
         - basicAuth: []

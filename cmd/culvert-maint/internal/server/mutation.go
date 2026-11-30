@@ -204,6 +204,20 @@ func (s *Server) SetCommandAttribution(m map[string]string) {
 // takeCommandAttribution returns the command the previous agent process died
 // inside for opID, and forgets it: a decision takes the attribution once per
 // process (ADR-0062 slice 4, obligation 1).
+// returnCommandAttribution gives back an attribution a decision took but did
+// not act on (a deferral), so the retry of that record can use it once.
+func (s *Server) returnCommandAttribution(opID, command string) {
+	if command == "" {
+		return
+	}
+	s.attributionMu.Lock()
+	defer s.attributionMu.Unlock()
+	if s.attribution == nil {
+		s.attribution = map[string]string{}
+	}
+	s.attribution[opID] = command
+}
+
 func (s *Server) takeCommandAttribution(opID string) string {
 	s.attributionMu.Lock()
 	defer s.attributionMu.Unlock()

@@ -59,6 +59,131 @@ type agentStatusDoc struct {
 	PinnedTag                  *struct {
 		MatchesRunning *bool `json:"matches_running,omitempty"`
 	} `json:"pinned_tag,omitempty"`
+	// RuntimeHealth is the agent's runtime health observer evidence (ADR-0062
+	// slice 5). Absent when the agent's runtime_health_interval is off or the
+	// agent predates it.
+	RuntimeHealth *agentRuntimeHealth `json:"runtime_health,omitempty"`
+	// RuntimeRecovery is the agent's runtime recovery state (ADR-0062 slice
+	// 6). Absent when the agent's runtime_recovery is off or the agent
+	// predates it.
+	RuntimeRecovery *agentRuntimeRecovery `json:"runtime_recovery,omitempty"`
+}
+
+// agentRuntimeRecovery is the agent's runtime recovery as surfaced to an
+// admin: its policy, how close the trigger is, whether a recovery is running,
+// and the last attempt. Image ids only, never a container id.
+type agentRuntimeRecovery struct {
+	Policy         string                `json:"policy"`
+	Threshold      int                   `json:"threshold"`
+	NotReadyStreak int                   `json:"not_ready_streak"`
+	Running        bool                  `json:"running"`
+	Last           *agentRecoveryAttempt `json:"last,omitempty"`
+}
+
+type agentRecoveryAttempt struct {
+	At             time.Time `json:"at"`
+	OpID           string    `json:"op_id,omitempty"`
+	Outcome        string    `json:"outcome"`
+	Reason         string    `json:"reason"`
+	ImageID        string    `json:"image_id,omitempty"`
+	RestoreImageID string    `json:"restore_image_id,omitempty"`
+}
+
+// The closed sets the agent reports for runtime_recovery. Anything else is
+// surfaced as unknown, as for runtime_health's state.
+var (
+	agentRecoveryPolicies = map[string]bool{"off": true, "restore_last_gated": true}
+	agentRecoveryOutcomes = map[string]bool{"refused": true, "recovered": true, "failed": true}
+)
+
+func closedOrUnknown(set map[string]bool, v string) string {
+	if set[v] {
+		return v
+	}
+	return "unknown"
+}
+
+// runtimeRecoveryPayload shapes runtime_recovery for the admin API.
+func runtimeRecoveryPayload(rr *agentRuntimeRecovery) map[string]any {
+	out := map[string]any{
+		"policy":           closedOrUnknown(agentRecoveryPolicies, rr.Policy),
+		"threshold":        rr.Threshold,
+		"not_ready_streak": rr.NotReadyStreak,
+		"running":          rr.Running,
+	}
+	if l := rr.Last; l != nil {
+		last := map[string]any{"at": l.At.UTC(), "outcome": closedOrUnknown(agentRecoveryOutcomes, l.Outcome),
+			"reason": boundAgentField(l.Reason)}
+		for k, v := range map[string]string{"op_id": l.OpID, "image_id": l.ImageID, "restore_image_id": l.RestoreImageID} {
+			if v != "" {
+				last[k] = boundAgentField(v)
+			}
+		}
+		out["last"] = last
+	}
+	return out
+}
+
+// agentRuntimeHealth is the part of the agent's runtime_health surfaced to an
+// admin: what the observer last saw and the last-known-good image. The agent
+// reports image ids and digests only, never a container id.
+type agentRuntimeHealth struct {
+	State           string             `json:"state"`
+	Reason          string             `json:"reason,omitempty"`
+	ObservedAt      *time.Time         `json:"observed_at,omitempty"`
+	ImageID         string             `json:"image_id,omitempty"`
+	IntervalSeconds int64              `json:"interval_seconds"`
+	Error           string             `json:"error,omitempty"`
+	LastGood        *agentLastGoodInfo `json:"last_good,omitempty"`
+	LastGoodError   string             `json:"last_good_error,omitempty"`
+}
+
+type agentLastGoodInfo struct {
+	ImageID  string    `json:"image_id"`
+	Ref      string    `json:"ref"`
+	Digest   string    `json:"digest"`
+	PassedAt time.Time `json:"passed_at"`
+}
+
+// agentRuntimeStates is the closed set the agent reports. Anything else (a
+// newer agent's state, or garbage) is surfaced as unknown rather than passed
+// through as if this build understood it.
+var agentRuntimeStates = map[string]bool{"gated": true, "ungated": true, "unhealthy": true, "unknown": true, "stale": true}
+
+// maintAgentFieldBound bounds each agent-supplied string surfaced to an admin.
+const maintAgentFieldBound = 256
+
+func boundAgentField(s string) string {
+	if len(s) > maintAgentFieldBound {
+		return s[:maintAgentFieldBound]
+	}
+	return s
+}
+
+// runtimeHealthPayload shapes runtime_health for the admin API.
+func runtimeHealthPayload(rh *agentRuntimeHealth) map[string]any {
+	state := rh.State
+	if !agentRuntimeStates[state] {
+		state = "unknown"
+	}
+	out := map[string]any{"state": state, "interval_seconds": rh.IntervalSeconds}
+	for k, v := range map[string]string{"reason": rh.Reason, "image_id": rh.ImageID, "error": rh.Error, "last_good_error": rh.LastGoodError} {
+		if v != "" {
+			out[k] = boundAgentField(v)
+		}
+	}
+	if rh.ObservedAt != nil {
+		out["observed_at"] = rh.ObservedAt.UTC()
+	}
+	if lg := rh.LastGood; lg != nil {
+		out["last_good"] = map[string]any{
+			"image_id":  boundAgentField(lg.ImageID),
+			"ref":       boundAgentField(lg.Ref),
+			"digest":    boundAgentField(lg.Digest),
+			"passed_at": lg.PassedAt.UTC(),
+		}
+	}
+	return out
 }
 
 // agentInterruptedOp is the viewer-safe subset of the agent's
@@ -197,6 +322,12 @@ func buildMaintAgentStatusPayload(ctx context.Context) map[string]any {
 	}
 	if doc.LastOperationState != "" {
 		out["last_operation_state"] = doc.LastOperationState
+	}
+	if doc.RuntimeHealth != nil {
+		out["runtime_health"] = runtimeHealthPayload(doc.RuntimeHealth)
+	}
+	if doc.RuntimeRecovery != nil {
+		out["runtime_recovery"] = runtimeRecoveryPayload(doc.RuntimeRecovery)
 	}
 	addMaintAgentRecoveryFields(out, &doc)
 	return out

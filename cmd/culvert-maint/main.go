@@ -33,6 +33,7 @@ import (
 	"culvert-maint/internal/journal"
 	"culvert-maint/internal/ops"
 	"culvert-maint/internal/runner"
+	"culvert-maint/internal/runtimehealth"
 	"culvert-maint/internal/server"
 	"culvert-maint/internal/status"
 )
@@ -163,7 +164,7 @@ func run(configPath string) error {
 	}
 	stp.WithJournal(jnl).WithDiedInCommand(diedIn)
 
-	srv, err := newServer(cfg, pol, al, mgr, stp, r, auditPath, jnl, instLock)
+	srv, err := newServer(cfg, pol, al, mgr, stp, r, auditPath, jnl, instLock, openRuntimeHealth(cfg, stp))
 	if err != nil {
 		return fmt.Errorf("server: %w", err)
 	}
@@ -408,8 +409,8 @@ func startupRecord(jnl *journal.Journal, al *audit.Logger, rec *journal.Record, 
 	return reportInterrupted(jnl, al, rec, proxyRepo, now), true
 }
 
-// armStartupReconcile wires the opt-in startup reconcile (contract AGT-900).
-// With the default "off" it does nothing and startup changes nothing in Docker
+// armStartupReconcile wires the startup reconcile (contract AGT-900; the
+// default since the ADR-0062 closure). With the explicit "off" it does nothing and startup changes nothing in Docker
 // (AGT-004). With "converge", initJournal has already marked and audited every
 // interrupted op; the reconcile is a separate op that takes the instance lock
 // and the maintenance lock here and starts its work once Serve has bound the
@@ -485,18 +486,20 @@ func reportInterrupted(jnl *journal.Journal, al *audit.Logger, rec *journal.Reco
 // newServer wires the agent HTTP server from its already-constructed
 // dependencies. Extracted from run() to keep that function within the funlen
 // budget; no behavior change.
-func newServer(cfg *config.Config, pol *auth.Policy, al *audit.Logger, mgr *ops.Manager, stp server.StatusProvider, r *runner.Runner, auditPath string, jnl *journal.Journal, lock *journal.ReconcileLock) (*server.Server, error) {
+func newServer(cfg *config.Config, pol *auth.Policy, al *audit.Logger, mgr *ops.Manager, stp server.StatusProvider, r *runner.Runner, auditPath string, jnl *journal.Journal, lock *journal.ReconcileLock, rh runtimeEvidence) (*server.Server, error) {
 	return server.New(server.Options{
-		InstanceLock: lock,
-		Cfg:          cfg,
-		Auth:         pol,
-		Audit:        al,
-		Ops:          mgr,
-		Status:       stp,
-		StateDir:     cfg.StateDir,
-		AuditPath:    auditPath,
-		Journal:      jnl,
-		Runner:       r,
+		RuntimeHealth:   rh.store,
+		RuntimeRecovery: rh.recovery,
+		InstanceLock:    lock,
+		Cfg:             cfg,
+		Auth:            pol,
+		Audit:           al,
+		Ops:             mgr,
+		Status:          stp,
+		StateDir:        cfg.StateDir,
+		AuditPath:       auditPath,
+		Journal:         jnl,
+		Runner:          r,
 		HealthProbeFactory: func() health.Probe {
 			return health.Probe{
 				BaseURL:    cfg.HealthBaseURL,
@@ -506,6 +509,39 @@ func newServer(cfg *config.Config, pol *auth.Policy, al *audit.Logger, mgr *ops.
 			}
 		},
 	})
+}
+
+// runtimeEvidence is the runtime health store and, when runtime_recovery is
+// on, the recovery's tracker (both nil when off).
+type runtimeEvidence struct {
+	store    *runtimehealth.Store
+	recovery *server.RuntimeRecoveryTracker
+}
+
+// openRuntimeHealth opens the runtime health evidence store when
+// runtime_health_interval is on (ADR-0062 slice 5) and has the status report
+// it. Like the idempotency store, a store that cannot be opened does not stop
+// the agent: the observer then does not run, and status says nothing about
+// runtime health, exactly as when it is off. Without the store there is no
+// runtime recovery either (slice 6): its trigger and its evidence are there.
+func openRuntimeHealth(cfg *config.Config, stp *status.Provider) runtimeEvidence {
+	if cfg.RuntimeHealthInterval <= 0 {
+		return runtimeEvidence{}
+	}
+	st, err := runtimehealth.Open(cfg.StateDir)
+	if err != nil {
+		log.Printf("culvert-maint: WARN: the runtime health store could not be opened, so the observer does not run: %q", err.Error())
+		return runtimeEvidence{}
+	}
+	stp.WithRuntimeHealth(st, cfg.RuntimeHealthInterval)
+	log.Printf("culvert-maint: runtime health observer on, every %s", cfg.RuntimeHealthInterval)
+	ev := runtimeEvidence{store: st}
+	if cfg.RuntimeRecovery == config.RecoveryRestoreLastGated {
+		ev.recovery = server.NewRuntimeRecoveryTracker()
+		stp.WithRuntimeRecovery(ev.recovery, string(cfg.RuntimeRecovery))
+		log.Printf("culvert-maint: runtime recovery on (%s)", cfg.RuntimeRecovery)
+	}
+	return ev
 }
 
 // opLogRetentionInterval is how often the per-op transcript sweep runs after the

@@ -7,8 +7,50 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The maintenance agent now finishes an upgrade's interrupted health check
+  by default (`resume_interrupted_gate`, contract `AGT-900`, ADR-0062 slice
+  7).** With `reconcile_on_startup = "converge"`, an upgrade or image rollback
+  whose agent died after starting the new image and before its health check
+  finished used to be reported (`target_live_ungated`) and the unchecked image
+  kept serving until an operator acted. The next start now runs that check
+  once, on what Docker shows: only for the image the operation pinned (its
+  digest, and the id the restart recorded), with no rollback armed, no other
+  start in between and, after a death inside `compose up`, only once Compose
+  is shown to have finished. Passed: the image is accepted with no Docker
+  change. Failed (including a failing critical readiness row): the image that
+  ran before is restored in the same start. Every other case is still
+  reported, and the operation is never replayed. **Upgrade note:** an install
+  whose `config.toml` does not set the key changes behaviour; set
+  `resume_interrupted_gate = false` to keep reporting only.
+  `runtime_recovery` stays off by default (`AGT-010`).
+- **The maintenance agent now recovers an interrupted upgrade or rollback by
+  default (`reconcile_on_startup = "converge"`, contract `AGT-900`).** The old
+  default `"off"` only reported such an operation and left the proxy as the
+  crash left it, possibly down, until an operator acted. The next start now
+  brings back the image that was serving before, finishes a rollback the
+  journal proves was armed, or keeps an upgrade that had already passed its
+  health gate and digest check; it never pulls and never starts an image that
+  has not passed the health gate, and everything it cannot prove safe is still
+  reported as `recovery_required`. While Docker does not answer it defers and
+  tries again in the same process. **Upgrade note:** an install whose
+  `config.toml` does not set the key changes behaviour; set
+  `reconcile_on_startup = "off"` to keep reporting only (contract `AGT-004`).
+  `runtime_recovery` stays off by default. Made the
+  default only after the combined real-Docker qualification of the ADR-0062
+  closure (both privilege modes, both image stores, negative controls).
+
 ### Fixed
 
+- **A resumed health check or startup reconcile that passed with a failing
+  degraded readiness row no longer drops the warning (contract `UPG-901`).**
+  The upgrade, rollback and restore gates already reported `WARNING degraded:
+  <rows>`; the reconcile's readiness probe kept only pass or fail. The record
+  now carries `warnings: ["readiness degraded: <rows>"]` in the
+  `reconcile.startup` operation result and `GET /v1/status`, and the agent logs
+  it. The pass/fail verdict is unchanged. Found by the real-Docker
+  requalification of the resume default.
 - **Restore now works on the Docker Compose deployment.** A restore commit
   swapped `/data` by renaming the directory itself, with its staging and
   backup directories beside it in `/`. In the shipped compose file `/data` is a
@@ -60,6 +102,240 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   docs/operator/release-management-agent.md.
 
 ### Security
+
+- **A session secret rotated from the admin GUI now survives a restart.**
+  `POST /api/session-secret` installed the new key in memory and returned 200,
+  but nothing wrote it down, so a restart went back to `session_secret` from
+  `config.yaml` or a random key. A YAML key the operator had rotated away from
+  became valid again. The rotated key is now written to its own node-local
+  file, `<dataDir>/.session_secret` (mode 0600, atomic write). Start-up order
+  is now `CULVERT_SESSION_SECRET` > the persisted rotation > `session_secret` >
+  random. A start where the environment variable shadows a persisted rotation
+  logs that it does, and so does a start on a file whose mode allows group or
+  other access (the key is still used: chmod it to 600 and rotate).
+  - If the write fails, the door answers 500 "session secret applied in memory
+    but failed to persist" and audits `settings.session_secret.unpersisted`.
+    The new key stays in effect.
+  - With `CULVERT_SESSION_SECRET` set, a rotation still answers 200, now with
+    `"overridden_by_env": true`; the audit detail and the legacy UI warn that
+    the environment variable wins at the next restart. `GET` adds
+    `"persisted"`, and the status line no longer says "random key" after a
+    rotation.
+  - A rotation is refused with 409 on an HA standby and on a managed data
+    plane: both take the key from the leader, so rotate there.
+  - **Keys from the leader keep the file on the cluster key.** An HA standby
+    always persists the key in the leader's bundle, so a promoted standby
+    restarts on the cluster key, not on YAML or random. A node that already
+    holds `.session_secret` (for example a former leader) rewrites it to the
+    key it receives, so its own older rotation can never come back when it
+    restarts. A data plane without the file does not create one; its
+    last-good snapshot already carries the key. A node with
+    `CULVERT_SESSION_SECRET` set never writes a received key. A failed write
+    on these paths keeps the key in memory, is logged and degrades storage
+    health; it never fails the sync.
+  - **A node that was down during a rotation** boots on its own older key
+    until its first sync. After it rejoins, confirm it has synced. A manual
+    promotion of an unsynced node distributes that older key; the promotion
+    warning now says so, and you should rotate right after it.
+  - **A persisted file that cannot be used fails closed.** The node does
+    **not** fall back to the config-file key. It starts with a random key,
+    which invalidates every session.
+    - A corrupt file is quarantined to `.session_secret.corrupt.<ns>` and
+      raises the `state_file_session_secret` row on `/ready` (non-gating) and
+      in diagnostics, plus the `state_file_corrupt` alert. Later starts keep
+      failing closed to a random key, never YAML, while a quarantined copy
+      exists and no valid file replaced it.
+    - An unreadable file is left in place and raises the diagnostics row and
+      the alert only, not `/ready`.
+    - To recover, rotate from the GUI on the leader (a data plane or standby
+      recovers when it next receives the cluster key) or set
+      `CULVERT_SESSION_SECRET`. A successful rotation or received key deletes
+      the quarantined copies and clears the row (also when the copy could not
+      be made, for example on a read-only data directory); if the deletion
+      fails, delete `.session_secret.corrupt.*` by hand after a valid key is
+      in place.
+  - The file is never in `admin_settings.json`, a config export, a config
+    version, a support bundle or a backup. A restore refuses an archive that
+    carries it and keeps the node's own. After a disaster-recovery restore
+    onto a fresh node, rotate the key: the archive's `session_secret` may be
+    one you rotated away from.
+  - **Upgrade notes.** After you rotate once from the GUI, editing
+    `session_secret` in `config.yaml` no longer changes the key; rotate from
+    the GUI, or delete `.session_secret`, to go back to the YAML key. **If you
+    downgrade** to a release without this change, a rotation made there is
+    not persisted while the older `.session_secret` stays on disk; upgrading
+    again would bring back that older key. Delete `.session_secret` before
+    upgrading again, or rotate again right after the upgrade.
+
+- **A category-group Deny rule now blocks a host whose category lists it with
+  a trailing dot.** A category host entered as `example.com.` (the same name
+  as `example.com`) made the host a member of the category but classified it
+  as no category, and a `destCategoryGroup` rule decides from the
+  classification first, so a group Deny rule forwarded traffic that the
+  equivalent `destCategory` rule blocked — over plain HTTP, CONNECT and every
+  other path through the policy engine. The category index now uses one key
+  for membership and classification. The URL lookup API (`/api/urlcat/lookup`)
+  and request-log category of such a host now report the category instead of
+  none. The change applies to every category-group rule, not only Deny: a
+  group **Allow** (or any other action) rule placed above other rules now also
+  matches such a host, as the equivalent `destCategory` rule always did.
+  Operators who entered category hosts with a trailing dot should review the
+  category-group rules that cover them.
+
+- **SOCKS5 now applies the blocklist and plugins to IPv6 destinations, and
+  IPv6 SOCKS5 connections can succeed.** An IPv6 destination (ATYP 0x04)
+  reached the blocklist and plugin checks in brackets (`[2001:db8::1]`), so a
+  blocklist entry `2001:db8::1` never matched it, while HTTP CONNECT to the
+  same address was refused. The dial target was also bracketed twice
+  (`[[2001:db8::1]]:443`), so every IPv6 SOCKS5 CONNECT failed at resolution:
+  that accidental failure kept the blocklist miss from forwarding traffic, and
+  recorded it as a private-destination refusal. Both now use the bare
+  address, as CONNECT does. Clients that relied on IPv6 SOCKS5 failing should
+  note that it now connects when policy allows it.
+
+- **A restarting control plane no longer hands data planes an empty
+  configuration, and a restarting data plane no longer loses the control
+  plane's state.** Cluster start-up ran before the node's configuration stores
+  had loaded. A control plane therefore made its first publish — and, once its
+  listener was bound, served it — from empty stores: data planes and standbys
+  received a snapshot with an **empty blocklist, no policy rules and the
+  default action `deny`**, and kept it until the next administrative change
+  published again. A data plane replayed its last-good snapshot before its own
+  policy file loaded and before the boot default-action derivation, so after a
+  restart the policy file won over a newer last-good snapshot and the default
+  action was re-derived from the rule count instead of being the control
+  plane's (a fleet set to `allow` with rules came back `deny`). Start-up is now
+  one ordered sequence in four phases — identity, configuration stores, role
+  activation, traffic gates and listeners:
+  - Cluster identity stays early: node identity, the cluster DB, the cluster
+    CA and the HA fencing lease are loaded and armed where they were.
+  - A control plane publishes, binds its listener and resumes HA leadership
+    (in that order, unchanged) only after every store has loaded; a standby
+    joins its leader at the same point. **The control-plane gRPC listener
+    therefore binds later in the boot** than before, by the time the stores
+    take to load. Until then data planes get connection refused, keep their
+    last-good configuration and back off (or fail over); the first thing they
+    are then served is the loaded configuration.
+  - A data plane replays its last-good snapshot after its stores have loaded
+    and **before any listener that enforces policy opens**: the SOCKS5
+    listener's pre-posture gate is now released after the replay, followed by
+    the admin UI and the proxy listener. After a restart its rules and default
+    action are the last-good snapshot's, and its policy file is rewritten to
+    match. Bandwidth policies and node groups in the last-good snapshot are no
+    longer skipped at boot. A data plane whose cluster certificate, key or CA
+    cannot be loaded still stops before any of this, as it did.
+  - **On a data plane, node-local admission settings no longer win over the
+    control plane at boot.** The default action, IP-filter mode and list, and
+    rate limit saved in the node's own admin settings used to be applied
+    after the last-good replay, so a local override survived a restart until
+    the control plane next published a new configuration version. The
+    snapshot is now applied last, which is what a live sync has always done.
+    The security settings page still accepts such edits on a managed data
+    plane; they take effect until the next sync or restart and are then
+    overwritten (unchanged; refusing or labelling those edits on a managed
+    data plane is a follow-up). The same holds for the other slices a
+    snapshot carries — blocklist feed, categories, SSL bypass.
+  - A last-good snapshot that is absent, unreadable or refused is not
+    replayed: the node keeps its file-loaded state until it next syncs. A
+    last-good file whose last write failed is older than the node's local
+    files and is replayed over them; the next successful sync corrects it.
+  - **A starting control plane answers instead of being unreachable.** It
+    binds its cluster port right after its identity and cluster CA are
+    established — about 0.1 s after process start, whatever the size of its
+    stores — and answers every request `CULVERT_NODE_STARTING` (gRPC
+    `Unavailable`, carrying the start-up phase and elapsed seconds) until its
+    stores have loaded and its role is active. That early listener is a
+    separate, minimal server: it cannot serve a configuration, enrol a node,
+    publish or lead. Data planes treat the answer as they treat any
+    unavailable control plane (keep last-good, back off). A node's start-up
+    phase, readiness, leadership and publication authority are now reported
+    separately on `/health` (`startup`), `/ready` (a gating `startup` row),
+    `/healthz` and `/api/cluster/status`.
+    Those HTTP surfaces are served by listeners that open only once the node
+    is ready, so there they always read `ready` in this release; while a node
+    is starting, its phase is visible in the `CULVERT_NODE_STARTING` answer
+    and in the log.
+  - **High availability:** a legacy-mode standby (no etcd lease) now reads
+    `CULVERT_NODE_STARTING` as "the leader is alive": such a round does not
+    count toward the failover threshold and is not a sync. This is bounded —
+    after five minutes of nothing but starting answers they count as failures
+    again, so a leader hung in start-up cannot block failover. Without it, a
+    leader whose stores take more than about fifteen seconds to load would be
+    failed over on every restart and then resume as a second leader.
+    **Known limit:** if a leader is still loading after those five minutes,
+    the standby promotes while the old leader is alive, and the old leader
+    resumes when its load completes — two leaders, until the restart authority
+    revalidation ships. Earlier releases avoided that promotion only because
+    a restarting leader served within a fraction of a second, from stores it
+    had not loaded yet.
+    **Upgrade the standby before the leader:** a standby on an earlier release
+    counts the starting answer as a failure, as it counted a closed port. In
+    lease mode nothing changes: a starting node holds no lease, so a leader
+    whose store load outlasts the lease TTL comes back as a standby (safe;
+    leadership moves). With a two-million-host blocklist the measured time to
+    ready is about four seconds.
+  - **"Before any listener that enforces policy" means SOCKS5 and the proxy.**
+    The MCP runtime listener (off by default) binds earlier in start-up,
+    before a data plane's replay, and enforces its own durable local state.
+  No data migration is needed; existing data directories start as they are.
+- **A legacy HA standby no longer promotes itself against a leader that is
+  still answering.** With `--ha-auto-failover` and no etcd lease, every sync
+  round that did not apply counted toward the three-round "leader unreachable"
+  threshold — including a round in which the leader answered and the standby
+  refused its bundle (for example a ruleset this build cannot enforce). A
+  standby that had synced seconds earlier therefore promoted about 15 seconds
+  after such a ruleset was saved, while the leader kept serving: two leaders,
+  both publishing. A round the leader answered is now never counted and
+  restarts the streak. **Operator-visible effect:** the standby stays a
+  standby; it logs `HA: the leader … answered but its state bundle was NOT
+  applied`, fires the `ha_sync_panic` ("HA standby sync fault") alert once,
+  reports `sync_refused` on `GET /api/cluster/ha` and the HA panel, and the
+  cluster diagnosis turns unhealthy. Replication stays stalled until the
+  refusal is fixed. Lease mode is unchanged. Limit: a leader that answers with
+  an RPC error (for example a rejected HA token) is still treated as
+  unreachable.
+- **A demoted HA leader no longer re-promotes itself on state it synced before
+  it led (lease mode).** A node that synced as a standby, was promoted, then
+  lost the fencing lease and re-entered standby against the new leader kept
+  its old "last successful sync" time. If the new leader died before the node
+  had synced from it — after the 30-second re-promotion cooldown and within 10
+  minutes of that old sync — the node promoted itself again and published its
+  pre-demotion state, without the changes the new leader had accepted.
+  Entering standby now clears the record. **Operator-visible effect (a
+  lease-mode behaviour change in this one case):** such a node shows
+  `auto_promote_blocked` until its first successful sync from the new leader,
+  and if that leader is lost first, failover needs a manual promotion.
+- **Automatic HA failover without a fencing lease no longer promotes a standby
+  that has not synced the leader's configuration.** With `--ha-auto-failover`
+  and no etcd lease, a standby promoted itself after three failed sync rounds
+  whatever it held. A standby that had never completed a sync, or whose every
+  sync had been refused, became leader on its own empty state and published it
+  to every data plane as the current configuration: no policy rules, an empty
+  blocklist. The lease-based path already refused this; both paths now decide
+  through one check — the standby must have applied a bundle from the leader
+  within the last 10 minutes. **Operator-visible effect:** a legacy pair whose
+  standby has not synced (never, not within 10 minutes, or not since the
+  standby's last restart — the record is kept in memory only) does **not** fail
+  over by itself. The standby stays read-only and keeps retrying. It serves no
+  configuration (a standby that was never promoted runs no Control Plane
+  listener, so data-plane polls to it fail to connect), and data planes keep
+  enforcing the configuration they last applied; the log says `HA:
+  auto-promotion refused — …`, the `ha_manual_failover_required` alert fires
+  once, and `GET /api/cluster/ha` and the HA panel show `auto_promote_blocked`
+  with the reason (shown as soon as the standby is not failover-ready, before
+  any outage, in both modes). To recover, restore the leader, or promote the
+  standby manually if the leader is gone and you accept serving the standby's
+  state. Manual promotion is unchanged and still never refused; when the
+  standby is unsynchronized its response now carries a `warning`, and the log
+  and the `cluster.ha-promote` audit entry record it. **Remaining limits:** the record of a
+  successful sync is not persisted, so a standby restart makes it ineligible
+  until its next sync; staleness is measured when the three-round threshold is
+  reached, and with very large configurations (sync deadline up to 300 seconds
+  per round) a leader that accepts connections but never answers can keep a
+  synced standby waiting past the 10-minute window, after which promotion is
+  manual; and a promoted standby still serves whatever it last applied — up to
+  10 minutes behind the old leader. (ADR-0005 addendum 2026-11-24; contract
+  `CLU-004`.)
 
 - **A policy edit on a control plane now reaches data planes when it is
   committed.** Creating, updating, deleting, disabling, reordering or moving a
@@ -2303,6 +2579,22 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   `io.CopyBuffer` actually does.
 
 ### Changed
+
+- **Policy rules that share a priority now evaluate in stored order
+  (POL-001 amended).** Publication sorted with an unstable `sort.Slice`: it
+  left every already-sorted rulebase and every rulebase of 12 rules or fewer
+  untouched, but on a larger unsorted rulebase with ties (a policy file, a
+  config-version rollback, a CP snapshot, a gap add or a priority edit) it
+  could silently swap the evaluation order of tied rules nobody edited — so a
+  Drop stored before an Allow for the same host at the same priority could
+  lose to the Allow. Ties now keep the order of the policy file, snapshot or
+  backup; nothing is renumbered. The gauge `culvert_policy_priority_ties`
+  (rules sharing a priority) and the `policy_priority_ties` diagnostics row
+  report ties. `PUT /api/policy?priority=` (and the auth-rule equivalent) with
+  no body priority, 0 or a negative one now keeps the rule's current priority
+  instead of storing that value, which created ties at 0. Refusing new ties at
+  the draft commit and at a replace import at priority 0 is not part of this
+  change.
 
 - **A panicking feed round in `internal/feedsched` now reaches the crash plane,
   and the cold-start predicate can no longer kill the process.** The scheduler's

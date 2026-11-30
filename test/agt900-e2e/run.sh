@@ -153,7 +153,9 @@ for v in prior good bad; do
   sed '1{/^\/\/go:build ignore$/d}' "$HERE/fakeproxy/main.go" > "$W/img-$v/main.go"
   printf 'module fakeproxy\n\ngo 1.22\n' > "$W/img-$v/go.mod"
   # /usr/bin/wget: the shipped compose file's proxy healthcheck (multi-call binary)
-  printf 'FROM scratch\nCOPY app /app\nCOPY app /usr/bin/wget\nENTRYPOINT ["/app"]\n' > "$W/img-$v/Dockerfile"
+  # The data-epoch labels (ADR-0062 slice 6a): every fake reads epoch 1 only, so
+  # a data marker at epoch 2 is data none of them can read.
+  printf 'FROM scratch\nLABEL io.culvert.data-epoch.min="1" io.culvert.data-epoch.max="1"\nCOPY app /app\nCOPY app /usr/bin/wget\nENTRYPOINT ["/app"]\n' > "$W/img-$v/Dockerfile"
   ready=ok; [ "$v" = bad ] && ready=fail
   (cd "$W/img-$v" && GOTOOLCHAIN=local CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$v -X main.ready=$ready" -o app .) \
     || incomplete "building the fake proxy ($v)"
@@ -170,16 +172,32 @@ printf 'FROM scratch\nCOPY app /app\nCOPY app /usr/bin/clamdscan\nENTRYPOINT ["/
 # A mutant is applied to a COPY of cmd/culvert-maint; the checked-out source is
 # never touched. Each mutant names the cases that must catch it.
 declare -A MUTANT_CASES=(
-  [adopt_restarted]='^(restarted_at_health_gate|restarted_at_verify)$'
+  [adopt_restarted]='^(restarted_at_health_gate|restarted_at_verify|restarted_at_health_gate_override|restarted_at_verify_override)$'
   [no_write_ahead]='^(rc_after_writeahead|repeat_tag_ahead_exhaust)$'
   [retire_before_audit]='^(audit_write_fails_keeps_record)$'
   # for the outstanding recovery cases
-  [standalone_partial_noop]='^(standalone_rb_tag_moved|standalone_rb_up_done)$'
+  # Since ADR-0062 gap 6 only a standalone record still at `admitted` (an agent
+  # before gap 6) reaches decideStandaloneRollbackV2: the legacy-shaped row.
+  [standalone_partial_noop]='^(cl_srb_legacy_admitted)$'
   [data_as_image]='^(data_rollback_record)$'
   [no_deadline_check]='^(reconcile_deadline_abandoned)$'
   [no_running_check]='^(container_paused)$'
+  # runtime recovery (ADR-0062 slice 6, PR 4)
+  [rr_compat_always_ok]='^(rr_incompatible)$'
+  [rr_installed_any_image]='^(rr_hand_change)$'
+  [rr_no_trigger]='^(rr_restore)$'
+  # ADR-0062 closure: gaps 6 and 8, the deferred-reconcile retry, UPG-901 (cl_ rows)
+  [cl_standalone_unjournaled]='^(cl_srb_barrier_before_tag|cl_srb_tag_moved_before_up)$'
+  [cl_restore_no_settle]='^(cl_restore_waits_settle|cl_datarb_settle_early_end)$'
+  [cl_retry_not_queued]='^(cl_retry_realign)$'
+  [cl_attribution_not_returned]='^(cl_retry_restore_prior)$'
+  [cl_probe_ignores_body]='^(cl_ready_degraded|cl_ready_critical)$'
+  # #2162: resume_interrupted_gate on by default under converge
+  [rs_default_off]='^(up_done_unrecorded|restarted_at_health_gate|restarted_at_verify|standalone_rb_up_done|cl_srb_gate_resume_default)$'
+  [rs_override_ignored]='^(up_done_unrecorded_override|restarted_at_health_gate_override|restarted_at_verify_override|standalone_rb_up_done_override|cl_srb_gate_resume_off|rs_override_false_mode_absent)$'
+  [rs_epoch_unchecked]='^(rs_ckpt_refused_after_override_start|rs_ckpt_refused_after_killed_start)$'
 )
-MUTANTS_ALL="adopt_restarted no_write_ahead retire_before_audit standalone_partial_noop data_as_image no_deadline_check no_running_check"
+MUTANTS_ALL="adopt_restarted no_write_ahead retire_before_audit standalone_partial_noop data_as_image no_deadline_check no_running_check rr_compat_always_ok rr_installed_any_image rr_no_trigger cl_standalone_unjournaled cl_restore_no_settle cl_retry_not_queued cl_attribution_not_returned cl_probe_ignores_body rs_default_off rs_override_ignored rs_epoch_unchecked"
 apply_mutant() { # name dir
   local srv="$2/internal/server" f
   case "$1" in
@@ -188,21 +206,19 @@ apply_mutant() { # name dir
       sed -i 's/^\tif ids\.target != "" && (ids\.tag == ids\.target || ids\.run == ids\.target) {$/\tif false \&\& ids.target != "" \&\& (ids.tag == ids.target || ids.run == ids.target) { \/\/ NEGATIVE CONTROL: partial rollback not detected/' "$f" ;;
     data_as_image) # a data rollback record is reconciled like an image rollback
       f="$srv/reconcile_decision_v2.go"
-      python3 - "$f" "$srv/startup_reconcile.go" <<'PY'
+      python3 - "$f" <<'PY'
 import sys
-d, s = sys.argv[1], sys.argv[2]
+d = sys.argv[1]
 t = open(d).read()
 old = """	case in.Kind == ops.KindRollbackCreate && in.Mode == "data":
 		// Never touches Docker; the existing manual data-recovery report applies.
 		return rr("data_window_manual")
 """
-img = '(in.Kind == ops.KindRollbackCreate && in.Mode == "image")'
+# The image kinds are named in one place (isImageKind) since runtime.recover.
+img = '\t\t(kind == ops.KindRollbackCreate && mode == "image") ||\n'
 if t.count(old) == 1 and t.count(img) == 1:
-    t = t.replace(old, "").replace(img, "(in.Kind == ops.KindRollbackCreate) // NEGATIVE CONTROL: data treated as image")
+    t = t.replace(old, "").replace(img, "\t\t(kind == ops.KindRollbackCreate) || // NEGATIVE CONTROL: data treated as image\n")
     open(d, "w").write(t)
-u = open(s).read()
-if u.count(img) == 1:
-    open(s, "w").write(u.replace(img, "(in.Kind == ops.KindRollbackCreate)"))
 PY
       ;;
     no_deadline_check) # records after the deadline are still processed
@@ -211,6 +227,39 @@ PY
     no_running_check) # a stopped proxy container is treated as running
       f="$srv/reconcile_decision_v2.go"
       sed -i 's/^\tif ids\.run != "" && !in\.ContainerRunning {$/\tif false \&\& ids.run != "" \&\& !in.ContainerRunning { \/\/ NEGATIVE CONTROL: stopped container not detected/' "$f" ;;
+    rr_compat_always_ok) # every restore image is taken as compatible with the data
+      f="$srv/data_compat.go"
+      sed -i 's/^\(func dataCompat(.*) (verdict compatVerdict, reason string) {\)$/\1\n\treturn compatOK, compatReasonCompatibleWithin \/\/ NEGATIVE CONTROL: compatibility never checked/' "$f" ;;
+    rr_installed_any_image) # any running image counts as one this agent installed
+      f="$srv/runtime_recovery_admit.go"
+      sed -i 's/^\tif in != nil \&\& normID(in\.ImageID) == normID(x) {$/\tif in != nil { \/\/ NEGATIVE CONTROL: provenance not checked/' "$f" ;;
+    rr_no_trigger) # the observer never hands its samples to the trigger
+      f="$srv/runtime_observer.go"
+      sed -i 's/^\ts\.noteRuntimeSample(\&smp)$/\t_ = smp \/\/ NEGATIVE CONTROL: the observer never triggers/' "$f" ;;
+    cl_standalone_unjournaled) # the standalone image rollback records nothing past admission (gap 6 removed)
+      f="$srv/handlers_rollback.go"
+      sed -i 's/^\tacc := &rollbackAccumulator{journal: j}$/\tacc := \&rollbackAccumulator{}; j = nil \/\/ NEGATIVE CONTROL: the standalone rollback journals nothing past admission/' "$f" ;;
+    cl_restore_no_settle) # restore and data rollback stop and start the stack without waiting out the settle window (gap 8 removed)
+      f="$srv/restore_journal.go"
+      sed -i 's/^\tnote, serr := s\.settleInterrupted(ctx)$/\tnote, serr := []byte(nil), error(nil) \/\/ NEGATIVE CONTROL: no settle wait/' "$f" ;;
+    cl_retry_not_queued) # a record deferred for docker_unavailable is never decided again in this process
+      f="$srv/startup_reconcile.go"
+      sed -i 's/^\ts\.queueReconcileRetry(deferredForDocker(results))$/\t_ = deferredForDocker(results) \/\/ NEGATIVE CONTROL: no retry queued/' "$f" ;;
+    cl_attribution_not_returned) # a deferral keeps the death-inside-up attribution taken (no hand-back for the retry)
+      f="$srv/startup_reconcile.go"
+      sed -i 's/^\t\ts\.returnCommandAttribution(rec\.OpID, attributed)$/\t\t_ = attributed \/\/ NEGATIVE CONTROL: attribution not handed back/' "$f" ;;
+    cl_probe_ignores_body) # the health probe judges /ready by its status code only (UPG-901 removed)
+      f="$2/internal/health/health.go"
+      sed -i 's/^\t\t\trows = classifyRows(body)$/\t\t\trows = readinessRows{}; _ = body \/\/ NEGATIVE CONTROL: the body is ignored/' "$f" ;;
+    rs_default_off) # an absent resume_interrupted_gate resolves to false under converge (the default before #2162)
+      f="$2/internal/config/config.go"
+      sed -i 's/^\t\treturn mode == ReconcileConverge, nil$/\t\treturn false, nil \/\/ NEGATIVE CONTROL: absent is off/' "$f" ;;
+    rs_override_ignored) # an explicit resume_interrupted_gate = false is treated as true
+      f="$2/internal/config/config.go"
+      sed -i 's/^\treturn \*v, nil$/\treturn true, nil \/\/ NEGATIVE CONTROL: explicit false treated as true/' "$f" ;;
+    rs_epoch_unchecked) # resume admission no longer requires checkpoint epoch == interrupted_seen-1
+      f="$srv/reconcile_resume.go"
+      sed -i 's/^\t\tc\.Epoch != in\.Seen-1, c\.Attempts < 1, c\.Attempts >= resumeMaxGateRuns:$/\t\tc.Attempts < 1, c.Attempts >= resumeMaxGateRuns: \/\/ NEGATIVE CONTROL: epoch not checked/' "$f" ;;
     adopt_restarted)
       f="$srv/reconcile_decision_v2.go"
       sed -i 's/^\tcase in\.Phase != journal\.PhaseVerified:$/\tcase in.Phase != journal.PhaseVerified \&\& in.Phase != journal.PhaseRestarted: \/\/ NEGATIVE CONTROL: adopts an ungated target/' "$f" ;;
@@ -223,15 +272,24 @@ PY
 import sys
 p = sys.argv[1]
 s = open(p).read()
-old = """	c.out.Outcome = OutcomeConverged
-	if err := s.auditReconciled(c, audit.OutcomeSucceeded); err != nil {
-		return s.keepRecord(c, OutcomeConvergedNotRetired)
+# retire() as it is since the exactly-once audit (reconciledAlreadyAudited):
+# the record is removed first and the audit entry written after, its failure
+# ignored.
+old = """	if !s.reconciledAlreadyAudited(c) {
+		if err := s.auditReconciled(c, audit.OutcomeSucceeded); err != nil {
+			return s.keepRecord(c, OutcomeConvergedNotRetired)
+		}
+	}
+	if c.deferRemoval {
+		return c.out
 	}
 	if err := s.opts.Journal.Remove(c.rec.OpID); err != nil {
 		return s.keepRecord(c, OutcomeConvergedNotRetired)
 	}
 """
-new = """	c.out.Outcome = OutcomeConverged
+new = """	if c.deferRemoval {
+		return c.out
+	}
 	if err := s.opts.Journal.Remove(c.rec.OpID); err != nil {
 		return s.keepRecord(c, OutcomeConvergedNotRetired)
 	}
@@ -244,7 +302,7 @@ PY
   esac
   grep -q 'NEGATIVE CONTROL' "$f" || incomplete "mutant $1 did not apply"
   echo "   mutant $1:"
-  diff -u "$MAINT/internal/server/$(basename "$f")" "$f" | sed 's/^/     /'
+  diff -u "$MAINT/${f#"$2"/}" "$f" | sed 's/^/     /'
 }
 if [ "$NEGCTL" = 1 ]; then
   RUNS="${AGT900_MUTANTS:-$MUTANTS_ALL}"
@@ -263,7 +321,10 @@ fi
 start_daemon() { # store
   local s="$1" d="$W/d-$1" feat pool
   mkdir -p "$d"
-  if [ "$s" = classic ]; then feat=false; pool=10.231.0.0/16; else feat=true; pool=10.232.0.0/16; fi
+  # AGT900_POOL_INDEX (default 0) moves both pools, so runs on one host can go
+  # side by side without two daemons creating networks in one subnet.
+  local pi="${AGT900_POOL_INDEX:-0}"
+  if [ "$s" = classic ]; then feat=false; pool=10.$((231 + 2 * pi)).0.0/16; else feat=true; pool=10.$((232 + 2 * pi)).0.0/16; fi
   cat > "$d/start.sh" <<EOF
 #!/bin/sh
 # private dockerd for the AGT-900 e2e ($s image store); proxies unset: it only talks to localhost.
@@ -343,7 +404,7 @@ for s in $STORES; do
       AGT900_DIGEST_PRIOR="${dp#sha256:}" AGT900_DIGEST_GOOD="${dg#sha256:}" AGT900_DIGEST_BAD="${db#sha256:}"
       AGT900_PROXY_PORT="$PROXY_PORT" AGT900_DOCKERD_START="$W/d-$s/start.sh" AGT900_DOCKERD_STOP="$W/d-$s/stop.sh"
       AGT900_RESULTS="$RESULTS" AGT900_LOGS="$W/logs" AGT900_CASES="$cases" GOMAXPROCS="$GOMAXPROCS")
-    gotest=(go test -tags agt900_e2e -count=1 -timeout 150m -run '^TestAGT900RealDocker$' -v .)
+    gotest=(go test -tags agt900_e2e -count=1 -timeout 720m -run '^TestAGT900RealDocker$' -v .)
     if [ "$mode" = root ]; then
       (cd "$MAINT" && env "${common[@]}" AGT900_MODE=root AGT900_PROJECT="$W/proj-$s" \
           AGT900_COMPOSE_TEMPLATE="$HERE/docker-compose.yml" AGT900_AGENT_BIN="$W/bin/agent-$run" \

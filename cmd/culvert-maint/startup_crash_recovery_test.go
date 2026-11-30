@@ -288,6 +288,7 @@ allowed_backup_dir = "/backup"
 image_allowlist = '^registry\.test/agentb/proxy(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'
 proxy_repo = %q
 allow_peers = [%q]
+reconcile_on_startup = "off"
 `, filepath.Join(dir, "compose"), r.sock, r.state, hs.URL, crashRepo, strconv.Itoa(os.Geteuid()))
 	if err := os.WriteFile(r.cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
@@ -1048,9 +1049,11 @@ func TestCrashRecovery_PulledAndVerifiedPhases(t *testing.T) {
 	}
 }
 
-// TestCrashRecovery_InterruptedImageRollback: an image rollback records no
-// phase beyond admission although it moves the tag, so its report must not
-// claim Docker is unchanged.
+// TestCrashRecovery_InterruptedImageRollback: an image rollback killed between
+// its tag move and its `up`. Since ADR-0062 gap 6 its record proves how far it
+// got: the write-ahead barrier (restarting) and the prior, so the report
+// identifies the running container as the image that ran before the rollback.
+// It still must not claim Docker is unchanged: the tag moved.
 func TestCrashRecovery_InterruptedImageRollback(t *testing.T) {
 	r := newCrashRig(t)
 	r.put("running", imgB)
@@ -1083,11 +1086,14 @@ func TestCrashRecovery_InterruptedImageRollback(t *testing.T) {
 		t.Fatalf("status.interrupted_operations = %+v", st.Interrupted)
 	}
 	got := st.Interrupted[0]
-	if got.Kind != "rollbacks.create" || got.JournalPhase != "admitted" || got.DockerState != "indeterminate" {
-		t.Errorf("entry = %+v, want rollbacks.create at admitted reported indeterminate", got)
+	if got.Kind != "rollbacks.create" || got.JournalPhase != "restarting" || got.DockerState != "indeterminate" {
+		t.Errorf("entry = %+v, want rollbacks.create at restarting reported indeterminate", got)
 	}
-	if got.TargetRef != refA || got.RunningImage != "other" {
-		t.Errorf("target_ref = %q running_image = %q, want the rollback target and \"other\"", got.TargetRef, got.RunningImage)
+	if got.TargetRef != refA || got.RunningImage != "prior" {
+		t.Errorf("target_ref = %q running_image = %q, want the rollback target and \"prior\"", got.TargetRef, got.RunningImage)
+	}
+	if !strings.Contains(got.OperatorAction, "submit the same image rollback again") || strings.Contains(got.OperatorAction, "submit the upgrade again") {
+		t.Errorf("operator_action names the wrong operation: %q", got.OperatorAction)
 	}
 	if st.PinnedTag == nil || st.PinnedTag.MatchesRunning == nil || *st.PinnedTag.MatchesRunning {
 		t.Errorf("pinned_tag must report the mismatch: %+v", st.PinnedTag)
