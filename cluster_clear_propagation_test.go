@@ -78,6 +78,7 @@ func ccpFields() []ccpField {
 		ccpRewrite(),
 		ccpFileBlock(),
 		ccpNodeGroups(),
+		ccpBandwidth(),
 	}
 }
 
@@ -282,5 +283,21 @@ func ccpNodeGroups() ccpField {
 		},
 		stale: func(*testing.T) { globalNodeGroups.ReplaceAll(saved) },
 		count: func() int { return len(globalNodeGroups.List()) },
+	}
+}
+
+func ccpBandwidth() ccpField {
+	var saved []BandwidthPolicy
+	return ccpField{wire: "bandwidth_policies", door: "DELETE /api/cluster/bandwidth?name=", slice: true,
+		seed: func(t *testing.T) {
+			_, err := globalBandwidth.Add(BandwidthPolicy{Name: "ccp-bw", MaxBytesPerSec: 1 << 20, LabelSelector: map[string]string{"site": "a"}})
+			ccpMust(t, err)
+			saved = globalBandwidth.List()
+		},
+		clear: func(*testing.T) *httptest.ResponseRecorder {
+			return ppDo(apiBandwidthPolicies, "DELETE", "/api/cluster/bandwidth?name=ccp-bw", nil)
+		},
+		stale: func(*testing.T) { globalBandwidth.ReplaceAll(saved) },
+		count: func() int { return len(globalBandwidth.List()) },
 	}
 }
