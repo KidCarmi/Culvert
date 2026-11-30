@@ -16642,31 +16642,128 @@ function renderMaintAgentStatus(data) {
       rows.push(['Last recovery', lt]);
     }
   }
-  // ADR-0063 Phase 1: must an operator act on an interrupted or failed
-  // operation? The agent reports this itself too (culvert-maint
-  // --recovery-status on the host), since this page runs in the proxy whose
-  // image may be the one at fault.
-  const rc = data.recovery;
-  if (rc && rc.state) {
-    const color = rc.state === 'clear' ? 'var(--green)' : (rc.state === 'recovery_required' ? 'var(--red)' : 'var(--orange, var(--red))');
-    let txt = '<span style="color:' + color + ';font-weight:600">' + escHtml(String(rc.state).replace(/_/g, ' ')) + '</span>';
-    if (rc.state !== 'clear') txt += ' - ' + escHtml(String(rc.count)) + ' record(s), mode ' + escHtml(String(rc.mode));
-    if (rc.observed_readiness) txt += ' - running proxy observed ' + escHtml(String(rc.observed_readiness).replace(/_/g, ' '));
-    rows.push(['Operator action', txt]);
-    (rc.records || []).forEach(function(r) {
-      let rt = escHtml(String(r.kind || '')) + ' op ' + escHtml(String(r.op_id || ''));
-      if (r.reason) rt += ': ' + escHtml(String(r.reason));
-      else if (r.outcome) rt += ': ' + escHtml(String(r.outcome));
-      if (r.terminal_outcome) rt += ' (ended ' + escHtml(String(r.terminal_outcome)) + ')';
-      rows.push(['', rt]);
-    });
-  }
   let warning = '';
   if (data.privilege_warning) {
     warning = '<p class="hint" style="color:var(--red);font-weight:600">' + escHtml(String(data.privilege_warning)) + '</p>';
   }
-  el.innerHTML = warning + '<table class="tbl" style="width:100%">' +
+  if (data.pinned_tag_matches_running === false) {
+    rows.push(['Pinned image', '<span style="color:var(--amber,orange);font-weight:600">differs from the running image - the next stack restart would change the image it runs</span>']);
+  }
+  el.innerHTML = warning + renderMaintAgentRecovery(data) + '<table class="tbl" style="width:100%">' +
     rows.map(r => '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td></tr>').join('') + '</table>';
+  el.appendChild(renderMaintAgentPolicy(data.policy));
+}
+
+// The agent's recovery policy (owner decision D3: customer-facing recovery
+// visibility, read-only). For each of the four recovery policy keys: the
+// value the agent runs with, whether config.toml sets it or it is the agent
+// build's default, and what config.toml says. The main app decodes each value
+// as a closed set (maint_agent_policy.go); this renders it with textContent
+// only. Every key is startup-only and set in the agent's root-owned
+// config.toml; the config digest says which file version the agent loaded.
+// An agent that predates the block reports nothing, and nothing is invented.
+const MAINT_AGENT_POLICY_KEYS = [
+  ['reconcile_on_startup', 'Startup recovery (reconcile_on_startup)'],
+  ['resume_interrupted_gate', 'Resume an interrupted health gate (resume_interrupted_gate)'],
+  ['runtime_health_interval', 'Runtime health observer (runtime_health_interval)'],
+  ['runtime_recovery', 'Runtime recovery (runtime_recovery)'],
+];
+function renderMaintAgentPolicy(policy) {
+  const box = document.createElement('div');
+  box.id = 'support-maint-agent-policy';
+  box.style.marginTop = '.5rem';
+  const title = document.createElement('div');
+  title.style.fontWeight = '600';
+  title.textContent = 'Recovery policy (read-only)';
+  box.appendChild(title);
+  const hint = document.createElement('p');
+  hint.className = 'hint';
+  if (!policy || typeof policy !== 'object') {
+    hint.textContent = 'This agent version does not report its recovery policy. Upgrade the maintenance agent to see it here.';
+    box.appendChild(hint);
+    return box;
+  }
+  hint.textContent = 'Set in /etc/culvert-maint/config.toml on the host. Each value takes effect when the agent next starts; ' +
+    'a "default" is the default of agent ' + String(policy.agent_version || 'unknown') + ', which an agent upgrade can change.';
+  box.appendChild(hint);
+  const table = document.createElement('table');
+  table.className = 'tbl';
+  table.style.width = '100%';
+  const head = table.insertRow();
+  for (const h of ['Setting', 'In effect', 'Source', 'config.toml']) {
+    const th = document.createElement('th');
+    th.textContent = h;
+    head.appendChild(th);
+  }
+  for (const [key, label] of MAINT_AGENT_POLICY_KEYS) {
+    const s = policy[key] || {};
+    const tr = table.insertRow();
+    tr.insertCell().textContent = label;
+    const eff = tr.insertCell();
+    eff.textContent = String(s.effective || 'unknown');
+    eff.style.fontWeight = '600';
+    if (s.reason === 'runtime_health_store_unavailable') {
+      // Configured on, but the agent could not start the worker: what runs is off.
+      eff.textContent += ' (not running: the agent could not open its runtime health store)';
+      eff.style.color = 'var(--warn, #f59e0b)';
+    } else if (s.reason) {
+      eff.textContent += ' (not running: unknown reason)';
+    }
+    tr.insertCell().textContent = s.source === 'config' ? 'config.toml' : (s.source === 'default' ? 'agent default' : 'unknown');
+    tr.insertCell().textContent = s.configured === undefined ? 'not set' : String(s.configured);
+  }
+  box.appendChild(table);
+  const digest = document.createElement('p');
+  digest.className = 'hint';
+  digest.textContent = 'Config loaded at the agent\'s last start: ' + String(policy.config_digest || 'unknown');
+  box.appendChild(digest);
+  return box;
+}
+
+// The agent's crash-recovery journal (interrupted upgrades, rollbacks and
+// restores, or failures whose end state it could not prove safe). The agent
+// reports these until they are resolved and changes nothing in Docker by
+// itself (reconcile_on_startup "off"); each entry carries its own
+// operator_action. Without this, they were visible only over SSH.
+function renderMaintAgentRecovery(data) {
+  let html = '';
+  if (data.interrupted_operations_error) {
+    html += '<p class="hint" style="color:var(--amber,orange);font-weight:600">Could not read the agent\'s recovery journal: ' +
+      escHtml(String(data.interrupted_operations_error)) + '. Interrupted operations are unknown, not absent.</p>';
+  }
+  const ops = Array.isArray(data.interrupted_operations) ? data.interrupted_operations : [];
+  if (!ops.length) return html;
+  // ADR-0063 Phase 1: the agent's own recovery summary, when it sends one,
+  // decides the title (it also covers reconcile_on_startup "off").
+  const rc = data.recovery || null;
+  const required = rc ? rc.state === 'recovery_required' : !!data.recovery_required;
+  const title = required ? 'Recovery required' : 'Unfinished maintenance operations';
+  html += '<div style="border:1px solid var(--red);border-radius:6px;padding:.5rem .75rem;margin-bottom:.5rem">' +
+    '<p style="color:var(--red);font-weight:600;margin:0 0 .25rem">' + escHtml(title) + ' (' + ops.length +
+    (data.interrupted_operations_truncated ? ' of ' + escHtml(String(data.interrupted_operations_truncated)) : '') + ')</p>';
+  if (rc && rc.observed_readiness) {
+    html += '<p class="hint" style="margin:0 0 .25rem">The running proxy was observed ' +
+      escHtml(String(rc.observed_readiness).replace(/_/g, ' ')) +
+      (rc.observed_at ? ' at ' + escHtml(String(rc.observed_at)) : '') + ' (observation only; the agent decided nothing on it).</p>';
+  }
+  for (const o of ops) {
+    const facts = [];
+    if (o.journal_phase) facts.push('stopped at ' + escHtml(String(o.journal_phase)));
+    if (o.terminal_outcome) facts.push(escHtml(String(o.terminal_outcome)));
+    if (o.docker_state) facts.push('Docker: ' + escHtml(String(o.docker_state)));
+    if (o.running_image) facts.push('running image: ' + escHtml(String(o.running_image)));
+    if (o.died_in_command) facts.push('died inside ' + escHtml(String(o.died_in_command)));
+    if (o.reconcile_outcome) facts.push('reconcile: ' + escHtml(String(o.reconcile_outcome)));
+    html += '<div style="margin:.35rem 0">' +
+      '<strong>' + escHtml(String(o.kind || 'operation')) + '</strong> <span style="font-family:monospace;font-size:.75rem">' + escHtml(String(o.op_id || '')) + '</span>' +
+      (o.started_at ? ' <span class="hint">started ' + escHtml(String(o.started_at)) + '</span>' : '') +
+      (facts.length ? '<div class="hint">' + facts.join(' · ') + '</div>' : '') +
+      (o.prior_ref ? '<div class="hint">Previous image: <span style="font-family:monospace;font-size:.75rem">' + escHtml(String(o.prior_ref)) + '</span></div>' : '') +
+      (o.restart_safe ? '<div class="hint">' + escHtml(String(o.restart_safe)) + '</div>' : '') +
+      (o.operator_action ? '<div>' + escHtml(String(o.operator_action)) + '</div>' : '') +
+      '</div>';
+  }
+  return html + '</div>';
 }
 
 // M7 Slice 1: read-only preview only — GET /api/support/telemetry/preview
@@ -20158,8 +20255,8 @@ function resetBlockPage() {
              runtime recovery. The poller reads the agent only while one of
              these is subscribed, so an event missing here never fires. -->
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_runtime_unhealthy" title="Fires once when the maintenance agent reports the running proxy image unhealthy or stale; again only after it has been healthy (or another image) in between."> Proxy runtime unhealthy (agent)</label>
-        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_recovery_required" title="Fires once per record when the maintenance agent reports that an operator must act on an interrupted or failed upgrade, rollback or restore (for example an image left running that no health gate passed). The agent also reports this itself, without this application: its log and culvert-maint --recovery-status on the host."> Operator action required (agent)</label>
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_runtime_recovery" title="Fires when the maintenance agent's runtime recovery restores the previous image or fails to, and once per distinct reason when it refuses to act."> Runtime recovery attempt (agent)</label>
+        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_recovery_required" title="Fires once when the maintenance agent reports recovery_required: an interrupted or failed upgrade, rollback or restore it could not prove safe needs an operator (in every reconcile mode, with an agent that reports its recovery summary). Again only after it has been resolved in between. The agent also reports this itself, without this application: its log and culvert-maint --recovery-status on the host."> Recovery required (agent)</label>
         <!-- Adaptive decryption-exclusion alerts: the store filters on exact event
              names (or "*"), so these must be listed here for GUI-managed webhooks
              to subscribe (same class as the release-catalog events above). -->

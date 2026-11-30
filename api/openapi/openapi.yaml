@@ -1462,11 +1462,123 @@ components:
         carries agent_version, privilege_mode(+privilege_warning), and
         compose_stack_up(+compose_error), `runtime_health` when the agent's
         runtime health observer is on, and `runtime_recovery` when its
-        runtime recovery is on.
+        runtime recovery is on. When the agent's crash-recovery
+        journal holds unresolved records it also carries
+        interrupted_operations (op_id, kind, journal_phase, docker_state,
+        running_image, died_in_command, terminal_outcome, reconcile_outcome,
+        docker_reconciled, prior_ref, restart_safe, operator_action,
+        started_at; at most 20, with interrupted_operations_truncated set to
+        the agent's count when more), interrupted_operations_error when the
+        journal could not be read, recovery_required, and
+        pinned_tag_matches_running. Each is absent when the agent reports
+        nothing for it. `policy` is the agent's recovery policy, absent when
+        the agent predates it. `recovery` is the agent's own recovery
+        summary (ADR-0063 Phase 1), absent when the agent predates it.
       additionalProperties: true
       properties:
         runtime_health: { $ref: '#/components/schemas/MaintAgentRuntimeHealth' }
         runtime_recovery: { $ref: '#/components/schemas/MaintAgentRuntimeRecovery' }
+        policy: { $ref: '#/components/schemas/MaintAgentPolicy' }
+        recovery: { $ref: '#/components/schemas/MaintAgentRecovery' }
+    MaintAgentRecovery:
+      type: object
+      description: >-
+        Whether an operator must act on an interrupted or failed maintenance
+        operation, as the maintenance agent itself reports it (ADR-0063
+        Phase 1). The agent reports the same summary without this application
+        (its log, state_dir/recovery_status.json, culvert-maint
+        --recovery-status). `state` is clear, pending (a reconcile may still
+        decide), recovery_required or unknown; `mode` the agent's
+        reconcile_on_startup; `count` exact, `records` at most 32;
+        `observed_readiness` (ready, ready_degraded, not_ready, not_probed)
+        the newest read-only readiness observation of the running proxy a
+        listed record carries, and `observed_at` when it was taken. Any value
+        this build does not know is unknown; an op id that is not a ULID is
+        invalid. From an agent that predates the summary but reports the
+        converge-only recovery_required, `legacy_agent` is true and records is
+        empty.
+      required: [state, mode, count, records]
+      additionalProperties: false
+      properties:
+        state: { type: string, enum: [clear, pending, recovery_required, unknown] }
+        mode: { type: string, enum: [converge, "off", unknown] }
+        count: { type: integer, minimum: 0 }
+        observed_readiness: { type: string, enum: [ready, ready_degraded, not_ready, not_probed, unknown] }
+        observed_at: { type: string, format: date-time }
+        truncated: { type: boolean }
+        legacy_agent: { type: boolean }
+        records:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            additionalProperties: false
+            required: [op_id, kind]
+            properties:
+              op_id: { type: string }
+              kind: { type: string }
+              outcome: { type: string }
+              decision: { type: string }
+              reason: { type: string }
+              terminal_outcome: { type: string }
+              observed_readiness: { type: string }
+    MaintAgentPolicy:
+      type: object
+      description: >-
+        The maintenance agent's recovery policy as its running process
+        applies it (read-only). For each of the four recovery policy keys:
+        `configured`, the value the agent's config.toml sets (absent when the
+        key is not set); `effective`, the value the agent runs with; and
+        `source`, `config` when config.toml sets it or `default` when it is
+        the default of the agent build named by `agent_version`. Every key is
+        startup-only: a config.toml edited since the agent last started is not
+        reflected until it restarts, and `config_digest` identifies the file
+        it loaded. A value this build does not know is reported as unknown.
+        Host-trust settings (peers, socket, state directory, compose files,
+        health endpoint, settle window) are never reported here.
+      required: [config_digest, agent_version, reconcile_on_startup, resume_interrupted_gate, runtime_health_interval, runtime_recovery]
+      additionalProperties: false
+      properties:
+        config_digest: { type: string, description: 'sha256:<hex> of the config.toml the agent loaded at its last start, or unknown.' }
+        agent_version: { type: string }
+        reconcile_on_startup:
+          type: object
+          description: What the agent does at start with an operation its previous process left unfinished (converge, or off to report only).
+          required: [effective, source]
+          additionalProperties: false
+          properties:
+            configured: { type: string, enum: ['off', converge, unknown] }
+            effective: { type: string, enum: ['off', converge, unknown] }
+            source: { type: string, enum: [default, config, unknown] }
+        resume_interrupted_gate:
+          type: object
+          description: Whether the startup reconcile resumes an upgrade's health gate the previous process did not finish.
+          required: [effective, source]
+          additionalProperties: false
+          properties:
+            configured: { type: string, enum: ['true', 'false', unknown] }
+            effective: { type: string, enum: ['true', 'false', unknown] }
+            source: { type: string, enum: [default, config, unknown] }
+        runtime_health_interval:
+          type: object
+          description: How often the runtime health observer samples the running proxy, as a Go duration (for example 5m0s), or off.
+          required: [effective, source]
+          additionalProperties: false
+          properties:
+            configured: { type: string }
+            effective: { type: string }
+            source: { type: string, enum: [default, config, unknown] }
+            reason: { type: string, enum: [runtime_health_store_unavailable, unknown], description: 'Set only when the agent could not start this worker (its runtime health store could not be opened), so effective is off whatever is configured.' }
+        runtime_recovery:
+          type: object
+          description: Whether the agent restores the image an upgrade of its own replaced when that image keeps failing its health check.
+          required: [effective, source]
+          additionalProperties: false
+          properties:
+            configured: { type: string, enum: ['off', restore_last_gated, unknown] }
+            effective: { type: string, enum: ['off', restore_last_gated, unknown] }
+            source: { type: string, enum: [default, config, unknown] }
+            reason: { type: string, enum: [runtime_health_store_unavailable, unknown], description: 'Set only when the agent could not start this worker (its runtime health store could not be opened), so effective is off whatever is configured.' }
     MaintAgentRuntimeRecovery:
       type: object
       description: >-

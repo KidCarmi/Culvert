@@ -87,76 +87,64 @@ func TestRecoveryPayload_LegacyAgent(t *testing.T) {
 	}
 }
 
-// One page per (op, reason) while the agent reports recovery_required; a new
-// record or a new reason pages; the episode ends only when it reports clear
-// (an agent restart passes through pending and must not re-page), after which
-// the same record pages again.
-func TestMaintAgentRecoveryRequired_OncePerRecordPerEpisode(t *testing.T) {
+// ADR-0063 Phase 1 on top of the per-episode alert of KidCarmi/Culvert#2183:
+// from an agent that sends its recovery summary, the episode is the summary's
+// recovery_required (every reconcile mode, records a finished reconcile left
+// undecided), and it ends only on clear. pending and unknown are no news: an
+// agent restart passes through pending and must not re-page a standing
+// episode.
+func TestMaintAgentRecoveryRequired_FromTheSummary(t *testing.T) {
 	w := &maintAgentRuntimeWatch{}
 	sub := rtSubscribedTo("maint_agent_recovery_required")
 	now := time.Now().UTC()
-	a := agentRecoveryEntry{OpID: recOp, Kind: "upgrades.apply", Outcome: "recovery_required", Reason: "target_live_ungated"}
-	b := agentRecoveryEntry{OpID: "01ARZ3NDEKTSV4RRFFQ69G5FAW", Kind: "upgrades.apply", Outcome: "recovery_required", Reason: "reconcile_exhausted"}
-	aOther := a
-	aOther.Reason = "recorded_target_id_contradicts_docker"
-	steps := []struct {
+	a := agentRecoveryEntry{OpID: recOp, Kind: "upgrades.apply", Outcome: "reported"}
+	off := func(state string, recs ...agentRecoveryEntry) agentStatusDoc {
+		d := recoveryDoc(state, recs...)
+		d.Recovery.Mode = "off" // no top-level recovery_required: off mode
+		return d
+	}
+	for i, s := range []struct {
 		doc  agentStatusDoc
 		want int
 	}{
-		{recoveryDoc("clear"), 0},
-		{recoveryDoc("recovery_required", a), 1},
-		{recoveryDoc("recovery_required", a), 0},
-		{recoveryDoc("recovery_required", a, b), 1},
-		{recoveryDoc("recovery_required", aOther, b), 1},
-		// an agent restart: pending while its reconcile runs, then the same
-		// record again: not news
-		{recoveryDoc("pending", a), 0},
-		{recoveryDoc("recovery_required", a), 0},
-		{recoveryDoc("unknown"), 0},
-		{recoveryDoc("recovery_required", a), 0},
-		// cleared, then back: a new episode pages again
-		{recoveryDoc("clear"), 0},
-		{recoveryDoc("recovery_required", a), 1},
-	}
-	for i, s := range steps {
-		got := w.evaluate(s.doc, now, sub)
-		if len(got) != s.want {
+		{off("clear"), 0},
+		{off("recovery_required", a), 1}, // off mode pages too
+		{off("recovery_required", a), 0},
+		{off("pending", a), 0}, // an agent restart
+		{off("recovery_required", a), 0},
+		{off("unknown"), 0},
+		{off("recovery_required", a), 0},
+		{off("clear"), 0},
+		{off("recovery_required", a), 1}, // a new episode
+	} {
+		if got := w.evaluate(s.doc, now, sub); len(got) != s.want {
 			t.Fatalf("step %d: %d pages (%v), want %d", i, len(got), got, s.want)
 		}
-		for _, p := range got {
-			if p.Event != "maint_agent_recovery_required" || !strings.Contains(p.Detail, "operator must act") {
-				t.Errorf("step %d: page %+v", i, p)
-			}
-		}
 	}
 }
 
-// Consumed only when delivered: a record seen while nothing subscribes is
-// paged once a subscriber exists.
-func TestMaintAgentRecoveryRequired_NotConsumedWithoutASubscriber(t *testing.T) {
+// The summary wins over the legacy flag when both are sent: a converge agent
+// whose reconcile finished without deciding a record reports
+// recovery_required in its summary while the flag says false.
+func TestMaintAgentRecoveryRequired_SummaryWinsOverTheLegacyFlag(t *testing.T) {
 	w := &maintAgentRuntimeWatch{}
-	a := agentRecoveryEntry{OpID: recOp, Kind: "upgrades.apply", Outcome: "recovery_required", Reason: "target_live_ungated"}
-	now := time.Now().UTC()
-	if got := w.evaluate(recoveryDoc("recovery_required", a), now, rtSubscribedTo()); len(got) != 0 {
+	no := false
+	d := recoveryDoc("recovery_required", agentRecoveryEntry{OpID: recOp, Kind: "upgrades.apply"})
+	d.RecoveryRequired = &no
+	if got := w.evaluate(d, time.Now().UTC(), rtSubscribedTo("maint_agent_recovery_required")); len(got) != 1 {
+		t.Fatalf("pages = %v, want one", got)
+	}
+}
+
+// Consumed only when delivered (the rule of KidCarmi/Culvert#2183), here from
+// the summary.
+func TestMaintAgentRecoveryRequired_SummaryNotConsumedWithoutASubscriber(t *testing.T) {
+	w := &maintAgentRuntimeWatch{}
+	d := recoveryDoc("recovery_required", agentRecoveryEntry{OpID: recOp, Kind: "upgrades.apply"})
+	if got := w.evaluate(d, time.Now().UTC(), rtSubscribedTo()); len(got) != 0 {
 		t.Fatalf("paged with no subscriber: %v", got)
 	}
-	if got := w.evaluate(recoveryDoc("recovery_required", a), now, rtSubscribedTo("maint_agent_recovery_required")); len(got) != 1 {
+	if got := w.evaluate(d, time.Now().UTC(), rtSubscribedTo("maint_agent_recovery_required")); len(got) != 1 {
 		t.Fatalf("not paged once subscribed: %v", got)
-	}
-}
-
-// A legacy agent (top-level recovery_required only) pages once per episode.
-func TestMaintAgentRecoveryRequired_LegacyAgentPagesOnce(t *testing.T) {
-	w := &maintAgentRuntimeWatch{}
-	sub := rtSubscribedTo("maint_agent_recovery_required")
-	yes, no := true, false
-	now := time.Now().UTC()
-	for i, s := range []struct {
-		v    *bool
-		want int
-	}{{&yes, 1}, {&yes, 0}, {&no, 0}, {&yes, 1}} {
-		if got := w.evaluate(agentStatusDoc{RecoveryRequired: s.v}, now, sub); len(got) != s.want {
-			t.Fatalf("step %d: %d pages, want %d", i, len(got), s.want)
-		}
 	}
 }

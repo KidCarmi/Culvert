@@ -795,8 +795,8 @@ contracts:
     area: agent-lifecycle
     status: enforced
     owner_approved: false
-    invariant: "The main application surfaces the maintenance agent's own recovery summary (ADR-0063 Phase 1; the agent side is AGT-011) without inventing or upgrading it: GET /api/maintenance-agent `recovery` carries the agent's state (clear, pending, recovery_required, unknown), mode, exact count, observed readiness and at most 32 records, every agent string either in a closed set (anything else shown as unknown), a bounded identifier ([a-z0-9_.:-], at most 96 characters, else unknown) or a ULID op id (else invalid). An agent that predates the summary but sends the converge-only top-level recovery_required is shown with that state and no records; one that sends neither shows no recovery. The webhook event maint_agent_recovery_required pages once per (op, reason) while the agent reports recovery_required, only when a subscriber exists to deliver it (a page is consumed only by a dispatch), and pages the same record again only after the agent reported clear in between; pending (every agent start passes through it) and unknown neither page nor end the episode. The legacy Support panel and the webhook settings show both. This is the main application's channel only: it is never the sole report, since the agent reports the same summary without the main application (AGT-011)."
-    authority: "Main application (maint_agent_status_api.go, maint_agent_runtime_alerts.go, static/index.html). Design: docs/adr/0063-authority-scoped-recovery-evidence.md, Phase 1."
+    invariant: "The main application surfaces the maintenance agent's own recovery summary (ADR-0063 Phase 1; the agent side is AGT-011) without inventing or upgrading it: GET /api/maintenance-agent `recovery` carries the agent's state (clear, pending, recovery_required, unknown), mode, exact count, the newest observed readiness with its time, and at most 32 records, every agent string either in a closed set (anything else shown as unknown), a bounded identifier ([a-z0-9_.:-], at most 96 characters, else unknown) or a ULID op id (else invalid). The webhook event maint_agent_recovery_required (introduced by KidCarmi/Culvert#2183: one page per episode, consumed only when a subscriber exists to deliver it) takes its episode from that summary when the agent sends one: the episode is the summary's recovery_required in every reconcile mode, and it ends only on clear (pending, which every agent start passes through, and unknown neither page nor end it); from an agent that predates the summary it is the converge-only top-level recovery_required as before. This is the main application's channel only: it is never the sole report, since the agent reports the same summary without the main application (AGT-011)."
+    authority: "Main application (maint_agent_status_api.go, maint_agent_runtime_alerts.go, static/index.html). Design: docs/adr/0063-authority-scoped-recovery-evidence.md (KidCarmi/Culvert#2185), Phase 1; built on KidCarmi/Culvert#2183 (the event and its per-episode rule) and #2116 (the interrupted-operations panel)."
     code:
       - "maint_agent_status_api.go"
       - "maint_agent_runtime_alerts.go"
@@ -804,22 +804,22 @@ contracts:
     transitions:
       permitted:
         - "showing an agent string as unknown or an op id as invalid"
-        - "re-paging a record after the agent reported clear in between"
+        - "paging again after the agent reported clear in between"
       forbidden:
         - "passing an agent string through outside its closed set or identifier shape"
         - "paging maint_agent_recovery_required while nothing subscribes, or consuming the page without a dispatch"
-        - "paging the same (op, reason) twice within one episode, or ending the episode on pending or unknown"
-        - "reporting clear for an agent that reports recovery_required (summary or legacy flag)"
+        - "paging twice within one episode, or ending an episode from the summary on pending or unknown"
+        - "letting the legacy flag override a summary the agent sends"
     tests:
       - {file: "maint_agent_recovery_test.go", name: TestAPIMaintAgentStatus_SurfacesRecovery}
       - {file: "maint_agent_recovery_test.go", name: TestRecoveryPayload_ClosedSetsAndIdentifiers}
       - {file: "maint_agent_recovery_test.go", name: TestRecoveryPayload_LegacyAgent}
-      - {file: "maint_agent_recovery_test.go", name: TestMaintAgentRecoveryRequired_OncePerRecordPerEpisode}
-      - {file: "maint_agent_recovery_test.go", name: TestMaintAgentRecoveryRequired_NotConsumedWithoutASubscriber}
-      - {file: "maint_agent_recovery_test.go", name: TestMaintAgentRecoveryRequired_LegacyAgentPagesOnce}
+      - {file: "maint_agent_recovery_test.go", name: TestMaintAgentRecoveryRequired_FromTheSummary}
+      - {file: "maint_agent_recovery_test.go", name: TestMaintAgentRecoveryRequired_SummaryWinsOverTheLegacyFlag}
+      - {file: "maint_agent_recovery_test.go", name: TestMaintAgentRecoveryRequired_SummaryNotConsumedWithoutASubscriber}
       - {file: "alerts_gui_parity_chaos_test.go", name: TestChaos113_EveryFiredAlertIsSubscribableInTheGUI}
     validation: unit
-    compatibility: "Additive: /api/maintenance-agent gains the key `recovery` when the agent reports one; a new webhook event. With an agent before ADR-0063 Phase 1 the panel shows the legacy flag only (converge) or nothing (off). Existing subscriptions and events are unchanged."
+    compatibility: "Additive: /api/maintenance-agent gains the key `recovery` when the agent reports one (OpenAPI MaintAgentRecovery; frontend types regenerated with the pinned toolchain). With an agent before ADR-0063 Phase 1 the alert behaves exactly as KidCarmi/Culvert#2183 defines it. Existing subscriptions are unchanged."
 
   - id: AGT-008
     area: agent-lifecycle

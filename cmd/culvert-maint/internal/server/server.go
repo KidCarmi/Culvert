@@ -106,6 +106,12 @@ type Status struct {
 	// RuntimeRecovery is the runtime recovery's state (ADR-0062 slice 6).
 	// Set only when runtime_recovery is on.
 	RuntimeRecovery *RuntimeRecoveryStatus `json:"runtime_recovery,omitempty"`
+
+	// Policy is the agent's recovery policy as this process runs it: for each
+	// of the four recovery policy keys, what config.toml set, the effective
+	// value and where it came from (owner decision D3, read-only). Always set
+	// by the production provider; absent from an agent that predates it.
+	Policy *PolicyStatus `json:"policy,omitempty"`
 }
 
 // RuntimeHealthStatus reports the runtime health evidence. State is one of
