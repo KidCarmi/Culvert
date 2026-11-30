@@ -6,20 +6,22 @@ import (
 )
 
 // compareBase: the base manifest is the reference. Coverage may grow freely;
-// any weakening of a base capability needs a NEW amended/retired record; the
-// unclassified baseline may not gain entries or claims; debt may only shrink.
-func compareBase(base, head *Manifest, tests *testChecker) []string {
+// any weakening of a base capability needs a NEW amended/retired record whose
+// digest the owner signed (ASTRA round 5: an unsigned record excuses nothing);
+// the unclassified baseline may not gain entries or claims; debt may only
+// shrink.
+func compareBase(base, head *Manifest, tests *testChecker, approved map[string]bool) []string {
 	var p []string
-	recorded := newRecordIDs(base, head)
+	rs := newRecords(base, head, approved)
 	hc := head.capabilityByID()
 	for i := range base.Capabilities {
 		b := &base.Capabilities[i]
 		why := weakenings(b, hc[b.ID], tests)
-		if len(why) == 0 || recorded[b.ID] {
+		if len(why) == 0 || rs.excused[b.ID] {
 			continue
 		}
 		for _, w := range why {
-			p = append(p, fmt.Sprintf("%s: %s (no new amended/retired record)", b.ID, w))
+			p = append(p, fmt.Sprintf("%s: %s (%s)", b.ID, w, rs.note(b.ID)))
 		}
 	}
 	p = append(p, baselineGrowth(base, head)...)

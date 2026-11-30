@@ -284,7 +284,8 @@ func literalElems(e ast.Expr, text func(ast.Node) string) []string {
 
 // CompareBindingVectors checks the probe vectors against the base: a capability's probe vectors may
 // grow but not lose a value, and Direct may not be switched off, unless the
-// capability has a new amended record (ASTRA round 3).
+// capability has a new amended record whose digest the owner signed
+// (ASTRA rounds 3 and 5): recorded holds only approved records.
 func CompareBindingVectors(baseSrc, headSrc []byte, recorded map[string]bool) []string {
 	parse := func(src []byte) map[string]probeVectors {
 		f, err := parser.ParseFile(token.NewFileSet(), "bindings.go", src, 0)
@@ -301,13 +302,13 @@ func CompareBindingVectors(baseSrc, headSrc []byte, recorded map[string]bool) []
 		}
 		b, h := base[id], head[id]
 		if gone := missingFrom(b.invalid, h.invalid); len(gone) > 0 {
-			p = append(p, fmt.Sprintf("%s: Invalid probe values removed: %s (no new amended record)", id, strings.Join(gone, ", ")))
+			p = append(p, fmt.Sprintf("%s: Invalid probe values removed: %s (no approved amended record)", id, strings.Join(gone, ", ")))
 		}
 		if gone := missingFrom(b.valid, h.valid); len(gone) > 0 {
-			p = append(p, fmt.Sprintf("%s: Valid probe values removed: %s (no new amended record)", id, strings.Join(gone, ", ")))
+			p = append(p, fmt.Sprintf("%s: Valid probe values removed: %s (no approved amended record)", id, strings.Join(gone, ", ")))
 		}
 		if b.direct && !h.direct {
-			p = append(p, id+": Direct switched off: the host path would no longer be proven (no new amended record)")
+			p = append(p, id+": Direct switched off: the host path would no longer be proven (no approved amended record)")
 		}
 	}
 	return p

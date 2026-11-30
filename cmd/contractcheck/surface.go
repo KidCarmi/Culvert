@@ -20,7 +20,7 @@ import (
 // surfaceFlags are the flags of `contractcheck surface`.
 type surfaceFlags struct {
 	base, manifest, frontend, bindings, approvals, today, openapi, inventory string
-	enforce                                                                  bool
+	enforce, summary                                                         bool
 }
 
 func parseSurfaceFlags(args []string) (*surfaceFlags, error) {
@@ -35,6 +35,7 @@ func parseSurfaceFlags(args []string) (*surfaceFlags, error) {
 	fs.StringVar(&f.openapi, "openapi", "api/openapi/openapi.yaml", "OpenAPI spec, relative to the repository root ('' to skip)")
 	fs.StringVar(&f.inventory, "inventory", "", "also write the discovered declarations as TSV to this file")
 	fs.BoolVar(&f.enforce, "enforce", false, "exit 1 when the contract does not hold (default: report only)")
+	fs.BoolVar(&f.summary, "summary", false, "render for a Markdown job summary: a heading and the escaped report in a fence no content can close")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
@@ -71,7 +72,12 @@ func runSurface(args []string, out io.Writer) error {
 			return fmt.Errorf("surface: write inventory: %w", err)
 		}
 	}
-	if err := rep.Write(out, f.enforce); err != nil {
+	if f.summary {
+		err = rep.WriteMarkdown(out, f.enforce, "Management Surface Contract (ADR-0066)")
+	} else {
+		err = rep.Write(out, f.enforce)
+	}
+	if err != nil {
 		return err
 	}
 	if f.enforce && !rep.Sound() {
@@ -89,6 +95,9 @@ func surfaceInput(f *surfaceFlags) (*surface.RunInput, func(), error) {
 	}
 	if f.base != "" {
 		if in.Base, err = showAtRev(f.base, f.manifest); err != nil {
+			return nil, noop, err
+		}
+		if in.Governance, err = governanceInput(f.base); err != nil {
 			return nil, noop, err
 		}
 	}
@@ -114,6 +123,20 @@ func surfaceInput(f *surfaceFlags) (*surface.RunInput, func(), error) {
 	}
 	in.Frontend = fe
 	return in, func() { _ = fe.Close() }, nil
+}
+
+// governanceInput lists the paths changed since base, with the same hardened
+// git diff the impact command uses, and reads the BASE signer list.
+func governanceInput(base string) (*surface.GovernanceInput, error) {
+	changed, err := changedFiles(base)
+	if err != nil {
+		return nil, err
+	}
+	signers, err := showAtRev(base, surface.SignersPath)
+	if err != nil {
+		return nil, err
+	}
+	return &surface.GovernanceInput{Changed: changed, BaseSigners: signers}, nil
 }
 
 func bindingsInput(f *surfaceFlags) (*surface.BindingsInput, error) {

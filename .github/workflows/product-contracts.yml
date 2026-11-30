@@ -120,7 +120,12 @@ jobs:
 
       # An approval is an OpenSSH signature over a digest, by a key in the
       # BASE contracts/approvals/allowed_signers (empty until the owner adds
-      # theirs). Only digests whose signatures verify are passed on.
+      # theirs). Only digests whose signatures verify are passed on. The signer
+      # list is itself governed (ASTRA round 5): the checker reports any change
+      # to it, to the gate's code or workflow, or to the manifest's owners,
+      # tools or products unless a BASE key signed that change's governance
+      # digest, and reports the change that installs the first key as a
+      # trust-on-first-use SIGNER BOOTSTRAP the owner must author and merge.
       - name: Verify approval signatures against the base signers (surface contract)
         id: approvals
         continue-on-error: true
@@ -162,11 +167,15 @@ jobs:
           set -euo pipefail
           toolchain=$(go -C "$GITHUB_WORKSPACE" env GOTOOLCHAIN)
           [ "$toolchain" = local ] || { echo "::error::the Go toolchain is not pinned (GOTOOLCHAIN is $toolchain)"; exit 1; }
-          args=(-base HEAD^1 -approvals "$RUNNER_TEMP/msc-approvals.txt")
+          args=(-summary -base HEAD^1 -approvals "$RUNNER_TEMP/msc-approvals.txt")
           if [ -s "$RUNNER_TEMP/msc-frontend.tsv" ]; then args+=(-frontend "$RUNNER_TEMP/msc-frontend.tsv"); fi
-          {
-            echo "### Management Surface Contract (report only, ADR-0066)"
-            echo '```'
-            "$RUNNER_TEMP/contractcheck" surface "${args[@]}" 2>&1 || echo "contractcheck surface exited $?"
-            echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          # -summary escapes every PR-controlled string onto one line and picks
+          # a fence longer than any backtick run, so PR text cannot close the
+          # fence and forge summary content (ASTRA round 5). Errors go to the
+          # job log only, never into the summary.
+          if ! "$RUNNER_TEMP/contractcheck" surface "${args[@]}" > "$RUNNER_TEMP/msc-summary.md" 2> "$RUNNER_TEMP/msc-stderr.txt"; then
+            cat "$RUNNER_TEMP/msc-stderr.txt" >&2
+            echo "contractcheck surface failed; see the job log." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/msc-summary.md"

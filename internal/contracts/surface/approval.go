@@ -138,3 +138,14 @@ func hasExemption(list []Exemption, e *Exemption) bool {
 	}
 	return false
 }
+
+// RecordDigest is the content digest an amended/retired record's approval
+// signs: the record and the head capability it excuses (nil when retired),
+// so the signature covers exactly the weakened state it accepts.
+func RecordDigest(r Record, head *Capability) string {
+	return digestOf(struct {
+		Kind       string
+		ID, Reason string
+		Capability *Capability
+	}{"record", r.ID, r.Reason, head})
+}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // DefaultGUIComponent is the product whose uiRoutes the GUI calls.
@@ -33,6 +34,10 @@ type RunInput struct {
 	// verified against the BASE allowed signers.
 	Approved []string
 	Today    string
+	// Governance carries the changed paths and the base signer list for the
+	// governance rule (governance.go); nil skips it. It only applies when the
+	// base has a manifest.
+	Governance *GovernanceInput
 	// OpenAPI is the spec; nil skips the annotation checks.
 	OpenAPI      []byte
 	Options      Options
@@ -112,6 +117,9 @@ func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 	}
 	r.bindings(in, head, base)
 	r.openAPI(in, head)
+	if base != nil && in.Governance != nil {
+		r.Problems = append(r.Problems, checkGovernance(os.DirFS(in.Repo), in.Governance, base, head, set(in.Approved))...)
+	}
 	r.Problems = uniqSorted(r.Problems)
 	sort.Strings(r.Notes)
 }
@@ -175,7 +183,7 @@ func (r *Report) bindings(in RunInput, head, base *Manifest) {
 	}
 	r.Problems = append(r.Problems, CheckBindings(head, in.Bindings.Name, in.Bindings.Head)...)
 	if base != nil && in.Bindings.Base != nil {
-		r.Problems = append(r.Problems, CompareBindingVectors(in.Bindings.Base, in.Bindings.Head, newRecordIDs(base, head))...)
+		r.Problems = append(r.Problems, CompareBindingVectors(in.Bindings.Base, in.Bindings.Head, newRecords(base, head, set(in.Approved)).excused)...)
 	}
 }
 
@@ -199,14 +207,17 @@ func (r *Report) Write(w io.Writer, enforcing bool) error {
 	// management integrity. Until the behavioural harness proves real-product
 	// effects, every report says what "sound" covers.
 	b.WriteString("scope: declaration coverage only; this is NOT behavioural proof of management integrity\n")
-	fmt.Fprintf(&b, "declarations: %d (%s)\n", len(r.Declarations), r.kindCounts())
-	fmt.Fprintf(&b, "capabilities: %d (%s)\n", r.Capabilities, countList(r.ByClass))
+	// Every interpolated value can carry pull-request text (ids, keys,
+	// reasons, paths, class names), so it is escaped onto one line (ASTRA
+	// round 5: a newline and a fence forged summary content).
+	fmt.Fprintf(&b, "declarations: %d (%s)\n", len(r.Declarations), EscapeText(r.kindCounts()))
+	fmt.Fprintf(&b, "capabilities: %d (%s)\n", r.Capabilities, EscapeText(countList(r.ByClass)))
 	fmt.Fprintf(&b, "debt entries: %d; unclassified baseline claims: %d\n", r.Debt, r.BaselineClaims)
 	for _, n := range r.Notes {
-		fmt.Fprintf(&b, "NOTE %s\n", n)
+		fmt.Fprintf(&b, "NOTE %s\n", EscapeText(n))
 	}
 	for _, p := range r.Problems {
-		fmt.Fprintf(&b, "PROBLEM %s\n", p)
+		fmt.Fprintf(&b, "PROBLEM %s\n", EscapeText(p))
 	}
 	if r.Sound() {
 		b.WriteString("result: sound (declaration coverage)\n")
@@ -215,6 +226,78 @@ func (r *Report) Write(w io.Writer, enforcing bool) error {
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// WriteMarkdown renders the report for a Markdown job summary: a heading and
+// the escaped report inside a code fence longer than any backtick run in it,
+// so no content can close the fence.
+func (r *Report) WriteMarkdown(w io.Writer, enforcing bool, title string) error {
+	var body strings.Builder
+	if err := r.Write(&body, enforcing); err != nil {
+		return err
+	}
+	fence := strings.Repeat("`", max(3, longestRun(body.String(), '`')+1))
+	_, err := io.WriteString(w, "### "+EscapeText(title)+"\n"+fence+"\n"+body.String()+fence+"\n")
+	return err
+}
+
+func longestRun(s string, c rune) int {
+	best, cur := 0, 0
+	for _, r := range s {
+		if r == c {
+			cur++
+			best = max(best, cur)
+		} else {
+			cur = 0
+		}
+	}
+	return best
+}
+
+// MaxLineRunes caps each escaped report value.
+const MaxLineRunes = 2000
+
+// EscapeText renders untrusted text on one inert line: CR, LF and tab as \r,
+// \n and \t; every other control character, U+2028/U+2029, bidirectional
+// overrides and isolates, byte-order marks and invalid UTF-8 as \uXXXX; and
+// at most MaxLineRunes runes.
+func EscapeText(s string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if n == MaxLineRunes {
+			b.WriteString("…[truncated]")
+			break
+		}
+		n++
+		switch {
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case unsafeRune(r):
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func unsafeRune(r rune) bool {
+	switch {
+	case r < 0x20, r == 0x7f, r >= 0x80 && r < 0xa0: // C0, DEL, C1
+		return true
+	case r == 0x2028, r == 0x2029, r == 0xfeff, r == utf8.RuneError:
+		return true
+	case r == 0x061c, r == 0x200e, r == 0x200f: // bidi marks
+		return true
+	case r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069: // bidi overrides and isolates
+		return true
+	}
+	return false
 }
 
 func (r *Report) kindCounts() string {

@@ -154,7 +154,7 @@ func loadBase(rev string) (*contracts.Registry, error) {
 //     ("dir/z\303\251.go"), which no longer matches its protected glob. NUL
 //     separation prints every path verbatim, spaces included.
 func changedFiles(rev string) ([]string, error) {
-	out, err := exec.CommandContext(context.Background(), "git", "diff", "--name-only", "--no-renames", "-z", rev, "--").Output() // #nosec G204 -- fixed binary; rev is the CI-resolved base
+	out, err := exec.CommandContext(context.Background(), "git", "diff", "--name-only", "--no-renames", "-z", rev, "--").Output() // #nosec G204 G702 -- fixed binary, no shell; rev is the CI-resolved base (surface refuses an option-shaped rev)
 	if err != nil {
 		return nil, fmt.Errorf("git diff %s: %w", rev, err)
 	}

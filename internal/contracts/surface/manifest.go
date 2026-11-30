@@ -119,18 +119,41 @@ func (m *Manifest) debtByCapability() map[string]map[string]bool {
 	return out
 }
 
-// newRecordIDs lists ids with an amended/retired record (with a reason) that
-// head adds relative to base.
-func newRecordIDs(base, head *Manifest) map[string]bool {
+// records is the evaluation of the amended/retired records a head ADDS
+// relative to the base (ASTRA round 5): a record excuses a weakening only when
+// the owner signed its digest, so an unsigned record is informational and
+// excuses nothing.
+type records struct {
+	excused  map[string]bool     // capability id -> a new record is approved
+	unsigned map[string][]string // capability id -> digests of its unapproved new records
+}
+
+func newRecords(base, head *Manifest, approved map[string]bool) records {
 	inBase := map[Record]bool{}
 	for _, r := range append(append([]Record{}, base.Amended...), base.Retired...) {
 		inBase[r] = true
 	}
-	out := map[string]bool{}
+	rs := records{excused: map[string]bool{}, unsigned: map[string][]string{}}
+	hc := head.capabilityByID()
 	for _, r := range append(append([]Record{}, head.Amended...), head.Retired...) {
-		if !inBase[r] && strings.TrimSpace(r.Reason) != "" {
-			out[r.ID] = true
+		if inBase[r] || strings.TrimSpace(r.Reason) == "" {
+			continue
+		}
+		d := RecordDigest(r, hc[r.ID])
+		if approved[d] {
+			rs.excused[r.ID] = true
+		} else {
+			rs.unsigned[r.ID] = append(rs.unsigned[r.ID], d)
 		}
 	}
-	return out
+	return rs
+}
+
+// note explains, for a weakening of id that is not excused, which unsigned
+// records would excuse it once approved.
+func (rs records) note(id string) string {
+	if len(rs.unsigned[id]) == 0 {
+		return "no new amended/retired record"
+	}
+	return "its new amended/retired record is not approved: an owner signature is needed over digest " + strings.Join(rs.unsigned[id], ", ")
 }

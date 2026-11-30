@@ -79,7 +79,7 @@ func Check(in CheckInput) []string {
 	c.exemptions()
 	c.unclaimed()
 	if in.Base != nil {
-		c.problems = append(c.problems, compareBase(in.Base, in.Head, c.tests)...)
+		c.problems = append(c.problems, compareBase(in.Base, in.Head, c.tests, in.Approved)...)
 	}
 	return uniqSorted(c.problems)
 }

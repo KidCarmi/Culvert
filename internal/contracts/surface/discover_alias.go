@@ -9,8 +9,13 @@ import (
 // reference to a declaration API (env reader, flag definer, route registrar,
 // config decoder) that is not a direct call is itself a declaration.
 //
-//   - A registrar, flag definer or decoder used as a value hides every later
-//     registration made through it, so any non-call use is a declaration.
+//   - A registrar, flag definer, decoder, os.ExpandEnv or whole-environment
+//     reader (os.Environ, syscall.Environ, (*exec.Cmd).Environ) used as a
+//     value hides every later use made through it, so any non-call use is a
+//     declaration: the parameter-forwarding fixed point does not model them,
+//     so no initialiser is followed (ASTRA round 5).
+//   - A route registration API also includes interface methods of the
+//     registrar shape (discover_iface.go).
 //   - An env reader used as a value is followed when the fixed point can
 //     resolve it (an argument of a static call into an analysed function, or
 //     the initialiser of a named variable). Any other value use, including an
@@ -36,7 +41,7 @@ func (d *discoverer) aliases(s *site, root ast.Node) {
 		if o == nil {
 			return true
 		}
-		if kind := d.registrarKind(o); kind != "" && !callees[whole] {
+		if kind := d.declarationAPIKind(o); kind != "" && !callees[whole] {
 			d.add(Decl{Kind: kind, Component: s.comp, Key: "alias@" + s.encl + ":" + o.Name(), Pos: d.pos(id.Pos()), Dynamic: true,
 				Detail: kind + " declaration API used as a value"})
 			return true
@@ -88,11 +93,19 @@ func (d *discoverer) valueContexts(info *types.Info, root ast.Node) (followed, c
 	return followed, callees, selIdents
 }
 
-// registrarKind reports whether o is a flag definer, route registrar or
-// config decoder, and which declaration kind it produces.
-func (d *discoverer) registrarKind(o types.Object) string {
-	if routeRegistrars[objKey(o)] {
+// declarationAPIKind reports whether o is a declaration API discovery only
+// recognises at direct calls (a flag definer, route registrar, config decoder,
+// os.ExpandEnv or a whole-environment reader) and which declaration kind a
+// non-call reference to it produces.
+func (d *discoverer) declarationAPIKind(o types.Object) string {
+	key := objKey(o)
+	switch {
+	case routeRegistrars[key] || isInterfaceRegistrar(o):
 		return KindRoute
+	case key == expandEnv:
+		return KindEnv
+	case environReaders[key]:
+		return KindEnviron
 	}
 	fn, ok := o.(*types.Func)
 	if !ok || fn.Pkg() == nil {

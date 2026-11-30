@@ -47,10 +47,16 @@ func (d *discoverer) scan(comp string, p *packages.Package) {
 				s := &site{comp: comp, pkg: p, encl: enclosingName(p.Name, dd), fobj: p.TypesInfo.Defs[dd.Name], params: paramIndex(p.TypesInfo, dd.Type)}
 				d.scanCalls(s, dd.Body)
 				d.aliases(s, dd.Body)
+				var sig *types.Signature
+				if s.fobj != nil {
+					sig, _ = s.fobj.Type().(*types.Signature)
+				}
+				d.conversions(s, dd.Body, sig)
 			case *ast.GenDecl:
 				s := &site{comp: comp, pkg: p, encl: enclosingName(p.Name, nil)}
 				d.scanCalls(s, dd)
 				d.aliases(s, dd)
+				d.conversions(s, dd, nil)
 				d.registryRows(comp, p, dd)
 			}
 		}
@@ -76,7 +82,7 @@ func (d *discoverer) call(s *site, call *ast.CallExpr) {
 		return
 	}
 	d.flagCall(s, call, obj, key)
-	d.routeCall(s, call, key)
+	d.routeCall(s, call, obj, key)
 	d.decoderCall(s, call, obj)
 }
 
@@ -99,8 +105,8 @@ func (d *discoverer) flagCall(s *site, call *ast.CallExpr, obj types.Object, key
 	d.add(Decl{Kind: KindFlag, Component: s.comp, Key: set + ":dynamic@" + s.encl, Pos: d.pos(call.Pos()), Dynamic: true})
 }
 
-func (d *discoverer) routeCall(s *site, call *ast.CallExpr, key string) {
-	if !routeRegistrars[key] || len(call.Args) == 0 {
+func (d *discoverer) routeCall(s *site, call *ast.CallExpr, obj types.Object, key string) {
+	if (!routeRegistrars[key] && !isInterfaceRegistrar(obj)) || len(call.Args) == 0 {
 		return
 	}
 	if pattern, ok := constString(s.info(), call.Args[0]); ok {
