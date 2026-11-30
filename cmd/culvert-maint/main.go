@@ -17,6 +17,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -42,6 +43,9 @@ func main() {
 	var (
 		configPath = flag.String("config", "/etc/culvert-maint/config.toml", "Path to config.toml")
 		printVer   = flag.Bool("version", false, "Print version and exit")
+		recStatus  = flag.Bool("recovery-status", false,
+			"Print whether an operator must act on an interrupted or failed operation, from state_dir alone "+
+				"(no agent, Docker or main application needed), and exit 0 clear, 2 recovery required or pending, 1 unknown")
 	)
 	flag.Parse()
 	// CHAOS-122: the flag package stops at the first non-flag token and silently
@@ -63,6 +67,9 @@ func main() {
 	if *printVer {
 		fmt.Println(server.Version)
 		return
+	}
+	if *recStatus {
+		os.Exit(recoveryStatusCLI(*configPath, os.Stdout))
 	}
 
 	if err := run(*configPath); err != nil {
@@ -170,12 +177,12 @@ func run(configPath string) error {
 	}
 	defer func() { _ = srv.Close() }()
 
-	armStartupReconcile(cfg, stp, srv, diedIn)
+	rt := armStartupReconcile(cfg, stp, srv, diedIn)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	startOpLogRetention(ctx, cfg.StateDir, cfg.LogRetentionDays, mgr.IsRunning)
+	startBackgroundLoops(ctx, cfg, mgr, stp, rt)
 
 	log.Printf("culvert-maint: listening on %s (privilege_mode=%s)", cfg.SocketPath, cfg.PrivilegeMode)
 	if err := srv.Serve(ctx); err != nil {
@@ -418,14 +425,107 @@ func startupRecord(jnl *journal.Journal, al *audit.Logger, rec *journal.Record, 
 //
 // diedIn is what this start concluded about command attribution; only the
 // reconcile acts on it (status shows its own copy).
-func armStartupReconcile(cfg *config.Config, stp *status.Provider, srv *server.Server, diedIn map[string]string) {
+func armStartupReconcile(cfg *config.Config, stp *status.Provider, srv *server.Server, diedIn map[string]string) *server.ReconcileTracker {
 	if cfg.ReconcileOnStartup != config.ReconcileConverge {
-		return
+		return nil
 	}
 	srv.SetCommandAttribution(diedIn)
 	rt := server.NewReconcileTracker()
 	stp.WithReconcile(rt)
 	srv.PrepareStartupReconcile(rt)
+	return rt
+}
+
+// startBackgroundLoops starts the agent's housekeeping loops: the op-log
+// retention sweep and the recovery-status publisher. Both end with ctx.
+func startBackgroundLoops(ctx context.Context, cfg *config.Config, mgr *ops.Manager, stp *status.Provider, rt *server.ReconcileTracker) {
+	startOpLogRetention(ctx, cfg.StateDir, cfg.LogRetentionDays, mgr.IsRunning)
+	startRecoveryPublisher(ctx, stp, cfg.StateDir, rt)
+}
+
+// startRecoveryPublisher publishes the recovery summary (ADR-0063 Phase 1,
+// AGT-011) to state_dir/recovery_status.json and the log at once, whenever a
+// reconcile pass finishes (rt, converge only) and every
+// status.RecoveryPublishInterval, until ctx ends. It reads the journal and the
+// tracker only and writes only that file.
+func startRecoveryPublisher(ctx context.Context, stp *status.Provider, stateDir string, rt *server.ReconcileTracker) {
+	pub := status.NewRecoveryPublisher(stp, stateDir)
+	if rt != nil {
+		rt.SetOnFinish(pub.Kick)
+	}
+	go pub.Run(ctx)
+}
+
+// recoveryStatusCLI is `culvert-maint --recovery-status`: what an operator
+// must act on, read from state_dir alone. It needs neither the agent, nor
+// Docker, nor the main application, and writes nothing: the summary the agent
+// last published plus a read-only count of the journal's records, so a record
+// written after the last publish (or with no agent running since) is still
+// noticed. Exit 0 clear, 2 recovery required or pending, 1 unknown.
+func recoveryStatusCLI(configPath string, out io.Writer) int {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(out, "recovery status: unknown (config: %v)\n", err)
+		return 1
+	}
+	n := status.JournalRecordCount(cfg.StateDir)
+	f, ferr := status.ReadRecoveryFile(filepath.Join(cfg.StateDir, status.RecoveryStatusFile))
+	return printRecoveryStatus(out, f, ferr, n)
+}
+
+// printRecoveryStatus renders the CLI answer and its exit code.
+func printRecoveryStatus(out io.Writer, f *status.RecoveryFile, ferr error, records int) int {
+	switch {
+	case records < 0:
+		_, _ = fmt.Fprintln(out, "recovery status: unknown (the journal directory could not be read)")
+		return 1
+	case ferr != nil && records == 0:
+		_, _ = fmt.Fprintf(out, "recovery status: clear (no journal record; no published summary: %v)\n", ferr)
+		return 0
+	case ferr != nil:
+		_, _ = fmt.Fprintf(out, "recovery status: recovery_required? %d journal record(s) and no readable summary (%v); "+
+			"start the agent or see GET /v1/status\n", records, ferr)
+		return 2
+	}
+	_, _ = fmt.Fprintf(out, "recovery status: %s (mode %s, %d record(s), published %s by agent %s",
+		f.State, f.Mode, f.Count, f.WrittenAt.Format(time.RFC3339), f.AgentVersion)
+	if f.ObservedReadiness != "" {
+		_, _ = fmt.Fprintf(out, ", running proxy observed %s", f.ObservedReadiness)
+	}
+	_, _ = fmt.Fprintln(out, ")")
+	for i := range f.Records {
+		e := &f.Records[i]
+		_, _ = fmt.Fprintf(out, "  op %s kind %s outcome %s decision %s reason %s%s\n", e.OpID, e.Kind, dash(e.Outcome),
+			dash(e.Decision), dash(e.Reason), terminalSuffix(e.TerminalOutcome))
+	}
+	if f.Truncated {
+		_, _ = fmt.Fprintf(out, "  ... %d more\n", f.Count-len(f.Records))
+	}
+	switch {
+	case records > 0 && f.State == server.RecoveryClear:
+		// Written after the last publish, or no agent has run since.
+		_, _ = fmt.Fprintf(out, "  the journal now holds %d record(s) the summary does not list: the agent has not published since\n", records)
+		return 2
+	case f.State == server.RecoveryClear:
+		return 0
+	case f.State == server.RecoveryUnknown:
+		return 1
+	}
+	return 2
+}
+
+func dash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+func terminalSuffix(t string) string {
+	if t == "" {
+		return ""
+	}
+	return " (ended " + t + ")"
 }
 
 // maxInterruptedSeen caps the per-record start counter. Reaching it means the

@@ -30,6 +30,8 @@ protected:
   - .github/workflows/product-contracts.yml
 
 amended:
+  - id: AGT-900
+    reason: "ADR-0063 Phase 1 (accepted 2026-11-30): reporting only, no decision, plan or Docker change. (1) An upgrade record at phase restarted whose recorded, digest-verified target_image_id names another image than the one the container and the fixed tag both run (a rewritten record, or an image-store migration that changed what an image id means) is reported as recovery_required/recorded_target_id_contradicts_docker instead of target_live_ungated. The action is identical (nothing changes, the record is kept) and it was never resumable (resumeIdentity already refused it); only the reason names the contradiction. (2) After every record of a reconcile pass was decided, when at least one image-change record was kept with a proxy container running, the agent takes one read-only readiness probe of the running proxy and reports it as observed_readiness (ready, ready_degraded, not_ready) on the kept records and in the reconcile status. It runs last, within what is left of the reconcile deadline (at most 30s), is never an input to a decision, never a gate, never written to a journal record and never a reason to retire one. New permitted and forbidden transitions say so; TestObserveKept_ReportsReadinessAndChangesNothing and TestRecordedTargetIDContradiction_ReportedNeverResumed are registered. Every existing registered test is unchanged; TestReconcileDecisionV2_ExhaustiveProperties gains the new reason in its explicit verdict inventory (0 property violations on 11,769,408 inputs). The real-Docker row rs_refused_target_id_mismatch reports the new reason. Not owner-approved wording."
   - id: POL-001
     reason: "Integrated 2026-11-29 on current main (store-level part of #2037; the door-level refusal of NEW ties is deferred because POL-006 requires it in the shared uniqueness check). Owner decision C (policy semantics): rules with EQUAL priority now evaluate in stored order (policy file, config-version snapshot, backup or CP snapshot order). Publication used sort.Slice, which is the identity on every sorted input and stable for n <= 12, so steady-state rulebases keep exactly the order they had; only an unsorted input with ties at n >= 13 (gap add, priority edit or move on a tied rulebase, or the first load of a hand-edited unsorted file) used to get an unchosen pdqsort permutation. Proven by a differential test against the old comparator. Existing rules are never renumbered; culvert_policy_priority_ties and the policy_priority_ties diagnostics row report ties. There is no upgrade-time order warning: pre-customer, there is no installed base to migrate (owner, 2026-11-23)."
   - id: AGT-900
@@ -888,6 +890,40 @@ contracts:
     validation: unit
     compatibility: "New, default off: nothing changes unless runtime_recovery is set. Adds <state_dir>/health/recover_attempts.json (schema 1). An agent older than this key refuses to start with it present; one before PR 2 reports a runtime.recover record as an interrupted operation of unknown kind."
 
+  - id: AGT-011
+    area: agent-lifecycle
+    status: enforced
+    owner_approved: false
+    invariant: "Whether an operator must act on an interrupted or failed operation is reported by the maintenance agent itself, in every reconcile mode, without depending on the main application (which runs in the proxy container whose image may be the ungated or failed one) or on Docker: GET /v1/status `recovery`, state_dir/recovery_status.json (rewritten atomically at start, after every reconcile pass and every 5 minutes) and, while recovery is required or the journal is unreadable, a WARNING in the agent log at every publish. All three are one summary derived from the journal and the reconcile tracker alone: state clear, pending (records the reconcile has not decided), recovery_required (any record under reconcile_on_startup = \"off\", or the converge reconcile's recovery_required) or unknown (journal unreadable); ids and closed-set strings only, at most 32 records with an exact count. `culvert-maint --recovery-status` reads state_dir alone (that file and a read-only listing of the journal directory, never opening the journal) and exits 0 clear, 2 recovery required or pending or journal records the summary does not list, 1 unknown. Producing the summary makes no Docker call, writes nothing but that file, and decides nothing; a write that fails is logged and retried and never stops the agent."
+    authority: "Maintenance agent (cmd/culvert-maint, separate module). Design: docs/adr/0063-authority-scoped-recovery-evidence.md, Phase 1 and owner requirement 1 (2026-11-30: recovery visibility must not depend exclusively on the availability of the main application)."
+    code:
+      - "cmd/culvert-maint/internal/server/recovery_summary.go"
+      - "cmd/culvert-maint/internal/status/recovery.go"
+    configs: []
+    transitions:
+      permitted:
+        - "writing state_dir/recovery_status.json (schema 1) atomically: temp file, fsync, rename, directory fsync"
+        - "logging one summary WARNING and one per reported record at every publish while recovery is required"
+      forbidden:
+        - "a Docker call, a journal write, an audit entry or any decision made to produce the summary"
+        - "reporting clear while the journal holds a record the summary has not decided (pending) or under off mode"
+        - "the --recovery-status reader opening, creating or writing the journal, or reporting clear while journal records exist that the summary does not list"
+        - "a failed write of the file stopping the agent or suppressing the log warning"
+        - "a reference, digest or container id in the summary"
+    tests:
+      - {file: "cmd/culvert-maint/internal/server/recovery_visibility_test.go", name: TestBuildRecoverySummary}
+      - {file: "cmd/culvert-maint/internal/status/recovery_test.go", name: TestRecoverySnapshot_ModesAndStates}
+      - {file: "cmd/culvert-maint/internal/status/recovery_test.go", name: TestRecoverySnapshot_ReadsNoDocker}
+      - {file: "cmd/culvert-maint/internal/status/recovery_test.go", name: TestRecoveryPublisher_FailedPersistenceIsLoggedOnceAndRecovers}
+      - {file: "cmd/culvert-maint/internal/status/recovery_test.go", name: TestWriteRecoveryFile_AtomicAndPrivate}
+      - {file: "cmd/culvert-maint/internal/status/recovery_test.go", name: TestReadRecoveryFile_RefusesWhatItCannotTrust}
+      - {file: "cmd/culvert-maint/internal/status/recovery_test.go", name: TestRecoveryPublisher_WarnsWhileRequiredAndSaysClearOnce}
+      - {file: "cmd/culvert-maint/internal/status/recovery_test.go", name: TestJournalRecordCount_SkipsFencesAndTemps}
+      - {file: "cmd/culvert-maint/recovery_status_cli_test.go", name: TestPrintRecoveryStatus_ExitCodes}
+      - {file: "cmd/culvert-maint/recovery_status_cli_test.go", name: TestRecoveryStatusCLI_ReadsStateDirAlone}
+    validation: unit
+    compatibility: "Additive. GET /v1/status gains the key `recovery` (both modes); the reconcile status and records gain observed_readiness. state_dir gains recovery_status.json (0640, schema 1; a reader refuses another schema, an unknown state or a file over 64 KiB). An older agent ignores the file and does not update it, so after a downgrade it goes stale: --recovery-status then still counts the journal's records and never reports clear while records exist. The systemd unit is unchanged."
+
   - id: CFG-001
     area: config-compatibility
     status: enforced
@@ -1442,6 +1478,7 @@ contracts:
         - "deferring, with no action and no attempt counted, while Docker cannot be read; then deciding the deferred record again in the same process once Docker answers (a read-only `compose ps` after 30s, doubling to 5m), as its own reconcile.startup operation under the maintenance lock, through the same decision and plan"
         - "with resume_interrupted_gate on (the default under converge; an explicit true is accepted only with converge, an explicit false is the override), for an upgrade, or a standalone image rollback past admission (ADR-0062 gap 6), at restarted or restarting whose container, fixed tag and validated target reference are freshly read on one image id other than the prior's whose RepoDigests list the pinned digest (at restarted the id the restart recorded, at restarting none recorded yet), no armed rollback, no death inside the operation's `compose up` found by this start unless the proxy container runs and `compose ps -a` lists no never-started proxy container (Compose finished that recreate), and no agent start but this one since the gate began (an open gate:target checkpoint on that id with epoch = interrupted_seen - 1 below two gate runs begun, or no checkpoint at interrupted_seen 1): writing the gate checkpoint ahead fail-closed, a fresh health gate, then verifying container and tag by image id and the running digest, and adopting the target without any Docker change (one `:resumed` audit entry); when that gate or verify fails, writing the result and rollback_armed fail-closed and, in the same start, finishing the rollback exactly as for an armed record whose own retag never ran"
         - "retiring a record after verified convergence and an audit entry"
+        - "after every record of a reconcile pass was decided and at least one image-change record was kept with a proxy container running, one read-only readiness probe of the running proxy, reported as observed_readiness (ADR-0063 Phase 1)"
         - "for a runtime.recover record (the agent's runtime recovery writes it armed at phase restarted, prior = the image an upgrade it installed replaced, target = that installed image), exactly the steps permitted for an armed inline rollback, when the prior image's data-epoch labels admit the data directory's current epoch (AGT-008), read at this start"
         - "when no proxy container runs, the record is an upgrade, or a standalone image rollback past admission (ADR-0062 gap 6), at restarting or restarted (armed or not), this agent start found that the previous process died inside a `compose up` of that record's own operation (taken once per process), and `compose ps -a` lists a proxy service container (not a `compose run` one-off) in state created, what that death leaves (read again before every Docker change up to the reconcile's own first `up`), retagging to the validated prior reference whose local image is the recorded prior, `compose up` (once more if a fresh read shows nothing running), each after a fresh Docker read that still decides it, then a fresh health gate and verification by image id"
       forbidden:
@@ -1463,6 +1500,8 @@ contracts:
         - "tagging or starting the prior image of a runtime.recover record when its compatibility with the current data is incompatible, or unknown (no or malformed epoch labels, labels that cannot be read, or a data epoch that cannot be read)"
         - "acting on a runtime.recover record that is not armed or not at phase restarted"
         - "acting on a standalone image rollback record still at phase admitted (written without a barrier) other than finding Docker unmoved"
+        - "deciding, retiring, gating, writing a journal record or changing Docker on the post-decision readiness observation"
+        - "resuming or adopting a record at phase restarted whose recorded target image id contradicts the image container and tag run"
     tests:
       - {file: "cmd/culvert-maint/internal/server/startup_reconcile_retry_test.go", name: TestReconcileRetry_DecidesOnceDockerAnswers}
       - {file: "cmd/culvert-maint/internal/server/startup_reconcile_retry_test.go", name: TestReconcileRetry_YieldsToAnOperationHoldingTheLock}
@@ -1529,6 +1568,8 @@ contracts:
       - {file: "cmd/culvert-maint/internal/runner/proxy_leftover_test.go", name: TestProxyCreatedLeftover_OnlyACreatedProxyIsEvidence}
       - {file: "cmd/culvert-maint/internal/runner/proxy_leftover_test.go", name: TestComposeStatusAll_IsReadOnly}
       - {file: "cmd/culvert-maint/internal/server/startup_reconcile_test.go", name: TestStartupReconcile_WriteAheadFailureMeansNoAction}
+      - {file: "cmd/culvert-maint/internal/server/recovery_visibility_test.go", name: TestObserveKept_ReportsReadinessAndChangesNothing}
+      - {file: "cmd/culvert-maint/internal/server/recovery_visibility_test.go", name: TestRecordedTargetIDContradiction_ReportedNeverResumed}
       - {file: "cmd/culvert-maint/internal/server/startup_reconcile_test.go", name: TestStartupReconcile_DockerChangedBeforeActionIsNotActedOn}
       - {file: "cmd/culvert-maint/startup_reconcile_finish_armed_test.go", name: TestConvergeRecovery_ArmedRollbackTagNeverMoved}
       - {file: "cmd/culvert-maint/startup_reconcile_finish_armed_test.go", name: TestConvergeRecovery_KillDuringArmedFinish}

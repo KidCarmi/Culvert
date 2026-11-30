@@ -148,6 +148,7 @@ func (s *Server) retryDeferredReconcile(ids []string) []string {
 		log.Printf("culvert-maint: reconcile retry op %s: record %s decision=%s/%s outcome=%s actions=%v",
 			op.ID, r.OpID, r.Decision, r.Reason, r.Outcome, r.Actions)
 	}
+	s.observeKept(ctx, results)
 	s.finishStartupReconcile(op.ID, results, false)
 	return append(deferredForDocker(results), unreadable...)
 }

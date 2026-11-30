@@ -106,6 +106,11 @@ type Status struct {
 	// RuntimeRecovery is the runtime recovery's state (ADR-0062 slice 6).
 	// Set only when runtime_recovery is on.
 	RuntimeRecovery *RuntimeRecoveryStatus `json:"runtime_recovery,omitempty"`
+
+	// Recovery is what an operator must act on, in every mode (ADR-0063
+	// Phase 1, AGT-011): the same summary the agent writes to
+	// state_dir/recovery_status.json and warns about in its log.
+	Recovery *RecoverySummary `json:"recovery,omitempty"`
 }
 
 // RuntimeHealthStatus reports the runtime health evidence. State is one of

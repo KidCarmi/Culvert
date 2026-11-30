@@ -279,6 +279,34 @@ start would, as its own `reconcile.startup` operation. An operation you
 submit first keeps the maintenance lock; the retry waits for it. An entry
 your operation cleared in the meantime is not touched.
 
+### Is an operator needed? (`--recovery-status`)
+
+The agent reports by itself whether an interrupted or failed operation needs
+you, without the main application or Docker. This matters: the main
+application runs in the proxy container whose image may be the one that was
+not health-checked.
+
+- `sudo -u culvert-maint culvert-maint --config /etc/culvert-maint/config.toml --recovery-status`
+  prints the state and every record that needs you, and exits `0` clear, `2`
+  recovery required or pending, `1` unknown. It reads only `state_dir`, so it
+  works with the agent stopped; it never reports clear while the journal still
+  holds a record its last summary does not list. Suitable for a monitoring
+  check.
+- `state_dir/recovery_status.json` is the same summary, rewritten at every
+  start, after every reconcile and every 5 minutes.
+- While recovery is required the agent logs a `WARNING recovery_status=recovery_required`
+  line (and one per record) every 5 minutes, so journald/syslog forwarding
+  carries it off the appliance.
+- `GET /v1/status` `recovery` is the same summary; with a kept record and the
+  proxy running, `observed_readiness` (`ready`, `ready_degraded`, `not_ready`)
+  says whether the image that keeps serving answers ready. That observation is
+  information only: nothing is decided on it.
+
+A record whose recorded target image id contradicts the image that runs is
+reported as `recorded_target_id_contradicts_docker` (for example after the
+Docker image store was migrated between the crash and the restart). Nothing is
+done to it; inspect `pinned_tag` and `running_image` before acting.
+
 ### Resuming an interrupted health check (`resume_interrupted_gate`)
 
 On by default with `reconcile_on_startup = "converge"` (set or by default).

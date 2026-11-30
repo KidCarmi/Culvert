@@ -1,0 +1,291 @@
+package status
+
+// Agent-side recovery visibility (ADR-0063 Phase 1, owner requirement 1,
+// contract AGT-011): what an operator must act on is reported without the
+// main application, which runs in the very proxy container whose image may be
+// the ungated or failed one. Three channels, one value
+// (server.BuildRecoverySummary):
+//
+//   - GET /v1/status `recovery` (Snapshot);
+//   - state_dir/recovery_status.json, rewritten atomically by every publish, so
+//     it can be read with the agent, Docker and the main application all down
+//     (`culvert-maint --recovery-status`);
+//   - a journald WARNING per kept record at every publish while recovery is
+//     required, so syslog forwarding carries it off the appliance.
+//
+// Every channel reads the journal and the reconcile tracker only: no Docker
+// call, nothing written to the journal, nothing decided.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"culvert-maint/internal/config"
+	"culvert-maint/internal/server"
+)
+
+// RecoveryStatusFile is the durable summary's name under state_dir.
+const RecoveryStatusFile = "recovery_status.json"
+
+// recoveryFileSchema is the file's schema version.
+const recoveryFileSchema = 1
+
+// maxRecoveryFileBytes bounds what a reader accepts.
+const maxRecoveryFileBytes = 64 << 10
+
+// RecoveryFile is the durable summary.
+type RecoveryFile struct {
+	Schema       int       `json:"schema"`
+	WrittenAt    time.Time `json:"written_at"`
+	AgentVersion string    `json:"agent_version"`
+	server.RecoverySummary
+}
+
+// addRecovery fills Status.Recovery. Called last by Snapshot, after
+// addInterrupted and addReconcile, so it summarizes exactly what the rest of
+// the status says.
+func (p *Provider) addRecovery(st *server.Status) {
+	if p.journal == nil {
+		return
+	}
+	sum := server.BuildRecoverySummary(p.cfg.ReconcileOnStartup == config.ReconcileConverge,
+		st.InterruptedOperations, st.InterruptedOperationsError != "", p.reconcile, st.RecoveryRequired)
+	st.Recovery = &sum
+}
+
+// RecoverySnapshot is the summary from the journal and the tracker alone (no
+// Docker read): addInterrupted reports the running image as unknown without
+// one, which the summary does not use.
+func (p *Provider) RecoverySnapshot() server.RecoverySummary {
+	var st server.Status
+	p.addInterrupted(&st)
+	p.addReconcile(&st)
+	p.addRecovery(&st)
+	if st.Recovery == nil {
+		return server.RecoverySummary{State: server.RecoveryUnknown, Records: []server.RecoveryEntry{}}
+	}
+	return *st.Recovery
+}
+
+// RecoveryPublisher writes the durable summary and the journald warning.
+type RecoveryPublisher struct {
+	p     *Provider
+	path  string
+	every time.Duration
+	now   func() time.Time
+	logf  func(string, ...interface{})
+	kick  chan struct{}
+
+	mu        sync.Mutex
+	lastErr   string // the last write error logged, to log a persisting one once
+	lastState string
+}
+
+// RecoveryPublishInterval is how often the summary is republished (and the
+// warning repeated) without a change.
+const RecoveryPublishInterval = 5 * time.Minute
+
+// NewRecoveryPublisher publishes p's summary to state_dir/recovery_status.json.
+func NewRecoveryPublisher(p *Provider, stateDir string) *RecoveryPublisher {
+	return &RecoveryPublisher{p: p, path: filepath.Join(stateDir, RecoveryStatusFile), every: RecoveryPublishInterval,
+		now: time.Now, logf: log.Printf, kick: make(chan struct{}, 1)}
+}
+
+// Kick asks for a publish now (a reconcile pass finished). Never blocks.
+func (r *RecoveryPublisher) Kick() {
+	select {
+	case r.kick <- struct{}{}:
+	default:
+	}
+}
+
+// Run publishes at once, on every Kick and every interval, until ctx ends.
+func (r *RecoveryPublisher) Run(ctx context.Context) {
+	r.Publish()
+	t := time.NewTicker(r.every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-r.kick:
+		}
+		r.Publish()
+	}
+}
+
+// Publish writes the file and, while recovery is required, warns. A write that
+// fails is logged (once per distinct error) and retried at the next publish;
+// it never stops the agent and never changes what the agent decides.
+func (r *RecoveryPublisher) Publish() server.RecoverySummary {
+	sum := r.p.RecoverySnapshot()
+	f := RecoveryFile{Schema: recoveryFileSchema, WrittenAt: r.now().UTC(), AgentVersion: server.Version, RecoverySummary: sum}
+	err := WriteRecoveryFile(r.path, &f)
+	r.mu.Lock()
+	switch key := stableErrKey(err); {
+	case err != nil && key != r.lastErr:
+		r.logf("culvert-maint: WARN: the recovery status file could not be written (it is retried; GET /v1/status and this log still report it): %q", err.Error())
+		r.lastErr = key
+	case err == nil && r.lastErr != "":
+		r.logf("culvert-maint: the recovery status file is written again")
+		r.lastErr = ""
+	}
+	changed := sum.State != r.lastState
+	r.lastState = sum.State
+	r.mu.Unlock()
+	switch sum.State {
+	case server.RecoveryRequiredState, server.RecoveryUnknown:
+		r.warn(&sum)
+	case server.RecoveryClear:
+		if changed {
+			r.logf("culvert-maint: recovery status: clear (no journal record needs an operator)")
+		}
+	}
+	return sum
+}
+
+func (r *RecoveryPublisher) warn(sum *server.RecoverySummary) {
+	if sum.State == server.RecoveryUnknown {
+		r.logf("culvert-maint: WARNING recovery_status=unknown: the crash-recovery journal could not be read; see GET /v1/status")
+		return
+	}
+	r.logf("culvert-maint: WARNING recovery_status=recovery_required records=%d mode=%s observed_readiness=%q: an operator must act; see GET /v1/status interrupted_operations or `culvert-maint --recovery-status`",
+		sum.Count, sum.Mode, sum.ObservedReadiness)
+	for i := range sum.Records {
+		e := &sum.Records[i]
+		r.logf("culvert-maint: WARNING recovery_required op=%q kind=%q outcome=%q reason=%q terminal=%q",
+			e.OpID, e.Kind, e.Outcome, e.Reason, e.TerminalOutcome)
+	}
+}
+
+// WriteRecoveryFile writes f atomically and durably: temp file, fsync,
+// rename, directory fsync. A reader sees the old file or the new one.
+func WriteRecoveryFile(path string, f *RecoveryFile) error {
+	data, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return fmt.Errorf("recovery status: marshal: %w", err)
+	}
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".recovery-*.tmp")
+	if err != nil {
+		return fmt.Errorf("recovery status: create temp: %w", err)
+	}
+	name := tmp.Name()
+	defer func() { _ = os.Remove(name) }()
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("recovery status: write: %w", err)
+	}
+	if err := tmp.Chmod(0o640); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("recovery status: chmod: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("recovery status: fsync: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("recovery status: close: %w", err)
+	}
+	if err := os.Rename(name, path); err != nil {
+		return fmt.Errorf("recovery status: rename: %w", err)
+	}
+	d, err := os.Open(dir) // #nosec G304 -- the agent-owned state directory
+	if err != nil {
+		return fmt.Errorf("recovery status: open dir: %w", err)
+	}
+	defer func() { _ = d.Close() }()
+	if err := d.Sync(); err != nil {
+		return fmt.Errorf("recovery status: fsync dir: %w", err)
+	}
+	return nil
+}
+
+// ErrRecoveryFileMissing is returned when no summary was ever written (or it
+// was removed).
+var ErrRecoveryFileMissing = errors.New("recovery status file not found")
+
+// ReadRecoveryFile reads and validates the durable summary.
+func ReadRecoveryFile(path string) (*RecoveryFile, error) {
+	fh, err := os.Open(path) // #nosec G304 -- state_dir from the agent's own config
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrRecoveryFileMissing
+	}
+	if err != nil {
+		return nil, fmt.Errorf("recovery status: open: %w", err)
+	}
+	defer func() { _ = fh.Close() }()
+	var buf bytes.Buffer
+	if _, err := buf.ReadFrom(io.LimitReader(fh, maxRecoveryFileBytes+1)); err != nil {
+		return nil, fmt.Errorf("recovery status: read: %w", err)
+	}
+	if buf.Len() > maxRecoveryFileBytes {
+		return nil, errors.New("recovery status: file too large")
+	}
+	var f RecoveryFile
+	dec := json.NewDecoder(&buf)
+	if err := dec.Decode(&f); err != nil {
+		return nil, fmt.Errorf("recovery status: parse: %w", err)
+	}
+	if f.Schema != recoveryFileSchema {
+		return nil, fmt.Errorf("recovery status: schema %d, this build reads %d", f.Schema, recoveryFileSchema)
+	}
+	switch f.State {
+	case server.RecoveryClear, server.RecoveryRequiredState, server.RecoveryPending, server.RecoveryUnknown:
+	default:
+		return nil, errors.New("recovery status: unknown state")
+	}
+	return &f, nil
+}
+
+// JournalRecordCount counts the operation records in state_dir/reconcile
+// without opening the journal (which creates directories): a read-only
+// directory listing that skips the schema fences and temp files. -1 when the
+// directory cannot be read.
+func JournalRecordCount(stateDir string) int {
+	ents, err := os.ReadDir(filepath.Join(stateDir, "reconcile"))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	if err != nil {
+		return -1
+	}
+	n := 0
+	for _, e := range ents {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") ||
+			strings.HasPrefix(name, "0000000000000000000000000") {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+// stableErrKey names a write failure without its paths (the temp file's name
+// is random), so a failure that persists is logged once.
+func stableErrKey(err error) string {
+	if err == nil {
+		return ""
+	}
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return pe.Op + ": " + pe.Err.Error()
+	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return le.Op + ": " + le.Err.Error()
+	}
+	return err.Error()
+}

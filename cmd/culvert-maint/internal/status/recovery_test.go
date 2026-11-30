@@ -1,0 +1,243 @@
+package status
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"culvert-maint/internal/config"
+	"culvert-maint/internal/journal"
+	"culvert-maint/internal/ops"
+	"culvert-maint/internal/server"
+)
+
+const recTestOp = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+
+type logSink struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *logSink) logf(format string, a ...interface{}) {
+	l.mu.Lock()
+	l.lines = append(l.lines, fmt.Sprintf(format, a...))
+	l.mu.Unlock()
+}
+
+func (l *logSink) count(sub string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, s := range l.lines {
+		if strings.Contains(s, sub) {
+			n++
+		}
+	}
+	return n
+}
+
+func seedInterrupted(t *testing.T, jnl *journal.Journal) {
+	t.Helper()
+	now := time.Now().UTC()
+	if err := jnl.Write(journal.Record{OpID: recTestOp, Kind: ops.KindUpgradeApply, Phase: journal.PhaseRestarted,
+		StartedAt: now, UpdatedAt: now, InterruptedAt: &now, InterruptedSeen: 1}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newTestPublisher(p *Provider, dir string, sink *logSink) *RecoveryPublisher {
+	pub := NewRecoveryPublisher(p, dir)
+	pub.logf = sink.logf
+	pub.now = func() time.Time { return time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC) }
+	return pub
+}
+
+// The summary is derived from the journal and the tracker only: under "off"
+// every interrupted record is the operator's; under converge the tracker
+// decides, and a record it has not decided yet is pending.
+func TestRecoverySnapshot_ModesAndStates(t *testing.T) {
+	p, jnl := providerWithJournal(t)
+	p.cfg.ReconcileOnStartup = config.ReconcileOff
+	if s := p.RecoverySnapshot(); s.State != server.RecoveryClear || s.Count != 0 || s.Mode != "off" {
+		t.Fatalf("empty journal: %+v", s)
+	}
+	seedInterrupted(t, jnl)
+	if s := p.RecoverySnapshot(); s.State != server.RecoveryRequiredState || s.Count != 1 || s.Records[0].Outcome != server.OutcomeReported {
+		t.Fatalf("off with a record: %+v", s)
+	}
+	p.cfg.ReconcileOnStartup = config.ReconcileConverge
+	p.WithReconcile(server.NewReconcileTracker())
+	if s := p.RecoverySnapshot(); s.State != server.RecoveryPending || s.Mode != "converge" {
+		t.Fatalf("converge, not decided yet: %+v", s)
+	}
+}
+
+// Owner requirement 1 / AGT-011: the summary needs no Docker. The provider's
+// docker binary always fails here; the snapshot must not call it at all.
+func TestRecoverySnapshot_ReadsNoDocker(t *testing.T) {
+	p := newProvider(t, failingBin(t), config.PrivilegeDockerGroupLab)
+	jnl, err := journal.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.WithJournal(jnl)
+	seedInterrupted(t, jnl)
+	if s := p.RecoverySnapshot(); s.State != server.RecoveryRequiredState || s.Count != 1 {
+		t.Fatalf("snapshot with Docker unusable: %+v", s)
+	}
+}
+
+// Owner requirement 4, failed persistence: a state_dir that cannot take the
+// file never stops publishing (status and log still report), the error is
+// logged once while it persists, and the file is written again once it can be.
+func TestRecoveryPublisher_FailedPersistenceIsLoggedOnceAndRecovers(t *testing.T) {
+	p, jnl := providerWithJournal(t)
+	p.cfg.ReconcileOnStartup = config.ReconcileOff
+	seedInterrupted(t, jnl)
+	dir := filepath.Join(t.TempDir(), "not-yet") // cannot be written into until it exists
+	sink := &logSink{}
+	pub := newTestPublisher(p, dir, sink)
+	for range 3 {
+		if s := pub.Publish(); s.State != server.RecoveryRequiredState {
+			t.Fatalf("state = %s, want recovery_required even when the file cannot be written", s.State)
+		}
+	}
+	if n := sink.count("could not be written"); n != 1 {
+		t.Errorf("write error logged %d times, want once while it persists", n)
+	}
+	if n := sink.count("WARNING recovery_required op="); n != 3 {
+		t.Errorf("record warning logged %d times, want at every publish (3)", n)
+	}
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	pub.Publish()
+	if sink.count("written again") != 1 {
+		t.Error("recovery of the file not logged")
+	}
+	f, err := ReadRecoveryFile(filepath.Join(dir, RecoveryStatusFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.State != server.RecoveryRequiredState || f.Count != 1 || f.Records[0].OpID != recTestOp || f.Schema != 1 {
+		t.Errorf("file = %+v", f)
+	}
+}
+
+// The file is replaced atomically, readable only by its group, and no temp
+// file is left behind.
+func TestWriteRecoveryFile_AtomicAndPrivate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, RecoveryStatusFile)
+	for _, st := range []string{server.RecoveryRequiredState, server.RecoveryClear} {
+		f := &RecoveryFile{Schema: 1, WrittenAt: time.Now().UTC(), RecoverySummary: server.RecoverySummary{State: st, Mode: "converge", Records: []server.RecoveryEntry{}}}
+		if err := WriteRecoveryFile(path, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o640 {
+		t.Errorf("mode = %v, want 0640", fi.Mode().Perm())
+	}
+	ents, _ := os.ReadDir(dir)
+	if len(ents) != 1 {
+		t.Errorf("dir holds %d entries, want only the file", len(ents))
+	}
+	if f, err := ReadRecoveryFile(path); err != nil || f.State != server.RecoveryClear {
+		t.Errorf("read back = %+v, %v; want the last write", f, err)
+	}
+}
+
+func TestReadRecoveryFile_RefusesWhatItCannotTrust(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, RecoveryStatusFile)
+	if _, err := ReadRecoveryFile(path); err != ErrRecoveryFileMissing {
+		t.Errorf("missing: %v", err)
+	}
+	for name, body := range map[string]string{
+		"schema":  `{"schema":2,"state":"clear"}`,
+		"state":   `{"schema":1,"state":"fine"}`,
+		"garbage": `not json`,
+		"large":   `{"schema":1,"state":"clear","x":"` + strings.Repeat("a", maxRecoveryFileBytes) + `"}`,
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadRecoveryFile(path); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// The journald warning repeats while recovery is required and says "clear"
+// once when it ends.
+func TestRecoveryPublisher_WarnsWhileRequiredAndSaysClearOnce(t *testing.T) {
+	p, jnl := providerWithJournal(t)
+	p.cfg.ReconcileOnStartup = config.ReconcileOff
+	dir := t.TempDir()
+	sink := &logSink{}
+	pub := newTestPublisher(p, dir, sink)
+	pub.Publish()
+	if sink.count("WARNING") != 0 || sink.count("clear") != 1 {
+		t.Fatalf("clean start logged %q", sink.lines)
+	}
+	seedInterrupted(t, jnl)
+	pub.Publish()
+	pub.Publish()
+	if n := sink.count("WARNING recovery_status=recovery_required records=1"); n != 2 {
+		t.Errorf("summary warning %d times, want 2", n)
+	}
+	if err := jnl.Remove(recTestOp); err != nil {
+		t.Fatal(err)
+	}
+	pub.Publish()
+	pub.Publish()
+	if n := sink.count("recovery status: clear"); n != 2 {
+		t.Errorf("clear logged %d times, want once at start and once at the transition", n)
+	}
+}
+
+func TestJournalRecordCount_SkipsFencesAndTemps(t *testing.T) {
+	dir := t.TempDir()
+	if n := JournalRecordCount(dir); n != 0 {
+		t.Fatalf("no journal dir: %d", n)
+	}
+	rd := filepath.Join(dir, "reconcile")
+	if err := os.MkdirAll(rd, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{recTestOp + ".json", "00000000000000000000000000.json", "00000000000000000000000001.json",
+		".tmp-x.json", "notes.txt"} {
+		if err := os.WriteFile(filepath.Join(rd, n), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := JournalRecordCount(dir); n != 1 {
+		t.Errorf("count = %d, want 1", n)
+	}
+}
+
+// failingBin is a docker stand-in that records any call and fails.
+func failingBin(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "called")
+	bin := filepath.Join(dir, "docker")
+	script := "#!/bin/sh\ntouch " + marker + "\nexit 1\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil { // #nosec G306 -- test fixture
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := os.Stat(marker); err == nil {
+			t.Error("the recovery snapshot called docker")
+		}
+	})
+	return bin
+}
