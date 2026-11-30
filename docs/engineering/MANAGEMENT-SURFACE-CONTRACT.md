@@ -975,6 +975,23 @@ regression failed on `cf763a0` and passes after the fix. The class closed:
 | 2 | P1 | Projected files skipped the regular-file and ancestor-symlink checks, so a symlink to an ungoverned file with identical bytes passed | Fixed. Every governed path, full or projected (go.mod, go.sum, `frontend/package-lock.json`, files read through a directory replacement), is checked before it is read, and projected entries carry the mode | `TestASTRA7_ProjectedPathSymlinkIsRefused` (cmd/contractcheck) |
 | 3 | P1 | A PR-added `go.work` substituting a checker dependency was ungoverned, and the trusted `go build` ran without `GOWORK=off`, so after merge it would build the substitute | Fixed both ways. Every go invocation of the trusted job runs with `GOWORK=off`, `GOENV=off`, an explicit `GOFLAGS` (`-mod=readonly`; only the PR-data step uses `-mod=mod`), `CGO_ENABLED=0` and an asserted `GOTOOLCHAIN=local`; the checker's own `go list` calls append the same except the toolchain, which they inherit from that asserted environment. `go.work`, `go.work.sum` and `vendor/` are governed in full. Discovery failure no longer skips the governance rule | `TestASTRA7_GoWorkIsGoverned` (cmd/contractcheck), `TestASTRA7_TrustedGoInvocationsAreHardened` (also asserted by the round-6 boundary self-test) |
 
+### Round 8 (production, on `1e749da`)
+
+No findings. The request aimed ASTRA at the round-7 mechanism:
+- gaps in the effective-build projection: build constraints, `//go:embed`, cgo/assembly, `go:linkname`, pruned modules, GODEBUG and toolchain lines;
+- disagreement between the base materialization and head loads;
+- remaining unhardened go, node or shell invocations in the trusted job;
+- fail-open load paths.
+
+The first attempt ended with an internal Codex error and the retry returned no
+findings. Across the production rounds, findings went 5 → 4 → 3 → 0.
+
+"No findings" is not proof of completeness. The §13 residuals still hold, as do
+the round-7 residuals (the checker's `go list` inherits the asserted
+toolchain; out-of-checkout replacements are bound by path; run-time-built paths
+are not resolved). Blocking activation still waits on real-product behavioral
+verification (§16.3).
+
 ## 16. Owner decisions and implementation plan (2026-11-30)
 
 ### 16.1 Decisions
