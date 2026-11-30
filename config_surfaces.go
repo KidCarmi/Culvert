@@ -572,7 +572,8 @@ var configSurfaces = []configSurfaceRow{
 
 	// ── ConfigSnapshot-only settings (cluster sync) ──────────────────────
 	{ID: "file_profiles", Kind: kindConfig, Owner: "globalProfileStore",
-		ClusterSynced: true, SnapshotCap: maxSnapFileProfiles,
+		ClusterSynced: true, SnapshotCap: maxSnapFileProfiles, WireWipeCapable: true,
+		Note:     "ConfigSnapshot NO omitempty (W-RC2b): deleting the last profile wipes DP profiles (built-ins a DP seeded at first run included); the capture is always non-nil",
 		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "FileProfiles", Apply: semNilSkipEmptyWipe}}},
 	{ID: "threat_feed_urls", Kind: kindConfig, Owner: "globalThreatFeed",
 		ClusterSynced: true, SnapshotCap: maxSnapThreatFeedURLs,

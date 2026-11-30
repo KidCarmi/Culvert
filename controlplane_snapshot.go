@@ -60,7 +60,7 @@ type ConfigSnapshot struct {
 	PolicyVersion     int64            `json:"policy_version"`         // monotonic policy version
 	SSLBypassPatterns []string         `json:"ssl_bypass_patterns"`
 	URLCategories     []CategoryEntry  `json:"url_categories"`
-	FileProfiles      []FileExtProfile `json:"file_profiles,omitempty"`
+	FileProfiles      []FileExtProfile `json:"file_profiles"`
 	RewriteRules      []RewriteRule    `json:"rewrite_rules"`
 	DPIPatterns       []string         `json:"dpi_patterns,omitempty"`
 	MaxConnsPerIP     int              `json:"max_conns_per_ip"`
