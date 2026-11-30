@@ -55,15 +55,18 @@ func (eb *effectiveBuild) projection() []byte {
 	return j
 }
 
-// hardenedGoEnv is the environment of every go command the trusted job runs:
-// nothing in the repository or inherited from the caller can change what
-// resolves (TestASTRA7_TrustedGoInvocationsAreHardened checks the workflow).
+// hardenedGoEnv is the environment of the effective-build load: nothing in
+// the repository or inherited from the caller can change what resolves. The
+// toolchain is inherited, not forced: the trusted job runs with
+// GOTOOLCHAIN=local (setup-go exports it and every go step asserts it, see
+// TestASTRA7_TrustedGoInvocationsAreHardened), while a developer machine that
+// switches toolchains (GOTOOLCHAIN=auto) can still run the checker.
 func hardenedGoEnv(base []string) []string {
 	if base == nil {
 		base = os.Environ()
 	}
 	return append(append([]string{}, base...), "GOWORK=off", "GOENV=off", "GOFLAGS=-mod=readonly",
-		"CGO_ENABLED=0", "GOTOOLCHAIN=local", "GOOS=linux", "GOARCH=amd64")
+		"CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
 }
 
 // loadEffectiveBuild loads pkg's import closure in tree. It returns nil when
