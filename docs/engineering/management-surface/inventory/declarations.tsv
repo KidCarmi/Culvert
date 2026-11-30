@@ -1,0 +1,1054 @@
+id	kind	component	key	dynamic	pos	detail
+env:maint:dynamic@runner.buildEnvWithOverlay	env	maint	dynamic@runner.buildEnvWithOverlay	true	/home/user/Culvert/cmd/culvert-maint/internal/runner/runner.go:637	via culvert-maint/internal/runner.lookupEnv
+env:maint:dynamic@server.readPassphraseFromEnv	env	maint	dynamic@server.readPassphraseFromEnv	true	/home/user/Culvert/cmd/culvert-maint/internal/server/handlers_d16b.go:129	via os.Getenv
+env:proxy:CULVERT_ALLOW_MULTIPLE_WRITERS	env	proxy	CULVERT_ALLOW_MULTIPLE_WRITERS	false	/home/user/Culvert/datadir_writer_lock.go:185	via os.Getenv
+env:proxy:CULVERT_AUTHBYPASS_DISABLE	env	proxy	CULVERT_AUTHBYPASS_DISABLE	false	/home/user/Culvert/authpolicy.go:371	via os.Getenv
+env:proxy:CULVERT_BACKUP_PASSPHRASE	env	proxy	CULVERT_BACKUP_PASSPHRASE	false	/home/user/Culvert/main.go:558, /home/user/Culvert/main.go:693	via os.Getenv
+env:proxy:CULVERT_C2_ENFORCE	env	proxy	CULVERT_C2_ENFORCE	false	/home/user/Culvert/ui_metadata_enforcement.go:90	via os.Getenv
+env:proxy:CULVERT_CA_PASSPHRASE	env	proxy	CULVERT_CA_PASSPHRASE	false	/home/user/Culvert/main.go:1117, /home/user/Culvert/main.go:1070, /home/user/Culvert/main.go:548	via os.Getenv
+env:proxy:CULVERT_CA_PROVENANCE	env	proxy	CULVERT_CA_PROVENANCE	false	/home/user/Culvert/main.go:1071	via os.Getenv
+env:proxy:CULVERT_CDR_CLIENT_KEY_ENCRYPT	env	proxy	CULVERT_CDR_CLIENT_KEY_ENCRYPT	false	/home/user/Culvert/cdr_client_keyatrest.go:59	via os.Getenv
+env:proxy:CULVERT_CLUSTER_CA_ENCRYPT	env	proxy	CULVERT_CLUSTER_CA_ENCRYPT	false	/home/user/Culvert/cluster_ca_keyatrest.go:60	via os.Getenv
+env:proxy:CULVERT_CLUSTER_GRPC_COMPRESSION	env	proxy	CULVERT_CLUSTER_GRPC_COMPRESSION	false	/home/user/Culvert/controlplane_client.go:41	via os.Getenv
+env:proxy:CULVERT_DATA_DIR	env	proxy	CULVERT_DATA_DIR	false	/home/user/Culvert/data_dir.go:59	via os.Getenv
+env:proxy:CULVERT_DP_NODE_KEY_ENCRYPT	env	proxy	CULVERT_DP_NODE_KEY_ENCRYPT	false	/home/user/Culvert/dp_node_keyatrest.go:59	via os.Getenv
+env:proxy:CULVERT_EXPERIMENTAL_UI	env	proxy	CULVERT_EXPERIMENTAL_UI	false	/home/user/Culvert/ui.go:132	via os.Getenv
+env:proxy:CULVERT_HA_TOKEN	env	proxy	CULVERT_HA_TOKEN	false	/home/user/Culvert/main.go:979	via os.Getenv
+env:proxy:CULVERT_KEK	env	proxy	CULVERT_KEK	false	/home/user/Culvert/cdr_client_keyatrest.go:73, /home/user/Culvert/dp_node_keyatrest.go:76, /home/user/Culvert/cluster_ca_keyatrest.go:82, /home/user/Culvert/keyatrest_diagnostics.go:78	via github.com/KidCarmi/Culvert/internal/secret.ResolveProvider
+env:proxy:CULVERT_LOG_PASSPHRASE	env	proxy	CULVERT_LOG_PASSPHRASE	false	/home/user/Culvert/main.go:1117	via os.Getenv
+env:proxy:CULVERT_MAINT_AGENT_URL	env	proxy	CULVERT_MAINT_AGENT_URL	false	/home/user/Culvert/release_wiring.go:131, /home/user/Culvert/backups_api.go:55	via github.com/KidCarmi/Culvert.getenv
+env:proxy:CULVERT_MCP_DISTRIBUTION_TRUST_KEYS	env	proxy	CULVERT_MCP_DISTRIBUTION_TRUST_KEYS	false	/home/user/Culvert/mcp_distribution_startup.go:43	via os.Getenv
+env:proxy:CULVERT_MCP_LIVE_CREDENTIAL_KEK	env	proxy	CULVERT_MCP_LIVE_CREDENTIAL_KEK	false	/home/user/Culvert/mcp_observe_startup.go:240	via os.Getenv
+env:proxy:CULVERT_MCP_LIVE_DEPS	env	proxy	CULVERT_MCP_LIVE_DEPS	false	/home/user/Culvert/mcp_observe_startup.go:240	via os.Getenv
+env:proxy:CULVERT_MCP_SHADOW_READY	env	proxy	CULVERT_MCP_SHADOW_READY	false	/home/user/Culvert/mcp_shadow_startup.go:151	via os.Getenv
+env:proxy:CULVERT_PUBLIC_IP	env	proxy	CULVERT_PUBLIC_IP	false	/home/user/Culvert/internal/uitls/uitls.go:160	via os.Getenv
+env:proxy:CULVERT_RELEASE_CATALOG_TRUST_KEYS	env	proxy	CULVERT_RELEASE_CATALOG_TRUST_KEYS	false	/home/user/Culvert/bootstrap_resolve.go:201, /home/user/Culvert/release_wiring.go:136	via os.Getenv
+env:proxy:CULVERT_RELEASE_CATALOG_URL	env	proxy	CULVERT_RELEASE_CATALOG_URL	false	/home/user/Culvert/bootstrap_resolve.go:239, /home/user/Culvert/release_wiring.go:146	via os.Getenv
+env:proxy:CULVERT_RELEASE_CATALOG_VERIFY	env	proxy	CULVERT_RELEASE_CATALOG_VERIFY	false	/home/user/Culvert/release_wiring.go:144	via github.com/KidCarmi/Culvert.getenv
+env:proxy:CULVERT_RELEASE_PROXY_REPO	env	proxy	CULVERT_RELEASE_PROXY_REPO	false	/home/user/Culvert/bootstrap_resolve.go:255, /home/user/Culvert/release_wiring.go:127	via os.Getenv
+env:proxy:CULVERT_RELEASE_REFRESH_INTERVAL	env	proxy	CULVERT_RELEASE_REFRESH_INTERVAL	false	/home/user/Culvert/release_wiring.go:145	via github.com/KidCarmi/Culvert.getenv
+env:proxy:CULVERT_RELEASE_SIGSTORE_IDENTITY	env	proxy	CULVERT_RELEASE_SIGSTORE_IDENTITY	false	/home/user/Culvert/release_catalog_sigstore.go:245	via github.com/KidCarmi/Culvert.getenv
+env:proxy:CULVERT_RELEASE_SIGSTORE_TRUSTED_ROOT	env	proxy	CULVERT_RELEASE_SIGSTORE_TRUSTED_ROOT	false	/home/user/Culvert/release_catalog_sigstore.go:278	via github.com/KidCarmi/Culvert.getenv
+env:proxy:CULVERT_SESSION_SECRET	env	proxy	CULVERT_SESSION_SECRET	false	/home/user/Culvert/session.go:46, /home/user/Culvert/session_secret_persist.go:271, /home/user/Culvert/ui_config.go:1888, /home/user/Culvert/ui_config.go:1920	via os.Getenv
+env:proxy:CULVERT_TAC_ACTIVE_KEY_ID	env	proxy	CULVERT_TAC_ACTIVE_KEY_ID	false	/home/user/Culvert/support_tac_trust.go:199	via os.Getenv
+env:proxy:CULVERT_TAC_TRUST_KEYS	env	proxy	CULVERT_TAC_TRUST_KEYS	false	/home/user/Culvert/support_tac_trust.go:160	via os.Getenv
+env:proxy:GOMEMLIMIT	env	proxy	GOMEMLIMIT	false	/home/user/Culvert/memory_backstop.go:78	via os.Getenv
+env:proxy:dynamic@main.unrecognizedKeyAtRestEnv	env	proxy	dynamic@main.unrecognizedKeyAtRestEnv	true	/home/user/Culvert/keyatrest_diagnostics.go:119	via os.Getenv
+env:proxy:dynamic@secret.kek	env	proxy	dynamic@secret.kek	true	/home/user/Culvert/internal/secret/provider.go:135	via os.LookupEnv
+file:maint:toml:allow_peers[]	file	maint	toml:allow_peers[]	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:allowed_backup_dir	file	maint	toml:allowed_backup_dir	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:compose_file	file	maint	toml:compose_file	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:compose_override_file	file	maint	toml:compose_override_file	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:compose_project_dir	file	maint	toml:compose_project_dir	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:health_base_url	file	maint	toml:health_base_url	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:health_path	file	maint	toml:health_path	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:image_allowlist	file	maint	toml:image_allowlist	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:interrupted_settle	file	maint	toml:interrupted_settle	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:log_retention_days	file	maint	toml:log_retention_days	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	int
+file:maint:toml:operation_timeout	file	maint	toml:operation_timeout	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:privilege_mode	file	maint	toml:privilege_mode	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:proxy_repo	file	maint	toml:proxy_repo	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:ready_path	file	maint	toml:ready_path	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:reconcile_on_startup	file	maint	toml:reconcile_on_startup	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:resume_interrupted_gate	file	maint	toml:resume_interrupted_gate	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	bool
+file:maint:toml:runtime_health_interval	file	maint	toml:runtime_health_interval	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:runtime_recovery	file	maint	toml:runtime_recovery	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:socket_path	file	maint	toml:socket_path	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:stage_timeout	file	maint	toml:stage_timeout	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:maint:toml:state_dir	file	maint	toml:state_dir	false	/home/user/Culvert/cmd/culvert-maint/internal/config/config.go:276	string
+file:proxy:yaml:audit_log_file	file	proxy	yaml:audit_log_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:auth.pass	file	proxy	yaml:auth.pass	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:auth.user	file	proxy	yaml:auth.user	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:cdr.certs_dir	file	proxy	yaml:cdr.certs_dir	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:cdr.chunk_size_kb	file	proxy	yaml:cdr.chunk_size_kb	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:cdr.default_mode	file	proxy	yaml:cdr.default_mode	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:cdr.default_profile	file	proxy	yaml:cdr.default_profile	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:cdr.enabled	file	proxy	yaml:cdr.enabled	false	/home/user/Culvert/config.go:501	bool
+file:proxy:yaml:cdr.endpoint	file	proxy	yaml:cdr.endpoint	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:cdr.fail_mode	file	proxy	yaml:cdr.fail_mode	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:cdr.max_file_size_mb	file	proxy	yaml:cdr.max_file_size_mb	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:cdr.server_fingerprint	file	proxy	yaml:cdr.server_fingerprint	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:cdr.timeout_sec	file	proxy	yaml:cdr.timeout_sec	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:cluster.ca_file	file	proxy	yaml:cluster.ca_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:cluster.cert_file	file	proxy	yaml:cluster.cert_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:cluster.etcd_ca_file	file	proxy	yaml:cluster.etcd_ca_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:cluster.etcd_cert_file	file	proxy	yaml:cluster.etcd_cert_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:cluster.etcd_endpoints	file	proxy	yaml:cluster.etcd_endpoints	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:cluster.etcd_key_file	file	proxy	yaml:cluster.etcd_key_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:cluster.grpc_addr	file	proxy	yaml:cluster.grpc_addr	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:cluster.key_file	file	proxy	yaml:cluster.key_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:cluster.lease_ttl_seconds	file	proxy	yaml:cluster.lease_ttl_seconds	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:cluster.role	file	proxy	yaml:cluster.role	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:cluster.state_db	file	proxy	yaml:cluster.state_db	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:default_action	file	proxy	yaml:default_action	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:file_block.extensions[]	file	proxy	yaml:file_block.extensions[]	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:ldap.base_dn	file	proxy	yaml:ldap.base_dn	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:ldap.bind_dn	file	proxy	yaml:ldap.bind_dn	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:ldap.bind_password	file	proxy	yaml:ldap.bind_password	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:ldap.cache_ttl	file	proxy	yaml:ldap.cache_ttl	false	/home/user/Culvert/config.go:501	time.Duration
+file:proxy:yaml:ldap.required_group	file	proxy	yaml:ldap.required_group	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:ldap.start_tls	file	proxy	yaml:ldap.start_tls	false	/home/user/Culvert/config.go:501	bool
+file:proxy:yaml:ldap.tls_skip_verify	file	proxy	yaml:ldap.tls_skip_verify	false	/home/user/Culvert/config.go:501	bool
+file:proxy:yaml:ldap.url	file	proxy	yaml:ldap.url	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:ldap.user_filter	file	proxy	yaml:ldap.user_filter	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:log_format	file	proxy	yaml:log_format	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:log_level	file	proxy	yaml:log_level	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:log_retention_days	file	proxy	yaml:log_retention_days	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:log_retention_max_gb	file	proxy	yaml:log_retention_max_gb	false	/home/user/Culvert/config.go:501	float64
+file:proxy:yaml:log_store_path	file	proxy	yaml:log_store_path	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.accepted_client_ids[]	file	proxy	yaml:mcp.gateway.accepted_client_ids[]	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.allowed_hosts[]	file	proxy	yaml:mcp.gateway.allowed_hosts[]	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.allowed_origins[]	file	proxy	yaml:mcp.gateway.allowed_origins[]	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.allowed_scopes[]	file	proxy	yaml:mcp.gateway.allowed_scopes[]	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.bind_address	file	proxy	yaml:mcp.gateway.bind_address	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.canonical_resource	file	proxy	yaml:mcp.gateway.canonical_resource	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.client_ca_file	file	proxy	yaml:mcp.gateway.client_ca_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.client_cert_mode	file	proxy	yaml:mcp.gateway.client_cert_mode	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.connector_mode	file	proxy	yaml:mcp.gateway.connector_mode	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.enabled	file	proxy	yaml:mcp.gateway.enabled	false	/home/user/Culvert/config.go:501	bool
+file:proxy:yaml:mcp.gateway.min_assurance	file	proxy	yaml:mcp.gateway.min_assurance	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.port	file	proxy	yaml:mcp.gateway.port	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:mcp.gateway.protocol_version	file	proxy	yaml:mcp.gateway.protocol_version	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.qualification_inventory_file	file	proxy	yaml:mcp.gateway.qualification_inventory_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.qualification_policy_file	file	proxy	yaml:mcp.gateway.qualification_policy_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.qualification_telemetry.data_dir	file	proxy	yaml:mcp.gateway.qualification_telemetry.data_dir	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.qualification_telemetry.enabled	file	proxy	yaml:mcp.gateway.qualification_telemetry.enabled	false	/home/user/Culvert/config.go:501	bool
+file:proxy:yaml:mcp.gateway.qualification_telemetry.export.batch_size	file	proxy	yaml:mcp.gateway.qualification_telemetry.export.batch_size	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:mcp.gateway.qualification_telemetry.export.directory	file	proxy	yaml:mcp.gateway.qualification_telemetry.export.directory	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.qualification_telemetry.export.max_bytes	file	proxy	yaml:mcp.gateway.qualification_telemetry.export.max_bytes	false	/home/user/Culvert/config.go:501	int64
+file:proxy:yaml:mcp.gateway.qualification_telemetry.export.max_retries	file	proxy	yaml:mcp.gateway.qualification_telemetry.export.max_retries	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:mcp.gateway.qualification_telemetry.export.type	file	proxy	yaml:mcp.gateway.qualification_telemetry.export.type	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.qualification_telemetry.kek_file	file	proxy	yaml:mcp.gateway.qualification_telemetry.kek_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.qualification_telemetry.node_id	file	proxy	yaml:mcp.gateway.qualification_telemetry.node_id	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.require_origin	file	proxy	yaml:mcp.gateway.require_origin	false	/home/user/Culvert/config.go:501	bool
+file:proxy:yaml:mcp.gateway.required_scopes[]	file	proxy	yaml:mcp.gateway.required_scopes[]	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.resource_name	file	proxy	yaml:mcp.gateway.resource_name	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.sender_constraint	file	proxy	yaml:mcp.gateway.sender_constraint	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.tls_cert_file	file	proxy	yaml:mcp.gateway.tls_cert_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.tls_key_file	file	proxy	yaml:mcp.gateway.tls_key_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.trusted_issuers[]	file	proxy	yaml:mcp.gateway.trusted_issuers[]	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:mcp.gateway.trusted_jwks_file	file	proxy	yaml:mcp.gateway.trusted_jwks_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:oidc.cache_ttl	file	proxy	yaml:oidc.cache_ttl	false	/home/user/Culvert/config.go:501	time.Duration
+file:proxy:yaml:oidc.client_id	file	proxy	yaml:oidc.client_id	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:oidc.client_secret	file	proxy	yaml:oidc.client_secret	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:oidc.introspection_url	file	proxy	yaml:oidc.introspection_url	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:oidc.login_url	file	proxy	yaml:oidc.login_url	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:oidc.required_audience	file	proxy	yaml:oidc.required_audience	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:oidc.required_scope	file	proxy	yaml:oidc.required_scope	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:oidc.tls_skip_verify	file	proxy	yaml:oidc.tls_skip_verify	false	/home/user/Culvert/config.go:501	bool
+file:proxy:yaml:otlp_endpoint	file	proxy	yaml:otlp_endpoint	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.base_url	file	proxy	yaml:proxy.base_url	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.blocklist	file	proxy	yaml:proxy.blocklist	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.blocklist_feed_interval	file	proxy	yaml:proxy.blocklist_feed_interval	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.blocklist_feed_url	file	proxy	yaml:proxy.blocklist_feed_url	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.ca_path	file	proxy	yaml:proxy.ca_path	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.client_cert_file	file	proxy	yaml:proxy.client_cert_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.client_key_file	file	proxy	yaml:proxy.client_key_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.content_scan_file	file	proxy	yaml:proxy.content_scan_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.content_scan_patterns[]	file	proxy	yaml:proxy.content_scan_patterns[]	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.dpi_file	file	proxy	yaml:proxy.dpi_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.dpi_patterns[]	file	proxy	yaml:proxy.dpi_patterns[]	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.fileprofiles_file	file	proxy	yaml:proxy.fileprofiles_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.geoip_db	file	proxy	yaml:proxy.geoip_db	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.idp_profiles_file	file	proxy	yaml:proxy.idp_profiles_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.log_file	file	proxy	yaml:proxy.log_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.log_max_mb	file	proxy	yaml:proxy.log_max_mb	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:proxy.metrics_token	file	proxy	yaml:proxy.metrics_token	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.ocsp_check	file	proxy	yaml:proxy.ocsp_check	false	/home/user/Culvert/config.go:501	bool
+file:proxy:yaml:proxy.policy_file	file	proxy	yaml:proxy.policy_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.port	file	proxy	yaml:proxy.port	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:proxy.socks5_port	file	proxy	yaml:proxy.socks5_port	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:proxy.ssl_bypass_file	file	proxy	yaml:proxy.ssl_bypass_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.ssl_bypass_patterns[]	file	proxy	yaml:proxy.ssl_bypass_patterns[]	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.tls_cert	file	proxy	yaml:proxy.tls_cert	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.tls_key	file	proxy	yaml:proxy.tls_key	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.trust_forwarded_headers	file	proxy	yaml:proxy.trust_forwarded_headers	false	/home/user/Culvert/config.go:501	bool
+file:proxy:yaml:proxy.trusted_proxy_cidrs[]	file	proxy	yaml:proxy.trusted_proxy_cidrs[]	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.ui_port	file	proxy	yaml:proxy.ui_port	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:proxy.ui_sans[]	file	proxy	yaml:proxy.ui_sans[]	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:proxy.url_categories_file	file	proxy	yaml:proxy.url_categories_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:request_log_file	file	proxy	yaml:request_log_file	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:request_log_max_mb	file	proxy	yaml:request_log_max_mb	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:rewrite[]	file	proxy	yaml:rewrite[]	false	/home/user/Culvert/config.go:501	github.com/KidCarmi/Culvert.RewriteRule
+file:proxy:yaml:security.ip_filter_mode	file	proxy	yaml:security.ip_filter_mode	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:security.ip_list[]	file	proxy	yaml:security.ip_list[]	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:security.max_conns_per_ip	file	proxy	yaml:security.max_conns_per_ip	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:security.rate_limit	file	proxy	yaml:security.rate_limit	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:security.rate_limit_rpm	file	proxy	yaml:security.rate_limit_rpm	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:security_scan.cache_size	file	proxy	yaml:security_scan.cache_size	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:security_scan.cache_ttl	file	proxy	yaml:security_scan.cache_ttl	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:security_scan.clamav_addr	file	proxy	yaml:security_scan.clamav_addr	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:security_scan.enabled	file	proxy	yaml:security_scan.enabled	false	/home/user/Culvert/config.go:501	bool
+file:proxy:yaml:security_scan.max_scan_mb	file	proxy	yaml:security_scan.max_scan_mb	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:security_scan.scan_svc_listen	file	proxy	yaml:security_scan.scan_svc_listen	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:security_scan.scan_svc_url	file	proxy	yaml:security_scan.scan_svc_url	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:security_scan.sync_interval	file	proxy	yaml:security_scan.sync_interval	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:security_scan.threat_feed_db	file	proxy	yaml:security_scan.threat_feed_db	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:security_scan.yara_rules_dir	file	proxy	yaml:security_scan.yara_rules_dir	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:session_secret	file	proxy	yaml:session_secret	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:session_timeout_hours	file	proxy	yaml:session_timeout_hours	false	/home/user/Culvert/config.go:501	int
+file:proxy:yaml:syslog_addr	file	proxy	yaml:syslog_addr	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:syslog_format	file	proxy	yaml:syslog_format	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:ui_allow_ips[]	file	proxy	yaml:ui_allow_ips[]	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:update.updater_url	file	proxy	yaml:update.updater_url	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:update.url_allowlist[]	file	proxy	yaml:update.url_allowlist[]	false	/home/user/Culvert/config.go:501	string
+file:proxy:yaml:upstream	file	proxy	yaml:upstream	false	/home/user/Culvert/config.go:501	github.com/KidCarmi/Culvert.UpstreamConfig
+flag:maint:default:-config	flag	maint	default:-config	false	/home/user/Culvert/cmd/culvert-maint/main.go:43	
+flag:maint:default:-version	flag	maint	default:-version	false	/home/user/Culvert/cmd/culvert-maint/main.go:44	
+flag:proxy:default:-accept-dp-reenrollment	flag	proxy	default:-accept-dp-reenrollment	false	/home/user/Culvert/main.go:458	
+flag:proxy:default:-allow-counter-rollback	flag	proxy	default:-allow-counter-rollback	false	/home/user/Culvert/main.go:459	
+flag:proxy:default:-audit-log	flag	proxy	default:-audit-log	false	/home/user/Culvert/main.go:418	
+flag:proxy:default:-backup	flag	proxy	default:-backup	false	/home/user/Culvert/main.go:450	
+flag:proxy:default:-backup-dir	flag	proxy	default:-backup-dir	false	/home/user/Culvert/main.go:465	
+flag:proxy:default:-blocklist	flag	proxy	default:-blocklist	false	/home/user/Culvert/main.go:389	
+flag:proxy:default:-ca-path	flag	proxy	default:-ca-path	false	/home/user/Culvert/main.go:417	
+flag:proxy:default:-cat-feed-db	flag	proxy	default:-cat-feed-db	false	/home/user/Culvert/main.go:435	
+flag:proxy:default:-cat-feed-url	flag	proxy	default:-cat-feed-url	false	/home/user/Culvert/main.go:436	
+flag:proxy:default:-cat-sync-interval	flag	proxy	default:-cat-sync-interval	false	/home/user/Culvert/main.go:437	
+flag:proxy:default:-cdr-certs-dir	flag	proxy	default:-cdr-certs-dir	false	/home/user/Culvert/main.go:476	
+flag:proxy:default:-cdr-default-mode	flag	proxy	default:-cdr-default-mode	false	/home/user/Culvert/main.go:472	
+flag:proxy:default:-cdr-default-profile	flag	proxy	default:-cdr-default-profile	false	/home/user/Culvert/main.go:471	
+flag:proxy:default:-cdr-enabled	flag	proxy	default:-cdr-enabled	false	/home/user/Culvert/main.go:468	
+flag:proxy:default:-cdr-endpoint	flag	proxy	default:-cdr-endpoint	false	/home/user/Culvert/main.go:469	
+flag:proxy:default:-cdr-fail-mode	flag	proxy	default:-cdr-fail-mode	false	/home/user/Culvert/main.go:470	
+flag:proxy:default:-cdr-max-file-size-mb	flag	proxy	default:-cdr-max-file-size-mb	false	/home/user/Culvert/main.go:474	
+flag:proxy:default:-cdr-server-fingerprint	flag	proxy	default:-cdr-server-fingerprint	false	/home/user/Culvert/main.go:475	
+flag:proxy:default:-cdr-timeout-sec	flag	proxy	default:-cdr-timeout-sec	false	/home/user/Culvert/main.go:473	
+flag:proxy:default:-clamav-addr	flag	proxy	default:-clamav-addr	false	/home/user/Culvert/main.go:428	
+flag:proxy:default:-cleanup-restore-leftovers	flag	proxy	default:-cleanup-restore-leftovers	false	/home/user/Culvert/main.go:461	
+flag:proxy:default:-cluster-db	flag	proxy	default:-cluster-db	false	/home/user/Culvert/main.go:439	
+flag:proxy:default:-cluster-insecure	flag	proxy	default:-cluster-insecure	false	/home/user/Culvert/main.go:440	
+flag:proxy:default:-config	flag	proxy	default:-config	false	/home/user/Culvert/main.go:384	
+flag:proxy:default:-confirm	flag	proxy	default:-confirm	false	/home/user/Culvert/main.go:455	
+flag:proxy:default:-cp-grpc-addr	flag	proxy	default:-cp-grpc-addr	false	/home/user/Culvert/main.go:399	
+flag:proxy:default:-cp-grpc-ca	flag	proxy	default:-cp-grpc-ca	false	/home/user/Culvert/main.go:402	
+flag:proxy:default:-cp-grpc-cert	flag	proxy	default:-cp-grpc-cert	false	/home/user/Culvert/main.go:400	
+flag:proxy:default:-cp-grpc-key	flag	proxy	default:-cp-grpc-key	false	/home/user/Culvert/main.go:401	
+flag:proxy:default:-dp-ca	flag	proxy	default:-dp-ca	false	/home/user/Culvert/main.go:415	
+flag:proxy:default:-dp-cert	flag	proxy	default:-dp-cert	false	/home/user/Culvert/main.go:413	
+flag:proxy:default:-dp-cp-addr	flag	proxy	default:-dp-cp-addr	false	/home/user/Culvert/main.go:411	
+flag:proxy:default:-dp-key	flag	proxy	default:-dp-key	false	/home/user/Culvert/main.go:414	
+flag:proxy:default:-dp-node-id	flag	proxy	default:-dp-node-id	false	/home/user/Culvert/main.go:412	
+flag:proxy:default:-encrypt	flag	proxy	default:-encrypt	false	/home/user/Culvert/main.go:451	
+flag:proxy:default:-enroll	flag	proxy	default:-enroll	false	/home/user/Culvert/main.go:438	
+flag:proxy:default:-fileprofiles-file	flag	proxy	default:-fileprofiles-file	false	/home/user/Culvert/main.go:432	
+flag:proxy:default:-geoip-db	flag	proxy	default:-geoip-db	false	/home/user/Culvert/main.go:427	
+flag:proxy:default:-ha-auto-failover	flag	proxy	default:-ha-auto-failover	false	/home/user/Culvert/main.go:405	
+flag:proxy:default:-ha-etcd-ca	flag	proxy	default:-ha-etcd-ca	false	/home/user/Culvert/main.go:409	
+flag:proxy:default:-ha-etcd-cert	flag	proxy	default:-ha-etcd-cert	false	/home/user/Culvert/main.go:407	
+flag:proxy:default:-ha-etcd-endpoints	flag	proxy	default:-ha-etcd-endpoints	false	/home/user/Culvert/main.go:406	
+flag:proxy:default:-ha-etcd-key	flag	proxy	default:-ha-etcd-key	false	/home/user/Culvert/main.go:408	
+flag:proxy:default:-ha-join	flag	proxy	default:-ha-join	false	/home/user/Culvert/main.go:403	
+flag:proxy:default:-ha-lease-ttl	flag	proxy	default:-ha-lease-ttl	false	/home/user/Culvert/main.go:410	
+flag:proxy:default:-ha-token	flag	proxy	default:-ha-token	false	/home/user/Culvert/main.go:404	
+flag:proxy:default:-idp-profiles-file	flag	proxy	default:-idp-profiles-file	false	/home/user/Culvert/main.go:433	
+flag:proxy:default:-ip-filter-mode	flag	proxy	default:-ip-filter-mode	false	/home/user/Culvert/main.go:396	
+flag:proxy:default:-keep-last	flag	proxy	default:-keep-last	false	/home/user/Culvert/main.go:463	
+flag:proxy:default:-list-backups	flag	proxy	default:-list-backups	false	/home/user/Culvert/main.go:464	
+flag:proxy:default:-list-restore-leftovers	flag	proxy	default:-list-restore-leftovers	false	/home/user/Culvert/main.go:460	
+flag:proxy:default:-log-max-mb	flag	proxy	default:-log-max-mb	false	/home/user/Culvert/main.go:391	
+flag:proxy:default:-logfile	flag	proxy	default:-logfile	false	/home/user/Culvert/main.go:390	
+flag:proxy:default:-metrics-token	flag	proxy	default:-metrics-token	false	/home/user/Culvert/main.go:398	
+flag:proxy:default:-mode	flag	proxy	default:-mode	false	/home/user/Culvert/main.go:453	
+flag:proxy:default:-older-than	flag	proxy	default:-older-than	false	/home/user/Culvert/main.go:462	
+flag:proxy:default:-otlp-endpoint	flag	proxy	default:-otlp-endpoint	false	/home/user/Culvert/main.go:423	
+flag:proxy:default:-pass	flag	proxy	default:-pass	false	/home/user/Culvert/main.go:388	
+flag:proxy:default:-policy	flag	proxy	default:-policy	false	/home/user/Culvert/main.go:416	
+flag:proxy:default:-port	flag	proxy	default:-port	false	/home/user/Culvert/main.go:385	
+flag:proxy:default:-prepare-downgrade	flag	proxy	default:-prepare-downgrade	false	/home/user/Culvert/main.go:456	
+flag:proxy:default:-print-data-epoch	flag	proxy	default:-print-data-epoch	false	/home/user/Culvert/main.go:466	
+flag:proxy:default:-rate-limit	flag	proxy	default:-rate-limit	false	/home/user/Culvert/main.go:394	
+flag:proxy:default:-rate-limit-rpm	flag	proxy	default:-rate-limit-rpm	false	/home/user/Culvert/main.go:395	
+flag:proxy:default:-request-log	flag	proxy	default:-request-log	false	/home/user/Culvert/main.go:419	
+flag:proxy:default:-request-log-max-mb	flag	proxy	default:-request-log-max-mb	false	/home/user/Culvert/main.go:420	
+flag:proxy:default:-reset-password	flag	proxy	default:-reset-password	false	/home/user/Culvert/main.go:448	
+flag:proxy:default:-restore	flag	proxy	default:-restore	false	/home/user/Culvert/main.go:452	
+flag:proxy:default:-revocations-file	flag	proxy	default:-revocations-file	false	/home/user/Culvert/main.go:441	
+flag:proxy:default:-scan-svc-listen	flag	proxy	default:-scan-svc-listen	false	/home/user/Culvert/main.go:442	
+flag:proxy:default:-scan-svc-url	flag	proxy	default:-scan-svc-url	false	/home/user/Culvert/main.go:443	
+flag:proxy:default:-session-timeout	flag	proxy	default:-session-timeout	false	/home/user/Culvert/main.go:426	
+flag:proxy:default:-socks5-port	flag	proxy	default:-socks5-port	false	/home/user/Culvert/main.go:397	
+flag:proxy:default:-support-bundle	flag	proxy	default:-support-bundle	false	/home/user/Culvert/main.go:449	
+flag:proxy:default:-syslog	flag	proxy	default:-syslog	false	/home/user/Culvert/main.go:421	
+flag:proxy:default:-syslog-format	flag	proxy	default:-syslog-format	false	/home/user/Culvert/main.go:422	
+flag:proxy:default:-target-schema	flag	proxy	default:-target-schema	false	/home/user/Culvert/main.go:457	
+flag:proxy:default:-threat-feed-db	flag	proxy	default:-threat-feed-db	false	/home/user/Culvert/main.go:430	
+flag:proxy:default:-tls-cert	flag	proxy	default:-tls-cert	false	/home/user/Culvert/main.go:392	
+flag:proxy:default:-tls-key	flag	proxy	default:-tls-key	false	/home/user/Culvert/main.go:393	
+flag:proxy:default:-trust-forwarded-headers	flag	proxy	default:-trust-forwarded-headers	false	/home/user/Culvert/main.go:447	
+flag:proxy:default:-trusted-proxy-cidrs	flag	proxy	default:-trusted-proxy-cidrs	false	/home/user/Culvert/main.go:425	
+flag:proxy:default:-ui-allow-ip	flag	proxy	default:-ui-allow-ip	false	/home/user/Culvert/main.go:424	
+flag:proxy:default:-ui-no-tls	flag	proxy	default:-ui-no-tls	false	/home/user/Culvert/main.go:434	
+flag:proxy:default:-ui-port	flag	proxy	default:-ui-port	false	/home/user/Culvert/main.go:386	
+flag:proxy:default:-ui-san	flag	proxy	default:-ui-san	false	/home/user/Culvert/main.go:446	
+flag:proxy:default:-ui-users-file	flag	proxy	default:-ui-users-file	false	/home/user/Culvert/main.go:431	
+flag:proxy:default:-updater-url	flag	proxy	default:-updater-url	false	/home/user/Culvert/main.go:444	
+flag:proxy:default:-updater-url-allowlist	flag	proxy	default:-updater-url-allowlist	false	/home/user/Culvert/main.go:445	
+flag:proxy:default:-user	flag	proxy	default:-user	false	/home/user/Culvert/main.go:387	
+flag:proxy:default:-yara-rules-dir	flag	proxy	default:-yara-rules-dir	false	/home/user/Culvert/main.go:429	
+flag:proxy:main.runBootstrapResolve:-catalog-url	flag	proxy	main.runBootstrapResolve:-catalog-url	false	/home/user/Culvert/bootstrap_resolve.go:105	
+flag:proxy:main.runBootstrapResolve:-channel	flag	proxy	main.runBootstrapResolve:-channel	false	/home/user/Culvert/bootstrap_resolve.go:104	
+flag:proxy:main.runBootstrapResolve:-data-dir	flag	proxy	main.runBootstrapResolve:-data-dir	false	/home/user/Culvert/bootstrap_resolve.go:107	
+flag:proxy:main.runBootstrapResolve:-out	flag	proxy	main.runBootstrapResolve:-out	false	/home/user/Culvert/bootstrap_resolve.go:114	
+flag:proxy:main.runBootstrapResolve:-print	flag	proxy	main.runBootstrapResolve:-print	false	/home/user/Culvert/bootstrap_resolve.go:113	
+flag:proxy:main.runBootstrapResolve:-proxy-repo	flag	proxy	main.runBootstrapResolve:-proxy-repo	false	/home/user/Culvert/bootstrap_resolve.go:106	
+flag:proxy:main.runBootstrapResolve:-stage-dir	flag	proxy	main.runBootstrapResolve:-stage-dir	false	/home/user/Culvert/bootstrap_resolve.go:108	
+flag:proxy:main.runBootstrapResolve:-timeout	flag	proxy	main.runBootstrapResolve:-timeout	false	/home/user/Culvert/bootstrap_resolve.go:109	
+main:maint:culvert-maint	main	maint	culvert-maint	false		
+main:proxy:github.com/KidCarmi/Culvert	main	proxy	github.com/KidCarmi/Culvert	false		
+main:proxy:github.com/KidCarmi/Culvert/cmd/apibundle	main	proxy	github.com/KidCarmi/Culvert/cmd/apibundle	false		
+main:proxy:github.com/KidCarmi/Culvert/cmd/catalogfetch	main	proxy	github.com/KidCarmi/Culvert/cmd/catalogfetch	false		
+main:proxy:github.com/KidCarmi/Culvert/cmd/cireport	main	proxy	github.com/KidCarmi/Culvert/cmd/cireport	false		
+main:proxy:github.com/KidCarmi/Culvert/cmd/contractcheck	main	proxy	github.com/KidCarmi/Culvert/cmd/contractcheck	false		
+main:proxy:github.com/KidCarmi/Culvert/cmd/mcp-observe-acceptance	main	proxy	github.com/KidCarmi/Culvert/cmd/mcp-observe-acceptance	false		
+main:proxy:github.com/KidCarmi/Culvert/cmd/rootshard	main	proxy	github.com/KidCarmi/Culvert/cmd/rootshard	false		
+route:maint:/	route	maint	/	false	/home/user/Culvert/cmd/culvert-maint/internal/server/server.go:625	
+route:maint:/v1/	route	maint	/v1/	false	/home/user/Culvert/cmd/culvert-maint/internal/server/server.go:619	
+route:maint:GET /v1/audit	route	maint	GET /v1/audit	false	/home/user/Culvert/cmd/culvert-maint/internal/server/server.go:602	
+route:maint:GET /v1/backups	route	maint	GET /v1/backups	false	/home/user/Culvert/cmd/culvert-maint/internal/server/server.go:607	
+route:maint:GET /v1/health	route	maint	GET /v1/health	false	/home/user/Culvert/cmd/culvert-maint/internal/server/server.go:600	
+route:maint:GET /v1/operations/	route	maint	GET /v1/operations/	false	/home/user/Culvert/cmd/culvert-maint/internal/server/server.go:603	
+route:maint:GET /v1/status	route	maint	GET /v1/status	false	/home/user/Culvert/cmd/culvert-maint/internal/server/server.go:601	
+route:maint:POST /v1/backups	route	maint	POST /v1/backups	false	/home/user/Culvert/cmd/culvert-maint/internal/server/server.go:606	
+route:maint:POST /v1/cleanups	route	maint	POST /v1/cleanups	false	/home/user/Culvert/cmd/culvert-maint/internal/server/server.go:610	
+route:maint:POST /v1/restores/commit	route	maint	POST /v1/restores/commit	false	/home/user/Culvert/cmd/culvert-maint/internal/server/server.go:609	
+route:maint:POST /v1/restores/dryrun	route	maint	POST /v1/restores/dryrun	false	/home/user/Culvert/cmd/culvert-maint/internal/server/server.go:608	
+route:maint:POST /v1/rollbacks	route	maint	POST /v1/rollbacks	false	/home/user/Culvert/cmd/culvert-maint/internal/server/server.go:615	
+route:maint:POST /v1/upgrades/apply	route	maint	POST /v1/upgrades/apply	false	/home/user/Culvert/cmd/culvert-maint/internal/server/server.go:614	
+route:maint:POST /v1/upgrades/check	route	maint	POST /v1/upgrades/check	false	/home/user/Culvert/cmd/culvert-maint/internal/server/server.go:613	
+route:proxy:* /	route	proxy	* /	false	/home/user/Culvert/ui_routes_meta.go:89	uiRoutes
+route:proxy:* /api/cluster/bootstrap/	route	proxy	* /api/cluster/bootstrap/	false	/home/user/Culvert/ui_routes_meta.go:761	uiRoutes
+route:proxy:* /api/country-traffic	route	proxy	* /api/country-traffic	false	/home/user/Culvert/ui_routes_meta.go:195	uiRoutes
+route:proxy:* /api/dashboard/health	route	proxy	* /api/dashboard/health	false	/home/user/Culvert/ui_routes_meta.go:170	uiRoutes
+route:proxy:* /api/dashboard/threats	route	proxy	* /api/dashboard/threats	false	/home/user/Culvert/ui_routes_meta.go:172	uiRoutes
+route:proxy:* /api/dashboard/top-rules	route	proxy	* /api/dashboard/top-rules	false	/home/user/Culvert/ui_routes_meta.go:174	uiRoutes
+route:proxy:* /api/events	route	proxy	* /api/events	false	/home/user/Culvert/ui_routes_meta.go:193	uiRoutes
+route:proxy:* /api/export	route	proxy	* /api/export	false	/home/user/Culvert/ui_routes_meta.go:609	uiRoutes
+route:proxy:* /api/geoip	route	proxy	* /api/geoip	false	/home/user/Culvert/ui_routes_meta.go:600	uiRoutes
+route:proxy:* /api/idp/	route	proxy	* /api/idp/	false	/home/user/Culvert/ui_routes_meta.go:147	uiRoutes
+route:proxy:* /api/logs	route	proxy	* /api/logs	false	/home/user/Culvert/ui_routes_meta.go:178	uiRoutes
+route:proxy:* /api/stats	route	proxy	* /api/stats	false	/home/user/Culvert/ui_routes_meta.go:168	uiRoutes
+route:proxy:* /api/timeseries	route	proxy	* /api/timeseries	false	/home/user/Culvert/ui_routes_meta.go:176	uiRoutes
+route:proxy:* /api/top-hosts	route	proxy	* /api/top-hosts	false	/home/user/Culvert/ui_routes_meta.go:189	uiRoutes
+route:proxy:* /app	route	proxy	* /app	false	/home/user/Culvert/ui_routes_meta.go:96	uiRoutes
+route:proxy:* /app/	route	proxy	* /app/	false	/home/user/Culvert/ui_routes_meta.go:98	uiRoutes
+route:proxy:* /assets/	route	proxy	* /assets/	false	/home/user/Culvert/ui_routes_meta.go:100	uiRoutes
+route:proxy:* /auth/logout	route	proxy	* /auth/logout	false	/home/user/Culvert/ui_routes_meta.go:160	uiRoutes
+route:proxy:* /auth/oidc/callback	route	proxy	* /auth/oidc/callback	false	/home/user/Culvert/ui_routes_meta.go:152	uiRoutes
+route:proxy:/	route	proxy	/	false	/home/user/Culvert/ui_static.go:58	
+route:proxy:/api/alerts/webhooks	route	proxy	/api/alerts/webhooks	false	/home/user/Culvert/ui_security.go:2060	
+route:proxy:/api/alerts/webhooks/history	route	proxy	/api/alerts/webhooks/history	false	/home/user/Culvert/ui_security.go:2062	
+route:proxy:/api/alerts/webhooks/test	route	proxy	/api/alerts/webhooks/test	false	/home/user/Culvert/ui_security.go:2061	
+route:proxy:/api/audit	route	proxy	/api/audit	false	/home/user/Culvert/ui_config.go:2732	
+route:proxy:/api/auth/change-password	route	proxy	/api/auth/change-password	false	/home/user/Culvert/ui_auth.go:1329	
+route:proxy:/api/auth/lockouts	route	proxy	/api/auth/lockouts	false	/home/user/Culvert/ui_auth.go:1330	
+route:proxy:/api/auth/login	route	proxy	/api/auth/login	false	/home/user/Culvert/ui_auth.go:1325	
+route:proxy:/api/auth/logout	route	proxy	/api/auth/logout	false	/home/user/Culvert/ui_auth.go:1327	
+route:proxy:/api/auth/status	route	proxy	/api/auth/status	false	/home/user/Culvert/ui_auth.go:1326	
+route:proxy:/api/auth/users	route	proxy	/api/auth/users	false	/home/user/Culvert/ui_auth.go:1328	
+route:proxy:/api/authpolicy	route	proxy	/api/authpolicy	false	/home/user/Culvert/ui_policy.go:3153	
+route:proxy:/api/authpolicy/killswitch	route	proxy	/api/authpolicy/killswitch	false	/home/user/Culvert/ui_policy.go:3155	
+route:proxy:/api/authpolicy/reorder	route	proxy	/api/authpolicy/reorder	false	/home/user/Culvert/ui_policy.go:3154	
+route:proxy:/api/backups	route	proxy	/api/backups	false	/home/user/Culvert/backups_api.go:104	
+route:proxy:/api/backups/operations/	route	proxy	/api/backups/operations/	false	/home/user/Culvert/backups_api.go:105	
+route:proxy:/api/blocklist	route	proxy	/api/blocklist	false	/home/user/Culvert/ui_policy.go:3136	
+route:proxy:/api/blocklist/exceptions	route	proxy	/api/blocklist/exceptions	false	/home/user/Culvert/ui_policy.go:3162	
+route:proxy:/api/blocklist/feed	route	proxy	/api/blocklist/feed	false	/home/user/Culvert/ui_policy.go:3160	
+route:proxy:/api/blocklist/feed/sync	route	proxy	/api/blocklist/feed/sync	false	/home/user/Culvert/ui_policy.go:3161	
+route:proxy:/api/blocklist/mode	route	proxy	/api/blocklist/mode	false	/home/user/Culvert/ui_policy.go:3159	
+route:proxy:/api/blockpage	route	proxy	/api/blockpage	false	/home/user/Culvert/ui_policy.go:3183	
+route:proxy:/api/ca-cert	route	proxy	/api/ca-cert	false	/home/user/Culvert/ui_security.go:2037	
+route:proxy:/api/ca/cache-clear	route	proxy	/api/ca/cache-clear	false	/home/user/Culvert/ui_security.go:2068	
+route:proxy:/api/ca/download	route	proxy	/api/ca/download	false	/home/user/Culvert/ui_security.go:2067	
+route:proxy:/api/ca/key-provider	route	proxy	/api/ca/key-provider	false	/home/user/Culvert/ui_security.go:2066	
+route:proxy:/api/ca/rotate	route	proxy	/api/ca/rotate	false	/home/user/Culvert/ui_security.go:2069	
+route:proxy:/api/ca/status	route	proxy	/api/ca/status	false	/home/user/Culvert/ui_security.go:2065	
+route:proxy:/api/category-groups	route	proxy	/api/category-groups	false	/home/user/Culvert/ui_policy.go:3165	
+route:proxy:/api/cdr/config	route	proxy	/api/cdr/config	false	/home/user/Culvert/cdr_ui.go:1457	
+route:proxy:/api/cdr/health	route	proxy	/api/cdr/health	false	/home/user/Culvert/cdr_ui.go:1464	
+route:proxy:/api/cdr/instances	route	proxy	/api/cdr/instances	false	/home/user/Culvert/cdr_ui.go:1458	
+route:proxy:/api/cdr/instances/enroll	route	proxy	/api/cdr/instances/enroll	false	/home/user/Culvert/cdr_ui.go:1459	
+route:proxy:/api/cdr/instances/enroll/receipts	route	proxy	/api/cdr/instances/enroll/receipts	false	/home/user/Culvert/cdr_ui.go:1461	
+route:proxy:/api/cdr/instances/enroll/recover	route	proxy	/api/cdr/instances/enroll/recover	false	/home/user/Culvert/cdr_ui.go:1460	
+route:proxy:/api/cdr/instances/revoke	route	proxy	/api/cdr/instances/revoke	false	/home/user/Culvert/cdr_ui.go:1462	
+route:proxy:/api/cdr/policies	route	proxy	/api/cdr/policies	false	/home/user/Culvert/cdr_ui.go:1463	
+route:proxy:/api/cdr/test	route	proxy	/api/cdr/test	false	/home/user/Culvert/cdr_ui.go:1465	
+route:proxy:/api/certs/upload	route	proxy	/api/certs/upload	false	/home/user/Culvert/ui_security.go:2038	
+route:proxy:/api/cluster/audit	route	proxy	/api/cluster/audit	false	/home/user/Culvert/ui_cluster.go:686	
+route:proxy:/api/cluster/bandwidth	route	proxy	/api/cluster/bandwidth	false	/home/user/Culvert/ui_cluster.go:691	
+route:proxy:/api/cluster/bootstrap/	route	proxy	/api/cluster/bootstrap/	false	/home/user/Culvert/ui_cluster.go:692	
+route:proxy:/api/cluster/ca	route	proxy	/api/cluster/ca	false	/home/user/Culvert/ui_cluster.go:684	
+route:proxy:/api/cluster/convergence	route	proxy	/api/cluster/convergence	false	/home/user/Culvert/ui_cluster.go:683	
+route:proxy:/api/cluster/drain	route	proxy	/api/cluster/drain	false	/home/user/Culvert/ui_cluster.go:681	
+route:proxy:/api/cluster/ha	route	proxy	/api/cluster/ha	false	/home/user/Culvert/ui_cluster.go:689	
+route:proxy:/api/cluster/ha/promote	route	proxy	/api/cluster/ha/promote	false	/home/user/Culvert/ui_cluster.go:690	
+route:proxy:/api/cluster/labels	route	proxy	/api/cluster/labels	false	/home/user/Culvert/ui_cluster.go:678	
+route:proxy:/api/cluster/metrics	route	proxy	/api/cluster/metrics	false	/home/user/Culvert/ui_cluster.go:682	
+route:proxy:/api/cluster/mode	route	proxy	/api/cluster/mode	false	/home/user/Culvert/ui_cluster.go:674	
+route:proxy:/api/cluster/node-groups	route	proxy	/api/cluster/node-groups	false	/home/user/Culvert/ui_cluster.go:679	
+route:proxy:/api/cluster/node-groups/membership	route	proxy	/api/cluster/node-groups/membership	false	/home/user/Culvert/ui_cluster.go:680	
+route:proxy:/api/cluster/nodes	route	proxy	/api/cluster/nodes	false	/home/user/Culvert/ui_cluster.go:676	
+route:proxy:/api/cluster/rate-limits	route	proxy	/api/cluster/rate-limits	false	/home/user/Culvert/ui_cluster.go:685	
+route:proxy:/api/cluster/revocations	route	proxy	/api/cluster/revocations	false	/home/user/Culvert/ui_cluster.go:687	
+route:proxy:/api/cluster/revoke	route	proxy	/api/cluster/revoke	false	/home/user/Culvert/ui_cluster.go:677	
+route:proxy:/api/cluster/rotation	route	proxy	/api/cluster/rotation	false	/home/user/Culvert/ui_cluster.go:688	
+route:proxy:/api/cluster/status	route	proxy	/api/cluster/status	false	/home/user/Culvert/ui_cluster.go:673	
+route:proxy:/api/cluster/tokens	route	proxy	/api/cluster/tokens	false	/home/user/Culvert/ui_cluster.go:675	
+route:proxy:/api/config/diff	route	proxy	/api/config/diff	false	/home/user/Culvert/ui_config.go:2751	
+route:proxy:/api/config/export	route	proxy	/api/config/export	false	/home/user/Culvert/ui_config.go:2748	
+route:proxy:/api/config/import	route	proxy	/api/config/import	false	/home/user/Culvert/ui_config.go:2749	
+route:proxy:/api/config/rollback-scope	route	proxy	/api/config/rollback-scope	false	/home/user/Culvert/ui_config.go:2752	
+route:proxy:/api/config/versions	route	proxy	/api/config/versions	false	/home/user/Culvert/ui_config.go:2750	
+route:proxy:/api/connlimit	route	proxy	/api/connlimit	false	/home/user/Culvert/ui_config.go:2770	
+route:proxy:/api/content-scan	route	proxy	/api/content-scan	false	/home/user/Culvert/ui_security.go:2040	
+route:proxy:/api/content-scan/bypass	route	proxy	/api/content-scan/bypass	false	/home/user/Culvert/ui_security.go:2056	
+route:proxy:/api/country-traffic	route	proxy	/api/country-traffic	false	/home/user/Culvert/ui_config.go:2734	
+route:proxy:/api/dashboard/health	route	proxy	/api/dashboard/health	false	/home/user/Culvert/ui_config.go:2724	
+route:proxy:/api/dashboard/threats	route	proxy	/api/dashboard/threats	false	/home/user/Culvert/ui_config.go:2725	
+route:proxy:/api/dashboard/top-rules	route	proxy	/api/dashboard/top-rules	false	/home/user/Culvert/ui_config.go:2726	
+route:proxy:/api/decryption-exclusions	route	proxy	/api/decryption-exclusions	false	/home/user/Culvert/ui_policy.go:3170	
+route:proxy:/api/decryption-exclusions/tunables	route	proxy	/api/decryption-exclusions/tunables	false	/home/user/Culvert/ui_policy.go:3171	
+route:proxy:/api/decryption-profiles	route	proxy	/api/decryption-profiles	false	/home/user/Culvert/ui_policy.go:3166	
+route:proxy:/api/decryption/health	route	proxy	/api/decryption/health	false	/home/user/Culvert/ui_policy.go:3167	
+route:proxy:/api/decryption/redaction	route	proxy	/api/decryption/redaction	false	/home/user/Culvert/ui_policy.go:3168	
+route:proxy:/api/default-action	route	proxy	/api/default-action	false	/home/user/Culvert/ui_policy.go:3156	
+route:proxy:/api/diagnose/all	route	proxy	/api/diagnose/all	false	/home/user/Culvert/diagnose.go:1272	
+route:proxy:/api/diagnose/cluster	route	proxy	/api/diagnose/cluster	false	/home/user/Culvert/diagnose.go:1268	
+route:proxy:/api/diagnose/config	route	proxy	/api/diagnose/config	false	/home/user/Culvert/diagnose.go:1270	
+route:proxy:/api/diagnose/dns	route	proxy	/api/diagnose/dns	false	/home/user/Culvert/diagnose.go:1266	
+route:proxy:/api/diagnose/etcd	route	proxy	/api/diagnose/etcd	false	/home/user/Culvert/diagnose.go:1269	
+route:proxy:/api/diagnose/storage	route	proxy	/api/diagnose/storage	false	/home/user/Culvert/diagnose.go:1264	
+route:proxy:/api/diagnose/support	route	proxy	/api/diagnose/support	false	/home/user/Culvert/diagnose.go:1271	
+route:proxy:/api/diagnose/tls	route	proxy	/api/diagnose/tls	false	/home/user/Culvert/diagnose.go:1267	
+route:proxy:/api/diagnose/upstream	route	proxy	/api/diagnose/upstream	false	/home/user/Culvert/diagnose.go:1265	
+route:proxy:/api/diagnostics	route	proxy	/api/diagnostics	false	/home/user/Culvert/diagnostics.go:2941	
+route:proxy:/api/dpi	route	proxy	/api/dpi	false	/home/user/Culvert/ui_security.go:2041	
+route:proxy:/api/dpi/bypass	route	proxy	/api/dpi/bypass	false	/home/user/Culvert/ui_security.go:2057	
+route:proxy:/api/events	route	proxy	/api/events	false	/home/user/Culvert/ui_config.go:2733	
+route:proxy:/api/export	route	proxy	/api/export	false	/home/user/Culvert/ui_config.go:2745	
+route:proxy:/api/fileblock	route	proxy	/api/fileblock	false	/home/user/Culvert/ui_policy.go:3137	
+route:proxy:/api/fileblock/profiles	route	proxy	/api/fileblock/profiles	false	/home/user/Culvert/ui_policy.go:3138	
+route:proxy:/api/fileblock/profiles/state	route	proxy	/api/fileblock/profiles/state	false	/home/user/Culvert/ui_policy.go:3139	
+route:proxy:/api/geoip	route	proxy	/api/geoip	false	/home/user/Culvert/ui_security.go:2075	
+route:proxy:/api/governance/control-plane	route	proxy	/api/governance/control-plane	false	/home/user/Culvert/ui_governance.go:432	
+route:proxy:/api/health/explain	route	proxy	/api/health/explain	false	/home/user/Culvert/ui_support.go:113	
+route:proxy:/api/idp	route	proxy	/api/idp	false	/home/user/Culvert/ui_auth.go:1333	
+route:proxy:/api/idp/	route	proxy	/api/idp/	false	/home/user/Culvert/ui_auth.go:1338	
+route:proxy:/api/idp/discover	route	proxy	/api/idp/discover	false	/home/user/Culvert/ui_auth.go:1334	
+route:proxy:/api/idp/legacy-ldap	route	proxy	/api/idp/legacy-ldap	false	/home/user/Culvert/ui_auth.go:1336	
+route:proxy:/api/idp/legacy-ldap/import	route	proxy	/api/idp/legacy-ldap/import	false	/home/user/Culvert/ui_auth.go:1337	
+route:proxy:/api/idp/test	route	proxy	/api/idp/test	false	/home/user/Culvert/ui_auth.go:1335	
+route:proxy:/api/logger	route	proxy	/api/logger	false	/home/user/Culvert/ui_config.go:2767	
+route:proxy:/api/logs	route	proxy	/api/logs	false	/home/user/Culvert/ui_config.go:2728	
+route:proxy:/api/logs/purge	route	proxy	/api/logs/purge	false	/home/user/Culvert/ui_config.go:2730	
+route:proxy:/api/logs/retention	route	proxy	/api/logs/retention	false	/home/user/Culvert/ui_config.go:2729	
+route:proxy:/api/maintenance-agent	route	proxy	/api/maintenance-agent	false	/home/user/Culvert/maint_agent_status_api.go:210	
+route:proxy:/api/mcp/approval-decision	route	proxy	/api/mcp/approval-decision	false	/home/user/Culvert/ui_mcp.go:165	
+route:proxy:/api/mcp/approvals	route	proxy	/api/mcp/approvals	false	/home/user/Culvert/ui_mcp.go:164	
+route:proxy:/api/mcp/canary/shadow-exit-review	route	proxy	/api/mcp/canary/shadow-exit-review	false	/home/user/Culvert/ui_mcp.go:185	
+route:proxy:/api/mcp/config	route	proxy	/api/mcp/config	false	/home/user/Culvert/ui_mcp.go:169	
+route:proxy:/api/mcp/decision-explain	route	proxy	/api/mcp/decision-explain	false	/home/user/Culvert/ui_mcp.go:159	
+route:proxy:/api/mcp/decisions	route	proxy	/api/mcp/decisions	false	/home/user/Culvert/ui_mcp.go:158	
+route:proxy:/api/mcp/distribution	route	proxy	/api/mcp/distribution	false	/home/user/Culvert/ui_mcp.go:171	
+route:proxy:/api/mcp/distribution/acks	route	proxy	/api/mcp/distribution/acks	false	/home/user/Culvert/ui_mcp.go:173	
+route:proxy:/api/mcp/executions	route	proxy	/api/mcp/executions	false	/home/user/Culvert/ui_mcp.go:186	
+route:proxy:/api/mcp/health	route	proxy	/api/mcp/health	false	/home/user/Culvert/ui_mcp.go:154	
+route:proxy:/api/mcp/management-access	route	proxy	/api/mcp/management-access	false	/home/user/Culvert/ui_mcp.go:170	
+route:proxy:/api/mcp/overview	route	proxy	/api/mcp/overview	false	/home/user/Culvert/ui_mcp.go:153	
+route:proxy:/api/mcp/policy	route	proxy	/api/mcp/policy	false	/home/user/Culvert/ui_mcp.go:160	
+route:proxy:/api/mcp/policy-simulate	route	proxy	/api/mcp/policy-simulate	false	/home/user/Culvert/ui_mcp.go:161	
+route:proxy:/api/mcp/publication-decision	route	proxy	/api/mcp/publication-decision	false	/home/user/Culvert/ui_mcp.go:163	
+route:proxy:/api/mcp/publications	route	proxy	/api/mcp/publications	false	/home/user/Culvert/ui_mcp.go:162	
+route:proxy:/api/mcp/rollback	route	proxy	/api/mcp/rollback	false	/home/user/Culvert/ui_mcp.go:174	
+route:proxy:/api/mcp/rollout	route	proxy	/api/mcp/rollout	false	/home/user/Culvert/ui_mcp.go:176	
+route:proxy:/api/mcp/rollout/emergency	route	proxy	/api/mcp/rollout/emergency	false	/home/user/Culvert/ui_mcp.go:182	
+route:proxy:/api/mcp/rollout/evidence	route	proxy	/api/mcp/rollout/evidence	false	/home/user/Culvert/ui_mcp.go:181	
+route:proxy:/api/mcp/rollout/rehearse-rollback	route	proxy	/api/mcp/rollout/rehearse-rollback	false	/home/user/Culvert/ui_mcp.go:183	
+route:proxy:/api/mcp/rollout/rehearse-rollback-authoritative	route	proxy	/api/mcp/rollout/rehearse-rollback-authoritative	false	/home/user/Culvert/ui_mcp.go:184	
+route:proxy:/api/mcp/rollout/scope	route	proxy	/api/mcp/rollout/scope	false	/home/user/Culvert/ui_mcp.go:178	
+route:proxy:/api/mcp/rollout/scope/validate	route	proxy	/api/mcp/rollout/scope/validate	false	/home/user/Culvert/ui_mcp.go:180	
+route:proxy:/api/mcp/rollout/transition	route	proxy	/api/mcp/rollout/transition	false	/home/user/Culvert/ui_mcp.go:177	
+route:proxy:/api/mcp/servers	route	proxy	/api/mcp/servers	false	/home/user/Culvert/ui_mcp.go:155	
+route:proxy:/api/mcp/servers/refresh	route	proxy	/api/mcp/servers/refresh	false	/home/user/Culvert/ui_mcp.go:156	
+route:proxy:/api/mcp/tool-approval-decision	route	proxy	/api/mcp/tool-approval-decision	false	/home/user/Culvert/ui_mcp.go:168	
+route:proxy:/api/mcp/tool-approvals	route	proxy	/api/mcp/tool-approvals	false	/home/user/Culvert/ui_mcp.go:167	
+route:proxy:/api/mcp/tools	route	proxy	/api/mcp/tools	false	/home/user/Culvert/ui_mcp.go:157	
+route:proxy:/api/mcp/upstream-health	route	proxy	/api/mcp/upstream-health	false	/home/user/Culvert/ui_mcp.go:187	
+route:proxy:/api/metrics-config	route	proxy	/api/metrics-config	false	/home/user/Culvert/ui_config.go:2768	
+route:proxy:/api/objects/references	route	proxy	/api/objects/references	false	/home/user/Culvert/ui_policy.go:3150	
+route:proxy:/api/ocsp	route	proxy	/api/ocsp	false	/home/user/Culvert/ui_security.go:2072	
+route:proxy:/api/otlp	route	proxy	/api/otlp	false	/home/user/Culvert/ui_config.go:2769	
+route:proxy:/api/pac-config	route	proxy	/api/pac-config	false	/home/user/Culvert/pac.go:292	
+route:proxy:/api/pac/analyze	route	proxy	/api/pac/analyze	false	/home/user/Culvert/pac.go:298	
+route:proxy:/api/pac/pools	route	proxy	/api/pac/pools	false	/home/user/Culvert/pac.go:295	
+route:proxy:/api/pac/pools/	route	proxy	/api/pac/pools/	false	/home/user/Culvert/pac.go:296	
+route:proxy:/api/pac/posture/diff	route	proxy	/api/pac/posture/diff	false	/home/user/Culvert/pac.go:300	
+route:proxy:/api/pac/posture/exceptions	route	proxy	/api/pac/posture/exceptions	false	/home/user/Culvert/pac.go:301	
+route:proxy:/api/pac/posture/exceptions/	route	proxy	/api/pac/posture/exceptions/	false	/home/user/Culvert/pac.go:302	
+route:proxy:/api/pac/posture/inventory	route	proxy	/api/pac/posture/inventory	false	/home/user/Culvert/pac.go:299	
+route:proxy:/api/pac/profiles	route	proxy	/api/pac/profiles	false	/home/user/Culvert/pac.go:293	
+route:proxy:/api/pac/profiles/	route	proxy	/api/pac/profiles/	false	/home/user/Culvert/pac.go:294	
+route:proxy:/api/pac/simulate	route	proxy	/api/pac/simulate	false	/home/user/Culvert/pac.go:297	
+route:proxy:/api/policy	route	proxy	/api/policy	false	/home/user/Culvert/ui_policy.go:3142	
+route:proxy:/api/policy-learning	route	proxy	/api/policy-learning	false	/home/user/Culvert/ui_policy_learning.go:28	
+route:proxy:/api/policy-learning/config	route	proxy	/api/policy-learning/config	false	/home/user/Culvert/ui_policy_learning.go:29	
+route:proxy:/api/policy-learning/recommendations	route	proxy	/api/policy-learning/recommendations	false	/home/user/Culvert/ui_policy_learning.go:32	
+route:proxy:/api/policy-learning/recommendations/generate	route	proxy	/api/policy-learning/recommendations/generate	false	/home/user/Culvert/ui_policy_learning.go:33	
+route:proxy:/api/policy-learning/session	route	proxy	/api/policy-learning/session	false	/home/user/Culvert/ui_policy_learning.go:30	
+route:proxy:/api/policy-learning/sessions	route	proxy	/api/policy-learning/sessions	false	/home/user/Culvert/ui_policy_learning.go:31	
+route:proxy:/api/policy/draft	route	proxy	/api/policy/draft	false	/home/user/Culvert/ui_policy.go:3147	
+route:proxy:/api/policy/draft/commit	route	proxy	/api/policy/draft/commit	false	/home/user/Culvert/ui_policy.go:3148	
+route:proxy:/api/policy/draft/revert	route	proxy	/api/policy/draft/revert	false	/home/user/Culvert/ui_policy.go:3149	
+route:proxy:/api/policy/move	route	proxy	/api/policy/move	false	/home/user/Culvert/ui_policy.go:3144	
+route:proxy:/api/policy/reorder	route	proxy	/api/policy/reorder	false	/home/user/Culvert/ui_policy.go:3143	
+route:proxy:/api/policy/test	route	proxy	/api/policy/test	false	/home/user/Culvert/ui_policy.go:3145	
+route:proxy:/api/releases	route	proxy	/api/releases	false	/home/user/Culvert/release_api.go:372	
+route:proxy:/api/releases/catalog-refresh	route	proxy	/api/releases/catalog-refresh	false	/home/user/Culvert/release_api.go:377	
+route:proxy:/api/releases/current	route	proxy	/api/releases/current	false	/home/user/Culvert/release_api.go:373	
+route:proxy:/api/releases/dispatch	route	proxy	/api/releases/dispatch	false	/home/user/Culvert/release_api.go:374	
+route:proxy:/api/releases/dispatch/resume	route	proxy	/api/releases/dispatch/resume	false	/home/user/Culvert/release_api.go:376	
+route:proxy:/api/releases/dispatch/status	route	proxy	/api/releases/dispatch/status	false	/home/user/Culvert/release_api.go:375	
+route:proxy:/api/rewrite	route	proxy	/api/rewrite	false	/home/user/Culvert/ui_policy.go:3140	
+route:proxy:/api/rewrite/state	route	proxy	/api/rewrite/state	false	/home/user/Culvert/ui_policy.go:3141	
+route:proxy:/api/saas-feed/overrides	route	proxy	/api/saas-feed/overrides	false	/home/user/Culvert/ui_policy.go:3178	
+route:proxy:/api/saas-feed/refresh	route	proxy	/api/saas-feed/refresh	false	/home/user/Culvert/ui_policy.go:3180	
+route:proxy:/api/saas-feed/settings	route	proxy	/api/saas-feed/settings	false	/home/user/Culvert/ui_policy.go:3177	
+route:proxy:/api/saas-feed/status	route	proxy	/api/saas-feed/status	false	/home/user/Culvert/ui_policy.go:3179	
+route:proxy:/api/security	route	proxy	/api/security	false	/home/user/Culvert/ui_security.go:2036	
+route:proxy:/api/security-scan/cache	route	proxy	/api/security-scan/cache	false	/home/user/Culvert/ui_security.go:2055	
+route:proxy:/api/security-scan/decompression	route	proxy	/api/security-scan/decompression	false	/home/user/Culvert/ui_security.go:2052	
+route:proxy:/api/security-scan/exclusions	route	proxy	/api/security-scan/exclusions	false	/home/user/Culvert/ui_security.go:2053	
+route:proxy:/api/security-scan/feeds/domain-allowlist	route	proxy	/api/security-scan/feeds/domain-allowlist	false	/home/user/Culvert/ui_security.go:2046	
+route:proxy:/api/security-scan/feeds/sync	route	proxy	/api/security-scan/feeds/sync	false	/home/user/Culvert/ui_security.go:2045	
+route:proxy:/api/security-scan/status	route	proxy	/api/security-scan/status	false	/home/user/Culvert/ui_security.go:2044	
+route:proxy:/api/security-scan/svc	route	proxy	/api/security-scan/svc	false	/home/user/Culvert/ui_security.go:2054	
+route:proxy:/api/security-scan/yara/reload	route	proxy	/api/security-scan/yara/reload	false	/home/user/Culvert/ui_security.go:2047	
+route:proxy:/api/security-scan/yara/rules	route	proxy	/api/security-scan/yara/rules	false	/home/user/Culvert/ui_security.go:2048	
+route:proxy:/api/security-scan/yara/rules/	route	proxy	/api/security-scan/yara/rules/	false	/home/user/Culvert/ui_security.go:2049	
+route:proxy:/api/security-scan/yara/settings	route	proxy	/api/security-scan/yara/settings	false	/home/user/Culvert/ui_security.go:2051	
+route:proxy:/api/security-scan/yara/validate	route	proxy	/api/security-scan/yara/validate	false	/home/user/Culvert/ui_security.go:2050	
+route:proxy:/api/session-secret	route	proxy	/api/session-secret	false	/home/user/Culvert/ui_config.go:2760	
+route:proxy:/api/session-timeout	route	proxy	/api/session-timeout	false	/home/user/Culvert/ui_config.go:2759	
+route:proxy:/api/settings	route	proxy	/api/settings	false	/home/user/Culvert/ui_config.go:2744	
+route:proxy:/api/settings/default-auth-outcome	route	proxy	/api/settings/default-auth-outcome	false	/home/user/Culvert/ui_config.go:2755	
+route:proxy:/api/settings/log-level	route	proxy	/api/settings/log-level	false	/home/user/Culvert/ui_config.go:2757	
+route:proxy:/api/settings/network	route	proxy	/api/settings/network	false	/home/user/Culvert/ui_config.go:2758	
+route:proxy:/api/settings/unauth-mode	route	proxy	/api/settings/unauth-mode	false	/home/user/Culvert/ui_config.go:2756	
+route:proxy:/api/setup/complete	route	proxy	/api/setup/complete	false	/home/user/Culvert/ui_auth.go:1316	
+route:proxy:/api/setup/status	route	proxy	/api/setup/status	false	/home/user/Culvert/ui_auth.go:1315	
+route:proxy:/api/ssl-bypass	route	proxy	/api/ssl-bypass	false	/home/user/Culvert/ui_security.go:2039	
+route:proxy:/api/stats	route	proxy	/api/stats	false	/home/user/Culvert/ui_config.go:2723	
+route:proxy:/api/support/bundles	route	proxy	/api/support/bundles	false	/home/user/Culvert/ui_support.go:96	
+route:proxy:/api/support/bundles/{id}	route	proxy	/api/support/bundles/{id}	false	/home/user/Culvert/ui_support.go:97	
+route:proxy:/api/support/bundles/{id}/approve	route	proxy	/api/support/bundles/{id}/approve	false	/home/user/Culvert/ui_support.go:99	
+route:proxy:/api/support/bundles/{id}/download-encrypted	route	proxy	/api/support/bundles/{id}/download-encrypted	false	/home/user/Culvert/ui_support.go:101	
+route:proxy:/api/support/bundles/{id}/download-sealed	route	proxy	/api/support/bundles/{id}/download-sealed	false	/home/user/Culvert/ui_support.go:102	
+route:proxy:/api/support/bundles/{id}/exports	route	proxy	/api/support/bundles/{id}/exports	false	/home/user/Culvert/ui_support.go:103	
+route:proxy:/api/support/bundles/{id}/manifest	route	proxy	/api/support/bundles/{id}/manifest	false	/home/user/Culvert/ui_support.go:104	
+route:proxy:/api/support/bundles/{id}/redaction-report	route	proxy	/api/support/bundles/{id}/redaction-report	false	/home/user/Culvert/ui_support.go:98	
+route:proxy:/api/support/bundles/{id}/upload	route	proxy	/api/support/bundles/{id}/upload	false	/home/user/Culvert/ui_support.go:112	
+route:proxy:/api/support/bundles/{id}/validate	route	proxy	/api/support/bundles/{id}/validate	false	/home/user/Culvert/ui_support.go:100	
+route:proxy:/api/support/debug-level	route	proxy	/api/support/debug-level	false	/home/user/Culvert/ui_support.go:107	
+route:proxy:/api/support/recipients	route	proxy	/api/support/recipients	false	/home/user/Culvert/ui_support.go:105	
+route:proxy:/api/support/recipients/{name}	route	proxy	/api/support/recipients/{name}	false	/home/user/Culvert/ui_support.go:106	
+route:proxy:/api/support/retention	route	proxy	/api/support/retention	false	/home/user/Culvert/ui_support.go:108	
+route:proxy:/api/support/status	route	proxy	/api/support/status	false	/home/user/Culvert/ui_support.go:95	
+route:proxy:/api/support/tac-trust	route	proxy	/api/support/tac-trust	false	/home/user/Culvert/ui_support.go:110	
+route:proxy:/api/support/telemetry/config	route	proxy	/api/support/telemetry/config	false	/home/user/Culvert/ui_support.go:115	
+route:proxy:/api/support/telemetry/preview	route	proxy	/api/support/telemetry/preview	false	/home/user/Culvert/ui_support.go:114	
+route:proxy:/api/support/upload/config	route	proxy	/api/support/upload/config	false	/home/user/Culvert/ui_support.go:109	
+route:proxy:/api/support/uploads	route	proxy	/api/support/uploads	false	/home/user/Culvert/ui_support.go:111	
+route:proxy:/api/syslog	route	proxy	/api/syslog	false	/home/user/Culvert/ui_config.go:2765	
+route:proxy:/api/syslog/test	route	proxy	/api/syslog/test	false	/home/user/Culvert/ui_config.go:2766	
+route:proxy:/api/timeseries	route	proxy	/api/timeseries	false	/home/user/Culvert/ui_config.go:2727	
+route:proxy:/api/top-hosts	route	proxy	/api/top-hosts	false	/home/user/Culvert/ui_config.go:2731	
+route:proxy:/api/traffic/redaction	route	proxy	/api/traffic/redaction	false	/home/user/Culvert/ui_policy.go:3169	
+route:proxy:/api/ui-allow-ips	route	proxy	/api/ui-allow-ips	false	/home/user/Culvert/ui_config.go:2761	
+route:proxy:/api/upstream	route	proxy	/api/upstream	false	/home/user/Culvert/ui_cluster.go:666	
+route:proxy:/api/upstream/entries	route	proxy	/api/upstream/entries	false	/home/user/Culvert/ui_cluster.go:669	
+route:proxy:/api/upstream/entries/	route	proxy	/api/upstream/entries/	false	/home/user/Culvert/ui_cluster.go:670	
+route:proxy:/api/upstream/health	route	proxy	/api/upstream/health	false	/home/user/Culvert/ui_cluster.go:668	
+route:proxy:/api/upstream/settings	route	proxy	/api/upstream/settings	false	/home/user/Culvert/ui_cluster.go:667	
+route:proxy:/api/urlcat	route	proxy	/api/urlcat	false	/home/user/Culvert/ui_policy.go:3172	
+route:proxy:/api/urlcat/feed-status	route	proxy	/api/urlcat/feed-status	false	/home/user/Culvert/ui_policy.go:3176	
+route:proxy:/api/urlcat/host	route	proxy	/api/urlcat/host	false	/home/user/Culvert/ui_policy.go:3174	
+route:proxy:/api/urlcat/lookup	route	proxy	/api/urlcat/lookup	false	/home/user/Culvert/ui_policy.go:3175	
+route:proxy:/api/urlcat/state	route	proxy	/api/urlcat/state	false	/home/user/Culvert/ui_policy.go:3173	
+route:proxy:/app	route	proxy	/app	false	/home/user/Culvert/ui_frontend_v2.go:144	
+route:proxy:/app/	route	proxy	/app/	false	/home/user/Culvert/ui_frontend_v2.go:145	
+route:proxy:/assets/	route	proxy	/assets/	false	/home/user/Culvert/ui_frontend_v2.go:146	
+route:proxy:/auth/logout	route	proxy	/auth/logout	false	/home/user/Culvert/ui_auth.go:1347	
+route:proxy:/auth/oidc/callback	route	proxy	/auth/oidc/callback	false	/home/user/Culvert/ui_auth.go:1343	
+route:proxy:/auth/saml/callback	route	proxy	/auth/saml/callback	false	/home/user/Culvert/ui_auth.go:1344	
+route:proxy:/auth/saml/metadata	route	proxy	/auth/saml/metadata	false	/home/user/Culvert/ui_auth.go:1345	
+route:proxy:/auth/select	route	proxy	/auth/select	false	/home/user/Culvert/ui_auth.go:1346	
+route:proxy:/health	route	proxy	/health	false	/home/user/Culvert/scan_svc.go:106	
+route:proxy:/healthz	route	proxy	/healthz	false	/home/user/Culvert/diagnostics.go:2942	
+route:proxy:/pac/	route	proxy	/pac/	false	/home/user/Culvert/pac.go:291	
+route:proxy:/proxy.pac	route	proxy	/proxy.pac	false	/home/user/Culvert/pac.go:290	
+route:proxy:/scan	route	proxy	/scan	false	/home/user/Culvert/scan_svc.go:105	
+route:proxy:/status	route	proxy	/status	false	/home/user/Culvert/scan_svc.go:107	
+route:proxy:DELETE /api/alerts/webhooks	route	proxy	DELETE /api/alerts/webhooks	false	/home/user/Culvert/ui_routes_meta.go:570	uiRoutes
+route:proxy:DELETE /api/auth/users	route	proxy	DELETE /api/auth/users	false	/home/user/Culvert/ui_routes_meta.go:116	uiRoutes
+route:proxy:DELETE /api/authpolicy	route	proxy	DELETE /api/authpolicy	false	/home/user/Culvert/ui_routes_meta.go:260	uiRoutes
+route:proxy:DELETE /api/blocklist	route	proxy	DELETE /api/blocklist	false	/home/user/Culvert/ui_routes_meta.go:199	uiRoutes
+route:proxy:DELETE /api/blocklist/exceptions	route	proxy	DELETE /api/blocklist/exceptions	false	/home/user/Culvert/ui_routes_meta.go:292	uiRoutes
+route:proxy:DELETE /api/blocklist/feed	route	proxy	DELETE /api/blocklist/feed	false	/home/user/Culvert/ui_routes_meta.go:284	uiRoutes
+route:proxy:DELETE /api/category-groups	route	proxy	DELETE /api/category-groups	false	/home/user/Culvert/ui_routes_meta.go:298	uiRoutes
+route:proxy:DELETE /api/cdr/instances	route	proxy	DELETE /api/cdr/instances	false	/home/user/Culvert/ui_routes_meta.go:770	uiRoutes
+route:proxy:DELETE /api/cdr/instances/enroll/receipts	route	proxy	DELETE /api/cdr/instances/enroll/receipts	false	/home/user/Culvert/ui_routes_meta.go:779	uiRoutes
+route:proxy:DELETE /api/cdr/policies	route	proxy	DELETE /api/cdr/policies	false	/home/user/Culvert/ui_routes_meta.go:786	uiRoutes
+route:proxy:DELETE /api/cluster/bandwidth	route	proxy	DELETE /api/cluster/bandwidth	false	/home/user/Culvert/ui_routes_meta.go:755	uiRoutes
+route:proxy:DELETE /api/cluster/node-groups	route	proxy	DELETE /api/cluster/node-groups	false	/home/user/Culvert/ui_routes_meta.go:719	uiRoutes
+route:proxy:DELETE /api/cluster/tokens	route	proxy	DELETE /api/cluster/tokens	false	/home/user/Culvert/ui_routes_meta.go:704	uiRoutes
+route:proxy:DELETE /api/content-scan	route	proxy	DELETE /api/content-scan	false	/home/user/Culvert/ui_routes_meta.go:495	uiRoutes
+route:proxy:DELETE /api/decryption-exclusions	route	proxy	DELETE /api/decryption-exclusions	false	/home/user/Culvert/ui_routes_meta.go:326	uiRoutes
+route:proxy:DELETE /api/decryption-profiles	route	proxy	DELETE /api/decryption-profiles	false	/home/user/Culvert/ui_routes_meta.go:305	uiRoutes
+route:proxy:DELETE /api/dpi	route	proxy	DELETE /api/dpi	false	/home/user/Culvert/ui_routes_meta.go:501	uiRoutes
+route:proxy:DELETE /api/fileblock	route	proxy	DELETE /api/fileblock	false	/home/user/Culvert/ui_routes_meta.go:205	uiRoutes
+route:proxy:DELETE /api/fileblock/profiles	route	proxy	DELETE /api/fileblock/profiles	false	/home/user/Culvert/ui_routes_meta.go:211	uiRoutes
+route:proxy:DELETE /api/mcp/canary/shadow-exit-review	route	proxy	DELETE /api/mcp/canary/shadow-exit-review	false	/home/user/Culvert/ui_routes_meta.go:1048	uiRoutes
+route:proxy:DELETE /api/pac/pools/	route	proxy	DELETE /api/pac/pools/	false	/home/user/Culvert/ui_routes_meta.go:431	uiRoutes
+route:proxy:DELETE /api/pac/posture/exceptions/	route	proxy	DELETE /api/pac/posture/exceptions/	false	/home/user/Culvert/ui_routes_meta.go:472	uiRoutes
+route:proxy:DELETE /api/pac/profiles/	route	proxy	DELETE /api/pac/profiles/	false	/home/user/Culvert/ui_routes_meta.go:419	uiRoutes
+route:proxy:DELETE /api/policy	route	proxy	DELETE /api/policy	false	/home/user/Culvert/ui_routes_meta.go:232	uiRoutes
+route:proxy:DELETE /api/rewrite	route	proxy	DELETE /api/rewrite	false	/home/user/Culvert/ui_routes_meta.go:222	uiRoutes
+route:proxy:DELETE /api/security-scan/cache	route	proxy	DELETE /api/security-scan/cache	false	/home/user/Culvert/ui_routes_meta.go:553	uiRoutes
+route:proxy:DELETE /api/security-scan/yara/rules	route	proxy	DELETE /api/security-scan/yara/rules	false	/home/user/Culvert/ui_routes_meta.go:521	uiRoutes
+route:proxy:DELETE /api/security-scan/yara/rules/	route	proxy	DELETE /api/security-scan/yara/rules/	false	/home/user/Culvert/ui_routes_meta.go:528	uiRoutes
+route:proxy:DELETE /api/ssl-bypass	route	proxy	DELETE /api/ssl-bypass	false	/home/user/Culvert/ui_routes_meta.go:489	uiRoutes
+route:proxy:DELETE /api/support/bundles/{id}	route	proxy	DELETE /api/support/bundles/{id}	false	/home/user/Culvert/ui_routes_meta.go:860	uiRoutes
+route:proxy:DELETE /api/support/debug-level	route	proxy	DELETE /api/support/debug-level	false	/home/user/Culvert/ui_routes_meta.go:900	uiRoutes
+route:proxy:DELETE /api/support/recipients/{name}	route	proxy	DELETE /api/support/recipients/{name}	false	/home/user/Culvert/ui_routes_meta.go:893	uiRoutes
+route:proxy:DELETE /api/upstream/entries/	route	proxy	DELETE /api/upstream/entries/	false	/home/user/Culvert/ui_routes_meta.go:692	uiRoutes
+route:proxy:DELETE /api/urlcat	route	proxy	DELETE /api/urlcat	false	/home/user/Culvert/ui_routes_meta.go:362	uiRoutes
+route:proxy:DELETE /api/urlcat/host	route	proxy	DELETE /api/urlcat/host	false	/home/user/Culvert/ui_routes_meta.go:371	uiRoutes
+route:proxy:GET /api/alerts/webhooks	route	proxy	GET /api/alerts/webhooks	false	/home/user/Culvert/ui_routes_meta.go:570	uiRoutes
+route:proxy:GET /api/alerts/webhooks/history	route	proxy	GET /api/alerts/webhooks/history	false	/home/user/Culvert/ui_routes_meta.go:579	uiRoutes
+route:proxy:GET /api/audit	route	proxy	GET /api/audit	false	/home/user/Culvert/ui_routes_meta.go:191	uiRoutes
+route:proxy:GET /api/auth/lockouts	route	proxy	GET /api/auth/lockouts	false	/home/user/Culvert/ui_routes_meta.go:124	uiRoutes
+route:proxy:GET /api/auth/status	route	proxy	GET /api/auth/status	false	/home/user/Culvert/ui_routes_meta.go:112	uiRoutes
+route:proxy:GET /api/auth/users	route	proxy	GET /api/auth/users	false	/home/user/Culvert/ui_routes_meta.go:116	uiRoutes
+route:proxy:GET /api/authpolicy	route	proxy	GET /api/authpolicy	false	/home/user/Culvert/ui_routes_meta.go:260	uiRoutes
+route:proxy:GET /api/authpolicy/killswitch	route	proxy	GET /api/authpolicy/killswitch	false	/home/user/Culvert/ui_routes_meta.go:269	uiRoutes
+route:proxy:GET /api/backups	route	proxy	GET /api/backups	false	/home/user/Culvert/ui_routes_meta.go:828	uiRoutes
+route:proxy:GET /api/backups/operations/	route	proxy	GET /api/backups/operations/	false	/home/user/Culvert/ui_routes_meta.go:838	uiRoutes
+route:proxy:GET /api/blocklist	route	proxy	GET /api/blocklist	false	/home/user/Culvert/ui_routes_meta.go:199	uiRoutes
+route:proxy:GET /api/blocklist/exceptions	route	proxy	GET /api/blocklist/exceptions	false	/home/user/Culvert/ui_routes_meta.go:292	uiRoutes
+route:proxy:GET /api/blocklist/feed	route	proxy	GET /api/blocklist/feed	false	/home/user/Culvert/ui_routes_meta.go:284	uiRoutes
+route:proxy:GET /api/blocklist/mode	route	proxy	GET /api/blocklist/mode	false	/home/user/Culvert/ui_routes_meta.go:279	uiRoutes
+route:proxy:GET /api/blockpage	route	proxy	GET /api/blockpage	false	/home/user/Culvert/ui_routes_meta.go:398	uiRoutes
+route:proxy:GET /api/ca-cert	route	proxy	GET /api/ca-cert	false	/home/user/Culvert/ui_routes_meta.go:485	uiRoutes
+route:proxy:GET /api/ca/download	route	proxy	GET /api/ca/download	false	/home/user/Culvert/ui_routes_meta.go:587	uiRoutes
+route:proxy:GET /api/ca/key-provider	route	proxy	GET /api/ca/key-provider	false	/home/user/Culvert/ui_routes_meta.go:585	uiRoutes
+route:proxy:GET /api/ca/status	route	proxy	GET /api/ca/status	false	/home/user/Culvert/ui_routes_meta.go:583	uiRoutes
+route:proxy:GET /api/category-groups	route	proxy	GET /api/category-groups	false	/home/user/Culvert/ui_routes_meta.go:298	uiRoutes
+route:proxy:GET /api/cdr/config	route	proxy	GET /api/cdr/config	false	/home/user/Culvert/ui_routes_meta.go:765	uiRoutes
+route:proxy:GET /api/cdr/health	route	proxy	GET /api/cdr/health	false	/home/user/Culvert/ui_routes_meta.go:792	uiRoutes
+route:proxy:GET /api/cdr/instances	route	proxy	GET /api/cdr/instances	false	/home/user/Culvert/ui_routes_meta.go:770	uiRoutes
+route:proxy:GET /api/cdr/instances/enroll/receipts	route	proxy	GET /api/cdr/instances/enroll/receipts	false	/home/user/Culvert/ui_routes_meta.go:779	uiRoutes
+route:proxy:GET /api/cdr/policies	route	proxy	GET /api/cdr/policies	false	/home/user/Culvert/ui_routes_meta.go:786	uiRoutes
+route:proxy:GET /api/cluster/audit	route	proxy	GET /api/cluster/audit	false	/home/user/Culvert/ui_routes_meta.go:740	uiRoutes
+route:proxy:GET /api/cluster/bandwidth	route	proxy	GET /api/cluster/bandwidth	false	/home/user/Culvert/ui_routes_meta.go:755	uiRoutes
+route:proxy:GET /api/cluster/ca	route	proxy	GET /api/cluster/ca	false	/home/user/Culvert/ui_routes_meta.go:733	uiRoutes
+route:proxy:GET /api/cluster/convergence	route	proxy	GET /api/cluster/convergence	false	/home/user/Culvert/ui_routes_meta.go:731	uiRoutes
+route:proxy:GET /api/cluster/ha	route	proxy	GET /api/cluster/ha	false	/home/user/Culvert/ui_routes_meta.go:746	uiRoutes
+route:proxy:GET /api/cluster/metrics	route	proxy	GET /api/cluster/metrics	false	/home/user/Culvert/ui_routes_meta.go:729	uiRoutes
+route:proxy:GET /api/cluster/node-groups	route	proxy	GET /api/cluster/node-groups	false	/home/user/Culvert/ui_routes_meta.go:719	uiRoutes
+route:proxy:GET /api/cluster/node-groups/membership	route	proxy	GET /api/cluster/node-groups/membership	false	/home/user/Culvert/ui_routes_meta.go:725	uiRoutes
+route:proxy:GET /api/cluster/nodes	route	proxy	GET /api/cluster/nodes	false	/home/user/Culvert/ui_routes_meta.go:713	uiRoutes
+route:proxy:GET /api/cluster/rate-limits	route	proxy	GET /api/cluster/rate-limits	false	/home/user/Culvert/ui_routes_meta.go:738	uiRoutes
+route:proxy:GET /api/cluster/revocations	route	proxy	GET /api/cluster/revocations	false	/home/user/Culvert/ui_routes_meta.go:742	uiRoutes
+route:proxy:GET /api/cluster/rotation	route	proxy	GET /api/cluster/rotation	false	/home/user/Culvert/ui_routes_meta.go:744	uiRoutes
+route:proxy:GET /api/cluster/status	route	proxy	GET /api/cluster/status	false	/home/user/Culvert/ui_routes_meta.go:700	uiRoutes
+route:proxy:GET /api/cluster/tokens	route	proxy	GET /api/cluster/tokens	false	/home/user/Culvert/ui_routes_meta.go:704	uiRoutes
+route:proxy:GET /api/config/diff	route	proxy	GET /api/config/diff	false	/home/user/Culvert/ui_routes_meta.go:620	uiRoutes
+route:proxy:GET /api/config/export	route	proxy	GET /api/config/export	false	/home/user/Culvert/ui_routes_meta.go:611	uiRoutes
+route:proxy:GET /api/config/rollback-scope	route	proxy	GET /api/config/rollback-scope	false	/home/user/Culvert/ui_routes_meta.go:622	uiRoutes
+route:proxy:GET /api/config/versions	route	proxy	GET /api/config/versions	false	/home/user/Culvert/ui_routes_meta.go:615	uiRoutes
+route:proxy:GET /api/connlimit	route	proxy	GET /api/connlimit	false	/home/user/Culvert/ui_routes_meta.go:672	uiRoutes
+route:proxy:GET /api/content-scan	route	proxy	GET /api/content-scan	false	/home/user/Culvert/ui_routes_meta.go:495	uiRoutes
+route:proxy:GET /api/content-scan/bypass	route	proxy	GET /api/content-scan/bypass	false	/home/user/Culvert/ui_routes_meta.go:558	uiRoutes
+route:proxy:GET /api/decryption-exclusions	route	proxy	GET /api/decryption-exclusions	false	/home/user/Culvert/ui_routes_meta.go:326	uiRoutes
+route:proxy:GET /api/decryption-exclusions/tunables	route	proxy	GET /api/decryption-exclusions/tunables	false	/home/user/Culvert/ui_routes_meta.go:331	uiRoutes
+route:proxy:GET /api/decryption-profiles	route	proxy	GET /api/decryption-profiles	false	/home/user/Culvert/ui_routes_meta.go:305	uiRoutes
+route:proxy:GET /api/decryption/health	route	proxy	GET /api/decryption/health	false	/home/user/Culvert/ui_routes_meta.go:312	uiRoutes
+route:proxy:GET /api/decryption/redaction	route	proxy	GET /api/decryption/redaction	false	/home/user/Culvert/ui_routes_meta.go:316	uiRoutes
+route:proxy:GET /api/default-action	route	proxy	GET /api/default-action	false	/home/user/Culvert/ui_routes_meta.go:274	uiRoutes
+route:proxy:GET /api/diagnostics	route	proxy	GET /api/diagnostics	false	/home/user/Culvert/ui_routes_meta.go:798	uiRoutes
+route:proxy:GET /api/dpi	route	proxy	GET /api/dpi	false	/home/user/Culvert/ui_routes_meta.go:501	uiRoutes
+route:proxy:GET /api/dpi/bypass	route	proxy	GET /api/dpi/bypass	false	/home/user/Culvert/ui_routes_meta.go:563	uiRoutes
+route:proxy:GET /api/fileblock	route	proxy	GET /api/fileblock	false	/home/user/Culvert/ui_routes_meta.go:205	uiRoutes
+route:proxy:GET /api/fileblock/profiles	route	proxy	GET /api/fileblock/profiles	false	/home/user/Culvert/ui_routes_meta.go:211	uiRoutes
+route:proxy:GET /api/fileblock/profiles/state	route	proxy	GET /api/fileblock/profiles/state	false	/home/user/Culvert/ui_routes_meta.go:218	uiRoutes
+route:proxy:GET /api/governance/control-plane	route	proxy	GET /api/governance/control-plane	false	/home/user/Culvert/ui_routes_meta.go:804	uiRoutes
+route:proxy:GET /api/health/explain	route	proxy	GET /api/health/explain	false	/home/user/Culvert/ui_routes_meta.go:852	uiRoutes
+route:proxy:GET /api/idp	route	proxy	GET /api/idp	false	/home/user/Culvert/ui_routes_meta.go:131	uiRoutes
+route:proxy:GET /api/idp/legacy-ldap	route	proxy	GET /api/idp/legacy-ldap	false	/home/user/Culvert/ui_routes_meta.go:141	uiRoutes
+route:proxy:GET /api/logger	route	proxy	GET /api/logger	false	/home/user/Culvert/ui_routes_meta.go:660	uiRoutes
+route:proxy:GET /api/logs/retention	route	proxy	GET /api/logs/retention	false	/home/user/Culvert/ui_routes_meta.go:180	uiRoutes
+route:proxy:GET /api/maintenance-agent	route	proxy	GET /api/maintenance-agent	false	/home/user/Culvert/ui_routes_meta.go:844	uiRoutes
+route:proxy:GET /api/mcp/approvals	route	proxy	GET /api/mcp/approvals	false	/home/user/Culvert/ui_routes_meta.go:993	uiRoutes
+route:proxy:GET /api/mcp/canary/shadow-exit-review	route	proxy	GET /api/mcp/canary/shadow-exit-review	false	/home/user/Culvert/ui_routes_meta.go:1048	uiRoutes
+route:proxy:GET /api/mcp/config	route	proxy	GET /api/mcp/config	false	/home/user/Culvert/ui_routes_meta.go:1006	uiRoutes
+route:proxy:GET /api/mcp/decision-explain	route	proxy	GET /api/mcp/decision-explain	false	/home/user/Culvert/ui_routes_meta.go:979	uiRoutes
+route:proxy:GET /api/mcp/decisions	route	proxy	GET /api/mcp/decisions	false	/home/user/Culvert/ui_routes_meta.go:977	uiRoutes
+route:proxy:GET /api/mcp/distribution	route	proxy	GET /api/mcp/distribution	false	/home/user/Culvert/ui_routes_meta.go:1012	uiRoutes
+route:proxy:GET /api/mcp/distribution/acks	route	proxy	GET /api/mcp/distribution/acks	false	/home/user/Culvert/ui_routes_meta.go:1015	uiRoutes
+route:proxy:GET /api/mcp/executions	route	proxy	GET /api/mcp/executions	false	/home/user/Culvert/ui_routes_meta.go:1053	uiRoutes
+route:proxy:GET /api/mcp/health	route	proxy	GET /api/mcp/health	false	/home/user/Culvert/ui_routes_meta.go:968	uiRoutes
+route:proxy:GET /api/mcp/management-access	route	proxy	GET /api/mcp/management-access	false	/home/user/Culvert/ui_routes_meta.go:1010	uiRoutes
+route:proxy:GET /api/mcp/overview	route	proxy	GET /api/mcp/overview	false	/home/user/Culvert/ui_routes_meta.go:966	uiRoutes
+route:proxy:GET /api/mcp/policy	route	proxy	GET /api/mcp/policy	false	/home/user/Culvert/ui_routes_meta.go:981	uiRoutes
+route:proxy:GET /api/mcp/publications	route	proxy	GET /api/mcp/publications	false	/home/user/Culvert/ui_routes_meta.go:986	uiRoutes
+route:proxy:GET /api/mcp/rollout	route	proxy	GET /api/mcp/rollout	false	/home/user/Culvert/ui_routes_meta.go:1022	uiRoutes
+route:proxy:GET /api/mcp/rollout/evidence	route	proxy	GET /api/mcp/rollout/evidence	false	/home/user/Culvert/ui_routes_meta.go:1036	uiRoutes
+route:proxy:GET /api/mcp/rollout/scope	route	proxy	GET /api/mcp/rollout/scope	false	/home/user/Culvert/ui_routes_meta.go:1028	uiRoutes
+route:proxy:GET /api/mcp/servers	route	proxy	GET /api/mcp/servers	false	/home/user/Culvert/ui_routes_meta.go:970	uiRoutes
+route:proxy:GET /api/mcp/tool-approvals	route	proxy	GET /api/mcp/tool-approvals	false	/home/user/Culvert/ui_routes_meta.go:998	uiRoutes
+route:proxy:GET /api/mcp/tools	route	proxy	GET /api/mcp/tools	false	/home/user/Culvert/ui_routes_meta.go:975	uiRoutes
+route:proxy:GET /api/mcp/upstream-health	route	proxy	GET /api/mcp/upstream-health	false	/home/user/Culvert/ui_routes_meta.go:1056	uiRoutes
+route:proxy:GET /api/metrics-config	route	proxy	GET /api/metrics-config	false	/home/user/Culvert/ui_routes_meta.go:662	uiRoutes
+route:proxy:GET /api/objects/references	route	proxy	GET /api/objects/references	false	/home/user/Culvert/ui_routes_meta.go:258	uiRoutes
+route:proxy:GET /api/ocsp	route	proxy	GET /api/ocsp	false	/home/user/Culvert/ui_routes_meta.go:595	uiRoutes
+route:proxy:GET /api/otlp	route	proxy	GET /api/otlp	false	/home/user/Culvert/ui_routes_meta.go:667	uiRoutes
+route:proxy:GET /api/pac-config	route	proxy	GET /api/pac-config	false	/home/user/Culvert/ui_routes_meta.go:409	uiRoutes
+route:proxy:GET /api/pac/pools	route	proxy	GET /api/pac/pools	false	/home/user/Culvert/ui_routes_meta.go:426	uiRoutes
+route:proxy:GET /api/pac/pools/	route	proxy	GET /api/pac/pools/	false	/home/user/Culvert/ui_routes_meta.go:431	uiRoutes
+route:proxy:GET /api/pac/posture/exceptions	route	proxy	GET /api/pac/posture/exceptions	false	/home/user/Culvert/ui_routes_meta.go:467	uiRoutes
+route:proxy:GET /api/pac/posture/exceptions/	route	proxy	GET /api/pac/posture/exceptions/	false	/home/user/Culvert/ui_routes_meta.go:472	uiRoutes
+route:proxy:GET /api/pac/posture/inventory	route	proxy	GET /api/pac/posture/inventory	false	/home/user/Culvert/ui_routes_meta.go:453	uiRoutes
+route:proxy:GET /api/pac/profiles	route	proxy	GET /api/pac/profiles	false	/home/user/Culvert/ui_routes_meta.go:414	uiRoutes
+route:proxy:GET /api/pac/profiles/	route	proxy	GET /api/pac/profiles/	false	/home/user/Culvert/ui_routes_meta.go:419	uiRoutes
+route:proxy:GET /api/policy	route	proxy	GET /api/policy	false	/home/user/Culvert/ui_routes_meta.go:232	uiRoutes
+route:proxy:GET /api/policy-learning	route	proxy	GET /api/policy-learning	false	/home/user/Culvert/ui_routes_meta.go:336	uiRoutes
+route:proxy:GET /api/policy-learning/config	route	proxy	GET /api/policy-learning/config	false	/home/user/Culvert/ui_routes_meta.go:340	uiRoutes
+route:proxy:GET /api/policy-learning/recommendations	route	proxy	GET /api/policy-learning/recommendations	false	/home/user/Culvert/ui_routes_meta.go:353	uiRoutes
+route:proxy:GET /api/policy-learning/sessions	route	proxy	GET /api/policy-learning/sessions	false	/home/user/Culvert/ui_routes_meta.go:349	uiRoutes
+route:proxy:GET /api/policy/draft	route	proxy	GET /api/policy/draft	false	/home/user/Culvert/ui_routes_meta.go:247	uiRoutes
+route:proxy:GET /api/releases	route	proxy	GET /api/releases	false	/home/user/Culvert/ui_routes_meta.go:808	uiRoutes
+route:proxy:GET /api/releases/current	route	proxy	GET /api/releases/current	false	/home/user/Culvert/ui_routes_meta.go:810	uiRoutes
+route:proxy:GET /api/releases/dispatch/status	route	proxy	GET /api/releases/dispatch/status	false	/home/user/Culvert/ui_routes_meta.go:812	uiRoutes
+route:proxy:GET /api/rewrite	route	proxy	GET /api/rewrite	false	/home/user/Culvert/ui_routes_meta.go:222	uiRoutes
+route:proxy:GET /api/rewrite/state	route	proxy	GET /api/rewrite/state	false	/home/user/Culvert/ui_routes_meta.go:228	uiRoutes
+route:proxy:GET /api/saas-feed/overrides	route	proxy	GET /api/saas-feed/overrides	false	/home/user/Culvert/ui_routes_meta.go:385	uiRoutes
+route:proxy:GET /api/saas-feed/settings	route	proxy	GET /api/saas-feed/settings	false	/home/user/Culvert/ui_routes_meta.go:380	uiRoutes
+route:proxy:GET /api/saas-feed/status	route	proxy	GET /api/saas-feed/status	false	/home/user/Culvert/ui_routes_meta.go:390	uiRoutes
+route:proxy:GET /api/security	route	proxy	GET /api/security	false	/home/user/Culvert/ui_routes_meta.go:480	uiRoutes
+route:proxy:GET /api/security-scan/cache	route	proxy	GET /api/security-scan/cache	false	/home/user/Culvert/ui_routes_meta.go:553	uiRoutes
+route:proxy:GET /api/security-scan/decompression	route	proxy	GET /api/security-scan/decompression	false	/home/user/Culvert/ui_routes_meta.go:541	uiRoutes
+route:proxy:GET /api/security-scan/exclusions	route	proxy	GET /api/security-scan/exclusions	false	/home/user/Culvert/ui_routes_meta.go:546	uiRoutes
+route:proxy:GET /api/security-scan/feeds/domain-allowlist	route	proxy	GET /api/security-scan/feeds/domain-allowlist	false	/home/user/Culvert/ui_routes_meta.go:514	uiRoutes
+route:proxy:GET /api/security-scan/status	route	proxy	GET /api/security-scan/status	false	/home/user/Culvert/ui_routes_meta.go:509	uiRoutes
+route:proxy:GET /api/security-scan/svc	route	proxy	GET /api/security-scan/svc	false	/home/user/Culvert/ui_routes_meta.go:551	uiRoutes
+route:proxy:GET /api/security-scan/yara/rules	route	proxy	GET /api/security-scan/yara/rules	false	/home/user/Culvert/ui_routes_meta.go:521	uiRoutes
+route:proxy:GET /api/security-scan/yara/rules/	route	proxy	GET /api/security-scan/yara/rules/	false	/home/user/Culvert/ui_routes_meta.go:528	uiRoutes
+route:proxy:GET /api/security-scan/yara/settings	route	proxy	GET /api/security-scan/yara/settings	false	/home/user/Culvert/ui_routes_meta.go:536	uiRoutes
+route:proxy:GET /api/session-secret	route	proxy	GET /api/session-secret	false	/home/user/Culvert/ui_routes_meta.go:643	uiRoutes
+route:proxy:GET /api/session-timeout	route	proxy	GET /api/session-timeout	false	/home/user/Culvert/ui_routes_meta.go:638	uiRoutes
+route:proxy:GET /api/settings	route	proxy	GET /api/settings	false	/home/user/Culvert/ui_routes_meta.go:604	uiRoutes
+route:proxy:GET /api/settings/log-level	route	proxy	GET /api/settings/log-level	false	/home/user/Culvert/ui_routes_meta.go:628	uiRoutes
+route:proxy:GET /api/settings/network	route	proxy	GET /api/settings/network	false	/home/user/Culvert/ui_routes_meta.go:633	uiRoutes
+route:proxy:GET /api/setup/status	route	proxy	GET /api/setup/status	false	/home/user/Culvert/ui_routes_meta.go:104	uiRoutes
+route:proxy:GET /api/ssl-bypass	route	proxy	GET /api/ssl-bypass	false	/home/user/Culvert/ui_routes_meta.go:489	uiRoutes
+route:proxy:GET /api/support/bundles	route	proxy	GET /api/support/bundles	false	/home/user/Culvert/ui_routes_meta.go:855	uiRoutes
+route:proxy:GET /api/support/bundles/{id}	route	proxy	GET /api/support/bundles/{id}	false	/home/user/Culvert/ui_routes_meta.go:860	uiRoutes
+route:proxy:GET /api/support/bundles/{id}/exports	route	proxy	GET /api/support/bundles/{id}/exports	false	/home/user/Culvert/ui_routes_meta.go:881	uiRoutes
+route:proxy:GET /api/support/bundles/{id}/manifest	route	proxy	GET /api/support/bundles/{id}/manifest	false	/home/user/Culvert/ui_routes_meta.go:884	uiRoutes
+route:proxy:GET /api/support/bundles/{id}/redaction-report	route	proxy	GET /api/support/bundles/{id}/redaction-report	false	/home/user/Culvert/ui_routes_meta.go:866	uiRoutes
+route:proxy:GET /api/support/bundles/{id}/upload	route	proxy	GET /api/support/bundles/{id}/upload	false	/home/user/Culvert/ui_routes_meta.go:923	uiRoutes
+route:proxy:GET /api/support/bundles/{id}/validate	route	proxy	GET /api/support/bundles/{id}/validate	false	/home/user/Culvert/ui_routes_meta.go:872	uiRoutes
+route:proxy:GET /api/support/debug-level	route	proxy	GET /api/support/debug-level	false	/home/user/Culvert/ui_routes_meta.go:900	uiRoutes
+route:proxy:GET /api/support/recipients	route	proxy	GET /api/support/recipients	false	/home/user/Culvert/ui_routes_meta.go:887	uiRoutes
+route:proxy:GET /api/support/retention	route	proxy	GET /api/support/retention	false	/home/user/Culvert/ui_routes_meta.go:907	uiRoutes
+route:proxy:GET /api/support/status	route	proxy	GET /api/support/status	false	/home/user/Culvert/ui_routes_meta.go:849	uiRoutes
+route:proxy:GET /api/support/tac-trust	route	proxy	GET /api/support/tac-trust	false	/home/user/Culvert/ui_routes_meta.go:917	uiRoutes
+route:proxy:GET /api/support/telemetry/config	route	proxy	GET /api/support/telemetry/config	false	/home/user/Culvert/ui_routes_meta.go:931	uiRoutes
+route:proxy:GET /api/support/telemetry/preview	route	proxy	GET /api/support/telemetry/preview	false	/home/user/Culvert/ui_routes_meta.go:928	uiRoutes
+route:proxy:GET /api/support/upload/config	route	proxy	GET /api/support/upload/config	false	/home/user/Culvert/ui_routes_meta.go:912	uiRoutes
+route:proxy:GET /api/support/uploads	route	proxy	GET /api/support/uploads	false	/home/user/Culvert/ui_routes_meta.go:920	uiRoutes
+route:proxy:GET /api/syslog	route	proxy	GET /api/syslog	false	/home/user/Culvert/ui_routes_meta.go:653	uiRoutes
+route:proxy:GET /api/traffic/redaction	route	proxy	GET /api/traffic/redaction	false	/home/user/Culvert/ui_routes_meta.go:321	uiRoutes
+route:proxy:GET /api/ui-allow-ips	route	proxy	GET /api/ui-allow-ips	false	/home/user/Culvert/ui_routes_meta.go:648	uiRoutes
+route:proxy:GET /api/upstream	route	proxy	GET /api/upstream	false	/home/user/Culvert/ui_routes_meta.go:679	uiRoutes
+route:proxy:GET /api/upstream/settings	route	proxy	GET /api/upstream/settings	false	/home/user/Culvert/ui_routes_meta.go:684	uiRoutes
+route:proxy:GET /api/urlcat	route	proxy	GET /api/urlcat	false	/home/user/Culvert/ui_routes_meta.go:362	uiRoutes
+route:proxy:GET /api/urlcat/feed-status	route	proxy	GET /api/urlcat/feed-status	false	/home/user/Culvert/ui_routes_meta.go:378	uiRoutes
+route:proxy:GET /api/urlcat/lookup	route	proxy	GET /api/urlcat/lookup	false	/home/user/Culvert/ui_routes_meta.go:376	uiRoutes
+route:proxy:GET /api/urlcat/state	route	proxy	GET /api/urlcat/state	false	/home/user/Culvert/ui_routes_meta.go:369	uiRoutes
+route:proxy:GET /auth/saml/metadata	route	proxy	GET /auth/saml/metadata	false	/home/user/Culvert/ui_routes_meta.go:156	uiRoutes
+route:proxy:GET /auth/select	route	proxy	GET /auth/select	false	/home/user/Culvert/ui_routes_meta.go:158	uiRoutes
+route:proxy:GET /healthz	route	proxy	GET /healthz	false	/home/user/Culvert/ui_routes_meta.go:800	uiRoutes
+route:proxy:GET /pac/	route	proxy	GET /pac/	false	/home/user/Culvert/ui_routes_meta.go:407	uiRoutes
+route:proxy:GET /proxy.pac	route	proxy	GET /proxy.pac	false	/home/user/Culvert/ui_routes_meta.go:405	uiRoutes
+route:proxy:POST /api/alerts/webhooks	route	proxy	POST /api/alerts/webhooks	false	/home/user/Culvert/ui_routes_meta.go:570	uiRoutes
+route:proxy:POST /api/alerts/webhooks/test	route	proxy	POST /api/alerts/webhooks/test	false	/home/user/Culvert/ui_routes_meta.go:577	uiRoutes
+route:proxy:POST /api/auth/change-password	route	proxy	POST /api/auth/change-password	false	/home/user/Culvert/ui_routes_meta.go:122	uiRoutes
+route:proxy:POST /api/auth/lockouts	route	proxy	POST /api/auth/lockouts	false	/home/user/Culvert/ui_routes_meta.go:124	uiRoutes
+route:proxy:POST /api/auth/login	route	proxy	POST /api/auth/login	false	/home/user/Culvert/ui_routes_meta.go:110	uiRoutes
+route:proxy:POST /api/auth/logout	route	proxy	POST /api/auth/logout	false	/home/user/Culvert/ui_routes_meta.go:114	uiRoutes
+route:proxy:POST /api/auth/users	route	proxy	POST /api/auth/users	false	/home/user/Culvert/ui_routes_meta.go:116	uiRoutes
+route:proxy:POST /api/authpolicy	route	proxy	POST /api/authpolicy	false	/home/user/Culvert/ui_routes_meta.go:260	uiRoutes
+route:proxy:POST /api/authpolicy/reorder	route	proxy	POST /api/authpolicy/reorder	false	/home/user/Culvert/ui_routes_meta.go:267	uiRoutes
+route:proxy:POST /api/backups	route	proxy	POST /api/backups	false	/home/user/Culvert/ui_routes_meta.go:828	uiRoutes
+route:proxy:POST /api/blocklist	route	proxy	POST /api/blocklist	false	/home/user/Culvert/ui_routes_meta.go:199	uiRoutes
+route:proxy:POST /api/blocklist/exceptions	route	proxy	POST /api/blocklist/exceptions	false	/home/user/Culvert/ui_routes_meta.go:292	uiRoutes
+route:proxy:POST /api/blocklist/feed	route	proxy	POST /api/blocklist/feed	false	/home/user/Culvert/ui_routes_meta.go:284	uiRoutes
+route:proxy:POST /api/blocklist/feed/sync	route	proxy	POST /api/blocklist/feed/sync	false	/home/user/Culvert/ui_routes_meta.go:290	uiRoutes
+route:proxy:POST /api/blocklist/mode	route	proxy	POST /api/blocklist/mode	false	/home/user/Culvert/ui_routes_meta.go:279	uiRoutes
+route:proxy:POST /api/ca/cache-clear	route	proxy	POST /api/ca/cache-clear	false	/home/user/Culvert/ui_routes_meta.go:589	uiRoutes
+route:proxy:POST /api/ca/rotate	route	proxy	POST /api/ca/rotate	false	/home/user/Culvert/ui_routes_meta.go:591	uiRoutes
+route:proxy:POST /api/category-groups	route	proxy	POST /api/category-groups	false	/home/user/Culvert/ui_routes_meta.go:298	uiRoutes
+route:proxy:POST /api/cdr/instances/enroll	route	proxy	POST /api/cdr/instances/enroll	false	/home/user/Culvert/ui_routes_meta.go:775	uiRoutes
+route:proxy:POST /api/cdr/instances/enroll/recover	route	proxy	POST /api/cdr/instances/enroll/recover	false	/home/user/Culvert/ui_routes_meta.go:777	uiRoutes
+route:proxy:POST /api/cdr/instances/revoke	route	proxy	POST /api/cdr/instances/revoke	false	/home/user/Culvert/ui_routes_meta.go:784	uiRoutes
+route:proxy:POST /api/cdr/policies	route	proxy	POST /api/cdr/policies	false	/home/user/Culvert/ui_routes_meta.go:786	uiRoutes
+route:proxy:POST /api/cdr/test	route	proxy	POST /api/cdr/test	false	/home/user/Culvert/ui_routes_meta.go:794	uiRoutes
+route:proxy:POST /api/certs/upload	route	proxy	POST /api/certs/upload	false	/home/user/Culvert/ui_routes_meta.go:487	uiRoutes
+route:proxy:POST /api/cluster/bandwidth	route	proxy	POST /api/cluster/bandwidth	false	/home/user/Culvert/ui_routes_meta.go:755	uiRoutes
+route:proxy:POST /api/cluster/ca	route	proxy	POST /api/cluster/ca	false	/home/user/Culvert/ui_routes_meta.go:733	uiRoutes
+route:proxy:POST /api/cluster/drain	route	proxy	POST /api/cluster/drain	false	/home/user/Culvert/ui_routes_meta.go:727	uiRoutes
+route:proxy:POST /api/cluster/ha	route	proxy	POST /api/cluster/ha	false	/home/user/Culvert/ui_routes_meta.go:746	uiRoutes
+route:proxy:POST /api/cluster/ha/promote	route	proxy	POST /api/cluster/ha/promote	false	/home/user/Culvert/ui_routes_meta.go:751	uiRoutes
+route:proxy:POST /api/cluster/labels	route	proxy	POST /api/cluster/labels	false	/home/user/Culvert/ui_routes_meta.go:717	uiRoutes
+route:proxy:POST /api/cluster/mode	route	proxy	POST /api/cluster/mode	false	/home/user/Culvert/ui_routes_meta.go:702	uiRoutes
+route:proxy:POST /api/cluster/node-groups	route	proxy	POST /api/cluster/node-groups	false	/home/user/Culvert/ui_routes_meta.go:719	uiRoutes
+route:proxy:POST /api/cluster/revoke	route	proxy	POST /api/cluster/revoke	false	/home/user/Culvert/ui_routes_meta.go:715	uiRoutes
+route:proxy:POST /api/cluster/tokens	route	proxy	POST /api/cluster/tokens	false	/home/user/Culvert/ui_routes_meta.go:704	uiRoutes
+route:proxy:POST /api/config/import	route	proxy	POST /api/config/import	false	/home/user/Culvert/ui_routes_meta.go:613	uiRoutes
+route:proxy:POST /api/config/versions	route	proxy	POST /api/config/versions	false	/home/user/Culvert/ui_routes_meta.go:615	uiRoutes
+route:proxy:POST /api/connlimit	route	proxy	POST /api/connlimit	false	/home/user/Culvert/ui_routes_meta.go:672	uiRoutes
+route:proxy:POST /api/content-scan	route	proxy	POST /api/content-scan	false	/home/user/Culvert/ui_routes_meta.go:495	uiRoutes
+route:proxy:POST /api/decryption-profiles	route	proxy	POST /api/decryption-profiles	false	/home/user/Culvert/ui_routes_meta.go:305	uiRoutes
+route:proxy:POST /api/default-action	route	proxy	POST /api/default-action	false	/home/user/Culvert/ui_routes_meta.go:274	uiRoutes
+route:proxy:POST /api/diagnose/all	route	proxy	POST /api/diagnose/all	false	/home/user/Culvert/ui_routes_meta.go:961	uiRoutes
+route:proxy:POST /api/diagnose/cluster	route	proxy	POST /api/diagnose/cluster	false	/home/user/Culvert/ui_routes_meta.go:949	uiRoutes
+route:proxy:POST /api/diagnose/config	route	proxy	POST /api/diagnose/config	false	/home/user/Culvert/ui_routes_meta.go:955	uiRoutes
+route:proxy:POST /api/diagnose/dns	route	proxy	POST /api/diagnose/dns	false	/home/user/Culvert/ui_routes_meta.go:943	uiRoutes
+route:proxy:POST /api/diagnose/etcd	route	proxy	POST /api/diagnose/etcd	false	/home/user/Culvert/ui_routes_meta.go:952	uiRoutes
+route:proxy:POST /api/diagnose/storage	route	proxy	POST /api/diagnose/storage	false	/home/user/Culvert/ui_routes_meta.go:937	uiRoutes
+route:proxy:POST /api/diagnose/support	route	proxy	POST /api/diagnose/support	false	/home/user/Culvert/ui_routes_meta.go:958	uiRoutes
+route:proxy:POST /api/diagnose/tls	route	proxy	POST /api/diagnose/tls	false	/home/user/Culvert/ui_routes_meta.go:946	uiRoutes
+route:proxy:POST /api/diagnose/upstream	route	proxy	POST /api/diagnose/upstream	false	/home/user/Culvert/ui_routes_meta.go:940	uiRoutes
+route:proxy:POST /api/dpi	route	proxy	POST /api/dpi	false	/home/user/Culvert/ui_routes_meta.go:501	uiRoutes
+route:proxy:POST /api/fileblock	route	proxy	POST /api/fileblock	false	/home/user/Culvert/ui_routes_meta.go:205	uiRoutes
+route:proxy:POST /api/fileblock/profiles	route	proxy	POST /api/fileblock/profiles	false	/home/user/Culvert/ui_routes_meta.go:211	uiRoutes
+route:proxy:POST /api/idp	route	proxy	POST /api/idp	false	/home/user/Culvert/ui_routes_meta.go:131	uiRoutes
+route:proxy:POST /api/idp/discover	route	proxy	POST /api/idp/discover	false	/home/user/Culvert/ui_routes_meta.go:136	uiRoutes
+route:proxy:POST /api/idp/legacy-ldap/import	route	proxy	POST /api/idp/legacy-ldap/import	false	/home/user/Culvert/ui_routes_meta.go:144	uiRoutes
+route:proxy:POST /api/idp/test	route	proxy	POST /api/idp/test	false	/home/user/Culvert/ui_routes_meta.go:138	uiRoutes
+route:proxy:POST /api/logs/purge	route	proxy	POST /api/logs/purge	false	/home/user/Culvert/ui_routes_meta.go:185	uiRoutes
+route:proxy:POST /api/mcp/approval-decision	route	proxy	POST /api/mcp/approval-decision	false	/home/user/Culvert/ui_routes_meta.go:995	uiRoutes
+route:proxy:POST /api/mcp/canary/shadow-exit-review	route	proxy	POST /api/mcp/canary/shadow-exit-review	false	/home/user/Culvert/ui_routes_meta.go:1048	uiRoutes
+route:proxy:POST /api/mcp/policy-simulate	route	proxy	POST /api/mcp/policy-simulate	false	/home/user/Culvert/ui_routes_meta.go:983	uiRoutes
+route:proxy:POST /api/mcp/publication-decision	route	proxy	POST /api/mcp/publication-decision	false	/home/user/Culvert/ui_routes_meta.go:990	uiRoutes
+route:proxy:POST /api/mcp/publications	route	proxy	POST /api/mcp/publications	false	/home/user/Culvert/ui_routes_meta.go:986	uiRoutes
+route:proxy:POST /api/mcp/rollback	route	proxy	POST /api/mcp/rollback	false	/home/user/Culvert/ui_routes_meta.go:1018	uiRoutes
+route:proxy:POST /api/mcp/rollout/emergency	route	proxy	POST /api/mcp/rollout/emergency	false	/home/user/Culvert/ui_routes_meta.go:1039	uiRoutes
+route:proxy:POST /api/mcp/rollout/rehearse-rollback	route	proxy	POST /api/mcp/rollout/rehearse-rollback	false	/home/user/Culvert/ui_routes_meta.go:1042	uiRoutes
+route:proxy:POST /api/mcp/rollout/rehearse-rollback-authoritative	route	proxy	POST /api/mcp/rollout/rehearse-rollback-authoritative	false	/home/user/Culvert/ui_routes_meta.go:1045	uiRoutes
+route:proxy:POST /api/mcp/rollout/scope/validate	route	proxy	POST /api/mcp/rollout/scope/validate	false	/home/user/Culvert/ui_routes_meta.go:1033	uiRoutes
+route:proxy:POST /api/mcp/rollout/transition	route	proxy	POST /api/mcp/rollout/transition	false	/home/user/Culvert/ui_routes_meta.go:1025	uiRoutes
+route:proxy:POST /api/mcp/servers/refresh	route	proxy	POST /api/mcp/servers/refresh	false	/home/user/Culvert/ui_routes_meta.go:972	uiRoutes
+route:proxy:POST /api/mcp/tool-approval-decision	route	proxy	POST /api/mcp/tool-approval-decision	false	/home/user/Culvert/ui_routes_meta.go:1003	uiRoutes
+route:proxy:POST /api/mcp/tool-approvals	route	proxy	POST /api/mcp/tool-approvals	false	/home/user/Culvert/ui_routes_meta.go:998	uiRoutes
+route:proxy:POST /api/metrics-config	route	proxy	POST /api/metrics-config	false	/home/user/Culvert/ui_routes_meta.go:662	uiRoutes
+route:proxy:POST /api/ocsp	route	proxy	POST /api/ocsp	false	/home/user/Culvert/ui_routes_meta.go:595	uiRoutes
+route:proxy:POST /api/otlp	route	proxy	POST /api/otlp	false	/home/user/Culvert/ui_routes_meta.go:667	uiRoutes
+route:proxy:POST /api/pac-config	route	proxy	POST /api/pac-config	false	/home/user/Culvert/ui_routes_meta.go:409	uiRoutes
+route:proxy:POST /api/pac/analyze	route	proxy	POST /api/pac/analyze	false	/home/user/Culvert/ui_routes_meta.go:445	uiRoutes
+route:proxy:POST /api/pac/pools	route	proxy	POST /api/pac/pools	false	/home/user/Culvert/ui_routes_meta.go:426	uiRoutes
+route:proxy:POST /api/pac/posture/diff	route	proxy	POST /api/pac/posture/diff	false	/home/user/Culvert/ui_routes_meta.go:459	uiRoutes
+route:proxy:POST /api/pac/profiles	route	proxy	POST /api/pac/profiles	false	/home/user/Culvert/ui_routes_meta.go:414	uiRoutes
+route:proxy:POST /api/pac/profiles/	route	proxy	POST /api/pac/profiles/	false	/home/user/Culvert/ui_routes_meta.go:419	uiRoutes
+route:proxy:POST /api/pac/simulate	route	proxy	POST /api/pac/simulate	false	/home/user/Culvert/ui_routes_meta.go:437	uiRoutes
+route:proxy:POST /api/policy	route	proxy	POST /api/policy	false	/home/user/Culvert/ui_routes_meta.go:232	uiRoutes
+route:proxy:POST /api/policy-learning/recommendations	route	proxy	POST /api/policy-learning/recommendations	false	/home/user/Culvert/ui_routes_meta.go:353	uiRoutes
+route:proxy:POST /api/policy-learning/recommendations/generate	route	proxy	POST /api/policy-learning/recommendations/generate	false	/home/user/Culvert/ui_routes_meta.go:358	uiRoutes
+route:proxy:POST /api/policy-learning/session	route	proxy	POST /api/policy-learning/session	false	/home/user/Culvert/ui_routes_meta.go:345	uiRoutes
+route:proxy:POST /api/policy/draft/commit	route	proxy	POST /api/policy/draft/commit	false	/home/user/Culvert/ui_routes_meta.go:252	uiRoutes
+route:proxy:POST /api/policy/draft/revert	route	proxy	POST /api/policy/draft/revert	false	/home/user/Culvert/ui_routes_meta.go:255	uiRoutes
+route:proxy:POST /api/policy/move	route	proxy	POST /api/policy/move	false	/home/user/Culvert/ui_routes_meta.go:242	uiRoutes
+route:proxy:POST /api/policy/reorder	route	proxy	POST /api/policy/reorder	false	/home/user/Culvert/ui_routes_meta.go:239	uiRoutes
+route:proxy:POST /api/policy/test	route	proxy	POST /api/policy/test	false	/home/user/Culvert/ui_routes_meta.go:245	uiRoutes
+route:proxy:POST /api/releases/catalog-refresh	route	proxy	POST /api/releases/catalog-refresh	false	/home/user/Culvert/ui_routes_meta.go:820	uiRoutes
+route:proxy:POST /api/releases/dispatch	route	proxy	POST /api/releases/dispatch	false	/home/user/Culvert/ui_routes_meta.go:814	uiRoutes
+route:proxy:POST /api/releases/dispatch/resume	route	proxy	POST /api/releases/dispatch/resume	false	/home/user/Culvert/ui_routes_meta.go:817	uiRoutes
+route:proxy:POST /api/rewrite	route	proxy	POST /api/rewrite	false	/home/user/Culvert/ui_routes_meta.go:222	uiRoutes
+route:proxy:POST /api/saas-feed/refresh	route	proxy	POST /api/saas-feed/refresh	false	/home/user/Culvert/ui_routes_meta.go:394	uiRoutes
+route:proxy:POST /api/security	route	proxy	POST /api/security	false	/home/user/Culvert/ui_routes_meta.go:480	uiRoutes
+route:proxy:POST /api/security-scan/feeds/sync	route	proxy	POST /api/security-scan/feeds/sync	false	/home/user/Culvert/ui_routes_meta.go:511	uiRoutes
+route:proxy:POST /api/security-scan/yara/reload	route	proxy	POST /api/security-scan/yara/reload	false	/home/user/Culvert/ui_routes_meta.go:519	uiRoutes
+route:proxy:POST /api/security-scan/yara/rules	route	proxy	POST /api/security-scan/yara/rules	false	/home/user/Culvert/ui_routes_meta.go:521	uiRoutes
+route:proxy:POST /api/security-scan/yara/validate	route	proxy	POST /api/security-scan/yara/validate	false	/home/user/Culvert/ui_routes_meta.go:534	uiRoutes
+route:proxy:POST /api/session-secret	route	proxy	POST /api/session-secret	false	/home/user/Culvert/ui_routes_meta.go:643	uiRoutes
+route:proxy:POST /api/session-timeout	route	proxy	POST /api/session-timeout	false	/home/user/Culvert/ui_routes_meta.go:638	uiRoutes
+route:proxy:POST /api/settings	route	proxy	POST /api/settings	false	/home/user/Culvert/ui_routes_meta.go:604	uiRoutes
+route:proxy:POST /api/settings/network	route	proxy	POST /api/settings/network	false	/home/user/Culvert/ui_routes_meta.go:633	uiRoutes
+route:proxy:POST /api/setup/complete	route	proxy	POST /api/setup/complete	false	/home/user/Culvert/ui_routes_meta.go:106	uiRoutes
+route:proxy:POST /api/ssl-bypass	route	proxy	POST /api/ssl-bypass	false	/home/user/Culvert/ui_routes_meta.go:489	uiRoutes
+route:proxy:POST /api/support/bundles	route	proxy	POST /api/support/bundles	false	/home/user/Culvert/ui_routes_meta.go:855	uiRoutes
+route:proxy:POST /api/support/bundles/{id}/approve	route	proxy	POST /api/support/bundles/{id}/approve	false	/home/user/Culvert/ui_routes_meta.go:869	uiRoutes
+route:proxy:POST /api/support/bundles/{id}/download-encrypted	route	proxy	POST /api/support/bundles/{id}/download-encrypted	false	/home/user/Culvert/ui_routes_meta.go:875	uiRoutes
+route:proxy:POST /api/support/bundles/{id}/download-sealed	route	proxy	POST /api/support/bundles/{id}/download-sealed	false	/home/user/Culvert/ui_routes_meta.go:878	uiRoutes
+route:proxy:POST /api/support/bundles/{id}/upload	route	proxy	POST /api/support/bundles/{id}/upload	false	/home/user/Culvert/ui_routes_meta.go:923	uiRoutes
+route:proxy:POST /api/support/debug-level	route	proxy	POST /api/support/debug-level	false	/home/user/Culvert/ui_routes_meta.go:900	uiRoutes
+route:proxy:POST /api/support/recipients	route	proxy	POST /api/support/recipients	false	/home/user/Culvert/ui_routes_meta.go:887	uiRoutes
+route:proxy:POST /api/syslog	route	proxy	POST /api/syslog	false	/home/user/Culvert/ui_routes_meta.go:653	uiRoutes
+route:proxy:POST /api/syslog/test	route	proxy	POST /api/syslog/test	false	/home/user/Culvert/ui_routes_meta.go:658	uiRoutes
+route:proxy:POST /api/ui-allow-ips	route	proxy	POST /api/ui-allow-ips	false	/home/user/Culvert/ui_routes_meta.go:648	uiRoutes
+route:proxy:POST /api/upstream	route	proxy	POST /api/upstream	false	/home/user/Culvert/ui_routes_meta.go:679	uiRoutes
+route:proxy:POST /api/upstream/entries	route	proxy	POST /api/upstream/entries	false	/home/user/Culvert/ui_routes_meta.go:688	uiRoutes
+route:proxy:POST /api/upstream/entries/	route	proxy	POST /api/upstream/entries/	false	/home/user/Culvert/ui_routes_meta.go:692	uiRoutes
+route:proxy:POST /api/upstream/health	route	proxy	POST /api/upstream/health	false	/home/user/Culvert/ui_routes_meta.go:686	uiRoutes
+route:proxy:POST /api/urlcat	route	proxy	POST /api/urlcat	false	/home/user/Culvert/ui_routes_meta.go:362	uiRoutes
+route:proxy:POST /api/urlcat/host	route	proxy	POST /api/urlcat/host	false	/home/user/Culvert/ui_routes_meta.go:371	uiRoutes
+route:proxy:POST /auth/saml/callback	route	proxy	POST /auth/saml/callback	false	/home/user/Culvert/ui_routes_meta.go:154	uiRoutes
+route:proxy:PUT /api/alerts/webhooks	route	proxy	PUT /api/alerts/webhooks	false	/home/user/Culvert/ui_routes_meta.go:570	uiRoutes
+route:proxy:PUT /api/authpolicy	route	proxy	PUT /api/authpolicy	false	/home/user/Culvert/ui_routes_meta.go:260	uiRoutes
+route:proxy:PUT /api/authpolicy/killswitch	route	proxy	PUT /api/authpolicy/killswitch	false	/home/user/Culvert/ui_routes_meta.go:269	uiRoutes
+route:proxy:PUT /api/blockpage	route	proxy	PUT /api/blockpage	false	/home/user/Culvert/ui_routes_meta.go:398	uiRoutes
+route:proxy:PUT /api/category-groups	route	proxy	PUT /api/category-groups	false	/home/user/Culvert/ui_routes_meta.go:298	uiRoutes
+route:proxy:PUT /api/cdr/config	route	proxy	PUT /api/cdr/config	false	/home/user/Culvert/ui_routes_meta.go:765	uiRoutes
+route:proxy:PUT /api/content-scan/bypass	route	proxy	PUT /api/content-scan/bypass	false	/home/user/Culvert/ui_routes_meta.go:558	uiRoutes
+route:proxy:PUT /api/decryption-exclusions/tunables	route	proxy	PUT /api/decryption-exclusions/tunables	false	/home/user/Culvert/ui_routes_meta.go:331	uiRoutes
+route:proxy:PUT /api/decryption-profiles	route	proxy	PUT /api/decryption-profiles	false	/home/user/Culvert/ui_routes_meta.go:305	uiRoutes
+route:proxy:PUT /api/decryption/redaction	route	proxy	PUT /api/decryption/redaction	false	/home/user/Culvert/ui_routes_meta.go:316	uiRoutes
+route:proxy:PUT /api/dpi/bypass	route	proxy	PUT /api/dpi/bypass	false	/home/user/Culvert/ui_routes_meta.go:563	uiRoutes
+route:proxy:PUT /api/fileblock/profiles	route	proxy	PUT /api/fileblock/profiles	false	/home/user/Culvert/ui_routes_meta.go:211	uiRoutes
+route:proxy:PUT /api/logs/retention	route	proxy	PUT /api/logs/retention	false	/home/user/Culvert/ui_routes_meta.go:180	uiRoutes
+route:proxy:PUT /api/mcp/config	route	proxy	PUT /api/mcp/config	false	/home/user/Culvert/ui_routes_meta.go:1006	uiRoutes
+route:proxy:PUT /api/mcp/rollout/scope	route	proxy	PUT /api/mcp/rollout/scope	false	/home/user/Culvert/ui_routes_meta.go:1028	uiRoutes
+route:proxy:PUT /api/pac/pools/	route	proxy	PUT /api/pac/pools/	false	/home/user/Culvert/ui_routes_meta.go:431	uiRoutes
+route:proxy:PUT /api/pac/posture/exceptions/	route	proxy	PUT /api/pac/posture/exceptions/	false	/home/user/Culvert/ui_routes_meta.go:472	uiRoutes
+route:proxy:PUT /api/pac/profiles/	route	proxy	PUT /api/pac/profiles/	false	/home/user/Culvert/ui_routes_meta.go:419	uiRoutes
+route:proxy:PUT /api/policy	route	proxy	PUT /api/policy	false	/home/user/Culvert/ui_routes_meta.go:232	uiRoutes
+route:proxy:PUT /api/policy-learning/config	route	proxy	PUT /api/policy-learning/config	false	/home/user/Culvert/ui_routes_meta.go:340	uiRoutes
+route:proxy:PUT /api/policy/draft	route	proxy	PUT /api/policy/draft	false	/home/user/Culvert/ui_routes_meta.go:247	uiRoutes
+route:proxy:PUT /api/saas-feed/overrides	route	proxy	PUT /api/saas-feed/overrides	false	/home/user/Culvert/ui_routes_meta.go:385	uiRoutes
+route:proxy:PUT /api/saas-feed/settings	route	proxy	PUT /api/saas-feed/settings	false	/home/user/Culvert/ui_routes_meta.go:380	uiRoutes
+route:proxy:PUT /api/security-scan/decompression	route	proxy	PUT /api/security-scan/decompression	false	/home/user/Culvert/ui_routes_meta.go:541	uiRoutes
+route:proxy:PUT /api/security-scan/exclusions	route	proxy	PUT /api/security-scan/exclusions	false	/home/user/Culvert/ui_routes_meta.go:546	uiRoutes
+route:proxy:PUT /api/security-scan/feeds/domain-allowlist	route	proxy	PUT /api/security-scan/feeds/domain-allowlist	false	/home/user/Culvert/ui_routes_meta.go:514	uiRoutes
+route:proxy:PUT /api/security-scan/yara/rules	route	proxy	PUT /api/security-scan/yara/rules	false	/home/user/Culvert/ui_routes_meta.go:521	uiRoutes
+route:proxy:PUT /api/security-scan/yara/rules/	route	proxy	PUT /api/security-scan/yara/rules/	false	/home/user/Culvert/ui_routes_meta.go:528	uiRoutes
+route:proxy:PUT /api/security-scan/yara/settings	route	proxy	PUT /api/security-scan/yara/settings	false	/home/user/Culvert/ui_routes_meta.go:536	uiRoutes
+route:proxy:PUT /api/settings/default-auth-outcome	route	proxy	PUT /api/settings/default-auth-outcome	false	/home/user/Culvert/ui_routes_meta.go:624	uiRoutes
+route:proxy:PUT /api/settings/log-level	route	proxy	PUT /api/settings/log-level	false	/home/user/Culvert/ui_routes_meta.go:628	uiRoutes
+route:proxy:PUT /api/settings/unauth-mode	route	proxy	PUT /api/settings/unauth-mode	false	/home/user/Culvert/ui_routes_meta.go:626	uiRoutes
+route:proxy:PUT /api/support/recipients/{name}	route	proxy	PUT /api/support/recipients/{name}	false	/home/user/Culvert/ui_routes_meta.go:893	uiRoutes
+route:proxy:PUT /api/support/retention	route	proxy	PUT /api/support/retention	false	/home/user/Culvert/ui_routes_meta.go:907	uiRoutes
+route:proxy:PUT /api/support/telemetry/config	route	proxy	PUT /api/support/telemetry/config	false	/home/user/Culvert/ui_routes_meta.go:931	uiRoutes
+route:proxy:PUT /api/support/upload/config	route	proxy	PUT /api/support/upload/config	false	/home/user/Culvert/ui_routes_meta.go:912	uiRoutes
+route:proxy:PUT /api/traffic/redaction	route	proxy	PUT /api/traffic/redaction	false	/home/user/Culvert/ui_routes_meta.go:321	uiRoutes
+route:proxy:PUT /api/upstream/entries/	route	proxy	PUT /api/upstream/entries/	false	/home/user/Culvert/ui_routes_meta.go:692	uiRoutes
+route:proxy:PUT /api/urlcat	route	proxy	PUT /api/urlcat	false	/home/user/Culvert/ui_routes_meta.go:362	uiRoutes
+surface:proxy:admin_settings_schema	surface	proxy	admin_settings_schema	false	/home/user/Culvert/config_surfaces.go:281	kindMeta
+surface:proxy:alert_webhooks	surface	proxy	alert_webhooks	false	/home/user/Culvert/config_surfaces.go:265	kindConfig
+surface:proxy:auth_enabled	surface	proxy	auth_enabled	false	/home/user/Culvert/config_surfaces.go:147	kindMeta
+surface:proxy:autoexclude_confirm_n	surface	proxy	autoexclude_confirm_n	false	/home/user/Culvert/config_surfaces.go:471	kindConfig
+surface:proxy:autoexclude_max_entries	surface	proxy	autoexclude_max_entries	false	/home/user/Culvert/config_surfaces.go:480	kindConfig
+surface:proxy:autoexclude_pinned_ttl_secs	surface	proxy	autoexclude_pinned_ttl_secs	false	/home/user/Culvert/config_surfaces.go:476	kindConfig
+surface:proxy:autoexclude_ttl_secs	surface	proxy	autoexclude_ttl_secs	false	/home/user/Culvert/config_surfaces.go:474	kindConfig
+surface:proxy:autoexclude_tunables_saved	surface	proxy	autoexclude_tunables_saved	false	/home/user/Culvert/config_surfaces.go:558	kindSentinel
+surface:proxy:autoexclude_window_secs	surface	proxy	autoexclude_window_secs	false	/home/user/Culvert/config_surfaces.go:478	kindConfig
+surface:proxy:backup_format_version	surface	proxy	backup_format_version	false	/home/user/Culvert/config_surfaces.go:113	kindMeta
+surface:proxy:bandwidth_policies	surface	proxy	bandwidth_policies	false	/home/user/Culvert/config_surfaces.go:592	kindConfig
+surface:proxy:base_url	surface	proxy	base_url	false	/home/user/Culvert/config_surfaces.go:371	kindConfig
+surface:proxy:block_page_html	surface	proxy	block_page_html	false	/home/user/Culvert/config_surfaces.go:269	kindConfig
+surface:proxy:blocklist	surface	proxy	blocklist	false	/home/user/Culvert/config_surfaces.go:158	kindConfig
+surface:proxy:blocklist_feed_interval_legacy	surface	proxy	blocklist_feed_interval_legacy	false	/home/user/Culvert/config_surfaces.go:567	kindLegacyMigration
+surface:proxy:blocklist_feed_url_legacy	surface	proxy	blocklist_feed_url_legacy	false	/home/user/Culvert/config_surfaces.go:564	kindLegacyMigration
+surface:proxy:blocklist_feeds	surface	proxy	blocklist_feeds	false	/home/user/Culvert/config_surfaces.go:381	kindConfig
+surface:proxy:blocklist_feeds_saved	surface	proxy	blocklist_feeds_saved	false	/home/user/Culvert/config_surfaces.go:541	kindSentinel
+surface:proxy:blocklist_mode	surface	proxy	blocklist_mode	false	/home/user/Culvert/config_surfaces.go:155	kindConfig
+surface:proxy:ca_fingerprint	surface	proxy	ca_fingerprint	false	/home/user/Culvert/config_surfaces.go:144	kindMeta
+surface:proxy:category_groups	surface	proxy	category_groups	false	/home/user/Culvert/config_surfaces.go:308	kindConfig
+surface:proxy:category_overrides	surface	proxy	category_overrides	false	/home/user/Culvert/config_surfaces.go:434	kindConfig
+surface:proxy:conn_limit_enabled	surface	proxy	conn_limit_enabled	false	/home/user/Culvert/config_surfaces.go:296	kindConfig
+surface:proxy:conn_limit_max_per_ip	surface	proxy	conn_limit_max_per_ip	false	/home/user/Culvert/config_surfaces.go:302	kindConfig
+surface:proxy:content_scan_bypass_hosts	surface	proxy	content_scan_bypass_hosts	false	/home/user/Culvert/config_surfaces.go:329	kindConfig
+surface:proxy:content_scan_patterns	surface	proxy	content_scan_patterns	false	/home/user/Culvert/config_surfaces.go:194	kindConfig
+surface:proxy:cp_addresses	surface	proxy	cp_addresses	false	/home/user/Culvert/config_surfaces.go:141	kindMeta
+surface:proxy:decryption_profiles	surface	proxy	decryption_profiles	false	/home/user/Culvert/config_surfaces.go:315	kindConfig
+surface:proxy:decryption_redact_hosts	surface	proxy	decryption_redact_hosts	false	/home/user/Culvert/config_surfaces.go:501	kindConfig
+surface:proxy:default_action	surface	proxy	default_action	false	/home/user/Culvert/config_surfaces.go:172	kindConfig
+surface:proxy:default_auth_outcome	surface	proxy	default_auth_outcome	false	/home/user/Culvert/config_surfaces.go:150	kindMeta
+surface:proxy:exported_at	surface	proxy	exported_at	false	/home/user/Culvert/config_surfaces.go:116	kindMeta
+surface:proxy:file_block_extensions	surface	proxy	file_block_extensions	false	/home/user/Culvert/config_surfaces.go:201	kindConfig
+surface:proxy:file_profiles	surface	proxy	file_profiles	false	/home/user/Culvert/config_surfaces.go:571	kindConfig
+surface:proxy:idp_profiles	surface	proxy	idp_profiles	false	/home/user/Culvert/config_surfaces.go:588	kindConfig
+surface:proxy:ip_filter_mode	surface	proxy	ip_filter_mode	false	/home/user/Culvert/config_surfaces.go:207	kindConfig
+surface:proxy:ip_list	surface	proxy	ip_list	false	/home/user/Culvert/config_surfaces.go:214	kindConfig
+surface:proxy:legacy_ldap_retired	surface	proxy	legacy_ldap_retired	false	/home/user/Culvert/config_surfaces.go:553	kindSentinel
+surface:proxy:log_critical_disk_pct	surface	proxy	log_critical_disk_pct	false	/home/user/Culvert/config_surfaces.go:362	kindConfig
+surface:proxy:log_level	surface	proxy	log_level	false	/home/user/Culvert/config_surfaces.go:352	kindConfig
+surface:proxy:log_retention_days	surface	proxy	log_retention_days	false	/home/user/Culvert/config_surfaces.go:354	kindConfig
+surface:proxy:log_retention_max_gb	surface	proxy	log_retention_max_gb	false	/home/user/Culvert/config_surfaces.go:357	kindConfig
+surface:proxy:log_retention_saved	surface	proxy	log_retention_saved	false	/home/user/Culvert/config_surfaces.go:537	kindSentinel
+surface:proxy:log_store_enabled	surface	proxy	log_store_enabled	false	/home/user/Culvert/config_surfaces.go:359	kindConfig
+surface:proxy:log_store_enabled_saved	surface	proxy	log_store_enabled_saved	false	/home/user/Culvert/config_surfaces.go:539	kindSentinel
+surface:proxy:mcp_gateway_snapshot	surface	proxy	mcp_gateway_snapshot	false	/home/user/Culvert/config_surfaces.go:131	kindMeta
+surface:proxy:mcp_management_snapshot	surface	proxy	mcp_management_snapshot	false	/home/user/Culvert/config_surfaces.go:134	kindMeta
+surface:proxy:metrics_token	surface	proxy	metrics_token	false	/home/user/Culvert/config_surfaces.go:350	kindConfig
+surface:proxy:node_groups	surface	proxy	node_groups	false	/home/user/Culvert/config_surfaces.go:595	kindConfig
+surface:proxy:otlp_endpoint	surface	proxy	otlp_endpoint	false	/home/user/Culvert/config_surfaces.go:342	kindConfig
+surface:proxy:otlp_headers	surface	proxy	otlp_headers	false	/home/user/Culvert/config_surfaces.go:347	kindConfig
+surface:proxy:pac_exclusions	surface	proxy	pac_exclusions	false	/home/user/Culvert/config_surfaces.go:244	kindConfig
+surface:proxy:pac_pools	surface	proxy	pac_pools	false	/home/user/Culvert/config_surfaces.go:258	kindConfig
+surface:proxy:pac_profiles	surface	proxy	pac_profiles	false	/home/user/Culvert/config_surfaces.go:251	kindConfig
+surface:proxy:pac_proxy_host	surface	proxy	pac_proxy_host	false	/home/user/Culvert/config_surfaces.go:237	kindConfig
+surface:proxy:pac_proxy_port	surface	proxy	pac_proxy_port	false	/home/user/Culvert/config_surfaces.go:241	kindConfig
+surface:proxy:policy_learning_enabled	surface	proxy	policy_learning_enabled	false	/home/user/Culvert/config_surfaces.go:490	kindConfig
+surface:proxy:policy_learning_recommendable_categories	surface	proxy	policy_learning_recommendable_categories	false	/home/user/Culvert/config_surfaces.go:493	kindConfig
+surface:proxy:policy_learning_saved	surface	proxy	policy_learning_saved	false	/home/user/Culvert/config_surfaces.go:560	kindSentinel
+surface:proxy:policy_rules	surface	proxy	policy_rules	false	/home/user/Culvert/config_surfaces.go:165	kindConfig
+surface:proxy:policy_version	surface	proxy	policy_version	false	/home/user/Culvert/config_surfaces.go:139	kindMeta
+surface:proxy:rate_limit_exempt	surface	proxy	rate_limit_exempt	false	/home/user/Culvert/config_surfaces.go:229	kindConfig
+surface:proxy:rate_limit_rpm	surface	proxy	rate_limit_rpm	false	/home/user/Culvert/config_surfaces.go:221	kindConfig
+surface:proxy:require_commit	surface	proxy	require_commit	false	/home/user/Culvert/config_surfaces.go:335	kindConfig
+surface:proxy:rewrite_rules	surface	proxy	rewrite_rules	false	/home/user/Culvert/config_surfaces.go:180	kindConfig
+surface:proxy:rewrite_rules_saved	surface	proxy	rewrite_rules_saved	false	/home/user/Culvert/config_surfaces.go:547	kindSentinel
+surface:proxy:rewrite_seed_identities	surface	proxy	rewrite_seed_identities	false	/home/user/Culvert/config_surfaces.go:550	kindSentinel
+surface:proxy:saas_feed_enabled	surface	proxy	saas_feed_enabled	false	/home/user/Culvert/config_surfaces.go:410	kindConfig
+surface:proxy:saas_feed_managed	surface	proxy	saas_feed_managed	false	/home/user/Culvert/config_surfaces.go:402	kindConfig
+surface:proxy:saas_feed_protocol	surface	proxy	saas_feed_protocol	false	/home/user/Culvert/config_surfaces.go:418	kindConfig
+surface:proxy:saas_feed_refresh_seconds	surface	proxy	saas_feed_refresh_seconds	false	/home/user/Culvert/config_surfaces.go:426	kindConfig
+surface:proxy:saas_feed_url	surface	proxy	saas_feed_url	false	/home/user/Culvert/config_surfaces.go:394	kindConfig
+surface:proxy:saas_store_schema_version	surface	proxy	saas_store_schema_version	false	/home/user/Culvert/config_surfaces.go:442	kindMeta
+surface:proxy:scan_decompress_ratio_limit	surface	proxy	scan_decompress_ratio_limit	false	/home/user/Culvert/config_surfaces.go:462	kindConfig
+surface:proxy:session_hmac	surface	proxy	session_hmac	false	/home/user/Culvert/config_surfaces.go:585	kindConfig
+surface:proxy:session_timeout_hours	surface	proxy	session_timeout_hours	false	/home/user/Culvert/config_surfaces.go:364	kindConfig
+surface:proxy:snapshot_epoch	surface	proxy	snapshot_epoch	false	/home/user/Culvert/config_surfaces.go:121	kindMeta
+surface:proxy:snapshot_updated_at	surface	proxy	snapshot_updated_at	false	/home/user/Culvert/config_surfaces.go:137	kindMeta
+surface:proxy:snapshot_version	surface	proxy	snapshot_version	false	/home/user/Culvert/config_surfaces.go:118	kindMeta
+surface:proxy:ssl_bypass	surface	proxy	ssl_bypass	false	/home/user/Culvert/config_surfaces.go:188	kindConfig
+surface:proxy:support_retention_keep	surface	proxy	support_retention_keep	false	/home/user/Culvert/config_surfaces.go:530	kindConfig
+surface:proxy:support_retention_max_age_days	surface	proxy	support_retention_max_age_days	false	/home/user/Culvert/config_surfaces.go:533	kindConfig
+surface:proxy:support_retention_saved	surface	proxy	support_retention_saved	false	/home/user/Culvert/config_surfaces.go:562	kindSentinel
+surface:proxy:syslog_addr	surface	proxy	syslog_addr	false	/home/user/Culvert/config_surfaces.go:338	kindConfig
+surface:proxy:syslog_format	surface	proxy	syslog_format	false	/home/user/Culvert/config_surfaces.go:340	kindConfig
+surface:proxy:threat_domain_allowlist	surface	proxy	threat_domain_allowlist	false	/home/user/Culvert/config_surfaces.go:581	kindConfig
+surface:proxy:threat_feed_domains	surface	proxy	threat_feed_domains	false	/home/user/Culvert/config_surfaces.go:578	kindConfig
+surface:proxy:threat_feed_urls	surface	proxy	threat_feed_urls	false	/home/user/Culvert/config_surfaces.go:574	kindConfig
+surface:proxy:traffic_key_rotation_receipts	surface	proxy	traffic_key_rotation_receipts	false	/home/user/Culvert/config_surfaces.go:523	kindConfig
+surface:proxy:traffic_key_rotation_seq	surface	proxy	traffic_key_rotation_seq	false	/home/user/Culvert/config_surfaces.go:521	kindConfig
+surface:proxy:traffic_pseudonym_key	surface	proxy	traffic_pseudonym_key	false	/home/user/Culvert/config_surfaces.go:506	kindConfig
+surface:proxy:traffic_pseudonym_key_id	surface	proxy	traffic_pseudonym_key_id	false	/home/user/Culvert/config_surfaces.go:513	kindConfig
+surface:proxy:trust_forwarded_headers	surface	proxy	trust_forwarded_headers	false	/home/user/Culvert/config_surfaces.go:377	kindConfig
+surface:proxy:trusted_proxy_cidrs	surface	proxy	trusted_proxy_cidrs	false	/home/user/Culvert/config_surfaces.go:368	kindConfig
+surface:proxy:trusted_proxy_cidrs_saved	surface	proxy	trusted_proxy_cidrs_saved	false	/home/user/Culvert/config_surfaces.go:545	kindSentinel
+surface:proxy:ui_allow_ips	surface	proxy	ui_allow_ips	false	/home/user/Culvert/config_surfaces.go:366	kindConfig
+surface:proxy:ui_sans	surface	proxy	ui_sans	false	/home/user/Culvert/config_surfaces.go:375	kindConfig
+surface:proxy:upstream_prepared_downgrade	surface	proxy	upstream_prepared_downgrade	false	/home/user/Culvert/config_surfaces.go:285	kindMeta
+surface:proxy:upstream_proxies	surface	proxy	upstream_proxies	false	/home/user/Culvert/config_surfaces.go:275	kindConfig
+surface:proxy:upstream_proxies_saved	surface	proxy	upstream_proxies_saved	false	/home/user/Culvert/config_surfaces.go:543	kindSentinel
+surface:proxy:upstream_proxies_v2	surface	proxy	upstream_proxies_v2	false	/home/user/Culvert/config_surfaces.go:289	kindConfig
+surface:proxy:url_categories	surface	proxy	url_categories	false	/home/user/Culvert/config_surfaces.go:322	kindConfig
+surface:proxy:yara_alert_degraded	surface	proxy	yara_alert_degraded	false	/home/user/Culvert/config_surfaces.go:456	kindConfig
+surface:proxy:yara_enabled	surface	proxy	yara_enabled	false	/home/user/Culvert/config_surfaces.go:445	kindConfig
+surface:proxy:yara_max_inflight	surface	proxy	yara_max_inflight	false	/home/user/Culvert/config_surfaces.go:450	kindConfig
+surface:proxy:yara_on_saturation	surface	proxy	yara_on_saturation	false	/home/user/Culvert/config_surfaces.go:454	kindConfig
+surface:proxy:yara_on_timeout	surface	proxy	yara_on_timeout	false	/home/user/Culvert/config_surfaces.go:452	kindConfig
+surface:proxy:yara_settings_saved	surface	proxy	yara_settings_saved	false	/home/user/Culvert/config_surfaces.go:556	kindSentinel
+surface:proxy:yara_timeout_secs	surface	proxy	yara_timeout_secs	false	/home/user/Culvert/config_surfaces.go:448	kindConfig

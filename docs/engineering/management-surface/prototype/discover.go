@@ -1,0 +1,717 @@
+package main
+
+// Discovery: find every management-relevant DECLARATION POINT in the product
+// binaries without relying on anyone registering it. Everything here is
+// type-checked (go/packages + go/types), never regex:
+//
+//   env      calls to os.Getenv / os.LookupEnv / syscall.Getenv, and to any
+//            function that forwards one of its string parameters to such a
+//            call (fixed point), with the name constant-folded by go/types.
+//   environ  os.Environ / syscall.Environ (whole-environment enumeration).
+//   flag     flag.* and (*flag.FlagSet).* definitions, name constant-folded.
+//   file     every leaf key of every struct type decoded by a YAML or TOML
+//            decoder (the config-file schema), following nested structs,
+//            pointers, slices and maps, honouring tags and ,inline.
+//   route    mux.HandleFunc/Handle patterns (constant-folded) and the
+//            uiRoutes metadata table entries.
+//   surface  config_surfaces.go row IDs (the persisted/rollback/sync rows).
+//
+// A declaration whose key is not a compile-time constant is reported as a
+// DYNAMIC site; the contract must claim the site itself, so a non-constant
+// name is a reviewed exception, never invisible.
+
+import (
+	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+
+	"golang.org/x/tools/go/packages"
+)
+
+// Decl is one discovered declaration point.
+type Decl struct {
+	Kind      string // env | environ | flag | file | route | surface | main
+	Component string // product binary that contains it
+	Key       string // canonical key, e.g. "CULVERT_DATA_DIR", "resume_interrupted_gate"
+	Pos       string // file:line relative to the repo
+	Dynamic   bool   // key not a compile-time constant: the site is the key
+	Detail    string
+}
+
+// ID is the stable identity a manifest claims.
+func (d Decl) ID() string { return d.Kind + ":" + d.Component + ":" + d.Key }
+
+// Product describes one module and its product binaries.
+type Product struct {
+	Component string // short name used in IDs
+	ModuleDir string // relative to repo
+	MainPkg   string // import path of the product main package
+}
+
+type discoverer struct {
+	repo   string
+	fset   *token.FileSet
+	pkgs   map[string]*packages.Package // all loaded, by path
+	decls  []Decl
+	sinks  map[types.Object]map[int]bool // env-reading funcs → param index
+	isSink func(types.Object) (map[int]bool, bool)
+	issues []string
+}
+
+func discover(repo string, products []Product) ([]Decl, []string, error) {
+	d := &discoverer{repo: repo, fset: token.NewFileSet(), pkgs: map[string]*packages.Package{}}
+	for _, p := range products {
+		cfg := &packages.Config{
+			Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes |
+				packages.NeedTypesInfo | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
+			Dir:  filepath.Join(repo, p.ModuleDir),
+			Fset: d.fset,
+		}
+		loaded, err := packages.Load(cfg, "./...")
+		if err != nil {
+			return nil, nil, fmt.Errorf("load %s: %w", p.ModuleDir, err)
+		}
+		for _, lp := range loaded {
+			for _, e := range lp.Errors {
+				d.issues = append(d.issues, fmt.Sprintf("load error %s: %v", lp.PkgPath, e))
+			}
+		}
+		reach := reachable(loaded, p.MainPkg)
+		if len(reach) == 0 {
+			return nil, nil, fmt.Errorf("product main %q not found in %s", p.MainPkg, p.ModuleDir)
+		}
+		d.findSinks(reach)
+		for _, lp := range reach {
+			d.scan(p.Component, lp)
+		}
+		// Every package main in the module must be a declared product or a
+		// declared tool; record them so the checker can enforce that.
+		for _, lp := range loaded {
+			if lp.Name == "main" {
+				d.add(Decl{Kind: "main", Component: p.Component, Key: lp.PkgPath, Pos: d.rel(lp.GoFiles)})
+			}
+		}
+	}
+	sort.Slice(d.decls, func(i, j int) bool { return d.decls[i].ID() < d.decls[j].ID() })
+	return dedupe(d.decls), d.issues, nil
+}
+
+func (d *discoverer) rel(files []string) string {
+	if len(files) == 0 {
+		return "?"
+	}
+	r, _ := filepath.Rel(d.repo, filepath.Dir(files[0]))
+	return r
+}
+
+func dedupe(in []Decl) []Decl {
+	var out []Decl
+	for i, x := range in {
+		if i > 0 && x.ID() == in[i-1].ID() {
+			out[len(out)-1].Pos += ", " + x.Pos
+			continue
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+// reachable returns the packages of the same module transitively imported by
+// main, main included. Test-only packages are not imported, so not product.
+func reachable(loaded []*packages.Package, main string) []*packages.Package {
+	var root *packages.Package
+	for _, p := range loaded {
+		if p.PkgPath == main {
+			root = p
+		}
+	}
+	if root == nil || root.Module == nil {
+		return nil
+	}
+	mod := root.Module.Path
+	seen := map[string]*packages.Package{}
+	var walk func(*packages.Package)
+	walk = func(p *packages.Package) {
+		if seen[p.PkgPath] != nil || p.Module == nil || p.Module.Path != mod {
+			return
+		}
+		seen[p.PkgPath] = p
+		for _, imp := range p.Imports {
+			walk(imp)
+		}
+	}
+	walk(root)
+	out := make([]*packages.Package, 0, len(seen))
+	for _, p := range seen {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PkgPath < out[j].PkgPath })
+	return out
+}
+
+func (d *discoverer) add(x Decl) { d.decls = append(d.decls, x) }
+
+func (d *discoverer) pos(p token.Pos) string {
+	pp := d.fset.Position(p)
+	r, err := filepath.Rel(d.repo, pp.Filename)
+	if err != nil {
+		r = pp.Filename
+	}
+	return r + ":" + strconv.Itoa(pp.Line)
+}
+
+// callee returns the static callee of call (function or method), or nil.
+func callee(info *types.Info, call *ast.CallExpr) types.Object {
+	switch f := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		return info.Uses[f]
+	case *ast.SelectorExpr:
+		if sel := info.Selections[f]; sel != nil {
+			return sel.Obj()
+		}
+		return info.Uses[f.Sel]
+	}
+	return nil
+}
+
+func objKey(o types.Object) string {
+	if o == nil || o.Pkg() == nil {
+		return ""
+	}
+	if fn, ok := o.(*types.Func); ok {
+		if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
+			t := sig.Recv().Type()
+			if p, ok := t.(*types.Pointer); ok {
+				t = p.Elem()
+			}
+			if n, ok := t.(*types.Named); ok {
+				return o.Pkg().Path() + ".(" + n.Obj().Name() + ")." + o.Name()
+			}
+		}
+	}
+	return o.Pkg().Path() + "." + o.Name()
+}
+
+var baseEnvSinks = map[string]bool{"os.Getenv": true, "os.LookupEnv": true, "syscall.Getenv": true}
+
+// findSinks computes the fixed point of "functions that read the environment
+// variable named by one of their string parameters".
+func (d *discoverer) findSinks(pkgs []*packages.Package) {
+	if d.sinks == nil {
+		d.sinks = map[types.Object]map[int]bool{}
+	}
+	isSink := func(o types.Object) (map[int]bool, bool) {
+		if baseEnvSinks[objKey(o)] {
+			return map[int]bool{0: true}, true
+		}
+		m, ok := d.sinks[o]
+		return m, ok
+	}
+	sinkValue := func(info *types.Info, e ast.Expr) bool {
+		var id *ast.Ident
+		switch x := ast.Unparen(e).(type) {
+		case *ast.Ident:
+			id = x
+		case *ast.SelectorExpr:
+			id = x.Sel
+		default:
+			return false
+		}
+		_, ok := isSink(info.Uses[id])
+		return ok
+	}
+	mark := func(o types.Object) bool {
+		if o == nil {
+			return false
+		}
+		if d.sinks[o] == nil {
+			d.sinks[o] = map[int]bool{0: true}
+			return true
+		}
+		return false
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, p := range pkgs {
+			for _, f := range p.Syntax {
+				// An env reader passed as an argument binds the callee's
+				// function-typed parameter; assigned to a variable, binds it.
+				ast.Inspect(f, func(n ast.Node) bool {
+					switch x := n.(type) {
+					case *ast.CallExpr:
+						fn, ok := callee(p.TypesInfo, x).(*types.Func)
+						if !ok {
+							return true
+						}
+						sig := fn.Type().(*types.Signature)
+						for j, a := range x.Args {
+							if j < sig.Params().Len() && sinkValue(p.TypesInfo, a) {
+								if mark(sig.Params().At(j)) {
+									changed = true
+								}
+							}
+						}
+					case *ast.ValueSpec:
+						for j, v := range x.Values {
+							if j < len(x.Names) && sinkValue(p.TypesInfo, v) && mark(p.TypesInfo.Defs[x.Names[j]]) {
+								changed = true
+							}
+						}
+					case *ast.AssignStmt:
+						for j, v := range x.Rhs {
+							if j < len(x.Lhs) && sinkValue(p.TypesInfo, v) {
+								if id, ok := x.Lhs[j].(*ast.Ident); ok {
+									o := p.TypesInfo.Uses[id]
+									if o == nil {
+										o = p.TypesInfo.Defs[id]
+									}
+									if mark(o) {
+										changed = true
+									}
+								}
+							}
+						}
+					}
+					return true
+				})
+				for _, decl := range f.Decls {
+					fd, ok := decl.(*ast.FuncDecl)
+					if !ok || fd.Body == nil {
+						continue
+					}
+					fobj := p.TypesInfo.Defs[fd.Name]
+					params := paramIndex(p.TypesInfo, fd)
+					ast.Inspect(fd.Body, func(n ast.Node) bool {
+						call, ok := n.(*ast.CallExpr)
+						if !ok {
+							return true
+						}
+						idx, ok := isSink(callee(p.TypesInfo, call))
+						if !ok {
+							return true
+						}
+						for i := range idx {
+							if i >= len(call.Args) {
+								continue
+							}
+							id, ok := ast.Unparen(call.Args[i]).(*ast.Ident)
+							if !ok {
+								continue
+							}
+							if pi, ok := params[p.TypesInfo.Uses[id]]; ok {
+								if d.sinks[fobj] == nil {
+									d.sinks[fobj] = map[int]bool{}
+								}
+								if !d.sinks[fobj][pi] {
+									d.sinks[fobj][pi] = true
+									changed = true
+								}
+							}
+						}
+						return true
+					})
+				}
+			}
+		}
+	}
+	d.isSink = isSink
+}
+
+func paramIndex(info *types.Info, fd *ast.FuncDecl) map[types.Object]int {
+	m := map[types.Object]int{}
+	i := 0
+	for _, fl := range fd.Type.Params.List {
+		if len(fl.Names) == 0 {
+			i++
+			continue
+		}
+		for _, n := range fl.Names {
+			m[info.Defs[n]] = i
+			i++
+		}
+	}
+	return m
+}
+
+func constString(info *types.Info, e ast.Expr) (string, bool) {
+	tv, ok := info.Types[e]
+	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+		return "", false
+	}
+	return constant.StringVal(tv.Value), true
+}
+
+var flagDefs = map[string]int{ // name → index of the flag-name argument
+	"String": 0, "Bool": 0, "Int": 0, "Int64": 0, "Uint": 0, "Uint64": 0, "Float64": 0, "Duration": 0,
+	"Func": 0, "BoolFunc": 0,
+	"StringVar": 1, "BoolVar": 1, "IntVar": 1, "Int64Var": 1, "UintVar": 1, "Uint64Var": 1,
+	"Float64Var": 1, "DurationVar": 1, "Var": 1, "TextVar": 1,
+}
+
+var decoderPkgs = []string{"github.com/goccy/go-yaml", "github.com/BurntSushi/toml", "gopkg.in/yaml.v3", "gopkg.in/yaml.v2", "sigs.k8s.io/yaml"}
+
+func (d *discoverer) scan(comp string, p *packages.Package) {
+	info := p.TypesInfo
+	for _, f := range p.Syntax {
+		var enclosing string
+		params := map[types.Object]int{}
+		for _, decl := range f.Decls {
+			switch dd := decl.(type) {
+			case *ast.FuncDecl:
+				enclosing = p.Name + "." + dd.Name.Name
+				params = paramIndex(info, dd)
+				fobj := info.Defs[dd.Name]
+				if dd.Body != nil {
+					ast.Inspect(dd.Body, func(n ast.Node) bool {
+						if call, ok := n.(*ast.CallExpr); ok {
+							d.call(comp, p, call, enclosing, fobj, params)
+						}
+						return true
+					})
+					d.aliases(comp, p, dd.Body, enclosing)
+				}
+			case *ast.GenDecl:
+				enclosing = p.Name + ".<pkg-var>"
+				ast.Inspect(dd, func(n ast.Node) bool {
+					if call, ok := n.(*ast.CallExpr); ok {
+						d.call(comp, p, call, enclosing, nil, nil)
+					}
+					return true
+				})
+				d.aliases(comp, p, dd, enclosing)
+				d.uiRoutes(comp, p, dd)
+				d.surfaceRows(comp, p, dd)
+			}
+		}
+	}
+}
+
+func (d *discoverer) call(comp string, p *packages.Package, call *ast.CallExpr, encl string, fobj types.Object, params map[types.Object]int) {
+	info := p.TypesInfo
+	obj := callee(info, call)
+	if obj == nil {
+		return
+	}
+	key := objKey(obj)
+	// env
+	if idx, ok := d.isSink(obj); ok {
+		for i := range idx {
+			if i >= len(call.Args) {
+				continue
+			}
+			arg := call.Args[i]
+			if id, ok := ast.Unparen(arg).(*ast.Ident); ok {
+				if _, fwd := params[info.Uses[id]]; fwd && d.sinks[fobj] != nil {
+					continue // forwarding site inside a wrapper; its callers are the declarations
+				}
+			}
+			if s, ok := constString(info, arg); ok {
+				d.add(Decl{Kind: "env", Component: comp, Key: s, Pos: d.pos(call.Pos()), Detail: "via " + key})
+			} else {
+				d.add(Decl{Kind: "env", Component: comp, Key: "dynamic@" + encl, Pos: d.pos(call.Pos()), Dynamic: true, Detail: "via " + key})
+			}
+		}
+		return
+	}
+	if key == "os.Environ" || key == "syscall.Environ" {
+		d.add(Decl{Kind: "environ", Component: comp, Key: encl, Pos: d.pos(call.Pos()), Dynamic: true})
+		return
+	}
+	// flags
+	if obj.Pkg() != nil && obj.Pkg().Path() == "flag" {
+		if i, ok := flagDefs[obj.Name()]; ok && i < len(call.Args) {
+			set := "default"
+			if strings.Contains(key, "(FlagSet)") {
+				set = encl
+			}
+			if s, ok := constString(info, call.Args[i]); ok {
+				d.add(Decl{Kind: "flag", Component: comp, Key: set + ":-" + s, Pos: d.pos(call.Pos())})
+			} else {
+				d.add(Decl{Kind: "flag", Component: comp, Key: set + ":dynamic@" + encl, Pos: d.pos(call.Pos()), Dynamic: true})
+			}
+		}
+	}
+	// http routes registered on a mux outside the uiRoutes table
+	if key == "net/http.(ServeMux).HandleFunc" || key == "net/http.(ServeMux).Handle" ||
+		key == "net/http.HandleFunc" || key == "net/http.Handle" {
+		if s, ok := constString(info, call.Args[0]); ok {
+			d.add(Decl{Kind: "route", Component: comp, Key: s, Pos: d.pos(call.Pos())})
+		} else {
+			d.add(Decl{Kind: "route", Component: comp, Key: "dynamic@" + encl, Pos: d.pos(call.Pos()), Dynamic: true})
+		}
+	}
+	// config-file decoders
+	for _, dp := range decoderPkgs {
+		if obj.Pkg() != nil && obj.Pkg().Path() == dp && (strings.HasPrefix(obj.Name(), "Decode") || strings.HasPrefix(obj.Name(), "Unmarshal")) {
+			format := "yaml"
+			if strings.Contains(dp, "toml") {
+				format = "toml"
+			}
+			for _, a := range call.Args {
+				t := info.TypeOf(a)
+				if ptr, ok := t.(*types.Pointer); ok {
+					if n, ok := ptr.Elem().(*types.Named); ok {
+						if _, ok := n.Underlying().(*types.Struct); ok {
+							d.walkSchema(comp, format, n, "", map[*types.Named]bool{}, d.pos(call.Pos()))
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// walkSchema emits a "file" declaration for each leaf key of a decoded type.
+func (d *discoverer) walkSchema(comp, format string, t types.Type, prefix string, seen map[*types.Named]bool, site string) {
+	switch tt := t.(type) {
+	case *types.Pointer:
+		d.walkSchema(comp, format, tt.Elem(), prefix, seen, site)
+		return
+	case *types.Slice:
+		d.walkSchema(comp, format, tt.Elem(), prefix+"[]", seen, site)
+		return
+	case *types.Array:
+		d.walkSchema(comp, format, tt.Elem(), prefix+"[]", seen, site)
+		return
+	case *types.Map:
+		d.walkSchema(comp, format, tt.Elem(), prefix+".*", seen, site)
+		return
+	case *types.Named:
+		if seen[tt] || isLeafNamed(tt) {
+			if prefix != "" {
+				d.add(Decl{Kind: "file", Component: comp, Key: format + ":" + prefix, Pos: site, Detail: tt.String()})
+			}
+			return
+		}
+		st, ok := tt.Underlying().(*types.Struct)
+		if !ok {
+			if prefix != "" {
+				d.add(Decl{Kind: "file", Component: comp, Key: format + ":" + prefix, Pos: site, Detail: tt.String()})
+			}
+			return
+		}
+		seen = copySeen(seen)
+		seen[tt] = true
+		d.walkStruct(comp, format, st, prefix, seen, site)
+		return
+	case *types.Struct:
+		d.walkStruct(comp, format, tt, prefix, seen, site)
+		return
+	}
+	if prefix != "" {
+		d.add(Decl{Kind: "file", Component: comp, Key: format + ":" + prefix, Pos: site, Detail: t.String()})
+	}
+}
+
+func copySeen(m map[*types.Named]bool) map[*types.Named]bool {
+	c := make(map[*types.Named]bool, len(m)+1)
+	for k, v := range m {
+		c[k] = v
+	}
+	return c
+}
+
+func (d *discoverer) walkStruct(comp, format string, st *types.Struct, prefix string, seen map[*types.Named]bool, site string) {
+	for i := 0; i < st.NumFields(); i++ {
+		f := st.Field(i)
+		if !f.Exported() {
+			continue
+		}
+		tag := reflect.StructTag(st.Tag(i)).Get(format)
+		name, opts, _ := strings.Cut(tag, ",")
+		if name == "-" {
+			continue
+		}
+		implicit := false
+		if name == "" {
+			name = strings.ToLower(f.Name())
+			implicit = true
+		}
+		if strings.Contains(opts, "inline") || (f.Embedded() && tag == "") {
+			d.walkSchema(comp, format, f.Type(), prefix, seen, site)
+			continue
+		}
+		key := name
+		if prefix != "" {
+			key = prefix + "." + name
+		}
+		before := len(d.decls)
+		d.walkSchema(comp, format, f.Type(), key, seen, site)
+		if implicit {
+			for j := before; j < len(d.decls); j++ {
+				d.decls[j].Detail += " (implicit key: no " + format + " tag on " + f.Name() + ")"
+			}
+		}
+	}
+}
+
+func isLeafNamed(n *types.Named) bool {
+	switch n.Obj().Pkg().Path() + "." + n.Obj().Name() {
+	case "time.Duration", "time.Time":
+		return true
+	}
+	// A type with its own text/YAML/TOML unmarshaller decodes as a scalar.
+	ms := types.NewMethodSet(types.NewPointer(n))
+	for i := 0; i < ms.Len(); i++ {
+		switch ms.At(i).Obj().Name() {
+		case "UnmarshalText", "UnmarshalYAML", "UnmarshalTOML":
+			return true
+		}
+	}
+	return false
+}
+
+// uiRoutes extracts entries of `var uiRoutes = []uiRouteMetadata{...}`.
+func (d *discoverer) uiRoutes(comp string, p *packages.Package, gd *ast.GenDecl) {
+	for _, s := range gd.Specs {
+		vs, ok := s.(*ast.ValueSpec)
+		if !ok || len(vs.Names) != 1 || vs.Names[0].Name != "uiRoutes" || len(vs.Values) != 1 {
+			continue
+		}
+		cl, ok := vs.Values[0].(*ast.CompositeLit)
+		if !ok {
+			continue
+		}
+		for _, el := range cl.Elts {
+			row, ok := el.(*ast.CompositeLit)
+			if !ok {
+				d.issues = append(d.issues, "uiRoutes: non-literal element at "+d.pos(el.Pos()))
+				continue
+			}
+			pathV, methods := "", []string{}
+			for _, kv := range row.Elts {
+				kve, ok := kv.(*ast.KeyValueExpr)
+				if !ok {
+					continue
+				}
+				switch kve.Key.(*ast.Ident).Name {
+				case "Path":
+					pathV, _ = constString(p.TypesInfo, kve.Value)
+				case "Methods":
+					if ml, ok := kve.Value.(*ast.CompositeLit); ok {
+						for _, m := range ml.Elts {
+							if mcl, ok := m.(*ast.CompositeLit); ok {
+								for _, mkv := range mcl.Elts {
+									if e, ok := mkv.(*ast.KeyValueExpr); ok && e.Key.(*ast.Ident).Name == "Method" {
+										mv, _ := constString(p.TypesInfo, e.Value)
+										methods = append(methods, mv)
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+			for _, m := range methods {
+				d.add(Decl{Kind: "route", Component: comp, Key: m + " " + pathV, Pos: d.pos(row.Pos()), Detail: "uiRoutes"})
+			}
+		}
+	}
+}
+
+// surfaceRows extracts the IDs of `var configSurfaces = []configSurfaceRow{...}`.
+func (d *discoverer) surfaceRows(comp string, p *packages.Package, gd *ast.GenDecl) {
+	for _, s := range gd.Specs {
+		vs, ok := s.(*ast.ValueSpec)
+		if !ok || len(vs.Names) != 1 || vs.Names[0].Name != "configSurfaces" || len(vs.Values) != 1 {
+			continue
+		}
+		cl, ok := vs.Values[0].(*ast.CompositeLit)
+		if !ok {
+			continue
+		}
+		for _, el := range cl.Elts {
+			row, ok := el.(*ast.CompositeLit)
+			if !ok {
+				continue
+			}
+			id, kind := "", ""
+			for _, kv := range row.Elts {
+				if kve, ok := kv.(*ast.KeyValueExpr); ok {
+					switch kve.Key.(*ast.Ident).Name {
+					case "ID":
+						id, _ = constString(p.TypesInfo, kve.Value)
+					case "Kind":
+						if id, ok := kve.Value.(*ast.Ident); ok {
+							kind = id.Name
+						}
+					}
+				}
+			}
+			d.add(Decl{Kind: "surface", Component: comp, Key: id, Pos: d.pos(row.Pos()), Detail: kind})
+		}
+	}
+}
+
+// aliases reports every use of an env-reading function AS A VALUE (assigned to
+// a variable, passed as an argument, stored in a struct): calls made through
+// the alias cannot be resolved statically, so the alias site itself becomes a
+// declaration the contract must claim.
+func (d *discoverer) aliases(comp string, p *packages.Package, root ast.Node, encl string) {
+	called := map[ast.Expr]bool{}
+	sel := map[*ast.Ident]bool{}
+	ast.Inspect(root, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok {
+			called[ast.Unparen(c.Fun)] = true
+		}
+		if s, ok := n.(*ast.SelectorExpr); ok {
+			sel[s.Sel] = true
+		}
+		// Values the fixed point already followed (argument of a static
+		// call, initialiser of a named variable) are resolved, not aliases.
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			if _, ok := callee(p.TypesInfo, x).(*types.Func); ok {
+				for _, a := range x.Args {
+					called[ast.Unparen(a)] = true
+				}
+			}
+		case *ast.ValueSpec:
+			for _, v := range x.Values {
+				called[ast.Unparen(v)] = true
+			}
+		case *ast.AssignStmt:
+			for j, v := range x.Rhs {
+				if j < len(x.Lhs) {
+					if _, ok := x.Lhs[j].(*ast.Ident); ok {
+						called[ast.Unparen(v)] = true
+					}
+				}
+			}
+		}
+		return true
+	})
+	ast.Inspect(root, func(n ast.Node) bool {
+		var id *ast.Ident
+		var whole ast.Expr
+		switch x := n.(type) {
+		case *ast.SelectorExpr:
+			id, whole = x.Sel, x
+		case *ast.Ident:
+			if sel[x] {
+				return true
+			}
+			id, whole = x, x
+		default:
+			return true
+		}
+		if called[whole] {
+			return true
+		}
+		o := p.TypesInfo.Uses[id]
+		if o == nil {
+			return true
+		}
+		if _, ok := d.isSink(o); ok {
+			d.add(Decl{Kind: "env", Component: comp, Key: "alias@" + encl + ":" + o.Name(), Pos: d.pos(id.Pos()), Dynamic: true, Detail: "env reader used as a value"})
+		}
+		return true
+	})
+}

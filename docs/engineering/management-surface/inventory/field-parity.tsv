@@ -1,0 +1,139 @@
+route	method	handler	decode_sites	decoded_types	strict	gui_sent	decoded_not_sent_by_any_gui	sent_not_decoded
+/api/alerts/webhooks	POST	apiAlertsWebhooks	ui_security.go:121	*AlertWebhook	True	enabled,events,name,secret,url	id,signing_degraded!unread	
+/api/alerts/webhooks	PUT	apiAlertsWebhooks	ui_security.go:144	*AlertWebhook	True	enabled,events,name,secret,url	id,signing_degraded!unread	
+/api/auth/change-password	POST	apiAuthChangePassword	ui_auth.go:526	anon	True	current_password,new_password		
+/api/auth/lockouts	POST	apiAuthLockouts	ui_auth.go:488	anon	True	username		
+/api/auth/login	POST	apiAuthLogin	ui_auth.go:107	anon	True	pass,totp,user		
+/api/auth/users	POST	apiAuthUsers	ui_auth.go:371	anon	True	password,role,username		
+/api/authpolicy	POST	apiAuthPolicy	policy_unknown_field.go:461;ui_authpolicy.go:242	*PolicyRule	True	auth,comment,destCategory,destCategoryGroup,destFQDN,enabled,name,ruleType,schedule,subjectMatch	action,annotations,authSource,createdAt,decryptionProfile,decryptionProfileId,destCategoryGroupId,destCountry,fileFiltering,fileProfile,fileProfileId,hitCount,id,lastHit,logFullUri,logTraffic,modifiedAt,modifiedBy,priority,redirectURL,sourceGroup,sourceIP,sourceIdentity,sslAction,stripAlpn,tlsSkipVerify	
+/api/authpolicy	PUT	apiAuthPolicy	ui_authpolicy.go:336	*PolicyRule	False	auth,comment,destCategory,destCategoryGroup,destFQDN,enabled,name,ruleType,schedule,subjectMatch	action,annotations,authSource,createdAt,decryptionProfile,decryptionProfileId,destCategoryGroupId,destCountry,fileFiltering,fileProfile,fileProfileId,hitCount,id,lastHit,logFullUri,logTraffic,modifiedAt,modifiedBy,priority,redirectURL,sourceGroup,sourceIP,sourceIdentity,sslAction,stripAlpn,tlsSkipVerify	
+/api/authpolicy/killswitch	PUT	apiAuthPolicyKillSwitch	ui_authpolicy.go:506	anon	True	disabled		
+/api/authpolicy/reorder	POST	apiAuthPolicyReorder	ui_authpolicy.go:544	anon	True	ids,priorities		
+/api/backups	POST	apiBackups	backups_api.go:282;backups_api.go:315	*backupCreateUIRequest,*map[string]any	True	encrypt,passphraseEnvVar		
+/api/blocklist	DELETE	apiBlocklist	ui_policy.go:191	anon	True	hosts		
+/api/blocklist	POST	apiBlocklist	ui_policy.go:134	anon	True	hosts	host	
+/api/blocklist/exceptions	POST	apiBlocklistExceptions	ui_policy.go:419	anon	True	host	hosts	
+/api/blocklist/feed	POST	apiBlocklistFeed	ui_policy.go:311	anon	True	interval,url		
+/api/blocklist/mode	POST	apiBlocklistMode	ui_policy.go:232	anon	True	mode		
+/api/blockpage	PUT	apiBlockPage	ui_config.go:2605	anon	True	html		
+/api/ca/rotate	POST	apiCARotate	ui_security.go:1764	anon	False	confirm,confirmation_token		
+/api/category-groups	POST	apiCategoryGroups	ui_policy.go:497	anon	True	categories,name		
+/api/category-groups	PUT	apiCategoryGroups	ui_policy.go:539	anon	True	categories,name		
+/api/cdr/config	PUT	apiCDRConfig	cdr_ui.go:150	*cdrConfigToggleRequest	True	enabled		
+/api/cdr/instances/enroll	POST	apiCDREnroll	cdr_ui.go:404	*cdrEnrollRequest	True	endpoint,name,operationId,serverFingerprint,token		
+/api/cdr/instances/enroll/recover	POST	apiCDREnrollRecover	cdr_enroll_receipts.go:577	*cdrRecoverRequest	True	endpoint,operationId,serverFingerprint		
+/api/cdr/instances/revoke	POST	apiCDRRevokeRPC	cdr_ui.go:958	*cdrRevokeRequest	True	fingerprint,name,reason		
+/api/cdr/policies	POST	apiCDRPolicies	cdr_ui.go:808	*CDRPolicyRule	True	<CDRPolicyInput object>,destFQDN,mode,name,priority,profileName,sourceGroup,sourceIP,sourceIdentity	authSource,destCategory,destCategoryGroup,destCountry,enabled,hitCount,schedule	
+/api/cluster/bandwidth	POST	apiBandwidthPolicies	bandwidth.go:67	*BandwidthPolicy	False	label_selector,max_bytes_per_sec,name,priority	created_at!unread	
+/api/cluster/ca	POST	apiClusterCA	ui_cluster.go:379	anon	True	cert,key		
+/api/cluster/drain	POST	apiClusterDrain	ui_cluster.go:598	anon	False	draining,node_id		
+/api/cluster/ha	POST	apiClusterHA	ha.go:1829	anon	False	auto_failover,leader_addr		
+/api/cluster/labels	POST	apiClusterLabels	ui_cluster.go:556	anon	False	labels,node_id		
+/api/cluster/mode	POST	apiClusterMode	ui_cluster.go:80	anon	False	ca_file,cert_file,grpc_addr,key_file		
+/api/cluster/node-groups	POST	apiNodeGroups	nodegroup.go:118	*NodeGroup	False	description,label_selector,name,priority	created_at!unread	
+/api/cluster/revoke	POST	apiClusterRevoke	ui_cluster.go:323	anon	False	node_id,reason		
+/api/cluster/tokens	POST	apiClusterTokens	ui_cluster.go:242	anon	False	allow_cidr,node_prefix,ttl_hours		
+/api/config/versions	POST	apiConfigVersions	configversion.go:258	anon	False	version	dry_run	
+/api/connlimit	POST	apiConnLimit	ui_config.go:2570	anon	True	enabled,maxPerIP		
+/api/content-scan	POST	apiContentScan	ui_security.go:514	anon	True		(no GUI body)	
+/api/content-scan/bypass	PUT	apiContentScanBypass	ui_security.go:1498	anon	False	hosts	ifRevision	
+/api/decryption-exclusions/tunables	PUT	apiDecryptionExclusionTunables	ui_policy.go:1070	*autoExcludeTunables	True	confirm_n,max_entries,pinned_ttl_secs,ttl_secs,window_secs		
+/api/decryption-profiles	POST	apiDecryptionProfiles	ui_policy.go:736	*DecryptionProfile	True	certVerification,inspectHttp2,maxTlsVersion,minTlsVersion,name,onInspectError,onUnsupported,stallTimeoutSecs	created_at!unread,id,updated_at!unread	
+/api/decryption-profiles	PUT	apiDecryptionProfiles	ui_policy.go:769	*DecryptionProfile	True	certVerification,inspectHttp2,maxTlsVersion,minTlsVersion,name,onInspectError,onUnsupported,stallTimeoutSecs	created_at!unread,id,updated_at!unread	
+/api/decryption/redaction	PUT	apiDecryptionRedaction	decryption_redaction.go:254	anon	True	ifRevision,operation_id,redact_hosts,rotate_key		
+/api/default-action	POST	apiDefaultAction	ui_policy.go:2993	anon	True	action		
+/api/diagnose/dns	POST	apiDiagnoseDNS	diagnose.go:376	anon	True	host		
+/api/diagnose/support	POST	apiDiagnoseSupport	ui_support.go:550	*github.com/KidCarmi/Culvert/internal/support.SupportBundleManifest	False		(no GUI body)	
+/api/diagnose/tls	POST	apiDiagnoseTLS	diagnose.go:580	anon	True	host		
+/api/dpi	POST	apiContentScan	ui_security.go:514	anon	True	pattern	patterns	
+/api/dpi/bypass	PUT	apiContentScanBypass	ui_security.go:1498	anon	False	hosts,ifRevision		
+/api/fileblock	POST	apiFileblock	ui_security.go:620	anon	True	extension	extensions	
+/api/fileblock/profiles	POST	apiFileblockProfiles	ui_security.go:728	anon	True	extensions,name		
+/api/fileblock/profiles	PUT	apiFileblockProfiles	ui_security.go:809	anon	True	extensions,name		
+/api/idp	POST	apiIdPList	ui_auth.go:777	*IdPProfile	True	emailDomains,enabled,id,knownGroups,ldap,name,oidc,saml,type	priority,sessionsNotBefore	
+/api/idp/discover	POST	apiIdPDiscover	ui_auth.go:1050	anon	True	issuer		
+/api/idp/test	POST	apiIdPTest	ui_auth_ldap.go:230	*apiIdPTestRequest	True	profile,testPassword,testUsername		
+/api/logs/retention	PUT	apiLogsRetention	ui_config.go:606	anon	True	criticalDiskPct,enabled,retentionDays,retentionMaxGB		
+/api/mcp/approval-decision	POST	apiMCPApprovalDecision	ui_mcp.go:717	*mcpDecisionReq	True		(no GUI body)	
+/api/mcp/canary/shadow-exit-review	POST	apiMCPShadowExitReview	mcp_canary_attestation.go:228	anon	True		(no GUI body)	
+/api/mcp/config	PUT	apiMCPConfig	ui_mcp.go:760	*github.com/KidCarmi/Culvert/internal/mcp/adminapi.MCPConfig	True	gateway,management		
+/api/mcp/policy-simulate	POST	apiMCPPolicySimulate	ui_mcp.go:523	*mcpSimReq	True		(no GUI body)	
+/api/mcp/publication-decision	POST	apiMCPPublicationDecision	ui_mcp.go:638	*mcpDecisionReq	True		(no GUI body)	
+/api/mcp/publications	POST	apiMCPPublications	ui_mcp.go:586	*mcpPublishReq	True	RAW	candidate,capability,expected_base,tenant	RAW
+/api/mcp/rollback	POST	apiMCPRollback	ui_mcp.go:322	*mcpRollbackReq	True		(no GUI body)	
+/api/mcp/rollout/emergency	POST	apiMCPRolloutEmergency	ui_mcp_rollout.go:198	anon	True	action,capability		
+/api/mcp/rollout/rehearse-rollback	POST	apiMCPRolloutRehearse	ui_mcp_rollout.go:261	anon	True	capability		
+/api/mcp/rollout/rehearse-rollback-authoritative	POST	apiMCPRolloutRehearseAuthoritative	ui_mcp_rollout.go:323	anon	True		(no GUI body)	
+/api/mcp/rollout/scope/validate	POST	apiMCPRolloutScopeValidate	mcp_scope_readmodel.go:206	anon	True	scope		
+/api/mcp/rollout/transition	POST	apiMCPRolloutTransition	ui_mcp_rollout.go:78	anon	True	capability,to_mode	base_revision!unread	
+/api/mcp/servers/refresh	POST	apiMCPServerRefresh	ui_mcp_peer_refresh.go:32	anon	True		(no GUI body)	
+/api/mcp/tool-approval-decision	POST	apiMCPToolApprovalDecision	ui_mcp_tooltrust.go:346	*mcpToolApprovalDecisionBody	True		(no GUI body)	
+/api/mcp/tool-approvals	POST	apiMCPToolApprovals	ui_mcp_tooltrust.go:234	*mcpToolApprovalRequestBody	True		(no GUI body)	
+/api/metrics-config	POST	apiMetricsConfig	ui_config.go:2533	anon	True	token		
+/api/ocsp	POST	apiOCSPConfig	ui_security.go:1963	anon	True	enabled		
+/api/otlp	POST	apiOTLPConfig	ui_config.go:2685	anon	True	authHeaderName,authHeaderValue,endpoint		
+/api/pac-config	POST	apiPACConfig	pac.go:75	*PACConfig	False	exclusions,proxyHost,proxyPort,revision		
+/api/pac/analyze	POST	apiPACAnalyze	pac_publish_api.go:139	anon	True		(no GUI body)	
+/api/pac/pools	POST	apiPACPools	pac_profiles_api.go:571	anon	True	collectionEtag,endpoints,etag,id,name		etag
+/api/pac/pools/	PUT	apiPACPoolItem	pac_profiles_api.go:635	anon	True	collectionEtag,endpoints,etag,id,name		collectionEtag
+/api/pac/posture/diff	POST	apiPACPostureDiff	pac_posture_api.go:88	*github.com/KidCarmi/Culvert/internal/pac.ProfilesConfig	True		(no GUI body)	
+/api/pac/posture/exceptions/	PUT	apiPACExceptionItem	pac_exceptions_api.go:139	*github.com/KidCarmi/Culvert/internal/pac.ExceptionRecord	True	businessApp,expiresAt,lastReviewedAt,owner,profileId,reason,reviewCadenceDays,revision,ticket	createdAt,createdBy,updatedAt	
+/api/pac/profiles	POST	apiPACProfiles	pac_profiles_api.go:323	anon	True	availabilityMode,collectionEtag,confirm,description,enabled,id,name,poolId,privateNetworks,revision,rules		
+/api/pac/profiles/	POST	apiPACProfileItem	pac_lifecycle_api.go:460	*pacLifecycleRequest	True	action,collectionEtag,confirm,draft,draftRevision,expectedActiveRevision,expectedActiveSpecDigest,expectedHistoryIncarnation,operationId,reason,resolution,targetN	confirmDirect!unread	
+/api/pac/profiles/	PUT	apiPACProfileItem	pac_profiles_api.go:500	anon	True	availabilityMode,collectionEtag,confirm,description,enabled,id,name,poolId,privateNetworks,revision,rules		collectionEtag
+/api/pac/simulate	POST	apiPACSimulate	pac_publish_api.go:37	anon	True	input,profileId		
+/api/policy	DELETE	apiPolicy	ui_policy.go:2432	anon	True		(no GUI body)	
+/api/policy	POST	apiPolicy	policy_unknown_field.go:461;ui_policy.go:2033	*PolicyRule	True	action,authSource,comment,decryptionProfile,destCategory,destCategoryGroup,destCountry,destFQDN,enabled,fileFiltering,fileProfile,logFullUri,logTraffic,name,priority,redirectURL,ruleType,schedule,sourceGroup,sourceIP,sourceIdentity,sslAction,stripAlpn,tlsSkipVerify	annotations,auth,createdAt,decryptionProfileId,destCategoryGroupId,fileProfileId,hitCount,id,lastHit,modifiedAt,modifiedBy,subjectMatch	
+/api/policy	PUT	apiPolicy	ui_policy.go:2136;ui_policy.go:2295	*PolicyRule	False	action,authSource,comment,decryptionProfile,destCategory,destCategoryGroup,destCountry,destFQDN,enabled,fileFiltering,fileProfile,logFullUri,logTraffic,name,priority,redirectURL,ruleType,schedule,sourceGroup,sourceIP,sourceIdentity,sslAction,stripAlpn,tlsSkipVerify	annotations,auth,createdAt,decryptionProfileId,destCategoryGroupId,fileProfileId,hitCount,id,lastHit,modifiedAt,modifiedBy,subjectMatch	
+/api/policy-learning/config	PUT	apiPolicyLearningConfig	ui_policy_learning.go:289	anon	True	enabled,recommendable_categories		
+/api/policy-learning/recommendations	POST	apiPolicyLearningRecommendations	ui_policy_learning.go:538	anon	True	action,id,if_version,reason		
+/api/policy-learning/recommendations/generate	POST	apiPolicyLearningGenerate	ui_policy_learning.go:629	anon	True	session_id		
+/api/policy-learning/session	POST	apiPolicyLearningSession	ui_policy_learning.go:391	anon	True	action		
+/api/policy/draft	PUT	apiPolicyDraft	policy_draft.go:1073	anon	True	require_commit		
+/api/policy/draft/commit	POST	apiPolicyDraftCommit	policy_draft.go:1140	anon	True	comment		
+/api/policy/move	POST	apiPolicyMove	ui_policy.go:2690	anon	True	position,priority,targetName		
+/api/policy/reorder	POST	apiPolicyReorder	ui_policy.go:2523	anon	True	priorities		
+/api/policy/test	POST	apiPolicyTest	ui_policy.go:2897	anon	True	authSource,groups,host,identity,method,protocol,sourceIP		
+/api/releases/dispatch	POST	apiReleaseDispatch	release_api.go:696	*dispatchRequest	True	agent,channel,no_rollback,passphrase_ref,pre_backup,release_id	idempotency_key	
+/api/releases/dispatch/resume	POST	apiReleaseDispatchResume	release_api.go:1012	*resumeRequest	True	agent,dispatch_id	resume_context	
+/api/rewrite	POST	apiRewrite	ui_policy.go:1723	*RewriteRule	True	host,req_add,req_remove,req_set,resp_add,resp_remove,resp_set	id,stableId	
+/api/saas-feed/overrides	PUT	apiSaaSFeedOverrides	saas_feed_api.go:389	*CategoryOverrides	True	added,recategorized,tombstones		
+/api/saas-feed/settings	PUT	apiSaaSFeedSettings	saas_feed_api.go:207	*saasFeedSettingsBody	True	enabled,managed,refresh,url	protocol	
+/api/security	POST	apiSecurity	ui_security.go:267	anon	True	ipAdd,ipFilterMode,ipRemove,rateLimitRPM	ipList!unread,rateLimitExemptAdd,rateLimitExemptDel	
+/api/security-scan/decompression	PUT	apiSecScanDecompression	ui_security_decompress.go:112	anon	False	ifRevision,ratio_limit		
+/api/security-scan/exclusions	PUT	apiSecScanExclusions	ui_security.go:1428	anon	False	hashes,hosts,ifRevision		
+/api/security-scan/feeds/domain-allowlist	PUT	apiDomainAllowlist	ui_security.go:931	anon	False	domains,ifRevision		
+/api/security-scan/yara/rules	POST	apiSecYARARules	ui_security.go:1246	anon	False	ifRevision,name,source		
+/api/security-scan/yara/rules	PUT	apiSecYARARules	ui_security.go:1246	anon	False		(no GUI body)	
+/api/security-scan/yara/rules/	PUT	apiSecYARARules	ui_security.go:1246	anon	False	ifRevision,source	name	
+/api/security-scan/yara/settings	PUT	apiSecYARASettings	ui_security.go:1132	anon	False	alert_degraded,enabled,ifRevision,max_inflight,on_saturation,on_timeout,timeout_secs		
+/api/security-scan/yara/validate	POST	apiSecYARAValidate	ui_security.go:1371	anon	False	source	rule	
+/api/session-secret	POST	apiSessionSecret	ui_config.go:1901	anon	True	secret		
+/api/session-timeout	POST	apiSessionTimeout	ui_config.go:1956	anon	True	hours		
+/api/settings	POST	apiSettings	ui_config.go:2261	anon	True	pass,user		
+/api/settings/default-auth-outcome	PUT	apiDefaultAuthOutcome	ui_config.go:2335	anon	True	defaultAuthOutcome		
+/api/settings/log-level	PUT	apiLogLevel	ui_config.go:2388	anon	True	level		
+/api/settings/network	POST	apiNetworkSettings	ui_config.go:2446	anon	True	base_url,trust_forwarded_headers,trusted_proxy_cidrs,ui_sans		
+/api/settings/unauth-mode	PUT	apiDefaultAuthOutcome	ui_config.go:2335	anon	True		(no GUI body)	
+/api/setup/complete	POST	apiSetupComplete	ui_auth.go:671	anon	True	pass,user	unauth	
+/api/ssl-bypass	POST	apiSSLBypass	ui_policy.go:3073	anon	True	pattern	patterns	
+/api/support/bundles/{id}/download-encrypted	POST	apiSupportBundleExportEncrypted	support_export.go:64	*encryptedExportReq	True	passphrase		
+/api/support/bundles/{id}/download-sealed	POST	apiSupportBundleExportSealed	support_export.go:188;support_recipients.go:70	*[]supportRecipient,*sealedExportReq	True		(no GUI body)	
+/api/support/bundles/{id}/upload	POST	apiSupportBundleUpload	support_upload_wire.go:136	*consentUploadReq	True	case_id,confirm		
+/api/support/debug-level	POST	apiSupportDebugLevel	ui_support.go:191	*debugLevelSetReq	True	level,ttl_seconds		
+/api/support/recipients	POST	apiSupportRecipients	support_recipients.go:229	*addRecipientReq	True	name,public_key		
+/api/support/recipients/{name}	PUT	apiSupportRecipientItem	support_recipients.go:273;support_recipients.go:70	*[]supportRecipient,anon	True	public_key		
+/api/support/retention	PUT	apiSupportRetention	support_retention_config.go:243	*supportRetentionPatch	True	confirm_evict,keep,max_age_days		
+/api/support/telemetry/config	PUT	apiSupportTelemetryConfig	support_telemetry_config.go:537	*telemetryConfigPutBody	True	clear_credential,credential,enabled,origin		
+/api/support/upload/config	PUT	apiSupportUploadConfig	support_upload.go:183	anon	True	clear_credential,credential,enabled,origin		
+/api/syslog	POST	apiSyslogConfig	ui_config.go:2140	anon	True	addr,format		
+/api/traffic/redaction	PUT	apiDecryptionRedaction	decryption_redaction.go:254	anon	True	redact_hosts	ifRevision,operation_id,rotate_key	
+/api/ui-allow-ips	POST	apiUIAllowIPs	ui_config.go:1992	anon	True	ips		
+/api/upstream	POST	apiUpstream	ui_upstream.go:313	*upstreamV1Request	False		(no GUI body)	
+/api/upstream/entries	POST	apiUpstreamEntries	ui_upstream.go:487	*upstreamEntryRequest	False	host,port,revision,scheme,username		
+/api/upstream/entries/	DELETE	apiUpstreamEntryRouter	ui_upstream.go:553;ui_upstream.go:622	*upstreamCredentialRequest,*upstreamEntryRequest	False		(no GUI body)	
+/api/upstream/entries/	POST	apiUpstreamEntryRouter	ui_upstream.go:553;ui_upstream.go:622	*upstreamCredentialRequest,*upstreamEntryRequest	False	action,confirm,password,revision	host,port,scheme,username	
+/api/upstream/entries/	PUT	apiUpstreamEntryRouter	ui_upstream.go:553;ui_upstream.go:622	*upstreamCredentialRequest,*upstreamEntryRequest	False	host,port,revision,scheme,username	action,confirm,password	
+/api/urlcat	POST	apiURLCat	ui_policy.go:1147	anon	True	hosts,name		
+/api/urlcat	PUT	apiURLCat	ui_policy.go:1203	anon	True	hosts		
+/api/urlcat/host	POST	apiURLCatHost	ui_policy.go:1326	anon	True	category,host		

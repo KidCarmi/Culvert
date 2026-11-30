@@ -1,0 +1,698 @@
+package main
+
+// The Management Surface Contract checker (prototype).
+//
+// Inputs: the head manifest, the BASE manifest (from the merge base, read by
+// the trusted workflow), the discovered declarations of the head tree, the
+// live route table (discovered) and, optionally, an approvals file the
+// trusted workflow builds from GitHub reviews. Class requirements live in
+// THIS CODE (built from the base branch), never in the manifest, so a pull
+// request cannot introduce a laxer class.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"flag"
+	"fmt"
+	"go/ast"
+	"go/build"
+	"go/parser"
+	"go/token"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/goccy/go-yaml"
+)
+
+type TestRef struct {
+	File string `yaml:"file"`
+	Name string `yaml:"name"`
+}
+
+type Capability struct {
+	ID        string             `yaml:"id"`
+	Class     string             `yaml:"class"`
+	Owner     string             `yaml:"owner"`
+	Claims    []string           `yaml:"claims"`
+	Surfaces  map[string]string  `yaml:"surfaces"`
+	Tests     map[string]TestRef `yaml:"tests"`
+	Rationale string             `yaml:"rationale"`
+	Doc       string             `yaml:"doc"`
+}
+
+type Debt struct {
+	Capability string   `yaml:"capability"`
+	Missing    []string `yaml:"missing"`
+	RootCause  string   `yaml:"root_cause"`
+}
+
+type Exemption struct {
+	ID      string   `yaml:"id"`
+	Claims  []string `yaml:"claims"`
+	Reason  string   `yaml:"reason"`
+	Owner   string   `yaml:"owner"`
+	Expires string   `yaml:"expires"`
+}
+
+type Tool struct {
+	Path   string `yaml:"path"`
+	Reason string `yaml:"reason"`
+}
+
+type Record struct {
+	ID     string `yaml:"id"`
+	Reason string `yaml:"reason"`
+}
+
+type Manifest struct {
+	Version      int          `yaml:"version"`
+	Owners       []string     `yaml:"owners"`
+	Tools        []Tool       `yaml:"tools"`
+	Capabilities []Capability `yaml:"capabilities"`
+	Debt         []Debt       `yaml:"debt"`
+	Exemptions   []Exemption  `yaml:"exemptions"`
+	Amended      []Record     `yaml:"amended"`
+	Retired      []Record     `yaml:"retired"`
+}
+
+// classRule is the fixed, code-owned policy for one class.
+type classRule struct {
+	requiredSurfaces  []string
+	forbiddenSurfaces []string
+	requiredTests     []string
+	claimKinds        []string // allowed declaration kinds; empty = any
+	needRationale     bool
+	needDoc           bool
+}
+
+var classes = map[string]classRule{
+	"customer_managed": {
+		requiredSurfaces: []string{"api_read", "api_write", "gui", "effective_state"},
+		requiredTests:    []string{"applies", "rbac", "audit", "persists", "invalid", "gui"},
+	},
+	"advanced_admin": {
+		requiredSurfaces: []string{"api_read", "api_write", "effective_state"},
+		requiredTests:    []string{"applies", "rbac", "audit", "persists", "invalid"},
+	},
+	"bootstrap": {
+		forbiddenSurfaces: []string{"api_write", "gui"},
+		requiredSurfaces:  []string{"effective_state"},
+		claimKinds:        []string{"env", "flag", "file"},
+		needDoc:           true,
+	},
+	"internal_invariant": {
+		forbiddenSurfaces: []string{"api_read", "api_write", "gui"},
+		needRationale:     true,
+	},
+	"secret": {
+		forbiddenSurfaces: []string{"api_read", "gui"},
+		requiredTests:     []string{"redacted"},
+		needDoc:           true,
+	},
+	"break_glass": {
+		forbiddenSurfaces: []string{"api_write", "gui"},
+		requiredSurfaces:  []string{"effective_state"},
+		requiredTests:     []string{"surfaced"},
+		claimKinds:        []string{"env", "flag"},
+		needRationale:     true,
+		needDoc:           true,
+	},
+	"readonly_state": {
+		requiredSurfaces:  []string{"api_read"},
+		forbiddenSurfaces: []string{"api_write"},
+	},
+	// unclassified is the migration class: it exists only to carry the
+	// baseline of declarations that predate the contract. It may never be
+	// introduced (compareBase rejects a new or grown unclassified entry) and
+	// carries no requirements; reclassifying out of it is always allowed.
+	"unclassified": {},
+	"operational_action": {
+		requiredSurfaces: []string{"api_write"},
+		requiredTests:    []string{"rbac", "audit"},
+	},
+}
+
+const maxExemptionDays = 180
+
+func parseManifest(b []byte) (*Manifest, error) {
+	var m Manifest
+	if err := yaml.UnmarshalWithOptions(b, &m, yaml.DisallowUnknownField()); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+type routeInfo struct{ method, path string }
+
+func runCheck(args []string) int {
+	fs := flag.NewFlagSet("check", flag.ExitOnError)
+	repo := fs.String("repo", ".", "head tree")
+	manifestPath := fs.String("manifest", "contracts/management-surface.yaml", "relative to repo")
+	baseRev := fs.String("base", "", "git revision of the base manifest (optional)")
+	approvals := fs.String("approvals", "", "file of approved exemption digests, one per line (built by the trusted workflow)")
+	feFile := fs.String("frontend", "", "frontend extractor TSV (optional)")
+	spec := fs.String("openapi", "api/openapi/openapi.yaml", "OpenAPI spec, relative to repo ('' to skip)")
+	today := fs.String("today", time.Now().UTC().Format("2006-01-02"), "date for expiry checks")
+	_ = fs.Parse(args)
+
+	mp := *manifestPath
+	if !filepath.IsAbs(mp) {
+		mp = filepath.Join(*repo, mp)
+	}
+	headB, err := os.ReadFile(mp)
+	if err != nil {
+		fmt.Println("FAIL manifest missing:", err)
+		return 1
+	}
+	head, err := parseManifest(headB)
+	if err != nil {
+		fmt.Println("FAIL manifest does not parse:", err)
+		return 1
+	}
+	var base *Manifest
+	if *baseRev != "" {
+		out, err := exec.CommandContext(context.Background(), "git", "-C", *repo, "show", *baseRev+":"+*manifestPath).Output()
+		if err == nil {
+			base, err = parseManifest(out)
+			if err != nil {
+				fmt.Println("FAIL base manifest does not parse:", err)
+				return 1
+			}
+		}
+	}
+	decls, issues, err := discover(*repo, defaultProducts)
+	if err != nil {
+		fmt.Println("FAIL discovery:", err)
+		return 1
+	}
+	for _, i := range issues {
+		fmt.Println("FAIL discovery incomplete:", i)
+	}
+	approved := map[string]bool{}
+	if *approvals != "" {
+		b, _ := os.ReadFile(*approvals)
+		for _, l := range strings.Fields(string(b)) {
+			approved[l] = true
+		}
+	}
+	problems := check(head, base, decls, os.DirFS(*repo), approved, *today)
+	if *feFile != "" {
+		fe, err := loadFrontend(*feFile)
+		if err != nil {
+			fmt.Println("FAIL frontend extract:", err)
+			return 1
+		}
+		feTests = fe.tests
+		problems = append(problems, checkFrontend(fe, head, decls)...)
+		problems = append(problems, recheckTSTests(head)...)
+	}
+	if *spec != "" {
+		problems = append(problems, checkOpenAPI(os.DirFS(*repo), *spec, head)...)
+	}
+	if len(issues) > 0 {
+		problems = append(problems, "discovery reported load errors")
+	}
+	for _, p := range problems {
+		fmt.Println("FAIL", p)
+	}
+	if len(problems) > 0 {
+		fmt.Printf("%d problem(s)\n", len(problems))
+		return 1
+	}
+	fmt.Printf("management surface contract: %d declarations, %d capabilities, %d debt entries, sound\n",
+		len(decls), len(head.Capabilities), len(head.Debt))
+	return 0
+}
+
+func check(head, base *Manifest, decls []Decl, tree fsFS, approved map[string]bool, today string) []string {
+	var p []string
+	bad := func(f string, a ...any) { p = append(p, fmt.Sprintf(f, a...)) }
+	if head.Version != 1 {
+		bad("manifest version %d unsupported", head.Version)
+	}
+	// Owners and tool list are read from the BASE when there is one: a PR
+	// cannot make itself an owner, or reclassify a product binary as a tool.
+	ref := head
+	if base != nil {
+		ref = base
+	}
+	owners := set(ref.Owners)
+	tools := map[string]bool{}
+	for _, t := range ref.Tools {
+		tools[t.Path] = true
+	}
+
+	// Index declarations.
+	declByID := map[string]Decl{}
+	routes := map[string]bool{}
+	for _, d := range decls {
+		declByID[d.ID()] = d
+		if d.Kind == "route" {
+			routes[d.Component+":"+d.Key] = true
+		}
+	}
+	claimedBy := map[string]string{}
+	claim := func(owner string, ids []string) {
+		for _, id := range ids {
+			if prev, ok := claimedBy[id]; ok {
+				bad("%s: declaration %s already claimed by %s", owner, id, prev)
+			}
+			claimedBy[id] = owner
+			if _, ok := declByID[id]; !ok {
+				bad("%s: claims %s, which no longer exists in the product (stale claim)", owner, id)
+			}
+		}
+	}
+
+	debtFor := map[string]map[string]bool{}
+	for _, d := range head.Debt {
+		debtFor[d.Capability] = set(d.Missing)
+	}
+
+	seenCap := map[string]bool{}
+	for i := range head.Capabilities {
+		c := &head.Capabilities[i]
+		if seenCap[c.ID] {
+			bad("%s: duplicate capability", c.ID)
+		}
+		seenCap[c.ID] = true
+		rule, ok := classes[c.Class]
+		if !ok {
+			bad("%s: class %q is not a known class", c.ID, c.Class)
+			continue
+		}
+		if !owners[c.Owner] {
+			bad("%s: owner %q is not an accountable owner listed in the base manifest", c.ID, c.Owner)
+		}
+		if len(c.Claims) == 0 && c.Class != "operational_action" && c.Class != "readonly_state" {
+			bad("%s: claims no declaration", c.ID)
+		}
+		claim(c.ID, c.Claims)
+		for _, cl := range c.Claims {
+			if len(rule.claimKinds) > 0 && !set(rule.claimKinds)[strings.SplitN(cl, ":", 2)[0]] {
+				bad("%s: class %s may not be declared through %s", c.ID, c.Class, cl)
+			}
+		}
+		debt := debtFor[c.ID]
+		for _, s := range rule.requiredSurfaces {
+			if c.Surfaces[s] == "" && !debt[s] {
+				bad("%s: %s capability has no %s surface", c.ID, c.Class, s)
+			}
+		}
+		for _, s := range rule.forbiddenSurfaces {
+			if c.Surfaces[s] != "" {
+				bad("%s: %s capability must not have a %s surface (exposure of an internal or secret control)", c.ID, c.Class, s)
+			}
+		}
+		for name, s := range c.Surfaces {
+			if strings.HasPrefix(name, "api_") || name == "effective_state" {
+				if !routes[s] {
+					bad("%s: surface %s names route %q, which is not registered", c.ID, name, s)
+				}
+			}
+		}
+		for _, t := range rule.requiredTests {
+			if _, ok := c.Tests[t]; !ok && !debt["tests."+t] {
+				bad("%s: %s capability has no %q behavioural test", c.ID, c.Class, t)
+			}
+		}
+		for kind, t := range c.Tests {
+			if msg := checkTest(tree, t); msg != "" {
+				bad("%s: test %s: %s", c.ID, kind, msg)
+			}
+		}
+		if rule.needRationale && strings.TrimSpace(c.Rationale) == "" {
+			bad("%s: %s capability needs a rationale", c.ID, c.Class)
+		}
+		if rule.needDoc {
+			if c.Doc == "" {
+				bad("%s: %s capability needs an operator doc reference", c.ID, c.Class)
+			} else if _, err := fsStat(tree, strings.SplitN(c.Doc, "#", 2)[0]); err != nil {
+				bad("%s: doc %q does not exist", c.ID, c.Doc)
+			}
+		}
+	}
+	for _, d := range head.Debt {
+		if !seenCap[d.Capability] {
+			bad("debt for unknown capability %s", d.Capability)
+		}
+	}
+
+	// Classes with few or no surface requirements are exemptions in
+	// disguise: entering one (new capability, class change, or new claims)
+	// needs the same owner approval as an exemption, bound to the content.
+	if base != nil {
+		bc := map[string]*Capability{}
+		for i := range base.Capabilities {
+			bc[base.Capabilities[i].ID] = &base.Capabilities[i]
+		}
+		for i := range head.Capabilities {
+			c := &head.Capabilities[i]
+			if !exemptingClasses[c.Class] {
+				continue
+			}
+			b := bc[c.ID]
+			grew := b == nil || b.Class != c.Class
+			if b != nil {
+				for _, cl := range c.Claims {
+					if !set(b.Claims)[cl] {
+						grew = true
+					}
+				}
+			}
+			if grew && !approved[capabilityDigest(c)] {
+				bad("%s: entering low-requirement class %s needs an owner approval bound to digest %s", c.ID, c.Class, capabilityDigest(c))
+			}
+		}
+	}
+	// An internal invariant cannot be one that operators are told to set.
+	for i := range head.Capabilities {
+		c := &head.Capabilities[i]
+		if c.Class != "internal_invariant" {
+			continue
+		}
+		for _, cl := range c.Claims {
+			if where := operatorMentions(tree, leafKey(cl)); where != "" {
+				bad("%s: %s is documented to operators in %s, so it is not an internal invariant", c.ID, cl, where)
+			}
+		}
+	}
+
+	// Exemptions: bounded, owned, approved.
+	for _, e := range head.Exemptions {
+		claim(e.ID, e.Claims)
+		if strings.TrimSpace(e.Reason) == "" || !owners[e.Owner] {
+			bad("%s: exemption needs a reason and an accountable owner from the base manifest", e.ID)
+		}
+		exp, err := time.Parse("2006-01-02", e.Expires)
+		now, _ := time.Parse("2006-01-02", today)
+		switch {
+		case err != nil:
+			bad("%s: exemption expiry %q is not a date", e.ID, e.Expires)
+		case !exp.After(now):
+			bad("%s: exemption expired on %s", e.ID, e.Expires)
+		case exp.Sub(now) > maxExemptionDays*24*time.Hour:
+			bad("%s: exemption expiry beyond the %d-day horizon", e.ID, maxExemptionDays)
+		}
+		if base != nil && !containsExemption(base.Exemptions, e) && !approved[exemptionDigest(e)] {
+			bad("%s: new or changed exemption without an owner approval bound to digest %s", e.ID, exemptionDigest(e))
+		}
+	}
+
+	// Every discovered declaration must be claimed. uiRoutes entries are
+	// governed by the existing route-classification gate; the mux line that
+	// serves a uiRoutes path is claimed by it too.
+	uiPaths := map[string]bool{}
+	for _, d := range decls {
+		if d.Kind == "route" && d.Detail == "uiRoutes" {
+			uiPaths[d.Component+":"+strings.SplitN(d.Key, " ", 2)[1]] = true
+		}
+	}
+	for _, d := range decls {
+		if _, ok := claimedBy[d.ID()]; ok {
+			continue
+		}
+		switch {
+		case d.Kind == "route" && (d.Detail == "uiRoutes" || uiPaths[d.Component+":"+d.Key]):
+			continue
+		case d.Kind == "main":
+			if d.Key == mainPkgOf(d.Component) || tools[d.Key] {
+				continue
+			}
+			bad("unclassified binary %s (%s): list it as a product or a tool", d.Key, d.Pos)
+		default:
+			bad("unclassified %s %q at %s: add it to a capability or the debt baseline", d.Kind, d.Component+":"+d.Key, d.Pos)
+		}
+	}
+
+	if base != nil {
+		p = append(p, compareBase(base, head, tree)...)
+	}
+	sort.Strings(p)
+	return p
+}
+
+func mainPkgOf(comp string) string {
+	for _, pr := range defaultProducts {
+		if pr.Component == comp {
+			return pr.MainPkg
+		}
+	}
+	return ""
+}
+
+// compareBase: the base manifest is the reference. Coverage may grow freely;
+// any weakening needs a NEW amended/retired record; debt may only shrink.
+func compareBase(base, head *Manifest, tree fsFS) []string {
+	var p []string
+	bad := func(f string, a ...any) { p = append(p, fmt.Sprintf(f, a...)) }
+	inBase := map[Record]bool{}
+	for _, r := range append(append([]Record{}, base.Amended...), base.Retired...) {
+		inBase[r] = true
+	}
+	recorded := map[string]bool{}
+	for _, r := range append(append([]Record{}, head.Amended...), head.Retired...) {
+		if !inBase[r] && strings.TrimSpace(r.Reason) != "" {
+			recorded[r.ID] = true
+		}
+	}
+	hc := map[string]*Capability{}
+	for i := range head.Capabilities {
+		hc[head.Capabilities[i].ID] = &head.Capabilities[i]
+	}
+	for i := range base.Capabilities {
+		b := &base.Capabilities[i]
+		h := hc[b.ID]
+		var why []string
+		if h == nil {
+			why = append(why, "capability removed")
+		} else {
+			if b.Class != h.Class {
+				why = append(why, fmt.Sprintf("class changed %s -> %s", b.Class, h.Class))
+			}
+			for s, v := range b.Surfaces {
+				if h.Surfaces[s] != v {
+					why = append(why, fmt.Sprintf("surface %s changed or removed (%q -> %q)", s, v, h.Surfaces[s]))
+				}
+			}
+			for k, t := range b.Tests {
+				if h.Tests[k] != t {
+					why = append(why, fmt.Sprintf("test %s changed or removed", k))
+				}
+				if msg := checkTest(tree, t); msg != "" {
+					why = append(why, "base-registered test "+k+": "+msg)
+				}
+			}
+			for _, c := range b.Claims {
+				if !set(h.Claims)[c] {
+					why = append(why, "claim "+c+" moved off this capability")
+				}
+			}
+		}
+		if b.Class == "unclassified" && h != nil {
+			// Leaving the baseline (reclassification) is always allowed;
+			// within it, claims may only be removed.
+			kept := why[:0]
+			for _, w := range why {
+				if !strings.HasPrefix(w, "class changed unclassified") && !strings.HasPrefix(w, "claim ") {
+					kept = append(kept, w)
+				}
+			}
+			why = kept
+		}
+		if b.Class == "unclassified" && h == nil {
+			why = nil // fully reclassified elsewhere; stale claims are caught by discovery
+		}
+		if len(why) > 0 && !recorded[b.ID] {
+			for _, w := range why {
+				bad("%s: %s (no new amended/retired record)", b.ID, w)
+			}
+		}
+	}
+	bc := map[string]*Capability{}
+	for i := range base.Capabilities {
+		bc[base.Capabilities[i].ID] = &base.Capabilities[i]
+	}
+	for i := range head.Capabilities {
+		h := &head.Capabilities[i]
+		if h.Class != "unclassified" {
+			continue
+		}
+		b := bc[h.ID]
+		if b == nil || b.Class != "unclassified" {
+			bad("%s: the unclassified baseline may not gain entries: classify the new declaration", h.ID)
+			continue
+		}
+		for _, c := range h.Claims {
+			if !set(b.Claims)[c] {
+				bad("%s: the unclassified baseline may not gain claims (%s)", h.ID, c)
+			}
+		}
+	}
+	// Debt may only shrink.
+	bd := map[string]map[string]bool{}
+	for _, d := range base.Debt {
+		bd[d.Capability] = set(d.Missing)
+	}
+	for _, d := range head.Debt {
+		for _, m := range d.Missing {
+			if !bd[d.Capability][m] {
+				bad("%s: debt grew: %q was not missing in the base (new capabilities must be complete)", d.Capability, m)
+			}
+		}
+	}
+	return p
+}
+
+func containsExemption(list []Exemption, e Exemption) bool {
+	for _, x := range list {
+		if exemptionDigest(x) == exemptionDigest(e) {
+			return true
+		}
+	}
+	return false
+}
+
+// exemptionDigest binds an approval to the exact exemption content.
+func exemptionDigest(e Exemption) string {
+	h := sha256.Sum256([]byte(strings.Join([]string{e.ID, strings.Join(e.Claims, ","), e.Reason, e.Owner, e.Expires}, "\x00")))
+	return hex.EncodeToString(h[:8])
+}
+
+func set(xs []string) map[string]bool {
+	m := map[string]bool{}
+	for _, x := range xs {
+		m[x] = true
+	}
+	return m
+}
+
+// ---- test reference validation (same rules as internal/contracts) ----
+
+type fsFS = fs.FS
+
+func fsStat(t fsFS, name string) (fs.FileInfo, error) { return fs.Stat(t, name) }
+
+var feTests map[string]string
+
+func isTSTest(f string) bool {
+	return strings.HasSuffix(f, ".spec.ts") || strings.HasSuffix(f, ".test.ts") || strings.HasSuffix(f, ".test.tsx") || strings.HasSuffix(f, ".spec.tsx")
+}
+
+// recheckTSTests validates frontend test references once the extract is loaded.
+func recheckTSTests(m *Manifest) []string {
+	var p []string
+	for _, c := range m.Capabilities {
+		for k, t := range c.Tests {
+			if !isTSTest(t.File) {
+				continue
+			}
+			switch feTests[t.File+"\x00"+t.Name] {
+			case "runs":
+			case "skippable":
+				p = append(p, fmt.Sprintf("%s: test %s: frontend test %q can skip itself", c.ID, k, t.Name))
+			default:
+				p = append(p, fmt.Sprintf("%s: test %s: frontend test %q is not declared in %s", c.ID, k, t.Name, t.File))
+			}
+		}
+	}
+	return p
+}
+
+func checkTest(tree fsFS, t TestRef) string {
+	if isTSTest(t.File) {
+		return "" // validated against the frontend extract (recheckTSTests)
+	}
+	if !strings.HasSuffix(t.File, "_test.go") {
+		return fmt.Sprintf("%q is not a _test.go file", t.File)
+	}
+	f, err := tree.Open(path.Clean(t.File))
+	if err != nil {
+		return fmt.Sprintf("test file %q is missing", t.File)
+	}
+	src, _ := io.ReadAll(f)
+	f.Close()
+	ctx := build.Default
+	ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled, ctx.BuildTags = "linux", "amd64", true, nil
+	ctx.JoinPath = path.Join
+	ctx.OpenFile = func(name string) (io.ReadCloser, error) { return tree.Open(name) }
+	if ok, err := ctx.MatchFile(path.Dir(t.File), path.Base(t.File)); err != nil || !ok {
+		return fmt.Sprintf("test file %q is excluded from the default build", t.File)
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), t.File, src, parser.SkipObjectResolution)
+	if err != nil {
+		return "does not parse"
+	}
+	for _, d := range file.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name.Name == t.Name && fd.Body != nil {
+			skip := false
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				if c, ok := n.(*ast.CallExpr); ok {
+					if s, ok := c.Fun.(*ast.SelectorExpr); ok && (s.Sel.Name == "Skip" || s.Sel.Name == "Skipf" || s.Sel.Name == "SkipNow") {
+						skip = true
+					}
+				}
+				return !skip
+			})
+			if skip {
+				return fmt.Sprintf("test %s can skip itself", t.Name)
+			}
+			return ""
+		}
+	}
+	return fmt.Sprintf("test %s is not defined in %s", t.Name, t.File)
+}
+
+var exemptingClasses = map[string]bool{"internal_invariant": true, "bootstrap": true, "break_glass": true, "secret": true}
+
+func capabilityDigest(c *Capability) string {
+	cl := append([]string{}, c.Claims...)
+	sort.Strings(cl)
+	h := sha256.Sum256([]byte(strings.Join([]string{c.ID, c.Class, c.Owner, strings.Join(cl, ","), c.Rationale}, "\x00")))
+	return hex.EncodeToString(h[:8])
+}
+
+// leafKey turns a declaration id into the token an operator would see.
+func leafKey(id string) string {
+	k := id[strings.LastIndex(id, ":")+1:]
+	k = strings.TrimPrefix(k, "-")
+	k = strings.TrimSuffix(k, "[]")
+	if i := strings.LastIndex(k, "."); i >= 0 {
+		k = k[i+1:]
+	}
+	return k
+}
+
+// operatorMentions reports the first shipped operator-facing file that names
+// key: example configs and operator docs. Conservative evidence only: a hit
+// can only make the check stricter.
+func operatorMentions(tree fsFS, key string) string {
+	if len(key) < 4 {
+		return ""
+	}
+	found := ""
+	for _, root := range []string{"packaging", "docs/operator"} {
+		_ = fs.WalkDir(tree, root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || found != "" {
+				return nil
+			}
+			if !(strings.Contains(p, ".example.") || strings.HasSuffix(p, ".md")) {
+				return nil
+			}
+			b, _ := fs.ReadFile(tree, p)
+			if strings.Contains(string(b), key) {
+				found = p
+			}
+			return nil
+		})
+	}
+	return found
+}
