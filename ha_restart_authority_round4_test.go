@@ -57,7 +57,8 @@ func TestCommit_AStalledResumeSaveNeverExposesTheRoleAfterTheStandbyPromoted(t *
 		t.Fatal("a resume whose save stalled past the grace exposed the leader role after the standby promoted: two leaders")
 	}
 	assertRevalidating(t) // fail closed, no self-healing re-decide
-	if resumeLeadershipAttempt(); globalHA.Status().Role != "standby" || globalHA.Status().PeerAddr != revalStandby {
+	resumeLeadershipAttempt()
+	if globalHA.Status().Role != "standby" || globalHA.Status().PeerAddr != revalStandby {
 		t.Fatalf("the retry must join the peer that promoted; got %+v", globalHA.Status())
 	}
 }
