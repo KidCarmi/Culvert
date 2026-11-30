@@ -140,7 +140,7 @@ func (h *HAState) considerPromiseRequest(answer error, token string) {
 	if h.promise.episodeStart.IsZero() {
 		h.promise.episodeStart = now
 	}
-	dur := time.Duration(r.DurMS) * time.Millisecond
+	dur, _ := promiseRequestDuration(r) // range-checked by promiseRefusalLocked
 	if err := haPromiseWrite(haPromiseRecord{TokenSHA256: haTokenFingerprint(token), Term: r.Term,
 		Nonce: hex.EncodeToString(r.Nonce), DurMS: r.DurMS}); err != nil {
 		h.promise.refused = "write failed: " + err.Error()
@@ -166,17 +166,27 @@ func (h *HAState) promiseRefusalLocked(r haPromiseRequest, token string) string 
 		return "not a standby"
 	case h.promoted.Load():
 		return "promoted or promoting"
-	case r.DurMS == 0 || time.Duration(r.DurMS)*time.Millisecond > haPromiseCap:
+	}
+	dur, ok := promiseRequestDuration(r)
+	if !ok {
 		return "requested duration out of range"
 	}
 	if at := h.appliedTerm.Load(); at != 0 && at != r.Term {
 		return fmt.Sprintf("term mismatch: the last bundle applied in this standby stint was term %d, the request is term %d", at, r.Term)
 	}
 	if h.autoFailoverEnabled() && !h.promise.episodeStart.IsZero() &&
-		haPromiseNow().Add(time.Duration(r.DurMS)*time.Millisecond).Sub(h.promise.episodeStart) > haPromiseCap {
+		haPromiseNow().Add(dur).Sub(h.promise.episodeStart) > haPromiseCap {
 		return fmt.Sprintf("cap reached: %s of promised time in this episode (automatic failover is on)", haPromiseCap)
 	}
 	return ""
+}
+
+// promiseRequestDuration is a request's duration, if it is in (0, cap].
+func promiseRequestDuration(r haPromiseRequest) (time.Duration, bool) {
+	if r.DurMS == 0 || r.DurMS > uint64(haPromiseCap/time.Millisecond) {
+		return 0, false
+	}
+	return time.Duration(r.DurMS) * time.Millisecond, true //nolint:gosec // G115: bounded above by haPromiseCap just checked
 }
 
 // promiseForPoll returns what this standby's next poll carries.

@@ -206,7 +206,7 @@ func TestPromise_AnEndedPromiseRestartsTheFailureCount(t *testing.T) {
 	if p.h.IsLeader() {
 		t.Fatal("a single failed round after the promise ended promoted the standby beside a leader that committed in time")
 	}
-	for i := 0; i < haStandbyMaxFail+1 && !p.h.IsLeader(); i++ {
+	for i := 0; i <= haStandbyMaxFail && !p.h.IsLeader(); i++ {
 		p.s.guardedTick()
 	}
 	if !p.h.IsLeader() {
@@ -329,7 +329,7 @@ func TestPromise_AnOlderLeaderGetsTheStandbysOldBehaviour(t *testing.T) {
 		t.Fatal("setup: inside the grace nothing changes")
 	}
 	advance(haStartingGrace + time.Second)
-	for i := 0; i < haStandbyMaxFail+1 && !p.h.IsLeader(); i++ {
+	for i := 0; i <= haStandbyMaxFail && !p.h.IsLeader(); i++ {
 		p.s.guardedTick()
 	}
 	if !p.h.IsLeader() {
