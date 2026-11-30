@@ -1,0 +1,184 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/KidCarmi/Culvert/internal/contracts/surface"
+)
+
+// surfaceFlags are the flags of `contractcheck surface`.
+type surfaceFlags struct {
+	base, manifest, frontend, bindings, approvals, today, openapi, inventory string
+	enforce                                                                  bool
+}
+
+func parseSurfaceFlags(args []string) (*surfaceFlags, error) {
+	f := &surfaceFlags{}
+	fs := flag.NewFlagSet("surface", flag.ContinueOnError)
+	fs.StringVar(&f.base, "base", "", "base revision whose manifest (and binding table) is the reference; empty compares nothing")
+	fs.StringVar(&f.manifest, "manifest", surface.ManifestPath, "manifest path, relative to the repository root")
+	fs.StringVar(&f.frontend, "frontend", "", "frontend extractor TSV (internal/contracts/surface/frontend/extract.js output)")
+	fs.StringVar(&f.bindings, "bindings", "", "repository-relative Go file holding func mgmtBindings()")
+	fs.StringVar(&f.approvals, "approvals", "", "file of verified approval digests, one per line (built by the trusted workflow)")
+	fs.StringVar(&f.today, "today", time.Now().UTC().Format("2006-01-02"), "date expiries are checked against (YYYY-MM-DD)")
+	fs.StringVar(&f.openapi, "openapi", "api/openapi/openapi.yaml", "OpenAPI spec, relative to the repository root ('' to skip)")
+	fs.StringVar(&f.inventory, "inventory", "", "also write the discovered declarations as TSV to this file")
+	fs.BoolVar(&f.enforce, "enforce", false, "exit 1 when the contract does not hold (default: report only)")
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	if fs.NArg() > 0 {
+		return nil, fmt.Errorf("surface: unexpected arguments %q", fs.Args())
+	}
+	if _, err := time.Parse("2006-01-02", f.today); err != nil {
+		return nil, fmt.Errorf("surface: -today %q is not a date", f.today)
+	}
+	return f, nil
+}
+
+// runSurface evaluates the Management Surface Contract on the working tree
+// (the repository root is the current directory). In report-only mode the
+// result never fails the command; operational errors (bad flags, an
+// unresolvable base) still do.
+func runSurface(args []string, out io.Writer) error {
+	f, err := parseSurfaceFlags(args)
+	if err != nil {
+		return err
+	}
+	in, closeFE, err := surfaceInput(f)
+	if err != nil {
+		return err
+	}
+	defer closeFE()
+	rep := surface.Run(*in)
+	if f.inventory != "" {
+		var b bytes.Buffer
+		if err := surface.WriteDeclarations(&b, rep.Declarations); err != nil {
+			return err
+		}
+		if err := os.WriteFile(f.inventory, b.Bytes(), 0o600); err != nil { // #nosec G703 -- operator-supplied output path
+			return fmt.Errorf("surface: write inventory: %w", err)
+		}
+	}
+	if err := rep.Write(out, f.enforce); err != nil {
+		return err
+	}
+	if f.enforce && !rep.Sound() {
+		return fmt.Errorf("management surface contract: %d problem(s)", len(rep.Problems))
+	}
+	return nil
+}
+
+func surfaceInput(f *surfaceFlags) (*surface.RunInput, func(), error) {
+	in := &surface.RunInput{Repo: ".", Today: f.today}
+	noop := func() {}
+	var err error
+	if in.Head, err = readOptional(f.manifest); err != nil {
+		return nil, noop, err
+	}
+	if f.base != "" {
+		if in.Base, err = showAtRev(f.base, f.manifest); err != nil {
+			return nil, noop, err
+		}
+	}
+	if f.openapi != "" {
+		if in.OpenAPI, err = os.ReadFile(filepath.Clean(f.openapi)); err != nil { // #nosec G304 G703 -- operator/CI-supplied path of a gate input
+			return nil, noop, fmt.Errorf("surface: read OpenAPI spec: %w", err)
+		}
+	}
+	if in.Approved, err = readApprovals(f.approvals); err != nil {
+		return nil, noop, err
+	}
+	if f.bindings != "" {
+		if in.Bindings, err = bindingsInput(f); err != nil {
+			return nil, noop, err
+		}
+	}
+	if f.frontend == "" {
+		return in, noop, nil
+	}
+	fe, err := os.Open(filepath.Clean(f.frontend)) // #nosec G304 G703 -- operator/CI-supplied path of a gate input
+	if err != nil {
+		return nil, noop, fmt.Errorf("surface: open frontend extract: %w", err)
+	}
+	in.Frontend = fe
+	return in, func() { _ = fe.Close() }, nil
+}
+
+func bindingsInput(f *surfaceFlags) (*surface.BindingsInput, error) {
+	if filepath.IsAbs(f.bindings) {
+		return nil, errors.New("surface: -bindings must be repository-relative (its base version is read from git)")
+	}
+	b := &surface.BindingsInput{Name: f.bindings}
+	var err error
+	if b.Head, err = readOptional(f.bindings); err != nil {
+		return nil, err
+	}
+	if f.base != "" {
+		if b.Base, err = showAtRev(f.base, f.bindings); err != nil {
+			return nil, err
+		}
+	}
+	return b, nil
+}
+
+// readOptional returns a file's content, or nil when it does not exist.
+func readOptional(name string) ([]byte, error) {
+	b, err := os.ReadFile(filepath.Clean(name)) // #nosec G304 G703 -- operator/CI-supplied path of a gate input
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("surface: read %s: %w", name, err)
+	}
+	return b, nil
+}
+
+// showAtRev returns name at rev, nil when rev has no such file, or an error
+// when rev is not a resolvable commit.
+func showAtRev(rev, name string) ([]byte, error) {
+	if strings.HasPrefix(rev, "-") {
+		return nil, fmt.Errorf("surface: base revision %q is not a revision", rev)
+	}
+	if _, err := exec.CommandContext(context.Background(), "git", "cat-file", "-e", rev+"^{commit}").Output(); err != nil { // #nosec G204 G702 -- fixed binary, no shell; rev is the CI-resolved base, refused above when it looks like an option
+		return nil, fmt.Errorf("surface: base revision %q is not a resolvable commit: %w", rev, err)
+	}
+	out, err := exec.CommandContext(context.Background(), "git", "show", rev+":"+filepath.ToSlash(filepath.Clean(name))).Output() // #nosec G204 G702 -- as above
+	if err != nil {
+		return nil, nil //nolint:nilerr // the base revision has no such file: a real, distinct state
+	}
+	return out, nil
+}
+
+var digestRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// readApprovals reads verified digests. Anything that is not a digest is an
+// error: the file is produced by the trusted workflow, never by the PR.
+func readApprovals(name string) ([]string, error) {
+	if name == "" {
+		return nil, nil
+	}
+	b, err := os.ReadFile(filepath.Clean(name)) // #nosec G304 G703 -- operator/CI-supplied path of a gate input
+	if err != nil {
+		return nil, fmt.Errorf("surface: read approvals: %w", err)
+	}
+	var out []string
+	for _, l := range strings.Fields(string(b)) {
+		if !digestRe.MatchString(l) {
+			return nil, fmt.Errorf("surface: approvals: %q is not a digest", l)
+		}
+		out = append(out, l)
+	}
+	return out, nil
+}

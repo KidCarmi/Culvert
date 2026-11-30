@@ -9,6 +9,14 @@
 //	    amended/retired record. Recorded contract changes and edits to
 //	    protected paths are listed, not refused: the gate is fully automated.
 //
+//	contractcheck surface [-base <rev>] [-frontend fe.tsv] [-bindings file.go]
+//	                      [-approvals digests.txt] [-openapi spec] [-today date]
+//	                      [-manifest path] [-inventory out.tsv] [-enforce]
+//	    Evaluate the Management Surface Contract (ADR-0066) on the working
+//	    tree: discover every management declaration point of the product
+//	    binaries and check contracts/management-surface.yaml against it and
+//	    against the manifest at <rev>. Report only unless -enforce is given.
+//
 // Run from the repository root. See docs/engineering/PRODUCT-CONTRACTS.md.
 package main
 
@@ -28,7 +36,7 @@ const registryPath = "contracts/registry.yaml"
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: contractcheck validate | impact -base <rev> [...]")
+		fmt.Fprintln(os.Stderr, "usage: contractcheck validate | impact -base <rev> | surface [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -37,6 +45,8 @@ func main() {
 		err = runValidate()
 	case "impact":
 		err = runImpact(os.Args[2:])
+	case "surface":
+		err = runSurface(os.Args[2:], os.Stdout)
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
