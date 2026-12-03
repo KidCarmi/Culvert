@@ -1138,6 +1138,11 @@ func resetDiagVerdictGlobals(t *testing.T) {
 	// the same isolation helper — one rule to remember.
 	resetCPGRPCListenerHealthForTest()
 	t.Cleanup(resetCPGRPCListenerHealthForTest)
+	// The Release Management startup-refusal record is latched by any test that
+	// calls loadReleaseManagement with a refused configuration.
+	prevReleaseRefusal := releaseStartupRefusal.Load()
+	clearReleaseStartupRefusal()
+	t.Cleanup(func() { releaseStartupRefusal.Store(prevReleaseRefusal) })
 	policyStore.mu.Lock()
 	prevRules := policyStore.rules
 	prevVersion := policyStore.version
