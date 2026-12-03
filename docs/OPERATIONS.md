@@ -230,6 +230,13 @@ for example, `policy_loaded` is **informational** in `/ready`
   replaces a log-only warning; the message names no paths (the startup log
   has them). It is a boot-time fact and clears at the next restart after the
   files are reconciled.
+* **`data_epoch_unreadable` / `data_epoch_newer`.** `warn` rows, present only
+  when startup could not read the data epoch marker (`.data-epoch`), or read
+  one written by a newer build than this one reads. An unreadable marker makes
+  the maintenance agent's runtime recovery treat the data as of unknown
+  compatibility, so it will not restore an earlier image onto it; newer data
+  means the node runs a downgraded image. They replace log-only warnings, name
+  no paths (the startup log has the read error) and clear at the next start.
 * **What `storage_path` does and does not check.** The `storage_path`
   row reports the result of a **one-shot writability probe** that runs
   once at startup against the configured data directory. The probe

@@ -1230,6 +1230,15 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Diagnostics reports a data epoch marker startup could not read, or data a
+  newer build wrote (Product Experience).** Both were one startup log line.
+  Infrastructure → Diagnostics now shows `data_epoch_unreadable` (the maintenance agent's
+  runtime recovery treats such data as of unknown compatibility and will not
+  restore an earlier image onto it) or `data_epoch_newer` (this build is
+  running on data it was not built to read), as `warn` rows that name no path
+  and clear at the next start. Report-only: the marker and the boot are
+  unchanged.
+
 - **Adding to the blocklist now reports what the gateway actually stored
   (Product Experience).** The admin UI's "Added N host(s)" / "Imported N hosts"
   toast counted the lines it sent, not what `POST /api/blocklist` did with them.

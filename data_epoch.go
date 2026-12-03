@@ -27,6 +27,7 @@ import (
 
 // checkDataEpochAtBoot raises the data epoch marker to this build's epoch.
 func checkDataEpochAtBoot() {
+	dataEpochBootFinding.Store(nil)
 	out, cur, err := dataepoch.RaiseTo(dataDir, dataepoch.Current)
 	switch {
 	case err != nil && cur.Epoch != 0 && cur.Epoch < dataepoch.Current:
@@ -37,9 +38,11 @@ func checkDataEpochAtBoot() {
 		// and writes nothing; anything that asks for the data epoch is told
 		// the marker is unreadable, and recovery treats that as unknown.
 		logger.Printf("WARN: data epoch: %q", sanitizeLog(err.Error()))
+		dataEpochBootFinding.Store(&dataEpochFinding{unreadable: true})
 	case out == dataepoch.Newer:
 		logger.Printf("WARN: data epoch: this data directory was written by a newer build (epoch %d); this build reads epochs %d to %d",
 			cur.Epoch, dataepoch.OldestReadable, dataepoch.Current)
+		dataEpochBootFinding.Store(&dataEpochFinding{newerEpoch: cur.Epoch})
 	case out == dataepoch.Raised:
 		logger.Printf("data epoch: raised to %d", cur.Epoch)
 	}
