@@ -63,6 +63,22 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **SSL-bypass and file-block-extension changes whose save fails no longer
+  report success (durability workstream PR3b).**
+  - The add and remove doors for both lists answered 200/204 and recorded a
+    config version even when the save never landed. A restart then silently
+    reverted the change.
+  - On a failed write they now take the same response as the blocklist doors
+    (PR3a):
+    - the change stays applied in memory;
+    - the reply is a 500 "… applied in memory but failed to persist";
+    - the audit action is `<action>.unpersisted`;
+    - no config version is recorded.
+  - Enforcement does not change: an SSL-bypass pattern whose save failed is
+    live until restart, exactly as it was before this change. Only the reply
+    stops claiming it is durable.
+  - A healthy save responds exactly as before.
+
 - **Blocklist changes whose save fails no longer report success (durability
   workstream PR3a).** Eight blocklist doors used to return 200/204 even when
   the save failed: add, remove, bulk remove, mode, the unattributed cleanup,

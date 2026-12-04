@@ -993,20 +993,22 @@ func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the t
 			healthy: ok(true, "blocklist.mode"), flip: flipPR3a,
 		},
 		{
-			// ui_policy.go apiSSLBypass POST → sslBypass.Save(), void.
+			// ui_policy.go apiSSLBypass POST → sslBypass.SaveErr: flipped by
+			// PR3b from a void 200 + version to 2E-A.
 			name: "ssl bypass add", store: durStoreSSLBypass(),
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(apiSSLBypass, durReq(t, http.MethodPost, "/api/ssl-bypass", actor, map[string]any{"pattern": durSSLPattern}))
 			},
-			broken: voidDoor(true, "ssl_bypass.add"), healthy: ok(true, "ssl_bypass.add"), flip: flipPR3b,
+			broken: unpersisted("ssl_bypass.add", true), healthy: ok(true, "ssl_bypass.add"), flip: flipPR3b,
 		},
 		{
-			// ui_security.go apiFileblock POST → FileBlocker.Add → save, void.
+			// ui_security.go apiFileblock POST → FileBlocker.AddErr: flipped by
+			// PR3b to 2E-A.
 			name: "file-block extension add", store: durStoreFileBlock(),
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(apiFileblock, durReq(t, http.MethodPost, "/api/fileblock", actor, map[string]any{"extension": durFBExt}))
 			},
-			broken: voidDoor(true, "fileblock.add"), healthy: ok(true, "fileblock.add"), flip: flipPR3b,
+			broken: unpersisted("fileblock.add", true), healthy: ok(true, "fileblock.add"), flip: flipPR3b,
 		},
 		{
 			// bandwidth.go apiBandwidthPolicies POST → Add → saveLocked (log
