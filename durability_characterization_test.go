@@ -953,19 +953,25 @@ func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the t
 	voidDoor := func(version bool, audit string) durOutcome {
 		return durOutcome{Status: http.StatusOK, Version: version, Audit: audit, Live: true, Disk: durAbsent, Observed: true, Ledger: true}
 	}
+	// unpersisted: the 2E-A target a flipped row now asserts — memory kept,
+	// 500, the `.unpersisted` audit, no version (durability_door.go).
+	unpersisted := func(audit string, ledger bool) durOutcome {
+		return durOutcome{Status: http.StatusInternalServerError, Audit: audit + ".unpersisted",
+			Live: true, Disk: durAbsent, Observed: true, Ledger: ledger}
+	}
 	return []durDoorRow{
 		{
-			// ui_policy.go blocklistAdd → AddManualBulk → Save/saveManual,
-			// all `_ = AtomicWrite`.
+			// ui_policy.go blocklistAdd → AddManualBulkErr: flipped by PR3a
+			// from a void 200 + version to 2E-A.
 			name: "blocklist add", store: durStoreBlocklist(),
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(blocklistAdd, durReq(t, http.MethodPost, "/api/blocklist", actor, map[string]any{"host": durBLHost}))
 			},
-			broken: voidDoor(true, "blocklist.add"), healthy: ok(true, "blocklist.add"), flip: flipPR3a,
+			broken: unpersisted("blocklist.add", true), healthy: ok(true, "blocklist.add"), flip: flipPR3a,
 		},
 		{
-			// apiBlocklistMode → SetMode → saveMode (`.mode` sidecar), void.
-			// Node-local: the mode is not in the cluster snapshot.
+			// apiBlocklistMode → SetModeErr (`.mode` sidecar): flipped by PR3a
+			// to 2E-A. Node-local: the mode is not in the cluster snapshot.
 			name: "blocklist mode", store: durStore{
 				file: "blocklist.txt.mode",
 				bind: func(t *testing.T, path string) {
@@ -983,7 +989,7 @@ func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the t
 			},
 			// Ledger: false — the .mode sidecar is node-local (not in the
 			// snapshot), so it is not a registered ledger target.
-			broken:  durOutcome{Status: http.StatusOK, Version: true, Audit: "blocklist.mode", Live: true, Disk: durAbsent, Observed: true},
+			broken:  unpersisted("blocklist.mode", false),
 			healthy: ok(true, "blocklist.mode"), flip: flipPR3a,
 		},
 		{
@@ -1190,14 +1196,17 @@ func TestDurabilityCharacterization_CommitVisibleOverFailedSave(t *testing.T) {
 	durRegisterLedger(t)
 
 	rec := durServe(blocklistAdd, durReq(t, http.MethodPost, "/api/blocklist", durActor(), map[string]any{"host": durBLHost}))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("blocklist door status = %d, want today's 200 over the failed save; body=%s", rec.Code, rec.Body.String())
+	// PR3a: the door now reports the failed save (2E-A) instead of a 200 —
+	// but it keeps the host live in memory, so the commit below still
+	// captures it over a file that never landed. That window is what PR5
+	// records on the commit.
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("blocklist door status = %d, want the 2E-A 500 over the failed save; body=%s", rec.Code, rec.Body.String())
 	}
 
 	// PR2: the input PR5 will read at commit time already knows. The door's
-	// failed save is in the ledger (the door commits a config version, so the
-	// process-wide flag is masked by then), and it stays there across the
-	// unrelated commit below.
+	// failed save is in the ledger, and it stays there across the unrelated
+	// commit below.
 	if !durLedgerNames(store.file) || storageLedgerClean() {
 		t.Fatalf("ledger before the commit = %+v, want %s named", storageLedgerSnapshot(), store.file)
 	}
