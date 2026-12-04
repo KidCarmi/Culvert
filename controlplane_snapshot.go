@@ -93,7 +93,9 @@ type ConfigSnapshot struct {
 	// at lookup time, so a DP left holding a stale allowlist would keep
 	// masking domains the CP no longer exempts (fail-open). Mirrors the
 	// RateLimitExempt WireWipeCapable precedent and the feedDB
-	// DomainAllowlist no-omitempty fix (§3.3).
+	// DomainAllowlist no-omitempty fix (§3.3). An UNPROVEN allowlist (only
+	// the defaults seeded at start-up, CLU-010) is captured as nil and
+	// serializes as null, which every data plane treats as absent.
 	ThreatFeedURLs        map[string]int64 `json:"threat_feed_urls,omitempty"`
 	ThreatFeedDomains     map[string]int64 `json:"threat_feed_domains,omitempty"`
 	ThreatDomainAllowlist []string         `json:"threat_domain_allowlist"`
@@ -1802,9 +1804,10 @@ func applySnapshotClusterRuntime(snap ConfigSnapshot) {
 		// ImportFeedData does not consult the allowlist. Applying the
 		// allowlist first merely closes the transient window where a
 		// freshly imported domain could block before its exemption lands.
-		// The nil-guard keeps snapshots from an older CP (field omitted)
-		// from wiping the DP's allowlist; a new CP always sends the field
-		// (no omitempty), so an explicit `[]` clear DOES propagate.
+		// The nil-guard keeps snapshots from an older CP (field omitted) and
+		// a CP whose allowlist is only the seeded defaults (null, CLU-010)
+		// from replacing the DP's allowlist; a proven allowlist is always
+		// sent (no omitempty), so an explicit `[]` clear DOES propagate.
 		if err := globalThreatFeed.SetDomainAllowlist(snap.ThreatDomainAllowlist); err != nil {
 			logger.Printf("DataPlane: threat feed domain allowlist applied in memory but failed to persist: %v", err)
 		}
@@ -2159,49 +2162,57 @@ func setDPLastGoodConfigSnapshotSaveError(version int64, err error) {
 }
 
 // wireList is the capture of a WireWipeCapable ConfigSnapshot list (W-RC2b,
-// CLU-010). A non-empty list is sent as is. An EMPTY one is sent as [] (an
-// authoritative clear: every data plane wipes its copy) only when its owner
-// reports the empty state authoritative — parsed from an existing file, or
-// produced by a mutation in this process. Otherwise it is sent as nil
-// (absent: data planes keep their copy), because a store that came up empty
-// from a missing, unreadable or corrupt file restored nothing, and publishing
-// that as a clear would wipe the fleet on the strength of a failed load.
-func wireList[S ~[]E, E any](field string, s S, emptyAuthoritative bool) S {
-	if len(s) > 0 {
-		return s
+// CLU-010). It is sent only when its owner reports the CONTENTS
+// authoritative — restored from an existing file that parsed, or changed by a
+// mutation in this process (an admin door, a configuration import or
+// rollback, an applied snapshot) — and then as is, an EMPTY list as [] (an
+// authoritative clear: every data plane wipes its copy). Otherwise it is sent
+// as nil (absent: data planes keep their copy). A store that came up empty
+// from a missing, unreadable or corrupt file restored nothing, and a store
+// holding only the built-in defaults it seeded because its file was missing
+// restored nothing either: publishing the first as a clear, or the second as
+// content, would replace the fleet's lists on the strength of a failed load.
+// A fresh data plane seeds the same defaults from the same binary.
+func wireList[S ~[]E, E any](field string, s S, authoritative bool) S {
+	if !authoritative {
+		noteUnprovenList(field, len(s))
+		return nil
 	}
-	if emptyAuthoritative {
+	if s == nil {
 		return S{}
 	}
-	noteUnprovenEmptyList(field)
-	return nil
+	return s
 }
 
 // wireCategoryOverrides is wireList for the pointer-to-struct
-// category_overrides field: a non-empty set, or an authoritative empty one,
-// is sent (non-nil; empty ⇒ every data plane wipes its overrides); an
-// unproven empty set is sent as nil (absent), exactly as a CP that predates
-// the field sends it, and data planes keep their copy.
-func wireCategoryOverrides(ov CategoryOverrides, emptyAuthoritative bool) *CategoryOverrides {
-	if categoryOverrideHostCount(ov) > 0 || emptyAuthoritative {
+// category_overrides field: an authoritative set is sent (non-nil; empty ⇒
+// every data plane wipes its overrides); an unproven one (never seeded, so
+// always empty) is sent as nil (absent), exactly as a CP that predates the
+// field sends it, and data planes keep their copy.
+func wireCategoryOverrides(ov CategoryOverrides, authoritative bool) *CategoryOverrides {
+	if authoritative {
 		return &ov
 	}
-	noteUnprovenEmptyList("category_overrides")
+	noteUnprovenList("category_overrides", categoryOverrideHostCount(ov))
 	return nil
 }
 
-// unprovenEmptyLogged records the fields noteUnprovenEmptyList has reported,
-// so each is logged once per process rather than on every publish.
-var unprovenEmptyLogged sync.Map
+// unprovenListLogged records the fields noteUnprovenList has reported, so
+// each is logged once per process rather than on every publish.
+var unprovenListLogged sync.Map
 
-// noteUnprovenEmptyList reports, once per field, a list captured as absent
-// because it is empty without proof.
-func noteUnprovenEmptyList(field string) {
-	if _, seen := unprovenEmptyLogged.LoadOrStore(field, true); seen {
+// noteUnprovenList reports, once per field, a list captured as absent
+// because its contents are unproven: empty, or only the seeded defaults.
+func noteUnprovenList(field string, n int) {
+	if _, seen := unprovenListLogged.LoadOrStore(field, true); seen {
 		return
 	}
-	logger.Printf("ConfigSnapshot: %s is empty but was neither loaded from an existing file nor changed since start-up; "+
-		"it is published as absent, so data planes keep their own copy (a deliberate clear is published as one)", field)
+	what := "is empty"
+	if n > 0 {
+		what = "holds only the built-in defaults seeded at start-up"
+	}
+	logger.Printf("ConfigSnapshot: %s %s and was neither loaded from an existing file nor changed since start-up; "+
+		"it is published as absent, so data planes keep their own copy (a deliberate change, a clear included, is published)", field, what)
 }
 
 // CurrentConfigSnapshot builds a ConfigSnapshot from the current live state.
@@ -2244,7 +2255,10 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	if globalThreatFeed.Enabled() {
 		snap.ThreatFeedURLs = globalThreatFeed.ExportURLs()
 		snap.ThreatFeedDomains = globalThreatFeed.ExportDomains()
-		snap.ThreatDomainAllowlist = globalThreatFeed.DomainAllowlist()
+		// The seeded default allowlist is not authority (CLU-010): it is
+		// sent as absent and data planes keep their own.
+		allowlist, allowlistAuth := globalThreatFeed.DomainAllowlistForPublish()
+		snap.ThreatDomainAllowlist = wireList("threat_domain_allowlist", allowlist, allowlistAuth)
 	}
 
 	// Session secret (hex-encoded for safe JSON transport).

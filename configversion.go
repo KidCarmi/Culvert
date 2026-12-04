@@ -723,13 +723,11 @@ func persistFailureCount(err error) int {
 // persists, so these surfaces revert on restart (CHAOS-46, surfaced to the
 // caller as rollbackRuntimeOnlySurfaces).
 func applyFilterStoresFromBackup(b *configBackup) {
-	// File block extensions: remove all, then add.
-	for _, ext := range fileBlocker.List() {
-		fileBlocker.Remove(ext)
-	}
-	for _, ext := range b.FileBlockExtensions {
-		fileBlocker.Add(ext)
-	}
+	// File block extensions: replace the set in one install (it was remove
+	// all, then add each). Only a change proves the set (CLU-010 R1): a
+	// version holding the set the store already holds — the seeded defaults
+	// over the seeded defaults included — proves nothing.
+	fileBlocker.ReplaceAll(b.FileBlockExtensions)
 
 	// IP filter: remove all, set mode, then add. ClearAll is exactly the
 	// List+Remove loop it replaces (Remove filters by the same canonical

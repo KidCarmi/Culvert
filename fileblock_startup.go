@@ -44,15 +44,20 @@ func loadFileBlocking(cfg fileBlockStartupConfig) error {
 // extension list or defaults, then wires the persistence path. SetPath
 // loads the on-disk file if present, overriding the in-memory seed so
 // UI-added extensions survive restarts.
+//
+// The built-in defaults are a SEED, not authority (CLU-010): a control
+// plane publishes a set that holds only them as absent (data planes keep
+// their own; a fresh one seeds the same defaults) and never persists it.
+// Extensions from this node's configuration keep their historical
+// treatment (they install as a change); whether a control plane's
+// configured seed is fleet authority is an open owner decision.
 func loadFileBlockerExtensions(exts []string) {
 	if len(exts) > 0 {
 		for _, ext := range exts {
 			fileBlocker.Add(ext)
 		}
 	} else {
-		for _, ext := range fileblock.DefaultBlockedExts {
-			fileBlocker.Add(ext)
-		}
+		fileBlocker.SeedDefaults(fileblock.DefaultBlockedExts)
 	}
 	fileBlocker.SetPath(filepath.Join(dataDir, "fileblock.json"))
 }

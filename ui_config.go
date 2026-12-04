@@ -1420,11 +1420,14 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// File block extensions.
+	// Replace mode installs the set in one change-aware step (CLU-010 R1:
+	// importing the set the store already holds proves nothing).
 	if replaceMode && len(b.FileBlockExtensions) > 0 {
-		fileBlocker.ClearAll()
-	}
-	for _, ext := range b.FileBlockExtensions {
-		fileBlocker.Add(ext)
+		fileBlocker.ReplaceAll(b.FileBlockExtensions)
+	} else {
+		for _, ext := range b.FileBlockExtensions {
+			fileBlocker.Add(ext)
+		}
 	}
 
 	// Security.

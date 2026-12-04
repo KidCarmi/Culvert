@@ -587,7 +587,7 @@ var configSurfaces = []configSurfaceRow{
 		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "ThreatFeedDomains", Apply: semSkipIfZero}}},
 	{ID: "threat_domain_allowlist", Kind: kindConfig, RollbackExclusion: "distributed to data-plane nodes via the cluster snapshot; putting it on rollback would create a control-plane/data-plane dual-authority hazard", Owner: "globalThreatFeed",
 		ClusterSynced: true, SnapshotCap: maxSnapDomainAllowlist, WireWipeCapable: true,
-		Note:     "no omitempty: the allowlist gates lookup verdicts, so an admin's full clear must reach DPs (stale allowlist = fail-open mask)",
+		Note:     "no omitempty: the allowlist gates lookup verdicts, so an admin's full clear must reach DPs (stale allowlist = fail-open mask); a seed-only (unproven) allowlist is sent as null (CLU-010)",
 		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "ThreatDomainAllowlist", Apply: semNilSkipEmptyWipe}}},
 	{ID: "session_hmac", Kind: kindConfig, Owner: "session", Sensitive: true, ClusterSynced: true,
 		Note:     "deliberate secret sync (cross-node sessions); redacted for unenrolled GetConfig callers; hex ≥32B validated on apply",

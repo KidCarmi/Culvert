@@ -125,7 +125,8 @@ func cupOwners() []cupOwner {
 // missing, unreadable-as-JSON or never-loaded store that comes up EMPTY is not
 // authoritative (published as absent); an existing file that parses as an
 // empty list is. Owners that seed defaults on a missing file (URL categories,
-// file profiles) come up non-empty, which never publishes a clear.
+// file profiles) come up non-empty with the seed, which is not authority
+// either (CLU-010: a seed-only list is published as absent, never as content).
 func TestClusterUnprovenEmpty_LoadOutcomes(t *testing.T) {
 	for _, o := range cupOwners() {
 		t.Run(o.wire, func(t *testing.T) {
@@ -147,14 +148,12 @@ func TestClusterUnprovenEmpty_LoadOutcomes(t *testing.T) {
 					_ = os.Remove(missing) // an adopt-on-missing owner may have written it on an earlier case
 				}
 				n, auth := o.load(tc.path)
-				if n > 0 {
-					if tc.wantAuth {
-						t.Errorf("%s: %s loaded %d entries, want an empty store", o.wire, tc.name, n)
-					}
-					continue // defaults seeded: non-empty is never a clear
+				if tc.wantAuth && n > 0 {
+					t.Errorf("%s: %s loaded %d entries, want an empty store", o.wire, tc.name, n)
 				}
 				if auth != tc.wantAuth {
-					t.Errorf("%s: %s left the store empty with EmptyAuthoritative=%v, want %v", o.wire, tc.name, auth, tc.wantAuth)
+					t.Errorf("%s: %s left the store with %d entr(y/ies) (seeded defaults included) and EmptyAuthoritative=%v, want %v",
+						o.wire, tc.name, n, auth, tc.wantAuth)
 				}
 			}
 		})
