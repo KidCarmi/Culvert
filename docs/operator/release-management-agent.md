@@ -299,7 +299,9 @@ not health-checked.
   operation runs.
 - While recovery is required the agent logs a `WARNING recovery_status=recovery_required`
   line (and one per record) every 5 minutes, so journald/syslog forwarding
-  carries it off the appliance.
+  carries it off the appliance. Under systemd these lines are stored at
+  warning priority, so `journalctl -u culvert-maint -p warning` and a
+  forwarder that keeps only warnings and above both include them.
 - `GET /v1/status` `recovery` is the same summary; with a kept record and the
   proxy running, `observed_readiness` (`ready`, `ready_degraded`, `not_ready`,
   or `not_probed` when the probe could not run) and `observed_at` say whether
