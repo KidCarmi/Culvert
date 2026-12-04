@@ -436,6 +436,7 @@ contracts:
         - "an existing category whose name case-folds to \"Any\" staying loadable, editable and deletable"
       forbidden:
         - "accepting a new or modified rule whose destCategory is \"any\", \"ANY\" or another non-exact case of \"Any\""
+        - "a config import (replace or merge) installing a rule whose destCategory is a non-exact case of \"Any\""
         - "canonicalizing a stored destCategory variant of \"any\" to the wildcard \"Any\""
         - "a draft commit activating an added or re-pointed rule whose reference no longer resolves"
         - "creating a new category whose name case-folds to \"Any\""
@@ -447,6 +448,7 @@ contracts:
       - {file: "policy_category_validation_test.go", name: TestPOL008_StoredDanglingRuleReportedAfterCategoriesLoad}
       - {file: "policy_category_validation_test.go", name: TestPOL008_ViewTransitionReportsDriftedRule}
       - {file: "policy_category_validation_test.go", name: TestPOL008_DraftCommitRefusedAfterReferencedClassDisappears}
+      - {file: "policy_category_validation_test.go", name: TestPOL008_ImportDoorsRefuseReservedAnyVariant}
     validation: integration
     compatibility: "Customer-visible: API clients that sent destCategory \"any\"/\"ANY\" now get 400 (the value never meant any destination; it matched only a category of that name). Creating a category named Any in any case is refused. A draft commit whose added or changed rule references a category that disappeared since staging is refused 400. Stored rules, policy files, backups and cluster snapshots load unchanged; a rule written as \"any\" keeps matching exactly what it matched before."
 
