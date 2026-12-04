@@ -66,6 +66,10 @@ type Store struct {
 	// modTime is when the config last changed (load or mutation) — the
 	// Last-Modified source for /proxy.pac. Operational metadata only.
 	modTime time.Time
+	// emptyAuth: the current config, an EMPTY exclusion list included, came
+	// from an existing file that parsed or a committed Set in this process
+	// (EmptyAuthoritative). Guarded by mu.
+	emptyAuth bool
 }
 
 // Load reads config from the JSON file; a missing file is a no-op.
@@ -84,6 +88,7 @@ func (s *Store) Load(path string) error {
 		return err
 	}
 	s.modTime = nextModTime(s.modTime)
+	s.emptyAuth = true
 	return nil
 }
 
@@ -174,6 +179,7 @@ func (s *Store) Set(c Config) error {
 	}
 	s.cfg = c
 	s.modTime = stamp
+	s.emptyAuth = true
 	return nil
 }
 
@@ -240,6 +246,7 @@ type State struct {
 	Path        string
 	DefaultPort int
 	ModTime     time.Time
+	EmptyAuth   bool
 }
 
 // Snapshot returns the store's full state. Test support: pair with Restore
@@ -247,7 +254,7 @@ type State struct {
 func (s *Store) Snapshot() State {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return State{Cfg: s.cfg, Path: s.path, DefaultPort: s.defaultPort, ModTime: s.modTime}
+	return State{Cfg: s.cfg, Path: s.path, DefaultPort: s.defaultPort, ModTime: s.modTime, EmptyAuth: s.emptyAuth}
 }
 
 // Restore resets the store to a previously captured State (test support).
@@ -258,6 +265,17 @@ func (s *Store) Restore(st State) {
 	s.path = st.Path
 	s.defaultPort = st.DefaultPort
 	s.modTime = st.ModTime
+	s.emptyAuth = st.EmptyAuth
+}
+
+// EmptyAuthoritative reports whether an EMPTY exclusion list is proven
+// (CLU-010): true once an existing file parsed or a Set committed in this
+// process. A missing file (first run) restored nothing; a control plane
+// publishes the empty list as absent then, so data planes keep their copy.
+func (s *Store) EmptyAuthoritative() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.emptyAuth
 }
 
 // Compile builds the PAC artifact for the current config. proxyAddr is the

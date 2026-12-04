@@ -2176,6 +2176,19 @@ func wireList[S ~[]E, E any](field string, s S, emptyAuthoritative bool) S {
 	return nil
 }
 
+// wireCategoryOverrides is wireList for the pointer-to-struct
+// category_overrides field: a non-empty set, or an authoritative empty one,
+// is sent (non-nil; empty ⇒ every data plane wipes its overrides); an
+// unproven empty set is sent as nil (absent), exactly as a CP that predates
+// the field sends it, and data planes keep their copy.
+func wireCategoryOverrides(ov CategoryOverrides, emptyAuthoritative bool) *CategoryOverrides {
+	if categoryOverrideHostCount(ov) > 0 || emptyAuthoritative {
+		return &ov
+	}
+	noteUnprovenEmptyList("category_overrides")
+	return nil
+}
+
 // unprovenEmptyLogged records the fields noteUnprovenEmptyList has reported,
 // so each is logged once per process rather than on every publish.
 var unprovenEmptyLogged sync.Map
@@ -2236,17 +2249,16 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	// committed list again inside its CAS (Codex P2 4307107242 on #1556).
 	snap.CPAddresses = globalConfigStore.committedCPAddresses()
 
-	// PAC exclusions + profiles/pools. All three are WireWipeCapable: force
-	// non-nil so an admin-cleared empty state serializes as [] and reaches
-	// DPs as an explicit wipe.
+	// PAC exclusions + profiles/pools. All three are WireWipeCapable: an
+	// admin-cleared (authoritative) empty state serializes as [] and reaches
+	// DPs as an explicit wipe; an empty state restored from no file is sent
+	// as absent (CLU-010, wireList).
 	pacCfg := pacStore.Get()
-	snap.PACExclusions = pacCfg.Exclusions
-	if snap.PACExclusions == nil {
-		snap.PACExclusions = []string{}
-	}
+	snap.PACExclusions = wireList("pac_exclusions", pacCfg.Exclusions, pacStore.EmptyAuthoritative())
 	pacProfCfg := pacProfiles.Get()
-	snap.PACProfiles = nonNilProfiles(pacProfCfg.Profiles)
-	snap.PACPools = nonNilPools(pacProfCfg.Pools)
+	pacProfAuth := pacProfiles.EmptyAuthoritative()
+	snap.PACProfiles = wireList("pac_profiles", pacProfCfg.Profiles, pacProfAuth)
+	snap.PACPools = wireList("pac_pools", pacProfCfg.Pools, pacProfAuth)
 	snap.RateLimitExempt = rl.ListExemptions()
 
 	// Threat feed data.
@@ -2300,11 +2312,12 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 		snap.SaaSFeedRefreshSeconds = int64(resolved.Refresh / time.Second)
 	}
 
-	// Admin category overrides (F3a-2). Always non-nil on a current CP so an
-	// admin-cleared (empty) set propagates as an explicit wipe; a rolled-back CP
-	// that predates the field sends nothing and the DP keeps its local copy.
-	ov := globalCategoryOverrides.Get()
-	snap.CategoryOverrides = &ov
+	// Admin category overrides (F3a-2). Non-nil on a current CP whenever the set
+	// is non-empty or an authoritative empty, so an admin-cleared set propagates
+	// as an explicit wipe; an unproven empty set (no readable file restored it,
+	// CLU-010) is sent as nil, like a rolled-back CP that predates the field,
+	// and the DP keeps its local copy.
+	snap.CategoryOverrides = wireCategoryOverrides(globalCategoryOverrides.Get(), globalCategoryOverrides.EmptyAuthoritative())
 
 	// Optional signed MCP CP→DP snapshots (PR-10). nil when MCP distribution is
 	// disabled (the default) ⇒ omitempty ⇒ the snapshot is byte-identical to the

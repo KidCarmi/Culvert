@@ -37,6 +37,14 @@ type cupOwner struct {
 	load func(path string) (n int, authoritative bool)
 }
 
+// cupEmptyFile is the parsed-empty file content of owners whose file is not a
+// bare JSON list ("[]" otherwise).
+var cupEmptyFile = map[string]string{
+	"pac_exclusions":         `{"exclusions":[]}`,
+	"pac_profiles+pac_pools": `{"profiles":[],"pools":[]}`,
+	"category_overrides":     `{"schema_version":1,"overrides":{}}`,
+}
+
 func cupOwners() []cupOwner {
 	return []cupOwner{
 		{"policy_rules", func(p string) (int, bool) {
@@ -82,6 +90,22 @@ func cupOwners() []cupOwner {
 			_ = s.Load(p)
 			return len(s.List()), s.EmptyAuthoritative()
 		}},
+		{"pac_exclusions", func(p string) (int, bool) {
+			s := &pac.Store{}
+			_ = s.Load(p)
+			return len(s.Get().Exclusions), s.EmptyAuthoritative()
+		}},
+		{"pac_profiles+pac_pools", func(p string) (int, bool) {
+			s := &pac.ProfileStore{}
+			_ = s.Load(p)
+			c := s.Get()
+			return len(c.Profiles) + len(c.Pools), s.EmptyAuthoritative()
+		}},
+		{"category_overrides", func(p string) (int, bool) {
+			s := catoverride.New()
+			_ = s.Load(p)
+			return categoryOverrideHostCount(s.Get()), s.EmptyAuthoritative()
+		}},
 		{"file_block_extensions", func(p string) (int, bool) {
 			s := fileblock.NewBlocker() // start-up seeds YAML/defaults first; none here
 			s.SetPath(p)
@@ -103,7 +127,11 @@ func TestClusterUnprovenEmpty_LoadOutcomes(t *testing.T) {
 			corrupt := filepath.Join(dir, "corrupt.json")
 			empty := filepath.Join(dir, "empty.json")
 			ccpMust(t, os.WriteFile(corrupt, []byte("{not json"), 0o600))
-			ccpMust(t, os.WriteFile(empty, []byte("[]"), 0o600))
+			emptyFile := cupEmptyFile[o.wire]
+			if emptyFile == "" {
+				emptyFile = "[]"
+			}
+			ccpMust(t, os.WriteFile(empty, []byte(emptyFile), 0o600))
 			for _, tc := range []struct {
 				name, path string
 				wantAuth   bool

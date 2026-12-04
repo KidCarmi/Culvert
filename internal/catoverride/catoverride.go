@@ -106,6 +106,23 @@ type Store struct {
 	// runtime persistence entry goes through mutMu first; saveLocked never
 	// reacquires mutMu.
 	saveMu sync.Mutex
+
+	// emptyAuth: the current set, an EMPTY one included, came from an
+	// existing file that parsed or a committed replacement in this process. A
+	// missing, unreadable, corrupt, invalid or schema-newer file restored
+	// nothing and leaves it false (EmptyAuthoritative). Guarded by mu.
+	emptyAuth bool
+}
+
+// EmptyAuthoritative reports whether an EMPTY override set is proven
+// (CLU-010): true once an existing file parsed, or a full-set replacement
+// (ReplaceAllDurable, ReplaceAll) committed in this process. A control plane
+// publishes an empty set as a clear only when this is true; an unproven empty
+// set is published as absent, so data planes keep their own copy.
+func (s *Store) EmptyAuthoritative() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.emptyAuth
 }
 
 // New builds an empty store.
@@ -159,6 +176,7 @@ func (s *Store) Load(path string) error {
 
 	s.mu.Lock()
 	s.ov = norm
+	s.emptyAuth = true
 	s.mu.Unlock()
 	return nil
 }
@@ -251,8 +269,9 @@ func (s *Store) ReplaceAllDurable(expectedRev *string, next Overrides, revOf fun
 		return Overrides{}, err
 	}
 	s.mu.Lock()
-	prev := s.ov
+	prev, prevAuth := s.ov, s.emptyAuth
 	s.ov = norm
+	s.emptyAuth = true
 	s.mu.Unlock()
 	if werr := s.saveLocked(); werr != nil {
 		if errors.Is(werr, fileutil.ErrReplacedNotSynced) {
@@ -260,6 +279,7 @@ func (s *Store) ReplaceAllDurable(expectedRev *string, next Overrides, revOf fun
 		}
 		s.mu.Lock()
 		s.ov = prev
+		s.emptyAuth = prevAuth
 		s.mu.Unlock()
 		return Overrides{}, fmt.Errorf("%w: %w", ErrPersist, werr)
 	}
@@ -289,6 +309,7 @@ func (s *Store) ReplaceAll(o Overrides) error {
 	defer s.mutMu.Unlock()
 	s.mu.Lock()
 	s.ov = norm
+	s.emptyAuth = true
 	s.mu.Unlock()
 	return nil
 }

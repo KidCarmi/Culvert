@@ -167,6 +167,20 @@ type ProfileStore struct {
 	// `lastWriteId`) was not sufficient: any unrelated later write replaced
 	// it and a genuine commit was then reconciled as refused.
 	provenance map[string]string
+	// emptyAuth: the current config, EMPTY profile/pool lists included, came
+	// from an existing file that parsed or a committed write in this process
+	// (EmptyAuthoritative). Guarded by mu.
+	emptyAuth bool
+}
+
+// EmptyAuthoritative reports whether EMPTY profile and pool lists are proven
+// (CLU-010): true once an existing file parsed or a write committed in this
+// process. A missing file (first run) restored nothing; a control plane
+// publishes the empty lists as absent then, so data planes keep their copy.
+func (s *ProfileStore) EmptyAuthoritative() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.emptyAuth
 }
 
 // profilesFile is the on-disk shape of the store: the config plus the
@@ -205,6 +219,7 @@ func (s *ProfileStore) Load(path string) error {
 	normalizeProfileRevisions(&s.cfg)
 	s.modTime = time.Now()
 	s.gen++
+	s.emptyAuth = true
 	return nil
 }
 
@@ -356,6 +371,7 @@ func (s *ProfileStore) setLocked(cfg ProfilesConfig, commitProfileID, commitWrit
 	s.provenance = prov
 	s.modTime = time.Now()
 	s.gen++
+	s.emptyAuth = true
 	return nil
 }
 
@@ -444,13 +460,14 @@ type ProfileState struct {
 	Path       string
 	ModTime    time.Time
 	Provenance map[string]string
+	EmptyAuth  bool
 }
 
 // Snapshot returns the store's full state (test support, -shuffle hermetic).
 func (s *ProfileStore) Snapshot() ProfileState {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return ProfileState{Cfg: copyProfilesConfig(s.cfg), Path: s.path, ModTime: s.modTime, Provenance: copyProvenance(s.provenance)}
+	return ProfileState{Cfg: copyProfilesConfig(s.cfg), Path: s.path, ModTime: s.modTime, Provenance: copyProvenance(s.provenance), EmptyAuth: s.emptyAuth}
 }
 
 // Restore resets the store to a previously captured state (test support).
@@ -461,6 +478,7 @@ func (s *ProfileStore) Restore(st ProfileState) {
 	s.path = st.Path
 	s.modTime = st.ModTime
 	s.provenance = copyProvenance(st.Provenance)
+	s.emptyAuth = st.EmptyAuth
 	s.gen++
 }
 
