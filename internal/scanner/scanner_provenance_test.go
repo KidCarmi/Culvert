@@ -63,11 +63,14 @@ func TestProvenance_BypassOnlySavesKeepUnrestoredPatternsUnproven(t *testing.T) 
 // controls for the rule above.
 func TestProvenance_DeliberatePatternClearSurvivesRestart(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		hosts []string
+		name   string
+		hosts  []string
+		viaSet bool // cleared with Set(nil), which earlier builds saved as null
 	}{
-		{"with bypass hosts", []string{"a.example"}},
-		{"without bypass hosts", nil},
+		{"with bypass hosts", []string{"a.example"}, false},
+		{"without bypass hosts", nil, false},
+		{"Set(nil) with bypass hosts", []string{"a.example"}, true},
+		{"Set(nil) without bypass hosts", nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "content_scan.json")
@@ -80,6 +83,11 @@ func TestProvenance_DeliberatePatternClearSurvivesRestart(t *testing.T) {
 			}
 			if !s.Remove("secret-[0-9]+") {
 				t.Fatal("control: Remove found nothing")
+			}
+			if tc.viaSet {
+				if err := s.Set(nil); err != nil {
+					t.Fatal(err)
+				}
 			}
 			s.SetBypassHosts(tc.hosts)
 			if err := s.Save(); err != nil {

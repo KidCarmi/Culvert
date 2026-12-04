@@ -138,9 +138,15 @@ func (s *ContentScanner) SetPath(path string) {
 
 // dpiContentFile is the on-disk JSON envelope supporting both legacy
 // (array-of-patterns) and new ({patterns, bypass_hosts}) formats.
+//
+// Patterns is a pointer so the file keeps the list's provenance (CLU-010): an
+// explicit [] is a parsed empty list, while a null or absent list restored
+// nothing. The patterns share this file with the bypass hosts, so a
+// bypass-host save must not write never-restored patterns as a parsed empty
+// list that the next restart would publish to data planes as a clear.
 type dpiContentFile struct {
-	Patterns    []string `json:"patterns"`
-	BypassHosts []string `json:"bypass_hosts,omitempty"`
+	Patterns    *[]string `json:"patterns,omitempty"`
+	BypassHosts []string  `json:"bypass_hosts,omitempty"`
 }
 
 // Enabled returns true when at least one pattern is loaded.
@@ -188,24 +194,42 @@ func (s *ContentScanner) Load(path string) error {
 		if err := json.Unmarshal(data, &env); err != nil {
 			return fmt.Errorf("content-scan JSON parse error: %w", err)
 		}
-		if err := s.Set(env.Patterns); err != nil {
+		if err := s.loadPatterns(env.Patterns); err != nil {
 			return err
 		}
 		s.SetBypassHosts(env.BypassHosts)
 		return nil
 	}
-	var patterns []string
+	var patterns *[]string
 	if err := json.Unmarshal(data, &patterns); err != nil {
 		return fmt.Errorf("content-scan JSON parse error: %w", err)
 	}
-	return s.Set(patterns)
+	return s.loadPatterns(patterns)
+}
+
+// loadPatterns installs a pattern list read from the file. A null or absent
+// list (nil) restored nothing, so the empty result is not authoritative:
+// earlier builds wrote null both for a clear and for patterns that were never
+// restored, and the two cannot be told apart. Failing toward "unproven" keeps
+// data planes' DPI patterns; the next deliberate pattern change proves the
+// list again.
+func (s *ContentScanner) loadPatterns(patterns *[]string) error {
+	if patterns != nil {
+		return s.Set(*patterns)
+	}
+	s.mu.Lock()
+	s.set.Store(&patternSet{})
+	s.emptyAuth.Store(false)
+	s.mu.Unlock()
+	return nil
 }
 
 // Save persists the current pattern list and bypass host list to the
 // configured file path. Uses an atomic write (tmp + rename) so a crash never
 // leaves a partial file. No-op if no path is configured. Writes the envelope
-// format when bypass hosts are present, otherwise the legacy array format so
-// existing tooling keeps working. Tier 3.4.
+// format when bypass hosts are present or the patterns are an unproven empty
+// list, otherwise the legacy array format so existing tooling keeps working.
+// Tier 3.4.
 //
 // Returns the write error (2E-A durability truth): the admin handlers must
 // not report a durable configuration change that never reached disk. Callers
@@ -229,15 +253,25 @@ func (s *ContentScanner) Save() error {
 	for h := range s.bypassHosts {
 		bypass = append(bypass, h)
 	}
+	// An unproven empty pattern list is left out of the file (CLU-010): this
+	// save may be for the bypass hosts alone, and writing the never-restored
+	// patterns as [] would make the next restart read them as a parsed,
+	// authoritative empty list. A proven list, empty included, is written
+	// explicitly.
+	var patterns *[]string
+	if len(raw) > 0 || s.emptyAuth.Load() {
+		p := append([]string{}, raw...)
+		patterns = &p
+	}
 	var data []byte
-	if len(bypass) > 0 {
+	if len(bypass) > 0 || patterns == nil {
 		env := dpiContentFile{
-			Patterns:    append([]string(nil), raw...),
+			Patterns:    patterns,
 			BypassHosts: bypass,
 		}
 		data, _ = json.MarshalIndent(env, "", "  ")
 	} else {
-		data, _ = json.MarshalIndent(raw, "", "  ")
+		data, _ = json.MarshalIndent(*patterns, "", "  ")
 	}
 	write := s.writeFile
 	s.mu.RUnlock()
