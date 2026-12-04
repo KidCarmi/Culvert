@@ -3043,8 +3043,10 @@ func apiDefaultAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		setDefaultPolicyAction(body.Action)
+		if !saveAdminSettingsForDoor(w, r, "policy.default_action", body.Action, "default policy action") {
+			return
+		}
 		auditEvent(r, "policy.default_action", body.Action, "")
-		adminSettingsSave()
 		saveConfigVersion(sessionAdmin(r), "policy.default_action")
 		logger.Printf("UI: default policy action set to %q", body.Action)
 		jsonOK(w, map[string]string{"defaultAction": defaultPolicyAction()})

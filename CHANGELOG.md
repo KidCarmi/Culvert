@@ -92,6 +92,23 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   - A validation refusal is still a 400 that changes nothing, and a healthy
     save responds exactly as before.
 
+- **Admin-settings changes whose save fails no longer report success
+  (durability workstream PR4).**
+  - The default-action, security (IP filter and rate limit), connection-limit,
+    network, OTLP and session-timeout doors saved `admin_settings.json` on a
+    detached goroutine and answered 200 before the write finished, even when
+    it failed. A restart then silently reverted the change. The default-action
+    and security doors also recorded a config version over it.
+  - They now wait for the save. On a failed write they take the same response
+    as the blocklist and other store doors (PR3):
+    - the change stays applied in memory;
+    - the reply is a 500 "… applied in memory but failed to persist";
+    - the audit action is `<action>.unpersisted`;
+    - no config version is recorded.
+  - The request now includes the settings write (it carries the IP filter
+    list). Other admin-settings writers keep the detached save for now.
+  - A healthy save responds exactly as before.
+
 - **Blocklist changes whose save fails no longer report success (durability
   workstream PR3a).** Eight blocklist doors used to return 200/204 even when
   the save failed: add, remove, bulk remove, mode, the unattributed cleanup,

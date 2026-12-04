@@ -1962,8 +1962,10 @@ func apiSessionTimeout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		SetSessionTTL(time.Duration(body.Hours) * time.Hour)
+		if !saveAdminSettingsForDoor(w, r, "settings.session_timeout", fmt.Sprintf("%dh", body.Hours), "session timeout") {
+			return
+		}
 		auditEvent(r, "settings.session_timeout", fmt.Sprintf("%dh", body.Hours), "")
-		adminSettingsSave()
 		jsonOK(w, map[string]any{"ok": true, "hours": body.Hours})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -2464,9 +2466,11 @@ func apiNetworkSettings(w http.ResponseWriter, r *http.Request) {
 		safeTrustFwd := strings.ReplaceAll(fmt.Sprintf("%v", body.TrustForwardedHeaders), "\n", "")
 		logger.Printf("UI: network settings updated (base_url=%q, ui_sans=%v, trust_fwd=%s)",
 			sanitizeLog(body.BaseURL), safeSANs, safeTrustFwd)
+		if !saveAdminSettingsForDoor(w, r, "settings.network", "updated", "network settings") {
+			return
+		}
 		auditEvent(r, "settings.network", "updated", fmt.Sprintf("base_url=%s trust_fwd=%s sans=%v",
 			strings.ReplaceAll(body.BaseURL, "\n", ""), safeTrustFwd, safeSANs))
-		adminSettingsSave()
 		// Intentionally NOT calling saveConfigVersion: these operational
 		// settings are not in the rollback capture/apply surface.
 		// Automatic rollback would be genuinely dangerous in ways the
@@ -2576,8 +2580,11 @@ func apiConnLimit(w http.ResponseWriter, r *http.Request) {
 		} else if body.MaxPerIP > 0 {
 			connLimiter.Enable(body.MaxPerIP)
 		}
-		auditEvent(r, "connlimit.update", fmt.Sprintf("enabled=%v max=%d", connLimiter.Enabled(), connLimiter.MaxPerIP()), "")
-		adminSettingsSave()
+		limit := fmt.Sprintf("enabled=%v max=%d", connLimiter.Enabled(), connLimiter.MaxPerIP())
+		if !saveAdminSettingsForDoor(w, r, "connlimit.update", limit, "connection limit") {
+			return
+		}
+		auditEvent(r, "connlimit.update", limit, "")
 		jsonOK(w, map[string]any{"ok": true, "enabled": connLimiter.Enabled(), "maxPerIP": connLimiter.MaxPerIP()})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -2690,8 +2697,10 @@ func apiOTLPConfig(w http.ResponseWriter, r *http.Request) {
 		if body.Endpoint == "" {
 			globalOTLP.Stop()
 			globalOTLPTraces.Stop()
+			if !saveAdminSettingsForDoor(w, r, "settings.otlp", "disabled", "OTLP export setting") {
+				return
+			}
 			auditEvent(r, "settings.otlp", "disabled", "")
-			adminSettingsSave()
 			jsonOK(w, map[string]any{"ok": true, "enabled": false})
 			return
 		}
@@ -2708,8 +2717,10 @@ func apiOTLPConfig(w http.ResponseWriter, r *http.Request) {
 		headers := resolveOTLPHeaders(body.AuthHeaderName, body.AuthHeaderValue)
 		globalOTLP.Configure(body.Endpoint, headers)
 		globalOTLPTraces.Configure(body.Endpoint, headers)
+		if !saveAdminSettingsForDoor(w, r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export setting") {
+			return
+		}
 		auditEvent(r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export enabled (metrics + traces)")
-		adminSettingsSave()
 		jsonOK(w, map[string]any{"ok": true, "enabled": true, "endpoint": body.Endpoint})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
