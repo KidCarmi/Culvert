@@ -1054,6 +1054,7 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 	var req struct {
 		Token       string `json:"token"`
 		StandbyAddr string `json:"standby_addr"`
+		Role        string `json:"role"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, fmt.Errorf("invalid request: %w", err)
@@ -1062,6 +1063,13 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 	// Verify HA token.
 	if !globalHA.VerifyToken(req.Token) {
 		return nil, status.Errorf(codes.PermissionDenied, "invalid HA token")
+	}
+	// ADR-0064 part C: a restarting legacy leader asks whether this node
+	// leads. It is answered with the term alone — no state bundle to export
+	// (the probe must not need a bundle-sized deadline), and nothing about the
+	// prober is recorded: it is not a standby.
+	if req.Role == haRoleRevalidating {
+		return haRevalidationProbeReply()
 	}
 
 	// Refuse to replicate an empty config to a standby when the leader's initial
@@ -1079,7 +1087,17 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 	// the deploy command), which the leader cannot dial — substitute the peer
 	// IP, keep the advertised port. No-op unless we are the leader and the
 	// address changed.
-	globalHA.RecordStandbyAddr(normalizeAdvertisedAddr(ctx, req.StandbyAddr))
+	// ADR-0064 part C: persist-before-answer. That a standby has synced from
+	// this leader must be durable before the first bundle leaves; otherwise a
+	// restart could conclude that nothing else holds this cluster's state.
+	if err := globalHA.recordStandbySynced(); err != nil {
+		// Marked, so the standby reads it for what it is: a LIVE leader that
+		// answered and declined — not a leader that is gone. An unmarked
+		// Unavailable counts toward the standby's failover threshold, and a
+		// disk fault on a healthy leader would then promote its standby.
+		return nil, cpLeaderRefusedStatus("HASync", "the standby sync could not be recorded durably ("+err.Error()+"); no bundle served")
+	}
+	globalHA.RecordStandbyAddrFrom(normalizeAdvertisedAddr(ctx, req.StandbyAddr), observedPeerIP(ctx))
 
 	// Build state bundle.
 	stateJSON, err := globalClusterStore.ExportState()
@@ -1524,6 +1542,9 @@ func gatedUnary(method string, fn func(context.Context, json.RawMessage) (json.R
 	inner := wrapUnary(fn)
 	p, classified := cpRPCPolicies[method]
 	leaderGated := !classified || p.leaderGated
+	if method == "HASync" {
+		return haSyncGatedUnary(fn)
+	}
 	return func(srv any, ctx context.Context, dec func(any) error, ic grpc.UnaryServerInterceptor) (any, error) {
 		// Lifecycle first, for EVERY method: a node that has not finished
 		// starting answers CULVERT_NODE_STARTING and nothing else, and a
@@ -1540,6 +1561,36 @@ func gatedUnary(method string, fn func(context.Context, json.RawMessage) (json.R
 			return nil, status.Errorf(codes.Unavailable, "%s refused: %s", method, reason)
 		}
 		return inner(srv, ctx, dec, ic)
+	}
+}
+
+// haSyncGatedUnary is HASync's gated handler. It differs from the generic one
+// in ORDER only: the request is decoded first and shown to the legacy restart
+// revalidation (ADR-0064 part C), which may establish this node's leadership
+// from the standby's own poll, and only then is the leader gate evaluated — so
+// the poll that proves authority is itself answered.
+func haSyncGatedUnary(fn func(context.Context, json.RawMessage) (json.RawMessage, error)) func(any, context.Context, func(any) error, grpc.UnaryServerInterceptor) (any, error) {
+	return func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+		// Lifecycle first, as for every method (gatedUnary): a starting node
+		// answers CULVERT_NODE_STARTING and nothing else.
+		if refusal := nodeServingRefusal("HASync"); refusal != nil {
+			return nil, refusal
+		}
+		var raw json.RawMessage
+		if err := dec(&raw); err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			// The poller gave up: a poll delivered late is not evidence.
+			return nil, status.FromContextError(err).Err()
+		}
+		if answer := noteStandbyPollWhileRevalidating(ctx, raw); answer != nil {
+			return nil, answer
+		}
+		if ok, reason := haServingAllowed(); !ok {
+			return nil, status.Errorf(codes.Unavailable, "HASync refused: %s", reason)
+		}
+		return fn(ctx, raw)
 	}
 }
 

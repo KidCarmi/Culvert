@@ -159,6 +159,105 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Security
 
+- **A legacy HA leader no longer resumes leadership on its saved role alone
+  (ADR-0064 part C).** Without a fencing lease, a leader that restarted read
+  `role: leader` from `ha_config.json` and led again — also when its standby
+  had promoted while it was down. It now resumes only on evidence: no standby
+  ever synced from it; its standby **promises** not to promote for 60 seconds
+  (granted on the standby's own poll, persisted by the standby before it is
+  sent, authenticated with the HA token both ways), and the node commits
+  within 45 seconds of asking, measured on its own clock; or an operator
+  asserts it with the promote endpoint (audited, with a warning).
+  If the configured peer answers as leader of any term, the node joins it as
+  standby by itself. That the peer cannot be reached is never evidence.
+  **Operator-visible effect:** until authority is established the node holds
+  no HA role: `GET /api/cluster/ha` shows `authority: revalidating`, `/healthz`
+  is 503, leader-gated cluster RPCs and CA issuance are refused, and changes to
+  distributed configuration are refused — the admin API answers 503
+  `ha_write_hold` (identity-provider profile mutations included; reads, logins
+  and the HA endpoints are not) and a SIGHUP reload skips them. The same hold
+  applies while `ha_config.json` cannot be read. The hold is
+  per route: settings that belong to the node itself (upstream proxies, log
+  level, syslog, metrics token, admin-UI allowlist, alert webhooks, OCSP,
+  YARA, scanner settings, certificates, CDR instances, release dispatch)
+  stay writable. The proxy
+  keeps serving its last configuration. While a legacy standby holds such a
+  promise it does not promote — automatically or on a manual promote, which
+  answers 409 `promise_pending` with the remaining time unless the request
+  carries `{"break_promise": true}` (audited; use it only when the leader is
+  known to be down) — and does not page for a manual failover; when a promise
+  ends without a sync the standby needs three fresh failed rounds. An
+  auto-failover standby promises for at most 5 minutes per episode. The HA
+  status shows `promise_status` on the leader and `promise_remaining_s` /
+  `promise_refused` on the standby. The leader accepts a promise from the
+  standby on record, from its advertised IP or from the IP its syncs were
+  observed from (`standby_observed_ip`, for a multi-homed or NATed standby);
+  an ignored promise is shown with the reason. A standby whose observed IP was
+  never recorded (an address recorded by an older build) or that changed is
+  still ignored until it syncs again. The break of a promise is audited
+  (`cluster.ha-promise-break`) when it happens, also if the promotion then
+  fails. **Upgrade the standby first:** an older
+  standby never promises, so a new legacy leader beside it waits for the
+  standby's own failover (then joins it) or for an operator. An operator's assertion still asks the
+  peer first, on the scaled sync deadline: if it answers as leader the
+  request is refused (409) and the node joins it; if it answers without
+  leading (starting, refusing, slow) the request is refused (409) with a
+  retry message. Otherwise it starts a new term two above the old one (never
+  the standby's promotion term) with no standby on record, so later restarts
+  resume without an operator, and keeps the former standby as an address to
+  ask, so a wrong assertion heals by joining that peer once it answers as
+  leader.
+  It fails closed: it never resumes by itself on time alone, and a standby's
+  poll is never evidence by itself. The distributed-configuration hold is armed at boot, before the Control
+  Plane listener (and, after a failed first bind, the admin API) can take a
+  request. Every step that commits a leadership decision (exposing the
+  leader role, adopting a peer and entering standby, persisting a scope or
+  config) re-checks it atomically with its effect: an HA transition since the
+  attempt began refuses it, and a decision past its deadline is not applied
+  (the node stays revalidating), so a resume that stalls while the standby
+  promotes never leads beside it, and a probe in flight across a fresh
+  **Enable HA** no longer turns the newly enabled leader back into a standby.
+  **Enable HA** is refused (409) on a node that already holds an HA role, and
+  a standby's config save no longer overwrites a transition that overtook it.
+  The probe's deadline is sized from this node's own published snapshot
+  (15 s to 300 s). A peer that rejects this cluster's HA token is not gone
+  for a restart either; the refusal names the safe exit (redeploy this node as
+  a standby of the node that leads; take HA off only once that node no longer
+  serves the fleet). Legacy mode still cannot guarantee a single
+  leader; the fencing lease is the supported way to get exclusive leadership.
+  The HA panel offers the assertion while revalidating and hides the
+  fresh-enable form. An assertion whose new term was saved but whose resume
+  failed is audited as recorded (409 "promote incomplete"), since the next
+  check resumes leadership under it without a further assertion. A SIGHUP reload during the hold skips only the
+  distributed settings and still applies node-local ones. A publish refused
+  because the node does not lead no longer raises the "config snapshot
+  rejected — reduce the oversized collection" alert. This revalidation does not apply
+  in lease mode, where the lease decides.
+- **A control plane that holds the leader role without the fencing lease no
+  longer serves configuration.** A restarted leader that the lease refused,
+  with no standby to rejoin, kept the leader role read-only but still answered
+  config polls and standby syncs from the snapshot it held. The lease is the
+  authority: such a node now answers `GetConfig`, `GetConfigDelta` and `HASync`
+  with `Unavailable` (`CULVERT_PUBLISH_NOT_AUTHORIZED`), publishes nothing and
+  refuses configuration changes (503 `ha_write_hold`; a SIGHUP reload skips the distributed settings).
+  Data planes keep their last applied configuration, as on any failed poll. A
+  data plane that has never received a configuration cannot get its first one
+  from such a node. A legacy standby counts that answer as a live leader for
+  at most half the freshness window.
+- **The record that a standby has synced is durable before the first bundle
+  leaves, and stays.** `standby_synced` is written to `ha_config.json` before
+  the leader answers its first `HASync`, serialized so that an overlapping
+  second sync waits for it, independent of the standby-address record, and
+  scoped to the leadership (HA token and term) it was recorded under. Every
+  writer of `ha_config.json` is now serialized and carries a role-transition
+  generation; a resume persists what it loaded before the leader role is
+  visible. Previously a resume's last save could overwrite the record made by
+  the first sync it served. A leader that cannot write the record answers
+  `Unavailable` marked `CULVERT_LEADER_REFUSED`, which a standby counts as an
+  answer from a live leader (as it does a rejected HA token) instead of as an
+  unreachable one: a disk fault on a healthy leader no longer promotes its
+  standby.
+
 - **SOCKS5 now checks the threat-intelligence feed, and no longer accepts the
   admin-console credential (SWG-901).** A SOCKS5 CONNECT to a domain on the
   threat feed was served; it is now refused, in every policy mode. SOCKS5
