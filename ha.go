@@ -1452,6 +1452,11 @@ func applyHABundle(bundle *HAStateBundle, token string) bool {
 		logger.Printf("HA: merged %d session revocation(s) from the leader", added)
 	}
 
+	// Durability PR7: persist the applied config as one file a restart
+	// replays (ha_standby_bundle.go). Last, so only a fully accepted bundle
+	// is written; a failed write is reported and does not fail the sync.
+	persistHAStandbyBundle(bundle)
+
 	return true
 }
 
@@ -2174,6 +2179,7 @@ func apiClusterHA(w http.ResponseWriter, r *http.Request) {
 		addLeaseHealth(resp, globalHA)
 		addAuthorityStatus(resp)
 		addConfigDurabilityStatus(resp)
+		addHAStandbyBundleStatus(resp)
 		// M5: recent role-transition history (promotions + self-fences), newest
 		// first. Raw facts for the HA panel; empty when nothing has transitioned.
 		resp["failover_events"] = globalHAFailoverRing.Load().list()

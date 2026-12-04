@@ -337,6 +337,25 @@ for example, `policy_loaded` is **informational** in `/ready`
   it would not restart on: check that node's `dp_last_known_good_config`
   and `config_store_durability` diagnostics rows. Neither field changes
   `converged`, which still means "applied the Control Plane's version".
+* **HA standby bundle (`ha_standby_config_snapshot.json`).** A standby
+  writes the leader bundle it applied to this file in `dataDir` (0600; it
+  carries the IdP secrets, like the data plane's last-known-good file). The
+  session signing key is left out: `.session_secret` is its only file, so a
+  replay never rolls back a rotation, and a node with
+  `CULVERT_SESSION_SECRET` set still keeps the key off disk. It rewrites the file only when the leader's
+  version, epoch or term changes. At standby boot it replays the file
+  before it starts syncing, so a restarted standby enforces the cluster's
+  configuration instead of its own boot settings. A replay never counts as
+  a sync: automatic promotion still needs a fresh one, and a manual
+  promotion before the first sync is warned as promoted on "bundle vN …
+  replayed from disk". The file is not replayed when it is at or below the
+  node's own committed version (an ex-leader rejoining as standby), when it
+  is corrupt, or when its format stamp is one this build does not read.
+  `GET /api/cluster/ha` reports `standby_bundle_replay` (and
+  `standby_bundle_replay_reason`), `standby_bundle_version` and
+  `standby_bundle_durable`. A failed write does not fail the sync; while
+  `standby_bundle_durable` is false a restart replays the older
+  `standby_bundle_version`. The file is not in configuration backups.
 
 ---
 
