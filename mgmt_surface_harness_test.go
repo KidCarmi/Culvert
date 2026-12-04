@@ -10,20 +10,25 @@ package main
 // assertion per phase:
 //
 //	rbac      an unauthenticated caller and every role below the writer are
-//	          refused, with no change to the owner, its state file or audit
+//	          refused, with no change to the owner, its state file or the
+//	          audit ring (byte-for-byte) — once with the C2 metadata gate
+//	          enforcing and once in its break-glass shadow mode, so the
+//	          handler's own requireRole is exercised
 //	invalid   every declared Invalid value is refused with a validation 4xx,
-//	          with no change to the owner, its state file or audit
+//	          with no change to the owner, its state file or the audit ring
 //	applies   every Valid value is enforced by the data path, read through an
 //	          accessor of the owning package (not the handler's response)
 //	persists  a FRESH owner instance loaded from the state file enforces it
 //	audit     exactly one entry carrying the value, attributed to the actor
-//	converges (cluster-synced rows) the published snapshot, served by the
-//	          real control-plane GetConfig and applied by the real data-plane
-//	          fetchAndApply onto a fresh owner, enforces what the CP enforces
+//	converges (cluster-synced rows) after EVERY accepted write, a new
+//	          snapshot was published and, served by the real control-plane
+//	          GetConfig and applied by the real data-plane fetchAndApply onto
+//	          a fresh owner, enforces what the CP enforces
 //
 // A capability whose required phase executed zero assertions fails. Faults for
-// the self-test (mgmt_surface_selftest_test.go) wrap ONLY the accepted admin
-// write — the commit path — at the test side, so no production code carries
+// the self-test (mgmt_surface_selftest_test.go) wrap the accepted admin write
+// (mgmtFault.around) or sit in two taps around the real chain (the session's
+// outerTap and innerTap), all at the test side, so no production code carries
 // a hook: this file is compiled by `go test` alone.
 //
 // Hermeticity: every global the run touches is swapped for a fresh instance
@@ -92,6 +97,10 @@ type mgmtEngine struct {
 	// duration of one request (fault injection: the apply is dropped while
 	// persist, audit and publish still happen). It returns the restore.
 	Shadow func() (restore func())
+	// Hold captures the owner currently installed and returns the function
+	// that reinstates it (the convergence phase swaps in a data-plane owner
+	// between control-plane writes).
+	Hold func() (reinstate func())
 	// Synced marks a capability carried by the cluster ConfigSnapshot.
 	Synced bool
 }
@@ -253,6 +262,7 @@ func (s *mgmtSession) isolate(t *testing.T) {
 	})
 	t.Cleanup(audit.SwapRingForTest())
 	withFreshAPILimiter(t)
+	withC2Mode(t, c2ModeEnforce) // the production default; the rbac phase also probes shadow
 }
 
 // ── Faults (self-test only) ────────────────────────────────────────────────
@@ -383,10 +393,14 @@ func runMgmtHarness(t *testing.T, s *mgmtSession, b *binding, fault mgmtFault) *
 	mgmtRBACPhase(t, s, b, files, rec)
 	mgmtInvalidPhase(t, s, b, files, rec)
 	for i := range b.Valid {
+		published := globalConfigStore.Version()
 		mgmtValidWrite(t, s, b, files, i, fault, rec)
-	}
-	if b.Engine.Synced {
-		mgmtConvergePhase(t, s, b, rec)
+		if b.Engine.Synced {
+			// After EVERY accepted write, not once at the end: a later
+			// publish would carry an earlier unpublished value and hide
+			// a fleet left stale (ASTRA: drop-publish-first).
+			mgmtConvergePhase(t, s, b, b.Valid[:i+1], published, rec)
+		}
 	}
 	return rec
 }
@@ -428,24 +442,63 @@ func mgmtAuditFor(b *binding, v string) []AuditEntry {
 	return out
 }
 
+// mgmtAuditRing is the run's isolated audit ring, every entry and field, as
+// bytes: a refused request must leave it byte-for-byte unchanged, not merely
+// free of an entry shaped like the accepted write (ASTRA: audit-on-refusal).
+func mgmtAuditRing(t *testing.T) []byte {
+	t.Helper()
+	raw, err := json.Marshal(auditGet())
+	if err != nil {
+		t.Fatalf("marshal audit ring: %v", err)
+	}
+	return raw
+}
+
+// mgmtUnderC2Mode runs fn with the C2 metadata gate in mode, through the seam
+// the C2 tests use (c2EnforceMode, as withC2Mode swaps it), and restores the
+// previous mode. The gate reads the mode per request.
+func mgmtUnderC2Mode(mode string, fn func()) {
+	prev := c2EnforceMode
+	c2EnforceMode = mode
+	defer func() { c2EnforceMode = prev }()
+	fn()
+}
+
+// mgmtRBACPhase probes every role below the writer twice: with the C2
+// metadata gate enforcing (the default), and in its supported break-glass
+// shadow mode (CULVERT_C2_ENFORCE=false), where only the handler's own
+// requireRole stands between a lower role and the write (ASTRA:
+// skip-handler-rbac).
 func mgmtRBACPhase(t *testing.T, s *mgmtSession, b *binding, files []string, rec *mgmtRecord) {
 	t.Helper()
-	v := b.Valid[0]
-	for _, role := range []UIRole{"", RoleViewer, RoleOperator} {
-		if role != "" && role.HasRole(b.Writer) {
-			continue
-		}
-		label, want := string(role), http.StatusForbidden
-		if role == "" {
-			label, want = "an unauthenticated caller", http.StatusUnauthorized
-		}
-		before := mgmtCapture(t, b, files)
-		code, body := s.do(t, role, b.Method, b.Path, b.Engine.Body(t, s, v))
-		rec.check(mgmtPhaseRBAC, code == want, "%s %s by %s: got %d, want %d (%s)", b.Method, b.Path, label, code, want, bytes.TrimSpace(body))
-		rec.check(mgmtPhaseRBAC, mgmtCapture(t, b, files).equal(before), "a refused write by %s changed the owner or its state file", label)
-		rec.check(mgmtPhaseRBAC, b.Engine.Effective(v) != v, "a refused write by %s put %q in force", label, v)
-		rec.check(mgmtPhaseRBAC, len(mgmtAuditFor(b, v)) == 0, "a refused write by %s left an audit entry for %q", label, v)
+	for _, mode := range []string{c2ModeEnforce, c2ModeShadow} {
+		mgmtUnderC2Mode(mode, func() {
+			for _, role := range []UIRole{"", RoleViewer, RoleOperator} {
+				if role != "" && role.HasRole(b.Writer) {
+					continue
+				}
+				mgmtRBACProbe(t, s, b, files, role, mode, rec)
+			}
+		})
 	}
+}
+
+// mgmtRBACProbe sends one write as role and requires the refusal to leave the
+// owner, its state file and the audit ring exactly as they were.
+func mgmtRBACProbe(t *testing.T, s *mgmtSession, b *binding, files []string, role UIRole, mode string, rec *mgmtRecord) {
+	t.Helper()
+	v := b.Valid[0]
+	label, want := string(role)+" (C2 "+mode+")", http.StatusForbidden
+	if role == "" {
+		label, want = "an unauthenticated caller (C2 "+mode+")", http.StatusUnauthorized
+	}
+	body := b.Engine.Body(t, s, v)
+	before, ring := mgmtCapture(t, b, files), mgmtAuditRing(t)
+	code, resp := s.do(t, role, b.Method, b.Path, body)
+	rec.check(mgmtPhaseRBAC, code == want, "%s %s by %s: got %d, want %d (%s)", b.Method, b.Path, label, code, want, bytes.TrimSpace(resp))
+	rec.check(mgmtPhaseRBAC, mgmtCapture(t, b, files).equal(before), "a refused write by %s changed the owner or its state file", label)
+	rec.check(mgmtPhaseRBAC, b.Engine.Effective(v) != v, "a refused write by %s put %q in force", label, v)
+	rec.check(mgmtPhaseRBAC, bytes.Equal(mgmtAuditRing(t), ring), "a refused write by %s changed the audit trail", label)
 }
 
 // mgmtValidationRefusal reports whether code is a validation refusal, not an
@@ -462,11 +515,12 @@ func mgmtValidationRefusal(code int) bool {
 func mgmtInvalidPhase(t *testing.T, s *mgmtSession, b *binding, files []string, rec *mgmtRecord) {
 	t.Helper()
 	for _, v := range b.Invalid {
-		before := mgmtCapture(t, b, files)
-		code, body := s.do(t, RoleAdmin, b.Method, b.Path, b.Engine.Body(t, s, v))
-		rec.check(mgmtPhaseInvalid, mgmtValidationRefusal(code), "invalid %q: got %d, want a validation 4xx (%s)", v, code, bytes.TrimSpace(body))
+		body := b.Engine.Body(t, s, v)
+		before, ring := mgmtCapture(t, b, files), mgmtAuditRing(t)
+		code, resp := s.do(t, RoleAdmin, b.Method, b.Path, body)
+		rec.check(mgmtPhaseInvalid, mgmtValidationRefusal(code), "invalid %q: got %d, want a validation 4xx (%s)", v, code, bytes.TrimSpace(resp))
 		rec.check(mgmtPhaseInvalid, mgmtCapture(t, b, files).equal(before), "invalid %q changed the owner or its state file", v)
-		rec.check(mgmtPhaseInvalid, len(mgmtAuditFor(b, v)) == 0, "invalid %q left an audit entry", v)
+		rec.check(mgmtPhaseInvalid, bytes.Equal(mgmtAuditRing(t), ring), "invalid %q changed the audit trail", v)
 	}
 }
 
@@ -491,14 +545,19 @@ func mgmtValidWrite(t *testing.T, s *mgmtSession, b *binding, files []string, i 
 	}
 }
 
-// mgmtConvergePhase proves the CP→DP path: the committed snapshot, served by
-// the real GetConfig to an enrolled node, applied by the real fetchAndApply
-// onto a fresh owner instance (the data plane's own store), enforces exactly
-// what the control plane enforces.
-func mgmtConvergePhase(t *testing.T, s *mgmtSession, b *binding, rec *mgmtRecord) {
+// mgmtConvergePhase proves the CP→DP path for the accepted writes so far:
+// the write published a new snapshot, and that snapshot, served by the real
+// GetConfig to an enrolled node and applied by the real fetchAndApply onto a
+// fresh owner instance (the data plane's own store), enforces every written
+// value and exactly what the control plane enforces. The control plane's
+// owner is put back afterwards, so the next write lands on it.
+func mgmtConvergePhase(t *testing.T, s *mgmtSession, b *binding, written []string, publishedBefore int64, rec *mgmtRecord) {
 	t.Helper()
 	cpFP := b.Engine.Fingerprint()
 	cpVersion := globalConfigStore.Version()
+	last := written[len(written)-1]
+	rec.check(mgmtPhaseConverges, cpVersion > publishedBefore, "accepted write %q published no new snapshot (version %d before and after)", last, cpVersion)
+	defer b.Engine.Hold()()
 	b.Engine.Install(t, t.TempDir()) // the data plane's owner starts empty
 	rec.check(mgmtPhaseConverges, b.Engine.Fingerprint() != cpFP, "the data plane's fresh owner already matches the control plane (vacuous)")
 	// The snapshot apply mutates ipf and rl IN PLACE (RISK-030): bind fresh
@@ -509,9 +568,9 @@ func mgmtConvergePhase(t *testing.T, s *mgmtSession, b *binding, rec *mgmtRecord
 	dp.fetchAndApply(t.Context())
 	rec.check(mgmtPhaseConverges, dp.lastVersion.Load() == cpVersion, "data plane applied version %d, control plane committed %d", dp.lastVersion.Load(), cpVersion)
 	rec.check(mgmtPhaseConverges, lastConfigSnapshotApplyOK(), "the data plane's snapshot apply was rejected")
-	for _, v := range b.Valid {
+	for _, v := range written {
 		got := b.Engine.Effective(v)
-		rec.check(mgmtPhaseConverges, got == v, "the data plane does not enforce %q (enforces %q)", v, got)
+		rec.check(mgmtPhaseConverges, got == v, "after the write of %q the data plane does not enforce %q (enforces %q)", last, v, got)
 	}
 	rec.check(mgmtPhaseConverges, b.Engine.Fingerprint() == cpFP, "data plane state %q != control plane state %q", b.Engine.Fingerprint(), cpFP)
 }
@@ -602,6 +661,10 @@ func mgmtDPIPatternsEngine() mgmtEngine {
 			dpiScanner = shadow
 			return func() { dpiScanner = engine }
 		},
+		Hold: func() func() {
+			cur := dpiScanner
+			return func() { dpiScanner = cur }
+		},
 		Synced: true,
 	}
 }
@@ -683,6 +746,10 @@ func mgmtPACEndpointEngine() mgmtEngine {
 			shadow.Restore(engine.Snapshot())
 			pacStore = shadow
 			return func() { pacStore = engine }
+		},
+		Hold: func() func() {
+			store, cache := pacStore, pacArtifactCache
+			return func() { pacStore, pacArtifactCache = store, cache }
 		},
 	}
 }
