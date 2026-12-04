@@ -291,9 +291,20 @@ type PolicySchedule struct {
 // definitions. Published revisions are immutable except for each rule's shared
 // atomic hit-accounting cell.
 type PolicyStore struct {
-	mu     sync.RWMutex
-	saveMu sync.Mutex // serializes snapshot-through-policy-and-meta publication
-	rules  []*PolicyRule
+	// commitMu orders the running store's durable COMMITS against the
+	// control plane's capture (CLU-010): every door that changes the running
+	// rules and then persists them (and rolls the change back when the write
+	// fails) holds it exclusively across apply → persist → rollback, and
+	// SnapshotForPublish takes it shared. A publication therefore observes
+	// only completed durable mutations, never the deletion of the last rule
+	// or a phantom rule that a failed write is about to undo (nothing would
+	// republish after the rollback). Lock order: policyDraft.mu → commitMu →
+	// saveMu → mu. Never publish, capture or call SnapshotForPublish while
+	// holding it; the regions it covers take no other store's lock.
+	commitMu sync.RWMutex
+	mu       sync.RWMutex
+	saveMu   sync.Mutex // serializes snapshot-through-policy-and-meta publication
+	rules    []*PolicyRule
 	// verified is the rule slice for which evaluationSnapshot's publication
 	// check has already passed. It is a memo of a property publication
 	// establishes, never a second source of truth: `rules` alone decides what
@@ -402,7 +413,14 @@ func (ps *PolicyStore) EmptyAuthoritative() bool { return ps.emptyAuth.Load() }
 // rules it publishes. Two reads would let a failed first create interleave
 // (rules [] read before it, authority true read during it) and publish
 // policy_rules: [] for a change that was rolled back.
+//
+// It takes commitMu shared first, so it also waits for an in-flight durable
+// commit (apply → persist → rollback) to finish: what it returns is a state
+// that committed, or the one before the commit began. Lock order commitMu →
+// mu; never call it while holding commitMu.
 func (ps *PolicyStore) SnapshotForPublish() (PolicyStoreSnapshot, bool) {
+	ps.commitMu.RLock()
+	defer ps.commitMu.RUnlock()
 	ps.mu.RLock()
 	defer ps.mu.RUnlock()
 	return PolicyStoreSnapshot{
@@ -410,6 +428,35 @@ func (ps *PolicyStore) SnapshotForPublish() (PolicyStoreSnapshot, bool) {
 		Version:   ps.version,
 		UpdatedAt: ps.updatedAt,
 	}, ps.emptyAuth.Load()
+}
+
+// applyDurably runs apply, an in-memory change to the running rules that
+// reports how many rules it changed, and persists the result when it changed
+// any, all under commitMu (CLU-010), so a publication captures the state
+// before the change or the state after its write returned, never the window
+// in between. It does not roll back: the doors that use it (the object
+// rename cascades, the startup name reconcile, a configuration-version
+// rollback, a data-plane snapshot) keep the in-memory change when the write
+// fails, by design. The returned error is SaveErr's, ErrReplacedNotSynced
+// included; apply must not publish or take commitMu.
+func (ps *PolicyStore) applyDurably(apply func() int) (int, error) {
+	ps.commitMu.Lock()
+	defer ps.commitMu.Unlock()
+	n := apply()
+	if n == 0 {
+		return 0, nil
+	}
+	return n, ps.SaveErr()
+}
+
+// replaceAllDurably is ReplaceAll followed by SaveErr under commitMu: see
+// applyDurably.
+func (ps *PolicyStore) replaceAllDurably(rules []PolicyRule) error {
+	_, err := ps.applyDurably(func() int {
+		ps.ReplaceAll(rules)
+		return 1
+	})
+	return err
 }
 
 // listWithAuth is List plus the empty authority from the same read lock: the
@@ -569,6 +616,10 @@ func (ps *PolicyStore) Load(path string) error {
 	for _, r := range rules {
 		warnLoadedRule(r)
 	}
+	// The install and the ID-migration save below are one durable commit
+	// (CLU-010): a publication waits for both.
+	ps.commitMu.Lock()
+	defer ps.commitMu.Unlock()
 	ps.mu.Lock()
 	ps.path = path
 	previousCounters := make(map[string]*policyRuleCounters, len(ps.rules))

@@ -709,10 +709,12 @@ func apiCategoryGroupUpdateByID(w http.ResponseWriter, r *http.Request, id, name
 // and reconcileObjectRefNames converges at the next restart.
 func cascadeCategoryGroupRenameDurable(id, oldName, newName string) error {
 	var cascadeErr error
-	if n := policyStore.CascadeDestCategoryGroupRename(id, oldName, newName); n > 0 {
-		if perr := policyStore.SaveErr(); perr != nil && !errors.Is(perr, fileutil.ErrReplacedNotSynced) {
-			cascadeErr = fmt.Errorf("running policy: %w", perr)
-		}
+	// One durable commit of the running store (CLU-010): a publication waits
+	// for the write.
+	if _, perr := policyStore.applyDurably(func() int {
+		return policyStore.CascadeDestCategoryGroupRename(id, oldName, newName)
+	}); perr != nil && !errors.Is(perr, fileutil.ErrReplacedNotSynced) {
+		cascadeErr = fmt.Errorf("running policy: %w", perr)
 	}
 	if derr := policyDraft.cascadeDestCategoryGroupRename(id, oldName, newName); derr != nil {
 		if cascadeErr != nil {
@@ -830,10 +832,11 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 			// converges at the next restart via reconcileObjectRefNames.
 			var cascadeErr error
 			if renamed {
-				if n := policyStore.CascadeDecryptionProfileRename(id, before.Name, newName); n > 0 {
-					if perr := policyStore.SaveErr(); perr != nil && !errors.Is(perr, fileutil.ErrReplacedNotSynced) {
-						cascadeErr = fmt.Errorf("running policy: %w", perr)
-					}
+				// One durable commit of the running store (CLU-010).
+				if _, perr := policyStore.applyDurably(func() int {
+					return policyStore.CascadeDecryptionProfileRename(id, before.Name, newName)
+				}); perr != nil && !errors.Is(perr, fileutil.ErrReplacedNotSynced) {
+					cascadeErr = fmt.Errorf("running policy: %w", perr)
 				}
 				if derr := policyDraft.cascadeDecryptionProfileRename(id, before.Name, newName); derr != nil {
 					if cascadeErr != nil {

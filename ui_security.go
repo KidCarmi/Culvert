@@ -2085,10 +2085,12 @@ func registerSecurityRoutes(mux *http.ServeMux) {
 // caller surfaces a truthful 500 and the next restart converges).
 func cascadeFileProfileRenameDurable(id, beforeName, newName string) error {
 	var cascadeErr error
-	if n := policyStore.CascadeFileProfileRename(id, beforeName, newName); n > 0 {
-		if perr := policyStore.SaveErr(); perr != nil && !errors.Is(perr, fileutil.ErrReplacedNotSynced) {
-			cascadeErr = fmt.Errorf("running policy: %w", perr)
-		}
+	// One durable commit of the running store (CLU-010): a publication waits
+	// for the write.
+	if _, perr := policyStore.applyDurably(func() int {
+		return policyStore.CascadeFileProfileRename(id, beforeName, newName)
+	}); perr != nil && !errors.Is(perr, fileutil.ErrReplacedNotSynced) {
+		cascadeErr = fmt.Errorf("running policy: %w", perr)
 	}
 	if derr := policyDraft.cascadeFileProfileRename(id, beforeName, newName); derr != nil {
 		if cascadeErr != nil {

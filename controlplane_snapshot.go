@@ -1631,8 +1631,8 @@ func applySnapshotTrafficExceptBlocklist(snap ConfigSnapshot) {
 
 	// Policy rules.
 	if snap.PolicyRules != nil {
-		policyStore.ReplaceAll(snap.PolicyRules)
-		policyStore.Save()
+		// One durable commit (CLU-010); best-effort as before.
+		_ = policyStore.replaceAllDurably(snap.PolicyRules)
 	}
 
 	// SSL bypass patterns.

@@ -321,7 +321,14 @@ func (c *policyDraftCoordinator) fencedRunningMutate(ifVersion *int64, mutate fu
 //   - ErrReplacedNotSynced ⇒ the file already carries the new content; the
 //     mutation stands as SUCCESS with a logged degradation (commit durability
 //     doctrine — see commitActivate).
+//
+// The running store's commit lock is held across apply → persist → rollback
+// (CLU-010): a publication waits for the outcome instead of capturing a
+// mutation the failed write is about to undo. The caller holds
+// policyDraft.mu; order policyDraft.mu → commitMu → saveMu → mu.
 func runningMutateLocked(mutate func(target *PolicyStore) bool) fencedMutateResult {
+	policyStore.commitMu.Lock()
+	defer policyStore.commitMu.Unlock()
 	prevRunning, prevAuth := policyStore.listWithAuth()
 	if !mutate(policyStore) {
 		return fencedMutateResult{}
