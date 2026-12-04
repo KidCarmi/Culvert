@@ -876,7 +876,6 @@ type durDoorRow struct {
 	store  durStore
 	setup  func(t *testing.T) // extra isolation the door needs (optional)
 	call   func(t *testing.T, actor string) *httptest.ResponseRecorder
-	async  bool // the door persists through adminSettingsSave (detached)
 	broken durOutcome
 	// healthy is the negative control on a writable target.
 	healthy durOutcome
@@ -897,9 +896,6 @@ func durRunDoorRow(t *testing.T, row durDoorRow, path string) durOutcome {
 	var rec *httptest.ResponseRecorder
 	observed := durObserved(row.store.file, func() {
 		rec = row.call(t, actor)
-		if row.async {
-			adminSettingsSaveWG.Wait() // the detached save is part of this door's effect
-		}
 	})
 	return durOutcome{
 		Status:   rec.Code,
@@ -942,16 +938,14 @@ const (
 	durIPAdd   = "198.51.100.77"
 	durBaseURL = "https://dur-base.example"
 	durConnMax = 77
+	// durSessionHours differs from the 8h default so the row cannot pass on
+	// an untouched TTL.
+	durSessionHours = 37
 )
 
 func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the table is the documentation
 	ok := func(version bool, audit string) durOutcome {
 		return durOutcome{Status: http.StatusOK, Version: version, Audit: audit, Live: true, Disk: durMarker}
-	}
-	// voidDoor: 200, the change is live, a version (when the door takes one)
-	// is committed over a store file that never landed.
-	voidDoor := func(version bool, audit string) durOutcome {
-		return durOutcome{Status: http.StatusOK, Version: version, Audit: audit, Live: true, Disk: durAbsent, Observed: true, Ledger: true}
 	}
 	// unpersisted: the 2E-A target a flipped row now asserts — memory kept,
 	// 500, the `.unpersisted` audit, no version (durability_door.go).
@@ -1034,32 +1028,33 @@ func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the t
 			broken: unpersisted("nodegroup.create", true), healthy: ok(false, "nodegroup.create"), flip: flipPR3c,
 		},
 		{
-			// ui_policy.go apiDefaultAction → adminSettingsSave() (detached,
-			// error discarded) then saveConfigVersion.
-			name: "default action", async: true,
+			// ui_policy.go apiDefaultAction → saveAdminSettingsForDoor: flipped
+			// by PR4 from a detached save (error discarded) + version to 2E-A.
+			name: "default action",
 			store: durAdminSettingsStore(
 				func() bool { return defaultPolicyAction() == "allow" },
 				func(s AdminSettings) bool { return s.DefaultAction == "allow" }),
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
-				return durServe(apiDefaultAction, durReq(t, http.MethodPost, "/api/policy/default", actor, map[string]any{"action": "allow"}))
+				return durServe(apiDefaultAction, durReq(t, http.MethodPost, "/api/default-action", actor, map[string]any{"action": "allow"}))
 			},
-			broken: voidDoor(true, "policy.default_action"), healthy: ok(true, "policy.default_action"), flip: flipPR4,
+			broken: unpersisted("policy.default_action", true), healthy: ok(true, "policy.default_action"), flip: flipPR4,
 		},
 		{
 			// ui_security.go apiSecurity (IP filter + rate limit) →
-			// adminSettingsSave() then saveConfigVersion.
-			name: "security update (IP filter)", async: true,
+			// saveAdminSettingsForDoor: flipped by PR4 to 2E-A.
+			name: "security update (IP filter)",
 			store: durAdminSettingsStore(
 				func() bool { return slices.Contains(ipf.List(), durIPAdd) },
 				func(s AdminSettings) bool { return slices.Contains(s.IPFilterList, durIPAdd) }),
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(apiSecurity, durReq(t, http.MethodPost, "/api/security", actor, map[string]any{"ipAdd": durIPAdd}))
 			},
-			broken: voidDoor(true, "security.update"), healthy: ok(true, "security.update"), flip: flipPR4,
+			broken: unpersisted("security.update", true), healthy: ok(true, "security.update"), flip: flipPR4,
 		},
 		{
-			// ui_config.go apiConnLimit → adminSettingsSave(); no version.
-			name: "connection limit", async: true,
+			// ui_config.go apiConnLimit → saveAdminSettingsForDoor: flipped by
+			// PR4 to 2E-A; no version, even when healthy.
+			name: "connection limit",
 			setup: func(t *testing.T) {
 				orig := connLimiter
 				connLimiter = newConnLimiter()
@@ -1071,12 +1066,13 @@ func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the t
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(apiConnLimit, durReq(t, http.MethodPost, "/api/connlimit", actor, map[string]any{"maxPerIP": durConnMax}))
 			},
-			broken: voidDoor(false, "connlimit.update"), healthy: ok(false, "connlimit.update"), flip: flipPR4,
+			broken: unpersisted("connlimit.update", true), healthy: ok(false, "connlimit.update"), flip: flipPR4,
 		},
 		{
-			// ui_config.go apiNetworkSettings → adminSettingsSave(); no
-			// version on purpose (ui_config.go: not in the rollback surface).
-			name: "network settings (base URL)", async: true,
+			// ui_config.go apiNetworkSettings → saveAdminSettingsForDoor:
+			// flipped by PR4 to 2E-A; no version on purpose (ui_config.go: not
+			// in the rollback surface).
+			name: "network settings (base URL)",
 			setup: func(t *testing.T) {
 				origCIDRs, origSANs := ListTrustedProxyCIDRs(), uiExtraSANs
 				t.Cleanup(func() {
@@ -1090,21 +1086,38 @@ func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the t
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(apiNetworkSettings, durReq(t, http.MethodPost, "/api/settings/network", actor, map[string]any{"base_url": durBaseURL}))
 			},
-			broken: voidDoor(false, "settings.network"), healthy: ok(false, "settings.network"), flip: flipPR4,
+			broken: unpersisted("settings.network", true), healthy: ok(false, "settings.network"), flip: flipPR4,
 		},
 		{
-			// ui_config.go apiOTLPConfig disable branch → adminSettingsSave().
+			// ui_config.go apiOTLPConfig disable branch →
+			// saveAdminSettingsForDoor: flipped by PR4 to 2E-A.
 			// The enable branch dials an off-box collector through the SSRF
 			// guard, so the door is characterized through the disable branch:
 			// the durable claim is "OTLP export is off".
-			name: "OTLP export (disable)", async: true,
+			name: "OTLP export (disable)",
 			store: durAdminSettingsStore(
 				func() bool { return !globalOTLP.Enabled() },
 				func(s AdminSettings) bool { return s.OTLPEndpoint == "" }),
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(apiOTLPConfig, durReq(t, http.MethodPost, "/api/otlp", actor, map[string]any{"endpoint": ""}))
 			},
-			broken: voidDoor(false, "settings.otlp"), healthy: ok(false, "settings.otlp"), flip: flipPR4,
+			broken: unpersisted("settings.otlp", true), healthy: ok(false, "settings.otlp"), flip: flipPR4,
+		},
+		{
+			// ui_config.go apiSessionTimeout → saveAdminSettingsForDoor: added
+			// and flipped by PR4 (it took the same detached save); no version.
+			name: "session timeout",
+			setup: func(t *testing.T) {
+				orig := getSessionTTL()
+				t.Cleanup(func() { SetSessionTTL(orig) })
+			},
+			store: durAdminSettingsStore(
+				func() bool { return getSessionTTL() == durSessionHours*time.Hour },
+				func(s AdminSettings) bool { return s.SessionTimeoutHours == durSessionHours }),
+			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
+				return durServe(apiSessionTimeout, durReq(t, http.MethodPost, "/api/session-timeout", actor, map[string]any{"hours": durSessionHours}))
+			},
+			broken: unpersisted("settings.session_timeout", true), healthy: ok(false, "settings.session_timeout"), flip: flipPR4,
 		},
 		// ── Controls: doors that already report or refuse today. ──
 		{
@@ -1159,7 +1172,7 @@ func TestDurabilityCharacterization_OperatorDoors(t *testing.T) {
 			// the version file's successful write has already cleared the
 			// process-wide flag — PR1's masking finding. The ledger still
 			// names the store file that did not land.
-			if row.broken.Version && !row.async && got.Observed {
+			if row.broken.Version && got.Observed {
 				if storageDegraded() {
 					t.Errorf("storageDegraded() = true after the version write; PR1 pinned it masked — update this assertion")
 				}

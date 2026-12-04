@@ -4136,6 +4136,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as policy.default_action.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/blocklist/mode:
     get:
@@ -4359,6 +4363,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as security.update.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/ocsp:
     get:
@@ -4463,6 +4471,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as settings.session_timeout.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/connlimit:
     get:
@@ -4515,6 +4527,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as connlimit.update.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/logger:
     get:
@@ -4747,6 +4763,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as settings.network.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/rewrite:
     get:
@@ -11656,6 +11676,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as settings.otlp.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
   /api/ui-allow-ips:
     get:
       operationId: getUIAllowIPs
