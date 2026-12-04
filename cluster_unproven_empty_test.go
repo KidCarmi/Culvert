@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/KidCarmi/Culvert/internal/catgroup"
+	"github.com/KidCarmi/Culvert/internal/decryptprofile"
 	"github.com/KidCarmi/Culvert/internal/fileblock"
 	"github.com/KidCarmi/Culvert/internal/rewrite"
 	"github.com/KidCarmi/Culvert/internal/scanner"
@@ -245,4 +246,44 @@ func TestClusterUnprovenEmpty_CorruptBandwidthFileDoesNotWipeDataPlanePolicies(t
 	}
 	globalBandwidth.ReplaceAll(saved) // the separate data plane's own policies
 	cupWantDataPlaneKeeps(t, dp, poll, "bandwidth_policies", func() int { return len(globalBandwidth.List()) }, 1)
+}
+
+// TestClusterUnprovenEmpty_CorruptDecryptionProfilesFileDoesNotWipeDataPlane:
+// the control plane restarts with its decryption-profiles file corrupt.
+// Start-up logs the load error and carries on with an empty store (not a first
+// run, so nothing is seeded), which restored nothing. Data planes must keep
+// the profiles their rules resolve.
+func TestClusterUnprovenEmpty_CorruptDecryptionProfilesFileDoesNotWipeDataPlane(t *testing.T) {
+	cspControlPlane(t)
+	orig := globalDecryptionProfiles
+	t.Cleanup(func() { globalDecryptionProfiles = orig })
+	path := filepath.Join(t.TempDir(), "decryption_profiles.json")
+	established := decryptprofile.New()
+	ccpMust(t, established.Load(path)) // first run: binds the path, no file yet
+	globalDecryptionProfiles = established
+	ccpMust(t, globalDecryptionProfiles.MutateDurable(nil, func() error {
+		_, err := globalDecryptionProfiles.Add(DecryptionProfile{Name: "cup-dp"})
+		return err
+	}))
+	if err := publishCurrentConfigSnapshot(); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	dp, poll := cspDataPlane(t)
+	poll()
+	saved := globalDecryptionProfiles.List()
+	if len(saved) != 1 {
+		t.Fatalf("control: the established control plane holds %d decryption profiles, want 1", len(saved))
+	}
+
+	ccpMust(t, os.WriteFile(path, []byte("{not json"), 0o600))
+	restarted := decryptprofile.New()
+	if err := restarted.Load(path); err == nil {
+		t.Fatal("control: a corrupt decryption-profiles file loaded without error")
+	}
+	globalDecryptionProfiles = restarted
+	if err := publishCurrentConfigSnapshot(); err != nil {
+		t.Fatalf("activation publish: %v", err)
+	}
+	globalDecryptionProfiles.ReplaceAll(saved) // the separate data plane's own profiles
+	cupWantDataPlaneKeeps(t, dp, poll, "decryption_profiles", func() int { return len(globalDecryptionProfiles.List()) }, 1)
 }
