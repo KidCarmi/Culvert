@@ -33,6 +33,11 @@ package main
 //     process-wide, not per-path", storage_health.go), so the flag is already
 //     clear when the handler returns: the door rows pin the observer, not the
 //     flag;
+//   - the config durability ledger (durability PR2) is the per-FILE signal
+//     the process-wide flag cannot be: every row registers its stores through
+//     the production registry (registerConfigLedgerTargets) after binding them,
+//     and the Ledger column pins whether the ledger names the row's file
+//     afterwards — on the doors too, where storageDegraded() is masked;
 //   - audit is matched by action AND a per-row unique actor address, never by
 //     ring length;
 //   - every global a row touches is swapped for a fresh owner and restored.
@@ -94,11 +99,12 @@ type durOutcome struct {
 	Live     bool   // the change is in memory after the run
 	Disk     string // durAbsent | durMarker | durNoMarker, after a fresh reload
 	Observed bool   // the CHAOS-45 observer reported THIS store's file failing
+	Ledger   bool   // the config durability ledger names THIS store's file afterwards
 }
 
 func (o durOutcome) String() string {
-	return fmt.Sprintf("{status=%d refused=%v version=%v audit=%q live=%v disk=%s observed=%v}",
-		o.Status, o.Refused, o.Version, o.Audit, o.Live, o.Disk, o.Observed)
+	return fmt.Sprintf("{status=%d refused=%v version=%v audit=%q live=%v disk=%s observed=%v ledger=%v}",
+		o.Status, o.Refused, o.Version, o.Audit, o.Live, o.Disk, o.Observed, o.Ledger)
 }
 
 // durStore is one persisted store slice: how to give it a fresh owner that
@@ -152,6 +158,21 @@ func durObserved(file string, fn func()) bool {
 		}
 	}
 	return false
+}
+
+// durRegisterLedger registers the stores bound so far with the config
+// durability ledger through the PRODUCTION registry, exactly as startup does
+// once every store is bound, and restores the registration afterwards.
+func durRegisterLedger(t *testing.T) {
+	t.Helper()
+	withConfigLedgerTargetsForTest(t)
+	registerConfigLedgerTargets()
+}
+
+// durLedgerNames reports whether the ledger names file as failed or unsynced.
+func durLedgerNames(file string) bool {
+	st := storageLedgerSnapshot()
+	return slices.Contains(st.Failed, file) || slices.Contains(st.Unsynced, file)
 }
 
 // durActorSeq hands every door request a unique client address so its audit
@@ -605,7 +626,7 @@ type durApplyRow struct {
 
 // Outcome shorthands for the apply rows.
 var (
-	durVoidSave   = durOutcome{Live: true, Disk: durAbsent, Observed: true}
+	durVoidSave   = durOutcome{Live: true, Disk: durAbsent, Observed: true, Ledger: true}
 	durHealthyAll = durOutcome{Live: true, Disk: durMarker}
 )
 
@@ -710,8 +731,11 @@ func durApplyRows() []durApplyRow {
 			// DEFERRED — memory keeps the previous exclusions and the rest of
 			// the snapshot applies. Durable-or-nothing already: control.
 			name: "PAC exclusions", store: durStorePACExclusions(),
-			fill:    func(s *ConfigSnapshot) { s.PACExclusions = []string{durPACHost} },
-			broken:  durOutcome{Live: false, Disk: durAbsent, Observed: true},
+			fill: func(s *ConfigSnapshot) { s.PACExclusions = []string{durPACHost} },
+			// Ledger: the deferred write failed, so the file is named even
+			// though memory kept the previous exclusions — the ledger
+			// over-reports durable-or-nothing stores until their next save.
+			broken:  durOutcome{Live: false, Disk: durAbsent, Observed: true, Ledger: true},
 			healthy: durHealthyAll, flipB: flipNone, flipC: flipNone,
 		},
 		{
@@ -725,7 +749,9 @@ func durApplyRows() []durApplyRow {
 				s.IdPProfiles = []*IdPProfile{{ID: durIdPID, Name: "Durability IdP", Type: IdPTypeOIDC, Enabled: false,
 					OIDC: &OIDCProfileConfig{Issuer: "https://example.com", ClientID: "dur-client"}}}
 			},
-			broken:  durOutcome{Refused: true, Live: false, Disk: durAbsent, Observed: true},
+			// Ledger: named although the refused apply changed nothing in
+			// memory (persist-before-swap) — the same over-report.
+			broken:  durOutcome{Refused: true, Live: false, Disk: durAbsent, Observed: true, Ledger: true},
 			healthy: durHealthyAll, flipB: flipNone, flipC: flipNone,
 		},
 		{
@@ -779,6 +805,7 @@ func durRunApplyRow(t *testing.T, row durApplyRow, path string, ha bool) durOutc
 	t.Helper()
 	durIsolateCommon(t)
 	row.store.bind(t, path)
+	durRegisterLedger(t)
 	snap := ConfigSnapshot{Version: 7}
 	if row.fill != nil {
 		row.fill(&snap)
@@ -796,6 +823,7 @@ func durRunApplyRow(t *testing.T, row durApplyRow, path string, ha bool) durOutc
 		Live:     row.store.live(),
 		Disk:     durDisk(t, row.store, path),
 		Observed: observed,
+		Ledger:   durLedgerNames(row.store.file),
 	}
 }
 
@@ -862,6 +890,7 @@ func durRunDoorRow(t *testing.T, row durDoorRow, path string) durOutcome {
 		row.setup(t)
 	}
 	row.store.bind(t, path)
+	durRegisterLedger(t)
 	actor := durActor()
 	since := time.Now().UnixMilli()
 	versionsBefore := configVersions.Seq()
@@ -879,6 +908,7 @@ func durRunDoorRow(t *testing.T, row durDoorRow, path string) durOutcome {
 		Live:     row.store.live(),
 		Disk:     durDisk(t, row.store, path),
 		Observed: observed,
+		Ledger:   durLedgerNames(row.store.file),
 	}
 }
 
@@ -921,7 +951,7 @@ func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the t
 	// voidDoor: 200, the change is live, a version (when the door takes one)
 	// is committed over a store file that never landed.
 	voidDoor := func(version bool, audit string) durOutcome {
-		return durOutcome{Status: http.StatusOK, Version: version, Audit: audit, Live: true, Disk: durAbsent, Observed: true}
+		return durOutcome{Status: http.StatusOK, Version: version, Audit: audit, Live: true, Disk: durAbsent, Observed: true, Ledger: true}
 	}
 	return []durDoorRow{
 		{
@@ -951,7 +981,10 @@ func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the t
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(apiBlocklistMode, durReq(t, http.MethodPost, "/api/blocklist/mode", actor, map[string]any{"mode": "allow"}))
 			},
-			broken: voidDoor(true, "blocklist.mode"), healthy: ok(true, "blocklist.mode"), flip: flipPR3a,
+			// Ledger: false — the .mode sidecar is node-local (not in the
+			// snapshot), so it is not a registered ledger target.
+			broken:  durOutcome{Status: http.StatusOK, Version: true, Audit: "blocklist.mode", Live: true, Disk: durAbsent, Observed: true},
+			healthy: ok(true, "blocklist.mode"), flip: flipPR3a,
 		},
 		{
 			// ui_policy.go apiSSLBypass POST → sslBypass.Save(), void.
@@ -1074,7 +1107,10 @@ func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the t
 				return durServe(apiPolicyCreate, durReq(t, http.MethodPost, "/api/policy", actor,
 					map[string]any{"name": durRuleName, "action": "Allow"}))
 			},
-			broken:  durOutcome{Status: http.StatusInternalServerError, Live: false, Disk: durAbsent, Observed: true},
+			// Ledger: named although the mutation was rolled back
+			// (durable-or-nothing) — the ledger over-reports until the next
+			// successful save of the file.
+			broken:  durOutcome{Status: http.StatusInternalServerError, Live: false, Disk: durAbsent, Observed: true, Ledger: true},
 			healthy: ok(true, "policy.add"), flip: flipNone,
 		},
 		{
@@ -1085,7 +1121,7 @@ func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the t
 				return durServe(apiContentScan, durReq(t, http.MethodPost, "/api/content-scan", actor, map[string]any{"pattern": durDPIPattern}))
 			},
 			broken: durOutcome{Status: http.StatusInternalServerError, Audit: "dpi.add.unpersisted",
-				Live: true, Disk: durAbsent, Observed: true},
+				Live: true, Disk: durAbsent, Observed: true, Ledger: true},
 			healthy: ok(true, "dpi.add"), flip: flipNone,
 		},
 		{
@@ -1095,7 +1131,7 @@ func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the t
 				return durServe(apiDomainAllowlist, durReq(t, http.MethodPut, "/api/threatfeed/allowlist", actor, map[string]any{"domains": []string{durAllowDomain}}))
 			},
 			broken: durOutcome{Status: http.StatusInternalServerError, Audit: "threatfeed.allowlist.update_unpersisted",
-				Live: true, Disk: durAbsent, Observed: true},
+				Live: true, Disk: durAbsent, Observed: true, Ledger: true},
 			healthy: durOutcome{Status: http.StatusOK, Audit: "threatfeed.allowlist.update", Live: true, Disk: durMarker},
 			flip:    flipNone,
 		},
@@ -1109,6 +1145,18 @@ func TestDurabilityCharacterization_OperatorDoors(t *testing.T) {
 			got := durRunDoorRow(t, row, durBrokenPath(t, row.store.file))
 			if got != row.broken {
 				t.Errorf("TODAY's outcome changed (flipped by %s): got %s, want %s", row.flip, got, row.broken)
+			}
+			// PR2: on a door that commits a config version synchronously,
+			// the version file's successful write has already cleared the
+			// process-wide flag — PR1's masking finding. The ledger still
+			// names the store file that did not land.
+			if row.broken.Version && !row.async && got.Observed {
+				if storageDegraded() {
+					t.Errorf("storageDegraded() = true after the version write; PR1 pinned it masked — update this assertion")
+				}
+				if row.broken.Ledger && !durLedgerNames(row.store.file) {
+					t.Errorf("ledger does not name %s although storageDegraded() is masked", row.store.file)
+				}
 			}
 		})
 		t.Run(row.name+"/healthy", func(t *testing.T) {
@@ -1139,10 +1187,19 @@ func TestDurabilityCharacterization_CommitVisibleOverFailedSave(t *testing.T) {
 	store := durStoreBlocklist()
 	path := durBrokenPath(t, store.file)
 	store.bind(t, path)
+	durRegisterLedger(t)
 
 	rec := durServe(blocklistAdd, durReq(t, http.MethodPost, "/api/blocklist", durActor(), map[string]any{"host": durBLHost}))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("blocklist door status = %d, want today's 200 over the failed save; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// PR2: the input PR5 will read at commit time already knows. The door's
+	// failed save is in the ledger (the door commits a config version, so the
+	// process-wide flag is masked by then), and it stays there across the
+	// unrelated commit below.
+	if !durLedgerNames(store.file) || storageLedgerClean() {
+		t.Fatalf("ledger before the commit = %+v, want %s named", storageLedgerSnapshot(), store.file)
 	}
 
 	floor := filepath.Join(t.TempDir(), cpConfigVersionFile)
@@ -1172,6 +1229,11 @@ func TestDurabilityCharacterization_CommitVisibleOverFailedSave(t *testing.T) {
 	}
 	if got := durDisk(t, store, path); got != durAbsent {
 		t.Errorf("blocklist reload = %s, want %s: the committed host is not on disk", got, durAbsent)
+	}
+	// The commit's own successful floor write (a different, unregistered
+	// path) does not clear the store's entry.
+	if !durLedgerNames(store.file) {
+		t.Errorf("ledger after the commit = %+v: the floor write cleared %s", storageLedgerSnapshot(), store.file)
 	}
 }
 

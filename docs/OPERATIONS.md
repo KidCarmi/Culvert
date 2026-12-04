@@ -251,6 +251,24 @@ for example, `policy_loaded` is **informational** in `/ready`
   → `/ready` answers "should the load balancer send me traffic?".
   `/api/diagnostics` answers "is my deployment correctly configured and
   hardened?". An operator-visible warning is not a readiness failure.
+* **`config_store_durability`.** `warn` row, present only while at least
+  one configuration store file's latest save did not land. `storage_path`
+  reports the data volume as a whole and returns to `warn` (recovered) as
+  soon as any later write succeeds — usually the config version the same
+  change records — so it cannot tell you that, say, the blocklist file never
+  received the change you made. This row can: it names (base names only)
+  each store file whose last write failed, and keeps naming it until a later
+  save of that SAME file succeeds. Files whose content was written but whose
+  directory sync failed are listed separately: a normal restart loads them,
+  a crash right now might not. Tracked files are the stores the cluster
+  snapshot carries plus `admin_settings.json` and `cluster.json`, registered
+  at startup; audit, log, support and config-version files are not tracked
+  here (they stay on `storage_path`). What to do: fix the volume, then save
+  the affected settings again; the row clears file by file. A store that
+  refuses a change it cannot save (policy rules, PAC, IdP profiles) is also
+  listed after such a refusal, although nothing was applied — save it once
+  more to clear it. The row never changes `/ready` or the diagnostics
+  verdict.
 
 ---
 

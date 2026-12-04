@@ -74,6 +74,9 @@ var startupStepPhases = map[string]startupPhase{
 	"initSOCKS5": phaseStores, "initPersistentAdminState": phaseStores, "initPolicyLearning": phaseStores,
 	"initMCPRuntime": phaseStores, "initMCPToolTrust": phaseStores, "initMCPRollout": phaseStores,
 	"initMCPDistribution": phaseStores, "loadReleaseManagement": phaseStores, "resolveReleaseStartupConfig": phaseStores,
+	// Registers the bound stores' files with the config durability ledger;
+	// reads paths only, loads nothing, and must precede the activation.
+	"registerConfigLedgerTargets": phaseStores,
 
 	// The activation, then the one reconciliation that publishes (it must
 	// follow the role being active), then the node is marked ready.
@@ -190,6 +193,10 @@ func startupLifecycleMarkerError(calls []string) string {
 		{"initClusterIdentity", "enterStartupStoresPhase"},
 		{"enterStartupStoresPhase", "initConnAndRateLimit"},
 		{"loadReleaseManagement", "enterStartupActivationPhase"},
+		// The ledger registers the bound stores' files before the
+		// activation's replay writes them (storage_ledger_targets.go).
+		{"loadReleaseManagement", "registerConfigLedgerTargets"},
+		{"registerConfigLedgerTargets", "enterStartupActivationPhase"},
 		{"enterStartupActivationPhase", "activateClusterRoles"},
 		{"activateClusterRoles", "restoreHitCountsAfterActivation"},
 		{"restoreHitCountsAfterActivation", "markNodeReady"},

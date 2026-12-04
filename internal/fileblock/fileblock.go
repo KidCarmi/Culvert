@@ -111,6 +111,13 @@ func NewBlocker() *FileBlocker {
 	return fb
 }
 
+// Path returns the persistence file ("" = no persistence).
+func (fb *FileBlocker) Path() string {
+	fb.mu.RLock()
+	defer fb.mu.RUnlock()
+	return fb.path
+}
+
 // SetPath configures the persistence file and loads any previously saved
 // extensions from it. If the file doesn't exist, the current in-memory
 // state is kept (caller should load defaults before calling SetPath).

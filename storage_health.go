@@ -26,8 +26,10 @@ package main
 // failed instead of returning success over a partial-durability apply.
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -81,6 +83,14 @@ type storageWriteHealth struct {
 	// scopes are the currently-open collectors (see beginStorageWriteScope).
 	// Nil until a scope opens; a rollback is the only production user.
 	scopes map[*storageWriteScope]struct{}
+
+	// ledgerTargets / ledger are the config durability ledger (see
+	// "Config durability ledger" below). ledgerTargets maps a registered
+	// config-store target (filepath.Clean form) to its sanitized base name;
+	// ledger holds the registered targets whose LATEST write did not fully
+	// land. Both are bounded by the registered set (a few dozen files).
+	ledgerTargets map[string]string
+	ledger        map[string]storageLedgerEntry
 }
 
 var storageWrites storageWriteHealth
@@ -186,6 +196,7 @@ func noteStorageWriteFailure(path string, err error) {
 	for sc := range storageWrites.scopes {
 		sc.record(safeBase, safeErr)
 	}
+	noteLedgerFailureLocked(path, err, now)
 	// Two independent gates, both evaluated under the lock so concurrent
 	// failing writers cannot both pass.
 	doLog := storageWrites.logAt.IsZero() || now.Sub(storageWrites.logAt) >= storageWriteAlertInterval
@@ -213,17 +224,20 @@ func noteStorageWriteFailure(path string, err error) {
 
 // noteStorageWriteSuccess records an OBSERVED successful durable write. This is
 // the only thing that clears the degraded state — see storageWriteHealth.lastOK.
+// It also clears the config durability ledger entry of THIS path (and only
+// this path) — see noteLedgerSuccessLocked.
 //
 // The common case (no failure has ever been recorded) takes no lock: the
 // atomic guard keeps the cost of observing every successful durable write to a
 // single relaxed load.
-func noteStorageWriteSuccess(string) {
+func noteStorageWriteSuccess(path string) {
 	if !storageEverFailed.Load() {
 		return
 	}
 	now := time.Now()
 	storageWrites.mu.Lock()
 	storageWrites.lastOK = now
+	noteLedgerSuccessLocked(path)
 	storageWrites.mu.Unlock()
 }
 
@@ -304,6 +318,200 @@ func storageRecoveryObserved() bool {
 	return storageWrites.total > 0 && storageWrites.lastOK.After(storageWrites.last)
 }
 
+// ── Config durability ledger (durability PR2) ───────────────────────────────
+
+// The process-wide degraded flag above answers "is the disk failing NOW?", and
+// it deliberately clears on ANY later successful write (recovery is
+// filesystem-wide evidence). That makes it the wrong instrument for a
+// different question: "does every configuration store's file hold what this
+// node is enforcing?". A door whose store save fails and which then writes a
+// config version successfully clears the flag before its response returns
+// (durability_characterization_test.go), so the failed store is invisible by
+// the time anyone looks.
+//
+// The ledger answers the second question per FILE. It tracks only the
+// configuration-store targets registered at startup (registerConfigLedgerTargets,
+// storage_ledger_targets.go; re-derived when a hot reload rebinds a store,
+// refreshConfigLedgerTargets): a failed write to a registered target marks it,
+// and only a later successful write to the SAME target clears it. That rule is
+// sound because every registered store rewrites its WHOLE file from memory on
+// every save, so the latest successful write carries everything earlier
+// failed writes lost. Success on another path proves nothing about this one.
+//
+// Observability only: nothing consults the ledger to refuse, roll back or
+// delay a write. It feeds the config_store_durability diagnostics row today
+// and is the input a later commit-time durability record reads
+// (storageLedgerClean / storageLedgerDirty).
+//
+// Known window (documented, closed by a later PR): the ledger is updated when
+// a write completes, so a publish that captures memory between a mutation and
+// the completion of that mutation's failing save sees a clean ledger.
+
+// storageLedgerClass classifies a ledger entry.
+type storageLedgerClass int
+
+const (
+	// ledgerFailed: the write did not land — the file still holds older
+	// content (or nothing), so a restart would load something other than what
+	// memory enforces.
+	ledgerFailed storageLedgerClass = iota + 1
+	// ledgerLandedNotSynced: fileutil.ErrReplacedNotSynced — the rename landed
+	// the new content (every reader, a restart included, sees it), but the
+	// parent-directory fsync failed, so the rename's survival across an
+	// immediate crash is not guaranteed. Memory is never rolled back on this
+	// error (fileutil.go), so memory and the file agree.
+	ledgerLandedNotSynced
+)
+
+// storageLedgerEntry is one registered target whose latest write did not
+// fully land.
+type storageLedgerEntry struct {
+	base  string // sanitized base name, the only form any sink receives
+	class storageLedgerClass
+	at    time.Time
+}
+
+// storageLedgerState is a consistent read of the ledger.
+type storageLedgerState struct {
+	Failed     []string  // base names whose latest write did not land (sorted)
+	Unsynced   []string  // base names that landed but whose directory sync failed (sorted)
+	Since      time.Time // oldest entry's time; zero when the ledger is clean
+	Registered int       // number of registered targets
+}
+
+// registerConfigLedgerPath adds path to the set of tracked configuration-store
+// targets. Empty paths (a store with persistence disabled) are ignored.
+// Registering an already-registered path is a no-op. Never called from the
+// write observers, so it may run before or after any write.
+func registerConfigLedgerPath(path string) {
+	if path == "" {
+		return
+	}
+	key := filepath.Clean(path)
+	base := sanitizeLog(filepath.Base(key))
+	storageWrites.mu.Lock()
+	defer storageWrites.mu.Unlock()
+	if storageWrites.ledgerTargets == nil {
+		storageWrites.ledgerTargets = map[string]string{}
+	}
+	storageWrites.ledgerTargets[key] = base
+}
+
+// replaceConfigLedgerTargets makes paths the complete set of tracked targets
+// (empty entries ignored) and drops the ledger entry of every path that is no
+// longer tracked: a store rebound to another file by a hot reload restarts
+// from the NEW file, so the old file's state no longer describes what this
+// node would restart with. Returns the number of tracked targets.
+func replaceConfigLedgerTargets(paths []string) int {
+	next := make(map[string]string, len(paths))
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		key := filepath.Clean(p)
+		next[key] = sanitizeLog(filepath.Base(key))
+	}
+	storageWrites.mu.Lock()
+	defer storageWrites.mu.Unlock()
+	storageWrites.ledgerTargets = next
+	for key := range storageWrites.ledger {
+		if _, ok := next[key]; !ok {
+			delete(storageWrites.ledger, key)
+		}
+	}
+	return len(next)
+}
+
+// configLedgerRegistered reports whether the startup registration has run
+// (any target is tracked).
+func configLedgerRegistered() bool {
+	storageWrites.mu.Lock()
+	defer storageWrites.mu.Unlock()
+	return len(storageWrites.ledgerTargets) > 0
+}
+
+// noteLedgerFailureLocked records a failed write to path if path is a
+// registered target. Caller holds storageWrites.mu. The cause is not kept:
+// the storage_path row and the log already carry it.
+func noteLedgerFailureLocked(path string, err error, now time.Time) {
+	if len(storageWrites.ledgerTargets) == 0 {
+		return
+	}
+	key := filepath.Clean(path)
+	base, ok := storageWrites.ledgerTargets[key]
+	if !ok {
+		return
+	}
+	class := ledgerFailed
+	if errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		class = ledgerLandedNotSynced
+	}
+	if storageWrites.ledger == nil {
+		storageWrites.ledger = map[string]storageLedgerEntry{}
+	}
+	at := now
+	if prev, had := storageWrites.ledger[key]; had {
+		// Keep the time the target FIRST stopped matching memory: an operator
+		// re-saves everything changed since then.
+		at = prev.at
+	}
+	storageWrites.ledger[key] = storageLedgerEntry{base: base, class: class, at: at}
+}
+
+// noteLedgerSuccessLocked clears path's entry: a whole-file write of the
+// current memory landed and was synced (or the platform does not support a
+// directory sync, which fileutil reports as success). Caller holds
+// storageWrites.mu.
+func noteLedgerSuccessLocked(path string) {
+	if len(storageWrites.ledger) == 0 {
+		return
+	}
+	delete(storageWrites.ledger, filepath.Clean(path))
+}
+
+// storageLedgerSnapshot returns a consistent read of the ledger.
+func storageLedgerSnapshot() storageLedgerState {
+	storageWrites.mu.Lock()
+	defer storageWrites.mu.Unlock()
+	st := storageLedgerState{Registered: len(storageWrites.ledgerTargets)}
+	for _, e := range storageWrites.ledger {
+		switch e.class {
+		case ledgerLandedNotSynced:
+			st.Unsynced = append(st.Unsynced, e.base)
+		default:
+			st.Failed = append(st.Failed, e.base)
+		}
+		if st.Since.IsZero() || e.at.Before(st.Since) {
+			st.Since = e.at
+		}
+	}
+	slices.Sort(st.Failed)
+	st.Failed = slices.Compact(st.Failed)
+	slices.Sort(st.Unsynced)
+	st.Unsynced = slices.Compact(st.Unsynced)
+	return st
+}
+
+// storageLedgerDirty names (base names, sorted) the registered configuration
+// stores whose latest write did NOT land. Landed-but-unsynced targets are not
+// included; see storageLedgerUnsynced.
+func storageLedgerDirty() []string { return storageLedgerSnapshot().Failed }
+
+// storageLedgerUnsynced names the registered configuration stores whose latest
+// write landed but whose directory sync failed (fileutil.ErrReplacedNotSynced).
+func storageLedgerUnsynced() []string { return storageLedgerSnapshot().Unsynced }
+
+// storageLedgerClean reports whether every registered configuration store's
+// latest write fully landed: no failed AND no landed-but-unsynced target. It is
+// the strict reading a commit-time durability record wants ("would this
+// node's stores survive a crash right now?"); a caller that accepts
+// landed-but-unsynced content as durable checks storageLedgerDirty instead.
+func storageLedgerClean() bool {
+	storageWrites.mu.Lock()
+	defer storageWrites.mu.Unlock()
+	return len(storageWrites.ledger) == 0
+}
+
 // ── Scoped collection ────────────────────────────────────────────────────────
 
 // storageWriteScope collects the durable-write failures observed while it is
@@ -379,5 +587,9 @@ func resetStorageWriteHealthForTest() {
 	storageWrites.logAt = time.Time{}
 	storageWrites.alertAt = time.Time{}
 	storageWrites.scopes = nil
+	// Ledger ENTRIES are failure history and reset with it. The registered
+	// targets are startup wiring, not history: a test that changes them
+	// restores them itself (withConfigLedgerTargetsForTest).
+	storageWrites.ledger = nil
 	storageEverFailed.Store(false)
 }
