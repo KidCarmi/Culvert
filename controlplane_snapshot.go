@@ -2252,13 +2252,13 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	// PAC exclusions + profiles/pools. All three are WireWipeCapable: an
 	// admin-cleared (authoritative) empty state serializes as [] and reaches
 	// DPs as an explicit wipe; an empty state restored from no file is sent
-	// as absent (CLU-010, wireList).
+	// as absent (CLU-010, wireList). Profiles and pools share a file but each
+	// carries its own authority: a first pool proves nothing about profiles.
 	pacCfg := pacStore.Get()
 	snap.PACExclusions = wireList("pac_exclusions", pacCfg.Exclusions, pacStore.EmptyAuthoritative())
 	pacProfCfg := pacProfiles.Get()
-	pacProfAuth := pacProfiles.EmptyAuthoritative()
-	snap.PACProfiles = wireList("pac_profiles", pacProfCfg.Profiles, pacProfAuth)
-	snap.PACPools = wireList("pac_pools", pacProfCfg.Pools, pacProfAuth)
+	snap.PACProfiles = wireList("pac_profiles", pacProfCfg.Profiles, pacProfiles.ProfilesEmptyAuthoritative())
+	snap.PACPools = wireList("pac_pools", pacProfCfg.Pools, pacProfiles.PoolsEmptyAuthoritative())
 	snap.RateLimitExempt = rl.ListExemptions()
 
 	// Threat feed data.

@@ -40,9 +40,10 @@ type cupOwner struct {
 // cupEmptyFile is the parsed-empty file content of owners whose file is not a
 // bare JSON list ("[]" otherwise).
 var cupEmptyFile = map[string]string{
-	"pac_exclusions":         `{"exclusions":[]}`,
-	"pac_profiles+pac_pools": `{"profiles":[],"pools":[]}`,
-	"category_overrides":     `{"schema_version":1,"overrides":{}}`,
+	"pac_exclusions":     `{"exclusions":[]}`,
+	"pac_profiles":       `{"profiles":[],"pools":[]}`,
+	"pac_pools":          `{"profiles":[],"pools":[]}`,
+	"category_overrides": `{"schema_version":1,"overrides":{}}`,
 }
 
 func cupOwners() []cupOwner {
@@ -95,11 +96,17 @@ func cupOwners() []cupOwner {
 			_ = s.Load(p)
 			return len(s.Get().Exclusions), s.EmptyAuthoritative()
 		}},
-		{"pac_profiles+pac_pools", func(p string) (int, bool) {
+		// Profiles and pools share one file but each list carries its own
+		// authority (CLU-010 R1), so each is audited on its own.
+		{"pac_profiles", func(p string) (int, bool) {
 			s := &pac.ProfileStore{}
 			_ = s.Load(p)
-			c := s.Get()
-			return len(c.Profiles) + len(c.Pools), s.EmptyAuthoritative()
+			return len(s.Get().Profiles), s.ProfilesEmptyAuthoritative()
+		}},
+		{"pac_pools", func(p string) (int, bool) {
+			s := &pac.ProfileStore{}
+			_ = s.Load(p)
+			return len(s.Get().Pools), s.PoolsEmptyAuthoritative()
 		}},
 		{"category_overrides", func(p string) (int, bool) {
 			s := catoverride.New()
@@ -157,7 +164,7 @@ func TestClusterUnprovenEmpty_LoadOutcomes(t *testing.T) {
 		if rw.EmptyAuthoritative() {
 			t.Error("a rewriter nothing was installed into reports an authoritative empty rule set")
 		}
-		rw.SetRules(nil) // admin_settings with the saved sentinel and no rules
+		rw.RestoreRules([]rewrite.Rule{}) // admin_settings with the saved sentinel and an explicit empty list
 		if !rw.EmptyAuthoritative() {
 			t.Error("an installed empty rule set is not authoritative")
 		}

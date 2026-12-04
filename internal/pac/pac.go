@@ -66,10 +66,17 @@ type Store struct {
 	// modTime is when the config last changed (load or mutation) — the
 	// Last-Modified source for /proxy.pac. Operational metadata only.
 	modTime time.Time
-	// emptyAuth: the current config, an EMPTY exclusion list included, came
-	// from an existing file that parsed or a committed Set in this process
-	// (EmptyAuthoritative). Guarded by mu.
+	// emptyAuth: the current exclusion list, an EMPTY one included, came
+	// from an existing file that recorded it or a committed Set that changed
+	// it (EmptyAuthoritative). A host/port-only Set leaves it as it was
+	// (CLU-010 R1). Guarded by mu.
 	emptyAuth bool
+}
+
+// exclusionsProbe reads whether a config file records its exclusion list: an
+// explicit list ([] included) does; an absent or null key does not.
+type exclusionsProbe struct {
+	Exclusions *[]string `json:"exclusions"`
 }
 
 // Load reads config from the JSON file; a missing file is a no-op.
@@ -82,13 +89,24 @@ func (s *Store) Load(path string) error {
 	if err != nil {
 		return fmt.Errorf("pac config: read %s: %w", path, err)
 	}
+	var probe exclusionsProbe
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := json.Unmarshal(data, &s.cfg); err != nil {
 		return err
 	}
 	s.modTime = nextModTime(s.modTime)
-	s.emptyAuth = true
+	// An explicit exclusion list proves it, an empty one included. An absent
+	// or null list restored nothing (CLU-010): this build writes an unproven
+	// empty list as null and a proven one as [] (Set), but earlier builds
+	// wrote null for every empty list — the admin API's clear included — so a
+	// null cannot tell a deliberate clear from a list that was never set.
+	// Failing toward "unproven" keeps data planes' exclusions until the next
+	// deliberate change.
+	s.emptyAuth = probe.Exclusions != nil
 	return nil
 }
 
@@ -151,8 +169,12 @@ func (s *Store) Set(c Config) error {
 	// snapshot apply, config import), so the ordering is the only thing
 	// keeping their failure modes consistent. See CHAOS-77.
 	stamp := nextModTime(s.modTime)
+	// Only a change to the exclusion list asserts its empty authority
+	// (CLU-010 R1): a host/port-only save, a merge import or a rollback that
+	// leaves an empty list empty keeps the authority it had.
+	auth := s.emptyAuth || len(s.cfg.Exclusions) > 0 || len(c.Exclusions) > 0
 	if s.path != "" {
-		data, err := json.MarshalIndent(c, "", "  ")
+		data, err := json.MarshalIndent(onDiskConfig(c, auth), "", "  ")
 		if err != nil {
 			return err
 		}
@@ -179,8 +201,22 @@ func (s *Store) Set(c Config) error {
 	}
 	s.cfg = c
 	s.modTime = stamp
-	s.emptyAuth = true
+	s.emptyAuth = auth
 	return nil
+}
+
+// onDiskConfig is c as the file records it (CLU-010 R2): a proven empty
+// exclusion list is written explicitly as [], an unproven one as null, so the
+// next restart's Load restores exactly the authority the list has now.
+// Older binaries read either as an empty list.
+func onDiskConfig(c Config, auth bool) Config {
+	if len(c.Exclusions) == 0 {
+		c.Exclusions = nil
+		if auth {
+			c.Exclusions = []string{}
+		}
+	}
+	return c
 }
 
 // nextModTime returns the modTime stamp for a committing write: the wall
@@ -269,9 +305,11 @@ func (s *Store) Restore(st State) {
 }
 
 // EmptyAuthoritative reports whether an EMPTY exclusion list is proven
-// (CLU-010): true once an existing file parsed or a Set committed in this
-// process. A missing file (first run) restored nothing; a control plane
-// publishes the empty list as absent then, so data planes keep their copy.
+// (CLU-010): true once an existing file recorded the list or a Set changed it
+// in this process. A missing file (first run), a file with a null list and a
+// Set that leaves an empty list empty (host/port only) prove nothing; a
+// control plane publishes the empty list as absent then, so data planes keep
+// their copy.
 func (s *Store) EmptyAuthoritative() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
