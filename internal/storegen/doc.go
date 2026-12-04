@@ -25,7 +25,9 @@
 //   - Retain(paths) forgets every other path, for a store rebound to a new
 //     file.
 //   - Ahead() names the paths whose memory is ahead of the last landed
-//     write. It never regresses a recorded save: Saved keeps the maximum.
+//     write. Saved keeps the maximum generation recorded.
+//   - The store serializes its saves of one path from Capture through the
+//     rename, so writes land in generation order.
 //
 // The Tracker is an instance owned and injected by the application; the
 // package holds no state, starts no goroutine and imports nothing outside
@@ -36,7 +38,6 @@
 //
 // Two saves of one store that are not serialized can rename an older
 // snapshot over a newer one. Saved keeps the newer generation, so the file
-// is then behind memory without being reported. Stores must serialize their
-// saves for the generation to describe the file; that is the store's own
-// contract, not this package's.
+// would then be behind memory without being reported. The tracker cannot
+// enforce the ordering; serializing saves is the store's own contract.
 package storegen

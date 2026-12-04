@@ -24,6 +24,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/hostutil"
@@ -88,6 +89,15 @@ type Store struct {
 	// (internal/storegen). Injected by the application; nil tracks nothing.
 	// Read and written under mu.
 	gens *storegen.Tracker
+
+	// saveMu serializes SaveErr (main file and .sources) and manualSaveMu
+	// saveManualErr, each from the generation capture through the rename.
+	// Without them two saves of one file (a feed merge and an admin edit)
+	// could rename the older snapshot last: the file would then lack the
+	// newer change while the tracker recorded it landed. Lock order:
+	// saveMu / manualSaveMu, then mu.
+	saveMu       sync.Mutex
+	manualSaveMu sync.Mutex
 }
 
 // SetGenerations injects the write-generation tracker.
@@ -308,6 +318,8 @@ func (b *Store) SaveErr() error {
 	if b.path == "" {
 		return nil
 	}
+	b.saveMu.Lock()
+	defer b.saveMu.Unlock()
 	b.mu.RLock()
 	var buf strings.Builder
 	for h := range b.exact {
@@ -347,13 +359,16 @@ func (b *Store) SaveErr() error {
 	var errs []error
 	if err := fileutil.AtomicWrite(path, []byte(buf.String()), 0o600); err != nil {
 		errs = append(errs, fmt.Errorf("blocklist file: %w", err))
-	} else {
-		gens.Saved(path, gen)
 	}
 	if data, err := json.Marshal(sources); err == nil {
 		if err := fileutil.AtomicWrite(path+".sources", data, 0o600); err != nil {
 			errs = append(errs, fmt.Errorf("blocklist sources sidecar: %w", err))
 		}
+	}
+	// The main file's generation also covers feed attribution, which only
+	// .sources holds: the change is saved when BOTH writes landed.
+	if len(errs) == 0 {
+		gens.Saved(path, gen)
 	}
 	return errors.Join(errs...)
 }
@@ -763,6 +778,8 @@ func (b *Store) saveManualErr() error {
 	if b.path == "" {
 		return nil
 	}
+	b.manualSaveMu.Lock()
+	defer b.manualSaveMu.Unlock()
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	var sb strings.Builder

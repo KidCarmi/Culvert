@@ -125,6 +125,12 @@ type Feed struct {
 	// DB file's last landed write (internal/storegen). Injected by the
 	// application; nil tracks nothing. Read and written under mu.
 	gens *storegen.Tracker
+
+	// saveMu serializes saveToDisk from the generation capture through the
+	// rename, so a slower save of an older snapshot (the sync loop) can never
+	// land after a newer one (an admin allowlist edit) that the tracker
+	// already recorded. Lock order: saveMu, then mu.
+	saveMu sync.Mutex
 }
 
 // SetGenerations injects the write-generation tracker.
@@ -1356,6 +1362,8 @@ func (tf *Feed) loadFromDisk(path string) error {
 }
 
 func (tf *Feed) saveToDisk() error {
+	tf.saveMu.Lock()
+	defer tf.saveMu.Unlock()
 	tf.mu.RLock()
 	allowlist := make([]string, 0, len(tf.domainAllowlist))
 	for d := range tf.domainAllowlist {

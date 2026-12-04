@@ -54,9 +54,10 @@ func (t *Tracker) Capture(path string) uint64 {
 	return t.entryLocked(key(path)).mutated
 }
 
-// Saved records that a write holding generation gen landed. It never lowers
-// the recorded generation: a slower write of an older snapshot that lands
-// later does not make an already-recorded newer save look undone.
+// Saved records that a write holding generation gen landed. It keeps the
+// highest generation recorded. That describes the file only when the store
+// serializes its saves (see the package documentation): an older snapshot
+// renamed over a newer one would undo the newer save on disk.
 func (t *Tracker) Saved(path string, gen uint64) {
 	if t == nil || path == "" {
 		return

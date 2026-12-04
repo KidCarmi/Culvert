@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/KidCarmi/Culvert/internal/storegen"
 )
@@ -131,5 +132,53 @@ func TestGenerations_UntrackedStoreIsUnchanged(t *testing.T) {
 	b.Add("z.example") // no path: persistence disabled
 	if tr.AnyAhead() {
 		t.Fatalf("a store with no path was tracked: %v", tr.Ahead())
+	}
+}
+
+// saveWaitsFor reports whether save is held off while mu is locked and runs
+// once it is released: two saves of one file must not overlap, or the older
+// snapshot could be renamed last while the tracker recorded the newer one.
+func saveWaitsFor(t *testing.T, mu interface {
+	Lock()
+	Unlock()
+}, save func() error) {
+	t.Helper()
+	mu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- save() }()
+	select {
+	case <-done:
+		mu.Unlock()
+		t.Fatal("a save ran while another save of the same file held its save lock")
+	case <-time.After(100 * time.Millisecond):
+	}
+	mu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatalf("save after the lock was released: %v", err)
+	}
+}
+
+func TestGenerations_SavesOfOneFileAreSerialized(t *testing.T) {
+	b, _, _ := trackedStore(t)
+	saveWaitsFor(t, &b.saveMu, b.SaveErr)
+	saveWaitsFor(t, &b.manualSaveMu, b.saveManualErr)
+}
+
+// The main file's generation also covers feed attribution, which only the
+// .sources sidecar holds: a save whose .sources write fails leaves it ahead.
+func TestGenerations_FailedSourcesWriteStaysAhead(t *testing.T) {
+	b, tr, path := trackedStore(t)
+	if err := os.Remove(path + ".sources"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path+".sources", 0o700); err != nil { // a directory: the rename onto it fails
+		t.Fatal(err)
+	}
+	b.RestoreFeedSources(map[string]string{"*.wild.example": "https://f.example/list"}) // attribution only
+	if err := b.SaveErr(); err == nil {
+		t.Fatal("setup: the .sources write landed")
+	}
+	if !slices.Contains(tr.Ahead(), filepath.Clean(path)) {
+		t.Fatalf("Ahead = %v: an attribution change whose .sources write failed was recorded saved", tr.Ahead())
 	}
 }

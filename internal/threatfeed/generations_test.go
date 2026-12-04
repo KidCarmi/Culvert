@@ -78,3 +78,23 @@ func TestGenerations_FailedDBWriteStaysAhead(t *testing.T) {
 		t.Fatalf("the landed write did not clear it: err %v, ahead %v", err, tr.Ahead())
 	}
 }
+
+// Two saves of the DB must not overlap (the sync loop and an admin
+// allowlist edit), or the older snapshot could be renamed last while the
+// tracker recorded the newer one.
+func TestGenerations_SavesAreSerialized(t *testing.T) {
+	tf, _, _ := trackedFeed(t)
+	tf.saveMu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- tf.saveToDisk() }()
+	select {
+	case <-done:
+		tf.saveMu.Unlock()
+		t.Fatal("a save ran while another save held the save lock")
+	case <-time.After(100 * time.Millisecond):
+	}
+	tf.saveMu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatalf("save after the lock was released: %v", err)
+	}
+}

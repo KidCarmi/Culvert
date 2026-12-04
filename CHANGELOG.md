@@ -25,6 +25,10 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     is closed for it; the remaining stores (policy, category groups,
     decryption profiles, URL categories, category overrides, SSL bypass, DPI,
     session secret, `cluster.json`) are named pending and follow.
+  - Saves of one blocklist file, and of the threat feed database, now run
+    one at a time. Before, a feed merge and an admin edit could save at
+    once and the older snapshot could be renamed last, silently dropping
+    the newer change from disk.
 
 - **An HA standby persists the leader bundle it applied and replays it at
   boot (durability workstream PR7).**
