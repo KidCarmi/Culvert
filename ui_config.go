@@ -1048,8 +1048,8 @@ func buildImportSettingsPreview(b *configBackup) []importPreviewSetting {
 	setting := func(name, value string) {
 		settings = append(settings, importPreviewSetting{Setting: name, Value: value})
 	}
-	if b.DefaultAction == "allow" || b.DefaultAction == "deny" {
-		setting("Default Policy Action", b.DefaultAction)
+	if action, ok := parseDefaultAction(b.DefaultAction); ok {
+		setting("Default Policy Action", action)
 	}
 	if b.BlocklistMode == "allow" || b.BlocklistMode == "block" {
 		setting("Blocklist Mode", b.BlocklistMode)
@@ -1120,7 +1120,10 @@ func writeImportPreview(w http.ResponseWriter, r *http.Request, b *configBackup,
 	}
 	// The per-rule warnings the commit would return (same function): rules a
 	// merge would skip, and rules this node could not verify.
-	setImportWarnings(resp, pol.warnings)
+	// Plus the default-action warning the commit would return (POL-007):
+	// a non-canonical value is reported, not applied. A fresh slice, so
+	// pol.warnings is never appended to in place.
+	setImportWarnings(resp, append(append([]string(nil), pol.warnings...), importDefaultActionWarnings(b.DefaultAction)...))
 	if planned != nil && planned.Plan != nil {
 		// 2F-D (C9): the complete upstream plan + the deterministic digest a
 		// commit may echo (?importDigest=) to be refused if the document moved.
@@ -1356,9 +1359,9 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	// from here on, and a swallowed failure answered "ok" while the policy file
 	// still held the previous rules — a restart then reverted the import.
 	policyPersistErr := persistImportedPolicy()
-	if b.DefaultAction == "allow" || b.DefaultAction == "deny" {
-		setDefaultPolicyAction(b.DefaultAction)
-	}
+	// Exact "allow"/"deny" applies; anything else keeps the current action
+	// (unchanged) and is reported instead of ignored silently (POL-007).
+	warnings = append(warnings, applyImportDefaultAction(b.DefaultAction)...)
 
 	// Rewrite rules (2D-C stable-identity trust semantics, §22/§37):
 	//   - replace: the incoming set installs wholesale; valid unique stable IDs
