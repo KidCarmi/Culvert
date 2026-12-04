@@ -208,14 +208,46 @@ func recreateOnPrior(r *e2eRig, _ string) (string, error) {
 // leftoverCreated is a delayed Compose effect of a cut recreate: a container
 // of the project that was created and never started (`compose ps -a` lists
 // it, `compose ps` does not). The no-effect credit must be refused.
+//
+// It carries the running proxy's own Compose labels: `compose ps -a` lists
+// only containers with Compose's config-hash label, which every container
+// Compose creates has (measured on Compose v5.7.1: without it, the container
+// is invisible to Compose and to the agent alike, which would model nothing).
+// The verdict checks that it really is listed, so the row cannot silently go
+// back to testing an invisible container.
 func leftoverCreated(r *e2eRig, _ string) (string, error) {
-	_, err := r.e.docker("create", "--name", r.e.project+"-proxy-leftover",
-		"--label", "com.docker.compose.project="+r.e.project,
-		"--label", "com.docker.compose.service=proxy",
-		"--label", "com.docker.compose.oneoff=False",
-		"--label", "com.docker.compose.container-number=2",
-		r.e.ref("prior"))
-	return "a delayed effect left a created, never-started project container", err
+	s := r.e.snap()
+	if s.ContainerID == "" || s.Err != "" {
+		return "", fmt.Errorf("no single proxy container to copy labels from: %s%s", r.e.describe(s), errSuffix(s.Err))
+	}
+	out, err := r.e.docker("inspect", "--format", "{{json .Config.Labels}}", s.ContainerID)
+	if err != nil {
+		return "", err
+	}
+	var labels map[string]string
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &labels); err != nil {
+		return "", fmt.Errorf("proxy labels: %w", err)
+	}
+	if labels["com.docker.compose.config-hash"] == "" {
+		return "", errors.New("the proxy container has no com.docker.compose.config-hash label")
+	}
+	labels["com.docker.compose.container-number"] = "2"
+	labels[e2eInjectedLabel] = "leftover"
+	args := []string{"create", "--name", r.e.project + "-proxy-leftover"}
+	for k, v := range labels {
+		args = append(args, "--label", k+"="+v)
+	}
+	if _, err := r.e.docker(append(args, r.e.ref("prior"))...); err != nil {
+		return "", err
+	}
+	ps, err := r.e.docker(r.e.composeArgs("ps", "-a", "--format", "{{.Name}}")...)
+	if err != nil {
+		return "", fmt.Errorf("compose ps -a: %w", err)
+	}
+	if !strings.Contains(ps, r.e.project+"-proxy-leftover") {
+		return "", fmt.Errorf("compose ps -a does not list the injected leftover: %q", ps)
+	}
+	return "a delayed effect left a created, never-started project container (compose ps -a lists it)", nil
 }
 
 // ── provenance (requirement 3) ───────────────────────────────────────────────

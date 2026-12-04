@@ -305,6 +305,31 @@ type dockerSnap struct {
 	Err         string
 }
 
+// e2eInjectedLabel marks a container the harness itself created to model a
+// delayed Docker effect (leftoverCreated). The agent sees it like any other
+// project container; the harness's snapshot of "the proxy" skips it.
+const e2eInjectedLabel = "io.culvert.e2e.injected"
+
+// withoutInjected drops harness-injected containers from ids. An unreadable
+// listing keeps ids unchanged (the snapshot then reports the ambiguity).
+func (e *e2eEnv) withoutInjected(ids []string) []string {
+	out, err := e.docker("ps", "-aq", "--no-trunc", "--filter", "label="+e2eInjectedLabel)
+	if err != nil {
+		return ids
+	}
+	inj := make(map[string]bool)
+	for _, id := range strings.Fields(out) {
+		inj[id] = true
+	}
+	kept := ids[:0:0]
+	for _, id := range ids {
+		if !inj[id] {
+			kept = append(kept, id)
+		}
+	}
+	return kept
+}
+
 func (e *e2eEnv) snap() dockerSnap {
 	var s dockerSnap
 	out, err := e.docker("ps", "-aq", "--no-trunc", "--filter", "label=com.docker.compose.project="+e.project,
@@ -313,7 +338,11 @@ func (e *e2eEnv) snap() dockerSnap {
 		s.Err = err.Error()
 		return s
 	}
-	if ids := strings.Fields(out); len(ids) > 0 {
+	ids := strings.Fields(out)
+	if len(ids) > 1 {
+		ids = e.withoutInjected(ids)
+	}
+	if len(ids) > 0 {
 		if len(ids) > 1 {
 			s.Err = fmt.Sprintf("%d proxy containers", len(ids))
 		}
