@@ -154,16 +154,17 @@ func (p *Provider) WithReconcile(t *server.ReconcileTracker) *Provider {
 	return p
 }
 
-// addReconcile fills the reconcile fields from the tracker.
-func (p *Provider) addReconcile(st *server.Status) {
-	if p.reconcile == nil {
+// addReconcile fills the reconcile fields from rt, the snapshot's frozen
+// tracker (frozenReconcile).
+func (p *Provider) addReconcile(st *server.Status, rt *server.ReconcileTracker) {
+	if rt == nil {
 		return
 	}
-	snap := p.reconcile.Snapshot()
+	snap := rt.Snapshot()
 	st.Reconcile = &snap
-	rr := p.reconcile.RecoveryRequired()
+	rr := rt.RecoveryRequired()
 	for i := range st.InterruptedOperations {
-		if r, ok := p.reconcile.RecordFor(st.InterruptedOperations[i].OpID); ok {
+		if r, ok := rt.RecordFor(st.InterruptedOperations[i].OpID); ok {
 			st.InterruptedOperations[i].SetReconcile(r)
 		} else if st.InterruptedOperations[i].TerminalOutcome != "" {
 			// A failed operation of this process kept its record because it
@@ -193,13 +194,34 @@ func New(cfg *config.Config, mgr *ops.Manager, r *runner.Runner) (*Provider, err
 // Snapshot implements server.StatusProvider.
 func (p *Provider) Snapshot(ctx context.Context) (server.Status, error) {
 	st := p.composeSnapshot(ctx)
+	rt := p.frozenReconcile()
 	p.addInterrupted(&st)
 	p.addPinnedTag(ctx, &st)
-	p.addReconcile(&st)
+	p.addReconcile(&st, rt)
 	p.addRuntimeHealth(&st)
 	p.addRuntimeRecovery(&st)
-	p.addRecovery(&st)
+	p.addRecovery(&st, rt)
 	return st, nil
+}
+
+// traceSnapshot is a test seam: it names each view a snapshot takes, in
+// order ("tracker", then "journal").
+var traceSnapshot = func(string) {}
+
+// frozenReconcile is the one view of the startup reconcile a snapshot uses
+// (nil when it is off), taken BEFORE the journal is listed. The other order
+// can pair a record the journal still listed with the result of a pass that
+// retired it in between, which reads as recovery_required: a false alarm on
+// every channel, the main application's included. In this order a listed
+// record belongs to a pass the view has not finished (pending) or one that
+// finished keeping it.
+func (p *Provider) frozenReconcile() *server.ReconcileTracker {
+	if p.reconcile == nil {
+		return nil
+	}
+	rt := p.reconcile.Frozen()
+	traceSnapshot("tracker")
+	return rt
 }
 
 // addInterrupted fills the interrupted-operation report. The list comes from
@@ -211,6 +233,7 @@ func (p *Provider) addInterrupted(st *server.Status) {
 		return
 	}
 	recs, err := p.journal.List()
+	traceSnapshot("journal")
 	if err != nil {
 		// The text of a journal error can quote file content; say only that
 		// the list is unknown.

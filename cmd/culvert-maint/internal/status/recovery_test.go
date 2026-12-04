@@ -340,3 +340,27 @@ func TestWriteWarn_JournalPriority(t *testing.T) {
 		t.Errorf("outside the journal: wrote %q, fallback %v; want the ordinary logger", b.String(), called)
 	}
 }
+
+// Every snapshot takes its one reconcile view before it lists the journal
+// (frozenReconcile): the other order can report a record a later pass already
+// retired as recovery_required.
+func TestSnapshots_FreezeTheTrackerBeforeTheJournal(t *testing.T) {
+	p, jnl := providerWithJournal(t)
+	seedInterrupted(t, jnl)
+	p.WithReconcile(server.NewReconcileTracker())
+	var order []string
+	traceSnapshot = func(view string) { order = append(order, view) }
+	t.Cleanup(func() { traceSnapshot = func(string) {} })
+
+	_ = p.RecoverySnapshot()
+	if got := strings.Join(order, ","); got != "tracker,journal" {
+		t.Fatalf("RecoverySnapshot views = %s, want tracker,journal", got)
+	}
+	order = nil
+	if _, err := p.Snapshot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(order, ","); got != "tracker,journal" {
+		t.Fatalf("Snapshot views = %s, want tracker,journal", got)
+	}
+}
