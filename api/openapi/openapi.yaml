@@ -1384,11 +1384,13 @@ components:
           type: array
           items: { type: string }
           description: >-
-            Items the import did not apply, one human-readable line each
-            (skipped invalid policy rules, rejected entries, a defaultAction
-            that is not exactly "allow" or "deny", which is ignored so the
-            current default action is kept). Present on a commit when anything
-            was skipped; on a dryRun preview it carries the defaultAction note.
+            Items the import did not apply as written, one human-readable line
+            each: skipped invalid policy rules (merge mode), Redirect rules
+            whose host this node could not verify, rejected entries, and a
+            defaultAction that is not exactly "allow" or "deny" (ignored, so
+            the current default action is kept). Present when there is
+            anything to report. A dryRun preview returns the policy-rule and
+            defaultAction warnings the commit would return.
         pac_profiles_not_applied:
           type: string
           description: >-

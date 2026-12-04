@@ -460,3 +460,111 @@ func TestDiagnostics_IncludesDefaultActionStoredValueRow(t *testing.T) {
 	}
 	t.Fatal("operator contract has no default_action_stored_value row")
 }
+
+// TestAdminSettingsDefaultAction_DPLastGoodReplayRetiresRawValue pins the boot
+// ordering on a data plane: admin_settings.json holds a non-canonical "Allow"
+// (enforced as deny, raw value kept), then the last-known-good CP snapshot is
+// replayed with a canonical "allow". The replay is an explicit set: it must
+// advance the action word, retire the admin-settings record, and the next
+// admin-settings save must write the canonical "allow", not resurrect "Allow".
+// Before this test the ordering was reasoned from code only.
+func TestAdminSettingsDefaultAction_DPLastGoodReplayRetiresRawValue(t *testing.T) {
+	keepDefaultPolicyAction(t)
+	snapshotConfigVersionsDir(t)
+	bindFreshAdmissionOwners(t)
+	withDPLastGoodConfigTestGlobals(t)
+	path := filepath.Join(t.TempDir(), "admin_settings.json")
+	if err := os.WriteFile(path, []byte(`{"default_action":"Allow"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	swapAdminSettingsPath(t, path)
+	readStored := func() string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s AdminSettings
+		if err := json.Unmarshal(data, &s); err != nil {
+			t.Fatal(err)
+		}
+		return s.DefaultAction
+	}
+
+	// 1. Boot reads admin_settings.json: deny is enforced, the raw value is kept.
+	captureLogger(t, func() { applyAdminDefaultAction("Allow") })
+	if err := SaveAdminSettings(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if got := readStored(); got != "Allow" || defaultPolicyAction() != "deny" {
+		t.Fatalf("before replay: stored %q, enforced %q; want \"Allow\", deny", got, defaultPolicyAction())
+	}
+
+	// 2. The DP replays its last-known-good snapshot (as dp_enrollment.go does at
+	// boot). Echo the live external-auth settings so only the action changes.
+	persistDPLastGoodConfigSnapshot(ConfigSnapshot{
+		Version:               7,
+		DefaultAction:         "allow",
+		ProxyBaseURL:          proxyExternalBaseURL,
+		TrustForwardedHeaders: trustForwardedHeaders,
+	})
+	captureLogger(t, func() {
+		if _, err := applyDPLastGoodConfigSnapshot(); err != nil {
+			t.Fatalf("replay: %v", err)
+		}
+	})
+	if got := defaultPolicyAction(); got != "allow" {
+		t.Fatalf("after replay enforced %q; want allow", got)
+	}
+	if g := noncanonicalGauge(t, defaultActionSourceAdminSettings); g != "0" {
+		t.Fatalf("admin_settings gauge after replay = %s; want 0 (record retired)", g)
+	}
+
+	// 3. The next save writes the canonical live value.
+	if err := SaveAdminSettings(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if got := readStored(); got != "allow" {
+		t.Fatalf("after replay and save default_action = %q; want \"allow\"", got)
+	}
+}
+
+// TestImport_DefaultActionWarningIsAppendedToRuleWarnings: main already
+// returns per-rule import warnings (setImportWarnings). The default-action
+// warning must be added to them, in the preview and the commit, never replace
+// them: replacing would hide a skipped rule again.
+func TestImport_DefaultActionWarningIsAppendedToRuleWarnings(t *testing.T) {
+	keepDefaultPolicyAction(t)
+	withFreshPolicyStore(t)
+	snapshotConfigVersionsDir(t)
+	swapAdminSettingsPath(t, filepath.Join(t.TempDir(), "admin_settings.json"))
+	const clashPri = 513
+	policyStore.Add(PolicyRule{Priority: clashPri, Name: "seed-rule", Action: ActionAllow})
+	backup := map[string]any{
+		"version": 1, "exportedAt": "2026-03-03T00:00:00Z", "defaultAction": "Allow",
+		"policyRules": []map[string]any{{"priority": clashPri, "name": "import-clash-rule", "action": "Drop"}},
+	}
+	const daWant = `defaultAction "Allow" ignored: must be "allow" or "deny"`
+	check := func(stage, query string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		apiConfigImport(w, jsonReq("POST", "/api/config/import"+query, backup))
+		assertStatus(t, w, http.StatusOK)
+		var resp struct {
+			Warnings []string `json:"warnings"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		var rule, da bool
+		for _, s := range resp.Warnings {
+			rule = rule || strings.Contains(s, "import-clash-rule")
+			da = da || s == daWant
+		}
+		if !rule || !da {
+			t.Fatalf("%s warnings = %q; want both the skipped-rule warning and %q", stage, resp.Warnings, daWant)
+		}
+	}
+	check("preview", "?dryRun=true")
+	check("commit", "")
+}
