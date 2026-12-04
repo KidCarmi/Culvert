@@ -124,6 +124,38 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Reading the parent-proxy pool's status no longer spends a tripped circuit
+  breaker's retry window (CHAOS-133).**
+  - `CircuitBreaker.Allow` performs the open→half-open transition that is the
+    breaker's only route back to service, and `Proxy.eligible` — which calls
+    it — was the predicate used by both the request path and the read-only
+    status surfaces `Pool.List` and `Pool.Effective`. Seven production call
+    sites read through those two, so one `/api/diagnose` poll, one support
+    bundle, one Upstream-panel refresh, one configuration export or one entry
+    save flipped every tripped parent in the pool from `open` to `half-open`
+    with no request behind it. Three of those call sites never read the
+    `circuit` field at all.
+  - Because half-open is left only by a charged request outcome — the periodic
+    health probe never touches the breaker, and a client abort is deliberately
+    not charged — the label then stuck: `circuit` could not report `open`
+    again until some request failed, so the field that exists to show the trip
+    converged to one value for the life of the process.
+  - `CircuitBreaker.Permits` now answers the same verdict with no state change
+    and the status surfaces use it, so `eligible`, `usable_count` and `OK` are
+    unchanged in every state while `circuit` reports what requests actually
+    did. The request path still performs the transition, and still owns the
+    backward-clock-step re-anchor (CHAOS-84), which a status poll must not
+    perform.
+  - New: `culvert_upstream_circuit_half_open_total` counts retry windows
+    opened on tripped parents, and a `circuit HALF-OPEN for <parent>` log line
+    is emitted once per window. The recovery attempt had been counted and
+    logged by nothing; the trip has been logged since CHAOS-11. A flat counter
+    beside `circuit="half-open"` means the breaker is parked rather than
+    probing.
+  - No change to routing, admission or any security decision: the half-open
+    state still admits every caller, which for this pool is the contained
+    direction because `Pool.Next` falls back to direct egress when no parent
+    is eligible.
 - **A config commit is no longer recorded durable while a store file that
   could not be loaded at startup still holds older content (durability
   workstream PR5b-2).**

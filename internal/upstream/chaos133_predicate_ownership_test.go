@@ -25,32 +25,42 @@ package upstream
 // the read-only surfaces must reach the breaker through eligibleView.
 
 import (
-	"io/fs"
-
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"strings"
 	"testing"
 )
 
 // chaos133Package parses every non-test file of this package.
+//
+// One ParseFile per entry rather than parser.ParseDir, which is deprecated
+// (SA1019) precisely because it ignores build tags when grouping files into
+// packages. This package has none, so enumerating the directory is exact
+// here, and the gate asserts it found something so a future split into
+// build-tagged files cannot silently empty the inventory and pass.
 func chaos133Package(t *testing.T) (*token.FileSet, []*ast.File) {
 	t.Helper()
-	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", func(fi fs.FileInfo) bool {
-		return !strings.HasSuffix(fi.Name(), "_test.go")
-	}, parser.ParseComments)
+	entries, err := os.ReadDir(".")
 	if err != nil {
-		t.Fatalf("ParseDir: %v", err)
+		t.Fatalf("ReadDir: %v", err)
 	}
-	pkg, ok := pkgs["upstream"]
-	if !ok {
-		t.Fatalf("package upstream not found in %v", pkgs)
-	}
-	files := make([]*ast.File, 0, len(pkg.Files))
-	for _, f := range pkg.Files {
+	fset := token.NewFileSet()
+	var files []*ast.File
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, perr := parser.ParseFile(fset, name, nil, parser.ParseComments)
+		if perr != nil {
+			t.Fatalf("ParseFile %s: %v", name, perr)
+		}
 		files = append(files, f)
+	}
+	if len(files) == 0 {
+		t.Fatal("no non-test source files found: the gate would pass by inspecting nothing")
 	}
 	return fset, files
 }

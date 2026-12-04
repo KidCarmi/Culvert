@@ -430,8 +430,20 @@ and the root wiring gate on the real singleton:
 | `go test ./internal/upstream/ -run TestChaos133` | 12/12 pass, 16 ms |
 | `go run ./cmd/contractcheck impact -base origin/main` | no contract code paths touched |
 | `python3 docs/agent-context/check.py` | exit 0 |
-| `golangci-lint run --new-from-rev origin/main` (v2.15.0, installed with the `go.mod` toolchain, the version [pr-fast-gate.yml](../../.github/workflows/pr-fast-gate.yml) pins) | clean |
+| `golangci-lint run --new-from-rev origin/main` (v2.15.0, installed with the `go.mod` toolchain, the version [pr-fast-gate.yml](../../.github/workflows/pr-fast-gate.yml) pins) | clean — after it found one real issue, below |
 | `golangci-lint run` full tree, **compared against the same run on `origin/main`** | **175 findings on each side, and per-linter totals identical for all 14 linters** |
+
+The incremental pass is worth one sentence because it earned it: on its first
+run against the final tree it failed with
+`SA1019: go/parser.ParseDir has been deprecated since Go 1.25 … ParseDir does
+not consider build tags when associating files with packages`, in the AST gate
+this round added. The deprecation names a real hazard for a gate of this kind
+— a package that later splits into build-tagged files would have had some of
+them silently dropped from the inventory, and a gate that inspects nothing
+passes. The helper now enumerates the directory and calls `parser.ParseFile`
+per file, and asserts it found at least one, so emptying the inventory fails
+instead of passing. Recorded rather than quietly fixed because it is this
+round's own lesson applied to itself: a check that cannot fail is not a check.
 
 The full-tree comparison matters because `cyclop`, `funlen` and `gocognit`
 attribute to a function's DECLARATION line, so `--new-from-rev` cannot see a
