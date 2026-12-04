@@ -43,10 +43,12 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/grpc/credentials"
@@ -103,26 +105,92 @@ type mgmtSession struct {
 	fx      *e2eFixture
 	clients map[UIRole]*http.Client // "" is the unauthenticated caller
 	dpCert  *x509.Certificate
+	// armed is the self-test fault the two taps act on (a mgmtFault; empty
+	// when disarmed).
+	armed atomic.Value
 }
 
 // newMgmtSession starts the full admin middleware chain over the wired mux
 // and logs in once per role. Logins are mutating /api requests, so the admin
 // API limiter is isolated first.
+//
+// The server is newE2EFixture's chain (what startUI assembles) with two
+// test-side taps for the self-test: one outside the whole chain and one
+// between the C2 metadata gate and the wired mux. Disarmed, both are
+// pass-throughs; neither exists outside this file.
 func newMgmtSession(t *testing.T) *mgmtSession {
 	t.Helper()
 	withFreshAPILimiter(t)
 	fx := newE2EFixture(t)
+	s := &mgmtSession{fx: fx}
+	srv := httptest.NewServer(s.outerTap(
+		uiIPGuardMiddleware(
+			securityMiddleware(
+				uiAuthMiddleware(
+					uiMetadataEnforcement(s.innerTap(d0WireMux(t))))))))
+	t.Cleanup(srv.Close)
+	fx.srv = srv
 	_, cert := newSAMLTestKeyPair(t, mgmtDPNodeID)
-	return &mgmtSession{
-		fx: fx,
-		clients: map[UIRole]*http.Client{
-			RoleAdmin:    fx.loginAs(e2eAdminUser, e2eAdminPass),
-			RoleOperator: fx.loginAs(e2eOpUser, e2eOpPass),
-			RoleViewer:   fx.loginAs(e2eViewUser, e2eViewPass),
-			"":           fx.anonClient(),
-		},
-		dpCert: cert,
+	s.dpCert = cert
+	s.clients = map[UIRole]*http.Client{
+		RoleAdmin:    fx.loginAs(e2eAdminUser, e2eAdminPass),
+		RoleOperator: fx.loginAs(e2eOpUser, e2eOpPass),
+		RoleViewer:   fx.loginAs(e2eViewUser, e2eViewPass),
+		"":           fx.anonClient(),
 	}
+	return s
+}
+
+// armedFault is the fault the taps act on.
+func (s *mgmtSession) armedFault() mgmtFault {
+	f, _ := s.armed.Load().(mgmtFault)
+	return f
+}
+
+// arm sets the fault the taps act on and returns the disarm.
+func (s *mgmtSession) arm(f mgmtFault) (disarm func()) {
+	s.armed.Store(f)
+	return func() { s.armed.Store(mgmtNoFault) }
+}
+
+// outerTap wraps the whole chain. Armed with audit-on-refusal, every refusal
+// (any status >= 400, including the auth middleware's 401 and the C2 gate's
+// 403) appends an unrelated audit entry before its status is written.
+func (s *mgmtSession) outerTap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.armedFault() == mgmtFaultAuditOnRefusal {
+			w = &mgmtAuditOnRefusalWriter{ResponseWriter: w, r: r}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// mgmtAuditOnRefusalWriter audits an unrelated action when a refusal status
+// is written, so the entry is in the ring before the client sees the status.
+type mgmtAuditOnRefusalWriter struct {
+	http.ResponseWriter
+	r       *http.Request
+	audited bool
+}
+
+func (w *mgmtAuditOnRefusalWriter) WriteHeader(code int) {
+	if code >= http.StatusBadRequest && !w.audited {
+		w.audited = true
+		auditEvent(w.r, "mgt001.fault", "refusal", "an entry a refused request must not leave")
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// innerTap sits between the C2 metadata gate and the wired mux. Armed with
+// skip-handler-rbac, it hands the handler an admin role, so the handler's own
+// requireRole check sees admin whatever the session's role is.
+func (s *mgmtSession) innerTap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.armedFault() == mgmtFaultSkipHandlerRBAC {
+			r = r.WithContext(context.WithValue(r.Context(), uiRoleKey{}, RoleAdmin))
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // do sends one request through the real stack as role.
@@ -189,27 +257,34 @@ func (s *mgmtSession) isolate(t *testing.T) {
 
 // ── Faults (self-test only) ────────────────────────────────────────────────
 
-// mgmtFault names one dropped effect of an accepted admin write.
+// mgmtFault names one defect injected into the admin write path.
 type mgmtFault string
 
 const (
-	mgmtNoFault          mgmtFault = ""
-	mgmtFaultDropApply   mgmtFault = "drop-apply"
-	mgmtFaultDropPersist mgmtFault = "drop-persist"
-	mgmtFaultDropAudit   mgmtFault = "drop-audit"
-	mgmtFaultDropPublish mgmtFault = "drop-publish"
+	mgmtNoFault               mgmtFault = ""
+	mgmtFaultDropApply        mgmtFault = "drop-apply"
+	mgmtFaultDropPersist      mgmtFault = "drop-persist"
+	mgmtFaultDropAudit        mgmtFault = "drop-audit"
+	mgmtFaultDropPublish      mgmtFault = "drop-publish"
+	mgmtFaultDropPublishFirst mgmtFault = "drop-publish-first"
+	mgmtFaultAuditOnRefusal   mgmtFault = "audit-on-refusal"
+	mgmtFaultSkipHandlerRBAC  mgmtFault = "skip-handler-rbac"
 )
 
-// around runs one accepted admin write with the fault's effect removed:
+// around runs the i-th accepted admin write with the fault's effect removed:
 //
-//	drop-apply    the handler mutates an un-enforced copy of the owner
-//	drop-persist  the owner's state files are put back as they were
-//	drop-audit    the handler's audit entry goes to a discarded ring
-//	drop-publish  the handler publishes to a discarded config store
-func (f mgmtFault) around(t *testing.T, b *binding, stateFiles []string, write func()) {
+//	drop-apply          the handler mutates an un-enforced copy of the owner
+//	drop-persist        the owner's state files are put back as they were
+//	drop-audit          the handler's audit entry goes to a discarded ring
+//	drop-publish        the handler publishes to a discarded config store
+//	drop-publish-first  as drop-publish, for the first accepted write only
+//
+// audit-on-refusal and skip-handler-rbac act on refused requests through the
+// session's taps (armed for the whole run), not here.
+func (f mgmtFault) around(t *testing.T, b *binding, i int, stateFiles []string, write func()) {
 	t.Helper()
 	switch f {
-	case mgmtNoFault:
+	case mgmtNoFault, mgmtFaultAuditOnRefusal, mgmtFaultSkipHandlerRBAC:
 		write()
 	case mgmtFaultDropApply:
 		restore := b.Engine.Shadow()
@@ -224,13 +299,25 @@ func (f mgmtFault) around(t *testing.T, b *binding, stateFiles []string, write f
 		defer restore()
 		write()
 	case mgmtFaultDropPublish:
-		committed := globalConfigStore
-		globalConfigStore = &ConfigStore{}
-		defer func() { globalConfigStore = committed }()
-		write()
+		mgmtDiscardPublish(write)
+	case mgmtFaultDropPublishFirst:
+		if i == 0 {
+			mgmtDiscardPublish(write)
+		} else {
+			write()
+		}
 	default:
 		t.Fatalf("unknown fault %q", f)
 	}
+}
+
+// mgmtDiscardPublish runs write with the handler publishing to a discarded
+// config store.
+func mgmtDiscardPublish(write func()) {
+	committed := globalConfigStore
+	globalConfigStore = &ConfigStore{}
+	defer func() { globalConfigStore = committed }()
+	write()
 }
 
 // ── Record: executed assertions per phase ──────────────────────────────────
@@ -291,11 +378,12 @@ func runMgmtHarness(t *testing.T, s *mgmtSession, b *binding, fault mgmtFault) *
 	if err := publishCurrentConfigSnapshot(); err != nil {
 		t.Fatalf("baseline publish: %v", err)
 	}
+	defer s.arm(fault)()
 	rec := newMgmtRecord()
 	mgmtRBACPhase(t, s, b, files, rec)
 	mgmtInvalidPhase(t, s, b, files, rec)
-	for _, v := range b.Valid {
-		mgmtValidWrite(t, s, b, files, v, fault, rec)
+	for i := range b.Valid {
+		mgmtValidWrite(t, s, b, files, i, fault, rec)
 	}
 	if b.Engine.Synced {
 		mgmtConvergePhase(t, s, b, rec)
@@ -382,12 +470,13 @@ func mgmtInvalidPhase(t *testing.T, s *mgmtSession, b *binding, files []string, 
 	}
 }
 
-func mgmtValidWrite(t *testing.T, s *mgmtSession, b *binding, files []string, v string, fault mgmtFault, rec *mgmtRecord) {
+func mgmtValidWrite(t *testing.T, s *mgmtSession, b *binding, files []string, i int, fault mgmtFault, rec *mgmtRecord) {
 	t.Helper()
+	v := b.Valid[i]
 	body := b.Engine.Body(t, s, v)
 	var code int
 	var resp []byte
-	fault.around(t, b, files, func() {
+	fault.around(t, b, i, files, func() {
 		code, resp = s.do(t, RoleAdmin, b.Method, b.Path, body)
 	})
 	rec.check(mgmtPhaseApplies, code/100 == 2, "valid %q: got %d (%s)", v, code, bytes.TrimSpace(resp))
