@@ -62,11 +62,13 @@ func restartTrustFromRecord(st cpConfigVersionState) configRestartTrust {
 		t.State = restartTrustVerified
 	case st.DurableThrough > 0:
 		t.State = restartTrustUnverified
-		t.Reason = fmt.Sprintf("configuration store saves had failed when version %d was committed; the last version committed with every store durable is %d",
+		t.Reason = fmt.Sprintf("not every configuration store file held the running configuration when version %d was committed "+
+			"(a save had failed or not finished, or a rollback left settings unsaved); the last version committed with every store durable is %d",
 			st.Version, st.DurableThrough)
 	default:
 		t.State = restartTrustUnverified
-		t.Reason = fmt.Sprintf("configuration store saves had failed when version %d was committed, and no earlier commit on record was durable", st.Version)
+		t.Reason = fmt.Sprintf("not every configuration store file held the running configuration when version %d was committed "+
+			"(a save had failed or not finished, or a rollback left settings unsaved), and no earlier commit on record was durable", st.Version)
 	}
 	return t
 }
@@ -75,8 +77,13 @@ func restartTrustFromRecord(st cpConfigVersionState) configRestartTrust {
 // Caller holds s.mu and has already advanced s.version. The ledger lock is a
 // leaf (persistVersionLocked already takes it under s.mu), so this adds no lock
 // order. Strict reading: a landed-but-unsynced store is not durable.
+//
+// An admin-settings save still in flight also makes the commit not durable:
+// memory is ahead of admin_settings.json until it returns, and the ledger
+// learns its outcome only then (admin_settings_save_ticket.go). The ticket
+// registry lock is a leaf too.
 func (s *ConfigStore) noteCommitDurabilityLocked() {
-	s.commitDurable = storageLedgerClean()
+	s.commitDurable = storageLedgerClean() && !adminSettingsSavesInFlight()
 	if s.commitDurable {
 		s.durableThrough = s.version
 	}

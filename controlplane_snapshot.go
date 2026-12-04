@@ -1413,6 +1413,14 @@ func publishCurrentConfigSnapshot() error {
 	if !nodeLeadershipHeld() && !haPromotionCommitting() {
 		return refusePublishWithoutLeadership()
 	}
+	// Durability PR5b: let the admin-settings saves requested before this
+	// publish return first, so its commit is recorded against their outcome.
+	// Bounded, and outside every ConfigStore lock; on timeout the publish
+	// proceeds and noteCommitDurabilityLocked records the commit not durable.
+	if !awaitAdminSettingsSaves(adminSaveAwaitBound) {
+		logWarnf("ControlPlane: an admin settings save did not complete within %s; publishing anyway, "+
+			"and this config commit is recorded as not durable", adminSaveAwaitBound)
+	}
 	return globalConfigStore.UpdateFrom(CurrentConfigSnapshot)
 }
 

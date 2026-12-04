@@ -129,6 +129,8 @@ var goStorageWriteAlert = func(_ string, deliver func()) { go deliver() }
 
 // storageEverFailed short-circuits the success observer until the first
 // failure, so the success path stays a single atomic load on a healthy node.
+// A runtime-only ledger mark arms it too (markConfigLedgerRuntimeOnly): no
+// write failed, but the next landed write must reach the ledger to clear it.
 var storageEverFailed atomic.Bool
 
 func init() {
@@ -343,9 +345,11 @@ func storageRecoveryObserved() bool {
 // and is the input a later commit-time durability record reads
 // (storageLedgerClean / storageLedgerDirty).
 //
-// Known window (documented, closed by a later PR): the ledger is updated when
-// a write completes, so a publish that captures memory between a mutation and
-// the completion of that mutation's failing save sees a clean ledger.
+// The ledger is updated when a write completes, so a commit made between a
+// mutation and the completion of that mutation's save would read a clean
+// ledger. For admin_settings.json, the one store saved on a detached
+// goroutine, a commit is therefore also not durable while any admin-settings
+// save is outstanding (admin_settings_save_ticket.go).
 
 // storageLedgerClass classifies a ledger entry.
 type storageLedgerClass int
@@ -361,6 +365,11 @@ const (
 	// immediate crash is not guaranteed. Memory is never rolled back on this
 	// error (fileutil.go), so memory and the file agree.
 	ledgerLandedNotSynced
+	// ledgerRuntimeOnly: memory was changed by a path that deliberately does
+	// not write the file (a rollback's runtime-only surfaces, CHAOS-46), so no
+	// write failed but a restart would load older content. Cleared, like the
+	// others, by the next whole-file write that lands.
+	ledgerRuntimeOnly
 )
 
 // storageLedgerEntry is one registered target whose latest write did not
@@ -373,10 +382,13 @@ type storageLedgerEntry struct {
 
 // storageLedgerState is a consistent read of the ledger.
 type storageLedgerState struct {
-	Failed     []string  // base names whose latest write did not land (sorted)
-	Unsynced   []string  // base names that landed but whose directory sync failed (sorted)
-	Since      time.Time // oldest entry's time; zero when the ledger is clean
-	Registered int       // number of registered targets
+	Failed   []string // base names whose latest write did not land (sorted)
+	Unsynced []string // base names that landed but whose directory sync failed (sorted)
+	// RuntimeOnly: base names changed in memory by a path that does not write
+	// them, with no write attempted since (sorted).
+	RuntimeOnly []string
+	Since       time.Time // oldest entry's time; zero when the ledger is clean
+	Registered  int       // number of registered targets
 }
 
 // registerConfigLedgerPath adds path to the set of tracked configuration-store
@@ -478,6 +490,8 @@ func storageLedgerSnapshot() storageLedgerState {
 		switch e.class {
 		case ledgerLandedNotSynced:
 			st.Unsynced = append(st.Unsynced, e.base)
+		case ledgerRuntimeOnly:
+			st.RuntimeOnly = append(st.RuntimeOnly, e.base)
 		default:
 			st.Failed = append(st.Failed, e.base)
 		}
@@ -489,7 +503,38 @@ func storageLedgerSnapshot() storageLedgerState {
 	st.Failed = slices.Compact(st.Failed)
 	slices.Sort(st.Unsynced)
 	st.Unsynced = slices.Compact(st.Unsynced)
+	slices.Sort(st.RuntimeOnly)
+	st.RuntimeOnly = slices.Compact(st.RuntimeOnly)
 	return st
+}
+
+// markConfigLedgerRuntimeOnly records that path's memory was changed without
+// writing the file. A no-op for an unregistered path, and it never downgrades
+// an entry: a failed or unsynced write already says the file is behind. The
+// next write of path that lands clears it (noteLedgerSuccessLocked).
+func markConfigLedgerRuntimeOnly(path string) {
+	if path == "" {
+		return
+	}
+	key := filepath.Clean(path)
+	storageWrites.mu.Lock()
+	defer storageWrites.mu.Unlock()
+	base, ok := storageWrites.ledgerTargets[key]
+	if !ok {
+		return
+	}
+	if _, had := storageWrites.ledger[key]; had {
+		return
+	}
+	if storageWrites.ledger == nil {
+		storageWrites.ledger = map[string]storageLedgerEntry{}
+	}
+	storageWrites.ledger[key] = storageLedgerEntry{base: base, class: ledgerRuntimeOnly, at: time.Now()}
+	// Arm the success observer's slow path, or the next landed write of path
+	// would skip the ledger and never clear this entry. lastOK only matters
+	// once a failure is recorded (storageDegraded), so this changes nothing
+	// else.
+	storageEverFailed.Store(true)
 }
 
 // storageLedgerDirty names (base names, sorted) the registered configuration

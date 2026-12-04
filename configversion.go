@@ -675,6 +675,15 @@ func applyConfigBackup(b *configBackup) error {
 		rl.ReplaceExemptions(b.RateLimitExempt)
 	}
 
+	// CHAOS-46, durability PR5b: the surfaces in rollbackRuntimeOnlySurfaces
+	// are now in memory but not in admin_settings.json. Marked AFTER the last
+	// of them and after the rewrite slice's admin-settings save, so whatever
+	// that save captured, the file is behind memory from here until the next
+	// admin-settings save lands. The rollback's own publish is therefore
+	// recorded not durable, as the durability plan decided; this does not
+	// resolve CHAOS-46 (nothing new is written).
+	markConfigLedgerRuntimeOnly(currentAdminSettingsPath())
+
 	pacErr := applyPACFromBackup(b)
 
 	// Close the scope here (not only via the defer) so its result is available
