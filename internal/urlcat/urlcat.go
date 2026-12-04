@@ -726,6 +726,7 @@ func (s *Store) CreateDurable(expectedRev *string, name string, hosts []string) 
 		}
 		s.entries = append(s.entries, &Entry{Name: name, Hosts: hosts, BuiltIn: false})
 		s.rebuildIndex()
+		s.emptyAuth.Store(true) // a change proves the set (CLU-010 R1), as setMem
 		return nil
 	})
 }
@@ -806,7 +807,16 @@ func (s *Store) All() []Entry {
 // section that writes the contents it describes; reading the two with
 // separate calls would let a failed first write interleave and publish [] for
 // a change that was rolled back.
+//
+// It also observes only COMPLETED durable mutations: it takes mutMu, which
+// mutateDurable holds across apply → persist → rollback, so a
+// capture can never publish a mutation whose write then fails and is rolled
+// back (a phantom entry, or the wipe of the last one, that nothing would
+// republish). Lock order mutMu → mu, as every writer. Never call it while
+// holding mutMu.
 func (s *Store) AllForPublish() ([]Entry, bool) {
+	s.mutMu.Lock()
+	defer s.mutMu.Unlock()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.allLocked(), s.emptyAuth.Load()

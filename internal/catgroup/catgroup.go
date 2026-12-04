@@ -623,7 +623,7 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 	if ifVersion != nil && *ifVersion != cur {
 		return &VersionConflictError{Current: cur, Asserted: *ifVersion}
 	}
-	prev, prevAuth := s.ListForPublish() // value snapshot (and its authority) for the rollback path
+	prev, prevAuth := s.listWithAuth() // value snapshot (and its authority) for the rollback path
 	if err := fn(); err != nil {
 		// fn is ATOMIC-or-nothing too: a composed mutation (content update +
 		// rename) that fails partway (e.g. rename collision after the content
@@ -694,7 +694,22 @@ func (s *Store) List() []Group {
 // section that writes the contents it describes; reading the two with
 // separate calls would let a failed first write interleave and publish [] for
 // a change that was rolled back.
+//
+// It also observes only COMPLETED durable mutations: it takes mutMu, which
+// MutateDurable holds across apply → persist → rollback, so a
+// capture can never publish a mutation whose write then fails and is rolled
+// back (a phantom entry, or the wipe of the last one, that nothing would
+// republish). Lock order mutMu → mu, as every writer. Never call it while
+// holding mutMu.
 func (s *Store) ListForPublish() ([]Group, bool) {
+	s.mutMu.Lock()
+	defer s.mutMu.Unlock()
+	return s.listWithAuth()
+}
+
+// listWithAuth is List plus the empty authority under one read lock, with no
+// mutMu: the rollback snapshot MutateDurable takes while holding mutMu.
+func (s *Store) listWithAuth() ([]Group, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.listLocked(), s.emptyAuth.Load()

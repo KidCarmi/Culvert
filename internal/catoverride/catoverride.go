@@ -305,7 +305,16 @@ func (s *Store) Get() Overrides {
 // both together); reading them with separate calls would let a failed
 // replacement interleave and publish an empty set for a change that was
 // rolled back.
+//
+// It also observes only COMPLETED durable mutations: it takes mutMu, which
+// ReplaceAllDurable holds across apply → persist → rollback, so a
+// capture can never publish a mutation whose write then fails and is rolled
+// back (a phantom entry, or the wipe of the last one, that nothing would
+// republish). Lock order mutMu → mu, as every writer. Never call it while
+// holding mutMu.
 func (s *Store) GetForPublish() (Overrides, bool) {
+	s.mutMu.Lock()
+	defer s.mutMu.Unlock()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return cloneOverrides(s.ov), s.emptyAuth
