@@ -8,6 +8,47 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-04 — `CHAOS-133` CLAIMED (placeholder, commit one). Domain: the
+PARENT-PROXY CIRCUIT BREAKER'S OPEN→HALF-OPEN TRANSITION, and WHO PERFORMS IT.
+`CircuitBreaker.Allow()` (`internal/upstream/upstream.go:70`) is not a
+predicate: in the OPEN arm it performs the state CHANGE
+(`cb.state.CompareAndSwap(int32(circuitOpen), int32(circuitHalfOpen))`,
+`:105`) that is this breaker's ONLY route back to service. `Proxy.eligible()`
+(`:233`) calls it, and `eligible()` is the predicate used by BOTH the request
+path (`Pool.Next`, `:672`) and the READ-ONLY status surfaces — `Pool.List()`
+(`:776`, "the effective pool statuses for the UI/API") and `Pool.Effective()`
+(`:691`). So the six production readers of `List()`/`Effective()`
+(`diagnose.go:217` "redacted, in-memory snapshot; no outbound I/O";
+`support_collectors_posture_b.go:50` "redacted, in-memory, no dial";
+`diagnostics_upstream_egress.go:28` "Report-only"; `diagnostics.go:1875`;
+`ui_upstream.go:97`+`:516`, the admin Upstream panel, which POLLS while a
+manual probe run is in flight) each SPEND the recovery transition of every
+tripped breaker in the pool, with no request behind it. Measured on the
+production path: a breaker tripped open, one reset timeout later a single
+`List()` call returns `circuit="half-open" eligible=true retry_after_ms=0`
+and leaves `cb.State()` at `half-open` — the one request the half-open state
+exists to authorize was never sent, and the `circuit` field that exists to
+show the trip can never read `open` again once anything has looked at it
+after the timeout. The state it leaves behind has no exit of its own and
+nothing names it: `Pool.HealthCheck` never touches the breaker (`:905`-`:937`
+sets only `up.setProbe`), `Attribution.Record` deliberately charges nothing
+for `context.Canceled` (`:879`), and `RetryAfterMs` is computed from the
+stale `openedAt` so it reports 0. Measured: a half-open breaker survived an
+UNHEALTHY periodic probe, 50 client-cancelled requests and ten reset
+timeouts, still `State()=="half-open"` and `Allow()==true` throughout —
+admitting every request, uncounted and unlogged (the trip logs once at
+`:888`; the recovery attempt logs nothing). Separately, `Allow()`'s half-open
+arm returns true for EVERY concurrent caller (measured: 200 of 200 admitted)
+while the state constant says "probing — allow one request" (`:46`) and the
+arm itself says "allow the probe request" (`:110`) — this is `PX-9`, open
+since 2026-07-04.** Id claimed in this committed row before any code was
+written, per the convention below and checked against `origin/main` rather
+than the working tree per the 2026-09-25 amendment: no `CHAOS-1xx` id above
+126 appears anywhere on `origin/main` (at `c3020ec`), and of the open PRs the
+only chaos ids claimed are `CHAOS-127` (#2015, #2075), `CHAOS-128` (#2119),
+`CHAOS-129` (#2125), `CHAOS-130` (#2133), `CHAOS-131` (#2155) and
+`CHAOS-132` (#2175); none claims 133. This sweep took 133 and will not move.
+
 **2026-11-21 — `CHAOS-126` CLAIMED (placeholder, commit one). Domain: the
 OBSERVABILITY PLANE'S OWN LOSS ACCOUNTING — the OTLP SPAN BUFFER at a
 collector failure and at a restart. `SpanExporter.push` DRAINS the ring buffer
