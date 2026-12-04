@@ -334,12 +334,13 @@ func jsonFieldNames(typ reflect.Type) map[string]bool {
 // haSnapshotFieldsNotWrittenByARoute are the ConfigSnapshot fields no admin
 // route writes directly, and why.
 var haSnapshotFieldsNotWrittenByARoute = map[string]string{
-	"version":        "assigned by the store on publish",
-	"epoch":          "the fencing epoch (HA state)",
-	"updated_at":     "stamped on publish",
-	"ca_fingerprint": "derived from the cluster CA (held: /api/ca/rotate, /api/cluster/ca)",
-	"policy_version": "derived from the running policy store",
-	"idp_profiles":   "held by haGatedIdPProfilePath (the IdP router is in the auth domain)",
+	"version":                "assigned by the store on publish",
+	"epoch":                  "the fencing epoch (HA state)",
+	"updated_at":             "stamped on publish",
+	"ca_fingerprint":         "derived from the cluster CA (held: /api/ca/rotate, /api/cluster/ca)",
+	"policy_version":         "derived from the running policy store",
+	"idp_profiles":           "held by haGatedIdPProfilePath (the IdP router is in the auth domain)",
+	"proxy_auth_established": "monotonic posture ratchet (ADR-0063), raised by an IdP activation (held with idp_profiles by haGatedIdPProfilePath) or by startup migration / IdP recovery, whose republish is refused without leadership; never lowered",
 }
 
 // The classification cross-checks the distributed state itself: every named
