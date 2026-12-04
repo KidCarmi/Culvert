@@ -344,9 +344,11 @@ func resolveRequestAuth(w http.ResponseWriter, r *http.Request, clientIP, reqID 
 	// Resolution order:
 	//  1. Signed session cookie (browser SSO — OIDC code flow or SAML).
 	//  2. Proxy-Authorization Basic header (non-browser / API clients).
-	//     a. Resolved via IdP registry (OIDC introspection) if providers exist.
+	//     a. Resolved via IdP registry (OIDC introspection, LDAP bind) if
+	//        providers exist.
 	//     b. Legacy single LDAP/OIDC provider (cfg.ProviderEnabled).
-	//     c. Local bcrypt auth.
+	//     The local admin-console account is NOT a proxy credential (owner
+	//     Decision 2, 2026-11-23; proxy_credential.go).
 	//  3. No credentials — redirect browser to captive portal or send 407.
 	var authenticatedIdentity string
 	var authenticatedGroups []string
@@ -360,10 +362,13 @@ func resolveRequestAuth(w http.ResponseWriter, r *http.Request, clientIP, reqID 
 	// Two distinct backend predicates (both EXCLUDE the Exempt term, so the gate
 	// never depends on the global default):
 	//   - credCapable: a validator that can verify a PRESENTED Basic credential
-	//     (local account, legacy provider, or enabled OIDC). SAML is browser-only
-	//     and is EXCLUDED — otherwise a SAML-only deployment would enter the Basic
-	//     branch, SAML ResolveIdentity would fail, and cfg.VerifyAuth with no local
-	//     user accepts any creds → identity spoofing.
+	//     (legacy provider, or an enabled OIDC/LDAP profile). SAML is
+	//     browser-only and is EXCLUDED — otherwise a SAML-only deployment would
+	//     enter the Basic branch, SAML ResolveIdentity would fail, and
+	//     cfg.VerifyAuth with no local user accepts any creds → identity
+	//     spoofing. The local admin-console account is EXCLUDED too (owner
+	//     Decision 2): it is not a proxy identity, so a gateway whose only
+	//     accounts are admin-console accounts is requiredWithoutVerifier below.
 	//   - ssoCapable: any enabled interactive IdP (OIDC or SAML) that can drive the
 	//     no-credentials SSO/captive path. SAML IS included here.
 	// authRequired uses (credCapable || ssoCapable) — byte-identical to today's
@@ -389,19 +394,33 @@ func resolveRequestAuth(w http.ResponseWriter, r *http.Request, clientIP, reqID 
 	}
 	credCapable := hasCredentialCapableProvider()
 	ssoCapable := idpRegistry.HasEnabledInteractiveProvider() // allocation-free probe, INTERACTIVE types only (ADR-0027) — an enabled LDAP profile must not advertise an SSO flow it can never fulfil
-	// SEC-AUTHENABLED-1: accounts exist but nothing can verify a presented
-	// credential — the roster's only admin was clamped by loadedRosterRole, or
-	// the roster is a legacy one with an empty role, so there is no admin pair
-	// and no provider. Without this term that state read as "no backend": the
-	// gate was skipped (or the inert guard below fell through) and every
-	// request left Stage-1 unauthenticated. With it the gate is armed and the
-	// Default outcome challenges, which nothing can satisfy, so the gateway
-	// refuses until an admin is restored. Exempt outcomes are untouched.
+	// SEC-AUTHENABLED-1 / owner Decision 2: accounts exist but nothing can
+	// verify a presented proxy credential. Since admin-console accounts stopped
+	// authenticating proxy traffic (owner Decision 2, 2026-11-23) this is EVERY
+	// gateway whose only accounts are admin-console accounts and that has no
+	// proxy provider — the admin-only installation — as well as the original
+	// SEC-AUTHENABLED-1 states (the roster's only admin clamped by
+	// loadedRosterRole, or a legacy roster with an empty role). Without this
+	// term that state read as "no backend": the gate was skipped (or the inert
+	// guard below fell through) and every request left Stage-1
+	// unauthenticated. With it the gate is armed and the Default outcome
+	// challenges, which nothing can satisfy, so the gateway refuses (fail
+	// closed) until a proxy provider (LDAP/OIDC) is configured. Exempt outcomes
+	// — explicitly configured unauthenticated access — are untouched.
 	// cfg.AuthEnabled() is SOCKS5's predicate (one RLock, no allocation) and is
-	// evaluated only when credCapable is false, so a gateway with an admin pays
-	// nothing for it.
-	rosterWithoutVerifier := !credCapable && cfg.AuthEnabled()
-	authRequired := credCapable || ssoCapable || rosterWithoutVerifier || originalEffective == OutcomeExempt
+	// evaluated only when credCapable is false, so a gateway with a proxy
+	// provider pays nothing for it.
+	//
+	// Durable Authentication Posture (owner decision 2026-11-23, ADR-0063,
+	// proxy_auth_posture.go): the same state is reached on a node WITHOUT
+	// accounts once proxy authentication has been established and its last
+	// provider is removed, disabled or fails to load. Provider availability is
+	// not the authority for whether authentication is required — the durable
+	// marker is — so that node refuses exactly like the roster state above
+	// instead of reading as "no backend, inert". One atomic load, evaluated
+	// first; Exempt outcomes are untouched here too.
+	requiredWithoutVerifier := !credCapable && (cfg.ProxyAuthEstablished() || cfg.AuthEnabled())
+	authRequired := credCapable || ssoCapable || requiredWithoutVerifier || originalEffective == OutcomeExempt
 	// sessionCapable is a SUPERSET of authRequired and opens arm 1 ONLY.
 	//
 	// The two probes behind it ask different questions on purpose:
@@ -463,51 +482,34 @@ func resolveRequestAuth(w http.ResponseWriter, r *http.Request, clientIP, reqID 
 			// header (never default-exempted).
 			u, p, ok := parseProxyAuth(r)
 			if ok && credCapable {
-				// Try IdP registry providers first (OIDC introspection, LDAP
-				// bind). EnabledCredentialProviders excludes browser-only
-				// types (SAML) structurally — the credential chain is the
-				// capability-explicit accessor, not "everything enabled".
-				authed := false
+				// The shared in-band credential resolver (proxy_credential.go):
+				// IdP registry credential providers first (OIDC introspection,
+				// LDAP bind — EnabledCredentialProviders excludes browser-only
+				// SAML structurally), then the legacy single provider or local
+				// bcrypt. SOCKS5 USER/PASS resolves through the SAME function
+				// (SWG-901 stage 3), so one credential is one principal on both
+				// listeners. Identity-capable providers must supply the
+				// canonical authorization subject; the Basic username is never
+				// substituted for them.
+				//
 				// The fairness key reaches the registry providers' result
-				// caches too (CHAOS-76), not just the legacy fallback below:
-				// these ARE the caches in a registry deployment, and without
-				// an attributed key every entry shares one bucket, so one
-				// source can evict another client's cached verdict.
-				registryClientKey := authStateClientKey(r)
-				for _, prov := range idpRegistry.EnabledCredentialProviders() {
-					id, resolved := resolveIdentityAttributed(prov, registryClientKey, u, p)
-					if !resolved || id == nil || strings.TrimSpace(id.Sub) == "" {
-						continue
-					}
-					authenticatedIdentity = id.Sub
-					authenticatedGroups = id.Groups
-					authenticatedSource = identityAuthSource(id, prov.Name())
-					authed = true
-					break
+				// caches (CHAOS-76) and the local-bcrypt governor (CHAOS-57).
+				// authStateClientKey goes through realClientIP, so an
+				// X-Forwarded-For value counts only from a configured trusted
+				// proxy — a spoofable key would hand an attacker an unlimited
+				// supply of budgets.
+				identity, groups, source, resolved := resolvePresentedCredential(credentialChannelHTTPBasic, authStateClientKey(r), u, p)
+				if !resolved {
+					atomic.AddInt64(&statAuthFail, 1)
+					w.Header().Set("Proxy-Authenticate", `Basic realm="Culvert"`)
+					http.Error(w, "Proxy Authentication Required", http.StatusProxyAuthRequired)
+					recordRequest(clientIP, r.Method, r.Host, "AUTH_FAIL", "", "", "", "")
+					logger.Printf("AUTH_FAIL %s {req_id=%s action=block}", clientIP, reqID)
+					return authOutcome{}, false
 				}
-				// Fall back to the legacy single provider or local bcrypt. Identity-
-				// capable legacy providers must supply the canonical authorization
-				// subject; the Basic username is never substituted for them.
-				if !authed {
-					// CHAOS-57: the local-bcrypt fallback is the one credential
-					// check in this chain that costs ~80 ms of CPU, so it is
-					// charged to a client-fairness key. authStateClientKey goes
-					// through realClientIP, so an X-Forwarded-For value counts
-					// only from a configured trusted proxy — a spoofable key
-					// would hand an attacker an unlimited supply of budgets.
-					id, resolved := cfg.resolveAuthIdentityFrom(authStateClientKey(r), u, p)
-					if !resolved || id == nil || strings.TrimSpace(id.Sub) == "" {
-						atomic.AddInt64(&statAuthFail, 1)
-						w.Header().Set("Proxy-Authenticate", `Basic realm="Culvert"`)
-						http.Error(w, "Proxy Authentication Required", http.StatusProxyAuthRequired)
-						recordRequest(clientIP, r.Method, r.Host, "AUTH_FAIL", "", "", "", "")
-						logger.Printf("AUTH_FAIL %s {req_id=%s action=block}", clientIP, reqID)
-						return authOutcome{}, false
-					}
-					authenticatedIdentity = id.Sub
-					authenticatedGroups = id.Groups
-					authenticatedSource = identityAuthSource(id, "local")
-				}
+				authenticatedIdentity = identity
+				authenticatedGroups = groups
+				authenticatedSource = source
 			} else {
 				// ── 3. No credentials — resolve the Stage-1 outcome and dispatch.
 				// A switch (not an if-else chain) keeps gocritic happy; cases 3a/3a'
@@ -629,9 +631,11 @@ func resolveRequestAuth(w http.ResponseWriter, r *http.Request, clientIP, reqID 
 					// authenticatedSource stays "unauth", and the default-deny backstop
 					// still applies (open ≠ allow). Backend-present behavior is
 					// unchanged — this guard is skipped whenever a backend exists.
-					// A roster with accounts is NOT "no backend" (SEC-AUTHENABLED-1):
-					// the unfulfillable 407 below is the intended fail-closed answer.
-					if !credCapable && !ssoCapable && !rosterWithoutVerifier {
+					// A roster with accounts is NOT "no backend" (SEC-AUTHENABLED-1),
+					// and neither is an established proxy-authentication posture
+					// (ADR-0063): the unfulfillable 407 below is the intended
+					// fail-closed answer.
+					if !credCapable && !ssoCapable && !requiredWithoutVerifier {
 						logger.Printf("AUTH_NO_BACKEND_INERT (no credential/SSO backend) %s -> %q {req_id=%s action=fallthrough}",
 							clientIP, sanitizeLog(r.Host), reqID)
 						break

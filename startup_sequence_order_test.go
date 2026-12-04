@@ -57,6 +57,11 @@ var startupStepPhases = map[string]startupPhase{
 	"initLogStore": phaseIdentity, "initGeoIP": phaseIdentity, "initUIAccessPolicy": phaseIdentity,
 	"initPAC": phaseIdentity, "initLegacyAuthProviders": phaseIdentity, "initMetricsToken": phaseIdentity,
 	"initClusterIdentity": phaseIdentity, "enterStartupIdentityPhase": phaseIdentity,
+	// ADR-0063: opens the durable proxy-authentication posture marker. Identity
+	// phase, and BEFORE every step that can establish it (the legacy providers
+	// and the IdP registry load in initUIAccessPolicy establish it fail-closed);
+	// pinned in startupLifecycleMarkerError.
+	"initProxyAuthPosture": phaseIdentity, "proxyAuthPosturePath": phaseIdentity,
 
 	"enterStartupStoresPhase": phaseStores,
 	"initConnAndRateLimit":    phaseStores, "initBlocklist": phaseStores, "initRootCA": phaseStores,
@@ -183,6 +188,8 @@ func startupLifecycleMarkerError(calls []string) string {
 	}
 	for _, pair := range [][2]string{
 		{"enterStartupIdentityPhase", "initAuth"},
+		{"initProxyAuthPosture", "initUIAccessPolicy"},
+		{"initProxyAuthPosture", "initLegacyAuthProviders"},
 		{"initClusterIdentity", "enterStartupStoresPhase"},
 		{"enterStartupStoresPhase", "initConnAndRateLimit"},
 		{"loadReleaseManagement", "enterStartupActivationPhase"},
