@@ -1,6 +1,6 @@
 package adminapi
 
-// DurabilityHealth is the safe per-capability PR-8 durability snapshot. It
+// DurabilityHealth is the safe per-capability event-durability snapshot. It
 // carries only bounded numeric/state fields — no tenant, subject, session, tool
 // argument, URL or secret.
 type DurabilityHealth struct {
