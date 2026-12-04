@@ -192,6 +192,24 @@ func armWebSocketUpgradeBound(ctx context.Context, destConn net.Conn) (stop func
 	})
 }
 
+// prepareWebSocketForward readies a plain-HTTP WebSocket upgrade request for
+// the origin. It sanitises exactly like handleHTTP/inspect: scrubForwardedHeaders
+// strips the internal X-User-Identity (it previously leaked to WS targets) and
+// private X-Forwarded-For/X-Real-IP hops. It then strips hop-by-hop headers like
+// the other two forward paths do and puts back the one pair the handshake needs
+// (the shape httputil.ReverseProxy uses). Without that strip the client's
+// Proxy-Authorization, its credential for THIS proxy, was written to the origin
+// in cleartext, as was any header the client nominated in Connection. Finally it
+// sets the request-target form the origin expects.
+func prepareWebSocketForward(r *http.Request) {
+	scrubForwardedHeaders(r)
+	upgradeType := r.Header.Get("Upgrade")
+	removeHopHeaders(r.Header)
+	r.Header.Set("Connection", "Upgrade")
+	r.Header.Set("Upgrade", upgradeType)
+	r.RequestURI = r.URL.RequestURI()
+}
+
 func handleWebSocket(w http.ResponseWriter, r *http.Request, match *PolicyMatch, id ProxyIdentity) {
 	host := r.Host
 	if !strings.Contains(host, ":") {
@@ -208,23 +226,9 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request, match *PolicyMatch,
 	stopUpgradeBound := armWebSocketUpgradeBound(r.Context(), destConn)
 	defer stopUpgradeBound()
 
-	// Sanitise before forwarding, exactly like handleHTTP/inspect: strips the
-	// internal X-User-Identity (it previously leaked to WS targets) and
-	// private X-Forwarded-For/X-Real-IP hops. Upgrade/Connection are untouched.
-	scrubForwardedHeaders(r)
-
-	// Strip hop-by-hop headers like the other two forward paths do, then put
-	// back the one pair the handshake needs (the shape httputil.ReverseProxy
-	// uses). Without this the client's Proxy-Authorization — its credential for
-	// THIS proxy — was written to the origin in cleartext, as was any header the
-	// client nominated in Connection.
-	upgradeType := r.Header.Get("Upgrade")
-	removeHopHeaders(r.Header)
-	r.Header.Set("Connection", "Upgrade")
-	r.Header.Set("Upgrade", upgradeType)
-
-	// Forward the original request to the target (preserve Upgrade headers).
-	r.RequestURI = r.URL.RequestURI()
+	// Forward the original request to the target, prepared like the other two
+	// forward paths (prepareWebSocketForward).
+	prepareWebSocketForward(r)
 	if err := r.Write(destConn); err != nil {
 		logger.Printf("WS write error %q: %v", sanitizeLog(host), err)
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
