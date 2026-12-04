@@ -98,7 +98,16 @@ breaker arm, so `eligible`, `usable_count` and `OK` do not move;
 `AllowRequest()`, which reports whether THIS call won the CAS, so one retry
 window yields one `culvert_upstream_circuit_half_open_total` increment and one
 log line however many callers race — the recovery attempt had been counted and
-logged by NOTHING, while the trip had been logged since CHAOS-11. **Refused,
+logged by NOTHING, while the trip had been logged since CHAOS-11; and an AST
+GATE on the ownership boundary, because prose is what this package already had
+(the half-open arm said "allow the probe request") and `Proxy.CB` is an
+exported field, so the transitioning call stays reachable and the next status
+surface can take the state-machine step by asking what looks like a question —
+the gate fails if it appears outside `CircuitBreaker.Allow`/`Proxy.eligible`,
+if `eligible` is called outside `Pool.Next`, or if `List`/`Effective` stop
+reaching the breaker at all, and against the pre-fix code it names
+`upstream.go:811:6: Pool.Effective calls Proxy.eligible, which CHANGES breaker
+state`. **Refused,
 with reasons in the file comments and §7:** single-flight half-open (`PX-9`,
 re-rated LOW) — because `Pool.Next` falls back to DIRECT when nothing is
 eligible, so for THIS pool `open` is the fail-OPEN direction and narrowing the

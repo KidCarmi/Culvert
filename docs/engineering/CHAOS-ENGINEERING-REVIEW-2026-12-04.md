@@ -258,6 +258,20 @@ credential and probe gates from the view predicate were caught (§9).
    `Proxy.eligible` (which knows the parent to name).
 5. **The two overstated comments corrected**, with the posture argument in
    place of the claim.
+6. **An AST gate on the ownership boundary**, because prose is what this
+   package already had. `Proxy.CB` is an exported field and
+   `CircuitBreaker.Allow` an exported method, so the transitioning call stays
+   reachable and the next read-only surface can take the state-machine step by
+   asking what looks like a question — which is exactly how the defect
+   arrived. `chaos133_predicate_ownership_test.go` parses the package and
+   fails if the transitioning breaker call appears outside
+   `CircuitBreaker.Allow` and `Proxy.eligible`, if `Proxy.eligible` is called
+   outside `Pool.Next`, or if `Pool.List`/`Pool.Effective` stop reaching the
+   breaker through `eligibleView` (a surface that merely stopped asking would
+   otherwise pass). Verified against the pre-fix code, it names the file and
+   line: `upstream.go:811:6: Pool.Effective calls Proxy.eligible, which
+   CHANGES breaker state`. The sibling breaker guards the same boundary with a
+   comment and four inline notes; this is the version a reviewer cannot miss.
 
 ### Refused, with reasons
 
@@ -327,6 +341,16 @@ so the suite is deterministic and runs in 9 ms.
 | `EligibleViewMirrorsEligibleAcrossEveryGate` | **differential oracle** on the FULL predicate: 5 credential states × 3 probe statuses × 4 breaker arms |
 | `PermitsDoesNotReanchorTheTripStamp` | the clock-rollback arm: the view never writes `openedAt`, and `Allow` still does (CHAOS-84 control) |
 | `ParkedHalfOpenStaysDiagnosable` | the state deliberately NOT changed, plus the flat counter that makes it legible, plus that one charged failure is still the way out |
+| `OnlyTheRequestPathCallsTheTransitioningPredicate` | **AST gate** — the transitioning breaker call appears only in `CircuitBreaker.Allow` and `Proxy.eligible`; `Proxy.eligible` is called only by `Pool.Next` |
+| `StatusSurfacesUseTheViewPredicate` | **AST gate**, positive half — `Pool.List` and `Pool.Effective` must still reach the breaker, through `eligibleView`, so a surface that stopped asking does not pass |
+
+Plus two root-package gates for the cross-domain wiring main owns
+(`chaos133_metrics_exposition_test.go`):
+
+| Gate | Pins |
+|---|---|
+| `HalfOpenCounterReachesMetrics` | the exposition line and TYPE, and that the HELP text still carries the sentence telling an operator what a FLAT counter beside `circuit="half-open"` means |
+| `UpstreamStatusReadLeavesTheBreakerAlone` | the real `upstreamPool` singleton: trip it through the production attribution path (`ProxyFunc` → `Record`), let the reset timeout pass, then `diagnoseUpstream` + `Effective` + `List` five times — `circuit` must still read `open`; `Next()` is the control that a request still gets its window |
 
 All three CHAOS-133a/b defect gates were verified to **FAIL** against the
 pre-fix code with the production fix otherwise intact (the two call sites
@@ -340,6 +364,20 @@ reverted to `eligible()`):
 --- FAIL: TestChaos133_EffectiveDoesNotHalfOpenTheBreaker
 --- FAIL: TestChaos133_SupportAndDiagnosticsReadsAreIdempotent
     breaker moved "open" → "half-open" across pure status reads
+--- FAIL: TestChaos133_OnlyTheRequestPathCallsTheTransitioningPredicate
+    upstream.go:811:6: Pool.Effective calls Proxy.eligible, which CHANGES breaker state.
+    upstream.go:904:14: Pool.List calls Proxy.eligible, which CHANGES breaker state.
+--- FAIL: TestChaos133_StatusSurfacesUseTheViewPredicate
+```
+
+and the root wiring gate on the real singleton:
+
+```
+--- FAIL: TestChaos133_UpstreamStatusReadLeavesTheBreakerAlone
+    the diagnosis, the mode derivation and the panel's own read moved the
+    breaker to "half-open": the surfaces that state their own purity are not
+    pure, and the one request the half-open state exists to authorize was
+    never sent (CHAOS-133a)
 ```
 
 ---
@@ -352,10 +390,25 @@ reverted to `eligible()`):
 | `go vet ./internal/upstream/ .` | clean |
 | `go test ./internal/upstream/` | ok |
 | `go test ./internal/upstream/ -race -count=2 -shuffle=on` | ok |
-| `go test ./internal/upstream/ -run TestChaos133` | 10/10 pass, 9 ms |
+| `go test ./internal/...` | **132 packages ok, 0 failures** |
+| `go test . -run 'TestChaos133\|Upstream' -count=2 -shuffle=on` | ok |
+| `go test ./internal/upstream/ -run TestChaos133` | 12/12 pass, 16 ms |
 | `go run ./cmd/contractcheck impact -base origin/main` | no contract code paths touched |
 | `python3 docs/agent-context/check.py` | exit 0 |
-| `golangci-lint run --new-from-rev origin/main` (v2.15.0, built with the `go.mod` toolchain) | see the PR body for the exact result at the pushed SHA |
+| `golangci-lint run --new-from-rev origin/main` (v2.15.0, installed with the `go.mod` toolchain, the version [pr-fast-gate.yml](../../.github/workflows/pr-fast-gate.yml) pins) | clean |
+| `golangci-lint run` full tree, **compared against the same run on `origin/main`** | **175 findings on each side, and per-linter totals identical for all 14 linters** |
+
+The full-tree comparison matters because `cyclop`, `funlen` and `gocognit`
+attribute to a function's DECLARATION line, so `--new-from-rev` cannot see a
+function this change made more complex. It did not: the only two findings
+naming a changed file are `metrics.go`'s pre-existing
+`gocognit 51 of handleMetrics` and `errcheck` on a bare `fmt.Fprintf`, both
+present on the base at the same values one line higher (the import this change
+adds shifted them). The handful of *other* rows that differ between the two
+sorted lists are a sampling artifact of `max-same-issues: 3` — a different
+file set truncates a different subset of the same pre-existing issues, which
+is why the counts are pinned while the samples are not. **No finding anywhere
+names `internal/upstream/upstream.go` or any `chaos133_*` file.**
 
 ### Mutation testing — 11 mutations, 10 caught, 1 probabilistic
 
