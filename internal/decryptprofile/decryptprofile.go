@@ -346,7 +346,20 @@ type Store struct {
 	// save can never publish an in-flight mutation's memory). Nothing takes
 	// mu then saveMu or mutMu, nothing takes saveMu then mutMu.
 	saveMu sync.Mutex
+
+	// emptyAuth: the current profiles, EMPTY included, came from an existing
+	// file that parsed, a committed admin mutation (MutateDurable) or a bulk
+	// install (ReplaceAll) in this process. A missing, unreadable or corrupt
+	// file restored nothing and leaves it false (EmptyAuthoritative).
+	emptyAuth atomic.Bool
 }
+
+// EmptyAuthoritative reports whether an EMPTY profile set is proven (CLU-010):
+// true once an existing file parsed, or a committed mutation or bulk install
+// ran in this process. A control plane publishes an empty set as a clear only
+// when this is true; an unproven empty is published as absent, so data planes
+// keep their own copy.
+func (s *Store) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
 
 // Version returns the durable per-store mutation generation (the ifVersion
 // fence value clients echo back on mutations).
@@ -492,6 +505,7 @@ func (s *Store) Load(path string) error {
 	s.mu.Lock()
 	s.version = loadedVersion
 	s.mu.Unlock()
+	s.emptyAuth.Store(true)
 	obs.Printf("DecryptionProfiles: loaded %d profile(s) from %s", len(profiles), path)
 	// Persist backfilled IDs (?id= stability) and any fail-closed
 	// certVerification migration so the on-disk file stops carrying the retired
@@ -606,6 +620,7 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 		return &VersionConflictError{Current: cur, Asserted: *ifVersion}
 	}
 	prev := s.List() // value snapshot for the rollback path
+	prevAuth := s.emptyAuth.Load()
 	if err := fn(); err != nil {
 		// fn is ATOMIC-or-nothing too: a composed mutation (content update +
 		// rename) that fails partway (e.g. rename collision after the content
@@ -618,6 +633,7 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 	// them equal, but the live increment stays monotonic regardless.
 	s.version++
 	s.mu.Unlock()
+	s.emptyAuth.Store(true)
 	// mutMu is already held for the whole transaction — call the internal
 	// publication helper directly (public SaveErr would self-deadlock).
 	if err := s.saveErrLocked(); err != nil {
@@ -626,6 +642,7 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 			return nil
 		}
 		s.restoreSnapshot(prev, cur)
+		s.emptyAuth.Store(prevAuth)
 		return fmt.Errorf("%w: %w", ErrPersist, err)
 	}
 	return nil
@@ -868,6 +885,7 @@ func (s *Store) ReplaceAll(profiles []Profile) {
 	s.mu.Lock()
 	s.version++
 	s.mu.Unlock()
+	s.emptyAuth.Store(true)
 }
 
 // replaceContents is the shared install path (no serialization, no version

@@ -2274,7 +2274,7 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 
 	// Category groups.
 	snap.CategoryGroups = wireList("category_groups", globalCategoryGroups.List(), globalCategoryGroups.EmptyAuthoritative())
-	snap.DecryptionProfiles = globalDecryptionProfiles.List()
+	snap.DecryptionProfiles = wireList("decryption_profiles", globalDecryptionProfiles.List(), globalDecryptionProfiles.EmptyAuthoritative())
 
 	// Global file-block extensions (CRIT-2: DP nodes need the blocklist).
 	snap.FileBlockExtensions = wireList("file_block_extensions", fileBlocker.List(), fileBlocker.EmptyAuthoritative())

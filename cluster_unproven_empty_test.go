@@ -75,6 +75,11 @@ func cupOwners() []cupOwner {
 			_ = s.Load(p)
 			return len(s.List()), s.EmptyAuthoritative()
 		}},
+		{"decryption_profiles", func(p string) (int, bool) {
+			s := decryptprofile.New() // start-up seeds recommended-h2 on a missing file; none here
+			_ = s.Load(p)
+			return len(s.List()), s.EmptyAuthoritative()
+		}},
 		{"file_block_extensions", func(p string) (int, bool) {
 			s := fileblock.NewBlocker() // start-up seeds YAML/defaults first; none here
 			s.SetPath(p)
