@@ -307,8 +307,38 @@ type cucStressOwner struct {
 // never happened.
 func TestClusterUnprovenEmpty_ConcurrentFailedFirstWriteNeverPublishesClear(t *testing.T) {
 	cspControlPlane(t)
-	// Every owner persists under a directory that does not exist, so each
-	// write fails before the replacement and rolls back.
+	owners := cucStressOwners(t)
+	for _, o := range owners {
+		o.failedWrite()
+		if o.auth() {
+			t.Fatalf("control: a failed first write left %s authoritative; the stress would measure the wrong thing", o.wire)
+		}
+		if snap := CurrentConfigSnapshot(); o.clear(snap) {
+			t.Fatalf("control: an unproven empty %s is captured as [] with no concurrency at all", o.wire)
+		}
+	}
+
+	const writes = 3000
+	captures, hits := cucRunStress(owners, writes)
+	total := int64(0)
+	for i, o := range owners {
+		total += hits[i]
+		if hits[i] > 0 {
+			t.Errorf("%s: %d of %d captures published an unproven empty list as [] while failed first writes ran "+
+				"(contents and authority read from different critical sections)", o.wire, hits[i], captures)
+		}
+		if o.auth() {
+			t.Errorf("%s: authoritative after %d failed writes", o.wire, writes)
+		}
+	}
+	t.Logf("%d captures against %d failed first writes per owner; %d published an unproven clear", captures, writes, total)
+}
+
+// cucStressOwners installs fresh, unproven empty owners whose persistence
+// directory does not exist, so each first write fails before the replacement
+// and rolls back. The originals are restored at cleanup.
+func cucStressOwners(t *testing.T) []cucStressOwner {
+	t.Helper()
 	gone := filepath.Join(t.TempDir(), "gone")
 	at := func(name string) string { return filepath.Join(gone, name) }
 	cuwUnprovenPolicyStore(t, at("policy.json"))
@@ -328,7 +358,7 @@ func TestClusterUnprovenEmpty_ConcurrentFailedFirstWriteNeverPublishesClear(t *t
 	dp, cg, ov, cat := globalDecryptionProfiles, globalCategoryGroups, globalCategoryOverrides, catStore
 
 	rule := PolicyRule{Name: "cuc-stress", Action: ActionAllow, DestFQDN: "*"}
-	owners := []cucStressOwner{
+	return []cucStressOwner{
 		{"policy_rules", func() {
 			policyDraft.fencedRunningMutate(nil, func(ps *PolicyStore) bool { ps.Add(rule); return true })
 		}, func(s ConfigSnapshot) bool { return s.PolicyRules != nil && len(s.PolicyRules) == 0 },
@@ -351,26 +381,19 @@ func TestClusterUnprovenEmpty_ConcurrentFailedFirstWriteNeverPublishesClear(t *t
 		}, func(s ConfigSnapshot) bool { return s.URLCategories != nil && len(s.URLCategories) == 0 },
 			cat.EmptyAuthoritative},
 	}
-	for _, o := range owners {
-		o.failedWrite()
-		if o.auth() {
-			t.Fatalf("control: a failed first write left %s authoritative; the stress would measure the wrong thing", o.wire)
-		}
-		if snap := CurrentConfigSnapshot(); o.clear(snap) {
-			t.Fatalf("control: an unproven empty %s is captured as [] with no concurrency at all", o.wire)
-		}
-	}
+}
 
-	const writes = 3000
+// cucRunStress runs writes failed first writes per owner, each owner on its
+// own goroutine, against four capture loops, and returns the number of
+// captures and, per owner (by index), how many captured it as [].
+func cucRunStress(owners []cucStressOwner, writes int) (captures int64, hits []int64) {
 	var (
-		done     atomic.Bool
-		captures atomic.Int64
-		hits     sync.Map // wire → *atomic.Int64
-		writers  sync.WaitGroup
-		readers  sync.WaitGroup
+		done             atomic.Bool
+		nCaptures        atomic.Int64
+		writers, readers sync.WaitGroup
 	)
+	counts := make([]atomic.Int64, len(owners))
 	for _, o := range owners {
-		hits.Store(o.wire, new(atomic.Int64))
 		writers.Add(1)
 		go func(o cucStressOwner) {
 			defer writers.Done()
@@ -385,11 +408,10 @@ func TestClusterUnprovenEmpty_ConcurrentFailedFirstWriteNeverPublishesClear(t *t
 			defer readers.Done()
 			for !done.Load() {
 				snap := CurrentConfigSnapshot()
-				captures.Add(1)
-				for _, o := range owners {
-					if o.clear(snap) {
-						v, _ := hits.Load(o.wire)
-						v.(*atomic.Int64).Add(1)
+				nCaptures.Add(1)
+				for i := range owners {
+					if owners[i].clear(snap) {
+						counts[i].Add(1)
 					}
 				}
 			}
@@ -398,19 +420,9 @@ func TestClusterUnprovenEmpty_ConcurrentFailedFirstWriteNeverPublishesClear(t *t
 	writers.Wait()
 	done.Store(true)
 	readers.Wait()
-
-	total := int64(0)
-	for _, o := range owners {
-		v, _ := hits.Load(o.wire)
-		n := v.(*atomic.Int64).Load()
-		total += n
-		if n > 0 {
-			t.Errorf("%s: %d of %d captures published an unproven empty list as [] while failed first writes ran "+
-				"(contents and authority read from different critical sections)", o.wire, n, captures.Load())
-		}
-		if o.auth() {
-			t.Errorf("%s: authoritative after %d failed writes", o.wire, writes)
-		}
+	hits = make([]int64, len(owners))
+	for i := range counts {
+		hits[i] = counts[i].Load()
 	}
-	t.Logf("%d captures against %d failed first writes per owner; %d published an unproven clear", captures.Load(), writes, total)
+	return nCaptures.Load(), hits
 }
