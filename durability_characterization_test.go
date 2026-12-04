@@ -1295,7 +1295,9 @@ func TestDurabilityCharacterization_CommitVisibleOverFailedSave(t *testing.T) {
 // own values. PR7 then replays the persisted standby bundle at standby boot
 // (cluster_startup.go startHAStandby), which brings every slice back to the
 // bundle's value. A promoted node keeps the bundle across a restart as leader
-// only with PR8 (durable handover at promotion). The session HMAC slice was
+// through PR8's handover at promotion, which writes admin_settings.json at the
+// promotion only, never on this apply path
+// (TestPromotionHandover_LeaderRestartKeepsTheAdoptedConfig). The session HMAC slice was
 // already flipped by the session-secret PR: the standby persists it.
 func TestDurabilityCharacterization_StandbyRestartReplaysBundle(t *testing.T) {
 	durIsolateCommon(t)
@@ -1368,7 +1370,7 @@ func TestDurabilityCharacterization_StandbyRestartReplaysBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(after, bootRaw) {
-		t.Fatalf("admin_settings.json changed on the apply path (%s/%s landed?): %s", flipPR7, flipPR8, after)
+		t.Fatalf("admin_settings.json changed on the apply path (%s/%s regressed: the handover writes it at promotion only): %s", flipPR7, flipPR8, after)
 	}
 	if bytes.Contains(after, []byte(snap.SessionHMAC)) {
 		t.Error("admin_settings.json carries the bundle's session HMAC")
@@ -1413,7 +1415,7 @@ func TestDurabilityCharacterization_StandbyRestartReplaysBundle(t *testing.T) {
 	}
 	for slice, ok := range restarted {
 		if !ok {
-			t.Errorf("after the boot settings alone, %s is not the BOOT value — admin_settings.json must stay the node's own (%s not landed)", slice, flipPR8)
+			t.Errorf("after the boot settings alone, %s is not the BOOT value — admin_settings.json must stay the node's own until a promotion (%s writes it at promotion only)", slice, flipPR8)
 		}
 	}
 
