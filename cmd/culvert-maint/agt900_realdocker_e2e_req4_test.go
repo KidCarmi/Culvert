@@ -154,6 +154,15 @@ func (e *e2eEnv) caseProvenanceKilled(t *testing.T, name, at string) {
 		return
 	}
 	res.how += "; then the reconcile " + what
+	if why := r.killMissedBoundary(opID, at); why != "" {
+		// The kill fires on the first matching syscall after the attach. When
+		// the agent took another branch first (a refusal inside the gate
+		// window, audited at the end of its pass), that write was killed
+		// instead: the scenario under test never happened, so nothing after
+		// it can be graded against it.
+		res.err = "the kill did not land at the " + at + " step: " + why
+		return
+	}
 	res.prefix = "k1 "
 	res.check("record kept", r.record(opID) != nil, "the record is on disk", fmt.Sprint(r.record(opID) != nil))
 	wantEntries := 0
@@ -173,6 +182,38 @@ func (e *e2eEnv) caseProvenanceKilled(t *testing.T, name, at string) {
 	if o.err == nil && o.retired {
 		r.assertQuietRestart(res, opID)
 	}
+}
+
+// killMissedBoundary says why the agent was not at the kill's intended step
+// when it died, or "" when it was: the resumed gate's pass is durable (the
+// audit step follows it) and, for the unlink, the `:resumed` entry is
+// written. The killed agent's last log lines say which branch it took.
+func (r *e2eRig) killMissedBoundary(opID, at string) string {
+	result := "no record"
+	if rec := r.record(opID); rec != nil {
+		result = "no checkpoint"
+		if c, ok := rec["checkpoint"].(map[string]interface{}); ok {
+			result = fmt.Sprintf("checkpoint %s result=%q", recStr(c, "step"), recStr(c, "result"))
+			if recStr(c, "result") == "passed" {
+				result = ""
+			}
+		}
+	}
+	if result == "" && at == "remove" && r.auditFileEntries(opID, ":resumed", "succeeded") != 1 {
+		result = "no `:resumed` entry before the unlink"
+	}
+	if result == "" {
+		return ""
+	}
+	tail := ""
+	if r.a != nil && r.a.logs != nil {
+		lines := strings.Split(strings.TrimSpace(r.a.logs.String()), "\n")
+		if len(lines) > 6 {
+			lines = lines[len(lines)-6:]
+		}
+		tail = "; agent log: " + strings.Join(lines, " | ")
+	}
+	return result + tail
 }
 
 // ── an unwritable journal ────────────────────────────────────────────────────
