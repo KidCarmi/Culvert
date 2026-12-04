@@ -195,12 +195,14 @@ Additional requirements, and what each changes in the design:
    can be credited, bounded by the credit cap. No `compose ps -a` (sudoers file
    without the rule) means no credit.
 3. **Never retire before the replacement provenance is durably committed and
-   verified.** Retirement of a record that carries AGT-010 provenance is: (1)
-   write `installed.json` atomically (temp, fsync, rename, directory fsync)
+   verified.** Retirement of a record that carries AGT-010 provenance, with the
+   runtime health store on, is: (0) re-read Docker and require the container
+   and the fixed tag on X; (1) write `installed.json` atomically (temp, fsync, rename, directory fsync)
    naming exactly the record's (op id, X, X's validated ref and digest,
-   replaced = the record's prior id and ref); (2) read it back and require it to
-   be byte-for-byte that content; (3) audit; (4) remove the record. A failure at
-   (1) or (2) keeps the record (`provenance_transfer_failed`), so AGT-010 keeps
+   replaced = the record's prior id and ref); (2) read it back and require its
+   authority fields (op id, kind, images, reference, digest) equal to that
+   content; (3) audit; (4) remove the record. A failure at
+   (0), (1) or (2) keeps the record (`provenance_transfer_failed`), so AGT-010 keeps
    its source. A crash anywhere leaves either the record or the committed file
    (or both, which name the same authority). Transfer happens only when the
    record itself satisfies AGT-010's kept-record predicate; a record that was not

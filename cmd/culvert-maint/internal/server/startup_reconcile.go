@@ -469,6 +469,10 @@ type reconcileCase struct {
 	// credit: this start credited the previous attempt as cut with no Docker
 	// change (noEffectCredit, ADR-0063 Phase 2).
 	credit bool
+	// adopting: this retirement keeps the record's target running (adopt at
+	// verified, or a resumed or revalidated gate that passed): its AGT-010
+	// provenance is transferred before the record goes (ADR-0063 D3).
+	adopting bool
 }
 
 func (c *reconcileCase) auditKind() string {
@@ -551,6 +555,7 @@ func (s *Server) reconcileOne(ctx context.Context, opID, recID string, dockerRea
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	case actV2Noop, actV2Adopt:
 		// Nothing to change: confirm Docker still says the same, then retire.
+		c.adopting = v.Action == actV2Adopt
 		if !s.stillDecides(ctx, c, v) {
 			c.out.Reason = "docker_changed_during_reconcile"
 			return s.keepRecord(c, OutcomeRecoveryRequired)
@@ -803,7 +808,7 @@ func (s *Server) retireIfServing(ctx context.Context, c *reconcileCase) Reconcil
 		c.out.Reason = "not_ready_at_retirement"
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	}
-	return s.retire(c)
+	return s.retire(ctx, c)
 }
 
 // errReconcileStep is a reconcile step that failed; its text is a closed-set
@@ -916,11 +921,20 @@ func (s *Server) verifiedOnPrior(ctx context.Context, c *reconcileCase) bool {
 // ":reconciled" entry and writes one only if none exists. If the log cannot be
 // read it writes anyway: a duplicate entry is acceptable, a retirement with no
 // entry is not (AGT-005).
-func (s *Server) retire(c *reconcileCase) ReconcileRecord {
+func (s *Server) retire(ctx context.Context, c *reconcileCase) ReconcileRecord {
 	c.out.Outcome = OutcomeConverged
 	// A kept record of an operation that ended: its own terminal entry first
 	// (normally already done by initJournal), or it is not retired.
 	if c.rec.TerminalOutcome != "" && ensureTerminalAudited(s.opts.Audit, c.rec, s.opts.Cfg.ProxyRepo) != nil {
+		return s.keepRecord(c, OutcomeConvergedNotRetired)
+	}
+	// ADR-0063 D3 (owner requirement 3): an adopting retirement first commits
+	// and verifies the AGT-010 provenance the record carries; the audit entry
+	// and the removal follow only then.
+	if err := s.transferProvenance(ctx, c); err != nil {
+		log.Printf("culvert-maint: WARN: op %s: the record's runtime-recovery provenance could not be transferred to installed.json, so the record is kept: %q",
+			c.rec.OpID, err.Error())
+		c.out.Reason = "provenance_transfer_failed"
 		return s.keepRecord(c, OutcomeConvergedNotRetired)
 	}
 	if !s.reconciledAlreadyAudited(c) {
