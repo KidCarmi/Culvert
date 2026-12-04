@@ -355,11 +355,14 @@ credential and probe gates from the view predicate were caught (§9).
 
 ## 8. Required tests — shipped
 
-`internal/upstream/chaos133_breaker_observer_test.go`, ten gates. Every step
-that needs "the reset timeout has elapsed" **back-dates `openedAt`** rather
-than sleeping (the technique `clock_rollback_test.go` already uses, and
-faithful because it drives the exact `int64` stamp the production arm reads),
-so the suite is deterministic and runs in 9 ms.
+Twelve gates beside the owner, across two files — ten behavioural in
+`internal/upstream/chaos133_breaker_observer_test.go` and two structural in
+`internal/upstream/chaos133_predicate_ownership_test.go`. Every step in the
+behavioural file that needs "the reset timeout has elapsed" **back-dates
+`openedAt`** rather than sleeping (the technique `clock_rollback_test.go`
+already uses, and faithful because it drives the exact `int64` stamp the
+production arm reads), so nothing in the file is timing-dependent and all
+twelve run in 16 ms.
 
 | Gate | Pins |
 |---|---|
@@ -384,9 +387,9 @@ Plus two root-package gates for the cross-domain wiring main owns
 | `HalfOpenCounterReachesMetrics` | the exposition line and TYPE, and that the HELP text still carries the sentence telling an operator what a FLAT counter beside `circuit="half-open"` means |
 | `UpstreamStatusReadLeavesTheBreakerAlone` | the real `upstreamPool` singleton: trip it through the production attribution path (`ProxyFunc` → `Record`), let the reset timeout pass, then `diagnoseUpstream` + `Effective` + `List` five times — `circuit` must still read `open`; `Next()` is the control that a request still gets its window |
 
-All three CHAOS-133a/b defect gates were verified to **FAIL** against the
-pre-fix code with the production fix otherwise intact (the two call sites
-reverted to `eligible()`):
+All five of the package's defect gates — the three behavioural and both
+structural — were verified to **FAIL** against the pre-fix code with the
+production fix otherwise intact (the two call sites reverted to `eligible()`):
 
 ```
 --- FAIL: TestChaos133_StatusReadDoesNotHalfOpenTheBreaker
