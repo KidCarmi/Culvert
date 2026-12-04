@@ -412,6 +412,10 @@ func mgmtConvergePhase(t *testing.T, s *mgmtSession, b *binding, rec *mgmtRecord
 	cpVersion := globalConfigStore.Version()
 	b.Engine.Install(t, t.TempDir()) // the data plane's owner starts empty
 	rec.check(mgmtPhaseConverges, b.Engine.Fingerprint() != cpFP, "the data plane's fresh owner already matches the control plane (vacuous)")
+	// The snapshot apply mutates ipf and rl IN PLACE (RISK-030): bind fresh
+	// admission owners at the apply site so the restore never hands the next
+	// test a mutated filter or limiter (TestSnapshotApplyFixture_Wall_*).
+	bindFreshAdmissionOwners(t)
 	dp := &DataPlaneClient{nodeID: mgmtDPNodeID, callForTest: s.cpCall}
 	dp.fetchAndApply(t.Context())
 	rec.check(mgmtPhaseConverges, dp.lastVersion.Load() == cpVersion, "data plane applied version %d, control plane committed %d", dp.lastVersion.Load(), cpVersion)
