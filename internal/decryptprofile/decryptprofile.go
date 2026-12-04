@@ -477,7 +477,12 @@ func (s *Store) Load(path string) error {
 
 	data, err := os.ReadFile(path) // #nosec G304 -- operator-configured path
 	if err != nil {
-		return nil // first run — no file
+		if errors.Is(err, os.ErrNotExist) {
+			return nil // first run — no file
+		}
+		// An existing file that cannot be read is not a first run: report it.
+		// The store stays empty and bound to path, exactly as before.
+		return fmt.Errorf("read decryption profiles: %w", err)
 	}
 	// Format sniff (2D-A fence correction): the envelope couples content +
 	// epoch; a legacy bare array is still accepted, with its version taken

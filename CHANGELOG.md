@@ -79,6 +79,26 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A config commit is no longer recorded durable while a store file that
+  could not be loaded at startup still holds older content (durability
+  workstream PR5b-2).**
+  - Several stores keep running when their file exists but cannot be
+    loaded: bandwidth, node groups, file blocking and file-type profiles,
+    decryption profiles, category overrides and groups, the threat-feed
+    database, the blocklist `.manual` sidecar, `cluster.json`, IdP profiles
+    dropped as invalid, and state files that could not be moved aside. They
+    start with defaults or partial content, so the first commit after boot
+    captured memory that a restart would not reload, yet was recorded
+    durable because no write had failed.
+  - Each such file is now carried by `config_store_durability` until a save
+    of it lands, and commits are recorded not durable
+    (`stores_durable=false`) for that span. A missing file is not affected.
+    Nothing is refused and no load or save behaviour changes; an unreadable
+    decryption-profile file is now reported as a load error instead of being
+    treated as a first run (the store still starts empty).
+  - Known and unchanged: saving such a store replaces its file with what
+    memory holds, so its older content is lost unless the file is fixed and
+    the node restarted first.
 - **A config commit is no longer recorded durable while an admin settings
   save is still running, and a rollback's unsaved settings are reported
   (durability workstream PR5b).**

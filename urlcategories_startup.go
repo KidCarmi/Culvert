@@ -41,6 +41,7 @@ func loadURLCategories(cfg urlCategoriesStartupConfig, ctx context.Context) *Fee
 	dpFirstRun := os.IsNotExist(statErr)
 	if err := globalDecryptionProfiles.Load(cfg.DecryptionProfilesPath); err != nil {
 		logger.Printf("DecryptionProfiles: load error: %v", err)
+		noteStoreLoadFailed(cfg.DecryptionProfilesPath, err)
 	}
 	if dpFirstRun && cfg.DecryptionProfilesPath != "" {
 		seedDefaultDecryptionProfiles()
@@ -55,6 +56,7 @@ func loadURLCategories(cfg urlCategoriesStartupConfig, ctx context.Context) *Fee
 			logger.Printf("CategoryOverrides: cannot create store dir: %v", err)
 		} else if err := globalCategoryOverrides.Load(cfg.CategoryOverridesPath); err != nil {
 			logger.Printf("CategoryOverrides: load error: %v", err)
+			noteStoreLoadFailed(cfg.CategoryOverridesPath, err)
 		}
 	}
 
