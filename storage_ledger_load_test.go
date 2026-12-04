@@ -4,6 +4,8 @@ package main
 // carried as load-diverged until a write of its file lands.
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -160,5 +162,39 @@ func TestConfigStoreDurabilityRows_LoadDiverged(t *testing.T) {
 	both := configStoreDurabilityRows(storageLedgerState{Failed: []string{"policy.json"}, LoadDiverged: []string{"bandwidth.json"}, Since: time.Now()})
 	if len(both) != 1 || !strings.Contains(both[0].OperatorAction, "data volume") || !strings.Contains(both[0].OperatorAction, "older content is lost") {
 		t.Errorf("with a failed and a load-diverged file the action must carry both remedies: %+v", both)
+	}
+}
+
+// A write that lands before registration retires the held note: the file now
+// holds what memory holds, so registration must not mark it.
+func TestStorageLedger_WriteBeforeRegistrationRetiresNote(t *testing.T) {
+	ledgerTestSetup(t)
+	p := filepath.Join(t.TempDir(), "threatfeed.json")
+	noteConfigStoreLoadDiverged(p)
+	if err := ledgerWrite(p); err != nil {
+		t.Fatal(err)
+	}
+	replaceConfigLedgerTargets([]string{p})
+	if !storageLedgerClean() {
+		t.Errorf("ledger after a write that landed before registration = %+v, want clean", storageLedgerSnapshot())
+	}
+}
+
+// Only a confirmed missing file suppresses the note; a stat error that does
+// not show the file is gone (here ENOTDIR through a regular file) records it.
+func TestNoteStoreLoadFailed_StatErrorOtherThanNotExistRecords(t *testing.T) {
+	ledgerTestSetup(t)
+	parent := filepath.Join(t.TempDir(), "parent")
+	if err := os.WriteFile(parent, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(parent, "store.json") // Lstat: ENOTDIR, not ENOENT
+	if _, err := os.Lstat(p); err == nil || errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("setup: Lstat = %v, want a non-NotExist error", err)
+	}
+	replaceConfigLedgerTargets([]string{p})
+	noteStoreLoadFailed(p, os.ErrPermission)
+	if st := storageLedgerSnapshot(); !slices.Equal(st.LoadDiverged, []string{"store.json"}) {
+		t.Errorf("ledger = %+v, want store.json load-diverged", st)
 	}
 }

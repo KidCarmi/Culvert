@@ -15,17 +15,23 @@ package main
 // config_store_durability row names the file. Nothing is refused, and no load
 // or save behaviour changes.
 
-import "os"
+import (
+	"errors"
+	"io/fs"
+	"os"
+)
 
 // noteStoreLoadFailed records that the store bound to path could not load it,
-// when err is non-nil and the file is still there. A file that is gone (never
-// created, or quarantined aside) is not a divergence: a restart would start
-// from the same defaults memory holds now.
+// when err is non-nil and the file is not confirmed gone. A file that is gone
+// (never created, or quarantined aside) is not a divergence: a restart would
+// start from the same defaults memory holds now. Any other stat error (for
+// example no search permission on a parent directory) does not show that the
+// content is gone, so the load failure is still recorded.
 func noteStoreLoadFailed(path string, err error) {
 	if err == nil || path == "" {
 		return
 	}
-	if _, statErr := os.Lstat(path); statErr != nil {
+	if _, statErr := os.Lstat(path); errors.Is(statErr, fs.ErrNotExist) {
 		return
 	}
 	noteConfigStoreLoadDiverged(path)

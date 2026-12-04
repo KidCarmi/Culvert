@@ -440,6 +440,10 @@ func noteConfigStoreLoadDiverged(path string) {
 		storageWrites.loadDiverged = map[string]struct{}{}
 	}
 	storageWrites.loadDiverged[filepath.Clean(path)] = struct{}{}
+	// Arm the success observer's slow path now, not only when the note
+	// becomes an entry: a write that lands before registration must retire
+	// the held note (noteLedgerSuccessLocked).
+	storageEverFailed.Store(true)
 	if len(storageWrites.ledgerTargets) > 0 {
 		applyLoadDivergedLocked(false)
 	}
@@ -549,10 +553,12 @@ func noteLedgerFailureLocked(path string, err error, now time.Time) {
 // directory sync, which fileutil reports as success). Caller holds
 // storageWrites.mu.
 func noteLedgerSuccessLocked(path string) {
-	if len(storageWrites.ledger) == 0 {
-		return
-	}
-	delete(storageWrites.ledger, filepath.Clean(path))
+	key := filepath.Clean(path)
+	// A write that lands before registration (the threat feed's first sync,
+	// for example) replaces the file with what memory holds: a held
+	// load-divergence note for it no longer describes the file.
+	delete(storageWrites.loadDiverged, key)
+	delete(storageWrites.ledger, key)
 }
 
 // storageLedgerSnapshot returns a consistent read of the ledger.
