@@ -91,6 +91,11 @@ type HAState struct {
 	// restart, never counted as a standby that synced. Cleared by any role
 	// transition and when a standby address is recorded in the new scope.
 	formerStandbyAddr string
+	// standbyObservedIP is the source IP the recorded standby's syncs were
+	// observed from (ADR-0064 part C): a multi-homed or NATed standby whose
+	// source differs from its advertised IP literal is still recognised when
+	// it grants a promise. Recorded with standbyAddr.
+	standbyObservedIP string
 	since             time.Time      // when current role was acquired
 	autoFailover      bool           // standby self-promotes on leader loss (default OFF — see ADR-0004)
 	term              uint64         // leadership epoch — bumped on each promotion (ADR-0004 Slice 1c)
@@ -328,6 +333,7 @@ func (h *HAState) snapshotConfigLocked() *haConfig {
 
 		StandbySynced:     h.standbySynced,
 		FormerStandbyAddr: h.formerStandbyAddr,
+		StandbyObservedIP: h.standbyObservedIP,
 	}
 }
 
@@ -337,16 +343,24 @@ func (h *HAState) snapshotConfigLocked() *haConfig {
 // standby — but the topology otherwise never tells the leader the standby's
 // address (ADR-0004 asymmetry). Persisted (throttled to changes) so it survives
 // a leader restart. No-op unless we are the leader and the address changed.
-func (h *HAState) RecordStandbyAddr(addr string) {
+func (h *HAState) RecordStandbyAddr(addr string) { h.RecordStandbyAddrFrom(addr, "") }
+
+// RecordStandbyAddrFrom is RecordStandbyAddr that also records the source IP
+// the standby's sync was observed from (observedIP, "" when unknown).
+func (h *HAState) RecordStandbyAddrFrom(addr, observedIP string) {
 	if addr == "" {
 		return
 	}
 	h.mu.Lock()
-	if h.role != "leader" || (h.standbyAddr == addr && !h.standbyAddrDirty) {
+	sameIP := observedIP == "" || observedIP == h.standbyObservedIP
+	if h.role != "leader" || (h.standbyAddr == addr && sameIP && !h.standbyAddrDirty) {
 		h.mu.Unlock()
 		return
 	}
 	changed := h.standbyAddr != addr
+	if changed || observedIP != "" {
+		h.standbyObservedIP = observedIP // scoped to this address: a new address drops the old observation
+	}
 	h.standbyAddr = addr
 	h.formerStandbyAddr = "" // a standby of THIS scope is on record: the probe-only target is superseded
 	cfg, gen := h.snapshotConfigLocked(), h.transitionGen.Load()
@@ -676,6 +690,7 @@ func (h *HAState) restoreResumedLeaderLocked(cfg *haConfig, leaseGranted bool) {
 	// Restore the failback target (ADR-0005 S0) and the durable ADR-0064 record.
 	// formerStandbyAddr: the probe-only target of an asserted scope (part C).
 	h.standbyAddr, h.standbySynced, h.formerStandbyAddr, h.since = cfg.StandbyAddr, cfg.StandbySynced, cfg.FormerStandbyAddr, time.Now()
+	h.standbyObservedIP = cfg.StandbyObservedIP
 	h.stopCh = make(chan struct{})
 }
 
@@ -1294,10 +1309,12 @@ func (h *HAState) syncFromLeader(ctx context.Context, client *DataPlaneClient, t
 	// promise / promise_refused (additive): this standby's answer to a
 	// revalidating leader's promise request (ADR-0064 part C).
 	poll := map[string]any{"token": token, "standby_addr": h.advertiseAddr(), "role": "standby", "term": h.Status().Term}
-	if grant, refused := h.promiseForPoll(); grant != nil {
+	grant, refused := h.promiseForPoll()
+	if grant != nil {
 		poll["promise"] = grant
-	} else if refused != "" {
-		poll["promise_refused"] = refused
+	}
+	if refused != "" {
+		poll["promise_refused"] = refused // with a still-valid grant: why its renewal failed
 	}
 	reqBytes, _ := json.Marshal(poll)
 	raw, err := client.call(ctx, methodHASync, json.RawMessage(reqBytes))
@@ -1489,17 +1506,25 @@ func applyReplicatedCA(certPEM []byte, caKeyEncrypted, token string) error {
 // promotes although this standby promised a revalidating leader not to
 // (ADR-0064 part C). promote returns errPromisePending when a promise blocked
 // it; the other callers ignore the result, as before.
-func (h *HAState) promote(reason string, breakPromise ...bool) error {
+func (h *HAState) promote(reason string, opts ...promoteOpts) error {
 	if !h.promoted.CompareAndSwap(false, true) {
 		return nil // already promoted (or another trigger won the race)
+	}
+	var opt promoteOpts
+	if len(opts) > 0 {
+		opt = opts[0]
 	}
 	// ADR-0064 part C: right after the once-guard, under promiseMu — a grant
 	// and a promotion are mutually exclusive, whichever comes first, for
 	// every caller (automatic, manual, planned, lease).
-	if err := h.promiseBlocksPromotion(len(breakPromise) > 0 && breakPromise[0]); err != nil {
+	broken, err := h.promiseBlocksPromotion(opt.breakPromise)
+	if err != nil {
 		h.promoted.Store(false)
 		logger.Printf("HA: promote (%s) refused: %v", sanitizeLog(reason), err)
 		return err
+	}
+	if broken > 0 && opt.onBroken != nil {
+		opt.onBroken(broken) // the break happened: reported before, and whatever, the promotion does next
 	}
 	h.mu.RLock()
 	pc := h.pc
@@ -1649,7 +1674,15 @@ func undoPromoteActivation(pc promoteContext, reason string) {
 // explicit promotion is a deliberate, coordinated action, not an unattended
 // reaction to leader silence, so it carries no split-brain surprise. Returns an
 // error if this node is not a promotable standby.
-func (h *HAState) PromoteManually() error { return h.PromoteManuallyWith(false) }
+func (h *HAState) PromoteManually() error { return h.PromoteManuallyWith(false, nil) }
+
+// promoteOpts are promote()'s optional inputs: breakPromise overrides a valid
+// promise (the operator's explicit override); onBroken is told when a promise
+// was actually broken, with the time it had left.
+type promoteOpts struct {
+	breakPromise bool
+	onBroken     func(remaining time.Duration)
+}
 
 // promoteBreaksPromise reads the operator's explicit override of a standby's
 // promise: POST /api/cluster/ha/promote {"break_promise": true} (API-only,
@@ -1668,7 +1701,7 @@ func promoteBreaksPromise(r *http.Request) bool {
 // PromoteManuallyWith is PromoteManually; breakPromise overrides a valid
 // promise this standby gave a revalidating leader (otherwise it is refused
 // with errPromisePending and the remaining time).
-func (h *HAState) PromoteManuallyWith(breakPromise bool) error {
+func (h *HAState) PromoteManuallyWith(breakPromise bool, onBroken func(remaining time.Duration)) error {
 	h.mu.RLock()
 	role := h.role
 	ctxSet := h.pc.set
@@ -1680,7 +1713,7 @@ func (h *HAState) PromoteManuallyWith(breakPromise bool) error {
 		return fmt.Errorf("cannot promote: no promote context (node was not started as a standby)")
 	}
 	h.logManualPromoteSyncOverride()
-	if err := h.promote("manual promotion", breakPromise); err != nil {
+	if err := h.promote("manual promotion", promoteOpts{breakPromise: breakPromise, onBroken: onBroken}); err != nil {
 		return err
 	}
 	if !h.IsLeader() {
@@ -1799,6 +1832,11 @@ type haConfig struct {
 	// asks, so a peer that did promote is found leading and joined. It never
 	// counts as a standby that synced. Additive; older builds ignore it.
 	FormerStandbyAddr string `json:"former_standby_addr,omitempty"`
+	// StandbyObservedIP is the source IP the recorded standby's syncs came
+	// from (ADR-0064 part C): its promise is accepted from that IP as well as
+	// from its advertised one. Recorded and cleared with standby_addr.
+	// Additive; older builds ignore it.
+	StandbyObservedIP string `json:"standby_observed_ip,omitempty"`
 }
 
 func haConfigPath() string {
@@ -2156,6 +2194,14 @@ func apiClusterHA(w http.ResponseWriter, r *http.Request) {
 			// Consecutive rounds whose bundle the leader served and this node
 			// did not apply: replication is stalled although the leader is up.
 			resp["sync_refused"] = status.SyncRefused
+			// ADR-0064 part C: the promise this standby gave its revalidating
+			// leader, and its last refusal.
+			if status.PromiseRemainingS > 0 {
+				resp["promise_remaining_s"] = status.PromiseRemainingS
+			}
+			if status.PromiseRefused != "" {
+				resp["promise_refused"] = status.PromiseRefused
+			}
 			if status.LastSyncOK != "" {
 				resp["last_sync_ok"] = status.LastSyncOK
 			}
@@ -2266,15 +2312,27 @@ func apiClusterHAPromote(w http.ResponseWriter, r *http.Request) {
 	// Read BEFORE promoting: once this node is leader the sync state it was
 	// promoted on is no longer reported.
 	syncWarning := globalHA.manualPromoteSyncWarning()
-	breakPromise := promoteBreaksPromise(r)
-	if err := globalHA.PromoteManuallyWith(breakPromise); err != nil {
+	// The break of a promise is audited when it HAPPENS, before the
+	// promotion's own outcome is known (a later activation failure leaves
+	// the promise broken all the same), and only when one was held.
+	broke := false
+	onBroken := func(remaining time.Duration) {
+		broke = true
+		auditAdd(AuditEntry{
+			TS: time.Now().UnixMilli(), Time: time.Now().Format("2006-01-02 15:04:05"), Actor: sessionAdmin(r),
+			Action: "cluster.ha-promise-break", Object: "self",
+			Detail: "PROMISE BROKEN: operator override of this standby's promise to its revalidating leader (" +
+				remaining.Round(time.Second).String() + " left); the promotion follows",
+		})
+	}
+	if err := globalHA.PromoteManuallyWith(promoteBreaksPromise(r), onBroken); err != nil {
 		// Inline-sanitize the engine error (CWE-117) before it reaches the log
 		// via the response path; the message names only role/context, no input.
 		http.Error(w, "promote failed: "+err.Error(), http.StatusConflict)
 		return
 	}
 	resp, detail := manualPromoteOutcome(globalHA.Status(), syncWarning)
-	if breakPromise {
+	if broke {
 		detail = "PROMISE BROKEN (operator override of the standby's promise to its revalidating leader); " + detail
 	}
 	jsonOK(w, resp)

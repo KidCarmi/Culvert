@@ -140,6 +140,7 @@ type legacyPromise struct {
 	granted  bool
 	deadline time.Time
 	refused  string // the standby's last stated refusal, for the HA status
+	ignored  string // why this node last ignored a grant, for the HA status
 }
 
 // haProbeCancel cancels a probe that is running when a grant arrives (M1);
@@ -171,49 +172,93 @@ func promiseRequestAnswerLocked(cfg *haConfig) error {
 
 // acceptPromiseGrantLocked records a grant if it answers the outstanding
 // request, carries a valid MAC and the requested duration, and comes from the
-// recorded standby. Reports whether it was accepted. Caller holds
-// legacyAuthority.mu.
+// recorded standby. Reports whether it was accepted; a grant it ignores is
+// recorded with the reason (promise.ignored). Caller holds legacyAuthority.mu.
 func acceptPromiseGrantLocked(ctx context.Context, cfg *haConfig, g *haPromiseGrant, advertised string) bool {
 	p := &legacyAuthority.promise
-	if g == nil || p.nonce == nil || !fromRecordedStandby(ctx, cfg, advertised) {
+	if g == nil {
 		return false
 	}
-	nonce, err := hex.DecodeString(g.Nonce)
-	mac, err2 := hex.DecodeString(g.MAC)
-	durMS := uint64(haPromiseDuration / time.Millisecond)
-	if err != nil || err2 != nil || !hmac.Equal(nonce, p.nonce) || g.Term != cfg.Term || g.DurMS < durMS ||
-		!hmac.Equal(mac, haPromiseMAC(cfg.Token, haPromiseGrantLabel, nonce, g.Term, g.DurMS)) {
-		return false
-	}
+	reason := promiseGrantProblem(ctx, cfg, g, advertised, p.nonce)
 	deadline := p.issuedAt.Add(haPromiseDuration - haPromiseMargin)
-	if !haDecisionNow().Before(deadline) {
-		return false // too late to be used: a fresh request follows
+	if reason == "" && !haDecisionNow().Before(deadline) {
+		reason = "grant arrived after its bound (a fresh request follows)"
 	}
-	p.granted, p.deadline, p.refused = true, deadline, ""
+	if reason != "" {
+		p.ignored = sanitizeLog(reason)
+		return false
+	}
+	p.granted, p.deadline, p.refused, p.ignored = true, deadline, "", ""
 	if c := haProbeCancel.Load(); c != nil {
 		(*c)() // a running probe must not eat the bound (M1)
 	}
 	return true
 }
 
-// fromRecordedStandby reports whether a poll comes from the recorded standby:
-// its advertised address, normalised against the observed peer as the leader
-// records it, equals the persisted standby_addr, and when that address's host
-// is an IP literal the observed peer has that IP.
-func fromRecordedStandby(ctx context.Context, cfg *haConfig, advertised string) bool {
-	if cfg.StandbyAddr == "" || normalizeAdvertisedAddr(ctx, advertised) != cfg.StandbyAddr {
-		return false
+// promiseGrantProblem returns why a grant cannot be used, or "".
+func promiseGrantProblem(ctx context.Context, cfg *haConfig, g *haPromiseGrant, advertised string, outstanding []byte) string {
+	if why := notFromRecordedStandby(ctx, cfg, advertised); why != "" {
+		return why
 	}
-	host, _, err := net.SplitHostPort(cfg.StandbyAddr)
-	if err != nil || net.ParseIP(host) == nil {
-		return true
+	nonce, err := hex.DecodeString(g.Nonce)
+	mac, err2 := hex.DecodeString(g.MAC)
+	durMS := uint64(haPromiseDuration / time.Millisecond)
+	switch {
+	case outstanding == nil || err != nil || !hmac.Equal(nonce, outstanding):
+		return "grant for an unknown or superseded request"
+	case err2 != nil || g.Term != cfg.Term || g.DurMS < durMS ||
+		!hmac.Equal(mac, haPromiseMAC(cfg.Token, haPromiseGrantLabel, nonce, g.Term, g.DurMS)):
+		return "grant not authenticated with this cluster's HA token, or for another term or a shorter duration"
 	}
+	return ""
+}
+
+// observedPeerIP is the source IP of the caller, "" when the transport gives
+// none (an in-process call).
+func observedPeerIP(ctx context.Context) string {
 	pr, ok := peer.FromContext(ctx)
 	if !ok || pr.Addr == nil {
-		return true // no transport peer (an in-process call): the address is what we have
+		return ""
 	}
-	peerHost, _, err := net.SplitHostPort(pr.Addr.String())
-	return err == nil && net.ParseIP(peerHost).Equal(net.ParseIP(host))
+	host, _, err := net.SplitHostPort(pr.Addr.String())
+	if err != nil || net.ParseIP(host) == nil {
+		return ""
+	}
+	return net.ParseIP(host).String()
+}
+
+// fromRecordedStandby reports whether a poll comes from the recorded standby.
+func fromRecordedStandby(ctx context.Context, cfg *haConfig, advertised string) bool {
+	return notFromRecordedStandby(ctx, cfg, advertised) == ""
+}
+
+// notFromRecordedStandby returns why a poll is not the recorded standby's, or
+// "": its advertised address, normalised against the observed peer as the
+// leader records it, must equal the persisted standby_addr, and when that
+// address's host is an IP literal the observed source IP must be that IP or
+// the source IP the recorded standby's syncs were observed from
+// (standby_observed_ip: a multi-homed or NATed standby). The grant itself is
+// HMAC-authenticated with the HA token, so the source address the synced
+// standby really used is as trustworthy as the one it advertises.
+func notFromRecordedStandby(ctx context.Context, cfg *haConfig, advertised string) string {
+	normalized := normalizeAdvertisedAddr(ctx, advertised)
+	observed := observedPeerIP(ctx)
+	mismatch := func() string {
+		return fmt.Sprintf("grant from a poller that is not the recorded standby (advertised %q, observed %q; recorded %q, observed %q)",
+			normalized, observed, cfg.StandbyAddr, cfg.StandbyObservedIP)
+	}
+	if cfg.StandbyAddr == "" || normalized != cfg.StandbyAddr {
+		return mismatch()
+	}
+	host, _, err := net.SplitHostPort(cfg.StandbyAddr)
+	if err != nil || net.ParseIP(host) == nil || observed == "" {
+		return "" // a hostname, or no transport peer (an in-process call): the address is what we have
+	}
+	if net.ParseIP(observed).Equal(net.ParseIP(host)) ||
+		(cfg.StandbyObservedIP != "" && net.ParseIP(observed).Equal(net.ParseIP(cfg.StandbyObservedIP))) {
+		return ""
+	}
+	return mismatch()
 }
 
 // takeValidGrant returns the commit deadline of a usable grant, if any.
@@ -234,20 +279,36 @@ func promiseStatus() string {
 	p := legacyAuthority.promise
 	switch {
 	case p.granted && haDecisionNow().Before(p.deadline):
+		if p.refused != "" {
+			return "granted by the standby: committing (its last renewal was refused: " + p.refused + ")"
+		}
 		return "granted by the standby: committing"
 	case p.refused != "":
 		return "refused by the standby: " + p.refused
+	case p.ignored != "":
+		return "the standby's grant was ignored: " + p.ignored
 	case p.nonce != nil:
 		return "requested from the standby (waiting for its next poll)"
 	}
 	return "no standby has polled yet"
 }
 
-// runPromiseProbe runs a probe that a grant arriving meanwhile cancels.
+// runPromiseProbe runs a probe that a grant arriving meanwhile cancels. The
+// cancel is registered BEFORE the grant is re-checked, so a grant accepted in
+// between cannot miss it; a cancelled probe is inconclusive (the attempt
+// decides on the grant, or stays undecided — it never applies an assertion on
+// a probe that did not finish).
 func runPromiseProbe(cfg *haConfig, addr string) haPeerProbe {
 	ctx, cancel := context.WithCancel(context.Background())
 	haProbeParent.Store(&ctx)
 	haProbeCancel.Store(&cancel)
 	defer func() { haProbeCancel.Store(nil); haProbeParent.Store(nil); cancel() }()
-	return haProbePeerLeader(cfg, addr)
+	if _, ok := takeValidGrant(); ok {
+		return haPeerProbe{addr: addr, inconclusive: true, detail: "not probed: the standby's promise arrived"}
+	}
+	p := haProbePeerLeader(cfg, addr)
+	if ctx.Err() != nil {
+		p.inconclusive, p.leads, p.alive = true, false, false
+	}
+	return p
 }

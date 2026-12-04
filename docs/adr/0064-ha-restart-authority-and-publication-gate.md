@@ -387,9 +387,19 @@ in which it never synced without an operator. A request whose `term` differs fro
 
 **The leader accepts a grant only from its recorded standby.** The poll's advertised `standby_addr`,
 normalised against the observed peer exactly as the leader records it, must equal the persisted
-`standby_addr`, and when that address's host is an IP literal the observed peer IP must match it. A
-grant from any other poller (a second node deployed with the same token) does not count; for it the
-rules fall back to the probe of the recorded standby.
+`standby_addr`, and when that address's host is an IP literal the observed source IP must be that IP
+**or** the source IP the recorded standby's syncs were observed from. The leader records the latter as
+`standby_observed_ip` in `ha_config.json` whenever its standby syncs (with `standby_addr`, in the same
+scope: a new address drops it, an assertion's new scope clears it), so a multi-homed or NATed standby
+that advertises one IP and connects from another resumes its leader by itself. A grant from any other
+poller (a second node deployed with the same token) does not count; for it the rules fall back to the
+probe of the recorded standby. A grant that is ignored is recorded with the reason ("grant from a
+poller that is not the recorded standby (advertised X, observed Y; recorded …)", an unknown nonce, a
+bad MAC, after its bound), shown in `promise_status` and `authority_reason`. **Remaining operator
+case:** a standby on record by IP whose source IP the leader never observed (recorded by an older
+build) or that now connects from a new IP is ignored until it has synced from a leader of this build
+again; meanwhile the restarted leader waits for the standby's own failover or for an operator, and its
+HA status says why.
 
 #### The standby's state machine
 
@@ -410,17 +420,22 @@ States: `none` → `promised(nonce, expiry_mono, episode)` → `none` (expiry, o
 - **While promised:** no promotion (`promote()` refuses) and no `ha_manual_failover_required` page
   (`onMaxFail` logs the pending promise and its remaining time instead); the failure count still runs.
   A manual promote returns 409 `promise_pending` with the remaining time, unless the request carries
-  `{"break_promise": true}`, which is audited (`cluster.ha-promote`, "PROMISE BROKEN") and promotes as
-  today. A planned promotion (`PromoteRequested`) cannot arrive: a revalidating leader sends no bundle.
+  `{"break_promise": true}`, which promotes as today. The break is audited when it **happens**
+  (`cluster.ha-promise-break`, "PROMISE BROKEN"), before the promotion's own outcome is known — a
+  promotion whose activation then fails leaves the promise broken all the same — and only when a valid
+  promise was actually held; the promotion's own `cluster.ha-promote` entry repeats it. A planned promotion (`PromoteRequested`) cannot arrive: a revalidating leader sends no bundle.
 - **When a promise ends** (it expires without a sync), the failure count is reset to 0, so
   `haStandbyMaxFail` **fresh** failed rounds are needed before the standby promotes. `startingSince`
   (the grace clock) is not reset — a stuck leader cannot extend itself past the freshness window that
   way. Without this reset a failure count that ran up under the promise would promote on the first
   failed round after the expiry, beside a leader that committed inside its bound.
 - **Renewal:** a request with the same nonce, or a fresh one, while promised renews: it is persisted
-  again and the expiry extended to `now_mono + D`, in the same episode.
+  again and the expiry extended to `now_mono + D`, in the same episode. A renewal whose write fails
+  leaves the earlier, still-valid grant in force: the next poll carries that grant **and**
+  `promise_refused` with the reason, and the leader keeps the grant and shows both.
 - **Episode and cap** — a stuck leader must not keep a standby from failing over for ever. The episode
-  starts at the first grant of an unbroken starting run and ends when a sync applies (the leader
+  starts at the first **persisted** grant of an unbroken starting run (a request whose write failed
+  promised nothing and starts nothing) and ends when a sync applies (the leader
   resumed) or the standby promotes. *Promised time* is the monotonic time from the episode's first
   grant to the current expiry. A standby **with automatic failover** refuses a grant that would make it
   exceed `haStartingGrace` (5 min); the promise then expires within D, the failure count restarts (as
@@ -444,10 +459,15 @@ States: `none` → `promised(nonce, expiry_mono, episode)` → `none` (expiry, o
   issued when `now_mono ≥ S + D − M` (the old one can no longer be used). S is read from the monotonic
   clock in the handler before it returns the answer.
 - A poll from the recorded standby carrying a valid grant for the outstanding nonce records it and
-  starts the resume (background, coalesced, as today) with the decision deadline `S + D − M`.
+  starts the resume (background, coalesced, as today) with the decision deadline `S + D − M`. The
+  bound is exclusive everywhere: at the instant `S + D − M` a grant is no longer accepted, a held grant
+  is no longer used, and a decision's evidence is stale.
 - **The grant is read before any probe and skips it**: a node that grants has not promoted. An attempt
   that is already probing when a grant arrives has its probe **cancelled** (the probe's context is
-  registered while it runs), re-reads the grant and proceeds on it, so the retry loop never holds
+  registered while it runs), re-reads the grant and proceeds on it (the cancel is registered **before** the grant is re-checked,
+  so a grant accepted in between cannot miss it; a cancelled probe is *inconclusive* — the attempt
+  decides on the grant or stays undecided, and never applies anything, an assertion included, on a
+  probe that did not finish), so the retry loop never holds
   `resumeAttemptMu` across a probe while a grant waits. A peer found *leading* still wins (a join is a
   step down).
 - **Steps between grant and exposure, and their latency** against `D − M = 45 s`: verifying the grant

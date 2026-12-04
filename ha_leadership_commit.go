@@ -88,7 +88,7 @@ func beginLeadershipAttempt() *haLeadershipAttempt {
 
 // evidenceCurrent reports whether the decision may still take effect.
 func (a *haLeadershipAttempt) evidenceCurrent() error {
-	if !a.deadline.IsZero() && haDecisionNow().After(a.deadline) {
+	if !a.deadline.IsZero() && !haDecisionNow().Before(a.deadline) { // refused AT or after the deadline
 		return errLeadershipDecisionStale
 	}
 	return nil

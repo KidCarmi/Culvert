@@ -132,7 +132,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   ends without a sync the standby needs three fresh failed rounds. An
   auto-failover standby promises for at most 5 minutes per episode. The HA
   status shows `promise_status` on the leader and `promise_remaining_s` /
-  `promise_refused` on the standby. **Upgrade the standby first:** an older
+  `promise_refused` on the standby. The leader accepts a promise from the
+  standby on record, from its advertised IP or from the IP its syncs were
+  observed from (`standby_observed_ip`, for a multi-homed or NATed standby);
+  an ignored promise is shown with the reason. A standby whose observed IP was
+  never recorded (an address recorded by an older build) or that changed is
+  still ignored until it syncs again. The break of a promise is audited
+  (`cluster.ha-promise-break`) when it happens, also if the promotion then
+  fails. **Upgrade the standby first:** an older
   standby never promises, so a new legacy leader beside it waits for the
   standby's own failover (then joins it) or for an operator. An operator's assertion still asks the
   peer first, on the scaled sync deadline: if it answers as leader the

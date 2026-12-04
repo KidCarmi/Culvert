@@ -252,8 +252,25 @@ per episode, then fails over as usual (if its last sync is recent enough).
 If a leader is **stuck** while it keeps the standby promised, **stop that
 leader and wait one minute**: the standby is then free. `POST
 /api/cluster/ha/promote` with `{"break_promise": true}` on the standby
-overrides the promise (audited, API only) — use it only when the leader is
-known to be down: against a live leader it makes two leaders.
+overrides the promise (API only) — use it only when the leader is
+known to be down: against a live leader it makes two leaders. The break is
+audited (`cluster.ha-promise-break`) the moment it happens, also when the
+promotion then fails; a `break_promise` with no promise held breaks nothing
+and is not audited as a break.
+
+The restarted leader accepts a promise only from the standby on record
+(`standby_addr` in `ha_config.json`). When that address is an IP, the
+standby's connection must come from that IP or from the IP its syncs were
+observed from, which the leader records as `standby_observed_ip` — so a
+multi-homed or NATed standby (it advertises one address and connects from
+another) is recognised once it has synced from a leader of this version. If
+the standby's address was recorded by an older version, or the standby now
+connects from a new IP, its promise is ignored: `promise_status` and
+`authority_reason` say "grant from a poller that is not the recorded standby"
+with the advertised, observed and recorded addresses. The leader then waits
+for the standby's own failover or for you, as with no promise; advertise a
+hostname, or let the standby sync once from the upgraded leader before you
+restart it.
 
 The hold below starts at boot, before the Control Plane listener is up: if
 that listener's first bind fails, the admin API already refuses distributed

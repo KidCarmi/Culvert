@@ -202,13 +202,16 @@ func TestPromise_AnEndedPromiseRestartsTheFailureCount(t *testing.T) {
 		t.Fatal("setup: promoted under the promise")
 	}
 	advance(haPromiseDuration + time.Second) // the promise ends (the leader committed; then a blip)
-	p.s.guardedTick()
-	if p.h.IsLeader() {
-		t.Fatal("a single failed round after the promise ended promoted the standby beside a leader that committed in time")
-	}
-	for i := 0; i <= haStandbyMaxFail && !p.h.IsLeader(); i++ {
+	// The round that sees the promise end restarts the count; it and the
+	// next haStandbyMaxFail−1 failed rounds do not promote ...
+	for i := 0; i < 1+(haStandbyMaxFail-1); i++ {
 		p.s.guardedTick()
+		if p.h.IsLeader() {
+			t.Fatalf("failed round %d after the promise ended promoted the standby: the count did not restart", i+1)
+		}
 	}
+	// ... and the next one, the haStandbyMaxFail-th fresh failure, does.
+	p.s.guardedTick()
 	if !p.h.IsLeader() {
 		t.Fatal("control: haStandbyMaxFail fresh failures after the promise must promote an eligible standby")
 	}

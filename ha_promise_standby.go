@@ -137,17 +137,20 @@ func (h *HAState) considerPromiseRequest(answer error, token string) {
 		return
 	}
 	now := haPromiseNow()
-	if h.promise.episodeStart.IsZero() {
-		h.promise.episodeStart = now
-	}
 	dur, _ := promiseRequestDuration(r) // range-checked by promiseRefusalLocked
 	if err := haPromiseWrite(haPromiseRecord{TokenSHA256: haTokenFingerprint(token), Term: r.Term,
 		Nonce: hex.EncodeToString(r.Nonce), DurMS: r.DurMS}); err != nil {
+		// A still-valid earlier grant keeps being sent; the reason goes with
+		// it (promiseForPoll), so the leader sees why the renewal failed.
 		h.promise.refused = "write failed: " + err.Error()
 		logger.Printf("HA: promise to the revalidating leader refused: it could not be persisted (%v)", err)
 		return
 	}
-	// Persisted: only now does the promise exist.
+	// Persisted: only now does the promise exist, and only now does the
+	// episode (and its cap clock) start.
+	if h.promise.episodeStart.IsZero() {
+		h.promise.episodeStart = now
+	}
 	h.promise.active, h.promise.nonce, h.promise.term, h.promise.expiry = true, r.Nonce, r.Term, now.Add(dur)
 	h.promise.refused = ""
 	h.promise.grant = &haPromiseGrant{Nonce: hex.EncodeToString(r.Nonce), Term: r.Term, DurMS: r.DurMS,
@@ -225,22 +228,23 @@ func (h *HAState) promiseRestrains(s *standbyLoopState) bool {
 // promiseBlocksPromotion is promote()'s check, right after its once-guard:
 // while a promise is valid it blocks, unless breakPromise. A broken or
 // finished promise ends the episode.
-func (h *HAState) promiseBlocksPromotion(breakPromise bool) error {
+func (h *HAState) promiseBlocksPromotion(breakPromise bool) (broken time.Duration, err error) {
 	h.promiseMu.Lock()
 	defer h.promiseMu.Unlock()
 	defer h.publishPromiseViewLocked()
 	if h.promise.active {
 		if remaining := h.promise.expiry.Sub(haPromiseNow()); remaining > 0 {
 			if !breakPromise {
-				return errPromisePending{remaining: remaining}
+				return 0, errPromisePending{remaining: remaining}
 			}
+			broken = remaining // an ACTUAL break: reported whatever the promotion then does
 			logger.Printf("HA: PROMISE BROKEN — promoting although this standby promised its revalidating leader not to "+
 				"promote for another %s (operator override)", remaining.Round(time.Second))
 		}
 	}
 	h.promise = standbyPromise{}
 	removePromiseFile()
-	return nil
+	return broken, nil
 }
 
 // endPromiseEpisode ends the episode on an applied sync: the leader resumed.

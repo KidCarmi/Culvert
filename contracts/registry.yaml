@@ -1153,7 +1153,9 @@ contracts:
         - "resuming leadership on an operator's assertion while the peer answers as leader"
         - "resuming leadership on an operator's assertion while the peer answers from its control-plane listener without leading"
         - "holding a node-local admin setting during the revalidation, or any admin write on an HA standby"
-        - "letting a revalidating leader's proving answer block a standby's failover beyond the starting grace"
+        - "letting a revalidating leader's starting answer restrain a standby's failover beyond the starting grace, except under a promise the standby persisted (capped per episode when it fails over automatically)"
+        - "applying an operator's assertion, or any decision, on a probe of the peer that a grant interrupted"
+        - "breaking a standby's promise without auditing the break, or auditing a break when no promise was held"
         - "committing a leadership decision after an HA transition since its attempt began, or after its deadline"
         - "resuming legacy leadership on a standby poll that carries no valid promise from the recorded standby, or after the promise's bound"
         - "a standby granting a promise it has not persisted, or granting while promoted, promoting or in lease mode"
@@ -1228,6 +1230,19 @@ contracts:
       - {file: "ha_promise_test.go", name: TestPromise_ARestartedStandbyHonoursThePromiseOnDisk}
       - {file: "ha_promise_test.go", name: TestPromise_TheEpisodeCapAppliesOnlyWithAutomaticFailover}
       - {file: "ha_promise_test.go", name: TestPromise_ScopeIsTheLastAppliedTerm}
+      - {file: "ha_promise_final_test.go", name: TestPromise_E2E_AHostnameStandbyResumesItsLeader}
+      - {file: "ha_promise_final_test.go", name: TestPromise_E2E_AMultiHomedStandbyResumesItsLeader}
+      - {file: "ha_promise_final_test.go", name: TestPromise_E2E_TheIPLiteralBranch}
+      - {file: "ha_promise_final_test.go", name: TestPromise_ABreakIsAuditedEvenWhenThePromotionThenFails}
+      - {file: "ha_promise_final_test.go", name: TestPromise_BreakPromiseWithNoPromiseHeldIsNotAuditedAsABreak}
+      - {file: "ha_promise_final_test.go", name: TestPromise_TheStandbysHAStatusShowsItsPromise}
+      - {file: "ha_promise_final_test.go", name: TestPromise_AFailedRenewalSendsTheGrantWithItsReason}
+      - {file: "ha_promise_final_test.go", name: TestPromise_TheLeaderShowsAGrantWithItsRenewalRefusal}
+      - {file: "ha_promise_final_test.go", name: TestPromise_AFailedWriteDoesNotStartTheEpisode}
+      - {file: "ha_promise_final_test.go", name: TestPromise_TheBoundIsExclusive}
+      - {file: "ha_promise_final_test.go", name: TestPromise_ACancelledProbeIsInconclusive}
+      - {file: "ha_promise_final_test.go", name: TestPromise_AGrantAlreadyHeldSkipsTheProbe}
+      - {file: "ha_promise_final_test.go", name: TestAssertion_AnInterruptedProbeAppliesNothing}
       - {file: "ha_promise_test.go", name: TestPromise_ALeaseModeStandbyRefuses}
       - {file: "ha_promise_test.go", name: TestPromise_AnAppliedSyncEndsTheEpisode}
       - {file: "ha_promise_test.go", name: TestPromise_AnOlderLeaderGetsTheStandbysOldBehaviour}

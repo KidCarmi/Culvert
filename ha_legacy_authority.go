@@ -120,6 +120,9 @@ type haPeerProbe struct {
 	// but does not accept this cluster's HA token.
 	foreignToken bool
 	detail       string // what it answered, for the operator
+	// inconclusive: the probe was cancelled by a grant before it finished
+	// (ha_promise.go). It proves nothing either way.
+	inconclusive bool
 }
 
 // haProbePeerLeader asks addr whether it leads, and at which term. Test seam;
@@ -264,13 +267,19 @@ func legacyDecide(a *haLeadershipAttempt, cfg *haConfig) legacyVerdict {
 	if asserted {
 		legacyAuthority.assertProbe = probe // what THIS assertion met (the endpoint reports it)
 	}
-	refused := legacyAuthority.promise.refused
+	refused, ignored := legacyAuthority.promise.refused, legacyAuthority.promise.ignored
 	legacyAuthority.mu.Unlock()
 	if probe.leads {
 		return joinPromotedPeer(a, cfg, probe) // a step down: no deadline
 	}
 	if deadline, ok := takeValidGrant(); ok {
 		return legacyProceedOnPromise(a, deadline) // granted while the probe ran
+	}
+	if probe.inconclusive {
+		// Cancelled by a grant that is no longer usable: nothing was learned
+		// about the peer, so nothing is applied on it — not even an assertion.
+		haIntentStillUnknown(fmt.Errorf("%w; the probe of the peer was interrupted", errLegacyAuthorityNotEstablished))
+		return legacyUndecided
 	}
 	if asserted {
 		a.deadline = probedAt.Add(haDecisionMaxAge)
@@ -293,6 +302,10 @@ func legacyDecide(a *haLeadershipAttempt, cfg *haConfig) legacyVerdict {
 	}
 	if refused != "" {
 		haIntentStillUnknown(fmt.Errorf("%w; the standby refused its promise: %s", errLegacyAuthorityNotEstablished, refused))
+		return legacyUndecided
+	}
+	if ignored != "" {
+		haIntentStillUnknown(fmt.Errorf("%w; the standby's grant was ignored: %s", errLegacyAuthorityNotEstablished, ignored))
 		return legacyUndecided
 	}
 	haIntentStillUnknown(errLegacyAuthorityNotEstablished)
@@ -431,10 +444,12 @@ func noteStandbyPollWhileRevalidating(ctx context.Context, raw json.RawMessage) 
 		return nil // a standby of a LATER term than ours is not our standby: no request
 	}
 	legacyAuthority.mu.Lock()
+	accepted := acceptPromiseGrantLocked(ctx, cfg, req.Promise, req.StandbyAddr)
 	if req.PromiseRefused != "" && fromRecordedStandby(ctx, cfg, req.StandbyAddr) {
+		// After the grant: a still-valid grant can come with the reason its
+		// renewal was refused, which the status shows alongside it.
 		legacyAuthority.promise.refused = sanitizeLog(req.PromiseRefused)
 	}
-	accepted := acceptPromiseGrantLocked(ctx, cfg, req.Promise, req.StandbyAddr)
 	answer := promiseRequestAnswerLocked(cfg)
 	legacyAuthority.mu.Unlock()
 	if accepted {
@@ -574,7 +589,7 @@ const haAssertedTermStep = 2
 func startAssertedScope(cfg *haConfig) *haConfig {
 	next := *cfg
 	next.FormerStandbyAddr = legacyProbeTarget(cfg)
-	next.StandbyAddr, next.StandbySynced = "", false
+	next.StandbyAddr, next.StandbySynced, next.StandbyObservedIP = "", false, ""
 	next.Term = cfg.Term + haAssertedTermStep
 	return &next
 }
