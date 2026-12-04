@@ -39,10 +39,11 @@ func loadURLCategories(cfg urlCategoriesStartupConfig, ctx context.Context) *Fee
 	// First run (no file yet) seeds the non-auto-bound recommended-h2 on-ramp.
 	_, statErr := os.Stat(cfg.DecryptionProfilesPath)
 	dpFirstRun := os.IsNotExist(statErr)
-	if err := globalDecryptionProfiles.Load(cfg.DecryptionProfilesPath); err != nil {
-		logger.Printf("DecryptionProfiles: load error: %v", err)
-		noteStoreLoadFailed(cfg.DecryptionProfilesPath, err)
+	dpErr := globalDecryptionProfiles.Load(cfg.DecryptionProfilesPath)
+	if dpErr != nil {
+		logger.Printf("DecryptionProfiles: load error: %v", dpErr)
 	}
+	noteDecryptionProfilesLoad(cfg.DecryptionProfilesPath, dpErr, globalDecryptionProfiles.SkippedAtLoad())
 	if dpFirstRun && cfg.DecryptionProfilesPath != "" {
 		seedDefaultDecryptionProfiles()
 	}

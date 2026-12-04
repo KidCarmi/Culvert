@@ -315,6 +315,11 @@ type Store struct {
 	order    []string            // insertion order for stable list output
 	path     string
 
+	// loadSkipped is how many entries the last Load skipped as invalid or
+	// duplicate. Those entries stay in the file but not in memory
+	// (SkippedAtLoad).
+	loadSkipped int
+
 	// version is the DURABLE per-store mutation generation (2D-A object
 	// concurrency): bumped on every successful admin mutation and on bulk
 	// installs (ReplaceAll), persisted ATOMICALLY WITH THE CONTENT in the
@@ -473,6 +478,7 @@ func copyOut(p *Profile) Profile {
 func (s *Store) Load(path string) error {
 	s.mu.Lock()
 	s.path = path
+	s.loadSkipped = 0
 	s.mu.Unlock()
 
 	data, err := os.ReadFile(path) // #nosec G304 -- operator-configured path
@@ -496,6 +502,7 @@ func (s *Store) Load(path string) error {
 	migrated, skipped, certMigrated := s.replaceContents(profiles, true)
 	s.mu.Lock()
 	s.version = loadedVersion
+	s.loadSkipped = skipped
 	s.mu.Unlock()
 	obs.Printf("DecryptionProfiles: loaded %d profile(s) from %s", len(profiles), path)
 	// Persist backfilled IDs (?id= stability) and any fail-closed
@@ -516,6 +523,15 @@ func (s *Store) Load(path string) error {
 		}
 	}
 	return nil
+}
+
+// SkippedAtLoad reports how many entries the last Load skipped. They remain in
+// the file, which then holds content memory does not (and, for a legacy file,
+// the backfilled IDs of the profiles that did load are not persisted).
+func (s *Store) SkippedAtLoad() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.loadSkipped
 }
 
 // Save persists the current profiles to disk (atomic write). No-op when path

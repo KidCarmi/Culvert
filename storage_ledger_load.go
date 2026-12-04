@@ -36,3 +36,17 @@ func noteStoreLoadFailed(path string, err error) {
 	}
 	noteConfigStoreLoadDiverged(path)
 }
+
+// noteDecryptionProfilesLoad records the decryption-profile store as
+// load-diverged when its load failed, or when it succeeded but skipped invalid
+// or duplicate entries: those stay in the file while memory lacks them (Load
+// deliberately does not rewrite the file then).
+func noteDecryptionProfilesLoad(path string, err error, skipped int) {
+	if err != nil {
+		noteStoreLoadFailed(path, err)
+		return
+	}
+	if skipped > 0 && path != "" {
+		noteConfigStoreLoadDiverged(path)
+	}
+}

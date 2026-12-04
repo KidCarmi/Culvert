@@ -84,7 +84,7 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   workstream PR5b-2).**
   - Several stores keep running when their file exists but cannot be
     loaded: bandwidth, node groups, file blocking and file-type profiles,
-    decryption profiles, category overrides and groups, the threat-feed
+    decryption profiles (also when invalid entries were skipped), category overrides and groups, the threat-feed
     database, the blocklist `.manual` sidecar, `cluster.json`, IdP profiles
     dropped as invalid, and state files that could not be moved aside. They
     start with defaults or partial content, so the first commit after boot

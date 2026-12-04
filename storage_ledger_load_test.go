@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/KidCarmi/Culvert/internal/decryptprofile"
 )
 
 // A note made before registration (the startup order) becomes an entry when
@@ -196,5 +198,36 @@ func TestNoteStoreLoadFailed_StatErrorOtherThanNotExistRecords(t *testing.T) {
 	noteStoreLoadFailed(p, os.ErrPermission)
 	if st := storageLedgerSnapshot(); !slices.Equal(st.LoadDiverged, []string{"store.json"}) {
 		t.Errorf("ledger = %+v, want store.json load-diverged", st)
+	}
+}
+
+// A decryption-profile load that skipped entries is load-diverged, like a
+// failed one; a clean load is not.
+func TestNoteDecryptionProfilesLoad(t *testing.T) {
+	ledgerTestSetup(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "decryption_profiles.json")
+	if err := os.WriteFile(path, []byte(`[{"name":"Valid"},{"name":"bad!!"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	replaceConfigLedgerTargets([]string{path})
+
+	store := decryptprofile.New()
+	err := store.Load(path)
+	noteDecryptionProfilesLoad(path, err, store.SkippedAtLoad())
+	if st := storageLedgerSnapshot(); !slices.Equal(st.LoadDiverged, []string{"decryption_profiles.json"}) {
+		t.Fatalf("ledger after a load that skipped an entry = %+v, want decryption_profiles.json load-diverged", st)
+	}
+
+	ledgerTestSetup(t)
+	replaceConfigLedgerTargets([]string{path})
+	if err := os.WriteFile(path, []byte(`[{"name":"Valid"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clean := decryptprofile.New()
+	err = clean.Load(path)
+	noteDecryptionProfilesLoad(path, err, clean.SkippedAtLoad())
+	if !storageLedgerClean() {
+		t.Errorf("ledger after a clean load = %+v, want clean", storageLedgerSnapshot())
 	}
 }
