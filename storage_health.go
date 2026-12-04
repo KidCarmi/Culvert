@@ -401,8 +401,13 @@ type storageLedgerState struct {
 	// LoadDiverged: base names whose store could not load them at startup,
 	// with no write landed since (sorted).
 	LoadDiverged []string
-	Since        time.Time // oldest entry's time; zero when the ledger is clean
-	Registered   int       // number of registered targets
+	// Ahead: base names of generation-tracked files whose memory changed
+	// after their last landed write (config_store_generations.go). Filled by
+	// the diagnostics row, not by storageLedgerSnapshot: it is not a ledger
+	// entry and has no time.
+	Ahead      []string
+	Since      time.Time // oldest entry's time; zero when the ledger is clean
+	Registered int       // number of registered targets
 }
 
 // registerConfigLedgerPath adds path to the set of tracked configuration-store
@@ -706,6 +711,12 @@ func beginStorageWriteScope() func() []string {
 // resetStorageWriteHealthForTest clears the record. Test-only helper kept in
 // the production file so the state and its reset stay adjacent.
 func resetStorageWriteHealthForTest() {
+	// Store generations are durability history too: an armed tracker is
+	// replaced with a fresh one (outside storageWrites.mu: arming takes the
+	// stores' locks). An unarmed one stays unarmed.
+	if configStoreGens.Load() != nil {
+		armConfigStoreGenerations()
+	}
 	storageWrites.mu.Lock()
 	defer storageWrites.mu.Unlock()
 	storageWrites.total = 0

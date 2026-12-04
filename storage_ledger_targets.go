@@ -28,6 +28,10 @@ type configLedgerTarget struct {
 	// paths reads the store's CURRENT persistence file(s) from the live owner.
 	// An empty string means the store does not persist and is skipped.
 	paths func() []string
+	// gen says how the store's mutation-to-save window is closed, so a
+	// commit never records memory the file may not hold as durable
+	// (config_store_generations.go). Every target must be classified.
+	gen genCoverage
 }
 
 // configLedgerTargets is the registry. Each paths func reads the bound owner,
@@ -36,7 +40,7 @@ type configLedgerTarget struct {
 func configLedgerTargets() []configLedgerTarget {
 	one := func(p string) []string { return []string{p} }
 	return []configLedgerTarget{
-		{owner: "bl", paths: func() []string {
+		{owner: "bl", gen: genTracked, paths: func() []string {
 			// The main file holds every listed host; the .manual sidecar marks
 			// which of them an operator added (lost, a feed sync would drop
 			// them). The .mode / .exceptions sidecars are node-local and not
@@ -47,36 +51,36 @@ func configLedgerTargets() []configLedgerTarget {
 			}
 			return []string{p, p + ".manual"}
 		}},
-		{owner: "policyStore", paths: func() []string { return one(policyStore.Path()) }},
-		{owner: "sslBypass", paths: func() []string { return one(sslBypass.Path()) }},
-		{owner: "dpiScanner", paths: func() []string { return one(dpiScanner.Path()) }},
-		{owner: "fileBlocker", paths: func() []string { return one(fileBlocker.Path()) }},
-		{owner: "pacStore", paths: func() []string { return one(pacStore.Path()) }},
-		{owner: "pacProfiles", paths: func() []string { return one(pacProfiles.Path()) }},
-		{owner: "globalCategoryGroups", paths: func() []string { return one(globalCategoryGroups.Path()) }},
-		{owner: "globalDecryptionProfiles", paths: func() []string { return one(globalDecryptionProfiles.Path()) }},
-		{owner: "catStore", paths: func() []string { return one(catStore.Path()) }},
-		{owner: "globalCategoryOverrides", paths: func() []string { return one(globalCategoryOverrides.Path()) }},
-		{owner: "globalProfileStore", paths: func() []string { return one(globalProfileStore.Path()) }},
-		{owner: "globalThreatFeed", paths: func() []string { return one(globalThreatFeed.DBPath()) }},
-		{owner: "idpRegistry", paths: func() []string {
+		{owner: "policyStore", gen: genPendingMemoryFirst, paths: func() []string { return one(policyStore.Path()) }},
+		{owner: "sslBypass", gen: genPendingOther, paths: func() []string { return one(sslBypass.Path()) }},
+		{owner: "dpiScanner", gen: genPendingOther, paths: func() []string { return one(dpiScanner.Path()) }},
+		{owner: "fileBlocker", gen: genClosedByLock, paths: func() []string { return one(fileBlocker.Path()) }},
+		{owner: "pacStore", gen: genClosedByLock, paths: func() []string { return one(pacStore.Path()) }},
+		{owner: "pacProfiles", gen: genClosedByLock, paths: func() []string { return one(pacProfiles.Path()) }},
+		{owner: "globalCategoryGroups", gen: genPendingMemoryFirst, paths: func() []string { return one(globalCategoryGroups.Path()) }},
+		{owner: "globalDecryptionProfiles", gen: genPendingMemoryFirst, paths: func() []string { return one(globalDecryptionProfiles.Path()) }},
+		{owner: "catStore", gen: genPendingMemoryFirst, paths: func() []string { return one(catStore.Path()) }},
+		{owner: "globalCategoryOverrides", gen: genPendingMemoryFirst, paths: func() []string { return one(globalCategoryOverrides.Path()) }},
+		{owner: "globalProfileStore", gen: genClosedByLock, paths: func() []string { return one(globalProfileStore.Path()) }},
+		{owner: "globalThreatFeed", gen: genTracked, paths: func() []string { return one(globalThreatFeed.DBPath()) }},
+		{owner: "idpRegistry", gen: genClosedByLock, paths: func() []string {
 			idpRegistry.mu.RLock()
 			defer idpRegistry.mu.RUnlock()
 			return one(idpRegistry.path)
 		}},
-		{owner: "globalBandwidth", paths: func() []string {
+		{owner: "globalBandwidth", gen: genClosedByLock, paths: func() []string {
 			if globalBandwidth == nil {
 				return nil
 			}
 			return one(globalBandwidth.Path())
 		}},
-		{owner: "globalNodeGroups", paths: func() []string {
+		{owner: "globalNodeGroups", gen: genClosedByLock, paths: func() []string {
 			if globalNodeGroups == nil {
 				return nil
 			}
 			return one(globalNodeGroups.Path())
 		}},
-		{owner: "session", paths: func() []string {
+		{owner: "session", gen: genPendingOther, paths: func() []string {
 			// <dataDir>/.session_secret (session_secret_persist.go). With no
 			// data directory nothing is persisted at a stable location.
 			if dataDir == "" {
@@ -84,12 +88,12 @@ func configLedgerTargets() []configLedgerTarget {
 			}
 			return one(sessionSecretPath())
 		}},
-		{owner: ledgerOwnerAdminSettings, paths: func() []string {
+		{owner: ledgerOwnerAdminSettings, gen: genAdminTickets, paths: func() []string {
 			adminSettingsMu.Lock()
 			defer adminSettingsMu.Unlock()
 			return one(adminSettingsPath)
 		}},
-		{owner: ledgerOwnerClusterStore, paths: func() []string {
+		{owner: ledgerOwnerClusterStore, gen: genPendingOther, paths: func() []string {
 			globalClusterStore.mu.RLock()
 			defer globalClusterStore.mu.RUnlock()
 			return one(globalClusterStore.path)
@@ -105,7 +109,9 @@ func configLedgerTargets() []configLedgerTarget {
 // it runs — boot-time migrations — are not in the ledger; they are still
 // counted, logged and alerted by CHAOS-45 and shown on the storage_path row.
 func registerConfigLedgerTargets() {
-	n := replaceConfigLedgerTargets(currentConfigLedgerPaths())
+	paths := currentConfigLedgerPaths()
+	n := replaceConfigLedgerTargets(paths)
+	retainConfigStoreGenerations(paths)
 	if logger != nil {
 		logger.Printf("Storage: config durability ledger tracking %d configuration store file(s)", n)
 	}

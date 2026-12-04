@@ -357,6 +357,9 @@ func runStartupSequence(s *startupState) *http.Server {
 	// with the config durability ledger (storage_ledger_targets.go) before
 	// the activation, whose standby/data-plane replay writes them.
 	registerConfigLedgerTargets()
+	// Generation tracking starts here too: every store is loaded (a load is
+	// not a mutation) and the activation below is the first writer.
+	armConfigStoreGenerations()
 
 	// ── Phase 3: role activation ────────────────────────────────────────────
 	// Every store CurrentConfigSnapshot captures, and every store a snapshot

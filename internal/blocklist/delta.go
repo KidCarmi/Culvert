@@ -179,5 +179,8 @@ func (b *Store) ApplyDelta(added, removed []string) {
 			b.exact[tok] = true
 		}
 	}
+	if len(addSet) > 0 || len(remSet) > 0 {
+		b.markMainLocked()
+	}
 	b.mu.Unlock()
 }
