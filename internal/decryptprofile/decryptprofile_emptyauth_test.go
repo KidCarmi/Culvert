@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -98,4 +100,58 @@ func TestEmptyAuthoritative_Mutations(t *testing.T) {
 	if !bulk.EmptyAuthoritative() {
 		t.Error("a bulk clear of a non-empty set is not authoritative")
 	}
+}
+
+// TestEmptyAuthoritative_RollbackRestoresAuthorityWithContents (CLU-010): a
+// MutateDurable whose persist fails reinstates the previous contents AND
+// their authority in ONE critical section. Over an unproven empty store a
+// failed first create goes [] → [p] → [], authority false → true → false; a
+// reader that takes the store lock (as the control plane's capture does)
+// must never see the restored empty list paired with the failed mutation's
+// true, which it would publish to every data plane as a clear. No hook can
+// stop the rollback between the two writes, so this is a stress test: it
+// reads the fields under the lock while failed creates run.
+func TestEmptyAuthoritative_RollbackRestoresAuthorityWithContents(t *testing.T) {
+	s := New()
+	s.SetPathForTest(filepath.Join(t.TempDir(), "profiles.json"))
+	prev := writeFile
+	writeFile = func(string, []byte, os.FileMode) error { return errors.New("injected persistence failure") }
+	t.Cleanup(func() { writeFile = prev })
+
+	const writes = 5000
+	var done atomic.Bool
+	var reads, torn atomic.Int64
+	var wg sync.WaitGroup
+	for r := 0; r < 4; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !done.Load() {
+				s.mu.RLock()
+				empty, auth := len(s.order) == 0, s.emptyAuth.Load()
+				s.mu.RUnlock()
+				reads.Add(1)
+				if empty && auth {
+					torn.Add(1)
+				}
+			}
+		}()
+	}
+	for i := 0; i < writes; i++ {
+		err := s.MutateDurable(nil, func() error { _, err := s.Add(Profile{Name: "stress"}); return err })
+		if !errors.Is(err, ErrPersist) {
+			done.Store(true)
+			wg.Wait()
+			t.Fatalf("write %d: %v, want ErrPersist", i, err)
+		}
+	}
+	done.Store(true)
+	wg.Wait()
+	if n := torn.Load(); n > 0 {
+		t.Errorf("%d of %d locked reads saw the rolled-back empty set still authoritative (%d failed creates)", n, reads.Load(), writes)
+	}
+	if s.EmptyAuthoritative() {
+		t.Error("the store is authoritative after only failed writes")
+	}
+	t.Logf("%d locked reads against %d failed creates", reads.Load(), writes)
 }
