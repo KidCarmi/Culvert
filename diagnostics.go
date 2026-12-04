@@ -211,6 +211,7 @@ func buildOperatorContract() OperatorContract {
 		checkFileProfileResolution(),
 		checkPolicyPriorityTies(),
 		checkDefaultActionStoredValue(),
+		checkPolicyCategoryResolution(),
 		checkSOCKS5Listener(),
 		checkAdminUIListener(),
 		checkCPGRPCListener(),
