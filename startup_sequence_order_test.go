@@ -77,6 +77,10 @@ var startupStepPhases = map[string]startupPhase{
 	// Registers the bound stores' files with the config durability ledger;
 	// reads paths only, loads nothing, and must precede the activation.
 	"registerConfigLedgerTargets": phaseStores,
+	// POL-008: the first unresolved-category-reference report. Read-only (a
+	// log line per reference; enforcement unchanged); it must follow
+	// initURLCategories, which loads the authorities it judges against.
+	"armUnresolvedCategoryRefReporting": phaseStores,
 
 	// The activation, then the one reconciliation that publishes (it must
 	// follow the role being active), then the node is marked ready.
