@@ -353,7 +353,8 @@ check again, on what it reads from Docker now:
 - only when no other agent start has seen the entry since that check began,
   and at most two checks begun per upgrade: a resumed check that is itself
   interrupted is not run again (one that never began before the crash gets
-  one more), and the entry is then only reported;
+  one more), and the entry is then only reported. The exception is the
+  adoption-only re-check below;
 - it records the check before running it; if it cannot write the state
   directory nothing runs (`resume_checkpoint_unwritable`);
 - then `/ready`, then container, tag and running digest against the record.
@@ -366,6 +367,28 @@ check again, on what it reads from Docker now:
 | `resumed_gate_failed_unhealthy`, `resumed_gate_failed_verify` | the check failed; the rollback is recorded and, in the same start, the previous image is restored as for an armed rollback |
 | `docker_changed_before_gate`, `docker_changed_before_verify` | Docker changed under the check; nothing more is done, the entry is reported |
 | `resume_failed_unarmed` | the check failed but the rollback could not be recorded; nothing is changed, the entry is reported |
+
+**Adoption-only re-check.** When another agent start has already seen the
+entry (for example a crash loop, or a check that was itself interrupted), the
+next start may still check the new image afresh, but only to accept it. That
+needs every start since the upgrade to have run `converge` with
+`resume_interrupted_gate` in effect: a single start with
+`reconcile_on_startup = "off"`, with `resume_interrupted_gate = false`, or of
+an older agent version hands the entry to you for good, and it is then only
+reported. It also needs the same image checks as above, `docker compose ps -a`
+read at that start showing no never-started proxy container (whatever the agent
+knows about where it died), and fewer than two checks begun. If the re-check
+fails, **nothing is rolled back and Docker is not changed**: the entry is
+reported (`revalidated_gate_failed_unhealthy` or
+`revalidated_gate_failed_verify`), the result is recorded so it is not run
+again, and the decision is yours (verify the proxy, or roll back to
+`prior_ref`).
+
+| Reconcile decision / reason | Meaning |
+|---|---|
+| `resume_gate/target_gate_revalidated` | the entry was already seen by another start; the new image was checked afresh and accepted |
+| `revalidated_gate_failed_unhealthy`, `revalidated_gate_failed_verify` | that fresh check failed; nothing is changed, the entry is reported |
+| `resume_gate/gate_passed_not_retired` | a check (resumed or re-check) passed and was recorded, but its start died before clearing the entry; only the entry is cleared |
 
 Passed: the new image is accepted with no change to Docker and one
 `upgrades.apply:resumed` audit entry. The upgrade itself stays

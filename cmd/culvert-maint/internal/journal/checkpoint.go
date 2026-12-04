@@ -44,6 +44,13 @@ type Checkpoint struct {
 const (
 	StepGateTarget = "gate:target" // the upgrade's gate of the target it just started
 	StepGatePrior  = "gate:prior"  // the inline rollback's gate of the prior image
+	// StepGateRevalidate (ADR-0063 Phase 3b) is a gate of the target begun on
+	// STALE evidence: another agent start counted the record after the
+	// operation's own evidence was written. It authorizes adoption only, at
+	// this start and every later one, whatever its epoch, so a later count can
+	// never launder it into a fresh resume (which may roll back). An agent that
+	// predates it resumes only gate:target, so it refuses this step.
+	StepGateRevalidate = "gate:target:revalidate"
 )
 
 // Checkpoint results.
@@ -63,6 +70,20 @@ func (r *Record) BeginCheckpoint(step, imageID string, now time.Time) {
 	}
 	r.Checkpoint = &Checkpoint{
 		Step: step, IntentAt: now, Attempts: attempts,
+		Epoch: r.InterruptedSeen, ImageID: imageID,
+	}
+}
+
+// BeginRevalidation sets rec's checkpoint to a new revalidation gate run on
+// imageID at now. It continues the gate-run count of a gate:target or earlier
+// revalidation checkpoint, so one gate-run cap spans both.
+func (r *Record) BeginRevalidation(imageID string, now time.Time) {
+	attempts := 1
+	if c := r.Checkpoint; c != nil && (c.Step == StepGateTarget || c.Step == StepGateRevalidate) && c.Attempts > 0 {
+		attempts = c.Attempts + 1
+	}
+	r.Checkpoint = &Checkpoint{
+		Step: StepGateRevalidate, IntentAt: now, Attempts: attempts,
 		Epoch: r.InterruptedSeen, ImageID: imageID,
 	}
 }

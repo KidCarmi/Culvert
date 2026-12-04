@@ -210,6 +210,10 @@ type reconcileInputsV2 struct {
 	Seen          int
 	Ck            ckFacts
 	ResumeAudited bool
+	// Chain is the record's resume_chain (ADR-0063 Phase 3b): every start up
+	// to it counted the record with converge and resume_interrupted_gate in
+	// effect. Read only by the adopt-only revalidation.
+	Chain int
 
 	// Compat is dataCompat for the record's prior (the restore target) on the
 	// data the running image may have migrated (ADR-0062 slice 6a). Read for a

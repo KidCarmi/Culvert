@@ -116,7 +116,11 @@ func forEachResumeDims(base reconcileInputsV2, fn func(*reconcileInputsV2) bool)
 			for _, ck := range cks {
 				for _, audited := range []bool{false, true} {
 					in := base
-					in.ResumeEnabled, in.Seen, in.Ck, in.ResumeAudited = on, seen, ck, audited
+					// The chain intact: revalidation is reachable here (after
+					// a cut `up` with Compose shown finished). Its own space,
+					// chain and stale evidence included, is walked on
+					// deduplicated bases in reconcile_revalidate_test.go.
+					in.ResumeEnabled, in.Seen, in.Chain, in.Ck, in.ResumeAudited = on, seen, seen, ck, audited
 					if !fn(&in) {
 						return false
 					}
@@ -175,14 +179,22 @@ func resumeViolation(in *reconcileInputsV2, decide func(reconcileInputsV2) recon
 		}
 	case verdictResumePassedRetire:
 		// ADR-0063 D3: only the retirement of a gate that passed on this exact
-		// image, with no start but this one since the pass.
+		// image, with no start but this one since the pass; a revalidation's
+		// pass only with the resume chain still intact (Phase 3b).
 		switch {
-		case !ck.Present || ck.Step != journal.StepGateTarget || ck.Result != journal.CheckpointPassed:
-			return "RV19 gate_passed_not_retired only from a gate:target checkpoint that passed"
+		case !ck.Present || ck.Result != journal.CheckpointPassed ||
+			(ck.Step != journal.StepGateTarget && ck.Step != journal.StepGateRevalidate):
+			return "RV19 gate_passed_not_retired only from a gate:target or revalidation checkpoint that passed"
+		case ck.Step == journal.StepGateRevalidate && in.Chain < in.Seen:
+			return "RV20 a passed revalidation retires only with the resume chain intact"
 		case normID(ck.ImageID) != ids.target:
 			return "RV19 gate_passed_not_retired: the pass must name the target id"
 		case ck.Epoch != in.Seen-1:
 			return "RV19 gate_passed_not_retired only with no start but this one since the pass"
+		}
+	case verdictRevalidate:
+		if viol := revalidateViolation(in, ids); viol != "" {
+			return viol
 		}
 	case verdictResumeNotBegun:
 		if ck.Present || in.Seen != 1 {
@@ -204,6 +216,38 @@ func resumeViolation(in *reconcileInputsV2, decide func(reconcileInputsV2) recon
 	}
 	if !in.ResumeAudited && v == verdictResumeRetire {
 		return "RV19 resumed_not_retired without the :resumed entry"
+	}
+	return ""
+}
+
+// revalidateViolation: RV20 (ADR-0063 Phase 3b), the conditions under which
+// stale gate evidence may be gated afresh, for adoption only.
+//
+//nolint:cyclop // one flat list of independent properties reads best
+func revalidateViolation(in *reconcileInputsV2, ids v2ids) string {
+	ck := in.Ck
+	switch {
+	case in.Chain < in.Seen:
+		return "RV20 revalidate only with the resume chain intact (no off, explicit-false or older-agent start since; D1)"
+	case in.UpEvidence != upEvidenceAbsent:
+		return "RV20 revalidate only once Compose is shown finished (compose ps -a read: no never-started container)"
+	case !ck.Present:
+		if in.Seen < 2 {
+			return "RV20 with no checkpoint, revalidate only after another start counted the record"
+		}
+		return ""
+	case ck.Step != journal.StepGateTarget && ck.Step != journal.StepGateRevalidate:
+		return "RV20 revalidate only from a gate checkpoint of the target"
+	case ck.Result != "":
+		return "RV20 never revalidate a gate run that already has a result"
+	case normID(ck.ImageID) != ids.target:
+		return "RV20 the checkpoint must name the target id"
+	case ck.Attempts < 1 || ck.Attempts >= resumeMaxGateRuns:
+		return "RV20 revalidate only below the gate-run cap"
+	case ck.Epoch < 0 || ck.Epoch >= in.Seen:
+		return "RV20 never from a checkpoint of this start or a later one"
+	case ck.Step == journal.StepGateTarget && ck.Epoch == in.Seen-1:
+		return "RV20 fresh evidence is resumed, not revalidated"
 	}
 	return ""
 }
@@ -245,7 +289,8 @@ func TestReconcileResume_ExhaustiveProperties(t *testing.T) {
 		t.Fatal("the resume region is empty: the generator never reaches an upgrade at restarted with container and tag agreeing")
 	}
 	for _, w := range []string{"resume_gate/target_gate_interrupted", "resume_gate/target_gate_not_begun",
-		"resume_gate/resumed_not_retired", "resume_gate/gate_passed_not_retired", "recovery_required/target_live_ungated",
+		"resume_gate/resumed_not_retired", "resume_gate/gate_passed_not_retired", "resume_gate/target_gate_revalidated",
+		"recovery_required/target_live_ungated",
 		"resume at " + string(journal.PhaseRestarted), "resume at " + string(journal.PhaseRestarting), "resume after a cut up"} {
 		if seen[w] == 0 {
 			t.Errorf("VACUOUS: verdict %q never produced", w)

@@ -120,8 +120,9 @@ owner decision D3 (recommended: adoption *transfers* the record's provenance to
 - No adoption by the runtime observer (AGT-007 stays non-mutating).
 - No rollback on stale evidence; no completion of an operator's retag; no
   retirement of a contradicted record.
-- No `installed.json` on resumed or revalidated adoption (would expand
-  AGT-010; owner decision D3).
+- No new `installed.json` provenance on resumed or revalidated adoption
+  (would expand AGT-010): per owner decision D3 only the provenance the
+  retired record already carried is transferred.
 
 ## Contract changes (each with an amendment record when implemented)
 

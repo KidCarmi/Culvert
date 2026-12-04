@@ -59,6 +59,12 @@ var (
 	// verdictResumePassedRetire: the record's gate:target checkpoint already
 	// says passed on this image with fresh epoch (ADR-0063 D3).
 	verdictResumePassedRetire = reconcileVerdictV2{actV2ResumeGate, "gate_passed_not_retired"}
+	// verdictRevalidate (ADR-0063 Phase 3b): the gate evidence is stale
+	// (another start counted the record since it was written), so the
+	// operation's authority to change Docker is not reused. A fresh gate may
+	// still establish the one fact adoption needs; on failure nothing is
+	// armed, rolled back or changed in Docker.
+	verdictRevalidate = reconcileVerdictV2{actV2ResumeGate, "target_gate_revalidated"}
 )
 
 // resumeGateV2 decides whether an ungated live target (container and tag on
@@ -98,22 +104,72 @@ func resumeGateV2(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
 	if in.ResumeAudited {
 		return verdictResumeRetire, true
 	}
-	c := in.Ck
 	if passedOnThisImage(in, id) {
 		return verdictResumePassedRetire, true
 	}
-	if !c.Present {
-		if in.Seen != 1 {
-			return reconcileVerdictV2{}, false
-		}
-		return verdictResumeNotBegun, true
+	if v, ok := freshResume(in, id); ok {
+		return v, true
 	}
+	return revalidateV2(in, id)
+}
+
+// freshResume: the operation's own gate evidence, seen by no start but this
+// one. With a checkpoint: an open gate:target on id, epoch == interrupted_seen
+// - 1, attempts below the cap. With none (the gate never began):
+// interrupted_seen == 1.
+func freshResume(in *reconcileInputsV2, id string) (reconcileVerdictV2, bool) {
+	c := in.Ck
 	switch {
+	case !c.Present:
+		return verdictResumeNotBegun, in.Seen == 1
 	case c.Step != journal.StepGateTarget, c.Result != "", normID(c.ImageID) != id,
 		c.Epoch != in.Seen-1, c.Attempts < 1, c.Attempts >= resumeMaxGateRuns:
 		return reconcileVerdictV2{}, false
 	}
 	return verdictResumeInterrupted, true
+}
+
+// revalidateV2 (ADR-0063 Phase 3b, adopt-only revalidation): the gate
+// evidence is stale, and may still be gated afresh when
+//
+//   - the resume chain is intact (Chain >= interrupted_seen): every start that
+//     counted the record ran converge with resume_interrupted_gate in effect,
+//     so none could have handed it to the operator (owner decision D1);
+//   - Compose is shown to have finished: `compose ps -a` lists no
+//     never-started proxy container (UpEvidence absent), read on this path
+//     whatever this start's attribution says;
+//   - with no checkpoint, at least one other start counted the record; with
+//     one, it is an open gate:target or revalidation run on id, from an
+//     earlier start, below the gate-run cap (which spans both steps).
+//
+// The caller has already required resumeIdentity and no armed rollback.
+func revalidateV2(in *reconcileInputsV2, id string) (reconcileVerdictV2, bool) {
+	if in.Chain < in.Seen || in.UpEvidence != upEvidenceAbsent {
+		return reconcileVerdictV2{}, false
+	}
+	c := in.Ck
+	switch {
+	case !c.Present:
+		return verdictRevalidate, in.Seen > 1
+	case c.Step != journal.StepGateTarget && c.Step != journal.StepGateRevalidate, c.Result != "",
+		normID(c.ImageID) != id, c.Attempts < 1, c.Attempts >= resumeMaxGateRuns, c.Epoch < 0, c.Epoch >= in.Seen:
+		return reconcileVerdictV2{}, false
+	}
+	return verdictRevalidate, true
+}
+
+// staleResumeCandidate: the record could be revalidated if Docker agrees, so
+// the Compose listing is worth reading (readUpEvidence). Decided from the
+// record and the configuration only.
+func staleResumeCandidate(in *reconcileInputsV2) bool {
+	if !in.ResumeEnabled || !resumableKind(in.Kind, in.Mode) || in.RollbackArmed || in.Chain < in.Seen ||
+		(in.Phase != journal.PhaseRestarted && in.Phase != journal.PhaseRestarting) {
+		return false
+	}
+	if !in.Ck.Present {
+		return in.Seen > 1
+	}
+	return in.Ck.Step == journal.StepGateRevalidate || in.Ck.Epoch != in.Seen-1
 }
 
 // passedOnThisImage (ADR-0063 D3): the record's gate:target checkpoint was
@@ -123,10 +179,14 @@ func resumeGateV2(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
 // process died, or could not commit the provenance transfer or the audit). No
 // gate is run again and no attempt is spent; the retirement still needs a
 // fresh ready probe and the transfer.
+//
+// A passed revalidation (ADR-0063 Phase 3b) counts the same way, with the
+// resume chain still intact: its gate and verify passed on fresh facts, and
+// the retirement is the adoption the revalidation was allowed to make.
 func passedOnThisImage(in *reconcileInputsV2, id string) bool {
 	c := in.Ck
-	return c.Present && c.Step == journal.StepGateTarget && c.Result == journal.CheckpointPassed &&
-		normID(c.ImageID) == id && c.Epoch == in.Seen-1
+	return c.Present && c.Result == journal.CheckpointPassed && normID(c.ImageID) == id && c.Epoch == in.Seen-1 &&
+		(c.Step == journal.StepGateTarget || (c.Step == journal.StepGateRevalidate && in.Chain >= in.Seen))
 }
 
 // resumableKind: an upgrade, or a standalone image rollback, which gates its
@@ -183,7 +243,13 @@ func (s *Server) resumeGate(ctx context.Context, c *reconcileCase, v reconcileVe
 	id, _ := resumeIdentity(&c.in, idsOf(&c.in)) // decided resume_gate on these facts
 	c.resumeID = id
 	now := time.Now().UTC()
-	c.rec.BeginCheckpoint(journal.StepGateTarget, "sha256:"+id, now)
+	step := journal.StepGateTarget
+	if v == verdictRevalidate {
+		step = journal.StepGateRevalidate
+		c.rec.BeginRevalidation("sha256:"+id, now)
+	} else {
+		c.rec.BeginCheckpoint(step, "sha256:"+id, now)
+	}
 	c.rec.LastReconcileAt = &now
 	c.rec.ReconcileDecision = v.Action.String() + "/" + v.Reason
 	if err := s.opts.Journal.Write(*c.rec); err != nil {
@@ -196,20 +262,20 @@ func (s *Server) resumeGate(ctx context.Context, c *reconcileCase, v reconcileVe
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	}
 	if s.probeReadiness(ctx, c) != probeReady {
-		return s.resumeFailed(ctx, c, "unhealthy")
+		return s.gateFailed(ctx, c, v, "unhealthy")
 	}
 	if !s.stillDecides(ctx, c, v) {
 		c.out.Reason = "docker_changed_before_verify"
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	}
 	if !s.verifiedOnTarget(ctx, c) {
-		return s.resumeFailed(ctx, c, "verify")
+		return s.gateFailed(ctx, c, v, "verify")
 	}
 	// ADR-0063 D3: the pass is durable before the retirement, best-effort, so
 	// a retirement that cannot complete (the provenance transfer, the audit, a
 	// crash) is finished by the next start without a gate it may no longer
 	// run. Lost, the next start reports the record as before.
-	c.rec.EndCheckpoint(journal.StepGateTarget, journal.CheckpointPassed, time.Now().UTC())
+	c.rec.EndCheckpoint(step, journal.CheckpointPassed, time.Now().UTC())
 	if err := s.opts.Journal.Write(*c.rec); err != nil {
 		log.Printf("culvert-maint: WARN: op %s: could not record the passed resumed gate: %v", c.rec.OpID, err)
 	}
@@ -225,6 +291,30 @@ func (s *Server) verifiedOnTarget(ctx context.Context, c *reconcileCase) bool {
 	c.out.RunningImage, c.out.PinnedTag = classOf(&after, after.RunningImageID), classOf(&after, after.TagImageID)
 	id, ok := resumeIdentity(&after, idsOf(&after))
 	return after.DockerReadable && ok && c.resumeID != "" && id == c.resumeID
+}
+
+// gateFailed sends a failed gate (or verify) to its own path: a fresh
+// resume's failure arms and finishes the rollback; a revalidation's never does.
+func (s *Server) gateFailed(ctx context.Context, c *reconcileCase, v reconcileVerdictV2, detail string) ReconcileRecord {
+	if v == verdictRevalidate {
+		return s.revalidateFailed(c, detail)
+	}
+	return s.resumeFailed(ctx, c, detail)
+}
+
+// revalidateFailed (ADR-0063 Phase 3b): a gate run on stale evidence failed.
+// The stale operation's authority is not reused: nothing is armed, nothing in
+// Docker changes, nothing is retired. The result is recorded (best effort,
+// with the record) so no later start runs it again, and the record is
+// reported as a target that failed a fresh gate.
+func (s *Server) revalidateFailed(c *reconcileCase, detail string) ReconcileRecord {
+	c.rec.EndCheckpoint(journal.StepGateRevalidate, journal.CheckpointFailedPrefix+detail, time.Now().UTC())
+	c.out.Reason = "revalidated_gate_failed_" + detail
+	c.adopting = false
+	if err := s.auditReconciled(c, audit.OutcomeFailed); err != nil {
+		log.Printf("culvert-maint: WARN: op %s: could not audit the failed revalidated gate: %v", c.rec.OpID, err)
+	}
+	return s.keepRecord(c, OutcomeRecoveryRequired)
 }
 
 // resumeFailed: the resumed gate (or its verify) failed. The result and
