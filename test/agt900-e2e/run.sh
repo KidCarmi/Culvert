@@ -41,7 +41,7 @@
 # decision that refusal is supported by; supported product behavior).
 # --negative-control counts only FAIL as a caught mutant.
 # The downgrade rows (dg_) run the agent of AGT900_BASE_REF (default
-# origin/main), built from `git archive` of that ref. AGT900_REPEAT=<n> runs
+# 8bc65dd, the revision ADR-0063 item 4 names), built from `git archive` of that ref. AGT900_REPEAT=<n> runs
 # every selected row n times (repeated crash-boundary trials, rows "<name>#k").
 # AGT900_SHARD=<k>/<n> runs the k-th of n interleaved slices of the selection.
 # Exit: 0 all PASS or REFUSAL (or, with --negative-control, every mutant was
@@ -208,8 +208,9 @@ declare -A MUTANT_CASES=(
   # transfer (P3a), the resume chain and adopt-only revalidation (P3b)
   [vis_summary_clear]='^(operator_retag_unarmed|rs_refused_after_another_start)$'
   [p2_credit_uncapped]='^(ng_noeffect_bounded)$'
-  [p2_credit_ignores_basis]='^(ng_delayed_recreate_no_credit)$'
+  [p2_credit_ignores_basis]='^(ng_delayed_stop_no_credit)$'
   [p2_credit_ignores_leftovers]='^(ng_delayed_leftover_no_credit)$'
+  [p2_credit_ignores_settle]='^(ng_noeffect_settle_off_charged)$'
   [p2_credit_ignores_marker]='^(dg_noeffect_marker_base_agent)$'
   [p3a_no_transfer]='^(pv_resume_adopt_transfers|pv_revalidate_adopt_transfers)$'
   [p3a_retire_without_provenance]='^(pv_store_unwritable_keeps_record)$'
@@ -219,7 +220,7 @@ declare -A MUTANT_CASES=(
   [p3b_cap_ignored]='^(ng_revalidate_killed_exhausts)$'
   [p3b_no_revalidation]='^(repeat_rr_stable|rs_ckpt_revalidated_after_killed_start)$'
 )
-MUTANTS_ALL="adopt_restarted no_write_ahead retire_before_audit standalone_partial_noop data_as_image no_deadline_check no_running_check rr_compat_always_ok rr_installed_any_image rr_no_trigger cl_standalone_unjournaled cl_restore_no_settle cl_retry_not_queued cl_attribution_not_returned cl_probe_ignores_body rs_default_off rs_override_ignored rs_epoch_unchecked vis_summary_clear p2_credit_uncapped p2_credit_ignores_basis p2_credit_ignores_leftovers p2_credit_ignores_marker p3a_no_transfer p3a_retire_without_provenance p3b_chain_unchecked p3b_failure_rolls_back p3b_laundering p3b_cap_ignored p3b_no_revalidation"
+MUTANTS_ALL="adopt_restarted no_write_ahead retire_before_audit standalone_partial_noop data_as_image no_deadline_check no_running_check rr_compat_always_ok rr_installed_any_image rr_no_trigger cl_standalone_unjournaled cl_restore_no_settle cl_retry_not_queued cl_attribution_not_returned cl_probe_ignores_body rs_default_off rs_override_ignored rs_epoch_unchecked vis_summary_clear p2_credit_uncapped p2_credit_ignores_basis p2_credit_ignores_leftovers p2_credit_ignores_settle p2_credit_ignores_marker p3a_no_transfer p3a_retire_without_provenance p3b_chain_unchecked p3b_failure_rolls_back p3b_laundering p3b_cap_ignored p3b_no_revalidation"
 apply_mutant() { # name dir
   local srv="$2/internal/server" f
   case "$1" in
@@ -294,6 +295,9 @@ PY
     p2_credit_ignores_leftovers) # the credit does not read `compose ps -a`
       f="$srv/startup_reconcile.go"
       sed -i 's/^\t\tif !known\[c\.ID\] {$/\t\tif false \&\& !known[c.ID] { \/\/ NEGATIVE CONTROL: leftovers ignored/' "$f" ;;
+    p2_credit_ignores_settle) # the credit does not require the whole settle window to have passed
+      f="$srv/startup_reconcile.go"
+      sed -i 's/^\tcase !s\.fullSettleElapsed():$/\tcase false \&\& !s.fullSettleElapsed(): \/\/ NEGATIVE CONTROL: settle not required/' "$f" ;;
     p2_credit_ignores_marker) # a stale open marker (another attempt began since) is credited
       f="$srv/startup_reconcile.go"
       sed -i 's/^\tcase rec\.ReconcileOpen < 1 || rec\.ReconcileOpen != rec\.ReconcileAttempts, b == nil, !in\.DockerReadable,$/\tcase rec.ReconcileOpen < 1, b == nil, !in.DockerReadable, \/\/ NEGATIVE CONTROL: stale marker credited/' "$f" ;;
@@ -376,7 +380,7 @@ else
   (cd "$MAINT" && go build -o "$W/bin/agent-current" .) || incomplete "building the agent"
 fi
 # The base revision's agent (downgrade rows, ADR-0063 owner requirement 4).
-BASE_REF="${AGT900_BASE_REF:-origin/main}"
+BASE_REF="${AGT900_BASE_REF:-8bc65dd}"   # the base revision ADR-0063 item 4 names
 mkdir -p "$W/base"
 git -C "$ROOT" archive "$BASE_REF" cmd/culvert-maint | tar -x -C "$W/base" \
   || incomplete "extracting the base agent's source at $BASE_REF"

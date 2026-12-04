@@ -4,8 +4,10 @@ package main
 
 // ADR-0063 qualification on real Docker (owner requirements 1-6):
 //
-//   - e2eRefusals: the owner-decided refusals, reported as REFUSAL (supported
-//     product behavior), never as GAP (requirement 6);
+//   - e2eRefusals: the operator-controlled refusals (D1, D6), reported as
+//     REFUSAL (supported product behavior, requirement 6); e2eDeliberate: the
+//     other deliberate refusals, which stay GAP so their owner-strict check is
+//     visible (ADR-0063 item 6);
 //   - assertVisibility: every kept record is reported by GET /v1/status
 //     `recovery`, state_dir/recovery_status.json and `culvert-maint
 //     --recovery-status` (AGT-011, requirement 1), on every converge restart
@@ -36,41 +38,54 @@ import (
 	"time"
 )
 
-// Owner decisions a refusal is supported by (ADR-0063 owner direction).
+// Reasons a row refuses (ADR-0063 owner direction). Only D1 and D6 are
+// operator-controlled (e2eRefusals); the others stay GAP (e2eDeliberate).
 const (
-	refusalD1 = "D1 explicit operator hand-off: a start since the gate evidence ran without converge + resume_interrupted_gate in effect (resume chain broken), so that start may have handed the record to the operator"
-	refusalD2 = "D2 deferred: the gate-run cap (2, across resumed and revalidated runs) is reached; no further gate on that evidence"
-	refusalD6 = "D6 resume_interrupted_gate = false governs: the explicit override reports, never resumes"
-	refusalOp = "operator's partial action: nothing proves the agent moved the tag, so it is not attributed (AGT-900 boundary)"
-	refusalEv = "contradictory evidence: the recorded target id contradicts what Docker runs (ADR-0063 Phase 1 reason)"
-	refusalNG = "stale authority is never reused: a target that fails a FRESH gate on stale evidence is reported, never rolled back (ADR-0063 Phase 3b; D4 designs any later authority)"
-	refusalP2 = "P2 bound: a death before every Docker change is credited at most 3 times; the 5th begun attempt exhausts the record"
-	refusalDG = "downgrade: the base agent does not know ADR-0063 state (revalidation checkpoint, resume chain, no-effect marker) and reports; the upgraded agent then stays conservative"
+	refusalD1     = "D1 explicit operator hand-off: a start since the gate evidence ran without converge + resume_interrupted_gate in effect (resume chain broken), so that start may have handed the record to the operator"
+	refusalD2     = "D2 deferred: the gate-run cap (2, across resumed and revalidated runs) is reached; no further gate on that evidence"
+	refusalD6     = "D6 resume_interrupted_gate = false governs: the explicit override reports, never resumes"
+	refusalOp     = "operator's partial action: nothing proves the agent moved the tag, so it is not attributed (AGT-900 boundary)"
+	refusalEv     = "contradictory evidence: the recorded target id contradicts what Docker runs (ADR-0063 Phase 1 reason)"
+	refusalNG     = "stale authority is never reused: a target that fails a FRESH gate on stale evidence is reported, never rolled back (ADR-0063 Phase 3b; D4, still open, designs any later authority)"
+	refusalP2     = "P2 bound: a death before every Docker change is credited at most 3 times; the 5th begun attempt exhausts the record"
+	refusalSettle = "P2 scope: with no settle window nothing proves a dead process's commands are over, so no cut attempt is credited and the record exhausts at the cap"
+	refusalDG     = "downgrade: the base agent does not know ADR-0063 state (revalidation checkpoint, resume chain, no-effect marker) and reports; the upgraded agent then stays conservative"
 )
 
-// e2eRefusals maps every row expected to refuse to its owner decision. A row
-// listed here that does NOT refuse is a FAIL (a refusal was lifted); a row not
-// listed whose refusable gap fails is a GAP.
+// e2eRefusals maps every row expected to refuse under an OPERATOR-CONTROLLED
+// decision (ADR-0063 item 6: an explicit `false` or `off` the operator set) to
+// that decision. Its verdict is REFUSAL. A row listed here that does NOT
+// refuse is a FAIL (a refusal was lifted).
 var e2eRefusals = map[string]string{
 	"rs_refused_after_another_start":       refusalD1,
 	"rs_ckpt_refused_after_override_start": refusalD1,
 	"ng_stale_after_off_start":             refusalD1,
-	"rs_resumed_gate_killed_exhausts":      refusalD2,
-	"ng_revalidate_killed_exhausts":        refusalD2,
 	"cl_srb_gate_resume_off":               refusalD6,
 	"restarted_at_health_gate_override":    refusalD6,
 	"restarted_at_verify_override":         refusalD6,
 	"rs_override_false_mode_absent":        refusalD6,
 	"standalone_rb_up_done_override":       refusalD6,
 	"up_done_unrecorded_override":          refusalD6,
-	"operator_retag_unarmed":               refusalOp,
-	"ng_stale_operator_retag":              refusalOp,
-	"rs_refused_target_id_mismatch":        refusalEv,
-	"ng_stale_bad_target_reported":         refusalNG,
-	"ng_revalidate_killed_not_laundered":   refusalNG,
-	"ng_noeffect_bounded":                  refusalP2,
-	"dg_revalidate_ckpt_base_agent":        refusalDG,
-	"dg_noeffect_marker_base_agent":        refusalDG,
+}
+
+// e2eDeliberate maps every row expected to refuse by design, but NOT under
+// an operator-controlled decision, to its reason. ADR-0063 item 6 keeps the
+// owner-strict check of such a row visible: its verdict is GAP (run.sh exit
+// 3), with the reason recorded. A row listed here that does not gap is a
+// FAIL. D2 is here, not in e2eRefusals: the owner decided the cap stays, but
+// the cap is not something the operator controls.
+var e2eDeliberate = map[string]string{
+	"rs_resumed_gate_killed_exhausts":    refusalD2,
+	"ng_revalidate_killed_exhausts":      refusalD2,
+	"operator_retag_unarmed":             refusalOp,
+	"ng_stale_operator_retag":            refusalOp,
+	"rs_refused_target_id_mismatch":      refusalEv,
+	"ng_stale_bad_target_reported":       refusalNG,
+	"ng_revalidate_killed_not_laundered": refusalNG,
+	"ng_noeffect_bounded":                refusalP2,
+	"ng_noeffect_settle_off_charged":     refusalSettle,
+	"dg_revalidate_ckpt_base_agent":      refusalDG,
+	"dg_noeffect_marker_base_agent":      refusalDG,
 }
 
 // ── AGT-011 visibility (requirement 1) ───────────────────────────────────────
@@ -118,6 +133,9 @@ func (r *e2eRig) assertVisibility(res *e2eResult, opID string, x e2eExpect, reas
 		got = st.visibleAs(opID)
 	}
 	res.eq("AGT-011 status recovery", want, got)
+	if r.statusFrozen {
+		return
+	}
 	// The file is republished when the reconcile pass finishes.
 	path := filepath.Join(r.state, "recovery_status.json")
 	got = "<no recovery_status.json>"
@@ -203,6 +221,31 @@ func recreateOnPrior(r *e2eRig, _ string) (string, error) {
 		return "", fmt.Errorf("recreate did not give a new prior container under the good tag: %s", r.e.describe(after))
 	}
 	return "a delayed effect recreated the prior container (same tag-ahead state, new container id)", nil
+}
+
+// stopProxy is a delayed effect that leaves the same proxy container in
+// another state (exited): its id is unchanged, so `compose ps -a` shows no
+// new container and only the basis comparison (states) can tell.
+func stopProxy(r *e2eRig, _ string) (string, error) {
+	before := r.e.snap()
+	if before.ContainerID == "" || before.Status != "running" {
+		return "", fmt.Errorf("no running proxy to stop: %s", r.e.describe(before))
+	}
+	if _, err := r.e.docker("stop", before.ContainerID); err != nil {
+		return "", err
+	}
+	after := r.e.snap()
+	if after.ContainerID != before.ContainerID || after.Status != "exited" {
+		return "", fmt.Errorf("stop did not leave the same container exited: %s", r.e.describe(after))
+	}
+	return "a delayed effect stopped the proxy (same container id, state exited)", nil
+}
+
+// rrKeepStatus is rrKeep with the proxy container left in status.
+func rrKeepStatus(reason, tag, run, status string) e2eExpect {
+	x := rrKeep(reason, tag, run)
+	x.status = status
+	return x
 }
 
 // leftoverCreated is a delayed Compose effect of a cut recreate: a container
@@ -449,6 +492,14 @@ func e2eADR0063KillSeqs() []e2eKillSeq {
 			holds:   []e2eHold{heldUnchanged("tag_before:1", 1), heldUnchanged("tag_before:1", 2)},
 			between: map[int]func(*e2eRig, string) (string, error){0: recreateOnPrior, 1: recreateOnPrior},
 			final:   rrKeep("reconcile_exhausted", "good", "prior"), finalAttempts: 2},
+		// requirement 2: the same container, another state (a delayed effect
+		// stopped the proxy): `compose ps -a` lists no new id, so only the
+		// basis comparison refuses the second credit (the first is refused
+		// by the recreate). Negative control p2_credit_ignores_basis.
+		{name: "ng_delayed_stop_no_credit", target: "good", crashAt: "up_before:1",
+			holds:   []e2eHold{heldUnchanged("tag_before:1", 1), heldUnchanged("tag_before:1", 2)},
+			between: map[int]func(*e2eRig, string) (string, error){0: recreateOnPrior, 1: stopProxy},
+			final:   rrKeepStatus("reconcile_exhausted", "good", "prior", "exited"), finalAttempts: 2},
 		// requirement 2: a created, never-started leftover (`compose ps -a`)
 		{name: "ng_delayed_leftover_no_credit", target: "good", crashAt: "up_before:1",
 			holds:   []e2eHold{heldUnchanged("tag_before:1", 1), heldUnchanged("tag_before:1", 2)},
@@ -466,6 +517,14 @@ func e2eADR0063KillSeqs() []e2eKillSeq {
 			final: rrKeep("target_live_ungated", "good", "good"), finalAttempts: 0,
 			finalCkpt: &e2eCkpt{step: "gate:target:revalidate", image: "good"},
 			post:      upgradeBack(rrKeep("target_live_ungated", "good", "good"))},
+		// P2 scope: with the settle window off (interrupted_settle = "0s")
+		// nothing proves the dead process's commands are over, so neither cut
+		// attempt is credited and the record exhausts (contrast
+		// repeat_rollback_exhaust, which converges with the default window).
+		// Negative control p2_credit_ignores_settle.
+		{name: "ng_noeffect_settle_off_charged", target: "bad", crashAt: "up_before:2", cfgExtra: "interrupted_settle = \"0s\"\n",
+			holds: []e2eHold{heldUnchanged("up_before:1", 1), heldUnchanged("up_before:1", 2)},
+			final: rrKeep("reconcile_exhausted", "prior", "bad"), finalAttempts: 2},
 		// downgrade: a base-agent start between two cut attempts leaves no
 		// provable no-effect marker: both stay charged, the record exhausts
 		// (contrast repeat_rollback_exhaust, which converges)

@@ -507,6 +507,10 @@ type e2eRig struct {
 	seq   int
 	res   *e2eResult         // where jcheck reports
 	hist  map[string]e2eHist // journal fields last seen, per record
+	// statusFrozen: recovery_status.json was made immutable by the row; the
+	// row asserts the CLI's stale-file answer itself (assertVisibility then
+	// checks only GET /v1/status).
+	statusFrozen bool
 	// cfgExtra is appended to every agent config of this rig (a case-specific
 	// compose_override_file in root mode).
 	cfgExtra string
@@ -1153,6 +1157,11 @@ type e2eResult struct {
 	// (e2eRefusals, ADR-0063 owner requirement 6); empty for a row that must
 	// not refuse.
 	refusal string
+	// deliberate is the reason a row is EXPECTED to GAP: a deliberate refusal
+	// that is not operator-controlled (e2eDeliberate). ADR-0063 item 6 keeps
+	// its owner-strict check visible, so it stays a GAP; a row listed there
+	// that does NOT gap is a FAIL (the refusal was lifted silently).
+	deliberate string
 }
 
 func (res *e2eResult) check(name string, ok bool, want, got string) {
@@ -1196,7 +1205,8 @@ func (res *e2eResult) refusableGap(name string, ok bool, want, got string) {
 //     (record kept, reason, Docker unchanged, visibility) all passed;
 //   - a row that declares a refusal and does NOT refuse is a FAIL: a refusal
 //     the owner decided on was lifted, which is a contract change that must
-//     be made deliberately (in e2eRefusals), never observed silently;
+//     be made deliberately (in e2eRefusals), never observed silently; the
+//     same holds for a row declared to gap (e2eDeliberate) that does not;
 //   - PASS.
 func (res *e2eResult) verdict() string {
 	gap, refused := false, false
@@ -1216,6 +1226,8 @@ func (res *e2eResult) verdict() string {
 	switch {
 	case gap:
 		return "GAP"
+	case res.deliberate != "":
+		return "FAIL"
 	case res.refusal != "" && !refused:
 		return "FAIL"
 	case refused:
@@ -1229,6 +1241,9 @@ func (e *e2eEnv) record(t *testing.T, res *e2eResult) {
 	if res.refusal == "" {
 		res.refusal = e2eRefusals[res.name]
 	}
+	if res.deliberate == "" {
+		res.deliberate = e2eDeliberate[res.name]
+	}
 	verdict := res.verdict()
 	var bad []string
 	if res.err != "" {
@@ -1237,9 +1252,13 @@ func (e *e2eEnv) record(t *testing.T, res *e2eResult) {
 	switch verdict {
 	case "REFUSAL":
 		bad = append(bad, "REFUSAL supported by "+res.refusal)
+	case "GAP":
+		if res.deliberate != "" {
+			bad = append(bad, "deliberate refusal, not operator-controlled (ADR-0063 item 6 keeps it visible): "+res.deliberate)
+		}
 	case "FAIL":
-		if res.refusal != "" && res.err == "" && !hasFailedContract(res) {
-			bad = append(bad, "declared refusal ("+res.refusal+") not observed: the row no longer refuses")
+		if (res.refusal != "" || res.deliberate != "") && res.err == "" && !hasFailedContract(res) {
+			bad = append(bad, "declared refusal ("+res.refusal+res.deliberate+") not observed: the row no longer refuses")
 		}
 	}
 	for _, c := range res.checks {
@@ -1435,7 +1454,11 @@ func convergedOnGated(img, pre, run, decision, phase string, resumedProof bool) 
 }
 
 // passedCheckpointOn reports whether the record's gate checkpoint is a
-// passed target gate (or revalidation) of exactly image.
+// passed target gate (or revalidation) of exactly image, run by THIS start:
+// its epoch is the record's interrupted_seen, which this start raised before
+// it ran the gate. A pass an earlier start recorded (stale evidence) is not
+// accepted here; that is what the resume chain decides, and its rows check
+// it against the expectation table.
 func (r *e2eRig) passedCheckpointOn(opID, image string) bool {
 	rec := r.record(opID)
 	if rec == nil || image == "" {
@@ -1447,7 +1470,7 @@ func (r *e2eRig) passedCheckpointOn(opID, image string) bool {
 	}
 	step := recStr(c, "step")
 	return (step == "gate:target" || step == "gate:target:revalidate") && recStr(c, "result") == "passed" &&
-		e2eNormID(recStr(c, "image_id")) == e2eNormID(image)
+		e2eNormID(recStr(c, "image_id")) == e2eNormID(image) && recInt(c, "epoch") == recInt(rec, "interrupted_seen")
 }
 
 func (r *e2eRig) assertCheckpointAt(res *e2eResult, opID string, want *e2eCkpt, name string) {
@@ -2412,6 +2435,10 @@ func TestAGT900RealDocker(t *testing.T) {
 	}
 	// ADR-0063 qualification (agt900_realdocker_e2e_adr0063_test.go).
 	for _, c := range e2eADR0063Cases(t, e) {
+		all = append(all, named(c))
+	}
+	// ADR-0063 item 4 (agt900_realdocker_e2e_req4_test.go).
+	for _, c := range e2eReq4Cases(t, e) {
 		all = append(all, named(c))
 	}
 	// AGT900_REPEAT runs every selected row that many times (repeated
