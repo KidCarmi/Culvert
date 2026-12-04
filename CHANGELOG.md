@@ -103,6 +103,18 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Security
 
+- **A plain-HTTP WebSocket upgrade no longer forwards the client's proxy
+  credential to the origin.** `handleWebSocket` serialised the client request
+  to the origin without the hop-by-hop strip the plain-HTTP and SSL-inspect
+  paths apply, so `Proxy-Authorization` — the local/LDAP password or OIDC
+  token the client presented to Culvert — reached whatever origin the request
+  named, in cleartext, whenever the request carried `Upgrade: websocket` and
+  `Connection: Upgrade` (whether or not the origin upgraded). The path now
+  strips hop-by-hop headers and restores only the `Connection: Upgrade` /
+  `Upgrade` pair. Operators whose users authenticate with Basic proxy
+  credentials and use `ws://` destinations should consider those credentials
+  exposed to those origins.
+
 - **A session secret rotated from the admin GUI now survives a restart.**
   `POST /api/session-secret` installed the new key in memory and returned 200,
   but nothing wrote it down, so a restart went back to `session_secret` from
@@ -1379,6 +1391,23 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   touch a lock owned by another plane.
 
 ### Fixed
+
+- **A WebSocket upgrade to an origin that never answers no longer holds a
+  proxy goroutine and two sockets indefinitely.** On the plain-HTTP WebSocket
+  path the proxy dialled the origin, forwarded the upgrade request and waited
+  for the response on a connection with no deadline and no link to the client.
+  An origin that accepted the connection and stayed silent kept the handler,
+  the origin socket, the client socket and the client's per-IP
+  connection-limiter slot for as long as it kept TCP up — including after the
+  client had disconnected. Measured through the real listener: 500 upgrades to
+  a silent origin, each client disconnecting at once, left 470 goroutines and
+  940 descriptors held 40 s later; now 0 and 0. The exchange is bounded by the
+  30 s plain-HTTP origin budget (`upstreamRequestTimeout`) until the origin
+  answers `101`, and is released immediately when the client disconnects. An
+  established WebSocket tunnel is unaffected and keeps its own idle timeout.
+  **Behaviour change:** a response to an upgrade request the origin *declined*
+  (any status other than `101`) is now subject to the same 30 s whole-exchange
+  limit as every other plain-HTTP response; it previously had none.
 
 - **The maintenance agent no longer runs a keyed request a second time after it
   restarts.** The `idempotency_key` cache lived only in process memory. After a
