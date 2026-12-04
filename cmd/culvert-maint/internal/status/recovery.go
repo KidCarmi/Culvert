@@ -100,6 +100,7 @@ type RecoveryPublisher struct {
 	busy      func() bool
 	now       func() time.Time
 	logf      func(string, ...interface{})
+	warnf     func(string, ...interface{}) // at warning priority (journalWarnf)
 	kick      chan struct{}
 
 	mu        sync.Mutex
@@ -119,7 +120,7 @@ const (
 func NewRecoveryPublisher(p *Provider, stateDir string) *RecoveryPublisher {
 	return &RecoveryPublisher{p: p, path: filepath.Join(stateDir, RecoveryStatusFile), stateDir: stateDir,
 		every: RecoveryPublishInterval, busyEvery: RecoveryPublishBusyInterval, busy: func() bool { return false },
-		now: time.Now, logf: log.Printf, kick: make(chan struct{}, 1)}
+		now: time.Now, logf: log.Printf, warnf: journalWarnf, kick: make(chan struct{}, 1)}
 }
 
 // WithBusy sets what says an operation holds the maintenance lock. Returns r.
@@ -187,7 +188,7 @@ func (r *RecoveryPublisher) Publish() server.RecoverySummary {
 	r.mu.Lock()
 	switch key := stableErrKey(err); {
 	case err != nil && key != r.lastErr:
-		r.logf("culvert-maint: WARN: the recovery status file could not be written (it is retried; GET /v1/status and this log still report it): %q", err.Error())
+		r.warnf("culvert-maint: WARN: the recovery status file could not be written (it is retried; GET /v1/status and this log still report it): %q", err.Error())
 		r.lastErr = key
 	case err == nil && r.lastErr != "":
 		r.logf("culvert-maint: the recovery status file is written again")
@@ -209,16 +210,35 @@ func (r *RecoveryPublisher) Publish() server.RecoverySummary {
 
 func (r *RecoveryPublisher) warn(sum *server.RecoverySummary) {
 	if sum.State == server.RecoveryUnknown {
-		r.logf("culvert-maint: WARNING recovery_status=unknown: the crash-recovery journal could not be read; see GET /v1/status")
+		r.warnf("culvert-maint: WARNING recovery_status=unknown: the crash-recovery journal could not be read; see GET /v1/status")
 		return
 	}
-	r.logf("culvert-maint: WARNING recovery_status=recovery_required records=%d mode=%s observed_readiness=%q: an operator must act; see GET /v1/status interrupted_operations or `culvert-maint --recovery-status`",
+	r.warnf("culvert-maint: WARNING recovery_status=recovery_required records=%d mode=%s observed_readiness=%q: an operator must act; see GET /v1/status interrupted_operations or `culvert-maint --recovery-status`",
 		sum.Count, sum.Mode, sum.ObservedReadiness)
 	for i := range sum.Records {
 		e := &sum.Records[i]
-		r.logf("culvert-maint: WARNING recovery_required op=%q kind=%q outcome=%q reason=%q terminal=%q",
+		r.warnf("culvert-maint: WARNING recovery_required op=%q kind=%q outcome=%q reason=%q terminal=%q",
 			e.OpID, e.Kind, e.Outcome, e.Reason, e.TerminalOutcome)
 	}
+}
+
+// journalWarnf logs at WARNING priority. Under systemd with stderr connected
+// to the journal (JOURNAL_STREAM set), it writes one line prefixed "<4>",
+// which journald stores at priority 4 (SyslogLevelPrefix=, on by default), so
+// a warning-and-above forward or `journalctl -p warning` carries it without
+// the main application. Elsewhere it is an ordinary log line.
+func journalWarnf(format string, args ...interface{}) {
+	writeWarn(os.Stderr, os.Getenv("JOURNAL_STREAM") != "", log.Printf, format, args...)
+}
+
+// writeWarn: one write per line, so the prefix starts the line journald reads.
+func writeWarn(w io.Writer, journal bool, fallback func(string, ...interface{}), format string, args ...interface{}) {
+	if !journal {
+		fallback(format, args...)
+		return
+	}
+	line := strings.ReplaceAll(fmt.Sprintf(format, args...), "\n", " ")
+	_, _ = io.WriteString(w, "<4>"+line+"\n")
 }
 
 // WriteRecoveryFile writes f atomically and durably: temp file, fsync,
