@@ -21,8 +21,10 @@ import (
 	"testing"
 
 	"github.com/KidCarmi/Culvert/internal/catgroup"
+	"github.com/KidCarmi/Culvert/internal/catoverride"
 	"github.com/KidCarmi/Culvert/internal/decryptprofile"
 	"github.com/KidCarmi/Culvert/internal/fileblock"
+	"github.com/KidCarmi/Culvert/internal/pac"
 	"github.com/KidCarmi/Culvert/internal/rewrite"
 	"github.com/KidCarmi/Culvert/internal/scanner"
 )
@@ -291,4 +293,123 @@ func TestClusterUnprovenEmpty_CorruptDecryptionProfilesFileDoesNotWipeDataPlane(
 	}
 	globalDecryptionProfiles.ReplaceAll(saved) // the separate data plane's own profiles
 	cupWantDataPlaneKeeps(t, dp, poll, "decryption_profiles", func() int { return len(globalDecryptionProfiles.List()) }, 1)
+}
+
+// TestClusterUnprovenEmpty_MissingPACFilesDoNotWipeDataPlane: the control
+// plane restarts with pac_config.json and pac_profiles.json gone. Both stores
+// treat a missing file as a first run (success, empty), which restored
+// nothing; a corrupt or unreadable PAC file fails start-up instead. Data planes
+// must keep their exclusions, profiles and pools.
+func TestClusterUnprovenEmpty_MissingPACFilesDoNotWipeDataPlane(t *testing.T) {
+	cspControlPlane(t)
+	origCfg, origProf := pacStore.Snapshot(), pacProfiles.Snapshot()
+	t.Cleanup(func() {
+		pacStore.Restore(origCfg)
+		pacProfiles.Restore(origProf)
+	})
+	dir := t.TempDir()
+	cfgPath, profPath := filepath.Join(dir, "pac_config.json"), filepath.Join(dir, "pac_profiles.json")
+	cupPACRestart(t, cfgPath, profPath) // first run: binds the paths, no files yet
+	ccpMust(t, pacStore.Set(PACConfig{Exclusions: []string{"intranet.example"}}))
+	pool := pac.Pool{ID: "cup-pool", Name: "cup-pool", Endpoints: []pac.PoolEndpoint{{Host: "proxy.example", Port: 3128}}}
+	ccpMust(t, pacProfiles.Set(pac.ProfilesConfig{
+		Profiles: []pac.Profile{{ID: "cup-prof", Name: "cup-prof", PoolID: pool.ID,
+			PrivateNetworks: pac.PrivateDirect, AvailabilityMode: pac.ModeSecure}},
+		Pools: []pac.Pool{pool},
+	}))
+	if err := publishCurrentConfigSnapshot(); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	dp, poll := cspDataPlane(t)
+	poll()
+	savedCfg, savedProf := pacStore.Get(), pacProfiles.Get()
+	if len(savedCfg.Exclusions) != 1 || len(savedProf.Profiles) != 1 || len(savedProf.Pools) != 1 {
+		t.Fatalf("control: the established control plane holds %+v / %+v", savedCfg, savedProf)
+	}
+
+	ccpMust(t, os.Remove(cfgPath))
+	ccpMust(t, os.Remove(profPath))
+	cupPACRestart(t, cfgPath, profPath)
+	if err := publishCurrentConfigSnapshot(); err != nil {
+		t.Fatalf("activation publish: %v", err)
+	}
+	// The separate data plane's own PAC state.
+	ccpMust(t, pacStore.Set(savedCfg))
+	ccpMust(t, pacProfiles.Set(savedProf))
+	cupWantDataPlaneKeeps(t, dp, poll, "pac_exclusions", func() int { return len(pacStore.Get().Exclusions) }, 1)
+	cupWantDataPlaneKeeps(t, dp, poll, "pac_profiles", func() int { return len(pacProfiles.Get().Profiles) }, 1)
+	cupWantDataPlaneKeeps(t, dp, poll, "pac_pools", func() int { return len(pacProfiles.Get().Pools) }, 1)
+}
+
+// cupPACRestart models a process start for the two PAC stores: a fresh,
+// zero-value store loads the configured path.
+func cupPACRestart(t *testing.T, cfgPath, profPath string) {
+	t.Helper()
+	pacStore.Restore(pac.State{})
+	ccpMust(t, pacStore.Load(cfgPath))
+	pacProfiles.Restore(pac.ProfileState{})
+	ccpMust(t, pacProfiles.Load(profPath))
+}
+
+// TestClusterUnprovenEmpty_CorruptCategoryOverridesFileDoesNotWipeDataPlane:
+// the control plane restarts with its category-overrides file corrupt.
+// Start-up logs the load error and carries on with an empty override set,
+// which restored nothing. Data planes must keep their overrides (a lost
+// tombstone would stop suppressing a host).
+func TestClusterUnprovenEmpty_CorruptCategoryOverridesFileDoesNotWipeDataPlane(t *testing.T) {
+	cspControlPlane(t)
+	orig := globalCategoryOverrides
+	t.Cleanup(func() { globalCategoryOverrides = orig })
+	path := filepath.Join(t.TempDir(), "category_overrides.json")
+	established := catoverride.New()
+	ccpMust(t, established.Load(path)) // first run: binds the path, no file yet
+	globalCategoryOverrides = established
+	if _, err := globalCategoryOverrides.ReplaceAllDurable(nil,
+		CategoryOverrides{Tombstones: []string{"cup-suppressed.example"}}, saasFeedOverridesFingerprint); err != nil {
+		t.Fatalf("establish overrides: %v", err)
+	}
+	if err := publishCurrentConfigSnapshot(); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	dp, poll := cspDataPlane(t)
+	poll()
+	saved := globalCategoryOverrides.Get()
+	if len(saved.Tombstones) != 1 {
+		t.Fatalf("control: the established control plane holds %+v, want one tombstone", saved)
+	}
+
+	ccpMust(t, os.WriteFile(path, []byte("{not json"), 0o600))
+	restarted := catoverride.New()
+	if err := restarted.Load(path); err == nil {
+		t.Fatal("control: a corrupt category-overrides file loaded without error")
+	}
+	globalCategoryOverrides = restarted
+	if err := publishCurrentConfigSnapshot(); err != nil {
+		t.Fatalf("activation publish: %v", err)
+	}
+	ccpMust(t, globalCategoryOverrides.ReplaceAll(saved)) // the separate data plane's own overrides
+	committed := globalConfigStore.Version()
+	// Category overrides are applied live only by the FULL snapshot apply
+	// (applySnapshotSaaSFeed is not in the delta path); a delta-synced data
+	// plane takes them from its last-known-good file on its next restart,
+	// which is checked below. Force the full path so the live apply is
+	// exercised too.
+	dp.mu.Lock()
+	dp.deltaUnsupported = true
+	dp.mu.Unlock()
+	poll()
+	if got := dp.lastVersion.Load(); got != committed {
+		t.Fatalf("the data plane is at v%d after the poll, the control plane committed v%d", got, committed)
+	}
+	if n := len(globalCategoryOverrides.Get().Tombstones); n != 1 {
+		t.Errorf("after a control-plane restart that restored no category overrides, a data plane that applied v%d holds %d tombstone(s), "+
+			"want its 1: an unproven empty override set was published as an authoritative clear", committed, n)
+	}
+	raw, err := os.ReadFile(dpLastGoodConfigSnapshotPath())
+	ccpMust(t, err)
+	var m map[string]json.RawMessage
+	ccpMust(t, json.Unmarshal(raw, &m))
+	if v := string(m["category_overrides"]); v == "{}" {
+		t.Errorf("the data plane's last-known-good snapshot now carries category_overrides=%s: a restart would replay the wipe", v)
+	}
 }
