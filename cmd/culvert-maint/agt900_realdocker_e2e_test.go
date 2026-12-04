@@ -1417,6 +1417,39 @@ func (r *e2eRig) assertCheckpoint(res *e2eResult, opID string, want *e2eCkpt) {
 	r.assertCheckpointAt(res, opID, want, "CKPT gate checkpoint at the kill (ADR-0062 slice 3b)")
 }
 
+// convergedOnGated (I2): the converged image is the pre-operation image, a
+// target the journal proved verified (adopt), or a target whose interrupted
+// gate this start ran again and passed (resume_gate, with its proof).
+func convergedOnGated(img, pre, run, decision, phase string, resumedProof bool) bool {
+	switch {
+	case img == pre:
+		return true
+	case img != run:
+		return false
+	case decision == "adopt":
+		return phase == "verified"
+	case decision == "resume_gate":
+		return (phase == "restarted" || phase == "restarting") && resumedProof
+	}
+	return false
+}
+
+// passedCheckpointOn reports whether the record's gate checkpoint is a
+// passed target gate (or revalidation) of exactly image.
+func (r *e2eRig) passedCheckpointOn(opID, image string) bool {
+	rec := r.record(opID)
+	if rec == nil || image == "" {
+		return false
+	}
+	c, ok := rec["checkpoint"].(map[string]interface{})
+	if !ok {
+		return false
+	}
+	step := recStr(c, "step")
+	return (step == "gate:target" || step == "gate:target:revalidate") && recStr(c, "result") == "passed" &&
+		e2eNormID(recStr(c, "image_id")) == e2eNormID(image)
+}
+
 func (r *e2eRig) assertCheckpointAt(res *e2eResult, opID string, want *e2eCkpt, name string) {
 	if want == nil {
 		return
@@ -1629,9 +1662,15 @@ func (r *e2eRig) assertInvariants(res *e2eResult, opID string, x e2eExpect, deci
 	// Docker-converged: converged_not_retired changed Docker and verified it,
 	// but could not retire the record (its audit write failed).
 	dockerConverged := converged || outcome == "converged_not_retired"
+	// keptPass: converged_not_retired after a resumed gate (ADR-0063 Phase 3a:
+	// its provenance or its audit entry could not be committed). The agent
+	// then writes no `:resumed` entry; its proof that the gate passed is the
+	// durable checkpoint, which must name exactly the image now running.
+	keptPass := outcome == "converged_not_retired" && decision == "resume_gate" &&
+		r.passedCheckpointOn(opID, o.after.Image)
 	// accepted: a target this start accepted as gated, by the journal's proof
 	// (adopt) or by running its interrupted gate again (resume_gate, slice 7).
-	accepted := converged && (decision == "adopt" || decision == "resume_gate")
+	accepted := (converged && (decision == "adopt" || decision == "resume_gate")) || keptPass
 	pre := x.preRole() // the image that ran before the interrupted operation
 	// I1: the only Docker changes a reconcile may make: tag to the recorded
 	// prior reference; `up` only with the tag already on the prior image. Never
@@ -1652,11 +1691,8 @@ func (r *e2eRig) assertInvariants(res *e2eResult, opID string, x e2eExpect, deci
 	sameState := o.after.Tag == o.after.Image && o.after.Status == "running" && o.after.Ready && e.class(o.after.Image) == pre
 	if dockerConverged {
 		phase := recStr(o.recBefore, "phase")
-		img := e.class(o.after.Image)
 		ok := o.after.Tag == o.after.Image && o.after.Status == "running" && o.after.Ready &&
-			(img == pre || (decision == "adopt" && phase == "verified" && img == x.run) ||
-				(decision == "resume_gate" && (phase == "restarted" || phase == "restarting") && img == x.run &&
-					o.audits["resumed:succeeded"] == 1))
+			convergedOnGated(e.class(o.after.Image), pre, x.run, decision, phase, o.audits["resumed:succeeded"] == 1 || keptPass)
 		res.check("I2 converged = same image, gated, ready", ok, "tag==run, running, ready, "+pre+"|verified target|resumed target",
 			fmt.Sprintf("%s phase_before=%s", e.describe(o.after), phase))
 	} else {

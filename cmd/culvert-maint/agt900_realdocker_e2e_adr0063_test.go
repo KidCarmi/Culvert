@@ -348,7 +348,8 @@ func (e *e2eEnv) caseProvenanceFails(t *testing.T, name string, auditFails bool)
 		_, serr := os.Stat(r.installedPath())
 		res.check("D3 nothing committed", os.IsNotExist(serr), "no installed.json", fmt.Sprint(serr))
 	}
-	r.assertCheckpointAt(res, opID, &e2eCkpt{step: "gate:target", result: "passed", image: "good"}, "D3 the pass is durable")
+	// attempts 2: the original gate (killed inside its probe) and the resumed one.
+	r.assertCheckpointAt(res, opID, &e2eCkpt{step: "gate:target", result: "passed", image: "good", attempts: 2}, "D3 the pass is durable")
 	r.killProc(r.a)
 	if err := chattr("-i", path); err != nil {
 		res.err = err.Error()
