@@ -83,17 +83,19 @@ func restartTrustFromRecord(st cpConfigVersionState) configRestartTrust {
 // learns its outcome only then (admin_settings_save_ticket.go). The ticket
 // registry lock is a leaf too.
 func (s *ConfigStore) noteCommitDurabilityLocked() {
-	s.commitDurable = storageLedgerClean() && !adminSettingsSavesInFlight()
+	s.commitDurable = configStoresDurableNow()
 	if s.commitDurable {
 		s.durableThrough = s.version
 	}
 }
 
 // RestartTrust returns the restart trust verdict this store was armed with.
+// Lock-free: it never waits on a commit holding mu across its fsync.
 func (s *ConfigStore) RestartTrust() configRestartTrust {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.restartTrust
+	if t := s.restartTrust.Load(); t != nil {
+		return *t
+	}
+	return configRestartTrust{}
 }
 
 // configRestartTrustState is the accessor ADR-0064 part D consumes.

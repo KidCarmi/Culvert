@@ -1280,6 +1280,28 @@
             "description": "Standby only. Empty when an automatic promotion would not be refused on synchronization grounds; otherwise the reason (no successful state sync yet in this standby stint, or the last one is older than the 10 minute freshness window). Evaluated on every read. Always empty when the node has no automatic failover path.",
             "type": "string"
           },
+          "config_restart_durable_through": {
+            "description": "Present when config_restart_trust is verified or unverified: the last configuration version the startup record shows as durable (0 when none).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "config_restart_trust": {
+            "description": "Control Plane only. The verdict on the commit record this process started with (see HealthStatus.config_restart_trust).",
+            "enum": [
+              "verified",
+              "unverified",
+              "no_record"
+            ],
+            "type": "string"
+          },
+          "config_restart_trust_reason": {
+            "description": "Present when config_restart_trust is unverified: why the record does not show the last committed configuration as durable.",
+            "type": "string"
+          },
+          "config_stores_durable": {
+            "description": "Whether a configuration commit made now would be recorded durable (see HealthStatus.config_stores_durable). The diagnostics row config_store_durability names the files that are not.",
+            "type": "boolean"
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -2290,6 +2312,19 @@
         "additionalProperties": true,
         "description": "Node health. Additional fields (term, write_authority, lease_*,\nrequest-log health) are present depending on HA mode; the contract pins\nonly the always-present discriminator.\n",
         "properties": {
+          "config_restart_trust": {
+            "description": "Control Plane only. The verdict on the commit record this process\nstarted with: whether the last configuration committed before the\nrestart was durable. The reason is on the viewer-gated\nGET /api/cluster/ha and the config_restart_trust diagnostics row,\nnot here. Absent when no Control Plane was activated in this\nprocess. Never changes the HTTP status or `status`.\n",
+            "enum": [
+              "verified",
+              "unverified",
+              "no_record"
+            ],
+            "type": "string"
+          },
+          "config_stores_durable": {
+            "description": "Whether a configuration commit made now would be recorded durable:\nevery tracked configuration store file holds what this node enforces,\nand no admin settings save is outstanding. False after a failed store\nsave, after a rollback (until the next admin settings save), or while\na store file that could not be loaded at startup has not been saved.\nThe diagnostics row config_store_durability names the files. Present\nonce the store files are registered at startup. Never changes the\nHTTP status or `status`.\n",
+            "type": "boolean"
+          },
           "leader": {
             "type": "boolean"
           },

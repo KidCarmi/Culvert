@@ -9,6 +9,17 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **`/healthz` and `GET /api/cluster/ha` report configuration durability
+  (durability workstream PR5b-3).**
+  - `config_stores_durable`: whether a config commit made now would be
+    recorded durable, by the same predicate the commit record uses.
+  - `config_restart_trust`: the startup verdict on the commit record
+    (`verified`, `unverified`, `no_record`; Control Plane only).
+  - The viewer-gated HA status also carries `config_restart_trust_reason`
+    and `config_restart_durable_through`; the unauthenticated `/healthz`
+    carries the states only. Neither field changes a status code or
+    `status`. Additive response fields; the OpenAPI contract and the
+    generated frontend types are updated.
 - **Each config commit records whether it was durable, and a restarted
   Control Plane reports it (`config_restart_trust`, durability workstream
   PR5a).**

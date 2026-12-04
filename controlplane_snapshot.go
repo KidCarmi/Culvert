@@ -521,8 +521,11 @@ type ConfigStore struct {
 	commitDurable  bool
 	durableThrough int64
 	// restartTrust is what armVersionPersistence read from the record this
-	// process started with. Guarded by mu; set once at arming.
-	restartTrust configRestartTrust
+	// process started with, set once at arming. An atomic pointer, NOT guarded
+	// by mu: /healthz and the HA status read it, and commitLocked holds mu
+	// across the version-floor write and fsync, so a read under mu would stall
+	// the health probe on a slow disk (nil reads as the zero verdict).
+	restartTrust atomic.Pointer[configRestartTrust]
 	subs         []chan struct{}
 	// lastPublishErr records the reason the most recent Update was REJECTED at
 	// commit (P1 commit-time validation) — an over-cap snapshot is not published,
@@ -646,19 +649,20 @@ func (s *ConfigStore) armVersionPersistence(path string) {
 		var st cpConfigVersionState
 		if jerr := json.Unmarshal(data, &st); jerr != nil {
 			logger.Printf("ControlPlane: config-version floor %s corrupt (%v) — reseeding from clock", path, jerr)
-			s.restartTrust = configRestartTrust{State: restartTrustUnverified, Reason: restartTrustReasonCorrupt}
+			s.restartTrust.Store(&configRestartTrust{State: restartTrustUnverified, Reason: restartTrustReasonCorrupt})
 		} else {
 			if st.Version > seed {
 				seed = st.Version
 			}
-			s.restartTrust = restartTrustFromRecord(st)
+			t := restartTrustFromRecord(st)
+			s.restartTrust.Store(&t)
 			s.durableThrough = max(s.durableThrough, st.DurableThrough)
 		}
 	case os.IsNotExist(err):
-		s.restartTrust = configRestartTrust{State: restartTrustNoRecord}
+		s.restartTrust.Store(&configRestartTrust{State: restartTrustNoRecord})
 	default:
 		logger.Printf("ControlPlane: config-version floor read failed (%v) — reseeding from clock", err)
-		s.restartTrust = configRestartTrust{State: restartTrustUnverified, Reason: restartTrustReasonUnreadable}
+		s.restartTrust.Store(&configRestartTrust{State: restartTrustUnverified, Reason: restartTrustReasonUnreadable})
 	}
 	// Fold in the leader version this node replicated as a standby (0 when it
 	// never was one) so a promotion's first publish clears everything the old
