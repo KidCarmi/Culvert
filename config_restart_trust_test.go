@@ -200,7 +200,8 @@ func TestConfigRestartTrustRows(t *testing.T) {
 	}
 }
 
-// The operator contract carries the row for the armed global store.
+// The operator contract carries the row for the armed global store, and the
+// row counts toward the diagnostics verdict like every other warn row.
 func TestConfigRestartTrust_InOperatorContract(t *testing.T) {
 	orig := globalConfigStore
 	t.Cleanup(func() { globalConfigStore = orig })
@@ -211,9 +212,16 @@ func TestConfigRestartTrust_InOperatorContract(t *testing.T) {
 	globalConfigStore = &ConfigStore{}
 	globalConfigStore.armVersionPersistence(p)
 	for _, c := range buildOperatorContract().Checks {
-		if c.Code == "config_restart_trust" {
-			return
+		if c.Code != "config_restart_trust" {
+			continue
 		}
+		// Documented (OPERATIONS.md): like every warn row it holds the
+		// diagnostics verdict at warn; /ready is unaffected. Rolled up on its
+		// own, because other rows in this process may already warn.
+		if got := rollUpVerdict([]OperatorContractCheck{c}); got != diagWarn {
+			t.Errorf("rollUpVerdict(config_restart_trust row) = %q, want %q", got, diagWarn)
+		}
+		return
 	}
 	t.Error("buildOperatorContract does not carry the config_restart_trust row")
 }

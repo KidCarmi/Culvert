@@ -18,8 +18,10 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     fsync is taken.
   - At startup the record is read back. A new `warn` diagnostics row,
     `config_restart_trust`, appears when it does not show the last committed
-    configuration as durable. The row is report-only: no commit is refused,
-    and `/ready` and the diagnostics verdict do not change.
+    configuration as durable. The row is report-only: no commit is refused
+    and `/ready` does not change. Like any `warn` row it holds the
+    diagnostics verdict at `warn` until the next restart after a durable
+    commit; the verdict gates nothing.
   - Compatibility: older builds read only `version` and ignore the new
     fields. A record written by an older build reads as unverified.
 

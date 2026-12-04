@@ -283,8 +283,11 @@ for example, `policy_loaded` is **informational** in `/ready`
   again anything missing or stale. The next commit made while every store
   save succeeds is recorded as durable, and the row clears at the next
   restart after it. No row appears on a first activation (no record yet) or
-  when the record is durable. The row never changes `/ready` or the
-  diagnostics verdict, and nothing is refused because of it.
+  when the record is durable. The row never changes `/ready`, and nothing
+  is refused because of it. Like any `warn` row it holds the diagnostics
+  verdict at `warn` while present, which is until that restart, even if
+  every save since startup succeeded: it describes the configuration this
+  process started with.
 
 ---
 

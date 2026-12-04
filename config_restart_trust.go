@@ -98,9 +98,13 @@ func checkConfigRestartTrust() []OperatorContractCheck {
 }
 
 // configRestartTrustRows reports an unverified record as WARN. Report-only: it
-// is not on /ready and adds nothing to the diagnostics verdict, the same
-// doctrine as config_store_durability. A verified record, no record, and an
-// unarmed store produce no row.
+// is not on /ready and refuses nothing. Unlike config_store_durability, no
+// other row is guaranteed to be warning alongside it (storage_path is fresh
+// after a restart), so it holds the diagnostics verdict at warn for the life
+// of this process, deliberately: the configuration enforced since startup may
+// be missing changes, which is the attention the verdict exists to draw. The
+// verdict gates nothing. A verified record, no record, and an unarmed store
+// produce no row.
 func configRestartTrustRows(t configRestartTrust) []OperatorContractCheck {
 	if t.State != restartTrustUnverified {
 		return nil
