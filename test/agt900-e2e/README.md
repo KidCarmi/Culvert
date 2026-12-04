@@ -859,7 +859,7 @@ remain. A listed row that stops gapping is a FAIL.
 
 | Reason | Rows |
 |---|---|
-| D2 deferred: the gate-run cap (the owner keeps it; the operator does not control it) | rs_resumed_gate_killed_exhausts, ng_revalidate_killed_exhausts |
+| D2 deferred: the gate-run cap (the owner keeps it; the operator does not control it, so the owner confirmed GAP, not REFUSAL) | rs_resumed_gate_killed_exhausts, ng_revalidate_killed_exhausts |
 | the operator's partial action is not attributed | operator_retag_unarmed, ng_stale_operator_retag |
 | contradictory evidence | rs_refused_target_id_mismatch |
 | stale authority is never reused (D4, still open, designs any later authority) | ng_stale_bad_target_reported, ng_revalidate_killed_not_laundered |
