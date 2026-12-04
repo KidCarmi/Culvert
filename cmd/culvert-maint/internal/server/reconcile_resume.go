@@ -132,7 +132,7 @@ func freshResume(in *reconcileInputsV2, id string) (reconcileVerdictV2, bool) {
 // revalidateV2 (ADR-0063 Phase 3b, adopt-only revalidation): the gate
 // evidence is stale, and may still be gated afresh when
 //
-//   - the resume chain is intact (Chain >= interrupted_seen): every start that
+//   - the resume chain is intact (Chain == interrupted_seen): every start that
 //     counted the record ran converge with resume_interrupted_gate in effect,
 //     so none could have handed it to the operator (owner decision D1);
 //   - Compose is shown to have finished: `compose ps -a` lists no
@@ -144,7 +144,7 @@ func freshResume(in *reconcileInputsV2, id string) (reconcileVerdictV2, bool) {
 //
 // The caller has already required resumeIdentity and no armed rollback.
 func revalidateV2(in *reconcileInputsV2, id string) (reconcileVerdictV2, bool) {
-	if in.Chain < in.Seen || in.UpEvidence != upEvidenceAbsent {
+	if in.Chain != in.Seen || in.UpEvidence != upEvidenceAbsent {
 		return reconcileVerdictV2{}, false
 	}
 	c := in.Ck
@@ -160,16 +160,24 @@ func revalidateV2(in *reconcileInputsV2, id string) (reconcileVerdictV2, bool) {
 
 // staleResumeCandidate: the record could be revalidated if Docker agrees, so
 // the Compose listing is worth reading (readUpEvidence). Decided from the
-// record and the configuration only.
+// record and the configuration only: an open checkpoint of the target's gate
+// (or a revalidation) below the cap that is not this start's fresh evidence,
+// or none and another start counted the record.
 func staleResumeCandidate(in *reconcileInputsV2) bool {
-	if !in.ResumeEnabled || !resumableKind(in.Kind, in.Mode) || in.RollbackArmed || in.Chain < in.Seen ||
+	if !in.ResumeEnabled || !resumableKind(in.Kind, in.Mode) || in.RollbackArmed || in.Chain != in.Seen ||
 		(in.Phase != journal.PhaseRestarted && in.Phase != journal.PhaseRestarting) {
 		return false
 	}
-	if !in.Ck.Present {
+	c := in.Ck
+	switch {
+	case !c.Present:
 		return in.Seen > 1
+	case c.Result != "", c.Attempts < 1, c.Attempts >= resumeMaxGateRuns:
+		return false
+	case c.Step == journal.StepGateRevalidate:
+		return true
 	}
-	return in.Ck.Step == journal.StepGateRevalidate || in.Ck.Epoch != in.Seen-1
+	return c.Step == journal.StepGateTarget && c.Epoch != in.Seen-1
 }
 
 // passedOnThisImage (ADR-0063 D3): the record's gate:target checkpoint was
@@ -186,7 +194,7 @@ func staleResumeCandidate(in *reconcileInputsV2) bool {
 func passedOnThisImage(in *reconcileInputsV2, id string) bool {
 	c := in.Ck
 	return c.Present && c.Result == journal.CheckpointPassed && normID(c.ImageID) == id && c.Epoch == in.Seen-1 &&
-		(c.Step == journal.StepGateTarget || (c.Step == journal.StepGateRevalidate && in.Chain >= in.Seen))
+		(c.Step == journal.StepGateTarget || (c.Step == journal.StepGateRevalidate && in.Chain == in.Seen))
 }
 
 // resumableKind: an upgrade, or a standalone image rollback, which gates its

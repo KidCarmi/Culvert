@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"culvert-maint/internal/journal"
+	"culvert-maint/internal/ops"
 )
 
 // ADR-0063 Phase 3b: adopt-only revalidation as exhaustive properties,
@@ -150,6 +151,7 @@ func ngViolation(in *reconcileInputsV2, resume func(*reconcileInputsV2, v2ids) (
 	reval := got == verdictRevalidate
 	revalCk := in.Ck.Present && in.Ck.Step == journal.StepGateRevalidate
 	revalPass := got == verdictResumePassedRetire && revalCk
+	id, idok := resumeIdentity(in, ids)
 	switch {
 	case wok && (!gok || got != want):
 		return "NG1 a verdict of the resume decision before Phase 3b changed"
@@ -159,8 +161,8 @@ func ngViolation(in *reconcileInputsV2, resume func(*reconcileInputsV2, v2ids) (
 		return "NG2 a new verdict other than revalidation or the retirement of a passed revalidation"
 	case !in.ResumeEnabled:
 		return "NG3 revalidation with resume_interrupted_gate off (an explicit false is honoured)"
-	case (reval || revalPass) && in.Chain < in.Seen:
-		return "NG4 revalidation, or its retirement, although a start since did not run converge with resume (D1)"
+	case (reval || revalPass) && in.Chain != in.Seen:
+		return "NG4 revalidation, or its retirement, without an intact chain (a start since did not run converge with resume, D1; or a chain no writer produces)"
 	case reval && in.UpEvidence != upEvidenceAbsent:
 		return "NG5 revalidation without Compose shown finished, whatever the attribution"
 	case in.RollbackArmed:
@@ -172,9 +174,12 @@ func ngViolation(in *reconcileInputsV2, resume func(*reconcileInputsV2, v2ids) (
 		return "NG8 revalidation from a checkpoint that is not the target's gate"
 	case (got == verdictResumeInterrupted || got == verdictResumeNotBegun) && revalCk:
 		return "NG9 a revalidation checkpoint laundered into a fresh (rollback-authorizing) resume"
-	}
-	if _, ok := resumeIdentity(in, ids); !ok {
+	case !idok:
 		return "NG10 a resume verdict without fresh identity"
+	case revalPass && (in.Ck.Epoch != in.Seen-1 || normID(in.Ck.ImageID) != id):
+		return "NG11 a passed revalidation from an earlier epoch, or on another image, retired (adopted)"
+	case reval && !in.Ck.Present && in.Seen <= 1:
+		return "NG12 revalidation without a checkpoint although no other start counted the record"
 	}
 	return ""
 }
@@ -215,7 +220,28 @@ func revalidateMutants() map[string]func(*reconcileInputsV2, v2ids) (reconcileVe
 	return map[string]func(*reconcileInputsV2, v2ids) (reconcileVerdictV2, bool){
 		"chain unchecked": func(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
 			x := *in
-			x.Chain = 1 << 20
+			x.Chain = x.Seen
+			return resumeGateV2(&x, ids)
+		},
+		"a chain above the count read as intact": func(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
+			x := *in
+			if x.Chain > x.Seen {
+				x.Chain = x.Seen
+			}
+			return resumeGateV2(&x, ids)
+		},
+		"a passed revalidation's epoch and image unchecked": func(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
+			x := *in
+			if id, ok := resumeIdentity(&x, ids); ok && x.Ck.Step == journal.StepGateRevalidate && x.Ck.Result == journal.CheckpointPassed {
+				x.Ck.Epoch, x.Ck.ImageID = x.Seen-1, "sha256:"+id
+			}
+			return resumeGateV2(&x, ids)
+		},
+		"revalidation with no checkpoint and no other start": func(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
+			x := *in
+			if !x.Ck.Present && x.Seen <= 0 && x.Chain == x.Seen {
+				x.Seen, x.Chain = 2, 2
+			}
 			return resumeGateV2(&x, ids)
 		},
 		"Compose evidence unchecked": func(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
@@ -263,7 +289,7 @@ func revalidateMutants() map[string]func(*reconcileInputsV2, v2ids) (reconcileVe
 		"a passed revalidation retired with the chain broken": func(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
 			x := *in
 			if x.Ck.Step == journal.StepGateRevalidate && x.Ck.Result == journal.CheckpointPassed {
-				x.Chain = 1 << 20
+				x.Chain = x.Seen
 			}
 			return resumeGateV2(&x, ids)
 		},
@@ -284,6 +310,40 @@ func TestReconcileRevalidate_NegativeControls(t *testing.T) {
 		}
 		if !caught {
 			t.Errorf("mutant %q survived the NG properties", name)
+		}
+	}
+}
+
+// TestStaleResumeCandidate: `compose ps -a` is read on the stale path only for
+// a record that could still be revalidated (review of #2201, finding 7): an
+// intact chain, and no checkpoint after another start, or an open target gate
+// or revalidation below the cap that is not this start's fresh evidence.
+func TestStaleResumeCandidate(t *testing.T) {
+	ck := func(step string, attempts, epoch int, result string) ckFacts {
+		return ckFacts{Present: true, Step: step, Attempts: attempts, Epoch: epoch, Result: result, ImageID: "sha256:" + cfgNew}
+	}
+	for _, tc := range []struct {
+		name        string
+		seen, chain int
+		ck          ckFacts
+		want        bool
+	}{
+		{"no checkpoint, another start counted it", 2, 2, ckFacts{}, true},
+		{"no checkpoint, this start only (fresh)", 1, 1, ckFacts{}, false},
+		{"chain broken", 2, 1, ckFacts{}, false},
+		{"chain above the count", 2, 3, ckFacts{}, false},
+		{"stale open gate:target", 2, 2, ck(journal.StepGateTarget, 1, 0, ""), true},
+		{"fresh open gate:target", 2, 2, ck(journal.StepGateTarget, 1, 1, ""), false},
+		{"open revalidation", 2, 2, ck(journal.StepGateRevalidate, 1, 1, ""), true},
+		{"closed revalidation", 2, 2, ck(journal.StepGateRevalidate, 1, 1, "failed:unhealthy"), false},
+		{"passed revalidation", 2, 2, ck(journal.StepGateRevalidate, 1, 1, journal.CheckpointPassed), false},
+		{"capped revalidation", 3, 3, ck(journal.StepGateRevalidate, resumeMaxGateRuns, 1, ""), false},
+		{"gate:prior", 2, 2, ck(journal.StepGatePrior, 1, 0, ""), false},
+	} {
+		in := reconcileInputsV2{ResumeEnabled: true, Kind: ops.KindUpgradeApply, Phase: journal.PhaseRestarted,
+			Seen: tc.seen, Chain: tc.chain, Ck: tc.ck}
+		if got := staleResumeCandidate(&in); got != tc.want {
+			t.Errorf("%s: candidate %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
