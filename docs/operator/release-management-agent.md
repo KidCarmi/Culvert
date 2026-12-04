@@ -221,7 +221,7 @@ What an entry tells you:
 | `docker_state: unchanged` | it stopped before moving the image tag; submit it again if still wanted |
 | `docker_state: indeterminate` | it may have moved `culvert/proxy:pinned`, or started an image that was never health-checked |
 | `died_in_command` | `compose up` or `compose down`: the agent process died **inside** that command of this operation (killed, out of memory, power loss, or stopped while the command was still running: a `systemctl stop` waits for a running operation only up to its drain deadline). Shown by the agent process that found it, until that agent restarts; a restarted agent no longer shows it, because the state of the stack can no longer be put down to that command. Absent when the command had returned before the agent stopped, when the operation is known to have ended (its final audit entry exists), when the agent could not write to its state directory when the command began (unless an earlier command of the same operation is still recorded, see next), and when an older agent version was started in between. One case is reported although the command had returned: the state directory could not be written from the moment the command returned until the agent process ended; if the same operation was by then inside a later command, the name shown is the earlier command's. Only in `GET /v1/status`. With `reconcile_on_startup = "off"` it is information only; with `"converge"` (the default) see below |
-| `gate_checkpoint` | the operation's last health check: `step` is `gate:target` (the new image) or `gate:prior` (the automatic rollback's check of the previous image), `image_id` the image it checked, `attempts` how often it was begun, `result` `passed`, `failed:<detail>`, or absent when the agent stopped during the check. A value this agent version does not recognise is shown as `unrecognised`. Information only: the agent does not act on it |
+| `gate_checkpoint` | the operation's last health check: `step` is `gate:target` (the new image), `gate:target:revalidate` (an adoption-only re-check of the new image on stale evidence, ADR-0063) or `gate:prior` (the automatic rollback's check of the previous image), `image_id` the image it checked, `attempts` how often it was begun, `result` `passed`, `failed:<detail>`, or absent when the agent stopped during the check. A value this agent version does not recognise is shown as `unrecognised`. Information only: the agent does not act on it |
 | `docker_state: data_indeterminate` | a restore or a data rollback: no image tag was involved; see [After the agent stops during a restore](#after-the-agent-stops-during-a-restore) |
 | `running_image` | what the proxy runs now: `target`, `prior`, `other`, or `unknown` if Docker could not be read |
 | `pinned_tag.matches_running` | `false` means the next `docker compose up` would start a different image than the one running. Reported on every status, with or without an interrupted operation. It is also `false` for a moment during a normal upgrade or rollback, between the tag move and the recreate: read it together with the lock holder / running operation |
@@ -353,7 +353,8 @@ check again, on what it reads from Docker now:
 - only when no other agent start has seen the entry since that check began,
   and at most two checks begun per upgrade: a resumed check that is itself
   interrupted is not run again (one that never began before the crash gets
-  one more), and the entry is then only reported;
+  one more), and the entry is then only reported. The exception is the
+  adoption-only re-check below;
 - it records the check before running it; if it cannot write the state
   directory nothing runs (`resume_checkpoint_unwritable`);
 - then `/ready`, then container, tag and running digest against the record.
@@ -366,6 +367,29 @@ check again, on what it reads from Docker now:
 | `resumed_gate_failed_unhealthy`, `resumed_gate_failed_verify` | the check failed; the rollback is recorded and, in the same start, the previous image is restored as for an armed rollback |
 | `docker_changed_before_gate`, `docker_changed_before_verify` | Docker changed under the check; nothing more is done, the entry is reported |
 | `resume_failed_unarmed` | the check failed but the rollback could not be recorded; nothing is changed, the entry is reported |
+
+**Adoption-only re-check.** When another agent start has already seen the
+entry (for example a crash loop, or a check that was itself interrupted), the
+next start may still check the new image afresh, but only to accept it. That
+needs every start since the upgrade to have run `converge` with
+`resume_interrupted_gate` in effect: a single start with
+`reconcile_on_startup = "off"`, with `resume_interrupted_gate = false`, or of
+an older agent version hands the entry to you for good, and it is then only
+reported. It also needs the same image checks as above, `docker compose ps -a`
+read at that start showing no never-started proxy container (whatever the agent
+knows about where it died), and fewer than two checks begun. If the re-check
+fails, **nothing is rolled back and Docker is not changed**: the entry is
+reported (`revalidated_gate_failed_unhealthy` or
+`revalidated_gate_failed_verify`), the result is recorded (best effort: if
+that write is lost, the re-check may run once more, still within the two
+checks and still adoption-only), and the decision is yours (verify the proxy, or roll back to
+`prior_ref`).
+
+| Reconcile decision / reason | Meaning |
+|---|---|
+| `resume_gate/target_gate_revalidated` | the entry was already seen by another start; the new image was checked afresh and accepted |
+| `revalidated_gate_failed_unhealthy`, `revalidated_gate_failed_verify` | that fresh check failed; nothing is changed, the entry is reported |
+| `resume_gate/gate_passed_not_retired` | a check (resumed or re-check) passed and was recorded, but its start died before clearing the entry; only the entry is cleared |
 
 Passed: the new image is accepted with no change to Docker and one
 `upgrades.apply:resumed` audit entry. The upgrade itself stays

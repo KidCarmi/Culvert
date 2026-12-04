@@ -588,7 +588,7 @@ func (s *Server) reconcileInputsFor(rec *journal.Record) reconcileInputsV2 {
 		Attempts: attempts, MaxAttempts: maxReconcileAttempts,
 		ResumeEnabled: s.opts.Cfg.ResumeInterruptedGate, Seen: rec.InterruptedSeen,
 		Ck: ckFactsOf(rec.Checkpoint), ResumeAudited: s.resumeAudited(rec),
-		NoEffect: rec.ReconcileNoEffect,
+		NoEffect: rec.ReconcileNoEffect, Chain: rec.ResumeChain,
 	}
 }
 
@@ -683,17 +683,34 @@ func (s *Server) readRestoreCompat(ctx context.Context, priorRef string, in *rec
 // never-started container left). Everywhere else it is not read, so an
 // install whose sudoers file predates the read issues it only when it would
 // otherwise restore or resume.
+//
+// ADR-0063 Phase 3b: a record that could be revalidated (staleResumeCandidate)
+// with its container running is read too, whatever the attribution: stale
+// evidence is gated afresh only on Docker's own evidence that Compose
+// finished.
 func (s *Server) readUpEvidence(ctx context.Context, in *reconcileInputsV2, proxyListed bool) upEvidence {
-	if !in.UpInterrupted || !resumableKind(in.Kind, in.Mode) || in.Phase == journal.PhaseAdmitted {
+	if !in.UpInterrupted {
+		if proxyListed && in.ContainerRunning && staleResumeCandidate(in) {
+			return s.readComposeFinished(ctx, "nothing is revalidated")
+		}
+		return upEvidenceNotRead
+	}
+	if !resumableKind(in.Kind, in.Mode) || in.Phase == journal.PhaseAdmitted {
 		return upEvidenceNotRead
 	}
 	if proxyListed && (!in.ResumeEnabled || !in.ContainerRunning) {
 		return upEvidenceNotRead
 	}
+	return s.readComposeFinished(ctx, "nothing is restored or resumed")
+}
+
+// readComposeFinished reads whether a never-started proxy container is left
+// (`compose ps -a`). consequence names what an unreadable listing withholds.
+func (s *Server) readComposeFinished(ctx context.Context, consequence string) upEvidence {
 	left, err := s.opts.Runner.ProxyCreatedLeftover(ctx)
 	switch {
 	case err != nil:
-		log.Printf("culvert-maint: WARN: the restore evidence could not be read (compose ps -a), so nothing is restored: %q", err.Error())
+		log.Printf("culvert-maint: WARN: the Compose evidence could not be read (compose ps -a), so %s: %q", consequence, err.Error())
 		return upEvidenceUnreadable
 	case left:
 		return upEvidencePresent

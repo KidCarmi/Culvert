@@ -46,7 +46,7 @@ func TestInitJournal_TakesTheIntentOnceAndInEveryMode(t *testing.T) {
 	diedInsideUp(t, dir, dangerRecord())
 	al, _ := startupAudit(t, dir)
 
-	_, died, err := initJournal(dir, ops.NewManager(nil), al, startupRepo)
+	_, died, err := initJournal(dir, ops.NewManager(nil), al, startupRepo, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestInitJournal_TakesTheIntentOnceAndInEveryMode(t *testing.T) {
 	if raw := recordFileRaw(t, dir, startupOp); strings.Contains(raw, `"intent"`) || !strings.Contains(raw, `"attributed": true`) {
 		t.Errorf("record after the first start:\n%s\nwant no intent and a cut marked attributed", raw)
 	}
-	_, died, err = initJournal(dir, ops.NewManager(nil), al, startupRepo)
+	_, died, err = initJournal(dir, ops.NewManager(nil), al, startupRepo, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestInitJournal_ARefusedStartLeavesNothingBehind(t *testing.T) {
 
 	al, auditPath := startupAudit(t, dir)
 	mgr := ops.NewManager(nil)
-	_, _, err := initJournal(dir, mgr, al, startupRepo)
+	_, _, err := initJournal(dir, mgr, al, startupRepo, false)
 	if err == nil || !strings.Contains(err.Error(), "refusing to serve") || !strings.Contains(err.Error(), "newer agent version") {
 		t.Fatalf("initJournal err = %v, want a refusal that names the newer agent version", err)
 	}
@@ -141,7 +141,7 @@ func TestTakeCommandIntents_NothingToTakeNeedsNoWrite(t *testing.T) {
 	dir := t.TempDir()
 	diedInsideUp(t, dir, dangerRecord())
 	al, _ := startupAudit(t, dir)
-	if _, died, err := initJournal(dir, ops.NewManager(nil), al, startupRepo); err != nil || len(died) != 1 {
+	if _, died, err := initJournal(dir, ops.NewManager(nil), al, startupRepo, false); err != nil || len(died) != 1 {
 		t.Fatalf("first start: died=%v err=%v", died, err)
 	}
 	jnl, err := journal.New(dir)
@@ -203,7 +203,7 @@ func TestInitJournal_AnIntentAnOlderAgentHasSeenIsTakenButNotAttributed(t *testi
 	}
 
 	al, _ := startupAudit(t, dir)
-	_, died, err := initJournal(dir, ops.NewManager(nil), al, startupRepo)
+	_, died, err := initJournal(dir, ops.NewManager(nil), al, startupRepo, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestInitJournal_AnOperationThatEndedDidNotDieInItsCommand(t *testing.T) {
 			if err := al.Write(ev); err != nil {
 				t.Fatal(err)
 			}
-			_, died, err := initJournal(dir, ops.NewManager(nil), al, startupRepo)
+			_, died, err := initJournal(dir, ops.NewManager(nil), al, startupRepo, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -270,7 +270,7 @@ func TestInitJournal_ANewerAgentsIntentIsRefusedBeforeAnythingIsTaken(t *testing
 	before := recordFileRaw(t, dir, startupOp)
 
 	al, _ := startupAudit(t, dir)
-	if _, _, err := initJournal(dir, ops.NewManager(nil), al, startupRepo); err == nil || !strings.Contains(err.Error(), "newer agent version") {
+	if _, _, err := initJournal(dir, ops.NewManager(nil), al, startupRepo, false); err == nil || !strings.Contains(err.Error(), "newer agent version") {
 		t.Fatalf("err = %v, want the newer-agent refusal", err)
 	}
 	if after := recordFileRaw(t, dir, startupOp); after != before {

@@ -134,6 +134,15 @@ type Record struct {
 	InterruptedAt    *time.Time `json:"interrupted_at,omitempty"`
 	InterruptedSeen  int        `json:"interrupted_seen,omitempty"`
 	InterruptAudited bool       `json:"interrupt_audited,omitempty"`
+	// ResumeChain (ADR-0063 Phase 3b) is the highest InterruptedSeen up to
+	// which EVERY agent start that counted the record ran the converge
+	// reconcile with resume_interrupted_gate in effect. It advances only in
+	// the same write as InterruptedSeen and only while equal to it, so an
+	// "off" start, an explicit-false start, an older agent, a terminal settle
+	// or a start at the counter's cap breaks it for good (-1 at the cap). It
+	// records configuration, not the absence of a report. Lost (older agent,
+	// downgrade) = 0 = broken: the conservative side.
+	ResumeChain int `json:"resume_chain,omitempty"`
 
 	// RollbackArmed is set, best-effort, by an upgrades.apply's inline rollback
 	// immediately BEFORE its rollback_restart stage moves the fixed tag back to

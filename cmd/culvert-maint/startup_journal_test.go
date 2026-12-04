@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"culvert-maint/internal/audit"
+	"culvert-maint/internal/config"
 	"culvert-maint/internal/journal"
 	"culvert-maint/internal/ops"
 )
@@ -81,7 +82,7 @@ func TestInitJournal_AuditsOnceAndCountsStarts(t *testing.T) {
 	var first *time.Time
 	for start := 1; start <= 3; start++ {
 		mgr := ops.NewManager(nil)
-		jnl, _, err := initJournal(dir, mgr, al, startupRepo)
+		jnl, _, err := initJournal(dir, mgr, al, startupRepo, false)
 		if err != nil {
 			t.Fatalf("start %d: %v", start, err)
 		}
@@ -137,7 +138,7 @@ func TestInitJournal_ReadOnlyJournalStillReports(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(rdir, 0o700) }) // #nosec G302 -- restore for TempDir cleanup
 
 	mgr := ops.NewManager(nil)
-	if _, _, err := initJournal(dir, mgr, al, startupRepo); err != nil {
+	if _, _, err := initJournal(dir, mgr, al, startupRepo, false); err != nil {
 		t.Fatalf("an unwritable journal must not stop startup: %v", err)
 	}
 	if op := mgr.Get(startupOp); op == nil || op.State != ops.StateFailed {
@@ -155,7 +156,7 @@ func TestInitJournal_AuditFailureIsRetried(t *testing.T) {
 	_ = al.Close() // every Write now fails
 
 	mgr := ops.NewManager(nil)
-	jnl, _, err := initJournal(dir, mgr, al, startupRepo)
+	jnl, _, err := initJournal(dir, mgr, al, startupRepo, false)
 	if err != nil {
 		t.Fatalf("a failing audit log must not stop startup: %v", err)
 	}
@@ -172,7 +173,7 @@ func TestInitJournal_AuditFailureIsRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = al2.Close() }()
-	if _, _, err := initJournal(dir, ops.NewManager(nil), al2, startupRepo); err != nil {
+	if _, _, err := initJournal(dir, ops.NewManager(nil), al2, startupRepo, false); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(interruptedEvents(t, auditPath, startupOp)); n != 1 {
@@ -184,7 +185,7 @@ func TestInitJournal_AuditFailureIsRetried(t *testing.T) {
 func TestInitJournal_EmptyJournalWritesNothing(t *testing.T) {
 	dir := t.TempDir()
 	al, auditPath := startupAudit(t, dir)
-	if _, _, err := initJournal(dir, ops.NewManager(nil), al, startupRepo); err != nil {
+	if _, _, err := initJournal(dir, ops.NewManager(nil), al, startupRepo, false); err != nil {
 		t.Fatal(err)
 	}
 	if fi, err := os.Stat(auditPath); err != nil || fi.Size() != 0 {
@@ -201,7 +202,7 @@ func TestInitJournal_UnknownKindIsNotRepeated(t *testing.T) {
 	seedJournal(t, dir, rec)
 	al, auditPath := startupAudit(t, dir)
 	mgr := ops.NewManager(nil)
-	if _, _, err := initJournal(dir, mgr, al, startupRepo); err != nil {
+	if _, _, err := initJournal(dir, mgr, al, startupRepo, false); err != nil {
 		t.Fatal(err)
 	}
 	if op := mgr.Get(startupOp); op == nil || op.Kind != "unknown" {
@@ -249,7 +250,7 @@ func TestInitJournal_KeptFailedRecord_ReportedWithItsReasonAuditedOnce(t *testin
 	al, auditPath := startupAudit(t, dir)
 	for start := 1; start <= 2; start++ {
 		mgr := ops.NewManager(nil)
-		jnl, _, err := initJournal(dir, mgr, al, startupRepo)
+		jnl, _, err := initJournal(dir, mgr, al, startupRepo, false)
 		if err != nil {
 			t.Fatalf("start %d: %v", start, err)
 		}
@@ -281,7 +282,7 @@ func TestInitJournal_EndedSucceededRecord_AuditedThenRemoved(t *testing.T) {
 	al, auditPath := startupAudit(t, dir)
 	for start := 1; start <= 2; start++ {
 		mgr := ops.NewManager(nil)
-		jnl, _, err := initJournal(dir, mgr, al, startupRepo)
+		jnl, _, err := initJournal(dir, mgr, al, startupRepo, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -308,7 +309,7 @@ func TestInitJournal_KillAfterTerminalAudit_NoSecondEntry(t *testing.T) {
 		Outcome: audit.OutcomeFailed, OutcomeAt: &now, FailureReason: "command_error"}); err != nil {
 		t.Fatal(err)
 	}
-	jnl, _, err := initJournal(dir, ops.NewManager(nil), al, startupRepo)
+	jnl, _, err := initJournal(dir, ops.NewManager(nil), al, startupRepo, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +328,7 @@ func TestInitJournal_EndedRecordWithAuditUnavailable_NotRemoved(t *testing.T) {
 	seedJournal(t, dir, endedRecord("succeeded", true))
 	al, auditPath := startupAudit(t, dir)
 	_ = al.Close()
-	jnl, _, err := initJournal(dir, ops.NewManager(nil), al, startupRepo)
+	jnl, _, err := initJournal(dir, ops.NewManager(nil), al, startupRepo, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +340,7 @@ func TestInitJournal_EndedRecordWithAuditUnavailable_NotRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = al2.Close() }()
-	if _, _, err := initJournal(dir, ops.NewManager(nil), al2, startupRepo); err != nil {
+	if _, _, err := initJournal(dir, ops.NewManager(nil), al2, startupRepo, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, _ := jnl.Read(startupOp); found {
@@ -363,7 +364,7 @@ func TestInitJournal_InterruptionEntryNotRepeatedAfterACrash(t *testing.T) {
 		t.Fatal(err)
 	}
 	mgr := ops.NewManager(nil)
-	jnl, _, err := initJournal(dir, mgr, al, startupRepo)
+	jnl, _, err := initJournal(dir, mgr, al, startupRepo, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,4 +377,126 @@ func TestInitJournal_InterruptionEntryNotRepeatedAfterACrash(t *testing.T) {
 	if op := mgr.Get(startupOp); op == nil || op.FailureReason != string(ops.ReasonAgentRestartInterrupted) {
 		t.Errorf("op = %+v", op)
 	}
+}
+
+// TestStartupJournal_ResumeChain (ADR-0063 Phase 3b): each start's count
+// carries resume_chain in the same write; it advances only for a start that
+// runs converge with resume_interrupted_gate and only while unbroken, and the
+// counter's cap breaks it for good.
+func TestStartupJournal_ResumeChain(t *testing.T) {
+	start := func(t *testing.T, dir string, eligible bool) journal.Record {
+		t.Helper()
+		al, _ := startupAudit(t, dir)
+		jnl, _, err := initJournal(dir, ops.NewManager(nil), al, startupRepo, eligible)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, found, err := jnl.Read(startupOp)
+		if err != nil || !found {
+			t.Fatalf("record found=%v err=%v", found, err)
+		}
+		return *rec
+	}
+	t.Run("eligible starts advance it with the count", func(t *testing.T) {
+		dir := t.TempDir()
+		seedJournal(t, dir, dangerRecord())
+		for i := 1; i <= 3; i++ {
+			if rec := start(t, dir, true); rec.InterruptedSeen != i || rec.ResumeChain != i {
+				t.Fatalf("start %d: seen %d chain %d, want both %d", i, rec.InterruptedSeen, rec.ResumeChain, i)
+			}
+		}
+	})
+	t.Run("one ineligible start breaks it for good", func(t *testing.T) {
+		dir := t.TempDir()
+		seedJournal(t, dir, dangerRecord())
+		start(t, dir, true)
+		if rec := start(t, dir, false); rec.InterruptedSeen != 2 || rec.ResumeChain != 1 {
+			t.Fatalf("seen %d chain %d, want 2 and 1", rec.InterruptedSeen, rec.ResumeChain)
+		}
+		if rec := start(t, dir, true); rec.InterruptedSeen != 3 || rec.ResumeChain != 1 {
+			t.Fatalf("after an eligible start again: seen %d chain %d, want 3 and still 1", rec.InterruptedSeen, rec.ResumeChain)
+		}
+	})
+	t.Run("a record from an older agent (no chain) stays broken", func(t *testing.T) {
+		dir := t.TempDir()
+		rec := dangerRecord()
+		rec.InterruptedSeen = 2
+		seedJournal(t, dir, rec)
+		if got := start(t, dir, true); got.InterruptedSeen != 3 || got.ResumeChain != 0 {
+			t.Fatalf("seen %d chain %d, want 3 and 0", got.InterruptedSeen, got.ResumeChain)
+		}
+	})
+	t.Run("eligibility is converge with resume in effect", func(t *testing.T) {
+		for _, tc := range []struct {
+			mode   config.ReconcileMode
+			resume bool
+			want   bool
+		}{{config.ReconcileConverge, true, true}, {config.ReconcileConverge, false, false}, {config.ReconcileOff, false, false}} {
+			if got := resumeChainEligible(&config.Config{ReconcileOnStartup: tc.mode, ResumeInterruptedGate: tc.resume}); got != tc.want {
+				t.Errorf("mode %q resume %v: eligible %v, want %v", tc.mode, tc.resume, got, tc.want)
+			}
+		}
+	})
+	t.Run("the counter's cap breaks it", func(t *testing.T) {
+		dir := t.TempDir()
+		rec := dangerRecord()
+		rec.InterruptedSeen, rec.ResumeChain = maxInterruptedSeen, maxInterruptedSeen
+		seedJournal(t, dir, rec)
+		if got := start(t, dir, true); got.InterruptedSeen != maxInterruptedSeen || got.ResumeChain != -1 {
+			t.Fatalf("seen %d chain %d, want the cap and -1", got.InterruptedSeen, got.ResumeChain)
+		}
+	})
+}
+
+// startChain is one start's journal pass (initJournal) on dir, and the record after it.
+func startChain(t *testing.T, dir string, eligible bool) journal.Record {
+	t.Helper()
+	al, _ := startupAudit(t, dir)
+	jnl, _, err := initJournal(dir, ops.NewManager(nil), al, startupRepo, eligible)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, found, err := jnl.Read(startupOp)
+	if err != nil || !found {
+		t.Fatalf("record found=%v err=%v", found, err)
+	}
+	return *rec
+}
+
+// TestStartupJournal_ResumeChainHardening (review of #2201, findings 2 and
+// 3): run's journal start passes the configuration's eligibility, and a chain
+// no writer produces never reads as intact.
+func TestStartupJournal_ResumeChainHardening(t *testing.T) {
+	t.Run("a chain above the count is broken for good", func(t *testing.T) {
+		dir := t.TempDir()
+		rec := dangerRecord()
+		rec.InterruptedSeen, rec.ResumeChain = 1, 3 // never written by this build
+		seedJournal(t, dir, rec)
+		for i := 2; i <= 4; i++ {
+			if got := startChain(t, dir, true); got.InterruptedSeen != i || got.ResumeChain != -1 {
+				t.Fatalf("start to seen %d: seen %d chain %d, want %d and -1", i, got.InterruptedSeen, got.ResumeChain, i)
+			}
+		}
+	})
+	t.Run("run's journal start passes the configuration's eligibility", func(t *testing.T) {
+		for _, tc := range []struct {
+			mode   config.ReconcileMode
+			resume bool
+			chain  int
+		}{{config.ReconcileConverge, true, 1}, {config.ReconcileConverge, false, 0}, {config.ReconcileOff, false, 0}} {
+			dir := t.TempDir()
+			seedJournal(t, dir, dangerRecord())
+			al, _ := startupAudit(t, dir)
+			cfg := &config.Config{StateDir: dir, ProxyRepo: startupRepo, ReconcileOnStartup: tc.mode, ResumeInterruptedGate: tc.resume}
+			jnl, _, err := initJournalFor(cfg, ops.NewManager(nil), al)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, found, err := jnl.Read(startupOp)
+			if err != nil || !found || rec.InterruptedSeen != 1 || rec.ResumeChain != tc.chain {
+				t.Errorf("mode %q resume %v: found=%v err=%v seen/chain %d/%d, want 1/%d", tc.mode, tc.resume, found, err,
+					rec.InterruptedSeen, rec.ResumeChain, tc.chain)
+			}
+		}
+	})
 }

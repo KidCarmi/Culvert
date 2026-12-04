@@ -164,7 +164,7 @@ func run(configPath string) error {
 	mgr := ops.NewManagerWithTTL(nil, idempTTL)
 	initIdempotency(cfg.StateDir, mgr, idempTTL)
 
-	jnl, diedIn, err := initJournal(cfg.StateDir, mgr, al, cfg.ProxyRepo)
+	jnl, diedIn, err := initJournalFor(cfg, mgr, al)
 	if err != nil {
 		return err
 	}
@@ -299,7 +299,14 @@ func lockInstance(stateDir string) (*journal.ReconcileLock, error) {
 // attribution (journal/intent.go): op id → the docker command the previous
 // agent process died inside. It lives in this process's memory and nowhere
 // else.
-func initJournal(stateDir string, mgr *ops.Manager, al *audit.Logger, proxyRepo string) (jnl *journal.Journal, diedIn map[string]string, err error) {
+// initJournalFor is initJournal for the loaded configuration: the resume
+// chain advances only on a start whose configuration is eligible
+// (resumeChainEligible, ADR-0063 Phase 3b, owner decision D1).
+func initJournalFor(cfg *config.Config, mgr *ops.Manager, al *audit.Logger) (*journal.Journal, map[string]string, error) {
+	return initJournal(cfg.StateDir, mgr, al, cfg.ProxyRepo, resumeChainEligible(cfg))
+}
+
+func initJournal(stateDir string, mgr *ops.Manager, al *audit.Logger, proxyRepo string, chainEligible bool) (jnl *journal.Journal, diedIn map[string]string, err error) {
 	jnl, err = journal.New(stateDir)
 	if err != nil {
 		return nil, nil, fmt.Errorf("journal: %w", err)
@@ -317,7 +324,7 @@ func initJournal(stateDir string, mgr *ops.Manager, al *audit.Logger, proxyRepo 
 	now := time.Now().UTC()
 	orphans := make([]ops.InterruptedOp, 0, len(recs))
 	for i := range recs {
-		if o, report := startupRecord(jnl, al, &recs[i], proxyRepo, now); report {
+		if o, report := startupRecord(jnl, al, &recs[i], proxyRepo, chainEligible, now); report {
 			orphans = append(orphans, o)
 		}
 	}
@@ -415,14 +422,14 @@ func operationEnded(auditPath string, rec *journal.Record) bool {
 // Docker is not consulted on either path. Removing an ended operation's
 // record here is the end of that operation's own terminal sequence, not a
 // reconcile: its audit entry is on file first (AGT-004 amendment).
-func startupRecord(jnl *journal.Journal, al *audit.Logger, rec *journal.Record, proxyRepo string, now time.Time) (ops.InterruptedOp, bool) {
+func startupRecord(jnl *journal.Journal, al *audit.Logger, rec *journal.Record, proxyRepo string, chainEligible bool, now time.Time) (ops.InterruptedOp, bool) {
 	server.AdoptAuditedTerminal(al.Path(), rec)
 	if rec.TerminalOutcome != "" {
 		if o, report, handled := server.SettleTerminalAtStartup(jnl, al, rec, proxyRepo, maxInterruptedSeen); handled {
 			return o, report
 		}
 	}
-	return reportInterrupted(jnl, al, rec, proxyRepo, now), true
+	return reportInterrupted(jnl, al, rec, proxyRepo, chainEligible, now), true
 }
 
 // armStartupReconcile wires the startup reconcile (contract AGT-900; the
@@ -608,6 +615,14 @@ func terminalSuffix(t string) string {
 // count stops, the reporting does not.
 const maxInterruptedSeen = 1_000_000
 
+// resumeChainEligible: this start runs the converge reconcile with
+// resume_interrupted_gate in effect (ADR-0063 Phase 3b, owner decision D1:
+// a start that does not may have handed the record to the operator, and the
+// revalidation never adopts past it).
+func resumeChainEligible(cfg *config.Config) bool {
+	return cfg.ReconcileOnStartup == config.ReconcileConverge && cfg.ResumeInterruptedGate
+}
+
 // reportInterrupted does the per-record startup work and returns the op
 // descriptor to mark. Every write here is best-effort: a full or read-only
 // state_dir must not stop the agent from coming up and saying, in memory, what
@@ -617,12 +632,27 @@ const maxInterruptedSeen = 1_000_000
 // other order could lose it. A crash between the two used to repeat the entry
 // at the next start. Since ADR-0062 slice 1 the next start first looks the
 // entry up (server.AdoptAuditedTerminal) and does not write it twice.
-func reportInterrupted(jnl *journal.Journal, al *audit.Logger, rec *journal.Record, proxyRepo string, now time.Time) ops.InterruptedOp {
+func reportInterrupted(jnl *journal.Journal, al *audit.Logger, rec *journal.Record, proxyRepo string, chainEligible bool, now time.Time) ops.InterruptedOp {
 	if rec.InterruptedAt == nil {
 		rec.InterruptedAt = &now
 	}
+	if rec.ResumeChain > rec.InterruptedSeen {
+		// No writer of this build produces a chain above the count: the value
+		// was corrupted or edited by hand. It must never read as intact, now
+		// or after the count catches up, so it is broken for good.
+		rec.ResumeChain = -1
+	}
 	if rec.InterruptedSeen < maxInterruptedSeen {
+		// ADR-0063 Phase 3b: the resume chain advances in the SAME write as
+		// the count, and only while unbroken (equal to the count before it).
+		if chainEligible && rec.ResumeChain == rec.InterruptedSeen {
+			rec.ResumeChain++
+		}
 		rec.InterruptedSeen++
+	} else {
+		// At the cap the count stops, so an ineligible start would leave no
+		// trace: the chain is broken for good instead.
+		rec.ResumeChain = -1
 	}
 	desc := server.DescribeInterrupted(rec, proxyRepo)
 	actor := desc.Actor

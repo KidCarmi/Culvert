@@ -92,8 +92,10 @@ daemon, framework or dependency.
   tag at the recorded basis (other Compose services are not part of the
   proof; the credit cap bounds that).
 
-Every fresh-evidence verdict of `main`'s `resumeGateV2` is unchanged (checked
-exhaustively on 336,752,640 inputs against an embedded copy of it).
+Every fresh-evidence verdict of `main`'s `resumeGateV2` is unchanged (the
+prototype checked it on 336,752,640 inputs; Phase 3b's test walks 7,762,944
+inputs over the deduplicated resume-region bases against a semantically
+equivalent copy of the Phase 3a decision).
 
 **Retiring is not free.** A kept upgrade record at `restarted` is AGT-010
 provenance; retiring it on adoption contracts runtime-recovery coverage. This
@@ -120,8 +122,9 @@ owner decision D3 (recommended: adoption *transfers* the record's provenance to
 - No adoption by the runtime observer (AGT-007 stays non-mutating).
 - No rollback on stale evidence; no completion of an operator's retag; no
   retirement of a contradicted record.
-- No `installed.json` on resumed or revalidated adoption (would expand
-  AGT-010; owner decision D3).
+- No new `installed.json` provenance on resumed or revalidated adoption
+  (would expand AGT-010): per owner decision D3 only the provenance the
+  retired record already carried is transferred.
 
 ## Contract changes (each with an amendment record when implemented)
 
