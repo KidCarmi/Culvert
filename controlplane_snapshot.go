@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/catoverride"
+	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/mcp/cpdp"
 	"github.com/KidCarmi/Culvert/internal/pac"
 	"github.com/KidCarmi/Culvert/internal/session"
@@ -719,9 +721,11 @@ type dpLastGoodConfigSnapshotStatus struct {
 	// failed persist: the write is atomic, so the older file stays in place.
 	IdPProfileCount int
 	// DurableVersion is the snapshot version the last-good file on disk holds
-	// (0 when none was loaded or written). Unlike SavedVersion, a later failed
-	// persist leaves it unchanged: the write is atomic, so the older file is
-	// still what a restart re-applies.
+	// (0 when none was loaded or written). Unlike SavedVersion, a persist that
+	// fails before its rename leaves it unchanged: the write is atomic, so the
+	// older file is still what a restart re-applies. One that fails after the
+	// rename (fileutil.ErrReplacedNotSynced) advances it, because the file
+	// already holds the new snapshot.
 	DurableVersion int64
 }
 
@@ -2219,7 +2223,7 @@ func persistDPLastGoodConfigSnapshot(snap ConfigSnapshot) {
 		logger.Printf("DataPlane: last-known-good config mkdir failed: %v", err)
 		return
 	}
-	if err := atomicWriteFile(path, data, 0o600); err != nil {
+	if err := dpLastGoodWrite(path, data, 0o600); err != nil {
 		setDPLastGoodConfigSnapshotSaveError(snap.Version, err)
 		logger.Printf("DataPlane: last-known-good config persist failed: %v", err)
 		return
@@ -2234,10 +2238,20 @@ func dpLastGoodDurableVersion() int64 {
 	return st.DurableVersion
 }
 
+// dpLastGoodWrite writes the last-good file. A variable so a test can return
+// a post-rename failure, which a real filesystem cannot be made to produce.
+var dpLastGoodWrite = atomicWriteFile
+
 func setDPLastGoodConfigSnapshotSaveError(version int64, err error) {
 	st, _ := dpLastGoodConfigSnapshotState.Load().(dpLastGoodConfigSnapshotStatus)
 	st.SavedVersion = version
 	st.SaveError = err.Error()
+	if errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		// The rename landed: the file holds this version and a restart
+		// re-applies it. The error stays recorded, since its durability
+		// across a crash is not guaranteed.
+		st.DurableVersion = version
+	}
 	dpLastGoodConfigSnapshotState.Store(st)
 }
 

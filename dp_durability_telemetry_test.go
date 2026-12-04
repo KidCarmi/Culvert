@@ -10,12 +10,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/KidCarmi/Culvert/internal/fileutil"
 )
 
 // isolateDPLastGood points dataDir at a temp dir and restores the last-good
@@ -61,14 +65,34 @@ func TestDPLastGoodDurableVersion_SurvivesAFailedPersist(t *testing.T) {
 		t.Fatalf("after a failed v5 persist: durable version = %d, want 4 (the file on disk)", v)
 	}
 
-	// A restart loads what is on disk: the durable version is that file's.
+	// A failure AFTER the rename: the file already holds v6, so a restart
+	// re-applies v6; the error is still recorded.
 	dataDir = good
+	origWrite := dpLastGoodWrite
+	t.Cleanup(func() { dpLastGoodWrite = origWrite })
+	dpLastGoodWrite = func(path string, data []byte, perm os.FileMode) error {
+		if err := origWrite(path, data, perm); err != nil {
+			return err
+		}
+		return fmt.Errorf("atomic write %q: parent dir fsync: %w: %w", path, syscall.EIO, fileutil.ErrReplacedNotSynced)
+	}
+	persistDPLastGoodConfigSnapshot(ConfigSnapshot{Version: 6})
+	dpLastGoodWrite = origWrite
+	st, _ = dpLastGoodConfigSnapshotState.Load().(dpLastGoodConfigSnapshotStatus)
+	if st.SaveError == "" || st.SavedVersion != 6 {
+		t.Fatalf("post-rename failure not recorded: %+v", st)
+	}
+	if v := dpLastGoodDurableVersion(); v != 6 {
+		t.Fatalf("after a post-rename failure: durable version = %d, want 6 (the file on disk)", v)
+	}
+
+	// A restart loads what is on disk: the durable version is that file's.
 	dpLastGoodConfigSnapshotState.Store(dpLastGoodConfigSnapshotStatus{})
 	if _, err := loadDPLastGoodConfigSnapshot(); err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if v := dpLastGoodDurableVersion(); v != 4 {
-		t.Fatalf("after loading the v4 file: durable version = %d, want 4", v)
+	if v := dpLastGoodDurableVersion(); v != 6 {
+		t.Fatalf("after loading the v6 file: durable version = %d, want 6", v)
 	}
 }
 
