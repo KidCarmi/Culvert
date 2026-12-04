@@ -221,9 +221,10 @@ declare -A MUTANT_CASES=(
   [p3b_failure_rolls_back]='^(ng_stale_bad_target_reported)$'
   [p3b_laundering]='^(ng_revalidate_killed_not_laundered)$'
   [p3b_cap_ignored]='^(ng_revalidate_killed_exhausts)$'
+  [p3b_resume_cap_ignored]='^(rs_resumed_gate_killed_exhausts)$'
   [p3b_no_revalidation]='^(repeat_rr_stable|rs_ckpt_revalidated_after_killed_start)$'
 )
-MUTANTS_ALL="adopt_restarted no_write_ahead retire_before_audit standalone_partial_noop data_as_image no_deadline_check no_running_check rr_compat_always_ok rr_installed_any_image rr_no_trigger cl_standalone_unjournaled cl_restore_no_settle cl_retry_not_queued cl_attribution_not_returned cl_probe_ignores_body rs_default_off rs_override_ignored rs_epoch_unchecked vis_summary_clear p2_credit_uncapped p2_credit_ignores_basis p2_credit_ignores_leftovers p2_credit_ignores_settle p2_credit_ignores_marker p3a_no_transfer p3a_retire_without_provenance p3b_gate_without_checkpoint p3b_chain_unchecked p3b_failure_rolls_back p3b_laundering p3b_cap_ignored p3b_no_revalidation"
+MUTANTS_ALL="adopt_restarted no_write_ahead retire_before_audit standalone_partial_noop data_as_image no_deadline_check no_running_check rr_compat_always_ok rr_installed_any_image rr_no_trigger cl_standalone_unjournaled cl_restore_no_settle cl_retry_not_queued cl_attribution_not_returned cl_probe_ignores_body rs_default_off rs_override_ignored rs_epoch_unchecked vis_summary_clear p2_credit_uncapped p2_credit_ignores_basis p2_credit_ignores_leftovers p2_credit_ignores_settle p2_credit_ignores_marker p3a_no_transfer p3a_retire_without_provenance p3b_gate_without_checkpoint p3b_chain_unchecked p3b_failure_rolls_back p3b_laundering p3b_cap_ignored p3b_resume_cap_ignored p3b_no_revalidation"
 apply_mutant() { # name dir
   local srv="$2/internal/server" f
   case "$1" in
@@ -329,6 +330,9 @@ PY
       # Compose evidence (staleResumeCandidate); removing one alone changes nothing.
       sed -i -e 's/normID(c\.ImageID) != id, c\.Attempts < 1, c\.Attempts >= resumeMaxGateRuns, c\.Epoch < 0, c\.Epoch >= in\.Seen:$/normID(c.ImageID) != id, c.Attempts < 1, c.Epoch < 0, c.Epoch >= in.Seen: \/\/ NEGATIVE CONTROL: cap ignored/' \
         -e 's/^\tcase c\.Result != "", c\.Attempts < 1, c\.Attempts >= resumeMaxGateRuns:$/\tcase c.Result != "", c.Attempts < 1: \/\/ NEGATIVE CONTROL: cap ignored/' "$f" ;;
+    p3b_resume_cap_ignored) # the gate-run cap does not bound an interrupted gate's resumption
+      f="$srv/reconcile_resume.go"
+      sed -i 's/^\t\tc\.Epoch != in\.Seen-1, c\.Attempts < 1, c\.Attempts >= resumeMaxGateRuns:$/\t\tc.Epoch != in.Seen-1, c.Attempts < 1: \/\/ NEGATIVE CONTROL: resume cap ignored/' "$f" ;;
     p3b_no_revalidation) # stale evidence is never revalidated (Phase 3b removed)
       f="$srv/reconcile_resume.go"
       sed -i 's/^\treturn revalidateV2(in, id)$/\treturn reconcileVerdictV2{}, false \/\/ NEGATIVE CONTROL: no revalidation/' "$f" ;;

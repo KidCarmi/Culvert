@@ -884,7 +884,8 @@ remain. A listed row that stops gapping is a FAIL.
 | p3b_chain_unchecked | revalidation ignores the resume chain | rs_refused_after_another_start, rs_ckpt_refused_after_override_start, ng_stale_after_off_start |
 | p3b_failure_rolls_back | a failed revalidation arms the rollback | ng_stale_bad_target_reported |
 | p3b_laundering | a revalidation checkpoint is resumed as fresh | ng_revalidate_killed_not_laundered |
-| p3b_cap_ignored | the gate-run cap does not bound revalidation | ng_revalidate_killed_exhausts |
+| p3b_cap_ignored | the gate-run cap does not bound revalidation (removed from the decision and from the pre-filter that reads the Compose evidence: either alone still stops it) | ng_revalidate_killed_exhausts |
+| p3b_resume_cap_ignored | the gate-run cap does not bound an interrupted gate's resumption | rs_resumed_gate_killed_exhausts |
 | p3b_no_revalidation | stale evidence is never revalidated | repeat_rr_stable, rs_ckpt_revalidated_after_killed_start |
 
 `rs_epoch_unchecked` now targets `rs_ckpt_refused_after_override_start` only:
