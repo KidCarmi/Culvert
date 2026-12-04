@@ -61,7 +61,7 @@ func TestGateBypass_EditsTheChecker(t *testing.T) {
 func TestGateBypass_EditsTheWorkflow(t *testing.T) {
 	for name, edit := range map[string][2]string{
 		"activation guard": {`MSC_ENFORCE: "false"`, `MSC_ENFORCE: "never"`},
-		"drop -enforce":    {`-enforce`, ``},
+		"drop -enforce":    {`surface -summary -enforce -base`, `surface -summary -base`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			base := gateBaseWithChecker(t)

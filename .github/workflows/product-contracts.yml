@@ -26,8 +26,20 @@ jobs:
   contracts:
     name: "Gate · product contracts"
     runs-on: ubuntu-latest
-    # Raised from 10: the report-only surface steps type-check the PR tree.
+    # Raised from 10: the surface steps type-check the PR tree.
     timeout-minutes: 20
+    # ADR-0066 ACTIVATION GUARD (W-PR2). The Management Surface Contract steps
+    # below always run the checker in -enforce mode, so every pull request's
+    # summary shows the verdict the blocking gate would reach; while this is
+    # "false" a failing verdict is reported but does not fail the job. It is
+    # a constant of THIS file, which pull_request_target always takes from
+    # the BASE branch: a pull request cannot flip it for its own run, and
+    # editing it is a governance change the checker reports (signed by a base
+    # key or merged by the owner). The owner sets it to "true" in a normal,
+    # reviewed change once the gate has run green in hosted CI (design §16.3:
+    # report first, block after real runs).
+    env:
+      MSC_ENFORCE: "false"
     steps:
       - name: Check out the base branch (trusted checker)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,11 +82,15 @@ jobs:
           [ "$parents" -eq 3 ] || { echo "::error::the pull request merge ref is not a merge commit; resolve conflicts and re-run"; exit 1; }
           "$RUNNER_TEMP/contractcheck" impact -base HEAD^1 | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # ── Management Surface Contract (ADR-0066): REPORT-ONLY ─────────────────
-      # Every step below is continue-on-error and only writes to the job
-      # summary: nothing here can fail the gate until the owner activates it
-      # after real-product behavioural verification (design §12, PR-2). The
-      # checker, the TypeScript extractor, the signature script and the
+      # ── Management Surface Contract (ADR-0066): ENFORCING, behind a guard ────
+      # Every step below fails the job when MSC_ENFORCE (above) is "true" and
+      # is continue-on-error while it is not, so the activation is one
+      # reviewed base-branch change (design §12 PR-2, §16.9 W-PR2). Enforced,
+      # the checker fails closed: it refuses to run without the base, the
+      # frontend extract, the verified approvals or the OpenAPI spec, reads
+      # the binding table at its own fixed path, and treats an empty extract
+      # as a failure; a failure of any step that produces those inputs fails
+      # the job. The checker, the TypeScript extractor, the signature script and the
       # allowed-signers list all come from the BASE checkout at the workspace
       # root; ./pr is only ever parsed. No step runs go generate, go test,
       # go run, go build, npm scripts or any other code from ./pr.
@@ -90,7 +106,7 @@ jobs:
       # re-asserts the value instead.
       - name: Locate the base module cache (surface contract)
         id: modcache
-        continue-on-error: true
+        continue-on-error: ${{ env.MSC_ENFORCE != 'true' }}
         env:
           GOWORK: "off"
           GOENV: "off"
@@ -109,7 +125,7 @@ jobs:
       # runner image's own Node runs the extractor (it is not PR content).
       - name: Install the base-pinned TypeScript compiler (surface contract)
         id: tsc
-        continue-on-error: true
+        continue-on-error: ${{ env.MSC_ENFORCE != 'true' }}
         working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
@@ -135,7 +151,7 @@ jobs:
       - name: Extract the pull request's frontend bindings (surface contract, data only)
         id: frontend
         if: steps.tsc.outcome == 'success'
-        continue-on-error: true
+        continue-on-error: ${{ env.MSC_ENFORCE != 'true' }}
         env:
           NODE_PATH: ${{ runner.temp }}/msc-ts/node_modules
           NODE_OPTIONS: ""
@@ -155,7 +171,7 @@ jobs:
       # reads or runs literal, so the derivation (and its self-test) sees it.
       - name: Verify approval signatures against the base signers (surface contract)
         id: approvals
-        continue-on-error: true
+        continue-on-error: ${{ env.MSC_ENFORCE != 'true' }}
         run: sh internal/contracts/surface/verify-approvals.sh contracts/approvals/allowed_signers pr/contracts/approvals > "$RUNNER_TEMP/msc-approvals.txt"
 
       # go/packages type-checks ./pr by running `go list`, which reads the
@@ -173,9 +189,9 @@ jobs:
       #                     exempted from the proxy or the checksum database
       #   GOMODCACHE, GOCACHE in a temp dir, so nothing the PR names is saved
       #                     into the base-scoped setup-go cache
-      - name: Management surface contract (report only)
+      - name: Management surface contract
         id: surface
-        continue-on-error: true
+        continue-on-error: ${{ env.MSC_ENFORCE != 'true' }}
         working-directory: pr
         env:
           GOWORK: "off"
@@ -194,15 +210,24 @@ jobs:
           set -euo pipefail
           toolchain=$(go -C "$GITHUB_WORKSPACE" env GOTOOLCHAIN)
           [ "$toolchain" = local ] || { echo "::error::the Go toolchain is not pinned (GOTOOLCHAIN is $toolchain)"; exit 1; }
-          args=(-summary -base HEAD^1 -approvals "$RUNNER_TEMP/msc-approvals.txt")
-          if [ -s "$RUNNER_TEMP/msc-frontend.tsv" ]; then args+=(-frontend "$RUNNER_TEMP/msc-frontend.tsv"); fi
-          # -summary escapes every PR-controlled string onto one line and picks
-          # a fence longer than any backtick run, so PR text cannot close the
-          # fence and forge summary content (ASTRA round 5). Errors go to the
-          # job log only, never into the summary.
-          if ! "$RUNNER_TEMP/contractcheck" surface "${args[@]}" > "$RUNNER_TEMP/msc-summary.md" 2> "$RUNNER_TEMP/msc-stderr.txt"; then
+          if [ "$MSC_ENFORCE" = true ]; then
+            guard="Activation guard MSC_ENFORCE=true: a failing verdict blocks the merge."
+          else
+            guard="Activation guard MSC_ENFORCE=false: report only, a failing verdict does not fail the job yet."
+          fi
+          # Always -enforce, with every input, so the report is the verdict the
+          # blocking gate reaches. -summary escapes every PR-controlled string
+          # onto one line and picks a fence longer than any backtick run, so PR
+          # text cannot close the fence and forge summary content (ASTRA round
+          # 5). Errors go to the job log only, never into the summary.
+          status=0
+          "$RUNNER_TEMP/contractcheck" surface -summary -enforce -base HEAD^1 \
+            -frontend "$RUNNER_TEMP/msc-frontend.tsv" -approvals "$RUNNER_TEMP/msc-approvals.txt" \
+            > "$RUNNER_TEMP/msc-summary.md" 2> "$RUNNER_TEMP/msc-stderr.txt" || status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/msc-summary.md"
+          echo "$guard" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
             cat "$RUNNER_TEMP/msc-stderr.txt" >&2
-            echo "contractcheck surface failed; see the job log." >> "$GITHUB_STEP_SUMMARY"
+            echo "contractcheck surface did not pass; see the job log." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/msc-summary.md"
