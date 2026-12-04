@@ -269,6 +269,18 @@ own `compose up`. A start that cannot wait out its settle window, or that dies
 before the restore's own `compose up`, forfeits the restore: the entry is then
 only reported. With `"off"` nothing is started.
 
+How often the agent tries. Each record gets at most two attempts that change
+Docker (realign, finish a rollback, restore), after which it reports
+`reconcile_exhausted`. An attempt cut by the agent dying before it changed
+anything is not counted against those two: at the next start, after the settle
+window, every container of the Compose project and the fixed tag must be
+exactly as that attempt found them, and `docker compose ps -a` must show
+nothing new. Such an attempt is "credited" (logged, and audited as
+`credited_no_effect`). That proves nothing lasting changed, not that nothing
+happened, so credits are capped at three: at most five attempts per record, ever.
+An attempt that failed while the agent was alive, or after which anything in
+the project changed, always counts.
+
 If Docker does not answer when the agent starts (dockerd still coming up), the
 reconcile waits up to 60 seconds, then defers each entry it could not read
 Docker for (`deferred`, reason `docker_unavailable`): nothing is changed and no

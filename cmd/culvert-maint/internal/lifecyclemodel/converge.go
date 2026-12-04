@@ -62,7 +62,8 @@ const (
 const (
 	rcConverged = "converged"
 	rcRR        = "recovery_required"
-	rcMaxTries  = 2 // startup_reconcile.go maxReconcileAttempts
+	rcMaxTries  = 2 // startup_reconcile.go maxReconcileAttempts (effective attempts)
+	rcMaxCredit = 3 // startup_reconcile.go maxNoEffectCredits (ADR-0063 Phase 2)
 )
 
 // V2 actions, as reconcileActionV2.String() names them.
@@ -353,7 +354,24 @@ func actionOf(verdict string) string {
 // with the attempt count the start decided on (the write-ahead already counted this one),
 // must be exactly the step's expected verdict.
 func rcRecheckOK(s State, expect string) bool {
-	return verdictOf(reconcileV2ForState(s, s.Attempts-1)) == expect
+	return verdictOf(reconcileV2ForState(s, s.Attempts-s.Credits-1)) == expect
+}
+
+// rcCredit is the no-effect credit (ADR-0063 Phase 2): the last attempt's write-ahead
+// is still open (it never returned to a live process) and Docker is exactly what it
+// acted from, so it is credited, up to rcMaxCredit. The credit is a budget decision
+// only: the start still decides on fresh facts.
+func rcCredit(s State) bool {
+	return s.Open && s.Credits < rcMaxCredit && s.Running == s.BasisRun && s.Tag == s.BasisTag
+}
+
+// rcDecisionAttempts: the effective attempts a start decides on, this start's credit
+// included.
+func rcDecisionAttempts(s State) int {
+	if rcCredit(s) {
+		return s.Attempts - s.Credits - 1
+	}
+	return s.Attempts - s.Credits
 }
 
 // rcExpect is the verdict the recheck in front of the step at s must still decide
@@ -399,9 +417,10 @@ func convergeEvents(s State) []string {
 	return []string{evRcRemove, evRcCrash} // pcRcRemove
 }
 
-// rcEnd ends this start's reconcile with outcome out. A kept record stays as it is.
+// rcEnd ends this start's reconcile with outcome out. A kept record stays as it is,
+// except that an attempt that returned to a live process is closed (keepRecord).
 func rcEnd(s State, out string) State {
-	s.PC, s.RcOut = pcReconciled, out
+	s.PC, s.RcOut, s.Open = pcReconciled, out, false
 	return s
 }
 
@@ -411,6 +430,9 @@ func stepConverge(s State, e string) State {
 		s.PC, s.Op, s.RcAct, s.RcOut = pcRcDecide, "interrupted", "", ""
 		return s
 	case evRcCrash: // the agent dies: only the journal, the audit log and Docker survive
+		if s.Open && s.Running == s.BasisRun && s.Tag == s.BasisTag {
+			s.NoEffCuts = min(s.NoEffCuts+1, rcMaxCredit+1) // ghost: a cut with no Docker change
+		}
 		s.PC, s.RcAct, s.RcOut = pcCrashed, "", ""
 		return s
 	case evRcRecheckFail, evRcTagFail, evRcUpFail:
@@ -464,7 +486,7 @@ func rcCheckAndRetire(s State) State {
 		s.PC = pcRcVerify
 		return s
 	case pcRcProbe: // the decision on fresh facts and a fresh probe: the armed-on-prior retirement
-		if verdictOf(reconcileV2ForState(s, s.Attempts-1)) != v2ArmedReady {
+		if verdictOf(reconcileV2ForState(s, s.Attempts-s.Credits-1)) != v2ArmedReady {
 			return rcEnd(s, rcRR) // armed_rollback_prior_not_ready; nothing more changes
 		}
 		s.PC = pcRcVerify
@@ -500,15 +522,23 @@ func rcDecide(s State) State {
 	if s.JR == "removed" {
 		return rcEnd(s, "")
 	}
-	act, why := reconcileV2ForState(s, s.Attempts)
+	act, why := reconcileV2ForState(s, rcDecisionAttempts(s))
+	if rcCredit(s) {
+		s.Credits++ // durable with this start's write-ahead or kept record
+	}
+	s.Open = false
 	s.RcAct = verdictOf(act, why)
+	writeAhead := func(pc string) {
+		s.Attempts, s.Acts, s.PC = s.Attempts+1, min(s.Acts+1, rcMaxTries+rcMaxCredit+1), pc
+		s.Open, s.BasisRun, s.BasisTag = true, s.Running, s.Tag
+	}
 	switch act {
 	case v2Noop, v2Adopt:
 		s.PC = pcRcServe
 	case v2Realign, v2FinishRetag:
-		s.Attempts, s.Acts, s.PC = s.Attempts+1, min(s.Acts+1, rcMaxTries+1), pcRcTag
+		writeAhead(pcRcTag)
 	case v2Finish:
-		s.Attempts, s.Acts, s.PC = s.Attempts+1, min(s.Acts+1, rcMaxTries+1), pcRcUp
+		writeAhead(pcRcUp)
 	default:
 		return rcEnd(s, rcRR)
 	}
