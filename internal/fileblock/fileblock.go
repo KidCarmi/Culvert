@@ -9,6 +9,7 @@ package fileblock
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"mime"
 	"os"
 	"path"
@@ -80,12 +81,13 @@ type FileBlocker struct {
 	view atomic.Pointer[blockerView]
 
 	// emptyAuth: the current contents, EMPTY included, came from a parsed
-	// file or a mutation in this process (EmptyAuthoritative). Set by a
-	// parsed SetPath load, and by publishLocked (which every mutator calls)
-	// whenever the set holds an extension. Only a change proves an empty set
-	// (CLU-010 R1): emptying a non-empty set keeps the true it already had,
-	// and an empty set written over an empty one (a rollback, an import, a
-	// no-op Remove) keeps whatever it had.
+	// file or a CHANGE in this process (EmptyAuthoritative). Set by a parsed
+	// SetPath load, and by every mutator that changes the set (CLU-010 R1:
+	// a no-op Add or Remove, or a bulk install of the set it already holds —
+	// a rollback, an import — keeps whatever it had). CLU-010 widens it from
+	// "empty" to "contents": the built-in defaults SeedDefaults installs at
+	// start-up are not authority, so a control plane publishes a seed-only
+	// set as absent and never persists it.
 	emptyAuth atomic.Bool
 }
 
@@ -110,9 +112,23 @@ func (fb *FileBlocker) publishLocked() {
 		cp[ext] = on
 	}
 	fb.view.Store(&blockerView{extensions: cp})
-	if len(fb.extensions) > 0 {
-		fb.emptyAuth.Store(true) // see the field: an empty result keeps its authority
+}
+
+// SeedDefaults installs exts as the start-up seed (the built-in defaults):
+// a SEED, not a change, so the authority stays as it was (CLU-010) and a
+// seed-only set is neither published nor persisted. SetPath then replaces
+// it with the persisted file when there is one.
+func (fb *FileBlocker) SeedDefaults(exts []string) {
+	set := make(map[string]bool, len(exts))
+	for _, e := range exts {
+		if e = fb.norm(e); e != "" && e != "." {
+			set[e] = true
+		}
 	}
+	fb.mu.Lock()
+	fb.extensions = set
+	fb.publishLocked()
+	fb.mu.Unlock()
 }
 
 // NewBlocker returns an empty, ready-to-use FileBlocker. package main holds the
@@ -154,10 +170,10 @@ func (fb *FileBlocker) SetPath(p string) {
 // save persists the current extension list to the configured file.
 // Called internally after Add/Remove/ClearAll — no-op if no path is set.
 func (fb *FileBlocker) save() {
-	// An unproven empty set is never written (CLU-010 R2): the file would
-	// parse as an existing empty set and the next restart would publish
-	// file_block_extensions: [] to every data plane.
-	if fb.path == "" || (len(fb.extensions) == 0 && !fb.emptyAuth.Load()) {
+	// An unproven set (empty, or only the seeded defaults) is never written
+	// (CLU-010 R2): the file would parse as a restored set and the next
+	// restart would publish it to every data plane as authoritative.
+	if fb.path == "" || !fb.emptyAuth.Load() {
 		return
 	}
 	exts := make([]string, 0, len(fb.extensions))
@@ -190,6 +206,9 @@ func (fb *FileBlocker) Add(ext string) {
 		return
 	}
 	fb.mu.Lock()
+	if !fb.extensions[ext] {
+		fb.emptyAuth.Store(true) // a change proves the set (CLU-010 R1)
+	}
 	fb.extensions[ext] = true
 	fb.publishLocked()
 	fb.save()
@@ -223,6 +242,9 @@ func (fb *FileBlocker) ReplaceAll(exts []string) {
 		newSet[e] = true
 	}
 	fb.mu.Lock()
+	if !maps.Equal(fb.extensions, newSet) {
+		fb.emptyAuth.Store(true) // only a change proves the set (CLU-010 R1)
+	}
 	fb.extensions = newSet
 	fb.publishLocked()
 	fb.save()
@@ -233,6 +255,9 @@ func (fb *FileBlocker) ReplaceAll(exts []string) {
 func (fb *FileBlocker) Remove(ext string) {
 	ext = fb.norm(ext)
 	fb.mu.Lock()
+	if fb.extensions[ext] {
+		fb.emptyAuth.Store(true) // a change proves the set (CLU-010 R1)
+	}
 	delete(fb.extensions, ext)
 	fb.publishLocked()
 	fb.save()
@@ -277,6 +302,9 @@ func (fb *FileBlocker) ListForPublish() ([]string, bool) {
 // ClearAll removes all blocked extensions. Used by config import "replace" mode.
 func (fb *FileBlocker) ClearAll() {
 	fb.mu.Lock()
+	if len(fb.extensions) > 0 {
+		fb.emptyAuth.Store(true) // a change proves the set (CLU-010 R1)
+	}
 	fb.extensions = map[string]bool{}
 	fb.publishLocked()
 	fb.save()

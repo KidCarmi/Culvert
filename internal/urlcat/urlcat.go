@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -152,7 +153,12 @@ type Store struct {
 	entries []*Entry
 	// emptyAuth: the current entries, EMPTY included, came from a parsed file
 	// or a mutation in this process (EmptyAuthoritative). A failed durable
-	// mutation's rollback puts the previous value back.
+	// mutation's rollback puts the previous value back. CLU-010 widens it from
+	// "empty" to "contents": the built-in taxonomy Load seeds for a missing
+	// file, and the UT1 names start-up seeds, are not authority (false), so a
+	// control plane publishes a seed-only taxonomy as absent and never
+	// persists it; a bulk install that leaves the entries unchanged keeps the
+	// value it had (R1).
 	emptyAuth  atomic.Bool
 	index      map[string]map[string]bool // lowercase cat → lowercase host set (ALL entries)
 	adminIndex map[string]map[string]bool // same, BuiltIn=false entries only
@@ -561,17 +567,22 @@ func DefaultBusinessCategoryNames() []string {
 }
 
 // Load reads categories from a JSON file. If the file does not exist the
-// built-in defaults are seeded and written to disk.
+// built-in defaults are seeded in memory. The seed restored nothing, so it is
+// not authority (CLU-010): it is not written to disk (the next start seeds
+// the same deterministic taxonomy; references are by name) and a control
+// plane publishes it as absent. The first change proves and persists it.
 func (s *Store) Load(path string) error {
 	s.path = path
 	data, err := os.ReadFile(path) // #nosec G304 -- operator-configured path
 	if err != nil {
 		if os.IsNotExist(err) {
+			s.mutMu.Lock()
 			s.mu.Lock()
 			s.entries = DefaultEntries()
 			s.rebuildIndex()
+			s.emptyAuth.Store(false)
 			s.mu.Unlock()
-			s.Save()
+			s.mutMu.Unlock()
 			return nil
 		}
 		return err
@@ -619,10 +630,10 @@ func (s *Store) saveErrLocked() error {
 
 	s.mu.RLock()
 	path := s.path
-	// An unproven empty taxonomy is never written (CLU-010 R2): the file
-	// would parse as an existing empty list and the next restart would
-	// publish url_categories: [] to every data plane.
-	if path == "" || (len(s.entries) == 0 && !s.emptyAuth.Load()) {
+	// An unproven taxonomy (empty, or only the seeded built-ins) is never
+	// written (CLU-010 R2): the file would parse as a restored list and the
+	// next restart would publish it to every data plane as authoritative.
+	if path == "" || !s.emptyAuth.Load() {
 		s.mu.RUnlock()
 		return nil
 	}
@@ -927,9 +938,11 @@ func (s *Store) ReplaceAll(cats []Entry) {
 	s.mutMu.Lock()
 	defer s.mutMu.Unlock()
 	s.mu.Lock()
-	// Only a change asserts empty authority (CLU-010 R1): an empty taxonomy
-	// installed over an empty one keeps the authority it had.
-	if len(s.entries) > 0 || len(cats) > 0 {
+	// Only a change asserts authority (CLU-010 R1): a taxonomy installed over
+	// an identical one (an empty one over an empty one, the seed over the
+	// seed — a rollback or import of a version captured before any change)
+	// keeps the authority it had.
+	if !sameEntries(s.entries, cats) {
 		s.emptyAuth.Store(true)
 	}
 	s.entries = make([]*Entry, len(cats))
@@ -940,6 +953,50 @@ func (s *Store) ReplaceAll(cats []Entry) {
 	}
 	s.rebuildIndex()
 	s.mu.Unlock()
+}
+
+// sameEntries reports whether cur and next hold the same categories, in the
+// same order, with the same hosts and built-in flags.
+func sameEntries(cur []*Entry, next []Entry) bool {
+	if len(cur) != len(next) {
+		return false
+	}
+	for i, e := range cur {
+		n := &next[i]
+		if e.Name != n.Name || e.BuiltIn != n.BuiltIn || !slices.Equal(e.Hosts, n.Hosts) {
+			return false
+		}
+	}
+	return true
+}
+
+// SeedBuiltInNames adds an empty built-in category for each name the store
+// does not hold (case-insensitive) and returns how many it added. It is a
+// SEED (start-up's UT1 names, so the GUI lists them), not a change: the
+// authority stays as it was (CLU-010), so a seed-only taxonomy stays unproven
+// and is neither published nor persisted, and a restored one stays proven.
+func (s *Store) SeedBuiltInNames(names []string) int {
+	s.mutMu.Lock()
+	defer s.mutMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	have := make(map[string]bool, len(s.entries))
+	for _, e := range s.entries {
+		have[strings.ToLower(e.Name)] = true
+	}
+	added := 0
+	for _, name := range names {
+		if name == "" || have[strings.ToLower(name)] {
+			continue
+		}
+		have[strings.ToLower(name)] = true
+		s.entries = append(s.entries, &Entry{Name: name, Hosts: []string{}, BuiltIn: true})
+		added++
+	}
+	if added > 0 {
+		s.rebuildIndex()
+	}
+	return added
 }
 
 // Set creates or replaces the host list for a named category. LEGACY

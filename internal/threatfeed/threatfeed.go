@@ -71,6 +71,14 @@ type feedDB struct {
 	// silently reverted explicit clears on every restart; see
 	// roadmap/DOMAIN-ALLOWLIST-ROLLBACK-CLASSIFICATION.md §3.3.
 	DomainAllowlist []string `json:"domain_allowlist"`
+	// DomainAllowlistProven is the allowlist's provenance marker (CLU-010):
+	// true when the persisted allowlist was set by an operator or a control
+	// plane, never for the seeded defaults (an unproven allowlist is written
+	// as null). Older binaries ignore it. A database without it was written
+	// by an earlier build, which persisted the seeded defaults with every
+	// sync: its allowlist is treated as the seed when it holds exactly the
+	// defaults, and as an operator's list otherwise.
+	DomainAllowlistProven bool `json:"domain_allowlist_proven,omitempty"`
 }
 
 // Feed manages local copies of public threat intelligence lists.
@@ -80,14 +88,20 @@ type Feed struct {
 	urls            map[string]entry // normalised URL  → entry
 	domains         map[string]entry // lowercase hostname → entry
 	domainAllowlist map[string]bool  // domains exempt from domain-level blocking
-	dbPath          string
-	syncInterval    time.Duration
-	lastSync        time.Time // time of the most recent sync attempt, success or failure
-	lastSuccess     time.Time // time of the most recent sync where every feed fetched cleanly
-	lastSyncErr     string    // summary of the most recent failure(s); empty when the last sync fully succeeded
-	totalEntries    atomic.Int64
-	maskedHits      atomic.Int64 // domain hits suppressed by the allowlist (security-bypass observability)
-	enabled         bool
+	// allowlistAuth (CLU-010): the allowlist was restored from a database
+	// that recorded it as set, or changed by an operator or an applied
+	// control-plane snapshot in this process. The seeded defaults are not
+	// authority: a control plane publishes an unproven allowlist as absent
+	// and never persists it. Guarded by mu, written with the allowlist.
+	allowlistAuth bool
+	dbPath        string
+	syncInterval  time.Duration
+	lastSync      time.Time // time of the most recent sync attempt, success or failure
+	lastSuccess   time.Time // time of the most recent sync where every feed fetched cleanly
+	lastSyncErr   string    // summary of the most recent failure(s); empty when the last sync fully succeeded
+	totalEntries  atomic.Int64
+	maskedHits    atomic.Int64 // domain hits suppressed by the allowlist (security-bypass observability)
+	enabled       bool
 
 	// failedSources is the BOUNDED classification of the most recent failure:
 	// the names of the feeds that did not fetch cleanly, sorted and joined
@@ -225,12 +239,11 @@ func (tf *Feed) Init(dbPath string, syncInterval time.Duration) {
 		tf.syncInterval = syncInterval
 	}
 	tf.enabled = true
-	// Seed domain allowlist with defaults if empty (first run).
-	if len(tf.domainAllowlist) == 0 {
-		tf.domainAllowlist = make(map[string]bool, len(defaultDomainAllowlist))
-		for _, d := range defaultDomainAllowlist {
-			tf.domainAllowlist[d] = true
-		}
+	// Seed domain allowlist with defaults if empty (first run). The seed is
+	// not authority (allowlistAuth stays false): loadFromDisk below replaces
+	// it with a persisted list, and only a change proves it.
+	if len(tf.domainAllowlist) == 0 && !tf.allowlistAuth {
+		tf.domainAllowlist = defaultAllowlistSet()
 	}
 	tf.publishLocked()
 	tf.mu.Unlock()
@@ -1030,6 +1043,21 @@ func (tf *Feed) DomainAllowlisted(domain string) bool {
 func (tf *Feed) DomainAllowlist() []string {
 	tf.mu.RLock()
 	defer tf.mu.RUnlock()
+	return tf.sortedAllowlistLocked()
+}
+
+// DomainAllowlistForPublish returns the sorted allowlist and whether it is
+// authoritative, read under ONE lock (CLU-010): restored from a database
+// that recorded it as set, or changed in this process. The seeded defaults
+// are not: a control plane publishes them as absent, so data planes keep
+// their own allowlist (a fresh one seeds the same defaults).
+func (tf *Feed) DomainAllowlistForPublish() ([]string, bool) {
+	tf.mu.RLock()
+	defer tf.mu.RUnlock()
+	return tf.sortedAllowlistLocked(), tf.allowlistAuth
+}
+
+func (tf *Feed) sortedAllowlistLocked() []string {
 	out := make([]string, 0, len(tf.domainAllowlist))
 	for d := range tf.domainAllowlist {
 		out = append(out, d)
@@ -1038,16 +1066,44 @@ func (tf *Feed) DomainAllowlist() []string {
 	return out
 }
 
+// defaultAllowlistSet is the seeded default allowlist as a fresh set.
+func defaultAllowlistSet() map[string]bool {
+	out := make(map[string]bool, len(defaultDomainAllowlist))
+	for _, d := range defaultDomainAllowlist {
+		out[d] = true
+	}
+	return out
+}
+
+// sameAllowlist reports whether a and b hold the same domains.
+func sameAllowlist(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for d, on := range a {
+		if on != b[d] {
+			return false
+		}
+	}
+	return true
+}
+
 // SetDomainAllowlist replaces the entire allowlist and persists to disk.
 func (tf *Feed) SetDomainAllowlist(domains []string) error {
 	tf.mu.Lock()
-	tf.domainAllowlist = make(map[string]bool, len(domains))
+	next := make(map[string]bool, len(domains))
 	for _, d := range domains {
 		d = normaliseDomain(d)
 		if d != "" {
-			tf.domainAllowlist[d] = true
+			next[d] = true
 		}
 	}
+	// Only a change proves the allowlist (CLU-010 R1): a set equal to the
+	// current one, the seed included, keeps the authority it had.
+	if !sameAllowlist(tf.domainAllowlist, next) {
+		tf.allowlistAuth = true
+	}
+	tf.domainAllowlist = next
 	tf.publishLocked()
 	tf.mu.Unlock()
 	if tf.dbPath != "" {
@@ -1070,6 +1126,9 @@ func (tf *Feed) AddDomainAllowlist(domain string) error {
 	// published readView that CheckDomain/CheckURL read without a lock, so
 	// writing into it would be a data race against every in-flight request.
 	// Allowlist edits are admin-rate, the map is tens of entries.
+	if !tf.domainAllowlist[domain] {
+		tf.allowlistAuth = true // a change proves the allowlist (CLU-010)
+	}
 	next := cloneAllowlist(tf.domainAllowlist)
 	next[domain] = true
 	tf.domainAllowlist = next
@@ -1089,6 +1148,9 @@ func (tf *Feed) RemoveDomainAllowlist(domain string) error {
 	domain = normaliseDomain(domain)
 	tf.mu.Lock()
 	// Copy-then-swap for the same reason as AddDomainAllowlist.
+	if tf.domainAllowlist[domain] {
+		tf.allowlistAuth = true // a change proves the allowlist (CLU-010)
+	}
 	next := cloneAllowlist(tf.domainAllowlist)
 	delete(next, domain)
 	tf.domainAllowlist = next
@@ -1295,6 +1357,13 @@ func (tf *Feed) loadFromDisk(path string) error {
 	// defaults", preserving backward compatibility. Mirrors the
 	// nil-vs-empty contract used by the rollback-surface stores
 	// (CategoryGroups / URLCategories / RateLimitExempt).
+	//
+	// Provenance (CLU-010): a list this build wrote is proven by its marker
+	// (an unproven allowlist is written as null and keeps the seed). A list
+	// an earlier build wrote carries no marker; those builds persisted the
+	// seeded defaults with every sync, so a list holding exactly the
+	// defaults is the seed and stays unproven, any other list is an
+	// operator's.
 	if db.DomainAllowlist != nil {
 		tf.domainAllowlist = make(map[string]bool, len(db.DomainAllowlist))
 		for _, d := range db.DomainAllowlist {
@@ -1302,6 +1371,7 @@ func (tf *Feed) loadFromDisk(path string) error {
 				tf.domainAllowlist[d] = true
 			}
 		}
+		tf.allowlistAuth = db.DomainAllowlistProven || !sameAllowlist(tf.domainAllowlist, defaultAllowlistSet())
 	}
 	tf.publishLocked()
 	tf.mu.Unlock()
@@ -1336,12 +1406,16 @@ func (tf *Feed) saveToDisk() error {
 		}
 	}
 	db := feedDB{
-		LastSync:        tf.lastSync,
-		LastSuccess:     tf.lastSuccess,
-		LastSyncErr:     tf.lastSyncErr,
-		URLs:            tf.urls,
-		Domains:         domains,
-		DomainAllowlist: allowlist,
+		LastSync:    tf.lastSync,
+		LastSuccess: tf.lastSuccess,
+		LastSyncErr: tf.lastSyncErr,
+		URLs:        tf.urls,
+		Domains:     domains,
+	}
+	// An unproven (seeded) allowlist is never persisted (CLU-010): null keeps
+	// the seed on the next start, in this build and in older ones alike.
+	if tf.allowlistAuth {
+		db.DomainAllowlist, db.DomainAllowlistProven = allowlist, true
 	}
 	tf.mu.RUnlock()
 
