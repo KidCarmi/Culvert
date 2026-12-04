@@ -41,7 +41,7 @@ can answer it.
 | Legacy LDAP provider (`config.yaml`) | Yes | Directory bind. |
 | OIDC profile, legacy OIDC provider | No — `provider_not_supported_for_socks5` | The proxy credential is a bearer token, and login is an interactive browser flow. |
 | SAML profile | No — `provider_not_supported_for_socks5` | Browser-only. |
-| Admin-console accounts | **Never** | An administrative credential is not a proxy identity, and SOCKS5 never falls back to it — not even when nothing else is configured. An administrator who is also a directory user signs in with the directory password. |
+| Admin-console accounts | **Never** | An administrative credential is not a proxy identity, and SOCKS5 never falls back to it — not even when nothing else is configured. An administrator who is also a directory user signs in with the directory password. HTTP proxy authentication refuses it too: management and proxy identities are distinct on every listener. |
 
 A refused credential gets the RFC 1929 failure status. The reason is recorded,
 not sent to the client:
@@ -50,6 +50,9 @@ not sent to the client:
   the credential.
 - `provider_not_supported_for_socks5` — no directory provider is configured, or
   the username's email domain routes to an OIDC/SAML profile.
+- `auth_established_no_provider` — proxy authentication was established on this
+  node and no proxy identity provider of any kind is left
+  ([proxy authentication posture](proxy-authentication-posture.md)).
 
 The reason appears as the action of the `AUTH_FAIL` request-log entry, on the
 `SOCKS5 AUTH_FAIL` log line, and in
@@ -59,7 +62,12 @@ failure total, as over HTTP.
 
 Note: a gateway whose only accounts are admin-console accounts requires SOCKS5
 username/password and refuses every SOCKS5 client. Add an LDAP profile, or
-disable the listener.
+disable the listener. The same holds on a node where proxy authentication was
+established and every provider has since been removed, disabled or failed to
+load: `NO-AUTH` is offered only on a node that never had proxy authentication
+established and has no account and no provider. SOCKS5 has no `Exempt` rules,
+so nothing on SOCKS5 is admitted without credentials once the posture is
+established.
 
 ## Choosing the policy mode
 

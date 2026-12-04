@@ -294,6 +294,11 @@ func runStartupSequence(s *startupState) *http.Server {
 	// initClusterIdentity, answers every peer "starting".
 	enterStartupIdentityPhase()
 	initAuth(s)
+	// Durable Authentication Posture (ADR-0063): open the marker BEFORE any
+	// path that can activate a proxy identity provider (registry load, legacy
+	// providers, cluster snapshots); the missing-marker migration completes in
+	// loadPersistentAdminState once every source of evidence is loaded.
+	initProxyAuthPosture(proxyAuthPosturePath())
 	initSession(s)
 	initObservability(s)
 	initLogStore(s)

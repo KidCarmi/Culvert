@@ -1251,6 +1251,83 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Changed (breaking)
 
+- **Proxy authentication, once established, never switches itself off (owner
+  decision "Durable Authentication Posture", 2026-11-23; contract AUTH-006).**
+  Each node now keeps a durable marker, `<data dir>/proxy_auth_posture.json`,
+  set the first time a proxy identity provider becomes usable — an LDAP, OIDC
+  or SAML profile enabled under **Identity Providers** (admin API/GUI, or a
+  Control Plane snapshot on a Data Plane node), or a legacy `ldap`/`oidc` block
+  loaded at startup. From then on, a node whose providers are all deleted,
+  disabled or fail to load refuses every request that requires authentication
+  (HTTP `407`; SOCKS5 never offers `NO-AUTH` and refuses username/password with
+  reason `auth_established_no_provider`) instead of admitting it as `unauth`.
+  Only an `Exempt` authentication rule or the `Exempt` default admits traffic
+  without credentials, exactly as on a node whose provider is still configured.
+  The marker survives restarts, configuration-version rollback (it is not on the
+  rollback surface and creates no configuration version), config import, later
+  Control Plane snapshots without providers, and backup restore (backups
+  include it and a restore merges it: it can set it, never clear it). There is
+  no API to clear it. A corrupt or unreadable marker is treated as established.
+  In a cluster the Control Plane also sends its posture to Data Plane nodes
+  (`ConfigSnapshot.proxy_auth_established`, merge-only): a Data Plane node that
+  enrols after the last provider was removed is established on its first
+  snapshot, and one that cannot record it rejects the snapshot.
+  What each installation sees:
+  - **Never had a proxy identity provider:** unchanged.
+  - **A provider is configured and loads:** unchanged.
+  - **Upgrading a node that stores identity provider profiles but none loads
+    or all are disabled**, or that has a legacy `ldap` block: the first start of
+    this release finds that evidence and marks the node established, so
+    authentication-required traffic that was being admitted as `unauth` is now
+    refused. Before upgrading, restore a working provider, or add scoped
+    `Exempt` rules (or the `Exempt` default) for traffic that must stay
+    credential-free.
+  New Diagnostics row `proxy_auth_posture` (since/by; `fail` while established
+  with no usable provider or with an unreadable marker), audit action
+  `auth.proxy_posture.established`, and an `auth_exempt_kill_switch` state for
+  an established node with no provider. Activating a provider now fails (`500`;
+  a snapshot is rejected) if the marker cannot be written first. See
+  [`docs/operator/proxy-authentication-posture.md`](docs/operator/proxy-authentication-posture.md).
+
+- **Admin-console credentials no longer authenticate HTTP proxy traffic (owner
+  Decision 2, 2026-11-23).** Management and data-plane identities are now
+  distinct on every listener. The admin account the setup wizard creates, every
+  account in the admin roster (`ui_users.json`) and the `-user`/`-pass`
+  (`auth.user`/`auth.pass`) pair sign in to the admin UI and API only; a
+  `Proxy-Authorization: Basic` credential is verified only by a proxy identity
+  provider — an enabled LDAP or OIDC profile under **Identity Providers**, or a
+  legacy `ldap`/`oidc` block in `config.yaml` — through the same shared resolver
+  SOCKS5 uses. There is no fallback to the admin account in any configuration:
+  not when no proxy provider is configured, and not when a configured provider
+  rejects the credential. What each installation sees:
+  - **Admin accounts only, `Require authentication` (the wizard's default):**
+    every proxy request that requires authentication is refused with a `407`
+    that nothing on the node can satisfy, and the admin pair is refused like
+    any other credential (`AUTH_FAIL`); SOCKS5 already behaved this way. The admin UI,
+    session login, RBAC and the `--reset-password` break-glass are unchanged.
+  - **LDAP or OIDC configured:** unchanged for directory users and OIDC tokens.
+    An admin who presented the console password instead of a directory/OIDC
+    credential is now refused.
+  - **No accounts and no provider:** unchanged (requests continue to Stage-2
+    policy as `unauth`).
+  - **Explicitly configured unauthenticated access** — an `Exempt`
+    authentication rule or the `Exempt` global default ("open mode") — is
+    unchanged for requests without credentials. A request that presents a
+    credential is still never exempted, so the admin pair now gets a `407`
+    there too.
+
+  **What operators must do:** before upgrading a node whose clients
+  authenticate to the proxy with the admin account, configure an LDAP or OIDC
+  identity provider and move those clients to directory/OIDC credentials (or
+  cover them with a scoped `Exempt` rule if they must stay credential-free).
+  Dedicated local proxy users, managed separately from admin accounts, are a
+  planned follow-up (`roadmap/LOCAL-PROXY-USERS.md`). The Diagnostics row
+  `auth_exempt_kill_switch` gains an admin-only-installation state, and
+  `auth_cr_no_credential_provider` now fires on a node whose only accounts are
+  admin-console accounts. The credential-verification governor (CHAOS-57,
+  `credential_verification`, `culvert_auth_verify_*`) is unchanged but is idle:
+  no proxy request reaches a local bcrypt comparison any more.
+
 These SOCKS5 changes are intentional (SWG-901, owner direction 2026-11-23). They
 apply whenever the SOCKS5 listener is enabled (`proxy.socks5_port` /
 `-socks5-port`), in every `proxy.socks5_policy_mode` unless stated. The full list

@@ -313,13 +313,11 @@ func buildCases() []tcase {
 			ldap: &ldapWant{desc: "directory was asked for (uid=admin) and had no such entry",
 				match: func(e ldapEvent) bool { return e.Op == "search" && e.Filter == "(uid=admin)" && e.Entries == 0 }},
 		}),
-		// CURRENT HTTP behaviour, recorded, not asserted as parity: HTTP proxy
-		// Basic still accepts the local admin-console account (auth_source
-		// "local"), and the Allow rule then admits it.
-		http: allModes(probeWant{obs: obsTunnel,
-			log: &logWant{method: "CONNECT", status: "OK", rule: "allow-clean", identity: adminUser, authSource: "local"}}),
-		rel:        allRel(relDocumentedHTTP),
-		extraNotes: "HTTP proxy Basic accepts the admin-console account (auth_source=local); SOCKS5 never does",
+		// AUTH-005 (#2048): the admin-console account authenticates neither
+		// listener, so HTTP proxy Basic refuses it like SOCKS5 does: parity.
+		http:       allModes(probeWant{obs: obsStatus(407), log: httpAuthFailLog}),
+		rel:        allRel(relParity),
+		extraNotes: "AUTH-005: the admin-console account authenticates neither HTTP proxy Basic nor SOCKS5",
 	}
 	unknown := tcase{
 		id: "A3", title: "Unknown user",
