@@ -9,6 +9,13 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **The Cluster panel's Config Sync Convergence table shows each data
+  plane's restart durability.** A new Restart column reads the
+  `durability_reported`, `last_good_version` and `stores_durable` fields
+  `GET /api/cluster/convergence` already returns: Durable, Would revert to
+  vN, Not durable, or Unknown for a build that does not report them. Display
+  only; the API, `converged` and every enforcement path are unchanged.
+
 - **An HA standby persists the leader bundle it applied and replays it at
   boot (durability workstream PR7).**
   - Before, a restarted standby rebuilt its memory-only slices (default

@@ -336,7 +336,9 @@ for example, `policy_loaded` is **informational** in `/ready`
   `last_good_version` stays below its `config_version` enforces a version
   it would not restart on: check that node's `dp_last_known_good_config`
   and `config_store_durability` diagnostics rows. Neither field changes
-  `converged`, which still means "applied the Control Plane's version".
+  `converged`, which still means "applied the Control Plane's version". The
+  Cluster panel's Config Sync Convergence table shows the same reading in
+  its Restart column (hover for the diagnostics row to check).
 * **HA standby bundle (`ha_standby_config_snapshot.json`).** A standby
   writes the leader bundle it applied to this file in `dataDir` (0600; it
   carries the IdP secrets, like the data plane's last-known-good file). The
