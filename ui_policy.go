@@ -3134,7 +3134,12 @@ func apiSSLBypass(w http.ResponseWriter, r *http.Request) {
 			logger.Printf("UI: ssl bypass added %q", p)
 			added++
 		}
-		sslBypass.Save()
+		if err := sslBypass.SaveErr(); err != nil {
+			// 2E-A: the bypass is live in memory exactly as it was before
+			// this change; only the response stops claiming it is durable.
+			respondUnpersisted(w, r, "ssl_bypass.add", fmt.Sprintf("%d pattern(s)", added), "SSL bypass pattern(s)", err)
+			return
+		}
 		auditEvent(r, "ssl_bypass.add", fmt.Sprintf("%d pattern(s)", added),
 			strings.Join(body.Patterns, ", "))
 		saveConfigVersion(sessionAdmin(r), "ssl_bypass.add")
@@ -3150,8 +3155,12 @@ func apiSSLBypass(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sslBypass.Remove(pattern)
-		sslBypass.Save()
-		logger.Printf("UI: ssl bypass removed %q", pattern)
+		perr := sslBypass.SaveErr()
+		logger.Printf("UI: ssl bypass removed %q", sanitizeLog(pattern))
+		if perr != nil {
+			respondUnpersisted(w, r, "ssl_bypass.remove", pattern, "SSL bypass removal", perr)
+			return
+		}
 		auditEvent(r, "ssl_bypass.remove", pattern, "")
 		saveConfigVersion(sessionAdmin(r), "ssl_bypass.remove")
 		w.WriteHeader(http.StatusNoContent)

@@ -102,9 +102,14 @@ func (m *Matcher) Load(path string) error {
 
 // Save atomically persists the current patterns to the configured JSON file.
 // A temporary file + rename ensures a crash mid-write never corrupts the list.
-func (m *Matcher) Save() {
+// Best-effort wrapper over SaveErr for the apply, rollback and seed paths.
+func (m *Matcher) Save() { _ = m.SaveErr() }
+
+// SaveErr is Save reporting whether the write landed. Callers that must not
+// claim a durable change (the operator door) report the error.
+func (m *Matcher) SaveErr() error {
 	if m.path == "" {
-		return
+		return nil
 	}
 	m.mu.RLock()
 	raw := make([]string, len(m.raw))
@@ -113,13 +118,16 @@ func (m *Matcher) Save() {
 
 	data, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
-		return
+		return fmt.Errorf("ssl bypass: encode: %w", err)
 	}
 	// Bucket-4 durability hardening: fileutil.AtomicWrite gives unique
 	// tmp + chmod + fsync(file) + rename + best-effort fsync(parent
 	// dir) — replaces the previous os.WriteFile+os.Rename which was
 	// atomic-via-rename but NOT fsynced.
-	_ = fileutil.AtomicWrite(m.path, data, 0o600)
+	if err := fileutil.AtomicWrite(m.path, data, 0o600); err != nil {
+		return fmt.Errorf("ssl bypass: %w", err)
+	}
+	return nil
 }
 
 // Add appends a single pattern. No-ops if the pattern is already present.

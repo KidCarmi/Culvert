@@ -625,13 +625,18 @@ func apiFileblock(w http.ResponseWriter, r *http.Request) {
 			body.Extensions = append(body.Extensions, body.Extension)
 		}
 		added := 0
+		var perrs []error
 		for _, ext := range body.Extensions {
 			ext = strings.TrimSpace(ext)
 			if ext != "" {
-				fileBlocker.Add(ext)
+				perrs = append(perrs, fileBlocker.AddErr(ext))
 				logger.Printf("UI: file block extension added %q", sanitizeLog(ext))
 				added++
 			}
+		}
+		if perr := errors.Join(perrs...); perr != nil {
+			respondUnpersisted(w, r, "fileblock.add", fmt.Sprintf("%d extension(s)", added), "file block extension(s)", perr)
+			return
 		}
 		auditEvent(r, "fileblock.add", fmt.Sprintf("%d extension(s)", added), "")
 		saveConfigVersion(sessionAdmin(r), "fileblock.add")
@@ -646,8 +651,12 @@ func apiFileblock(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "missing ext param", http.StatusBadRequest)
 			return
 		}
-		fileBlocker.Remove(ext)
+		perr := fileBlocker.RemoveErr(ext)
 		logger.Printf("UI: file block extension removed %q", sanitizeLog(ext))
+		if perr != nil {
+			respondUnpersisted(w, r, "fileblock.remove", ext, "file block extension removal", perr)
+			return
+		}
 		auditEvent(r, "fileblock.remove", ext, "")
 		saveConfigVersion(sessionAdmin(r), "fileblock.remove")
 		w.WriteHeader(http.StatusNoContent)
