@@ -309,6 +309,23 @@ for example, `policy_loaded` is **informational** in `/ready`
   verdict at `warn` while present, which is until that restart, even if
   every save since startup succeeded: it describes the configuration this
   process started with.
+* **Configuration durability on `/healthz` and `GET /api/cluster/ha`.** For
+  a load balancer or fleet monitor that does not read diagnostics, both
+  carry the two facts the rows above rest on. `config_stores_durable`
+  (boolean, present once the store files are registered at startup) says
+  whether a configuration commit made now would be recorded durable: false
+  for as long as `config_store_durability` lists a file or an admin settings
+  save is outstanding. `config_restart_trust` (`verified`, `unverified` or
+  `no_record`, Control Plane only) is the verdict of the
+  `config_restart_trust` row. `/healthz` is unauthenticated, so it carries
+  these states only; the viewer-gated `GET /api/cluster/ha` adds
+  `config_restart_trust_reason` and `config_restart_durable_through` (the
+  last version the startup record shows as durable). Neither field changes
+  the HTTP status or `status`: a node whose configuration is not durable
+  keeps serving and stays in the load balancer. Alert on
+  `config_stores_durable: false` lasting more than a few seconds, or on
+  `config_restart_trust: unverified`, and read the diagnostics rows for the
+  files and the remedy.
 
 ---
 

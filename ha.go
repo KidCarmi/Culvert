@@ -2114,6 +2114,7 @@ func apiHealthz(w http.ResponseWriter, r *http.Request) {
 		resp := map[string]any{"status": "ok", "role": "standalone", "leader": true, "write_authority": true, "version": version}
 		addLifecycleHealth(resp)
 		addRequestLogHealth(resp)
+		addConfigDurabilityHealth(resp)
 		jsonOK(w, resp)
 		return
 	}
@@ -2132,6 +2133,7 @@ func apiHealthz(w http.ResponseWriter, r *http.Request) {
 		addLeaseHealth(resp, globalHA)
 		addLifecycleHealth(resp)
 		addRequestLogHealth(resp)
+		addConfigDurabilityHealth(resp)
 		jsonOK(w, resp)
 		return
 	}
@@ -2145,6 +2147,7 @@ func apiHealthz(w http.ResponseWriter, r *http.Request) {
 	addLeaseHealth(standbyResp, globalHA)
 	addLifecycleHealth(standbyResp)
 	addRequestLogHealth(standbyResp)
+	addConfigDurabilityHealth(standbyResp)
 	resp, _ := json.Marshal(standbyResp)
 	_, _ = w.Write(resp)
 }
@@ -2170,6 +2173,7 @@ func apiClusterHA(w http.ResponseWriter, r *http.Request) {
 		// config — read-once, restart-scoped — so the panel shows STATUS).
 		addLeaseHealth(resp, globalHA)
 		addAuthorityStatus(resp)
+		addConfigDurabilityStatus(resp)
 		// M5: recent role-transition history (promotions + self-fences), newest
 		// first. Raw facts for the HA panel; empty when nothing has transitioned.
 		resp["failover_events"] = globalHAFailoverRing.Load().list()

@@ -175,6 +175,27 @@ components:
             Build-time release identity (linker-injected `main.version`, e.g.
             `v1.0.203`; `dev` for local/untagged builds). Signed release binaries
             self-report their exact tag here so runtime identity is verifiable.
+        config_stores_durable:
+          type: boolean
+          description: |
+            Whether a configuration commit made now would be recorded durable:
+            every tracked configuration store file holds what this node enforces,
+            and no admin settings save is outstanding. False after a failed store
+            save, after a rollback (until the next admin settings save), or while
+            a store file that could not be loaded at startup has not been saved.
+            The diagnostics row config_store_durability names the files. Present
+            once the store files are registered at startup. Never changes the
+            HTTP status or `status`.
+        config_restart_trust:
+          type: string
+          enum: [verified, unverified, no_record]
+          description: |
+            Control Plane only. The verdict on the commit record this process
+            started with: whether the last configuration committed before the
+            restart was durable. The reason is on the viewer-gated
+            GET /api/cluster/ha and the config_restart_trust diagnostics row,
+            not here. Absent when no Control Plane was activated in this
+            process. Never changes the HTTP status or `status`.
 
     # ── Setup ───────────────────────────────────────────────────────────────────
     SetupStatus:
@@ -1222,6 +1243,10 @@ components:
         promise_refused: { type: string, description: 'Standby only. Why this standby last refused its revalidating leader a promise (lease mode, promoted, term mismatch, cap reached, write failed).' }
         leadership_held: { type: boolean, description: 'Whether this node holds HA leadership for leadership-dependent operations.' }
         publish_authorized: { type: boolean, description: 'Whether this node may distribute configuration and accept changes to it. False for a node that holds the leader role without the fencing lease (publish_hold_reason says so).' }
+        config_stores_durable: { type: boolean, description: 'Whether a configuration commit made now would be recorded durable (see HealthStatus.config_stores_durable). The diagnostics row config_store_durability names the files that are not.' }
+        config_restart_trust: { type: string, enum: [verified, unverified, no_record], description: 'Control Plane only. The verdict on the commit record this process started with (see HealthStatus.config_restart_trust).' }
+        config_restart_trust_reason: { type: string, description: 'Present when config_restart_trust is unverified: why the record does not show the last committed configuration as durable.' }
+        config_restart_durable_through: { type: integer, format: int64, description: 'Present when config_restart_trust is verified or unverified: the last configuration version the startup record shows as durable (0 when none).' }
         sync_refused: { type: integer, description: 'Standby only, legacy mode (always 0 with a fencing lease). Sync rounds since the last successful sync, or since the node entered standby, in which the leader answered but this standby did not apply its state bundle. Replication is stalled while it is non-zero.' }
     SupportStatus:
       type: object

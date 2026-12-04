@@ -83,7 +83,7 @@ func restartTrustFromRecord(st cpConfigVersionState) configRestartTrust {
 // learns its outcome only then (admin_settings_save_ticket.go). The ticket
 // registry lock is a leaf too.
 func (s *ConfigStore) noteCommitDurabilityLocked() {
-	s.commitDurable = storageLedgerClean() && !adminSettingsSavesInFlight()
+	s.commitDurable = configStoresDurableNow()
 	if s.commitDurable {
 		s.durableThrough = s.version
 	}
