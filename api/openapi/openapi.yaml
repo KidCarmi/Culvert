@@ -4182,6 +4182,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as blocklist.mode.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/ssl-bypass:
     get:
@@ -5301,6 +5305,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as blocklist.exception.add.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
     delete:
       operationId: deleteBlocklistException
       tags: [policy]
@@ -5330,6 +5338,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as blocklist.exception.remove.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/blocklist/feed:
     get:
@@ -5411,6 +5423,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as blocklist.feed.delete.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/urlcat:
     get:
@@ -11755,6 +11771,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as blocklist.add.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
     delete:
       operationId: deleteBlocklistEntry
       tags: [policy]
@@ -11792,6 +11812,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as blocklist.remove.unpersisted, blocklist.bulk_remove.unpersisted or blocklist.cleanup.unattributed.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
   /api/auth/lockouts:
     get:
       operationId: getLockouts

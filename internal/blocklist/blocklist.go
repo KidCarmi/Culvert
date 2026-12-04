@@ -17,6 +17,7 @@ package blocklist
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -89,15 +90,20 @@ func (b *Store) Mode() string {
 }
 
 // SetMode sets the list mode ("allow"; anything else means "block") and
-// persists it to the .mode sidecar.
-func (b *Store) SetMode(mode string) {
+// persists it to the .mode sidecar. Best-effort wrapper over SetModeErr.
+func (b *Store) SetMode(mode string) { _ = b.SetModeErr(mode) }
+
+// SetModeErr is SetMode reporting whether the .mode sidecar write landed.
+// The mode is applied in memory either way: callers that must not claim a
+// durable change (the operator door) report the error.
+func (b *Store) SetModeErr(mode string) error {
 	if mode != "allow" {
 		mode = "block"
 	}
 	b.mu.Lock()
 	b.mode = mode
 	b.mu.Unlock()
-	b.saveMode()
+	return b.saveModeErr()
 }
 
 // Path returns the persistence path set by Load ("" when the store does not
@@ -109,12 +115,15 @@ func (b *Store) Path() string {
 	return b.path
 }
 
-// saveMode persists the mode to a sidecar file (<blocklist>.mode).
-func (b *Store) saveMode() {
+// saveModeErr persists the mode to a sidecar file (<blocklist>.mode).
+func (b *Store) saveModeErr() error {
 	if b.path == "" {
-		return
+		return nil
 	}
-	_ = fileutil.AtomicWrite(b.path+".mode", []byte(b.mode), 0o600)
+	if err := fileutil.AtomicWrite(b.path+".mode", []byte(b.mode), 0o600); err != nil {
+		return fmt.Errorf("blocklist mode sidecar: %w", err)
+	}
+	return nil
 }
 
 // loadHostSidecar reads a one-host-per-line sidecar (".manual" /
@@ -230,10 +239,17 @@ func (b *Store) Load(path string) error {
 }
 
 // Save persists the main blocklist file and the pruned .sources attribution
-// sidecar (fsynced atomic writes). No-op when no path is set.
-func (b *Store) Save() {
+// sidecar (fsynced atomic writes). No-op when no path is set. Best-effort
+// wrapper over SaveErr for the apply paths, which report durability through
+// the storage observer instead.
+func (b *Store) Save() { _ = b.SaveErr() }
+
+// SaveErr is Save reporting whether both writes landed. A lost .sources
+// sidecar is a failure too: without it a restart strands feed entries as
+// unattributed, which the unattributed-cleanup door would then purge.
+func (b *Store) SaveErr() error {
 	if b.path == "" {
-		return
+		return nil
 	}
 	b.mu.RLock()
 	var buf strings.Builder
@@ -269,10 +285,16 @@ func (b *Store) Save() {
 	// unique tmp + chmod + fsync(file) + rename + best-effort
 	// fsync(parent dir) — replaces the previous os.OpenFile+os.Rename
 	// path which was atomic-via-rename but NOT fsynced.
-	_ = fileutil.AtomicWrite(path, []byte(buf.String()), 0o600)
-	if data, err := json.Marshal(sources); err == nil {
-		_ = fileutil.AtomicWrite(path+".sources", data, 0o600)
+	var errs []error
+	if err := fileutil.AtomicWrite(path, []byte(buf.String()), 0o600); err != nil {
+		errs = append(errs, fmt.Errorf("blocklist file: %w", err))
 	}
+	if data, err := json.Marshal(sources); err == nil {
+		if err := fileutil.AtomicWrite(path+".sources", data, 0o600); err != nil {
+			errs = append(errs, fmt.Errorf("blocklist sources sidecar: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // hostKeyProbeMax bounds the stack scratch buffer probePrefixed uses to build
@@ -383,11 +405,15 @@ func (b *Store) isExcepted(host string) bool {
 
 // AddException marks host as permanently exempt from blocking.
 // Feed syncs will still add the host to the blocklist, but IsBlocked will
-// always return false for it.
-func (b *Store) AddException(host string) {
+// always return false for it. Best-effort wrapper over AddExceptionErr.
+func (b *Store) AddException(host string) { _ = b.AddExceptionErr(host) }
+
+// AddExceptionErr is AddException reporting whether the .exceptions sidecar
+// write landed; the exception is applied in memory either way.
+func (b *Store) AddExceptionErr(host string) error {
 	host = hostutil.NormalizeHost(strings.TrimSpace(host))
 	if host == "" {
-		return
+		return nil
 	}
 	// Warn on overly broad exceptions that may exempt many domains.
 	bare := strings.TrimPrefix(host, "*.")
@@ -398,16 +424,21 @@ func (b *Store) AddException(host string) {
 	b.mu.Lock()
 	b.exceptions[host] = true
 	b.mu.Unlock()
-	b.saveExceptions()
+	return b.saveExceptionsErr()
 }
 
 // RemoveException removes an exception, allowing the host to be blocked again.
-func (b *Store) RemoveException(host string) {
+// Best-effort wrapper over RemoveExceptionErr.
+func (b *Store) RemoveException(host string) { _ = b.RemoveExceptionErr(host) }
+
+// RemoveExceptionErr is RemoveException reporting whether the .exceptions
+// sidecar write landed; the removal is applied in memory either way.
+func (b *Store) RemoveExceptionErr(host string) error {
 	host = strings.ToLower(strings.TrimSpace(host))
 	b.mu.Lock()
 	delete(b.exceptions, host)
 	b.mu.Unlock()
-	b.saveExceptions()
+	return b.saveExceptionsErr()
 }
 
 // ListExceptions returns a sorted list of all exception hosts.
@@ -422,10 +453,10 @@ func (b *Store) ListExceptions() []string {
 	return out
 }
 
-// saveExceptions persists the exceptions set to a sidecar file.
-func (b *Store) saveExceptions() {
+// saveExceptionsErr persists the exceptions set to a sidecar file.
+func (b *Store) saveExceptionsErr() error {
 	if b.path == "" {
-		return
+		return nil
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -433,7 +464,10 @@ func (b *Store) saveExceptions() {
 	for h := range b.exceptions {
 		fmt.Fprintln(&sb, h)
 	}
-	_ = fileutil.AtomicWrite(b.path+".exceptions", []byte(sb.String()), 0o600)
+	if err := fileutil.AtomicWrite(b.path+".exceptions", []byte(sb.String()), 0o600); err != nil {
+		return fmt.Errorf("blocklist exceptions sidecar: %w", err)
+	}
+	return nil
 }
 
 // looksLikeHostname returns true if s plausibly resembles a hostname.
@@ -602,8 +636,15 @@ func (b *Store) AddManual(host string) {
 // This save-once path preserves the durability guarantee while keeping
 // bulk cost O(blocklist-size).
 func (b *Store) AddManualBulk(hosts []string) int {
+	added, _ := b.AddManualBulkErr(hosts)
+	return added
+}
+
+// AddManualBulkErr is AddManualBulk reporting whether the .manual sidecar and
+// main-file writes landed. The hosts are enforced in memory either way.
+func (b *Store) AddManualBulkErr(hosts []string) (int, error) {
 	if len(hosts) == 0 {
-		return 0
+		return 0, nil
 	}
 	added := 0
 	// dirty tracks whether ANY map (b.exact, b.wildcards, b.manual)
@@ -640,17 +681,18 @@ func (b *Store) AddManualBulk(hosts []string) int {
 		}
 	}
 	b.mu.Unlock()
-	if dirty {
-		b.saveManual()
-		b.Save()
+	if !dirty {
+		return added, nil
 	}
-	return added
+	return added, errors.Join(b.saveManualErr(), b.SaveErr())
 }
 
 // saveManual persists the set of manually-added hosts to a sidecar file.
-func (b *Store) saveManual() {
+func (b *Store) saveManual() { _ = b.saveManualErr() }
+
+func (b *Store) saveManualErr() error {
 	if b.path == "" {
-		return
+		return nil
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -658,12 +700,20 @@ func (b *Store) saveManual() {
 	for h := range b.manual {
 		fmt.Fprintln(&sb, h)
 	}
-	_ = fileutil.AtomicWrite(b.path+".manual", []byte(sb.String()), 0o600)
+	if err := fileutil.AtomicWrite(b.path+".manual", []byte(sb.String()), 0o600); err != nil {
+		return fmt.Errorf("blocklist manual sidecar: %w", err)
+	}
+	return nil
 }
 
 // Remove deletes host from the enforcement maps, the manual set, and the
-// feed attribution, persisting the .manual sidecar.
-func (b *Store) Remove(host string) {
+// feed attribution, persisting the .manual sidecar. Best-effort wrapper over
+// RemoveErr.
+func (b *Store) Remove(host string) { _ = b.RemoveErr(host) }
+
+// RemoveErr is Remove reporting whether the .manual sidecar write landed. It
+// does not rewrite the main file: callers follow it with SaveErr.
+func (b *Store) RemoveErr(host string) error {
 	host = strings.ToLower(strings.TrimSpace(host))
 	b.mu.Lock()
 	if strings.HasPrefix(host, "*.") {
@@ -674,7 +724,7 @@ func (b *Store) Remove(host string) {
 	delete(b.manual, host)
 	delete(b.feedSrc, host)
 	b.mu.Unlock()
-	b.saveManual()
+	return b.saveManualErr()
 }
 
 // List returns all entries; wildcards are rendered as "*.example.com".
@@ -761,6 +811,13 @@ func (b *Store) ClearAll() {
 // delete when the admin removes a feed AND opts to purge its imports).
 // Admin-added (manual) entries always survive. Returns the removed count.
 func (b *Store) RemoveByFeedSource(feedURL string) int {
+	removed, _ := b.RemoveByFeedSourceErr(feedURL)
+	return removed
+}
+
+// RemoveByFeedSourceErr is RemoveByFeedSource reporting whether the save of a
+// non-empty removal landed; the removal is applied in memory either way.
+func (b *Store) RemoveByFeedSourceErr(feedURL string) (int, error) {
 	b.mu.Lock()
 	removed := 0
 	for h, src := range b.feedSrc {
@@ -779,10 +836,10 @@ func (b *Store) RemoveByFeedSource(feedURL string) int {
 		delete(b.feedSrc, h)
 	}
 	b.mu.Unlock()
-	if removed > 0 {
-		b.Save()
+	if removed == 0 {
+		return 0, nil
 	}
-	return removed
+	return removed, b.SaveErr()
 }
 
 // CountByFeedSource reports how many currently-listed, non-manual entries
@@ -855,6 +912,14 @@ func (b *Store) RestoreFeedSources(snap map[string]string) {
 // unattributed for long). Admin-added entries always survive. Returns the
 // removed count.
 func (b *Store) RemoveUnattributedFeedEntries() int {
+	removed, _ := b.RemoveUnattributedFeedEntriesErr()
+	return removed
+}
+
+// RemoveUnattributedFeedEntriesErr is RemoveUnattributedFeedEntries reporting
+// whether the save of a non-empty removal landed; the removal is applied in
+// memory either way.
+func (b *Store) RemoveUnattributedFeedEntriesErr() (int, error) {
 	b.mu.Lock()
 	removed := 0
 	for h := range b.exact {
@@ -873,10 +938,10 @@ func (b *Store) RemoveUnattributedFeedEntries() int {
 		removed++
 	}
 	b.mu.Unlock()
-	if removed > 0 {
-		b.Save()
+	if removed == 0 {
+		return 0, nil
 	}
-	return removed
+	return removed, b.SaveErr()
 }
 
 // hostsFileBoilerplate lists names that appear in the standard header of

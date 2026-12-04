@@ -63,6 +63,26 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Blocklist changes whose save fails no longer report success (durability
+  workstream PR3a).** Eight blocklist doors used to return 200/204 even when
+  the save failed: add, remove, bulk remove, mode, the unattributed cleanup,
+  exception add and remove, and feed delete with `purge=entries`. Most also
+  recorded a config version over a file that never landed, so a restart
+  silently reverted the change.
+  - On a failed write they now answer the same way the DPI and
+    threat-allowlist doors already do:
+    - The change stays applied in memory, so enforcement is unchanged.
+    - The response is a 500 "… applied in memory but failed to persist".
+    - The audit action is `<action>.unpersisted`.
+    - No config version is recorded.
+  - A lost `.sources` attribution sidecar counts as a failure. Without it, a
+    restart turns feed entries into unattributed ones, which the cleanup door
+    would then purge.
+  - A healthy save responds exactly as before.
+  - The legacy admin panel already shows a failed response's message, so it
+    needs no change. The OpenAPI spec documents the new 500 on each affected
+    operation.
+
 - **A resumed health check or startup reconcile that passed with a failing
   degraded readiness row no longer drops the warning (contract `UPG-901`).**
   The upgrade, rollback and restore gates already reported `WARNING degraded:
