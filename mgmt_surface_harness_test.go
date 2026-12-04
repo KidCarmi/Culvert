@@ -4,8 +4,9 @@ package main
 // Management Surface Contract (ADR-0066 PR-3, product contract MGT-001).
 //
 // For each row of mgmtBindings() it drives the REAL admin stack — an
-// httptest.Server over uiIPGuardMiddleware → securityMiddleware →
-// uiAuthMiddleware → uiMetadataEnforcement → the wired mux (newE2EFixture),
+// httptest.Server over uiMiddlewareChain (the production chain: panic
+// recovery → uiIPGuardMiddleware → securityMiddleware → uiAuthMiddleware →
+// uiMetadataEnforcement) around the wired mux (newE2EFixture),
 // with real logins for every role — and proves, counting every executed
 // assertion per phase:
 //
@@ -132,11 +133,10 @@ func newMgmtSession(t *testing.T) *mgmtSession {
 	withFreshAPILimiter(t)
 	fx := newE2EFixture(t)
 	s := &mgmtSession{fx: fx}
-	srv := httptest.NewServer(s.outerTap(
-		uiIPGuardMiddleware(
-			securityMiddleware(
-				uiAuthMiddleware(
-					uiMetadataEnforcement(s.innerTap(d0WireMux(t))))))))
+	// uiMiddlewareChain is the production chain itself, so the taps can never
+	// drift from what startUI runs: innerTap wraps the mux the chain is given
+	// (inside the C2 metadata gate), outerTap wraps the whole chain.
+	srv := httptest.NewServer(s.outerTap(uiMiddlewareChain(s.innerTap(d0WireMux(t)))))
 	t.Cleanup(srv.Close)
 	fx.srv = srv
 	_, cert := newSAMLTestKeyPair(t, mgmtDPNodeID)

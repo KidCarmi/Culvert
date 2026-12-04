@@ -132,9 +132,18 @@ func newAdminUIHandler() http.Handler { //nolint:funlen // route registration; e
 	ensureFrontendV2(os.Getenv(frontendV2EnvVar))
 	registerFrontendV2Routes(mux) // ui_frontend_v2.go — 3 routes (FE-1B, default-off)
 
-	// ADMIN-plane panic backstop (outermost). The admin chain never hijacks, so a
-	// clean 500 is valid when nothing was committed; trackedRW preserves
-	// ResponseController + SSE Flusher. Registers no route (C1/D0 unaffected).
+	return uiMiddlewareChain(mux)
+}
+
+// uiMiddlewareChain wraps the admin mux in the admin plane's middleware, in
+// order. It is the single definition of that chain: the end-to-end fixture and
+// the management-surface harness (MGT-001) wrap the wired mux with it, so a
+// test can never exercise a stack that production no longer runs.
+//
+// ADMIN-plane panic backstop (outermost). The admin chain never hijacks, so a
+// clean 500 is valid when nothing was committed; trackedRW preserves
+// ResponseController + SSE Flusher. Registers no route (C1/D0 unaffected).
+func uiMiddlewareChain(mux http.Handler) http.Handler {
 	return withAdminPanicRecovery(uiIPGuardMiddleware(securityMiddleware(uiAuthMiddleware(uiMetadataEnforcement(mux)))))
 }
 
