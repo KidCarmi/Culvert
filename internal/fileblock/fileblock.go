@@ -8,6 +8,7 @@ package fileblock
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime"
 	"os"
@@ -73,6 +74,10 @@ type FileBlocker struct {
 	mu         sync.RWMutex
 	extensions map[string]bool
 	path       string // persistence file (e.g. /data/fileblock.json); "" = no persistence
+	// loadErr is why an existing persistence file could not be read or parsed
+	// at SetPath (nil when it loaded or did not exist). The extensions in
+	// memory are then the seed, not the file's content (LoadErr).
+	loadErr error
 
 	// view is the immutable read side, rebuilt by publishLocked on every
 	// mutation. Nil until the first publish, which is indistinguishable from an
@@ -130,19 +135,38 @@ func (fb *FileBlocker) SetPath(p string) {
 	}
 	data, err := os.ReadFile(p) // #nosec G304 -- operator-configured persistence path
 	if err != nil {
-		return // file doesn't exist yet — keep current state
+		if !errors.Is(err, os.ErrNotExist) {
+			fb.setLoadErr(err)
+		}
+		return // missing or unreadable — keep current state
 	}
 	var exts []string
-	if json.Unmarshal(data, &exts) != nil {
+	if jerr := json.Unmarshal(data, &exts); jerr != nil {
+		fb.setLoadErr(fmt.Errorf("parse %s: %w", path.Base(p), jerr))
 		return
 	}
 	fb.mu.Lock()
+	fb.loadErr = nil
 	fb.extensions = map[string]bool{}
 	for _, ext := range exts {
 		fb.extensions[fb.norm(ext)] = true
 	}
 	fb.publishLocked()
 	fb.mu.Unlock()
+}
+
+func (fb *FileBlocker) setLoadErr(err error) {
+	fb.mu.Lock()
+	fb.loadErr = err
+	fb.mu.Unlock()
+}
+
+// LoadErr reports why the persistence file existed but could not be read or
+// parsed at the last SetPath, or nil when it loaded or did not exist.
+func (fb *FileBlocker) LoadErr() error {
+	fb.mu.RLock()
+	defer fb.mu.RUnlock()
+	return fb.loadErr
 }
 
 // save persists the current extension list to the configured file.
