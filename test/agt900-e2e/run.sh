@@ -305,8 +305,8 @@ PY
       sed -i 's/^\tif err := s\.transferProvenance(ctx, c); err != nil {$/\tif err := s.transferProvenance(ctx, c); false \&\& err != nil { \/\/ NEGATIVE CONTROL: retired without provenance/' "$f" ;;
     p3b_chain_unchecked) # revalidation ignores the resume chain
       f="$srv/reconcile_resume.go"
-      sed -i 's/^\tif in\.Chain < in\.Seen || in\.UpEvidence != upEvidenceAbsent {$/\tif in.UpEvidence != upEvidenceAbsent { \/\/ NEGATIVE CONTROL: chain unchecked/' "$f"
-      sed -i 's/in\.RollbackArmed || in\.Chain < in\.Seen ||$/in.RollbackArmed || \/\/ NEGATIVE CONTROL: chain unchecked/' "$f" ;;
+      sed -i 's/^\tif in\.Chain != in\.Seen || in\.UpEvidence != upEvidenceAbsent {$/\tif in.UpEvidence != upEvidenceAbsent { \/\/ NEGATIVE CONTROL: chain unchecked/' "$f"
+      sed -i 's/in\.RollbackArmed || in\.Chain != in\.Seen ||$/in.RollbackArmed || \/\/ NEGATIVE CONTROL: chain unchecked/' "$f" ;;
     p3b_failure_rolls_back) # a failed revalidated gate arms and rolls back on the stale authority
       f="$srv/reconcile_resume.go"
       sed -i 's/^\t\treturn s\.revalidateFailed(c, detail)$/\t\treturn s.resumeFailed(ctx, c, detail) \/\/ NEGATIVE CONTROL: stale authority reused/' "$f" ;;
