@@ -37,20 +37,45 @@ whose open arm is a *state machine step*. `Proxy.eligible` called it, and
 and the two read-only status surfaces (`Pool.List`, `Pool.Effective`).
 
 **CHAOS-133a (MED) — the status read performed the recovery transition.**
-Six production readers are built on `List()`/`Effective()`, and three of them
-state in their own comments that they are side-effect free:
-`diagnoseUpstream` ("redacted, in-memory snapshot; no outbound I/O"), the
-support bundle's posture collector ("redacted (host:port only), in-memory, no
-dial") and the egress diagnostics row ("Report-only"). The other three are the
-operator-contract row and the admin Upstream panel, which **polls**
-`/api/upstream` while a manual probe run is in flight. Each of them, one reset
-timeout after a trip, flipped **every** tripped breaker in the pool from open
-to half-open with no request behind it.
+Six production readers are built on `List()`/`Effective()`:
+
+| Reader | What it is | Purity it claims | Reads `Circuit`? |
+|---|---|---|---|
+| `diagnoseUpstream` (`diagnose.go:217`) | `/api/diagnose`'s upstream section | "redacted, in-memory snapshot; no outbound I/O" | yes |
+| `upstreamCollector.Collect` (`support_collectors_posture_b.go:50`) | the support bundle | "redacted (host:port only), in-memory, no dial" | yes |
+| the egress row (`diagnostics_upstream_egress.go:28`) | the direct-fallback contract row | "Report-only" | no |
+| `checkUpstreamCredentials` (`diagnostics.go:1873`) | the credentials contract row | — | **no** |
+| `upstreamView` (`ui_upstream.go:98`+`:99`) | "the read model shared by every upstream GET/POST answer" — the admin panel, which **polls** while a manual probe run is in flight | — | yes |
+| `upstreamEntryDTO` (`ui_upstream.go:516`) | the DTO returned when an entry is **created or edited** | — | **no** |
+| `upstreamExportNow` (`upstream_portability.go:76`) | configuration export | — | **no** |
+
+Each of them, one reset timeout after a trip, flipped **every** tripped
+breaker in the pool from open to half-open with no request behind it.
 
 Measured on the production path: a parent tripped open, one reset timeout
 later, a single `List()` call returned
 `circuit="half-open" eligible=true retry_after_ms=0` and left
 `cb.State()` at `half-open`.
+
+**Three of those seven call sites never look at the breaker at all**, and
+spent its retry window anyway, because `List()` computes `Eligible` eagerly
+for every caller:
+
+- `checkUpstreamCredentials` is the operator-contract row about
+  **credentials**: it reads `list[i].CredentialState` and nothing else.
+  Rendering a row that counts credentials needing replacement moved every
+  tripped parent's circuit.
+- `upstreamEntryDTO` builds the entry object returned when an admin
+  **creates or edits** an upstream entry, and reads `CredentialState` by id.
+  Saving a new parent moved every tripped parent's circuit.
+- `upstreamExportNow` renders the managed document for **configuration
+  export**, also by `CredentialState`. Exporting the configuration moved every
+  tripped parent's circuit.
+
+That is the shape in its clearest form: the side effect was not even on the
+path of a caller that wanted the answer. It rode along with a struct field,
+which is why seven call sites inherited it without one of them being written
+carelessly — and why the fix belongs in the predicate, not in the callers.
 
 **CHAOS-133b (MED) — and the state it left behind had no exit, so the field
 converged.** Half-open is left only by a *charged request outcome*:
@@ -140,6 +165,7 @@ explains why it implements the first clause and refuses the rest.
 | 1 | Parent proxy down, breaker tripped, operator opens the Upstream panel one reset timeout later | `List()` CASes the breaker to half-open; panel reports `circuit: half-open` for a parent nothing retried | `Permits()` answers the same verdict with no write; panel reports `circuit: open` |
 | 2 | Monitoring scrapes `/api/diagnose` every 15 s during a parent outage with a 60 s reset timeout | after the first timeout the breaker is always half-open; `circuit` can never read `open` again | the breaker's state is whatever requests made it |
 | 3 | Support bundle collected during a parent outage | collecting evidence changes the state being evidenced | collection is inert |
+| 3b | Operator exports the upstream configuration, saves a new parent entry, or the credentials contract row renders | three readers that never look at the circuit field move it, because `List()` computes `Eligible` eagerly | all inert |
 | 4 | Multi-parent pool, one parent tripped and probe-unhealthy so no request is ever routed to it | a single poll parks its breaker at half-open forever; `circuit` says "retrying" while nothing retries | `circuit` says `open`; `eligible: false` names the probe gate as the reason |
 | 5 | Tripped parent, reset timeout elapses, a real request arrives | whichever of {a poll, a request} came first performed the transition | the request performs it, is counted and logged once per window |
 | 6 | Half-open breaker whose every request is abandoned by its client | admits everything indefinitely, uncounted, unnamed | unchanged by design; a flat `culvert_upstream_circuit_half_open_total` beside `circuit="half-open"` now distinguishes **parked** from **probing** |
@@ -173,9 +199,15 @@ state × probe status × breaker state.
   can produce the outcome the window exists to collect. Verified by a negative
   control: `Next()` still refuses inside the reset timeout, still selects the
   parent once it elapses, and a successful retry still closes the circuit.
-- **Manual recovery:** unchanged — an admin probe run (`POST
-  /api/upstream/health`) and an entry edit both re-derive the pool. Neither
-  touched the breaker before this round and neither does now.
+- **Manual recovery:** an admin probe run (`POST /api/upstream/health`) still
+  re-derives every probe state and still does not touch the breaker — that
+  asymmetry is §11's third carried-forward item, not something this round
+  changed. An entry **edit** is the one manual path that did change, and in
+  the direction of doing less: it returns `upstreamEntryDTO`, which read
+  `List()`, so saving a parent used to half-open every tripped breaker in the
+  pool as a side effect of rendering one entry's credential state. It no
+  longer does. The pool is still re-derived by the edit itself, exactly as
+  before.
 - **Deterministic?** Yes, and newly so: the state a reader sees is now a
   function of the requests that happened, not of who polled and when.
 

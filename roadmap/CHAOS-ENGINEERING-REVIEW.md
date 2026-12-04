@@ -66,7 +66,18 @@ dial") and the egress diagnostics row ("Report-only"); the other three are the
 operator-contract row and the admin Upstream panel, which POLLS while a manual
 probe run is in flight. **Measured: a tripped parent, one reset timeout later,
 ONE `List()` call → `circuit="half-open" eligible=true retry_after_ms=0`, the
-breaker left at half-open, and no request made.** And the state it left had no
+breaker left at half-open, and no request made.** THREE of the seven call sites never
+look at the breaker AT ALL and spent its retry window anyway, because `List()`
+computes `Eligible` eagerly for every caller: `checkUpstreamCredentials`
+(`diagnostics.go:1873`), the operator-contract row about CREDENTIALS, which
+reads `CredentialState` and nothing else; `upstreamEntryDTO`
+(`ui_upstream.go:516`), the object returned when an admin CREATES OR EDITS an
+entry; and `upstreamExportNow` (`upstream_portability.go:76`), which renders
+the managed document for CONFIGURATION EXPORT. Saving a new parent, or
+exporting the configuration, moved every tripped parent's circuit. That is the shape in its clearest form — the side effect was
+not on the path of any caller that wanted the answer, it rode along with a
+struct field, which is why six readers inherited it without one of them being
+written carelessly. And the state it left had no
 exit: `Pool.HealthCheck` never touches the breaker and `Attribution.Record`
 deliberately charges nothing for `context.Canceled` — which is what a stalled
 request becomes when its client gives up — so a half-open breaker survived an
