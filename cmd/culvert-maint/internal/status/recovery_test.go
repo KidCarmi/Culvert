@@ -52,7 +52,7 @@ func seedInterrupted(t *testing.T, jnl *journal.Journal) {
 
 func newTestPublisher(p *Provider, dir string, sink *logSink) *RecoveryPublisher {
 	pub := NewRecoveryPublisher(p, dir)
-	pub.logf = sink.logf
+	pub.logf, pub.warnf = sink.logf, sink.logf
 	pub.now = func() time.Time { return time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC) }
 	return pub
 }
@@ -317,4 +317,26 @@ func failingBin(t *testing.T) string {
 		}
 	})
 	return bin
+}
+
+// Codex review of #2186: under systemd the warnings reach the journal at
+// warning priority (the "<4>" prefix journald parses), one line each.
+func TestWriteWarn_JournalPriority(t *testing.T) {
+	var b strings.Builder
+	called := false
+	fallback := func(string, ...interface{}) { called = true }
+	writeWarn(&b, true, fallback, "culvert-maint: WARNING op=%q", "a\nb")
+	if got := b.String(); got != "<4>culvert-maint: WARNING op=\"a\\nb\"\n" || called {
+		t.Errorf("journal line = %q (fallback %v), want one <4>-prefixed line", got, called)
+	}
+	b.Reset()
+	writeWarn(&b, true, fallback, "x %s", "line1\nline2")
+	if got := b.String(); got != "<4>x line1 line2\n" {
+		t.Errorf("multi-line value = %q, want one line", got)
+	}
+	b.Reset()
+	writeWarn(&b, false, fallback, "plain")
+	if b.Len() != 0 || !called {
+		t.Errorf("outside the journal: wrote %q, fallback %v; want the ordinary logger", b.String(), called)
+	}
 }
