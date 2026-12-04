@@ -317,6 +317,21 @@ func (s *socks5Supervisor) release(srv *socks5Server) {
 // objection to recovering at the top of a worker goroutine. Reporting the
 // listener DOWN — fail row, alert, gauge at zero — is the loudest state this
 // subsystem can produce, so recovering is safe in the direction that matters.
+// announceBound logs that the listener is bound and accepting: the recovery line
+// after bind failures, or the startup line naming where it listens. Split from
+// run (funlen) without changing a byte of either line.
+func (s *socks5Supervisor) announceBound(recovered bool, suppressed int64, addr string) {
+	switch {
+	case recovered:
+		logger.Printf("SOCKS5: listener on port %d bound and accepting again (%d suppressed bind-failure log line(s))",
+			s.port, suppressed)
+	case s.bindHost == "":
+		logger.Printf("SOCKS5: socks5://localhost:%d", s.port)
+	default:
+		logger.Printf("SOCKS5: socks5://%s (bound to this address only)", addr)
+	}
+}
+
 func (s *socks5Supervisor) run() {
 	defer close(s.done)
 	// Runs AFTER the recover below (defers are LIFO), so startSOCKS5 is
@@ -415,15 +430,7 @@ func (s *socks5Supervisor) run() {
 		// UI's equivalent announced a listener that did not exist yet (§33);
 		// keeping the announcement strictly downstream of the evidence is the
 		// rule, not the accident of where it happened to sit.
-		switch {
-		case recovered:
-			logger.Printf("SOCKS5: listener on port %d bound and accepting again (%d suppressed bind-failure log line(s))",
-				s.port, suppressed)
-		case s.bindHost == "":
-			logger.Printf("SOCKS5: socks5://localhost:%d", s.port)
-		default:
-			logger.Printf("SOCKS5: socks5://%s (bound to this address only)", addr)
-		}
+		s.announceBound(recovered, suppressed, addr)
 		<-srv.done
 		s.release(srv)
 
