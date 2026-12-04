@@ -29,15 +29,17 @@ No new dependency. The checker uses the YAML library already in `go.mod`.
 
 ### Management Surface Contract (ADR-0066)
 
-A second, **report-only** check lives beside the registry:
+A second check lives beside the registry:
 `internal/contracts/surface`, run as `contractcheck surface -base <rev>` and as
-the report-only steps of the same workflow. It discovers every management
+the Management Surface Contract steps of the same workflow. It discovers every management
 declaration point of the product binaries (env vars, flags, config-file keys,
 routes, binaries, external modules, GUI bindings) with `go/packages` and the
 TypeScript compiler, and checks that each is classified in
 `contracts/management-surface.yaml` with its class's surfaces, tests and signed
-approvals. Its result is written to the job summary and fails nothing until the
-owner activates it. It adds one dependency, `golang.org/x/tools` (for
+approvals. The workflow always runs it with `-enforce` and writes the verdict
+to the job summary; the verdict fails the job only once the owner sets the
+workflow's base-branch activation guard `MSC_ENFORCE` to `"true"` (design
+§16.3, "Activation (W-PR2)"). It adds one dependency, `golang.org/x/tools` (for
 `go/packages`), at the version the module graph already selected. Design, classes
 and limits: [MANAGEMENT-SURFACE-CONTRACT.md](MANAGEMENT-SURFACE-CONTRACT.md).
 Unlike this registry, *loosening* that contract needs an owner signature (§5.4

@@ -5,9 +5,10 @@
 # requirements are code (internal/contracts/surface/classes.go), never this file.
 # Owners, products and tools are read from the BASE revision of this file.
 #
-# Status: REPORT-ONLY (PR-1). The product-contracts workflow evaluates it and
-# writes the result to the job summary; nothing blocks until the owner activates
-# the gate after real-product behavioural verification (design §12, PR-2).
+# Status: ENFORCING behind an activation guard (W-PR2). The product-contracts
+# workflow evaluates it with `contractcheck surface -enforce` and writes the
+# verdict to the job summary; the verdict fails the job once the owner sets the
+# workflow's MSC_ENFORCE to "true" (design §16.3).
 #
 # The hand-classified capabilities are the reference classifications reviewed
 # with the design (docs/engineering/management-surface/prototype/gen/
