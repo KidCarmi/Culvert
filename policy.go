@@ -444,6 +444,50 @@ func warnInertSourceIP(r *PolicyRule) {
 	}
 }
 
+// adoptMissingPath is Load's branch for a configured path with no file yet:
+// a fresh install, or a hot
+// reload (applyHotReload) that just turned persistence on for a
+// store that may already hold in-memory-only rules from before
+// the switch. Persisted() reports durability from ps.path alone,
+// so without this write it would start claiming true the instant
+// the path is set, even though the current rules exist nowhere
+// on disk — silencing the GUI warning while a crash before the
+// next mutation would still discard them. Best-effort and never
+// fatal: SaveErr's own atomic-write failure (e.g. the parent
+// directory doesn't exist) must not turn a graceful load into a
+// boot failure at initPolicy — that failure surfaces the normal
+// way, on the next rule mutation's own persist attempt.
+// adoptUnsaved is set BEFORE the path is exposed, and only
+// SaveErr's own successful write (via saveTo) clears it — never
+// here. Clearing it here first and only re-setting it on a
+// failed save left a window, between the unlock below and
+// SaveErr returning, where a concurrent GET /api/policy read
+// path != "" && !adoptUnsaved and reported persisted:true for
+// rules that had not yet reached disk (Codex review, PR #1445).
+//
+// A store holding ZERO rules is adopted without a write (CLU-010).
+// Writing it would create a parsed zero-rule file, so the NEXT
+// restart would load that file as an authoritative empty rulebase
+// and publish it to every data plane as a clear: the wipe the
+// missing file was kept from causing on this boot. Without the
+// write every restart sees the same unrestored (missing) store
+// and data planes keep their rules. adoptUnsaved stays true, so
+// Persisted() reports false until the first mutation's own save
+// creates the file.
+func (ps *PolicyStore) adoptMissingPath(path string) {
+	ps.mu.Lock()
+	ps.path = path
+	ps.adoptUnsaved.Store(true)
+	empty := len(ps.rules) == 0
+	ps.mu.Unlock()
+	if empty {
+		return
+	}
+	if saveErr := ps.SaveErr(); saveErr != nil {
+		logWarnf("Policy: adopted %s but could not persist current rules yet: %v", sanitizeLog(path), saveErr)
+	}
+}
+
 // Load reads rules from a JSON file. Missing file is treated as empty ruleset.
 //
 // ps.path is adopted ONLY on a definite outcome — a successful adopt-write
@@ -460,46 +504,7 @@ func (ps *PolicyStore) Load(path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			// Adopting a path with no file yet — a fresh install, or a hot
-			// reload (applyHotReload) that just turned persistence on for a
-			// store that may already hold in-memory-only rules from before
-			// the switch. Persisted() reports durability from ps.path alone,
-			// so without this write it would start claiming true the instant
-			// the path is set, even though the current rules exist nowhere
-			// on disk — silencing the GUI warning while a crash before the
-			// next mutation would still discard them. Best-effort and never
-			// fatal: SaveErr's own atomic-write failure (e.g. the parent
-			// directory doesn't exist) must not turn a graceful load into a
-			// boot failure at initPolicy — that failure surfaces the normal
-			// way, on the next rule mutation's own persist attempt.
-			// adoptUnsaved is set BEFORE the path is exposed, and only
-			// SaveErr's own successful write (via saveTo) clears it — never
-			// here. Clearing it here first and only re-setting it on a
-			// failed save left a window, between the unlock below and
-			// SaveErr returning, where a concurrent GET /api/policy read
-			// path != "" && !adoptUnsaved and reported persisted:true for
-			// rules that had not yet reached disk (Codex review, PR #1445).
-			//
-			// A store holding ZERO rules is adopted without a write (CLU-010).
-			// Writing it would create a parsed zero-rule file, so the NEXT
-			// restart would load that file as an authoritative empty rulebase
-			// and publish it to every data plane as a clear: the wipe the
-			// missing file was kept from causing on this boot. Without the
-			// write every restart sees the same unrestored (missing) store
-			// and data planes keep their rules. adoptUnsaved stays true, so
-			// Persisted() reports false until the first mutation's own save
-			// creates the file.
-			ps.mu.Lock()
-			ps.path = path
-			ps.adoptUnsaved.Store(true)
-			empty := len(ps.rules) == 0
-			ps.mu.Unlock()
-			if empty {
-				return nil
-			}
-			if saveErr := ps.SaveErr(); saveErr != nil {
-				logWarnf("Policy: adopted %s but could not persist current rules yet: %v", sanitizeLog(path), saveErr)
-			}
+			ps.adoptMissingPath(path)
 			return nil
 		}
 		// A real read failure (permissions, I/O error): the OLD path/rules
