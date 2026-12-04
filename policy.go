@@ -304,10 +304,12 @@ type PolicyStore struct {
 	version   int64  // incremented on every mutation
 	updatedAt string // RFC3339 timestamp of last mutation
 	// adoptUnsaved is set when Load adopted a path whose file did not exist
-	// and the immediate write of the current in-memory rules FAILED: the path
-	// is configured but nothing is on disk, so Persisted() must keep reporting
-	// false (the GUI warning stays up) until a later write succeeds. Only a
-	// successful SaveErr, or a later Load, clears it.
+	// and nothing has been written there yet: the immediate write of the
+	// current in-memory rules failed, or the store held zero rules and Load
+	// deliberately wrote nothing (CLU-010). The path is configured but nothing
+	// is on disk, so Persisted() must keep reporting false (the GUI warning
+	// stays up) until a later write succeeds. Only a successful SaveErr, or a
+	// later Load, clears it.
 	adoptUnsaved atomic.Bool
 	// emptyAuth: the running rules, EMPTY included, came from a parsed policy
 	// file or a mutation in this process (bumpVersion). A missing file adopted
@@ -477,10 +479,24 @@ func (ps *PolicyStore) Load(path string) error {
 			// SaveErr returning, where a concurrent GET /api/policy read
 			// path != "" && !adoptUnsaved and reported persisted:true for
 			// rules that had not yet reached disk (Codex review, PR #1445).
+			//
+			// A store holding ZERO rules is adopted without a write (CLU-010).
+			// Writing it would create a parsed zero-rule file, so the NEXT
+			// restart would load that file as an authoritative empty rulebase
+			// and publish it to every data plane as a clear: the wipe the
+			// missing file was kept from causing on this boot. Without the
+			// write every restart sees the same unrestored (missing) store
+			// and data planes keep their rules. adoptUnsaved stays true, so
+			// Persisted() reports false until the first mutation's own save
+			// creates the file.
 			ps.mu.Lock()
 			ps.path = path
 			ps.adoptUnsaved.Store(true)
+			empty := len(ps.rules) == 0
 			ps.mu.Unlock()
+			if empty {
+				return nil
+			}
 			if saveErr := ps.SaveErr(); saveErr != nil {
 				logWarnf("Policy: adopted %s but could not persist current rules yet: %v", sanitizeLog(path), saveErr)
 			}
