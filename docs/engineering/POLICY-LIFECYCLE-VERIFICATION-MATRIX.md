@@ -2,7 +2,8 @@
 
 Status of the policy and proxy-authentication security boundary across its whole lifecycle, as
 measured on the integrated candidate of the 2026-11-29 policy-integrity campaign (branch
-`claude/admiring-goodall-s4lsds`, rebased on main `90ce22c`). Every row names its evidence; a row
+`claude/admiring-goodall-s4lsds`, rebased on main `90ce22c`). Rows closed after that measurement by
+#2214 (POL-007) and #2215 (POL-008) were updated on 2026-12-04 and cite the merged tests. Every row names its evidence; a row
 without executable evidence is never marked better than ASSUMED.
 
 | Status | Meaning |
@@ -26,9 +27,9 @@ are TESTED unless an independent oracle also exists.
 | `PUT ?priority=` without a body priority keeps the stored slot | TESTED | `TestPolicyTies_PutByPriorityWithoutBodyPriorityKeepsStoredSlot` (#2165) |
 | A category host typed with a trailing dot means the same host everywhere | VERIFIED (consequence) | `TestPatternKey_ClassificationCoversMembership` (3,000 generated taxonomies + control) and the door-to-wire tests in #2164 |
 | A new priority tie is refused at the draft commit and at a replace import at priority 0 | UNRESOLVED | Reproduced by the campaign's investigation; deferred from #2037 because POL-006 requires the check in the shared uniqueness helper |
-| A reserved `Any` case variant is refused when a category of that name exists; categories named `ANY` are refused | UNRESOLVED | #2036's remaining value; reproduced by the campaign's investigation (not re-run by the campaign owner) |
-| A staged rule whose category disappears before the draft commit is refused at commit | UNRESOLVED | #2036; reproduced by the investigation |
-| A non-canonical default action is reported at every door | UNRESOLVED | #2040; enforcement is fail-closed (row 5.4) but rollback of `""`/`"block"`, import and snapshot are silent |
+| A reserved `Any` case variant is refused when a category of that name exists; categories named `ANY` are refused | TESTED | POL-008 (#2215): `TestPOL008_PreexistingAnyCategoryKeepsTodaysBehaviour`, `TestPOL008_ReservedCategoryNameRefusedAtCreation`, `TestPOL008_ImportDoorsRefuseReservedAnyVariant` (negative control: removing the check from `checkRuleIngress` fails them) |
+| A staged rule whose category disappears before the draft commit is refused at commit | TESTED | POL-008 (#2215): `TestPOL008_DraftCommitRefusedAfterReferencedClassDisappears` |
+| A non-canonical default action is reported at every door | TESTED | POL-007 (#2214): admin settings, rollback, import (preview and commit) and snapshot tests; enforcement stays fail-closed (row 5.4) |
 
 ## 2. Persistence, import, export and rollback
 
@@ -38,7 +39,7 @@ are TESTED unless an independent oracle also exists.
 | Export, then replace-import, restores rules, IDs, order, default action and decisions | TESTED | `TestPolicyTies_ExportReplaceImportRoundTrips` |
 | Stored ties keep their order across load, rollback and CP snapshot | TESTED | `TestPolicyTieOrder_LoadUnsortedTiedFileKeepsStoredOrder`, `..._ReplaceAllAndSnapshotKeepTieOrder` (fail under `sort.Slice`) |
 | The proxy-authentication posture marker is on no config surface and is merged monotonically by restore (AUTH-006) | TESTED | #2060's restore matrix and marker tests |
-| A non-canonical stored default action written back verbatim until an explicit set | UNRESOLVED | #2040 (needs rebase; plan in the campaign report) |
+| A non-canonical stored default action written back verbatim until an explicit set | TESTED | POL-007 (#2214): `TestAdminSettingsDefaultAction_UnrelatedSaveKeepsRawValue` |
 
 ## 3. Policy compilation and publication
 
@@ -68,7 +69,7 @@ are TESTED unless an independent oracle also exists.
 | Enabled rules in priority order, first match decides (R1–R14) | VERIFIED | #2166: 96,000 random + 4,510 grid comparisons, 0 mismatches, stdlib-only model |
 | The five entry paths name the same deciding rule | VERIFIED | pathdiff: 125,000 path decisions, 0 decision splits, mutation campaign 12/15 killed |
 | A category-group rule decides like the OR of its member categories | TESTED | #2164 door-level test with an independent membership oracle (trailing-dot shape); `categorygroup_membership_test.go` (main) |
-| Default action spellings other than exact `allow` apply deny (5.4) | VERIFIED (fail-closed) | #2166 R15: every spelling → deny; reporting is UNRESOLVED (row 1) |
+| Default action spellings other than exact `allow` apply deny (5.4) | VERIFIED (fail-closed) | #2166 R15: every spelling → deny; reporting is TESTED (POL-007, #2214) |
 | Ties (R2), malformed/zoned source IPs (R6), unresolved categories (R12) | UNRESOLVED (model Unspecified) | reported, never asserted, by #2166 |
 
 ## 6. Protocol-specific enforcement
@@ -102,7 +103,7 @@ are TESTED unless an independent oracle also exists.
 | Configuration mutations audit first, then save a config version (with recorded exclusions) | ASSUMED | main's existing tests; not re-examined in this campaign |
 | Posture establishment is audited as `auth.proxy_posture.established` | TESTED | #2060 |
 | SOCKS5 post-auth request-log entries carry identity and auth source | TESTED | #2045; e2e request-log assertions on every P row |
-| Rollback/import record a non-canonical default action | UNRESOLVED | #2040 |
+| Rollback/import record a non-canonical default action | TESTED | POL-007 (#2214): `TestRollback_NoncanonicalDefaultActionWarnsInRealResponseAndAudit`, `TestImport_NoncanonicalDefaultActionIgnoredWithWarning` |
 
 ## 9. Restart, HA synchronisation and recovery
 
@@ -110,7 +111,7 @@ are TESTED unless an independent oracle also exists.
 |---|---|---|
 | CP→DP carries an established posture merge-only; false/absent never lowers | TESTED | #2060 |
 | Tie order survives a CP snapshot | TESTED | `TestPolicyTieOrder_ReplaceAllAndSnapshotKeepTieOrder` |
-| A DP's last-good replay after a raw non-canonical admin-settings default action ends canonical on the next save | ASSUMED | reasoned from code by the campaign's investigation; no test (#2040 follow-up) |
+| A DP's last-good replay after a raw non-canonical admin-settings default action ends canonical on the next save | TESTED | `TestAdminSettingsDefaultAction_DPLastGoodReplayRetiresRawValue` (#2214; negative control: removing the word fence fails it) |
 | Policy publication on a control plane at commit; snapshot captured inside the publish commit | TESTED | main #2096 tests; not re-examined |
 | Restart with the SOCKS5 policy mode | TESTED | startup-only setting; e2e E1 asserts the startup announcement per mode |
 
