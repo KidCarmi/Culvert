@@ -516,6 +516,7 @@ func (c *policyDraftCoordinator) commitActivate(ifVersion *int64) (policyDraftDi
 	// home). On persist failure the in-memory activation is reverted and the
 	// draft retained, so the operator can retry once the volume recovers.
 	prevRunning := policyStore.List()
+	prevAuth := policyStore.EmptyAuthoritative()
 	candVer, _ := c.cand.policyVersion()
 	policyStore.ReplaceAll(cand)
 	// Candidate retirement (2B.0a): advance running strictly past every
@@ -533,7 +534,7 @@ func (c *policyDraftCoordinator) commitActivate(ifVersion *int64) (policyDraftDi
 		// degradation.
 		logWarnf("PolicyDraft: commit content persisted but parent-dir sync failed: %v", err)
 	} else if err != nil {
-		policyStore.ReplaceAll(prevRunning)
+		policyStore.restoreAfterFailedPersist(prevRunning, prevAuth)
 		// Re-base the retained draft onto the RESTORED running (Codex fix):
 		// both ReplaceAlls advanced the running generation with NO semantic
 		// change — running is content-identical to the draft's fork point —

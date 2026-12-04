@@ -235,10 +235,12 @@ type fencedMutateResult struct {
 //     has already surfaced the storage fault). The draft path inherits this
 //     from persistSnapshotLocked; the live path applies it explicitly.
 //
-// The rollback uses ReplaceAll on the pre-mutation snapshot — the same
-// mechanism commitActivate uses to revert a failed activation — so the
-// failure path can never invent a third state (it bumps the generation,
-// which costs at most a conservative fence conflict).
+// The rollback reinstates the pre-mutation snapshot — the same mechanism
+// commitActivate uses to revert a failed activation — so the failure path can
+// never invent a third state (it bumps the generation, which costs at most a
+// conservative fence conflict). It also reinstates the store's empty
+// authority (restoreAfterFailedPersist, CLU-010): a failed write proves
+// nothing about an unrestored empty rulebase.
 //
 // mutate runs with c.mu held and receives the target store; it must confine
 // itself to store operations (lock order c.mu → PolicyStore.mu, the
@@ -321,6 +323,7 @@ func (c *policyDraftCoordinator) fencedRunningMutate(ifVersion *int64, mutate fu
 //     doctrine — see commitActivate).
 func runningMutateLocked(mutate func(target *PolicyStore) bool) fencedMutateResult {
 	prevRunning := policyStore.List()
+	prevAuth := policyStore.EmptyAuthoritative()
 	if !mutate(policyStore) {
 		return fencedMutateResult{}
 	}
@@ -332,7 +335,7 @@ func runningMutateLocked(mutate func(target *PolicyStore) bool) fencedMutateResu
 		} else {
 			// Pre-replacement failure: disk holds the previous truth —
 			// restore memory to match it and fail the request.
-			policyStore.ReplaceAll(prevRunning)
+			policyStore.restoreAfterFailedPersist(prevRunning, prevAuth)
 			return fencedMutateResult{ok: true, err: fmt.Errorf("running-policy persist failed — the change was rolled back, nothing durable changed: %w", err)}
 		}
 	}

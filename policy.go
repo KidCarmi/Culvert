@@ -779,7 +779,22 @@ func (ps *PolicyStore) listLocked() []PolicyRule {
 // policy_ruleset_ingress.go); this store-level gate is the one the stored and
 // wire doors rely on (cluster sync, rollback, and any other direct ReplaceAll
 // caller). The phase that wires the matcher activates these rules.
-func (ps *PolicyStore) ReplaceAll(rules []PolicyRule) {
+func (ps *PolicyStore) ReplaceAll(rules []PolicyRule) { ps.replaceAll(rules, nil) }
+
+// restoreAfterFailedPersist reinstates the rules AND the empty-authority bit
+// captured before a mutation whose persist failed (CLU-010). The rollback is
+// not a mutation: an unrestored empty rulebase must stay unproven, or the next
+// unrelated publication would send policy_rules as [] and wipe data planes on
+// the strength of a write that never happened. Both are set under ps.mu, so a
+// concurrent capture never sees the restored empty list with the mutation's
+// authority.
+func (ps *PolicyStore) restoreAfterFailedPersist(rules []PolicyRule, emptyAuth bool) {
+	ps.replaceAll(rules, &emptyAuth)
+}
+
+// replaceAll is ReplaceAll; a non-nil emptyAuth replaces the authority bit the
+// replacement would otherwise assert.
+func (ps *PolicyStore) replaceAll(rules []PolicyRule, emptyAuth *bool) {
 	// A rule this build cannot enforce (unknown ruleType, or any shape
 	// policyRulePersistable refuses): refuse the whole replacement and keep the
 	// current rules (POL-005, policy_ruletype_gate.go). Every production caller
@@ -816,6 +831,9 @@ func (ps *PolicyStore) ReplaceAll(rules []PolicyRule) {
 	ps.rules = out
 	ps.sortLocked()
 	ps.bumpVersion()
+	if emptyAuth != nil {
+		ps.emptyAuth.Store(*emptyAuth)
+	}
 	ps.mu.Unlock()
 }
 
