@@ -7749,6 +7749,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as bandwidth.create.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
     delete:
       operationId: deleteBandwidthPolicy
       tags: [cluster]
@@ -7782,6 +7786,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as bandwidth.delete.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/cluster/rate-limits:
     get:
@@ -8019,6 +8027,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as nodegroup.create.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
     delete:
       operationId: deleteNodeGroup
       tags: [cluster]
@@ -8048,6 +8060,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as nodegroup.delete.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/cluster/node-groups/membership:
     get:
