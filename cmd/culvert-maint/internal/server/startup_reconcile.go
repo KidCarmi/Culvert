@@ -154,6 +154,14 @@ func (t *ReconcileTracker) Snapshot() ReconcileStatus {
 	return out
 }
 
+// Frozen returns a detached copy of the tracker: one view of the reconcile
+// that later progress does not change. The status takes it before it lists
+// the journal, so every reader of one snapshot sees the same pass (ADR-0063
+// Phase 1).
+func (t *ReconcileTracker) Frozen() *ReconcileTracker {
+	return &ReconcileTracker{st: t.Snapshot()}
+}
+
 // RecoveryRequired reports whether a record is still left needing an
 // operator. A record a later operation retired (markSuperseded) no longer
 // counts: only positive evidence of retirement clears it, so an unreadable
