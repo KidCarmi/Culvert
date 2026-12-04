@@ -19,6 +19,11 @@ type Frontend struct {
 	Bypass   []string            // positions (and reason) of raw-transport use
 }
 
+// empty reports an extract with no rows at all.
+func (fe *Frontend) empty() bool {
+	return len(fe.Calls) == 0 && len(fe.Bindings) == 0 && len(fe.Dynamic) == 0 && len(fe.Tests) == 0 && len(fe.Bypass) == 0
+}
+
 // FrontendCall is one call into the gated API client.
 type FrontendCall struct {
 	Pos, Method, Path string

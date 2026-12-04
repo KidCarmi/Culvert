@@ -39,9 +39,14 @@ type RunInput struct {
 	// base has a manifest.
 	Governance *GovernanceInput
 	// OpenAPI is the spec; nil skips the annotation checks.
-	OpenAPI      []byte
-	Options      Options
-	GUIComponent string // default DefaultGUIComponent
+	OpenAPI []byte
+	// RequireInputs is the enforcing gate: an input that is missing (no base
+	// manifest, frontend extract, binding table or OpenAPI spec) or a frontend
+	// extract with no rows is a problem, not a note, because the trusted
+	// workflow always supplies them (ADR-0066 W-PR2: fail closed).
+	RequireInputs bool
+	Options       Options
+	GUIComponent  string // default DefaultGUIComponent
 }
 
 // Report is the deterministic result of Run.
@@ -140,7 +145,7 @@ func (r *Report) manifests(in RunInput) (head, base *Manifest, ok bool) {
 		return nil, nil, false
 	}
 	if in.Base == nil {
-		r.Notes = append(r.Notes, "the base revision has no manifest: this change introduces it, so nothing is compared against a base")
+		r.missing(in, "the base revision has no manifest: this change introduces it, so nothing is compared against a base")
 		return head, nil, true
 	}
 	base, err = ParseManifest(in.Base)
@@ -166,7 +171,7 @@ func (r *Report) summarize(head *Manifest) {
 
 func (r *Report) frontend(in RunInput, head *Manifest) (*Frontend, error) {
 	if in.Frontend == nil {
-		r.Notes = append(r.Notes, "no frontend extract supplied: GUI calls, bindings and frontend test references were not checked")
+		r.missing(in, "no frontend extract supplied: GUI calls, bindings and frontend test references were not checked")
 		for i := range head.Capabilities {
 			if g := head.Capabilities[i].Surfaces[SurfaceGUI]; g != "" {
 				r.Problems = append(r.Problems, head.Capabilities[i].ID+": gui surface cannot be verified without a frontend extract")
@@ -174,12 +179,26 @@ func (r *Report) frontend(in RunInput, head *Manifest) (*Frontend, error) {
 		}
 		return nil, nil
 	}
-	return LoadFrontend(in.Frontend)
+	fe, err := LoadFrontend(in.Frontend)
+	if err == nil && in.RequireInputs && fe.empty() {
+		r.Problems = append(r.Problems, "frontend extract is empty: the extractor did not run or found nothing, so GUI calls, bindings and frontend tests were not checked")
+	}
+	return fe, err
+}
+
+// missing records an absent input: a note in report-only mode, a problem
+// for the enforcing gate.
+func (r *Report) missing(in RunInput, msg string) {
+	if in.RequireInputs {
+		r.Problems = append(r.Problems, msg+" (the enforcing gate requires it)")
+		return
+	}
+	r.Notes = append(r.Notes, msg)
 }
 
 func (r *Report) bindings(in RunInput, head, base *Manifest) {
 	if in.Bindings == nil {
-		r.Notes = append(r.Notes, "no binding table supplied: behavioural binding rows were not checked")
+		r.missing(in, "no binding table supplied: behavioural binding rows were not checked")
 		return
 	}
 	if in.Bindings.Head == nil {
@@ -194,7 +213,7 @@ func (r *Report) bindings(in RunInput, head, base *Manifest) {
 
 func (r *Report) openAPI(in RunInput, head *Manifest) {
 	if in.OpenAPI == nil {
-		r.Notes = append(r.Notes, "no OpenAPI spec supplied: capability annotations were not checked")
+		r.missing(in, "no OpenAPI spec supplied: capability annotations were not checked")
 		return
 	}
 	r.Problems = append(r.Problems, CheckOpenAPI(in.OpenAPI, head)...)

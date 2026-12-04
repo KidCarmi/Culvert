@@ -15,6 +15,12 @@ import (
 // immutable by construction (ASTRA round 2): a function returning a single
 // composite literal, consumed by both registered harness tests.
 const (
+	// BindingsPath is where the binding table lives, relative to the
+	// repository root. The enforcing gate reads it here, from the base
+	// checker, so a pull request cannot point the gate at another file or
+	// none (ADR-0066 W-PR2); renaming or moving it fails the gate.
+	BindingsPath = "mgmt_surface_bindings_test.go"
+
 	bindingFunc       = "mgmtBindings"
 	harnessConformity = "TestManagementSurfaceConformance"
 	harnessCrawler    = "TestSecretNonDisclosureCrawler"
