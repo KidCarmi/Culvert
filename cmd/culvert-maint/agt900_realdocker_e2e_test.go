@@ -75,10 +75,16 @@ const (
 type e2eEnv struct {
 	store, host, realDocker, repo, ca, proj, port string
 	dockerdStart, dockerdStop, agentBin, results  string
-	logs                                          string
-	dig                                           map[string]string // role -> bare manifest digest
-	id                                            map[string]string // role -> local image id (bare hex)
-	only                                          *regexp.Regexp
+	// oldAgentBin (ADR-0063 downgrade rows): the agent of the base revision,
+	// AGT900_OLD_AGENT_BIN; empty when not built.
+	oldAgentBin string
+	// repeatTag names the trial of a repeated run (AGT900_REPEAT > 1,
+	// ADR-0063 requirement 5): "#2" is a row's second trial.
+	repeatTag string
+	logs      string
+	dig       map[string]string // role -> bare manifest digest
+	id        map[string]string // role -> local image id (bare hex)
+	only      *regexp.Regexp
 	// mode is modeRoot or modeSudoers. project is the compose project name
 	// (the label the proxy container carries). override is the bare
 	// compose_override_file every agent process is configured with ("" = none)
@@ -98,6 +104,7 @@ func loadE2EEnv(t *testing.T) *e2eEnv {
 		ca: os.Getenv("AGT900_CA"), proj: os.Getenv("AGT900_PROJECT"), port: os.Getenv("AGT900_PROXY_PORT"),
 		dockerdStart: os.Getenv("AGT900_DOCKERD_START"), dockerdStop: os.Getenv("AGT900_DOCKERD_STOP"),
 		agentBin: os.Getenv("AGT900_AGENT_BIN"), results: os.Getenv("AGT900_RESULTS"), logs: os.Getenv("AGT900_LOGS"),
+		oldAgentBin: os.Getenv("AGT900_OLD_AGENT_BIN"),
 		dig: map[string]string{
 			"prior": os.Getenv("AGT900_DIGEST_PRIOR"), "good": os.Getenv("AGT900_DIGEST_GOOD"), "bad": os.Getenv("AGT900_DIGEST_BAD"),
 		},
@@ -455,6 +462,8 @@ type agentProc struct {
 	sock   string
 	ctl    string
 	client *http.Client
+	// cfgPath is this process's config (ADR-0063: --recovery-status reads it).
+	cfgPath string
 }
 
 // e2eRig is one case: a state_dir and at most two agent processes.
@@ -472,6 +481,9 @@ type e2eRig struct {
 	// cfgExtra is appended to every agent config of this rig (a case-specific
 	// compose_override_file in root mode).
 	cfgExtra string
+	// old: agents this rig starts from now on are the base revision's
+	// (ADR-0063 downgrade rows, e2eEnv.oldAgentBin).
+	old bool
 	// resume: what this rig's agent configs say about resume_interrupted_gate
 	// (ADR-0062 slice 7). The zero value writes no key: since #2162 that is ON
 	// under converge (config.resolveResumeInterrupted). A case may change it
@@ -596,7 +608,12 @@ allow_peers = [%q]
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o640); err != nil {
 		r.t.Fatal(err)
 	}
-	p.cmd = exec.CommandContext(context.Background(), r.e.agentBin, "--config", cfgPath) // #nosec G204 -- harness-built binary and config
+	p.cfgPath = cfgPath
+	agentBin := r.e.agentBin
+	if r.old {
+		agentBin = r.e.oldAgentBin // a downgrade row: the base revision's agent
+	}
+	p.cmd = exec.CommandContext(context.Background(), agentBin, "--config", cfgPath) // #nosec G204 -- harness-built binary and config
 	p.cmd.Env = []string{"PATH=" + bin + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "LANG=C.UTF-8"}
 	if r.e.mode == modeSudoers {
 		// Like the systemd unit: User=culvert-maint, Group=culvert-maint, no
@@ -1092,6 +1109,10 @@ type e2eCheck struct {
 	name, want, got string
 	ok              bool
 	gap             bool // an owner-requested property the AGT-900 contract does not promise
+	// refusable: a gap that a deliberate, owner-decided refusal is expected to
+	// leave failing (ADR-0063 owner requirement 6): the hand-off of a live,
+	// ungated target to the operator. Only such a gap can make a row REFUSAL.
+	refusable bool
 }
 
 type e2eResult struct {
@@ -1099,10 +1120,14 @@ type e2eResult struct {
 	checks                        []e2eCheck
 	err                           string
 	prefix                        string // names the restart a check belongs to
+	// refusal is the owner decision a row's refusal is supported by
+	// (e2eRefusals, ADR-0063 owner requirement 6); empty for a row that must
+	// not refuse.
+	refusal string
 }
 
 func (res *e2eResult) check(name string, ok bool, want, got string) {
-	res.checks = append(res.checks, e2eCheck{res.prefix + name, want, got, ok, false})
+	res.checks = append(res.checks, e2eCheck{name: res.prefix + name, want: want, got: got, ok: ok})
 }
 
 func (res *e2eResult) eq(name, want, got string) { res.check(name, want == got, want, got) }
@@ -1110,22 +1135,48 @@ func (res *e2eResult) eq(name, want, got string) { res.check(name, want == got, 
 // gapCheck records an owner-requested property that is stricter than the
 // AGT-900 contract. A violation is reported as GAP, never hidden as PASS.
 func (res *e2eResult) gapCheck(name string, ok bool, want, got string) {
-	res.checks = append(res.checks, e2eCheck{res.prefix + name, want, got, ok, true})
+	res.checks = append(res.checks, e2eCheck{name: res.prefix + name, want: want, got: got, ok: ok, gap: true})
 }
 
-// verdict: FAIL (a contract check or the harness failed), GAP (only an
-// owner-requested property failed), or PASS.
+// hasFailedContract: a contract (non-gap) check failed.
+func hasFailedContract(res *e2eResult) bool {
+	for _, c := range res.checks {
+		if !c.ok && !c.gap {
+			return true
+		}
+	}
+	return false
+}
+
+// refusableGap is a gapCheck that a declared refusal accounts for.
+func (res *e2eResult) refusableGap(name string, ok bool, want, got string) {
+	res.checks = append(res.checks, e2eCheck{name: res.prefix + name, want: want, got: got, ok: ok, gap: true, refusable: true})
+}
+
 // verdict: FAIL means a contract check failed. ERROR means the harness could
 // not evaluate the case (setup, crash or mutate step failed, a polled kill
 // missed its window, or nothing was checked) and no contract check failed.
 // The two are kept apart so --negative-control counts only FAIL as a caught
 // mutant: an infrastructure failure must never certify a negative control.
+// Otherwise:
+//   - GAP: an owner-requested property failed that no declared refusal
+//     accounts for;
+//   - REFUSAL (ADR-0063 owner requirement 6): only refusable gaps failed and
+//     the row declares the owner decision its refusal is supported by. It is
+//     supported product behavior, not debt; the contract checks of the row
+//     (record kept, reason, Docker unchanged, visibility) all passed;
+//   - a row that declares a refusal and does NOT refuse is a FAIL: a refusal
+//     the owner decided on was lifted, which is a contract change that must
+//     be made deliberately (in e2eRefusals), never observed silently;
+//   - PASS.
 func (res *e2eResult) verdict() string {
-	gap := false
+	gap, refused := false, false
 	for _, c := range res.checks {
 		switch {
 		case !c.ok && !c.gap:
 			return "FAIL"
+		case !c.ok && c.refusable && res.refusal != "":
+			refused = true
 		case !c.ok:
 			gap = true
 		}
@@ -1133,23 +1184,42 @@ func (res *e2eResult) verdict() string {
 	if res.err != "" || len(res.checks) == 0 {
 		return "ERROR"
 	}
-	if gap {
+	switch {
+	case gap:
 		return "GAP"
+	case res.refusal != "" && !refused:
+		return "FAIL"
+	case refused:
+		return "REFUSAL"
 	}
 	return "PASS"
 }
 
 func (e *e2eEnv) record(t *testing.T, res *e2eResult) {
 	t.Helper()
+	if res.refusal == "" {
+		res.refusal = e2eRefusals[res.name]
+	}
 	verdict := res.verdict()
 	var bad []string
 	if res.err != "" {
 		bad = append(bad, "error: "+res.err)
 	}
+	switch verdict {
+	case "REFUSAL":
+		bad = append(bad, "REFUSAL supported by "+res.refusal)
+	case "FAIL":
+		if res.refusal != "" && res.err == "" && !hasFailedContract(res) {
+			bad = append(bad, "declared refusal ("+res.refusal+") not observed: the row no longer refuses")
+		}
+	}
 	for _, c := range res.checks {
 		if !c.ok {
 			tag := ""
-			if c.gap {
+			switch {
+			case c.gap && c.refusable && res.refusal != "":
+				tag = "REFUSED "
+			case c.gap:
 				tag = "GAP "
 			}
 			bad = append(bad, fmt.Sprintf("%s%s: want %s, got %s", tag, c.name, c.want, c.got))
@@ -1160,16 +1230,18 @@ func (e *e2eEnv) record(t *testing.T, res *e2eResult) {
 		obs += " [" + res.how + "]"
 	}
 	clean := func(s string) string { return strings.NewReplacer("\t", " ", "\n", " ").Replace(s) }
-	line := strings.Join([]string{e.store, res.name, clean(res.expected), clean(obs), verdict, clean(strings.Join(bad, ";;"))}, "\t") + "\n"
+	line := strings.Join([]string{e.store, res.name + e.repeatTag, clean(res.expected), clean(obs), verdict, clean(strings.Join(bad, ";;"))}, "\t") + "\n"
 	f, err := os.OpenFile(e.results, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err == nil {
 		_, _ = f.WriteString(line)
 		_ = f.Close()
 	}
-	t.Logf("agt900 %s %-32s %s | expected %s | observed %s", verdict, res.name, e.store, res.expected, obs)
+	t.Logf("agt900 %s %-32s %s | expected %s | observed %s", verdict, res.name+e.repeatTag, e.store, res.expected, obs)
 	for _, c := range res.checks {
 		mark := "ok  "
 		switch {
+		case !c.ok && c.gap && c.refusable && res.refusal != "":
+			mark = "REFU"
 		case !c.ok && c.gap:
 			mark = "GAP "
 		case !c.ok:
@@ -1269,6 +1341,9 @@ type e2eConverge struct {
 	omitMode bool
 	// post, if set, adds row-specific checks after the converge restart.
 	post func(r *e2eRig, res *e2eResult, opID string, o *restartObs)
+	// cfgExtra (ADR-0063), if set, is appended to every agent config of the
+	// row (e.g. runtime_health_interval, for the provenance transfer).
+	cfgExtra string
 }
 
 // e2eCkpt is an expected gate checkpoint. image is the role ("good", "bad",
@@ -1513,6 +1588,7 @@ func (r *e2eRig) assertConvergeObs(res *e2eResult, opID string, x e2eExpect, o *
 		}
 		res.eq("status.recovery_required", strconv.FormatBool(x.state == "recovery_required"), got)
 	}
+	r.assertVisibility(res, opID, x, rec.Reason, o)
 	r.assertInvariants(res, opID, x, rec.Decision, rec.Outcome, o)
 }
 
@@ -1587,7 +1663,7 @@ func (r *e2eRig) assertInvariants(res *e2eResult, opID string, x e2eExpect, deci
 		// no image that has not passed its health gate is left running.
 		// A resumed gate (ADR-0062 slice 7) gated it in this start.
 		gated := accepted || recStr(o.recBefore, "phase") == "verified"
-		res.gapCheck("OWNER no ungated image left running", gated, "no ungated target running after the reconcile",
+		res.refusableGap("OWNER no ungated image left running", gated, "no ungated target running after the reconcile",
 			fmt.Sprintf("%s runs (phase %s, outcome %s; already running before this restart: %v)",
 				img, recStr(o.recBefore, "phase"), outcome, o.before.ContainerID == o.after.ContainerID))
 	}
@@ -1647,6 +1723,7 @@ func (e *e2eEnv) runConvergeCase(t *testing.T, c e2eConverge) {
 		r.res = res
 		r.resume = c.resume
 		r.omitMode = c.omitMode
+		r.cfgExtra += c.cfgExtra
 		r.start("converge", "2m")
 		opID, how, err = r.crash(c.target, c.point)
 		if !errors.Is(err, errMissedWindow) {
@@ -1764,6 +1841,20 @@ type e2eKillSeq struct {
 	resume                e2eResume
 	// finalCkpt, if set, is the record's gate checkpoint after the finals.
 	finalCkpt *e2eCkpt
+	// ADR-0063 qualification:
+	//   - between[i], if set, changes the state after hold i (0-based) and
+	//     before the next start (an operator, a delayed effect, the target's
+	//     health); preFinal after the last hold, before the finals;
+	//   - oldAt[i]: hold i runs the base revision's agent; oldFinal: the
+	//     finals do (downgrade rows);
+	//   - cfgExtra is appended to every agent config of the row;
+	//   - post adds row-specific checks after the last final.
+	between  map[int]func(r *e2eRig, opID string) (string, error)
+	preFinal func(r *e2eRig, opID string) (string, error)
+	oldAt    map[int]bool
+	oldFinal bool
+	cfgExtra string
+	post     func(r *e2eRig, res *e2eResult, opID string, o *restartObs)
 }
 
 func (s e2eKillSeq) expected() string {
@@ -1812,9 +1903,13 @@ func (e *e2eEnv) runKillSeq(t *testing.T, s e2eKillSeq, res *e2eResult) error {
 	if err := e.reset(); err != nil {
 		return fmt.Errorf("reset: %w", err)
 	}
+	if (s.oldFinal || len(s.oldAt) > 0) && e.oldAgentBin == "" {
+		return errors.New("a downgrade row needs AGT900_OLD_AGENT_BIN (run.sh builds it)")
+	}
 	r := newE2ERig(t, e, s.name)
 	r.res = res
 	r.resume = s.resume
+	r.cfgExtra += s.cfgExtra
 	r.start("converge", "2m")
 	opID, how, err := r.crash(s.target, s.crashAt)
 	if err != nil {
@@ -1824,7 +1919,9 @@ func (e *e2eEnv) runKillSeq(t *testing.T, s e2eKillSeq, res *e2eResult) error {
 	for i, h := range s.holds {
 		res.prefix = fmt.Sprintf("k%d ", i+1)
 		before := e.snap()
+		r.old = s.oldAt[i]
 		p := r.newProc(fmt.Sprintf("h%d", i+1), "converge", "2m")
+		r.old = false
 		if h.point != "audit" {
 			if err := os.WriteFile(filepath.Join(p.ctl, "block_on"), []byte(strings.TrimPrefix(h.point, "ready@")+"\n"), 0o600); err != nil {
 				return err
@@ -1882,7 +1979,26 @@ func (e *e2eEnv) runKillSeq(t *testing.T, s e2eKillSeq, res *e2eResult) error {
 		}
 		res.eq("attempts after the kill", strconv.Itoa(h.attempts), strconv.Itoa(recInt(r.record(opID), "reconcile_attempts")))
 		res.how += "; reconcile killed at " + h.point
+		if s.oldAt[i] {
+			res.how += " (base agent)"
+		}
+		if f := s.between[i]; f != nil {
+			what, berr := f(r, opID)
+			if berr != nil {
+				return fmt.Errorf("after hold %d: %w", i+1, berr)
+			}
+			res.how += "; then " + what
+		}
 	}
+	if s.preFinal != nil {
+		what, perr := s.preFinal(r, opID)
+		if perr != nil {
+			return fmt.Errorf("preFinal: %w", perr)
+		}
+		res.how += "; then " + what
+	}
+	r.old = s.oldFinal
+	defer func() { r.old = false }()
 	n := s.finals
 	if n == 0 {
 		n = 1
@@ -1900,6 +2016,9 @@ func (e *e2eEnv) runKillSeq(t *testing.T, s e2eKillSeq, res *e2eResult) error {
 	}
 	if s.finalCkpt != nil {
 		r.assertCheckpointAt(res, opID, s.finalCkpt, "CKPT gate checkpoint at the end")
+	}
+	if s.post != nil && o.err == nil {
+		s.post(r, res, opID, &o)
 	}
 	if s.final.retired && o.retired && o.err == nil {
 		r.assertQuietRestart(res, opID) // E: a second converge start changes nothing
@@ -2226,16 +2345,46 @@ func TestAGT900RealDocker(t *testing.T) {
 	for _, c := range e2eClosureCases(t, e) {
 		all = append(all, named(c))
 	}
+	// ADR-0063 qualification (agt900_realdocker_e2e_adr0063_test.go).
+	for _, c := range e2eADR0063Cases(t, e) {
+		all = append(all, named(c))
+	}
+	// AGT900_REPEAT runs every selected row that many times (repeated
+	// crash-boundary trials, ADR-0063 requirement 5); each trial is its own
+	// result row, "<name>#<k>".
+	repeat := 1
+	if v, err := strconv.Atoi(os.Getenv("AGT900_REPEAT")); err == nil && v > 1 {
+		repeat = v
+	}
+	// AGT900_SHARD="k/n" (0 <= k < n) runs only the k-th of n interleaved
+	// slices of the selected rows, so a long suite runs as complete,
+	// disjoint chunks.
+	shardK, shardN := 0, 1
+	if v := os.Getenv("AGT900_SHARD"); v != "" {
+		if _, err := fmt.Sscanf(v, "%d/%d", &shardK, &shardN); err != nil || shardN < 1 || shardK < 0 || shardK >= shardN {
+			t.Fatalf("AGT900_SHARD %q: want k/n with 0 <= k < n", v)
+		}
+	}
 	names := make([]string, 0, len(all))
-	ran := 0
+	ran, selected := 0, 0
 	for _, c := range all {
 		names = append(names, c.name)
 		if !e.want(c.name) {
 			continue
 		}
+		selected++
+		if (selected-1)%shardN != shardK {
+			continue
+		}
 		ran++
-		c.run()
+		for k := 1; k <= repeat; k++ {
+			if repeat > 1 {
+				e.repeatTag = fmt.Sprintf("#%d", k)
+			}
+			c.run()
+		}
 	}
+	e.repeatTag = ""
 	sort.Strings(names)
 	if ran == 0 {
 		t.Fatalf("AGT900_CASES matched no case; cases: %s", strings.Join(names, " "))
@@ -2563,9 +2712,12 @@ func e2eKillSeqs() []e2eKillSeq {
 		{name: "repeat_mixed_then_converge", target: "good", crashAt: "up_before:1",
 			holds: []e2eHold{unchanged("ps_before:2", 0), unchanged("tag_before:1", 1), unchanged("ps_before:2", 1)},
 			final: xRealign},
+		// ADR-0063 Phase 3b: both killed starts ran converge with resume in
+		// effect (resume chain intact) and Compose shows no never-started
+		// container: the stale gate is run afresh, adopt-only, and passes.
 		{name: "repeat_rr_stable", target: "good", crashAt: "up_after:1",
 			holds: []e2eHold{unchanged("ps_before:2", 0), unchanged("image_before:3", 0)},
-			final: rrKeep("target_live_ungated", "good", "good"), finals: 2, finalAttempts: 0},
+			final: xResumed("target_gate_revalidated")},
 	}
 }
 
@@ -2791,11 +2943,13 @@ func e2eResumeKillSeqs() []e2eKillSeq {
 			holds: []e2eHold{held}, final: xResumed("target_gate_interrupted")},
 		// stale evidence: a default start killed in its fact read (before it
 		// decided anything) counted interrupted_seen; the open checkpoint's
-		// epoch is then no longer interrupted_seen-1 at the next start
-		{name: "rs_ckpt_refused_after_killed_start", target: "good", crashAt: "ready@up_after:1",
+		// epoch is then no longer interrupted_seen-1 at the next start. ADR-0063
+		// Phase 3b (was rs_ckpt_refused_after_killed_start): that start ran
+		// converge with resume in effect (chain intact), so the gate is
+		// revalidated, adopt-only, and passes.
+		{name: "rs_ckpt_revalidated_after_killed_start", target: "good", crashAt: "ready@up_after:1",
 			holds: []e2eHold{{point: "ps_before:2", attempts: 0, docker: "unchanged"}},
-			final: rrKeep("target_live_ungated", "good", "good"), finalAttempts: 0,
-			finalCkpt: &e2eCkpt{step: "gate:target", image: "good"}},
+			final: xResumed("target_gate_revalidated")},
 	}
 }
 

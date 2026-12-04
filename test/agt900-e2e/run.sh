@@ -32,13 +32,21 @@
 # only if the harness FAILS every mutant. The checked-out source is never
 # modified, and no mutant is ever written into it.
 #
-# Verdicts: PASS; FAIL (a contract check failed); ERROR (the harness could not
-# evaluate the case: setup, crash or mutate step failed, or nothing was
-# checked); GAP (only an owner-requested property stricter than the AGT-900
-# contract failed). --negative-control counts only FAIL as a caught mutant.
-# Exit: 0 all PASS (or, with --negative-control, every mutant was caught by a
-#       failed contract check); 1 a FAIL or ERROR; 3 no FAIL/ERROR but a GAP;
-#       2 incomplete (prerequisite, setup, no rows).
+# Verdicts: PASS; FAIL (a contract check failed, or a row declared to refuse
+# no longer refuses); ERROR (the harness could not evaluate the case: setup,
+# crash or mutate step failed, or nothing was checked); GAP (only an
+# owner-requested property stricter than the AGT-900 contract failed);
+# REFUSAL (ADR-0063 owner requirement 6: the only failed property is the
+# hand-off of a live target to the operator, and the row declares the owner
+# decision that refusal is supported by; supported product behavior).
+# --negative-control counts only FAIL as a caught mutant.
+# The downgrade rows (dg_) run the agent of AGT900_BASE_REF (default
+# origin/main), built from `git archive` of that ref. AGT900_REPEAT=<n> runs
+# every selected row n times (repeated crash-boundary trials, rows "<name>#k").
+# AGT900_SHARD=<k>/<n> runs the k-th of n interleaved slices of the selection.
+# Exit: 0 all PASS or REFUSAL (or, with --negative-control, every mutant was
+#       caught by a failed contract check); 1 a FAIL or ERROR; 3 no
+#       FAIL/ERROR but a GAP; 2 incomplete (prerequisite, setup, no rows).
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -53,7 +61,7 @@ REG_PORT="${AGT900_REGISTRY_PORT:-5443}"
 PROXY_PORT="${AGT900_PROXY_PORT:-18480}"
 export GOMAXPROCS="${GOMAXPROCS:-2}"   # the build/test machine OOMs with more
 
-usage() { sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --store) case "$2" in both) STORES="containerd classic" ;; containerd|classic) STORES="$2" ;; *) echo "bad --store $2"; exit 2 ;; esac; shift 2 ;;
@@ -195,9 +203,23 @@ declare -A MUTANT_CASES=(
   # #2162: resume_interrupted_gate on by default under converge
   [rs_default_off]='^(up_done_unrecorded|restarted_at_health_gate|restarted_at_verify|standalone_rb_up_done|cl_srb_gate_resume_default)$'
   [rs_override_ignored]='^(up_done_unrecorded_override|restarted_at_health_gate_override|restarted_at_verify_override|standalone_rb_up_done_override|cl_srb_gate_resume_off|rs_override_false_mode_absent)$'
-  [rs_epoch_unchecked]='^(rs_ckpt_refused_after_override_start|rs_ckpt_refused_after_killed_start)$'
+  [rs_epoch_unchecked]='^(rs_ckpt_refused_after_override_start)$'
+  # ADR-0063: visibility (P1a), the no-effect credit (P2), the provenance
+  # transfer (P3a), the resume chain and adopt-only revalidation (P3b)
+  [vis_summary_clear]='^(operator_retag_unarmed|rs_refused_after_another_start)$'
+  [p2_credit_uncapped]='^(ng_noeffect_bounded)$'
+  [p2_credit_ignores_basis]='^(ng_delayed_recreate_no_credit)$'
+  [p2_credit_ignores_leftovers]='^(ng_delayed_leftover_no_credit)$'
+  [p2_credit_ignores_marker]='^(dg_noeffect_marker_base_agent)$'
+  [p3a_no_transfer]='^(pv_resume_adopt_transfers|pv_revalidate_adopt_transfers)$'
+  [p3a_retire_without_provenance]='^(pv_store_unwritable_keeps_record)$'
+  [p3b_chain_unchecked]='^(rs_refused_after_another_start|rs_ckpt_refused_after_override_start|ng_stale_after_off_start)$'
+  [p3b_failure_rolls_back]='^(ng_stale_bad_target_reported)$'
+  [p3b_laundering]='^(ng_revalidate_killed_not_laundered)$'
+  [p3b_cap_ignored]='^(ng_revalidate_killed_exhausts)$'
+  [p3b_no_revalidation]='^(repeat_rr_stable|rs_ckpt_revalidated_after_killed_start)$'
 )
-MUTANTS_ALL="adopt_restarted no_write_ahead retire_before_audit standalone_partial_noop data_as_image no_deadline_check no_running_check rr_compat_always_ok rr_installed_any_image rr_no_trigger cl_standalone_unjournaled cl_restore_no_settle cl_retry_not_queued cl_attribution_not_returned cl_probe_ignores_body rs_default_off rs_override_ignored rs_epoch_unchecked"
+MUTANTS_ALL="adopt_restarted no_write_ahead retire_before_audit standalone_partial_noop data_as_image no_deadline_check no_running_check rr_compat_always_ok rr_installed_any_image rr_no_trigger cl_standalone_unjournaled cl_restore_no_settle cl_retry_not_queued cl_attribution_not_returned cl_probe_ignores_body rs_default_off rs_override_ignored rs_epoch_unchecked vis_summary_clear p2_credit_uncapped p2_credit_ignores_basis p2_credit_ignores_leftovers p2_credit_ignores_marker p3a_no_transfer p3a_retire_without_provenance p3b_chain_unchecked p3b_failure_rolls_back p3b_laundering p3b_cap_ignored p3b_no_revalidation"
 apply_mutant() { # name dir
   local srv="$2/internal/server" f
   case "$1" in
@@ -260,6 +282,43 @@ PY
     rs_epoch_unchecked) # resume admission no longer requires checkpoint epoch == interrupted_seen-1
       f="$srv/reconcile_resume.go"
       sed -i 's/^\t\tc\.Epoch != in\.Seen-1, c\.Attempts < 1, c\.Attempts >= resumeMaxGateRuns:$/\t\tc.Attempts < 1, c.Attempts >= resumeMaxGateRuns: \/\/ NEGATIVE CONTROL: epoch not checked/' "$f" ;;
+    vis_summary_clear) # the recovery summary always says clear
+      f="$srv/recovery_summary.go"
+      sed -i 's/^\tcase records == 0:$/\tcase true: \/\/ NEGATIVE CONTROL: always clear/' "$f" ;;
+    p2_credit_uncapped) # no-effect credits are unbounded
+      f="$srv/startup_reconcile.go"
+      sed -i 's/^const maxNoEffectCredits = 3$/const maxNoEffectCredits = 1000 \/\/ NEGATIVE CONTROL: uncapped/' "$f" ;;
+    p2_credit_ignores_basis) # the credit does not compare the listed containers with the basis
+      f="$srv/startup_reconcile.go"
+      sed -i 's/^\tcase b\.TagID == "" || b\.TagID != normID(in\.TagImageID), !basisEqual(b\.Containers, in\.ProjectListed):$/\tcase b.TagID == "" || b.TagID != normID(in.TagImageID): \/\/ NEGATIVE CONTROL: containers not compared/' "$f" ;;
+    p2_credit_ignores_leftovers) # the credit does not read `compose ps -a`
+      f="$srv/startup_reconcile.go"
+      sed -i 's/^\t\tif !known\[c\.ID\] {$/\t\tif false \&\& !known[c.ID] { \/\/ NEGATIVE CONTROL: leftovers ignored/' "$f" ;;
+    p2_credit_ignores_marker) # a stale open marker (another attempt began since) is credited
+      f="$srv/startup_reconcile.go"
+      sed -i 's/^\tcase rec\.ReconcileOpen < 1 || rec\.ReconcileOpen != rec\.ReconcileAttempts, b == nil, !in\.DockerReadable,$/\tcase rec.ReconcileOpen < 1, b == nil, !in.DockerReadable, \/\/ NEGATIVE CONTROL: stale marker credited/' "$f" ;;
+    p3a_no_transfer) # an adoption never transfers the provenance
+      f="$srv/provenance_transfer.go"
+      sed -i 's/^\tif !c\.adopting || c\.rec == nil || st == nil {$/\tif true || !c.adopting || c.rec == nil || st == nil { \/\/ NEGATIVE CONTROL: no transfer/' "$f" ;;
+    p3a_retire_without_provenance) # a failed transfer does not keep the record
+      f="$srv/startup_reconcile.go"
+      sed -i 's/^\tif err := s\.transferProvenance(ctx, c); err != nil {$/\tif err := s.transferProvenance(ctx, c); false \&\& err != nil { \/\/ NEGATIVE CONTROL: retired without provenance/' "$f" ;;
+    p3b_chain_unchecked) # revalidation ignores the resume chain
+      f="$srv/reconcile_resume.go"
+      sed -i 's/^\tif in\.Chain < in\.Seen || in\.UpEvidence != upEvidenceAbsent {$/\tif in.UpEvidence != upEvidenceAbsent { \/\/ NEGATIVE CONTROL: chain unchecked/' "$f"
+      sed -i 's/in\.RollbackArmed || in\.Chain < in\.Seen ||$/in.RollbackArmed || \/\/ NEGATIVE CONTROL: chain unchecked/' "$f" ;;
+    p3b_failure_rolls_back) # a failed revalidated gate arms and rolls back on the stale authority
+      f="$srv/reconcile_resume.go"
+      sed -i 's/^\t\treturn s\.revalidateFailed(c, detail)$/\t\treturn s.resumeFailed(ctx, c, detail) \/\/ NEGATIVE CONTROL: stale authority reused/' "$f" ;;
+    p3b_laundering) # a revalidation checkpoint is resumed as fresh evidence
+      f="$srv/reconcile_resume.go"
+      sed -i 's/^\tcase c\.Step != journal\.StepGateTarget, c\.Result != "", normID(c\.ImageID) != id,$/\tcase c.Step != journal.StepGateTarget \&\& c.Step != journal.StepGateRevalidate, c.Result != "", normID(c.ImageID) != id, \/\/ NEGATIVE CONTROL: laundering/' "$f" ;;
+    p3b_cap_ignored) # the gate-run cap does not bound revalidation
+      f="$srv/reconcile_resume.go"
+      sed -i 's/normID(c\.ImageID) != id, c\.Attempts < 1, c\.Attempts >= resumeMaxGateRuns, c\.Epoch < 0, c\.Epoch >= in\.Seen:$/normID(c.ImageID) != id, c.Attempts < 1, c.Epoch < 0, c.Epoch >= in.Seen: \/\/ NEGATIVE CONTROL: cap ignored/' "$f" ;;
+    p3b_no_revalidation) # stale evidence is never revalidated (Phase 3b removed)
+      f="$srv/reconcile_resume.go"
+      sed -i 's/^\treturn revalidateV2(in, id)$/\treturn reconcileVerdictV2{}, false \/\/ NEGATIVE CONTROL: no revalidation/' "$f" ;;
     adopt_restarted)
       f="$srv/reconcile_decision_v2.go"
       sed -i 's/^\tcase in\.Phase != journal\.PhaseVerified:$/\tcase in.Phase != journal.PhaseVerified \&\& in.Phase != journal.PhaseRestarted: \/\/ NEGATIVE CONTROL: adopts an ungated target/' "$f" ;;
@@ -316,6 +375,14 @@ else
   RUNS="current"
   (cd "$MAINT" && go build -o "$W/bin/agent-current" .) || incomplete "building the agent"
 fi
+# The base revision's agent (downgrade rows, ADR-0063 owner requirement 4).
+BASE_REF="${AGT900_BASE_REF:-origin/main}"
+mkdir -p "$W/base"
+git -C "$ROOT" archive "$BASE_REF" cmd/culvert-maint | tar -x -C "$W/base" \
+  || incomplete "extracting the base agent's source at $BASE_REF"
+(cd "$W/base/cmd/culvert-maint" && go build -o "$W/bin/agent-base" .) || incomplete "building the base agent ($BASE_REF)"
+chmod 755 "$W/bin/agent-base"
+echo "   base agent (downgrade rows): $BASE_REF = $(git -C "$ROOT" rev-parse --short "$BASE_REF")"
 
 # ── one private dockerd per image store ──────────────────────────────────────────────────
 start_daemon() { # store
@@ -403,7 +470,8 @@ for s in $STORES; do
       AGT900_REAL_DOCKER="$REAL_DOCKER" AGT900_REPO="$repo" AGT900_CA="$W/reg/cert.pem"
       AGT900_DIGEST_PRIOR="${dp#sha256:}" AGT900_DIGEST_GOOD="${dg#sha256:}" AGT900_DIGEST_BAD="${db#sha256:}"
       AGT900_PROXY_PORT="$PROXY_PORT" AGT900_DOCKERD_START="$W/d-$s/start.sh" AGT900_DOCKERD_STOP="$W/d-$s/stop.sh"
-      AGT900_RESULTS="$RESULTS" AGT900_LOGS="$W/logs" AGT900_CASES="$cases" GOMAXPROCS="$GOMAXPROCS")
+      AGT900_RESULTS="$RESULTS" AGT900_LOGS="$W/logs" AGT900_CASES="$cases" GOMAXPROCS="$GOMAXPROCS"
+      AGT900_OLD_AGENT_BIN="$W/bin/agent-base" AGT900_REPEAT="${AGT900_REPEAT:-1}" AGT900_SHARD="${AGT900_SHARD:-}")
     gotest=(go test -tags agt900_e2e -count=1 -timeout 720m -run '^TestAGT900RealDocker$' -v .)
     if [ "$mode" = root ]; then
       (cd "$MAINT" && env "${common[@]}" AGT900_MODE=root AGT900_PROJECT="$W/proj-$s" \
@@ -438,10 +506,11 @@ awk -F'\t' 'BEGIN{printf "%-22s | %-34s | %-58s | %-58s | %s\n","store","case","
   {printf "%-22s | %-34s | %-58s | %-58s | %s\n",$1,$2,$3,$4,$5; if ($6!="") { n=split($6,a,";;"); for(i=1;i<=n;i++) printf "%-22s   %s\n","","  - " a[i] } }' "$RESULTS"
 FAILS=$(awk -F'\t' '$5=="FAIL"' "$RESULTS" | wc -l)
 GAPS=$(awk -F'\t' '$5=="GAP"' "$RESULTS" | wc -l)
+REFUSALS=$(awk -F'\t' '$5=="REFUSAL"' "$RESULTS" | wc -l)
 ERRORS=$(awk -F'\t' '$5=="ERROR"' "$RESULTS" | wc -l)
 TOTAL=$(wc -l < "$RESULTS")
 echo
-echo "rows: $TOTAL  FAIL: $FAILS  ERROR: $ERRORS  GAP: $GAPS  harness exit: $HARNESS_RC"
+echo "rows: $TOTAL  FAIL: $FAILS  ERROR: $ERRORS  GAP: $GAPS  REFUSAL (supported): $REFUSALS  harness exit: $HARNESS_RC"
 if [ "$NEGCTL" = 1 ]; then
   missed=0
   for m in $RUNS; do
