@@ -225,7 +225,9 @@ func TestConfigStoreDurabilityRows_RuntimeOnly(t *testing.T) {
 func TestApplyConfigBackup_MarksAdminSettingsRuntimeOnly(t *testing.T) {
 	ledgerTestSetup(t)
 	withFreshAdminSaveTickets(t)
-	snapshotPolicyStoreForTest(t)
+	// applyConfigBackup restores every store it covers (IP filter, rate
+	// limiter, blocklist, ...); isolate them all and restore them after.
+	csrIsolateRollbackStores(t)
 	snapshotAdminSettingsPath(t)
 	policyStore.path = filepath.Join(t.TempDir(), "policy.json")
 	settings := filepath.Join(t.TempDir(), "admin_settings.json")
