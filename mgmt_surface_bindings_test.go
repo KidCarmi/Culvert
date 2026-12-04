@@ -43,9 +43,22 @@ type binding struct {
 	// Writer is the least role the api_write route admits; every lower role
 	// and an unauthenticated caller must be refused with no effect.
 	Writer UIRole
+	// Write declares what one accepted write does to the owner's state: add
+	// its value to what is there (mgmtWriteAdds) or replace the state with it
+	// (mgmtWriteReplaces). The harness derives the expected complete state
+	// after every write from it.
+	Write mgmtWriteKind
 	// Engine binds the row to the capability's owner.
 	Engine mgmtEngine
 }
+
+// mgmtWriteKind is a binding's write semantics.
+type mgmtWriteKind string
+
+const (
+	mgmtWriteAdds     mgmtWriteKind = "adds"
+	mgmtWriteReplaces mgmtWriteKind = "replaces"
+)
 
 // mgmtBindings is the binding table: one row per managed capability, chosen
 // from capabilities that already satisfy the contract on this base (W-PR3).
@@ -59,6 +72,7 @@ func mgmtBindings() []binding {
 			Valid:      []string{"mgt001-dpi-alpha", "mgt001-dpi-bravo"},
 			Invalid:    []string{"(mgt001-unclosed", "mgt001-[z-a]", "mgt001-a{2,1}"},
 			Writer:     RoleOperator,
+			Write:      mgmtWriteAdds,
 			Engine:     mgmtDPIPatternsEngine(),
 		},
 		{
@@ -69,6 +83,7 @@ func mgmtBindings() []binding {
 			Valid:      []string{"mgt001-a.corp.example:3128", "mgt001-b.corp.example:8443"},
 			Invalid:    []string{"mgt001-c.corp.example:70000", "http://mgt001-d.corp.example:3128", "mgt001 e.corp.example:3128"},
 			Writer:     RoleAdmin,
+			Write:      mgmtWriteReplaces,
 			Engine:     mgmtPACEndpointEngine(),
 		},
 	}

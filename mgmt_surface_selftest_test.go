@@ -14,6 +14,11 @@ package main
 //	drop-publish        → converges  (cluster-synced rows: the DP never receives it)
 //	drop-publish-first  → converges  (the first accepted write is not published;
 //	                                  a later publish would carry it)
+//	destructive-refusal → rbac, invalid (a refusal empties the live owner)
+//	persist-latest-only → persists   (additive rows: the durable state keeps
+//	                                  only the latest write's value)
+//	handler-above-writer → applies   (rows written below admin: the handler
+//	                                  demands admin, refusing the declared writer)
 //
 // The faults sit at the test side (mgmtFault.around and the session's taps):
 // no production file carries a hook, and this file is compiled by `go test`
@@ -37,6 +42,15 @@ func mgmtSelfTestCases(b *binding) []mgmtSelfTestCase {
 		{mgmtFaultDropAudit, []string{mgmtPhaseAudit}},
 		{mgmtFaultAuditOnRefusal, []string{mgmtPhaseRBAC, mgmtPhaseInvalid}},
 		{mgmtFaultSkipHandlerRBAC, []string{mgmtPhaseRBAC}},
+		{mgmtFaultDestructiveRefusal, []string{mgmtPhaseRBAC, mgmtPhaseInvalid}},
+	}
+	if b.Write == mgmtWriteAdds {
+		// Persisting only the latest value is correct for a replacing write.
+		cases = append(cases, mgmtSelfTestCase{mgmtFaultPersistLatestOnly, []string{mgmtPhasePersists}})
+	}
+	if b.Writer != RoleAdmin {
+		// Requiring admin is the declared contract of an admin-written row.
+		cases = append(cases, mgmtSelfTestCase{mgmtFaultHandlerAboveWriter, []string{mgmtPhaseApplies}})
 	}
 	if b.Engine.Synced {
 		cases = append(cases,

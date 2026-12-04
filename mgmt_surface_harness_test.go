@@ -102,6 +102,12 @@ type mgmtEngine struct {
 	// that reinstates it (the convergence phase swaps in a data-plane owner
 	// between control-plane writes).
 	Hold func() (reinstate func())
+	// Wipe empties the live owner in place (fault injection: a refusal that
+	// destroys state, e.g. dpiScanner.Set(nil) on a validation-error branch).
+	Wipe func()
+	// Persist writes durable owner state holding exactly values to the state
+	// files (fault injection: a persist that drops earlier values).
+	Persist func(t *testing.T, stateFiles []string, values []string)
 	// Synced marks a capability carried by the cluster ConfigSnapshot.
 	Synced bool
 }
@@ -116,8 +122,9 @@ type mgmtSession struct {
 	clients map[UIRole]*http.Client // "" is the unauthenticated caller
 	dpCert  *x509.Certificate
 	// armed is the self-test fault the two taps act on (a mgmtFault; empty
-	// when disarmed).
-	armed atomic.Value
+	// when disarmed), and armedRow the binding under test.
+	armed    atomic.Value
+	armedRow atomic.Pointer[binding]
 }
 
 // newMgmtSession starts the full admin middleware chain over the wired mux
@@ -156,10 +163,15 @@ func (s *mgmtSession) armedFault() mgmtFault {
 	return f
 }
 
-// arm sets the fault the taps act on and returns the disarm.
-func (s *mgmtSession) arm(f mgmtFault) (disarm func()) {
+// arm sets the fault the taps act on, and the row it targets, and returns the
+// disarm.
+func (s *mgmtSession) arm(f mgmtFault, b *binding) (disarm func()) {
+	s.armedRow.Store(b)
 	s.armed.Store(f)
-	return func() { s.armed.Store(mgmtNoFault) }
+	return func() {
+		s.armed.Store(mgmtNoFault)
+		s.armedRow.Store(nil)
+	}
 }
 
 // outerTap wraps the whole chain. Armed with audit-on-refusal, every refusal
@@ -168,35 +180,54 @@ func (s *mgmtSession) arm(f mgmtFault) (disarm func()) {
 func (s *mgmtSession) outerTap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.armedFault() == mgmtFaultAuditOnRefusal {
-			w = &mgmtAuditOnRefusalWriter{ResponseWriter: w, r: r}
+			w = &mgmtRefusalWriter{ResponseWriter: w, onRefusal: func() {
+				auditEvent(r, "mgt001.fault", "refusal", "an entry a refused request must not leave")
+			}}
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-// mgmtAuditOnRefusalWriter audits an unrelated action when a refusal status
-// is written, so the entry is in the ring before the client sees the status.
-type mgmtAuditOnRefusalWriter struct {
+// mgmtRefusalWriter runs onRefusal once when a refusal status is written, so
+// its effect is in place before the client sees the status.
+type mgmtRefusalWriter struct {
 	http.ResponseWriter
-	r       *http.Request
-	audited bool
+	onRefusal func()
+	fired     bool
 }
 
-func (w *mgmtAuditOnRefusalWriter) WriteHeader(code int) {
-	if code >= http.StatusBadRequest && !w.audited {
-		w.audited = true
-		auditEvent(w.r, "mgt001.fault", "refusal", "an entry a refused request must not leave")
+func (w *mgmtRefusalWriter) WriteHeader(code int) {
+	if code >= http.StatusBadRequest && !w.fired {
+		w.fired = true
+		w.onRefusal()
 	}
 	w.ResponseWriter.WriteHeader(code)
 }
 
-// innerTap sits between the C2 metadata gate and the wired mux. Armed with
-// skip-handler-rbac, it hands the handler an admin role, so the handler's own
-// requireRole check sees admin whatever the session's role is.
+// innerTap sits between the C2 metadata gate and the wired mux, where the
+// handler's own logic begins. Armed, it models a handler defect:
+//
+//	skip-handler-rbac     the handler sees an admin role whatever the session's
+//	                      role is (its requireRole is bypassed)
+//	destructive-refusal   a refusal of the row's write empties the live owner
+//	                      before answering (dpiScanner.Set(nil) on the
+//	                      validation-error branch)
+//	handler-above-writer  the row's write requires admin (requireRole(RoleAdmin))
+//	                      although the binding declares a lower writer
 func (s *mgmtSession) innerTap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.armedFault() == mgmtFaultSkipHandlerRBAC {
+		b := s.armedRow.Load()
+		f := s.armedFault()
+		switch {
+		case f == mgmtFaultSkipHandlerRBAC:
 			r = r.WithContext(context.WithValue(r.Context(), uiRoleKey{}, RoleAdmin))
+		case b == nil || r.Method != b.Method || r.URL.Path != b.Path:
+			// Not the row's write.
+		case f == mgmtFaultDestructiveRefusal:
+			w = &mgmtRefusalWriter{ResponseWriter: w, onRefusal: b.Engine.Wipe}
+		case f == mgmtFaultHandlerAboveWriter && !uiRole(r).HasRole(RoleAdmin):
+			http.Error(w, "Forbidden: insufficient role", http.StatusForbidden)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -279,23 +310,34 @@ const (
 	mgmtFaultDropPublishFirst mgmtFault = "drop-publish-first"
 	mgmtFaultAuditOnRefusal   mgmtFault = "audit-on-refusal"
 	mgmtFaultSkipHandlerRBAC  mgmtFault = "skip-handler-rbac"
+	// ASTRA round 2 on #2203.
+	mgmtFaultDestructiveRefusal mgmtFault = "destructive-refusal"
+	mgmtFaultPersistLatestOnly  mgmtFault = "persist-latest-only"
+	mgmtFaultHandlerAboveWriter mgmtFault = "handler-above-writer"
 )
 
 // around runs the i-th accepted admin write with the fault's effect removed:
 //
-//	drop-apply          the handler mutates an un-enforced copy of the owner
-//	drop-persist        the owner's state files are put back as they were
-//	drop-audit          the handler's audit entry goes to a discarded ring
-//	drop-publish        the handler publishes to a discarded config store
-//	drop-publish-first  as drop-publish, for the first accepted write only
+//	drop-apply           the handler mutates an un-enforced copy of the owner
+//	drop-persist         the owner's state files are put back as they were
+//	persist-latest-only  the durable state is rewritten to hold only this
+//	                     write's value (earlier saved values are dropped)
+//	drop-audit           the handler's audit entry goes to a discarded ring
+//	drop-publish         the handler publishes to a discarded config store
+//	drop-publish-first   as drop-publish, for the first accepted write only
 //
-// audit-on-refusal and skip-handler-rbac act on refused requests through the
-// session's taps (armed for the whole run), not here.
+// audit-on-refusal, skip-handler-rbac, destructive-refusal and
+// handler-above-writer act through the session's taps (armed for the whole
+// run), not here.
 func (f mgmtFault) around(t *testing.T, b *binding, i int, stateFiles []string, write func()) {
 	t.Helper()
 	switch f {
-	case mgmtNoFault, mgmtFaultAuditOnRefusal, mgmtFaultSkipHandlerRBAC:
+	case mgmtNoFault, mgmtFaultAuditOnRefusal, mgmtFaultSkipHandlerRBAC,
+		mgmtFaultDestructiveRefusal, mgmtFaultHandlerAboveWriter:
 		write()
+	case mgmtFaultPersistLatestOnly:
+		write()
+		b.Engine.Persist(t, stateFiles, []string{b.Valid[i]})
 	case mgmtFaultDropApply:
 		restore := b.Engine.Shadow()
 		defer restore()
@@ -388,7 +430,7 @@ func runMgmtHarness(t *testing.T, s *mgmtSession, b *binding, fault mgmtFault) *
 	if err := publishCurrentConfigSnapshot(); err != nil {
 		t.Fatalf("baseline publish: %v", err)
 	}
-	defer s.arm(fault)()
+	defer s.arm(fault, b)()
 	rec := newMgmtRecord()
 	mgmtRBACPhase(t, s, b, files, rec)
 	mgmtInvalidPhase(t, s, b, files, rec)
@@ -665,6 +707,18 @@ func mgmtDPIPatternsEngine() mgmtEngine {
 			cur := dpiScanner
 			return func() { dpiScanner = cur }
 		},
+		Wipe: func() { _ = dpiScanner.Set(nil) },
+		Persist: func(t *testing.T, files []string, values []string) {
+			t.Helper()
+			fresh := scanner.New(1 << 20)
+			if err := fresh.Set(values); err != nil {
+				t.Fatalf("persist DPI patterns: %v", err)
+			}
+			fresh.SetPath(files[0])
+			if err := fresh.Save(); err != nil {
+				t.Fatalf("persist DPI patterns: %v", err)
+			}
+		},
 		Synced: true,
 	}
 }
@@ -750,6 +804,24 @@ func mgmtPACEndpointEngine() mgmtEngine {
 		Hold: func() func() {
 			store, cache := pacStore, pacArtifactCache
 			return func() { pacStore, pacArtifactCache = store, cache }
+		},
+		Wipe: func() {
+			st := pacStore.Snapshot()
+			pacStore.Restore(pac.State{Path: st.Path, DefaultPort: st.DefaultPort, ModTime: st.ModTime})
+		},
+		Persist: func(t *testing.T, files []string, values []string) {
+			t.Helper()
+			fresh := &pac.Store{}
+			if err := fresh.Load(files[0]); err != nil {
+				t.Fatalf("persist PAC config: %v", err)
+			}
+			c := pac.Config{Exclusions: []string{}}
+			if len(values) > 0 {
+				c.ProxyHost, c.ProxyPort = mgmtPACSplit(values[len(values)-1])
+			}
+			if err := fresh.Set(c); err != nil {
+				t.Fatalf("persist PAC config: %v", err)
+			}
 		},
 	}
 }
