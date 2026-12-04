@@ -79,6 +79,19 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     stops claiming it is durable.
   - A healthy save responds exactly as before.
 
+- **Bandwidth-policy and node-group changes whose save fails no longer report
+  success (durability workstream PR3c).**
+  - The create and delete doors for both stores answered 200 even when the
+    save never landed. A restart then silently reverted the change.
+  - On a failed write they now take the same response as the blocklist,
+    SSL-bypass and file-block doors (PR3a, PR3b):
+    - the change stays applied in memory;
+    - the reply is a 500 "… applied in memory but failed to persist";
+    - the audit action is `<action>.unpersisted`.
+  - These doors never recorded a config version, and still do not.
+  - A validation refusal is still a 400 that changes nothing, and a healthy
+    save responds exactly as before.
+
 - **Blocklist changes whose save fails no longer report success (durability
   workstream PR3a).** Eight blocklist doors used to return 200/204 even when
   the save failed: add, remove, bulk remove, mode, the unattributed cleanup,

@@ -1011,26 +1011,27 @@ func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the t
 			broken: unpersisted("fileblock.add", true), healthy: ok(true, "fileblock.add"), flip: flipPR3b,
 		},
 		{
-			// bandwidth.go apiBandwidthPolicies POST → Add → saveLocked (log
-			// only). This door takes NO config version, even when healthy.
+			// bandwidth.go apiBandwidthPolicies POST → AddErr: flipped by PR3c
+			// from a void 200 to 2E-A. This door takes NO config version, even
+			// when healthy.
 			name: "bandwidth policy create", store: durStoreBandwidth(),
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(apiBandwidthPolicies, durReq(t, http.MethodPost, "/api/bandwidth", actor, BandwidthPolicy{
 					Name: durBWName, LabelSelector: map[string]string{"env": "dur"}, MaxBytesPerSec: 1024,
 				}))
 			},
-			broken: voidDoor(false, "bandwidth.create"), healthy: ok(false, "bandwidth.create"), flip: flipPR3c,
+			broken: unpersisted("bandwidth.create", true), healthy: ok(false, "bandwidth.create"), flip: flipPR3c,
 		},
 		{
-			// nodegroup.go createNodeGroupAPI → Add → saveLocked (log only).
-			// No config version, even when healthy.
+			// nodegroup.go createNodeGroupAPI → AddErr: flipped by PR3c to
+			// 2E-A. No config version, even when healthy.
 			name: "node group create", store: durStoreNodeGroups(),
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(createNodeGroupAPI, durReq(t, http.MethodPost, "/api/node-groups", actor, NodeGroup{
 					Name: durNGName, LabelSelector: map[string]string{"env": "dur"},
 				}))
 			},
-			broken: voidDoor(false, "nodegroup.create"), healthy: ok(false, "nodegroup.create"), flip: flipPR3c,
+			broken: unpersisted("nodegroup.create", true), healthy: ok(false, "nodegroup.create"), flip: flipPR3c,
 		},
 		{
 			// ui_policy.go apiDefaultAction → adminSettingsSave() (detached,

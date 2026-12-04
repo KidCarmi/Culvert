@@ -137,14 +137,23 @@ func (m *Manager) List() []Policy {
 	return out
 }
 
-// Add validates and appends a new policy, persists, and returns it.
+// Add validates and appends a new policy, persists, and returns it. A failed
+// write is logged only; AddErr reports it.
 func (m *Manager) Add(p Policy) (Policy, error) {
+	added, _, err := m.AddErr(p)
+	return added, err
+}
+
+// AddErr is Add that also reports a failed write. err is a validation
+// refusal: nothing changed. persistErr means the policy IS applied in memory
+// (its limiter is live) but did not reach disk, so a restart drops it.
+func (m *Manager) AddErr(p Policy) (added Policy, persistErr, err error) {
 	name := strings.TrimSpace(p.Name)
 	if name == "" {
-		return Policy{}, fmt.Errorf("name is required")
+		return Policy{}, nil, fmt.Errorf("name is required")
 	}
 	if p.MaxBytesPerSec < 0 {
-		return Policy{}, fmt.Errorf("max_bytes_per_sec must be >= 0")
+		return Policy{}, nil, fmt.Errorf("max_bytes_per_sec must be >= 0")
 	}
 
 	m.mu.Lock()
@@ -153,14 +162,14 @@ func (m *Manager) Add(p Policy) (Policy, error) {
 	// Check for duplicates.
 	for _, existing := range m.policies {
 		if existing.Name == name {
-			return Policy{}, fmt.Errorf("policy %q already exists", name)
+			return Policy{}, nil, fmt.Errorf("policy %q already exists", name)
 		}
 	}
 
 	// F10: Check for priority conflicts with overlapping selectors.
 	for _, existing := range m.policies {
 		if existing.Priority == p.Priority && selectorsOverlap(existing.LabelSelector, p.LabelSelector) {
-			return Policy{}, fmt.Errorf("priority %d conflicts with policy %q (overlapping label selectors)", p.Priority, existing.Name)
+			return Policy{}, nil, fmt.Errorf("priority %d conflicts with policy %q (overlapping label selectors)", p.Priority, existing.Name)
 		}
 	}
 
@@ -173,12 +182,19 @@ func (m *Manager) Add(p Policy) (Policy, error) {
 	if p.MaxBytesPerSec > 0 {
 		m.limiters[p.Name] = newTokenBucket(p.MaxBytesPerSec)
 	}
-	m.saveLocked()
-	return p, nil
+	return p, m.saveLockedErr(), nil
 }
 
-// Delete removes a policy by name and persists. Returns true if found.
+// Delete removes a policy by name and persists. Returns true if found. A
+// failed write is logged only; DeleteErr reports it.
 func (m *Manager) Delete(name string) bool {
+	found, _ := m.DeleteErr(name)
+	return found
+}
+
+// DeleteErr is Delete that also reports a failed write: persistErr means the
+// policy IS removed in memory but still on disk, so a restart restores it.
+func (m *Manager) DeleteErr(name string) (found bool, persistErr error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -186,11 +202,10 @@ func (m *Manager) Delete(name string) bool {
 		if p.Name == name {
 			m.policies = append(m.policies[:i], m.policies[i+1:]...)
 			delete(m.limiters, name)
-			m.saveLocked()
-			return true
+			return true, m.saveLockedErr()
 		}
 	}
-	return false
+	return false, nil
 }
 
 // Save persists the current policies to disk.
@@ -200,16 +215,27 @@ func (m *Manager) Save() {
 	m.saveLocked()
 }
 
-// saveLocked writes policies to disk. Caller must hold at least a read lock.
-func (m *Manager) saveLocked() {
+// saveLocked writes policies to disk, logging a failure. Caller must hold at
+// least a read lock.
+func (m *Manager) saveLocked() { _ = m.saveLockedErr() }
+
+// saveLockedErr is saveLocked that also returns the failure. An in-memory
+// manager (path "") has nothing to persist. Caller must hold at least a read
+// lock.
+func (m *Manager) saveLockedErr() error {
+	if m.path == "" {
+		return nil
+	}
 	data, err := json.MarshalIndent(m.policies, "", "  ")
 	if err != nil {
 		obs.Printf("Bandwidth: marshal error: %v", err)
-		return
+		return fmt.Errorf("bandwidth policies: marshal: %w", err)
 	}
 	if err := fileutil.AtomicWrite(m.path, data, 0o600); err != nil {
 		obs.Printf("Bandwidth: failed to write %s: %v", m.path, err)
+		return fmt.Errorf("bandwidth policies: %w", err)
 	}
+	return nil
 }
 
 // FindPolicy returns the highest-priority policy whose LabelSelector is a
