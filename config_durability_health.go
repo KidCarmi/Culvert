@@ -30,6 +30,14 @@ func configStoresDurableNow() bool {
 	return storageLedgerClean() && !adminSettingsSavesInFlight()
 }
 
+// configStoresDurableReport is the heartbeat's stores_durable. Unlike
+// configStoresDurableNow it requires registered targets: an empty ledger is
+// clean only because nothing is tracked, which is no evidence the node's
+// configuration is on disk, so it reports false (fail closed).
+func configStoresDurableReport() bool {
+	return configLedgerRegistered() && configStoresDurableNow()
+}
+
 // addConfigDurabilityHealth adds the public /healthz fields.
 func addConfigDurabilityHealth(resp map[string]any) {
 	if configLedgerRegistered() {

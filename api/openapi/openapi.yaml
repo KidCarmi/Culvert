@@ -1212,6 +1212,23 @@ components:
         fp_mismatch: { type: boolean, description: At the CP version but a different blocklist fingerprint (drift). }
         reporting: { type: boolean, description: Node reported T3 telemetry (old data planes omit it). }
         uptime: { type: string }
+        durability_reported:
+          type: boolean
+          description: >-
+            The node's build reports configuration durability. When false, last_good_version
+            and stores_durable are unknown, not zero.
+        last_good_version:
+          type: integer
+          format: int64
+          description: >-
+            Snapshot version held by the node's last-known-good file, which a restart
+            re-applies (0 when it has none). Lower than config_version when the node's
+            latest last-good write failed.
+        stores_durable:
+          type: boolean
+          description: >-
+            The node's tracked configuration store files are all registered and their last
+            writes landed. Informational; it does not affect converged.
     FleetConvergence:
       type: object
       description: Control-plane aggregate of fleet config-sync convergence.

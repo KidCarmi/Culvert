@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/catoverride"
+	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/mcp/cpdp"
 	"github.com/KidCarmi/Culvert/internal/pac"
 	"github.com/KidCarmi/Culvert/internal/session"
@@ -718,12 +720,19 @@ type dpLastGoodConfigSnapshotStatus struct {
 	// startup (0 when it carries none). All IdP fields are unchanged by a later
 	// failed persist: the write is atomic, so the older file stays in place.
 	IdPProfileCount int
+	// DurableVersion is the snapshot version the last-good file on disk holds
+	// (0 when none was loaded or written). Unlike SavedVersion, a persist that
+	// fails before its rename leaves it unchanged: the write is atomic, so the
+	// older file is still what a restart re-applies. One that fails after the
+	// rename (fileutil.ErrReplacedNotSynced) advances it, because the file
+	// already holds the new snapshot.
+	DurableVersion int64
 }
 
 // dpLastGoodConfigSnapshotLoadedStatus is the status of a last-good snapshot
 // that is now on disk (persisted or loaded).
 func dpLastGoodConfigSnapshotLoadedStatus(snap ConfigSnapshot) dpLastGoodConfigSnapshotStatus {
-	st := dpLastGoodConfigSnapshotStatus{Loaded: true, SavedVersion: snap.Version, HasIdPProfiles: snap.IdPProfiles != nil, IdPProfileCount: len(snap.IdPProfiles)}
+	st := dpLastGoodConfigSnapshotStatus{Loaded: true, SavedVersion: snap.Version, DurableVersion: snap.Version, HasIdPProfiles: snap.IdPProfiles != nil, IdPProfileCount: len(snap.IdPProfiles)}
 	if st.HasIdPProfiles {
 		// An unfingerprintable set cannot be proven to match the registry, so
 		// the diagnostic keeps warning (fail closed).
@@ -1752,8 +1761,13 @@ func applySnapshotTrafficExceptBlocklist(snap ConfigSnapshot) {
 			logger.Printf("DataPlane: DPI patterns: %v", err)
 		} else {
 			// P3.4 caller-side persist (Bucket-4 fsync-safe Save
-			// hardened in PR #246).
-			dpiScanner.Save()
+			// hardened in PR #246). The patterns are already live, so a
+			// failed write is reported and the apply continues: the
+			// storage ledger marks the file failed, and a restart
+			// re-applies the last-known-good snapshot, which rewrites it.
+			if err := dpiScanner.Save(); err != nil {
+				logger.Printf("DataPlane: DPI patterns persist failed (enforced in memory, not on disk): %v", err)
+			}
 		}
 	}
 
@@ -2209,7 +2223,7 @@ func persistDPLastGoodConfigSnapshot(snap ConfigSnapshot) {
 		logger.Printf("DataPlane: last-known-good config mkdir failed: %v", err)
 		return
 	}
-	if err := atomicWriteFile(path, data, 0o600); err != nil {
+	if err := dpLastGoodWrite(path, data, 0o600); err != nil {
 		setDPLastGoodConfigSnapshotSaveError(snap.Version, err)
 		logger.Printf("DataPlane: last-known-good config persist failed: %v", err)
 		return
@@ -2217,10 +2231,27 @@ func persistDPLastGoodConfigSnapshot(snap ConfigSnapshot) {
 	dpLastGoodConfigSnapshotState.Store(dpLastGoodConfigSnapshotLoadedStatus(snap))
 }
 
+// dpLastGoodDurableVersion is the snapshot version a data-plane restart would
+// re-apply from the last-good file (0 when there is none).
+func dpLastGoodDurableVersion() int64 {
+	st, _ := dpLastGoodConfigSnapshotState.Load().(dpLastGoodConfigSnapshotStatus)
+	return st.DurableVersion
+}
+
+// dpLastGoodWrite writes the last-good file. A variable so a test can return
+// a post-rename failure, which a real filesystem cannot be made to produce.
+var dpLastGoodWrite = atomicWriteFile
+
 func setDPLastGoodConfigSnapshotSaveError(version int64, err error) {
 	st, _ := dpLastGoodConfigSnapshotState.Load().(dpLastGoodConfigSnapshotStatus)
 	st.SavedVersion = version
 	st.SaveError = err.Error()
+	if errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		// The rename landed: the file holds this version and a restart
+		// re-applies it. The error stays recorded, since its durability
+		// across a crash is not guaranteed.
+		st.DurableVersion = version
+	}
 	dpLastGoodConfigSnapshotState.Store(st)
 }
 
