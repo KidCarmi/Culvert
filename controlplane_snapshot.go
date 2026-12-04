@@ -54,9 +54,10 @@ type ConfigSnapshot struct {
 	// (an older CP) keeps the DP's copy and an explicit [] wipes it. With
 	// omitempty a cleared list never left the CP — deleting the last entry was
 	// published, but every DP kept enforcing its stale copy. The capture
-	// (CurrentConfigSnapshot, wireList) sends an empty store as [] only when
+	// (captureOwnedLists, wireList) sends an empty store as [] only when
 	// its owner proves the empty state (parsed from an existing file, or
-	// changed in this process); an unproven empty store is sent as absent.
+	// changed in this process), read with the contents in one critical
+	// section; an unproven empty store is sent as absent.
 	DefaultAction     string           `json:"default_action"` // "allow" or "deny"
 	PolicyRules       ruleList         `json:"policy_rules"`   // ordered policy rules
 	PolicyVersion     int64            `json:"policy_version"` // monotonic policy version
@@ -2226,21 +2227,9 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	// concurrent mutation pair generation-P rules with a generation-P+1
 	// version in the published snapshot.
 	snap.DefaultAction = defaultPolicyAction()
-	// The WireWipeCapable lists go through wireList: an empty list is a
-	// clear only when its owner's empty state is authoritative.
-	ps := policyStore.SnapshotWithVersion()
-	snap.PolicyRules = wireList("policy_rules", ps.Rules, policyStore.EmptyAuthoritative())
-	snap.PolicyVersion = ps.Version
-	snap.SSLBypassPatterns = wireList("ssl_bypass_patterns", sslBypass.List(), sslBypass.EmptyAuthoritative())
-	snap.URLCategories = wireList("url_categories", catStore.All(), catStore.EmptyAuthoritative())
-	profiles := globalProfileStore.List()
-	fpSnap := make([]FileExtProfile, len(profiles))
-	for i, p := range profiles {
-		fpSnap[i] = *p
-	}
-	snap.FileProfiles = wireList("file_profiles", fpSnap, globalProfileStore.EmptyAuthoritative())
-	snap.RewriteRules = wireList("rewrite_rules", rewriter.List(), rewriter.EmptyAuthoritative())
-	snap.DPIPatterns = wireList("dpi_patterns", dpiScanner.List(), dpiScanner.EmptyAuthoritative())
+	// The owner-authority lists (WireWipeCapable), the policy rules and
+	// their version included: see captureOwnedLists.
+	captureOwnedLists(&snap)
 	snap.MaxConnsPerIP = connLimiter.MaxPerIP()
 
 	// HA: the CP addresses DPs auto-discover failover targets from. Carried
@@ -2249,16 +2238,6 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	// committed list again inside its CAS (Codex P2 4307107242 on #1556).
 	snap.CPAddresses = globalConfigStore.committedCPAddresses()
 
-	// PAC exclusions + profiles/pools. All three are WireWipeCapable: an
-	// admin-cleared (authoritative) empty state serializes as [] and reaches
-	// DPs as an explicit wipe; an empty state restored from no file is sent
-	// as absent (CLU-010, wireList). Profiles and pools share a file but each
-	// carries its own authority: a first pool proves nothing about profiles.
-	pacCfg := pacStore.Get()
-	snap.PACExclusions = wireList("pac_exclusions", pacCfg.Exclusions, pacStore.EmptyAuthoritative())
-	pacProfCfg := pacProfiles.Get()
-	snap.PACProfiles = wireList("pac_profiles", pacProfCfg.Profiles, pacProfiles.ProfilesEmptyAuthoritative())
-	snap.PACPools = wireList("pac_pools", pacProfCfg.Pools, pacProfiles.PoolsEmptyAuthoritative())
 	snap.RateLimitExempt = rl.ListExemptions()
 
 	// Threat feed data.
@@ -2273,23 +2252,6 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 		snap.SessionHMAC = hex.EncodeToString(key)
 	}
 	snap.IdPProfiles = idpRegistry.All()
-
-	// Bandwidth / QoS policies.
-	if globalBandwidth != nil {
-		snap.BandwidthPolicies = wireList("bandwidth_policies", globalBandwidth.List(), globalBandwidth.EmptyAuthoritative())
-	}
-
-	// Node groups.
-	if globalNodeGroups != nil {
-		snap.NodeGroups = wireList("node_groups", globalNodeGroups.List(), globalNodeGroups.EmptyAuthoritative())
-	}
-
-	// Category groups.
-	snap.CategoryGroups = wireList("category_groups", globalCategoryGroups.List(), globalCategoryGroups.EmptyAuthoritative())
-	snap.DecryptionProfiles = wireList("decryption_profiles", globalDecryptionProfiles.List(), globalDecryptionProfiles.EmptyAuthoritative())
-
-	// Global file-block extensions (CRIT-2: DP nodes need the blocklist).
-	snap.FileBlockExtensions = wireList("file_block_extensions", fileBlocker.List(), fileBlocker.EmptyAuthoritative())
 
 	// OTLP endpoint (CRIT-3: DP nodes need the endpoint to export spans/metrics).
 	snap.OTLPEndpoint = globalOTLP.Endpoint()
@@ -2312,13 +2274,6 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 		snap.SaaSFeedRefreshSeconds = int64(resolved.Refresh / time.Second)
 	}
 
-	// Admin category overrides (F3a-2). Non-nil on a current CP whenever the set
-	// is non-empty or an authoritative empty, so an admin-cleared set propagates
-	// as an explicit wipe; an unproven empty set (no readable file restored it,
-	// CLU-010) is sent as nil, like a rolled-back CP that predates the field,
-	// and the DP keeps its local copy.
-	snap.CategoryOverrides = wireCategoryOverrides(globalCategoryOverrides.Get(), globalCategoryOverrides.EmptyAuthoritative())
-
 	// Optional signed MCP CP→DP snapshots (PR-10). nil when MCP distribution is
 	// disabled (the default) ⇒ omitempty ⇒ the snapshot is byte-identical to the
 	// pre-PR-10 SWG snapshot. A published capability stamps its signed envelope here.
@@ -2326,6 +2281,73 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	snap.MCPManagementSnapshot = mcpCapturedManagement()
 
 	return snap
+}
+
+// captureOwnedLists captures every ConfigSnapshot list whose empty state is
+// published as a clear only when its owner proves it (WireWipeCapable,
+// CLU-010): wireList / wireCategoryOverrides send an empty list as [] (every
+// data plane wipes its copy) when the owner reports the empty state
+// authoritative, and as absent otherwise. Each list's contents and authority
+// come from ONE ...ForPublish call, a single critical section in the owner:
+// read apart, a concurrent failed first create could pair contents read
+// before it with the authority it set, and publish [] for a change that was
+// rolled back, which no later publish corrects (the restored unproven empty
+// is sent as absent). TestClusterUnprovenEmpty_Wall_CaptureReadsContentsAndAuthorityTogether
+// pins that shape; never call an owner's EmptyAuthoritative here.
+func captureOwnedLists(snap *ConfigSnapshot) {
+	// Full policy sync: rules, version and authority from ONE running-store
+	// read (§13 fenced-read audit).
+	ps, policyAuth := policyStore.SnapshotForPublish()
+	snap.PolicyRules = wireList("policy_rules", ps.Rules, policyAuth)
+	snap.PolicyVersion = ps.Version
+	sslPatterns, sslAuth := sslBypass.ListForPublish()
+	snap.SSLBypassPatterns = wireList("ssl_bypass_patterns", sslPatterns, sslAuth)
+	urlCats, urlCatsAuth := catStore.AllForPublish()
+	snap.URLCategories = wireList("url_categories", urlCats, urlCatsAuth)
+	fileProfiles, fileProfilesAuth := globalProfileStore.ListForPublish()
+	snap.FileProfiles = wireList("file_profiles", fileProfiles, fileProfilesAuth)
+	rewriteRules, rewriteAuth := rewriter.ListForPublish()
+	snap.RewriteRules = wireList("rewrite_rules", rewriteRules, rewriteAuth)
+	dpiPatterns, dpiAuth := dpiScanner.ListForPublish()
+	snap.DPIPatterns = wireList("dpi_patterns", dpiPatterns, dpiAuth)
+
+	// PAC exclusions + profiles/pools: an admin-cleared (authoritative) empty
+	// state serializes as [] and reaches DPs as an explicit wipe; an empty
+	// state restored from no file is sent as absent. Profiles and pools share
+	// a file but each carries its own authority: a first pool proves nothing
+	// about profiles.
+	pacCfg, pacExclAuth := pacStore.GetForPublish()
+	snap.PACExclusions = wireList("pac_exclusions", pacCfg.Exclusions, pacExclAuth)
+	pacProfCfg, pacProfAuth, pacPoolAuth := pacProfiles.GetForPublish()
+	snap.PACProfiles = wireList("pac_profiles", pacProfCfg.Profiles, pacProfAuth)
+	snap.PACPools = wireList("pac_pools", pacProfCfg.Pools, pacPoolAuth)
+
+	// Bandwidth / QoS policies and node groups.
+	if globalBandwidth != nil {
+		bwPolicies, bwAuth := globalBandwidth.ListForPublish()
+		snap.BandwidthPolicies = wireList("bandwidth_policies", bwPolicies, bwAuth)
+	}
+	if globalNodeGroups != nil {
+		nodeGroups, nodeGroupsAuth := globalNodeGroups.ListForPublish()
+		snap.NodeGroups = wireList("node_groups", nodeGroups, nodeGroupsAuth)
+	}
+
+	catGroups, catGroupsAuth := globalCategoryGroups.ListForPublish()
+	snap.CategoryGroups = wireList("category_groups", catGroups, catGroupsAuth)
+	decProfiles, decProfilesAuth := globalDecryptionProfiles.ListForPublish()
+	snap.DecryptionProfiles = wireList("decryption_profiles", decProfiles, decProfilesAuth)
+
+	// Global file-block extensions (CRIT-2: DP nodes need the blocklist).
+	blockedExts, blockedExtsAuth := fileBlocker.ListForPublish()
+	snap.FileBlockExtensions = wireList("file_block_extensions", blockedExts, blockedExtsAuth)
+
+	// Admin category overrides (F3a-2). Non-nil on a current CP whenever the set
+	// is non-empty or an authoritative empty, so an admin-cleared set propagates
+	// as an explicit wipe; an unproven empty set (no readable file restored it)
+	// is sent as nil, like a rolled-back CP that predates the field, and the DP
+	// keeps its local copy.
+	overrides, overridesAuth := globalCategoryOverrides.GetForPublish()
+	snap.CategoryOverrides = wireCategoryOverrides(overrides, overridesAuth)
 }
 
 // buildCPAddressList returns the list of all CP gRPC addresses for DP failover.

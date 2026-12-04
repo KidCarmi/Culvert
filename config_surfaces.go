@@ -90,8 +90,9 @@ type configSurfaceRow struct {
 	// the DP's copy). That requires the JSON tag to OMIT `omitempty` — else Go
 	// drops a non-nil empty slice on the wire and the DP reads it as nil→skip,
 	// keeping stale state. The capture (wireList) sends the empty state as a
-	// non-nil slice only when the owner's EmptyAuthoritative is true (loaded
-	// from an existing file or changed in this process); an unproven empty
+	// non-nil slice only when the owner's authority is true (loaded from an
+	// existing file or changed in this process), read together with the
+	// contents through one ...ForPublish accessor; an unproven empty
 	// store serializes as null (absent) and never wipes the fleet. A
 	// semNilSkipEmptyWipe field that keeps `omitempty` has a wire-dead
 	// []-wipe: clearing it never reaches data planes (CLU-010 forbids a door

@@ -67,8 +67,9 @@ func cucRootIdent(e ast.Expr) string {
 // cucCaptureFindings walks the capture source. It returns every violation
 // (an authority reader called anywhere in the file; a wireList or
 // wireCategoryOverrides whose contents and authority are not bound by the
-// same combined-accessor call) and the ConfigSnapshot fields CurrentConfigSnapshot
-// assigns from wireList / wireCategoryOverrides.
+// same combined-accessor call) and the ConfigSnapshot fields assigned from
+// wireList / wireCategoryOverrides in CurrentConfigSnapshot or a function of
+// the file it calls directly (captureOwnedLists).
 func cucCaptureFindings(fset *token.FileSet, file *ast.File) (violations []string, wired map[string]bool) {
 	wired = map[string]bool{}
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -78,18 +79,36 @@ func cucCaptureFindings(fset *token.FileSet, file *ast.File) (violations []strin
 		}
 		return true
 	})
-	var capture *ast.FuncDecl
+	funcs := map[string]*ast.FuncDecl{}
 	for _, d := range file.Decls {
-		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name.Name == "CurrentConfigSnapshot" {
-			capture = fd
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil {
+			funcs[fd.Name.Name] = fd
 		}
 	}
+	capture := funcs["CurrentConfigSnapshot"]
 	if capture == nil {
 		return append(violations, "CurrentConfigSnapshot not found"), wired
 	}
-	// bound: identifier → the combined-accessor call that bound it.
-	bound := map[string]*ast.CallExpr{}
+	scan := []*ast.FuncDecl{capture}
 	ast.Inspect(capture.Body, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if id, ok := call.Fun.(*ast.Ident); ok && funcs[id.Name] != nil && id.Name != "wireList" && id.Name != "wireCategoryOverrides" {
+				scan = append(scan, funcs[id.Name])
+			}
+		}
+		return true
+	})
+	for _, fd := range scan {
+		violations = append(violations, cucScanCapture(fset, fd.Body, wired)...)
+	}
+	return violations, wired
+}
+
+// cucCombinedBindings maps each identifier bound by a combined-accessor call
+// in body (`l, auth := owner.ListForPublish()`) to that call.
+func cucCombinedBindings(body *ast.BlockStmt) map[string]*ast.CallExpr {
+	bound := map[string]*ast.CallExpr{}
+	ast.Inspect(body, func(n ast.Node) bool {
 		as, ok := n.(*ast.AssignStmt)
 		if !ok || len(as.Rhs) != 1 || len(as.Lhs) < 2 {
 			return true
@@ -107,6 +126,13 @@ func cucCaptureFindings(fset *token.FileSet, file *ast.File) (violations []strin
 		}
 		return true
 	})
+	return bound
+}
+
+// cucScanCapture checks every `snap.Field = wireList(...)` /
+// wireCategoryOverrides(...) in body and records the wired fields.
+func cucScanCapture(fset *token.FileSet, body *ast.BlockStmt, wired map[string]bool) (violations []string) {
+	bound := cucCombinedBindings(body)
 	check := func(call *ast.CallExpr, field string, contents, auth ast.Expr) {
 		c, a := cucRootIdent(contents), cucRootIdent(auth)
 		if cb, ab := bound[c], bound[a]; cb == nil || cb != ab {
@@ -115,7 +141,7 @@ func cucCaptureFindings(fset *token.FileSet, file *ast.File) (violations []strin
 				types.ExprString(contents), types.ExprString(auth), cucCombinedSuffix))
 		}
 	}
-	ast.Inspect(capture.Body, func(n ast.Node) bool {
+	ast.Inspect(body, func(n ast.Node) bool {
 		as, ok := n.(*ast.AssignStmt)
 		if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
 			return true
@@ -126,37 +152,29 @@ func cucCaptureFindings(fset *token.FileSet, file *ast.File) (violations []strin
 		}
 		fn, ok := call.Fun.(*ast.Ident)
 		if !ok {
-			// wireList[T](...) instantiations are not used; a generic index
-			// expression would land here and be reported as unwired below.
 			return true
 		}
-		lhs, _ := as.Lhs[0].(*ast.SelectorExpr)
-		switch fn.Name {
-		case "wireList":
-			if len(call.Args) != 3 {
-				violations = append(violations, fmt.Sprintf("line %d: wireList with %d args", fset.Position(call.Pos()).Line, len(call.Args)))
-				return true
-			}
+		switch {
+		case fn.Name == "wireList" && len(call.Args) == 3:
 			field := "?"
 			if lit, ok := call.Args[0].(*ast.BasicLit); ok {
 				field = strings.Trim(lit.Value, `"`)
 			}
 			check(call, field, call.Args[1], call.Args[2])
-		case "wireCategoryOverrides":
-			if len(call.Args) != 2 {
-				violations = append(violations, fmt.Sprintf("line %d: wireCategoryOverrides with %d args", fset.Position(call.Pos()).Line, len(call.Args)))
-				return true
-			}
+		case fn.Name == "wireCategoryOverrides" && len(call.Args) == 2:
 			check(call, "category_overrides", call.Args[0], call.Args[1])
+		case fn.Name == "wireList" || fn.Name == "wireCategoryOverrides":
+			violations = append(violations, fmt.Sprintf("line %d: %s with %d args", fset.Position(call.Pos()).Line, fn.Name, len(call.Args)))
+			return true
 		default:
 			return true
 		}
-		if lhs != nil {
+		if lhs, ok := as.Lhs[0].(*ast.SelectorExpr); ok {
 			wired[lhs.Sel.Name] = true
 		}
 		return true
 	})
-	return violations, wired
+	return violations
 }
 
 // cucWireWipeExceptions are the WireWipeCapable fields CLU-010 keeps outside
@@ -224,8 +242,16 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	snap.CategoryGroups = wireList("category_groups", l, aAuth)
 	ov, ovAuth := globalCategoryOverrides.GetForPublish()
 	snap.CategoryOverrides = wireCategoryOverrides(ov, ovAuth)
+	captureMore(&snap)
 	return snap
 }
+func captureMore(snap *ConfigSnapshot) {
+	cfg, exclAuth := pacStore.GetForPublish()
+	snap.PACExclusions = wireList("pac_exclusions", cfg.Exclusions, exclAuth)
+	d := globalDecryptionProfiles.List()
+	snap.DecryptionProfiles = wireList("decryption_profiles", d, exclAuth)
+}
+func notCalled(snap *ConfigSnapshot) { snap.NodeGroups = wireList("unreached", x, y) }
 func elsewhere() bool { return pacProfiles.PoolsEmptyAuthoritative() }
 `
 	fset := token.NewFileSet()
@@ -241,23 +267,24 @@ func elsewhere() bool { return pacProfiles.PoolsEmptyAuthoritative() }
 		"ssl_bypass_patterns takes its contents",
 		"node_groups takes its contents (a) and authority (bAuth)",
 		"category_groups takes its contents (l)",
+		"decryption_profiles takes its contents (d)",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("control: the wall missed %q; it reported:\n%s", want, got)
 		}
 	}
-	for _, ok := range []string{"policy_rules", "bandwidth_policies", "category_overrides"} {
+	for _, ok := range []string{"policy_rules", "bandwidth_policies", "category_overrides", "pac_exclusions", "unreached"} {
 		if strings.Contains(got, ok+" takes") {
 			t.Errorf("control: the wall rejected the combined shape for %s:\n%s", ok, got)
 		}
 	}
-	for _, f := range []string{"PolicyRules", "BandwidthPolicies", "CategoryOverrides"} {
+	for _, f := range []string{"PolicyRules", "BandwidthPolicies", "CategoryOverrides", "PACExclusions"} {
 		if !wired[f] {
 			t.Errorf("control: %s not recorded as wired", f)
 		}
 	}
-	if len(violations) != 5 {
-		t.Errorf("control: %d violations, want 5:\n%s", len(violations), got)
+	if len(violations) != 6 {
+		t.Errorf("control: %d violations, want 6:\n%s", len(violations), got)
 	}
 }
 

@@ -1228,7 +1228,10 @@ func saveAdminSettingsWithOverrides(ov adminSaveOverrides) error {
 // is no readable file), keeping the sentinel-less semantics for a surface the
 // settings never owned. Caller holds adminSettingsMu.
 func recordRewriteSlice(s *AdminSettings, path string, target []RewriteRule) {
-	if len(target) == 0 && len(rewriter.List()) == 0 && !rewriter.EmptyAuthoritative() {
+	// The live rules and their authority from ONE read (ListForPublish): two
+	// calls could pair a list read before a concurrent change with the
+	// authority that change set.
+	if live, liveAuth := rewriter.ListForPublish(); len(target) == 0 && len(live) == 0 && !liveAuth {
 		if err := carryFileRewriteFields(s, path); err != nil {
 			// Unreadable or undecodable: make no rewrite claim at all.
 			s.RewriteRules, s.RewriteRulesSaved, s.RewriteSeedIdentities = nil, false, nil

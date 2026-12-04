@@ -515,8 +515,7 @@ func (c *policyDraftCoordinator) commitActivate(ifVersion *int64) (policyDraftDi
 	// (and a learning acceptance finalized against a target with no durable
 	// home). On persist failure the in-memory activation is reverted and the
 	// draft retained, so the operator can retry once the volume recovers.
-	prevRunning := policyStore.List()
-	prevAuth := policyStore.EmptyAuthoritative()
+	prevRunning, prevAuth := policyStore.listWithAuth()
 	candVer, _ := c.cand.policyVersion()
 	policyStore.ReplaceAll(cand)
 	// Candidate retirement (2B.0a): advance running strictly past every

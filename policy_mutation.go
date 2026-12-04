@@ -322,8 +322,7 @@ func (c *policyDraftCoordinator) fencedRunningMutate(ifVersion *int64, mutate fu
 //     mutation stands as SUCCESS with a logged degradation (commit durability
 //     doctrine — see commitActivate).
 func runningMutateLocked(mutate func(target *PolicyStore) bool) fencedMutateResult {
-	prevRunning := policyStore.List()
-	prevAuth := policyStore.EmptyAuthoritative()
+	prevRunning, prevAuth := policyStore.listWithAuth()
 	if !mutate(policyStore) {
 		return fencedMutateResult{}
 	}

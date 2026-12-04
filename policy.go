@@ -391,7 +391,35 @@ func (ps *PolicyStore) Persisted() bool {
 // (CLU-010 R1). A cluster control plane
 // publishes an empty list as an explicit clear only when this is true
 // (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+// Every write of the bit happens under ps.mu (write lock) in the critical
+// section that writes the rules it describes; a reader that pairs it with the
+// rules must use SnapshotForPublish or listWithAuth, never this and List.
 func (ps *PolicyStore) EmptyAuthoritative() bool { return ps.emptyAuth.Load() }
+
+// SnapshotForPublish is SnapshotWithVersion plus the empty authority, all
+// read under ONE read lock (CLU-010): the control plane's capture decides
+// whether an empty rulebase is a clear from the authority of exactly the
+// rules it publishes. Two reads would let a failed first create interleave
+// (rules [] read before it, authority true read during it) and publish
+// policy_rules: [] for a change that was rolled back.
+func (ps *PolicyStore) SnapshotForPublish() (PolicyStoreSnapshot, bool) {
+	ps.mu.RLock()
+	defer ps.mu.RUnlock()
+	return PolicyStoreSnapshot{
+		Rules:     ps.listLocked(),
+		Version:   ps.version,
+		UpdatedAt: ps.updatedAt,
+	}, ps.emptyAuth.Load()
+}
+
+// listWithAuth is List plus the empty authority from the same read lock: the
+// pre-mutation pair a failed-persist rollback (restoreAfterFailedPersist)
+// reinstates together.
+func (ps *PolicyStore) listWithAuth() ([]PolicyRule, bool) {
+	ps.mu.RLock()
+	defer ps.mu.RUnlock()
+	return ps.listLocked(), ps.emptyAuth.Load()
+}
 
 // bumpVersion must be called under ps.mu.Lock(), after a mutation that
 // changed a rule: the rulebase held that rule before or holds it now, so the
