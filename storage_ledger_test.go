@@ -240,6 +240,7 @@ var configLedgerMetaExempt = map[string]string{
 	"ca_fingerprint":          "derived from the cluster CA certificate, which has its own fail-closed persistence",
 	"auth_enabled":            "derived from the credential roster (durable-or-nothing, own diagnostics row); informational on the DP",
 	"default_auth_outcome":    "credential roster (durable-or-nothing, own diagnostics row); informational on the DP",
+	"proxy_auth_established":  "monotonic posture ratchet (ADR-0063): its marker file is written once, write-ahead (failure rejects the change) or fail-closed with its own proxy_auth_posture row reporting not_durable",
 	"mcp_gateway_snapshot":    "signed envelope held in memory by the MCP publication coordinator; not a config-store file",
 	"mcp_management_snapshot": "signed envelope held in memory by the MCP publication coordinator; not a config-store file",
 }
