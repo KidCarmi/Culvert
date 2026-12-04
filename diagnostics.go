@@ -318,6 +318,7 @@ func buildOperatorContract() OperatorContract {
 	// unsynced), per file — survives the process-wide storage_path recovery.
 	// Contributes nothing while every registered store file is current.
 	checks = append(checks, checkConfigStoreDurability()...)
+	checks = append(checks, checkConfigRestartTrust()...)
 	// OTLP export enabled but its latest push was not delivered. Contributes
 	// nothing when export is off or the latest attempt succeeded.
 	checks = append(checks, checkOTLPExport()...)

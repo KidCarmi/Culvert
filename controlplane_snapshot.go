@@ -512,7 +512,18 @@ type ConfigStore struct {
 	// (CHAOS-01). Armed by armVersionPersistence at CP activation; empty in
 	// DP-only processes and in tests that build a bare ConfigStore.
 	versionPath string
-	subs        []chan struct{}
+	// commitDurable and durableThrough are the commit durability record
+	// (durability PR5a), written with the floor in the same atomic write:
+	// commitDurable says whether every registered configuration store's latest
+	// write had fully landed when the current version was committed, and
+	// durableThrough is the highest version committed while that held. Guarded
+	// by mu.
+	commitDurable  bool
+	durableThrough int64
+	// restartTrust is what armVersionPersistence read from the record this
+	// process started with. Guarded by mu; set once at arming.
+	restartTrust configRestartTrust
+	subs         []chan struct{}
 	// lastPublishErr records the reason the most recent Update was REJECTED at
 	// commit (P1 commit-time validation) — an over-cap snapshot is not published,
 	// so the fleet stays on the last valid config instead of every DP silently
@@ -575,6 +586,14 @@ const cpConfigVersionFile = "cp_config_version.json"
 
 type cpConfigVersionState struct {
 	Version int64 `json:"version"`
+	// StoresDurable (durability PR5a) records whether every registered
+	// configuration store's latest write had fully landed when Version was
+	// committed. A pointer so a record written by an older build (field
+	// absent) reads as unverified rather than as "not durable". Older builds
+	// read only Version and ignore both new fields.
+	StoresDurable *bool `json:"stores_durable,omitempty"`
+	// DurableThrough is the highest version committed while StoresDurable held.
+	DurableThrough int64 `json:"durable_through,omitempty"`
 }
 
 // replicatedLeaderConfigVersion is the highest config-snapshot Version an HA
@@ -627,11 +646,19 @@ func (s *ConfigStore) armVersionPersistence(path string) {
 		var st cpConfigVersionState
 		if jerr := json.Unmarshal(data, &st); jerr != nil {
 			logger.Printf("ControlPlane: config-version floor %s corrupt (%v) — reseeding from clock", path, jerr)
-		} else if st.Version > seed {
-			seed = st.Version
+			s.restartTrust = configRestartTrust{State: restartTrustUnverified, Reason: restartTrustReasonCorrupt}
+		} else {
+			if st.Version > seed {
+				seed = st.Version
+			}
+			s.restartTrust = restartTrustFromRecord(st)
+			s.durableThrough = max(s.durableThrough, st.DurableThrough)
 		}
-	case !os.IsNotExist(err):
+	case os.IsNotExist(err):
+		s.restartTrust = configRestartTrust{State: restartTrustNoRecord}
+	default:
 		logger.Printf("ControlPlane: config-version floor read failed (%v) — reseeding from clock", err)
+		s.restartTrust = configRestartTrust{State: restartTrustUnverified, Reason: restartTrustReasonUnreadable}
 	}
 	// Fold in the leader version this node replicated as a standby (0 when it
 	// never was one) so a promotion's first publish clears everything the old
@@ -653,7 +680,8 @@ func (s *ConfigStore) persistVersionLocked() {
 	if s.versionPath == "" {
 		return
 	}
-	data, err := json.Marshal(cpConfigVersionState{Version: s.version})
+	durable := s.commitDurable
+	data, err := json.Marshal(cpConfigVersionState{Version: s.version, StoresDurable: &durable, DurableThrough: s.durableThrough})
 	if err == nil {
 		err = atomicWriteFile(s.versionPath, data, 0o600)
 	}
@@ -926,6 +954,7 @@ func (s *ConfigStore) commitLocked(kind publishKind, snap ConfigSnapshot) config
 	s.snap = snap
 	s.published = true
 	s.clearPublishErrLocked(kind)
+	s.noteCommitDurabilityLocked()
 	s.persistVersionLocked()
 	// Claim this commit's delta slot under the commit lock, so the deltas
 	// computed outside it are applied in commit order (afterCommit).

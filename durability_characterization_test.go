@@ -83,7 +83,6 @@ const (
 	flipPR3b   = "PR3b"
 	flipPR3c   = "PR3c"
 	flipPR4    = "PR4"
-	flipPR5    = "PR5"
 	flipPR6    = "PR6"
 	flipPR7    = "PR7"
 	flipPR8    = "PR8"
@@ -1202,8 +1201,9 @@ func TestDurabilityCharacterization_OperatorDoors(t *testing.T) {
 // carrying the non-durable host. The committed snapshot itself is never
 // persisted; only the version floor is.
 //
-// Flipped by PR5: the commit stays visible but records stores_durable=false
-// in the same write as the floor.
+// Flipped by PR5a: the commit stays visible (decision iv: no refusal) but
+// records stores_durable=false in the same write as the floor, and a restart
+// reads that record as unverified.
 func TestDurabilityCharacterization_CommitVisibleOverFailedSave(t *testing.T) {
 	durIsolateCommon(t)
 	store := durStoreBlocklist()
@@ -1232,7 +1232,7 @@ func TestDurabilityCharacterization_CommitVisibleOverFailedSave(t *testing.T) {
 	cs.armVersionPersistence(floor)
 	before := cs.Get().Version
 	if err := cs.UpdateFrom(CurrentConfigSnapshot); err != nil {
-		t.Fatalf("UpdateFrom: %v — today's commit does not consult store durability (%s)", err, flipPR5)
+		t.Fatalf("UpdateFrom: %v — the commit records durability, it never refuses (decision iv)", err)
 	}
 	snap := cs.Get()
 	if snap.Version <= before {
@@ -1245,12 +1245,17 @@ func TestDurabilityCharacterization_CommitVisibleOverFailedSave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("version floor not written: %v", err)
 	}
-	var st map[string]any
+	var st cpConfigVersionState
 	if err := json.Unmarshal(raw, &st); err != nil {
 		t.Fatalf("parse floor: %v", err)
 	}
-	if _, has := st["stores_durable"]; has {
-		t.Errorf("floor record %s already carries stores_durable — %s has landed; update this row", raw, flipPR5)
+	// PR5a: the record names this commit as not durable, in the same write as
+	// the version; no earlier commit on record was durable.
+	if st.Version != snap.Version || st.StoresDurable == nil || *st.StoresDurable || st.DurableThrough != 0 {
+		t.Errorf("floor record %s, want version=%d stores_durable=false and no durable_through", raw, snap.Version)
+	}
+	if got := restartTrustOf(floor); got.State != restartTrustUnverified {
+		t.Errorf("restart trust over this record = %+v, want unverified", got)
 	}
 	if got := durDisk(t, store, path); got != durAbsent {
 		t.Errorf("blocklist reload = %s, want %s: the committed host is not on disk", got, durAbsent)
