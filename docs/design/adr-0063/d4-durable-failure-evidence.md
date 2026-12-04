@@ -83,6 +83,23 @@ allow F2 under D4-1 freshness, on the argument that the authority comes from
 the agent's own fresh decision, not from the retag. Not recommended without a
 real-Docker study of operator retag timing.
 
+**D4-6. The operation must have authorized the rollback.** A failure result
+proves the target failed; it does not prove the operation was allowed to roll
+back. An upgrade submitted with `rollback_on_failure: false` writes the same
+`gate:target / failed:*` result, and `rollbackDecision` (inline_rollback.go)
+deliberately skips the rollback. The journal record does not carry that option
+today, so freshness and identity cannot tell the two apart (found by review of
+this document). Therefore:
+
+- the forward upgrade records `rollback_on_failure` in its record, fail-closed,
+  in the same write as its other pre-barrier fields (an additive key);
+- D4-1's authority exists only when the record says `true`. `false` is the
+  caller's explicit hand-off: reported `recovery_required / target_failed_gate`,
+  Docker unchanged (D1 applies to the request option as to the config switch);
+- a record without the key (written by an agent that predates it, or a lost
+  field) carries no authority: reported the same way. Absence never reads as
+  consent.
+
 **D4-5. Runtime recovery is unchanged.** AGT-010 keeps its own provenance and
 admission. A failure result is not provenance and does not widen runtime
 recovery.
@@ -96,22 +113,32 @@ recovery.
 | C3 | Use a failure result whose `image_id` differs from what runs | the operator replaced the image after the failure | D4-2 |
 | C4 | Act without writing `rollback_armed` first | a crash mid-plan leaves a record a later start cannot tell from an un-decided one | D4-3 |
 | C5 | Finish F2 | an operator retag after the death is indistinguishable | D4-4 |
+| C6 | Roll back on any fresh failure result | the upgrade was submitted with `rollback_on_failure: false`; the agent died after the result write, before terminal bookkeeping; the next start would roll back against the caller's explicit choice | D4-6 |
 
 ## Proposed change (not implemented)
 
 - Decision: in `decideByIdentityV2`'s T/T branch, an unarmed record whose
   checkpoint is `gate:target`, `failed:*`, on the target id, with fresh epoch,
-  decides `finish_rollback_retag / target_failed_gate_unarmed`; stale →
+  and whose record says `rollback_on_failure: true`, decides `finish_rollback_retag / target_failed_gate_unarmed`; stale →
   `recovery_required / target_failed_gate` (known unhealthy, distinct from
-  `target_live_ungated`).
+  `target_live_ungated`); `rollback_on_failure` false or absent → the same
+  report.
+- Journal: an additive `rollback_on_failure` key written by the forward
+  upgrade before the barrier. An older agent ignores it (it never acts on a
+  failure result), so downgrade is unaffected.
 - Executor: write `rollback_armed` fail-closed before the plan, then the
   unchanged plan.
 - Contract: AGT-900 amendment ("finishing a rollback the journal does not prove
   armed" gains the fresh-failure exception; new forbidden transitions for stale
-  failure evidence and for F2).
-- Model: property "a stale failure result never moves Docker" with a mutant.
+  failure evidence, for F2, and for acting on a failure result of an upgrade
+  that opted out of rollback or did not record the choice).
+- Model: properties "a stale failure result never moves Docker" and "an
+  opted-out or unrecorded rollback choice never moves Docker", each with a
+  mutant.
 - Real Docker: rows for F1 fresh (rolled back), F1 stale (reported as known
-  unhealthy, Docker unchanged), F2 (unchanged), and the arm-write failure.
+  unhealthy, Docker unchanged), F2 (unchanged), the arm-write failure, F1
+  fresh with `rollback_on_failure: false` (reported, Docker unchanged), and F1
+  fresh on a record without the key (reported, Docker unchanged).
 
 ## Value and recommendation
 
