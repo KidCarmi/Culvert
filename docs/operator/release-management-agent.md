@@ -279,6 +279,40 @@ start would, as its own `reconcile.startup` operation. An operation you
 submit first keeps the maintenance lock; the retry waits for it. An entry
 your operation cleared in the meantime is not touched.
 
+### Is an operator needed? (`--recovery-status`)
+
+The agent reports by itself whether an interrupted or failed operation needs
+you, without the main application or Docker. This matters: the main
+application runs in the proxy container whose image may be the one that was
+not health-checked.
+
+- `sudo -u culvert-maint culvert-maint --config /etc/culvert-maint/config.toml --recovery-status`
+  prints the state and every record that needs you, and exits like a
+  monitoring plugin: `0` clear, `1` pending (a reconcile or an operation is
+  still deciding), `2` recovery required, `3` unknown. It reads only
+  `state_dir` (and checks whether the agent's socket accepts a connection), so
+  it works with the agent stopped. A journal record its last summary does not
+  cover is `1` while the agent runs (an operation began since; the agent
+  republishes every 15 seconds while one runs) and `2` when no agent does.
+- `state_dir/recovery_status.json` is the same summary, rewritten at every
+  start, after every reconcile, every 5 minutes and every 15 seconds while an
+  operation runs.
+- While recovery is required the agent logs a `WARNING recovery_status=recovery_required`
+  line (and one per record) every 5 minutes, so journald/syslog forwarding
+  carries it off the appliance. Under systemd these lines are stored at
+  warning priority, so `journalctl -u culvert-maint -p warning` and a
+  forwarder that keeps only warnings and above both include them.
+- `GET /v1/status` `recovery` is the same summary; with a kept record and the
+  proxy running, `observed_readiness` (`ready`, `ready_degraded`, `not_ready`,
+  or `not_probed` when the probe could not run) and `observed_at` say whether
+  the image that keeps serving answered ready, and when. That observation is
+  information only: nothing is decided on it.
+
+A record whose recorded target image id contradicts the image that runs is
+reported as `recorded_target_id_contradicts_docker` (for example after the
+Docker image store was migrated between the crash and the restart). Nothing is
+done to it; inspect `pinned_tag` and `running_image` before acting.
+
 ### Resuming an interrupted health check (`resume_interrupted_gate`)
 
 On by default with `reconcile_on_startup = "converge"` (set or by default).

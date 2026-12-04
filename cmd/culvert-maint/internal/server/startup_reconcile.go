@@ -41,6 +41,7 @@ import (
 	"time"
 
 	"culvert-maint/internal/audit"
+	"culvert-maint/internal/health"
 	"culvert-maint/internal/journal"
 	"culvert-maint/internal/ops"
 )
@@ -84,6 +85,10 @@ type ReconcileStatus struct {
 	StartedAt  *time.Time        `json:"started_at,omitempty"`
 	FinishedAt *time.Time        `json:"finished_at,omitempty"`
 	Records    []ReconcileRecord `json:"records"`
+	// ObservedReadiness is the read-only readiness observation of the running
+	// proxy taken after every record of the last pass was decided, when one
+	// was kept (ADR-0063 Phase 1, observeKept). Never an input to a decision.
+	ObservedReadiness string `json:"observed_readiness,omitempty"`
 }
 
 // ReconcileRecord is the reconcile result for one journal record. Closed-set
@@ -107,12 +112,27 @@ type ReconcileRecord struct {
 	// healthy (contract UPG-901: failing degraded rows complete the step and
 	// are recorded as a warning). Absent when there was none.
 	Warnings []string `json:"warnings,omitempty"`
+	// ObservedReadiness and ObservedAt: for a kept record, the read-only
+	// observation of the running proxy after the decision (observeKept), and
+	// when it was taken. Reporting only.
+	ObservedReadiness string     `json:"observed_readiness,omitempty"`
+	ObservedAt        *time.Time `json:"observed_at,omitempty"`
 }
 
 // ReconcileTracker holds the reconcile status shared with GET /v1/status.
 type ReconcileTracker struct {
-	mu sync.Mutex
-	st ReconcileStatus
+	mu       sync.Mutex
+	st       ReconcileStatus
+	onFinish func()
+}
+
+// SetOnFinish registers fn, called (outside the tracker's lock) every time a
+// reconcile pass finishes, so the recovery status is published at once rather
+// than at the next tick (ADR-0063 Phase 1).
+func (t *ReconcileTracker) SetOnFinish(fn func()) {
+	t.mu.Lock()
+	t.onFinish = fn
+	t.mu.Unlock()
 }
 
 // NewReconcileTracker returns a tracker in the not_started state.
@@ -131,6 +151,14 @@ func (t *ReconcileTracker) Snapshot() ReconcileStatus {
 		out.Records[i].Actions = append([]string(nil), t.st.Records[i].Actions...)
 	}
 	return out
+}
+
+// Frozen returns a detached copy of the tracker: one view of the reconcile
+// that later progress does not change. The status takes it before it lists
+// the journal, so every reader of one snapshot sees the same pass (ADR-0063
+// Phase 1).
+func (t *ReconcileTracker) Frozen() *ReconcileTracker {
+	return &ReconcileTracker{st: t.Snapshot()}
 }
 
 // RecoveryRequired reports whether a record is still left needing an
@@ -207,6 +235,16 @@ func (t *ReconcileTracker) put(r ReconcileRecord) {
 func (t *ReconcileTracker) finish(state string, at time.Time) {
 	t.mu.Lock()
 	t.st.State, t.st.FinishedAt = state, &at
+	fn := t.onFinish
+	t.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (t *ReconcileTracker) setObserved(o string) {
+	t.mu.Lock()
+	t.st.ObservedReadiness = o
 	t.mu.Unlock()
 }
 
@@ -315,6 +353,7 @@ func (s *Server) runStartupReconcile(opID string, recs []journal.Record) {
 		log.Printf("culvert-maint: reconcile op %s: record %s decision=%s/%s outcome=%s actions=%v",
 			opID, r.OpID, r.Decision, r.Reason, r.Outcome, r.Actions)
 	}
+	s.observeKept(ctx, results)
 	s.finishStartupReconcile(opID, results, false)
 	// A record Docker could not be read for is decided again once it answers
 	// (startup_reconcile_retry.go).
@@ -370,6 +409,9 @@ func reconcileRecordMap(r *ReconcileRecord) map[string]interface{} {
 			ws = append(ws, w)
 		}
 		m["warnings"] = ws
+	}
+	if r.ObservedReadiness != "" {
+		m["observed_readiness"] = r.ObservedReadiness
 	}
 	return m
 }
@@ -939,4 +981,65 @@ func classOf(in *reconcileInputsV2, id string) string {
 	default:
 		return RunningIsOther
 	}
+}
+
+// observeKeptBudget bounds the post-reconcile readiness observation; the
+// reconcile still holds the maintenance lock while it runs, so it is short. A
+// var so a test can shorten it.
+var observeKeptBudget = 15 * time.Second
+
+// observeKept takes ONE read-only readiness observation of the running proxy
+// after every record of the pass was decided, when at least one image-change
+// record was kept with a proxy container running (ADR-0063 Phase 1, contract
+// AGT-011). Every kept record shares that container, so one probe describes
+// them all. It runs last so it cannot spend reconcile budget a later record
+// needed, and only within what is left of ctx. It is never an input to a
+// decision, never a gate, never written to a journal record, never a reason to
+// retire one: an operator learns whether the image that keeps serving answers
+// ready, nothing more.
+func (s *Server) observeKept(ctx context.Context, results []ReconcileRecord) {
+	need := false
+	for i := range results {
+		r := &results[i]
+		if r.Outcome != OutcomeConverged && r.RunningImage != "" && r.RunningImage != "none" && r.RunningImage != RunningIsUnknown {
+			need = true
+			break
+		}
+	}
+	if !need || s.opts.HealthProbeFactory == nil || ctx.Err() != nil {
+		return
+	}
+	octx, cancel := context.WithTimeout(ctx, observeKeptBudget)
+	defer cancel()
+	obs := observedOf(s.opts.HealthProbeFactory().Run(octx))
+	if octx.Err() != nil && obs != ObservedReady && obs != ObservedReadyDegraded {
+		// The budget (or the reconcile's deadline) ran out: nothing was
+		// observed, which is not the same as "not ready".
+		obs = ObservedNotProbed
+	}
+	at := time.Now().UTC()
+	s.reconcileTracker.setObserved(obs)
+	for i := range results {
+		r := &results[i]
+		if r.Outcome == OutcomeConverged {
+			continue
+		}
+		r.ObservedReadiness, r.ObservedAt = obs, &at
+		s.reconcileTracker.put(*r)
+	}
+	log.Printf("culvert-maint: reconcile: the running proxy was observed %s after the kept record(s) were decided (observation only; nothing was decided on it)", obs)
+}
+
+// observedOf classifies one probe run. An error (the probe could not run, or
+// its configuration is invalid) observed nothing.
+func observedOf(hr *health.Result, err error) string {
+	switch {
+	case err != nil || hr == nil:
+		return ObservedNotProbed
+	case hr.ReadyOK && len(hr.Degraded) > 0:
+		return ObservedReadyDegraded
+	case hr.ReadyOK:
+		return ObservedReady
+	}
+	return ObservedNotReady
 }

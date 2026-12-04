@@ -167,6 +167,32 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     again would bring back that older key. Delete `.session_secret` before
     upgrading again, or rotate again right after the upgrade.
 
+- **A category-group Deny rule now blocks a host whose category lists it with
+  a trailing dot.** A category host entered as `example.com.` (the same name
+  as `example.com`) made the host a member of the category but classified it
+  as no category, and a `destCategoryGroup` rule decides from the
+  classification first, so a group Deny rule forwarded traffic that the
+  equivalent `destCategory` rule blocked — over plain HTTP, CONNECT and every
+  other path through the policy engine. The category index now uses one key
+  for membership and classification. The URL lookup API (`/api/urlcat/lookup`)
+  and request-log category of such a host now report the category instead of
+  none. The change applies to every category-group rule, not only Deny: a
+  group **Allow** (or any other action) rule placed above other rules now also
+  matches such a host, as the equivalent `destCategory` rule always did.
+  Operators who entered category hosts with a trailing dot should review the
+  category-group rules that cover them.
+
+- **SOCKS5 now applies the blocklist and plugins to IPv6 destinations, and
+  IPv6 SOCKS5 connections can succeed.** An IPv6 destination (ATYP 0x04)
+  reached the blocklist and plugin checks in brackets (`[2001:db8::1]`), so a
+  blocklist entry `2001:db8::1` never matched it, while HTTP CONNECT to the
+  same address was refused. The dial target was also bracketed twice
+  (`[[2001:db8::1]]:443`), so every IPv6 SOCKS5 CONNECT failed at resolution:
+  that accidental failure kept the blocklist miss from forwarding traffic, and
+  recorded it as a private-destination refusal. Both now use the bare
+  address, as CONNECT does. Clients that relied on IPv6 SOCKS5 failing should
+  note that it now connects when policy allows it.
+
 - **A restarting control plane no longer hands data planes an empty
   configuration, and a restarting data plane no longer loses the control
   plane's state.** Cluster start-up ran before the node's configuration stores
@@ -2553,6 +2579,22 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   `io.CopyBuffer` actually does.
 
 ### Changed
+
+- **Policy rules that share a priority now evaluate in stored order
+  (POL-001 amended).** Publication sorted with an unstable `sort.Slice`: it
+  left every already-sorted rulebase and every rulebase of 12 rules or fewer
+  untouched, but on a larger unsorted rulebase with ties (a policy file, a
+  config-version rollback, a CP snapshot, a gap add or a priority edit) it
+  could silently swap the evaluation order of tied rules nobody edited — so a
+  Drop stored before an Allow for the same host at the same priority could
+  lose to the Allow. Ties now keep the order of the policy file, snapshot or
+  backup; nothing is renumbered. The gauge `culvert_policy_priority_ties`
+  (rules sharing a priority) and the `policy_priority_ties` diagnostics row
+  report ties. `PUT /api/policy?priority=` (and the auth-rule equivalent) with
+  no body priority, 0 or a negative one now keeps the rule's current priority
+  instead of storing that value, which created ties at 0. Refusing new ties at
+  the draft commit and at a replace import at priority 0 is not part of this
+  change.
 
 - **A panicking feed round in `internal/feedsched` now reaches the crash plane,
   and the cold-start predicate can no longer kill the process.** The scheduler's

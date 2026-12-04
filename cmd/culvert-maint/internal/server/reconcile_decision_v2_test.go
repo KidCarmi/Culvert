@@ -823,6 +823,7 @@ func TestReconcileDecisionV2_ExhaustiveProperties(t *testing.T) {
 		"recovery_required/target_not_identifiable", "recovery_required/target_equals_prior_ambiguous",
 		"recovery_required/prior_not_restorable",
 		"recovery_required/target_live_ungated", "recovery_required/verified_target_id_mismatch",
+		"recovery_required/recorded_target_id_contradicts_docker", // ADR-0063 Phase 1
 		"recovery_required/target_digest_unverified", "recovery_required/verified_target_not_ready",
 		"recovery_required/readiness_not_probed", "recovery_required/tag_on_prior_rollback_unproven",
 		"recovery_required/docker_state_unrecognised", "recovery_required/rollback_target_partially_applied",
