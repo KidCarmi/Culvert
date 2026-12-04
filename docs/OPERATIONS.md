@@ -267,8 +267,15 @@ for example, `policy_loaded` is **informational** in `/ready`
   the affected settings again; the row clears file by file. A store that
   refuses a change it cannot save (policy rules, PAC, IdP profiles) is also
   listed after such a refusal, although nothing was applied — save it once
-  more to clear it. The row never changes `/ready` or the diagnostics
-  verdict.
+  more to clear it. After a configuration rollback it also lists
+  `admin_settings.json`: the rollback restores the default action, IP
+  filter and rate-limit settings to the running configuration without
+  saving them (CHAOS-46), so a restart would bring back their pre-rollback
+  values. Nothing failed; save any admin setting to clear it. The row never
+  changes `/ready`. A failed or unsynced file adds nothing to the
+  diagnostics verdict, because `storage_path` is already warning; a
+  rollback's `admin_settings.json` entry can be what holds the verdict at
+  `warn`.
 * **`config_restart_trust`.** `warn` row, Control Plane only, present when
   the commit record this process started with does not show the last
   configuration it committed as durable. Every config commit now records,
@@ -276,9 +283,15 @@ for example, `policy_loaded` is **informational** in `/ready`
   whether every tracked configuration store file's latest save had landed
   (`stores_durable`) and the last version for which that held
   (`durable_through`). At startup the record is read back. The reason names
-  the cause: a store save had failed when that version was committed (with
-  the last durable version), the record predates this tracking (written by
-  an older build), or the record is corrupt or unreadable. What to do: check
+  the cause: not every store file held the running configuration when that
+  version was committed (with the last durable version), the record
+  predates this tracking (written by an older build), or the record is
+  corrupt or unreadable. A commit is not durable when a store save had
+  failed, when an admin settings save had not finished (a publish waits up
+  to 2 seconds for the saves requested before it), or after a rollback,
+  whose default action, IP filter and rate-limit settings are not saved
+  until the next admin settings save (`config_store_durability` lists
+  `admin_settings.json` until then). What to do: check
   that the configuration this node enforces is what you expect, and save
   again anything missing or stale. The next commit made while every store
   save succeeds is recorded as durable, and the row clears at the next

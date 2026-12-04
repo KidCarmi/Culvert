@@ -63,7 +63,7 @@ func TestCommitRecord_FailedStoreSaveIsRecordedAndHealed(t *testing.T) {
 	}
 	got := restartTrustOf(floor)
 	if got.State != restartTrustUnverified || got.DurableThrough != durableV ||
-		!strings.Contains(got.Reason, "had failed") {
+		!strings.Contains(got.Reason, "a save had failed") {
 		t.Fatalf("restart trust over a failed save = %+v, want unverified naming durable_through %d", got, durableV)
 	}
 

@@ -79,6 +79,22 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A config commit is no longer recorded durable while an admin settings
+  save is still running, and a rollback's unsaved settings are reported
+  (durability workstream PR5b).**
+  - Many admin settings doors save `admin_settings.json` in the background,
+    so a publish could commit before that save finished and record the commit
+    as durable even when the save then failed. Each save now counts as
+    outstanding from the moment it is requested. A publish waits up to 2
+    seconds for the saves requested before it, and a commit made while one is
+    still outstanding is recorded not durable (`stores_durable=false`).
+  - A configuration rollback restores the default action, IP filter and rate
+    limit without saving them (CHAOS-46, unchanged). The
+    `config_store_durability` row now lists `admin_settings.json` until the
+    next admin settings save, and the rollback's commit is recorded not
+    durable, so `config_restart_trust` reports it after a restart. No request
+    is refused, and `/ready` does not change.
+
 - **SSL-bypass and file-block-extension changes whose save fails no longer
   report success (durability workstream PR3b).**
   - The add and remove doors for both lists answered 200/204 and recorded a

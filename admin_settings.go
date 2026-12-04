@@ -962,6 +962,14 @@ type adminSaveOverrides struct {
 // persist failure; the fire-and-forget adminSettingsSave wrapper ignores it.
 func SaveAdminSettings() error { return saveAdminSettingsWithOverrides(adminSaveOverrides{}) }
 
+// currentAdminSettingsPath returns the bound admin_settings.json path ("" when
+// persistence is not configured).
+func currentAdminSettingsPath() string {
+	adminSettingsMu.Lock()
+	defer adminSettingsMu.Unlock()
+	return adminSettingsPath
+}
+
 // saveAdminSettingsWithOverrides is SaveAdminSettings with optional per-feature
 // TARGET overrides. When a field is non-nil the durable file records those TARGET
 // values instead of the live ones — the owning PUT persists the target FIRST, then
@@ -975,6 +983,10 @@ func saveAdminSettingsWithOverrides(ov adminSaveOverrides) error {
 	// half-applied runtime nor land its AtomicWrite between this save's write and its
 	// applyOnSuccess. Saves are per-mutation and infrequent, so full serialization is
 	// free; adminSettingsSave already runs this off the request goroutine.
+	//
+	// The ticket is held from before the lock until after it is released, so a
+	// save queued behind another counts as outstanding (durability PR5b).
+	defer completeAdminSaveTicket(issueAdminSaveTicket())
 	adminSettingsMu.Lock()
 	defer adminSettingsMu.Unlock()
 	if ov.precondition != nil {
@@ -1217,10 +1229,15 @@ func applyAdminSettingsOverridesUnpersisted(ov adminSaveOverrides, rewriteApply 
 // reads) can Wait for the drain deterministically instead of polling the file.
 var adminSettingsSaveWG sync.WaitGroup
 
+// The ticket is issued here, on the request goroutine, so the save counts as
+// outstanding from the moment it is requested, not from when its goroutine
+// runs (admin_settings_save_ticket.go).
 func adminSettingsSave() {
+	ticket := issueAdminSaveTicket()
 	adminSettingsSaveWG.Add(1)
 	go func() {
 		defer adminSettingsSaveWG.Done()
+		defer completeAdminSaveTicket(ticket)
 		_ = SaveAdminSettings()
 	}()
 }
