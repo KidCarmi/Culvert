@@ -89,6 +89,11 @@ type Feed struct {
 	maskedHits      atomic.Int64 // domain hits suppressed by the allowlist (security-bypass observability)
 	enabled         bool
 
+	// loadErr is why an existing persisted DB could not be read or parsed at
+	// Init (nil when it loaded or did not exist): the feed then starts empty
+	// until the first sync rewrites the file (LoadErr).
+	loadErr error
+
 	// failedSources is the BOUNDED classification of the most recent failure:
 	// the names of the feeds that did not fetch cleanly, sorted and joined
 	// ("urlhaus", "openphish", "urlhaus+openphish", "" when all fetched).
@@ -238,8 +243,19 @@ func (tf *Feed) Init(dbPath string, syncInterval time.Duration) {
 	if dbPath != "" {
 		if err := tf.loadFromDisk(dbPath); err != nil {
 			obs.Printf("ThreatFeed: could not load persisted DB (%v) — will sync fresh", err)
+			tf.mu.Lock()
+			tf.loadErr = err
+			tf.mu.Unlock()
 		}
 	}
+}
+
+// LoadErr reports why the persisted DB existed but could not be read or
+// parsed at Init, or nil.
+func (tf *Feed) LoadErr() error {
+	tf.mu.RLock()
+	defer tf.mu.RUnlock()
+	return tf.loadErr
 }
 
 // Backoff bounds for a failed sync round. See feedRetryRationale.

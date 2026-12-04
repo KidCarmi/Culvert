@@ -32,7 +32,7 @@ func checkConfigStoreDurability() []OperatorContractCheck {
 }
 
 func configStoreDurabilityRows(st storageLedgerState) []OperatorContractCheck {
-	if len(st.Failed) == 0 && len(st.Unsynced) == 0 && len(st.RuntimeOnly) == 0 {
+	if len(st.Failed) == 0 && len(st.Unsynced) == 0 && len(st.RuntimeOnly) == 0 && len(st.LoadDiverged) == 0 {
 		return nil
 	}
 	var parts []string
@@ -49,6 +49,11 @@ func configStoreDurabilityRows(st storageLedgerState) []OperatorContractCheck {
 			"restored settings it does not save (default action, IP filter, rate limit): %s",
 			len(st.RuntimeOnly), listConfigStoreFiles(st.RuntimeOnly)))
 	}
+	if len(st.LoadDiverged) > 0 {
+		parts = append(parts, fmt.Sprintf("%d configuration store file(s) could not be loaded at startup, so this node runs with "+
+			"defaults or partial content for them while the file still holds the older content: %s",
+			len(st.LoadDiverged), listConfigStoreFiles(st.LoadDiverged)))
+	}
 	msg := strings.Join(parts, "; ") + fmt.Sprintf(" (since %s)", st.Since.UTC().Format(time.RFC3339))
 	return []OperatorContractCheck{{
 		Code:           "config_store_durability",
@@ -58,17 +63,27 @@ func configStoreDurabilityRows(st storageLedgerState) []OperatorContractCheck {
 	}}
 }
 
-// configStoreDurabilityAction: with only runtime-only entries nothing failed,
-// so the remedy is a save, not a volume fix.
+// configStoreDurabilityAction names the remedy for each kind of entry present:
+// a failed write needs the volume fixed, a rollback's runtime-only file needs
+// a save, and a file that could not be loaded needs an operator choice.
 func configStoreDurabilityAction(st storageLedgerState) string {
-	if len(st.Failed) == 0 && len(st.Unsynced) == 0 {
-		return "Save any admin setting (for example, the default action) to write the running configuration to the listed file: " +
-			"a successful save clears it from this list. Until then, a restart restores the values those settings had before " +
-			"the rollback. Traffic and policy enforcement are not affected while the process runs."
+	var steps []string
+	if len(st.Failed) > 0 || len(st.Unsynced) > 0 {
+		steps = append(steps, "Fix the data volume first (see the storage_path row of this report). Then save the affected settings "+
+			"again: a successful save of a file clears it from this list. Until then, a restart loads the older content of a "+
+			"file whose save failed, not what this node is enforcing now.")
 	}
-	return "Fix the data volume first (see the storage_path row of this report). Then save the affected settings " +
-		"again: a successful save of a file clears it from this list. Until then, a restart loads the older content of a " +
-		"file whose save failed, not what this node is enforcing now. Traffic and policy enforcement are not affected while the process runs."
+	if len(st.LoadDiverged) > 0 {
+		steps = append(steps, "A file that could not be loaded at startup still holds its older content; the startup log names the cause. "+
+			"To keep that content, fix the file's permissions or content and restart. Saving that setting instead replaces the file "+
+			"with what this node enforces now, and the older content is lost.")
+	}
+	if len(st.RuntimeOnly) > 0 {
+		steps = append(steps, "Save any admin setting (for example, the default action) to write the running configuration to "+
+			"admin_settings.json: a successful save clears it from this list. Until then, a restart restores the values those "+
+			"settings had before the rollback.")
+	}
+	return strings.Join(steps, " ") + " Traffic and policy enforcement are not affected while the process runs."
 }
 
 func listConfigStoreFiles(names []string) string {

@@ -8,6 +8,7 @@ package nodegroup
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -32,6 +33,18 @@ type Store struct {
 	mu     sync.RWMutex
 	groups []Group
 	path   string
+	// loadErr is why an existing store file could not be read or parsed by
+	// NewStore (nil when it loaded or did not exist): the store then starts
+	// empty while the file still holds groups (LoadErr).
+	loadErr error
+}
+
+// LoadErr reports why the store file existed but could not be read or parsed
+// when the store was created, or nil.
+func (s *Store) LoadErr() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.loadErr
 }
 
 // Path returns the persistence file ("" = in memory only).
@@ -45,11 +58,16 @@ func (s *Store) Path() string {
 func NewStore(path string) *Store {
 	s := &Store{path: path}
 	data, err := os.ReadFile(path) // #nosec G304 -- operator-configured store path
-	if err == nil {
+	switch {
+	case err == nil:
 		if err2 := json.Unmarshal(data, &s.groups); err2 != nil {
 			obs.Printf("NodeGroups: failed to parse %q: %v", obs.Sanitize(path), err2)
 			s.groups = nil
+			s.loadErr = fmt.Errorf("parse node group store: %w", err2)
 		}
+	case !errors.Is(err, os.ErrNotExist):
+		obs.Printf("NodeGroups: could not read %q: %v — starting with no groups", obs.Sanitize(path), err)
+		s.loadErr = err
 	}
 	if s.groups == nil {
 		s.groups = []Group{}

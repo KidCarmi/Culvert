@@ -271,7 +271,14 @@ for example, `policy_loaded` is **informational** in `/ready`
   `admin_settings.json`: the rollback restores the default action, IP
   filter and rate-limit settings to the running configuration without
   saving them (CHAOS-46), so a restart would bring back their pre-rollback
-  values. Nothing failed; save any admin setting to clear it. The row never
+  values. Nothing failed; save any admin setting to clear it. It also lists
+  each store file that exists but could not be loaded at startup
+  (unreadable, unparsable, or with records dropped as invalid, and not
+  moved aside): the node runs with defaults or partial content for that
+  store while the file keeps its older content. The startup log names the
+  cause. Fix the file and restart to keep that content; saving the setting
+  instead replaces the file with what the node enforces now, and the older
+  content is lost. The row never
   changes `/ready`. A failed or unsynced file adds nothing to the
   diagnostics verdict, because `storage_path` is already warning; a
   rollback's `admin_settings.json` entry can be what holds the verdict at
@@ -288,7 +295,8 @@ for example, `policy_loaded` is **informational** in `/ready`
   predates this tracking (written by an older build), or the record is
   corrupt or unreadable. A commit is not durable when a store save had
   failed, when an admin settings save had not finished (a publish waits up
-  to 2 seconds for the saves requested before it), or after a rollback,
+  to 2 seconds for the saves requested before it), while a store file that
+  could not be loaded at startup has not yet been saved, or after a rollback,
   whose default action, IP filter and rate-limit settings are not saved
   until the next admin settings save (`config_store_durability` lists
   `admin_settings.json` until then). What to do: check
