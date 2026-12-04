@@ -1348,31 +1348,7 @@ func (tf *Feed) loadFromDisk(path string) error {
 		// success, so back-fill it rather than reporting "never synced".
 		tf.lastSuccess = db.LastSync
 	}
-	// Restore the persisted allowlist. The guard keys on nil, not
-	// len()==0, so an admin-cleared explicit-empty `[]` (saved as
-	// `"domain_allowlist": []` per the no-omitempty tag) replaces the
-	// seeded defaults — i.e. the admin's clear survives restart. A nil
-	// value (field absent: legacy save from before the omitempty fix, or
-	// any pre-allowlist DB shape) is treated as "keep the seeded
-	// defaults", preserving backward compatibility. Mirrors the
-	// nil-vs-empty contract used by the rollback-surface stores
-	// (CategoryGroups / URLCategories / RateLimitExempt).
-	//
-	// Provenance (CLU-010): a list this build wrote is proven by its marker
-	// (an unproven allowlist is written as null and keeps the seed). A list
-	// an earlier build wrote carries no marker; those builds persisted the
-	// seeded defaults with every sync, so a list holding exactly the
-	// defaults is the seed and stays unproven, any other list is an
-	// operator's.
-	if db.DomainAllowlist != nil {
-		tf.domainAllowlist = make(map[string]bool, len(db.DomainAllowlist))
-		for _, d := range db.DomainAllowlist {
-			if d = normaliseDomain(d); d != "" {
-				tf.domainAllowlist[d] = true
-			}
-		}
-		tf.allowlistAuth = db.DomainAllowlistProven || !sameAllowlist(tf.domainAllowlist, defaultAllowlistSet())
-	}
+	tf.restoreAllowlistLocked(&db)
 	tf.publishLocked()
 	tf.mu.Unlock()
 	// Count the post-rekey map, not db.URLs — rekey collisions (a legacy
@@ -1382,6 +1358,36 @@ func (tf *Feed) loadFromDisk(path string) error {
 	obs.Printf("ThreatFeed: loaded %d URLs from %s (last sync: %s)",
 		len(urls), path, db.LastSync.Format(time.RFC3339))
 	return nil
+}
+
+// restoreAllowlistLocked restores the persisted allowlist (tf.mu held for
+// writing). The guard keys on nil, not len()==0, so an admin-cleared
+// explicit-empty `[]` (saved as
+// `"domain_allowlist": []` per the no-omitempty tag) replaces the
+// seeded defaults — i.e. the admin's clear survives restart. A nil
+// value (field absent: legacy save from before the omitempty fix, or
+// any pre-allowlist DB shape) is treated as "keep the seeded
+// defaults", preserving backward compatibility. Mirrors the
+// nil-vs-empty contract used by the rollback-surface stores
+// (CategoryGroups / URLCategories / RateLimitExempt).
+//
+// Provenance (CLU-010): a list this build wrote is proven by its marker
+// (an unproven allowlist is written as null and keeps the seed). A list
+// an earlier build wrote carries no marker; those builds persisted the
+// seeded defaults with every sync, so a list holding exactly the
+// defaults is the seed and stays unproven, any other list is an
+// operator's.
+func (tf *Feed) restoreAllowlistLocked(db *feedDB) {
+	if db.DomainAllowlist == nil {
+		return
+	}
+	tf.domainAllowlist = make(map[string]bool, len(db.DomainAllowlist))
+	for _, d := range db.DomainAllowlist {
+		if d = normaliseDomain(d); d != "" {
+			tf.domainAllowlist[d] = true
+		}
+	}
+	tf.allowlistAuth = db.DomainAllowlistProven || !sameAllowlist(tf.domainAllowlist, defaultAllowlistSet())
 }
 
 func (tf *Feed) saveToDisk() error {
