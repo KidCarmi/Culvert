@@ -26,7 +26,8 @@ const (
 )
 
 // gateCapWidget is the fixture's customer_managed capability, complete.
-const gateCapWidget = `  - id: proxy.widget.size
+const gateCapWidget = `  - id: proxy.widget.size` + // #nosec G101 -- a manifest fixture naming test functions, no credential
+	`
     class: customer_managed
     owner: platform
     claims:

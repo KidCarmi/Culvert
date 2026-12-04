@@ -46,7 +46,9 @@ func parseSurfaceFlags(args []string) (*surfaceFlags, error) {
 		return nil, fmt.Errorf("surface: -today %q is not a date", f.today)
 	}
 	if f.enforce {
-		return f, f.enforced()
+		if err := f.enforced(); err != nil {
+			return nil, err
+		}
 	}
 	return f, nil
 }
