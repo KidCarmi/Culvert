@@ -69,6 +69,10 @@ type Store struct {
 	feedSrc    map[string]string // host → feed URL attribution (lazily initialized)
 	path       string
 	mode       string // "block" (default) or "allow"
+	// manualLoadErr is why the .manual sidecar existed but could not be read
+	// at Load (nil when it loaded or did not exist). Memory then holds no
+	// manual marks while the file still holds them (ManualLoadErr).
+	manualLoadErr error
 
 	// syncedFP is the 256-bit XOR-of-SHA256 fingerprint of the
 	// CP-AUTHORITATIVE host set the cluster delta-sync path last applied
@@ -131,11 +135,19 @@ func (b *Store) saveModeErr() error {
 // (D1.2-flag-F4) but accepting them anyway. lower controls whether
 // lines are lowercased (exceptions yes, manual no — preserving the
 // pre-extraction byte-for-byte behavior of each loop).
-func loadHostSidecar(path, kind string, lower bool) map[string]bool {
+//
+// A missing sidecar is an empty one. Any other read error is returned (and
+// logged) with the empty set: the caller decides what an unreadable sidecar
+// means; the content in memory is unchanged by the error.
+func loadHostSidecar(path, kind string, lower bool) (map[string]bool, error) {
 	out := map[string]bool{}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return out
+		if errors.Is(err, os.ErrNotExist) {
+			return out, nil
+		}
+		obs.Printf("Loader: blocklist.%s: could not read %q: %v — starting with no entries from it", kind, obs.Sanitize(path), err)
+		return out, err
 	}
 	for i, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
@@ -150,7 +162,7 @@ func loadHostSidecar(path, kind string, lower bool) map[string]bool {
 		}
 		out[line] = true
 	}
-	return out
+	return out, nil
 }
 
 // loadFeedSources reads the ".sources" attribution sidecar (host → feed URL).
@@ -217,12 +229,17 @@ func (b *Store) Load(path string) error {
 		}
 	}
 	// Sidecars: admin attribution, never-block exceptions, feed attribution.
-	manual := loadHostSidecar(path+".manual", "manual", false)
-	exceptions := loadHostSidecar(path+".exceptions", "exceptions", true)
+	manual, manualErr := loadHostSidecar(path+".manual", "manual", false)
+	exceptions, _ := loadHostSidecar(path+".exceptions", "exceptions", true)
 	feedSrc := loadFeedSources(path + ".sources")
 
 	f, err := os.Open(path)
 	if err != nil {
+		// Recorded on this path too: a missing main file does not make an
+		// unreadable .manual sidecar any less behind memory.
+		b.mu.Lock()
+		b.manualLoadErr = manualErr
+		b.mu.Unlock()
 		return err
 	}
 	defer f.Close()
@@ -234,8 +251,17 @@ func (b *Store) Load(path string) error {
 	b.manual = manual
 	b.exceptions = exceptions
 	b.feedSrc = feedSrc
+	b.manualLoadErr = manualErr
 	b.mu.Unlock()
 	return scanErr
+}
+
+// ManualLoadErr reports why the .manual sidecar could not be read at the last
+// Load, or nil when it loaded or did not exist.
+func (b *Store) ManualLoadErr() error {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.manualLoadErr
 }
 
 // Save persists the main blocklist file and the pruned .sources attribution

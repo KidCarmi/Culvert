@@ -7,6 +7,7 @@ package bandwidth
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -40,6 +41,18 @@ type Manager struct {
 	policies []Policy
 	path     string
 	limiters map[string]*tokenBucket // keyed by policy name
+	// loadErr is why an existing store file could not be read or parsed by
+	// NewManager (nil when it loaded or did not exist): the manager then
+	// starts empty while the file still holds policies (LoadErr).
+	loadErr error
+}
+
+// LoadErr reports why the store file existed but could not be read or parsed
+// when the manager was created, or nil.
+func (m *Manager) LoadErr() error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.loadErr
 }
 
 // tokenBucket implements a simple token bucket for bandwidth limiting.
@@ -99,11 +112,16 @@ func NewManager(path string) *Manager {
 	}
 
 	data, err := os.ReadFile(path) // #nosec G304 -- operator-configured store path
-	if err == nil {
+	switch {
+	case err == nil:
 		if jerr := json.Unmarshal(data, &m.policies); jerr != nil {
 			obs.Printf("Bandwidth: failed to parse %s: %v", path, jerr)
 			m.policies = nil
+			m.loadErr = fmt.Errorf("parse bandwidth store: %w", jerr)
 		}
+	case !errors.Is(err, os.ErrNotExist):
+		obs.Printf("Bandwidth: could not read %q: %v — starting with no policies", obs.Sanitize(path), err)
+		m.loadErr = err
 	}
 	if m.policies == nil {
 		m.policies = []Policy{}

@@ -74,6 +74,7 @@ func loadClusterIdentity(cfg clusterStartupConfig, ctx context.Context, enrolled
 	clusterDBPathGlobal = cfg.ClusterDBPath
 	if err := globalClusterStore.Load(cfg.ClusterDBPath); err != nil {
 		logger.Printf("ClusterDB: load error: %v — starting fresh", err)
+		noteStoreLoadFailed(cfg.ClusterDBPath, err)
 	} else if nodes := globalClusterStore.ListNodes(); len(nodes) > 0 {
 		logger.Printf("ClusterDB: loaded %d enrolled node(s) from %s", len(nodes), cfg.ClusterDBPath)
 	}
