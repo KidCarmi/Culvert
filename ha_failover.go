@@ -250,6 +250,11 @@ func (h *HAState) manualPromoteSyncWarning() string {
 		return ""
 	}
 	if lastSync.IsZero() {
+		if st := haStandbyBundleStatusNow(); st.Replay == "replayed" {
+			return fmt.Sprintf("this standby has not completed a state sync from the leader since it restarted: it was "+
+				"promoted on bundle v%d, the last bundle it applied before the restart, replayed from disk, and now "+
+				"publishes that to every data plane. %s", st.ReplayVersion, manualPromoteSessionKeyWarning)
+		}
 		return "this standby never completed a state sync from the leader: it was promoted on its own local " +
 			"configuration, which may be empty, and now publishes that to every data plane. " + manualPromoteSessionKeyWarning
 	}

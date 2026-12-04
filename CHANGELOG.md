@@ -9,6 +9,25 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **An HA standby persists the leader bundle it applied and replays it at
+  boot (durability workstream PR7).**
+  - Before, a restarted standby rebuilt its memory-only slices (default
+    action, IP filter, rate limit, rewrite rules, base URL, OTLP) from its
+    own boot settings, not from the bundle it had been serving.
+  - The bundle's config is one atomic file,
+    `ha_standby_config_snapshot.json`, written once per leader generation
+    and replayed in `startHAStandby` before the standby syncs. One file means
+    one generation: a restart never mixes slices from different versions.
+  - A replay does not mark the node synced, so automatic promotion still
+    needs a fresh sync. A file at or below the node's own committed version,
+    a corrupt file and an unknown format stamp are not replayed. A failed
+    write is reported and does not fail the sync.
+  - `GET /api/cluster/ha` gains `standby_bundle_replay`,
+    `standby_bundle_replay_reason`, `standby_bundle_version` and
+    `standby_bundle_durable`; the OpenAPI contract and generated frontend
+    types are updated.
+  - Data planes and standalone nodes never write the file. A promoted node
+    still restarts as leader on its own settings until PR8.
 - **`GET /api/cluster/convergence` shows each data plane's configuration
   durability (durability workstream PR6).**
   - New per-node fields: `last_good_version` (the snapshot version a restart

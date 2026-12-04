@@ -87,6 +87,11 @@ const (
 	flipPR7    = "PR7"
 	flipPR8    = "PR8"
 	flipSecret = "session-secret PR"
+	// flipBundle marks the (c) store rows option A of the durability plan
+	// deliberately leaves as they are: a standby store whose own write fails
+	// is still not written, but PR7's standby bundle file makes the restart
+	// independent of it (TestDurabilityCharacterization_StandbyRestartReplaysBundle).
+	flipBundle = "none (PR7 covers the restart through the standby bundle, not per store)"
 )
 
 // durOutcome is what one run of a door or an apply produced.
@@ -635,7 +640,7 @@ func durApplyRows() []durApplyRow {
 			// controlplane_snapshot.go applySnapshotBlocklist: bl.Save() is void.
 			name: "blocklist feed entries", store: durStoreBlocklist(),
 			fill:   func(s *ConfigSnapshot) { s.BlockedHosts = []string{durBLHost} },
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			// applySnapshotTrafficExceptBlocklist: policyStore.Save() is void
@@ -644,19 +649,19 @@ func durApplyRows() []durApplyRow {
 			fill: func(s *ConfigSnapshot) {
 				s.PolicyRules = ruleList{{Name: durRuleName, Priority: 1, Action: ActionAllow, DestFQDN: "dur-policy.example"}}
 			},
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			name: "SSL bypass patterns", store: durStoreSSLBypass(),
 			fill:   func(s *ConfigSnapshot) { s.SSLBypassPatterns = []string{durSSLPattern} },
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			name: "URL categories", store: durStoreURLCategories(),
 			fill: func(s *ConfigSnapshot) {
 				s.URLCategories = []CategoryEntry{{Name: durCatName, Hosts: []string{durCatHost}}}
 			},
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			// FileProfileStore.ReplaceAll: deliberate FOLLOWER posture — memory
@@ -667,32 +672,32 @@ func durApplyRows() []durApplyRow {
 			fill: func(s *ConfigSnapshot) {
 				s.FileProfiles = []FileExtProfile{{ID: "dur-fileprofile-id", Name: durFPName, Extensions: []string{".durfp"}}}
 			},
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			// dpiScanner.Save()'s error is discarded by the apply.
 			name: "DPI patterns", store: durStoreDPI(),
 			fill:   func(s *ConfigSnapshot) { s.DPIPatterns = []string{durDPIPattern} },
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			name: "category groups", store: durStoreCategoryGroups(),
 			fill: func(s *ConfigSnapshot) {
 				s.CategoryGroups = []CategoryGroup{{ID: "durcatgroup1", Name: durCGName, Categories: []string{durCatName}}}
 			},
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			name: "decryption profiles", store: durStoreDecryptProfiles(),
 			fill: func(s *ConfigSnapshot) {
 				s.DecryptionProfiles = []DecryptionProfile{{ID: "durdecrypt01", Name: durDPName}}
 			},
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			name: "file-block extensions", store: durStoreFileBlock(),
 			fill:   func(s *ConfigSnapshot) { s.FileBlockExtensions = []string{durFBExt} },
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			// internal/bandwidth saveLocked: logs the write error only.
@@ -700,7 +705,7 @@ func durApplyRows() []durApplyRow {
 			fill: func(s *ConfigSnapshot) {
 				s.BandwidthPolicies = []BandwidthPolicy{{Name: durBWName, LabelSelector: map[string]string{"env": "dur"}, MaxBytesPerSec: 1024}}
 			},
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			// internal/nodegroup saveLocked: logs the write error only.
@@ -708,7 +713,7 @@ func durApplyRows() []durApplyRow {
 			fill: func(s *ConfigSnapshot) {
 				s.NodeGroups = []NodeGroup{{Name: durNGName, LabelSelector: map[string]string{"env": "dur"}}}
 			},
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			// applySnapshotSaaSFeed: the Save error is logged, the apply goes on.
@@ -716,14 +721,14 @@ func durApplyRows() []durApplyRow {
 			fill: func(s *ConfigSnapshot) {
 				s.CategoryOverrides = &CategoryOverrides{Tombstones: []string{durTombstone}}
 			},
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			// "applied in memory but failed to persist" is logged; the apply
 			// goes on ("fail-safe apply").
 			name: "threat-feed domain allowlist", store: durStoreThreatAllowlist(),
 			fill:   func(s *ConfigSnapshot) { s.ThreatDomainAllowlist = []string{durAllowDomain} },
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			// CHAOS-77: Store.Set is persist-before-swap, so the slice is
@@ -758,7 +763,7 @@ func durApplyRows() []durApplyRow {
 			// error is discarded (`_ = cs.saveLocked()`), the import stands
 			// and the resync reports success.
 			name: "cluster state (HA bundle only)", store: durStoreClusterState(), haOnly: true,
-			broken: durVoidSave, healthy: durHealthyAll, flipB: "-", flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: "-", flipC: flipBundle,
 		},
 	}
 }
@@ -781,6 +786,7 @@ func durRunApplyC(t *testing.T, snap ConfigSnapshot, row durApplyRow, bindCluste
 		durStoreClusterState().bind(t, durHealthyPath(t, "cluster.json"))
 	}
 	resetReplicatedLeaderVersion(t)
+	isolateHAStandbyBundle(t) // the resync writes the standby bundle (PR7)
 	origCS := globalConfigStore
 	globalConfigStore = &ConfigStore{}
 	t.Cleanup(func() { globalConfigStore = origCS })
@@ -793,7 +799,8 @@ func durRunApplyC(t *testing.T, snap ConfigSnapshot, row durApplyRow, bindCluste
 	snap.Version = leaderVersion
 	ok := applyHABundle(&HAStateBundle{Version: leaderVersion, ClusterState: clusterState, Config: snap}, "dur-token")
 	// The replicated leader version is recorded up front on every resync
-	// (CHAOS-01), refused or not; it is memory-only (lost on restart — PR7).
+	// (CHAOS-01), refused or not. PR7's standby bundle carries it across a
+	// restart for an accepted bundle.
 	if got := replicatedLeaderConfigVersion.Load(); got != leaderVersion {
 		t.Errorf("replicated leader version = %d, want %d recorded by the resync", got, leaderVersion)
 	}
@@ -847,10 +854,19 @@ func TestDurabilityCharacterization_ApplyPaths(t *testing.T) {
 					t.Errorf("TODAY's outcome changed (flipped by %s): got %s, want %s", path.flip, got, row.broken)
 				}
 				// Negative control (CHAOS-45): every failed durable write on
-				// the apply path degrades the operator contract — nothing
-				// later in the same apply writes successfully.
-				if row.broken.Observed && !storageDegraded() {
-					t.Errorf("storageDegraded() = false after %s failed to persist on the apply path", row.store.file)
+				// the apply path degrades the operator contract. On (c) the
+				// standby bundle (PR7) is written last, in dataDir, which this
+				// harness leaves healthy; the process-wide flag deliberately
+				// clears on any later successful write, so there the failed
+				// store stays visible through the per-file ledger (row.broken
+				// .Ledger, asserted above) and the flag clears only because
+				// that bundle landed.
+				if row.broken.Observed {
+					bundleLanded := path.ha && haStandbyBundleStatusNow().Durable
+					if degraded := storageDegraded(); degraded == bundleLanded {
+						t.Errorf("storageDegraded() = %v after %s failed to persist on the apply path (standby bundle landed after it: %v)",
+							degraded, row.store.file, bundleLanded)
+					}
 				}
 			})
 			t.Run(path.label+"/"+row.name+"/healthy", func(t *testing.T) {
@@ -1267,19 +1283,21 @@ func TestDurabilityCharacterization_CommitVisibleOverFailedSave(t *testing.T) {
 	}
 }
 
-// ── Standby restart loses the memory-only slices ────────────────────────────
+// ── Standby restart replays the bundle ──────────────────────────────────────
 
-// TestDurabilityCharacterization_StandbyRestartLosesMemoryOnlySlices: an HA
-// standby applies a leader bundle whose memory-only slices differ from the
-// node's own boot settings, then "restarts". Nothing persists the bundle
-// (cluster_startup.go replays nothing), and the apply path never writes
-// admin_settings.json, so boot rebuilds those slices from the node's own
-// settings — not from the bundle it was serving.
+// TestDurabilityCharacterization_StandbyRestartReplaysBundle is the flipped
+// standby row (it was ...StandbyRestartLosesMemoryOnlySlices). An HA standby
+// applies a leader bundle whose memory-only slices differ from the node's own
+// boot settings, then "restarts".
 //
-// Flipped by PR7 (the standby persists the bundle and replays it at boot) and,
-// for a promoted node, PR8 (durable handover at promotion). The session HMAC
-// slice is already flipped by the session-secret PR: the standby persists it.
-func TestDurabilityCharacterization_StandbyRestartLosesMemoryOnlySlices(t *testing.T) {
+// The apply path still never writes admin_settings.json (a follower's local
+// settings are its own), so the boot settings alone still rebuild the node's
+// own values. PR7 then replays the persisted standby bundle at standby boot
+// (cluster_startup.go startHAStandby), which brings every slice back to the
+// bundle's value. A promoted node keeps the bundle across a restart as leader
+// only with PR8 (durable handover at promotion). The session HMAC slice was
+// already flipped by the session-secret PR: the standby persists it.
+func TestDurabilityCharacterization_StandbyRestartReplaysBundle(t *testing.T) {
 	durIsolateCommon(t)
 	withAdminSettingsDurableState(t)
 	origRewrite := rewriter.List()
@@ -1395,8 +1413,31 @@ func TestDurabilityCharacterization_StandbyRestartLosesMemoryOnlySlices(t *testi
 	}
 	for slice, ok := range restarted {
 		if !ok {
-			t.Errorf("after restart, %s is not the BOOT value — today a standby restart must lose the bundle's value (flipped by PR7)", slice)
+			t.Errorf("after the boot settings alone, %s is not the BOOT value — admin_settings.json must stay the node's own (%s not landed)", slice, flipPR8)
 		}
+	}
+
+	// 4. PR7: the standby boot replays the persisted bundle over them.
+	resetReplicatedLeaderVersion(t)
+	replayHAStandbyBundle()
+	if st := haStandbyBundleStatusNow(); st.Replay != "replayed" || st.ReplayVersion != 4242 {
+		t.Fatalf("standby boot did not replay the persisted bundle: %+v", st)
+	}
+	replayed := map[string]bool{
+		"default action": defaultPolicyAction() == "allow",
+		"IP filter":      ipf.Mode() == "allow" && slices.Contains(ipf.List(), "198.51.100.9"),
+		"rate limit":     rl.Limit() == 555,
+		"base URL":       proxyExternalBaseURL == "https://bundle.example",
+		"OTLP":           globalOTLP.Endpoint() == "https://otlp.bundle.invalid",
+		"rewrite rules":  slices.ContainsFunc(rewriter.List(), func(r RewriteRule) bool { return r.Host == "dur-rewrite.example" }),
+	}
+	for slice, ok := range replayed {
+		if !ok {
+			t.Errorf("after the standby replay, %s is not the bundle's value — the %s replay has regressed", slice, flipPR7)
+		}
+	}
+	if got := replicatedLeaderConfigVersion.Load(); got != 4242 {
+		t.Errorf("replicated leader version after restart = %d, want 4242: a promotion must publish above the old leader", got)
 	}
 
 	// Session HMAC: FLIPPED by the session-secret PR (#2170 F1/F2) — the

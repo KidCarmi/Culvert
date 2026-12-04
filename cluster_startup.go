@@ -161,6 +161,10 @@ func startHAStandby(cfg clusterStartupConfig, ctx context.Context, leaderAddr, t
 	// ADR-0005 S4: record the material a later demotion needs to resync
 	// (a promoted standby that self-fences re-enters standby mode).
 	globalHA.SetResyncMaterial(ctx, cfg.CPAddr, cfg.CPCert, cfg.CPKey, cfg.CPCA)
+	// Durability PR7: replay the last bundle this standby applied before it
+	// restarted, before it syncs and before any traffic gate opens. It does
+	// not mark the node synced (ha_standby_bundle.go).
+	replayHAStandbyBundle()
 	globalHA.StartAsStandbyWithUndo(ctx, leaderAddr, token,
 		cfg.CPAddr, cfg.CPCert, cfg.CPKey, cfg.CPCA, autoFailover,
 		func() error {
