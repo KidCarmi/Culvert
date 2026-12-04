@@ -119,7 +119,8 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   is 503, leader-gated cluster RPCs and CA issuance are refused, and changes to
   distributed configuration are refused — the admin API answers 503
   `ha_write_hold` (identity-provider profile mutations included; reads, logins
-  and the HA endpoints are not) and a SIGHUP reload skips them. The hold is
+  and the HA endpoints are not) and a SIGHUP reload skips them. The same hold
+  applies while `ha_config.json` cannot be read. The hold is
   per route: settings that belong to the node itself (upstream proxies, log
   level, syslog, metrics token, admin-UI allowlist, alert webhooks, OCSP,
   YARA, scanner settings, certificates, CDR instances, release dispatch)

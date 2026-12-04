@@ -63,6 +63,15 @@ func realStandbyGrants(t *testing.T, advertised string, src net.Addr) bool {
 		if err != nil {
 			return nil, err
 		}
+		if leader.IsLeader() {
+			// The grant resumed the leader inside this call, and its answer
+			// is a state bundle. This test pins the handshake, not the
+			// replication: an in-process standby would apply that bundle to
+			// the process-global stores (the category store among them) and
+			// leak into later tests (shuffle seed 1796369266018161171). The
+			// answer is lost instead, as on a dropped connection.
+			return nil, errors.New("test transport: bundle withheld after the leader resumed")
+		}
 		return out.(json.RawMessage), nil
 	}
 	s := &standbyLoopState{h: sb, ctx: context.Background(), leaderAddr: "cp-leader.reval.example:50051", token: revalToken,

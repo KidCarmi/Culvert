@@ -151,8 +151,10 @@ authentication, diagnostics, support and the HA endpoints (where the recovery ac
 refused.
 
 **Distributed-configuration write hold** (`ha_write_gate.go`, `ha_write_classes.go`). While
-revalidating, mutations of routes classified **distributed** are refused with 503 `ha_write_hold` and the
-reason. The class is per route, not per panel domain, because a domain mixes both: a route is
+revalidating, and while the persisted HA config cannot be read (the node cannot tell whether it still
+leads; the probe that follows a read recovering a legacy leader config included), mutations of routes
+classified **distributed** are refused with 503 `ha_write_hold` and the reason. A change accepted in
+either window would be overwritten if the node then joined its promoted peer. The class is per route, not per panel domain, because a domain mixes both: a route is
 distributed when the state it writes is a `ConfigSnapshot` field or an `HAStateBundle` field (the
 cluster store — tokens, revocations, labels, drain — and the cluster CA), and **node-local** otherwise —
 this node's upstream proxy pool, log level, syslog, logger, metrics token, admin-UI allowlist, alert

@@ -136,7 +136,7 @@ func (h *HAState) intentGate() (reason string, gated bool) {
 	if h.intent.legacy {
 		return h.intent.reason + " — this node serves no leader-gated request and accepts no distributed-configuration change until its authority is established", true
 	}
-	return fmt.Sprintf("the persisted HA config (%s) could not be read (%s) — this node cannot tell whether it leads, so it serves no leader-gated request until a read succeeds", haConfigFile, h.intent.reason), true
+	return fmt.Sprintf("the persisted HA config (%s) could not be read (%s) — this node cannot tell whether it leads, so it serves no leader-gated request and accepts no distributed-configuration change until a read succeeds", haConfigFile, h.intent.reason), true
 }
 
 // haIntentRetryMin and haIntentRetryMax bound the resume retry's backoff.

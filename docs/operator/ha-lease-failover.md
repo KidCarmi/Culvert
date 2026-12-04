@@ -281,7 +281,8 @@ Until one of these happens `GET /api/cluster/ha` reports
 `/healthz` is 503, cluster RPCs that need a leader are refused, and changes
 to **distributed** configuration are refused: the admin API answers 503
 `ha_write_hold` (identity-provider profile changes included; reads and logins
-are not affected). This node's own settings stay writable — its upstream
+are not affected). The same hold applies while `ha_config.json` cannot be
+read: the node cannot tell whether it still leads until a read succeeds. This node's own settings stay writable — its upstream
 proxies, log level, syslog, metrics token, admin-UI allowlist, alert
 webhooks, OCSP, YARA and scanner settings, certificates, CDR instances and
 release dispatch. The split is per route (`ha_write_classes.go`): a route is

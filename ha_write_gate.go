@@ -17,14 +17,19 @@ import (
 
 // haWriteHold reports why distributed-configuration writes are refused right
 // now, or held=false. One predicate, consulted by the admin write gate and the
-// SIGHUP reload: the legacy restart revalidation (part C), and whatever
+// SIGHUP reload: an open HA intent episode (an unreadable HA config, or the
+// legacy restart revalidation of part C), and whatever
 // haPublishAuthorized refuses (a leader role without the fencing lease). An HA
 // standby is NOT held: what it changes locally is its own business until the
 // next sync, as before this change (the HA bundle replaces only what it
 // carries), and its node-local settings are its own.
 func haWriteHold() (reason string, held bool) {
-	if globalHA.legacyRevalidationPending() {
-		r, _ := globalHA.intentGate()
+	// Any open intent episode holds, not only one already marked legacy: an
+	// unreadable HA config cannot tell whether this node still leads, and a
+	// read that recovers a legacy leader config probes its peer before the
+	// episode is marked legacy. A change accepted in either window is
+	// overwritten if the node then joins its promoted peer (Codex, #2171).
+	if r, gated := globalHA.intentGate(); gated {
 		return r, true
 	}
 	if globalHA.bootRevalidationHeld() {
