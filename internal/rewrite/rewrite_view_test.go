@@ -29,9 +29,12 @@ var viewMutators = []string{"SetRules", "RestoreRules", "Add", "RemoveByID", "Re
 func TestRuleView_MutatorInventoryIsComplete(t *testing.T) {
 	// Methods that only READ, and therefore need no publish.
 	readOnly := map[string]bool{
-		"List":          true,
-		"ApplyRequest":  true,
-		"ApplyResponse": true,
+		"List": true,
+		// ListForPublish is List plus the empty authority under one RLock
+		// (CLU-010); it changes nothing.
+		"ListForPublish": true,
+		"ApplyRequest":   true,
+		"ApplyResponse":  true,
 		// StateSnapshot is the v2 coherent read (rules + revision under one
 		// RLock). It takes no write lock and changes nothing, so it needs no
 		// publish.

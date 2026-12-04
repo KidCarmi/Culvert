@@ -297,6 +297,21 @@ func (rw *Rewriter) List() []Rule {
 	return out
 }
 
+// ListForPublish returns List and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+func (rw *Rewriter) ListForPublish() ([]Rule, bool) {
+	rw.mu.RLock()
+	defer rw.mu.RUnlock()
+	out := make([]Rule, len(rw.rules))
+	copy(out, rw.rules)
+	return out, rw.emptyAuth.Load()
+}
+
 // Add appends a rule and returns it with the assigned identities. The
 // interactive trust boundary (§22): any CALLER-supplied StableID is ignored —
 // the server owns identity generation on create.

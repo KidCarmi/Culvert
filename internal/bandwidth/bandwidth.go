@@ -144,6 +144,21 @@ func (m *Manager) List() []Policy {
 	return out
 }
 
+// ListForPublish returns List and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+func (m *Manager) ListForPublish() ([]Policy, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Policy, len(m.policies))
+	copy(out, m.policies)
+	return out, m.emptyAuth.Load()
+}
+
 // Add validates and appends a new policy, persists, and returns it.
 func (m *Manager) Add(p Policy) (Policy, error) {
 	name := strings.TrimSpace(p.Name)

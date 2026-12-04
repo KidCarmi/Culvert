@@ -135,6 +135,24 @@ func (s *Store) LoadMigrate(path, legacyPath string) (migrated bool, err error) 
 func (s *Store) Get() Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.getLocked()
+}
+
+// GetForPublish returns Get with the exclusion list's and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+func (s *Store) GetForPublish() (Config, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.getLocked(), s.emptyAuth
+}
+
+// getLocked is Get's body; the caller holds mu (read or write).
+func (s *Store) getLocked() Config {
 	c := s.cfg
 	c.Exclusions = append([]string(nil), s.cfg.Exclusions...)
 	c.Revision = c.effectiveRevision()

@@ -282,6 +282,18 @@ func (s *ProfileStore) Get() ProfilesConfig {
 	return copyProfilesConfig(s.cfg)
 }
 
+// GetForPublish returns Get and the profile and pool lists' empty authority,
+// all read under ONE lock (CLU-010): the control plane's capture decides
+// whether each empty list is a clear from the authority of exactly the
+// contents it publishes. Three separate calls would let a write interleave
+// (a failed one included) and pair a list read before it with an authority
+// read during or after it.
+func (s *ProfileStore) GetForPublish() (cfg ProfilesConfig, profilesAuth, poolsAuth bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return copyProfilesConfig(s.cfg), s.profilesAuth, s.poolsAuth
+}
+
 // ProfileSetHook is a TEST-ONLY observation seam invoked at the entry of
 // every Set with the candidate about to be written (before the store lock is
 // taken). It lets an interleaving proof observe WHICH writer reached the

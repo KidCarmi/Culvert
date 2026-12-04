@@ -623,8 +623,7 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 	if ifVersion != nil && *ifVersion != cur {
 		return &VersionConflictError{Current: cur, Asserted: *ifVersion}
 	}
-	prev := s.List() // value snapshot for the rollback path
-	prevAuth := s.emptyAuth.Load()
+	prev, prevAuth := s.ListForPublish() // value snapshot (and its authority) for the rollback path
 	if err := fn(); err != nil {
 		// fn is ATOMIC-or-nothing too: a composed mutation (content update +
 		// rename) that fails partway (e.g. rename collision after the content
@@ -685,6 +684,24 @@ func (s *Store) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
 func (s *Store) List() []Group {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.listLocked()
+}
+
+// ListForPublish returns List and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+func (s *Store) ListForPublish() ([]Group, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.listLocked(), s.emptyAuth.Load()
+}
+
+// listLocked is List's body; the caller holds mu (read or write).
+func (s *Store) listLocked() []Group {
 	out := make([]Group, 0, len(s.order))
 	for _, key := range s.order {
 		if g, ok := s.groups[key]; ok {

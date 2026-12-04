@@ -237,6 +237,23 @@ func (s *FileProfileStore) List() []*FileExtProfile {
 	return out
 }
 
+// ListForPublish returns value copies of the profiles and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+func (s *FileProfileStore) ListForPublish() ([]FileExtProfile, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]FileExtProfile, len(s.profiles))
+	for i, p := range s.profiles {
+		out[i] = *p
+	}
+	return out, s.emptyAuth.Load()
+}
+
 // ReplaceAll atomically replaces all profiles in memory and persists the new
 // set. FOLLOWER semantics by design (2D-C.0B §12 audit): the ONLY production
 // caller is the CP→DP ConfigSnapshot apply, where the CONTROL PLANE is the

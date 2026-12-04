@@ -297,6 +297,20 @@ func (s *Store) Get() Overrides {
 	return cloneOverrides(s.ov)
 }
 
+// GetForPublish returns Get and the empty authority read under ONE lock
+// (CLU-010): the control plane's capture decides whether an empty override
+// set is a clear from the authority of exactly the set it publishes. Every
+// write of the authority happens under mu in the critical section that
+// writes the set it describes (a durable replacement's rollback restores
+// both together); reading them with separate calls would let a failed
+// replacement interleave and publish an empty set for a change that was
+// rolled back.
+func (s *Store) GetForPublish() (Overrides, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneOverrides(s.ov), s.emptyAuth
+}
+
 // ReplaceAll validates then wholesale-replaces the override set. An empty set is
 // a legitimate value (clears every override) — the store-level counterpart to the
 // wire deletion-propagation the later CP→DP slice adds. Invalid input is rejected

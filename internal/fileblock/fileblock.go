@@ -257,6 +257,23 @@ func (fb *FileBlocker) List() []string {
 	return out
 }
 
+// ListForPublish returns List and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+func (fb *FileBlocker) ListForPublish() ([]string, bool) {
+	fb.mu.RLock()
+	defer fb.mu.RUnlock()
+	out := make([]string, 0, len(fb.extensions))
+	for ext := range fb.extensions {
+		out = append(out, ext)
+	}
+	return out, fb.emptyAuth.Load()
+}
+
 // ClearAll removes all blocked extensions. Used by config import "replace" mode.
 func (fb *FileBlocker) ClearAll() {
 	fb.mu.Lock()

@@ -642,7 +642,9 @@ func (s *Store) saveErrLocked() error {
 }
 
 // snapshotEntries deep-copies the current entries for the rollback path.
-func (s *Store) snapshotEntries() []*Entry {
+// It returns the authority of exactly those entries (one read lock), the
+// pair restoreEntries reinstates together.
+func (s *Store) snapshotEntries() ([]*Entry, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]*Entry, len(s.entries))
@@ -651,7 +653,7 @@ func (s *Store) snapshotEntries() []*Entry {
 		cp.Hosts = append([]string(nil), e.Hosts...)
 		out[i] = &cp
 	}
-	return out
+	return out, s.emptyAuth.Load()
 }
 
 // restoreEntries reinstalls a pre-mutation snapshot (rollback). rebuildIndex
@@ -689,8 +691,7 @@ func (s *Store) mutateDurable(expectedRev *string, fn func() error) error {
 			return &RevisionConflictError{Current: cur, Asserted: *expectedRev}
 		}
 	}
-	prev := s.snapshotEntries()
-	prevAuth := s.emptyAuth.Load()
+	prev, prevAuth := s.snapshotEntries()
 	if err := fn(); err != nil {
 		return err // memory-only mutators are atomic per operation; nothing landed
 	}
@@ -795,6 +796,24 @@ func (s *Store) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
 func (s *Store) All() []Entry {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.allLocked()
+}
+
+// AllForPublish returns All and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+func (s *Store) AllForPublish() ([]Entry, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.allLocked(), s.emptyAuth.Load()
+}
+
+// allLocked is All's body; the caller holds mu (read or write).
+func (s *Store) allLocked() []Entry {
 	out := make([]Entry, len(s.entries))
 	for i, e := range s.entries {
 		cp := *e
