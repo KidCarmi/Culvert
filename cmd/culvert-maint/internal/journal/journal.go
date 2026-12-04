@@ -256,6 +256,9 @@ type Journal struct {
 	dir string
 	// writeErrForTest, when set, is returned by Write (SetWriteErrorForTest).
 	writeErrForTest error
+	// writeHookForTest, when set, may fail one Write by its record
+	// (SetWriteHookForTest).
+	writeHookForTest func(Record) error
 	// mu serialises every change to the journal directory made through this
 	// Journal: Write, Remove, and the read-modify-writes of intent.go
 	// (BeginCommand, EndCommand, CloseStaleIntents, the intent fence). So a
@@ -346,6 +349,11 @@ func (j *Journal) writeLocked(rec Record) error {
 	if j.writeErrForTest != nil {
 		return j.writeErrForTest
 	}
+	if j.writeHookForTest != nil {
+		if err := j.writeHookForTest(rec); err != nil {
+			return err
+		}
+	}
 	if err := atomicWrite(path, data, fileMode); err != nil {
 		return err
 	}
@@ -362,6 +370,15 @@ func (j *Journal) SetWriteErrorForTest(err error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.writeErrForTest = err
+}
+
+// SetWriteHookForTest calls f before every later Write with the record to be
+// written; a non-nil error fails that Write (nil f removes the hook). Tests
+// only: it fails one particular write, as a transient disk error would.
+func (j *Journal) SetWriteHookForTest(f func(Record) error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.writeHookForTest = f
 }
 
 // Read returns the record for opID. found=false (nil error) when no file exists;

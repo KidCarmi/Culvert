@@ -976,11 +976,32 @@ func (s *Server) keepRecord(c *reconcileCase, outcome string) ReconcileRecord {
 		}
 		c.rec.ReconcileDecision = c.out.Decision + "/" + c.out.Reason
 		c.rec.ReconcileOutcome = outcome
-		if err := s.opts.Journal.Write(*c.rec); err != nil {
+		// Retried: a closure lost to a transient write failure would leave the
+		// marker open, and a later start could credit an attempt that returned
+		// (still only at its unchanged basis and within the credit cap).
+		if err := s.writeRecordRetrying(c.rec); err != nil {
 			log.Printf("culvert-maint: WARN: could not record the reconcile outcome of %s", c.rec.OpID)
 		}
 	}
 	return c.out
+}
+
+// keepRecordWriteBackoff is the wait before each retry of keepRecord's write:
+// bounded (under half a second in all), so a failing disk delays the start
+// only that much.
+var keepRecordWriteBackoff = []time.Duration{50 * time.Millisecond, 250 * time.Millisecond}
+
+// writeRecordRetrying writes rec, retrying a failed write after each backoff.
+func (s *Server) writeRecordRetrying(rec *journal.Record) error {
+	err := s.opts.Journal.Write(*rec)
+	for _, d := range keepRecordWriteBackoff {
+		if err == nil {
+			return nil
+		}
+		time.Sleep(d)
+		err = s.opts.Journal.Write(*rec)
+	}
+	return err
 }
 
 // auditReconciled writes the per-record audit entry: ids and classes only.
