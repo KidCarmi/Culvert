@@ -5,6 +5,8 @@ package server
 // over the reconWorld Docker model.
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -260,6 +262,45 @@ func TestRevalidate_PassKilledBeforeRetirement(t *testing.T) {
 			t.Fatalf("result = %+v, want it reported and kept", got)
 		}
 	})
+}
+
+// A revalidation that passes but cannot retire (its provenance cannot be
+// written) records its pass at this start's epoch before the retirement, so
+// the next start finishes the retirement without another gate (review of
+// #2201, finding 5: a pass not recorded would re-run the gate or meet the cap).
+func TestRevalidate_PassRecordedBeforeRetirement(t *testing.T) {
+	r := newReconRig(t, true)
+	r.enableResume()
+	r.storeOn(t)
+	healthDir := filepath.Join(r.opts.Cfg.StateDir, "health")
+	if err := os.RemoveAll(healthDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(healthDir, []byte("not a directory"), 0o600); err != nil { // installed.json cannot be written
+		t.Fatal(err)
+	}
+	seedStale(t, r, 2, 2, nil)
+	if got := r.run(t); got.Outcome != OutcomeConvergedNotRetired || got.Reason != "provenance_transfer_failed" {
+		t.Fatalf("result = %+v, want converged_not_retired/provenance_transfer_failed", got)
+	}
+	ck := r.recordOnDisk(t).Checkpoint
+	if ck == nil || ck.Step != journal.StepGateRevalidate || ck.Result != journal.CheckpointPassed || ck.Epoch != 2 ||
+		ck.ImageID != "sha256:"+cfgNew {
+		t.Fatalf("checkpoint = %+v, want the revalidation's pass at epoch 2 on the target", ck)
+	}
+	if err := os.Remove(healthDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(healthDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.restart(t)
+	r.nextStart(t)
+	got := r.run(t)
+	if got.Outcome != OutcomeConverged || got.Reason != "gate_passed_not_retired" || strings.Contains(strings.Join(got.Actions, ","), "gate") {
+		t.Fatalf("second start = %+v, want only the retirement finished, no gate", got)
+	}
+	wantProvenance(t, r.installed(t))
 }
 
 // D3 on revalidated adoption: the record's provenance reaches installed.json

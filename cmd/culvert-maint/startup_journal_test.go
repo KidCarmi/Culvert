@@ -447,3 +447,56 @@ func TestStartupJournal_ResumeChain(t *testing.T) {
 		}
 	})
 }
+
+// startChain is one start's journal pass (initJournal) on dir, and the record after it.
+func startChain(t *testing.T, dir string, eligible bool) journal.Record {
+	t.Helper()
+	al, _ := startupAudit(t, dir)
+	jnl, _, err := initJournal(dir, ops.NewManager(nil), al, startupRepo, eligible)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, found, err := jnl.Read(startupOp)
+	if err != nil || !found {
+		t.Fatalf("record found=%v err=%v", found, err)
+	}
+	return *rec
+}
+
+// TestStartupJournal_ResumeChainHardening (review of #2201, findings 2 and
+// 3): run's journal start passes the configuration's eligibility, and a chain
+// no writer produces never reads as intact.
+func TestStartupJournal_ResumeChainHardening(t *testing.T) {
+	t.Run("a chain above the count is broken for good", func(t *testing.T) {
+		dir := t.TempDir()
+		rec := dangerRecord()
+		rec.InterruptedSeen, rec.ResumeChain = 1, 3 // never written by this build
+		seedJournal(t, dir, rec)
+		for i := 2; i <= 4; i++ {
+			if got := startChain(t, dir, true); got.InterruptedSeen != i || got.ResumeChain != -1 {
+				t.Fatalf("start to seen %d: seen %d chain %d, want %d and -1", i, got.InterruptedSeen, got.ResumeChain, i)
+			}
+		}
+	})
+	t.Run("run's journal start passes the configuration's eligibility", func(t *testing.T) {
+		for _, tc := range []struct {
+			mode   config.ReconcileMode
+			resume bool
+			chain  int
+		}{{config.ReconcileConverge, true, 1}, {config.ReconcileConverge, false, 0}, {config.ReconcileOff, false, 0}} {
+			dir := t.TempDir()
+			seedJournal(t, dir, dangerRecord())
+			al, _ := startupAudit(t, dir)
+			cfg := &config.Config{StateDir: dir, ProxyRepo: startupRepo, ReconcileOnStartup: tc.mode, ResumeInterruptedGate: tc.resume}
+			jnl, _, err := initJournalFor(cfg, ops.NewManager(nil), al)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, found, err := jnl.Read(startupOp)
+			if err != nil || !found || rec.InterruptedSeen != 1 || rec.ResumeChain != tc.chain {
+				t.Errorf("mode %q resume %v: found=%v err=%v seen/chain %d/%d, want 1/%d", tc.mode, tc.resume, found, err,
+					rec.InterruptedSeen, rec.ResumeChain, tc.chain)
+			}
+		}
+	})
+}

@@ -164,7 +164,7 @@ func run(configPath string) error {
 	mgr := ops.NewManagerWithTTL(nil, idempTTL)
 	initIdempotency(cfg.StateDir, mgr, idempTTL)
 
-	jnl, diedIn, err := initJournal(cfg.StateDir, mgr, al, cfg.ProxyRepo, resumeChainEligible(cfg))
+	jnl, diedIn, err := initJournalFor(cfg, mgr, al)
 	if err != nil {
 		return err
 	}
@@ -299,6 +299,13 @@ func lockInstance(stateDir string) (*journal.ReconcileLock, error) {
 // attribution (journal/intent.go): op id → the docker command the previous
 // agent process died inside. It lives in this process's memory and nowhere
 // else.
+// initJournalFor is initJournal for the loaded configuration: the resume
+// chain advances only on a start whose configuration is eligible
+// (resumeChainEligible, ADR-0063 Phase 3b, owner decision D1).
+func initJournalFor(cfg *config.Config, mgr *ops.Manager, al *audit.Logger) (*journal.Journal, map[string]string, error) {
+	return initJournal(cfg.StateDir, mgr, al, cfg.ProxyRepo, resumeChainEligible(cfg))
+}
+
 func initJournal(stateDir string, mgr *ops.Manager, al *audit.Logger, proxyRepo string, chainEligible bool) (jnl *journal.Journal, diedIn map[string]string, err error) {
 	jnl, err = journal.New(stateDir)
 	if err != nil {
@@ -628,6 +635,12 @@ func resumeChainEligible(cfg *config.Config) bool {
 func reportInterrupted(jnl *journal.Journal, al *audit.Logger, rec *journal.Record, proxyRepo string, chainEligible bool, now time.Time) ops.InterruptedOp {
 	if rec.InterruptedAt == nil {
 		rec.InterruptedAt = &now
+	}
+	if rec.ResumeChain > rec.InterruptedSeen {
+		// No writer of this build produces a chain above the count: the value
+		// was corrupted or edited by hand. It must never read as intact, now
+		// or after the count catches up, so it is broken for good.
+		rec.ResumeChain = -1
 	}
 	if rec.InterruptedSeen < maxInterruptedSeen {
 		// ADR-0063 Phase 3b: the resume chain advances in the SAME write as

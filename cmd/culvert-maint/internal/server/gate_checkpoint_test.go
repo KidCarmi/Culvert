@@ -313,8 +313,13 @@ func TestGateCheckpoint_ReportNeverEchoesForgedValues(t *testing.T) {
 	if ok.Step != journal.StepGateTarget || ok.Result != "failed:unhealthy" || ok.Attempts != 2 || ok.ImageID != "sha256:"+cfgNew || !ok.BeganAt.Equal(at) {
 		t.Errorf("valid checkpoint reported as %+v", *ok)
 	}
+	// ADR-0063 Phase 3b: this build's own revalidation step is reported as itself.
+	if r := reportGateCheckpoint(&journal.Checkpoint{Step: journal.StepGateRevalidate, Attempts: 2, Result: "failed:unhealthy"}); r.Step != journal.StepGateRevalidate || r.Result != "failed:unhealthy" {
+		t.Errorf("a revalidation checkpoint reported as step=%q result=%q", r.Step, r.Result)
+	}
 	for _, c := range []journal.Checkpoint{
 		{Step: "gate:<script>", Result: journal.CheckpointPassed},
+		{Step: "gate:target:revalidate:x", Result: journal.CheckpointPassed},
 		{Step: journal.StepGatePrior, Result: "failed:Unhealthy; rm -rf /"},
 		{Step: journal.StepGatePrior, Result: "adopted"},
 		{Step: journal.StepGatePrior, Result: "failed:"},

@@ -185,7 +185,7 @@ func resumeViolation(in *reconcileInputsV2, decide func(reconcileInputsV2) recon
 		case !ck.Present || ck.Result != journal.CheckpointPassed ||
 			(ck.Step != journal.StepGateTarget && ck.Step != journal.StepGateRevalidate):
 			return "RV19 gate_passed_not_retired only from a gate:target or revalidation checkpoint that passed"
-		case ck.Step == journal.StepGateRevalidate && in.Chain < in.Seen:
+		case ck.Step == journal.StepGateRevalidate && in.Chain != in.Seen:
 			return "RV20 a passed revalidation retires only with the resume chain intact"
 		case normID(ck.ImageID) != ids.target:
 			return "RV19 gate_passed_not_retired: the pass must name the target id"
@@ -227,7 +227,7 @@ func resumeViolation(in *reconcileInputsV2, decide func(reconcileInputsV2) recon
 func revalidateViolation(in *reconcileInputsV2, ids v2ids) string {
 	ck := in.Ck
 	switch {
-	case in.Chain < in.Seen:
+	case in.Chain != in.Seen:
 		return "RV20 revalidate only with the resume chain intact (no off, explicit-false or older-agent start since; D1)"
 	case in.UpEvidence != upEvidenceAbsent:
 		return "RV20 revalidate only once Compose is shown finished (compose ps -a read: no never-started container)"

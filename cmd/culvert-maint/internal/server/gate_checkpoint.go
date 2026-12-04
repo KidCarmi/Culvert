@@ -97,7 +97,8 @@ func reportGateCheckpoint(c *journal.Checkpoint) *GateCheckpointReport {
 		Step: checkpointUnrecognised, ImageID: reportImageID(c.ImageID),
 		BeganAt: c.IntentAt, EndedAt: c.ResultAt,
 	}
-	if c.Step == journal.StepGateTarget || c.Step == journal.StepGatePrior {
+	switch c.Step {
+	case journal.StepGateTarget, journal.StepGatePrior, journal.StepGateRevalidate:
 		out.Step = c.Step
 	}
 	if c.Attempts > 0 {
