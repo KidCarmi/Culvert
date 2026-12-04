@@ -550,7 +550,7 @@ var configSurfaces = []configSurfaceRow{
 	{ID: "trusted_proxy_cidrs_saved", Kind: kindSentinel, AdminDurable: true,
 		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "TrustedProxyCIDRsSaved"}}},
 	{ID: "rewrite_rules_saved", Kind: kindSentinel, AdminDurable: true,
-		Note:     "2D-C: saved-authoritative rewrite list (incl. explicit empty — deleting the last rule survives restart); sentinel-less legacy files keep the len>0 YAML-seed gate",
+		Note:     "2D-C: saved-authoritative rewrite list (incl. explicit empty — deleting the last rule survives restart); sentinel-less legacy files keep the len>0 YAML-seed gate. CLU-010 R2: stamped only for a proven rule set, whose list is written explicitly ([] when empty); a sentinel with an absent/null list (an earlier build's every-save stamp) restores without proving the empty set",
 		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "RewriteRulesSaved"}}},
 	{ID: "rewrite_seed_identities", Kind: kindSentinel, AdminDurable: true,
 		Note:     "2D-C final §7: durable identity LEDGER for YAML-seeded rewrite rules on nodes where AdminSettings does not own the rewrite surface — stable IDs re-attach per position+content each boot, written only by the targeted migration writer (never the omnibus snapshot, which drops it once the surface is admin-owned); node-local, OFF export/import/rollback/CP→DP",
