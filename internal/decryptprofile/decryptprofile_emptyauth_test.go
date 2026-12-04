@@ -90,7 +90,12 @@ func TestEmptyAuthoritative_Mutations(t *testing.T) {
 
 	bulk := New()
 	bulk.ReplaceAll(nil)
+	if bulk.EmptyAuthoritative() {
+		t.Error("a bulk install of an empty set over an unproven empty one is authoritative (CLU-010 R1)")
+	}
+	bulk.ReplaceAll([]Profile{{Name: "bulk"}})
+	bulk.ReplaceAll(nil)
 	if !bulk.EmptyAuthoritative() {
-		t.Error("a bulk install of an empty set is not authoritative")
+		t.Error("a bulk clear of a non-empty set is not authoritative")
 	}
 }

@@ -40,15 +40,19 @@ func TestEmptyAuthoritative_LoadOutcomes(t *testing.T) {
 	}
 }
 
-// TestEmptyAuthoritative_Replacements: a committed replacement proves the set;
-// a durable replacement rolled back on persist failure rolls the signal back.
+// TestEmptyAuthoritative_Replacements: a committed replacement that CHANGES
+// the set proves it (CLU-010 R1); an empty set written over an unproven empty
+// one proves nothing and writes no file (R2); a durable replacement rolled
+// back on persist failure rolls the signal back.
 func TestEmptyAuthoritative_Replacements(t *testing.T) {
 	s := New()
-	s.SetPathForTest(filepath.Join(t.TempDir(), "overrides.json"))
+	path := filepath.Join(t.TempDir(), "overrides.json")
+	s.SetPathForTest(path)
+	one := Overrides{Tombstones: []string{"suppressed.example"}}
 	prev := writeFile
 	writeFile = func(string, []byte, os.FileMode) error { return errors.New("injected persistence failure") }
 	t.Cleanup(func() { writeFile = prev })
-	if _, err := s.ReplaceAllDurable(nil, Overrides{}, testRevOf); !errors.Is(err, ErrPersist) {
+	if _, err := s.ReplaceAllDurable(nil, one, testRevOf); !errors.Is(err, ErrPersist) {
 		t.Fatalf("persist failure = %v, want ErrPersist", err)
 	}
 	if s.EmptyAuthoritative() {
@@ -58,14 +62,39 @@ func TestEmptyAuthoritative_Replacements(t *testing.T) {
 	if _, err := s.ReplaceAllDurable(nil, Overrides{}, testRevOf); err != nil {
 		t.Fatalf("ReplaceAllDurable: %v", err)
 	}
+	if s.EmptyAuthoritative() {
+		t.Fatal("an empty set written over an unproven empty one is authoritative (R1)")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("an unproven empty set was written to disk (R2): stat err = %v", err)
+	}
+	if _, err := s.ReplaceAllDurable(nil, one, testRevOf); err != nil {
+		t.Fatalf("ReplaceAllDurable: %v", err)
+	}
+	if _, err := s.ReplaceAllDurable(nil, Overrides{}, testRevOf); err != nil {
+		t.Fatalf("ReplaceAllDurable: %v", err)
+	}
 	if !s.EmptyAuthoritative() {
 		t.Error("a committed durable clear is not authoritative")
+	}
+	reloaded := New()
+	if err := reloaded.Load(path); err != nil || !reloaded.EmptyAuthoritative() {
+		t.Errorf("a restart after a durable clear: err=%v EmptyAuthoritative=%v, want an authoritative empty set", err, reloaded.EmptyAuthoritative())
 	}
 	bulk := New()
 	if err := bulk.ReplaceAll(Overrides{}); err != nil {
 		t.Fatalf("ReplaceAll: %v", err)
 	}
+	if bulk.EmptyAuthoritative() {
+		t.Error("a bulk install of an empty set over an unproven empty one is authoritative (R1)")
+	}
+	if err := bulk.ReplaceAll(one); err != nil {
+		t.Fatalf("ReplaceAll: %v", err)
+	}
+	if err := bulk.ReplaceAll(Overrides{}); err != nil {
+		t.Fatalf("ReplaceAll: %v", err)
+	}
 	if !bulk.EmptyAuthoritative() {
-		t.Error("a bulk install of an empty set is not authoritative")
+		t.Error("a bulk clear of a non-empty set is not authoritative")
 	}
 }

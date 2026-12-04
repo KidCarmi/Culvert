@@ -226,8 +226,12 @@ func (s *Store) saveLocked() error {
 	s.mu.RLock()
 	path := s.path
 	env := fileEnvelope{SchemaVersion: SchemaVersion, Overrides: cloneOverrides(s.ov)}
+	unproven := overridesEmpty(s.ov) && !s.emptyAuth
 	s.mu.RUnlock()
-	if path == "" {
+	// An unproven empty set is never written (CLU-010 R2): the file would
+	// parse as an existing empty set and the next restart would publish
+	// category_overrides: {} to every data plane. The file stays as it was.
+	if path == "" || unproven {
 		return nil
 	}
 	data, err := json.MarshalIndent(env, "", "  ")
@@ -271,7 +275,7 @@ func (s *Store) ReplaceAllDurable(expectedRev *string, next Overrides, revOf fun
 	s.mu.Lock()
 	prev, prevAuth := s.ov, s.emptyAuth
 	s.ov = norm
-	s.emptyAuth = true
+	s.emptyAuth = changesAuthority(prev, norm, prevAuth)
 	s.mu.Unlock()
 	if werr := s.saveLocked(); werr != nil {
 		if errors.Is(werr, fileutil.ErrReplacedNotSynced) {
@@ -308,10 +312,23 @@ func (s *Store) ReplaceAll(o Overrides) error {
 	s.mutMu.Lock()
 	defer s.mutMu.Unlock()
 	s.mu.Lock()
+	s.emptyAuth = changesAuthority(s.ov, norm, s.emptyAuth)
 	s.ov = norm
-	s.emptyAuth = true
 	s.mu.Unlock()
 	return nil
+}
+
+// changesAuthority is the empty authority after prev is replaced by next:
+// only a change proves an empty set (CLU-010 R1). An empty set installed over
+// an empty one (a rollback or import of a set that was never restored)
+// changed nothing and keeps auth; any other replacement asserts it.
+func changesAuthority(prev, next Overrides, auth bool) bool {
+	return auth || !overridesEmpty(prev) || !overridesEmpty(next)
+}
+
+// overridesEmpty reports whether o holds no override of any kind.
+func overridesEmpty(o Overrides) bool {
+	return len(o.Added) == 0 && len(o.Recategorized) == 0 && len(o.Tombstones) == 0
 }
 
 // cloneOverrides deep-copies an Overrides value.

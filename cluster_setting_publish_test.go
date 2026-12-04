@@ -92,7 +92,10 @@ func cspIsolateSettingStores(t *testing.T) string {
 	connLimiter = newConnLimiter()
 	globalNodeGroups = NewNodeGroupStore(filepath.Join(dir, "node_groups.json"))
 	globalBandwidth = NewBandwidthManager(filepath.Join(dir, "bandwidth.json"))
-	rewriter.SetRules(nil)
+	// An authoritative empty rule set, as every other store here starts:
+	// SetRules(nil) over an empty set keeps whatever authority an earlier
+	// test left (CLU-010 R1), RestoreRules does not.
+	rewriter.RestoreRules(nil)
 	return blPath
 }
 

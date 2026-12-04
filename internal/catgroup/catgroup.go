@@ -135,8 +135,11 @@ type Store struct {
 	path   string
 
 	// emptyAuth: the current groups, EMPTY included, came from a parsed file
-	// or a mutation in this process (EmptyAuthoritative). Set by
-	// bumpRevLocked; MutateDurable's rollback puts the previous value back.
+	// or a mutation in this process (EmptyAuthoritative). Set by Load, and by
+	// bumpRevLocked whenever the store holds a group; MutateDurable's rollback
+	// puts the previous value back. Only a change proves an empty set
+	// (CLU-010 R1): emptying a non-empty store keeps the true it already had,
+	// and an empty set written over an empty one keeps whatever it had.
 	emptyAuth atomic.Bool
 
 	// byID maps each group's stable ID to its CURRENT lowercase name key in
@@ -353,7 +356,9 @@ func New() *Store {
 // someone has to remember. catgroup_byid_index_test.go pins that no bare
 // s.rev.Add(1) survives outside this function.
 func (s *Store) bumpRevLocked() {
-	s.emptyAuth.Store(true)
+	if len(s.groups) > 0 {
+		s.emptyAuth.Store(true) // see the field: an empty result keeps its authority
+	}
 	s.rev.Add(1)
 	s.reindexByIDLocked()
 	s.publishLocked()
@@ -485,6 +490,7 @@ func (s *Store) Load(path string) error {
 	// the new contents, so any reader that can observe them already sees the
 	// advanced revision — value and change signal are never out of step.
 	s.bumpRevLocked()
+	s.emptyAuth.Store(true) // a parsed existing file proves the set, empty included
 	s.mu.Unlock()
 
 	obs.Printf("CategoryGroups: loaded %d group(s) from %s", len(groups), path)
@@ -546,7 +552,10 @@ func (s *Store) saveErrLocked() error {
 
 	s.mu.RLock()
 	path := s.path
-	if path == "" {
+	// An unproven empty group set is never written (CLU-010 R2): the file
+	// would parse as an existing empty set and the next restart would publish
+	// category_groups: [] to every data plane. The file stays as it was.
+	if path == "" || (len(s.groups) == 0 && !s.emptyAuth.Load()) {
 		s.mu.RUnlock()
 		return nil
 	}

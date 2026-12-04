@@ -189,8 +189,12 @@ type Rewriter struct {
 	view atomic.Pointer[ruleView]
 
 	// emptyAuth: the current contents, EMPTY included, were installed in this
-	// process (EmptyAuthoritative). Set by publishLocked, which every mutator
-	// calls; the owner restoring admin_settings installs through SetRules.
+	// process (EmptyAuthoritative). Set by publishLocked (which every mutator
+	// calls) whenever the set holds a rule, and by RestoreRules, which the
+	// owner restoring a saved admin_settings rule set calls. Only a change
+	// proves an empty set (CLU-010 R1): emptying a non-empty set keeps the
+	// true it already had, and an empty set installed over an empty one (a
+	// rollback, an import, an empty YAML seed) keeps whatever it had.
 	emptyAuth atomic.Bool
 }
 
@@ -203,7 +207,9 @@ func NewRewriter() *Rewriter {
 // for writing; the view is swapped before the lock is released so a reader can
 // never observe a mutation that has not been published.
 func (rw *Rewriter) publishLocked() {
-	rw.emptyAuth.Store(true)
+	if len(rw.rules) > 0 {
+		rw.emptyAuth.Store(true) // see the field: an empty result keeps its authority
+	}
 	if len(rw.rules) == 0 {
 		// Publish an explicit empty view rather than leaving a stale one: a
 		// mutator that empties the rule set must stop applying immediately.
@@ -234,9 +240,29 @@ func (rw *Rewriter) publishLocked() {
 // if a duplicate still arrives (hand-edited file that bypassed a door), the
 // FIRST occurrence keeps the identity and later duplicates are regenerated —
 // counted in the return so the caller persists and logs, never silently.
+//
+// An empty set installed over an empty one keeps the current empty authority
+// (CLU-010 R1); a restore from a saved source uses RestoreRules instead.
 func (rw *Rewriter) SetRules(rules []Rule) (backfilled int) {
 	rw.mu.Lock()
 	defer rw.mu.Unlock()
+	return rw.setRulesLocked(rules)
+}
+
+// RestoreRules is SetRules for a rule set read back from a saved source that
+// records it (admin_settings with its saved sentinel): that proves the set,
+// an EMPTY one included, so the empty authority is asserted whatever the
+// rewriter held before. Every other bulk install goes through SetRules.
+func (rw *Rewriter) RestoreRules(rules []Rule) (backfilled int) {
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	backfilled = rw.setRulesLocked(rules)
+	rw.emptyAuth.Store(true)
+	return backfilled
+}
+
+// setRulesLocked is the shared install. Caller holds mu for writing.
+func (rw *Rewriter) setRulesLocked(rules []Rule) (backfilled int) {
 	seen := make(map[string]bool, len(rules))
 	rw.rules = make([]Rule, len(rules))
 	for i, r := range rules {
@@ -254,8 +280,10 @@ func (rw *Rewriter) SetRules(rules []Rule) (backfilled int) {
 }
 
 // EmptyAuthoritative reports whether an EMPTY rule set is a real state
-// rather than a failed or missing restore: true once the rules were installed from a saved source (admin_settings, a YAML seed), or once any
-// mutation has changed the contents in this process. A cluster control plane
+// rather than a failed or missing restore: true once the rules were restored from a saved
+// source (RestoreRules) or a non-empty set was installed, or once any mutation
+// has changed the contents in this process (an empty set installed over an
+// empty one is not a change, CLU-010 R1). A cluster control plane
 // publishes an empty list as an explicit clear only when this is true
 // (CLU-010); otherwise it is sent as absent and data planes keep their copy.
 func (rw *Rewriter) EmptyAuthoritative() bool { return rw.emptyAuth.Load() }
@@ -440,12 +468,14 @@ func (rw *Rewriter) Snapshot() func() {
 	rw.mu.RLock()
 	savedRules := append([]Rule(nil), rw.rules...)
 	savedNext := rw.nextID
+	savedAuth := rw.emptyAuth.Load()
 	rw.mu.RUnlock()
 	return func() {
 		rw.mu.Lock()
 		rw.rules = savedRules
 		rw.nextID = savedNext
 		rw.publishLocked()
+		rw.emptyAuth.Store(savedAuth)
 		rw.mu.Unlock()
 	}
 }

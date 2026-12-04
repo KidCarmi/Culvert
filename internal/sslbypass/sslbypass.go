@@ -68,8 +68,15 @@ func compilePattern(p string) (pattern, error) {
 	return bp, nil
 }
 
-// Set atomically replaces all bypass patterns.
-func (m *Matcher) Set(patterns []string) error {
+// Set atomically replaces all bypass patterns. Only a change asserts empty
+// authority (CLU-010 R1): an empty list installed over an empty one (a
+// config-version rollback or import of a list that was never restored) keeps
+// the authority the list had.
+func (m *Matcher) Set(patterns []string) error { return m.set(patterns, false) }
+
+// set is Set; parsed reports that patterns came from an existing file, which
+// proves the list (empty included) whatever it held before.
+func (m *Matcher) set(patterns []string, parsed bool) error {
 	compiled := make([]pattern, 0, len(patterns))
 	for _, p := range patterns {
 		bp, err := compilePattern(p)
@@ -79,9 +86,11 @@ func (m *Matcher) Set(patterns []string) error {
 		compiled = append(compiled, bp)
 	}
 	m.mu.Lock()
+	if parsed || len(m.raw) > 0 || len(patterns) > 0 {
+		m.emptyAuth.Store(true)
+	}
 	m.raw = append([]string(nil), patterns...)
 	m.compiled = compiled
-	m.emptyAuth.Store(true)
 	m.mu.Unlock()
 	return nil
 }
@@ -102,7 +111,7 @@ func (m *Matcher) Load(path string) error {
 	if err := json.Unmarshal(data, &patterns); err != nil {
 		return err
 	}
-	return m.Set(patterns)
+	return m.set(patterns, true)
 }
 
 // Save atomically persists the current patterns to the configured JSON file.
@@ -114,7 +123,15 @@ func (m *Matcher) Save() {
 	m.mu.RLock()
 	raw := make([]string, len(m.raw))
 	copy(raw, m.raw)
+	unproven := len(raw) == 0 && !m.emptyAuth.Load()
 	m.mu.RUnlock()
+	// An unproven empty list is never written (CLU-010 R2): the file would
+	// parse as an existing empty list and the next restart would publish it
+	// to data planes as a clear. A no-op delete, an empty POST or an import
+	// that did not carry the list leaves the file as it was.
+	if unproven {
+		return
+	}
 
 	data, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
@@ -163,7 +180,8 @@ func (m *Matcher) Remove(p string) bool {
 
 // EmptyAuthoritative reports whether an EMPTY pattern list is a real state
 // rather than a failed or missing restore: true once Load parsed an existing file, or once any
-// mutation has changed the contents in this process. A cluster control plane
+// mutation has changed the contents in this process (an empty list written
+// over an empty one is not a change, CLU-010 R1). A cluster control plane
 // publishes an empty list as an explicit clear only when this is true
 // (CLU-010); otherwise it is sent as absent and data planes keep their copy.
 func (m *Matcher) EmptyAuthoritative() bool { return m.emptyAuth.Load() }

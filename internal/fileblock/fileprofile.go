@@ -201,7 +201,10 @@ func (s *FileProfileStore) SetPath(p string) {
 }
 
 func (s *FileProfileStore) saveLocked() error {
-	if s.path == "" {
+	// An unproven empty profile set is never written (CLU-010 R2): the file
+	// would parse as an existing empty set and the next restart would publish
+	// file_profiles: [] to every data plane. The file stays as it was.
+	if s.path == "" || (len(s.profiles) == 0 && !s.emptyAuth.Load()) {
 		return nil
 	}
 	data, err := json.MarshalIndent(s.profiles, "", "  ")
@@ -252,12 +255,16 @@ func (s *FileProfileStore) ReplaceAll(profiles []FileExtProfile) error {
 		return err
 	}
 	s.mu.Lock()
+	// Only a change asserts empty authority (CLU-010 R1): an empty set
+	// installed over an empty one keeps the authority the set had.
+	if len(s.profiles) > 0 || len(profiles) > 0 {
+		s.emptyAuth.Store(true)
+	}
 	s.profiles = make([]*FileExtProfile, len(profiles))
 	for i := range profiles {
 		p := profiles[i]
 		s.profiles[i] = &p
 	}
-	s.emptyAuth.Store(true)
 	if err := s.saveLocked(); err != nil {
 		obs.Printf("FileProfileStore: ReplaceAll persist: %v", err)
 	}
@@ -375,6 +382,13 @@ func (s *FileProfileStore) fenceLocked(ifRevision string) error {
 // not-synced write DID land the new content, so memory moves forward and the
 // sentinel is returned for the caller to surface. Caller holds s.mu.
 func (s *FileProfileStore) commitLocked(target []*FileExtProfile) error {
+	// Only a change asserts empty authority (CLU-010 R1), and an unproven
+	// empty set is never written (R2): an empty target over an unproven empty
+	// set changed nothing, so there is nothing to commit.
+	if len(target) == 0 && len(s.profiles) == 0 && !s.emptyAuth.Load() {
+		s.profiles = target
+		return nil
+	}
 	if s.path != "" {
 		data, err := json.MarshalIndent(target, "", "  ")
 		if err != nil {

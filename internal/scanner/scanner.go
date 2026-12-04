@@ -156,7 +156,13 @@ func (s *ContentScanner) Enabled() bool {
 
 // Set atomically replaces the full pattern list.  Returns an error if any
 // pattern fails to compile; on error the existing patterns are unchanged.
-func (s *ContentScanner) Set(patterns []string) error {
+// Only a change asserts empty authority (CLU-010 R1): an empty list installed
+// over an empty one keeps the authority the list had.
+func (s *ContentScanner) Set(patterns []string) error { return s.replace(patterns, false) }
+
+// replace is Set; parsed reports that patterns were read from an existing file as
+// an explicit list, which proves it (empty included) whatever it held before.
+func (s *ContentScanner) replace(patterns []string, parsed bool) error {
 	compiled := make([]*regexp.Regexp, 0, len(patterns))
 	for _, p := range patterns {
 		re, err := regexp.Compile(p)
@@ -166,8 +172,10 @@ func (s *ContentScanner) Set(patterns []string) error {
 		compiled = append(compiled, re)
 	}
 	s.mu.Lock()
+	if parsed || len(s.patterns().raw) > 0 || len(patterns) > 0 {
+		s.emptyAuth.Store(true)
+	}
 	s.set.Store(&patternSet{raw: append([]string(nil), patterns...), compiled: compiled})
-	s.emptyAuth.Store(true)
 	s.mu.Unlock()
 	return nil
 }
@@ -215,7 +223,7 @@ func (s *ContentScanner) Load(path string) error {
 // list again.
 func (s *ContentScanner) loadPatterns(patterns *[]string) error {
 	if patterns != nil {
-		return s.Set(*patterns)
+		return s.replace(*patterns, true)
 	}
 	s.mu.Lock()
 	s.set.Store(&patternSet{})

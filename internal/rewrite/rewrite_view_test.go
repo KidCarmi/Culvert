@@ -20,7 +20,7 @@ import (
 
 // mutator names the exported methods that change the rule set. Every one of
 // them must leave the view consistent with List().
-var viewMutators = []string{"SetRules", "Add", "RemoveByID", "RemoveByStableID", "Snapshot"}
+var viewMutators = []string{"SetRules", "RestoreRules", "Add", "RemoveByID", "RemoveByStableID", "Snapshot"}
 
 // TestRuleView_MutatorInventoryIsComplete fails when a mutator is added to the
 // type without being brought under the republish test below. Reflection is the
@@ -95,6 +95,13 @@ func TestRuleView_EveryMutatorRepublishes(t *testing.T) {
 		{"SetRules_toEmpty", func(rw *Rewriter) {
 			rw.SetRules([]Rule{{Host: "a.example.com"}})
 			rw.SetRules(nil)
+		}},
+		{"RestoreRules", func(rw *Rewriter) {
+			rw.RestoreRules([]Rule{{Host: "m.example.com"}})
+		}},
+		{"RestoreRules_toEmpty", func(rw *Rewriter) {
+			rw.SetRules([]Rule{{Host: "n.example.com"}})
+			rw.RestoreRules(nil)
 		}},
 		{"Add", func(rw *Rewriter) {
 			rw.Add(Rule{Host: "c.example.com"})

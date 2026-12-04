@@ -65,7 +65,8 @@ func NewStore(path string) *Store {
 
 // EmptyAuthoritative reports whether an EMPTY group set is a real state
 // rather than a failed or missing restore: true once the store parsed its file, or once any
-// mutation has changed the contents in this process. A cluster control plane
+// mutation has changed the contents in this process (an empty set written
+// over an empty one is not a change, CLU-010 R1). A cluster control plane
 // publishes an empty list as an explicit clear only when this is true
 // (CLU-010); otherwise it is sent as absent and data planes keep their copy.
 func (s *Store) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
@@ -145,7 +146,13 @@ func (s *Store) Save() {
 }
 
 // saveLocked writes groups to disk. Caller must hold at least a read lock.
+// An unproven empty group set is never written (CLU-010 R2): the file would
+// parse as an existing empty set and the next restart would publish it to
+// data planes as a clear.
 func (s *Store) saveLocked() {
+	if len(s.groups) == 0 && !s.emptyAuth.Load() {
+		return
+	}
 	data, err := json.MarshalIndent(s.groups, "", "  ")
 	if err != nil {
 		obs.Printf("NodeGroups: marshal error: %v", err)
@@ -157,12 +164,16 @@ func (s *Store) saveLocked() {
 }
 
 // ReplaceAll atomically replaces all groups (used by config snapshot sync).
+// Only a change asserts empty authority (CLU-010 R1): an empty set installed
+// over an empty one keeps the authority the set had.
 func (s *Store) ReplaceAll(groups []Group) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(s.groups) > 0 || len(groups) > 0 {
+		s.emptyAuth.Store(true)
+	}
 	s.groups = make([]Group, len(groups))
 	copy(s.groups, groups)
-	s.emptyAuth.Store(true)
 	s.saveLocked()
 }
 

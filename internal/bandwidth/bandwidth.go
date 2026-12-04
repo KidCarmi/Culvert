@@ -129,7 +129,8 @@ func NewManager(path string) *Manager {
 
 // EmptyAuthoritative reports whether an EMPTY policy set is a real state
 // rather than a failed or missing restore: true once the store parsed its file, or once any
-// mutation has changed the contents in this process. A cluster control plane
+// mutation has changed the contents in this process (an empty set written
+// over an empty one is not a change, CLU-010 R1). A cluster control plane
 // publishes an empty list as an explicit clear only when this is true
 // (CLU-010); otherwise it is sent as absent and data planes keep their copy.
 func (m *Manager) EmptyAuthoritative() bool { return m.emptyAuth.Load() }
@@ -210,7 +211,13 @@ func (m *Manager) Save() {
 }
 
 // saveLocked writes policies to disk. Caller must hold at least a read lock.
+// An unproven empty policy set is never written (CLU-010 R2): the file would
+// parse as an existing empty set and the next restart would publish it to
+// data planes as a clear.
 func (m *Manager) saveLocked() {
+	if len(m.policies) == 0 && !m.emptyAuth.Load() {
+		return
+	}
 	data, err := json.MarshalIndent(m.policies, "", "  ")
 	if err != nil {
 		obs.Printf("Bandwidth: marshal error: %v", err)
@@ -286,10 +293,15 @@ func (m *Manager) AllowBytes(policyName string, n int64) bool {
 }
 
 // ReplaceAll atomically replaces all policies (used for config sync from CP).
+// Only a change asserts empty authority (CLU-010 R1): an empty set installed
+// over an empty one keeps the authority the set had.
 func (m *Manager) ReplaceAll(policies []Policy) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if len(m.policies) > 0 || len(policies) > 0 {
+		m.emptyAuth.Store(true)
+	}
 	m.policies = make([]Policy, len(policies))
 	copy(m.policies, policies)
 
@@ -301,7 +313,6 @@ func (m *Manager) ReplaceAll(policies []Policy) {
 			m.limiters[p.Name] = newTokenBucket(p.MaxBytesPerSec)
 		}
 	}
-	m.emptyAuth.Store(true)
 	m.saveLocked()
 	obs.Printf("Bandwidth: replaced all policies (%d total)", len(m.policies))
 }

@@ -619,7 +619,10 @@ func (s *Store) saveErrLocked() error {
 
 	s.mu.RLock()
 	path := s.path
-	if path == "" {
+	// An unproven empty taxonomy is never written (CLU-010 R2): the file
+	// would parse as an existing empty list and the next restart would
+	// publish url_categories: [] to every data plane.
+	if path == "" || (len(s.entries) == 0 && !s.emptyAuth.Load()) {
 		s.mu.RUnlock()
 		return nil
 	}
@@ -895,6 +898,11 @@ func (s *Store) ReplaceAll(cats []Entry) {
 	s.mutMu.Lock()
 	defer s.mutMu.Unlock()
 	s.mu.Lock()
+	// Only a change asserts empty authority (CLU-010 R1): an empty taxonomy
+	// installed over an empty one keeps the authority it had.
+	if len(s.entries) > 0 || len(cats) > 0 {
+		s.emptyAuth.Store(true)
+	}
 	s.entries = make([]*Entry, len(cats))
 	for i := range cats {
 		cp := cats[i]
@@ -902,7 +910,6 @@ func (s *Store) ReplaceAll(cats []Entry) {
 		s.entries[i] = &cp
 	}
 	s.rebuildIndex()
-	s.emptyAuth.Store(true)
 	s.mu.Unlock()
 }
 

@@ -574,7 +574,10 @@ func (s *Store) saveErrLocked() error {
 
 	s.mu.RLock()
 	path := s.path
-	if path == "" {
+	// An unproven empty profile set is never written (CLU-010 R2): the file
+	// would parse as an existing empty set and the next restart would publish
+	// decryption_profiles: [] to every data plane. The file stays as it was.
+	if path == "" || (len(s.order) == 0 && !s.emptyAuth.Load()) {
 		s.mu.RUnlock()
 		return nil
 	}
@@ -632,8 +635,12 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 	// Bump the LIVE value, never "captured + 1" (§7): serialized writers make
 	// them equal, but the live increment stays monotonic regardless.
 	s.version++
+	// Only a change asserts empty authority (CLU-010 R1): a mutation that
+	// leaves an empty set empty changed nothing.
+	if len(prev) > 0 || len(s.order) > 0 {
+		s.emptyAuth.Store(true)
+	}
 	s.mu.Unlock()
-	s.emptyAuth.Store(true)
 	// mutMu is already held for the whole transaction — call the internal
 	// publication helper directly (public SaveErr would self-deadlock).
 	if err := s.saveErrLocked(); err != nil {
@@ -878,14 +885,26 @@ func (s *Store) Delete(name string) error {
 // client's ifVersion comparison and its protected mutation — the two writer
 // classes observe exactly one serial order, and the fence generation cannot
 // alias across them.
+//
+// Only a change asserts empty authority (CLU-010 R1): an empty set installed
+// over an empty one (a rollback or import of a set that was never restored)
+// keeps the authority the set had. A capture between replaceContents and the
+// assertion below sees the new contents with the previous authority, which is
+// safe: a non-empty set is published whatever the flag, and the race can only
+// delay a clear (absent for one capture), never invent one.
 func (s *Store) ReplaceAll(profiles []Profile) {
 	s.mutMu.Lock()
 	defer s.mutMu.Unlock()
+	s.mu.RLock()
+	wasEmpty := len(s.order) == 0
+	s.mu.RUnlock()
 	s.replaceContents(profiles, false)
 	s.mu.Lock()
 	s.version++
+	if !wasEmpty || len(s.order) > 0 {
+		s.emptyAuth.Store(true)
+	}
 	s.mu.Unlock()
-	s.emptyAuth.Store(true)
 }
 
 // replaceContents is the shared install path (no serialization, no version

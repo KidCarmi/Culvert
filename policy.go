@@ -386,14 +386,31 @@ func (ps *PolicyStore) Persisted() bool {
 
 // EmptyAuthoritative reports whether an EMPTY rulebase is a real state
 // rather than a failed or missing restore: true once Load parsed an existing policy file, or once any
-// mutation has changed the contents in this process. A cluster control plane
+// mutation has changed the contents in this process. Writing an empty
+// rulebase over an empty one is not a change and keeps the current value
+// (CLU-010 R1). A cluster control plane
 // publishes an empty list as an explicit clear only when this is true
 // (CLU-010); otherwise it is sent as absent and data planes keep their copy.
 func (ps *PolicyStore) EmptyAuthoritative() bool { return ps.emptyAuth.Load() }
 
-// bumpVersion must be called under ps.mu.Lock().
-func (ps *PolicyStore) bumpVersion() {
-	ps.emptyAuth.Store(true)
+// bumpVersion must be called under ps.mu.Lock(), after a mutation that
+// changed a rule: the rulebase held that rule before or holds it now, so the
+// change asserts empty authority. A bulk mutation that may install an empty
+// rulebase over an empty one calls bumpVersionFrom instead.
+func (ps *PolicyStore) bumpVersion() { ps.bumpVersionFrom(false) }
+
+// bumpVersionFrom must be called under ps.mu.Lock(), after the mutation
+// installed ps.rules. wasEmpty reports whether the rulebase was empty before
+// it. Only a CHANGE to the rulebase asserts empty authority (CLU-010 R1): an
+// empty rulebase replaced by an empty one (a config-version rollback or an
+// import of a version captured over an unrestored empty rulebase) changed
+// nothing, so it keeps the authority it had. Otherwise an unrestored empty
+// rulebase would become authoritative and the next publication would send
+// policy_rules: [] to every data plane.
+func (ps *PolicyStore) bumpVersionFrom(wasEmpty bool) {
+	if !wasEmpty || len(ps.rules) > 0 {
+		ps.emptyAuth.Store(true)
+	}
 	ps.version++
 	ps.updatedAt = time.Now().UTC().Format(time.RFC3339)
 }
@@ -675,6 +692,16 @@ func (ps *PolicyStore) saveTo(path string) error {
 	ps.saveMu.Lock()
 	defer ps.saveMu.Unlock()
 	ps.mu.RLock()
+	// An unproven empty rulebase is never written (CLU-010 R2): the file
+	// would parse as an existing, empty policy and the next restart would
+	// load it as authoritative and publish policy_rules: [] to every data
+	// plane. Nothing on disk is the truth for a rulebase that restored
+	// nothing; the first real change writes the file. adoptUnsaved is left as
+	// it is, so Persisted() keeps reporting false until then.
+	if len(ps.rules) == 0 && !ps.emptyAuth.Load() {
+		ps.mu.RUnlock()
+		return nil
+	}
 	// Snapshot without hit counts for persistence.
 	snapshot := make([]PolicyRule, len(ps.rules))
 	for i, r := range ps.rules {
@@ -804,6 +831,7 @@ func (ps *PolicyStore) replaceAll(rules []PolicyRule, emptyAuth *bool) {
 		return
 	}
 	ps.mu.Lock()
+	wasEmpty := len(ps.rules) == 0
 	ps.rulesetRefused.Store(nil)
 	announced := ps.retainedUnknownLocked()
 	out := make([]*PolicyRule, 0, len(rules))
@@ -830,7 +858,7 @@ func (ps *PolicyStore) replaceAll(rules []PolicyRule, emptyAuth *bool) {
 	}
 	ps.rules = out
 	ps.sortLocked()
-	ps.bumpVersion()
+	ps.bumpVersionFrom(wasEmpty)
 	if emptyAuth != nil {
 		ps.emptyAuth.Store(*emptyAuth)
 	}
@@ -1339,9 +1367,10 @@ func (ps *PolicyStore) Reorder(orderedPriorities []int) bool {
 		}
 		r.Priority = newIdx + 1
 	}
+	wasEmpty := len(ps.rules) == 0
 	ps.rules = next
 	ps.sortLocked()
-	ps.bumpVersion()
+	ps.bumpVersionFrom(wasEmpty) // reordering an empty rulebase changes nothing
 	return true
 }
 
