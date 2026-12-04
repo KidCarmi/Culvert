@@ -27,6 +27,7 @@ package server
 // (noteInstalledBestEffort), which replaces installed.json the same way.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -58,26 +59,32 @@ func provenanceOf(rec *journal.Record, proxyRepo string, now time.Time) (runtime
 // errProvenanceMismatch: installed.json read back differs from what was written.
 var errProvenanceMismatch = errors.New("installed.json read back differs from what was written")
 
+// errProvenanceNotServing: a fresh read does not show container and fixed tag
+// on the record's target, so it is not this image's provenance to transfer.
+var errProvenanceNotServing = errors.New("the adopted target is not what runs now")
+
 // transferProvenance runs before an adopting retirement's audit entry and
-// removal. A nil error means: nothing to transfer, or the transfer is
-// committed and verified.
-func (s *Server) transferProvenance(c *reconcileCase) error {
-	if !c.adopting || c.rec == nil {
+// removal. A nil error means: nothing to transfer (not an adoption, a record
+// that is not provenance, or the runtime health store is off, as for a
+// forward upgrade: AGT-009), or the transfer is committed and verified.
+func (s *Server) transferProvenance(ctx context.Context, c *reconcileCase) error {
+	st := s.opts.RuntimeHealth
+	if !c.adopting || c.rec == nil || st == nil {
 		return nil
 	}
 	want, ok := provenanceOf(c.rec, s.opts.Cfg.ProxyRepo, time.Now().UTC())
 	if !ok {
 		return nil
 	}
-	// The adopted image is the record's target: the plan verified container
-	// and tag on it. A record whose target is not what runs was never this
-	// image's provenance.
-	if normID(c.in.RunningImageID) != normID(want.ImageID) {
-		return nil
-	}
-	st, err := s.provenanceStore()
-	if err != nil {
-		return err
+	// Fresh facts, not this start's first read (an executed plan may have
+	// changed what runs): container and fixed tag on the target, or nothing is
+	// written and the record is kept (fail closed: retiring it without its
+	// provenance is what requirement 3 forbids).
+	fresh := c.in
+	s.readReconcileFacts(ctx, c.rec, &fresh, false)
+	t := normID(want.ImageID)
+	if !fresh.DockerReadable || !fresh.ContainerRunning || normID(fresh.RunningImageID) != t || normID(fresh.TagImageID) != t {
+		return errProvenanceNotServing
 	}
 	if err := st.WriteInstalled(want); err != nil {
 		return fmt.Errorf("write installed.json: %w", err)
@@ -90,19 +97,6 @@ func (s *Server) transferProvenance(c *reconcileCase) error {
 		return errProvenanceMismatch
 	}
 	return nil
-}
-
-// provenanceStore is the runtime health store, opened on the state directory
-// when the observer is off (the transfer does not depend on it).
-func (s *Server) provenanceStore() (*runtimehealth.Store, error) {
-	if s.opts.RuntimeHealth != nil {
-		return s.opts.RuntimeHealth, nil
-	}
-	st, err := runtimehealth.Open(s.opts.Cfg.StateDir)
-	if err != nil {
-		return nil, fmt.Errorf("open the provenance store: %w", err)
-	}
-	return st, nil
 }
 
 // sameProvenance: every field that carries authority is equal (InstalledAt

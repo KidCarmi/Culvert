@@ -108,6 +108,8 @@ func forEachResumeDims(base reconcileInputsV2, fn func(*reconcileInputsV2) bool)
 		{Present: true, Step: journal.StepGateTarget, Result: journal.CheckpointPassed, Attempts: 2, Epoch: 0, ImageID: "sha256:" + imgOther},
 		{Present: true, Step: journal.StepGateTarget, Result: "failed:unhealthy", Attempts: 1, Epoch: 1, ImageID: tid},
 		{Present: true, Step: journal.StepGatePrior, Attempts: 1, Epoch: 1, ImageID: tid},
+		{Present: true, Step: journal.StepGatePrior, Result: journal.CheckpointPassed, Attempts: 1, Epoch: 0, ImageID: tid},
+		{Present: true, Step: journal.StepGatePrior, Result: journal.CheckpointPassed, Attempts: 1, Epoch: 1, ImageID: tid},
 	}
 	for _, on := range []bool{false, true} {
 		for _, seen := range []int{0, 1, 2, 3} {

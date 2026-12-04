@@ -800,7 +800,7 @@ func (s *Server) retireIfServing(ctx context.Context, c *reconcileCase) Reconcil
 		c.out.Reason = "not_ready_at_retirement"
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	}
-	return s.retire(c)
+	return s.retire(ctx, c)
 }
 
 // errReconcileStep is a reconcile step that failed; its text is a closed-set
@@ -913,7 +913,7 @@ func (s *Server) verifiedOnPrior(ctx context.Context, c *reconcileCase) bool {
 // ":reconciled" entry and writes one only if none exists. If the log cannot be
 // read it writes anyway: a duplicate entry is acceptable, a retirement with no
 // entry is not (AGT-005).
-func (s *Server) retire(c *reconcileCase) ReconcileRecord {
+func (s *Server) retire(ctx context.Context, c *reconcileCase) ReconcileRecord {
 	c.out.Outcome = OutcomeConverged
 	// A kept record of an operation that ended: its own terminal entry first
 	// (normally already done by initJournal), or it is not retired.
@@ -923,7 +923,7 @@ func (s *Server) retire(c *reconcileCase) ReconcileRecord {
 	// ADR-0063 D3 (owner requirement 3): an adopting retirement first commits
 	// and verifies the AGT-010 provenance the record carries; the audit entry
 	// and the removal follow only then.
-	if err := s.transferProvenance(c); err != nil {
+	if err := s.transferProvenance(ctx, c); err != nil {
 		log.Printf("culvert-maint: WARN: op %s: the record's runtime-recovery provenance could not be transferred to installed.json, so the record is kept: %q",
 			c.rec.OpID, err.Error())
 		c.out.Reason = "provenance_transfer_failed"

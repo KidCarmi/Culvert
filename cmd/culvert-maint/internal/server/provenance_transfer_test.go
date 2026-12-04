@@ -39,6 +39,18 @@ func (r *reconRig) countStart(t *testing.T) {
 	}
 }
 
+// storeOn turns the runtime health store on (runtime_health_interval set):
+// AGT-009 provenance is written only then.
+func (r *reconRig) storeOn(t *testing.T) *runtimehealth.Store {
+	t.Helper()
+	st, err := runtimehealth.Open(r.opts.Cfg.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.opts.RuntimeHealth, r.srv.opts.RuntimeHealth = st, st
+	return st
+}
+
 func wantProvenance(t *testing.T, in *runtimehealth.Installed) {
 	t.Helper()
 	if in == nil {
@@ -52,6 +64,7 @@ func wantProvenance(t *testing.T, in *runtimehealth.Installed) {
 
 func TestProvenance_TransferredOnResumedAdoption(t *testing.T) {
 	r := newReconRig(t, true)
+	r.storeOn(t)
 	r.enableResume()
 	seedUngatedTT(t, r, 1, openTargetGate(1, 0))
 	if got := r.run(t); got.Decision != "resume_gate" || got.Outcome != OutcomeConverged {
@@ -65,6 +78,7 @@ func TestProvenance_TransferredOnResumedAdoption(t *testing.T) {
 
 func TestProvenance_TransferredOnVerifiedAdopt(t *testing.T) {
 	r := newReconRig(t, true)
+	r.storeOn(t)
 	r.setWorld(cfgNew, cfgNew)
 	r.seed(t, journal.PhaseVerified, func(rec *journal.Record) { rec.TargetImageID = "sha256:" + cfgNew })
 	if got := r.run(t); got.Decision != "adopt" || got.Outcome != OutcomeConverged {
@@ -79,10 +93,7 @@ func TestProvenance_TransferredOnVerifiedAdopt(t *testing.T) {
 func TestProvenance_NoneCreatedForARecordThatWasNotProvenance(t *testing.T) {
 	r := newReconRig(t, true)
 	r.enableResume()
-	st, err := runtimehealth.Open(r.opts.Cfg.StateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	st := r.storeOn(t)
 	other := runtimehealth.Installed{OpID: "01ARZ3NDEKTSV4RRFFQ69G5FAZ", Kind: "upgrades.apply", ImageID: "sha256:" + cfgOld,
 		Ref: repo + "@sha256:" + digOld, Digest: "sha256:" + digOld, ReplacedImageID: "sha256:" + cfgMid(), InstalledAt: time.Now().UTC()}
 	if err := st.WriteInstalled(other); err != nil {
@@ -116,8 +127,12 @@ func TestProvenance_NotTransferredWhenTheResumedGateFails(t *testing.T) {
 func TestProvenance_FailedPersistenceKeepsTheRecord(t *testing.T) {
 	r := newReconRig(t, true)
 	r.enableResume()
+	r.storeOn(t)
 	healthDir := filepath.Join(r.opts.Cfg.StateDir, "health")
-	if err := os.WriteFile(healthDir, []byte("not a directory"), 0o600); err != nil { // the store cannot be opened
+	if err := os.RemoveAll(healthDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(healthDir, []byte("not a directory"), 0o600); err != nil { // installed.json cannot be written
 		t.Fatal(err)
 	}
 	seedUngatedTT(t, r, 1, openTargetGate(1, 0))
@@ -132,6 +147,9 @@ func TestProvenance_FailedPersistenceKeepsTheRecord(t *testing.T) {
 		t.Errorf("succeeded :resumed entries = %d before the transfer, want 0", n[audit.OutcomeSucceeded])
 	}
 	if err := os.Remove(healthDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(healthDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if ck := r.recordOnDisk(t).Checkpoint; ck == nil || ck.Result != "passed" {
@@ -153,6 +171,7 @@ func TestProvenance_FailedPersistenceKeepsTheRecord(t *testing.T) {
 // stays; the next start finishes it once, and the provenance is the same.
 func TestProvenance_InterruptedAfterCommitIsFinishedOnce(t *testing.T) {
 	r := newReconRig(t, true)
+	r.storeOn(t)
 	r.enableResume()
 	seedUngatedTT(t, r, 1, openTargetGate(1, 0))
 	_ = r.al.Close() // the audit write after the commit fails
@@ -223,6 +242,7 @@ func passedTargetGate(attempts, epoch int) *journal.Checkpoint {
 // provenance. With resume_interrupted_gate = false (D6) it stays reported.
 func TestProvenance_ForwardPassBeforeVerifiedIsAdopted(t *testing.T) {
 	r := newReconRig(t, true)
+	r.storeOn(t)
 	r.enableResume()
 	seedUngatedTT(t, r, 1, passedTargetGate(resumeMaxGateRuns, 0))
 	got := r.run(t)
@@ -259,5 +279,85 @@ func TestProvenance_ForwardPassBeforeVerifiedIsAdopted(t *testing.T) {
 				t.Fatal("record retired")
 			}
 		})
+	}
+}
+
+// Review of #2193 (finding 2): with the runtime health store off, as for a
+// forward upgrade, an adoption writes no installed.json (AGT-009) and its
+// retirement does not depend on the health directory.
+func TestProvenance_NoneWithTheStoreOff(t *testing.T) {
+	r := newReconRig(t, true)
+	r.setWorld(cfgNew, cfgNew)
+	r.seed(t, journal.PhaseVerified, func(rec *journal.Record) { rec.TargetImageID = "sha256:" + cfgNew })
+	if got := r.run(t); got.Decision != "adopt" || got.Outcome != OutcomeConverged || r.recordOnDisk(t) != nil {
+		t.Fatalf("result = %+v, want adopted and retired", got)
+	}
+	if _, err := os.Stat(filepath.Join(r.opts.Cfg.StateDir, "health", "installed.json")); !os.IsNotExist(err) {
+		t.Errorf("installed.json written with the store off (stat err %v)", err)
+	}
+}
+
+// Review of #2193 (finding 1): a resumed gate that passes but fails its
+// digest verify becomes the armed rollback; the prior answers ready and the
+// record retires. Nothing is transferred: neither the adopting flag nor the
+// fresh read (container and tag back on the prior) lets the failed target
+// become provenance.
+func TestProvenance_NotTransferredAfterAFailedVerifyRollback(t *testing.T) {
+	r := newReconRig(t, true)
+	r.storeOn(t)
+	r.enableResume()
+	seedUngatedTT(t, r, 1, nil)
+	after := 0
+	r.world.mu.Lock()
+	r.world.onPS = func(int) {
+		if rec, found, err := r.jnl.Read(testOpULID); err == nil && found && rec.Checkpoint != nil {
+			if after++; after == 3 {
+				r.world.mu.Lock()
+				r.world.wrongDigest = cfgNew
+				r.world.mu.Unlock()
+			}
+		}
+	}
+	r.world.mu.Unlock()
+	got := r.run(t)
+	if got.Decision != "finish_rollback_retag" || got.Outcome != OutcomeConverged || r.recordOnDisk(t) != nil {
+		t.Fatalf("result = %+v, want the rollback converged and retired", got)
+	}
+	if in := r.installed(t); in != nil {
+		t.Errorf("installed.json = %+v after the failed target was rolled back, want none", in)
+	}
+}
+
+// Review of #2193 (finding 1): the transfer re-reads Docker and writes
+// provenance only for what runs now. A container that moved off the target
+// after the decision (here, just before the transfer's own read, the last
+// `compose ps` of the start) keeps the record and writes no installed.json.
+func TestProvenance_NotTransferredWhenTheTargetStoppedServing(t *testing.T) {
+	adopt := func(t *testing.T, flipAt int) (*reconRig, ReconcileRecord) {
+		r := newReconRig(t, true)
+		r.storeOn(t)
+		r.setWorld(cfgNew, cfgNew)
+		r.seed(t, journal.PhaseVerified, func(rec *journal.Record) { rec.TargetImageID = "sha256:" + cfgNew })
+		r.world.mu.Lock()
+		r.world.onPS = func(n int) {
+			if n == flipAt {
+				r.world.mu.Lock()
+				r.world.running = cfgOld
+				r.world.mu.Unlock()
+			}
+		}
+		r.world.mu.Unlock()
+		return r, r.run(t)
+	}
+	base, _ := adopt(t, -1)
+	base.world.mu.Lock()
+	last := base.world.psCount
+	base.world.mu.Unlock()
+	r, got := adopt(t, last)
+	if r.recordOnDisk(t) == nil {
+		t.Fatalf("result = %+v: record retired though the target stopped serving before the transfer", got)
+	}
+	if in := r.installed(t); in != nil {
+		t.Errorf("installed.json = %+v for a target that no longer runs", in)
 	}
 }

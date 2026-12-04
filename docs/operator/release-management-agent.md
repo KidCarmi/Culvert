@@ -484,8 +484,9 @@ AGT-010.
 
 An upgrade that the startup reconcile finishes for you (it adopts the new image
 after the agent stopped mid-upgrade, with or without re-running the health
-check) keeps that install's provenance: before the agent removes the upgrade's
-record it writes the same provenance to `<state_dir>/health/installed.json` and
+check) keeps that install's provenance: with `runtime_health_interval` set,
+before the agent removes the upgrade's record it checks that the new image is
+what runs, writes the same provenance to `<state_dir>/health/installed.json` and
 reads it back. If it cannot, the record stays (`converged_not_retired`,
 reason `provenance_transfer_failed`) and the next start finishes it, so runtime
 recovery never loses track of what this agent installed. Nothing new becomes
