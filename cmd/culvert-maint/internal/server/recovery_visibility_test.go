@@ -229,3 +229,37 @@ func TestObserveKept_OutOfTimeIsNotProbed(t *testing.T) {
 		t.Error("a probe error must be not_probed")
 	}
 }
+
+// A status snapshot lists the journal and then reads the tracker. Read live,
+// the tracker can be a pass further on: here the retry retired A after the
+// listing, and the pair reads as recovery_required, a false alarm (seen on
+// real Docker, cl_retry_realign). The frozen view the status takes before it
+// lists is the same pass throughout: A is still pending.
+func TestReconcileTracker_FrozenIsOneViewOfThePass(t *testing.T) {
+	rt := NewReconcileTracker()
+	rt.begin("pass-1", time.Now().UTC())
+	rt.put(ReconcileRecord{OpID: "A", Outcome: OutcomeDeferred, Decision: "defer", Reason: "docker_unavailable"})
+	rt.finish(ReconcileDeferred, time.Now().UTC())
+	rt.begin("retry", time.Now().UTC())
+	frozen := rt.Frozen()
+	listed := []InterruptedOperation{{OpID: "A", Kind: "upgrades.apply"}} // listed before the retirement
+	rt.put(ReconcileRecord{OpID: "A", Outcome: OutcomeConverged, Decision: "realign", Reason: "tag_ahead_container_on_prior"})
+	rt.finish(ReconcileDone, time.Now().UTC())
+
+	no := false
+	if s := BuildRecoverySummary(true, listed, false, rt, &no); s.State != RecoveryRequiredState {
+		t.Fatalf("the hazard this guards: live tracker with the earlier listing = %q, want %q", s.State, RecoveryRequiredState)
+	}
+	if s := BuildRecoverySummary(true, listed, false, frozen, &no); s.State != RecoveryPending {
+		t.Fatalf("frozen view = %q, want %q", s.State, RecoveryPending)
+	}
+	if st := frozen.Snapshot(); st.State != ReconcileInProgress || st.OpID != "retry" {
+		t.Fatalf("the frozen view moved with the tracker: %s %s", st.State, st.OpID)
+	}
+	if r, _ := frozen.RecordFor("A"); r.Outcome != OutcomeDeferred {
+		t.Fatalf("frozen record outcome = %q, want %q", r.Outcome, OutcomeDeferred)
+	}
+	if s := BuildRecoverySummary(true, nil, false, rt, &no); s.State != RecoveryClear {
+		t.Fatalf("the next snapshot (A retired, live tracker done) = %q, want %q", s.State, RecoveryClear)
+	}
+}
