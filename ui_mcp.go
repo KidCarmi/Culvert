@@ -599,7 +599,7 @@ func apiMCPPublications(w http.ResponseWriter, r *http.Request) {
 			mcpErr(w, mcperr.New(mcperr.ReasonAdminNotFound, "mcp", "publication unavailable"))
 			return
 		}
-		id, err := m.publication.Create(req.Capability, req.Tenant, approval.PrincipalID(auditActor(r)), req.Candidate, req.ExpectedBase)
+		id, err := m.publication.Create(req.Capability, req.Tenant, mcpApprovalPrincipal(r), req.Candidate, req.ExpectedBase)
 		if err != nil {
 			mcpErr(w, err)
 			return
@@ -609,6 +609,19 @@ func apiMCPPublications(w http.ResponseWriter, r *http.Request) {
 	default:
 		mcpMethodNotAllowed(w)
 	}
+}
+
+// mcpApprovalPrincipal is the principal the approval store's four-eyes check
+// (approver == requester) compares: the authenticated admin's name, never
+// auditActor's "name@client-ip" rendering, under which one administrator became
+// a second principal simply by deciding from another client address. A caller
+// with no authenticated name (the first-time-setup bootstrap window) keeps the
+// address-only actor it had before.
+func mcpApprovalPrincipal(r *http.Request) approval.PrincipalID {
+	if name := adminPrincipalName(r); name != "" {
+		return approval.PrincipalID(name)
+	}
+	return approval.PrincipalID(auditActor(r))
 }
 
 type mcpDecisionReq struct {
@@ -645,7 +658,7 @@ func apiMCPPublicationDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := approval.ID(req.RequestID)
-	actor := approval.PrincipalID(auditActor(r))
+	actor := mcpApprovalPrincipal(r)
 	switch req.Action {
 	case "approve":
 		rc, err := m.publication.Approve(id, actor, m.appCommit)
@@ -720,7 +733,7 @@ func apiMCPApprovalDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	m := getMCPAdmin()
 	id := approval.ID(req.RequestID)
-	actor := approval.PrincipalID(auditActor(r))
+	actor := mcpApprovalPrincipal(r)
 	switch req.Action {
 	case "approve":
 		// Live revisions default to zero (operational approvals bind their own
