@@ -914,12 +914,16 @@ func (e *e2eEnv) caseCLRetry(t *testing.T, name string, kind e2eRetryKind, x e2e
 		back.Status == o.before.Status, e.describe(o.before), e.describe(back))
 	res.how += "; dockerd started again after the deferral"
 	// The retry: first wake 30s after the startup pass, doubling to 5m.
+	// One status read per poll, decoded twice: the typed view decides, and the
+	// raw object keeps the fields assertVisibility reads (`recovery`) from the
+	// same snapshot.
 	var v2 reconcileView
+	var raw2 map[string]json.RawMessage
 	deadline := time.Now().Add(7 * time.Minute)
 	for time.Now().Before(deadline) {
-		v2 = reconcileView{}
-		if code, _ := p.get("/v1/status", &v2); code == http.StatusOK && v2.Reconcile != nil && v2.Reconcile.OpID != op1 &&
-			v2.Reconcile.State != "in_progress" && v2.Reconcile.State != "not_started" {
+		v2, raw2 = reconcileView{}, nil
+		if code, _ := p.get("/v1/status", &raw2); code == http.StatusOK && decodeRaw(raw2, &v2) == nil && v2.Reconcile != nil &&
+			v2.Reconcile.OpID != op1 && v2.Reconcile.State != "in_progress" && v2.Reconcile.State != "not_started" {
 			break
 		}
 		time.Sleep(500 * time.Millisecond)
@@ -933,7 +937,7 @@ func (e *e2eEnv) caseCLRetry(t *testing.T, name string, kind e2eRetryKind, x e2e
 		r.killProc(p)
 		return
 	}
-	o.view = v2
+	o.view, o.raw = v2, raw2
 	r.observe(p, opID, &o)
 	alive := p.cmd.ProcessState == nil && syscall.Kill(pid, 0) == nil
 	res.check("retry ran in the same process", alive && v2.Reconcile.OpID != op1, "same pid, a second reconcile.startup operation",
@@ -1058,4 +1062,13 @@ func (e *e2eEnv) caseCLReady(t *testing.T, name, classed string, ok bool, want, 
 	res.eq("journal", "<empty>", r.journalDigest())
 	r.privCheck(res, p, "upgrade")
 	r.killProc(p)
+}
+
+// decodeRaw decodes a status object already read as raw fields into v.
+func decodeRaw(raw map[string]json.RawMessage, v any) error {
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
 }
