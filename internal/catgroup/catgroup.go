@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -135,11 +136,15 @@ type Store struct {
 	path   string
 
 	// emptyAuth: the current groups, EMPTY included, came from a parsed file
-	// or a mutation in this process (EmptyAuthoritative). Set by Load, and by
-	// bumpRevLocked whenever the store holds a group; MutateDurable's rollback
-	// puts the previous value back. Only a change proves an empty set
-	// (CLU-010 R1): emptying a non-empty store keeps the true it already had,
-	// and an empty set written over an empty one keeps whatever it had.
+	// or a CHANGE in this process (EmptyAuthoritative). Set by Load; by
+	// MutateDurable — the ONE place an admin mutation proves the set, after
+	// its steps succeeded and changed the groups (timestamps aside), before
+	// it persists, while it holds the commit lock ListForPublish takes (the
+	// memory mutators never assert it themselves, so none can forget it);
+	// and by ReplaceAll only when the install changes the groups.
+	// MutateDurable's rollback puts the previous value back. Only a change
+	// proves the set (CLU-010 R1): a step or install that changed nothing
+	// keeps whatever it had.
 	emptyAuth atomic.Bool
 
 	// byID maps each group's stable ID to its CURRENT lowercase name key in
@@ -356,9 +361,6 @@ func New() *Store {
 // someone has to remember. catgroup_byid_index_test.go pins that no bare
 // s.rev.Add(1) survives outside this function.
 func (s *Store) bumpRevLocked() {
-	if len(s.groups) > 0 {
-		s.emptyAuth.Store(true) // see the field: an empty result keeps its authority
-	}
 	s.rev.Add(1)
 	s.reindexByIDLocked()
 	s.publishLocked()
@@ -636,6 +638,11 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 	// they are equal, but the live increment stays monotonic even if a future
 	// writer class were ever to slip outside the serialization domain (§7).
 	s.version++
+	// The ONE place an admin mutation proves the set (CLU-010; see the
+	// field): only when the steps changed the groups, timestamps aside.
+	if !s.emptyAuth.Load() && !sameGroupValues(prev, s.listLocked()) {
+		s.emptyAuth.Store(true)
+	}
 	s.mu.Unlock()
 	// mutMu is already held for the whole transaction — call the internal
 	// publication helper directly (public SaveErr would self-deadlock).
@@ -1090,8 +1097,15 @@ func (s *Store) ReplaceAll(groups []Group) {
 	}
 
 	s.mu.Lock()
+	// Only a change proves the set (CLU-010 R1): an install of the groups the
+	// store already holds — an empty set over an empty one, a rollback or
+	// import of a version captured before any change — keeps the authority.
+	before := s.listLocked()
 	s.groups = built
 	s.order = order
+	if !s.emptyAuth.Load() && !sameGroupValues(before, s.listLocked()) {
+		s.emptyAuth.Store(true)
+	}
 	// Bulk install = a content change: advance the client-visible fence so any
 	// admin edit loaded against the pre-install contents conflicts instead of
 	// silently overwriting the installed truth.
@@ -1101,6 +1115,20 @@ func (s *Store) ReplaceAll(groups []Group) {
 	// advanced revision — value and change signal are never out of step.
 	s.bumpRevLocked()
 	s.mu.Unlock()
+}
+
+// sameGroupValues reports whether a and b hold the same groups in the same
+// order (ID, name, categories), timestamps aside.
+func sameGroupValues(a, b []Group) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].Name != b[i].Name || !slices.Equal(a[i].Categories, b[i].Categories) {
+			return false
+		}
+	}
+	return true
 }
 
 // ContainsCategory returns true if any group references the given category name.

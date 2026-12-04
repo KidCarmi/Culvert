@@ -67,7 +67,7 @@ func awKeys[V any](m map[string]V) []string {
 	return out
 }
 
-func awSeeded(t *testing.T) (*Feed, string) {
+func awSeeded(t *testing.T) (store *Feed, filePath string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "threatfeed.json")
 	tf := New()

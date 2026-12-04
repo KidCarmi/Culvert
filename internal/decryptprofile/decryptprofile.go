@@ -354,10 +354,13 @@ type Store struct {
 	// false (EmptyAuthoritative). CLU-010 widens it from "empty" to
 	// "contents": the recommended-h2 profile start-up seeds on a first run
 	// (SeedDefault) is not authority either, so a control plane publishes a
-	// seed-only set as absent and never persists it. Every write happens
-	// under mu (write lock) in the critical section that writes the contents
-	// it describes, so a reader holding mu (ListForPublish) sees a matching
-	// pair: every admin mutation asserts it (changedLocked); a bulk install
+	// seed-only set as absent and never persists it. An admin mutation
+	// proves it in ONE place: MutateDurable, after the transaction's steps
+	// succeeded and changed the contents (timestamps aside), before it
+	// persists, while it holds the commit lock ListForPublish takes; the
+	// memory mutators (Add, Update, Delete, UpdateByID, Rename, DeleteByID)
+	// never assert it themselves, so none can forget it, and a step that
+	// changed nothing leaves an unproven set unproven. A bulk install
 	// asserts it only when it changes the contents (replaceContents — an
 	// identical set, the seed over the seed or an empty set over an
 	// unproven empty one, keeps the value it had); a parsed Load asserts it
@@ -447,15 +450,6 @@ func (s *Store) reindexLocked() {
 		add(p)
 	}
 	s.byID = byID
-}
-
-// changedLocked rebuilds the index after an ADMIN mutation of the contents
-// and asserts the authority: every operator change proves the set (CLU-010),
-// including emptying it and changing the seeded profile. The caller holds
-// s.mu for WRITING.
-func (s *Store) changedLocked() {
-	s.reindexLocked()
-	s.emptyAuth.Store(true)
 }
 
 // Validate checks a profile's fields. Enforced on EVERY write path (Add/Update/
@@ -653,10 +647,13 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 	}
 	s.mu.Lock()
 	// Bump the LIVE value, never "captured + 1" (§7): serialized writers make
-	// them equal, but the live increment stays monotonic regardless. The
-	// empty authority was already set by fn's own content writes
-	// (reindexLocked), in the critical sections that wrote the contents.
+	// them equal, but the live increment stays monotonic regardless.
 	s.version++
+	// The ONE place an admin mutation proves the set (CLU-010; see the
+	// field): only when the steps changed the contents, timestamps aside.
+	if !s.emptyAuth.Load() && !sameProfileValues(prev, s.listLocked()) {
+		s.emptyAuth.Store(true)
+	}
 	s.mu.Unlock()
 	// mutMu is already held for the whole transaction — call the internal
 	// publication helper directly (public SaveErr would self-deadlock).
@@ -875,7 +872,7 @@ func (s *Store) Add(p Profile) (*Profile, error) {
 	np.securityGen = computeSecurityGen(&np)
 	s.profiles[key] = &np
 	s.order = append(s.order, key)
-	s.changedLocked()
+	s.reindexLocked()
 	c := copyOut(&np)
 	return &c, nil
 }
@@ -900,7 +897,7 @@ func (s *Store) Update(p Profile) error {
 	np := p
 	np.securityGen = computeSecurityGen(&np)
 	s.profiles[key] = &np
-	s.changedLocked() // the stored pointer changed; the index must follow it
+	s.reindexLocked() // the stored pointer changed; the index must follow it
 	return nil
 }
 
@@ -919,7 +916,7 @@ func (s *Store) Delete(name string) error {
 			break
 		}
 	}
-	s.changedLocked()
+	s.reindexLocked()
 	return nil
 }
 
@@ -1040,6 +1037,25 @@ func sameProfiles(cur []Profile, built map[string]*Profile, order []string) bool
 	return true
 }
 
+// sameProfileValues reports whether a and b hold the same profiles in the
+// same order, timestamps aside (an Update that rewrites a profile with its
+// own fields is no change).
+func sameProfileValues(a, b []Profile) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		x.CreatedAt, x.UpdatedAt, y.CreatedAt, y.UpdatedAt = "", "", "", ""
+		jx, errX := json.Marshal(x)
+		jy, errY := json.Marshal(y)
+		if errX != nil || errY != nil || !bytes.Equal(jx, jy) {
+			return false
+		}
+	}
+	return true
+}
+
 // SeedDefault installs p as a start-up SEED (the recommended-h2 on-ramp on
 // a first run) unless a profile of that name exists, and reports whether it
 // did. p must carry its deterministic ID: the seed is never persisted
@@ -1117,7 +1133,7 @@ func (s *Store) UpdateByID(id string, p Profile) error {
 		np := p
 		np.securityGen = computeSecurityGen(&np)
 		s.profiles[key] = &np
-		s.changedLocked() // the stored pointer changed; the index must follow it
+		s.reindexLocked() // the stored pointer changed; the index must follow it
 		return nil
 	}
 	return fmt.Errorf("profile id %q not found", id)
@@ -1181,7 +1197,7 @@ func (s *Store) Rename(id, newName string) (oldName string, err error) {
 			break
 		}
 	}
-	s.changedLocked()
+	s.reindexLocked()
 	return oldName, nil
 }
 
@@ -1205,7 +1221,7 @@ func (s *Store) DeleteByID(id string) (string, error) {
 				break
 			}
 		}
-		s.changedLocked()
+		s.reindexLocked()
 		return name, nil
 	}
 	return "", fmt.Errorf("profile id %q not found", id)

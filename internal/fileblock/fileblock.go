@@ -82,7 +82,8 @@ type FileBlocker struct {
 
 	// emptyAuth: the current contents, EMPTY included, came from a parsed
 	// file or a CHANGE in this process (EmptyAuthoritative). Set by a parsed
-	// SetPath load, and by every mutator that changes the set (CLU-010 R1:
+	// SetPath load, and by mutate — the one path every mutator takes — when
+	// the set changed (CLU-010 R1:
 	// a no-op Add or Remove, or a bulk install of the set it already holds —
 	// a rollback, an import — keeps whatever it had). CLU-010 widens it from
 	// "empty" to "contents": the built-in defaults SeedDefaults installs at
@@ -205,14 +206,31 @@ func (fb *FileBlocker) Add(ext string) {
 	if ext == "" || ext == "." {
 		return
 	}
+	fb.mutate(func(set map[string]bool) map[string]bool {
+		set[ext] = true
+		return set
+	})
+}
+
+// mutate is the ONE mutation path of the extension set (Add, Remove,
+// ReplaceAll, ClearAll) and the one place it is proven (CLU-010): next gets
+// a private copy of the current set and returns the new one; the authority
+// is asserted only when the set changed (R1: adding a present extension,
+// removing an absent one or reinstalling the same set leaves an unproven
+// set unproven, so it is still neither saved nor published), in the
+// critical section that installs it, before the save.
+func (fb *FileBlocker) mutate(next func(set map[string]bool) map[string]bool) {
 	fb.mu.Lock()
-	if !fb.extensions[ext] {
-		fb.emptyAuth.Store(true) // a change proves the set (CLU-010 R1)
+	defer fb.mu.Unlock()
+	cur := make(map[string]bool, len(fb.extensions)+1)
+	maps.Copy(cur, fb.extensions)
+	set := next(cur)
+	if !maps.Equal(fb.extensions, set) {
+		fb.emptyAuth.Store(true)
 	}
-	fb.extensions[ext] = true
+	fb.extensions = set
 	fb.publishLocked()
 	fb.save()
-	fb.mu.Unlock()
 }
 
 // ReplaceAll atomically replaces the in-memory extension set with
@@ -241,27 +259,16 @@ func (fb *FileBlocker) ReplaceAll(exts []string) {
 		}
 		newSet[e] = true
 	}
-	fb.mu.Lock()
-	if !maps.Equal(fb.extensions, newSet) {
-		fb.emptyAuth.Store(true) // only a change proves the set (CLU-010 R1)
-	}
-	fb.extensions = newSet
-	fb.publishLocked()
-	fb.save()
-	fb.mu.Unlock()
+	fb.mutate(func(map[string]bool) map[string]bool { return newSet })
 }
 
 // Remove deletes an extension from the block list and persists.
 func (fb *FileBlocker) Remove(ext string) {
 	ext = fb.norm(ext)
-	fb.mu.Lock()
-	if fb.extensions[ext] {
-		fb.emptyAuth.Store(true) // a change proves the set (CLU-010 R1)
-	}
-	delete(fb.extensions, ext)
-	fb.publishLocked()
-	fb.save()
-	fb.mu.Unlock()
+	fb.mutate(func(set map[string]bool) map[string]bool {
+		delete(set, ext)
+		return set
+	})
 }
 
 // EmptyAuthoritative reports whether an EMPTY extension set is a real state
@@ -301,14 +308,7 @@ func (fb *FileBlocker) ListForPublish() ([]string, bool) {
 
 // ClearAll removes all blocked extensions. Used by config import "replace" mode.
 func (fb *FileBlocker) ClearAll() {
-	fb.mu.Lock()
-	if len(fb.extensions) > 0 {
-		fb.emptyAuth.Store(true) // a change proves the set (CLU-010 R1)
-	}
-	fb.extensions = map[string]bool{}
-	fb.publishLocked()
-	fb.save()
-	fb.mu.Unlock()
+	fb.mutate(func(map[string]bool) map[string]bool { return map[string]bool{} })
 }
 
 // Count returns the number of blocked extensions.

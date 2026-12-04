@@ -313,12 +313,28 @@ func sameProfiles(cur []*FileExtProfile, next []FileExtProfile) bool {
 		return false
 	}
 	for i, p := range cur {
-		n := &next[i]
-		if p.ID != n.ID || p.Name != n.Name || !slices.Equal(p.Extensions, n.Extensions) {
+		if !sameProfile(p, &next[i]) {
 			return false
 		}
 	}
 	return true
+}
+
+// sameProfilePtrs is sameProfiles over two pointer lists (commitLocked).
+func sameProfilePtrs(cur, next []*FileExtProfile) bool {
+	if len(cur) != len(next) {
+		return false
+	}
+	for i, p := range cur {
+		if !sameProfile(p, next[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameProfile(a, b *FileExtProfile) bool {
+	return a.ID == b.ID && a.Name == b.Name && slices.Equal(a.Extensions, b.Extensions)
 }
 
 // GetByName returns the profile with the given name (case-insensitive), or nil.
@@ -431,10 +447,13 @@ func (s *FileProfileStore) fenceLocked(ifRevision string) error {
 // not-synced write DID land the new content, so memory moves forward and the
 // sentinel is returned for the caller to surface. Caller holds s.mu.
 func (s *FileProfileStore) commitLocked(target []*FileExtProfile) error {
-	// Only a change asserts empty authority (CLU-010 R1), and an unproven
-	// empty set is never written (R2): an empty target over an unproven empty
-	// set changed nothing, so there is nothing to commit.
-	if len(target) == 0 && len(s.profiles) == 0 && !s.emptyAuth.Load() {
+	// The ONE place an admin mutation (Create, Update, Delete and their
+	// fenced forms) proves the set (CLU-010): only a change asserts the
+	// authority (R1), and an unproven set — empty, or the seeded built-ins —
+	// is never written (R2). A target equal to an unproven set (the seed
+	// edited to itself, an empty target over an unproven empty set) changed
+	// nothing, so there is nothing to commit.
+	if !s.emptyAuth.Load() && sameProfilePtrs(s.profiles, target) {
 		s.profiles = target
 		return nil
 	}

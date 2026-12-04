@@ -19,7 +19,7 @@ import (
 	"testing"
 )
 
-func awSeeded(t *testing.T) (*Store, string) {
+func awSeeded(t *testing.T) (store *Store, filePath string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "category_overrides.json")
 	s := New()

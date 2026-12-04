@@ -158,7 +158,9 @@ type Store struct {
 	// file, and the UT1 names start-up seeds, are not authority (false), so a
 	// control plane publishes a seed-only taxonomy as absent and never
 	// persists it; a bulk install that leaves the entries unchanged keeps the
-	// value it had (R1).
+	// value it had (R1). Mutations prove it in ONE place (proveIfChanged,
+	// called by both mutation wrappers when the step changed the contents);
+	// no memory mutator asserts it itself.
 	emptyAuth  atomic.Bool
 	index      map[string]map[string]bool // lowercase cat → lowercase host set (ALL entries)
 	adminIndex map[string]map[string]bool // same, BuiltIn=false entries only
@@ -679,6 +681,60 @@ func (s *Store) restoreEntries(prev []*Entry, emptyAuth bool) {
 	s.mu.Unlock()
 }
 
+// proveIfChanged is the ONE place a mutation proves the taxonomy (CLU-010):
+// both mutation wrappers (mutateDurable, mutateLegacy) call it after their
+// step succeeded and before they persist, and no memory mutator asserts the
+// authority itself — so a mutator cannot forget it (Codex P1 on #2216: the
+// fenced ReplaceHostsDurable did, and an operator's edit of a seeded
+// category was neither persisted nor published). changed is evaluated under
+// mu (write): a step that changed nothing — the seed edited to itself, a
+// host already present — leaves an unproven taxonomy unproven (R1), so it
+// is still neither written nor published. The caller holds mutMu, which
+// AllForPublish takes, so no capture observes the contents before their
+// authority.
+func (s *Store) proveIfChanged(changed func() bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.emptyAuth.Load() && changed() {
+		s.emptyAuth.Store(true)
+	}
+}
+
+// sameEntryPtrs reports whether a and b hold the same categories, in the
+// same order, with the same hosts and built-in flags.
+func sameEntryPtrs(a, b []*Entry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name || a[i].BuiltIn != b[i].BuiltIn || !slices.Equal(a[i].Hosts, b[i].Hosts) {
+			return false
+		}
+	}
+	return true
+}
+
+// mutateLegacy is the LEGACY mutation wrapper (Set, Delete, AddHost,
+// RemoveHost): the step, the proof, best-effort persistence (errors
+// discarded — the pre-2D-B contract), all under mutMu. The change test is
+// the semantic revision, which a step advances exactly when it changes the
+// contents (every memory mutator returns before touching the index when it
+// changes nothing). It is O(1) on purpose: the legacy SaaS feed merge calls
+// AddHost once per merged host, and a full snapshot compare per call would
+// reintroduce the O(hosts x patterns) stall addHostToIndexes exists to
+// avoid.
+func (s *Store) mutateLegacy(fn func() error) error {
+	s.mutMu.Lock()
+	defer s.mutMu.Unlock()
+	rev := s.rev.Load()
+	if err := fn(); err != nil {
+		return err
+	}
+	s.proveIfChanged(func() bool { return s.rev.Load() != rev })
+	_ = s.saveErrLocked() // legacy best-effort persistence
+	return nil
+}
+
 // mutateDurable is the shared fenced transaction core (2D-B.0a; the 2D-A
 // MutateDurable contract transposed to the name-keyed taxonomy):
 //
@@ -706,6 +762,7 @@ func (s *Store) mutateDurable(expectedRev *string, fn func() error) error {
 	if err := fn(); err != nil {
 		return err // memory-only mutators are atomic per operation; nothing landed
 	}
+	s.proveIfChanged(func() bool { return !sameEntryPtrs(prev, s.entries) })
 	if err := s.saveErrLocked(); err != nil {
 		if errors.Is(err, fileutil.ErrReplacedNotSynced) {
 			obs.Warnf("URLCategories: mutation persisted but parent-dir sync failed: %v", err)
@@ -737,7 +794,6 @@ func (s *Store) CreateDurable(expectedRev *string, name string, hosts []string) 
 		}
 		s.entries = append(s.entries, &Entry{Name: name, Hosts: hosts, BuiltIn: false})
 		s.rebuildIndex()
-		s.emptyAuth.Store(true) // a change proves the set (CLU-010 R1), as setMem
 		return nil
 	})
 }
@@ -759,8 +815,10 @@ func (s *Store) ReplaceHostsDurable(expectedRev *string, name string, hosts []st
 		defer s.mu.Unlock()
 		for _, e := range s.entries {
 			if strings.EqualFold(e.Name, name) {
-				e.Hosts = hosts
-				s.rebuildIndex()
+				if !slices.Equal(e.Hosts, hosts) { // an identical list is no change
+					e.Hosts = hosts
+					s.rebuildIndex()
+				}
 				return nil
 			}
 		}
@@ -1007,13 +1065,7 @@ func (s *Store) Set(name string, hosts []string, builtIn bool) error {
 	if name == "" {
 		return fmt.Errorf("category name must not be empty")
 	}
-	s.mutMu.Lock()
-	defer s.mutMu.Unlock()
-	if err := s.setMem(name, hosts, builtIn); err != nil {
-		return err
-	}
-	_ = s.saveErrLocked() // legacy best-effort persistence
-	return nil
+	return s.mutateLegacy(func() error { return s.setMem(name, hosts, builtIn) })
 }
 
 // setMem is the memory-only upsert core. Caller holds mutMu. Enforces the
@@ -1032,27 +1084,21 @@ func (s *Store) setMem(name string, hosts []string, builtIn bool) error {
 		if !strings.EqualFold(e.Name, name) {
 			continue
 		}
-		e.Hosts = hosts
-		s.rebuildIndex()
-		s.emptyAuth.Store(true)
+		if !slices.Equal(e.Hosts, hosts) { // an identical list is no change
+			e.Hosts = hosts
+			s.rebuildIndex()
+		}
 		return nil
 	}
 	s.entries = append(s.entries, &Entry{Name: name, Hosts: hosts, BuiltIn: builtIn})
 	s.rebuildIndex()
-	s.emptyAuth.Store(true)
 	return nil
 }
 
 // Delete removes a category by name. Returns an error if not found. LEGACY
 // wrapper: mutation + best-effort persistence.
 func (s *Store) Delete(name string) error {
-	s.mutMu.Lock()
-	defer s.mutMu.Unlock()
-	if err := s.deleteMem(name); err != nil {
-		return err
-	}
-	_ = s.saveErrLocked() // legacy best-effort persistence
-	return nil
+	return s.mutateLegacy(func() error { return s.deleteMem(name) })
 }
 
 // deleteMem is the memory-only delete core. Caller holds mutMu.
@@ -1065,7 +1111,6 @@ func (s *Store) deleteMem(name string) error {
 		}
 		s.entries = append(s.entries[:i], s.entries[i+1:]...)
 		s.rebuildIndex()
-		s.emptyAuth.Store(true)
 		return nil
 	}
 	return fmt.Errorf("category %q not found", name)
@@ -1077,13 +1122,7 @@ func (s *Store) deleteMem(name string) error {
 // must stay the incremental-index fold (addHostToIndexes), never a wholesale
 // rebuild.
 func (s *Store) AddHost(category, host string) error {
-	s.mutMu.Lock()
-	defer s.mutMu.Unlock()
-	if err := s.addHostMem(category, host); err != nil {
-		return err
-	}
-	_ = s.saveErrLocked() // legacy best-effort persistence
-	return nil
+	return s.mutateLegacy(func() error { return s.addHostMem(category, host) })
 }
 
 // addHostMem is the memory-only single-host add core. Caller holds mutMu.
@@ -1110,7 +1149,6 @@ func (s *Store) addHostMem(category, host string) error {
 		// invalidate the fingerprint memo. O(1) by contract — see
 		// invalidateFingerprintLocked and addHostToIndexes.
 		s.invalidateFingerprintLocked()
-		s.emptyAuth.Store(true)
 		return nil
 	}
 	return fmt.Errorf("category %q not found", category)
@@ -1206,13 +1244,7 @@ func (s *Store) addHostToIndexes(ei int, e *Entry, key, host string) {
 // RemoveHost deletes a host from the named category. LEGACY wrapper:
 // mutation + best-effort persistence.
 func (s *Store) RemoveHost(category, host string) error {
-	s.mutMu.Lock()
-	defer s.mutMu.Unlock()
-	if err := s.removeHostMem(category, host); err != nil {
-		return err
-	}
-	_ = s.saveErrLocked() // legacy best-effort persistence
-	return nil
+	return s.mutateLegacy(func() error { return s.removeHostMem(category, host) })
 }
 
 // removeHostMem is the memory-only single-host remove core. Caller holds mutMu.
@@ -1228,7 +1260,6 @@ func (s *Store) removeHostMem(category, host string) error {
 				}
 				e.Hosts = append(e.Hosts[:i], e.Hosts[i+1:]...)
 				s.rebuildIndex()
-				s.emptyAuth.Store(true)
 				return nil
 			}
 			return fmt.Errorf("host %q not in category %q", host, category)

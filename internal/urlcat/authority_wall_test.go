@@ -23,7 +23,7 @@ import (
 
 // awSeeded is a store whose file is missing: Load seeded the built-in
 // taxonomy, which is not authority, and nothing is on disk.
-func awSeeded(t *testing.T) (*Store, string) {
+func awSeeded(t *testing.T) (store *Store, filePath string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "url_categories.json")
 	s := New(nil)

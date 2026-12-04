@@ -80,7 +80,7 @@ func awFileErr(path string) []string {
 
 // awSeededBlocker is start-up with no configured extensions and no file:
 // the built-in defaults are seeded (not authority), nothing is on disk.
-func awSeededBlocker(t *testing.T) (*FileBlocker, string) {
+func awSeededBlocker(t *testing.T) (store *FileBlocker, filePath string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "fileblock.json")
 	fb := NewBlocker()
@@ -185,7 +185,7 @@ func TestAuthorityWall_BlockerDetectsAMutatorThatSkipsTheProof(t *testing.T) {
 
 // awSeededProfiles is a store whose file is missing: Load seeded the
 // built-in profiles (not authority), nothing is on disk.
-func awSeededProfiles(t *testing.T) (*FileProfileStore, string) {
+func awSeededProfiles(t *testing.T) (store *FileProfileStore, filePath string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "file_profiles.json")
 	s := &FileProfileStore{}
@@ -303,4 +303,3 @@ func TestAuthorityWall_ProfilesDetectsAMutatorThatSkipsTheProof(t *testing.T) {
 		t.Fatal("the wall accepts a mutator that changes the contents without proving them")
 	}
 }
-

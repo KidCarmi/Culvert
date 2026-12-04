@@ -27,7 +27,7 @@ func awBool(b bool) *bool { return &b }
 
 // awSeeded is a first-run store: no file, the recommended-h2 seed installed
 // (not authority), nothing on disk.
-func awSeeded(t *testing.T) (*Store, string) {
+func awSeeded(t *testing.T) (store *Store, filePath string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "decryption_profiles.json")
 	s := New()

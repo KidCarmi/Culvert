@@ -1090,7 +1090,6 @@ func sameAllowlist(a, b map[string]bool) bool {
 
 // SetDomainAllowlist replaces the entire allowlist and persists to disk.
 func (tf *Feed) SetDomainAllowlist(domains []string) error {
-	tf.mu.Lock()
 	next := make(map[string]bool, len(domains))
 	for _, d := range domains {
 		d = normaliseDomain(d)
@@ -1098,21 +1097,7 @@ func (tf *Feed) SetDomainAllowlist(domains []string) error {
 			next[d] = true
 		}
 	}
-	// Only a change proves the allowlist (CLU-010 R1): a set equal to the
-	// current one, the seed included, keeps the authority it had.
-	if !sameAllowlist(tf.domainAllowlist, next) {
-		tf.allowlistAuth = true
-	}
-	tf.domainAllowlist = next
-	tf.publishLocked()
-	tf.mu.Unlock()
-	if tf.dbPath != "" {
-		if err := tf.saveToDisk(); err != nil {
-			obs.Printf("ThreatFeed: save allowlist failed: %v", err)
-			return err
-		}
-	}
-	return nil
+	return tf.mutateAllowlist(func(map[string]bool) map[string]bool { return next })
 }
 
 // AddDomainAllowlist adds a domain to the allowlist and persists.
@@ -1121,38 +1106,40 @@ func (tf *Feed) AddDomainAllowlist(domain string) error {
 	if domain == "" {
 		return nil
 	}
-	tf.mu.Lock()
-	// Copy-then-swap, NOT an in-place insert: the live map is aliased by the
-	// published readView that CheckDomain/CheckURL read without a lock, so
-	// writing into it would be a data race against every in-flight request.
-	// Allowlist edits are admin-rate, the map is tens of entries.
-	if !tf.domainAllowlist[domain] {
-		tf.allowlistAuth = true // a change proves the allowlist (CLU-010)
-	}
-	next := cloneAllowlist(tf.domainAllowlist)
-	next[domain] = true
-	tf.domainAllowlist = next
-	tf.publishLocked()
-	tf.mu.Unlock()
-	if tf.dbPath != "" {
-		if err := tf.saveToDisk(); err != nil {
-			obs.Printf("ThreatFeed: save allowlist failed: %v", err)
-			return err
-		}
-	}
-	return nil
+	return tf.mutateAllowlist(func(next map[string]bool) map[string]bool {
+		next[domain] = true
+		return next
+	})
 }
 
 // RemoveDomainAllowlist removes a domain from the allowlist and persists.
 func (tf *Feed) RemoveDomainAllowlist(domain string) error {
 	domain = normaliseDomain(domain)
+	return tf.mutateAllowlist(func(next map[string]bool) map[string]bool {
+		delete(next, domain)
+		return next
+	})
+}
+
+// mutateAllowlist is the ONE mutation path of the domain allowlist
+// (SetDomainAllowlist, AddDomainAllowlist, RemoveDomainAllowlist) and the one
+// place it is proven (CLU-010): change gets a private copy of the current
+// allowlist and returns the new one, and the authority is asserted only when
+// it differs (R1: the seed set to itself, adding a present domain or
+// removing an absent one leaves an unproven allowlist unproven, so it is
+// still written as null and published as absent), in the critical section
+// that installs it, before the save.
+//
+// Copy-then-swap, NOT an in-place edit: the live map is aliased by the
+// published readView that CheckDomain/CheckURL read without a lock, so
+// writing into it would be a data race against every in-flight request.
+// Allowlist edits are admin-rate, the map is tens of entries.
+func (tf *Feed) mutateAllowlist(change func(next map[string]bool) map[string]bool) error {
 	tf.mu.Lock()
-	// Copy-then-swap for the same reason as AddDomainAllowlist.
-	if tf.domainAllowlist[domain] {
-		tf.allowlistAuth = true // a change proves the allowlist (CLU-010)
+	next := change(cloneAllowlist(tf.domainAllowlist))
+	if !sameAllowlist(tf.domainAllowlist, next) {
+		tf.allowlistAuth = true
 	}
-	next := cloneAllowlist(tf.domainAllowlist)
-	delete(next, domain)
 	tf.domainAllowlist = next
 	tf.publishLocked()
 	tf.mu.Unlock()

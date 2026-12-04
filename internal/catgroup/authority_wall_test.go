@@ -26,7 +26,7 @@ import (
 
 const awGroupID = "aw-group-id"
 
-func awSeeded(t *testing.T) (*Store, string) {
+func awSeeded(t *testing.T) (store *Store, filePath string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "category_groups.json")
 	s := New()

@@ -22,7 +22,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -342,11 +344,21 @@ func (s *Store) ReplaceAll(o Overrides) error {
 }
 
 // changesAuthority is the empty authority after prev is replaced by next:
-// only a change proves an empty set (CLU-010 R1). An empty set installed over
-// an empty one (a rollback or import of a set that was never restored)
-// changed nothing and keeps auth; any other replacement asserts it.
+// only a change proves the set (CLU-010 R1). A set installed over an equal
+// one (an empty set over an empty one — a rollback or import of a set that
+// was never restored — or any identical replacement) changed nothing and
+// keeps auth; any other replacement asserts it. Both mutators (ReplaceAll,
+// ReplaceAllDurable) decide through here, the one place this owner proves.
 func changesAuthority(prev, next Overrides, auth bool) bool {
-	return auth || !overridesEmpty(prev) || !overridesEmpty(next)
+	return auth || !overridesEqual(prev, next)
+}
+
+// overridesEqual reports whether a and b hold the same overrides (nil and
+// empty alike). Tombstones compare in order: a reordered list counts as a
+// change, which only ever errs toward proving an operator's write.
+func overridesEqual(a, b Overrides) bool {
+	return maps.Equal(a.Added, b.Added) && maps.Equal(a.Recategorized, b.Recategorized) &&
+		slices.Equal(a.Tombstones, b.Tombstones)
 }
 
 // overridesEmpty reports whether o holds no override of any kind.
