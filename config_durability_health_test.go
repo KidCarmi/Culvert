@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // withArmedConfigStoreRecord swaps in a ConfigStore armed from a floor file
@@ -181,5 +182,32 @@ func TestAPIClusterHA_ExposesConfigDurability(t *testing.T) {
 	if resp.StoresDurable == nil || !*resp.StoresDurable || resp.Trust != "unverified" || resp.Reason == "" ||
 		resp.DurableThrough == nil || *resp.DurableThrough != 4 {
 		t.Errorf("HA status = %s, want stores durable, unverified with a reason, durable_through 4", rec.Body.String())
+	}
+}
+
+// The health reads never wait on ConfigStore.mu: commitLocked holds it across
+// the version-floor write and fsync, so a stalled disk would otherwise stall
+// /healthz and drop the node from the load balancer.
+func TestConfigDurabilityHealth_DoesNotWaitOnTheCommitLock(t *testing.T) {
+	ledgerTestSetup(t)
+	withFreshAdminSaveTickets(t)
+	withArmedConfigStoreRecord(t, `{"version":7,"stores_durable":true,"durable_through":7}`)
+	replaceConfigLedgerTargets([]string{filepath.Join(t.TempDir(), "policy.json")})
+
+	globalConfigStore.mu.Lock() // a commit stalled in its fsync
+	defer globalConfigStore.mu.Unlock()
+	done := make(chan map[string]any, 1)
+	go func() {
+		resp := map[string]any{}
+		addConfigDurabilityStatus(resp)
+		done <- resp
+	}()
+	select {
+	case resp := <-done:
+		if resp["config_restart_trust"] != "verified" {
+			t.Errorf("config_restart_trust = %v, want verified", resp["config_restart_trust"])
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the durability health read blocked on ConfigStore.mu")
 	}
 }

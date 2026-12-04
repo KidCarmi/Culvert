@@ -90,10 +90,12 @@ func (s *ConfigStore) noteCommitDurabilityLocked() {
 }
 
 // RestartTrust returns the restart trust verdict this store was armed with.
+// Lock-free: it never waits on a commit holding mu across its fsync.
 func (s *ConfigStore) RestartTrust() configRestartTrust {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.restartTrust
+	if t := s.restartTrust.Load(); t != nil {
+		return *t
+	}
+	return configRestartTrust{}
 }
 
 // configRestartTrustState is the accessor ADR-0064 part D consumes.
