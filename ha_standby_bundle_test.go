@@ -5,7 +5,9 @@ package main
 // TestDurabilityCharacterization_StandbyRestartReplaysBundle.
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
+	"github.com/KidCarmi/Culvert/internal/session"
 )
 
 // isolateHAStandbyBundle resets the package-level bundle state and removes
@@ -93,7 +96,7 @@ func TestHAStandbyBundle_ApplyWritesOncePerGeneration(t *testing.T) {
 			rec.Format, rec.Version, rec.Config.RateLimitRPM, haStandbyBundleFormat)
 	}
 	if fi, err := os.Stat(haStandbyBundlePath()); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("bundle file mode = %v (err %v), want 0600: it carries the session HMAC", fi.Mode().Perm(), err)
+		t.Fatalf("bundle file mode = %v (err %v), want 0600: it carries the IdP secrets", fi.Mode().Perm(), err)
 	}
 
 	// The next sync round re-applies the same generation: no rewrite.
@@ -357,5 +360,71 @@ func TestHAStandbyBundle_MissingDataDirIsNotCreated(t *testing.T) {
 	}
 	if st := haStandbyBundleStatusNow(); st.Durable || st.SaveError == "" {
 		t.Fatalf("status = %+v, want a reported failure", st)
+	}
+}
+
+// Codex P2 (#2219): the session signing key is never written to the bundle
+// file, with or without CULVERT_SESSION_SECRET (which operators set to keep
+// the key off disk); .session_secret is its only at-rest owner.
+func TestHAStandbyBundle_SessionKeyIsNeverWritten(t *testing.T) {
+	for _, env := range []string{"", strings.Repeat("ab", 32)} {
+		t.Run(fmt.Sprintf("env_set=%v", env != ""), func(t *testing.T) {
+			withSessionSecretState(t)
+			t.Setenv("CULVERT_SESSION_SECRET", env)
+			isolateHAStandbyBundle(t)
+			keyHex := strings.Repeat("c7", 32)
+			b := &HAStateBundle{Version: 31, Config: ConfigSnapshot{Version: 31, RateLimitRPM: 31, SessionHMAC: keyHex}}
+			persistHAStandbyBundle(b)
+			raw, err := os.ReadFile(haStandbyBundlePath())
+			if err != nil {
+				t.Fatalf("bundle not written: %v", err)
+			}
+			if strings.Contains(string(raw), keyHex) || strings.Contains(string(raw), "session_hmac") {
+				t.Fatalf("the bundle file carries the session signing key: %s", raw)
+			}
+			if readHAStandbyBundleRecord(t).Config.RateLimitRPM != 31 {
+				t.Fatal("positive control: the rest of the config was not written")
+			}
+			if b.Config.SessionHMAC != keyHex {
+				t.Fatal("persisting cleared the key on the caller's bundle")
+			}
+		})
+	}
+}
+
+// Codex P1 (#2219): replay never rolls back the separately durable session
+// key. The leader rotated to key B: .session_secret holds B while the bundle
+// file (an older write, or a hand-made one) names key A. After replay the
+// node still signs with B and the file still holds B.
+func TestHAStandbyBundle_ReplayKeepsTheDurableSessionKey(t *testing.T) {
+	durIsolateCommon(t)
+	withSessionSecretState(t)
+	isolateHAStandbyBundle(t)
+	resetReplicatedLeaderVersion(t)
+	origCS := globalConfigStore
+	globalConfigStore = &ConfigStore{}
+	t.Cleanup(func() { globalConfigStore = origCS })
+
+	keyA, keyB := bytes.Repeat([]byte{0xa1}, 32), bytes.Repeat([]byte{0xb2}, 32)
+	if err := persistSessionSecret(keyB); err != nil {
+		t.Fatal(err)
+	}
+	session.SetSigningKey(keyB) // what boot resolved from .session_secret
+	writeHAStandbyBundleFile(t, fmt.Sprintf(`{"format":1,"version":77,"config":{"version":77,"rate_limit_rpm":4377,"session_hmac":%q}}`,
+		hex.EncodeToString(keyA)))
+
+	replayHAStandbyBundle()
+	if st := haStandbyBundleStatusNow(); st.Replay != "replayed" || rl.Limit() != 4377 {
+		t.Fatalf("positive control: replay = %+v, rpm %d", st, rl.Limit())
+	}
+	if !bytes.Equal(session.SigningKey(), keyB) {
+		t.Fatal("replay installed the bundle's session key over the durable rotation")
+	}
+	onDisk, err := readPersistedSessionSecret(sessionSecretPath())
+	if err != nil || !bytes.Equal(onDisk, keyB) {
+		t.Fatalf("replay rewrote .session_secret (err %v)", err)
+	}
+	if globalConfigStore.Get().SessionHMAC != "" {
+		t.Fatal("the seeded snapshot carries the bundle's session key")
 	}
 }

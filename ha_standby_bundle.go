@@ -26,8 +26,17 @@ package main
 //     or below the node's own committed version floor (an ex-leader that was
 //     demoted) is skipped.
 //
-// The file carries the session HMAC and IdP secrets, the same exposure as the
-// data plane's last-known-good file: 0600 in dataDir.
+// The session signing key is NOT in the file (SessionHMAC is cleared on write
+// and on replay). Its at-rest owner is .session_secret, which the same apply
+// keeps on the cluster key (adoptReplicatedSessionSecret) and which boot
+// resolves before this replay runs. A second copy here would disagree with it
+// when one write lands and the other fails, and replaying the older copy
+// would roll back a rotation and rewrite .session_secret to the rotated-away
+// key; it would also put the key on disk on a node whose
+// CULVERT_SESSION_SECRET is set precisely to keep it off disk.
+//
+// The file carries the IdP secrets, the same exposure as the data plane's
+// last-known-good file: 0600 in dataDir.
 
 import (
 	"encoding/json"
@@ -117,8 +126,10 @@ func persistHAStandbyBundle(b *HAStateBundle) {
 	haStandbyBundle.lastKey = key
 	st := &haStandbyBundle.status
 	st.Written = true
+	cfg := b.Config // a copy: the caller's bundle is not modified
+	cfg.SessionHMAC = ""
 	data, err := json.Marshal(haStandbyBundleRecord{
-		Format: haStandbyBundleFormat, Version: b.Version, Epoch: b.Epoch, LeaderTerm: b.LeaderTerm, Config: b.Config,
+		Format: haStandbyBundleFormat, Version: b.Version, Epoch: b.Epoch, LeaderTerm: b.LeaderTerm, Config: cfg,
 	})
 	// No MkdirAll: dataDir exists on a running node (boot takes its
 	// single-writer lock there). A missing one is most likely an unmounted
@@ -182,6 +193,10 @@ func replayHAStandbyBundleOutcome() (outcome, reason string, version int64) {
 	if floor := ownConfigVersionFloor(); rec.Version <= floor {
 		return "skipped", fmt.Sprintf("bundle v%d is not above this node's own committed version %d", rec.Version, floor), rec.Version
 	}
+	// Never the key from this file (see the file comment): boot already
+	// resolved it from .session_secret / the env override, and an empty
+	// SessionHMAC leaves the installed key and its file untouched.
+	rec.Config.SessionHMAC = ""
 	noteReplicatedLeaderVersion(rec.Version)
 	if err := applyConfigSnapshot(rec.Config); err != nil {
 		return "failed", fmt.Sprintf("apply: %v", err), rec.Version

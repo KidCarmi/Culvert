@@ -339,8 +339,10 @@ for example, `policy_loaded` is **informational** in `/ready`
   `converged`, which still means "applied the Control Plane's version".
 * **HA standby bundle (`ha_standby_config_snapshot.json`).** A standby
   writes the leader bundle it applied to this file in `dataDir` (0600; it
-  carries the session HMAC and IdP secrets, like the data plane's
-  last-known-good file). It rewrites the file only when the leader's
+  carries the IdP secrets, like the data plane's last-known-good file). The
+  session signing key is left out: `.session_secret` is its only file, so a
+  replay never rolls back a rotation, and a node with
+  `CULVERT_SESSION_SECRET` set still keeps the key off disk. It rewrites the file only when the leader's
   version, epoch or term changes. At standby boot it replays the file
   before it starts syncing, so a restarted standby enforces the cluster's
   configuration instead of its own boot settings. A replay never counts as

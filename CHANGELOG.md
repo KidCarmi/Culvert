@@ -22,6 +22,8 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     needs a fresh sync. A file at or below the node's own committed version,
     a corrupt file and an unknown format stamp are not replayed. A failed
     write is reported and does not fail the sync.
+  - The file never holds the session signing key; `.session_secret` remains
+    its only at-rest copy, so a replay cannot roll back a key rotation.
   - `GET /api/cluster/ha` gains `standby_bundle_replay`,
     `standby_bundle_replay_reason`, `standby_bundle_version` and
     `standby_bundle_durable`; the OpenAPI contract and generated frontend
