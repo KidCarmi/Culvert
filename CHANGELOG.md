@@ -199,6 +199,27 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   unreachable one: a disk fault on a healthy leader no longer promotes its
   standby.
 
+- **SOCKS5 now checks the threat-intelligence feed, and no longer accepts the
+  admin-console credential (SWG-901).** A SOCKS5 CONNECT to a domain on the
+  threat feed was served; it is now refused, in every policy mode. SOCKS5
+  username/password authentication had its own check, which accepted the admin
+  account's console password and ignored directory users in an LDAP profile.
+  It now uses the shared proxy credential resolver, restricted to providers that
+  can check a username and password directly (LDAP), and never the admin
+  account. See "Changed (breaking)" below for every behaviour difference.
+
+- **A plain-HTTP WebSocket upgrade no longer forwards the client's proxy
+  credential to the origin.** `handleWebSocket` serialised the client request
+  to the origin without the hop-by-hop strip the plain-HTTP and SSL-inspect
+  paths apply, so `Proxy-Authorization` — the local/LDAP password or OIDC
+  token the client presented to Culvert — reached whatever origin the request
+  named, in cleartext, whenever the request carried `Upgrade: websocket` and
+  `Connection: Upgrade` (whether or not the origin upgraded). The path now
+  strips hop-by-hop headers and restores only the `Connection: Upgrade` /
+  `Upgrade` pair. Operators whose users authenticate with Basic proxy
+  credentials and use `ws://` destinations should consider those credentials
+  exposed to those origins.
+
 - **A session secret rotated from the admin GUI now survives a restart.**
   `POST /api/session-secret` installed the new key in memory and returned 200,
   but nothing wrote it down, so a restart went back to `session_secret` from
@@ -1324,7 +1345,185 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   not validate, so a persisted name keeps dispatching rather than being dropped
   on load; the escaped sink is what makes that safe. CWE-79, OWASP A03.
 
+### Changed (breaking)
+
+- **Proxy authentication, once established, never switches itself off (owner
+  decision "Durable Authentication Posture", 2026-11-23; contract AUTH-006).**
+  Each node now keeps a durable marker, `<data dir>/proxy_auth_posture.json`,
+  set the first time a proxy identity provider becomes usable — an LDAP, OIDC
+  or SAML profile enabled under **Identity Providers** (admin API/GUI, or a
+  Control Plane snapshot on a Data Plane node), or a legacy `ldap`/`oidc` block
+  loaded at startup. From then on, a node whose providers are all deleted,
+  disabled or fail to load refuses every request that requires authentication
+  (HTTP `407`; SOCKS5 never offers `NO-AUTH` and refuses username/password with
+  reason `auth_established_no_provider`) instead of admitting it as `unauth`.
+  Only an `Exempt` authentication rule or the `Exempt` default admits traffic
+  without credentials, exactly as on a node whose provider is still configured.
+  The marker survives restarts, configuration-version rollback (it is not on the
+  rollback surface and creates no configuration version), config import, later
+  Control Plane snapshots without providers, and backup restore (backups
+  include it and a restore merges it: it can set it, never clear it). There is
+  no API to clear it. A corrupt or unreadable marker is treated as established.
+  In a cluster the Control Plane also sends its posture to Data Plane nodes
+  (`ConfigSnapshot.proxy_auth_established`, merge-only): a Data Plane node that
+  enrols after the last provider was removed is established on its first
+  snapshot, and one that cannot record it rejects the snapshot.
+  What each installation sees:
+  - **Never had a proxy identity provider:** unchanged.
+  - **A provider is configured and loads:** unchanged.
+  - **Upgrading a node that stores identity provider profiles but none loads
+    or all are disabled**, or that has a legacy `ldap` block: the first start of
+    this release finds that evidence and marks the node established, so
+    authentication-required traffic that was being admitted as `unauth` is now
+    refused. Before upgrading, restore a working provider, or add scoped
+    `Exempt` rules (or the `Exempt` default) for traffic that must stay
+    credential-free.
+  New Diagnostics row `proxy_auth_posture` (since/by; `fail` while established
+  with no usable provider or with an unreadable marker), audit action
+  `auth.proxy_posture.established`, and an `auth_exempt_kill_switch` state for
+  an established node with no provider. Activating a provider now fails (`500`;
+  a snapshot is rejected) if the marker cannot be written first. See
+  [`docs/operator/proxy-authentication-posture.md`](docs/operator/proxy-authentication-posture.md).
+
+- **Admin-console credentials no longer authenticate HTTP proxy traffic (owner
+  Decision 2, 2026-11-23).** Management and data-plane identities are now
+  distinct on every listener. The admin account the setup wizard creates, every
+  account in the admin roster (`ui_users.json`) and the `-user`/`-pass`
+  (`auth.user`/`auth.pass`) pair sign in to the admin UI and API only; a
+  `Proxy-Authorization: Basic` credential is verified only by a proxy identity
+  provider — an enabled LDAP or OIDC profile under **Identity Providers**, or a
+  legacy `ldap`/`oidc` block in `config.yaml` — through the same shared resolver
+  SOCKS5 uses. There is no fallback to the admin account in any configuration:
+  not when no proxy provider is configured, and not when a configured provider
+  rejects the credential. What each installation sees:
+  - **Admin accounts only, `Require authentication` (the wizard's default):**
+    every proxy request that requires authentication is refused with a `407`
+    that nothing on the node can satisfy, and the admin pair is refused like
+    any other credential (`AUTH_FAIL`); SOCKS5 already behaved this way. The admin UI,
+    session login, RBAC and the `--reset-password` break-glass are unchanged.
+  - **LDAP or OIDC configured:** unchanged for directory users and OIDC tokens.
+    An admin who presented the console password instead of a directory/OIDC
+    credential is now refused.
+  - **No accounts and no provider:** unchanged (requests continue to Stage-2
+    policy as `unauth`).
+  - **Explicitly configured unauthenticated access** — an `Exempt`
+    authentication rule or the `Exempt` global default ("open mode") — is
+    unchanged for requests without credentials. A request that presents a
+    credential is still never exempted, so the admin pair now gets a `407`
+    there too.
+
+  **What operators must do:** before upgrading a node whose clients
+  authenticate to the proxy with the admin account, configure an LDAP or OIDC
+  identity provider and move those clients to directory/OIDC credentials (or
+  cover them with a scoped `Exempt` rule if they must stay credential-free).
+  Dedicated local proxy users, managed separately from admin accounts, are a
+  planned follow-up (`roadmap/LOCAL-PROXY-USERS.md`). The Diagnostics row
+  `auth_exempt_kill_switch` gains an admin-only-installation state, and
+  `auth_cr_no_credential_provider` now fires on a node whose only accounts are
+  admin-console accounts. The credential-verification governor (CHAOS-57,
+  `credential_verification`, `culvert_auth_verify_*`) is unchanged but is idle:
+  no proxy request reaches a local bcrypt comparison any more.
+
+These SOCKS5 changes are intentional (SWG-901, owner direction 2026-11-23). They
+apply whenever the SOCKS5 listener is enabled (`proxy.socks5_port` /
+`-socks5-port`), in every `proxy.socks5_policy_mode` unless stated. The full list
+with migration notes is in `docs/operator/socks5-policy.md` ("What changed").
+
+- **Threat feed blocks SOCKS5.** A destination domain on the threat feed is
+  refused with SOCKS5 reply `0x02` and a `THREAT_BLOCKED` request-log entry,
+  checked after the blocklist and before plugins, as for CONNECT. Previously it
+  was served.
+- **The admin-console credential no longer authenticates SOCKS5.** There is no
+  fallback to it in any configuration. A gateway whose only accounts are
+  admin-console accounts still requires SOCKS5 username/password, and now
+  refuses every SOCKS5 client (reason `provider_not_supported_for_socks5`). An
+  admin who is also a directory user signs in with the directory password.
+- **SOCKS5 credentials are checked by directory (LDAP) providers only.** SOCKS5
+  username/password goes through the shared proxy credential resolver: enabled
+  LDAP profiles in the identity-provider registry, in profile order, then a
+  legacy LDAP provider. OIDC (whose proxy credential is a bearer token and whose
+  login is interactive) and SAML identities are refused with reason
+  `provider_not_supported_for_socks5`; a wrong directory password is
+  `invalid_credentials`. Both appear in the `AUTH_FAIL` request-log entry's
+  action and in the new `culvert_socks5_auth_failures_total{reason}` counter.
+  Previously directory users in a registry LDAP profile could not authenticate.
+- **SOCKS5 requires username/password when an identity-provider profile is
+  enabled**, even with no local account. Previously a registry-only gateway
+  offered SOCKS5 without authentication.
+- **SOCKS5 request-log entries carry the user.** Entries after authentication
+  (`OK`, `BLOCKED`, `THREAT_BLOCKED`, `INVALID_HOST`, `SHUTTING_DOWN`,
+  `TUNNEL_CLOSED`, and the policy statuses) record the identity and
+  `auth_source` (`unauth` for a client without credentials).
+- **In `enforce`, an Allow rule that requires TLS inspection refuses the SOCKS5
+  connection** (`inspection_unsupported`) instead of tunnelling it uninspected.
+- **`proxy.socks5_policy_mode` accepts `enforce`.** It was rejected at startup.
+  The setting and the `legacy` default are transitional: once verification is
+  complete, `enforce` becomes the default and `legacy` is removed.
+
 ### Added
+
+- **SOCKS5 access policy: `shadow` and `enforce` modes (SWG-901).** A new
+  startup-only key, `proxy.socks5_policy_mode`, puts SOCKS5 CONNECTs through the
+  Stage-2 access policy CONNECT uses: the same evaluator, rulebase and default
+  action, with the SOCKS5 user's identity, groups and authentication source.
+  `shadow` records the verdict without acting on it and charges no rule hit
+  counters or request-log entries. `enforce` acts on it: Allow connects; Drop
+  resets the connection without a reply; Block_Page, Redirect, an unrecognised
+  action and the default deny answer SOCKS5 reply `0x02` ("not allowed by
+  ruleset"); rule hit counters and request-log entries are charged as for
+  CONNECT. SOCKS5 has no TLS inspection, so in `enforce` an Allow rule that
+  requires inspection is refused (`inspection_unsupported`) rather than tunnelled
+  uninspected, unless the host is on the SSL bypass list or a fail-open
+  decryption profile has learned to exclude it — the same exceptions CONNECT
+  has. Both modes expose `culvert_socks5_policy_decisions_total{mode,verdict,reason}`
+  and `culvert_socks5_requests_total{atyp}`; shadow also logs a sampled
+  `SOCKS5 POLICY_WOULD_BLOCK` line and enforce one `SOCKS5 POLICY_*` line per
+  refusal. The default, `legacy` (or the key absent), still evaluates no access
+  policy; making `enforce` the default is a separate, later change. Unknown
+  values are rejected at startup; older releases reject the key, so remove it
+  before downgrading. See `docs/operator/socks5-policy.md`.
+
+- **SOCKS5 policy shadow mode (SWG-901 stage 2).** A new startup-only key,
+  `proxy.socks5_policy_mode: shadow`, evaluates each SOCKS5 CONNECT that passes
+  the existing gates against Stage-2 policy, using the same evaluator, rulebase
+  and default action as CONNECT. It records the verdict without acting on it,
+  through `culvert_socks5_policy_decisions_total{mode,verdict,reason}`,
+  `culvert_socks5_requests_total{atyp}` and a sampled `SOCKS5 POLICY_WOULD_BLOCK`
+  log line. A SOCKS5 connection is accepted or refused exactly as before in every
+  mode. Shadow evaluation charges no rule hit counters and writes no request-log
+  entry. SOCKS5 has no identity resolution yet, so it evaluates every client as
+  `unauth`, and identity or group rules can't match in shadow mode. The default,
+  `legacy` (or the key absent), is unchanged: no evaluation, no new series, no
+  new log lines. `enforce` and unknown values are rejected at startup. Older
+  releases reject the unknown key, so remove it before downgrading. See
+  `docs/operator/socks5-policy-shadow.md`.
+
+- **The SOCKS5 listener can be bound to one IP address (`-socks5-bind` /
+  `proxy.socks5_bind`).** It has always bound every interface (`:<port>`), with
+  no option to keep it off external interfaces other than a host firewall. An
+  operator can now set an IP literal (for example `127.0.0.1`, or a management
+  interface's address). Opt-in and startup-only: unset keeps the
+  every-interface bind byte for byte, so existing installations are unchanged.
+  Hostnames are refused at startup, naming the key, so the bound interface
+  never depends on DNS; the flag is validated on the resolved value because it
+  bypasses the config.yaml check. No admin API/UI setting, like the port
+  (`TestSOCKS5Bind_ExplicitLoopbackBindsLoopbackOnly`,
+  `TestSOCKS5BindAddress_Validation`, `TestFileConfig_SOCKS5BindValidatedAtLoad`).
+
+- **The legacy SOCKS5 policy posture is now disclosed (SWG-901, stage 1).**
+  The optional SOCKS5 listener has never called the policy engine: no policy
+  rules, no default action, no threat-feed check, no Stage-1 authentication
+  rules or IdP registry, and no inspection. Nothing said so - the README listed
+  only "CONNECT only", the enterprise prerequisites table gave its auth as
+  "Policy", and the deployment guide's copy-paste examples enable
+  `-socks5-port 1080`. A node with the listener configured now logs one
+  startup `WARNING` and shows a report-only `socks5_policy_enforcement` WARN
+  row on `/api/diagnostics`; the README "Limitations & Known Gaps", the
+  enterprise guides, the deployment guide and the SOCKS5 operator page state
+  what SOCKS5 does and does not enforce. Visibility only: SOCKS5 traffic
+  handling is unchanged, nothing appears on a node without SOCKS5, and
+  `/ready` (default and `?strict=1`) is unchanged - it is unauthenticated, so
+  it carries no posture row (`TestSOCKS5LegacyPolicyPosture_*`).
 
 - **Adding to the blocklist now reports what the gateway actually stored
   (Product Experience).** The admin UI's "Added N host(s)" / "Imported N hosts"
@@ -1475,6 +1674,23 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   touch a lock owned by another plane.
 
 ### Fixed
+
+- **A WebSocket upgrade to an origin that never answers no longer holds a
+  proxy goroutine and two sockets indefinitely.** On the plain-HTTP WebSocket
+  path the proxy dialled the origin, forwarded the upgrade request and waited
+  for the response on a connection with no deadline and no link to the client.
+  An origin that accepted the connection and stayed silent kept the handler,
+  the origin socket, the client socket and the client's per-IP
+  connection-limiter slot for as long as it kept TCP up — including after the
+  client had disconnected. Measured through the real listener: 500 upgrades to
+  a silent origin, each client disconnecting at once, left 470 goroutines and
+  940 descriptors held 40 s later; now 0 and 0. The exchange is bounded by the
+  30 s plain-HTTP origin budget (`upstreamRequestTimeout`) until the origin
+  answers `101`, and is released immediately when the client disconnects. An
+  established WebSocket tunnel is unaffected and keeps its own idle timeout.
+  **Behaviour change:** a response to an upgrade request the origin *declined*
+  (any status other than `101`) is now subject to the same 30 s whole-exchange
+  limit as every other plain-HTTP response; it previously had none.
 
 - **The maintenance agent no longer runs a keyed request a second time after it
   restarts.** The `idempotency_key` cache lived only in process memory. After a
