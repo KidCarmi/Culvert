@@ -83,7 +83,7 @@ There are five verdicts:
 | **FAIL** | A contract check failed. |
 | **ERROR** | The harness could not evaluate the case (a setup, crash or mutate step failed, a polled kill missed its window, or nothing was checked), and no contract check failed. It fails a normal run, and with `--negative-control` it never counts as catching a mutant, so an infrastructure failure cannot certify a negative control. |
 | **GAP** | Every contract check held, but an owner-requested property that is stricter than the AGT-900 contract was violated. GAP is reported and never folded into PASS. |
-| **REFUSAL** | ADR-0063 owner requirement 6. Every contract check held (the record kept, its reason, Docker unchanged, the AGT-011 visibility checks), and the only failed property is the refusable owner check "no ungated image left running", on a row that declares the owner decision its refusal is supported by (`e2eRefusals` in `agt900_realdocker_e2e_adr0063_test.go`). Supported product behavior, not debt. A declared row that does not refuse is a FAIL: lifting a refusal is a deliberate contract change, never something a run discovers. |
+| **REFUSAL** | ADR-0063 owner requirement 6. Every contract check held (the record kept, its reason, Docker unchanged, the AGT-011 visibility checks), and the only failed property is the refusable owner check "no ungated image left running", on a row that declares the OPERATOR-CONTROLLED decision its refusal is supported by (D1 or D6: an explicit `false` or `off`; `e2eRefusals` in `agt900_realdocker_e2e_adr0063_test.go`). Supported product behavior, not debt. A deliberate refusal that is not operator-controlled (`e2eDeliberate`) stays a GAP, with its reason recorded, so its owner-strict check stays visible (ADR-0063 item 6). A declared row (either list) that does not refuse is a FAIL: lifting a refusal is a deliberate contract change, never something a run discovers. |
 
 Exit codes:
 
@@ -805,16 +805,16 @@ mutants): 35 rows, 35 FAIL, 0 ERROR, exit 0 (1 h 57 m).
 ADR-0063 phases P1a (agent-side recovery visibility, AGT-011), P2 (the
 progress-aware attempt budget), P3a (the provenance transfer, owner decision
 D3) and P3b (the resume chain and adopt-only revalidation), against the owner
-requirements:
+requirements and ADR-0063's implementation items:
 
 | Requirement | Where it is checked |
 |---|---|
-| 1 visibility without the main application | `assertVisibility`, on EVERY converge restart of every row: a kept record is in GET /v1/status `recovery` (state `recovery_required`, its reason), in `state_dir/recovery_status.json` (written by the agent, `journal_ids` cover it) and `culvert-maint --recovery-status` exits 2 naming it; a retired one leaves the summary `clear` |
-| 2 identical Docker is not proof | `ng_delayed_recreate_no_credit` (the same tag-ahead state with a new container after each cut attempt), `ng_delayed_leftover_no_credit` (a created, never-started project container): no credit, the record exhausts, where `repeat_tag_ahead_exhaust` (nothing happened) converges |
-| 3 never retire before the provenance is committed | `pv_store_unwritable_keeps_record` (nothing committed: kept `converged_not_retired/provenance_transfer_failed`, then retired with it), `pv_audit_fails_after_commit` (committed, the audit fails: kept, then retired with one entry and the same file), `pv_*_adopt_transfers`, `pv_store_off_no_provenance` |
-| 4 failed persistence, interrupted transfer, downgrade, operator, delayed effects | the `pv_` rows; `dg_` rows (the base agent, `AGT900_BASE_REF`, default `origin/main`); `ng_stale_operator_recreate`, `ng_stale_operator_retag`; the `ng_delayed_` rows |
+| 1 visibility without the main application | `assertVisibility`, on EVERY converge restart of every row (the main application is never started by this harness): a kept record is in GET /v1/status `recovery` (state `recovery_required`, its reason), in `state_dir/recovery_status.json` (written by the agent, `journal_ids` cover it) and `culvert-maint --recovery-status` exits 2 naming it; a retired one leaves the summary `clear`. `vis_status_file_frozen`: the file cannot be republished, the CLI answers pending, then required, never clear. Not exercised here: the answers with Docker down (unit tests), and the CLI as the service user (it runs as root) |
+| 2 identical Docker is not proof | `ng_delayed_recreate_no_credit` (a new container id), `ng_delayed_stop_no_credit` (the same id in another state: only the basis comparison tells), `ng_delayed_leftover_no_credit` (a created, never-started container carrying Compose's own labels), `ng_reconcile_cut_inside_up` (the reconcile's own `compose up` cut at the Docker API: a real Compose leftover and a moved tag), `ng_noeffect_settle_off_charged` (no settle window: nothing credited); where `repeat_tag_ahead_exhaust` (nothing happened) converges |
+| 3 never retire before the provenance is committed | `pv_store_unwritable_keeps_record` (nothing committed: kept `converged_not_retired/provenance_transfer_failed`, then retired with it), `pv_audit_fails_after_commit` (committed, the audit fails: kept, then retired with one entry and the same file), `pv_killed_entering_audit`, `pv_killed_entering_remove` (SIGKILL on entering the step, by strace signal injection; the durable state the kill left is checked), `pv_*_adopt_transfers`, `pv_store_off_no_provenance` |
+| 4 failed persistence, interrupted transfer, downgrade, operator, delayed effects | failed persistence: `pv_store_unwritable_keeps_record`, `pv_audit_fails_after_commit`, `vis_status_file_frozen`, `audit_write_fails_keeps_record`; interrupted transfer: `pv_killed_entering_audit`, `pv_killed_entering_remove`; downgrade: the `dg_` rows (the base agent, `AGT900_BASE_REF`, default `8bc65dd`, the revision ADR-0063 names); operator: `ng_stale_operator_recreate`, `ng_stale_operator_retag`; delayed effects: the requirement-2 rows. An unwritable journal is covered by the unit tests only (`TestResume_UnwritableCheckpointRunsNoGate` and the P2 write-ahead tests) |
 | 5 four cells, negative controls, repeated crash boundaries | the recorded results below; every ADR-0063 mutant; each crash-boundary row repeated |
-| 6 refusals are supported behavior | the REFUSAL verdict and `e2eRefusals` |
+| 6 operator-controlled refusals are supported behavior | the REFUSAL verdict and `e2eRefusals` (D1, D6 only); every other deliberate refusal is `e2eDeliberate` and stays GAP, its owner-strict check visible (ADR-0063 item 6) |
 
 ### Rows
 
@@ -824,31 +824,46 @@ requirements:
 | rs_ckpt_revalidated_after_killed_start | was `rs_ckpt_refused_after_killed_start`: open gate checkpoint, one start killed in its read | `resume_gate/target_gate_revalidated`, retired (was GAP) |
 | repeat_tag_ahead_exhaust, repeat_rollback_exhaust | two attempts cut before their Docker change (P2) | credited: `realign` / `finish_rollback`, converged (was `reconcile_exhausted`, a GAP) |
 | ng_stale_after_off_start | an `off` start in between | REFUSAL D1 |
-| ng_stale_bad_target_reported | stale evidence, then the target fails `/ready` | `revalidated_gate_failed_unhealthy`, nothing armed, Docker unchanged, kept; REFUSAL (stale authority) |
+| ng_stale_bad_target_reported | stale evidence, then the target fails `/ready` | `revalidated_gate_failed_unhealthy`, nothing armed, Docker unchanged, kept; GAP (deliberate: stale authority) |
 | ng_stale_operator_recreate | stale, the operator recreated the target | revalidated and adopted |
-| ng_stale_operator_retag | stale, the operator moved the tag to prior | `tag_on_prior_rollback_unproven`; REFUSAL (operator) |
-| ng_revalidate_killed_exhausts | the revalidated gate killed twice | `target_live_ungated`, checkpoint `gate:target:revalidate` attempts 2; REFUSAL D2 |
-| ng_revalidate_killed_not_laundered | a killed revalidation (its checkpoint looks fresh), then the target fails | `revalidated_gate_failed_unhealthy`, never rolled back; REFUSAL (stale authority) |
-| ng_noeffect_bounded | a death before the Docker change at every start | at most 5 attempts begun, then `reconcile_exhausted`; REFUSAL P2 |
-| ng_delayed_recreate_no_credit, ng_delayed_leftover_no_credit | see requirement 2 | `reconcile_exhausted`, attempts 2 |
+| ng_stale_operator_retag | stale, the operator moved the tag to prior | `tag_on_prior_rollback_unproven`; GAP (deliberate: the operator's partial action) |
+| ng_revalidate_killed_exhausts | the revalidated gate killed twice | `target_live_ungated`, checkpoint `gate:target:revalidate` attempts 2; GAP (deliberate: D2 cap) |
+| ng_revalidate_killed_not_laundered | a killed revalidation (its checkpoint looks fresh), then the target fails | `revalidated_gate_failed_unhealthy`, never rolled back; GAP (deliberate: stale authority) |
+| ng_noeffect_bounded | a death before the Docker change at every start | at most 5 attempts begun, then `reconcile_exhausted`; GAP (deliberate: P2 bound) |
+| ng_noeffect_settle_off_charged | `interrupted_settle = "0s"`, two attempts cut before their Docker change | neither credited: `reconcile_exhausted`, attempts 2; GAP (deliberate: P2 scope) |
+| ng_delayed_recreate_no_credit, ng_delayed_stop_no_credit, ng_delayed_leftover_no_credit | see requirement 2 | `reconcile_exhausted`, attempts 2 |
+| ng_reconcile_cut_inside_up | an upgrade cut inside its `compose up`; the reconcile cut inside its own (`tag:prior`, `up`, POST start held at the Docker API) | the cut attempt charged (1 begun, 1 open, 0 credited), never credited; then `restore_prior`, gated, verified, retired |
 | pv_resume_adopt_transfers, pv_revalidate_adopt_transfers | runtime health on, adoption | `health/installed.json`: op = the record, image good, ref/digest good, replaced prior |
 | pv_store_off_no_provenance | runtime health off | no `installed.json` |
-| pv_store_unwritable_keeps_record, pv_audit_fails_after_commit | see requirement 3 | kept, then `gate_passed_not_retired`: retired on the passed checkpoint (no second gate) |
-| dg_revalidate_ckpt_base_agent | open revalidation checkpoint, then the base agent, then this agent | the base agent reports (it resumes only `gate:target`), changes nothing; this agent again: chain broken, reports; REFUSAL (downgrade) |
-| dg_noeffect_marker_base_agent | a cut attempt, then the base agent cuts attempt 2 | the stale marker is never credited: `reconcile_exhausted`; REFUSAL (downgrade) |
+| pv_store_unwritable_keeps_record, pv_audit_fails_after_commit | see requirement 3; the file is made immutable while the reconcile is held at its first Docker read | kept, then `gate_passed_not_retired`: retired on the passed checkpoint (no second gate) |
+| pv_killed_entering_audit | the resumed gate passes; SIGKILL on entering the `:resumed` audit write | after the kill: record kept, `installed.json` committed, 0 entries; then `gate_passed_not_retired`, one entry in all |
+| pv_killed_entering_remove | SIGKILL on entering the record's unlink | after the kill: record kept, the entry written; then `resumed_not_retired` (remove only), one entry in all |
+| vis_status_file_frozen | `recovery_status.json` immutable (clear) before the operation; a record the next start keeps (`invalid_record_ref`) | GET /v1/status reports it; the file is unchanged; the CLI exits 1 (pending, not covered) with the agent up, 2 with it down |
+| dg_revalidate_ckpt_base_agent | open revalidation checkpoint, then the base agent, then this agent | the base agent reports (it resumes only `gate:target`), changes nothing; this agent again: chain broken, reports; GAP (deliberate: downgrade) |
+| dg_noeffect_marker_base_agent | a cut attempt, then the base agent cuts attempt 2 | the stale marker is never credited: `reconcile_exhausted`; GAP (deliberate: downgrade) |
 | dg_installed_read_by_base_agent | revalidated adoption with the store on, then the base agent | `installed.json` byte-identical, no Docker command |
 
 ### Declared refusals
 
+REFUSAL (`e2eRefusals`): operator-controlled, an explicit `false` or `off`.
+
 | Owner decision | Rows |
 |---|---|
 | D1 explicit operator hand-off (a start in between ran without converge + resume: chain broken) | rs_refused_after_another_start, rs_ckpt_refused_after_override_start, ng_stale_after_off_start |
-| D2 deferred: the gate-run cap | rs_resumed_gate_killed_exhausts, ng_revalidate_killed_exhausts |
 | D6 `resume_interrupted_gate = false` governs | cl_srb_gate_resume_off, restarted_at_health_gate_override, restarted_at_verify_override, rs_override_false_mode_absent, standalone_rb_up_done_override, up_done_unrecorded_override |
+
+GAP by design (`e2eDeliberate`): deliberate, not operator-controlled. ADR-0063
+item 6 keeps their owner-strict check visible, so `run.sh` exits 3 while they
+remain. A listed row that stops gapping is a FAIL.
+
+| Reason | Rows |
+|---|---|
+| D2 deferred: the gate-run cap (the owner keeps it; the operator does not control it) | rs_resumed_gate_killed_exhausts, ng_revalidate_killed_exhausts |
 | the operator's partial action is not attributed | operator_retag_unarmed, ng_stale_operator_retag |
 | contradictory evidence | rs_refused_target_id_mismatch |
-| stale authority is never reused (D4 designs any later authority) | ng_stale_bad_target_reported, ng_revalidate_killed_not_laundered |
+| stale authority is never reused (D4, still open, designs any later authority) | ng_stale_bad_target_reported, ng_revalidate_killed_not_laundered |
 | P2 credit bound | ng_noeffect_bounded |
+| P2 scope: no settle window, nothing credited | ng_noeffect_settle_off_charged |
 | downgrade | dg_revalidate_ckpt_base_agent, dg_noeffect_marker_base_agent |
 
 ### ADR-0063 negative controls
@@ -857,8 +872,9 @@ requirements:
 |---|---|---|
 | vis_summary_clear | the recovery summary is always `clear` | operator_retag_unarmed, rs_refused_after_another_start |
 | p2_credit_uncapped | `maxNoEffectCredits` 1000 | ng_noeffect_bounded |
-| p2_credit_ignores_basis | the listed containers are not compared with the basis | ng_delayed_recreate_no_credit |
+| p2_credit_ignores_basis | the listed containers are not compared with the basis | ng_delayed_stop_no_credit (a recreate is already refused by the `compose ps -a` id check, so ng_delayed_recreate_no_credit cannot catch it) |
 | p2_credit_ignores_leftovers | `compose ps -a` leftovers ignored | ng_delayed_leftover_no_credit |
+| p2_credit_ignores_settle | the whole settle window is not required | ng_noeffect_settle_off_charged |
 | p2_credit_ignores_marker | a stale open marker is credited | dg_noeffect_marker_base_agent |
 | p3a_no_transfer | the transfer never runs | pv_resume_adopt_transfers, pv_revalidate_adopt_transfers |
 | p3a_retire_without_provenance | a failed transfer does not keep the record | pv_store_unwritable_keeps_record |
@@ -871,6 +887,17 @@ requirements:
 `rs_epoch_unchecked` now targets `rs_ckpt_refused_after_override_start` only:
 with the chain intact, the row it also targeted is revalidated whether or not
 the epoch is checked.
+
+### Harness notes
+
+- A kept resumed pass (`converged_not_retired` after `resume_gate`, no
+  `:resumed` entry) counts as gated for I2/I4/OWNER only on a durable passed
+  checkpoint of exactly the running image whose epoch is this start's
+  `interrupted_seen`.
+- Each shard logs `agt900 PLAN shard k/n: ...` with the rows it will run
+  before it runs any; an aggregation compares the plans with the results.
+- A container the harness injects (`io.culvert.e2e.injected`) is skipped by
+  the harness's snapshot of "the proxy"; the agent sees it as Docker shows it.
 
 ## Recorded results: 2026-11-23, run 2 (both modes, both stores)
 

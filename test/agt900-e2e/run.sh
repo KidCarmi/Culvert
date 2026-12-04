@@ -37,8 +37,10 @@
 # crash or mutate step failed, or nothing was checked); GAP (only an
 # owner-requested property stricter than the AGT-900 contract failed);
 # REFUSAL (ADR-0063 owner requirement 6: the only failed property is the
-# hand-off of a live target to the operator, and the row declares the owner
-# decision that refusal is supported by; supported product behavior).
+# hand-off of a live target to the operator, and the row declares the
+# operator-controlled decision, D1 or D6, that refusal is supported by;
+# supported product behavior). Deliberate refusals that are not
+# operator-controlled stay GAP (ADR-0063 item 6).
 # --negative-control counts only FAIL as a caught mutant.
 # The downgrade rows (dg_) run the agent of AGT900_BASE_REF (default
 # 8bc65dd, the revision ADR-0063 item 4 names), built from `git archive` of that ref. AGT900_REPEAT=<n> runs
