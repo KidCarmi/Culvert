@@ -9,6 +9,19 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **`GET /api/cluster/convergence` shows each data plane's configuration
+  durability (durability workstream PR6).**
+  - New per-node fields: `last_good_version` (the snapshot version a restart
+    would re-apply), `stores_durable` (the node's store files are registered
+    and their last writes landed) and `durability_reported` (false for an
+    older build, whose values are unknown).
+  - They travel in the data-plane heartbeat as additive `omitempty` fields
+    behind a capability bit, so mixed-version clusters keep working.
+    `converged` is unchanged. The OpenAPI contract and the generated
+    frontend types are updated.
+  - A failed DPI pattern write during a snapshot apply is now logged; it was
+    silently ignored. The patterns stay enforced and the ledger marks the
+    file.
 - **`/healthz` and `GET /api/cluster/ha` report configuration durability
   (durability workstream PR5b-3).**
   - `config_stores_durable`: whether a config commit made now would be

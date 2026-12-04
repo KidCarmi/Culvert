@@ -718,12 +718,17 @@ type dpLastGoodConfigSnapshotStatus struct {
 	// startup (0 when it carries none). All IdP fields are unchanged by a later
 	// failed persist: the write is atomic, so the older file stays in place.
 	IdPProfileCount int
+	// DurableVersion is the snapshot version the last-good file on disk holds
+	// (0 when none was loaded or written). Unlike SavedVersion, a later failed
+	// persist leaves it unchanged: the write is atomic, so the older file is
+	// still what a restart re-applies.
+	DurableVersion int64
 }
 
 // dpLastGoodConfigSnapshotLoadedStatus is the status of a last-good snapshot
 // that is now on disk (persisted or loaded).
 func dpLastGoodConfigSnapshotLoadedStatus(snap ConfigSnapshot) dpLastGoodConfigSnapshotStatus {
-	st := dpLastGoodConfigSnapshotStatus{Loaded: true, SavedVersion: snap.Version, HasIdPProfiles: snap.IdPProfiles != nil, IdPProfileCount: len(snap.IdPProfiles)}
+	st := dpLastGoodConfigSnapshotStatus{Loaded: true, SavedVersion: snap.Version, DurableVersion: snap.Version, HasIdPProfiles: snap.IdPProfiles != nil, IdPProfileCount: len(snap.IdPProfiles)}
 	if st.HasIdPProfiles {
 		// An unfingerprintable set cannot be proven to match the registry, so
 		// the diagnostic keeps warning (fail closed).
@@ -1752,8 +1757,13 @@ func applySnapshotTrafficExceptBlocklist(snap ConfigSnapshot) {
 			logger.Printf("DataPlane: DPI patterns: %v", err)
 		} else {
 			// P3.4 caller-side persist (Bucket-4 fsync-safe Save
-			// hardened in PR #246).
-			dpiScanner.Save()
+			// hardened in PR #246). The patterns are already live, so a
+			// failed write is reported and the apply continues: the
+			// storage ledger marks the file failed, and a restart
+			// re-applies the last-known-good snapshot, which rewrites it.
+			if err := dpiScanner.Save(); err != nil {
+				logger.Printf("DataPlane: DPI patterns persist failed (enforced in memory, not on disk): %v", err)
+			}
 		}
 	}
 
@@ -2215,6 +2225,13 @@ func persistDPLastGoodConfigSnapshot(snap ConfigSnapshot) {
 		return
 	}
 	dpLastGoodConfigSnapshotState.Store(dpLastGoodConfigSnapshotLoadedStatus(snap))
+}
+
+// dpLastGoodDurableVersion is the snapshot version a data-plane restart would
+// re-apply from the last-good file (0 when there is none).
+func dpLastGoodDurableVersion() int64 {
+	st, _ := dpLastGoodConfigSnapshotState.Load().(dpLastGoodConfigSnapshotStatus)
+	return st.DurableVersion
 }
 
 func setDPLastGoodConfigSnapshotSaveError(version int64, err error) {

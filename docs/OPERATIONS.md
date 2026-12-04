@@ -326,6 +326,17 @@ for example, `policy_loaded` is **informational** in `/ready`
   `config_stores_durable: false` lasting more than a few seconds, or on
   `config_restart_trust: unverified`, and read the diagnostics rows for the
   files and the remedy.
+* **Data-plane durability on `GET /api/cluster/convergence`.** Each data
+  plane reports in its heartbeat, and the Control Plane shows per node:
+  `last_good_version`, the snapshot version in the node's last-known-good
+  file, which is what a restart re-applies; and `stores_durable`, whether
+  the node's store files are registered and their last writes all landed.
+  `durability_reported` is false for a build that predates these fields;
+  read the other two as unknown, not as zero or false. A node whose
+  `last_good_version` stays below its `config_version` enforces a version
+  it would not restart on: check that node's `dp_last_known_good_config`
+  and `config_store_durability` diagnostics rows. Neither field changes
+  `converged`, which still means "applied the Control Plane's version".
 
 ---
 
