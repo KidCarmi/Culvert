@@ -109,6 +109,10 @@ func addAuthorityStatus(resp map[string]any) {
 // leads. Admin role was checked by the caller.
 func apiAssertLegacyLeadership(w http.ResponseWriter, r *http.Request) {
 	out := assertLegacyLeadership()
+	if !out.leads && out.asserted {
+		reportAssertionRecordedNotResumed(w, r)
+		return
+	}
 	if !out.leads {
 		refuseLegacyAssertion(w, r, out.probe)
 		return
@@ -143,6 +147,29 @@ func apiAssertLegacyLeadership(w http.ResponseWriter, r *http.Request) {
 		Detail: "operator asserted leadership on a restarted legacy leader (term=" + strconv.FormatUint(st.Term, 10) +
 			"), a new term; the standby address and the standby-synced record were cleared (the former address is kept " +
 			"as a probe-only target); WARNING: " + warning,
+	})
+}
+
+// reportAssertionRecordedNotResumed answers an assertion whose new scope WAS
+// persisted (a new term, the standby record cleared) but whose resume then
+// failed — for example its save stalled past the decision deadline. The
+// assertion is not undone: the next attempt resumes the saved scope by rule 1
+// without a further assertion. It is therefore audited here, as made, so the
+// leadership a later retry exposes always traces to the operator who
+// authorized it (Codex P2 on #2171). It commits nothing itself.
+func reportAssertionRecordedNotResumed(w http.ResponseWriter, r *http.Request) {
+	msg := "promote incomplete: the operator assertion was recorded (a new term; the standby record was cleared and " +
+		"the former standby is kept only as an address to ask) but leadership could not be resumed yet (see logs). " +
+		"This node resumes it on its next attempt without a further assertion, unless the former standby then answers " +
+		"as leader, in which case it joins it"
+	http.Error(w, msg, http.StatusConflict)
+	auditAdd(AuditEntry{
+		TS:     time.Now().UnixMilli(),
+		Time:   time.Now().Format("2006-01-02 15:04:05"),
+		Actor:  sessionAdmin(r),
+		Action: "cluster.ha-promote",
+		Object: "self",
+		Detail: "operator assertion of leadership RECORDED, leadership not yet resumed: " + msg,
 	})
 }
 

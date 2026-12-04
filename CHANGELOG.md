@@ -190,7 +190,9 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   serves the fleet). Legacy mode still cannot guarantee a single
   leader; the fencing lease is the supported way to get exclusive leadership.
   The HA panel offers the assertion while revalidating and hides the
-  fresh-enable form. A SIGHUP reload during the hold skips only the
+  fresh-enable form. An assertion whose new term was saved but whose resume
+  failed is audited as recorded (409 "promote incomplete"), since the next
+  check resumes leadership under it without a further assertion. A SIGHUP reload during the hold skips only the
   distributed settings and still applies node-local ones. A publish refused
   because the node does not lead no longer raises the "config snapshot
   rejected — reduce the oversized collection" alert. This revalidation does not apply

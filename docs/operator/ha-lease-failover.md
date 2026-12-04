@@ -343,7 +343,12 @@ an **Enable HA**), the decision is dropped. If it would take effect too late
 (a resume more than 45 s after the node asked for the promise, or an
 assertion more than 60 s after its probe — a stalled disk, for example), it
 is not applied and the node stays revalidating: the next check joins the
-standby if it promoted, and a dropped assertion has to be repeated. **Enable
+standby if it promoted, and a dropped assertion has to be repeated. An
+assertion whose new term was already saved when the resume was dropped is
+**not** dropped: the request answers 409 "promote incomplete: the operator
+assertion was recorded …", the audit log records it (`cluster.ha-promote`,
+"RECORDED"), and the next check resumes leadership under that term by itself
+(or joins the former standby if it then answers as leader). **Enable
 HA** is refused (409) on a node that already holds an HA role.
 
 While a node is revalidating, do not use **Enable HA** on it: that creates a

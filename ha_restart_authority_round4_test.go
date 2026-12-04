@@ -218,6 +218,7 @@ func TestCommit_EveryCommitPointGoesThroughTheHelper(t *testing.T) {
 		"resumeLeadershipAttempt", "decideLeadershipResume", "legacyDecide", "legacyAssertionVerdict",
 		"assertLegacyLeadership", "assertionOutcome", "noteStandbyPollWhileRevalidating", "acceptPromiseGrantLocked",
 		"promiseRequestAnswerLocked", "startPromiseResume", "runPromiseResume", "apiAssertLegacyLeadership", "refuseLegacyAssertion",
+		"reportAssertionRecordedNotResumed",
 	} {
 		haWallNoDirectCommit(t, fn, get(fn))
 	}
