@@ -1923,6 +1923,9 @@ func applyHotReload(fc *FileConfig) {
 
 	// Policy rules
 	policyReloaded := hotReloadPolicyFile(fc.Proxy.PolicyFile)
+	// Either may have rebound its store to another file: the durability
+	// ledger follows (storage_ledger_targets.go).
+	refreshConfigLedgerTargets()
 
 	// Default action. Skipped when the policy file was refused: see
 	// hotReloadPolicyFile (POL-005).

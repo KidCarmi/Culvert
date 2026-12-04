@@ -98,23 +98,38 @@ func configLedgerTargets() []configLedgerTarget {
 }
 
 // registerConfigLedgerTargets registers every bound configuration store's
-// persistence file with the ledger. It runs once in runStartupSequence, after
-// the last store is loaded and before the cluster role activates (an HA
-// standby or data-plane replay writes those stores). Writes that fail BEFORE
+// persistence file with the ledger (replacing the tracked set). It runs in
+// runStartupSequence, after the last store is loaded and before the cluster
+// role activates (an HA standby or data-plane replay writes those stores),
+// and again on a hot reload (refreshConfigLedgerTargets). Writes that fail BEFORE
 // it runs — boot-time migrations — are not in the ledger; they are still
 // counted, logged and alerted by CHAOS-45 and shown on the storage_path row.
 func registerConfigLedgerTargets() {
-	n := 0
-	for _, tg := range configLedgerTargets() {
-		for _, p := range tg.paths() {
-			if p == "" {
-				continue
-			}
-			registerConfigLedgerPath(p)
-			n++
-		}
-	}
+	n := replaceConfigLedgerTargets(currentConfigLedgerPaths())
 	if logger != nil {
 		logger.Printf("Storage: config durability ledger tracking %d configuration store file(s)", n)
 	}
+}
+
+// refreshConfigLedgerTargets re-derives the tracked set from the live owners
+// after a hot reload rebinds a store to another file (proxy.blocklist,
+// proxy.policy_file): the new file is tracked, the old one retired with its
+// entry. A no-op before the startup registration, so boot-time writes stay
+// outside the ledger as documented above. A save racing the rebind itself
+// (between the store's Load and this call) can go unrecorded; the
+// storage_path row and the log still carry it.
+func refreshConfigLedgerTargets() {
+	if !configLedgerRegistered() {
+		return
+	}
+	registerConfigLedgerTargets()
+}
+
+// currentConfigLedgerPaths evaluates every target's live path(s).
+func currentConfigLedgerPaths() []string {
+	var paths []string
+	for _, tg := range configLedgerTargets() {
+		paths = append(paths, tg.paths()...)
+	}
+	return paths
 }

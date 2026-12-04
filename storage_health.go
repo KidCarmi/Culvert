@@ -331,7 +331,8 @@ func storageRecoveryObserved() bool {
 //
 // The ledger answers the second question per FILE. It tracks only the
 // configuration-store targets registered at startup (registerConfigLedgerTargets,
-// storage_ledger_targets.go): a failed write to a registered target marks it,
+// storage_ledger_targets.go; re-derived when a hot reload rebinds a store,
+// refreshConfigLedgerTargets): a failed write to a registered target marks it,
 // and only a later successful write to the SAME target clears it. That rule is
 // sound because every registered store rewrites its WHOLE file from memory on
 // every save, so the latest successful write carries everything earlier
@@ -394,6 +395,39 @@ func registerConfigLedgerPath(path string) {
 		storageWrites.ledgerTargets = map[string]string{}
 	}
 	storageWrites.ledgerTargets[key] = base
+}
+
+// replaceConfigLedgerTargets makes paths the complete set of tracked targets
+// (empty entries ignored) and drops the ledger entry of every path that is no
+// longer tracked: a store rebound to another file by a hot reload restarts
+// from the NEW file, so the old file's state no longer describes what this
+// node would restart with. Returns the number of tracked targets.
+func replaceConfigLedgerTargets(paths []string) int {
+	next := make(map[string]string, len(paths))
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		key := filepath.Clean(p)
+		next[key] = sanitizeLog(filepath.Base(key))
+	}
+	storageWrites.mu.Lock()
+	defer storageWrites.mu.Unlock()
+	storageWrites.ledgerTargets = next
+	for key := range storageWrites.ledger {
+		if _, ok := next[key]; !ok {
+			delete(storageWrites.ledger, key)
+		}
+	}
+	return len(next)
+}
+
+// configLedgerRegistered reports whether the startup registration has run
+// (any target is tracked).
+func configLedgerRegistered() bool {
+	storageWrites.mu.Lock()
+	defer storageWrites.mu.Unlock()
+	return len(storageWrites.ledgerTargets) > 0
 }
 
 // noteLedgerFailureLocked records a failed write to path if path is a

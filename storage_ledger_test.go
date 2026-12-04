@@ -454,3 +454,73 @@ func TestConfigStoreDurabilityRow_BoundsTheList(t *testing.T) {
 		t.Errorf("rows = %+v, want the list truncated with \"and 3 more\"", rows)
 	}
 }
+
+// TestConfigLedgerTargets_HotReloadRebindFollowsTheStore (Codex, PR #2200):
+// a SIGHUP that rebinds proxy.blocklist to another file moves the ledger with
+// it. The old file is retired with its failure entry (a restart reads the new
+// file), and a failed save to the NEW file is recorded — before the refresh
+// it was an unregistered path and silently ignored.
+func TestConfigLedgerTargets_HotReloadRebindFollowsTheStore(t *testing.T) {
+	ledgerTestSetup(t)
+	oldDir, newDir := t.TempDir(), t.TempDir()
+	oldPath, newPath := filepath.Join(oldDir, "bl_old.txt"), filepath.Join(newDir, "bl_new.txt")
+
+	for _, p := range []string{oldPath, newPath} {
+		if err := os.WriteFile(p, []byte("example.test\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	origBL := bl
+	bl = blocklist.New()
+	t.Cleanup(func() { bl = origBL })
+	if err := bl.Load(oldPath); err != nil {
+		t.Fatalf("bind old blocklist: %v", err)
+	}
+	registerConfigLedgerTargets()
+
+	// The old file's directory disappears: its save fails and is recorded.
+	if err := os.RemoveAll(oldDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledgerWrite(oldPath); err == nil {
+		t.Fatal("write into a removed directory succeeded")
+	}
+	if got := storageLedgerDirty(); !slices.Contains(got, "bl_old.txt") {
+		t.Fatalf("dirty before the reload = %v, want bl_old.txt", got)
+	}
+
+	fc := &FileConfig{}
+	fc.Proxy.Blocklist = newPath
+	applyHotReload(fc)
+	if bl.Path() != newPath {
+		t.Fatalf("test setup: hot reload bound %q, want %q", bl.Path(), newPath)
+	}
+	if got := storageLedgerDirty(); slices.Contains(got, "bl_old.txt") {
+		t.Errorf("dirty after the rebind = %v: the retired file's entry was kept", got)
+	}
+
+	if err := os.RemoveAll(newDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledgerWrite(newPath); err == nil {
+		t.Fatal("write into a removed directory succeeded")
+	}
+	if got := storageLedgerDirty(); !slices.Contains(got, "bl_new.txt") {
+		t.Errorf("dirty after a failed save to the rebound file = %v, want bl_new.txt", got)
+	}
+}
+
+// TestConfigLedgerTargets_RefreshBeforeStartupRegistrationIsNoop: a hot
+// reload before the startup registration registers nothing, so boot-time
+// writes stay outside the ledger as documented.
+func TestConfigLedgerTargets_RefreshBeforeStartupRegistrationIsNoop(t *testing.T) {
+	ledgerTestSetup(t)
+	storageWrites.mu.Lock()
+	storageWrites.ledgerTargets = nil
+	storageWrites.mu.Unlock()
+
+	refreshConfigLedgerTargets()
+	if configLedgerRegistered() {
+		t.Errorf("refresh before the startup registration tracked %d target(s)", storageLedgerSnapshot().Registered)
+	}
+}
