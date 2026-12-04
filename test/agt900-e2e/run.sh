@@ -216,13 +216,14 @@ declare -A MUTANT_CASES=(
   [p2_credit_ignores_marker]='^(dg_noeffect_marker_base_agent)$'
   [p3a_no_transfer]='^(pv_resume_adopt_transfers|pv_revalidate_adopt_transfers)$'
   [p3a_retire_without_provenance]='^(pv_store_unwritable_keeps_record)$'
+  [p3b_gate_without_checkpoint]='^(pv_journal_unwritable_no_gate)$'
   [p3b_chain_unchecked]='^(rs_refused_after_another_start|rs_ckpt_refused_after_override_start|ng_stale_after_off_start)$'
   [p3b_failure_rolls_back]='^(ng_stale_bad_target_reported)$'
   [p3b_laundering]='^(ng_revalidate_killed_not_laundered)$'
   [p3b_cap_ignored]='^(ng_revalidate_killed_exhausts)$'
   [p3b_no_revalidation]='^(repeat_rr_stable|rs_ckpt_revalidated_after_killed_start)$'
 )
-MUTANTS_ALL="adopt_restarted no_write_ahead retire_before_audit standalone_partial_noop data_as_image no_deadline_check no_running_check rr_compat_always_ok rr_installed_any_image rr_no_trigger cl_standalone_unjournaled cl_restore_no_settle cl_retry_not_queued cl_attribution_not_returned cl_probe_ignores_body rs_default_off rs_override_ignored rs_epoch_unchecked vis_summary_clear p2_credit_uncapped p2_credit_ignores_basis p2_credit_ignores_leftovers p2_credit_ignores_settle p2_credit_ignores_marker p3a_no_transfer p3a_retire_without_provenance p3b_chain_unchecked p3b_failure_rolls_back p3b_laundering p3b_cap_ignored p3b_no_revalidation"
+MUTANTS_ALL="adopt_restarted no_write_ahead retire_before_audit standalone_partial_noop data_as_image no_deadline_check no_running_check rr_compat_always_ok rr_installed_any_image rr_no_trigger cl_standalone_unjournaled cl_restore_no_settle cl_retry_not_queued cl_attribution_not_returned cl_probe_ignores_body rs_default_off rs_override_ignored rs_epoch_unchecked vis_summary_clear p2_credit_uncapped p2_credit_ignores_basis p2_credit_ignores_leftovers p2_credit_ignores_settle p2_credit_ignores_marker p3a_no_transfer p3a_retire_without_provenance p3b_gate_without_checkpoint p3b_chain_unchecked p3b_failure_rolls_back p3b_laundering p3b_cap_ignored p3b_no_revalidation"
 apply_mutant() { # name dir
   local srv="$2/internal/server" f
   case "$1" in
@@ -303,6 +304,9 @@ PY
     p2_credit_ignores_marker) # a stale open marker (another attempt began since) is credited
       f="$srv/startup_reconcile.go"
       sed -i 's/^\tcase rec\.ReconcileOpen < 1 || rec\.ReconcileOpen != rec\.ReconcileAttempts, b == nil, !in\.DockerReadable,$/\tcase rec.ReconcileOpen < 1, b == nil, !in.DockerReadable, \/\/ NEGATIVE CONTROL: stale marker credited/' "$f" ;;
+    p3b_gate_without_checkpoint) # a resumed gate runs although its checkpoint could not be written ahead
+      f="$srv/reconcile_resume.go"
+      sed -i '/^\t\tc\.out\.Reason = "resume_checkpoint_unwritable"$/{n;s/^\t\treturn s\.keepRecord(c, OutcomeRecoveryRequired)$/\t\tc.out.Reason = "" \/\/ NEGATIVE CONTROL: gate without its checkpoint/}' "$f" ;;
     p3a_no_transfer) # an adoption never transfers the provenance
       f="$srv/provenance_transfer.go"
       sed -i 's/^\tif !c\.adopting || c\.rec == nil || st == nil {$/\tif true || !c.adopting || c.rec == nil || st == nil { \/\/ NEGATIVE CONTROL: no transfer/' "$f" ;;

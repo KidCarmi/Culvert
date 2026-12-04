@@ -511,6 +511,9 @@ type e2eRig struct {
 	// row asserts the CLI's stale-file answer itself (assertVisibility then
 	// checks only GET /v1/status).
 	statusFrozen bool
+	// journalFrozen: the journal directory is immutable for this restart, so
+	// the kept record cannot carry the reconcile's outcome.
+	journalFrozen bool
 	// cfgExtra is appended to every agent config of this rig (a case-specific
 	// compose_override_file in root mode).
 	cfgExtra string
@@ -1773,6 +1776,11 @@ func (r *e2eRig) assertInvariants(res *e2eResult, opID string, x e2eExpect, deci
 		n := o.audits["succeeded"]
 		res.check("I7 audit before retire", n >= 1, ">= 1 succeeded", fmt.Sprintf("%d succeeded", n))
 		res.gapCheck("OWNER exactly one audit entry per retirement", n == 1, "1 succeeded", fmt.Sprintf("%d succeeded", n))
+	} else if o.recAfter != nil && r.journalFrozen {
+		// The journal could not be written: the outcome reaches the operator
+		// through status, recovery_status.json and the CLI (assertVisibility);
+		// the record must show that nothing was written after the failure.
+		res.eq("I7 kept record unchanged (journal unwritable)", recStr(o.recBefore, "reconcile_outcome"), recStr(o.recAfter, "reconcile_outcome"))
 	} else if o.recAfter != nil {
 		res.eq("I7 kept record carries outcome", outcome, recStr(o.recAfter, "reconcile_outcome"))
 	}

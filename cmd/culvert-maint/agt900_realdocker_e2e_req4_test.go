@@ -34,6 +34,7 @@ func e2eReq4Cases(t *testing.T, e *e2eEnv) []e2eNamedCase {
 		{"pv_killed_entering_audit", func() { e.caseProvenanceKilled(t, "pv_killed_entering_audit", "audit") }},
 		{"pv_killed_entering_remove", func() { e.caseProvenanceKilled(t, "pv_killed_entering_remove", "remove") }},
 		{"vis_status_file_frozen", func() { e.caseStatusFileFrozen(t, "vis_status_file_frozen") }},
+		{"pv_journal_unwritable_no_gate", func() { e.caseJournalUnwritable(t, "pv_journal_unwritable_no_gate") }},
 		{"ng_reconcile_cut_inside_up", func() { e.caseReconcileCutInsideUp(t, "ng_reconcile_cut_inside_up") }},
 	}
 }
@@ -167,6 +168,67 @@ func (e *e2eEnv) caseProvenanceKilled(t *testing.T, name, at string) {
 	r.assertConvergeObs(res, opID, again, &o)
 	assertInstalled(r, res, opID)
 	res.eq("`:resumed` entries in all", "1", strconv.Itoa(o.audits["resumed:succeeded"]))
+	r.killProc(r.a)
+	res.prefix = ""
+	if o.err == nil && o.retired {
+		r.assertQuietRestart(res, opID)
+	}
+}
+
+// ── an unwritable journal ────────────────────────────────────────────────────
+
+// caseJournalUnwritable: the journal directory is made immutable while the
+// reconcile is held at its first Docker read, after the start's own counting.
+// The resumed gate's checkpoint cannot be written ahead, so the gate is not
+// run (a gate whose result could not be made durable would be run again by
+// the next start without its count): resume_checkpoint_unwritable, Docker
+// unchanged, the record still on disk. Once writable, the next start revalidates
+// the gate (this start counted the record, so the evidence is stale) and adopts.
+func (e *e2eEnv) caseJournalUnwritable(t *testing.T, name string) {
+	kept := xp("resume_gate", "resume_checkpoint_unwritable", []string{}, "good", "good", false, "recovery_required", "")
+	// r1 counted the record before the freeze, so the gate evidence is stale
+	// at r2: revalidated (ADR-0063 Phase 3b), never reused.
+	again := xResumed("target_gate_revalidated")
+	res := &e2eResult{name: name, expected: "the journal directory immutable: " + kept.String() + "; writable again: " + again.String()}
+	defer e.record(t, res)
+	if err := e.reset(); err != nil {
+		res.err = "reset: " + err.Error()
+		return
+	}
+	r := newE2ERig(t, e, name)
+	r.res = res
+	r.start("converge", "2m")
+	opID, how, err := r.crash("good", "ready@up_after:1")
+	if err != nil {
+		res.err = "crash: " + err.Error()
+		return
+	}
+	res.how = how
+	dir := filepath.Dir(r.recordPath(opID))
+	defer func() { _ = chattr("-i", dir) }()
+	res.prefix = "r1 "
+	r.journalFrozen = true
+	o, err := r.restartConvergeImmutable(opID, dir)
+	if err != nil {
+		res.err = err.Error()
+		return
+	}
+	res.how += "; the journal directory made immutable during the reconcile"
+	r.assertConvergeObs(res, opID, kept, &o)
+	r.journalFrozen = false
+	onDisk := "missing"
+	if statOK(r.recordPath(opID)) {
+		onDisk = "present"
+	}
+	res.eq("the record is kept", "present", onDisk)
+	r.killProc(r.a)
+	if err := chattr("-i", dir); err != nil {
+		res.err = err.Error()
+		return
+	}
+	res.prefix = "r2 "
+	o = r.restartConverge(opID, "2m")
+	r.assertConvergeObs(res, opID, again, &o)
 	r.killProc(r.a)
 	res.prefix = ""
 	if o.err == nil && o.retired {
@@ -321,4 +383,10 @@ func (e *e2eEnv) caseReconcileCutInsideUp(t *testing.T, name string) {
 	if o.err == nil && o.retired {
 		r.assertQuietRestart(res, opID)
 	}
+}
+
+// statOK reports whether p exists.
+func statOK(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }

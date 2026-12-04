@@ -42,15 +42,16 @@ import (
 // Reasons a row refuses (ADR-0063 owner direction). Only D1 and D6 are
 // operator-controlled (e2eRefusals); the others stay GAP (e2eDeliberate).
 const (
-	refusalD1     = "D1 explicit operator hand-off: a start since the gate evidence ran without converge + resume_interrupted_gate in effect (resume chain broken), so that start may have handed the record to the operator"
-	refusalD2     = "D2 deferred: the gate-run cap (2, across resumed and revalidated runs) is reached; no further gate on that evidence"
-	refusalD6     = "D6 resume_interrupted_gate = false governs: the explicit override reports, never resumes"
-	refusalOp     = "operator's partial action: nothing proves the agent moved the tag, so it is not attributed (AGT-900 boundary)"
-	refusalEv     = "contradictory evidence: the recorded target id contradicts what Docker runs (ADR-0063 Phase 1 reason)"
-	refusalNG     = "stale authority is never reused: a target that fails a FRESH gate on stale evidence is reported, never rolled back (ADR-0063 Phase 3b; D4, still open, designs any later authority)"
-	refusalP2     = "P2 bound: a death before every Docker change is credited at most 3 times; the 5th begun attempt exhausts the record"
-	refusalSettle = "P2 scope: with no settle window nothing proves a dead process's commands are over, so no cut attempt is credited and the record exhausts at the cap"
-	refusalDG     = "downgrade: the base agent does not know ADR-0063 state (revalidation checkpoint, resume chain, no-effect marker) and reports; the upgraded agent then stays conservative"
+	refusalD1      = "D1 explicit operator hand-off: a start since the gate evidence ran without converge + resume_interrupted_gate in effect (resume chain broken), so that start may have handed the record to the operator"
+	refusalD2      = "D2 deferred: the gate-run cap (2, across resumed and revalidated runs) is reached; no further gate on that evidence"
+	refusalD6      = "D6 resume_interrupted_gate = false governs: the explicit override reports, never resumes"
+	refusalOp      = "operator's partial action: nothing proves the agent moved the tag, so it is not attributed (AGT-900 boundary)"
+	refusalEv      = "contradictory evidence: the recorded target id contradicts what Docker runs (ADR-0063 Phase 1 reason)"
+	refusalNG      = "stale authority is never reused: a target that fails a FRESH gate on stale evidence is reported, never rolled back (ADR-0063 Phase 3b; D4, still open, designs any later authority)"
+	refusalP2      = "P2 bound: a death before every Docker change is credited at most 3 times; the 5th begun attempt exhausts the record"
+	refusalSettle  = "P2 scope: with no settle window nothing proves a dead process's commands are over, so no cut attempt is credited and the record exhausts at the cap"
+	refusalJournal = "failed persistence: a resumed gate is never run without its durable checkpoint; the live target stays ungated until the journal is writable"
+	refusalDG      = "downgrade: the base agent does not know ADR-0063 state (revalidation checkpoint, resume chain, no-effect marker) and reports; the upgraded agent then stays conservative"
 )
 
 // e2eRefusals maps every row expected to refuse under an OPERATOR-CONTROLLED
@@ -85,6 +86,7 @@ var e2eDeliberate = map[string]string{
 	"ng_revalidate_killed_not_laundered": refusalNG,
 	"ng_noeffect_bounded":                refusalP2,
 	"ng_noeffect_settle_off_charged":     refusalSettle,
+	"pv_journal_unwritable_no_gate":      refusalJournal,
 	"dg_revalidate_ckpt_base_agent":      refusalDG,
 	"dg_noeffect_marker_base_agent":      refusalDG,
 }
