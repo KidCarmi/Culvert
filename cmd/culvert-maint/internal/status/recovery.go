@@ -67,12 +67,12 @@ var fenceNames = map[string]bool{"00000000000000000000000000.json": true, "00000
 // addRecovery fills Status.Recovery. Called last by Snapshot, after
 // addInterrupted and addReconcile, so it summarizes exactly what the rest of
 // the status says.
-func (p *Provider) addRecovery(st *server.Status) {
+func (p *Provider) addRecovery(st *server.Status, rt *server.ReconcileTracker) {
 	if p.journal == nil {
 		return
 	}
 	sum := server.BuildRecoverySummary(p.cfg.ReconcileOnStartup == config.ReconcileConverge,
-		st.InterruptedOperations, st.InterruptedOperationsError != "", p.reconcile, st.RecoveryRequired)
+		st.InterruptedOperations, st.InterruptedOperationsError != "", rt, st.RecoveryRequired)
 	st.Recovery = &sum
 }
 
@@ -81,9 +81,10 @@ func (p *Provider) addRecovery(st *server.Status) {
 // one, which the summary does not use.
 func (p *Provider) RecoverySnapshot() server.RecoverySummary {
 	var st server.Status
+	rt := p.frozenReconcile()
 	p.addInterrupted(&st)
-	p.addReconcile(&st)
-	p.addRecovery(&st)
+	p.addReconcile(&st, rt)
+	p.addRecovery(&st, rt)
 	if st.Recovery == nil {
 		return server.RecoverySummary{State: server.RecoveryUnknown, Records: []server.RecoveryEntry{}}
 	}
