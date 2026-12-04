@@ -8,19 +8,26 @@ package main
 // recovery → uiIPGuardMiddleware → securityMiddleware → uiAuthMiddleware →
 // uiMetadataEnforcement) around the wired mux (newE2EFixture),
 // with real logins for every role — and proves, counting every executed
-// assertion per phase:
+// assertion per phase. Every refusal phase starts from the engine's seeded,
+// non-empty owner state, so a refusal that destroys state is visible:
 //
 //	rbac      an unauthenticated caller and every role below the writer are
 //	          refused, with no change to the owner, its state file or the
 //	          audit ring (byte-for-byte) — once with the C2 metadata gate
 //	          enforcing and once in its break-glass shadow mode, so the
 //	          handler's own requireRole is exercised
-//	invalid   every declared Invalid value is refused with a validation 4xx,
-//	          with no change to the owner, its state file or the audit ring
-//	applies   every Valid value is enforced by the data path, read through an
-//	          accessor of the owning package (not the handler's response)
+//	invalid   every declared Invalid value, sent as the declared writer, is
+//	          refused with a validation 4xx, with no change to the owner, its
+//	          state file or the audit ring
+//	applies   every Valid value, sent as the declared writer (the least
+//	          admitted role, not admin), is enforced by the data path, read
+//	          through an accessor of the owning package (not the handler's
+//	          response), and the live owner holds exactly the complete state
+//	          the binding's write semantics (adds / replaces) predict
 //	persists  a FRESH owner instance loaded from the state file enforces it
-//	audit     exactly one entry carrying the value, attributed to the actor
+//	          and holds that complete expected state
+//	audit     exactly one entry carrying the value, attributed to the writer's
+//	          authenticated identity
 //	converges (cluster-synced rows) after EVERY accepted write, a new
 //	          snapshot was published and, served by the real control-plane
 //	          GetConfig and applied by the real data-plane fetchAndApply onto
@@ -52,6 +59,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -102,6 +110,15 @@ type mgmtEngine struct {
 	// that reinstates it (the convergence phase swaps in a data-plane owner
 	// between control-plane writes).
 	Hold func() (reinstate func())
+	// Seed is representative non-empty owner state, disjoint from the probe
+	// vectors: every run starts from it, so a refusal or a write that
+	// destroys existing state is visible.
+	Seed []string
+	// State and ReloadState return the owner's COMPLETE state as values (the
+	// probe-value form): the live owner's, and a fresh owner's loaded from
+	// the state files.
+	State       func() []string
+	ReloadState func(t *testing.T, stateFiles []string) []string
 	// Wipe empties the live owner in place (fault injection: a refusal that
 	// destroys state, e.g. dpiScanner.Set(nil) on a validation-error branch).
 	Wipe func()
@@ -425,15 +442,24 @@ func runMgmtHarness(t *testing.T, s *mgmtSession, b *binding, fault mgmtFault) *
 	if len(b.Valid) < 2 || len(b.Invalid) < 1 {
 		t.Fatalf("%s: binding needs >= 2 Valid and >= 1 Invalid probe values", b.Capability)
 	}
+	if b.Write != mgmtWriteAdds && b.Write != mgmtWriteReplaces {
+		t.Fatalf("%s: binding declares no write semantics (Write %q)", b.Capability, b.Write)
+	}
 	s.isolate(t)
-	files := b.Engine.Install(t, t.TempDir())
+	dir := t.TempDir()
+	files := mgmtInstallSeeded(t, b, dir)
 	if err := publishCurrentConfigSnapshot(); err != nil {
 		t.Fatalf("baseline publish: %v", err)
 	}
 	defer s.arm(fault, b)()
 	rec := newMgmtRecord()
 	mgmtRBACPhase(t, s, b, files, rec)
+	// Each refusal phase starts from the seeded state: a refusal in the
+	// phase before that emptied the owner must not leave this one probing
+	// empty state again. Without a defect the reseed changes nothing.
+	files = mgmtInstallSeeded(t, b, dir)
 	mgmtInvalidPhase(t, s, b, files, rec)
+	files = mgmtInstallSeeded(t, b, dir)
 	for i := range b.Valid {
 		published := globalConfigStore.Version()
 		mgmtValidWrite(t, s, b, files, i, fault, rec)
@@ -445,6 +471,54 @@ func runMgmtHarness(t *testing.T, s *mgmtSession, b *binding, fault mgmtFault) *
 		}
 	}
 	return rec
+}
+
+// mgmtInstallSeeded installs, persisted under dir, a fresh owner holding the
+// engine's Seed both durably and live, so the refusal probes and the first
+// write run against representative non-empty state (ASTRA:
+// destructive-refusal).
+func mgmtInstallSeeded(t *testing.T, b *binding, dir string) []string {
+	t.Helper()
+	if len(b.Engine.Seed) == 0 {
+		t.Fatalf("%s: the engine declares no seed state", b.Capability)
+	}
+	files := b.Engine.Install(t, dir)
+	b.Engine.Persist(t, files, b.Engine.Seed)
+	files = b.Engine.Install(t, dir) // a fresh owner loaded from the seeded files
+	if got, want := mgmtSorted(b.Engine.State()), mgmtSorted(b.Engine.Seed); !slices.Equal(got, want) {
+		t.Fatalf("%s: seeded owner holds %q, want %q", b.Capability, got, want)
+	}
+	return files
+}
+
+// mgmtSorted returns a sorted copy of values.
+func mgmtSorted(values []string) []string {
+	out := append([]string(nil), values...)
+	slices.Sort(out)
+	return out
+}
+
+// expectedState is the owner's complete state after the i-th accepted write,
+// derived from the binding's declared write semantics: the seed plus every
+// value written so far, or the latest value alone.
+func (b *binding) expectedState(i int) []string {
+	if b.Write == mgmtWriteReplaces {
+		return []string{b.Valid[i]}
+	}
+	return mgmtSorted(append(append([]string(nil), b.Engine.Seed...), b.Valid[:i+1]...))
+}
+
+// mgmtRoleUser is the e2e fixture's login for role.
+func mgmtRoleUser(role UIRole) string {
+	switch role {
+	case RoleAdmin:
+		return e2eAdminUser
+	case RoleOperator:
+		return e2eOpUser
+	case RoleViewer:
+		return e2eViewUser
+	}
+	return ""
 }
 
 // mgmtState is the owner's observable state: its effective fingerprint and
@@ -559,7 +633,9 @@ func mgmtInvalidPhase(t *testing.T, s *mgmtSession, b *binding, files []string, 
 	for _, v := range b.Invalid {
 		body := b.Engine.Body(t, s, v)
 		before, ring := mgmtCapture(t, b, files), mgmtAuditRing(t)
-		code, resp := s.do(t, RoleAdmin, b.Method, b.Path, body)
+		// As the declared writer: the refusal must come from validation,
+		// not from a role check above the writer.
+		code, resp := s.do(t, b.Writer, b.Method, b.Path, body)
 		rec.check(mgmtPhaseInvalid, mgmtValidationRefusal(code), "invalid %q: got %d, want a validation 4xx (%s)", v, code, bytes.TrimSpace(resp))
 		rec.check(mgmtPhaseInvalid, mgmtCapture(t, b, files).equal(before), "invalid %q changed the owner or its state file", v)
 		rec.check(mgmtPhaseInvalid, bytes.Equal(mgmtAuditRing(t), ring), "invalid %q changed the audit trail", v)
@@ -572,18 +648,34 @@ func mgmtValidWrite(t *testing.T, s *mgmtSession, b *binding, files []string, i 
 	body := b.Engine.Body(t, s, v)
 	var code int
 	var resp []byte
+	// As the binding's declared writer, its least admitted role (ASTRA:
+	// handler-above-writer), not as admin.
 	fault.around(t, b, i, files, func() {
-		code, resp = s.do(t, RoleAdmin, b.Method, b.Path, body)
+		code, resp = s.do(t, b.Writer, b.Method, b.Path, body)
 	})
-	rec.check(mgmtPhaseApplies, code/100 == 2, "valid %q: got %d (%s)", v, code, bytes.TrimSpace(resp))
+	want := b.expectedState(i)
+	rec.check(mgmtPhaseApplies, code/100 == 2, "valid %q as %s: got %d (%s)", v, b.Writer, code, bytes.TrimSpace(resp))
 	got := b.Engine.Effective(v)
 	rec.check(mgmtPhaseApplies, got == v, "valid %q accepted, but the data path enforces %q", v, got)
+	live := mgmtSorted(b.Engine.State())
+	rec.check(mgmtPhaseApplies, slices.Equal(live, want), "after valid %q the live owner holds %q, want %q", v, live, want)
 	got = b.Engine.Reload(t, files, v)
 	rec.check(mgmtPhasePersists, got == v, "valid %q accepted, but a fresh owner loaded from disk enforces %q", v, got)
+	// The COMPLETE reloaded state, not just the current probe (ASTRA:
+	// persist-latest-only).
+	durable := mgmtSorted(b.Engine.ReloadState(t, files))
+	rec.check(mgmtPhasePersists, slices.Equal(durable, want), "after valid %q a fresh owner loaded from disk holds %q, want %q", v, durable, want)
+	mgmtAuditPhase(b, v, rec)
+}
+
+// mgmtAuditPhase requires exactly one entry recording the accepted write of
+// v, attributed to the declared writer's authenticated identity.
+func mgmtAuditPhase(b *binding, v string, rec *mgmtRecord) {
 	entries := mgmtAuditFor(b, v)
 	rec.check(mgmtPhaseAudit, len(entries) == 1, "valid %q accepted with %d audit entries, want exactly 1", v, len(entries))
 	if len(entries) == 1 {
-		rec.check(mgmtPhaseAudit, strings.HasPrefix(entries[0].Actor, e2eAdminUser+"@"), "audit entry for %q is attributed to %q, not the authenticated admin", v, entries[0].Actor)
+		user := mgmtRoleUser(b.Writer)
+		rec.check(mgmtPhaseAudit, strings.HasPrefix(entries[0].Actor, user+"@"), "audit entry for %q is attributed to %q, not the authenticated %s %s", v, entries[0].Actor, b.Writer, user)
 	}
 }
 
@@ -707,6 +799,16 @@ func mgmtDPIPatternsEngine() mgmtEngine {
 			cur := dpiScanner
 			return func() { dpiScanner = cur }
 		},
+		Seed:  []string{"mgt001-dpi-seed"},
+		State: func() []string { return dpiScanner.List() },
+		ReloadState: func(t *testing.T, files []string) []string {
+			t.Helper()
+			fresh := scanner.New(1 << 20)
+			if err := fresh.Load(files[0]); err != nil {
+				t.Fatalf("reload DPI scanner: %v", err)
+			}
+			return fresh.List()
+		},
 		Wipe: func() { _ = dpiScanner.Set(nil) },
 		Persist: func(t *testing.T, files []string, values []string) {
 			t.Helper()
@@ -740,6 +842,20 @@ func mgmtPACSplit(v string) (host string, port int) {
 		return v, 0
 	}
 	return v[:i], p
+}
+
+// mgmtPACState is a legacy PAC config's complete state in probe form: its
+// configured "host:port" endpoint (none when no host is configured) and any
+// exclusion, which no probe writes.
+func mgmtPACState(c pac.Config) []string {
+	var out []string
+	if c.ProxyHost != "" {
+		out = append(out, c.ProxyHost+":"+strconv.Itoa(c.ProxyPort))
+	}
+	for _, e := range c.Exclusions {
+		out = append(out, "exclusion:"+e)
+	}
+	return out
 }
 
 // mgmtPACEndpoint is the endpoint an artifact's first PROXY directive names.
@@ -804,6 +920,16 @@ func mgmtPACEndpointEngine() mgmtEngine {
 		Hold: func() func() {
 			store, cache := pacStore, pacArtifactCache
 			return func() { pacStore, pacArtifactCache = store, cache }
+		},
+		Seed:  []string{"mgt001-seed.corp.example:3128"},
+		State: func() []string { return mgmtPACState(pacStore.Get()) },
+		ReloadState: func(t *testing.T, files []string) []string {
+			t.Helper()
+			fresh := &pac.Store{}
+			if err := fresh.Load(files[0]); err != nil {
+				t.Fatalf("reload PAC store: %v", err)
+			}
+			return mgmtPACState(fresh.Get())
 		},
 		Wipe: func() {
 			st := pacStore.Snapshot()
