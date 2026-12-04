@@ -30,8 +30,12 @@ func blocklistCleanupUnattributed(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no blocklist feeds configured — refusing to purge unattributed entries (they may be static-file or imported operator data)", http.StatusConflict)
 		return
 	}
-	removed := bl.RemoveUnattributedFeedEntries()
+	removed, perr := bl.RemoveUnattributedFeedEntriesErr()
 	logger.Printf("UI: removed %d unattributed blocklist entries", removed)
+	if perr != nil {
+		respondUnpersisted(w, r, "blocklist.cleanup.unattributed", fmt.Sprintf("%d host(s)", removed), "blocklist cleanup", perr)
+		return
+	}
 	auditEvent(r, "blocklist.cleanup.unattributed", fmt.Sprintf("%d host(s)", removed), "")
 	saveConfigVersion(sessionAdmin(r), "blocklist.cleanup.unattributed")
 	jsonOK(w, map[string]any{"removed": removed})
@@ -135,7 +139,6 @@ func blocklistAdd(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
-	added := 0
 	var outcome blocklistAddOutcome
 	if body.Host != "" {
 		body.Hosts = append(body.Hosts, body.Host)
@@ -166,9 +169,13 @@ func blocklistAdd(w http.ResponseWriter, r *http.Request) {
 		}
 		valid = append(valid, h)
 	}
-	added = bl.AddManualBulk(valid)
+	added, perr := bl.AddManualBulkErr(valid)
 	for _, h := range valid {
 		logger.Printf("UI: blocked %q", sanitizeLog(h))
+	}
+	if perr != nil {
+		respondUnpersisted(w, r, "blocklist.add", fmt.Sprintf("%d host(s)", added), "blocklist entries", perr)
+		return
 	}
 	auditEvent(r, "blocklist.add", fmt.Sprintf("%d host(s)", added), strings.Join(body.Hosts, ", "))
 	saveConfigVersion(sessionAdmin(r), "blocklist.add")
@@ -190,16 +197,21 @@ func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := decodeJSON(r, &body); err == nil && len(body.Hosts) > 0 {
 			removed := 0
+			var perrs []error
 			for _, h := range body.Hosts {
 				h = strings.TrimSpace(h)
 				if h == "" {
 					continue
 				}
-				bl.Remove(h)
+				perrs = append(perrs, bl.RemoveErr(h))
 				removed++
 			}
-			bl.Save()
+			perrs = append(perrs, bl.SaveErr())
 			logger.Printf("UI: bulk unblocked %d host(s)", removed)
+			if perr := errors.Join(perrs...); perr != nil {
+				respondUnpersisted(w, r, "blocklist.bulk_remove", fmt.Sprintf("%d host(s)", removed), "blocklist removal", perr)
+				return
+			}
 			auditEvent(r, "blocklist.bulk_remove", fmt.Sprintf("%d host(s)", removed), "")
 			saveConfigVersion(sessionAdmin(r), "blocklist.bulk_remove")
 			jsonOK(w, map[string]any{"removed": removed})
@@ -208,9 +220,12 @@ func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing host param or hosts body", http.StatusBadRequest)
 		return
 	}
-	bl.Remove(host)
-	bl.Save()
+	perr := errors.Join(bl.RemoveErr(host), bl.SaveErr())
 	logger.Printf("UI: unblocked %q", sanitizeLog(host))
+	if perr != nil {
+		respondUnpersisted(w, r, "blocklist.remove", host, "blocklist removal", perr)
+		return
+	}
 	auditEvent(r, "blocklist.remove", host, "")
 	saveConfigVersion(sessionAdmin(r), "blocklist.remove")
 	w.WriteHeader(http.StatusNoContent)
@@ -237,7 +252,10 @@ func apiBlocklistMode(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `mode must be "block" or "allow"`, http.StatusBadRequest)
 			return
 		}
-		bl.SetMode(body.Mode)
+		if err := bl.SetModeErr(body.Mode); err != nil {
+			respondUnpersisted(w, r, "blocklist.mode", body.Mode, "blocklist mode", err)
+			return
+		}
 		auditEvent(r, "blocklist.mode", body.Mode, "")
 		// Snapshot for rollback: BlocklistMode is in the rollback
 		// surface (captureConfigBackup at configversion.go:64 +
@@ -361,9 +379,17 @@ func blocklistFeedDelete(w http.ResponseWriter, r *http.Request) {
 	// episode so a different feed's outage can page (CHAOS-123).
 	noteBlocklistFeedsRemoved()
 	purged := 0
+	var perr error
 	if r.URL.Query().Get("purge") == "entries" {
-		purged = bl.RemoveByFeedSource(feedURL)
+		purged, perr = bl.RemoveByFeedSourceErr(feedURL)
 		logger.Printf("UI: feed %q deleted, purged %d attributed entries", sanitizeLog(feedURL), purged)
+	}
+	if perr != nil {
+		// The feed-config removal itself still persists through admin
+		// settings; only the purge of its entries failed to land.
+		respondUnpersisted(w, r, "blocklist.feed.delete", feedURL, "feed removed; purge of its entries", perr)
+		adminSettingsSave()
+		return
 	}
 	auditEvent(r, "blocklist.feed.delete", feedURL, fmt.Sprintf("purged %d attributed entries", purged))
 	adminSettingsSave()
@@ -423,19 +449,10 @@ func apiBlocklistExceptions(w http.ResponseWriter, r *http.Request) {
 		if body.Host != "" {
 			body.Hosts = append(body.Hosts, body.Host)
 		}
-		added := 0
-		for _, h := range body.Hosts {
-			h = strings.TrimSpace(h)
-			if h == "" {
-				continue
-			}
-			if len(h) > 253 {
-				logger.Printf("UI: exception entry too long, skipped: %q…", sanitizeLog(h[:50]))
-				continue
-			}
-			bl.AddException(h)
-			logger.Printf("UI: blocklist exception added %q", sanitizeLog(h))
-			added++
+		added, perr := addBlocklistExceptions(body.Hosts)
+		if perr != nil {
+			respondUnpersisted(w, r, "blocklist.exception.add", fmt.Sprintf("%d host(s)", added), "blocklist exceptions", perr)
+			return
 		}
 		auditEvent(r, "blocklist.exception.add", fmt.Sprintf("%d host(s)", added), strings.Join(body.Hosts, ", "))
 		jsonOK(w, map[string]any{"ok": true, "added": added})
@@ -449,14 +466,40 @@ func apiBlocklistExceptions(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "host required", http.StatusBadRequest)
 			return
 		}
-		bl.RemoveException(host)
+		perr := bl.RemoveExceptionErr(host)
 		logger.Printf("UI: blocklist exception removed %q", sanitizeLog(host))
+		if perr != nil {
+			respondUnpersisted(w, r, "blocklist.exception.remove", host, "blocklist exception removal", perr)
+			return
+		}
 		auditEvent(r, "blocklist.exception.remove", host, "")
 		jsonOK(w, map[string]any{"ok": true})
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// addBlocklistExceptions applies every valid host and reports how many were
+// added plus the joined persist error of their sidecar writes (each host is
+// applied in memory regardless).
+func addBlocklistExceptions(hosts []string) (int, error) {
+	added := 0
+	var perrs []error
+	for _, h := range hosts {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		if len(h) > 253 {
+			logger.Printf("UI: exception entry too long, skipped: %q…", sanitizeLog(h[:50]))
+			continue
+		}
+		perrs = append(perrs, bl.AddExceptionErr(h))
+		logger.Printf("UI: blocklist exception added %q", sanitizeLog(h))
+		added++
+	}
+	return added, errors.Join(perrs...)
 }
 
 // ── URL Categories ─────────────────────────────────────────────────────────
