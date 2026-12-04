@@ -11,7 +11,8 @@ package main
 //   - assertVisibility: every kept record is reported by GET /v1/status
 //     `recovery`, state_dir/recovery_status.json and `culvert-maint
 //     --recovery-status` (AGT-011, requirement 1), on every converge restart
-//     of every row;
+//     of every row, with the main application never started (see its
+//     comment for what it does not cover);
 //   - adversarial rows (ng_): stale gate evidence never reuses the original
 //     operation's authority, a revalidation checkpoint is never laundered into
 //     a fresh resume, the no-effect credit is bounded and is never granted
@@ -110,10 +111,16 @@ func (s *e2eRecoverySummary) visibleAs(opID string) string {
 }
 
 // assertVisibility: a record a converge restart keeps for the operator is
-// reported, with its reason, by the status API, by the durable file (written
-// by the agent itself, readable with the agent, Docker and the main
-// application down) and by --recovery-status (exit 2). A retired record leaves
-// the summary clear. The base agent of a downgrade row has none of this.
+// reported, with its reason, by the status API, by the durable file the agent
+// writes, and by --recovery-status (exit 2). A retired record leaves the
+// summary clear. The base agent of a downgrade row has none of this.
+//
+// What this proves, and what it does not: the main application is never
+// started by this harness, so every surface is read without it. Here they are
+// read while the agent and Docker are up; the agent-down answer is exercised
+// by vis_status_file_frozen, and the Docker-down answer only by the unit tests.
+// --recovery-status runs as the harness user (root), also in sudoers mode, so
+// the service user's read access to state_dir is not exercised here.
 func (r *e2eRig) assertVisibility(res *e2eResult, opID string, x e2eExpect, reason string, o *restartObs) {
 	if r.old {
 		return

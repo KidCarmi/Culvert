@@ -2458,16 +2458,28 @@ func TestAGT900RealDocker(t *testing.T) {
 		}
 	}
 	names := make([]string, 0, len(all))
-	ran, selected := 0, 0
+	var plan []named
+	selected := 0
 	for _, c := range all {
 		names = append(names, c.name)
 		if !e.want(c.name) {
 			continue
 		}
 		selected++
-		if (selected-1)%shardN != shardK {
-			continue
+		if (selected-1)%shardN == shardK {
+			plan = append(plan, c)
 		}
+	}
+	// The plan is logged before anything runs, so an aggregation of shards can
+	// check that every selected row has a result (a shard that died early, or
+	// one that never ran, is visible as missing rows, not as a smaller total).
+	planned := make([]string, len(plan))
+	for i := range plan {
+		planned[i] = plan[i].name
+	}
+	t.Logf("agt900 PLAN shard %d/%d: %d of %d selected rows, x%d: %s", shardK, shardN, len(plan), selected, repeat, strings.Join(planned, " "))
+	ran := 0
+	for _, c := range plan {
 		ran++
 		for k := 1; k <= repeat; k++ {
 			if repeat > 1 {

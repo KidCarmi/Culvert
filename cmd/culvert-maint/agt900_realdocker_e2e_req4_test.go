@@ -260,7 +260,11 @@ func (r *e2eRig) recoveryStatusCLI(p *agentProc) (int, string) {
 // credited, and the start after it must finish the restore: gated, verified,
 // retired.
 func (e *e2eEnv) caseReconcileCutInsideUp(t *testing.T, name string) {
-	x := xp("restore_prior", "stack_down_up_interrupted", []string{"up"}, "prior", "prior", true, "done", "")
+	// The restore plan always retags to the recorded prior and then runs up,
+	// also when the cut attempt already moved the tag (a no-op retag), as in
+	// cl_upgrade_inside_up_restore_prior.
+	x := xp("restore_prior", "stack_down_up_interrupted", []string{"tag:prior", "up"}, "prior", "prior", true, "done", "")
+	x.tagThenUp = true
 	res := &e2eResult{name: name, expected: "upgrade cut inside its up; reconcile cut inside its own up (attempts=1, not credited); then " + x.String()}
 	defer e.record(t, res)
 	if err := e.reset(); err != nil {
