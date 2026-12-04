@@ -20013,6 +20013,32 @@ async function loadClusterMetrics(show) {
   } catch(e) { panel.style.display = 'none'; }
 }
 
+// convRestartState - what a data plane would come back on if it restarted
+// now, from the durability fields its heartbeat reports (PR6). Display only:
+// it never changes "converged". A build that predates the fields reports
+// durability_reported=false; its zero/false values mean unknown, not lost.
+function convRestartState(n) {
+  if (!n || !n.reporting || !n.durability_reported) {
+    return { text: 'Unknown', color: 'var(--muted)',
+      hint: 'This node does not report restart durability (older build or no telemetry).' };
+  }
+  if (!n.stores_durable) {
+    return { text: 'Not durable', color: '#ef4444',
+      hint: 'A configuration store write on this node has not landed on disk. Check its config_store_durability diagnostics row.' };
+  }
+  const lg = Number(n.last_good_version) || 0, cv = Number(n.config_version) || 0;
+  if (lg < cv) {
+    return { text: 'Would revert to v' + lg, color: '#f59e0b',
+      hint: 'Enforcing v' + cv + ' but its last-known-good file holds v' + lg + '. Check its dp_last_known_good_config diagnostics row.' };
+  }
+  return { text: 'Durable (v' + lg + ')', color: '#22c55e',
+    hint: 'A restart re-applies the version this node enforces.' };
+}
+
+function convRestartCellHTML(st) {
+  return '<td style="color:' + st.color + '" title="' + escHtml(st.hint) + '">' + escHtml(st.text) + '</td>';
+}
+
 // Config-sync fleet convergence (T3 P1). Read-only: which DPs are current,
 // which lag, which drifted (at the CP version but a different blocklist
 // fingerprint). CP-only panel.
@@ -20035,7 +20061,8 @@ async function loadClusterConvergence(show) {
       return;
     }
     nodes.sort((a,b) => (a.converged === b.converged) ? (b.versions_behind - a.versions_behind) : (a.converged ? 1 : -1));
-    let html = '<table class="table" style="font-size:.82rem"><thead><tr><th>Node</th><th>Version</th><th>Behind</th><th>Status</th></tr></thead><tbody>';
+    let html = '<table class="table" style="font-size:.82rem"><thead><tr><th>Node</th><th>Version</th><th>Behind</th><th>Status</th>'
+      + '<th title="What this node would enforce if it restarted now">Restart</th></tr></thead><tbody>';
     nodes.forEach(n => {
       let status, color;
       if (!n.reporting) { status = 'No telemetry'; color = 'var(--muted)'; }
@@ -20045,7 +20072,8 @@ async function loadClusterConvergence(show) {
       html += '<tr><td>' + escHtml(n.node_id) + '</td>'
         + '<td>v' + (n.config_version || 0) + '</td>'
         + '<td>' + (n.versions_behind || 0) + '</td>'
-        + '<td style="color:' + color + '">' + status + '</td></tr>';
+        + '<td style="color:' + color + '">' + status + '</td>'
+        + convRestartCellHTML(convRestartState(n)) + '</tr>';
     });
     html += '</tbody></table>';
     el.innerHTML = html;
