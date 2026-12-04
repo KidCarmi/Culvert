@@ -325,7 +325,10 @@ PY
       sed -i 's/^\tcase c\.Step != journal\.StepGateTarget, c\.Result != "", normID(c\.ImageID) != id,$/\tcase c.Step != journal.StepGateTarget \&\& c.Step != journal.StepGateRevalidate, c.Result != "", normID(c.ImageID) != id, \/\/ NEGATIVE CONTROL: laundering/' "$f" ;;
     p3b_cap_ignored) # the gate-run cap does not bound revalidation
       f="$srv/reconcile_resume.go"
-      sed -i 's/normID(c\.ImageID) != id, c\.Attempts < 1, c\.Attempts >= resumeMaxGateRuns, c\.Epoch < 0, c\.Epoch >= in\.Seen:$/normID(c.ImageID) != id, c.Attempts < 1, c.Epoch < 0, c.Epoch >= in.Seen: \/\/ NEGATIVE CONTROL: cap ignored/' "$f" ;;
+      # Both places bound it: the decision, and the pre-filter that reads the
+      # Compose evidence (staleResumeCandidate); removing one alone changes nothing.
+      sed -i -e 's/normID(c\.ImageID) != id, c\.Attempts < 1, c\.Attempts >= resumeMaxGateRuns, c\.Epoch < 0, c\.Epoch >= in\.Seen:$/normID(c.ImageID) != id, c.Attempts < 1, c.Epoch < 0, c.Epoch >= in.Seen: \/\/ NEGATIVE CONTROL: cap ignored/' \
+        -e 's/^\tcase c\.Result != "", c\.Attempts < 1, c\.Attempts >= resumeMaxGateRuns:$/\tcase c.Result != "", c.Attempts < 1: \/\/ NEGATIVE CONTROL: cap ignored/' "$f" ;;
     p3b_no_revalidation) # stale evidence is never revalidated (Phase 3b removed)
       f="$srv/reconcile_resume.go"
       sed -i 's/^\treturn revalidateV2(in, id)$/\treturn reconcileVerdictV2{}, false \/\/ NEGATIVE CONTROL: no revalidation/' "$f" ;;
