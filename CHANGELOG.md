@@ -7,6 +7,26 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ## [Unreleased]
 
+### Added
+
+- **Diagnostics now name each configuration store file whose latest save did
+  not land (`config_store_durability`, durability workstream PR2).** The
+  `storage_path` row reports the data volume as a whole and recovers as soon
+  as ANY later write succeeds — typically the config version the same change
+  records — so a store whose own save failed (blocklist, SSL bypass, admin
+  settings and the rest) was invisible by the time anyone looked. A new
+  per-file ledger tracks the configuration-store files registered at startup
+  (every store the cluster snapshot captures, plus `admin_settings.json` and
+  `cluster.json`): a failed write names the file, and only a later
+  successful write to the SAME file clears it. A write whose content landed
+  but whose directory sync failed is listed separately ("may not survive a
+  crash"); a filesystem without directory sync counts as clean. The new row is
+  `warn`, absent while every file is current, lists base names only, and is
+  report-only: no save path, HTTP response, readiness verdict (`/ready`) or
+  diagnostics verdict changes. A store whose save is durable-or-nothing
+  (policy rules, PAC, IdP profiles) is also listed after a failed save, until
+  its next successful save, even though its memory was rolled back.
+
 ### Changed
 
 - **The maintenance agent now finishes an upgrade's interrupted health check

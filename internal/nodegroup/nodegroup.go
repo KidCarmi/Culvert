@@ -34,6 +34,13 @@ type Store struct {
 	path   string
 }
 
+// Path returns the persistence file ("" = in memory only).
+func (s *Store) Path() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.path
+}
+
 // NewStore loads (or creates) a Store backed by path.
 func NewStore(path string) *Store {
 	s := &Store{path: path}

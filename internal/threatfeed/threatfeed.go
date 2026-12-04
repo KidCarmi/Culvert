@@ -1506,6 +1506,13 @@ func (tf *Feed) republishForTest() {
 	tf.mu.Unlock()
 }
 
+// DBPath returns the persistence path ("" = feed data lives in memory only).
+func (tf *Feed) DBPath() string {
+	tf.mu.RLock()
+	defer tf.mu.RUnlock()
+	return tf.dbPath
+}
+
 // SetDBPathForTest swaps the persistence path and returns the previous one.
 // Test support for main-side durability tests that point the process-wide
 // feed at a temp dir; pair the restore with ImportFeedData(nil, nil) to

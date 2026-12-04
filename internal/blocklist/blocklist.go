@@ -100,6 +100,15 @@ func (b *Store) SetMode(mode string) {
 	b.saveMode()
 }
 
+// Path returns the persistence path set by Load ("" when the store does not
+// persist). The sidecars live beside it as <path>.manual, <path>.mode,
+// <path>.exceptions and <path>.sources.
+func (b *Store) Path() string {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.path
+}
+
 // saveMode persists the mode to a sidecar file (<blocklist>.mode).
 func (b *Store) saveMode() {
 	if b.path == "" {
