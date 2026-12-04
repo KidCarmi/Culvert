@@ -3038,12 +3038,13 @@ func apiDefaultAction(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
 			return
 		}
-		if body.Action != "allow" && body.Action != "deny" {
+		action, ok := parseDefaultAction(body.Action)
+		if !ok {
 			http.Error(w, `action must be "allow" or "deny"`, http.StatusBadRequest)
 			return
 		}
-		setDefaultPolicyAction(body.Action)
-		if !saveAdminSettingsForDoor(w, r, "policy.default_action", body.Action, "default policy action") {
+		setDefaultPolicyAction(action)
+		if !saveAdminSettingsForDoor(w, r, "policy.default_action", action, "default policy action") {
 			return
 		}
 		auditEvent(r, "policy.default_action", body.Action, "")

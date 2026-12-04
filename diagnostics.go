@@ -210,6 +210,7 @@ func buildOperatorContract() OperatorContract {
 		checkBandwidthQoSEnforcement(),
 		checkFileProfileResolution(),
 		checkPolicyPriorityTies(),
+		checkDefaultActionStoredValue(),
 		checkSOCKS5Listener(),
 		checkAdminUIListener(),
 		checkCPGRPCListener(),
