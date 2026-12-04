@@ -16,13 +16,13 @@ func brokenStore(t *testing.T) *Store {
 	return s
 }
 
-func healthyStore(t *testing.T) (*Store, string) {
+func healthyStore(t *testing.T) (s *Store, path string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "blocklist.txt")
+	path = filepath.Join(t.TempDir(), "blocklist.txt")
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := New()
+	s = New()
 	if err := s.Load(path); err != nil {
 		t.Fatal(err)
 	}
