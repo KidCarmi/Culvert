@@ -1510,21 +1510,11 @@ func (h *HAState) promote(reason string, opts ...promoteOpts) error {
 	if !h.promoted.CompareAndSwap(false, true) {
 		return nil // already promoted (or another trigger won the race)
 	}
-	var opt promoteOpts
-	if len(opts) > 0 {
-		opt = opts[0]
-	}
 	// ADR-0064 part C: right after the once-guard, under promiseMu — a grant
 	// and a promotion are mutually exclusive, whichever comes first, for
 	// every caller (automatic, manual, planned, lease).
-	broken, err := h.promiseBlocksPromotion(opt.breakPromise)
-	if err != nil {
-		h.promoted.Store(false)
-		logger.Printf("HA: promote (%s) refused: %v", sanitizeLog(reason), err)
+	if err := h.promotePastPromise(reason, opts); err != nil {
 		return err
-	}
-	if broken > 0 && opt.onBroken != nil {
-		opt.onBroken(broken) // the break happened: reported before, and whatever, the promotion does next
 	}
 	h.mu.RLock()
 	pc := h.pc
@@ -1675,6 +1665,27 @@ func undoPromoteActivation(pc promoteContext, reason string) {
 // reaction to leader silence, so it carries no split-brain surprise. Returns an
 // error if this node is not a promotable standby.
 func (h *HAState) PromoteManually() error { return h.PromoteManuallyWith(false, nil) }
+
+// promotePastPromise is promote()'s promise check, run right after its
+// once-guard: a valid promise refuses the promotion (resetting the guard)
+// unless opts break it, and an actual break is reported to onBroken at once,
+// before — and whatever — the promotion does next.
+func (h *HAState) promotePastPromise(reason string, opts []promoteOpts) error {
+	var opt promoteOpts
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	broken, err := h.promiseBlocksPromotion(opt.breakPromise)
+	if err != nil {
+		h.promoted.Store(false)
+		logger.Printf("HA: promote (%s) refused: %v", sanitizeLog(reason), err)
+		return err
+	}
+	if broken > 0 && opt.onBroken != nil {
+		opt.onBroken(broken)
+	}
+	return nil
+}
 
 // promoteOpts are promote()'s optional inputs: breakPromise overrides a valid
 // promise (the operator's explicit override); onBroken is told when a promise
