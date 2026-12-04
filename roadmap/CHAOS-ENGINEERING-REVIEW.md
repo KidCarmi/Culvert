@@ -8,6 +8,149 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-04 — `CHAOS-133` CLAIMED (placeholder, commit one). Domain: the
+PARENT-PROXY CIRCUIT BREAKER'S OPEN→HALF-OPEN TRANSITION, and WHO PERFORMS IT.
+`CircuitBreaker.Allow()` (`internal/upstream/upstream.go:70`) is not a
+predicate: in the OPEN arm it performs the state CHANGE
+(`cb.state.CompareAndSwap(int32(circuitOpen), int32(circuitHalfOpen))`,
+`:105`) that is this breaker's ONLY route back to service. `Proxy.eligible()`
+(`:233`) calls it, and `eligible()` is the predicate used by BOTH the request
+path (`Pool.Next`, `:672`) and the READ-ONLY status surfaces — `Pool.List()`
+(`:776`, "the effective pool statuses for the UI/API") and `Pool.Effective()`
+(`:691`). So the six production readers of `List()`/`Effective()`
+(`diagnose.go:217` "redacted, in-memory snapshot; no outbound I/O";
+`support_collectors_posture_b.go:50` "redacted, in-memory, no dial";
+`diagnostics_upstream_egress.go:28` "Report-only"; `diagnostics.go:1875`;
+`ui_upstream.go:97`+`:516`, the admin Upstream panel, which POLLS while a
+manual probe run is in flight) each SPEND the recovery transition of every
+tripped breaker in the pool, with no request behind it. Measured on the
+production path: a breaker tripped open, one reset timeout later a single
+`List()` call returns `circuit="half-open" eligible=true retry_after_ms=0`
+and leaves `cb.State()` at `half-open` — the one request the half-open state
+exists to authorize was never sent, and the `circuit` field that exists to
+show the trip can never read `open` again once anything has looked at it
+after the timeout. The state it leaves behind has no exit of its own and
+nothing names it: `Pool.HealthCheck` never touches the breaker (`:905`-`:937`
+sets only `up.setProbe`), `Attribution.Record` deliberately charges nothing
+for `context.Canceled` (`:879`), and `RetryAfterMs` is computed from the
+stale `openedAt` so it reports 0. Measured: a half-open breaker survived an
+UNHEALTHY periodic probe, 50 client-cancelled requests and ten reset
+timeouts, still `State()=="half-open"` and `Allow()==true` throughout —
+admitting every request, uncounted and unlogged (the trip logs once at
+`:888`; the recovery attempt logs nothing). Separately, `Allow()`'s half-open
+arm returns true for EVERY concurrent caller (measured: 200 of 200 admitted)
+while the state constant says "probing — allow one request" (`:46`) and the
+arm itself says "allow the probe request" (`:110`) — this is `PX-9`, open
+since 2026-07-04.** Id claimed in this committed row before any code was
+written, per the convention below and checked against `origin/main` rather
+than the working tree per the 2026-09-25 amendment: no `CHAOS-1xx` id above
+126 appears anywhere on `origin/main` (at `c3020ec`), and of the open PRs the
+only chaos ids claimed are `CHAOS-127` (#2015, #2075), `CHAOS-128` (#2119),
+`CHAOS-129` (#2125), `CHAOS-130` (#2133), `CHAOS-131` (#2155) and
+`CHAOS-132` (#2175); none claims 133. This sweep took 133 and will not move.
+
+The 2026-12-04 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-04.md) —
+CHAOS-133 (THE BREAKER THAT WAS RETIRED BY BEING LOOKED AT).
+`CircuitBreaker.Allow` is not a predicate: its open arm performs the
+`CompareAndSwap` into half-open that is this breaker's ONLY route back to
+service, and it re-anchors `openedAt` across a backward clock step
+(CHAOS-84). `Proxy.eligible` called it, and `eligible` was the predicate used
+by BOTH `Pool.Next` and the two READ-ONLY status surfaces `Pool.List` and
+`Pool.Effective` — so the six production readers built on those two each
+SPENT the recovery transition of every tripped breaker in the pool with no
+request behind it. Three of the six state their own purity in their comments:
+`/api/diagnose` ("redacted, in-memory snapshot; no outbound I/O"), the
+support bundle's posture collector ("redacted (host:port only), in-memory, no
+dial") and the egress diagnostics row ("Report-only"); the other three are the
+operator-contract row and the admin Upstream panel, which POLLS while a manual
+probe run is in flight. **Measured: a tripped parent, one reset timeout later,
+ONE `List()` call → `circuit="half-open" eligible=true retry_after_ms=0`, the
+breaker left at half-open, and no request made.** THREE of the seven call sites never
+look at the breaker AT ALL and spent its retry window anyway, because `List()`
+computes `Eligible` eagerly for every caller: `checkUpstreamCredentials`
+(`diagnostics.go:1873`), the operator-contract row about CREDENTIALS, which
+reads `CredentialState` and nothing else; `upstreamEntryDTO`
+(`ui_upstream.go:516`), the object returned when an admin CREATES OR EDITS an
+entry; and `upstreamExportNow` (`upstream_portability.go:76`), which renders
+the managed document for CONFIGURATION EXPORT. Saving a new parent, or
+exporting the configuration, moved every tripped parent's circuit. That is the shape in its clearest form — the side effect was
+not on the path of any caller that wanted the answer, it rode along with a
+struct field, which is why six readers inherited it without one of them being
+written carelessly. And the state it left had no
+exit: `Pool.HealthCheck` never touches the breaker and `Attribution.Record`
+deliberately charges nothing for `context.Canceled` — which is what a stalled
+request becomes when its client gives up — so a half-open breaker survived an
+UNHEALTHY periodic probe, 50 client-cancelled requests and ten reset timeouts,
+still `Allow()==true` throughout. The two findings compose into a RATCHET:
+once anything had looked at the pool after a timeout, every tripped parent
+wore the `half-open` label for the life of the process, and `circuit` — the
+field that exists to show the trip — could not report `open` again until some
+request failed. **The operator troubleshooting a parent-proxy outage was the
+person destroying the evidence.** **The round's strongest fact is that the
+house already had the pattern, in the other breaker, with the reason written
+down.** `cdr_breaker.go`'s `Available` is documented as reporting whether
+`Reserve` would admit "WITHOUT consuming a half-open probe reservation or
+advancing the state machine", and mandates that "every liveness, status, UI
+and diagnostic caller must use this, never `Reserve`/`Allow`" — honoured at
+all four of its call sites, each with an inline "non-consuming" note. That
+breaker also carries the other three answers: `HalfOpenProbes` (default 1 —
+the single-flight `PX-9` asks for), `HalfOpenProbeTimeout` with a 90 s floor
+(the escape from a probe whose outcome never arrives), `staleProbes` ("any
+non-zero value is a bug signal") and a monotonic clock seam. The parent-proxy
+breaker is its incomplete sibling. Shipped: `Permits()`, Allow's verdict with
+NO state change, for every read-only surface — carrying no rollback arm of its
+own because `since > timeout` already excludes a negative interval, a fact a
+surviving mutation established and which cost the redundant guard its place
+rather than earning it a test; `eligibleView()`, `eligible` without the side
+effect, used by `List` and `Effective`, with the verdict pinned IDENTICAL in
+every state by a differential oracle over credential state × probe status ×
+breaker arm, so `eligible`, `usable_count` and `OK` do not move;
+`AllowRequest()`, which reports whether THIS call won the CAS, so one retry
+window yields one `culvert_upstream_circuit_half_open_total` increment and one
+log line however many callers race — the recovery attempt had been counted and
+logged by NOTHING, while the trip had been logged since CHAOS-11; and an AST
+GATE on the ownership boundary, because prose is what this package already had
+(the half-open arm said "allow the probe request") and `Proxy.CB` is an
+exported field, so the transitioning call stays reachable and the next status
+surface can take the state-machine step by asking what looks like a question —
+the gate fails if it appears outside `CircuitBreaker.Allow`/`Proxy.eligible`,
+if `eligible` is called outside `Pool.Next`, or if `List`/`Effective` stop
+reaching the breaker at all, and against the pre-fix code it names
+`upstream.go:811:6: Pool.Effective calls Proxy.eligible, which CHANGES breaker
+state`. **Refused,
+with reasons in the file comments and §7:** single-flight half-open (`PX-9`,
+re-rated LOW) — because `Pool.Next` falls back to DIRECT when nothing is
+eligible, so for THIS pool `open` is the fail-OPEN direction and narrowing the
+window would send MORE egress around the enterprise parent-proxy chain, and
+because the upstream breaker has no reservation concept, so a budget of one
+with nothing to release it is a wedge whose escape is the entire CDR shape;
+re-opening a parked half-open breaker (same argument mirrored); resetting
+`failures` on entry to half-open (not resetting is the fail-fast direction);
+and a new API field for half-open recency (it would be the precise signal and
+drags the OpenAPI, generated-client and committed-dist drift gates into a
+round whose API SHAPE is unchanged — the counter carries the same information
+at the rate an operator alerts on). **The class audit was run and its SHAPE is
+stated** rather than claimed exhaustive (CHAOS-84 §8c): every non-test
+question-named method whose body writes — 18 hits, 14 benign by inspection
+(`.Lock()` to read, `append` to build a return), 2 in `internal/admission`
+whose counter is the decision's own and is not reachable from a status
+surface, 2 this round's and now explicit — with CDR's `Available` as the
+control. **Mutation testing earned its keep twice in opposite directions:** 11
+mutations, 10 caught, and the two that dropped the view predicate's CREDENTIAL
+and PROBE gates survived the first oracle, because it varied only the breaker
+— the axis the fix touched — while a predicate that COPIES two gates can drift
+on either, and `Eligible` is what `/api/diagnose` turns into `usable_count`
+and `OK`. **Carried forward:** the half-open state still has no recency of its
+own (the WK-5/CHAOS-59/CHAOS-123/CHAOS-124/CHAOS-126 shape, one plane further
+in); the parked state is diagnosable rather than prevented; `Effective()` is
+still not pure in its other half (it writes `modeLast`/`modeSince` through
+`noteMode`); the counter is process-global, not per-entry, while the log line
+names the parent; the breaker is per-node, so a recovering parent sees up to
+one retry per node per reset timeout; and `Pool.HealthCheck` and the breaker
+still never speak — a parent can be probe-healthy and circuit-open
+indefinitely with a request as the only reconciler.
+
 **2026-11-21 — `CHAOS-126` CLAIMED (placeholder, commit one). Domain: the
 OBSERVABILITY PLANE'S OWN LOSS ACCOUNTING — the OTLP SPAN BUFFER at a
 collector failure and at a restart. `SpanExporter.push` DRAINS the ring buffer
