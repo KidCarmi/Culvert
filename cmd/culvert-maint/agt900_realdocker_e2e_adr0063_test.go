@@ -301,6 +301,36 @@ func chattr(flag, path string) error {
 	return nil
 }
 
+// restartConvergeImmutable is restartConverge with path made immutable
+// while the reconcile is held at its first Docker read: after startup (an
+// agent whose audit log is unwritable at startup refuses to start, which is
+// correct but is not the failure under test) and before the reconcile's
+// first write. Same method as caseAuditWriteFails.
+func (r *e2eRig) restartConvergeImmutable(opID, path string) (restartObs, error) {
+	var o restartObs
+	o.before = r.e.snap()
+	o.recBefore = r.record(opID)
+	p := r.newProc("immutable", "converge", "2m")
+	if err := os.WriteFile(filepath.Join(p.ctl, "block_on"), []byte("ps_before:1\n"), 0o600); err != nil {
+		return o, err
+	}
+	r.startProc(p)
+	r.a = p
+	if !waitFile(filepath.Join(p.ctl, "blocked"), time.Minute) {
+		return o, errors.New("the reconcile never reached its first read")
+	}
+	if err := chattr("+i", path); err != nil {
+		return o, err
+	}
+	if err := os.WriteFile(filepath.Join(p.ctl, "release"), []byte("1\n"), 0o600); err != nil {
+		return o, err
+	}
+	o.view, o.raw, o.err = p.waitReconcile(e2eReconcTO)
+	r.observe(p, opID, &o)
+	r.jcheck("after the failed write")
+	return o, nil
+}
+
 // caseProvenanceFails: the passed resumed gate's provenance cannot be
 // committed (failPath immutable: the store directory, or the audit log after
 // the commit). The record must be kept (converged_not_retired), Docker
@@ -335,12 +365,13 @@ func (e *e2eEnv) caseProvenanceFails(t *testing.T, name string, auditFails bool)
 		path = filepath.Join(r.state, "audit.jsonl")
 	}
 	defer func() { _ = chattr("-i", path) }()
-	if err := chattr("+i", path); err != nil {
+	res.prefix = "r1 "
+	o, err := r.restartConvergeImmutable(opID, path)
+	if err != nil {
 		res.err = err.Error()
 		return
 	}
-	res.prefix = "r1 "
-	o := r.restartConverge(opID, "2m")
+	res.how += "; " + filepath.Base(path) + " made immutable during the reconcile"
 	r.assertConvergeObs(res, opID, kept, &o)
 	if auditFails {
 		assertInstalled(r, res, opID) // committed before the audit failed: record and file name one authority
