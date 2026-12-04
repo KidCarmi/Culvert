@@ -9,6 +9,22 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Each config commit records whether it was durable, and a restarted
+  Control Plane reports it (`config_restart_trust`, durability workstream
+  PR5a).**
+  - Every commit writes `stores_durable` and `durable_through` into
+    `cp_config_version.json`, in the same atomic write as the version floor,
+    so the version and its durability claim cannot disagree and no extra
+    fsync is taken.
+  - At startup the record is read back. A new `warn` diagnostics row,
+    `config_restart_trust`, appears when it does not show the last committed
+    configuration as durable. The row is report-only: no commit is refused
+    and `/ready` does not change. Like any `warn` row it holds the
+    diagnostics verdict at `warn` until the next restart after a durable
+    commit; the verdict gates nothing.
+  - Compatibility: older builds read only `version` and ignore the new
+    fields. A record written by an older build reads as unverified.
+
 - **Diagnostics now name each configuration store file whose latest save did
   not land (`config_store_durability`, durability workstream PR2).** The
   `storage_path` row reports the data volume as a whole and recovers as soon

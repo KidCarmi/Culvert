@@ -269,6 +269,25 @@ for example, `policy_loaded` is **informational** in `/ready`
   listed after such a refusal, although nothing was applied — save it once
   more to clear it. The row never changes `/ready` or the diagnostics
   verdict.
+* **`config_restart_trust`.** `warn` row, Control Plane only, present when
+  the commit record this process started with does not show the last
+  configuration it committed as durable. Every config commit now records,
+  in the same write as the config-version floor (`cp_config_version.json`),
+  whether every tracked configuration store file's latest save had landed
+  (`stores_durable`) and the last version for which that held
+  (`durable_through`). At startup the record is read back. The reason names
+  the cause: a store save had failed when that version was committed (with
+  the last durable version), the record predates this tracking (written by
+  an older build), or the record is corrupt or unreadable. What to do: check
+  that the configuration this node enforces is what you expect, and save
+  again anything missing or stale. The next commit made while every store
+  save succeeds is recorded as durable, and the row clears at the next
+  restart after it. No row appears on a first activation (no record yet) or
+  when the record is durable. The row never changes `/ready`, and nothing
+  is refused because of it. Like any `warn` row it holds the diagnostics
+  verdict at `warn` while present, which is until that restart, even if
+  every save since startup succeeded: it describes the configuration this
+  process started with.
 
 ---
 
