@@ -29,7 +29,21 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     one at a time. Before, a feed merge and an admin edit could save at
     once and the older snapshot could be renamed last, silently dropping
     the newer change from disk.
-
+- **A promoted standby makes the configuration it adopted durable
+  (durability workstream PR8).**
+  - Before, a node promoted from standby enforced and published the leader's
+    memory-only settings (default action, IP filter, rate limit, rewrite
+    rules, base URL, OTLP) but never wrote them, so a restart as leader came
+    back on its own pre-promotion settings and published those fleet-wide.
+  - `promote()` now saves `admin_settings.json` once, after the lease grant
+    and before the Control Plane activation's first publish. Every promotion
+    path is covered, including a demoted ex-leader re-promoting.
+  - A promotion waits for a bundle apply already in progress, and the sync
+    loop applies no bundle once a promotion has begun, so the handover and
+    the activation's first publish never see a half-applied bundle.
+  - A failed save never refuses the promotion: it is logged, and the
+    durability ledger keeps leader commits recorded not durable until a
+    later save lands. Syncing a bundle still never writes the file.
 - **An HA standby persists the leader bundle it applied and replays it at
   boot (durability workstream PR7).**
   - Before, a restarted standby rebuilt its memory-only slices (default

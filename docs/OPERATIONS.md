@@ -361,6 +361,19 @@ for example, `policy_loaded` is **informational** in `/ready`
   `standby_bundle_durable`. A failed write does not fail the sync; while
   `standby_bundle_durable` is false a restart replays the older
   `standby_bundle_version`. The file is not in configuration backups.
+* **Promotion handover (`admin_settings.json`).** A standby being promoted
+  (automatically, manually or by a planned handoff) saves its
+  `admin_settings.json` once, after it wins the lease and before the Control
+  Plane activates and publishes. The configuration it adopted from the old
+  leader (default action, IP filter, rate limit, rewrite rules, base URL,
+  OTLP and the other admin settings) thereby becomes its own, so a restart as
+  leader keeps enforcing and publishing it. This is the only point at which a
+  standby writes that file: syncing a bundle never does. A promotion waits
+  for a bundle apply already in progress, so it never saves half a bundle,
+  and once it begins the standby applies no further bundle. A failed save never
+  refuses the promotion. It is logged, `admin_settings.json` stays on the
+  configuration durability ledger, and `config_stores_durable` is false (leader
+  commits are recorded not durable) until a later admin-settings save lands.
 
 ---
 

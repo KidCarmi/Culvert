@@ -1344,7 +1344,10 @@ func (h *HAState) syncFromLeader(ctx context.Context, client *DataPlaneClient, t
 	if !h.verifyBundleEpoch(bundle.Epoch) {
 		return false, haAnsweredReply
 	}
-	ok := applyHABundle(&bundle, token)
+	ok, skipped := h.applyBundleUnlessPromoting(&bundle, token)
+	if skipped {
+		return false, haAnsweredReply
+	}
 	if ok {
 		h.markSyncOK() // ADR-0005 S4: freshness-gate input
 		h.appliedTerm.Store(bundle.LeaderTerm)
@@ -1554,6 +1557,9 @@ func (h *HAState) promote(reason string, opts ...promoteOpts) error {
 	}
 
 	logger.Printf("HA: promoting to leader (%s)", reason)
+	// Durability PR8: the handover (the configuration adopted from the leader
+	// becomes this node's own durable state) runs first, and both run under
+	// haBundleApplyMu (handOverAndActivate, ha_promotion_handover.go).
 	// CHAOS-25: onPromote starts the CP gRPC server — foreign, failure-prone
 	// startup work reached from THREE callers (the standby loop, the planned
 	// handoff, and the admin PromoteManually API). A panic in it is
@@ -1563,7 +1569,7 @@ func (h *HAState) promote(reason string, opts ...promoteOpts) error {
 	// grant taken just above is left unkept and simply expires after its TTL,
 	// exactly as the error branch already documents; haIssuanceAllowed is
 	// role-gated, so a standby holding an unrenewed grant issues nothing.
-	if !h.runOnPromote(pc) {
+	if !h.handOverAndActivate(pc, reason) {
 		return nil
 	}
 
