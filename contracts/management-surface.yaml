@@ -127,6 +127,46 @@ capabilities:
     claims:
       - "env:maint:dynamic@server.readPassphraseFromEnv"
     doc: "docs/operator/release-management-agent.md"
+  # W-PR3 (MGT-001): the first managed capabilities with behavioural bindings,
+  # reclassified out of the baseline. Each is driven by the real-product harness
+  # (mgmt_surface_bindings_test.go, row of the same id) through the real admin
+  # stack: RBAC, validation, the owner's data path, persistence and audit; the
+  # cluster-synced one also through the real control-plane GetConfig and
+  # data-plane fetchAndApply. The self-test drops each effect in turn.
+  - id: proxy.security.dpi_patterns
+    class: customer_managed
+    owner: security
+    claims:
+      - "surface:proxy:content_scan_patterns"
+    surfaces:
+      api_read: "proxy:GET /api/dpi"
+      api_write: "proxy:POST /api/dpi"
+      effective_state: "proxy:GET /api/dpi"
+      gui: "proxy.security.dpi_patterns"
+    tests:
+      applies: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      rbac: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      audit: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      persists: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      invalid: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      gui: {file: "frontend/src/test/mgmt-surface-dpi-gui.test.tsx", name: "MGT-001 gui: the proxy.security.dpi_patterns control sends POST /api/dpi with the pattern"}
+  - id: proxy.pac.default_proxy_endpoint
+    class: advanced_admin
+    owner: platform
+    claims:
+      - "surface:proxy:pac_proxy_host"
+      - "surface:proxy:pac_proxy_port"
+    surfaces:
+      api_read: "proxy:GET /api/pac-config"
+      api_write: "proxy:POST /api/pac-config"
+      effective_state: "proxy:GET /proxy.pac"
+    tests:
+      applies: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      rbac: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      audit: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      persists: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      invalid: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+    rationale: "Node-local legacy PAC endpoint (host:port of the default profile), not on the cluster snapshot. Classified advanced_admin while its GUI control carries no data-capability binding; binding it moves it to customer_managed."
   - id: baseline.maint.env
     class: unclassified
     owner: platform
@@ -687,7 +727,6 @@ capabilities:
     owner: platform
     claims:
       - "surface:proxy:content_scan_bypass_hosts"
-      - "surface:proxy:content_scan_patterns"
   - id: baseline.proxy.persisted.cp
     class: unclassified
     owner: platform
@@ -772,8 +811,6 @@ capabilities:
       - "surface:proxy:pac_exclusions"
       - "surface:proxy:pac_pools"
       - "surface:proxy:pac_profiles"
-      - "surface:proxy:pac_proxy_host"
-      - "surface:proxy:pac_proxy_port"
   - id: baseline.proxy.persisted.policy
     class: unclassified
     owner: platform

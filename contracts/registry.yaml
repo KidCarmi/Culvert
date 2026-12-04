@@ -1554,3 +1554,36 @@ contracts:
       - "controlplane_client.go"
     question: "UNDEFINED: no stated policy for binary downgrade (unknown config keys fail to load) or control-plane/data-plane version skew. Define supported skew?"
     compatibility: "Undecided; see question."
+
+  - id: MGT-001
+    area: management-surface
+    status: enforced
+    owner_approved: false
+    invariant: "Every capability bound in the management-surface binding table, driven through the real admin route and RBAC stack, refuses an unauthenticated caller, every role below its writer and each declared invalid value with no effect on its owner, state file or audit trail; each accepted value is enforced by the data-path owner, survives a reload from disk and leaves exactly one audit entry attributed to the actor; a cluster-synced capability's value reaches a data plane through the published snapshot and the real data-plane apply. The harness fails when the apply, the persist, the audit or the publish of an accepted write is dropped."
+    authority: "Management Surface Contract (ADR-0066, docs/engineering/MANAGEMENT-SURFACE-CONTRACT.md); each capability's owner in contracts/management-surface.yaml."
+    code:
+      - "mgmt_surface_bindings_test.go"
+      - "mgmt_surface_harness_test.go"
+      - "mgmt_surface_selftest_test.go"
+      - "ui_security.go"
+      - "pac.go"
+      - "internal/scanner/scanner.go"
+      - "internal/pac/pac.go"
+      - "controlplane_client.go"
+      - "controlplane_server.go"
+    configs: []
+    transitions:
+      permitted:
+        - "adding a binding row, or a probe value to an existing row"
+        - "an accepted write that applies, persists, audits and (when cluster-synced) publishes"
+      forbidden:
+        - "an accepted write that the data path does not enforce, that a reload loses, or that leaves no attributable audit entry"
+        - "a refused (RBAC or validation) write that changes the owner, its state file or the audit trail"
+        - "a cluster-synced write that does not reach a data plane through the published snapshot"
+        - "removing a binding row or a probe value, or a harness phase that executes no assertion"
+    tests:
+      - {file: "mgmt_surface_bindings_test.go", name: TestManagementSurfaceConformance}
+      - {file: "mgmt_surface_bindings_test.go", name: TestSecretNonDisclosureCrawler}
+      - {file: "mgmt_surface_selftest_test.go", name: TestManagementSurfaceHarness_SelfTest}
+    validation: integration
+    compatibility: "Tests only: no runtime behaviour changes. Bound today: proxy.security.dpi_patterns (customer_managed, cluster-synced) and proxy.pac.default_proxy_endpoint (advanced_admin, node-local). The gate reads the table with contractcheck surface -bindings mgmt_surface_bindings_test.go."

@@ -1,0 +1,595 @@
+package main
+
+// mgmt_surface_harness_test.go — the generic real-product harness of the
+// Management Surface Contract (ADR-0066 PR-3, product contract MGT-001).
+//
+// For each row of mgmtBindings() it drives the REAL admin stack — an
+// httptest.Server over uiIPGuardMiddleware → securityMiddleware →
+// uiAuthMiddleware → uiMetadataEnforcement → the wired mux (newE2EFixture),
+// with real logins for every role — and proves, counting every executed
+// assertion per phase:
+//
+//	rbac      an unauthenticated caller and every role below the writer are
+//	          refused, with no change to the owner, its state file or audit
+//	invalid   every declared Invalid value is refused with a validation 4xx,
+//	          with no change to the owner, its state file or audit
+//	applies   every Valid value is enforced by the data path, read through an
+//	          accessor of the owning package (not the handler's response)
+//	persists  a FRESH owner instance loaded from the state file enforces it
+//	audit     exactly one entry carrying the value, attributed to the actor
+//	converges (cluster-synced rows) the published snapshot, served by the
+//	          real control-plane GetConfig and applied by the real data-plane
+//	          fetchAndApply onto a fresh owner, enforces what the CP enforces
+//
+// A capability whose required phase executed zero assertions fails. Faults for
+// the self-test (mgmt_surface_selftest_test.go) wrap ONLY the accepted admin
+// write — the commit path — at the test side, so no production code carries
+// a hook: this file is compiled by `go test` alone.
+//
+// Hermeticity: every global the run touches is swapped for a fresh instance
+// and restored (the rollback-surface stores, admission owners, the cluster
+// auth/last-good globals, the config store, the cluster store, the version
+// directory, the audit ring and the admin API limiter). Audit is asserted on
+// unique entry content inside a fresh ring, never on length deltas.
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
+
+	"github.com/KidCarmi/Culvert/internal/audit"
+	"github.com/KidCarmi/Culvert/internal/pac"
+	"github.com/KidCarmi/Culvert/internal/scanner"
+)
+
+// Harness phases.
+const (
+	mgmtPhaseRBAC      = "rbac"
+	mgmtPhaseInvalid   = "invalid"
+	mgmtPhaseApplies   = "applies"
+	mgmtPhasePersists  = "persists"
+	mgmtPhaseAudit     = "audit"
+	mgmtPhaseConverges = "converges"
+)
+
+// mgmtEngine binds a row to the capability's owner. Effective and Reload read
+// through the owning data-path package (internal/scanner, internal/pac), never
+// through the handler's response.
+type mgmtEngine struct {
+	// Install points the owner at a fresh store persisted under dir,
+	// registers its restoration and returns the owner's state files.
+	Install func(t *testing.T, dir string) (stateFiles []string)
+	// Body is the api_write request body for probe value v.
+	Body func(t *testing.T, s *mgmtSession, v string) any
+	// Effective returns the value the data path enforces for probe v (v
+	// itself when v is in force).
+	Effective func(v string) string
+	// Fingerprint summarises the owner's whole effective state.
+	Fingerprint func() string
+	// Reload loads a fresh owner from the state files and returns what it
+	// would enforce for probe v.
+	Reload func(t *testing.T, stateFiles []string, v string) string
+	// Audited reports whether e records the accepted write of v.
+	Audited func(e *AuditEntry, v string) bool
+	// Shadow points the handler's owner at an un-enforced copy for the
+	// duration of one request (fault injection: the apply is dropped while
+	// persist, audit and publish still happen). It returns the restore.
+	Shadow func() (restore func())
+	// Synced marks a capability carried by the cluster ConfigSnapshot.
+	Synced bool
+}
+
+// ── Session: the real admin stack with one login per role ──────────────────
+
+// mgmtDPNodeID is the enrolled data-plane node of the convergence phase.
+const mgmtDPNodeID = "mgt001-dp"
+
+type mgmtSession struct {
+	fx      *e2eFixture
+	clients map[UIRole]*http.Client // "" is the unauthenticated caller
+	dpCert  *x509.Certificate
+}
+
+// newMgmtSession starts the full admin middleware chain over the wired mux
+// and logs in once per role. Logins are mutating /api requests, so the admin
+// API limiter is isolated first.
+func newMgmtSession(t *testing.T) *mgmtSession {
+	t.Helper()
+	withFreshAPILimiter(t)
+	fx := newE2EFixture(t)
+	_, cert := newSAMLTestKeyPair(t, mgmtDPNodeID)
+	return &mgmtSession{
+		fx: fx,
+		clients: map[UIRole]*http.Client{
+			RoleAdmin:    fx.loginAs(e2eAdminUser, e2eAdminPass),
+			RoleOperator: fx.loginAs(e2eOpUser, e2eOpPass),
+			RoleViewer:   fx.loginAs(e2eViewUser, e2eViewPass),
+			"":           fx.anonClient(),
+		},
+		dpCert: cert,
+	}
+}
+
+// do sends one request through the real stack as role.
+func (s *mgmtSession) do(t *testing.T, role UIRole, method, path string, body any) (code int, resp []byte) {
+	t.Helper()
+	rd := io.Reader(http.NoBody)
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal %s %s body: %v", method, path, err)
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), method, s.fx.srv.URL+path, rd)
+	if err != nil {
+		t.Fatalf("build %s %s: %v", method, path, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	r, err := s.clients[role].Do(req)
+	if err != nil {
+		t.Fatalf("%s %s as %q: %v", method, path, role, err)
+	}
+	defer r.Body.Close()
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Fatalf("read %s %s response: %v", method, path, err)
+	}
+	return r.StatusCode, data
+}
+
+// cpCall is the data plane's transport: the REAL control-plane GetConfig,
+// called as the enrolled node (peer certificate on the context).
+func (s *mgmtSession) cpCall(ctx context.Context, method string, req json.RawMessage) (json.RawMessage, error) {
+	if method != methodGetConfig {
+		return nil, fmt.Errorf("mgt001 data plane: unexpected method %s", method)
+	}
+	ctx = peer.NewContext(ctx, &peer.Peer{AuthInfo: credentials.TLSInfo{
+		State: tls.ConnectionState{PeerCertificates: []*x509.Certificate{s.dpCert}},
+	}})
+	return (&controlPlaneServer{}).GetConfig(ctx, req)
+}
+
+// isolate swaps every global a harness run reaches for a fresh instance and
+// restores it: the handler publishes and versions every accepted write, and
+// the convergence phase runs the full snapshot apply.
+func (s *mgmtSession) isolate(t *testing.T) {
+	t.Helper()
+	csrIsolateRollbackStores(t)
+	withClusterAuthLastGoodGlobals(t) // idp, config/cluster stores, session key, auth settings, DP flags, dataDir
+	bindFreshAdmissionOwners(t)
+	resetConfigSnapshotApplyHealth(t)
+	t.Cleanup(resetDPLastSeenEpochForTest())
+	snapshotConfigVersionsDir(t)
+	globalConfigStore = &ConfigStore{}
+	globalClusterStore = newTestClusterStore(t)
+	globalClusterStore.RegisterNode(&EnrolledNode{
+		NodeID:     mgmtDPNodeID,
+		Status:     "connected",
+		CertSerial: s.dpCert.SerialNumber.Text(16),
+	})
+	t.Cleanup(audit.SwapRingForTest())
+	withFreshAPILimiter(t)
+}
+
+// ── Faults (self-test only) ────────────────────────────────────────────────
+
+// mgmtFault names one dropped effect of an accepted admin write.
+type mgmtFault string
+
+const (
+	mgmtNoFault          mgmtFault = ""
+	mgmtFaultDropApply   mgmtFault = "drop-apply"
+	mgmtFaultDropPersist mgmtFault = "drop-persist"
+	mgmtFaultDropAudit   mgmtFault = "drop-audit"
+	mgmtFaultDropPublish mgmtFault = "drop-publish"
+)
+
+// around runs one accepted admin write with the fault's effect removed:
+//
+//	drop-apply    the handler mutates an un-enforced copy of the owner
+//	drop-persist  the owner's state files are put back as they were
+//	drop-audit    the handler's audit entry goes to a discarded ring
+//	drop-publish  the handler publishes to a discarded config store
+func (f mgmtFault) around(t *testing.T, b *binding, stateFiles []string, write func()) {
+	t.Helper()
+	switch f {
+	case mgmtNoFault:
+		write()
+	case mgmtFaultDropApply:
+		restore := b.Engine.Shadow()
+		defer restore()
+		write()
+	case mgmtFaultDropPersist:
+		saved := mgmtReadFiles(t, stateFiles)
+		write()
+		mgmtRestoreFiles(t, saved)
+	case mgmtFaultDropAudit:
+		restore := audit.SwapRingForTest()
+		defer restore()
+		write()
+	case mgmtFaultDropPublish:
+		committed := globalConfigStore
+		globalConfigStore = &ConfigStore{}
+		defer func() { globalConfigStore = committed }()
+		write()
+	default:
+		t.Fatalf("unknown fault %q", f)
+	}
+}
+
+// ── Record: executed assertions per phase ──────────────────────────────────
+
+type mgmtRecord struct {
+	counts   map[string]int
+	failures map[string][]string
+}
+
+func newMgmtRecord() *mgmtRecord {
+	return &mgmtRecord{counts: map[string]int{}, failures: map[string][]string{}}
+}
+
+// check counts one executed assertion of phase and records its failure.
+func (r *mgmtRecord) check(phase string, ok bool, format string, args ...any) {
+	r.counts[phase]++
+	if !ok {
+		r.failures[phase] = append(r.failures[phase], fmt.Sprintf(format, args...))
+	}
+}
+
+// requiredPhases are the phases a row must execute.
+func (b *binding) requiredPhases() []string {
+	p := []string{mgmtPhaseRBAC, mgmtPhaseInvalid, mgmtPhaseApplies, mgmtPhasePersists, mgmtPhaseAudit}
+	if b.Engine.Synced {
+		p = append(p, mgmtPhaseConverges)
+	}
+	return p
+}
+
+// requireSound fails t for every recorded failure and every required phase
+// that executed no assertion (a vacuous proof).
+func (r *mgmtRecord) requireSound(t *testing.T, b *binding) {
+	t.Helper()
+	t.Logf("%s: executed assertions per phase: %v", b.Capability, r.counts)
+	for _, p := range b.requiredPhases() {
+		if r.counts[p] == 0 {
+			t.Errorf("%s: phase %s executed no assertion: the proof would be vacuous", b.Capability, p)
+		}
+		for _, f := range r.failures[p] {
+			t.Errorf("%s [%s]: %s", b.Capability, p, f)
+		}
+	}
+}
+
+// ── The harness ────────────────────────────────────────────────────────────
+
+// runMgmtHarness runs every phase of b against the real stack, with fault
+// applied to each accepted admin write. Infrastructure errors fail t; contract
+// failures are returned in the record (so the self-test can require them).
+func runMgmtHarness(t *testing.T, s *mgmtSession, b *binding, fault mgmtFault) *mgmtRecord {
+	t.Helper()
+	if len(b.Valid) < 2 || len(b.Invalid) < 1 {
+		t.Fatalf("%s: binding needs >= 2 Valid and >= 1 Invalid probe values", b.Capability)
+	}
+	s.isolate(t)
+	files := b.Engine.Install(t, t.TempDir())
+	if err := publishCurrentConfigSnapshot(); err != nil {
+		t.Fatalf("baseline publish: %v", err)
+	}
+	rec := newMgmtRecord()
+	mgmtRBACPhase(t, s, b, files, rec)
+	mgmtInvalidPhase(t, s, b, files, rec)
+	for _, v := range b.Valid {
+		mgmtValidWrite(t, s, b, files, v, fault, rec)
+	}
+	if b.Engine.Synced {
+		mgmtConvergePhase(t, s, b, rec)
+	}
+	return rec
+}
+
+// mgmtState is the owner's observable state: its effective fingerprint and
+// its state files' bytes.
+type mgmtState struct {
+	fp    string
+	files map[string]*[]byte
+}
+
+func mgmtCapture(t *testing.T, b *binding, files []string) mgmtState {
+	t.Helper()
+	return mgmtState{fp: b.Engine.Fingerprint(), files: mgmtReadFiles(t, files)}
+}
+
+func (a mgmtState) equal(b mgmtState) bool {
+	if a.fp != b.fp || len(a.files) != len(b.files) {
+		return false
+	}
+	for p, x := range a.files {
+		y, ok := b.files[p]
+		if !ok || (x == nil) != (y == nil) || (x != nil && !bytes.Equal(*x, *y)) {
+			return false
+		}
+	}
+	return true
+}
+
+// mgmtAuditFor returns the ring entries recording the accepted write of v.
+func mgmtAuditFor(b *binding, v string) []AuditEntry {
+	var out []AuditEntry
+	entries := auditGet()
+	for i := range entries {
+		if b.Engine.Audited(&entries[i], v) {
+			out = append(out, entries[i])
+		}
+	}
+	return out
+}
+
+func mgmtRBACPhase(t *testing.T, s *mgmtSession, b *binding, files []string, rec *mgmtRecord) {
+	t.Helper()
+	v := b.Valid[0]
+	for _, role := range []UIRole{"", RoleViewer, RoleOperator} {
+		if role != "" && role.HasRole(b.Writer) {
+			continue
+		}
+		label, want := string(role), http.StatusForbidden
+		if role == "" {
+			label, want = "an unauthenticated caller", http.StatusUnauthorized
+		}
+		before := mgmtCapture(t, b, files)
+		code, body := s.do(t, role, b.Method, b.Path, b.Engine.Body(t, s, v))
+		rec.check(mgmtPhaseRBAC, code == want, "%s %s by %s: got %d, want %d (%s)", b.Method, b.Path, label, code, want, bytes.TrimSpace(body))
+		rec.check(mgmtPhaseRBAC, mgmtCapture(t, b, files).equal(before), "a refused write by %s changed the owner or its state file", label)
+		rec.check(mgmtPhaseRBAC, b.Engine.Effective(v) != v, "a refused write by %s put %q in force", label, v)
+		rec.check(mgmtPhaseRBAC, len(mgmtAuditFor(b, v)) == 0, "a refused write by %s left an audit entry for %q", label, v)
+	}
+}
+
+// mgmtValidationRefusal reports whether code is a validation refusal, not an
+// authorization, routing, fence or rate refusal that would also leave the
+// owner unchanged.
+func mgmtValidationRefusal(code int) bool {
+	switch code {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
+}
+
+func mgmtInvalidPhase(t *testing.T, s *mgmtSession, b *binding, files []string, rec *mgmtRecord) {
+	t.Helper()
+	for _, v := range b.Invalid {
+		before := mgmtCapture(t, b, files)
+		code, body := s.do(t, RoleAdmin, b.Method, b.Path, b.Engine.Body(t, s, v))
+		rec.check(mgmtPhaseInvalid, mgmtValidationRefusal(code), "invalid %q: got %d, want a validation 4xx (%s)", v, code, bytes.TrimSpace(body))
+		rec.check(mgmtPhaseInvalid, mgmtCapture(t, b, files).equal(before), "invalid %q changed the owner or its state file", v)
+		rec.check(mgmtPhaseInvalid, len(mgmtAuditFor(b, v)) == 0, "invalid %q left an audit entry", v)
+	}
+}
+
+func mgmtValidWrite(t *testing.T, s *mgmtSession, b *binding, files []string, v string, fault mgmtFault, rec *mgmtRecord) {
+	t.Helper()
+	body := b.Engine.Body(t, s, v)
+	var code int
+	var resp []byte
+	fault.around(t, b, files, func() {
+		code, resp = s.do(t, RoleAdmin, b.Method, b.Path, body)
+	})
+	rec.check(mgmtPhaseApplies, code/100 == 2, "valid %q: got %d (%s)", v, code, bytes.TrimSpace(resp))
+	got := b.Engine.Effective(v)
+	rec.check(mgmtPhaseApplies, got == v, "valid %q accepted, but the data path enforces %q", v, got)
+	got = b.Engine.Reload(t, files, v)
+	rec.check(mgmtPhasePersists, got == v, "valid %q accepted, but a fresh owner loaded from disk enforces %q", v, got)
+	entries := mgmtAuditFor(b, v)
+	rec.check(mgmtPhaseAudit, len(entries) == 1, "valid %q accepted with %d audit entries, want exactly 1", v, len(entries))
+	if len(entries) == 1 {
+		rec.check(mgmtPhaseAudit, strings.HasPrefix(entries[0].Actor, e2eAdminUser+"@"), "audit entry for %q is attributed to %q, not the authenticated admin", v, entries[0].Actor)
+	}
+}
+
+// mgmtConvergePhase proves the CP→DP path: the committed snapshot, served by
+// the real GetConfig to an enrolled node, applied by the real fetchAndApply
+// onto a fresh owner instance (the data plane's own store), enforces exactly
+// what the control plane enforces.
+func mgmtConvergePhase(t *testing.T, s *mgmtSession, b *binding, rec *mgmtRecord) {
+	t.Helper()
+	cpFP := b.Engine.Fingerprint()
+	cpVersion := globalConfigStore.Version()
+	b.Engine.Install(t, t.TempDir()) // the data plane's owner starts empty
+	rec.check(mgmtPhaseConverges, b.Engine.Fingerprint() != cpFP, "the data plane's fresh owner already matches the control plane (vacuous)")
+	dp := &DataPlaneClient{nodeID: mgmtDPNodeID, callForTest: s.cpCall}
+	dp.fetchAndApply(t.Context())
+	rec.check(mgmtPhaseConverges, dp.lastVersion.Load() == cpVersion, "data plane applied version %d, control plane committed %d", dp.lastVersion.Load(), cpVersion)
+	rec.check(mgmtPhaseConverges, lastConfigSnapshotApplyOK(), "the data plane's snapshot apply was rejected")
+	for _, v := range b.Valid {
+		got := b.Engine.Effective(v)
+		rec.check(mgmtPhaseConverges, got == v, "the data plane does not enforce %q (enforces %q)", v, got)
+	}
+	rec.check(mgmtPhaseConverges, b.Engine.Fingerprint() == cpFP, "data plane state %q != control plane state %q", b.Engine.Fingerprint(), cpFP)
+}
+
+// ── State files ────────────────────────────────────────────────────────────
+
+// mgmtReadFiles reads each file; a missing file maps to nil.
+func mgmtReadFiles(t *testing.T, files []string) map[string]*[]byte {
+	t.Helper()
+	out := make(map[string]*[]byte, len(files))
+	for _, p := range files {
+		data, err := os.ReadFile(p) // #nosec G304 -- test-owned temp path
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			out[p] = nil
+		case err != nil:
+			t.Fatalf("read state file %s: %v", p, err)
+		default:
+			out[p] = &data
+		}
+	}
+	return out
+}
+
+// mgmtRestoreFiles puts each file back as it was (removing one that did not
+// exist).
+func mgmtRestoreFiles(t *testing.T, saved map[string]*[]byte) {
+	t.Helper()
+	for p, data := range saved {
+		if data == nil {
+			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("remove state file %s: %v", p, err)
+			}
+			continue
+		}
+		if err := os.WriteFile(p, *data, 0o600); err != nil {
+			t.Fatalf("restore state file %s: %v", p, err)
+		}
+	}
+}
+
+// ── Engine: DPI signature patterns (internal/scanner) ──────────────────────
+
+// mgmtDPIPayload is response content carrying probe v and nothing else a
+// bound pattern matches.
+func mgmtDPIPayload(v string) []byte {
+	return []byte("<html><body>mgt001 response body: " + v + " end</body></html>")
+}
+
+func mgmtDPIPatternsEngine() mgmtEngine {
+	const file = "content_scan.json"
+	return mgmtEngine{
+		Install: func(t *testing.T, dir string) []string {
+			t.Helper()
+			path := filepath.Join(dir, file)
+			orig := dpiScanner
+			fresh := scanner.New(1 << 20)
+			if err := fresh.Load(path); err != nil {
+				t.Fatalf("load DPI scanner: %v", err)
+			}
+			dpiScanner = fresh
+			t.Cleanup(func() { dpiScanner = orig })
+			return []string{path}
+		},
+		Body: func(_ *testing.T, _ *mgmtSession, v string) any {
+			return map[string]any{"pattern": v} // the request the GUI control sends (addDpiPattern)
+		},
+		Effective: func(v string) string {
+			matched, _ := dpiScanner.Scan(mgmtDPIPayload(v))
+			return matched
+		},
+		Fingerprint: func() string { return strings.Join(dpiScanner.List(), "\n") },
+		Reload: func(t *testing.T, files []string, v string) string {
+			t.Helper()
+			fresh := scanner.New(1 << 20)
+			if err := fresh.Load(files[0]); err != nil {
+				t.Fatalf("reload DPI scanner: %v", err)
+			}
+			matched, _ := fresh.Scan(mgmtDPIPayload(v))
+			return matched
+		},
+		Audited: func(e *AuditEntry, v string) bool { return e.Action == "dpi.add" && e.Detail == v },
+		Shadow: func() func() {
+			engine := dpiScanner
+			shadow := scanner.New(1 << 20)
+			_ = shadow.Set(engine.List())
+			shadow.SetPath(engine.Path())
+			dpiScanner = shadow
+			return func() { dpiScanner = engine }
+		},
+		Synced: true,
+	}
+}
+
+// ── Engine: default PAC proxy endpoint (internal/pac) ──────────────────────
+
+// mgmtPACFallback is the request host /proxy.pac would fall back to; a
+// configured endpoint must win over it.
+const mgmtPACFallback = "mgt001-fallback.invalid"
+
+// mgmtPACSplit splits a "host:port" probe at its last colon.
+func mgmtPACSplit(v string) (host string, port int) {
+	i := strings.LastIndex(v, ":")
+	if i < 0 {
+		return v, 0
+	}
+	p, err := strconv.Atoi(v[i+1:])
+	if err != nil {
+		return v, 0
+	}
+	return v[:i], p
+}
+
+// mgmtPACEndpoint is the endpoint an artifact's first PROXY directive names.
+func mgmtPACEndpoint(a pac.Artifact) string {
+	if len(a.ProxyChain) == 0 {
+		return ""
+	}
+	return strings.TrimPrefix(a.ProxyChain[0], "PROXY ")
+}
+
+func mgmtPACEndpointEngine() mgmtEngine {
+	const file = "pac_config.json"
+	return mgmtEngine{
+		Install: func(t *testing.T, dir string) []string {
+			t.Helper()
+			path := filepath.Join(dir, file)
+			origStore, origCache := pacStore, pacArtifactCache
+			fresh := &PACStore{}
+			if err := fresh.Load(path); err != nil {
+				t.Fatalf("load PAC store: %v", err)
+			}
+			pacStore, pacArtifactCache = fresh, &pac.ArtifactCache{}
+			t.Cleanup(func() { pacStore, pacArtifactCache = origStore, origCache })
+			return []string{path}
+		},
+		Body: func(t *testing.T, s *mgmtSession, v string) any {
+			t.Helper()
+			// Echo the revision the API read surface hands out (2F-A fence),
+			// so a refusal can only come from RBAC or validation.
+			code, raw := s.do(t, RoleAdmin, http.MethodGet, "/api/pac-config", nil)
+			var cur PACConfig
+			if code != http.StatusOK || json.Unmarshal(raw, &cur) != nil {
+				t.Fatalf("GET /api/pac-config: %d %s", code, raw)
+			}
+			host, port := mgmtPACSplit(v)
+			return map[string]any{"proxyHost": host, "proxyPort": port, "exclusions": []string{}, "revision": cur.Revision}
+		},
+		Effective: func(string) string {
+			// The artifact /proxy.pac serves (servePACFile's cache path).
+			return mgmtPACEndpoint(pacArtifactCache.Legacy(pacStore, mgmtPACFallback))
+		},
+		Fingerprint: func() string { return pacStore.Compile(mgmtPACFallback).Digest },
+		Reload: func(t *testing.T, files []string, _ string) string {
+			t.Helper()
+			fresh := &pac.Store{}
+			if err := fresh.Load(files[0]); err != nil {
+				t.Fatalf("reload PAC store: %v", err)
+			}
+			return mgmtPACEndpoint(fresh.Compile(mgmtPACFallback))
+		},
+		Audited: func(e *AuditEntry, v string) bool {
+			host, port := mgmtPACSplit(v)
+			return e.Action == "pac.update" && e.Detail == fmt.Sprintf("host=%s port=%d exclusions=0", host, port)
+		},
+		Shadow: func() func() {
+			engine := pacStore
+			shadow := &PACStore{}
+			shadow.Restore(engine.Snapshot())
+			pacStore = shadow
+			return func() { pacStore = engine }
+		},
+	}
+}
