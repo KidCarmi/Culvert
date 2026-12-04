@@ -84,6 +84,13 @@ func (tb *tokenBucket) consume(n int64) bool {
 	return false
 }
 
+// Path returns the persistence file ("" = in memory only).
+func (m *Manager) Path() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.path
+}
+
 // NewManager loads or creates a bandwidth policy store at the given path.
 func NewManager(path string) *Manager {
 	m := &Manager{

@@ -310,6 +310,10 @@ func buildOperatorContract() OperatorContract {
 	// Configuration changes applied without a rollback point (version capture
 	// refused or failed). Contributes nothing when the latest capture succeeded.
 	checks = append(checks, checkConfigVersionCapture()...)
+	// Configuration-store files whose latest write did not land (or landed
+	// unsynced), per file — survives the process-wide storage_path recovery.
+	// Contributes nothing while every registered store file is current.
+	checks = append(checks, checkConfigStoreDurability()...)
 	// OTLP export enabled but its latest push was not delivered. Contributes
 	// nothing when export is off or the latest attempt succeeded.
 	checks = append(checks, checkOTLPExport()...)

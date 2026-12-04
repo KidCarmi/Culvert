@@ -340,6 +340,10 @@ func runStartupSequence(s *startupState) *http.Server {
 	initMCPRollout(s)      // PR-11: disabled-by-default rollout composition (Gateway/Management isolated)
 	initMCPDistribution(s) // PR-12: disabled-by-default DP applier composition (after rollout state is restored)
 	loadReleaseManagement(resolveReleaseStartupConfig())
+	// Every configuration store is bound to its file: register those files
+	// with the config durability ledger (storage_ledger_targets.go) before
+	// the activation, whose standby/data-plane replay writes them.
+	registerConfigLedgerTargets()
 
 	// ── Phase 3: role activation ────────────────────────────────────────────
 	// Every store CurrentConfigSnapshot captures, and every store a snapshot
