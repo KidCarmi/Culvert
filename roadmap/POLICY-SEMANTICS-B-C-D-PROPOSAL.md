@@ -2,6 +2,8 @@
 
 > **Status: owner decision recorded 2026-11-23 (Decision 3 in roadmap/VERIFICATION-PROGRAM.md):** the conservative recommendations for B, C and D are approved, each to land independently; the renumber endpoint is not yet decided. This document is the design record.
 > Evidence-backed investigation for the verification program (see roadmap/VERIFICATION-PROGRAM.md); differential evidence: PR #2029.
+>
+> **Implementation (2026-12-04):** B = POL-008 (#2215), C = POL-001 amended (#2165; refusing new ties still open, #2037), D = POL-007 (#2214). See roadmap/VERIFICATION-PROGRAM.md.
 
 Revision `8178c19` (a shallow clone, so there is no `git log` history). This was a read-only investigation and
 nothing was implemented. Every claim is either checked against source at this revision or marked as inferred.

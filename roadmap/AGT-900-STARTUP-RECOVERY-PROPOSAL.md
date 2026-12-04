@@ -2,6 +2,8 @@
 
 > **Status: owner decision recorded 2026-11-23 (Decision 1 in roadmap/VERIFICATION-PROGRAM.md):** the opt-in, default-off `converge` design is approved, with the constraints listed there; `converge_adopt` is not approved. This document is the design record.
 > Evidence-backed investigation for the verification program (see roadmap/VERIFICATION-PROGRAM.md); lifecycle evidence: PRs #2020, #2030.
+>
+> **Implementation (2026-12-04):** implemented; converge is the default startup reconcile. See "Implementation status of the decisions" in roadmap/VERIFICATION-PROGRAM.md.
 
 Revision read: `94cffdb`. Paths are relative to `cmd/culvert-maint/`.
 

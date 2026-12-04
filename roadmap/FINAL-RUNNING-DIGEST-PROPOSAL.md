@@ -2,6 +2,8 @@
 
 > **Status: owner decision recorded 2026-11-23 (Decision 2 in roadmap/VERIFICATION-PROGRAM.md):** option C is approved; `final_running_digest` stays a registry digest; `final_running_state` and `final_running_image_id` are added. This document is the design record.
 > Evidence-backed investigation for the verification program (see roadmap/VERIFICATION-PROGRAM.md); observations pinned by PRs #2020 and #2030.
+>
+> **Implementation (2026-12-04):** implemented in #2032; AGT-006 is `enforced`. See roadmap/VERIFICATION-PROGRAM.md.
 
 Revision: `8178c19`. Module `cmd/culvert-maint`. This is a proposal, not an implementation; nothing in
 the repository was edited. **[exp]** figures come from throwaway patches to a scratch copy that run the real

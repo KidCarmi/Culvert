@@ -2,6 +2,8 @@
 
 > **Status: owner decision recorded 2026-11-23 (Decision 4 in roadmap/VERIFICATION-PROGRAM.md):** SOCKS5 is inside the managed boundary; staged rollout approved; existing installs keep current behaviour until migrated; in enforce mode an Inspect rule refuses rather than tunnelling uninspected, unless an explicit, documented operator exception (this supersedes D5's recommendation). This document is the design record.
 > Evidence-backed investigation for the verification program (see roadmap/VERIFICATION-PROGRAM.md); a known, documented architecture gap (SWG-901), not a newly introduced vulnerability.
+>
+> **Implementation (2026-12-04):** stages 1–4 landed (#2196–#2199); enforce is opt-in and SWG-901 stays open until the default flips. See roadmap/VERIFICATION-PROGRAM.md.
 
 Revision inspected: `8178c19` (clean worktree). Read-only investigation; no code changed.
 Contract: `contracts/registry.yaml:577-586` (SWG-901, `open`, `owner_approved: false`).

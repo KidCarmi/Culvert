@@ -11,14 +11,18 @@ checking, differential conformance and mutation evidence.
 | Domain | Pieces | Mode | PR |
 |---|---|---|---|
 | Maintenance-agent upgrade lifecycle | Explicit-state model + checker (19 properties), model-derived conformance vectors run against the real agent through a fake exec layer, scheduled mutation campaign | shadow | #2006 (merged) |
-| | Reviewed-baseline lock: every verdict, counterexample, vector line and unpredicted real-code observation pinned in `baseline.json` / `observed.json`; drift fails the shadow run; regeneration prints a mandatory review block | shadow | #2020 |
-| | Real-Docker check of the fake's assumptions; every vector under both Docker image stores | shadow | #2030 (stacked on #2020) |
-| Stage-2 access policy | Independent reference model (clauses R1–R15, stdlib only), differential against enforcement **and** Policy Tester paths, publication and snapshot-atomicity suites | shadow | #2029 |
+| | Reviewed-baseline lock: every verdict, counterexample, vector line and unpredicted real-code observation pinned in `baseline.json` / `observed.json`; drift fails the shadow run; regeneration prints a mandatory review block | shadow | #2020 (merged) |
+| | Real-Docker check of the fake's assumptions; every vector under both Docker image stores | shadow | #2030 (merged) |
+| | AGT-900 real-Docker e2e of startup convergence (crash, deferred-for-Docker and resumed-gate rows) | e2e | `cmd/culvert-maint/agt900_realdocker_e2e*_test.go` (main) |
+| Stage-2 access policy | Independent reference model (clauses R1–R15, stdlib only), differential against enforcement **and** Policy Tester paths, publication and snapshot-atomicity suites | shadow | #2166 (merged; #2029 rebased onto main with its harness fixed) |
+| | Cross-path differential: HTTP, CONNECT, Policy Tester and evaluator decide the same request the same way | shadow | #2049 (merged); defects it found fixed in #2050, #2053, #2055 |
+| SOCKS5 (SWG-901) | Parity harness against CONNECT, real-network e2e, SOCKS5 observer in the cross-path differential | shadow | #2198 (merged) |
+| Policy and proxy-auth lifecycle | Per-property status (VERIFIED / TESTED / ASSUMED / UNRESOLVED) across intent, storage, publication, enforcement and reporting | record | `docs/engineering/POLICY-LIFECYCLE-VERIFICATION-MATRIX.md` (main) |
 
 Everything is behind build tags (`lifecycle_conformance`, `policy_conformance`) and
 non-required workflows. No property or clause is owner-approved.
 
-## 2. Evidence (measured 2026-11-23)
+## 2. Evidence (measured 2026-11-23; see §7 for what changed after)
 
 Lifecycle:
 - 5,864 states / 8,096 transitions explored completely; 172 apply + 147 crash vectors and
@@ -35,7 +39,8 @@ Lifecycle:
 - Mutation (#2006 baseline, 350 mutants): existing tests 75.8 %, conformance 70.8 %,
   together 80.8 %; 17 mutants killed by conformance only.
 
-Policy:
+Policy (as measured on 2026-11-23 against #2029's revision; the suite later stopped passing on
+main when POL-005 refused the harness's inputs, and #2166 restored it):
 - ~100k comparisons, 0 mismatches. 17 targeted security mutants: 16/16 non-equivalent
   killed — and the existing tests kill the same 16, so no unique kills on this sample.
   The suite's value is an implementation-independent oracle, path parity and the open
@@ -147,14 +152,38 @@ policy semantics during any explicit migration), and verification evidence.
 - AGT-900 e2e and SOCKS5 Stage 3 run in parallel. Avoid compatibility shims, permanent dual
   implementations and approval loops.
 
+### Implementation status of the decisions (2026-12-04)
+
+The decisions above are recorded as made and are not edited here. What has landed since:
+
+- **Decision 1 (AGT-900): implemented, and, per the owner correction, default on.** Converge
+  landed opt-in (#2038, #2039), then became the default startup reconcile (#2159). A reconcile
+  deferred because Docker did not answer is decided again once Docker answers (#2157). Resuming an
+  interrupted health gate (ADR-0062 slice 7, #2113) is on by default (#2162). AGT-900 is
+  `enforced` in the registry, backed by the real-Docker e2e. ADR-0063 follow-ups are open PRs.
+- **Decision 2 (`final_running_digest`): implemented** (#2032). AGT-006 is `enforced`.
+- **Decision 3 (policy B/C/D): implemented, each independently, with one part outstanding.**
+  - B: #2215, contract POL-008 (`enforced`). The reserved-`Any` check sits in the shared ingress
+    core (POL-006), so imports refuse it too. Stored rules keep loading and are reported. Drift
+    after writing is the open question POL-902.
+  - C: #2165, POL-001 amended (stored order for equal priorities, tie gauge and diagnostics row).
+    **Not done:** refusing NEW ties at the draft commit and at a replace import. POL-006 requires
+    that check in the shared uniqueness helper, and the meaning of priority 0 at each door is an
+    open owner decision (#2037).
+  - D: #2214, contract POL-007 (`enforced`). The raw value is kept on disk until an explicit set.
+- **Decision 4 (SOCKS5): stages 1–4 implemented** (#2196, #2197, #2198), with identity through the
+  shared authentication architecture (#2199). SWG-901 stays `open`: `socks5_policy_mode` still
+  defaults to `legacy`, so enforcement is opt-in until the owner flips the default and retires
+  `legacy`, as the owner correction plans.
+
 ### Proposal documents
 
 | Topic | Document | Open items after the decisions |
 |---|---|---|
-| AGT-900 startup crash recovery: failure matrix (A1–X6) and staged implementation | [AGT-900-STARTUP-RECOVERY-PROPOSAL.md](AGT-900-STARTUP-RECOVERY-PROPOSAL.md) | Decided (Decision 1). `converge_adopt` (adopting an ungated live target after a fresh gate) is NOT approved |
-| `final_running_digest` = verified running image or "unverified" | [FINAL-RUNNING-DIGEST-PROPOSAL.md](FINAL-RUNNING-DIGEST-PROPOSAL.md) | Decided: option C (Decision 2); AGT-006 proposed, owner approval pending |
-| Invalid categories, equal priorities, `default_action` spellings | [POLICY-SEMANTICS-B-C-D-PROPOSAL.md](POLICY-SEMANTICS-B-C-D-PROPOSAL.md) | Decided (Decision 3); the renumber endpoint is not yet decided |
-| SOCKS5 Stage-2 alignment (SWG-901) | [SWG-901-SOCKS5-ALIGNMENT-PROPOSAL.md](SWG-901-SOCKS5-ALIGNMENT-PROPOSAL.md) | Decided: D1 = inside the boundary, staged (Decision 4); D5 superseded: Inspect rules refuse in enforce mode unless an explicit operator exception |
+| AGT-900 startup crash recovery: failure matrix (A1–X6) and staged implementation | [AGT-900-STARTUP-RECOVERY-PROPOSAL.md](AGT-900-STARTUP-RECOVERY-PROPOSAL.md) | Implemented; converge and resumed health gates are default on (see status above). `converge_adopt` as worded in the proposal was not approved; the related behaviour that landed is resuming an interrupted health gate (ADR-0062 slice 7), and adopt-only revalidation is an open PR (#2201) |
+| `final_running_digest` = verified running image or "unverified" | [FINAL-RUNNING-DIGEST-PROPOSAL.md](FINAL-RUNNING-DIGEST-PROPOSAL.md) | Implemented (#2032); AGT-006 `enforced`, `owner_approved: false` |
+| Invalid categories, equal priorities, `default_action` spellings | [POLICY-SEMANTICS-B-C-D-PROPOSAL.md](POLICY-SEMANTICS-B-C-D-PROPOSAL.md) | B, C (store level) and D implemented (POL-008, POL-001 amended, POL-007). Open: refusing new ties (#2037), the renumber endpoint, POL-902 |
+| SOCKS5 Stage-2 alignment (SWG-901) | [SWG-901-SOCKS5-ALIGNMENT-PROPOSAL.md](SWG-901-SOCKS5-ALIGNMENT-PROPOSAL.md) | Stages 1–4 implemented; enforce is opt-in. Open: flipping the default and retiring `legacy` (SWG-901) |
 
 Headline findings from those investigations (each verified at source):
 - AGT-900: 36 of 147 crash vectors would today be "adopted" as a successful upgrade
@@ -173,12 +202,24 @@ Headline findings from those investigations (each verified at source):
 
 ## 6. Roadmap
 
-1. Land #2020, #2030, #2029 (shadow).
-2. Implement the §5 decisions in the recorded priority order, as focused PRs with contract
-   records, each regenerating baselines through the drift review.
+1. ~~Land #2020, #2030, #2029 (shadow).~~ Done (#2029 landed as #2166).
+2. ~~Implement the §5 decisions in the recorded priority order.~~ Done except the items listed as
+   open in the status above.
 3. Next verification domains, in order of security value: SOCKS5 parity (a differential
    SOCKS5-vs-CONNECT oracle once SWG-901 is decided), authentication and sessions,
    admission (IP filter and rate limits).
 4. Shared primitives, extracted only when a third domain needs them: the reviewed-baseline
    lock (line rendering, multiset drift, review block) and counterexample minimisation.
    The model checkers and reference models stay with their owners.
+
+## 7. Changes since the 2026-11-23 measurement
+
+- The policy suite (§2) broke on main when POL-005 began refusing rulesets the harness built; that
+  is how POL-005's widening was noticed. #2166 restored it against the current gates.
+- The cross-path differential (#2049) found three real defects, each fixed with a regression
+  test: POL-004 was not enforced after `Load`/`ReplaceAll` (#2050); the Policy Tester answered
+  for a different host than the proxy enforced when the authority was percent-encoded (#2053);
+  zoned IPv6 destinations reached matchers and dials (#2055).
+- The 2026-11-29 policy-integrity campaign recorded per-property status in
+  `docs/engineering/POLICY-LIFECYCLE-VERIFICATION-MATRIX.md`. Read that page for what is VERIFIED
+  versus only TESTED or ASSUMED today; this page keeps the program's decisions and history.
