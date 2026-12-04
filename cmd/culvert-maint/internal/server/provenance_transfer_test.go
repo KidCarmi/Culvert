@@ -311,7 +311,8 @@ func TestProvenance_NotTransferredAfterAFailedVerifyRollback(t *testing.T) {
 	r.world.mu.Lock()
 	r.world.onPS = func(int) {
 		if rec, found, err := r.jnl.Read(testOpULID); err == nil && found && rec.Checkpoint != nil {
-			if after++; after == 3 {
+			after++
+			if after == 3 {
 				r.world.mu.Lock()
 				r.world.wrongDigest = cfgNew
 				r.world.mu.Unlock()
@@ -347,7 +348,8 @@ func TestProvenance_NotTransferredWhenTheTargetStoppedServing(t *testing.T) {
 			}
 		}
 		r.world.mu.Unlock()
-		return r, r.run(t)
+		got := r.run(t)
+		return r, got
 	}
 	base, _ := adopt(t, -1)
 	base.world.mu.Lock()
