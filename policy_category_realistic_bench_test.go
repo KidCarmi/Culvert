@@ -26,7 +26,10 @@ package main
 //	               categoryGroupMatchesHostScratch's own note, the COMMON case
 //	               on a gateway: clean traffic to a host no tier classifies.
 //	categorized    the destination is in the LAST category the rulebase names,
-//	               so the scan traverses every rule before matching.
+//	               so the scan matches at the first rule naming it: rule
+//	               min(n, cats). Rules cycle over the categories, so beyond
+//	               that the cost no longer grows with n (measured ~1.2 µs at
+//	               both 50 and 200 rules).
 //
 // Measured (go1.27.4, 4-core amd64, 12 categories / 40 hosts, benchstat over
 // 10 interleaved rounds) against the existing benchmark on the same box:
@@ -46,8 +49,12 @@ package main
 //
 // NO GATE IS ATTACHED. The obvious amortization — deciding from the scan's
 // memoized classification that an uncategorized destination can match no
-// category — is NOT sound, and must not be adopted on the strength of these
-// numbers: see TestCategoryMembership_ClassificationIsNotAMembershipOracle.
+// category — needs "every member is classified" to hold for EVERY tier the
+// classification consults. For the admin-store tier it now does: #2164 gave the
+// forward and reverse indexes one key normalization (internal/urlcat patternKey)
+// and TestPatternKey_ClassificationCoversMembership proves the property. The
+// effective-view and community tiers have no such proof yet, so the
+// optimization stays unadopted: prove those tiers first.
 
 import (
 	"fmt"
@@ -90,8 +97,9 @@ func BenchmarkPolicyEvaluate_CategoryRulesRealistic(b *testing.B) {
 			}
 		})
 
-		// A destination in the last category this rulebase actually NAMES, so
-		// the scan traverses every rule before it matches. With n < cats the
+		// A destination in the last category this rulebase actually NAMES. The
+		// scan matches at the first rule naming it, rule min(n, cats): it walks
+		// every rule only while n <= cats. With n < cats the
 		// rules only reach "Category n-1", so the index is min(n, cats)-1 —
 		// picking cats-1 unconditionally would select a category no rule names
 		// and silently measure a no-match scan instead (the b.Fatalf below

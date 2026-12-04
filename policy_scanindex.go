@@ -87,9 +87,11 @@ import (
 // 107 ns per rule, 13.9 µs per request at 200 rules against an uncategorized
 // destination. See policy_category_realistic_bench_test.go, which also explains
 // why BenchmarkPolicyEvaluate_CategoryRules does not show this. Amortizing it
-// from the scan's memoized CLASSIFICATION is fail-open and is forbidden by
-// policy_hostcat_classification_oracle_test.go; a sound fix has to come from
-// the forward index the membership probes themselves read.
+// from the scan's memoized CLASSIFICATION is sound only where every member is
+// classified: proven for the admin-store tier since #2164
+// (TestPatternKey_ClassificationCoversMembership), not yet for the
+// effective-view and community tiers. Until those are proven too, a
+// classification short-circuit is a fail-open risk.
 
 // policyScanTailMax is how many trailing pattern bytes a row packs. Eight is
 // the widest that fits one register-sized field, and long enough that the
