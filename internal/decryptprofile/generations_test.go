@@ -131,3 +131,19 @@ func TestGenerations_LoadIsNotAChange(t *testing.T) {
 		t.Fatal("backfilled IDs whose save failed are not ahead")
 	}
 }
+
+// A case-only rename changes the stored name in place, without the reindex
+// that marks every other change; it is marked too.
+func TestGenerations_CaseOnlyRenameIsAChange(t *testing.T) {
+	s, tr, path := trackedProfiles(t)
+	p := s.GetByName("seed")
+	if p == nil {
+		t.Fatal("setup: seed missing")
+	}
+	if _, err := s.Rename(p.ID, "SEED"); err != nil {
+		t.Fatal(err)
+	}
+	if !tr.IsAhead(path) {
+		t.Fatal("a case-only rename was not marked")
+	}
+}

@@ -9,7 +9,10 @@ package catoverride
 // in generation order) and recorded saved once the write lands. A Load
 // records that memory is the file it read; a ReplaceAllDurable rollback
 // records it when memory equalled the file before the replacement (mutMu
-// serializes every writer, so nothing else changed it in between).
+// serializes every writer, so nothing else changed it in between). A
+// caller that rolls back with ReplaceAll after its own failed Save (the SaaS
+// feed overrides API) marks a change: the file stays ahead until the next
+// save lands, which errs toward "not durable".
 
 import "github.com/KidCarmi/Culvert/internal/storegen"
 

@@ -1056,6 +1056,7 @@ func (s *Store) Rename(id, newName string) (oldName string, err error) {
 		// TestIDIndex_ConsistentAfterEveryMutation/Rename-case-only.
 		cur.Name = newName
 		cur.UpdatedAt = now
+		s.gens.Mutated(s.path) // a content change without a reindex
 		return oldName, nil
 	}
 	if _, taken := s.profiles[newKey]; taken {

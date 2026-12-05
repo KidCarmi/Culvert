@@ -47,18 +47,31 @@ func TestPolicyStoreGenerations_MutationIsAheadUntilItsSave(t *testing.T) {
 	}
 }
 
-// Loading an existing file is not a change: it clears an unsaved one, since
-// memory is the file again.
+// Loading an existing file is not a change. A reload over an unsaved change
+// stays ahead: that change's save may still be in flight and land after the
+// install, so only the next landed save clears it.
 func TestPolicyStoreGenerations_LoadIsNotAChange(t *testing.T) {
 	ps, tr, path := trackedPolicy(t)
+	if err := ps.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	if tr.IsAhead(path) {
+		t.Fatal("a load of the file marked it ahead")
+	}
 	r := lkgRule()
 	r.Name = "unsaved"
 	ps.Add(r)
 	if err := ps.Load(path); err != nil {
 		t.Fatal(err)
 	}
+	if !tr.IsAhead(path) {
+		t.Fatal("a reload over an unsaved change was recorded durable")
+	}
+	if err := ps.SaveErr(); err != nil {
+		t.Fatal(err)
+	}
 	if tr.IsAhead(path) {
-		t.Fatal("a load of the file left it ahead")
+		t.Fatal("ahead after the next save landed")
 	}
 }
 
@@ -79,5 +92,36 @@ func TestPolicyStoreGenerations_AdoptedPathAheadUntilSaved(t *testing.T) {
 	}
 	if tr.IsAhead(fresh) {
 		t.Fatal("ahead after the adopt-save landed")
+	}
+}
+
+// A SIGHUP reload races admin saves: Load reads the file, a mutation and its
+// save land, then Load installs what it read. Memory (the old file) differs
+// from the file (the saved change), so the load must not record "durable".
+// The race is staged at Load's two sampling points.
+func TestPolicyStoreGenerations_ReloadRacingASaveIsNotDurable(t *testing.T) {
+	ps, tr, path := trackedPolicy(t)
+	base := ps.loadBaseline(path) // Load: before the read
+	r := lkgRule()
+	r.Name = "raced"
+	ps.Add(r) // a concurrent admin change...
+	if err := ps.SaveErr(); err != nil {
+		t.Fatal(err) // ...and its save land before the install
+	}
+	ps.mu.Lock()
+	ps.markLoadedLocked(base, true) // Load: the install of the older read
+	ps.mu.Unlock()
+	if !tr.IsAhead(path) {
+		t.Fatal("a reload that raced a landed save was recorded durable")
+	}
+
+	// A save in flight when the read began may land after the install.
+	ps.Add(lkgRule())
+	base = ps.loadBaseline(path)
+	ps.mu.Lock()
+	ps.markLoadedLocked(base, true)
+	ps.mu.Unlock()
+	if !tr.IsAhead(path) {
+		t.Fatal("a reload that began while a change awaited its save was recorded durable")
 	}
 }

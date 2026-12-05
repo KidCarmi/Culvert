@@ -450,6 +450,7 @@ func warnInertSourceIP(r *PolicyRule) {
 // loadMeta() and saveMeta() all read it from a different goroutine
 // (concurrent HTTP handlers) than the one running a SIGHUP reload.
 func (ps *PolicyStore) Load(path string) error {
+	base := ps.loadBaseline(path) // before the read: a hot reload races saves
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -517,7 +518,7 @@ func (ps *PolicyStore) Load(path string) error {
 	ps.sortLocked()
 	// A successfully parsed, existing file is durable by definition.
 	ps.adoptUnsaved.Store(false)
-	ps.markLoadedLocked(migrated == 0)
+	ps.markLoadedLocked(base, migrated == 0)
 	ps.mu.Unlock()
 	// Restore persisted version from sidecar .meta file.
 	ps.loadMeta()
