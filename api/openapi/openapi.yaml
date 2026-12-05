@@ -2980,6 +2980,67 @@ components:
     ClusterPublishRejected:
       type: string
       description: "Present only when the accepted change was NOT published to the fleet - the commit-time refusal reason (over a cluster-sync cap, no leadership, configuration stores not loaded). The local durable change is kept; data planes stay on the last valid snapshot; the refusal is also logged and, except for the start-up refusal, latched in Diagnostics (LastPublishError); only a commit-time rejection (over a cluster-sync cap) is alerted (config_snapshot_rejected), a no-leadership refusal pages nothing. CLU-010."
+    SeededLists:
+      type: object
+      required: [lists]
+      additionalProperties: false
+      properties:
+        lists:
+          type: array
+          items: { $ref: '#/components/schemas/SeededListStatus' }
+    SeededListStatus:
+      type: object
+      required: [list, available, seeded, proven, entries, persisted]
+      additionalProperties: false
+      properties:
+        list:
+          type: string
+          description: The ConfigSnapshot field the list is published as.
+          enum: [ssl_bypass_patterns, dpi_patterns, file_block_extensions, url_categories, decryption_profiles, file_profiles, threat_domain_allowlist]
+        available: { type: boolean, description: "False when this node carries no such list (the threat feed disabled)." }
+        seeded: { type: boolean, description: "The list holds an unproven start-up seed (unproven and not empty): adoptable." }
+        source: { type: string, enum: [yaml-seed, builtin], description: "Where the seed comes from; present only when seeded." }
+        proven: { type: boolean, description: "The list is fleet authority (a parsed file, an operator change or an adoption)." }
+        entries: { type: integer }
+        fingerprint: { type: string, description: "sha256 of the list's canonical contents; the adoption fence." }
+        persisted: { type: boolean, description: "The owner keeps the list in a file." }
+        adoption: { $ref: '#/components/schemas/SeededListAdoption' }
+    SeededListAdoption:
+      type: object
+      description: The provenance of the list's latest adoption.
+      required: [list, source, actor, adopted_at, fingerprint]
+      additionalProperties: false
+      properties:
+        list: { type: string }
+        source: { type: string, enum: [yaml-seed, builtin] }
+        actor: { type: string }
+        adopted_at: { type: string, format: date-time }
+        fingerprint: { type: string }
+    SeededListAdoptRequest:
+      type: object
+      required: [list, fingerprint]
+      additionalProperties: false
+      properties:
+        list: { type: string, description: "A list name from GET /api/cluster/seeded-lists." }
+        fingerprint: { type: string, description: "The fingerprint read from GET /api/cluster/seeded-lists." }
+    SeededListAdoptResult:
+      type: object
+      required: [ok, list, adopted, changed, adoption]
+      additionalProperties: false
+      properties:
+        ok: { type: boolean }
+        list: { type: string }
+        adopted: { type: boolean }
+        changed: { type: boolean, description: "False for the idempotent repeat of the recorded adoption." }
+        adoption: { $ref: '#/components/schemas/SeededListAdoption' }
+        cluster_publish_rejected: { $ref: '#/components/schemas/ClusterPublishRejected' }
+    SeededListAdoptConflict:
+      type: object
+      required: [error]
+      additionalProperties: false
+      properties:
+        error: { type: string, enum: [stale_fingerprint, already_authoritative, not_seeded] }
+        current_fingerprint: { type: string }
     ClusterSettingResult:
       type: object
       description: "Answer of a door that changes a setting or object the cluster configuration snapshot carries (CLU-010). The door-specific fields are unchanged; cluster_publish_rejected is added only when the fleet publish was refused."
@@ -7910,6 +7971,68 @@ paths:
         '403': { $ref: '#/components/responses/PlainForbidden' }
         '500':
           description: Applied in memory but failed to persist (audited as bandwidth.delete.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
+
+  /api/cluster/seeded-lists:
+    get:
+      operationId: getSeededLists
+      tags: [cluster]
+      summary: Seeded configuration lists
+      description: "CLU-010 seeded-configuration adoption. One row per ConfigSnapshot list that a node can seed at start-up when nothing was restored (the built-in defaults, or this node's YAML configuration). A seeded list is unproven: it is never written to its file and a control plane publishes it as absent, so data planes keep their own copy, until an operator changes it or adopts it (POST /api/cluster/seeded-lists/adopt). The fingerprint is what the adoption is fenced on."
+      security:
+        - sessionCookie: []
+        - basicAuth: []
+      x-culvert-visibility: admin-supported
+      x-culvert-permission: viewer
+      x-culvert-tenant-scope: appliance
+      x-culvert-stability: stable
+      x-culvert-idempotency: safe
+      x-culvert-introduced-version: 2.1.0
+      responses:
+        '200':
+          description: Seeded-list status.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SeededLists' }
+        '403': { $ref: '#/components/responses/PlainForbidden' }
+  /api/cluster/seeded-lists/adopt:
+    post:
+      operationId: adoptSeededList
+      tags: [cluster]
+      summary: Adopt a seeded list as fleet authority
+      description: "Makes one seeded list fleet authority exactly as it stands (CLU-010; owner decision: YAML-seeded configuration does not automatically become fleet authority). The body names the list and the fingerprint read from GET /api/cluster/seeded-lists and carries no list content (unknown fields are refused), so this door cannot edit configuration. A provenance record (list, source, actor, time, fingerprint) is written to seeded_adoptions.json and the owner persists the list through its ordinary durable save; then the adoption is audited (seeded_list.adopt), a configuration version is saved and the snapshot is published. Repeating the recorded adoption with the same fingerprint is idempotent (changed=false; nothing audited, versioned or published)."
+      security:
+        - sessionCookie: []
+        - basicAuth: []
+      x-culvert-visibility: admin-supported
+      x-culvert-permission: admin
+      x-culvert-tenant-scope: appliance
+      x-culvert-stability: stable
+      x-culvert-idempotency: idempotent
+      x-culvert-introduced-version: 2.1.0
+      x-culvert-danger-level: medium
+      x-culvert-audit-event: seeded_list.adopt
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SeededListAdoptRequest' }
+      responses:
+        '200':
+          description: "Adopted (or the idempotent repeat). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the durable adoption is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SeededListAdoptResult' }
+        '400': { $ref: '#/components/responses/PlainBadRequest' }
+        '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409':
+          description: "Nothing changed. stale_fingerprint: the list no longer holds the contents that were read (current_fingerprint carries what it holds now); already_authoritative: the list is already fleet authority (an operator change or a parsed file proved it); not_seeded: the list holds no start-up seed (an unproven empty list, or the threat feed is disabled)."
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SeededListAdoptConflict' }
+        '500':
+          description: The adoption could not be persisted; the owner took its authority back and the provenance record was rolled back, so nothing changed (audited as seeded_list.adopt.unpersisted). Body is plain text.
           content:
             text/plain: { schema: { type: string } }
 

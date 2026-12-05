@@ -117,6 +117,7 @@ var awBlockerNonMutators = map[string]string{
 	"CheckPath": "reader", "Count": "reader", "EmptyAuthoritative": "reader", "List": "reader",
 	"ListForPublish": "reader", "LoadErr": "reader", "Path": "reader",
 	"SeedDefaults": "start-up seed (built-in defaults): deliberately not a proof",
+	"AdoptSeed":    "explicit seeded-list adoption (CLU-010): proves the seed as it stands, changes no contents (adopt_seed_test.go)",
 	"SetPath":      "restores a parsed file (proven) or keeps the seed (unproven) — not a change",
 }
 
@@ -240,9 +241,10 @@ var awProfileMutators = map[string]func(t *testing.T, s *FileProfileStore){
 var awProfileNonMutators = map[string]string{
 	"EmptyAuthoritative": "reader", "GetByID": "reader", "GetByName": "reader", "List": "reader",
 	"ListForPublish": "reader", "NameByID": "reader", "Path": "reader", "Revision": "reader", "SnapshotWithRevision": "reader",
-	"Load":    "restores a parsed file (proven) or seeds the built-ins (unproven) — not a change",
-	"SetPath": "test and wiring seam: the persistence path",
-	"Save":    "persists what is held; never changes contents",
+	"Load":      "restores a parsed file (proven) or seeds the built-ins (unproven) — not a change",
+	"AdoptSeed": "explicit seeded-list adoption (CLU-010): proves the seed as it stands, changes no contents (adopt_seed_test.go)",
+	"SetPath":   "test and wiring seam: the persistence path",
+	"Save":      "persists what is held; never changes contents",
 }
 
 var awProfileNoOps = map[string]func(t *testing.T, s *FileProfileStore){

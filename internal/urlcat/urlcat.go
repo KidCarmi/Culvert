@@ -795,6 +795,41 @@ func (s *Store) mutateDurable(expectedRev *string, fn func() error) error {
 	return nil
 }
 
+// AdoptSeed makes the current, unproven taxonomy (the seeded built-ins and
+// UT1 names) authority as it stands (CLU-010 seeded-configuration adoption)
+// and persists it through the durable save. check runs under the mutation
+// lock with the current entries; its error refuses the adoption unchanged
+// (the caller's content fence). It reports false, with no error, when the
+// taxonomy is already authority (nothing to adopt). A failed save takes the
+// authority back (mutMu serializes every writer, so nothing changed in
+// between) and returns ErrPersist; ErrReplacedNotSynced landed the content
+// and is success.
+func (s *Store) AdoptSeed(check func(current []Entry) error) (bool, error) {
+	s.mutMu.Lock()
+	defer s.mutMu.Unlock()
+	clean := !s.aheadNow() // memory equals the file before the adoption (mutMu held)
+	s.mu.Lock()
+	if s.emptyAuth.Load() {
+		s.mu.Unlock()
+		return false, nil
+	}
+	if err := check(s.allLocked()); err != nil {
+		s.mu.Unlock()
+		return false, err
+	}
+	s.emptyAuth.Store(true)
+	s.gens.Mutated(s.path) // the file is behind memory until the save lands
+	s.mu.Unlock()
+	if err := s.saveErrLocked(); err != nil && !errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		s.mu.Lock()
+		s.emptyAuth.Store(false)
+		s.mu.Unlock()
+		s.markRevertedIf(clean)
+		return false, fmt.Errorf("%w: %w", ErrPersist, err)
+	}
+	return true, nil
+}
+
 // CreateDurable is the fenced v2 "create category" primitive — STRICT create
 // (2D-B §10): an existing case-insensitive name is refused with ErrNameExists,
 // never silently updated. Enforces MaxHostsPerCategory.

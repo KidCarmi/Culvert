@@ -1,0 +1,142 @@
+# Seeded configuration adoption (CLU-010)
+
+Status: implemented on `claude/focused-galileo-ctz5o8-adopt` (stacked on the
+CLU-010 W-RC2b/RC2c stack). Contract: `CLU-010` in
+[contracts/registry.yaml](../../contracts/registry.yaml), amended.
+
+## Owner decision
+
+> YAML-seeded configuration must not automatically become fleet authority.
+> Design an explicit adoption mechanism with persistence, provenance and
+> backward compatibility.
+
+## Where seeded lists come from today (RC2c baseline)
+
+CLU-010 gives every data-plane list carried in `ConfigSnapshot` an authority
+bit (`emptyAuth` / `allowlistAuth`). An unproven list is never written to its
+file (R2) and is captured for the fleet as absent (`wireList`), so data planes
+keep their copy. Only a parsed file or a CHANGE in this process proves a list
+(R1).
+
+| Wire field | Seed | Source | RC2c authority after seeding |
+| --- | --- | --- | --- |
+| `url_categories` | `urlcat.Load` on a missing file, plus UT1 names | binary | unproven |
+| `decryption_profiles` | `seedDefaultDecryptionProfiles` (recommended-h2) on first run | binary | unproven |
+| `file_profiles` | `FileProfileStore.Load` on a missing file | binary | unproven |
+| `threat_domain_allowlist` | threat feed defaults when the database holds no list | binary | unproven |
+| `file_block_extensions` | `SeedDefaults(DefaultBlockedExts)` | binary | unproven |
+| `file_block_extensions` | `file_block.extensions` in config.yaml (`Add` per entry) | YAML | **proven** |
+| `ssl_bypass_patterns` | `ssl_bypass_patterns` in config.yaml (`Set` + `Save`) | YAML | **proven, persisted** |
+| `dpi_patterns` | `content_scan_patterns` in config.yaml (`Set` + `Save`) | YAML | **proven** |
+| `rewrite_rules` | `rewrite` in config.yaml (`publishRewriteRules`) | YAML | **proven** |
+
+The contract recorded the YAML rows as "keep their current behaviour, pending
+an owner decision". The decision above settles them.
+
+## Design
+
+### 1. YAML seeds are seeds
+
+The YAML seeds of SSL-bypass patterns, DPI patterns and configured file-block
+extensions now install through each owner's seed entry point (`Seed`,
+`SeedDefaults`), which never proves the list and never writes it. The startup
+loaders no longer call `Save` after seeding. Every start re-seeds the same
+list from the same configuration, so nothing is lost on restart; a restart
+with a changed configuration seeds the new list (still unproven). The seed is
+installed only where it always was: over an empty list (a missing file, or a
+parsed empty one that the YAML has always replaced at start-up). The seed then
+describes memory, so the list is unproven even when the empty file it
+replaced parsed. Any operator change proves the list as before.
+
+Behaviour this changes: a control plane whose only source for one of these
+lists is its YAML stops publishing it until an operator adopts it (data planes
+keep their copy: an absent field is never a wipe). A file written by an
+earlier build from the YAML seed parses as proven and stays authority, as a
+binary seed file from an earlier build does (`LegacySeedFilesStayAuthoritative`).
+
+Deferred: YAML `rewrite` rules. The rewrite set is owned by
+`admin_settings.json` with the 2D-C identity ledger
+(`rewrite_seed_identities`); making its seed unproven needs R1 equality across
+seeded identities, a change to `recordRewriteSlice` (every full settings save
+stamps `rewrite_rules_saved` for a non-empty set) and to
+`installRewriteRulesDurable` (import/rollback). It stays proven at seed, as a
+named exception in CLU-010, until that owner work is scheduled.
+
+### 2. Explicit adoption
+
+`POST /api/cluster/seeded-lists/adopt` (admin) makes ONE currently-unproven
+seeded list fleet authority, as it stands:
+
+```json
+{"list": "ssl_bypass_patterns", "fingerprint": "sha256:…"}
+```
+
+- The client sends the `fingerprint` it read from
+  `GET /api/cluster/seeded-lists` (viewer). The owner compares it under its
+  own writer lock with the fingerprint of its current contents; a mismatch is
+  `409 stale_fingerprint` (with the current fingerprint), so an operator
+  adopts exactly what they saw.
+- The request carries no list content. The endpoint only flips authority for
+  a named, already-seeded list; it is not a generic configuration mutation.
+- Order (the RC2 door order): provenance record (atomic write) → owner adopt
+  (prove + persist through the owner's normal durable save; a failed save rolls
+  the authority back, the provenance record is rolled back, `500`, audited
+  `seeded_list.adopt.unpersisted`) → `auditEvent` → `saveConfigVersion` →
+  `publishClusterSettingChange` → `writeClusterSettingResult`.
+- Idempotent: adopting a list that is already adopted at the same fingerprint
+  answers `200` with `changed:false` and does nothing else (no audit, version
+  or publish). A list that is proven for any other reason (a parsed file, an
+  operator change) answers `409 already_authoritative`; a list with no seed
+  answers `409 not_seeded`; an unknown list name `400`.
+- Fingerprint: `sha256:` + hex SHA-256 of the canonical JSON of the contents as
+  the capture would publish them (sets sorted; decryption-profile timestamps
+  removed, since the seed is stamped at each start).
+
+### 3. Provenance
+
+`<data dir>/seeded_adoptions.json`, written with `fileutil.AtomicWrite`
+(0600), schema-versioned, one record per list (the latest adoption):
+
+```json
+{"schema_version": 1, "adoptions": [
+  {"list": "ssl_bypass_patterns", "source": "yaml-seed", "actor": "admin",
+   "adopted_at": "2026-12-05T10:00:00Z", "fingerprint": "sha256:…"}]}
+```
+
+`source` is `yaml-seed` or `builtin`, recorded by the startup loader that
+installed the seed. The file is loaded at start-up (`initSeededAdoptions`,
+after every seeding step). For a list whose store has a file, the adoption
+writes that file, and the parsed file proves the list on every later start;
+the record is provenance only. For a list whose store has NO file (SSL bypass
+without `ssl_bypass_file`, DPI without `content_scan_file`, a threat feed
+without a database), the record is the only durable proof: at start-up, a
+record whose fingerprint equals the re-seeded list re-proves it in memory; a
+changed seed stays unproven until adopted again. A record never re-proves a
+file-backed list whose file has gone (that is the RC2c "missing file restored
+nothing" case, and the operator may have changed the list after adopting it).
+An unreadable provenance file is logged and refuses further adoptions (so it is
+never overwritten); it re-proves nothing.
+
+### 4. Backward compatibility
+
+- No provenance file means no adoptions: binary seeds behave exactly as on
+  RC2c. YAML seeds follow the owner decision (section 1).
+- No wire change: an adopted list is captured through `wireList` like any
+  proven list; an unadopted seed stays absent.
+- Older binaries ignore `seeded_adoptions.json`; the files an adoption writes
+  are the owners' ordinary files.
+
+### 5. Surfaces
+
+- API: `GET /api/cluster/seeded-lists` (viewer), `POST
+  /api/cluster/seeded-lists/adopt` (admin; handler-level `requireRole`), in
+  `uiRoutes`, the HA write classes (distributed: the snapshot fields it can
+  prove) and `api/openapi/openapi.yaml`.
+- GUI: a "Seeded configuration" panel in the Cluster view lists each seeded
+  list (source, proven, entries, fingerprint, adoption provenance) with an
+  Adopt action that posts the fingerprint it displayed.
+- Management-surface manifest: `contracts/management-surface.yaml` is not on
+  this branch's lineage (it lives on the separate msc stack). When the stacks
+  meet, classify `POST /api/cluster/seeded-lists/adopt` as
+  `operational_action` (RBAC and audit tests below) and `GET
+  /api/cluster/seeded-lists` as `readonly_state`.

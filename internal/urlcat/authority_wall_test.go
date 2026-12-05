@@ -99,6 +99,7 @@ var awNonMutators = map[string]string{
 	"Path": "reader", "Revision": "reader", "SnapshotWithRevision": "reader",
 	"Load":             "restores a parsed file (proven) or seeds the built-ins (unproven) — not a change",
 	"SeedBuiltInNames": "start-up seed (UT1 names): deliberately not a proof",
+	"AdoptSeed":        "explicit seeded-list adoption (CLU-010): proves the seed as it stands, changes no contents (adopt_seed_test.go)",
 	"Save":             "persists what is held; never changes contents",
 	"SaveErr":          "persists what is held; never changes contents",
 	"SetPathForTest":   "test seam: the persistence path",

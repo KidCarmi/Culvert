@@ -96,6 +96,7 @@ var awNonMutators = map[string]string{
 	"Names": "reader", "Path": "reader", "SkippedAtLoad": "reader", "SnapshotView": "reader", "Version": "reader",
 	"Load":           "restores a parsed file (proven) or nothing (unproven) — not a change",
 	"SeedDefault":    "start-up seed (recommended-h2): deliberately not a proof",
+	"AdoptSeed":      "explicit seeded-list adoption (CLU-010): proves the seed as it stands, changes no contents (adopt_seed_test.go)",
 	"MutateDurable":  "the transaction wrapper every memory mutator above is driven inside",
 	"Save":           "persists what is held; never changes contents",
 	"SaveErr":        "persists what is held; never changes contents",

@@ -657,6 +657,42 @@ func (s *Store) saveErrLocked() error {
 	return nil
 }
 
+// AdoptSeed makes the current, unproven profile set (the seeded
+// recommended-h2) authority as it stands (CLU-010 seeded-configuration
+// adoption) and persists it through the durable save. check runs under the
+// mutation lock with the current profiles; its error refuses the adoption
+// unchanged (the caller's content fence). It reports false, with no error,
+// when the set is already authority (nothing to adopt). The contents do not
+// change, so the edit fence (Version) does not move. A failed save takes the
+// authority back (mutMu serializes every writer, so nothing changed in
+// between) and returns ErrPersist; ErrReplacedNotSynced landed the content
+// and is success.
+func (s *Store) AdoptSeed(check func(current []Profile) error) (bool, error) {
+	s.mutMu.Lock()
+	defer s.mutMu.Unlock()
+	clean := !s.aheadNow() // memory equals the file before the adoption (mutMu held)
+	s.mu.Lock()
+	if s.emptyAuth.Load() {
+		s.mu.Unlock()
+		return false, nil
+	}
+	if err := check(s.listLocked()); err != nil {
+		s.mu.Unlock()
+		return false, err
+	}
+	s.emptyAuth.Store(true)
+	s.gens.Mutated(s.path) // the file is behind memory until the save lands
+	s.mu.Unlock()
+	if err := s.saveErrLocked(); err != nil && !errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		s.mu.Lock()
+		s.emptyAuth.Store(false)
+		s.mu.Unlock()
+		s.markRevertedIf(clean)
+		return false, fmt.Errorf("%w: %w", ErrPersist, err)
+	}
+	return true, nil
+}
+
 // MutateDurable runs ONE admin mutation with the OPTIONAL expected-version
 // fence AND the durable persist evaluated in the same serialized critical
 // section — the exact contract documented on catgroup.Store.MutateDurable

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,8 +45,16 @@ type ContentScanner struct {
 	path     string // optional JSON file path for persistence
 	maxBytes int64  // max bytes buffered per response (default 1 MiB)
 	// emptyAuth: the current contents, EMPTY included, came from a parsed
-	// file or a mutation in this process (EmptyAuthoritative).
+	// file or a mutation in this process (EmptyAuthoritative). A start-up
+	// seed from the node's configuration (Seed) is not authority, and an
+	// explicit adoption (AdoptSeed) asserts it.
 	emptyAuth atomic.Bool
+
+	// rev counts pattern changes (every install that changed the list, a
+	// seed and a load included), under mu. AdoptSeed rolls its authority back
+	// after a failed save only when nothing changed the list since it
+	// asserted it: a change in between proved the list on its own.
+	rev uint64
 
 	// writeFile overrides Save's durable-publication step (nil ⇒
 	// fileutil.AtomicWrite). Test-only seam so the publication boundary can be
@@ -167,21 +176,91 @@ func (s *ContentScanner) Enabled() bool {
 
 // Set atomically replaces the full pattern list.  Returns an error if any
 // pattern fails to compile; on error the existing patterns are unchanged.
-// Only a change asserts empty authority (CLU-010 R1): an empty list installed
-// over an empty one keeps the authority the list had.
+// Only a change asserts authority (CLU-010 R1): a list installed over an
+// identical one (an empty list over an empty one, or the configuration seed
+// over itself) keeps the authority the list had.
 func (s *ContentScanner) Set(patterns []string) error {
 	compiled, err := compilePatterns(patterns)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	if len(s.patterns().raw) > 0 || len(patterns) > 0 {
+	if !slices.Equal(s.patterns().raw, patterns) {
 		s.emptyAuth.Store(true)
+		s.rev++
 	}
 	s.set.Store(&patternSet{raw: append([]string(nil), patterns...), compiled: compiled})
 	s.gens.Mutated(s.path)
 	s.mu.Unlock()
 	return nil
+}
+
+// Seed installs patterns as the start-up seed from this node's own
+// configuration (CLU-010, owner decision: YAML-seeded configuration is not
+// fleet authority). It replaces the list the caller found empty — no file, or
+// a file with no patterns, which the configuration has always replaced at
+// start-up — and leaves it unproven: Save leaves it out of the file (R2) and
+// a control plane captures it as absent, until an operator changes or
+// explicitly adopts it (AdoptSeed). Every start seeds the same list from the
+// same configuration, so a scanner that was not ahead of its file stays not
+// ahead (the generation ledger).
+func (s *ContentScanner) Seed(patterns []string) error {
+	compiled, err := compilePatterns(patterns)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clean := !s.gens.IsAhead(s.path)
+	s.set.Store(&patternSet{raw: append([]string(nil), patterns...), compiled: compiled})
+	s.emptyAuth.Store(false)
+	s.rev++
+	s.gens.Mutated(s.path)
+	if clean {
+		s.gens.Saved(s.path, s.gens.Capture(s.path))
+	}
+	return nil
+}
+
+// AdoptSeed makes the current, unproven pattern list authority as it stands
+// (CLU-010 seeded-configuration adoption) and persists it through the
+// ordinary save. check runs under the scanner's lock with the current
+// patterns; its error refuses the adoption unchanged (the caller's content
+// fence). It reports false, with no error, when the list is already
+// authority (nothing to adopt). A failed save takes the authority back,
+// unless the list changed in the meantime (that change proved it), and
+// returns the save's error; ErrReplacedNotSynced landed the content and is
+// success. With no file configured the adoption holds in memory.
+func (s *ContentScanner) AdoptSeed(check func(current []string) error) (bool, error) {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	s.mu.Lock()
+	if s.emptyAuth.Load() {
+		s.mu.Unlock()
+		return false, nil
+	}
+	if err := check(append([]string(nil), s.patterns().raw...)); err != nil {
+		s.mu.Unlock()
+		return false, err
+	}
+	clean := !s.gens.IsAhead(s.path)
+	s.emptyAuth.Store(true)
+	rev := s.rev
+	s.gens.Mutated(s.path) // the file is behind memory until the save lands
+	s.mu.Unlock()
+	err := s.saveLocked()
+	if err == nil || errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		return true, nil
+	}
+	s.mu.Lock()
+	if s.rev == rev {
+		s.emptyAuth.Store(false)
+		if clean {
+			s.gens.Saved(s.path, s.gens.Capture(s.path))
+		}
+	}
+	s.mu.Unlock()
+	return false, err
 }
 
 // compilePatterns compiles every pattern, or returns the first error.
@@ -235,6 +314,7 @@ func (s *ContentScanner) Load(path string) error {
 	s.mu.Lock()
 	s.set.Store(&patternSet{raw: append([]string(nil), raw...), compiled: compiled})
 	s.emptyAuth.Store(patterns != nil)
+	s.rev++
 	if hasBypass {
 		s.bypassHosts = normalizeBypassHosts(bypass)
 	}
@@ -281,6 +361,11 @@ func decodeContentFile(data []byte) (patterns *[]string, bypass []string, hasByp
 func (s *ContentScanner) Save() error {
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
+	return s.saveLocked()
+}
+
+// saveLocked is Save's body. Caller holds saveMu (never mu).
+func (s *ContentScanner) saveLocked() error {
 	s.mu.RLock()
 	// Loaded inside the RLock purely to keep the persisted (patterns, bypassHosts)
 	// pair as close to a single instant as it was before the snapshot change.
@@ -291,13 +376,13 @@ func (s *ContentScanner) Save() error {
 	for h := range s.bypassHosts {
 		bypass = append(bypass, h)
 	}
-	// An unproven empty pattern list is left out of the file (CLU-010): this
-	// save may be for the bypass hosts alone, and writing the never-restored
-	// patterns as [] would make the next restart read them as a parsed,
-	// authoritative empty list. A proven list, empty included, is written
-	// explicitly.
+	// An unproven pattern list (empty, or only the configuration seed) is
+	// left out of the file (CLU-010): this save may be for the bypass hosts
+	// alone, and writing the never-restored or seeded patterns would make the
+	// next restart read them as a parsed, authoritative list. A proven list,
+	// empty included, is written explicitly.
 	var patterns *[]string
-	if len(raw) > 0 || s.emptyAuth.Load() {
+	if s.emptyAuth.Load() {
 		p := append([]string{}, raw...)
 		patterns = &p
 	}
@@ -406,6 +491,7 @@ func (s *ContentScanner) Add(pattern string) error {
 		compiled: append(append([]*regexp.Regexp(nil), cur.compiled...), re),
 	})
 	s.emptyAuth.Store(true)
+	s.rev++
 	s.gens.Mutated(s.path)
 	s.mu.Unlock()
 	return nil
@@ -431,6 +517,7 @@ func (s *ContentScanner) Remove(pattern string) bool {
 		next.compiled = append(append(next.compiled, cur.compiled[:i]...), cur.compiled[i+1:]...)
 		s.set.Store(next)
 		s.emptyAuth.Store(true)
+		s.rev++
 		s.gens.Mutated(s.path)
 		return true
 	}

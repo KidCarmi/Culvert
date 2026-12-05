@@ -7,7 +7,12 @@ package scanner
 //
 // Marks: Set, SetBypassHosts, Add, and Remove when it changes the list
 // (under mu). Captured while Save snapshots (saveMu held, so saves land in
-// generation order) and recorded saved once the write lands. Callers keep a
+// generation order) and recorded saved once the write lands. Seed (the
+// unproven start-up seed from the node's configuration, CLU-010) keeps a
+// scanner that was not ahead not ahead: Save leaves an unproven list out of
+// the file, and every start seeds the same list again. AdoptSeed marks the
+// list changed before its save; a failed adoption save takes the authority
+// back and, when nothing else was waiting, the mark with it. Callers keep a
 // change whose save failed (no rollback), so it stays ahead until a later
 // save lands. A Load records that memory is the file only when nothing was
 // waiting for a save when its read began and nothing changed since;

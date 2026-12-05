@@ -14,6 +14,7 @@ import (
 	"mime"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -135,6 +136,36 @@ func (fb *FileBlocker) SeedDefaults(exts []string) {
 	fb.extensions = set
 	fb.publishLocked()
 	fb.mu.Unlock()
+}
+
+// AdoptSeed makes the current, unproven extension set authority as it
+// stands (CLU-010 seeded-configuration adoption: the built-in defaults, or
+// the extensions this node's configuration seeded) and persists it through
+// the ordinary save. check runs under the blocker's lock with the current
+// extensions, sorted; its error refuses the adoption unchanged (the caller's
+// content fence). It reports false, with no error, when the set is already
+// authority (nothing to adopt). The save runs under the same lock (as every
+// mutation's does), so a failed save takes the authority back exactly.
+func (fb *FileBlocker) AdoptSeed(check func(current []string) error) (bool, error) {
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	if fb.emptyAuth.Load() {
+		return false, nil
+	}
+	cur := make([]string, 0, len(fb.extensions))
+	for ext := range fb.extensions {
+		cur = append(cur, ext)
+	}
+	slices.Sort(cur)
+	if err := check(cur); err != nil {
+		return false, err
+	}
+	fb.emptyAuth.Store(true)
+	if err := fb.saveErr(); err != nil && !errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		fb.emptyAuth.Store(false)
+		return false, err
+	}
+	return true, nil
 }
 
 // NewBlocker returns an empty, ready-to-use FileBlocker. package main holds the

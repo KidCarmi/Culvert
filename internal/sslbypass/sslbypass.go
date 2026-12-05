@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,8 +57,16 @@ type Matcher struct {
 	compiled []pattern // pre-compiled for fast matching
 	path     string    // optional JSON file path for persistence
 	// emptyAuth: the current contents, EMPTY included, came from a parsed
-	// file or a mutation in this process (EmptyAuthoritative).
+	// file or a mutation in this process (EmptyAuthoritative). A start-up
+	// seed from the node's configuration (Seed) is not authority, and an
+	// explicit adoption (AdoptSeed) asserts it.
 	emptyAuth atomic.Bool
+
+	// rev counts content changes (every install that changed the patterns,
+	// a seed and a load included), under mu. AdoptSeed rolls its authority
+	// back after a failed save only when nothing changed the list since it
+	// asserted it: a change in between proved the list on its own.
+	rev uint64
 
 	// gens tracks whether the patterns changed after the file's last landed
 	// write (internal/storegen; generations.go). Injected by the application;
@@ -89,23 +98,93 @@ func compilePattern(p string) (pattern, error) {
 	return bp, nil
 }
 
-// Set atomically replaces all bypass patterns. Only a change asserts empty
-// authority (CLU-010 R1): an empty list installed over an empty one (a
-// config-version rollback or import of a list that was never restored) keeps
-// the authority the list had.
+// Set atomically replaces all bypass patterns. Only a change asserts
+// authority (CLU-010 R1): a list installed over an identical one (an empty
+// list over an empty one, or the configuration seed over itself — a
+// config-version rollback or import of a list that was never restored or
+// changed) keeps the authority the list had.
 func (m *Matcher) Set(patterns []string) error {
 	compiled, err := compileAll(patterns)
 	if err != nil {
 		return err
 	}
 	m.mu.Lock()
-	if len(m.raw) > 0 || len(patterns) > 0 {
+	if !slices.Equal(m.raw, patterns) {
 		m.emptyAuth.Store(true)
+		m.rev++
 	}
 	m.installLocked(patterns, compiled)
 	m.gens.Mutated(m.path)
 	m.mu.Unlock()
 	return nil
+}
+
+// Seed installs patterns as the start-up seed from this node's own
+// configuration (CLU-010, owner decision: YAML-seeded configuration is not
+// fleet authority). It replaces the list the caller found empty — a missing
+// file, or a parsed empty one, which the configuration has always replaced
+// at start-up — and leaves it unproven: it is never written (R2) and a
+// control plane captures it as absent, until an operator changes or
+// explicitly adopts it (AdoptSeed). Every start seeds the same list from the
+// same configuration, so a matcher that was not ahead of its file stays not
+// ahead (the generation ledger).
+func (m *Matcher) Seed(patterns []string) error {
+	compiled, err := compileAll(patterns)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clean := !m.gens.IsAhead(m.path)
+	m.installLocked(patterns, compiled)
+	m.emptyAuth.Store(false)
+	m.rev++
+	m.gens.Mutated(m.path)
+	if clean {
+		m.gens.Saved(m.path, m.gens.Capture(m.path))
+	}
+	return nil
+}
+
+// AdoptSeed makes the current, unproven list authority as it stands
+// (CLU-010 seeded-configuration adoption) and persists it through the
+// ordinary save. check runs under the matcher's lock with the current
+// patterns; its error refuses the adoption unchanged (the caller's content
+// fence). It reports false, with no error, when the list is already
+// authority (nothing to adopt). A failed save takes the authority back,
+// unless the list changed in the meantime (that change proved it), and
+// returns the save's error; ErrReplacedNotSynced landed the content and is
+// success. With no file configured the adoption holds in memory.
+func (m *Matcher) AdoptSeed(check func(current []string) error) (bool, error) {
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
+	m.mu.Lock()
+	if m.emptyAuth.Load() {
+		m.mu.Unlock()
+		return false, nil
+	}
+	if err := check(append([]string(nil), m.raw...)); err != nil {
+		m.mu.Unlock()
+		return false, err
+	}
+	clean := !m.gens.IsAhead(m.path)
+	m.emptyAuth.Store(true)
+	rev := m.rev
+	m.gens.Mutated(m.path) // the file is behind memory until the save lands
+	m.mu.Unlock()
+	err := m.saveLocked()
+	if err == nil || errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		return true, nil
+	}
+	m.mu.Lock()
+	if m.rev == rev {
+		m.emptyAuth.Store(false)
+		if clean {
+			m.gens.Saved(m.path, m.gens.Capture(m.path))
+		}
+	}
+	m.mu.Unlock()
+	return false, err
 }
 
 // compileAll compiles every pattern, or returns the first error.
@@ -153,6 +232,7 @@ func (m *Matcher) Load(path string) error {
 	m.mu.Lock()
 	m.installLocked(patterns, compiled)
 	m.emptyAuth.Store(true) // a parsed existing file proves the list, empty included
+	m.rev++
 	m.markLoadedLocked(base)
 	m.mu.Unlock()
 	return nil
@@ -168,17 +248,23 @@ func (m *Matcher) Save() { _ = m.SaveErr() }
 func (m *Matcher) SaveErr() error {
 	m.saveMu.Lock()
 	defer m.saveMu.Unlock()
+	return m.saveLocked()
+}
+
+// saveLocked is SaveErr's body. Caller holds saveMu (never mu).
+func (m *Matcher) saveLocked() error {
 	m.mu.RLock()
 	path := m.path
 	raw := make([]string, len(m.raw))
 	copy(raw, m.raw)
-	unproven := len(raw) == 0 && !m.emptyAuth.Load()
+	unproven := !m.emptyAuth.Load()
 	gens, gen := m.gens, m.gens.Capture(path)
 	m.mu.RUnlock()
-	// An unproven empty list is never written (CLU-010 R2): the file would
-	// parse as an existing empty list and the next restart would publish it
-	// to data planes as a clear. A no-op delete, an empty POST or an import
-	// that did not carry the list leaves the file as it was.
+	// An unproven list (empty, or only the configuration seed) is never
+	// written (CLU-010 R2): the file would parse as a restored list and the
+	// next restart would publish it to data planes as authority. A no-op
+	// delete, an empty POST or an import that did not carry the list leaves
+	// the file as it was.
 	if path == "" || unproven {
 		gens.Saved(path, gen) // skipped: memory is what a restart rebuilds from the file as it stands (generations.go)
 		return nil
@@ -218,6 +304,7 @@ func (m *Matcher) Add(p string) error {
 	m.raw = append(m.raw, p)
 	m.compiled = append(m.compiled, bp)
 	m.emptyAuth.Store(true)
+	m.rev++
 	m.gens.Mutated(m.path)
 	return nil
 }
@@ -231,6 +318,7 @@ func (m *Matcher) Remove(p string) bool {
 			m.raw = append(m.raw[:i], m.raw[i+1:]...)
 			m.compiled = append(m.compiled[:i], m.compiled[i+1:]...)
 			m.emptyAuth.Store(true)
+			m.rev++
 			m.gens.Mutated(m.path)
 			return true
 		}

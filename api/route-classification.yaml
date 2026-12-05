@@ -728,6 +728,26 @@ routes:
     audit_expected: true
     danger_level: high
     documented: true
+  - route: "/api/cluster/seeded-lists"
+    method: "GET"
+    handler: "apiSeededLists"
+    domain: "cluster"
+    visibility: admin-supported
+    min_role: "viewer"
+    mutating: false
+    audit_expected: false
+    danger_level: none
+    documented: true
+  - route: "/api/cluster/seeded-lists/adopt"
+    method: "POST"
+    handler: "apiSeededListAdopt"
+    domain: "cluster"
+    visibility: admin-supported
+    min_role: "admin"
+    mutating: true
+    audit_expected: true
+    danger_level: medium
+    documented: true
   - route: "/api/cluster/bootstrap/"
     method: "*"
     handler: "apiBootstrapRouter"

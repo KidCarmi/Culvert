@@ -95,14 +95,19 @@ type Feed struct {
 	// authority: a control plane publishes an unproven allowlist as absent
 	// and never persists it. Guarded by mu, written with the allowlist.
 	allowlistAuth bool
-	dbPath        string
-	syncInterval  time.Duration
-	lastSync      time.Time // time of the most recent sync attempt, success or failure
-	lastSuccess   time.Time // time of the most recent sync where every feed fetched cleanly
-	lastSyncErr   string    // summary of the most recent failure(s); empty when the last sync fully succeeded
-	totalEntries  atomic.Int64
-	maskedHits    atomic.Int64 // domain hits suppressed by the allowlist (security-bypass observability)
-	enabled       bool
+	// allowlistRev counts allowlist changes (a seed, a restore, a mutation
+	// that changed it), under mu. AdoptAllowlistSeed takes its authority back
+	// after a failed save only when nothing changed the allowlist since it
+	// asserted it: a change in between proved it on its own.
+	allowlistRev uint64
+	dbPath       string
+	syncInterval time.Duration
+	lastSync     time.Time // time of the most recent sync attempt, success or failure
+	lastSuccess  time.Time // time of the most recent sync where every feed fetched cleanly
+	lastSyncErr  string    // summary of the most recent failure(s); empty when the last sync fully succeeded
+	totalEntries atomic.Int64
+	maskedHits   atomic.Int64 // domain hits suppressed by the allowlist (security-bypass observability)
+	enabled      bool
 
 	// loadErr is why an existing persisted DB could not be read or parsed at
 	// Init (nil when it loaded or did not exist): the feed then starts empty
@@ -276,6 +281,7 @@ func (tf *Feed) Init(dbPath string, syncInterval time.Duration) {
 	// it with a persisted list, and only a change proves it.
 	if len(tf.domainAllowlist) == 0 && !tf.allowlistAuth {
 		tf.domainAllowlist = defaultAllowlistSet()
+		tf.allowlistRev++
 	}
 	tf.publishLocked()
 	tf.mu.Unlock()
@@ -1183,6 +1189,7 @@ func (tf *Feed) mutateAllowlist(change func(next map[string]bool) map[string]boo
 	next := change(cloneAllowlist(tf.domainAllowlist))
 	if !sameAllowlist(tf.domainAllowlist, next) {
 		tf.allowlistAuth = true
+		tf.allowlistRev++
 	}
 	tf.domainAllowlist = next
 	tf.markLocked()
@@ -1195,6 +1202,46 @@ func (tf *Feed) mutateAllowlist(change func(next map[string]bool) map[string]boo
 		}
 	}
 	return nil
+}
+
+// AdoptAllowlistSeed makes the current, unproven allowlist (the seeded
+// defaults) authority as it stands (CLU-010 seeded-configuration adoption)
+// and persists it through the ordinary database save, which then writes it
+// with domain_allowlist_proven. check runs under the feed's lock with the
+// sorted allowlist; its error refuses the adoption unchanged (the caller's
+// content fence). It reports false, with no error, when the allowlist is
+// already authority (nothing to adopt). A failed save takes the authority
+// back, unless the allowlist changed in the meantime (that change proved
+// it), and returns the save's error; the database stays marked ahead until
+// a later save lands (errs toward "not durable"). With no database the
+// adoption holds in memory.
+func (tf *Feed) AdoptAllowlistSeed(check func(current []string) error) (bool, error) {
+	tf.mu.Lock()
+	if tf.allowlistAuth {
+		tf.mu.Unlock()
+		return false, nil
+	}
+	if err := check(tf.sortedAllowlistLocked()); err != nil {
+		tf.mu.Unlock()
+		return false, err
+	}
+	tf.allowlistAuth = true
+	rev := tf.allowlistRev
+	tf.markLocked()
+	tf.mu.Unlock()
+	if tf.dbPath == "" {
+		return true, nil
+	}
+	err := tf.saveToDisk()
+	if err == nil || errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		return true, nil
+	}
+	tf.mu.Lock()
+	if tf.allowlistRev == rev {
+		tf.allowlistAuth = false
+	}
+	tf.mu.Unlock()
+	return false, err
 }
 
 // ── Feed fetching ─────────────────────────────────────────────────────────────
@@ -1420,6 +1467,7 @@ func (tf *Feed) restoreAllowlistLocked(db *feedDB) {
 		}
 	}
 	tf.allowlistAuth = db.DomainAllowlistProven || !sameAllowlist(tf.domainAllowlist, defaultAllowlistSet())
+	tf.allowlistRev++
 }
 
 func (tf *Feed) saveToDisk() error {

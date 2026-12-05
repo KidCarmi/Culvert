@@ -237,6 +237,35 @@ func (s *FileProfileStore) saveLocked() error {
 	return fileutil.AtomicWrite(s.path, data, 0o600)
 }
 
+// AdoptSeed makes the current, unproven profile set (the seeded built-ins)
+// authority as it stands (CLU-010 seeded-configuration adoption) and
+// persists it through the ordinary save. check runs under the store's lock
+// with value copies of the current profiles; its error refuses the adoption
+// unchanged (the caller's content fence). It reports false, with no error,
+// when the set is already authority (nothing to adopt). The save runs under
+// the same lock, so a failed save takes the authority back exactly.
+func (s *FileProfileStore) AdoptSeed(check func(current []FileExtProfile) error) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.emptyAuth.Load() {
+		return false, nil
+	}
+	cur := make([]FileExtProfile, len(s.profiles))
+	for i, p := range s.profiles {
+		cur[i] = *p
+		cur[i].Extensions = append([]string(nil), p.Extensions...)
+	}
+	if err := check(cur); err != nil {
+		return false, err
+	}
+	s.emptyAuth.Store(true)
+	if err := s.saveLocked(); err != nil && !errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		s.emptyAuth.Store(false)
+		return false, err
+	}
+	return true, nil
+}
+
 // Save persists the current profile set to the configured path.
 func (s *FileProfileStore) Save() error {
 	s.mu.Lock()
