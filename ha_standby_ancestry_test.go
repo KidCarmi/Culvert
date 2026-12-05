@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/KidCarmi/Culvert/internal/ancestry"
 )
@@ -490,5 +492,45 @@ func TestStandbyAncestry_ActivationContinuesThePromotionsLineage(t *testing.T) {
 	}
 	if globalConfigStore.lineage != first || len(readAncestry(t, dir).Segments) != 1 {
 		t.Fatalf("the activation replaced the open lineage %s with %s", first, globalConfigStore.lineage)
+	}
+}
+
+// A promotion that starts while a bundle apply is under way (the apply has
+// passed its once-guard check) opens its lineage only after the apply: the
+// apply's resyncing mark is not skipped, and the new lineage then trusts only
+// itself, never the history the apply discarded.
+func TestStandbyAncestry_PromotionWaitsForAnApplyInProgress(t *testing.T) {
+	old := promotionFixture(t)
+	globalConfigStore.endLineage() // a demoted ex-leader
+	_, leader, _ := leaderBundleAncestry(t)
+	h := standbyWith(func() error { return nil })
+
+	haBundleApplyMu.Lock() // an apply in progress, past its guard
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = h.promote("test")
+	}()
+	for !h.promoted.Load() {
+		runtime.Gosched()
+	}
+	time.Sleep(20 * time.Millisecond) // give the promotion every chance to open its lineage early
+	if err := globalConfigStore.beginStandbyResync(leader); err != nil {
+		haBundleApplyMu.Unlock()
+		t.Fatal(err)
+	}
+	marked := readAncestry(t, dataDir).State
+	haBundleApplyMu.Unlock()
+	<-done
+
+	if marked != ancestry.Resyncing {
+		t.Fatalf("the apply's record was %v: a promotion opened its lineage mid-apply and the resyncing mark was skipped", marked)
+	}
+	if !h.IsLeader() {
+		t.Fatal("not promoted")
+	}
+	rec := readAncestry(t, dataDir)
+	if rec.Lookup(old, 1) == ancestry.Ancestor || len(rec.Segments) != 1 || rec.Segments[0].Lineage != globalConfigStore.lineage {
+		t.Fatalf("record after a promotion over an interrupted apply: %+v (old lineage %s): want only the new lineage", rec, old)
 	}
 }

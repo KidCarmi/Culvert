@@ -1668,8 +1668,18 @@ func (h *HAState) promoteContextSnapshot() promoteContext {
 // activation; on a standby with no Control Plane the activation continues
 // this lineage (activateControlPlane). false: the lineage could not be written, and the
 // promotion must not proceed (the once-guard is reset for a retry).
+//
+// It runs under haBundleApplyMu. The once-guard is already set, so an apply
+// that has not passed its guard is skipped (applyBundleUnlessPromoting); one
+// that has finishes first, leaving the record resyncing (which this lineage
+// resets to trust only itself) or following its leader. Without it, a lineage
+// opened mid-apply would make the apply skip its resyncing mark and then
+// refuse to follow, so the new leader's record would claim the history the
+// apply discarded.
 func (h *HAState) openPromotionLineage(reason string) (ancestry.Lineage, bool) {
+	haBundleApplyMu.Lock()
 	l, err := globalConfigStore.openLineage("promotion", true)
+	haBundleApplyMu.Unlock()
 	if err != nil {
 		h.promoted.Store(false)
 		logger.Printf("HA: promote (%q): %q — staying as standby", sanitizeLog(reason), sanitizeLog(err.Error()))

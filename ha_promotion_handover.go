@@ -37,8 +37,8 @@ import (
 // Without it a manual promotion (on the API goroutine) could save and publish
 // while the sync loop was halfway through applying a bundle, and the rest of
 // that apply would change memory after the handover saved it. The sync loop
-// holds it only around applyHABundle; promote() holds it across the handover
-// and the activation. Nothing under it calls the other, so there is no lock
+// holds it only around applyHABundle; promote() holds it while it opens its
+// lineage (openPromotionLineage) and across the handover and the activation. Nothing under it calls the other, so there is no lock
 // order to keep beyond this one.
 var haBundleApplyMu sync.Mutex
 
