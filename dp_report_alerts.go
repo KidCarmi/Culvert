@@ -62,8 +62,8 @@ type hysteresis struct {
 }
 
 // step folds whether the condition is present at now. It pages on entering
-// the condition and recovers only once it has stayed clear for clear.
-func (h *hysteresis) step(present bool, now time.Time, clear time.Duration) (page, recovered bool) {
+// the condition and recovers only once it has stayed clear for clearFor.
+func (h *hysteresis) step(present bool, now time.Time, clearFor time.Duration) (page, recovered bool) {
 	switch {
 	case present && !h.active:
 		h.active, h.clearSince = true, time.Time{}
@@ -73,7 +73,7 @@ func (h *hysteresis) step(present bool, now time.Time, clear time.Duration) (pag
 	case !h.active:
 	case h.clearSince.IsZero():
 		h.clearSince = now
-	case now.Sub(h.clearSince) >= clear:
+	case now.Sub(h.clearSince) >= clearFor:
 		h.active, h.clearSince = false, time.Time{}
 		return false, true
 	}
@@ -131,7 +131,7 @@ func (a *publicationGateAlerts) evaluateWith(t *dpClassTable, now time.Time, fir
 
 // appendGateAlert steps h with whether n nodes are in the condition and
 // appends the page or recovery it produces.
-func appendGateAlert(out []AlertPayload, h *hysteresis, n int, now time.Time, event, what, clear string) []AlertPayload {
+func appendGateAlert(out []AlertPayload, h *hysteresis, n int, now time.Time, event, what, cleared string) []AlertPayload {
 	page, recovered := h.step(n > 0, now, publicationGateAlertClear)
 	switch {
 	case page:
@@ -139,7 +139,7 @@ func appendGateAlert(out []AlertPayload, h *hysteresis, n int, now time.Time, ev
 			Detail: plural(n, "data plane holds", "data planes hold") + what})
 	case recovered:
 		return append(out, AlertPayload{Event: alertGateRecovered, Source: "publication_gate",
-			Detail: clear + " (clear for " + strconv.Itoa(int(publicationGateAlertClear/time.Minute)) + " minutes): " + event})
+			Detail: cleared + " (clear for " + strconv.Itoa(int(publicationGateAlertClear/time.Minute)) + " minutes): " + event})
 	}
 	return out
 }
