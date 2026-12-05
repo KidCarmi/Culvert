@@ -119,48 +119,83 @@ func TestPolicy_AddedInTheSamePullRequestAuthorizesNothing(t *testing.T) {
 	}
 }
 
-// Every invalid base policy authorizes nothing and is reported.
+// Every expired or invalid BASE policy authorizes nothing (fail closed) and
+// is reported as a NOTE, never a PROBLEM: an expiry date or a defect in a
+// merged policy must not block unrelated pull requests until the owner clears
+// it (D2: no recurring bottleneck). A classification that only that policy
+// would have covered still needs a per-entry signature, and its PROBLEM line
+// names the policy when the policy's grant can still be read.
 func TestPolicy_InvalidPoliciesAuthorizeNothingAndAreReported(t *testing.T) {
 	cases := []struct {
-		name, policy, baseDate, why string
+		name, policy, why string
+		named             bool // the classification's PROBLEM names the policy
 	}{
-		{"expired", strings.Replace(gatePolicySP1, "expires: 2027-10-31", "expires: 2026-11-30", 1), gateBaseDate, "expired"},
-		{"span over 12 months", strings.Replace(gatePolicySP1, "expires: 2027-10-31", "expires: 2027-11-02", 1), gateBaseDate, "12 months"},
-		{"issued after the base date", strings.Replace(gatePolicySP1, "issued: 2026-11-01", "issued: 2026-12-02", 1), gateBaseDate, "issued after"},
-		{"forbidden class", strings.Replace(gatePolicySP1, "class: secret", "class: internal_invariant", 1), gateBaseDate, "internal_invariant"},
-		{"bootstrap", strings.Replace(gatePolicySP1, "class: secret", "class: bootstrap", 1), gateBaseDate, "bootstrap"},
-		{"break_glass", strings.Replace(gatePolicySP1, "class: secret", "class: break_glass", 1), gateBaseDate, "break_glass"},
-		{"match-everything regex", strings.Replace(gatePolicySP1, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "'.*'", 1), gateBaseDate, "claims_match"},
-		{"broad regex", strings.Replace(gatePolicySP1, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "'env:proxy:[A-Z_]+'", 1), gateBaseDate, "claims_match"},
-		{"empty regex", strings.Replace(gatePolicySP1, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "''", 1), gateBaseDate, "claims_match"},
-		{"unknown requires term", strings.Replace(gatePolicySP1, "[doc, tests.redacted]", "[doc, reviewed]", 1), gateBaseDate, "reviewed"},
-		{"unknown field", gatePolicySP1 + "exemptions: [EX-1]\n", gateBaseDate, "exemptions"},
-		{"unknown authorizes field", strings.Replace(gatePolicySP1, "  class: secret\n", "  class: secret\n  debt: true\n", 1), gateBaseDate, "debt"},
-		{"modules on a secret policy", strings.Replace(gatePolicySP1, "  class: secret\n", "  class: secret\n  modules: [example.com/dep]\n", 1), gateBaseDate, "modules"},
+		{"expired", strings.Replace(gatePolicySP1, "expires: 2027-10-31", "expires: 2026-11-30", 1), "expired", true},
+		{"span over 12 months", strings.Replace(gatePolicySP1, "expires: 2027-10-31", "expires: 2027-11-02", 1), "12 months", true},
+		{"issued after the base date", strings.Replace(gatePolicySP1, "issued: 2026-11-01", "issued: 2026-12-02", 1), "issued after", true},
+		{"forbidden class", strings.Replace(gatePolicySP1, "class: secret", "class: internal_invariant", 1), "internal_invariant", false},
+		{"bootstrap", strings.Replace(gatePolicySP1, "class: secret", "class: bootstrap", 1), "bootstrap", false},
+		{"break_glass", strings.Replace(gatePolicySP1, "class: secret", "class: break_glass", 1), "break_glass", false},
+		{"match-everything regex", strings.Replace(gatePolicySP1, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "'.*'", 1), "claims_match", true},
+		{"broad regex", strings.Replace(gatePolicySP1, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "'env:proxy:[A-Z_]+'", 1), "claims_match", true},
+		{"empty regex", strings.Replace(gatePolicySP1, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "''", 1), "claims_match", false},
+		{"unknown requires term", strings.Replace(gatePolicySP1, "[doc, tests.redacted]", "[doc, reviewed]", 1), "reviewed", true},
+		{"unknown field", gatePolicySP1 + "exemptions: [EX-1]\n", "exemptions", false},
+		{"unknown authorizes field", strings.Replace(gatePolicySP1, "  class: secret\n", "  class: secret\n  debt: true\n", 1), "debt", false},
+		{"modules on a secret policy", strings.Replace(gatePolicySP1, "  class: secret\n", "  class: secret\n  modules: [example.com/dep]\n", 1), "modules", true},
 	}
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(c.name+"/unrelated pull request passes", func(t *testing.T) {
 			base := policyBase(map[string]string{gatePolicyPath: c.policy})
-			out, err := policyVerdict(t, c.baseDate, base, withSecret(t, base, "GATE_DB_TOKEN"))
-			mustFail(t, out, err,
-				"standing policy "+gatePolicyPath,
-				"proxy.db.token: entering low-requirement class secret needs an owner approval")
-			if !strings.Contains(out, c.why) {
-				t.Errorf("the report does not say why (%q):\n%s", c.why, out)
+			head := base.clone().edit(t, "main.go", "// Command gate is", "// Command gate (edited) is")
+			out, err := policyVerdict(t, gateBaseDate, base, head)
+			mustPass(t, out, err)
+			note := reportLine(out, "NOTE standing policy "+gatePolicyPath)
+			if note == "" || !strings.Contains(note, "authorizes nothing") || !strings.Contains(note, c.why) {
+				t.Fatalf("no NOTE names the policy and why (%q):\n%s", c.why, out)
 			}
+		})
+		t.Run(c.name+"/classification it would cover fails", func(t *testing.T) {
+			base := policyBase(map[string]string{gatePolicyPath: c.policy})
+			out, err := policyVerdict(t, gateBaseDate, base, withSecret(t, base, "GATE_DB_TOKEN"))
+			mustFail(t, out, err, "proxy.db.token: entering low-requirement class secret needs an owner approval")
 			if strings.Contains(out, "POLICY SP-001 authorizes") {
 				t.Fatalf("an invalid policy authorized a classification:\n%s", out)
+			}
+			if reportLine(out, "PROBLEM standing policy") != "" {
+				t.Fatalf("an invalid base policy is a PROBLEM in itself:\n%s", out)
+			}
+			named := strings.Contains(reportLine(out, "PROBLEM proxy.db.token: entering low-requirement class secret needs an owner approval"), gatePolicyPath)
+			if named != c.named {
+				t.Fatalf("the classification's PROBLEM names the policy = %v, want %v:\n%s", named, c.named, out)
 			}
 			noGovernance(t, out)
 		})
 	}
 }
 
-// Two policies with one id are both invalid.
+// reportLine returns the first report line starting with prefix ("" when
+// none).
+func reportLine(out, prefix string) string {
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, prefix) {
+			return l
+		}
+	}
+	return ""
+}
+
+// Two policies with one id are both invalid: NOTEs, and they authorize
+// nothing.
 func TestPolicy_DuplicateIDsAreInvalid(t *testing.T) {
 	base := policyBase(map[string]string{gatePolicyPath: gatePolicySP1, "contracts/standing-policies/SP-001b.yaml": gatePolicySP1})
-	out, err := policyVerdict(t, gateBaseDate, base, withSecret(t, base, "GATE_DB_TOKEN"))
-	mustFail(t, out, err, "duplicate", "proxy.db.token: entering low-requirement class secret needs an owner approval")
+	out, err := policyVerdict(t, gateBaseDate, base, base.clone().edit(t, "main.go", "// Command gate is", "// Command gate (edited) is"))
+	mustPass(t, out, err)
+	if !strings.Contains(reportLine(out, "NOTE standing policy"), "duplicate") {
+		t.Fatalf("the duplicate is not a NOTE:\n%s", out)
+	}
+	out, err = policyVerdict(t, gateBaseDate, base, withSecret(t, base, "GATE_DB_TOKEN"))
+	mustFail(t, out, err, "proxy.db.token: entering low-requirement class secret needs an owner approval")
 }
 
 // The clock is the base commit's committer date, not wall time or -today.

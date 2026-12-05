@@ -332,18 +332,28 @@ func TestGateWorkflowE2E(t *testing.T) {
 	withPolicy := base.clone()
 	withPolicy[gatePolicyPath] = gatePolicySP1
 	secretHead := withSecret(t, withPolicy, "GATE_DB_TOKEN")
+	// An expired base policy must not block an unrelated change.
+	expiredBase := base.clone()
+	expiredBase[gatePolicyPath] = strings.Replace(gatePolicySP1, "expires: 2027-10-31", "expires: 2026-11-30", 1)
+	unrelated := expiredBase.clone().edit(t, "main.go", "// Command gate is", "// Command gate (edited) is")
 	for _, c := range []struct {
 		name      string
 		base      gateTree
 		jobFails  bool
 		inSummary string
+		head      gateTree
 	}{
-		{"guard on/base policy authorizes a new secret", withPolicy, false, "POLICY SP-001 authorizes proxy.db.token (secret)"},
-		{"guard on/policy added by the pull request", base, true, "proxy.db.token: entering low-requirement class secret needs an owner approval"},
+		{"guard on/base policy authorizes a new secret", withPolicy, false, "POLICY SP-001 authorizes proxy.db.token (secret)", nil},
+		{"guard on/policy added by the pull request", base, true, "proxy.db.token: entering low-requirement class secret needs an owner approval", nil},
+		{"guard on/expired base policy, unrelated change", expiredBase, false, "NOTE standing policy " + gatePolicyPath + " (SP-001) authorizes nothing: expired", unrelated},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("GIT_COMMITTER_DATE", gateBaseDate)
-			r := runWorkflow(t, c.base, secretHead, true)
+			head := secretHead
+			if c.head != nil {
+				head = c.head
+			}
+			r := runWorkflow(t, c.base, head, true)
 			sum := r.summaryText()
 			if r.failed != c.jobFails {
 				t.Errorf("job failed = %v, want %v (outcomes %v)\n%s", r.failed, c.jobFails, r.outcomes, sum)
