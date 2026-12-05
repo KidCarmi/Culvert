@@ -179,10 +179,11 @@ func cucScanCapture(fset *token.FileSet, body *ast.BlockStmt, wired map[string]b
 
 // cucWireWipeExceptions are the WireWipeCapable fields CLU-010 keeps outside
 // the owner-authority capture: rate-limit exemptions and identity-provider
-// profiles (recorded exceptions, published empty whatever the load outcome)
-// and the threat-domain allowlist (audited: it cannot come up empty from a
-// failed load, and it is captured only while the feed is enabled).
-var cucWireWipeExceptions = map[string]bool{"RateLimitExempt": true, "IdPProfiles": true, "ThreatDomainAllowlist": true}
+// profiles (recorded exceptions, published empty whatever the load outcome).
+// The threat-domain allowlist is no longer one: it seeds defaults, and a
+// seed-only allowlist is unproven content (CLU-010), so it is captured with
+// its authority like every other owner list.
+var cucWireWipeExceptions = map[string]bool{"RateLimitExempt": true, "IdPProfiles": true}
 
 // TestClusterUnprovenEmpty_Wall_CaptureReadsContentsAndAuthorityTogether
 // pins the capture's structure: CurrentConfigSnapshot never calls an owner's

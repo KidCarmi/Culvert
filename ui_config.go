@@ -1187,6 +1187,20 @@ func logImportRuleWarnings(warnings []string) []string {
 	return warnings
 }
 
+// importFileBlockExtensions applies an imported file-block extension list.
+// Replace mode installs the set in one change-aware step (CLU-010 R1:
+// importing the set the store already holds proves nothing); merge mode adds
+// each extension.
+func importFileBlockExtensions(exts []string, replaceMode bool) {
+	if replaceMode && len(exts) > 0 {
+		fileBlocker.ReplaceAll(exts)
+		return
+	}
+	for _, ext := range exts {
+		fileBlocker.Add(ext)
+	}
+}
+
 // POST /api/config/import — import configuration from an exported JSON file.
 // Each section is applied atomically; partial failures are logged but do not abort.
 // With ?dryRun=true the handler returns a read-only preview and applies nothing.
@@ -1422,13 +1436,7 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 		dpiScanner.Save()
 	}
 
-	// File block extensions.
-	if replaceMode && len(b.FileBlockExtensions) > 0 {
-		fileBlocker.ClearAll()
-	}
-	for _, ext := range b.FileBlockExtensions {
-		fileBlocker.Add(ext)
-	}
+	importFileBlockExtensions(b.FileBlockExtensions, replaceMode)
 
 	// Security.
 	if b.IPFilterMode != "" {

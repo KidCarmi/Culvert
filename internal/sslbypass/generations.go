@@ -7,7 +7,15 @@ package sslbypass
 //
 // Marks: Set, and Add or Remove when they change the list (under mu).
 // Captured while SaveErr snapshots (saveMu held, so saves land in generation
-// order) and recorded saved once the write lands. Callers keep a change whose
+// order) and recorded saved once the write lands. A save skipped because the
+// list is an unproven empty one (CLU-010 R2) records the generation captured
+// with that decision as landed: the skip leaves the file as it stands, and
+// memory already equals what a restart rebuilds from it. Only a change
+// proves the list (R1) and nothing restores "unproven", so an unproven list
+// is the empty list this process started with, unchanged, over a missing
+// file (an unreadable or unparseable one is fatal at start-up,
+// loadInspectionRules). Without it, an empty Set over an empty list left the
+// matcher ahead for the life of the process. Callers keep a change whose
 // save failed (no rollback), so it stays ahead until a later save lands. A
 // Load records that memory is the file only when nothing was waiting for a
 // save when its read began and nothing changed since; otherwise a racing save

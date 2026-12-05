@@ -19,6 +19,7 @@
 package decryptprofile
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -361,15 +362,21 @@ type Store struct {
 	// emptyAuth: the current profiles, EMPTY included, came from an existing
 	// file that parsed or were changed in this process (CLU-010 R1). A
 	// missing, unreadable or corrupt file restored nothing and leaves it
-	// false (EmptyAuthoritative). Every write happens under mu (write lock)
-	// in the critical section that writes the contents it describes, so a
-	// reader holding mu (ListForPublish) sees a matching pair: reindexLocked,
-	// which every content write ends with, asserts it for a non-empty set
-	// (an empty result keeps its authority — emptying a non-empty set
-	// leaves it true, an empty set written over an unproven empty one leaves
-	// it false); a parsed Load asserts it with the contents; a rollback
-	// (restoreSnapshot) reinstates the previous value with the previous
-	// contents.
+	// false (EmptyAuthoritative). CLU-010 widens it from "empty" to
+	// "contents": the recommended-h2 profile start-up seeds on a first run
+	// (SeedDefault) is not authority either, so a control plane publishes a
+	// seed-only set as absent and never persists it. An admin mutation
+	// proves it in ONE place: MutateDurable, after the transaction's steps
+	// succeeded and changed the contents (timestamps aside), before it
+	// persists, while it holds the commit lock ListForPublish takes; the
+	// memory mutators (Add, Update, Delete, UpdateByID, Rename, DeleteByID)
+	// never assert it themselves, so none can forget it, and a step that
+	// changed nothing leaves an unproven set unproven. A bulk install
+	// asserts it only when it changes the contents (replaceContents — an
+	// identical set, the seed over the seed or an empty set over an
+	// unproven empty one, keeps the value it had); a parsed Load asserts it
+	// with the contents; a rollback (restoreSnapshot) reinstates the
+	// previous value with the previous contents.
 	emptyAuth atomic.Bool
 }
 
@@ -454,9 +461,6 @@ func (s *Store) reindexLocked() {
 		add(p)
 	}
 	s.byID = byID
-	if len(s.order) > 0 || len(s.profiles) > 0 {
-		s.emptyAuth.Store(true) // see the field: an empty result keeps its authority
-	}
 	s.gens.Mutated(s.path) // every content change (Load undoes it: markLoadedLocked)
 }
 
@@ -619,10 +623,12 @@ func (s *Store) saveErrLocked() error {
 
 	s.mu.RLock()
 	path := s.path
-	// An unproven empty profile set is never written (CLU-010 R2): the file
-	// would parse as an existing empty set and the next restart would publish
-	// decryption_profiles: [] to every data plane. The file stays as it was.
-	if path == "" || (len(s.order) == 0 && !s.emptyAuth.Load()) {
+	// An unproven profile set (empty, or only the seeded recommended-h2) is
+	// never written (CLU-010 R2): the file would parse as a restored set and
+	// the next restart would publish it to every data plane as
+	// authoritative. The file stays as it was.
+	if path == "" || !s.emptyAuth.Load() {
+		s.markSkippedLocked() // memory is what a restart rebuilds from the file as it stands
 		s.mu.RUnlock()
 		return nil
 	}
@@ -681,10 +687,13 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 	}
 	s.mu.Lock()
 	// Bump the LIVE value, never "captured + 1" (§7): serialized writers make
-	// them equal, but the live increment stays monotonic regardless. The
-	// empty authority was already set by fn's own content writes
-	// (reindexLocked), in the critical sections that wrote the contents.
+	// them equal, but the live increment stays monotonic regardless.
 	s.version++
+	// The ONE place an admin mutation proves the set (CLU-010; see the
+	// field): only when the steps changed the contents, timestamps aside.
+	if !s.emptyAuth.Load() && !sameProfileValues(prev, s.listLocked()) {
+		s.emptyAuth.Store(true)
+	}
 	s.mu.Unlock()
 	// mutMu is already held for the whole transaction — call the internal
 	// publication helper directly (public SaveErr would self-deadlock).
@@ -966,10 +975,11 @@ func (s *Store) Delete(name string) error {
 // classes observe exactly one serial order, and the fence generation cannot
 // alias across them.
 //
-// Only a change asserts empty authority (CLU-010 R1): an empty set installed
-// over an empty one (a rollback or import of a set that was never restored)
-// keeps the authority the set had. replaceContents settles it in the
-// critical section that installs the contents (reindexLocked).
+// Only a change asserts authority (CLU-010 R1): a set installed over an
+// identical one (an empty set over an empty one, the seeded recommended-h2
+// over the seed — a rollback or import of a version captured before any
+// change) keeps the authority the set had. replaceContents settles it in the
+// critical section that installs the contents.
 func (s *Store) ReplaceAll(profiles []Profile) {
 	s.mutMu.Lock()
 	defer s.mutMu.Unlock()
@@ -1037,14 +1047,97 @@ func (s *Store) replaceContents(profiles []Profile, logSkips, parsed bool) (migr
 		order = append(order, key)
 	}
 	s.mu.Lock()
+	changed := !sameProfiles(s.listLocked(), built, order)
 	s.profiles = built
 	s.order = order
 	s.reindexLocked()
-	if parsed {
+	if parsed || changed {
 		s.emptyAuth.Store(true)
 	}
 	s.mu.Unlock()
 	return migrated, skipped, certMigrated
+}
+
+// sameProfiles reports whether cur (in order) and the built set (in order)
+// hold the same profiles, timestamps aside: a re-installed set is not a
+// change because it was stamped at a different time (the seed on two
+// starts, a capture restored by a rollback).
+func sameProfiles(cur []Profile, built map[string]*Profile, order []string) bool {
+	if len(cur) != len(order) {
+		return false
+	}
+	for i, key := range order {
+		a, b := cur[i], copyOut(built[key])
+		a.CreatedAt, a.UpdatedAt, b.CreatedAt, b.UpdatedAt = "", "", "", ""
+		ja, errA := json.Marshal(a)
+		jb, errB := json.Marshal(b)
+		if errA != nil || errB != nil || !bytes.Equal(ja, jb) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameProfileValues reports whether a and b hold the same profiles in the
+// same order, timestamps aside (an Update that rewrites a profile with its
+// own fields is no change).
+func sameProfileValues(a, b []Profile) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		x.CreatedAt, x.UpdatedAt, y.CreatedAt, y.UpdatedAt = "", "", "", ""
+		jx, errX := json.Marshal(x)
+		jy, errY := json.Marshal(y)
+		if errX != nil || errY != nil || !bytes.Equal(jx, jy) {
+			return false
+		}
+	}
+	return true
+}
+
+// SeedDefault installs p as a start-up SEED (the recommended-h2 on-ramp on
+// a first run) unless a profile of that name exists, and reports whether it
+// did. p must carry its deterministic ID: the seed is never persisted
+// (CLU-010 — it is not authority, so a control plane publishes a seed-only
+// set as absent), so every start and every node re-creates it, and a rule
+// that references it must resolve the same ID everywhere. The authority
+// stays as it was.
+func (s *Store) SeedDefault(p Profile) (bool, error) {
+	p.Name = strings.TrimSpace(p.Name)
+	if err := Validate(&p); err != nil {
+		return false, err
+	}
+	if p.ID == "" {
+		return false, errors.New("a seeded profile needs its deterministic id")
+	}
+	key := strings.ToLower(p.Name)
+	s.mutMu.Lock()
+	defer s.mutMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.profiles[key]; exists {
+		return false, nil
+	}
+	if _, taken := s.byID[p.ID]; taken {
+		return false, nil
+	}
+	// A seed is not a change the file must catch up with: it is never
+	// written, and every start seeds it again, so a store that was not ahead
+	// of its file stays not ahead (the generation ledger).
+	clean := !s.gens.IsAhead(s.path)
+	now := time.Now().UTC().Format(time.RFC3339)
+	p.CreatedAt, p.UpdatedAt = now, now
+	np := p
+	np.securityGen = computeSecurityGen(&np)
+	s.profiles[key] = &np
+	s.order = append(s.order, key)
+	s.reindexLocked()
+	if clean {
+		s.markLoadedLocked()
+	}
+	return true, nil
 }
 
 // GetByID returns a copy of the profile with the given stable ID, or nil. O(1)

@@ -180,6 +180,7 @@ func (m *Matcher) SaveErr() error {
 	// to data planes as a clear. A no-op delete, an empty POST or an import
 	// that did not carry the list leaves the file as it was.
 	if path == "" || unproven {
+		gens.Saved(path, gen) // skipped: memory is what a restart rebuilds from the file as it stands (generations.go)
 		return nil
 	}
 

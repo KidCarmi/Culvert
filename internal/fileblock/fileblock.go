@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"mime"
 	"os"
 	"path"
@@ -85,12 +86,14 @@ type FileBlocker struct {
 	view atomic.Pointer[blockerView]
 
 	// emptyAuth: the current contents, EMPTY included, came from a parsed
-	// file or a mutation in this process (EmptyAuthoritative). Set by a
-	// parsed SetPath load, and by publishLocked (which every mutator calls)
-	// whenever the set holds an extension. Only a change proves an empty set
-	// (CLU-010 R1): emptying a non-empty set keeps the true it already had,
-	// and an empty set written over an empty one (a rollback, an import, a
-	// no-op Remove) keeps whatever it had.
+	// file or a CHANGE in this process (EmptyAuthoritative). Set by a parsed
+	// SetPath load, and by mutate — the one path every mutator takes — when
+	// the set changed (CLU-010 R1:
+	// a no-op Add or Remove, or a bulk install of the set it already holds —
+	// a rollback, an import — keeps whatever it had). CLU-010 widens it from
+	// "empty" to "contents": the built-in defaults SeedDefaults installs at
+	// start-up are not authority, so a control plane publishes a seed-only
+	// set as absent and never persists it.
 	emptyAuth atomic.Bool
 }
 
@@ -115,9 +118,23 @@ func (fb *FileBlocker) publishLocked() {
 		cp[ext] = on
 	}
 	fb.view.Store(&blockerView{extensions: cp})
-	if len(fb.extensions) > 0 {
-		fb.emptyAuth.Store(true) // see the field: an empty result keeps its authority
+}
+
+// SeedDefaults installs exts as the start-up seed (the built-in defaults):
+// a SEED, not a change, so the authority stays as it was (CLU-010) and a
+// seed-only set is neither published nor persisted. SetPath then replaces
+// it with the persisted file when there is one.
+func (fb *FileBlocker) SeedDefaults(exts []string) {
+	set := make(map[string]bool, len(exts))
+	for _, e := range exts {
+		if e = fb.norm(e); e != "" && e != "." {
+			set[e] = true
+		}
 	}
+	fb.mu.Lock()
+	fb.extensions = set
+	fb.publishLocked()
+	fb.mu.Unlock()
 }
 
 // NewBlocker returns an empty, ready-to-use FileBlocker. package main holds the
@@ -188,11 +205,11 @@ func (fb *FileBlocker) LoadErr() error {
 func (fb *FileBlocker) save() { _ = fb.saveErr() }
 
 // saveErr is save reporting whether the write landed. Caller holds fb.mu.
-// An unproven empty set is never written (CLU-010 R2): the file would parse
-// as an existing empty set and the next restart would publish
-// file_block_extensions: [] to every data plane.
+// An unproven set (empty, or only the seeded defaults) is never written
+// (CLU-010 R2): the file would parse as a restored set and the next restart
+// would publish it to every data plane as authoritative.
 func (fb *FileBlocker) saveErr() error {
-	if fb.path == "" || (len(fb.extensions) == 0 && !fb.emptyAuth.Load()) {
+	if fb.path == "" || !fb.emptyAuth.Load() {
 		return nil
 	}
 	exts := make([]string, 0, len(fb.extensions))
@@ -232,9 +249,30 @@ func (fb *FileBlocker) AddErr(ext string) error {
 	if ext == "" || ext == "." {
 		return nil
 	}
+	return fb.mutate(func(set map[string]bool) map[string]bool {
+		set[ext] = true
+		return set
+	})
+}
+
+// mutate is the ONE mutation path of the extension set (Add, Remove,
+// ReplaceAll, ClearAll) and the one place it is proven (CLU-010): next gets
+// a private copy of the current set and returns the new one; the authority
+// is asserted only when the set changed (R1: adding a present extension,
+// removing an absent one or reinstalling the same set leaves an unproven
+// set unproven, so it is still neither saved nor published), in the
+// critical section that installs it, before the save. It returns the save's
+// error (the *Err mutators report it; the others discard it).
+func (fb *FileBlocker) mutate(next func(set map[string]bool) map[string]bool) error {
 	fb.mu.Lock()
 	defer fb.mu.Unlock()
-	fb.extensions[ext] = true
+	cur := make(map[string]bool, len(fb.extensions)+1)
+	maps.Copy(cur, fb.extensions)
+	set := next(cur)
+	if !maps.Equal(fb.extensions, set) {
+		fb.emptyAuth.Store(true)
+	}
+	fb.extensions = set
 	fb.publishLocked()
 	return fb.saveErr()
 }
@@ -265,11 +303,7 @@ func (fb *FileBlocker) ReplaceAll(exts []string) {
 		}
 		newSet[e] = true
 	}
-	fb.mu.Lock()
-	fb.extensions = newSet
-	fb.publishLocked()
-	fb.save()
-	fb.mu.Unlock()
+	_ = fb.mutate(func(map[string]bool) map[string]bool { return newSet }) // best-effort, as before
 }
 
 // Remove deletes an extension from the block list and persists.
@@ -280,11 +314,10 @@ func (fb *FileBlocker) Remove(ext string) { _ = fb.RemoveErr(ext) }
 // unblocked in memory either way.
 func (fb *FileBlocker) RemoveErr(ext string) error {
 	ext = fb.norm(ext)
-	fb.mu.Lock()
-	defer fb.mu.Unlock()
-	delete(fb.extensions, ext)
-	fb.publishLocked()
-	return fb.saveErr()
+	return fb.mutate(func(set map[string]bool) map[string]bool {
+		delete(set, ext)
+		return set
+	})
 }
 
 // EmptyAuthoritative reports whether an EMPTY extension set is a real state
@@ -324,11 +357,7 @@ func (fb *FileBlocker) ListForPublish() ([]string, bool) {
 
 // ClearAll removes all blocked extensions. Used by config import "replace" mode.
 func (fb *FileBlocker) ClearAll() {
-	fb.mu.Lock()
-	fb.extensions = map[string]bool{}
-	fb.publishLocked()
-	fb.save()
-	fb.mu.Unlock()
+	_ = fb.mutate(func(map[string]bool) map[string]bool { return map[string]bool{} }) // best-effort, as before
 }
 
 // Count returns the number of blocked extensions.
