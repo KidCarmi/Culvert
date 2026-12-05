@@ -1,0 +1,340 @@
+package main
+
+// ADR-0064 part D6b: the publication gate's armed state, its triggers and its
+// disarm. State only: nothing served depends on it yet. The serving rules on
+// an armed gate (unknown and gap nodes answered unchanged, the hold), the
+// unarmed rule and the fast path land with the release that clears what they
+// keep, so no node is ever kept with no remedy.
+//
+// The state is internal/pubgate; this file owns where it is stored
+// (ha_publish_gate.json beside the ancestry record), when it arms and disarms,
+// the enrolled set and the classification it reads, auditing and status.
+//
+// The gate is in effect only while this node is the HA leader: a standby, a
+// standalone node and a demoted leader have no armed gate whatever the file
+// says, and their next leadership (a promotion, or HA genesis) writes it anew.
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/KidCarmi/Culvert/internal/ancestry"
+	"github.com/KidCarmi/Culvert/internal/pubgate"
+)
+
+const haPublishGateFile = "ha_publish_gate.json"
+
+// publishGateWriteFile is the gate's durable write; a test seam.
+var publishGateWriteFile = atomicWriteFile
+
+// errPublishGateNotPersisted: a strict arming whose state could not be
+// written; the promotion must not proceed.
+var errPublishGateNotPersisted = errors.New("publication gate: armed state not persisted")
+
+// publicationGate is the gate's state and where it is stored.
+type publicationGate struct {
+	mu    sync.Mutex
+	path  string // "" until the control-plane directory is known: in memory only
+	state pubgate.State
+	// loadErr is why the stored state could not be read; it clears on the next
+	// successful write.
+	loadErr error
+}
+
+// livePublicationGate is the live store's gate.
+func livePublicationGate() *publicationGate { return &globalConfigStore.gate }
+
+// publishGatePathFor is the gate's path beside the ancestry record.
+func publishGatePathFor(ancestryPath string) string {
+	return filepath.Join(filepath.Dir(ancestryPath), haPublishGateFile)
+}
+
+// load reads the stored state at path, which every later write uses. It runs
+// where the ancestry record is loaded (the caller holds the store's lock; the
+// gate never takes it). A missing file is unarmed; one that cannot be read or
+// decoded is reported in the status and read as unarmed (nothing depends on it
+// yet; the step that adds the serving rules decides what an unreadable gate
+// means).
+func (g *publicationGate) load(path string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.path, g.state, g.loadErr = path, pubgate.State{}, nil
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return
+	}
+	if err == nil {
+		st, derr := pubgate.Decode(data)
+		if derr == nil {
+			g.state = st
+			return
+		}
+		err = derr
+	}
+	g.loadErr = err
+	logger.Printf("HA: publication gate state %s unreadable (%v) — read as unarmed", path, err)
+}
+
+// writeLocked stores st. Caller holds g.mu.
+func (g *publicationGate) writeLocked(st pubgate.State) error {
+	if g.path == "" {
+		return nil
+	}
+	data, err := pubgate.Encode(st)
+	if err != nil {
+		return err
+	}
+	if err := publishGateWriteFile(g.path, data, 0o600); err != nil {
+		return fmt.Errorf("write %s: %w", g.path, err)
+	}
+	g.loadErr = nil
+	return nil
+}
+
+// snapshot is the stored state and the load error.
+func (g *publicationGate) snapshot() (pubgate.State, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.state, g.loadErr
+}
+
+// publishGateArmPromotion is the reason a promotion arms the gate.
+const publishGateArmPromotion = "promotion"
+
+// arm arms the gate for the promotion that opened activation l, durably
+// before it returns: a state that cannot be written is an error and nothing
+// changes, so the promotion must not proceed (the rule for its lineage). The
+// later triggers (a lease resume after another holder, a legacy resume on
+// asserted authority, a standby stating an unknown lineage) add their reasons
+// here.
+//
+// A zero l (a store with no ancestry persistence, which records no lineage)
+// arms nothing.
+func (g *publicationGate) arm(l ancestry.Lineage, src *pubgate.Source) error {
+	if l.IsZero() {
+		return nil
+	}
+	reason := publishGateArmPromotion
+	st := pubgate.Arm(l, src, reason, time.Now())
+	g.mu.Lock()
+	if err := g.writeLocked(st); err != nil {
+		g.mu.Unlock()
+		return fmt.Errorf("%w (%s): %w", errPublishGateNotPersisted, reason, err)
+	}
+	g.state = st
+	g.mu.Unlock()
+	from := "no followed lineage"
+	if src != nil {
+		from = fmt.Sprintf("promoted from lineage %s at version %d", ancestry.Lineage(src.Lineage), src.Cap)
+	}
+	logger.Printf("HA: publication gate armed (%s, lineage %s, %s)", reason, l, from)
+	auditSystem("ha.publication_gate.arm", l.String(), reason+"; "+from)
+	return nil
+}
+
+// disarmIf disarms the gate when it is still the one armed by lineage l at
+// at (an arming in between is never disarmed by an older decision). The write
+// is best effort: the gate is disarmed in memory either way. It reports
+// whether it disarmed.
+func (g *publicationGate) disarmIf(l ancestry.Lineage, at time.Time, reason string) bool {
+	g.mu.Lock()
+	if !g.state.Armed || g.state.Lineage != l || !g.state.At.Equal(at) {
+		g.mu.Unlock()
+		return false
+	}
+	st := pubgate.Disarm(reason, time.Now())
+	if err := g.writeLocked(st); err != nil {
+		logger.Printf("HA: publication gate state write failed on disarm (%v) — disarmed in memory", err)
+	}
+	g.state = st
+	g.mu.Unlock()
+	logger.Printf("HA: publication gate disarmed (%s)", reason)
+	auditSystem("ha.publication_gate.disarm", l.String(), reason)
+	return true
+}
+
+// undoArm disarms the gate a promotion armed for lineage l when that promotion
+// did not complete.
+func (g *publicationGate) undoArm(l ancestry.Lineage) {
+	g.mu.Lock()
+	st := g.state
+	g.mu.Unlock()
+	if st.Armed && st.Lineage == l {
+		g.disarmIf(l, st.At, "the promotion that armed it did not complete")
+	}
+}
+
+// forgetOnDemotion disarms in memory when this node stops leading. It runs
+// under the HA lock, so it writes nothing: the stored state is not in effect
+// on a node that does not lead, and the next leadership writes it anew.
+func (g *publicationGate) forgetOnDemotion() {
+	g.mu.Lock()
+	if g.state.Armed {
+		g.state = pubgate.Disarm("demotion", time.Now())
+	}
+	g.mu.Unlock()
+}
+
+// publicationGateLeader reports whether this node is the HA leader, the only
+// role in which the gate is in effect; a test seam.
+var publicationGateLeader = func() bool {
+	h := haTopologySource()
+	return h != nil && h.IsLeader()
+}
+
+// publishGateSeams are the live inputs a disarm check reads: whether this node leads
+// and the enrolled set. Read on the caller's goroutine, so a check that
+// outlives its caller reads what it was started with.
+type publishGateSeams struct {
+	leader   func() bool
+	enrolled func() []string
+}
+
+func livePublishGateSeams() publishGateSeams {
+	return publishGateSeams{leader: publicationGateLeader, enrolled: enrolledNodeIDs}
+}
+
+// effective is the state in effect: the stored state on the HA leader, unarmed
+// elsewhere.
+func (g *publicationGate) effective(leader func() bool) (pubgate.State, error) {
+	st, err := g.snapshot()
+	if st.Armed && !leader() {
+		return pubgate.State{}, err
+	}
+	return st, err
+}
+
+// enrolledNodeIDs lists the enrolled, non-revoked node IDs; a test seam.
+var enrolledNodeIDs = func() []string {
+	nodes := globalClusterStore.ListNodes()
+	ids := make([]string, 0, len(nodes))
+	for i := range nodes {
+		if nodes[i].Status == "revoked" || globalClusterStore.IsRevoked(nodes[i].CertSerial) {
+			continue
+		}
+		ids = append(ids, nodes[i].NodeID)
+	}
+	return ids
+}
+
+// trustedSeen is when each identity was last classified trusted, among the
+// entries whose authenticating serial is still current.
+func (t *dpClassTable) trustedSeen(current func(id, serial string) bool) map[string]time.Time {
+	t.prune(current)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := map[string]time.Time{}
+	for id, e := range t.entries {
+		if e.Class == classTrusted {
+			out[id] = e.Seen
+		}
+	}
+	return out
+}
+
+// disarmProgress is the effective state and, when armed, how many enrolled
+// nodes there are and how many still block the automatic disarm.
+func (g *publicationGate) disarmProgress(t *dpClassTable, in publishGateSeams) (st pubgate.State, enrolled, pending int, loadErr error) {
+	st, loadErr = g.effective(in.leader)
+	if !st.Armed {
+		return st, 0, 0, loadErr
+	}
+	ids := in.enrolled()
+	seen := t.trustedSeen(enrolledUnderSerial)
+	pending = st.Pending(ids, func(id string) (time.Time, bool) { at, ok := seen[id]; return at, ok })
+	return st, len(ids), pending, loadErr
+}
+
+// maybeDisarm disarms the gate, audited, once every enrolled node has been
+// classified trusted since the arming (ADR-0064 part D, "Disarm"). Nothing is
+// held and no report is recorded as evidence before the hold exists, so that
+// is the whole condition. With no enrolled node it disarms at once.
+func (g *publicationGate) maybeDisarm(t *dpClassTable, in publishGateSeams) {
+	st, enrolled, pending, _ := g.disarmProgress(t, in)
+	if !st.Armed || pending > 0 {
+		return
+	}
+	g.disarmIf(st.Lineage, st.At, fmt.Sprintf("every enrolled data plane (%d) has reported a trusted version since the arming", enrolled))
+}
+
+// publicationGateStatusLines are the operator lines for the gate's state.
+func publicationGateStatusLines(st pubgate.State, loadErr error, enrolled, pending int) []string {
+	var lines []string
+	if loadErr != nil {
+		lines = append(lines, "the publication gate's stored state could not be read ("+loadErr.Error()+"): read as unarmed")
+	}
+	if !st.Armed {
+		return lines
+	}
+	return append(lines, fmt.Sprintf(
+		"the publication gate is armed since %s (%s): %d of %d enrolled data planes have reported a trusted version since; it disarms when all have (state only: nothing served depends on it yet)",
+		st.At.UTC().Format(time.RFC3339), st.Reason, enrolled-pending, enrolled))
+}
+
+// promotionSource is the segment a promotion comes from: the record's newest
+// segment or tombstone when it is capped (the record follows a leader, capped
+// at the version this node applied). nil for a record that follows no leader
+// (empty, resyncing, or this node's own leadership).
+func (s *ConfigStore) promotionSource() *pubgate.Source {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.ancestry.State != ancestry.Normal {
+		return nil
+	}
+	var top ancestry.Segment
+	for i := range s.ancestry.Segments {
+		if s.ancestry.Segments[i].Last > top.Last {
+			top = s.ancestry.Segments[i]
+		}
+	}
+	for i := range s.ancestry.Tombstones {
+		if s.ancestry.Tombstones[i].Last > top.Last {
+			top = ancestry.Segment(s.ancestry.Tombstones[i])
+		}
+	}
+	if top.End != ancestry.Capped || top.Last <= 0 {
+		return nil
+	}
+	return &pubgate.Source{Lineage: top.Lineage, Cap: top.Last}
+}
+
+// resetForGenesis disarms a stored armed state at HA genesis: a new HA leader
+// that is not a promotion starts unarmed. Best effort, like every disarm.
+func (g *publicationGate) resetForGenesis() {
+	g.mu.Lock()
+	st := g.state
+	g.mu.Unlock()
+	if st.Armed {
+		g.disarmIf(st.Lineage, st.At, "HA genesis: a new HA leader that is not a promotion starts unarmed")
+	}
+}
+
+// publicationGateSource is the promoted-from segment in the status.
+type publicationGateSource struct {
+	Lineage    string `json:"lineage"`
+	Cap        int64  `json:"cap"`
+	WindowHigh int64  `json:"window_high"`
+}
+
+// addPublicationGateState fills the gate's state into the status.
+func addPublicationGateState(out *dpClassStatus, g *publicationGate, t *dpClassTable) {
+	st, enrolled, pending, loadErr := g.disarmProgress(t, livePublishGateSeams())
+	if loadErr != nil {
+		out.StateError = loadErr.Error()
+	}
+	if st.Armed {
+		out.Armed = true
+		out.ArmedAt = st.At.UTC().Format(time.RFC3339)
+		out.ArmReason = st.Reason
+		out.ArmedLineage = ancestry.Lineage(st.Lineage).String()
+		if low, high, ok := st.Window(); ok {
+			out.PromotedFrom = &publicationGateSource{Lineage: ancestry.Lineage(st.Source.Lineage).String(), Cap: low, WindowHigh: high}
+		}
+		out.DisarmEnrolled, out.DisarmPending = enrolled, pending
+	}
+	out.Lines = append(publicationGateStatusLines(st, loadErr, enrolled, pending), out.Lines...)
+}
