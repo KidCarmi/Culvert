@@ -408,6 +408,42 @@ func configSnapshotSliceCaps(snap ConfigSnapshot) []snapshotSliceCap {
 // within bounds. Callers must reject the whole snapshot on error — the
 // goal is to prevent partial application of an attacker-shaped payload.
 func validateConfigSnapshot(snap ConfigSnapshot) error {
+	if err := validateSnapshotStructure(snap); err != nil {
+		return err
+	}
+	// Object-reference graph (§18): deterministic both-sides-carried checks —
+	// PolicyRules↔CategoryGroups, PolicyRules↔DecryptionProfiles, and the
+	// category-name edges (group members + direct DestCategory) against the
+	// carried taxonomy plus the applying node's live view/UT1 layers. A
+	// dangling reference rejects the WHOLE snapshot: the fleet keeps its last
+	// valid config instead of installing a rulebase whose DENY/DROP rules
+	// silently stop matching.
+	if err := validateSnapshotRefGraph(snap); err != nil {
+		return fmt.Errorf("config snapshot reference graph invalid: %w", err)
+	}
+	return validateSnapshotIdentities(snap)
+}
+
+// validateRestampedSnapshot is every validateConfigSnapshot gate except the
+// object-reference graph, for the content-unchanged epoch restamp
+// (validatePublishCandidate, publishEpoch). The graph is the one gate whose
+// verdict on UNCHANGED content moves with this node's category authorities
+// (signed view, community DB, overrides): the restamped content passed it
+// when it was committed, and a later feed generation that drops a class one
+// of its rules names (POL-902 drift) must not refuse the commit every fenced
+// HA transition makes before it advertises its epoch. Owner decision 4 of
+// roadmap/POL-902-CATEGORY-DRIFT-PROPOSAL.md. Every other gate judges the
+// content itself and still runs.
+func validateRestampedSnapshot(snap ConfigSnapshot) error {
+	if err := validateSnapshotStructure(snap); err != nil {
+		return err
+	}
+	return validateSnapshotIdentities(snap)
+}
+
+// validateSnapshotStructure is validateConfigSnapshot's size, taxonomy and
+// feed-configuration gates.
+func validateSnapshotStructure(snap ConfigSnapshot) error {
 	for _, c := range configSnapshotSliceCaps(snap) {
 		if c.Size > c.Cap {
 			return fmt.Errorf("config snapshot %s=%d exceeds cap %d", c.Name, c.Size, c.Cap)
@@ -477,16 +513,12 @@ func validateConfigSnapshot(snap ConfigSnapshot) error {
 	if err := urlcat.ValidateEntries(snap.URLCategories); err != nil {
 		return fmt.Errorf("config snapshot url_categories invalid: %w", err)
 	}
-	// Object-reference graph (§18): deterministic both-sides-carried checks —
-	// PolicyRules↔CategoryGroups, PolicyRules↔DecryptionProfiles, and the
-	// category-name edges (group members + direct DestCategory) against the
-	// carried taxonomy plus the applying node's live view/UT1 layers. A
-	// dangling reference rejects the WHOLE snapshot: the fleet keeps its last
-	// valid config instead of installing a rulebase whose DENY/DROP rules
-	// silently stop matching.
-	if err := validateSnapshotRefGraph(snap); err != nil {
-		return fmt.Errorf("config snapshot reference graph invalid: %w", err)
-	}
+	return nil
+}
+
+// validateSnapshotIdentities is validateConfigSnapshot's identity and
+// ruleset gates, judged after the reference graph.
+func validateSnapshotIdentities(snap ConfigSnapshot) error {
 	// Rewrite stable-identity uniqueness (2D-C §22/§39): duplicate stable IDs
 	// in the synced rule set reject the ENTIRE snapshot — the DP must never
 	// silently re-identify one of two claimants of a CP identity.
@@ -924,10 +956,19 @@ func (s *ConfigStore) setCPAddressSource(build func() []string) {
 // A promote's FIRST publish is a full one and stays gated
 // (preflightFirstPublish). Any other kind takes every gate: the exemption is
 // listed, never inferred.
+//
+// The epoch restamp is also exempt from the object-reference graph
+// (validateRestampedSnapshot, POL-902 owner decision 4): the graph judges
+// category names against this node's CURRENT authorities, so after a feed
+// generation drops a class a committed rule names, it refused the unchanged
+// content and commitGrant abandoned the grant — category drift blocked HA
+// promotion. An address-only candidate still takes the graph.
 func validatePublishCandidate(kind publishKind, cand ConfigSnapshot) ([]byte, error) {
 	switch kind {
-	case publishAddresses, publishEpoch:
-		return validateSnapshotWireForPublish(cand)
+	case publishEpoch:
+		return validateSnapshotWireForPublish(cand, validateRestampedSnapshot)
+	case publishAddresses:
+		return validateSnapshotWireForPublish(cand, validateConfigSnapshot)
 	default:
 		return validateSnapshotForPublish(cand)
 	}
@@ -946,16 +987,17 @@ func validateSnapshotForPublish(snap ConfigSnapshot) ([]byte, error) {
 	if d := rewriteIdentityDegraded(); d != nil {
 		return nil, fmt.Errorf("rewrite management identity degraded (%s): refusing to publish ephemeral rewrite StableIDs as authoritative fleet identity", d.reason)
 	}
-	return validateSnapshotWireForPublish(snap)
+	return validateSnapshotWireForPublish(snap, validateConfigSnapshot)
 }
 
 // validateSnapshotWireForPublish is the size gates every publish kind passes:
 // an address-only candidate can still grow the snapshot past the frame. It
 // returns the marshalled bytes it measured: for a candidate already stamped
-// with its version and time, those are the committed bytes.
-func validateSnapshotWireForPublish(snap ConfigSnapshot) ([]byte, error) {
-	// Gate 1 — entry counts (fast pre-check).
-	if err := validateConfigSnapshot(snap); err != nil {
+// with its version and time, those are the committed bytes. content is Gate 1:
+// validateConfigSnapshot, or validateRestampedSnapshot for an epoch restamp.
+func validateSnapshotWireForPublish(snap ConfigSnapshot, content func(ConfigSnapshot) error) ([]byte, error) {
+	// Gate 1 — entry counts (fast pre-check) and the content gates.
+	if err := content(snap); err != nil {
 		return nil, err
 	}
 	// Gate 2 — marshaled BYTE budget. Counts can pass while long strings push
