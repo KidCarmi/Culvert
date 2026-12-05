@@ -162,6 +162,13 @@ func defaultBackupArtifacts(dataDir string) []backupArtifact {
 		// that is a deliberately separate, larger change, not folded into
 		// this backup-completeness fix.
 		{SrcPath: p("cdr_policies.json"), TarPath: "data/cdr_policies.json"},
+		// Durable proxy-authentication posture marker (ADR-0063,
+		// proxy_auth_posture.go). Archived so a restore onto a fresh node can
+		// SET the posture; restore merges it monotonically
+		// (stageProxyAuthPosture), so restoring an older archive never clears
+		// an established node. Optional: a node that never established it,
+		// or one older than this build, has none.
+		{SrcPath: p(proxyAuthPostureFileName), TarPath: proxyAuthPostureTarPath},
 	}
 }
 
@@ -188,8 +195,12 @@ const upstreamSealingKeyFileName = ".upstream_cred_key"
 
 // isNodeLocalKeyArtifactPath reports whether a path refers to node-local key
 // material that must never share an archive with the ciphertext it unwraps —
-// today a CA-3 KEK, the alert-webhook signing key or the upstream credential
-// key (2F-D).
+// today a CA-3 KEK, the alert-webhook signing key, the upstream credential
+// key (2F-D) or the persisted session signing key. The session key wraps no
+// ciphertext, but it forges any admin session on the node, so it is never
+// archived, never restored from an archive, and a restore keeps the node's own;
+// its quarantine (.corrupt.*) and AtomicWrite temp siblings carry the same
+// material, so they match by prefix.
 //
 // alert_webhooks.json joined the artifact list, and its secrets are AES-GCM
 // blobs whose key lives beside it as .alert_webhook_key. Packing both would
@@ -199,7 +210,8 @@ const upstreamSealingKeyFileName = ".upstream_cred_key"
 // defense-in-depth for the config_versions/ walk and any future dataDir glob.
 func isNodeLocalKeyArtifactPath(tarOrSrcPath string) bool {
 	base := filepath.Base(filepath.ToSlash(tarOrSrcPath))
-	return isKEKArtifactPath(tarOrSrcPath) || base == webhookSigningKeyFileName || base == upstreamSealingKeyFileName
+	return isKEKArtifactPath(tarOrSrcPath) || base == webhookSigningKeyFileName || base == upstreamSealingKeyFileName ||
+		base == sessionSecretFileName || strings.HasPrefix(base, sessionSecretFileName+".")
 }
 
 // adminSettingsTarPath is the archived settings file the sanitizer rewrites.

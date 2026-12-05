@@ -151,6 +151,7 @@ func TestTunnelGuard_BudgetBoundsWedgedLookup(t *testing.T) {
 // budget is the bound (a hang-up is covered by socks5_hangup_test.go).
 func TestTunnelGuard_SOCKS5BudgetBoundsWedgedLookup(t *testing.T) {
 	setupProxyTest(t)
+	installPolicyForTest(t, nil, "allow") // transport test: SOCKS5 is policy-enforced, so admit the destination
 	shrinkTunnelGuardBudget(t)
 	w := installWedgedGuardResolver(t)
 	ln := startSOCKS5Listener(t)

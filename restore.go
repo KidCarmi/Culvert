@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/authposture"
 	"github.com/KidCarmi/Culvert/internal/ca"
 	"github.com/KidCarmi/Culvert/internal/upstream/backupstrip"
 )
@@ -237,6 +239,7 @@ func runRestoreDryRun(tarPath, dataDir, passphrase string, opts restoreOpts) err
 		return err
 	}
 	printRestoreSummary(os.Stdout, summary, analysis)
+	printRestorePreflight(dataDir, analysis, files)
 	return nil
 }
 
@@ -977,6 +980,16 @@ var restoreNow = time.Now
 // If 7 fails (or process is killed between 6 and 7): /data does not
 // exist; error message names the exact `mv` recovery command.
 func runRestoreCommit(tarPath, dataDir, passphrase string, opts restoreOpts) error {
+	// Step 0, before anything is compared with the current content: on the
+	// in-place layout take the lock and undo an earlier swap that never
+	// committed; on the whole-directory layout refuse while one is recorded
+	// (restore_inplace.go explains why the guards below depend on this).
+	inPlace, release, err := beginRestoreCommit(dataDir)
+	defer release()
+	if err != nil {
+		return err
+	}
+
 	// Steps 1–2 (reuse).
 	summary, manifest, files, err := validateBackup(tarPath, dataDir, passphrase, opts.BackupPassphrase)
 	if err != nil {
@@ -988,13 +1001,8 @@ func runRestoreCommit(tarPath, dataDir, passphrase string, opts restoreOpts) err
 	}
 
 	// Step 3: enforce guards before any destructive operation.
-	if analysis.DPGuardWouldBlock {
-		return fmt.Errorf("restore: cluster CA fingerprint changes (current=%s → restored=%s); %d DP(s) currently enrolled will need to re-enroll. Pass --accept-dp-reenrollment to proceed",
-			analysis.CurrentCAFingerprint, analysis.RestoredCAFingerprint, analysis.CurrentEnrolledNodes)
-	}
-	if analysis.TOTPGuardWouldBlock {
-		return fmt.Errorf("restore: TOTP counter rollback for %d user(s) (%s); recently-used codes could be replayed. Pass --allow-counter-rollback to proceed",
-			len(analysis.TOTPCounterRollbacks), strings.Join(analysis.TOTPCounterRollbacks, ", "))
+	if err := restoreGuardRefusal(analysis); err != nil {
+		return err
 	}
 
 	// Step 4: print summary so the operator sees the plan one last time.
@@ -1006,6 +1014,12 @@ func runRestoreCommit(tarPath, dataDir, passphrase string, opts restoreOpts) err
 	//   - the operator can copy-paste the printed paths verbatim
 	//   - staging and bak share a correlated suffix
 	suffix := fmt.Sprintf("%s-%d", restoreNow().UTC().Format("20060102T150405Z"), os.Getpid())
+	// A data directory that is a mount point, or whose parent this process
+	// cannot write, cannot be swapped as a whole: steps 5–8 then run inside it
+	// (restore_inplace.go). Everything above is shared.
+	if inPlace {
+		return commitRestoreInPlace(dataDir, files, manifest, opts.Mode, suffix)
+	}
 	stagingDir := dataDir + ".staging." + suffix
 	bakPath := dataDir + ".bak." + suffix
 
@@ -1013,15 +1027,8 @@ func runRestoreCommit(tarPath, dataDir, passphrase string, opts restoreOpts) err
 	// exists on disk. Catches stale state from a prior failed restore
 	// (e.g. operator killed the process mid-stage) and prevents
 	// accidental reuse of either dir.
-	if _, err := os.Stat(stagingDir); err == nil {
-		return fmt.Errorf("restore: staging path %q already exists; remove it before retrying", stagingDir)
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("restore: stat staging path %q: %w", stagingDir, err)
-	}
-	if _, err := os.Stat(bakPath); err == nil {
-		return fmt.Errorf("restore: backup path %q already exists; remove it before retrying", bakPath)
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("restore: stat backup path %q: %w", bakPath, err)
+	if err := restoreRefuseExistingSwapPaths(stagingDir, bakPath); err != nil {
+		return err
 	}
 
 	fmt.Fprintf(os.Stdout, "\nCommitting restore now.\n")
@@ -1069,6 +1076,38 @@ func runRestoreCommit(tarPath, dataDir, passphrase string, opts restoreOpts) err
 	fmt.Fprintf(os.Stdout, "\nRestore committed.\n")
 	fmt.Fprintf(os.Stdout, "  Previous /data preserved at: %s\n", bakPath)
 	fmt.Fprintf(os.Stdout, "  (.bak is NOT auto-deleted; remove manually when no longer needed.)\n")
+	return nil
+}
+
+// restoreRefuseExistingSwapPaths is the whole-directory swap's collision
+// pre-check: the error for a staging or backup path that already exists (or
+// cannot be examined), or nil. Messages are unchanged from when this was
+// inline in runRestoreCommit.
+func restoreRefuseExistingSwapPaths(stagingDir, bakPath string) error {
+	if _, err := os.Stat(stagingDir); err == nil {
+		return fmt.Errorf("restore: staging path %q already exists; remove it before retrying", stagingDir)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("restore: stat staging path %q: %w", stagingDir, err)
+	}
+	if _, err := os.Stat(bakPath); err == nil {
+		return fmt.Errorf("restore: backup path %q already exists; remove it before retrying", bakPath)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("restore: stat backup path %q: %w", bakPath, err)
+	}
+	return nil
+}
+
+// restoreGuardRefusal is runRestoreCommit's step 3: the error for a guard the
+// operator has not acknowledged, or nil. Nothing has been written yet.
+func restoreGuardRefusal(analysis *commitAnalysis) error {
+	if analysis.DPGuardWouldBlock {
+		return fmt.Errorf("restore: cluster CA fingerprint changes (current=%s → restored=%s); %d DP(s) currently enrolled will need to re-enroll. Pass --accept-dp-reenrollment to proceed",
+			analysis.CurrentCAFingerprint, analysis.RestoredCAFingerprint, analysis.CurrentEnrolledNodes)
+	}
+	if analysis.TOTPGuardWouldBlock {
+		return fmt.Errorf("restore: TOTP counter rollback for %d user(s) (%s); recently-used codes could be replayed. Pass --allow-counter-rollback to proceed",
+			len(analysis.TOTPCounterRollbacks), strings.Join(analysis.TOTPCounterRollbacks, ", "))
+	}
 	return nil
 }
 
@@ -1165,11 +1204,18 @@ func stageArtifacts(stagingDir, dataDir string, files map[string][]byte, manifes
 
 	written := map[string]bool{}
 
+	// The proxy-authentication posture marker is merged, never copied
+	// (ADR-0063): a restore may set it, never clear it, in every mode.
+	if err := stageProxyAuthPosture(stagingDir, dataDir, files, mode); err != nil {
+		return err
+	}
+	written[proxyAuthPostureTarPath] = true
+
 	// Pass 1 — tarball-sourced artifacts. Mode comes from the manifest
 	// so the restored file mirrors what the operator backed up (e.g.
 	// 0o644 for version.txt vs 0o600 for everything else).
 	for path, body := range files {
-		if path == "manifest.json" {
+		if path == "manifest.json" || path == proxyAuthPostureTarPath {
 			continue
 		}
 		if !mode.fromTarball(path) {
@@ -1211,6 +1257,11 @@ func stageArtifacts(stagingDir, dataDir string, files map[string][]byte, manifes
 			return werr
 		}
 		if info.IsDir() {
+			// The in-place swap keeps its staging and backup directories
+			// inside dataDir; they are never part of the content.
+			if p == filepath.Join(dataDir, restoreWorkDirName) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
@@ -1264,6 +1315,41 @@ func stageArtifacts(stagingDir, dataDir string, files map[string][]byte, manifes
 	})
 	if walkErr != nil {
 		return fmt.Errorf("stage from current: %w", walkErr)
+	}
+	return nil
+}
+
+// stageProxyAuthPosture writes the monotonic merge of the current node's
+// proxy-authentication posture marker and the archive's into the staging
+// directory (ADR-0063, internal/authposture MergeForRestore). Whichever side
+// is established, or corrupt (treated as established), wins, the current node
+// first. When neither is, NO marker is staged — not even a fresh record — so
+// the restored node re-derives its posture at the next start from the data it
+// now holds (proxy_auth_posture.go, MIGRATION). An unreadable current marker
+// aborts the restore rather than being dropped. Under trust-root-only the
+// archive's marker is not a restore source; the current one is still kept.
+// Both passes of stageArtifacts skip the marker (written is pre-set).
+func stageProxyAuthPosture(stagingDir, dataDir string, files map[string][]byte, mode restoreMode) error {
+	current, err := os.ReadFile(filepath.Join(dataDir, proxyAuthPostureFileName)) // #nosec G304 -- fixed file name under the operator's data directory (offline restore)
+	if errors.Is(err, os.ErrNotExist) {
+		current = nil
+	} else if err != nil {
+		return fmt.Errorf("stage proxy auth posture: read current marker: %w", err)
+	}
+	var incoming []byte
+	if mode.fromTarball(proxyAuthPostureTarPath) {
+		incoming = files[proxyAuthPostureTarPath]
+	}
+	out, keep := authposture.MergeForRestore(current, incoming)
+	if !keep {
+		return nil
+	}
+	target := filepath.Join(stagingDir, proxyAuthPostureFileName)
+	if err := guardWithinDir(stagingDir, target); err != nil {
+		return fmt.Errorf("stage proxy auth posture: %w", err)
+	}
+	if err := atomicWriteFile(target, out, 0o600); err != nil {
+		return fmt.Errorf("stage proxy auth posture: %w", err)
 	}
 	return nil
 }

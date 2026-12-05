@@ -264,7 +264,14 @@ func unenrolledConfigPullCleanup() {
 var gcMarshalCache configMarshalCache
 
 type configMarshalCache struct {
-	mu      sync.Mutex
+	mu sync.Mutex
+	// store is the ConfigStore the cached bytes were marshaled from. A version
+	// number identifies one snapshot only within one store: a different store
+	// (a test swapping globalConfigStore; any future code that replaces it)
+	// restarts its versions, and a cache keyed on the number alone then served
+	// the PREVIOUS store's bytes to every enrolled poller as the new store's
+	// snapshot at that version.
+	store   *ConfigStore
 	version int64
 	caFP    string
 	bytes   json.RawMessage
@@ -279,18 +286,19 @@ type configMarshalCache struct {
 func (c *configMarshalCache) serve(fp string) (json.RawMessage, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	snap := globalConfigStore.Get()
+	store := globalConfigStore
+	snap := store.Get()
 	if fp != "" {
 		snap.CAFingerprint = fp
 	}
-	if c.bytes != nil && c.version == snap.Version && c.caFP == fp {
+	if c.bytes != nil && c.store == store && c.version == snap.Version && c.caFP == fp {
 		return c.bytes, nil
 	}
 	b, err := json.Marshal(snap)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "marshal: %v", err)
 	}
-	c.version, c.caFP, c.bytes = snap.Version, fp, b
+	c.store, c.version, c.caFP, c.bytes = store, snap.Version, fp, b
 	return b, nil
 }
 
@@ -299,7 +307,7 @@ func (c *configMarshalCache) serve(fp string) (json.RawMessage, error) {
 // version number reused by a fresh store cannot serve a prior store's bytes.
 func (c *configMarshalCache) reset() {
 	c.mu.Lock()
-	c.version, c.caFP, c.bytes = 0, "", nil
+	c.store, c.version, c.caFP, c.bytes = nil, 0, "", nil
 	c.mu.Unlock()
 }
 
@@ -818,6 +826,7 @@ func (s *controlPlaneServer) RenewCert(ctx context.Context, raw json.RawMessage)
 		node.CertSerial = serial
 		node.CertExpiry = expiry
 		globalClusterStore.st.Nodes[req.NodeID] = node
+		globalClusterStore.markChangedLocked()
 	}
 	if err := globalClusterStore.saveLocked(); err != nil {
 		logger.Printf("RenewCert: failed to persist updated node: %v", err)
@@ -880,6 +889,13 @@ type HAStateBundle struct {
 	// replicate, and a standby predating this field simply ignores it — the
 	// pre-existing behaviour, never worse.
 	Revocations []RevocationEntry `json:"revocations,omitempty"`
+	// Lineage and Ancestry are the leader's activation lineage the Config was
+	// committed on and its ancestry record (ADR-0064 part D), captured with
+	// Config in one critical section. Omitted when the leader holds no
+	// lineage; an older standby ignores them, and a standby receiving none
+	// keeps its record resyncing (trusts nothing).
+	Lineage  string          `json:"lineage,omitempty"`
+	Ancestry json.RawMessage `json:"ancestry,omitempty"`
 }
 
 // fitRevocationsToBudget returns the highest-value prefix of entries whose
@@ -1046,6 +1062,7 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 	var req struct {
 		Token       string `json:"token"`
 		StandbyAddr string `json:"standby_addr"`
+		Role        string `json:"role"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, fmt.Errorf("invalid request: %w", err)
@@ -1054,6 +1071,13 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 	// Verify HA token.
 	if !globalHA.VerifyToken(req.Token) {
 		return nil, status.Errorf(codes.PermissionDenied, "invalid HA token")
+	}
+	// ADR-0064 part C: a restarting legacy leader asks whether this node
+	// leads. It is answered with the term alone — no state bundle to export
+	// (the probe must not need a bundle-sized deadline), and nothing about the
+	// prober is recorded: it is not a standby.
+	if req.Role == haRoleRevalidating {
+		return haRevalidationProbeReply()
 	}
 
 	// Refuse to replicate an empty config to a standby when the leader's initial
@@ -1071,7 +1095,17 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 	// the deploy command), which the leader cannot dial — substitute the peer
 	// IP, keep the advertised port. No-op unless we are the leader and the
 	// address changed.
-	globalHA.RecordStandbyAddr(normalizeAdvertisedAddr(ctx, req.StandbyAddr))
+	// ADR-0064 part C: persist-before-answer. That a standby has synced from
+	// this leader must be durable before the first bundle leaves; otherwise a
+	// restart could conclude that nothing else holds this cluster's state.
+	if err := globalHA.recordStandbySynced(); err != nil {
+		// Marked, so the standby reads it for what it is: a LIVE leader that
+		// answered and declined — not a leader that is gone. An unmarked
+		// Unavailable counts toward the standby's failover threshold, and a
+		// disk fault on a healthy leader would then promote its standby.
+		return nil, cpLeaderRefusedStatus("HASync", "the standby sync could not be recorded durably ("+err.Error()+"); no bundle served")
+	}
+	globalHA.RecordStandbyAddrFrom(normalizeAdvertisedAddr(ctx, req.StandbyAddr), observedPeerIP(ctx))
 
 	// Build state bundle.
 	stateJSON, err := globalClusterStore.ExportState()
@@ -1111,7 +1145,7 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 	// present and returns before writing anything.
 	mergeAndPersistRevocations(nil, "HA leader")
 
-	published := globalConfigStore.Get()
+	published, lineage, ancestryRec := globalConfigStore.leaderAncestryForBundle()
 	bundle := HAStateBundle{
 		ClusterState:     stateJSON,
 		CACertPEM:        string(globalClusterCA.CACertPEM()),
@@ -1122,6 +1156,8 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 		LeaderTerm:       globalHA.Status().Term,             // ADR-0004 Slice 1c/P2: seed standby epoch
 		Epoch:            globalHA.CurrentEpoch(),            // ADR-0005 S3: puller-side fence input
 		Revocations:      sessionRevoked.ExportRevocations(), // CHAOS-68: the standby verifies the same cookies
+		Lineage:          lineage,                            // ADR-0064 part D: what the standby follows
+		Ancestry:         ancestryRec,
 	}
 
 	return marshalHABundleWithinFrame(bundle, maxHABundleWireBytes)
@@ -1514,14 +1550,57 @@ func haServingAllowed() (ok bool, reason string) {
 // standby by omission.
 func gatedUnary(method string, fn func(context.Context, json.RawMessage) (json.RawMessage, error)) func(any, context.Context, func(any) error, grpc.UnaryServerInterceptor) (any, error) {
 	inner := wrapUnary(fn)
-	if p, ok := cpRPCPolicies[method]; ok && !p.leaderGated {
-		return inner
+	p, classified := cpRPCPolicies[method]
+	leaderGated := !classified || p.leaderGated
+	if method == "HASync" {
+		return haSyncGatedUnary(fn)
 	}
 	return func(srv any, ctx context.Context, dec func(any) error, ic grpc.UnaryServerInterceptor) (any, error) {
+		// Lifecycle first, for EVERY method: a node that has not finished
+		// starting answers CULVERT_NODE_STARTING and nothing else, and a
+		// snapshot is served only with publication authorization
+		// (node_lifecycle.go). Nothing here infers readiness from the listener
+		// being bound.
+		if refusal := nodeServingRefusal(method); refusal != nil {
+			return nil, refusal
+		}
+		if !leaderGated {
+			return inner(srv, ctx, dec, ic)
+		}
 		if ok, reason := haServingAllowed(); !ok {
 			return nil, status.Errorf(codes.Unavailable, "%s refused: %s", method, reason)
 		}
 		return inner(srv, ctx, dec, ic)
+	}
+}
+
+// haSyncGatedUnary is HASync's gated handler. It differs from the generic one
+// in ORDER only: the request is decoded first and shown to the legacy restart
+// revalidation (ADR-0064 part C), which may establish this node's leadership
+// from the standby's own poll, and only then is the leader gate evaluated — so
+// the poll that proves authority is itself answered.
+func haSyncGatedUnary(fn func(context.Context, json.RawMessage) (json.RawMessage, error)) func(any, context.Context, func(any) error, grpc.UnaryServerInterceptor) (any, error) {
+	return func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+		// Lifecycle first, as for every method (gatedUnary): a starting node
+		// answers CULVERT_NODE_STARTING and nothing else.
+		if refusal := nodeServingRefusal("HASync"); refusal != nil {
+			return nil, refusal
+		}
+		var raw json.RawMessage
+		if err := dec(&raw); err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			// The poller gave up: a poll delivered late is not evidence.
+			return nil, status.FromContextError(err).Err()
+		}
+		if answer := noteStandbyPollWhileRevalidating(ctx, raw); answer != nil {
+			return nil, answer
+		}
+		if ok, reason := haServingAllowed(); !ok {
+			return nil, status.Errorf(codes.Unavailable, "HASync refused: %s", reason)
+		}
+		return fn(ctx, raw)
 	}
 }
 

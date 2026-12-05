@@ -69,6 +69,11 @@ jobs:
             type=gha,scope=pr-image
             type=gha
           cache-to: type=gha,mode=max,scope=pr-image
+          # Always re-run the runtime stage: its `apk upgrade` layer is
+          # otherwise restored from cache indefinitely (the base tag and the
+          # RUN text do not change), shipping Alpine packages with published
+          # CVE fixes and failing the trivy gate. Builder stages stay cached.
+          no-cache-filters: runtime
 
       - name: Save image tarball
         run: docker save "${{ inputs.image-tag }}" -o culvert-image.tar

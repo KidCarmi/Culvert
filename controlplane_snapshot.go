@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,7 +12,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/ancestry"
 	"github.com/KidCarmi/Culvert/internal/catoverride"
+	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/mcp/cpdp"
 	"github.com/KidCarmi/Culvert/internal/pac"
 	"github.com/KidCarmi/Culvert/internal/session"
@@ -47,9 +50,17 @@ type ConfigSnapshot struct {
 	UpdatedAt             string   `json:"updated_at"`
 	CAFingerprint         string   `json:"ca_fingerprint,omitempty"` // cluster CA SHA-256 fingerprint; DP triggers renewal when this changes
 
+	// ProxyAuthEstablished carries the CP's durable proxy-authentication
+	// posture (ADR-0063, AUTH-006). MERGE-ONLY on the DP: true establishes the
+	// DP's own posture write-ahead (a DP that cannot record it rejects the
+	// snapshot); false or absent is a no-op and never lowers it. So a DP that
+	// enrols after the CP's last provider was removed still refuses
+	// authentication-required traffic instead of starting fresh.
+	ProxyAuthEstablished bool `json:"proxy_auth_established,omitempty"`
+
 	// Full policy sync — all policy state pushed from CP to DP.
 	DefaultAction     string           `json:"default_action"`         // "allow" or "deny"
-	PolicyRules       []PolicyRule     `json:"policy_rules,omitempty"` // ordered policy rules
+	PolicyRules       ruleList         `json:"policy_rules,omitempty"` // ordered policy rules
 	PolicyVersion     int64            `json:"policy_version"`         // monotonic policy version
 	SSLBypassPatterns []string         `json:"ssl_bypass_patterns,omitempty"`
 	URLCategories     []CategoryEntry  `json:"url_categories,omitempty"`
@@ -487,7 +498,9 @@ func validateConfigSnapshot(snap ConfigSnapshot) error {
 	if err := validateFileProfiles(snap.FileProfiles); err != nil {
 		return fmt.Errorf("config snapshot file_profiles invalid: %w", err)
 	}
-	return nil
+	// Last: a rule type this build has no stage for refuses the whole snapshot,
+	// on publish and on apply, before any mutation (POL-005).
+	return policyRulesetError(snap.PolicyRules)
 }
 
 // ─── ConfigStore ──────────────────────────────────────────────────────────────
@@ -502,7 +515,40 @@ type ConfigStore struct {
 	// (CHAOS-01). Armed by armVersionPersistence at CP activation; empty in
 	// DP-only processes and in tests that build a bare ConfigStore.
 	versionPath string
-	subs        []chan struct{}
+	// ancestry is the ancestry record (ADR-0064 part D), written to
+	// ancestryPath before each commit is visible; lineage is this
+	// activation's (zero until activateLineage). Armed with versionPath.
+	ancestry     ancestry.Record
+	ancestryPath string
+	lineage      ancestry.Lineage
+	// lineageStrict: the lineage was opened strict (an HA-configured node,
+	// HA genesis or a promotion); every commit on it refuses when it cannot
+	// be recorded, whatever ha_config.json says yet.
+	lineageStrict bool
+	// following is the leader lineage a standby's record follows (written
+	// after a durable apply); zero while resyncing, leading or never synced.
+	following ancestry.Lineage
+	// resyncNotDurable: the record in memory is resyncing but the write that
+	// should have put it on disk failed (settleStandbyBootAncestry), so the
+	// file may still trust what memory does not. The next bundle's resyncing
+	// write must not be skipped (beginStandbyResync). Cleared by any record
+	// write that lands.
+	resyncNotDurable bool
+	// commitDurable and durableThrough are the commit durability record
+	// (durability PR5a), written with the floor in the same atomic write:
+	// commitDurable says whether every registered configuration store's latest
+	// write had fully landed when the current version was committed, and
+	// durableThrough is the highest version committed while that held. Guarded
+	// by mu.
+	commitDurable  bool
+	durableThrough int64
+	// restartTrust is what armVersionPersistence read from the record this
+	// process started with, set once at arming. An atomic pointer, NOT guarded
+	// by mu: /healthz and the HA status read it, and commitLocked holds mu
+	// across the version-floor write and fsync, so a read under mu would stall
+	// the health probe on a slow disk (nil reads as the zero verdict).
+	restartTrust atomic.Pointer[configRestartTrust]
+	subs         []chan struct{}
 	// lastPublishErr records the reason the most recent Update was REJECTED at
 	// commit (P1 commit-time validation) — an over-cap snapshot is not published,
 	// so the fleet stays on the last valid config instead of every DP silently
@@ -565,6 +611,14 @@ const cpConfigVersionFile = "cp_config_version.json"
 
 type cpConfigVersionState struct {
 	Version int64 `json:"version"`
+	// StoresDurable (durability PR5a) records whether every registered
+	// configuration store's latest write had fully landed when Version was
+	// committed. A pointer so a record written by an older build (field
+	// absent) reads as unverified rather than as "not durable". Older builds
+	// read only Version and ignore both new fields.
+	StoresDurable *bool `json:"stores_durable,omitempty"`
+	// DurableThrough is the highest version committed while StoresDurable held.
+	DurableThrough int64 `json:"durable_through,omitempty"`
 }
 
 // replicatedLeaderConfigVersion is the highest config-snapshot Version an HA
@@ -617,11 +671,20 @@ func (s *ConfigStore) armVersionPersistence(path string) {
 		var st cpConfigVersionState
 		if jerr := json.Unmarshal(data, &st); jerr != nil {
 			logger.Printf("ControlPlane: config-version floor %s corrupt (%v) — reseeding from clock", path, jerr)
-		} else if st.Version > seed {
-			seed = st.Version
+			s.restartTrust.Store(&configRestartTrust{State: restartTrustUnverified, Reason: restartTrustReasonCorrupt})
+		} else {
+			if st.Version > seed {
+				seed = st.Version
+			}
+			t := restartTrustFromRecord(st)
+			s.restartTrust.Store(&t)
+			s.durableThrough = max(s.durableThrough, st.DurableThrough)
 		}
-	case !os.IsNotExist(err):
+	case os.IsNotExist(err):
+		s.restartTrust.Store(&configRestartTrust{State: restartTrustNoRecord})
+	default:
 		logger.Printf("ControlPlane: config-version floor read failed (%v) — reseeding from clock", err)
+		s.restartTrust.Store(&configRestartTrust{State: restartTrustUnverified, Reason: restartTrustReasonUnreadable})
 	}
 	// Fold in the leader version this node replicated as a standby (0 when it
 	// never was one) so a promotion's first publish clears everything the old
@@ -629,6 +692,9 @@ func (s *ConfigStore) armVersionPersistence(path string) {
 	if rv := replicatedLeaderConfigVersion.Load(); rv > seed {
 		seed = rv
 	}
+	// The ancestry record's highest known version is a trusted operand too.
+	s.loadAncestryLocked(ancestryPathFor(filepath.Dir(path)), seed)
+	seed = max(seed, s.ancestry.MaxLast())
 	if seed > s.version {
 		s.version = seed
 	}
@@ -643,7 +709,8 @@ func (s *ConfigStore) persistVersionLocked() {
 	if s.versionPath == "" {
 		return
 	}
-	data, err := json.Marshal(cpConfigVersionState{Version: s.version})
+	durable := s.commitDurable
+	data, err := json.Marshal(cpConfigVersionState{Version: s.version, StoresDurable: &durable, DurableThrough: s.durableThrough})
 	if err == nil {
 		err = atomicWriteFile(s.versionPath, data, 0o600)
 	}
@@ -676,12 +743,19 @@ type dpLastGoodConfigSnapshotStatus struct {
 	// startup (0 when it carries none). All IdP fields are unchanged by a later
 	// failed persist: the write is atomic, so the older file stays in place.
 	IdPProfileCount int
+	// DurableVersion is the snapshot version the last-good file on disk holds
+	// (0 when none was loaded or written). Unlike SavedVersion, a persist that
+	// fails before its rename leaves it unchanged: the write is atomic, so the
+	// older file is still what a restart re-applies. One that fails after the
+	// rename (fileutil.ErrReplacedNotSynced) advances it, because the file
+	// already holds the new snapshot.
+	DurableVersion int64
 }
 
 // dpLastGoodConfigSnapshotLoadedStatus is the status of a last-good snapshot
 // that is now on disk (persisted or loaded).
 func dpLastGoodConfigSnapshotLoadedStatus(snap ConfigSnapshot) dpLastGoodConfigSnapshotStatus {
-	st := dpLastGoodConfigSnapshotStatus{Loaded: true, SavedVersion: snap.Version, HasIdPProfiles: snap.IdPProfiles != nil, IdPProfileCount: len(snap.IdPProfiles)}
+	st := dpLastGoodConfigSnapshotStatus{Loaded: true, SavedVersion: snap.Version, DurableVersion: snap.Version, HasIdPProfiles: snap.IdPProfiles != nil, IdPProfileCount: len(snap.IdPProfiles)}
 	if st.HasIdPProfiles {
 		// An unfingerprintable set cannot be proven to match the registry, so
 		// the diagnostic keeps warning (fail closed).
@@ -703,6 +777,33 @@ var dpControlPlanePollFailing atomic.Bool
 // clear signal (fail-open on new threats). The CP's own local proxying is
 // unaffected (its stores already hold the data); only distribution is gated.
 func (s *ConfigStore) Update(snap ConfigSnapshot) error {
+	return s.UpdateFrom(func() ConfigSnapshot { return snap })
+}
+
+// UpdateFrom is Update with the snapshot CAPTURED INSIDE the commit: capture
+// runs on every attempt, after that attempt read the committed base it will
+// commit onto. Publishing live state must go through it
+// (publishCurrentConfigSnapshot), never through Update with a snapshot the
+// caller captured beforehand.
+//
+// Why: a publisher that captured first and committed later could overwrite a
+// newer publish with older state at a HIGHER version. Request A captures
+// rules [a]; request B adds b, captures [a,b] and commits v2; A's commit
+// loses the race, retries with the snapshot it already held, and commits [a]
+// as v3 — the fleet is served a rulebase missing a committed edit, and every
+// data plane ratchets past the version that had it. Any two publishers could
+// do this to each other (a settings or PAC publish against a policy edit).
+//
+// With the capture inside the attempt the order is fixed without a new lock:
+// an attempt commits only onto the exact base it read (committedIsLocked),
+// and it captured AFTER reading that base, so the snapshot a commit installs
+// was captured after every earlier commit — and therefore after every change
+// whose own publish had already committed. A publisher that loses the race
+// re-captures. capture runs outside s.mu (commitPublish builds unlocked), so
+// it may read any store, including this one (committedCPAddresses), and it is
+// called with exactly the locks the caller already held when it used to call
+// CurrentConfigSnapshot itself.
+func (s *ConfigStore) UpdateFrom(capture func() ConfigSnapshot) error {
 	// CHAOS-71: a full publish NEVER decides the CP address list. The list has
 	// exactly one writer, the owned address publish (updateCPAddressesBound,
 	// bound to the ownership generation); a full publish carries the COMMITTED
@@ -722,7 +823,7 @@ func (s *ConfigStore) Update(snap ConfigSnapshot) error {
 	_, err := s.commitPublish(publishPlan{
 		kind: publishFull,
 		build: func(cur committedView) (ConfigSnapshot, publishAct) {
-			cand := snap
+			cand := capture()
 			cand.CPAddresses = cur.snap.CPAddresses
 			return cand, publishCommit
 		},
@@ -873,15 +974,13 @@ type configCommit struct {
 // rejection latch of its OWN kind: an address-only commit carries none of a
 // rejected full publish's policy, so the fleet is still frozen on it (Codex
 // review of #1556).
-func (s *ConfigStore) commitLocked(kind publishKind, snap ConfigSnapshot) configCommit {
+func (s *ConfigStore) commitLocked(kind publishKind, snap ConfigSnapshot, version int64) configCommit {
 	// Capture the pre-publish blocklist + version for the delta ring. oldHosts
 	// still references the outgoing snapshot's slice (safe — s.snap is replaced,
 	// not mutated in place).
 	c := configCommit{oldHosts: s.snap.BlockedHosts, base: s.version}
-	// Strictly above everything this store has served or been seeded with: the
-	// counter and the committed snapshot's own version (a replicated leader
-	// snapshot is folded in by seedReplicatedSnapshot; the max is the backstop).
-	s.version = max(s.version, s.snap.Version) + 1
+	// version comes from nextVersionLocked, already in the ancestry record.
+	s.version = version
 	snap.Version = s.version
 	snap.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	c.newHosts = snap.BlockedHosts
@@ -889,6 +988,7 @@ func (s *ConfigStore) commitLocked(kind publishKind, snap ConfigSnapshot) config
 	s.snap = snap
 	s.published = true
 	s.clearPublishErrLocked(kind)
+	s.noteCommitDurabilityLocked()
 	s.persistVersionLocked()
 	// Claim this commit's delta slot under the commit lock, so the deltas
 	// computed outside it are applied in commit order (afterCommit).
@@ -1007,7 +1107,15 @@ func (s *ConfigStore) commitPublish(p publishPlan) (committed bool, err error) {
 			s.mu.Unlock()
 			continue // stale base or stale stamp: rebuild, revalidate
 		}
-		c := s.commitLocked(p.kind, cand)
+		next, err := s.nextVersionLocked()
+		if err == nil {
+			err = s.recordCommitLocked(next)
+		}
+		if err != nil {
+			s.mu.Unlock()
+			return false, s.rejectPublish(p.kind, err)
+		}
+		c := s.commitLocked(p.kind, cand, next)
 		recordPublishedSnapshotSizes(cand) // under the commit lock: the record matches the last commit
 		s.mu.Unlock()
 		s.afterCommit(c)
@@ -1015,6 +1123,14 @@ func (s *ConfigStore) commitPublish(p publishPlan) (committed bool, err error) {
 	}
 	// Reported through the ordinary rejection path (logged, alerted, latched).
 	return false, s.rejectPublish(p.kind, p.exhausted)
+}
+
+// nextVersionLocked is the version the next commit takes: strictly above
+// everything this store has served or been seeded with, the counter and the
+// committed snapshot's own version (a replicated leader snapshot is folded in
+// by seedReplicatedSnapshot; the max is the backstop). Caller holds s.mu.
+func (s *ConfigStore) nextVersionLocked() (int64, error) {
+	return versionPlus(max(s.version, s.snap.Version))
 }
 
 // committedIsLocked reports whether the committed state is still exactly the
@@ -1244,11 +1360,15 @@ func (s *ConfigStore) rejectPublish(kind publishKind, err error) error {
 		// the HA transition that needed it (commitGrant).
 		return err
 	}
+	remedy := "reduce the oversized collection to resume sync"
+	if r := ancestryRejectRemedy(err); r != "" {
+		remedy = r // the snapshot is fine: say what is actually wrong
+	}
 	payload := AlertPayload{
 		Event:  "config_snapshot_rejected",
 		Actor:  "culvert",
 		Source: "cluster",
-		Detail: "config publish rejected at commit: " + err.Error() + " — the cluster stays on the last valid config; reduce the oversized collection to resume sync",
+		Detail: "config publish rejected at commit: " + err.Error() + " — the cluster stays on the last valid config; " + remedy,
 	}
 	fireAlert("config_snapshot_rejected", payload)
 	return err
@@ -1330,8 +1450,61 @@ func (s *ConfigStore) LastPublishError() (msg, ts string) {
 // rejection is logged, alerted, and surfaced via LastPublishError — but the
 // error is returned so an admin handler can also report it inline.
 func publishCurrentConfigSnapshot() error {
-	return globalConfigStore.Update(CurrentConfigSnapshot())
+	// Lifecycle: no live-state publish before every store has loaded. Nothing
+	// in the start-up sequence publishes that early; this makes it a property
+	// rather than an ordering accident (a snapshot captured from half-loaded
+	// stores is the defect the activation order exists to prevent).
+	if !nodePublishPhaseReached() {
+		return fmt.Errorf("%w (start-up phase %s)", errPublishBeforeStoresLoaded, currentNodePhase())
+	}
+	// Leadership: publishing is a leadership-dependent operation
+	// (ha_authority.go). Publication AUTHORIZATION — whether what is committed
+	// may be served to the fleet — is a separate question, asked where a
+	// snapshot is handed out (nodeServingRefusal).
+	// A promotion in flight is the one publisher that does not hold leadership
+	// YET: ADR-0005 requires its activation publish to commit, carrying the new
+	// epoch, before the role is taken (ha_epoch_commit.go).
+	if !nodeLeadershipHeld() && !haPromotionCommitting() {
+		return refusePublishWithoutLeadership()
+	}
+	// Durability PR5b: let the admin-settings saves requested before this
+	// publish return first, so its commit is recorded against their outcome.
+	// Bounded, and outside every ConfigStore lock; on timeout the publish
+	// proceeds and noteCommitDurabilityLocked records the commit not durable.
+	if !awaitAdminSettingsSaves(adminSaveAwaitBound) {
+		logWarnf("ControlPlane: an admin settings save did not complete within %s; publishing anyway, "+
+			"and this config commit is recorded as not durable", adminSaveAwaitBound)
+	}
+	return globalConfigStore.UpdateFrom(CurrentConfigSnapshot)
 }
+
+// errPublishBeforeStoresLoaded: a publish was attempted before the start-up
+// sequence had loaded every configuration store.
+var errPublishBeforeStoresLoaded = fmt.Errorf("config publish refused: the node's configuration stores have not finished loading")
+
+// refusePublishWithoutLeadership refuses a publish made by a node that does
+// not hold leadership: a standby, a legacy leader still revalidating, or a
+// lease-mode leader in the moment before it self-fences. It is NOT a
+// commit-time rejection of an oversized snapshot, so it does not go through
+// rejectPublish: that pages config_snapshot_rejected ("reduce the oversized
+// collection"), which would send an operator to fix a configuration that has
+// nothing wrong with it. The refusal is logged in its own words, stays visible
+// as the last publish error (the CP status surface; cleared by the next
+// publish that commits), and pages nothing.
+func refusePublishWithoutLeadership() error {
+	s := globalConfigStore
+	s.mu.Lock()
+	s.lastPublishErr, s.lastPublishTS = errPublishWithoutLeadership.Error(), time.Now().UTC().Format(time.RFC3339)
+	curVer := s.version
+	s.mu.Unlock()
+	logWarnf("ControlPlane: config publish skipped — this node does not hold HA leadership (fleet stays on v%d); "+
+		"nothing is wrong with the configuration", curVer)
+	return errPublishWithoutLeadership
+}
+
+// errPublishWithoutLeadership: a publish was attempted by a node that does not
+// hold leadership.
+var errPublishWithoutLeadership = fmt.Errorf("config publish refused: this node does not hold leadership")
 
 // seedReplicatedSnapshot sets the in-memory snapshot from a replicated HA bundle
 // WITHOUT marking published or notifying subscribers. It gives the delta ring a
@@ -1429,7 +1602,7 @@ func applyConfigSnapshot(snap ConfigSnapshot) error {
 	// snapshot once the operator corrects the CP-side input. No partial
 	// state mutation occurs on rejection.
 	if err := validateConfigSnapshot(snap); err != nil {
-		logger.Printf("DataPlane: rejecting config snapshot v%d: %v", snap.Version, err)
+		logSnapshotRejection("config snapshot", snap.Version, err)
 		return fmt.Errorf("config snapshot v%d rejected: %w", snap.Version, err)
 	}
 
@@ -1453,24 +1626,29 @@ func applyConfigSnapshot(snap ConfigSnapshot) error {
 	beginConfigSnapshotApplyMutation()
 	err := applySnapshotMutations(snap)
 	endConfigSnapshotApplyMutation()
+	if err == nil {
+		policyStore.clearSnapshotRulesetRefusals()
+	}
 	return err
 }
 
 // applySnapshotMutations is applyConfigSnapshot's mutating region: every call
-// here replaces live enforcement state. Order is preserved verbatim from before
-// the CHAOS-79 extraction, and the caller holds the reference-integrity gate.
+// here replaces live enforcement state. The caller holds the reference-integrity
+// gate. The only step that can refuse runs first, before anything is replaced.
 func applySnapshotMutations(snap ConfigSnapshot) error {
-	applySnapshotPolicyAndTraffic(snap)
-	applySnapshotClusterRuntime(snap)
-
-	// IdP profiles. ReplaceAll compiles every enabled provider before swapping
-	// the live registry, so a bad CP-side IdP update does not break the DP's
-	// currently working SAML/OIDC providers. A rejection ABORTS the remaining
-	// (extended) state below — pre-existing ordering, preserved by the split.
-	if err := syncSnapshotIdPProfiles(snap); err != nil {
+	// IdP profiles FIRST: this is the one step in the region that can refuse,
+	// so it must run before any enforcement state is replaced. It used to run
+	// after the policy rules and before the category groups those rules
+	// reference; a refusal there left the new rules (already saved to disk)
+	// over the old groups, so a group-scoped Block matched nothing and the
+	// traffic fell to the default action.
+	if err := syncSnapshotIdPBeforeApply(snap); err != nil {
 		logger.Printf("DataPlane: IdP profile sync rejected: %v", err)
 		return fmt.Errorf("config snapshot v%d IdP sync rejected: %w", snap.Version, err)
 	}
+
+	applySnapshotPolicyAndTraffic(snap)
+	applySnapshotClusterRuntime(snap)
 
 	applySnapshotExtendedState(snap)
 	applySnapshotSaaSFeed(snap)
@@ -1553,10 +1731,9 @@ func applySnapshotTrafficExceptBlocklist(snap ConfigSnapshot) {
 
 	applyExternalAuthSnapshotSettings(snap)
 
-	// Default policy action.
-	if snap.DefaultAction != "" {
-		setDefaultPolicyAction(snap.DefaultAction)
-	}
+	// Default policy action. Empty keeps the current one; a non-canonical
+	// value is enforced as deny, warned and counted, never rejected.
+	applySnapshotDefaultAction(snap.DefaultAction)
 
 	// Policy rules.
 	if snap.PolicyRules != nil {
@@ -1625,8 +1802,13 @@ func applySnapshotTrafficExceptBlocklist(snap ConfigSnapshot) {
 			logger.Printf("DataPlane: DPI patterns: %v", err)
 		} else {
 			// P3.4 caller-side persist (Bucket-4 fsync-safe Save
-			// hardened in PR #246).
-			dpiScanner.Save()
+			// hardened in PR #246). The patterns are already live, so a
+			// failed write is reported and the apply continues: the
+			// storage ledger marks the file failed, and a restart
+			// re-applies the last-known-good snapshot, which rewrites it.
+			if err := dpiScanner.Save(); err != nil {
+				logger.Printf("DataPlane: DPI patterns persist failed (enforced in memory, not on disk): %v", err)
+			}
 		}
 	}
 
@@ -1763,11 +1945,15 @@ func applySnapshotSessionSecret(snap ConfigSnapshot) {
 	key, err := hex.DecodeString(snap.SessionHMAC)
 	switch {
 	case err != nil:
-		logger.Printf("DataPlane: invalid session secret hex: %v", err)
+		// Fixed text: the decode error quotes a byte of the received secret.
+		logger.Printf("DataPlane: received session secret is not valid hex; keeping the current key")
 	case len(key) >= 32:
 		// Synchronized setter — this runs at runtime while concurrent
 		// requests compute session MACs (internal/session owns the lock).
-		session.SetSigningKey(key)
+		// A node that holds a persisted rotation rewrites it to this key, so
+		// its own stale rotation never returns on restart
+		// (session_secret_persist.go).
+		installReceivedSessionSecret(key, false, "DataPlane")
 		logger.Printf("DataPlane: session secret synced from control plane")
 	}
 }
@@ -1832,24 +2018,20 @@ func applySnapshotExtendedState(snap ConfigSnapshot) {
 // conditions, and only one of them is a no-op. A nil FIELD is the presence
 // contract: an older or rolled-back CP that omits the slice must leave the
 // node's durable state alone. A nil STORE is a startup-ORDER fact:
-// globalBandwidth and globalNodeGroups are built by initPersistentAdminState
-// (main.go), which runs AFTER initCluster — and initCluster is what calls
-// startDataPlane, whose applyDPLastGoodConfigSnapshot replays the
-// last-known-good snapshot SYNCHRONOUSLY. So on every Data Plane boot the
-// replay reaches the apply with both stores still nil and drops both slices,
-// while the surrounding apply goes on to record a complete, successful,
-// version-advancing apply. The version ratchet then suppresses the next poll
-// (`snap.Version <= lastVersion`), so nothing re-applies them until the CP
-// increments the config version.
+// globalBandwidth and globalNodeGroups are built by initPersistentAdminState.
 //
-// Enforcement normally still converges, because both stores reload the same
-// content from their own node-local JSON moments later (ReplaceAll persists on
-// every apply). That convergence is a property of the local files, not of this
-// apply: a restored, re-imaged or partially-populated volume breaks it, and the
-// node then enforces stale or absent bandwidth/QoS and node-group state with
-// every surface reporting a current config. Until the ordering itself is fixed,
-// a dropped slice is at least REPORTED rather than silent, naming the slice and
-// the version so an operator can correlate it instead of inferring it.
+// The boot order that made this fire on EVERY data-plane start is fixed: the
+// last-good replay used to run from initCluster, before that step, so both
+// slices were dropped while the apply recorded a complete, version-advancing
+// success (and the version ratchet then suppressed the next poll). The replay
+// now runs from activateClusterRoles, after every store is constructed
+// (main.go runStartupSequence; startup_sequence_order_test.go pins it), so on
+// the boot path the stores exist.
+//
+// The report stays as the backstop for any apply that reaches here with a
+// store missing — a future reordering, or a caller outside the boot sequence:
+// a dropped slice is REPORTED, naming the slice and the version, never
+// discarded silently behind a guard that reads like the presence contract.
 func reportDroppedStartupOrderSlices(snap ConfigSnapshot) {
 	if snap.BandwidthPolicies != nil && globalBandwidth == nil {
 		logger.Printf("DataPlane: config v%d bandwidth policies NOT applied (%d policy/policies) — "+
@@ -1963,7 +2145,29 @@ func applyExternalAuthSnapshotSettings(snap ConfigSnapshot) {
 	trustForwardedHeaders = snap.TrustForwardedHeaders
 }
 
+// syncSnapshotIdPBeforeApply is the refusable head of a snapshot apply: the
+// external-auth settings the IdP providers compile against, then the IdP
+// registry swap. idpRegistry.ReplaceAll compiles every enabled provider before
+// swapping, so a refusal leaves the working providers in place and no policy
+// state replaced. The two external-auth settings (public base URL, forwarded-
+// header trust) are assigned before the compile and are NOT undone by a
+// refusal; that was equally true of the previous order.
+func syncSnapshotIdPBeforeApply(snap ConfigSnapshot) error {
+	applyExternalAuthSnapshotSettings(snap)
+	return syncSnapshotIdPProfiles(snap)
+}
+
 func syncSnapshotIdPProfiles(snap ConfigSnapshot) error {
+	// Durable Authentication Posture (ADR-0063): the CP's posture is merged
+	// first, WRITE-AHEAD of everything this snapshot activates, on every DP
+	// apply path (full, delta remainder, last-known-good). A DP that cannot
+	// record it rejects the snapshot, like a failed ReplaceAll; false or an
+	// absent field never lowers an established DP.
+	if snap.ProxyAuthEstablished {
+		if err := establishProxyAuthPosture("control-plane snapshot: control plane posture established"); err != nil {
+			return fmt.Errorf("proxy auth posture sync: %w", err)
+		}
+	}
 	if snap.IdPProfiles == nil {
 		return nil
 	}
@@ -2060,7 +2264,7 @@ func persistDPLastGoodConfigSnapshot(snap ConfigSnapshot) {
 		logger.Printf("DataPlane: last-known-good config mkdir failed: %v", err)
 		return
 	}
-	if err := atomicWriteFile(path, data, 0o600); err != nil {
+	if err := dpLastGoodWrite(path, data, 0o600); err != nil {
 		setDPLastGoodConfigSnapshotSaveError(snap.Version, err)
 		logger.Printf("DataPlane: last-known-good config persist failed: %v", err)
 		return
@@ -2068,10 +2272,27 @@ func persistDPLastGoodConfigSnapshot(snap ConfigSnapshot) {
 	dpLastGoodConfigSnapshotState.Store(dpLastGoodConfigSnapshotLoadedStatus(snap))
 }
 
+// dpLastGoodDurableVersion is the snapshot version a data-plane restart would
+// re-apply from the last-good file (0 when there is none).
+func dpLastGoodDurableVersion() int64 {
+	st, _ := dpLastGoodConfigSnapshotState.Load().(dpLastGoodConfigSnapshotStatus)
+	return st.DurableVersion
+}
+
+// dpLastGoodWrite writes the last-good file. A variable so a test can return
+// a post-rename failure, which a real filesystem cannot be made to produce.
+var dpLastGoodWrite = atomicWriteFile
+
 func setDPLastGoodConfigSnapshotSaveError(version int64, err error) {
 	st, _ := dpLastGoodConfigSnapshotState.Load().(dpLastGoodConfigSnapshotStatus)
 	st.SavedVersion = version
 	st.SaveError = err.Error()
+	if errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		// The rename landed: the file holds this version and a restart
+		// re-applies it. The error stays recorded, since its durability
+		// across a crash is not guaranteed.
+		st.DurableVersion = version
+	}
 	dpLastGoodConfigSnapshotState.Store(st)
 }
 
@@ -2088,6 +2309,7 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 		DefaultAuthOutcome:    string(cfg.DefaultAuthOutcome()),
 		ProxyBaseURL:          cfg.ProxyBaseURL(),
 		TrustForwardedHeaders: trustForwardedHeaders,
+		ProxyAuthEstablished:  cfg.ProxyAuthEstablished(),
 	}
 	if fp := globalClusterCA.CACertFingerprint(); fp != "" {
 		snap.CAFingerprint = fp

@@ -30,8 +30,12 @@ func blocklistCleanupUnattributed(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no blocklist feeds configured — refusing to purge unattributed entries (they may be static-file or imported operator data)", http.StatusConflict)
 		return
 	}
-	removed := bl.RemoveUnattributedFeedEntries()
+	removed, perr := bl.RemoveUnattributedFeedEntriesErr()
 	logger.Printf("UI: removed %d unattributed blocklist entries", removed)
+	if perr != nil {
+		respondUnpersisted(w, r, "blocklist.cleanup.unattributed", fmt.Sprintf("%d host(s)", removed), "blocklist cleanup", perr)
+		return
+	}
 	auditEvent(r, "blocklist.cleanup.unattributed", fmt.Sprintf("%d host(s)", removed), "")
 	saveConfigVersion(sessionAdmin(r), "blocklist.cleanup.unattributed")
 	jsonOK(w, map[string]any{"removed": removed})
@@ -135,7 +139,6 @@ func blocklistAdd(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
-	added := 0
 	var outcome blocklistAddOutcome
 	if body.Host != "" {
 		body.Hosts = append(body.Hosts, body.Host)
@@ -166,9 +169,13 @@ func blocklistAdd(w http.ResponseWriter, r *http.Request) {
 		}
 		valid = append(valid, h)
 	}
-	added = bl.AddManualBulk(valid)
+	added, perr := bl.AddManualBulkErr(valid)
 	for _, h := range valid {
 		logger.Printf("UI: blocked %q", sanitizeLog(h))
+	}
+	if perr != nil {
+		respondUnpersisted(w, r, "blocklist.add", fmt.Sprintf("%d host(s)", added), "blocklist entries", perr)
+		return
 	}
 	auditEvent(r, "blocklist.add", fmt.Sprintf("%d host(s)", added), strings.Join(body.Hosts, ", "))
 	saveConfigVersion(sessionAdmin(r), "blocklist.add")
@@ -190,16 +197,21 @@ func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := decodeJSON(r, &body); err == nil && len(body.Hosts) > 0 {
 			removed := 0
+			var perrs []error
 			for _, h := range body.Hosts {
 				h = strings.TrimSpace(h)
 				if h == "" {
 					continue
 				}
-				bl.Remove(h)
+				perrs = append(perrs, bl.RemoveErr(h))
 				removed++
 			}
-			bl.Save()
+			perrs = append(perrs, bl.SaveErr())
 			logger.Printf("UI: bulk unblocked %d host(s)", removed)
+			if perr := errors.Join(perrs...); perr != nil {
+				respondUnpersisted(w, r, "blocklist.bulk_remove", fmt.Sprintf("%d host(s)", removed), "blocklist removal", perr)
+				return
+			}
 			auditEvent(r, "blocklist.bulk_remove", fmt.Sprintf("%d host(s)", removed), "")
 			saveConfigVersion(sessionAdmin(r), "blocklist.bulk_remove")
 			jsonOK(w, map[string]any{"removed": removed})
@@ -208,9 +220,12 @@ func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing host param or hosts body", http.StatusBadRequest)
 		return
 	}
-	bl.Remove(host)
-	bl.Save()
+	perr := errors.Join(bl.RemoveErr(host), bl.SaveErr())
 	logger.Printf("UI: unblocked %q", sanitizeLog(host))
+	if perr != nil {
+		respondUnpersisted(w, r, "blocklist.remove", host, "blocklist removal", perr)
+		return
+	}
 	auditEvent(r, "blocklist.remove", host, "")
 	saveConfigVersion(sessionAdmin(r), "blocklist.remove")
 	w.WriteHeader(http.StatusNoContent)
@@ -237,7 +252,10 @@ func apiBlocklistMode(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `mode must be "block" or "allow"`, http.StatusBadRequest)
 			return
 		}
-		bl.SetMode(body.Mode)
+		if err := bl.SetModeErr(body.Mode); err != nil {
+			respondUnpersisted(w, r, "blocklist.mode", body.Mode, "blocklist mode", err)
+			return
+		}
 		auditEvent(r, "blocklist.mode", body.Mode, "")
 		// Snapshot for rollback: BlocklistMode is in the rollback
 		// surface (captureConfigBackup at configversion.go:64 +
@@ -361,9 +379,17 @@ func blocklistFeedDelete(w http.ResponseWriter, r *http.Request) {
 	// episode so a different feed's outage can page (CHAOS-123).
 	noteBlocklistFeedsRemoved()
 	purged := 0
+	var perr error
 	if r.URL.Query().Get("purge") == "entries" {
-		purged = bl.RemoveByFeedSource(feedURL)
+		purged, perr = bl.RemoveByFeedSourceErr(feedURL)
 		logger.Printf("UI: feed %q deleted, purged %d attributed entries", sanitizeLog(feedURL), purged)
+	}
+	if perr != nil {
+		// The feed-config removal itself still persists through admin
+		// settings; only the purge of its entries failed to land.
+		respondUnpersisted(w, r, "blocklist.feed.delete", feedURL, "feed removed; purge of its entries", perr)
+		adminSettingsSave()
+		return
 	}
 	auditEvent(r, "blocklist.feed.delete", feedURL, fmt.Sprintf("purged %d attributed entries", purged))
 	adminSettingsSave()
@@ -423,19 +449,10 @@ func apiBlocklistExceptions(w http.ResponseWriter, r *http.Request) {
 		if body.Host != "" {
 			body.Hosts = append(body.Hosts, body.Host)
 		}
-		added := 0
-		for _, h := range body.Hosts {
-			h = strings.TrimSpace(h)
-			if h == "" {
-				continue
-			}
-			if len(h) > 253 {
-				logger.Printf("UI: exception entry too long, skipped: %q…", sanitizeLog(h[:50]))
-				continue
-			}
-			bl.AddException(h)
-			logger.Printf("UI: blocklist exception added %q", sanitizeLog(h))
-			added++
+		added, perr := addBlocklistExceptions(body.Hosts)
+		if perr != nil {
+			respondUnpersisted(w, r, "blocklist.exception.add", fmt.Sprintf("%d host(s)", added), "blocklist exceptions", perr)
+			return
 		}
 		auditEvent(r, "blocklist.exception.add", fmt.Sprintf("%d host(s)", added), strings.Join(body.Hosts, ", "))
 		jsonOK(w, map[string]any{"ok": true, "added": added})
@@ -449,14 +466,40 @@ func apiBlocklistExceptions(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "host required", http.StatusBadRequest)
 			return
 		}
-		bl.RemoveException(host)
+		perr := bl.RemoveExceptionErr(host)
 		logger.Printf("UI: blocklist exception removed %q", sanitizeLog(host))
+		if perr != nil {
+			respondUnpersisted(w, r, "blocklist.exception.remove", host, "blocklist exception removal", perr)
+			return
+		}
 		auditEvent(r, "blocklist.exception.remove", host, "")
 		jsonOK(w, map[string]any{"ok": true})
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// addBlocklistExceptions applies every valid host and reports how many were
+// added plus the joined persist error of their sidecar writes (each host is
+// applied in memory regardless).
+func addBlocklistExceptions(hosts []string) (int, error) {
+	added := 0
+	var perrs []error
+	for _, h := range hosts {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		if len(h) > 253 {
+			logger.Printf("UI: exception entry too long, skipped: %q…", sanitizeLog(h[:50]))
+			continue
+		}
+		perrs = append(perrs, bl.AddExceptionErr(h))
+		logger.Printf("UI: blocklist exception added %q", sanitizeLog(h))
+		added++
+	}
+	return added, errors.Join(perrs...)
 }
 
 // ── URL Categories ─────────────────────────────────────────────────────────
@@ -664,6 +707,7 @@ func apiCategoryGroupUpdateByID(w http.ResponseWriter, r *http.Request, id, name
 	// 2xx with a known-failed durable domain — and converges at the next
 	// restart via reconcileObjectRefNames (the object store owns name truth).
 	var cascadeErr error
+	policyGen := runningPolicyGeneration()
 	if renamed {
 		cascadeErr = cascadeCategoryGroupRenameDurable(id, before.Name, newName)
 		detail += ", renamed from " + sanitizeLog(before.Name)
@@ -680,7 +724,9 @@ func apiCategoryGroupUpdateByID(w http.ResponseWriter, r *http.Request, id, name
 	}
 	auditEventDiffID(r, "category-group.update", auditName, id, detail, nil, nil)
 	saveConfigVersion(sessionAdmin(r), "category-group.update")
-	jsonOK(w, map[string]any{"ok": true, "version": globalCategoryGroups.Version()})
+	// A rename that rewrote running rules changed the served rulebase.
+	pubErr := publishIfRunningPolicyChangedSince(policyGen, "category-group.rename")
+	jsonOK(w, withClusterPublishRejection(map[string]any{"ok": true, "version": globalCategoryGroups.Version()}, pubErr))
 }
 
 // cascadeCategoryGroupRenameDurable cascades a category-group rename onto
@@ -809,6 +855,7 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 			// a truthful 500 (never 2xx with a known-failed durable domain), and
 			// converges at the next restart via reconcileObjectRefNames.
 			var cascadeErr error
+			policyGen := runningPolicyGeneration()
 			if renamed {
 				if n := policyStore.CascadeDecryptionProfileRename(id, before.Name, newName); n > 0 {
 					if perr := policyStore.SaveErr(); perr != nil && !errors.Is(perr, fileutil.ErrReplacedNotSynced) {
@@ -836,7 +883,9 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 			}
 			auditEventDiffID(r, "decryption-profile.update", auditName, id, detail, nil, nil)
 			saveConfigVersion(sessionAdmin(r), "decryption-profile.update")
-			jsonOK(w, map[string]any{"ok": true, "version": globalDecryptionProfiles.Version()})
+			// A rename that rewrote running rules changed the served rulebase.
+			pubErr := publishIfRunningPolicyChangedSince(policyGen, "decryption-profile.rename")
+			jsonOK(w, withClusterPublishRejection(map[string]any{"ok": true, "version": globalDecryptionProfiles.Version()}, pubErr))
 			return
 		}
 		if err := globalDecryptionProfiles.MutateDurable(nil, func() error {
@@ -1122,6 +1171,23 @@ func apiDecryptionExclusionTunables(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// refuseReservedCategoryCreate refuses CREATING a category whose name
+// case-folds to the reserved wildcard "Any" (POL-008). A category that already
+// exists under such a name (created before this check) is not refused: it
+// stays loadable, editable and deletable, and rules that reference it keep
+// matching exactly as before. Returns true when the 400 has been written.
+func refuseReservedCategoryCreate(w http.ResponseWriter, name string) bool {
+	if !reservedCategoryName(name) {
+		return false
+	}
+	if _, exists := catStore.BuiltInFlag(name); exists {
+		return false
+	}
+	http.Error(w, fmt.Sprintf(`category name %q is reserved: "Any" means any destination in a policy rule; choose another name`, name),
+		http.StatusBadRequest)
+	return true
+}
+
 func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,gocognit // CRUD handler: one branch per HTTP method is intentional
 	switch r.Method {
 	case http.MethodGet:
@@ -1152,6 +1218,9 @@ func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,
 		}
 		if len(body.Hosts) > 10000 {
 			http.Error(w, "category cannot contain more than 10000 hosts", http.StatusBadRequest)
+			return
+		}
+		if refuseReservedCategoryCreate(w, body.Name) {
 			return
 		}
 		if ifRev := parseIfRevision(r); ifRev != nil {
@@ -1221,6 +1290,11 @@ func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,
 			auditEvent(r, "urlcat.update", name, fmt.Sprintf("%d host(s)", len(body.Hosts)))
 			saveConfigVersion(sessionAdmin(r), "urlcat.update")
 			jsonOK(w, map[string]any{"name": name, "revision": catStore.ContentFingerprint()})
+			return
+		}
+		// The legacy PUT is an upsert (catStore.Set creates a missing name), so
+		// it is a creation door too.
+		if refuseReservedCategoryCreate(w, name) {
 			return
 		}
 		// Preserve builtIn flag when updating.
@@ -1535,7 +1609,7 @@ type configBackup struct {
 	ExportedAt          string        `json:"exportedAt"`
 	BlocklistMode       string        `json:"blocklistMode"`
 	Blocklist           []string      `json:"blocklist"`
-	PolicyRules         []PolicyRule  `json:"policyRules"`
+	PolicyRules         ruleList      `json:"policyRules"`
 	DefaultAction       string        `json:"defaultAction"`
 	RewriteRules        []RewriteRule `json:"rewriteRules"`
 	SSLBypass           []string      `json:"sslBypass"`
@@ -2024,8 +2098,8 @@ func apiPolicyCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var rule PolicyRule
-	if err := decodeJSON(r, &rule); err != nil {
-		http.Error(w, "invalid JSON", http.StatusBadRequest)
+	if refusal := decodeRuleJSON(r, &rule); refusal != "" {
+		http.Error(w, refusal, http.StatusBadRequest)
 		return
 	}
 	if rule.Name == "" {
@@ -2041,7 +2115,7 @@ func apiPolicyCreate(w http.ResponseWriter, r *http.Request) {
 	// Structural validation (state-independent) stays a pre-fence 400; the
 	// name/priority uniqueness checks run INSIDE the fence below (2E-C
 	// concurrency-status correction).
-	if err := validateAccessRuleIngress(rule); err != nil {
+	if err := validateRuleIngress(rule); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -2127,15 +2201,15 @@ func apiPolicyUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var rule PolicyRule
-	if err := decodeJSON(r, &rule); err != nil {
-		http.Error(w, "invalid JSON", http.StatusBadRequest)
+	if refusal := decodeRuleJSON(r, &rule); refusal != "" {
+		http.Error(w, refusal, http.StatusBadRequest)
 		return
 	}
 	if ruleTypeOf(&rule) == ruleTypeAuth {
 		http.Error(w, `auth rules are managed via /api/authpolicy (admin only)`, http.StatusBadRequest)
 		return
 	}
-	if err := validateAccessRuleIngress(rule); err != nil {
+	if err := validateRuleIngress(rule); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -2174,6 +2248,7 @@ func apiPolicyUpdate(w http.ResponseWriter, r *http.Request) {
 			ref = fencedRefusal{reason: "auth rules are managed via /api/authpolicy (admin only)"}
 			return false
 		}
+		keepAddressedPriority(&rule, priority) // POL-006: before the uniqueness check and the audit
 		if err := validateRuleUniqueness(rule, target.List(), priority); err != nil {
 			ref = fencedRefusal{reason: err.Error()}
 			return false
@@ -2286,15 +2361,15 @@ func ruleAuditID(r *PolicyRule) string {
 // metadata stamping but resolves the target by stable ULID (§1 identity seam).
 func apiPolicyUpdateByID(w http.ResponseWriter, r *http.Request, id string) {
 	var rule PolicyRule
-	if err := decodeJSON(r, &rule); err != nil {
-		http.Error(w, "invalid JSON", http.StatusBadRequest)
+	if refusal := decodeRuleJSON(r, &rule); refusal != "" {
+		http.Error(w, refusal, http.StatusBadRequest)
 		return
 	}
 	if ruleTypeOf(&rule) == ruleTypeAuth {
 		http.Error(w, `auth rules are managed via /api/authpolicy (admin only)`, http.StatusBadRequest)
 		return
 	}
-	if err := validateAccessRuleIngress(rule); err != nil {
+	if err := validateRuleIngress(rule); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -2793,6 +2868,78 @@ func walkPolicyTestRules(rules []PolicyRule, sourceIP, identity, authSource, hos
 	return trace, matched
 }
 
+// policyTestAuthority gates and resolves the Policy Tester's host input. It
+// writes the 400 itself and returns ok=false when the input is refused. The
+// returned authority is what handleRequest would see as r.Host for a client
+// that sent the input on the wire; every matcher on the endpoint derives its
+// host from it. Extracted from apiPolicyTest so the three tiers stay readable
+// in one place and the handler stays within the function-length bound.
+func policyTestAuthority(w http.ResponseWriter, r *http.Request, host string) (authority string, ok bool) {
+	// Empty, or a zoned IPv6 destination: the data path refuses the latter ahead
+	// of every matcher (destIPv6Zoned), so no policy answer for it can be right.
+	// Checked on the typed input, before any parsing: "[::1%25lo]" is a zone
+	// here ("25lo") exactly as its decoded form "[::1%lo]" is on the wire.
+	if why := policyTestHostRefusal(host); why != "" {
+		http.Error(w, why, http.StatusBadRequest)
+		return "", false
+	}
+	// CHAOS-69: this handler reaches walkPolicyTestRules and lookupHostCategory
+	// with a caller-supplied host — the same quadratic fusion the proxy data
+	// path bounds. Same predicate, same reason (see proxy_host_bounds.go).
+	if rawAuthorityOversize(host) {
+		noteOversizeHostRejectionReq("api/policy-test", r, len(host), "raw")
+		http.Error(w, fmt.Sprintf("host must be at most %d bytes", maxRawDestAuthorityBytes), http.StatusBadRequest)
+		return "", false
+	}
+	// FIDELITY: resolve the typed input to what handleRequest would see as r.Host
+	// for a client that used it as its request target, with the request parser
+	// the data path itself sits behind (see wireDestAuthority). It runs after the
+	// raw pre-cap, so an oversize input is refused before anything parses it, and
+	// before the canonical tier, so that tier measures the host the matchers will
+	// actually receive.
+	//
+	// Known limitation, on the safe side: the raw pre-cap measures the TYPED
+	// bytes, and a percent-encoded host is three typed bytes per decoded byte, so
+	// a very long encoded name the wire would accept is refused here on length.
+	// Parsing before bounding would be the worse trade.
+	wireHost, wireOK := wireDestAuthority(bracketBareIPv6(host))
+	if !wireOK {
+		http.Error(w, "host is not a request target the proxy can parse: use host or host:port, with an IPv6 address in brackets when it has a port", http.StatusBadRequest)
+		return "", false
+	}
+	// The zone refusal again, on the authority the parser extracted. The first
+	// check reads the typed input, which userinfo can hide a zone from:
+	// "user@[::1%25lo]:443" is not itself an address, but its authority is
+	// "[::1%lo]:443", which the data path refuses.
+	if why := policyTestHostRefusal(wireHost); why != "" {
+		http.Error(w, why, http.StatusBadRequest)
+		return "", false
+	}
+	host = wireHost
+	// The CANONICAL tier, and the validity gate. A host with no canonical form is
+	// answered 400 INVALID_HOST by the data path (RISK-013) on every request
+	// form, so it gets no policy answer here either: reporting "no rule matched,
+	// the default applies" for it told the admin the default action governs a
+	// request the proxy rejects.
+	normHost, normOK := canonicalDestHost(host)
+	switch {
+	case normOK && canonicalHostOversize(normHost):
+		noteOversizeHostRejectionReq("api/policy-test", r, len(normHost), "canonical")
+		http.Error(w, fmt.Sprintf("host must be at most %d bytes", maxDestHostLen), http.StatusBadRequest)
+		return "", false
+	case !normOK && unnormalizableHostOversize(host):
+		// No canonical form ⇒ bound the raw bare host, or this band reaches the
+		// category fusion at full length (Codex P2, PR #1446).
+		noteOversizeHostRejectionReq("api/policy-test", r, len(bareDestHost(host)), "unnormalizable")
+		http.Error(w, fmt.Sprintf("host must be at most %d bytes", maxDestHostLen), http.StatusBadRequest)
+		return "", false
+	case !normOK:
+		http.Error(w, "host is not a valid hostname: the proxy refuses this destination (INVALID_HOST)", http.StatusBadRequest)
+		return "", false
+	}
+	return host, true
+}
+
 // POST /api/policy/test — evaluate policy rules against hypothetical inputs.
 // Useful for debugging: returns the first matching rule (or no-match) without
 // side-effects (hit counts are NOT incremented).
@@ -2820,38 +2967,11 @@ func apiPolicyTest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
-	if body.Host == "" {
-		http.Error(w, "host is required", http.StatusBadRequest)
+	authority, ok := policyTestAuthority(w, r, body.Host)
+	if !ok {
 		return
 	}
-	// CHAOS-69: this handler reaches walkPolicyTestRules and lookupHostCategory
-	// with a caller-supplied host — the same quadratic fusion the proxy data
-	// path bounds. Same predicate, same reason (see proxy_host_bounds.go).
-	if rawAuthorityOversize(body.Host) {
-		noteOversizeHostRejectionReq("api/policy-test", r, len(body.Host), "raw")
-		http.Error(w, fmt.Sprintf("host must be at most %d bytes", maxRawDestAuthorityBytes), http.StatusBadRequest)
-		return
-	}
-	// And the CANONICAL tier, which this endpoint was missing: the raw pre-cap is
-	// deliberately generous (1 KiB) so IDN expansion is not refused, which on its
-	// own still admits the 1 000-byte dot-dense ASCII shape costing ~1.3 ms of
-	// fusion — exactly what the canonical tier exists to reject. Enforcing one
-	// tier of a two-tier contract is not enforcing the contract (Codex P2,
-	// PR #1446). Normalization failure is NOT refused here: validity is this
-	// endpoint's existing business, and this gate decides length only.
-	if normHost, ok := canonicalDestHost(body.Host); ok {
-		if canonicalHostOversize(normHost) {
-			noteOversizeHostRejectionReq("api/policy-test", r, len(normHost), "canonical")
-			http.Error(w, fmt.Sprintf("host must be at most %d bytes", maxDestHostLen), http.StatusBadRequest)
-			return
-		}
-	} else if unnormalizableHostOversize(body.Host) {
-		// No canonical form ⇒ bound the raw bare host, or this band reaches
-		// the category fusion at full length (Codex P2, PR #1446).
-		noteOversizeHostRejectionReq("api/policy-test", r, len(bareDestHost(body.Host)), "unnormalizable")
-		http.Error(w, fmt.Sprintf("host must be at most %d bytes", maxDestHostLen), http.StatusBadRequest)
-		return
-	}
+	body.Host = authority
 
 	// Evaluate the EFFECTIVE rulebase: the draft candidate when Draft Mode is
 	// engaged, else the running store (GAP-POL-03, ADR-0026). rulebase tells the
@@ -2943,13 +3063,16 @@ func apiDefaultAction(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
 			return
 		}
-		if body.Action != "allow" && body.Action != "deny" {
+		action, ok := parseDefaultAction(body.Action)
+		if !ok {
 			http.Error(w, `action must be "allow" or "deny"`, http.StatusBadRequest)
 			return
 		}
-		setDefaultPolicyAction(body.Action)
+		setDefaultPolicyAction(action)
+		if !saveAdminSettingsForDoor(w, r, "policy.default_action", action, "default policy action") {
+			return
+		}
 		auditEvent(r, "policy.default_action", body.Action, "")
-		adminSettingsSave()
 		saveConfigVersion(sessionAdmin(r), "policy.default_action")
 		logger.Printf("UI: default policy action set to %q", body.Action)
 		jsonOK(w, map[string]string{"defaultAction": defaultPolicyAction()})
@@ -3039,7 +3162,12 @@ func apiSSLBypass(w http.ResponseWriter, r *http.Request) {
 			logger.Printf("UI: ssl bypass added %q", p)
 			added++
 		}
-		sslBypass.Save()
+		if err := sslBypass.SaveErr(); err != nil {
+			// 2E-A: the bypass is live in memory exactly as it was before
+			// this change; only the response stops claiming it is durable.
+			respondUnpersisted(w, r, "ssl_bypass.add", fmt.Sprintf("%d pattern(s)", added), "SSL bypass pattern(s)", err)
+			return
+		}
 		auditEvent(r, "ssl_bypass.add", fmt.Sprintf("%d pattern(s)", added),
 			strings.Join(body.Patterns, ", "))
 		saveConfigVersion(sessionAdmin(r), "ssl_bypass.add")
@@ -3055,8 +3183,12 @@ func apiSSLBypass(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sslBypass.Remove(pattern)
-		sslBypass.Save()
-		logger.Printf("UI: ssl bypass removed %q", pattern)
+		perr := sslBypass.SaveErr()
+		logger.Printf("UI: ssl bypass removed %q", sanitizeLog(pattern))
+		if perr != nil {
+			respondUnpersisted(w, r, "ssl_bypass.remove", pattern, "SSL bypass removal", perr)
+			return
+		}
 		auditEvent(r, "ssl_bypass.remove", pattern, "")
 		saveConfigVersion(sessionAdmin(r), "ssl_bypass.remove")
 		w.WriteHeader(http.StatusNoContent)
