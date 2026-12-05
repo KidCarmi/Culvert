@@ -328,16 +328,15 @@ func TestSOCKS5_EveryDestinationLogSiteSanitises(t *testing.T) {
 // handleSOCKS5 by PERF-SOCKS5-HANGUP-1), so it is walled exactly like the
 // handler rather than trusted as a registered sink.
 //
-// SWG-901 added the Stage-2 policy hook and its shadow and enforce arms, and
-// stage 3 the threat-feed gate; each receives the raw destination and logs it
-// (POLICY_WOULD_BLOCK, THREAT_BLOCKED, the enforce POLICY_* refusals). They
+// SWG-901 added the Stage-2 policy hook and its enforce path, and stage 3 the
+// threat-feed gate; each receives the raw destination and logs it
+// (THREAT_BLOCKED, the enforce POLICY_* refusals). They
 // live in socks5.go, socks5_policy.go and socks5_policy_enforce.go and are
 // walled the same way, which is why the walls parse socks5WalledFiles rather
 // than socks5.go alone.
 var socks5WalledFuncs = []string{
 	"handleSOCKS5", "socks5GuardAndDial", "socks5DestinationRejected", "socks5DrainFenced", "socks5ContentBlocked",
-	"socks5ApplyPolicy", "socks5ShadowPolicy", "socks5ShadowEvaluate", "logSOCKS5WouldBlock",
-	"socks5EnforcePolicy", "refuseSOCKS5ByPolicy",
+	"socks5ApplyPolicy", "socks5EnforcePolicy", "refuseSOCKS5ByPolicy",
 }
 
 // socks5WalledFiles are the sources socks5WalledFuncs are looked up in.
@@ -451,9 +450,6 @@ var destinationSinks = map[string]string{
 	"socks5ApplyPolicy":         "walled itself: it is in socks5WalledFuncs",
 	"socks5DestinationRejected": "walled itself: it is in socks5WalledFuncs (the RISK-013/CHAOS-69 gates, extracted from handleSOCKS5)",
 	"socks5DrainFenced":         "walled itself: it is in socks5WalledFuncs (the CHAOS-57 fence, extracted from handleSOCKS5)",
-	"socks5ShadowPolicy":        "walled itself: it is in socks5WalledFuncs, so both walls inspect its log sites and its own destination sinks",
-	"logSOCKS5WouldBlock":       "walled itself: it is in socks5WalledFuncs; every argument of its log lines is clientIP or sanitised",
-	"socks5ShadowEvaluate":      "walled itself: it is in socks5WalledFuncs",
 	"socks5EnforcePolicy":       "walled itself: it is in socks5WalledFuncs",
 	"refuseSOCKS5ByPolicy":      "walled itself: it is in socks5WalledFuncs; every argument of its log lines is clientIP or sanitised",
 	"socks5PolicyHost":          "a bracket strip; returns a substring, logs nothing",
@@ -461,7 +457,6 @@ var destinationSinks = map[string]string{
 	"matchAccessRule":           "PolicyStore.matchAccessRule: the pure Stage-2 core (ADR-0026); logs nothing. The only counter it can touch is the geo-unresolved total (a count, no destination bytes)",
 	"Evaluate":                  "PolicyStore.Evaluate: matchAccessRule plus the matched rule's hit counter and a PolicyMatch copy; logs nothing",
 	"resolveSSLDecision":        "the CONNECT SSL decision; its two log lines (SSL_BYPASS_PATTERN, SSL_AUTOEXCLUDE_BYPASS) print the host through sanitizeLog with %q, and the exclusion cache it reads stores nothing",
-	"socks5RuleWouldInspect":    "sslBypass.Matches: a pattern match returning a bool; logs nothing",
 	"recordSOCKS5Established":   "recordRequestAuth or recordStats only: structured JSONL, and recordStats' alert/top-host sinks take the redactDestinationHost form; logs nothing",
 	"socks5DestHostValidity":    "proxy_host_bounds.go; calls only destIPv6Zoned (netip parsing) and normalizeHostStrict — logs nothing, stores nothing; the refusal reason it returns is one of two constants, never destination bytes",
 	// CHAOS-69 destination-authority bound. All three receive the destination
