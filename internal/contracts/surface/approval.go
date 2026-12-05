@@ -90,6 +90,17 @@ func (c *checker) lowRequirementApprovals() {
 		if !classRules[cp.Class].lowRequirement || !enteredOrGrew(base[cp.ID], cp) {
 			continue
 		}
+		if !c.in.Approved[CapabilityDigest(cp)] {
+			// A valid BASE standing policy replaces the per-entry signature
+			// and its approval_expires (the policy carries its own expiry);
+			// every use is listed (design §16.2).
+			if p := c.standingPolicy(base[cp.ID], cp); p != nil {
+				if c.in.PolicyUses != nil {
+					*c.in.PolicyUses = append(*c.in.PolicyUses, policyUse(p, cp))
+				}
+				continue
+			}
+		}
 		if msg := window(cp.ApprovalExpires, c.in.Today); msg != "" {
 			c.bad("%s: entering low-requirement class %s: approval_expires %s: the signature can no longer be used", cp.ID, cp.Class, msg)
 		}

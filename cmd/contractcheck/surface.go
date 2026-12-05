@@ -131,6 +131,9 @@ func surfaceInput(f *surfaceFlags) (*surface.RunInput, func(), error) {
 		if in.Governance, err = governanceInput(f.base); err != nil {
 			return nil, noop, err
 		}
+		if in.Policies, err = basePolicies(in.Governance.Base.(*gitBase), in.Base); err != nil {
+			return nil, noop, err
+		}
 	}
 	if f.openapi != "" {
 		if in.OpenAPI, err = os.ReadFile(filepath.Clean(f.openapi)); err != nil { // #nosec G304 G703 -- operator/CI-supplied path of a gate input
