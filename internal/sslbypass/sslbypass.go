@@ -327,14 +327,15 @@ func (m *Matcher) Remove(p string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i, existing := range m.raw {
-		if existing == p {
-			m.raw = append(m.raw[:i], m.raw[i+1:]...)
-			m.compiled = append(m.compiled[:i], m.compiled[i+1:]...)
-			m.emptyAuth.Store(true)
-			m.rev++
-			m.gens.Mutated(m.path)
-			return true
+		if existing != p {
+			continue
 		}
+		m.raw = append(m.raw[:i], m.raw[i+1:]...)
+		m.compiled = append(m.compiled[:i], m.compiled[i+1:]...)
+		m.emptyAuth.Store(true)
+		m.rev++
+		m.gens.Mutated(m.path)
+		return true
 	}
 	return false
 }
