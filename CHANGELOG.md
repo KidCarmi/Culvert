@@ -9,6 +9,20 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **An HA standby now records whose configuration history it holds
+  (ADR-0064 part D, step 3b).**
+  - The leader's HA bundle carries its lineage and ancestry record (both
+    omitted by older builds, which newer standbys accept).
+  - Before applying a bundle from a leader it does not already follow, a
+    standby writes `ha_ancestry.json` as resyncing (trusting nothing); if
+    that write fails the bundle is not applied and the next poll retries.
+    After the apply is durable in every store and in the standby bundle
+    file, the record follows the leader's, capped at the version just
+    applied. A leader on an older build leaves the standby's record
+    resyncing, and so does a restart whose bundle replay did not restore
+    what the record followed.
+  - Nothing decides by the record yet; the publication gate will.
+
 - **The control plane now records which configuration versions it issued,
   per activation (ADR-0064 part D, step 3a).**
   - Every control-plane activation, HA promotion and HA enable opens a new
