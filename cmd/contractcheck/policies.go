@@ -15,7 +15,8 @@ import (
 
 // basePolicies reads the standing-policy rule's inputs from the BASE commit
 // only (design §16.2 rule 2): every entry under contracts/standing-policies
-// with its git mode, the base commit's committer date (the policy clock) and
+// with its git mode, the base commit's committer date (which can only
+// invalidate a policy; the live clock -today authorizes) and
 // the go.sum of each base product module. Nothing is read from the working
 // tree, so a policy the pull request adds or edits authorizes nothing in its
 // own run.

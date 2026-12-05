@@ -60,10 +60,13 @@ type Report struct {
 	Debt           int
 	BaselineClaims int
 	BaseCompared   bool
-	// PolicyUses lists every standing-policy use (design §16.2 rule 3).
-	PolicyUses []string
-	Notes      []string
-	Problems   []string
+	// PolicyScopes is each valid base policy's exact authorized set and the
+	// discovered declarations in it; PolicyUses lists every standing-policy
+	// use (design §16.2 rule 3).
+	PolicyScopes []string
+	PolicyUses   []string
+	Notes        []string
+	Problems     []string
 }
 
 // Sound reports whether the contract holds.
@@ -126,10 +129,13 @@ func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 	if base != nil && in.Policies != nil {
 		// An unusable BASE policy is a NOTE, never a PROBLEM: it must not
 		// block unrelated pull requests (design §16.2 defaults).
-		ci.Policies, ci.Unusable = LoadPolicies(in.Policies, components(base))
+		ci.Policies, ci.Unusable = LoadPolicies(in.Policies, in.Today, components(base))
 		ci.BaseGoSum = in.Policies.BaseGoSum
 		for _, u := range ci.Unusable {
 			r.Notes = append(r.Notes, u.Message)
+		}
+		for _, p := range ci.Policies {
+			r.PolicyScopes = append(r.PolicyScopes, p.Scope(inv.Decls))
 		}
 	}
 	r.Problems = append(r.Problems, Check(ci)...)
@@ -255,6 +261,9 @@ func (r *Report) Write(w io.Writer, enforcing bool) error {
 	fmt.Fprintf(&b, "debt entries: %d; unclassified baseline claims: %d\n", r.Debt, r.BaselineClaims)
 	for _, n := range r.Notes {
 		fmt.Fprintf(&b, "NOTE %s\n", EscapeText(n))
+	}
+	for _, sc := range r.PolicyScopes {
+		fmt.Fprintf(&b, "%s\n", EscapeText(sc))
 	}
 	for _, u := range r.PolicyUses {
 		fmt.Fprintf(&b, "%s\n", EscapeText(u))

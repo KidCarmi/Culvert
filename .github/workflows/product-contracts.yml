@@ -87,12 +87,13 @@ jobs:
       # is continue-on-error while it is not, so the activation is one
       # reviewed base-branch change (design §12 PR-2, §16.9 W-PR2). Enforced,
       # the checker fails closed: it refuses to run without the base, the
-      # frontend extract, the verified approvals or the OpenAPI spec, reads
-      # the binding table at its own fixed path, and treats an empty extract
-      # as a failure; a failure of any step that produces those inputs fails
-      # the job. The checker, the TypeScript extractor, the signature script and the
-      # allowed-signers list all come from the BASE checkout at the workspace
-      # root; ./pr is only ever parsed. No step runs go generate, go test,
+      # frontend extract, the verified approvals, the verified standing-policy
+      # signatures or the OpenAPI spec, reads the binding table at its own
+      # fixed path, and treats an empty extract as a failure; a failure of any
+      # step that produces those inputs fails the job. The checker, the
+      # TypeScript extractor, the signature script, the allowed-signers list
+      # and the standing-policy signatures all come from the BASE checkout at
+      # the workspace root; ./pr is only ever parsed. No step runs go generate, go test,
       # go run, go build, npm scripts or any other code from ./pr.
       #
       # Toolchain: the Go compiler is the one setup-go-cache installed above
@@ -174,6 +175,17 @@ jobs:
         continue-on-error: ${{ env.MSC_ENFORCE != 'true' }}
         run: sh internal/contracts/surface/verify-approvals.sh contracts/approvals/allowed_signers pr/contracts/approvals > "$RUNNER_TEMP/msc-approvals.txt"
 
+      # A standing policy (design §16.2) authorizes only when an owner
+      # signature over its own content digest verifies, in THIS run, against
+      # the BASE signer list in its own namespace. Merging a policy is not
+      # authority: while MSC_ENFORCE is "false" nothing blocks that merge.
+      # The signatures are read from the BASE checkout at the workspace root,
+      # never from ./pr; the checker reads the policies from the base commit.
+      - name: Verify standing-policy signatures against the base signers (surface contract)
+        id: policysigs
+        continue-on-error: ${{ env.MSC_ENFORCE != 'true' }}
+        run: sh internal/contracts/surface/verify-approvals.sh contracts/approvals/allowed_signers contracts/standing-policies culvert-standing-policy > "$RUNNER_TEMP/msc-policy-signatures.txt"
+
       # go/packages type-checks ./pr by running `go list`, which reads the
       # pull request's go.mod and may download the modules it names: data
       # downloads, never code execution, under this environment:
@@ -223,6 +235,7 @@ jobs:
           status=0
           "$RUNNER_TEMP/contractcheck" surface -summary -enforce -base HEAD^1 \
             -frontend "$RUNNER_TEMP/msc-frontend.tsv" -approvals "$RUNNER_TEMP/msc-approvals.txt" \
+            -policy-signatures "$RUNNER_TEMP/msc-policy-signatures.txt" \
             > "$RUNNER_TEMP/msc-summary.md" 2> "$RUNNER_TEMP/msc-stderr.txt" || status=$?
           tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/msc-summary.md"
           echo "$guard" >> "$GITHUB_STEP_SUMMARY"

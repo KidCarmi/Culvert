@@ -90,16 +90,8 @@ func (c *checker) lowRequirementApprovals() {
 		if !classRules[cp.Class].lowRequirement || !enteredOrGrew(base[cp.ID], cp) {
 			continue
 		}
-		if !c.in.Approved[CapabilityDigest(cp)] {
-			// A valid BASE standing policy replaces the per-entry signature
-			// and its approval_expires (the policy carries its own expiry);
-			// every use is listed (design §16.2).
-			if p := c.standingPolicy(base[cp.ID], cp); p != nil {
-				if c.in.PolicyUses != nil {
-					*c.in.PolicyUses = append(*c.in.PolicyUses, policyUse(p, cp))
-				}
-				continue
-			}
+		if !c.in.Approved[CapabilityDigest(cp)] && c.policyAuthorized(base[cp.ID], cp) {
+			continue
 		}
 		if msg := window(cp.ApprovalExpires, c.in.Today); msg != "" {
 			c.bad("%s: entering low-requirement class %s: approval_expires %s: the signature can no longer be used", cp.ID, cp.Class, msg)
@@ -108,6 +100,30 @@ func (c *checker) lowRequirementApprovals() {
 			c.bad("%s: entering low-requirement class %s needs an owner approval bound to digest %s%s", cp.ID, cp.Class, d, c.unusableCover(base[cp.ID], cp))
 		}
 	}
+}
+
+// policyAuthorized: a valid BASE standing policy replaces the per-entry
+// signature, and every use is listed (design §16.2). It also replaces the
+// classification's approval_expires ONLY when it provides an effective,
+// enforceable expiry at this check's live clock (owner rule B); otherwise the
+// classification needs its own live one. It reports whether a policy covered
+// cp (whatever it then required).
+func (c *checker) policyAuthorized(b, cp *Capability) bool {
+	p := c.standingPolicy(b, cp)
+	if p == nil {
+		return false
+	}
+	if c.in.PolicyUses != nil {
+		*c.in.PolicyUses = append(*c.in.PolicyUses, policyUse(p, cp))
+	}
+	if p.EnforceableExpiry(c.in.Today) {
+		return true
+	}
+	if msg := window(cp.ApprovalExpires, c.in.Today); msg != "" {
+		c.bad("%s: entering low-requirement class %s: approval_expires %s: standing policy %s provides no enforceable expiry at %s (validated at this clock, before its expires, at most %d months), so the classification needs its own",
+			cp.ID, cp.Class, msg, p.ID, c.in.Today, maxPolicyMonths)
+	}
+	return true
 }
 
 func enteredOrGrew(b, h *Capability) bool {

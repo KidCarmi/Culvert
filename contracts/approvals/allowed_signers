@@ -7,12 +7,16 @@
 # turns signed approval into self-approval.
 #
 # The owner adds ONE line per key, in ssh-keygen ALLOWED SIGNERS format,
-# restricted to the approval namespace, from a key that is never provisioned to
-# an agent environment:
+# restricted to the approval and standing-policy namespaces, from a key that is
+# never provisioned to an agent environment:
 #
-#   owner@culvert namespaces="culvert-mgmt-approval" ssh-ed25519 AAAA...
+#   owner@culvert namespaces="culvert-mgmt-approval,culvert-standing-policy" ssh-ed25519 AAAA...
 #
 # The gate reads this file from the BASE branch only, so a pull request cannot
 # add its own signer. An approval is `ssh-keygen -Y sign -n
 # culvert-mgmt-approval` over the digest `contractcheck surface` prints, saved
-# as contracts/approvals/<digest>.sig.
+# as contracts/approvals/<digest>.sig. A standing policy authorizes only with
+# `ssh-keygen -Y sign -n culvert-standing-policy` over its own digest (the
+# NOTE for an unsigned policy prints it), saved in the base as
+# contracts/standing-policies/<digest>.sig. A key listed with only
+# culvert-mgmt-approval can sign approvals but no standing policy.

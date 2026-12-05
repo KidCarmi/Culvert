@@ -21,7 +21,7 @@ func withoutArg(args []string, flag string) []string {
 }
 
 func TestGateEnforce_RequiresEveryInput(t *testing.T) {
-	for _, flag := range []string{"-base", "-frontend", "-approvals"} {
+	for _, flag := range []string{"-base", "-frontend", "-approvals", "-policy-signatures"} {
 		t.Run("missing "+flag, func(t *testing.T) {
 			fe, ap := gateCommit(t, gateBase(), gateBase())
 			args := withoutArg(gateArgs(fe, ap), flag)

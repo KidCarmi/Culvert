@@ -14,13 +14,13 @@ issued: 2026-11-01
 expires: 2027-11-01
 authorizes:
   class: secret
-  claims_match: 'env:proxy:CULVERT_[A-Z0-9_]+_TOKEN'
+  claim_template: 'env:proxy:CULVERT_*_TOKEN'
   requires: [doc, tests.redacted]
 `
 
 func loadOne(t *testing.T, path, mode, body, baseDate string) (valid []*StandingPolicy, problems []string) {
 	t.Helper()
-	valid, unusable := LoadPolicies(&PolicyInput{Files: []PolicyFile{{Path: path, Mode: mode, Data: []byte(body)}}, BaseDate: baseDate}, []string{"proxy", "maint"})
+	valid, unusable := LoadPolicies(ownerSigned(&PolicyInput{Files: []PolicyFile{{Path: path, Mode: mode, Data: []byte(body)}}, BaseDate: baseDate}), baseDate, []string{"proxy", "maint"})
 	for _, u := range unusable {
 		problems = append(problems, u.Message)
 	}
@@ -34,17 +34,35 @@ func TestStandingPolicy_TwelveMonthBoundaryIsInclusive(t *testing.T) {
 	}
 }
 
-func TestStandingPolicy_ClaimsMatchIsAnchored(t *testing.T) {
-	valid, problems := loadOne(t, "contracts/standing-policies/a.yaml", "100644",
-		strings.Replace(unitPolicy, "'env:proxy:CULVERT_[A-Z0-9_]+_TOKEN'", "'CULVERT_[A-Z]+_TOKEN'", 1), "2026-12-01")
+func TestStandingPolicy_ClaimTemplateMatchesExactly(t *testing.T) {
+	valid, problems := loadOne(t, "contracts/standing-policies/a.yaml", "100644", unitPolicy, "2026-12-01")
 	if len(valid) != 1 {
 		t.Fatalf("control: %v", problems)
 	}
-	if valid[0].claims.MatchString("env:proxy:CULVERT_DB_TOKEN") || valid[0].claims.MatchString("CULVERT_DB_TOKEN_X") {
-		t.Fatal("claims_match matched a claim it does not match in full")
+	tm := valid[0].tmpl
+	for _, in := range []string{"env:proxy:CULVERT_DB_TOKEN", "env:proxy:CULVERT_A_TOKEN", "env:proxy:CULVERT_X_Y_9_TOKEN"} {
+		if !tm.matches(in) {
+			t.Errorf("the template does not match %q", in)
+		}
 	}
-	if !valid[0].claims.MatchString("CULVERT_DB_TOKEN") {
-		t.Fatal("claims_match does not match a full match")
+	for _, out := range []string{
+		"env:proxy:CULVERT__TOKEN",               // the * matches at least one character
+		"env:proxy:CULVERT_DB_TOKEN_X",           // a full match only
+		"env:proxy:X_CULVERT_DB_TOKEN",           // a full match only
+		"env:proxy:culvert_db_token",             // no case folding
+		"env:proxy:CULVERT_db_TOKEN",             // the * matches the kind's alphabet only
+		"env:proxy:CULVERT_dynamic@a.go:1_TOKEN", // never a dynamic site
+		"env:maint:CULVERT_DB_TOKEN",             // the component is literal
+		"flag:proxy:CULVERT_DB_TOKEN",            // the kind is literal
+		"CULVERT_DB_TOKEN",                       // not a claim
+		"env:proxy:CULVERT_DB_TOKEN\n",
+	} {
+		if tm.matches(out) {
+			t.Errorf("the template matches %q", out)
+		}
+	}
+	if got := tm.describe(); got != "env:proxy:CULVERT_*_TOKEN where * is one or more of [A-Z0-9_]" {
+		t.Errorf("describe = %q", got)
 	}
 }
 
@@ -57,10 +75,10 @@ func TestStandingPolicy_RefusedShapes(t *testing.T) {
 		"two documents":      {"contracts/standing-policies/a.yaml", "100644", unitPolicy + "---\n" + unitPolicy, "2026-12-01", "more than one YAML document"},
 		"no base date":       {"contracts/standing-policies/a.yaml", "100644", unitPolicy, "", "base commit date"},
 		"bad id":             {"contracts/standing-policies/a.yaml", "100644", strings.Replace(unitPolicy, "id: SP-001", "id: \"SP 001\\n\"", 1), "2026-12-01", "not a policy id"},
-		"too long":           {"contracts/standing-policies/a.yaml", "100644", strings.Replace(unitPolicy, "CULVERT_[A-Z0-9_]+_TOKEN", "CULVERT_"+strings.Repeat("A", maxClaimsMatch)+"_TOKEN", 1), "2026-12-01", "longer than"},
-		"does not compile":   {"contracts/standing-policies/a.yaml", "100644", strings.Replace(unitPolicy, "[A-Z0-9_]+", "[A-Z", 1), "2026-12-01", "does not compile"},
-		"case-folded all":    {"contracts/standing-policies/a.yaml", "100644", strings.Replace(unitPolicy, "'env:proxy:CULVERT_[A-Z0-9_]+_TOKEN'", "'(?i)env:maint:.+'", 1), "2026-12-01", "env:maint:X"},
-		"dependency pattern": {"contracts/standing-policies/a.yaml", "100644", "id: SP-2\nissued: 2026-11-01\nexpires: 2027-01-01\nauthorizes:\n  class: dependency\n  claims_match: 'module:proxy:.+'\n", "2026-12-01", "claims_match is not allowed on a dependency policy"},
+		"too long":           {"contracts/standing-policies/a.yaml", "100644", strings.Replace(unitPolicy, "CULVERT_*_TOKEN", "CULVERT_"+strings.Repeat("A", maxTemplateLen)+"*_TOKEN", 1), "2026-12-01", "longer than"},
+		"regex syntax":       {"contracts/standing-policies/a.yaml", "100644", strings.Replace(unitPolicy, "CULVERT_*_TOKEN", "CULVERT_[A-Z0-9_]+_TOKEN", 1), "2026-12-01", "outside the env name alphabet"},
+		"old claims_match":   {"contracts/standing-policies/a.yaml", "100644", strings.Replace(unitPolicy, "claim_template:", "claims_match:", 1), "2026-12-01", "claims_match"},
+		"dependency pattern": {"contracts/standing-policies/a.yaml", "100644", "id: SP-2\nissued: 2026-11-01\nexpires: 2027-01-01\nauthorizes:\n  class: dependency\n  claim_template: 'module:proxy:*_yaml_mod'\n", "2026-12-01", "claim_template is not allowed on a dependency policy"},
 		"dependency empty":   {"contracts/standing-policies/a.yaml", "100644", "id: SP-2\nissued: 2026-11-01\nexpires: 2027-01-01\nauthorizes:\n  class: dependency\n", "2026-12-01", "needs modules"},
 		"redacted on dep":    {"contracts/standing-policies/a.yaml", "100644", "id: SP-2\nissued: 2026-11-01\nexpires: 2027-01-01\nauthorizes:\n  class: dependency\n  modules: [example.com/m]\n  requires: [tests.redacted]\n", "2026-12-01", "tests.redacted"},
 		"unknown class":      {"contracts/standing-policies/a.yaml", "100644", strings.Replace(unitPolicy, "class: secret", "class: anything", 1), "2026-12-01", "can never be pre-authorized"},
@@ -89,10 +107,10 @@ func TestStandingPolicy_DuplicateIDWithAnUnusableTwinAuthorizesNothing(t *testin
 	malformed := strings.Replace(unitPolicy, "class: secret", "class: break_glass", 1)
 	for name, twin := range map[string]string{"expired twin": expired, "invalid twin": malformed} {
 		t.Run(name, func(t *testing.T) {
-			valid, unusable := LoadPolicies(&PolicyInput{Files: []PolicyFile{
+			valid, unusable := LoadPolicies(ownerSigned(&PolicyInput{Files: []PolicyFile{
 				{Path: "contracts/standing-policies/a.yaml", Mode: "100644", Data: []byte(unitPolicy)},
 				{Path: "contracts/standing-policies/b.yaml", Mode: "100644", Data: []byte(twin)},
-			}, BaseDate: "2026-12-01"}, []string{"proxy", "maint"})
+			}, BaseDate: "2026-12-01"}), "2026-12-01", []string{"proxy", "maint"})
 			if len(valid) != 0 {
 				t.Fatalf("a policy whose id is shared with an unusable twin still authorizes (%d valid)", len(valid))
 			}
@@ -111,4 +129,15 @@ func TestStandingPolicy_DuplicateIDWithAnUnusableTwinAuthorizesNothing(t *testin
 	if valid, _ := loadOne(t, "contracts/standing-policies/a.yaml", "100644", unitPolicy, "2026-12-01"); len(valid) != 1 {
 		t.Fatal("control: the single valid policy is refused")
 	}
+}
+
+// ownerSigned marks every file of in as owner-signed, as the trusted
+// workflow's signature step would after verifying a signature over each one
+// (gap 4: a policy authorizes only with a verified signature).
+func ownerSigned(in *PolicyInput) *PolicyInput {
+	in.Signed = map[string]bool{}
+	for _, f := range in.Files {
+		in.Signed[StandingPolicyDigest(f.Data)] = true
+	}
+	return in
 }
