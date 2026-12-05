@@ -319,7 +319,7 @@ func (e *e2eEnv) caseDeadline(t *testing.T, name string) {
 		return
 	}
 	atProbe := len(nonPS(p3.calls()))
-	v, _, nQuiet, err := r.waitReconcileQuiet(p3, ends0, 2*time.Minute)
+	v, vraw, nQuiet, err := r.waitReconcileQuiet(p3, ends0, 2*time.Minute)
 	_ = os.Remove(e.ctlFile("hang_ready"))
 	if err != nil {
 		res.err = err.Error()
@@ -345,6 +345,11 @@ func (e *e2eEnv) caseDeadline(t *testing.T, name string) {
 		got = strconv.FormatBool(*v.RecoveryRequired)
 	}
 	res.eq("status.recovery_required", "true", got)
+	// Requirement 1 for an abandoned pass: nobody decides either record in
+	// this process, so both are the operator's on every agent-side surface.
+	vo := &restartObs{raw: vraw, proc: p3}
+	r.assertVisibility(res, opA, e2eExpect{state: "recovery_required"}, "verified_target_not_ready", vo)
+	r.assertVisibility(res, opB, e2eExpect{state: "recovery_required"}, "deadline_elapsed", vo)
 	res.eq("docker commands", "[]", "["+strings.Join(r.mutating(p3), ",")+"]")
 	res.check("I3 Docker unchanged", after.ContainerID == before.ContainerID && after.Image == before.Image &&
 		after.Tag == before.Tag && after.Status == before.Status, e.describe(before), e.describe(after))
