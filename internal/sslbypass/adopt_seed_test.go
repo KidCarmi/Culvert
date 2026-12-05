@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 )
 
 // CLU-010 seeded-configuration adoption: the configuration seed is unproven
@@ -130,5 +131,61 @@ func TestAdoptSeed_AlreadyProvenReportsFalse(t *testing.T) {
 	ok, err := m.AdoptSeed(func([]string) error { called = true; return nil })
 	if ok || err != nil || called {
 		t.Fatalf("AdoptSeed on a proven list = %v, %v (check ran: %v); want false, nil, not run", ok, err, called)
+	}
+}
+
+// A capture (ListForPublish) must observe only a COMPLETED adoption: while the
+// adoption's save is pending, publishing the seed as authority would hand the
+// fleet a list the failed save then takes back, and the rollback cannot
+// retract that snapshot. The write is held at its boundary; a publish started
+// there must not report authority, and after the save fails it reports the
+// seed unproven.
+func TestAdoptSeed_PublishWaitsForTheSaveOutcome(t *testing.T) {
+	m, _ := seededMatcher(t)
+	entered := make(chan struct{})
+	release := make(chan error)
+	prev := writeFile
+	writeFile = func(string, []byte, os.FileMode) error {
+		close(entered)
+		return <-release
+	}
+	t.Cleanup(func() { writeFile = prev })
+	adoptErr := make(chan error, 1)
+	go func() {
+		_, err := m.AdoptSeed(acceptAll)
+		adoptErr <- err
+	}()
+	<-entered
+
+	type published struct {
+		list []string
+		auth bool
+	}
+	got := make(chan published, 1)
+	go func() {
+		l, a := m.ListForPublish()
+		got <- published{l, a}
+	}()
+	var early *published
+	select {
+	case p := <-got:
+		early = &p
+		if p.auth {
+			t.Errorf("a capture published the seed as authority while the adoption's save was pending: %v", p.list)
+		}
+	case <-time.After(200 * time.Millisecond): // bounded wait for absence: the capture must not complete
+	}
+
+	release <- errors.New("probe: disk full")
+	if err := <-adoptErr; err == nil {
+		t.Fatal("AdoptSeed over a failing write returned no error")
+	}
+	p := early
+	if p == nil {
+		r := <-got
+		p = &r
+	}
+	if p.auth || !slices.Equal(p.list, adoptSeedPatterns) {
+		t.Fatalf("after the failed adoption the capture saw %v (authority %v); want the seed, unproven", p.list, p.auth)
 	}
 }

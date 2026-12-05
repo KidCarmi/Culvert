@@ -350,7 +350,16 @@ func (m *Matcher) List() []string {
 // section that writes the contents it describes; reading the two with
 // separate calls would let a failed first write interleave and publish [] for
 // a change that was rolled back.
+//
+// It also observes only COMPLETED adoptions: it takes saveMu, which AdoptSeed
+// holds across assert → save → rollback, so a capture can never publish a
+// seed as authority whose save then fails and is taken back (the fleet would
+// keep a snapshot the rollback cannot retract). A capture may therefore wait
+// behind a concurrent save of this matcher. Lock order saveMu → mu, as
+// AdoptSeed and SaveErr. Never call it while holding saveMu.
 func (m *Matcher) ListForPublish() ([]string, bool) {
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := make([]string, len(m.raw))

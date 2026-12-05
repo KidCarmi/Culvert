@@ -14,8 +14,10 @@ package main
 // as it stands, with POST /api/cluster/seeded-lists/adopt
 // (ui_seeded_lists.go), fenced on the fingerprint they read. The owner
 // proves the list and persists it through its ordinary durable save
-// (AdoptSeed); this file records the provenance (seeded_adoptions.json) and
-// re-proves, at start-up, a list whose store keeps no file.
+// (AdoptSeed); this file records the provenance (seeded_adoptions.json,
+// including whether the adoption was kept in a file or in memory) and
+// re-proves, at start-up, a list adopted in memory whose store still keeps
+// no file.
 //
 // The table is the whole surface: one adapter per seedable list. Each
 // adapter reads contents and authority from ONE owner accessor (the
@@ -304,7 +306,14 @@ func adoptSeededList(list, want, actor string) (seededAdoptResult, error) {
 	if row.Fingerprint != want {
 		return seededAdoptResult{}, &seededListMismatchError{current: row.Fingerprint}
 	}
-	rec := seededListAdopted{List: list, Source: row.Source, Actor: actor, AdoptedAt: seededAdoptionNow(), Fingerprint: want}
+	persistence := seededPersistenceMemory
+	if row.Persisted {
+		persistence = seededPersistenceFile
+	}
+	rec := seededListAdopted{
+		List: list, Source: row.Source, Actor: actor, AdoptedAt: seededAdoptionNow(),
+		Fingerprint: want, Persistence: persistence,
+	}
 	prev, err := seededAdoptions.put(rec)
 	if err != nil {
 		return seededAdoptResult{}, fmt.Errorf("%w: %w", errSeededListProvenance, err)

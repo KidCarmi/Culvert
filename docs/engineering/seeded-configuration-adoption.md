@@ -100,22 +100,48 @@ seeded list fleet authority, as it stands:
 ```json
 {"schema_version": 1, "adoptions": [
   {"list": "ssl_bypass_patterns", "source": "yaml-seed", "actor": "admin",
-   "adopted_at": "2026-12-05T10:00:00Z", "fingerprint": "sha256:…"}]}
+   "adopted_at": "2026-12-05T10:00:00Z", "fingerprint": "sha256:…",
+   "persistence": "memory"}]}
 ```
 
 `source` is `yaml-seed` or `builtin`, recorded by the startup loader that
-installed the seed. The file is loaded at start-up (`initSeededAdoptions`,
-after every seeding step). For a list whose store has a file, the adoption
-writes that file, and the parsed file proves the list on every later start;
-the record is provenance only. For a list whose store has NO file (SSL bypass
-without `ssl_bypass_file`, DPI without `content_scan_file`, a threat feed
-without a database), the record is the only durable proof: at start-up, a
-record whose fingerprint equals the re-seeded list re-proves it in memory; a
-changed seed stays unproven until adopted again. A record never re-proves a
-file-backed list whose file has gone (that is the RC2c "missing file restored
-nothing" case, and the operator may have changed the list after adopting it).
-An unreadable provenance file is logged and refuses further adoptions (so it is
-never overwritten); it re-proves nothing.
+installed the seed. `persistence` records how the adoption was kept, from the
+store at adoption time: `file` (the adoption wrote the store's file) or
+`memory` (the store kept no file). The file is loaded at start-up
+(`initSeededAdoptions`, after every seeding step).
+
+- A `file` adoption is proven on every later start by the parsed file; the
+  record is provenance only and is **never replayed** — not even when the file
+  and its configured path are later removed. The operator may have edited the
+  list in the file after adopting it, and the missing file is the RC2c
+  "missing file restored nothing" case: replaying the old seed would replace
+  the fleet's later list without a fresh adoption.
+- A `memory` adoption (SSL bypass without `ssl_bypass_file`, DPI without
+  `content_scan_file`, a threat feed without a database) has the record as
+  its only durable proof: at start-up, a record whose fingerprint equals the
+  re-seeded list re-proves it in memory; a changed seed stays unproven until
+  adopted again.
+- Supersession: when a `memory` record meets a store that now keeps a file,
+  the record is marked `superseded_at` (written durably; a failed write is
+  logged, the record is still not replayed, and the next start retries). From
+  then on the file carries the list's authority and later edits live there, so
+  removing the file afterwards must not revive the old memory adoption. A
+  superseded record is never replayed.
+- A record without `persistence` is never replayed (fail toward unproven: data
+  planes keep their own list).
+- A fresh adoption replaces the record (clearing `superseded_at`).
+
+Both fields are additive and optional; the schema stays version 1 (older
+binaries never read the file). An unreadable provenance file is logged and
+refuses further adoptions (so it is never overwritten); it re-proves nothing.
+
+Publication observes only a completed adoption: each owner's publish
+accessor takes the lock its adoption holds across assert → save → rollback
+(`saveMu` for SSL bypass and DPI, `mutMu` for URL categories and decryption
+profiles, `mu` for file-block extensions and file profiles, which save under
+it, and the narrow `adoptMu` for the threat-feed allowlist, which is
+deliberately not the feed database's `saveMu`), so a cluster snapshot never
+captures an adoption whose save then fails and is taken back.
 
 ### 4. Backward compatibility
 

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/KidCarmi/Culvert/internal/storegen"
 )
@@ -123,5 +124,59 @@ func TestAdoptSeed_AlreadyProvenReportsFalse(t *testing.T) {
 	called := false
 	if ok, err := s.AdoptSeed(func([]string) error { called = true; return nil }); ok || err != nil || called {
 		t.Fatalf("AdoptSeed on a proven list = %v, %v (check ran: %v)", ok, err, called)
+	}
+}
+
+// A capture (ListForPublish) must observe only a COMPLETED adoption: while the
+// adoption's save is pending, publishing the seed as authority would hand the
+// fleet a list the failed save then takes back, and the rollback cannot
+// retract that snapshot. The write is held at its boundary; a publish started
+// there must not report authority, and after the save fails it reports the
+// seed unproven.
+func TestAdoptSeed_PublishWaitsForTheSaveOutcome(t *testing.T) {
+	s, _, _ := seededScanner(t)
+	entered := make(chan struct{})
+	release := make(chan error)
+	s.SetWriteFileForTest(func(string, []byte) error {
+		close(entered)
+		return <-release
+	})
+	adoptErr := make(chan error, 1)
+	go func() {
+		_, err := s.AdoptSeed(func([]string) error { return nil })
+		adoptErr <- err
+	}()
+	<-entered
+
+	type published struct {
+		list []string
+		auth bool
+	}
+	got := make(chan published, 1)
+	go func() {
+		l, a := s.ListForPublish()
+		got <- published{l, a}
+	}()
+	var early *published
+	select {
+	case p := <-got:
+		early = &p
+		if p.auth {
+			t.Errorf("a capture published the seed as authority while the adoption's save was pending: %v", p.list)
+		}
+	case <-time.After(200 * time.Millisecond): // bounded wait for absence: the capture must not complete
+	}
+
+	release <- errors.New("probe: disk full")
+	if err := <-adoptErr; err == nil {
+		t.Fatal("AdoptSeed over a failing write returned no error")
+	}
+	p := early
+	if p == nil {
+		r := <-got
+		p = &r
+	}
+	if p.auth || !slices.Equal(p.list, adoptSeedPatterns) {
+		t.Fatalf("after the failed adoption the capture saw %v (authority %v); want the seed, unproven", p.list, p.auth)
 	}
 }

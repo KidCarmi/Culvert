@@ -2,6 +2,7 @@ package threatfeed
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -76,5 +77,63 @@ func TestAdoptAllowlistSeed_AlreadyProvenReportsFalse(t *testing.T) {
 	called := false
 	if ok, err := tf.AdoptAllowlistSeed(func([]string) error { called = true; return nil }); ok || err != nil || called {
 		t.Fatalf("adoption of a proven allowlist = %v, %v (check ran: %v)", ok, err, called)
+	}
+}
+
+// A capture (DomainAllowlistForPublish) must observe only a COMPLETED
+// adoption: while the adoption's save is pending, publishing the seeded
+// defaults as authority would hand the fleet an allowlist the failed save
+// then takes back, and the rollback cannot retract that snapshot. The write
+// is held at its boundary; a publish started there must not report
+// authority, and after the save fails it reports the defaults unproven.
+func TestAdoptAllowlistSeed_PublishWaitsForTheSaveOutcome(t *testing.T) {
+	tf := New()
+	tf.Init(filepath.Join(t.TempDir(), "feed.json"), time.Hour)
+	before, _ := tf.DomainAllowlistForPublish()
+	entered := make(chan struct{})
+	release := make(chan error)
+	prev := writeFile
+	writeFile = func(string, []byte, os.FileMode) error {
+		close(entered)
+		return <-release
+	}
+	t.Cleanup(func() { writeFile = prev })
+	adoptErr := make(chan error, 1)
+	go func() {
+		_, err := tf.AdoptAllowlistSeed(func([]string) error { return nil })
+		adoptErr <- err
+	}()
+	<-entered
+
+	type published struct {
+		list []string
+		auth bool
+	}
+	got := make(chan published, 1)
+	go func() {
+		l, a := tf.DomainAllowlistForPublish()
+		got <- published{l, a}
+	}()
+	var early *published
+	select {
+	case p := <-got:
+		early = &p
+		if p.auth {
+			t.Errorf("a capture published the seeded allowlist as authority while the adoption's save was pending (%d entries)", len(p.list))
+		}
+	case <-time.After(200 * time.Millisecond): // bounded wait for absence: the capture must not complete
+	}
+
+	release <- errors.New("probe: disk full")
+	if err := <-adoptErr; err == nil {
+		t.Fatal("AdoptAllowlistSeed over a failing write returned no error")
+	}
+	p := early
+	if p == nil {
+		r := <-got
+		p = &r
+	}
+	if p.auth || !slices.Equal(p.list, before) {
+		t.Fatalf("after the failed adoption the capture saw %d entries (authority %v); want the seeded defaults, unproven", len(p.list), p.auth)
 	}
 }

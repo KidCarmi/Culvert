@@ -190,7 +190,7 @@ func TestSeededLists_AdoptProvesWritesAuditsVersionsAndPublishes(t *testing.T) {
 	ccpMust(t, err)
 	var f seededAdoptionsFile
 	ccpMust(t, json.Unmarshal(raw, &f))
-	want := seededListAdopted{List: "ssl_bypass_patterns", Source: seedSourceYAML, Actor: "unknown", AdoptedAt: "2026-12-05T10:00:00Z", Fingerprint: row.Fingerprint}
+	want := seededListAdopted{List: "ssl_bypass_patterns", Source: seedSourceYAML, Actor: "unknown", AdoptedAt: "2026-12-05T10:00:00Z", Fingerprint: row.Fingerprint, Persistence: seededPersistenceFile}
 	if f.SchemaVersion != seededAdoptionsSchema || len(f.Adoptions) != 1 || f.Adoptions[0] != want {
 		t.Fatalf("provenance file = %s; want one record %+v", raw, want)
 	}
@@ -308,6 +308,9 @@ func TestSeededLists_ProvenanceSurvivesRestart(t *testing.T) {
 	got := sltStatus(t, "ssl_bypass_patterns")
 	if !got.Proven || got.Adoption == nil || got.Adoption.Fingerprint != row.Fingerprint {
 		t.Fatalf("after a restart the adopted in-memory list is %+v; want proven by its recorded adoption", got)
+	}
+	if got.Adoption.Persistence != seededPersistenceMemory || got.Adoption.SupersededAt != "" {
+		t.Fatalf("the in-memory adoption's record = %+v; want persistence memory, not superseded", *got.Adoption)
 	}
 	csdWantServed(t, "ssl_bypass_patterns", true, "an adopted in-memory list after a restart")
 
@@ -441,4 +444,98 @@ func TestSeededLists_ConfiguredFileBlockExtensionsAreASeed(t *testing.T) {
 	if !reloaded.EmptyAuthoritative() || !slices.Equal(got, []string{".sltcfg", ".sltcfg2"}) {
 		t.Fatalf("after a restart the file restores %v (authority %v)", got, reloaded.EmptyAuthoritative())
 	}
+}
+
+// sltProvenanceRecord reads list's record from the durable provenance file as
+// raw JSON fields (what a restart reads), or nil when the file has none.
+func sltProvenanceRecord(t *testing.T, dir, list string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "seeded_adoptions.json"))
+	ccpMust(t, err)
+	var f struct {
+		Adoptions []map[string]any `json:"adoptions"`
+	}
+	ccpMust(t, json.Unmarshal(raw, &f))
+	for _, r := range f.Adoptions {
+		if r["list"] == list {
+			return r
+		}
+	}
+	return nil
+}
+
+// TestSeededLists_FileBackedAdoptionIsNeverReplayed: Codex's scenario. YAML
+// seed A is adopted into the SSL-bypass file, the list is then edited to B
+// (saved there), and the file and its configured path are removed while the
+// configuration keeps seed A. The record is history of a FILE-backed
+// adoption: it must not re-prove A over the fleet's B without a fresh
+// adoption (the re-seeded list stays unproven and is published absent).
+func TestSeededLists_FileBackedAdoptionIsNeverReplayed(t *testing.T) {
+	sltControlPlane(t)
+	row := sltStatus(t, "ssl_bypass_patterns")
+	if !row.Persisted || !row.Seeded {
+		t.Fatalf("file-backed SSL bypass: %+v", row)
+	}
+	if rec := sltAdopt(t, RoleAdmin, sltAdoptBody("ssl_bypass_patterns", row.Fingerprint)); rec.Code != http.StatusOK {
+		t.Fatalf("adopt = %d %s", rec.Code, rec.Body.String())
+	}
+	ccpMust(t, sslBypass.Add("*.edited-"+sltHost(t)))
+	ccpMust(t, sslBypass.SaveErr())
+
+	sltRestartWith(t, inspectionRulesConfig{SSLBypassPatterns: []string{"*." + sltHost(t)}})
+	got := sltStatus(t, "ssl_bypass_patterns")
+	if got.Proven || !got.Seeded || got.Fingerprint != row.Fingerprint {
+		t.Fatalf("after the file was removed the re-seeded list is %+v; want seed A unproven (a file-backed record is history)", got)
+	}
+	csdWantServed(t, "ssl_bypass_patterns", false, "a re-seeded list whose adoption was file-backed")
+}
+
+// TestSeededLists_MemoryAdoptionSupersededByAFile: a memory adoption whose
+// store later keeps a file is superseded durably (later edits live in the
+// file); removing the file afterwards must not revive the old adoption.
+func TestSeededLists_MemoryAdoptionSupersededByAFile(t *testing.T) {
+	dir := sltControlPlane(t)
+	seededAdoptionNow = func() string { return "2026-12-05T11:00:00Z" }
+	noFile := inspectionRulesConfig{SSLBypassPatterns: []string{"*." + sltHost(t)}}
+	sltRestartWith(t, noFile)
+	row := sltStatus(t, "ssl_bypass_patterns")
+	if rec := sltAdopt(t, RoleAdmin, sltAdoptBody("ssl_bypass_patterns", row.Fingerprint)); rec.Code != http.StatusOK {
+		t.Fatalf("adopt = %d %s", rec.Code, rec.Body.String())
+	}
+	if r := sltProvenanceRecord(t, dir, "ssl_bypass_patterns"); r == nil || r["superseded_at"] != nil {
+		t.Fatalf("a fresh memory adoption's record = %v; want it, not superseded", r)
+	}
+
+	seededAdoptionNow = func() string { return "2026-12-05T12:00:00Z" }
+	sltRestart(t, dir) // the store now keeps a file (the same seed, no file yet)
+	if r := sltProvenanceRecord(t, dir, "ssl_bypass_patterns"); r == nil || r["superseded_at"] != "2026-12-05T12:00:00Z" {
+		t.Fatalf("a memory record meeting a file-backed store = %v; want superseded_at persisted", r)
+	}
+	if got := sltStatus(t, "ssl_bypass_patterns"); got.Proven {
+		t.Fatalf("a file-backed store was proven from a memory record: %+v", got)
+	}
+
+	sltRestartWith(t, noFile)
+	if got := sltStatus(t, "ssl_bypass_patterns"); got.Proven {
+		t.Fatalf("a superseded memory adoption re-proved the list after the file was removed: %+v", got)
+	}
+	csdWantServed(t, "ssl_bypass_patterns", false, "a superseded memory adoption")
+}
+
+// TestSeededLists_LegacyRecordWithoutPersistenceIsNotReplayed: a record that
+// does not say how the adoption was kept is never replayed (fail toward
+// unproven: data planes keep their own list).
+func TestSeededLists_LegacyRecordWithoutPersistenceIsNotReplayed(t *testing.T) {
+	dir := sltControlPlane(t)
+	fp := stringsFingerprint([]string{"*." + sltHost(t)})
+	legacy := `{"schema_version":1,"adoptions":[{"list":"ssl_bypass_patterns","source":"yaml-seed","actor":"admin",` +
+		`"adopted_at":"2026-12-01T00:00:00Z","fingerprint":"` + fp + `"}]}`
+	ccpMust(t, os.WriteFile(filepath.Join(dir, "seeded_adoptions.json"), []byte(legacy), 0o600))
+
+	sltRestartWith(t, inspectionRulesConfig{SSLBypassPatterns: []string{"*." + sltHost(t)}})
+	got := sltStatus(t, "ssl_bypass_patterns")
+	if got.Proven || !got.Seeded || got.Fingerprint != fp || got.Adoption == nil {
+		t.Fatalf("a legacy record without persistence = %+v; want the seed unproven, the record kept", got)
+	}
+	csdWantServed(t, "ssl_bypass_patterns", false, "a legacy record without persistence")
 }

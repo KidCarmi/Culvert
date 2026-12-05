@@ -5,14 +5,20 @@ package main
 // per list (the latest adoption), written atomically. Absent file = no
 // adoptions, the pre-adoption behaviour. Older binaries never read it.
 //
-// For a list whose store keeps a file, the adoption wrote that file and the
-// parsed file proves the list on every later start; the record is history.
-// For a list whose store keeps NO file, the record is the only durable
-// proof: initSeededAdoptions re-proves the re-seeded list at start-up when
-// its fingerprint still matches (a changed seed stays unproven). A record
-// never re-proves a file-backed list whose file is gone: that is the "missing
-// file restored nothing" case, and the list may have changed after the
-// adoption.
+// Each record says how the adoption was kept (persistence, from the store at
+// adoption time). A "file" adoption wrote the store's file, and the parsed
+// file proves the list on every later start; the record is history and is
+// never replayed — not even when the file and its configured path are later
+// removed (the list may have been edited in the file after the adoption, and
+// "a missing file restored nothing"). A "memory" adoption (the store kept no
+// file) has the record as its only durable proof: initSeededAdoptions
+// re-proves the re-seeded list at start-up when its fingerprint still
+// matches (a changed seed stays unproven). Once a memory record meets a
+// store that now keeps a file, it is marked superseded (superseded_at),
+// durably: later edits live in that file, and removing the file afterwards
+// must not revive the old adoption. A record without persistence is never
+// replayed (fail toward unproven: data planes keep their own list). A fresh
+// adoption replaces the record.
 
 import (
 	"encoding/json"
@@ -30,6 +36,12 @@ import (
 // seededAdoptionsSchema is the provenance file's schema version.
 const seededAdoptionsSchema = 1
 
+// How an adoption was kept (seededListAdopted.Persistence).
+const (
+	seededPersistenceFile   = "file"   // written to the store's file; the file proves it
+	seededPersistenceMemory = "memory" // the store kept no file; the record proves it
+)
+
 // seededListAdopted is one adoption's provenance.
 type seededListAdopted struct {
 	List        string `json:"list"`
@@ -37,6 +49,13 @@ type seededListAdopted struct {
 	Actor       string `json:"actor"`
 	AdoptedAt   string `json:"adopted_at"`
 	Fingerprint string `json:"fingerprint"`
+	// Persistence is seededPersistenceFile or seededPersistenceMemory. Only
+	// a memory adoption is replayed at start-up; a record without it never is.
+	Persistence string `json:"persistence,omitempty"`
+	// SupersededAt is when a memory adoption met a store that keeps a file
+	// (that file carries the list's authority from then on); a superseded
+	// record is never replayed.
+	SupersededAt string `json:"superseded_at,omitempty"`
 }
 
 type seededAdoptionsFile struct {
@@ -213,22 +232,51 @@ func initSeededAdoptions(_ *startupState) {
 	reapplySeededAdoptions()
 }
 
-// reapplySeededAdoptions re-proves each adopted list whose store keeps no
-// file and whose re-seeded contents still match the adoption's fingerprint.
+// reapplySeededAdoptions re-proves each list adopted in memory whose store
+// still keeps no file and whose re-seeded contents still match the
+// adoption's fingerprint.
 func reapplySeededAdoptions() {
 	for _, rec := range seededAdoptions.all() {
-		a, ok := seededListAdapterFor(rec.List)
-		if !ok {
-			continue
+		if a, ok := seededListAdapterFor(rec.List); ok {
+			reapplySeededAdoption(a, rec)
 		}
-		row := a.status()
-		if !row.Seeded || row.Persisted || row.Fingerprint != rec.Fingerprint {
-			continue
-		}
-		if _, err := a.adopt(rec.Fingerprint); err != nil {
-			logger.Printf("SeededLists: re-applying the adoption of %q failed: %q", sanitizeLog(rec.List), sanitizeLog(err.Error()))
-			continue
-		}
-		logger.Printf("SeededLists: %q re-proven from its recorded adoption (no file keeps it)", sanitizeLog(rec.List))
 	}
+}
+
+// reapplySeededAdoption replays one record. A file-backed, superseded or
+// legacy (no persistence) record is never replayed. A memory record whose
+// store now keeps a file is superseded, durably, and not replayed.
+func reapplySeededAdoption(a seededListAdapter, rec seededListAdopted) {
+	if rec.Persistence != seededPersistenceMemory || rec.SupersededAt != "" {
+		return
+	}
+	row := a.status()
+	if !row.Available {
+		return
+	}
+	if row.Persisted {
+		supersedeSeededAdoption(rec)
+		return
+	}
+	if !row.Seeded || row.Fingerprint != rec.Fingerprint {
+		return
+	}
+	if _, err := a.adopt(rec.Fingerprint); err != nil {
+		logger.Printf("SeededLists: re-applying the adoption of %q failed: %q", sanitizeLog(rec.List), sanitizeLog(err.Error()))
+		return
+	}
+	logger.Printf("SeededLists: %q re-proven from its recorded adoption (no file keeps it)", sanitizeLog(rec.List))
+}
+
+// supersedeSeededAdoption marks a memory adoption superseded by the file its
+// store now keeps. A failed write is logged; the record is still not
+// replayed this start, and the next start retries.
+func supersedeSeededAdoption(rec seededListAdopted) {
+	rec.SupersededAt = seededAdoptionNow()
+	if _, err := seededAdoptions.put(rec); err != nil {
+		logger.Printf("SeededLists: cannot mark the in-memory adoption of %q superseded by its store's file: %q",
+			sanitizeLog(rec.List), sanitizeLog(err.Error()))
+		return
+	}
+	logger.Printf("SeededLists: the in-memory adoption of %q is superseded: its store now keeps a file", sanitizeLog(rec.List))
 }

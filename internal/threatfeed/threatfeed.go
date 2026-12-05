@@ -150,6 +150,16 @@ type Feed struct {
 	// land after a newer one (an admin allowlist edit) that the tracker
 	// already recorded. Lock order: saveMu, then mu.
 	saveMu sync.Mutex
+
+	// adoptMu fences publication on the allowlist adoption transaction
+	// (CLU-010): AdoptAllowlistSeed holds it for its whole body (check →
+	// assert authority → saveToDisk → rollback) and DomainAllowlistForPublish
+	// takes it, so a capture never publishes an adoption whose save then
+	// fails and is taken back. Deliberately NOT saveMu: saveMu is taken
+	// inside saveToDisk (it does not span the adoption) and also covers the
+	// large feed-database write of every sync, which would stall each
+	// snapshot capture behind it. Lock order: adoptMu → saveMu → mu.
+	adoptMu sync.Mutex
 }
 
 // SetGenerations injects the write-generation tracker.
@@ -1022,6 +1032,11 @@ func (tf *Feed) Health() Health {
 // degraded state on OBSERVED evidence (a clean round), never on elapsed time.
 var syncObserver atomic.Pointer[func(SyncOutcome)]
 
+// writeFile is saveToDisk's durable write, swappable ONLY for fault injection
+// and ordering in package-internal tests. Production is always
+// fileutil.AtomicWrite.
+var writeFile = fileutil.AtomicWrite
+
 // SetSyncObserver publishes the sync observer. A nil fn clears it.
 func SetSyncObserver(fn func(SyncOutcome)) {
 	if fn == nil {
@@ -1101,7 +1116,14 @@ func (tf *Feed) DomainAllowlist() []string {
 // that recorded it as set, or changed in this process. The seeded defaults
 // are not: a control plane publishes them as absent, so data planes keep
 // their own allowlist (a fresh one seeds the same defaults).
+//
+// It also observes only COMPLETED adoptions: it takes adoptMu, which
+// AdoptAllowlistSeed holds across assert → save → rollback, so a capture can
+// never publish the seeded defaults as authority whose save then fails and is
+// taken back. Lock order adoptMu → mu. Never call it while holding adoptMu.
 func (tf *Feed) DomainAllowlistForPublish() ([]string, bool) {
+	tf.adoptMu.Lock()
+	defer tf.adoptMu.Unlock()
 	tf.mu.RLock()
 	defer tf.mu.RUnlock()
 	return tf.sortedAllowlistLocked(), tf.allowlistAuth
@@ -1214,8 +1236,11 @@ func (tf *Feed) mutateAllowlist(change func(next map[string]bool) map[string]boo
 // back, unless the allowlist changed in the meantime (that change proved
 // it), and returns the save's error; the database stays marked ahead until
 // a later save lands (errs toward "not durable"). With no database the
-// adoption holds in memory.
+// adoption holds in memory. The whole transaction runs under adoptMu, so a
+// capture (DomainAllowlistForPublish) sees only its outcome.
 func (tf *Feed) AdoptAllowlistSeed(check func(current []string) error) (bool, error) {
+	tf.adoptMu.Lock()
+	defer tf.adoptMu.Unlock()
 	tf.mu.Lock()
 	if tf.allowlistAuth {
 		tf.mu.Unlock()
@@ -1228,8 +1253,9 @@ func (tf *Feed) AdoptAllowlistSeed(check func(current []string) error) (bool, er
 	tf.allowlistAuth = true
 	rev := tf.allowlistRev
 	tf.markLocked()
+	dbPath := tf.dbPath
 	tf.mu.Unlock()
-	if tf.dbPath == "" {
+	if dbPath == "" {
 		return true, nil
 	}
 	err := tf.saveToDisk()
@@ -1517,7 +1543,7 @@ func (tf *Feed) saveToDisk() error {
 	// tmp + chmod + fsync(file) + rename + best-effort fsync(parent
 	// dir) — replaces the previous os.WriteFile+os.Rename which was
 	// atomic-via-rename but NOT fsynced (P6.2 SC-4).
-	if err := fileutil.AtomicWrite(path, data, 0o600); err != nil {
+	if err := writeFile(path, data, 0o600); err != nil {
 		return err
 	}
 	gens.Saved(path, gen)

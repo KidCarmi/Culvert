@@ -549,7 +549,16 @@ func (s *ContentScanner) List() []string {
 // The pattern view is published lock-free for the scan hot path, but every
 // view store happens under s.mu together with the authority, so the read
 // lock here pairs them.
+//
+// It also observes only COMPLETED adoptions: it takes saveMu, which AdoptSeed
+// holds across assert → save → rollback, so a capture can never publish a
+// seed as authority whose save then fails and is taken back (the fleet would
+// keep a snapshot the rollback cannot retract). A capture may therefore wait
+// behind a concurrent Save of this scanner. Lock order saveMu → mu, as
+// AdoptSeed and Save. Never call it while holding saveMu.
 func (s *ContentScanner) ListForPublish() ([]string, bool) {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	raw := s.patterns().raw
