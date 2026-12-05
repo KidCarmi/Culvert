@@ -83,7 +83,7 @@ are TESTED unless an independent oracle also exists.
 | SOCKS5 applies the blocklist and plugins to an IPv6 (ATYP 0x04) destination, and dials it bracketed once | TESTED | `TestSOCKS5IPv6_BlocklistMatchesTheBareAddress`, `TestSOCKS5IPv6_DialTargetIsBracketedOnce` (#2169; both fail on main) |
 | SOCKS5 refuses zoned IPv6 in the DOMAIN form (#2055) | TESTED | `TestZonedIPv6Dest_SOCKS5DomainFormRefused`, which fails if #2045's extracted gate drops main's check (integration hazard found and closed) |
 | The SOCKS5 posture disclosure states the mode actually installed | TESTED | `TestSOCKS5PolicyPosture_DerivedFromInstalledMode` (fails 7 ways on #2033's code) |
-| SOCKS5 is policy-enforced by default | UNRESOLVED | SWG-901 open: default stays `legacy` until the owner flips it; enforce is opt-in |
+| SOCKS5 is policy-enforced by default | TESTED + mutation | SWG-901 `enforced`: `TestSOCKS5PolicyMode_DefaultEnforces`, `TestSOCKS5PolicyMode_ConfigKey` (legacy refused); e2e enforce rows run with the key absent and E0 starts the binary with `legacy` (`results/2026-12-05.md`); mutants f-default-unenforced and g-legacy-accepted CAUGHT |
 | A plain-HTTP WebSocket upgrade never forwards `Proxy-Authorization` to the origin | TESTED | real sockets, origin records headers; fails with the fix reverted (#2035) |
 | A WebSocket upgrade to a silent origin is bounded and released on client hang-up | TESTED | #2079 (`-race`, measured 470 goroutines → 0) |
 | Zoned IPv6 reaches the same address on a host with IPv6 loopback | UNRESOLVED | pathdiff `DialAlias` LEAD: no IPv6 loopback on the recording host |
@@ -92,7 +92,7 @@ are TESTED unless an independent oracle also exists.
 
 | Property | Status | Evidence |
 |---|---|---|
-| Real binary, real sockets, real LDAP: Allow/Drop/Block_Page/Redirect/Inspect/default-deny/group/identity/threat, SOCKS5 vs CONNECT, three modes | TESTED + mutation | `test/socks5-e2e`: 162/162 PASS, 5/5 mutants CAUGHT (`results/2026-11-29.md`) |
+| Real binary, real sockets, real LDAP: Allow/Drop/Block_Page/Redirect/Inspect/default-deny/group/identity/threat, SOCKS5 vs CONNECT, enforce (default) and shadow, legacy refused | TESTED + mutation | `test/socks5-e2e`: 109/109 PASS, 7/7 mutants CAUGHT (`results/2026-12-05.md`) |
 | A category-group Deny blocks HTTP and CONNECT on the wire, origin not contacted | TESTED | `TestCategoryGroup_TrailingDotPattern_BlockedOnTheWire` (both verbs forwarded on main) |
 | Allow, Redirect and Drop in the generated campaign | TESTED (table only) | pathdiff `ActionDispatch` ten-row table; the campaign generates Block_Page rules only |
 
@@ -113,7 +113,7 @@ are TESTED unless an independent oracle also exists.
 | Tie order survives a CP snapshot | TESTED | `TestPolicyTieOrder_ReplaceAllAndSnapshotKeepTieOrder` |
 | A DP's last-good replay after a raw non-canonical admin-settings default action ends canonical on the next save | TESTED | `TestAdminSettingsDefaultAction_DPLastGoodReplayRetiresRawValue` (#2214; negative control: removing the word fence fails it) |
 | Policy publication on a control plane at commit; snapshot captured inside the publish commit | TESTED | main #2096 tests; not re-examined |
-| Restart with the SOCKS5 policy mode | TESTED | startup-only setting; e2e E1 asserts the startup announcement per mode |
+| Restart with the SOCKS5 policy mode | TESTED | startup-only setting; e2e E1 asserts the startup announcement per mode (enforce with the key absent); E0 asserts `legacy` refuses to start |
 
 ## Defects confirmed in this campaign
 

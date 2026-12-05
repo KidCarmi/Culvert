@@ -16,21 +16,21 @@ package main
 //
 // proxy.socks5_policy_mode selects how the verdict is used:
 //
-//   - legacy (the default; the key absent): no Stage-2 evaluation, no new
-//     counter, no new log line. Kept only for the integration period; making
-//     enforce the default and deleting legacy is a separate, later step (the
-//     owner decides when). Deleting it removes one switch arm in
-//     socks5ApplyPolicy, one parse case and its tests — nothing else exists to
-//     serve it.
-//   - shadow: evaluate and record, NEVER refuse on policy. Charges no policy
+//   - enforce (the default; the key absent): the verdict decides
+//     (socks5_policy_enforce.go). It is the real decision path, so it charges
+//     rule accounting and writes request-log entries the way the CONNECT
+//     dispatcher (applyPolicyDecision) does.
+//   - shadow (explicit opt-in, a preview): evaluate and record, NEVER refuse on policy. Charges no policy
 //     accounting (no rule hit counters, last-hit stamp, ruleMet, request-log
 //     entry or statBlocked). Evidence: culvert_socks5_policy_decisions_total,
 //     culvert_socks5_requests_total and a rate-limited SOCKS5
 //     POLICY_WOULD_BLOCK line. socks5ShadowPolicy returns nothing, which is how
 //     "shadow never refuses" is structural rather than a convention.
-//   - enforce: the verdict decides (socks5_policy_enforce.go). It is the real
-//     decision path, so it charges rule accounting and writes request-log
-//     entries the way the CONNECT dispatcher (applyPolicyDecision) does.
+//
+// The former legacy mode (no Stage-2 evaluation) is retired (owner direction
+// 2026-11-23, after the parity harness and the SOCKS5 end-to-end verification
+// passed): the value is refused at load, so a config that still asks for it
+// stops startup instead of being served with a posture it did not ask for.
 //
 // What SOCKS5 cannot honour is refused, never downgraded: an Allow rule that
 // requires TLS inspection (SSLAction Inspect) would be served by CONNECT as an
@@ -64,41 +64,40 @@ import (
 )
 
 // socks5PolicyMode selects how SOCKS5 destinations meet Stage-2 policy. The
-// zero value is legacy, so an unset state can never mean "evaluate".
+// zero value is enforce, so an unset state can never mean "not enforced".
 type socks5PolicyMode int32
 
 const (
-	socks5PolicyLegacy  socks5PolicyMode = iota // no Stage-2 evaluation (integration period only)
-	socks5PolicyShadow                          // evaluate, record, never enforce
-	socks5PolicyEnforce                         // the Stage-2 verdict decides
+	socks5PolicyEnforce socks5PolicyMode = iota // the Stage-2 verdict decides (the default)
+	socks5PolicyShadow                          // evaluate, record, never enforce (explicit preview)
 )
 
 // socks5PolicyModeKey is the YAML key, as operators write it.
 const socks5PolicyModeKey = "proxy.socks5_policy_mode"
 
-// parseSOCKS5PolicyMode resolves the YAML value. Absent ("") is legacy. Values
-// are case-sensitive, like every other enum key in config.yaml.
+// parseSOCKS5PolicyMode resolves the YAML value. Absent ("") is enforce.
+// Values are case-sensitive, like every other enum key in config.yaml.
 //
-// TRANSITIONAL (owner direction 2026-11-23). The mode setting, "legacy" and
-// "shadow" exist only to validate enforcement before it becomes unconditional.
-// Removal criteria, in order: (1) the SWG-901 parity harness
+// TRANSITIONAL (owner direction 2026-11-23). The setting exists only while
+// shadow is still useful as a preview. Done: (1) the SWG-901 parity harness
 // (socks5_parity_test.go: policy, threat-feed and identity differentials with
-// their negative controls) and an end-to-end SOCKS5 verification are green on
-// main; (2) "enforce" becomes the default here ("" → socks5PolicyEnforce);
-// (3) in a later release "legacy" is deleted — this case, its arm in
-// socks5ApplyPolicy and its tests — and, once shadow has served its purpose,
-// the key itself, leaving SOCKS5 always enforced. Nothing else in the tree
-// exists to serve legacy. Not done in the branch that introduced enforce.
+// their negative controls) and the SOCKS5 end-to-end verification
+// (test/socks5-e2e) are green on main; (2) "enforce" is the default;
+// (3) "legacy" is retired: refused here, with no arm in socks5ApplyPolicy.
+// Left: once shadow has served its purpose, delete it and the key, leaving
+// SOCKS5 always enforced. An invalid value resolves to enforce, so a caller
+// that ignored the error would still fail closed.
 func parseSOCKS5PolicyMode(raw string) (socks5PolicyMode, error) {
 	switch raw {
-	case "", "legacy":
-		return socks5PolicyLegacy, nil
+	case "", "enforce":
+		return socks5PolicyEnforce, nil
 	case "shadow":
 		return socks5PolicyShadow, nil
-	case "enforce":
-		return socks5PolicyEnforce, nil
+	case "legacy":
+		return socks5PolicyEnforce, fmt.Errorf("%s: \"legacy\" was retired (contract SWG-901): SOCKS5 access policy is always "+
+			"evaluated. Remove the key to enforce it, or set \"shadow\" to preview verdicts without enforcing them", socks5PolicyModeKey)
 	}
-	return socks5PolicyLegacy, fmt.Errorf("%s: must be \"legacy\", \"shadow\" or \"enforce\", got %q", socks5PolicyModeKey, raw)
+	return socks5PolicyEnforce, fmt.Errorf("%s: must be \"enforce\" (the default) or \"shadow\", got %q", socks5PolicyModeKey, raw)
 }
 
 // socks5PolicyModeState holds the installed mode. Written once at startup
@@ -124,19 +123,19 @@ func loadSOCKS5PolicyMode() socks5PolicyMode {
 
 // installSOCKS5PolicyMode installs the configured mode at startup. raw has
 // already passed FileConfig.validate, so a parse error here is a wiring bug;
-// it is logged and the mode stays legacy, which is today's default. Only a
-// non-legacy mode logs, so a legacy install's startup output is unchanged.
+// it is logged and the mode is enforce, the default (fail closed). Nothing is
+// logged when the SOCKS5 listener is disabled and the key is absent, so an
+// ordinary appliance's startup output is unchanged.
 func installSOCKS5PolicyMode(raw string, listenerConfigured bool) {
 	mode, err := parseSOCKS5PolicyMode(raw)
 	if err != nil {
-		logger.Printf("SOCKS5 policy mode: %q; staying in legacy mode", sanitizeLog(err.Error()))
+		logger.Printf("SOCKS5 policy mode: %q; enforcing", sanitizeLog(err.Error()))
 	}
 	setSOCKS5PolicyMode(mode)
-	if mode == socks5PolicyLegacy {
-		return
-	}
 	if !listenerConfigured {
-		logger.Printf("SOCKS5 policy mode: %s is configured but the SOCKS5 listener is disabled; it has no effect", socks5ModeLabel(mode))
+		if raw != "" {
+			logger.Printf("SOCKS5 policy mode: %s is configured but the SOCKS5 listener is disabled; it has no effect", socks5ModeLabel(mode))
+		}
 		return
 	}
 	if mode == socks5PolicyShadow {
@@ -147,7 +146,7 @@ func installSOCKS5PolicyMode(raw string, listenerConfigured bool) {
 		"rules that require TLS inspection are refused (inspection_unsupported)")
 }
 
-// socks5ModeLabel is the bounded label for a non-legacy mode.
+// socks5ModeLabel is the bounded label for a mode.
 func socks5ModeLabel(m socks5PolicyMode) string {
 	if m == socks5PolicyEnforce {
 		return "enforce"
@@ -157,7 +156,7 @@ func socks5ModeLabel(m socks5PolicyMode) string {
 
 // socks5Grant is what an ALLOWED connection carries to its request-log entries:
 // the matched rule (enforce Allow by rule only) and the attribution the CONNECT
-// allow branch records. Zero in legacy and shadow, which attribute no rule.
+// allow branch records. Zero in shadow, which attributes no rule.
 type socks5Grant struct {
 	match       *PolicyMatch
 	ruleMatched string
@@ -170,8 +169,6 @@ type socks5Grant struct {
 // the caller must return.
 func socks5ApplyPolicy(conn net.Conn, who ProxyIdentity, host string, atyp byte) (socks5Grant, bool) {
 	switch loadSOCKS5PolicyMode() {
-	case socks5PolicyLegacy:
-		return socks5Grant{}, true
 	case socks5PolicyShadow:
 		// Called as a bare statement: it has no result to branch on.
 		socks5ShadowPolicy(who, host, atyp)
@@ -263,7 +260,7 @@ func socks5RuleWouldInspect(action SSLAction, host string) bool {
 func socks5ShadowPolicy(who ProxyIdentity, host string, atyp byte) {
 	// A panic in the evaluator must not become the one way shadow changes an
 	// outcome: unrecovered here it would unwind into handleSOCKS5's
-	// recoverGoroutine and close a connection legacy mode would have served.
+	// recoverGoroutine and close a connection shadow promises to serve.
 	// It is recorded (crash counter, throttled audit/log — no destination
 	// bytes) and the connection proceeds unevaluated.
 	defer func() {
@@ -347,17 +344,17 @@ func noteSOCKS5RequestATYP(atyp byte) {
 	}
 }
 
-// writeSOCKS5PolicyMetrics emits the SOCKS5 policy families, and ONLY in shadow
-// or enforce mode: on a legacy node the series are absent, not zero, so a
-// dashboard can tell "not evaluated" from "evaluated, nothing refused". The
-// mode is startup-only, so only the installed mode's series are emitted; the
-// refusal verdict reads would_block in shadow (nothing was refused) and block
-// in enforce.
+// writeSOCKS5PolicyMetrics emits the SOCKS5 policy families, and ONLY on a
+// node that configured the SOCKS5 listener: elsewhere the series are absent,
+// not zero, so an ordinary appliance's /metrics is unchanged now that every
+// node's mode is enforce by default. The mode is startup-only, so only the
+// installed mode's series are emitted; the refusal verdict reads would_block
+// in shadow (nothing was refused) and block in enforce.
 func writeSOCKS5PolicyMetrics(w io.Writer) {
-	mode := loadSOCKS5PolicyMode()
-	if mode == socks5PolicyLegacy {
+	if socks5PolicyListenerPort.Load() <= 0 {
 		return
 	}
+	mode := loadSOCKS5PolicyMode()
 	m, refused := 0, "would_block"
 	if mode == socks5PolicyEnforce {
 		m, refused = 1, "block"

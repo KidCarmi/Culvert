@@ -1647,6 +1647,23 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Changed (breaking)
 
+- **SOCKS5 is policy-enforced by default, and the `legacy` mode is retired
+  (contract SWG-901, owner decision 4).**
+  - A node with the SOCKS5 listener and no `proxy.socks5_policy_mode` now
+    decides every SOCKS5 CONNECT with the same rules and default action as
+    HTTP and CONNECT. It used to skip access policy. With rules present and
+    none matching, the default action now denies SOCKS5 too. An Allow rule
+    that requires TLS inspection refuses the connection, because SOCKS5
+    cannot inspect.
+  - `socks5_policy_mode: legacy` stops startup with a message naming the
+    replacement. Remove the key, or set `shadow` to preview verdicts first.
+  - The startup `WARNING` about unenforced SOCKS5 is gone with the posture
+    it described. The `socks5_policy_enforcement` diagnostics row is `ok` by
+    default, `warn` in `shadow`. The SOCKS5 policy metrics appear only on a
+    node with the listener configured, so other nodes are unchanged.
+  - Unchanged: the listener is off unless configured, and the threat feed
+    and the LDAP-only credential check apply in every mode.
+
 - **Proxy authentication, once established, never switches itself off (owner
   decision "Durable Authentication Posture", 2026-11-23; contract AUTH-006).**
   Each node now keeps a durable marker, `<data dir>/proxy_auth_posture.json`,

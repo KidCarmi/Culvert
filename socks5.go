@@ -447,8 +447,8 @@ func handleSOCKS5(conn net.Conn) {
 
 	// ── Stage-2 policy (SWG-901) ─────────────────────────────────────────────
 	// After the pre-dispatch blocks, before the SSRF guard and dial — the
-	// CONNECT order. legacy: no evaluation; shadow: evaluate and record, never
-	// refuse; enforce: the verdict decides. See socks5_policy.go.
+	// CONNECT order. enforce (the default): the verdict decides; shadow:
+	// evaluate and record, never refuse. See socks5_policy.go.
 	grant, allowed := socks5ApplyPolicy(conn, who, host, atyp)
 	if !allowed {
 		return
@@ -595,7 +595,7 @@ func socks5ContentBlocked(conn net.Conn, who ProxyIdentity, host string) bool {
 }
 
 // recordSOCKS5Established writes the request-log entry for an established
-// tunnel. Legacy and shadow carry no rule; an enforce default-allow records
+// tunnel. Shadow carries no rule; an enforce default-allow records
 // "default-allow"/"Allow" and an enforce Allow rule is attributed as the
 // CONNECT allow branch of applyPolicyDecision does — rule name, Allow, rule ID
 // and the per-rule "log traffic" gate (off: counted for stats, no feed entry).
