@@ -91,12 +91,21 @@ func (c *checker) lowRequirementApprovals() {
 			continue
 		}
 		if !c.in.Approved[CapabilityDigest(cp)] {
-			// A valid BASE standing policy replaces the per-entry signature
-			// and its approval_expires (the policy carries its own expiry);
-			// every use is listed (design §16.2).
+			// A valid BASE standing policy replaces the per-entry signature;
+			// every use is listed (design §16.2). It also replaces the
+			// classification's approval_expires ONLY when it provides an
+			// effective, enforceable expiry at this check's live clock (owner
+			// rule B); otherwise the classification needs its own.
 			if p := c.standingPolicy(base[cp.ID], cp); p != nil {
 				if c.in.PolicyUses != nil {
 					*c.in.PolicyUses = append(*c.in.PolicyUses, policyUse(p, cp))
+				}
+				if p.EnforceableExpiry(c.in.Today) {
+					continue
+				}
+				if msg := window(cp.ApprovalExpires, c.in.Today); msg != "" {
+					c.bad("%s: entering low-requirement class %s: approval_expires %s: standing policy %s provides no enforceable expiry at %s (validated at this clock, before its expires, at most %d months), so the classification needs its own",
+						cp.ID, cp.Class, msg, p.ID, c.in.Today, maxPolicyMonths)
 				}
 				continue
 			}

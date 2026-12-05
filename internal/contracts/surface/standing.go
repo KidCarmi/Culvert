@@ -68,6 +68,10 @@ import (
 //     strict decoding, so a twin that does not decode still disables the id;
 //     a file whose asserted id cannot be read (not YAML, a non-scalar id, a
 //     merge key) disables every policy (policyFileIDs).
+//   - a covered classification needs no capability-digest approval, and it
+//     skips its own approval_expires only when the policy provides an
+//     effective, enforceable expiry at this check's live clock
+//     (EnforceableExpiry, owner rule B); otherwise it needs a live one.
 //
 // Any defect makes the whole policy invalid: it authorizes nothing and is
 // never partially applied. An expired or invalid BASE policy is a NOTE, not a
@@ -175,6 +179,24 @@ type StandingPolicy struct {
 	Authorizes PolicyGrant `yaml:"authorizes"`
 
 	tmpl *claimTemplate
+	// liveAt is the live clock LoadPolicies validated the policy's dates
+	// against; "" for a policy that did not come through LoadPolicies.
+	liveAt string
+}
+
+// EnforceableExpiry reports whether the policy provides an effective,
+// enforceable expiration boundary at today (owner rule B), the only case in
+// which a classification it authorizes may skip its own approval_expires:
+// LoadPolicies validated its dates against this very live clock, today is
+// before its expires, and expires - issued is at most maxPolicyMonths. The
+// dates are re-read at use, so nothing set after loading widens it.
+func (p *StandingPolicy) EnforceableExpiry(today string) bool {
+	now, err1 := time.Parse(dateLayout, today)
+	issued, err2 := time.Parse(dateLayout, p.Issued)
+	expires, err3 := time.Parse(dateLayout, p.Expires)
+	return p.liveAt != "" && p.liveAt == today && err1 == nil && err2 == nil && err3 == nil &&
+		!issued.After(now) && now.Before(expires) && expires.After(issued) &&
+		!expires.After(issued.AddDate(0, maxPolicyMonths, 0))
 }
 
 var (
@@ -239,6 +261,7 @@ func LoadPolicies(in *PolicyInput, today string, components []string) (valid []*
 		case len(dup) > 1:
 			unusable = append(unusable, newUnusable(paths[p], p, []string{"duplicate id, also in " + strings.Join(dup, ", ")}))
 		default:
+			p.liveAt = today
 			valid = append(valid, p)
 		}
 	}
