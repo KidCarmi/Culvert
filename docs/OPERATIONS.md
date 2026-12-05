@@ -534,6 +534,13 @@ linked above is the only supported reference.
   old `/app` copy, so customised categories would otherwise be lost.
 * `cluster.json`, `cluster-ca.crt/key` — cluster identity
 * `config_versions/v{N}.json` — automatic config snapshots (50 kept)
+* `ha_ancestry.json` — Control Plane only: which configuration versions
+  each activation of this node issued (ADR-0064 part D). Not archived by
+  `--backup`, like the version floor `cp_config_version.json`: a restored
+  copy would claim history this node no longer holds. A corrupt or unreadable
+  file is replaced at the next activation by one that trusts nothing
+  below the version floor. On an HA-configured node a write failure refuses
+  the commit (and the activation), so fix the storage, not the file.
 * `ui_users.json` — admin accounts (bcrypt hashes)
 * `audit.jsonl`, `requests.jsonl` — audit and request logs
 * `.culvert-writer.lock` — the single-writer lock (zero bytes; see below).
