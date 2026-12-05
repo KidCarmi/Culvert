@@ -771,9 +771,19 @@ the node join that peer on a later attempt once it answers as leader.
 >   failover would answer it to a data plane that applied a commit the standby never replicated, and no
 >   release exists yet to clear that node, so it would stay on its configuration with no remedy but a
 >   wipe. They land with arming. Alerts with hysteresis follow as D5b.
+> - D5b — alerts with hysteresis: `publication_gate_not_ancestry` and `publication_gate_contradiction`
+>   page once on entering, with counts; `publication_gate_recovered` only after ten clear minutes; no
+>   re-page while a condition flaps. A condition counts only nodes that reported within five minutes, so
+>   a node that stopped polling does not hold it open. Evaluation is started from the report path and
+>   the status read, at most every 15 seconds, on its own guarded goroutine (no long-lived loop; with no
+>   reports and no status reads an open condition recovers at the next of either). Alerts-panel
+>   checkboxes for all three.
+>   *Refinement:* the armed-gate conditions (held, unknown present, lineage-less present) are paged with
+>   arming, on the same engine: before arming, unknown nodes are served as today and nothing is held,
+>   so paging them would page every upgraded cluster for nothing.
 > - Next, in order:
->   alerts (D5b); arming and disarm, with the unarmed rule and the fast path; hold and reconciliation;
->   release; upgrade-order guards.
+>   arming and disarm, with the unarmed rule, the fast path and the armed-gate alerts; hold and
+>   reconciliation; release; upgrade-order guards.
 >
 > **Refinements made in implementation** (each strictly safer; flagged for the owner):
 >
