@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goccy/go-yaml"
 
@@ -344,13 +345,20 @@ func TestGateWorkflowE2E(t *testing.T) {
 	signedBase := func(g gateTree) gateTree { return realSigned(t, g, ownerKey, ownerLine) }
 	withSigners := signedBase(base)
 	withPolicy := withSigners.clone()
-	withPolicy[gatePolicyPath] = gatePolicySP1
+	// The workflow never passes -today, so the policy's live clock is this
+	// machine's wall clock: date the base commit and the policies relative to
+	// it, so the reproduction does not expire with the fixture's fixed dates.
+	now := time.Now().UTC()
+	day := func(d int) string { return now.AddDate(0, 0, d).Format("2006-01-02") }
+	livePolicy := strings.Replace(strings.Replace(gatePolicySP1, "issued: 2026-11-01", "issued: "+day(-30), 1),
+		"expires: 2027-10-31", "expires: "+day(300), 1)
+	withPolicy[gatePolicyPath] = livePolicy
 	unsignedPolicy := withPolicy.clone()
 	withPolicy = signedBase(withPolicy)
 	secretHead := withSecret(t, withPolicy, "GATE_DB_TOKEN")
 	// An expired base policy must not block an unrelated change.
 	expiredBase := withSigners.clone()
-	expiredBase[gatePolicyPath] = strings.Replace(gatePolicySP1, "expires: 2027-10-31", "expires: 2026-11-30", 1)
+	expiredBase[gatePolicyPath] = strings.Replace(livePolicy, "expires: "+day(300), "expires: "+day(-1), 1)
 	expiredBase = signedBase(expiredBase)
 	unrelated := expiredBase.clone().edit(t, "main.go", "// Command gate is", "// Command gate (edited) is")
 	for _, c := range []struct {
@@ -368,7 +376,7 @@ func TestGateWorkflowE2E(t *testing.T) {
 		{"guard on/policy merged unsigned has no authority", unsignedPolicy, true, true, "NOTE standing policy " + gatePolicyPath + " (SP-001) authorizes nothing: no owner signature over its digest", withSecret(t, unsignedPolicy, "GATE_DB_TOKEN")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("GIT_COMMITTER_DATE", gateBaseDate)
+			t.Setenv("GIT_COMMITTER_DATE", now.Format(time.RFC3339))
 			head := secretHead
 			if c.head != nil {
 				head = c.head

@@ -45,9 +45,9 @@ import (
 //     a name of literal characters with at most one `*` that matches one or
 //     more characters of the kind's name alphabet, anchored on each side by
 //     at least minTemplateAnchor literal characters (standing_template.go).
-//     The authorized set is exactly
-//     characterizable from the text, so it is printed in the report
-//     (POLICY-SCOPE) with the discovered declarations it covers;
+//     The authorized set is exactly characterizable from the text, so it is
+//     printed in the report (POLICY-SCOPE) with the discovered declarations
+//     it covers;
 //   - requires is a closed vocabulary of evidence the gate extracts itself
 //     (requiresTerms); an unknown term invalidates the policy;
 //   - a policy carries issued and expires; expires - issued is at most
