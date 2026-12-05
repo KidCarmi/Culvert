@@ -43,6 +43,7 @@ import (
 	"github.com/KidCarmi/Culvert/internal/hostutil"
 	"github.com/KidCarmi/Culvert/internal/obs"
 	"github.com/KidCarmi/Culvert/internal/ssrf"
+	"github.com/KidCarmi/Culvert/internal/storegen"
 )
 
 // entry records the threat intel source for a URL or domain.
@@ -103,6 +104,11 @@ type Feed struct {
 	maskedHits    atomic.Int64 // domain hits suppressed by the allowlist (security-bypass observability)
 	enabled       bool
 
+	// loadErr is why an existing persisted DB could not be read or parsed at
+	// Init (nil when it loaded or did not exist): the feed then starts empty
+	// until the first sync rewrites the file (LoadErr).
+	loadErr error
+
 	// failedSources is the BOUNDED classification of the most recent failure:
 	// the names of the feeds that did not fetch cleanly, sorted and joined
 	// ("urlhaus", "openphish", "urlhaus+openphish", "" when all fetched).
@@ -128,6 +134,32 @@ type Feed struct {
 	// view is the lock-free read side of the three per-request lookups
 	// (Enabled / CheckDomain / CheckURL). See readView.
 	view atomic.Pointer[readView]
+
+	// gens tracks whether the URLs, domains or allowlist changed after the
+	// DB file's last landed write (internal/storegen). Injected by the
+	// application; nil tracks nothing. Read and written under mu.
+	gens *storegen.Tracker
+
+	// saveMu serializes saveToDisk from the generation capture through the
+	// rename, so a slower save of an older snapshot (the sync loop) can never
+	// land after a newer one (an admin allowlist edit) that the tracker
+	// already recorded. Lock order: saveMu, then mu.
+	saveMu sync.Mutex
+}
+
+// SetGenerations injects the write-generation tracker.
+func (tf *Feed) SetGenerations(t *storegen.Tracker) {
+	tf.mu.Lock()
+	tf.gens = t
+	tf.mu.Unlock()
+}
+
+// markLocked records a change to what the DB file holds (URLs, domains,
+// allowlist). Caller holds mu for writing.
+func (tf *Feed) markLocked() {
+	if tf.dbPath != "" {
+		tf.gens.Mutated(tf.dbPath)
+	}
 }
 
 // readView is the immutable read-side projection of the feed, published under
@@ -251,8 +283,19 @@ func (tf *Feed) Init(dbPath string, syncInterval time.Duration) {
 	if dbPath != "" {
 		if err := tf.loadFromDisk(dbPath); err != nil {
 			obs.Printf("ThreatFeed: could not load persisted DB (%v) — will sync fresh", err)
+			tf.mu.Lock()
+			tf.loadErr = err
+			tf.mu.Unlock()
 		}
 	}
+}
+
+// LoadErr reports why the persisted DB existed but could not be read or
+// parsed at Init, or nil.
+func (tf *Feed) LoadErr() error {
+	tf.mu.RLock()
+	defer tf.mu.RUnlock()
+	return tf.loadErr
 }
 
 // Backoff bounds for a failed sync round. See feedRetryRationale.
@@ -414,6 +457,7 @@ func (tf *Feed) applySync(newURLs, newDomains map[string]entry, failures []strin
 	entries := int64(len(newURLs))
 	tf.urls = newURLs
 	tf.domains = newDomains
+	tf.markLocked()
 	tf.lastSync = now
 	if len(failures) == 0 {
 		tf.lastSuccess = now
@@ -1141,6 +1185,7 @@ func (tf *Feed) mutateAllowlist(change func(next map[string]bool) map[string]boo
 		tf.allowlistAuth = true
 	}
 	tf.domainAllowlist = next
+	tf.markLocked()
 	tf.publishLocked()
 	tf.mu.Unlock()
 	if tf.dbPath != "" {
@@ -1378,6 +1423,8 @@ func (tf *Feed) restoreAllowlistLocked(db *feedDB) {
 }
 
 func (tf *Feed) saveToDisk() error {
+	tf.saveMu.Lock()
+	defer tf.saveMu.Unlock()
 	tf.mu.RLock()
 	allowlist := make([]string, 0, len(tf.domainAllowlist))
 	for d := range tf.domainAllowlist {
@@ -1410,6 +1457,8 @@ func (tf *Feed) saveToDisk() error {
 	if tf.allowlistAuth {
 		db.DomainAllowlist, db.DomainAllowlistProven = allowlist, true
 	}
+	path, gens := tf.dbPath, tf.gens
+	gen := gens.Capture(path)
 	tf.mu.RUnlock()
 
 	data, err := json.Marshal(db)
@@ -1420,7 +1469,11 @@ func (tf *Feed) saveToDisk() error {
 	// tmp + chmod + fsync(file) + rename + best-effort fsync(parent
 	// dir) — replaces the previous os.WriteFile+os.Rename which was
 	// atomic-via-rename but NOT fsynced (P6.2 SC-4).
-	return fileutil.AtomicWrite(tf.dbPath, data, 0o600)
+	if err := fileutil.AtomicWrite(path, data, 0o600); err != nil {
+		return err
+	}
+	gens.Saved(path, gen)
+	return nil
 }
 
 // Save is the caller-facing wrapper around saveToDisk. Used by paths
@@ -1499,6 +1552,7 @@ func (tf *Feed) ImportFeedData(urls map[string]int64, domains map[string]int64) 
 	tf.mu.Lock()
 	tf.urls = newURLs
 	tf.domains = newDomains
+	tf.markLocked()
 	tf.lastSync = time.Now()
 	tf.publishLocked()
 	tf.mu.Unlock()
@@ -1571,6 +1625,13 @@ func (tf *Feed) republishForTest() {
 	tf.mu.Lock()
 	tf.publishLocked()
 	tf.mu.Unlock()
+}
+
+// DBPath returns the persistence path ("" = feed data lives in memory only).
+func (tf *Feed) DBPath() string {
+	tf.mu.RLock()
+	defer tf.mu.RUnlock()
+	return tf.dbPath
 }
 
 // SetDBPathForTest swaps the persistence path and returns the previous one.

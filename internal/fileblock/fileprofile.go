@@ -215,6 +215,13 @@ func (s *FileProfileStore) SetPath(p string) {
 	s.mu.Unlock()
 }
 
+// Path returns the persistence file path ("" = no persistence).
+func (s *FileProfileStore) Path() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.path
+}
+
 func (s *FileProfileStore) saveLocked() error {
 	// An unproven profile set (empty, or only the seeded built-ins) is never
 	// written (CLU-010 R2): the file would parse as a restored set and the

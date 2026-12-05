@@ -34,6 +34,7 @@ func loadFileBlocking(cfg fileBlockStartupConfig) error {
 
 	if err := globalProfileStore.Load(cfg.ProfilesPath); err != nil {
 		// Non-fatal: original code falls back to in-memory defaults.
+		noteStoreLoadFailed(cfg.ProfilesPath, err)
 		return fmt.Errorf("profile store %q: %w", cfg.ProfilesPath, err)
 	}
 	logger.Printf("FileProfiles: %d profile(s) loaded from %s", len(globalProfileStore.List()), cfg.ProfilesPath)
@@ -60,4 +61,6 @@ func loadFileBlockerExtensions(exts []string) {
 		fileBlocker.SeedDefaults(fileblock.DefaultBlockedExts)
 	}
 	fileBlocker.SetPath(filepath.Join(dataDir, "fileblock.json"))
+	// An unreadable or unparsable file leaves the seed in memory.
+	noteStoreLoadFailed(fileBlocker.Path(), fileBlocker.LoadErr())
 }

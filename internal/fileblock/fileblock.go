@@ -8,6 +8,7 @@ package fileblock
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"mime"
@@ -74,6 +75,10 @@ type FileBlocker struct {
 	mu         sync.RWMutex
 	extensions map[string]bool
 	path       string // persistence file (e.g. /data/fileblock.json); "" = no persistence
+	// loadErr is why an existing persistence file could not be read or parsed
+	// at SetPath (nil when it loaded or did not exist). The extensions in
+	// memory are then the seed, not the file's content (LoadErr).
+	loadErr error
 
 	// view is the immutable read side, rebuilt by publishLocked on every
 	// mutation. Nil until the first publish, which is indistinguishable from an
@@ -140,6 +145,13 @@ func NewBlocker() *FileBlocker {
 	return fb
 }
 
+// Path returns the persistence file ("" = no persistence).
+func (fb *FileBlocker) Path() string {
+	fb.mu.RLock()
+	defer fb.mu.RUnlock()
+	return fb.path
+}
+
 // SetPath configures the persistence file and loads any previously saved
 // extensions from it. If the file doesn't exist, the current in-memory
 // state is kept (caller should load defaults before calling SetPath).
@@ -152,13 +164,18 @@ func (fb *FileBlocker) SetPath(p string) {
 	}
 	data, err := os.ReadFile(p) // #nosec G304 -- operator-configured persistence path
 	if err != nil {
-		return // file doesn't exist yet — keep current state
+		if !errors.Is(err, os.ErrNotExist) {
+			fb.setLoadErr(err)
+		}
+		return // missing or unreadable — keep current state
 	}
 	var exts []string
-	if json.Unmarshal(data, &exts) != nil {
+	if jerr := json.Unmarshal(data, &exts); jerr != nil {
+		fb.setLoadErr(fmt.Errorf("parse %s: %w", path.Base(p), jerr))
 		return
 	}
 	fb.mu.Lock()
+	fb.loadErr = nil
 	fb.extensions = map[string]bool{}
 	for _, ext := range exts {
 		fb.extensions[fb.norm(ext)] = true
@@ -168,21 +185,42 @@ func (fb *FileBlocker) SetPath(p string) {
 	fb.mu.Unlock()
 }
 
+func (fb *FileBlocker) setLoadErr(err error) {
+	fb.mu.Lock()
+	fb.loadErr = err
+	fb.mu.Unlock()
+}
+
+// LoadErr reports why the persistence file existed but could not be read or
+// parsed at the last SetPath, or nil when it loaded or did not exist.
+func (fb *FileBlocker) LoadErr() error {
+	fb.mu.RLock()
+	defer fb.mu.RUnlock()
+	return fb.loadErr
+}
+
 // save persists the current extension list to the configured file.
 // Called internally after Add/Remove/ClearAll — no-op if no path is set.
-func (fb *FileBlocker) save() {
-	// An unproven set (empty, or only the seeded defaults) is never written
-	// (CLU-010 R2): the file would parse as a restored set and the next
-	// restart would publish it to every data plane as authoritative.
+// Caller holds fb.mu.
+func (fb *FileBlocker) save() { _ = fb.saveErr() }
+
+// saveErr is save reporting whether the write landed. Caller holds fb.mu.
+// An unproven set (empty, or only the seeded defaults) is never written
+// (CLU-010 R2): the file would parse as a restored set and the next restart
+// would publish it to every data plane as authoritative.
+func (fb *FileBlocker) saveErr() error {
 	if fb.path == "" || !fb.emptyAuth.Load() {
-		return
+		return nil
 	}
 	exts := make([]string, 0, len(fb.extensions))
 	for ext := range fb.extensions {
 		exts = append(exts, ext)
 	}
 	data, _ := json.Marshal(exts)
-	_ = fileutil.AtomicWrite(fb.path, data, 0o600)
+	if err := fileutil.AtomicWrite(fb.path, data, 0o600); err != nil {
+		return fmt.Errorf("file block list: %w", err)
+	}
+	return nil
 }
 
 // DefaultBlockedExts is loaded at startup when no config override is provided.
@@ -201,12 +239,17 @@ func (fb *FileBlocker) norm(ext string) string {
 }
 
 // Add inserts a normalised extension into the block list and persists.
-func (fb *FileBlocker) Add(ext string) {
+// Best-effort wrapper over AddErr.
+func (fb *FileBlocker) Add(ext string) { _ = fb.AddErr(ext) }
+
+// AddErr is Add reporting whether the write landed. The extension is blocked
+// in memory either way.
+func (fb *FileBlocker) AddErr(ext string) error {
 	ext = fb.norm(ext)
 	if ext == "" || ext == "." {
-		return
+		return nil
 	}
-	fb.mutate(func(set map[string]bool) map[string]bool {
+	return fb.mutate(func(set map[string]bool) map[string]bool {
 		set[ext] = true
 		return set
 	})
@@ -218,8 +261,9 @@ func (fb *FileBlocker) Add(ext string) {
 // is asserted only when the set changed (R1: adding a present extension,
 // removing an absent one or reinstalling the same set leaves an unproven
 // set unproven, so it is still neither saved nor published), in the
-// critical section that installs it, before the save.
-func (fb *FileBlocker) mutate(next func(set map[string]bool) map[string]bool) {
+// critical section that installs it, before the save. It returns the save's
+// error (the *Err mutators report it; the others discard it).
+func (fb *FileBlocker) mutate(next func(set map[string]bool) map[string]bool) error {
 	fb.mu.Lock()
 	defer fb.mu.Unlock()
 	cur := make(map[string]bool, len(fb.extensions)+1)
@@ -230,7 +274,7 @@ func (fb *FileBlocker) mutate(next func(set map[string]bool) map[string]bool) {
 	}
 	fb.extensions = set
 	fb.publishLocked()
-	fb.save()
+	return fb.saveErr()
 }
 
 // ReplaceAll atomically replaces the in-memory extension set with
@@ -259,13 +303,18 @@ func (fb *FileBlocker) ReplaceAll(exts []string) {
 		}
 		newSet[e] = true
 	}
-	fb.mutate(func(map[string]bool) map[string]bool { return newSet })
+	_ = fb.mutate(func(map[string]bool) map[string]bool { return newSet }) // best-effort, as before
 }
 
 // Remove deletes an extension from the block list and persists.
-func (fb *FileBlocker) Remove(ext string) {
+// Best-effort wrapper over RemoveErr.
+func (fb *FileBlocker) Remove(ext string) { _ = fb.RemoveErr(ext) }
+
+// RemoveErr is Remove reporting whether the write landed. The extension is
+// unblocked in memory either way.
+func (fb *FileBlocker) RemoveErr(ext string) error {
 	ext = fb.norm(ext)
-	fb.mutate(func(set map[string]bool) map[string]bool {
+	return fb.mutate(func(set map[string]bool) map[string]bool {
 		delete(set, ext)
 		return set
 	})
@@ -308,7 +357,7 @@ func (fb *FileBlocker) ListForPublish() ([]string, bool) {
 
 // ClearAll removes all blocked extensions. Used by config import "replace" mode.
 func (fb *FileBlocker) ClearAll() {
-	fb.mutate(func(map[string]bool) map[string]bool { return map[string]bool{} })
+	_ = fb.mutate(func(map[string]bool) map[string]bool { return map[string]bool{} }) // best-effort, as before
 }
 
 // Count returns the number of blocked extensions.

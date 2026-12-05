@@ -953,7 +953,22 @@ func cspCaptureAlerts(t *testing.T) func() []string {
 // durable change stands, as for every other publisher), the answer carries the
 // established cluster_publish_rejected fact, nothing is committed (the fleet
 // stays on the last valid snapshot), and the split is never silent.
-func cspWantRefusedSurfaced(t *testing.T, door string, edit func() *httptest.ResponseRecorder, wantLatched bool) {
+// cspRefusal is how a refused publish must be surfaced beyond the caller.
+type cspRefusal int
+
+const (
+	// cspNotLatched: a start-up ordering refusal, not a rejected configuration.
+	cspNotLatched cspRefusal = iota
+	// cspLatchedNoPage: kept as LastPublishError but paging nothing, because
+	// nothing is wrong with the configuration (refusePublishWithoutLeadership:
+	// config_snapshot_rejected would send the operator to "reduce the
+	// oversized collection").
+	cspLatchedNoPage
+	// cspLatchedPaged: a commit-time rejection, latched and paged.
+	cspLatchedPaged
+)
+
+func cspWantRefusedSurfaced(t *testing.T, door string, edit func() *httptest.ResponseRecorder, want cspRefusal) {
 	t.Helper()
 	alerts := cspCaptureAlerts(t)
 	v0, served0 := globalConfigStore.Version(), cspServed(t)
@@ -971,13 +986,15 @@ func cspWantRefusedSurfaced(t *testing.T, door string, edit func() *httptest.Res
 		t.Errorf("%s: served version moved %d → %d", door, served0.Version, got.Version)
 	}
 	msg, _ := globalConfigStore.LastPublishError()
-	if wantLatched {
-		if msg == "" {
-			t.Errorf("%s: a refused publish left no LastPublishError for Diagnostics", door)
-		}
-		if !slices.Contains(alerts(), "config_snapshot_rejected") {
-			t.Errorf("%s: a refused publish fired no config_snapshot_rejected alert (got %v)", door, alerts())
-		}
+	if want != cspNotLatched && msg == "" {
+		t.Errorf("%s: a refused publish left no LastPublishError for Diagnostics", door)
+	}
+	paged := slices.Contains(alerts(), "config_snapshot_rejected")
+	switch {
+	case want == cspLatchedPaged && !paged:
+		t.Errorf("%s: a refused publish fired no config_snapshot_rejected alert (got %v)", door, alerts())
+	case want != cspLatchedPaged && paged:
+		t.Errorf("%s: a refusal that is not a rejected configuration paged config_snapshot_rejected", door)
 	}
 }
 
@@ -989,7 +1006,7 @@ func TestClusterSettingPublish_RefusedPublishIsSurfacedAndConverges(t *testing.T
 		t.Cleanup(func() { nodeLeadershipHeld = prev })
 		cspWantRefusedSurfaced(t, "default action", func() *httptest.ResponseRecorder {
 			return ppDo(apiDefaultAction, "POST", "/api/default-action", map[string]any{"action": "allow"})
-		}, true)
+		}, cspLatchedNoPage)
 		if msg, _ := globalConfigStore.LastPublishError(); !strings.Contains(msg, "leadership") {
 			t.Errorf("LastPublishError = %q, want the leadership refusal", msg)
 		}
@@ -1019,7 +1036,7 @@ func TestClusterSettingPublish_RefusedPublishIsSurfacedAndConverges(t *testing.T
 		// A 204 door: the refusal must still reach the caller.
 		cspWantRefusedSurfaced(t, "blocklist delete", func() *httptest.ResponseRecorder {
 			return ppDo(apiBlocklist, "DELETE", "/api/blocklist?host=csp-cap.example", nil)
-		}, true)
+		}, cspLatchedPaged)
 		if slices.Contains(bl.List(), "csp-cap.example") {
 			t.Error("the accepted removal must stand locally")
 		}
@@ -1039,7 +1056,7 @@ func TestClusterSettingPublish_RefusedPublishIsSurfacedAndConverges(t *testing.T
 		// configuration (TestNodeLifecycle_PublishIsRefusedBeforeStoresLoadAndWithoutLeadership).
 		cspWantRefusedSurfaced(t, "default action", func() *httptest.ResponseRecorder {
 			return ppDo(apiDefaultAction, "POST", "/api/default-action", map[string]any{"action": "allow"})
-		}, false)
+		}, cspNotLatched)
 		// The activation publish that follows the store load carries it.
 		nodeLifecyclePhase.Store(int32(nodePhaseActivating))
 		if err := publishCurrentConfigSnapshot(); err != nil {

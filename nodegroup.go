@@ -119,9 +119,13 @@ func createNodeGroupAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
-	created, err := globalNodeGroups.Add(g)
+	created, perr, err := globalNodeGroups.AddErr(g)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if perr != nil {
+		respondUnpersisted(w, r, "nodegroup.create", sanitizeLog(created.Name), "node group", perr)
 		return
 	}
 	auditEvent(r, "nodegroup.create", sanitizeLog(created.Name), fmt.Sprintf("label_selector=%v", created.LabelSelector))
@@ -135,8 +139,13 @@ func deleteNodeGroupAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "name query parameter is required", http.StatusBadRequest)
 		return
 	}
-	if !globalNodeGroups.Delete(name) {
+	found, perr := globalNodeGroups.DeleteErr(name)
+	if !found {
 		http.Error(w, "group not found", http.StatusNotFound)
+		return
+	}
+	if perr != nil {
+		respondUnpersisted(w, r, "nodegroup.delete", sanitizeLog(name), "node group deletion", perr)
 		return
 	}
 	auditEvent(r, "nodegroup.delete", sanitizeLog(name), "deleted")
