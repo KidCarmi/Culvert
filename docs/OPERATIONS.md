@@ -282,9 +282,9 @@ for example, `policy_loaded` is **informational** in `/ready`
   database and the policy, category group, decryption profile, URL category,
   category override, SSL bypass, DPI, session secret and `cluster.json` files
   while a change made in memory has not been written yet (no since-time:
-  nothing has failed). Node heartbeats and status in `cluster.json`, and
-  session keys that are memory-only by design (environment override, a data
-  plane's received key), never list a file. That is normally a save
+  nothing has failed). Node heartbeats, status and GeoIP labels in
+  `cluster.json`, and session keys that are memory-only by design
+  (environment override, a data plane's received key), never list a file. That is normally a save
   still in progress and clears when it lands; a file that stays listed had
   its save fail or never run, so save that setting again. A rejected or
   unsaved admin change that the store rolled back is not listed: memory is

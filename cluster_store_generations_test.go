@@ -15,8 +15,13 @@ import (
 
 // trackedClusterStore is a private store (never the global) loaded from a
 // fresh file and holding one enrolled node, already saved.
+//
+// Several tests force real write failures: storage health and its alert are
+// isolated so a failure never leaks into later tests.
 func trackedClusterStore(t *testing.T) (*ClusterStore, *storegen.Tracker, string) {
 	t.Helper()
+	withCleanStorageWriteHealth(t)
+	captureStorageWriteAlerts(t)
 	path := filepath.Join(t.TempDir(), "cluster.json")
 	cs := &ClusterStore{st: ClusterState{
 		Nodes:   map[string]*EnrolledNode{},
