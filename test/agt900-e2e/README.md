@@ -903,6 +903,65 @@ the epoch is checked.
 - A container the harness injects (`io.culvert.e2e.injected`) is skipped by
   the harness's snapshot of "the proxy"; the agent sees it as Docker shows it.
 
+### Recorded results: 2026-12-05 (ADR-0063, both modes, both stores, full suite)
+
+Source `3e491555770eb329cfc714edc48e5b753b3bdbd1` (clean tree: P3b, which
+contains P1a, P2 and P3a, plus this harness; the commit that adds this section
+changes this README only), Docker 29.9.3, Compose 5.7.1, base agent for the
+`dg_` rows `8bc65ddf4`. The four cells ran side by side (`AGT900_POOL_INDEX`
+0 to 3, 5 shards each), with the negative control and then the repeated
+trials on index 4.
+
+| Mode / store | rows | PASS | FAIL | ERROR | GAP | REFUSAL | checks ok | time |
+|---|---|---|---|---|---|---|---|---|
+| root/containerd | 120 | 99 | 0 | 0 | 12 | 9 | 3328 | 6 h 51 m |
+| sudoers/containerd | 120 | 99 | 0 | 0 | 12 | 9 | 3678 | 7 h 03 m |
+| root/classic | 120 | 99 | 0 | 0 | 12 | 9 | 3328 | 6 h 48 m |
+| sudoers/classic | 120 | 99 | 0 | 0 | 12 | 9 | 3678 | 7 h 01 m |
+
+Every shard's plan matched its results (5 × 24 = 120 per cell). Every verdict
+is identical in the four cells, and so is every observed decision, action list
+and end state; only timings, ULIDs, container ids and the number of processes
+a cut `compose up` had started differ. `run.sh` exited 3 (GAPs only) in every
+shard. The 12 GAPs are exactly the `e2eDeliberate` rows of the table above and
+the 9 REFUSALs exactly the `e2eRefusals` rows (D1: 3, D6: 6).
+
+**Negative control** (`--negative-control`, root/containerd, same source):
+every one of the 33 mutants was caught by at least one FAIL row, with 0 ERROR
+rows in every mutant run (an ERROR never counts as a catch). `run.sh` exited 0.
+
+**Repeated crash-boundary trials** (`AGT900_REPEAT=3`, same source), the 15
+rows whose outcome depends on where a kill, a cut or a dockerd restart lands:
+`pv_killed_entering_audit`, `pv_killed_entering_remove`,
+`ng_reconcile_cut_inside_up`, `ng_delayed_recreate_no_credit`,
+`ng_delayed_stop_no_credit`, `ng_delayed_leftover_no_credit`,
+`ng_revalidate_killed_exhausts`, `rs_resumed_gate_killed_exhausts`,
+`rs_not_begun_killed_then_resumed`, `restarted_at_health_gate`,
+`restarted_at_health_gate_override`, `restarted_at_verify_override`,
+`kill_in_reconcile_up`, `rr_crash_after_tag`, `dockerd_restart_before_action`.
+
+| Mode / store | runs | PASS | FAIL | ERROR | GAP | REFUSAL | time |
+|---|---|---|---|---|---|---|---|
+| root/containerd | 45 | 33 | 0 | 0 | 6 | 6 | 3 h 14 m |
+| sudoers/classic | 45 | 33 | 0 | 0 | 6 | 6 | 3 h 19 m |
+
+Every row had the same verdict in all six of its runs (the GAPs: the two D2
+cap rows; the REFUSALs: the two D6 override rows). A kill that misses its
+step is an ERROR (`killMissedBoundary`), so none of these passes is a kill
+that landed somewhere else.
+
+**Discovery run** (the same suite at `e833f7de6`, before the last two fixes):
+two FAILs, both on root/containerd, both fixed in the source above.
+`cl_retry_realign` showed a real agent defect: a status snapshot read the
+live reconcile tracker more than once, around the journal listing, so one
+snapshot could combine views from before and after a pass ended and report
+`recovery_required` for a record that pass retired (the conservative
+direction: a false alarm, never a false clear).
+Fixed in P1a (`eb6c763aa`: one frozen reconcile view per snapshot, with a
+unit test that fails without it). `pv_killed_entering_audit` was a harness
+defect: the kill landed after the step, so the row graded a sequence that had
+not happened; such a row is now an ERROR (`451c5f6fb`).
+
 ## Recorded results: 2026-11-23, run 2 (both modes, both stores)
 
 **Environment:**
