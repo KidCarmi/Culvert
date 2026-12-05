@@ -67,6 +67,11 @@ func loadBackgroundServices(cfg backgroundServicesStartupConfig, ctx context.Con
 	// process does. Self-no-ops when no local ClamAV is configured.
 	go startScanSignatureWatch(ctx)
 
+	// ADR-0062 slices 5-6: alerts on the maintenance agent's runtime health
+	// and runtime recovery. Idle unless a webhook subscribes to one of the
+	// two events; then it polls the agent at its own sampling interval.
+	go startMaintAgentRuntimeAlerts(ctx)
+
 	// ADR-0011 §3: decryption inspection-coverage trend sampler (volatile time-series
 	// behind the Decryption Health panel's coverage-erosion chart).
 	go startDecCoverageSampler(ctx)

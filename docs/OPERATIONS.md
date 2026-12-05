@@ -52,48 +52,107 @@ Culvert exposes two endpoints for "is this node healthy". They have
   shape, status codes, or check names without a major-version migration
   plan.
 
+  **Compatibility decision (owner-approved, 2026-11-23): `/ready` during
+  shutdown.** From the moment the process accepts SIGINT/SIGTERM, `/ready`
+  answers `503` with an added gating row `"shutdown": {"status":"fail",
+  "detail":"shutting down"}`. This is a deliberate change to that interface,
+  scoped as follows:
+  - **Unchanged:** every response of a node that is not shutting down — same
+    shape, same status codes, same check names; the `shutdown` row is absent.
+    `/health` (liveness) is unchanged, including during shutdown, until the
+    listener closes. Connection draining and the shutdown envelope are
+    unchanged ([graceful-shutdown](operator/graceful-shutdown.md)).
+  - **Changed:** between the signal and the moment the listener closes
+    (normally well under a second on an idle node; up to about 5 s with a
+    request pending on the admin UI; bounded by the shutdown envelope),
+    `/ready` used to answer `200` and now answers `503`.
+  - **Who sees it:** a readiness probe or load balancer polling a node that
+    is being stopped takes it out of rotation at the signal instead of at the
+    first refused connection; the maintenance agent's health gate no longer
+    passes against a proxy that has already been told to exit. Consumers that
+    treat any non-200 `/ready` as "not ready" need no change. A consumer that
+    enumerates check names must tolerate the additional `shutdown` key, which
+    appears only in this state.
+  - **Decided since (UPG-901):** maintenance requires the default verdict,
+    with each row's class read from the body; see "How each consumer uses
+    readiness" below.
+
 #### `/ready` checks map
 
 Each row in the `checks` object has the shape `{"status":"ok"|"fail",
-"detail":"..."}`. A row is included only when the relevant subsystem is
-configured (e.g. `clamav` is absent when ClamAV is not configured). Two
-classes of row exist:
+"detail":"...","class":"critical"|"degraded"|"advisory"}`. A row is included
+only when the relevant subsystem is configured (e.g. `clamav` is absent when
+ClamAV is not configured). The `class` field (contract UPG-901) says what a
+`fail` means; it is set on every row and comes from one table in the code
+(`readiness_classes.go`), which a test keeps complete:
 
-* **Gating** — a `fail` here forces the response to `503`.
-* **Informational** — surfaced for operators but does NOT affect the
-  HTTP status. A `fail` row in this class still returns `200`.
+* **critical**: the node is not fit to serve. A `fail` forces the default
+  response to `503`, and every maintenance gate fails (below).
+* **degraded**: the node serves its traffic, but a subsystem or a dependency
+  is impaired. The default response stays `200`; a maintenance step completes
+  and records the row as a warning; `?strict=1` answers `503`.
+* **advisory**: informational, nothing is impaired. Never gates, never warns.
 
-| Check                       | Class           | Behaviour                                                                 |
-|-----------------------------|-----------------|---------------------------------------------------------------------------|
-| `ca`                        | informational   | Absent if no CA is configured (the proxy still works as a plain forward proxy). Otherwise `ok`, or `fail` for either of two distinct causes: the configured bundle failed to load/persist, or a loaded CA is outside its own validity window (expired/not-yet-valid) and can no longer sign a leaf any client accepts. Both `fail` details are fixed, cause-free strings by design (`/ready` is unauthenticated on the proxy port) — see the server log or the `ca_load_failed` alert for the real cause. **Not** `/api/diagnostics`: its `root_ca` check only inspects `certMgr.Ready()`/`Usable()`, so a load failure that still leaves an in-memory CA ready (e.g. generation succeeded but the persist write failed) can report `ok` there while `/ready` correctly shows `ca: fail`. |
-| `clamav`                    | gating          | When ClamAV is configured, `fail` if the daemon is unreachable. The detail is a fixed string pointing at Security Scanning status in the admin UI — the AV daemon's address/port is not disclosed on this unauthenticated row. |
-| `geoip`                     | informational   | Present and `ok` when GeoIP is enabled.                                    |
-| `yara`                      | informational   | Present and `ok` when YARA is enabled.                                     |
-| `policy_loaded`             | informational   | `ok` when at least one policy rule has been recorded; `fail` when the ruleset is empty (default-deny is still in effect — fresh installs are expected to start here). |
-| `session_secret`            | gating          | `ok` when the admin session HMAC key is initialised; `fail` triggers `503` because signed admin cookies cannot be issued without it. |
-| `config_snapshot_validator` | gating          | `ok` when `validateConfigSnapshot` accepts the empty baseline (its identity contract); `fail` triggers `503` because the cluster control-plane apply path is unsafe. |
-| `state_file_<kind>`         | informational   | One row per detected state-file corruption (e.g. `state_file_admin_settings`, `state_file_ui_users`, `state_file_cluster`); present when that store's file failed to parse at load and the node fell back to an empty store. The corrupt file is normally quarantined aside (renamed to `<path>.corrupt.<ts>`); if the rename itself also fails, the row still appears but the corrupt file is left in place, exposed to being overwritten by the next save. Absent when nothing is corrupt. |
-| `cp_poll` *(DP nodes only)* | informational   | `ok` unless this data-plane node's poll to its control plane has been failing past a grace window, in which case `fail` — the node keeps serving its last-known-good config. Absent on CP/standalone nodes. |
-| `node_cert` *(DP nodes only)* | informational | `ok` unless this data-plane node's mTLS certificate renewal is failing, in which case `fail` (detail names days to/since expiry). Absent on CP/standalone nodes. |
-| `saas_feed`                 | informational   | `ok` while serving a fresh feed, the embedded baseline, or while syncing/recovering; `fail` when serving a stale/degraded last-known-good, or when a managed node has lost authority / hit a corruption state — the embedded baseline still serves either way, so this never gates by default. |
+The critical rows are exactly the rows that gated the default verdict before
+classes existed: the `class` field is additive and no status code changed. A
+consumer that reads only the top-level `status` and the HTTP code is
+unaffected.
 
-The new `policy_loaded` / `session_secret` / `config_snapshot_validator`
-rows are additive — existing fields, status semantics, and the rest of
-the `checks` map are unchanged. Existing probes that look only at
-top-level `status` and HTTP code keep working as before.
+| Check                       | Class     | Behaviour                                                                 |
+|-----------------------------|-----------|---------------------------------------------------------------------------|
+| `session_secret`            | critical  | `ok` when the admin session HMAC key is initialised; `fail` triggers `503` because signed admin cookies cannot be issued without it. |
+| `config_snapshot_validator` | critical  | `ok` when `validateConfigSnapshot` accepts the empty baseline (its identity contract); `fail` triggers `503` because the cluster control-plane apply path is unsafe. |
+| `shutdown`                  | critical  | Absent on a serving node. Present as `fail` (detail `shutting down`) from the moment the process accepts SIGINT/SIGTERM: the proxy port keeps answering until the listener closes later in the shutdown sequence, and `/ready` must not answer 200 for a process that is on its way out. |
+| `startup`                   | critical  | Absent for an unmanaged process. `fail` (`starting: <phase>`) until the lifecycle reaches its ready phase (ADR-0065); before that the process is live (`/health` answers) and `/ready` answers `503`, whatever listener is already bound. |
+| `clamav`                    | critical  | When ClamAV is configured, `fail` if the daemon is unreachable, including before the first observation (fail-closed, CHAOS-116). The detail is a fixed string pointing at Security Scanning status in the admin UI — the AV daemon's address/port is not disclosed on this unauthenticated row. |
+| `ca`                        | degraded  | Absent if no CA is configured (the proxy still works as a plain forward proxy). Otherwise `ok`, or `fail` for either of two distinct causes: the configured bundle failed to load/persist, or a loaded CA is outside its own validity window (expired/not-yet-valid) and can no longer sign a leaf any client accepts. Both `fail` details are fixed, cause-free strings by design (`/ready` is unauthenticated on the proxy port) — see the server log or the `ca_load_failed` alert for the real cause. **Not** `/api/diagnostics`: its `root_ca` check only inspects `certMgr.Ready()`/`Usable()`, so a load failure that still leaves an in-memory CA ready (e.g. generation succeeded but the persist write failed) can report `ok` there while `/ready` correctly shows `ca: fail`. |
+| `cluster_ca`                | degraded  | Present when a cluster CA is loaded; `fail` when it is not usable. A rotation that is failing stays `ok`. |
+| `state_file_<kind>`         | degraded  | One row per detected state-file corruption (e.g. `state_file_admin_settings`, `state_file_ui_users`, `state_file_cluster`); present when that store's file failed to parse at load and the node fell back to an empty store. The corrupt file is normally quarantined aside (renamed to `<path>.corrupt.<ts>`); if the rename itself also fails, the row still appears but the corrupt file is left in place, exposed to being overwritten by the next save. Absent when nothing is corrupt. |
+| `cp_poll` *(DP nodes only)* | degraded  | `ok` unless this data-plane node's poll to its control plane has been failing past a grace window, in which case `fail` — the node keeps serving its last-known-good config. Absent on CP/standalone nodes. |
+| `node_cert` *(DP nodes only)* | degraded | `ok` unless this data-plane node's mTLS certificate renewal is failing, in which case `fail` with a fixed detail. Absent on CP/standalone nodes. |
+| `socks5`                    | degraded  | Present when SOCKS5 is configured; `fail` while its listener is unbound, down, failing or degraded (CHAOS-54/-66). |
+| `admin_ui`                  | degraded  | Present when the admin UI listener is configured and not stopped; `fail` while it is unavailable or rebinding (CHAOS-57). |
+| `cp_grpc` *(CP nodes only)* | degraded  | `fail` while the control plane's gRPC listener for other nodes is unavailable or rebinding (CHAOS-71). |
+| `scan_svc`                  | degraded  | Present when a scan sidecar is configured; `fail` while its listener is flapping, unavailable or rebinding (CHAOS-113). |
+| `mcp_gateway`               | degraded  | Present when MCP is configured; `fail` when it is invalid, degraded or stopped (draining and starting are `ok` with a detail; RISK-027). |
+| `saas_feed`                 | degraded  | `ok` while serving a fresh feed, the embedded baseline, or while syncing/recovering; `fail` when serving a stale/degraded last-known-good, or when a managed node has lost authority / hit a corruption state — the embedded baseline still serves either way. |
+| `policy_loaded`             | advisory  | `ok` when at least one policy rule has been recorded; `fail` when the ruleset is empty (default-deny is still in effect — fresh installs are expected to start here). |
+| `geoip`                     | advisory  | Present and `ok` when GeoIP is enabled.                                    |
+| `yara`                      | advisory  | Present and `ok` when YARA is enabled.                                     |
+| `frontend_v2`               | advisory  | Present while the experimental preview UI is enabled; `fail` when its bundle is invalid. |
+
+Why critical is not wider: every degraded row reports the node's environment
+(a CA that expired, a control plane that does not answer, a feed origin, a
+port another process holds, a quarantined state file), not whether the image
+works. Making one of them fail maintenance would make every data-plane upgrade
+fail during a control-plane outage, and runtime recovery roll back an image
+that is not at fault.
+
+#### How each consumer uses readiness
+
+| Consumer | Probes | Passes when | Degraded rows | Advisory rows |
+|---|---|---|---|---|
+| Load balancer / Kubernetes readinessProbe | `/ready` (or `/ready?strict=1` by choice) | `200` | serve (`200`); strict: `503` | serve |
+| Docker `HEALTHCHECK` and compose `healthcheck:` | `/health` | process alive | n/a: liveness only, never readiness | n/a |
+| Maintenance agent: upgrade health gate, image rollback gate, restore and data-rollback health check | `/ready`, polled up to 30 s | `2xx` and no critical row `fail` in the body | the operation completes; the warning (`WARNING degraded: <rows>`) is in the stage output, the operation log and the result's health summary | listed, no warning |
+| Maintenance agent: startup reconcile (converge) and resumed gates | `/ready` | as above | the record completes; the warning (`readiness degraded: <rows>`) is in that record's `warnings`, in the `reconcile.startup` operation's result and in `GET /v1/status` `reconcile.records`, and in the agent log | listed, no warning |
+| Maintenance agent: runtime health observer and runtime recovery (AGT-010) | `/ready` | as above; a sample that does not pass is `not_ready` | the sample is ready: a degraded row never counts toward recovery | ignored |
+
+A `2xx` whose body nevertheless lists a failing critical row does not pass any
+maintenance gate. A proxy image older than the classes sends rows without a
+`class`; the agent then treats a failing row in a `200` as a warning.
 
 #### Opt-in strict verdict: `/ready?strict=1`
 
-By default, **informational** rows never flip the top-level `status` to
-`not_ready` / `503` — only **gating** rows do. This is a deliberate
+By default, **degraded** and **advisory** rows never flip the top-level
+`status` to `not_ready` / `503` — only **critical** rows do. This is a deliberate
 availability choice: a fleet-wide condition like an expired root CA
 (every node provisioned from the same bundle) or a control-plane outage
 would otherwise eject every affected node from the load balancer at once,
 taking down plain HTTP and bypassed HTTPS traffic that still works fine.
 
 Pass `?strict=1` (or `?strict=true`) to `/ready` to opt into a stricter
-verdict: **any** failing row, informational or gating, flips the response
-to `503`. Use this on a probe URL only if you specifically want the load
+verdict: **any** failing row, of any class, flips the response to `503`. Use this on a probe URL only if you specifically want the load
 balancer to eject nodes with a degraded-but-still-serving subsystem (e.g.
 expired inspection CA, DP running on stale config) rather than just the
 hard-down conditions the default verdict gates on.
@@ -192,6 +251,138 @@ for example, `policy_loaded` is **informational** in `/ready`
   → `/ready` answers "should the load balancer send me traffic?".
   `/api/diagnostics` answers "is my deployment correctly configured and
   hardened?". An operator-visible warning is not a readiness failure.
+* **`config_store_durability`.** `warn` row, present only while at least
+  one configuration store file's latest save did not land. `storage_path`
+  reports the data volume as a whole and returns to `warn` (recovered) as
+  soon as any later write succeeds — usually the config version the same
+  change records — so it cannot tell you that, say, the blocklist file never
+  received the change you made. This row can: it names (base names only)
+  each store file whose last write failed, and keeps naming it until a later
+  save of that SAME file succeeds. Files whose content was written but whose
+  directory sync failed are listed separately: a normal restart loads them,
+  a crash right now might not. Tracked files are the stores the cluster
+  snapshot carries plus `admin_settings.json` and `cluster.json`, registered
+  at startup; audit, log, support and config-version files are not tracked
+  here (they stay on `storage_path`). What to do: fix the volume, then save
+  the affected settings again; the row clears file by file. A store that
+  refuses a change it cannot save (policy rules, PAC, IdP profiles) is also
+  listed after such a refusal, although nothing was applied — save it once
+  more to clear it. After a configuration rollback it also lists
+  `admin_settings.json`: the rollback restores the default action, IP
+  filter and rate-limit settings to the running configuration without
+  saving them (CHAOS-46), so a restart would bring back their pre-rollback
+  values. Nothing failed; save any admin setting to clear it. It also lists
+  each store file that exists but could not be loaded at startup
+  (unreadable, unparsable, or with records dropped as invalid, and not
+  moved aside): the node runs with defaults or partial content for that
+  store while the file keeps its older content. The startup log names the
+  cause. Fix the file and restart to keep that content; saving the setting
+  instead replaces the file with what the node enforces now, and the older
+  content is lost. It also lists the blocklist files, the threat feed
+  database and the policy, category group, decryption profile, URL category,
+  category override, SSL bypass, DPI, session secret and `cluster.json` files
+  while a change made in memory has not been written yet (no since-time:
+  nothing has failed). Node heartbeats, status and GeoIP labels in
+  `cluster.json`, and session keys that are memory-only by design
+  (environment override, a data plane's received key), never list a file. That is normally a save
+  still in progress and clears when it lands; a file that stays listed had
+  its save fail or never run, so save that setting again. A rejected or
+  unsaved admin change that the store rolled back is not listed: memory is
+  the file again. Two cases stay listed until the next save of that
+  setting: decryption profiles loaded at startup with IDs to assign and an
+  entry skipped (the store withholds the save so the skipped entry is not
+  erased), and policy rules a failed save rolled back. The row never
+  changes `/ready`. A failed or unsynced file adds nothing to the
+  diagnostics verdict, because `storage_path` is already warning; a
+  rollback's `admin_settings.json` entry can be what holds the verdict at
+  `warn`.
+* **`config_restart_trust`.** `warn` row, Control Plane only, present when
+  the commit record this process started with does not show the last
+  configuration it committed as durable. Every config commit now records,
+  in the same write as the config-version floor (`cp_config_version.json`),
+  whether every tracked configuration store file's latest save had landed
+  (`stores_durable`) and the last version for which that held
+  (`durable_through`). At startup the record is read back. The reason names
+  the cause: not every store file held the running configuration when that
+  version was committed (with the last durable version), the record
+  predates this tracking (written by an older build), or the record is
+  corrupt or unreadable. A commit is not durable when a store save had
+  failed, when an admin settings save had not finished (a publish waits up
+  to 2 seconds for the saves requested before it), while a store file that
+  could not be loaded at startup has not yet been saved, or after a rollback,
+  whose default action, IP filter and rate-limit settings are not saved
+  until the next admin settings save (`config_store_durability` lists
+  `admin_settings.json` until then). What to do: check
+  that the configuration this node enforces is what you expect, and save
+  again anything missing or stale. The next commit made while every store
+  save succeeds is recorded as durable, and the row clears at the next
+  restart after it. No row appears on a first activation (no record yet) or
+  when the record is durable. The row never changes `/ready`, and nothing
+  is refused because of it. Like any `warn` row it holds the diagnostics
+  verdict at `warn` while present, which is until that restart, even if
+  every save since startup succeeded: it describes the configuration this
+  process started with.
+* **Configuration durability on `/healthz` and `GET /api/cluster/ha`.** For
+  a load balancer or fleet monitor that does not read diagnostics, both
+  carry the two facts the rows above rest on. `config_stores_durable`
+  (boolean, present once the store files are registered at startup) says
+  whether a configuration commit made now would be recorded durable: false
+  for as long as `config_store_durability` lists a file, an admin settings
+  save is outstanding, or a blocklist or threat feed change has not been
+  written yet. `config_restart_trust` (`verified`, `unverified` or
+  `no_record`, Control Plane only) is the verdict of the
+  `config_restart_trust` row. `/healthz` is unauthenticated, so it carries
+  these states only; the viewer-gated `GET /api/cluster/ha` adds
+  `config_restart_trust_reason` and `config_restart_durable_through` (the
+  last version the startup record shows as durable). Neither field changes
+  the HTTP status or `status`: a node whose configuration is not durable
+  keeps serving and stays in the load balancer. Alert on
+  `config_stores_durable: false` lasting more than a few seconds, or on
+  `config_restart_trust: unverified`, and read the diagnostics rows for the
+  files and the remedy.
+* **Data-plane durability on `GET /api/cluster/convergence`.** Each data
+  plane reports in its heartbeat, and the Control Plane shows per node:
+  `last_good_version`, the snapshot version in the node's last-known-good
+  file, which is what a restart re-applies; and `stores_durable`, whether
+  the node's store files are registered and their last writes all landed.
+  `durability_reported` is false for a build that predates these fields;
+  read the other two as unknown, not as zero or false. A node whose
+  `last_good_version` stays below its `config_version` enforces a version
+  it would not restart on: check that node's `dp_last_known_good_config`
+  and `config_store_durability` diagnostics rows. Neither field changes
+  `converged`, which still means "applied the Control Plane's version".
+* **HA standby bundle (`ha_standby_config_snapshot.json`).** A standby
+  writes the leader bundle it applied to this file in `dataDir` (0600; it
+  carries the IdP secrets, like the data plane's last-known-good file). The
+  session signing key is left out: `.session_secret` is its only file, so a
+  replay never rolls back a rotation, and a node with
+  `CULVERT_SESSION_SECRET` set still keeps the key off disk. It rewrites the file only when the leader's
+  version, epoch or term changes. At standby boot it replays the file
+  before it starts syncing, so a restarted standby enforces the cluster's
+  configuration instead of its own boot settings. A replay never counts as
+  a sync: automatic promotion still needs a fresh one, and a manual
+  promotion before the first sync is warned as promoted on "bundle vN …
+  replayed from disk". The file is not replayed when it is at or below the
+  node's own committed version (an ex-leader rejoining as standby), when it
+  is corrupt, or when its format stamp is one this build does not read.
+  `GET /api/cluster/ha` reports `standby_bundle_replay` (and
+  `standby_bundle_replay_reason`), `standby_bundle_version` and
+  `standby_bundle_durable`. A failed write does not fail the sync; while
+  `standby_bundle_durable` is false a restart replays the older
+  `standby_bundle_version`. The file is not in configuration backups.
+* **Promotion handover (`admin_settings.json`).** A standby being promoted
+  (automatically, manually or by a planned handoff) saves its
+  `admin_settings.json` once, after it wins the lease and before the Control
+  Plane activates and publishes. The configuration it adopted from the old
+  leader (default action, IP filter, rate limit, rewrite rules, base URL,
+  OTLP and the other admin settings) thereby becomes its own, so a restart as
+  leader keeps enforcing and publishing it. This is the only point at which a
+  standby writes that file: syncing a bundle never does. A promotion waits
+  for a bundle apply already in progress, so it never saves half a bundle,
+  and once it begins the standby applies no further bundle. A failed save never
+  refuses the promotion. It is logged, `admin_settings.json` stays on the
+  configuration durability ledger, and `config_stores_durable` is false (leader
+  commits are recorded not durable) until a later admin-settings save lands.
 
 ---
 
@@ -343,6 +534,16 @@ linked above is the only supported reference.
   old `/app` copy, so customised categories would otherwise be lost.
 * `cluster.json`, `cluster-ca.crt/key` — cluster identity
 * `config_versions/v{N}.json` — automatic config snapshots (50 kept)
+* `ha_ancestry.json` — which configuration versions this node's
+  configuration descends from (ADR-0064 part D): on a Control Plane, those
+  each activation of this node issued; on an HA standby, the leader's record
+  as of the last bundle it applied durably (resyncing, trusting nothing,
+  while an apply is in flight or the leader runs an older build). Not archived by
+  `--backup`, like the version floor `cp_config_version.json`: a restored
+  copy would claim history this node no longer holds. A corrupt or unreadable
+  file is replaced at the next activation by one that trusts nothing
+  below the version floor. On an HA-configured node a write failure refuses
+  the commit (and the activation), so fix the storage, not the file.
 * `ui_users.json` — admin accounts (bcrypt hashes)
 * `audit.jsonl`, `requests.jsonl` — audit and request logs
 * `.culvert-writer.lock` — the single-writer lock (zero bytes; see below).

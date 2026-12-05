@@ -70,7 +70,12 @@ type policyDraftCoordinator struct {
 	writeGate sync.RWMutex
 }
 
-var policyDraft = &policyDraftCoordinator{cand: &PolicyStore{}}
+var policyDraft = &policyDraftCoordinator{cand: newDraftCandidateStore()}
+
+// newDraftCandidateStore returns an empty candidate store. It is marked staging:
+// a candidate enforces nothing until a commit publishes it to the running
+// store, so warnings that describe an effect on traffic stay silent for it.
+func newDraftCandidateStore() *PolicyStore { return &PolicyStore{staging: true} }
 
 // policyDraftPathFor is the draft file initPolicyDraft derives from a policy
 // path — the location the NEXT boot will reload a pending draft from.
@@ -94,10 +99,19 @@ func initPolicyDraft(policyPath string) {
 		return // no pending draft
 	}
 	var p struct {
-		State draftState   `json:"state"`
-		Rules []PolicyRule `json:"rules"`
+		State draftState `json:"state"`
+		Rules ruleList   `json:"rules"`
 	}
 	if json.Unmarshal(data, &p) != nil || !p.State.Active {
+		return
+	}
+	// POL-005: a pending draft holding a rule type this build has no stage for
+	// is not reloaded at all. The candidate store would refuse it and stay
+	// EMPTY; marking that draft active would let a commit publish an empty
+	// rulebase over the running policy.
+	if err := policyRulesetError(p.Rules); err != nil {
+		policyStore.noteRulesetRefused("pending policy draft", err)
+		logWarnf("PolicyDraft: pending draft in %s was NOT reloaded; the running policy is unchanged and no draft is open", sanitizeLog(policyDraft.path))
 		return
 	}
 	policyDraft.cand.ReplaceAll(p.Rules)
@@ -345,8 +359,8 @@ func (c *policyDraftCoordinator) durableTargetPresent(ruleID string) bool {
 		return false
 	}
 	var p struct {
-		State draftState   `json:"state"`
-		Rules []PolicyRule `json:"rules"`
+		State draftState `json:"state"`
+		Rules ruleList   `json:"rules"`
 	}
 	if json.Unmarshal(raw, &p) != nil || !p.State.Active {
 		return false
@@ -487,11 +501,28 @@ func (c *policyDraftCoordinator) commitActivate(ifVersion *int64) (policyDraftDi
 		}
 	}
 	cand := c.cand.List()
+	inherited := retainedUnknownActions(policyStore.List())
 	for i := range cand {
-		if err := validatePolicyRule(cand[i], cand, cand[i].Priority); err != nil {
+		if err := validateCandidateRule(cand, i, inherited); err != nil {
 			c.mu.Unlock()
 			return policyDraftDiff{}, fmt.Errorf("candidate rule %s is invalid: %w", sanitizeLog(cand[i].Name), err)
 		}
+	}
+	// validateCandidateRule passes each rule's own priority as editPriority, so
+	// it cannot see another rule at the SAME priority: the set check refuses a
+	// NEW tie (POL-006); one inherited unchanged from running does not block.
+	if i, err := validateVerbatimPriorities(cand, policyStore.List()); err != nil {
+		c.mu.Unlock()
+		return policyDraftDiff{}, fmt.Errorf("candidate rule %s is invalid: %w", sanitizeLog(cand[i].Name), err)
+	}
+	// Reference door (POL-008): a rule this commit adds or re-points must
+	// resolve NOW, not merely when it was staged. Judged inside the same
+	// critical section as the activation; the handler holds the shared side of
+	// objectReferenceMutationGate, so no object delete or bulk install lands
+	// between this verdict and the ReplaceAll below.
+	if e := validateChangedCandidateRefs(policyStore.List(), cand); e != nil {
+		c.mu.Unlock()
+		return policyDraftDiff{}, e
 	}
 	diff := c.diffVsRunning()
 	// Activation is durable-or-nothing (Codex fix): a swallowed running-policy
@@ -1094,6 +1125,13 @@ func apiPolicyDraftCommit(w http.ResponseWriter, r *http.Request) {
 	if !requireRole(w, r, RoleOperator) {
 		return
 	}
+	// Shared side of the reference-integrity gate (POL-008): commitActivate
+	// re-validates the references the commit adds or changes, so — like every
+	// other reference-creating writer — it holds the shared side across that
+	// verdict and the activation. Acquired once, OUTERMOST (gate → writeGate,
+	// the documented lock order).
+	refWriteLock()
+	defer refWriteUnlock()
 	// Exclusive side of the ordinary-write gate (Codex round 16): an in-flight
 	// CRUD handler sequence completes before the commit's snapshot, so its
 	// edit is either included or persists into the still-open draft — never
@@ -1142,7 +1180,12 @@ func apiPolicyDraftCommit(w http.ResponseWriter, r *http.Request) {
 	// re-verified under the same lock.
 	diff, err := policyDraft.commitActivate(ifVersion)
 	if err != nil {
+		var dangling *danglingRefError
 		switch {
+		case errors.As(err, &dangling):
+			// The structured integrity 400 every reference door returns,
+			// naming the candidate rule; nothing was activated.
+			writeDanglingRefError(w, dangling)
 		case errors.Is(err, errDraftVersionConflict):
 			http.Error(w, err.Error(), http.StatusConflict)
 		case errors.Is(err, errDraftPersistFailed):
@@ -1161,8 +1204,11 @@ func apiPolicyDraftCommit(w http.ResponseWriter, r *http.Request) {
 	// Persist the commit comment into the config-version timeline (S3): the
 	// version records WHY the rulebase changed, alongside the rollback snapshot.
 	saveConfigVersionNote(actor, "policy.commit", comment)
+	// The commit is the moment a staged rulebase starts enforcing — and so the
+	// moment it must reach the fleet (policy_publish.go).
+	pubErr := publishRunningPolicyChange("policy.commit")
 	logger.Printf("UI: policy draft committed by %s (%d changes)", sanitizeLog(actor), diff.total())
-	jsonOK(w, map[string]any{"ok": true, "committed": diff.total(), "diff": diff})
+	jsonOK(w, withClusterPublishRejection(map[string]any{"ok": true, "committed": diff.total(), "diff": diff}, pubErr))
 }
 
 // apiPolicyDraftRevert — POST /api/policy/draft/revert (operator). Discards the
@@ -1201,4 +1247,32 @@ func boolToOnOff(v bool) string {
 		return "on"
 	}
 	return "off"
+}
+
+// retainedUnknownActions maps rule ID to action for every rule in rules whose
+// action this build does not dispatch (POL-004 retained rules).
+func retainedUnknownActions(rules []PolicyRule) map[string]PolicyAction {
+	var out map[string]PolicyAction
+	for i := range rules {
+		if _, known := canonicalPolicyAction(rules[i].Action); known || rules[i].ID == "" {
+			continue
+		}
+		if out == nil {
+			out = map[string]PolicyAction{}
+		}
+		out[rules[i].ID] = rules[i].Action
+	}
+	return out
+}
+
+// validateCandidateRule validates candidate rule i for a draft commit. A rule
+// the candidate INHERITED from the running policy with an unknown action — same
+// ID, same action — is validated as stored data, so its presence does not make
+// every commit fail. Anything else, including a candidate rule that acquired an
+// unknown action some other way, goes through the exact ingress validator.
+func validateCandidateRule(cand []PolicyRule, i int, inherited map[string]PolicyAction) error {
+	if a, ok := inherited[cand[i].ID]; ok && a == cand[i].Action {
+		return validateStoredPolicyRule(cand[i], cand, cand[i].Priority)
+	}
+	return validatePolicyRule(cand[i], cand, cand[i].Priority)
 }

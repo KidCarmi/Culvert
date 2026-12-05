@@ -20,6 +20,11 @@ proxy:
   port: 8080          # HTTP proxy port (1–65535)
   ui_port: 9090       # Web UI port (HTTPS, self-signed cert by default)
   socks5_port: 0      # SOCKS5 proxy port (0 = disabled, e.g. 1080)
+  socks5_bind: ""     # IP address the SOCKS5 listener binds (e.g. "127.0.0.1" or an interface IP). Empty = every
+                      # interface (the default, unchanged). IP literals only: a hostname fails startup. Startup-only;
+                      # -socks5-bind overrides.
+  # socks5_policy_mode: enforce # enforce (default: policy decides; Inspect rules refused) | shadow (evaluate + record, never block).
+                                # "legacy" is retired and stops startup. Startup-only. See docs/operator/socks5-policy.md
   blocklist: ""       # Path to blocklist file (one host per line; *.example.com wildcards supported)
   log_file: ""        # Path to log file (empty = stdout only)
   log_max_mb: 50      # Rotate log when it reaches this size in MB
@@ -354,6 +359,8 @@ ui_allow_ips: []        # CIDRs allowed to access admin panel (empty = all). MER
 session_timeout_hours: 8  # Admin session lifetime (1–168 hours)
 session_secret: ""      # Hex (>=64 chars / 32 bytes) HMAC key for session cookies; set the SAME value on every node behind a
                         # load balancer. CULVERT_SESSION_SECRET takes priority when set — prefer the env var so the secret
-                        # stays out of the config file. A random per-start key (single node only) is used when neither is
+                        # stays out of the config file. A key rotated from the admin GUI is persisted in <dataDir>/.session_secret
+                        # and wins over this value (order: env > GUI rotation > this > random); delete that file to return here.
+                        # A random per-start key (single node only) is used when neither is
                         # set, or when this value is not valid hex of >=32 bytes (startup continues; the warning for an
                         # invalid value is logged unless log_level is ERROR, which suppresses it).

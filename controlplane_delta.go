@@ -333,13 +333,20 @@ func applyBlocklistDeltaSnapshot(remainder ConfigSnapshot, chain []blocklistDelt
 	if got := bl.SyncedFingerprint(); got != targetFP {
 		return fmt.Errorf("blocklist drift after delta apply (have %s, want %s)", got, targetFP)
 	}
+	// The refusable IdP step: AFTER the blocklist is verified, so a delta
+	// refused for drift or cap still leaves auth/IdP untouched, and BEFORE the
+	// blocklist is saved and the policy rules are replaced. It used to run after
+	// the rules were replaced (and saved) and before the category groups they
+	// reference, so a refusal left new rules over old groups. A refusal here
+	// leaves only the in-memory blocklist advanced, to the CP's verified target
+	// and unsaved: the same residue as the drift return above.
+	if err := syncSnapshotIdPBeforeApply(remainder); err != nil {
+		return fmt.Errorf("idp sync: %w", err)
+	}
 	bl.Save()
 	// Everything except the blocklist, in the same order as the full path.
 	applySnapshotTrafficExceptBlocklist(remainder)
 	applySnapshotClusterRuntime(remainder)
-	if err := syncSnapshotIdPProfiles(remainder); err != nil {
-		return fmt.Errorf("idp sync: %w", err)
-	}
 	applySnapshotExtendedState(remainder)
 	return nil
 }
@@ -352,7 +359,10 @@ func applyBlocklistDeltaSnapshot(remainder ConfigSnapshot, chain []blocklistDelt
 var gcDeltaRemainderCache deltaRemainderCache
 
 type deltaRemainderCache struct {
-	mu       sync.Mutex
+	mu sync.Mutex
+	// store: see configMarshalCache — a version identifies a snapshot only
+	// within one ConfigStore.
+	store    *ConfigStore
 	version  int64
 	caFP     string
 	enrolled bool
@@ -366,10 +376,11 @@ type deltaRemainderCache struct {
 func (c *deltaRemainderCache) serve(version int64, caFP string, enrolled bool) (json.RawMessage, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.bytes != nil && c.version == version && c.caFP == caFP && c.enrolled == enrolled {
+	store := globalConfigStore
+	if c.bytes != nil && c.store == store && c.version == version && c.caFP == caFP && c.enrolled == enrolled {
 		return c.bytes, nil
 	}
-	snap := globalConfigStore.Get()
+	snap := store.Get()
 	if snap.Version != version {
 		// A publish landed between the caller reading `cur`/building the chain and
 		// this fetch. Refuse rather than cache a remainder from snap.Version under
@@ -388,13 +399,13 @@ func (c *deltaRemainderCache) serve(version int64, caFP string, enrolled bool) (
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "marshal remainder: %v", err)
 	}
-	c.version, c.caFP, c.enrolled, c.bytes = version, caFP, enrolled, b
+	c.store, c.version, c.caFP, c.enrolled, c.bytes = store, version, caFP, enrolled, b
 	return b, nil
 }
 
 func (c *deltaRemainderCache) reset() {
 	c.mu.Lock()
-	c.version, c.caFP, c.enrolled, c.bytes = 0, "", false, nil
+	c.store, c.version, c.caFP, c.enrolled, c.bytes = nil, 0, "", false, nil
 	c.mu.Unlock()
 }
 

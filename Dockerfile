@@ -143,7 +143,7 @@ RUN apk add --no-cache wget && \
 #       (see deploy/seccomp.json)
 #   • Drop all Linux capabilities: --cap-drop=ALL
 #   • No new privileges: --security-opt no-new-privileges
-FROM alpine:3.24
+FROM alpine:3.24 AS runtime
 
 # /data and /backup are pre-created + chowned to proxy so that a FRESH named
 # volume mounted over them (proxy-data:/data, culvert-backups:/backup) inherits
@@ -184,6 +184,14 @@ COPY --chown=proxy:proxy docker-compose.yml docker-compose.maint-agent.yml ./dep
 COPY --chown=proxy:proxy packaging/ ./deploy/packaging/
 COPY --from=maintbuilder --chown=proxy:proxy /culvert-maint ./deploy/bin/culvert-maint
 
+# Data epochs this image reads (ADR-0062 slice 6a, contract UPG-003,
+# internal/dataepoch). The maintenance agent puts an earlier image back only
+# onto data whose epoch lies in [min, max]; an image without these labels is
+# never put back. Kept equal to dataepoch.OldestReadable / dataepoch.Current
+# by TestDockerfile_DataEpochLabelsMatchTheBuild.
+LABEL io.culvert.data-epoch.min="1" \
+      io.culvert.data-epoch.max="1"
+
 # /data is the persistent volume for the Root CA bundle, policy rules, and
 # other state that must survive container restarts.
 # Mount with: docker run -v culvert_data:/data ...
@@ -191,8 +199,12 @@ VOLUME ["/data"]
 
 EXPOSE 8080 9090
 
-# Liveness probe: /health (always 200 if process is alive)
-# Readiness probe: /ready (200 when all subsystems operational, 503 otherwise)
+# Liveness probe: /health (always 200 while the process is alive). This
+# HEALTHCHECK is liveness only: Docker's "healthy" never reflects readiness.
+# Readiness probe: /ready answers 503 only when a CRITICAL row fails; degraded
+# and advisory rows are reported in the body, each with its class, and still
+# answer 200 (/ready?strict=1 answers 503 on any failing row). See
+# docs/OPERATIONS.md, "/ready checks map".
 # Kubernetes: use /health for livenessProbe, /ready for readinessProbe
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s \
   CMD ["/bin/sh", "-c", "wget -qO- http://localhost:8080/health || exit 1"]
