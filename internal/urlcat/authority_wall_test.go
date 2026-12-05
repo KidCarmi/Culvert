@@ -102,6 +102,7 @@ var awNonMutators = map[string]string{
 	"Save":             "persists what is held; never changes contents",
 	"SaveErr":          "persists what is held; never changes contents",
 	"SetPathForTest":   "test seam: the persistence path",
+	"SetGenerations":   "wiring: injects the write-generation tracker (internal/storegen); changes no contents",
 }
 
 // awNoOps change nothing on a seeded store; it must stay unproven and

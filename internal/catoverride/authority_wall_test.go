@@ -67,6 +67,7 @@ var awNonMutators = map[string]string{
 	"Load":           "restores a parsed file (proven) or nothing (unproven) — not a change",
 	"Save":           "persists what is held; never changes contents",
 	"SetPathForTest": "test seam: the persistence path",
+	"SetGenerations": "wiring: injects the write-generation tracker (internal/storegen); changes no contents",
 }
 
 var awNoOps = map[string]func(t *testing.T, s *Store){

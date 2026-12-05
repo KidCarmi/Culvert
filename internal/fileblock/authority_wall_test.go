@@ -106,6 +106,8 @@ func awBlockerProven(fb *FileBlocker, path string) []string {
 var awBlockerMutators = map[string]func(t *testing.T, fb *FileBlocker){
 	"Add":        func(t *testing.T, fb *FileBlocker) { fb.Add(".aw") },
 	"Remove":     func(t *testing.T, fb *FileBlocker) { fb.Remove(".exe") },
+	"AddErr":     func(t *testing.T, fb *FileBlocker) { awMust(t, fb.AddErr(".aw")) },
+	"RemoveErr":  func(t *testing.T, fb *FileBlocker) { awMust(t, fb.RemoveErr(".exe")) },
 	"ReplaceAll": func(t *testing.T, fb *FileBlocker) { fb.ReplaceAll([]string{".aw"}) },
 	"ClearAll":   func(t *testing.T, fb *FileBlocker) { fb.ClearAll() },
 }
@@ -113,14 +115,16 @@ var awBlockerMutators = map[string]func(t *testing.T, fb *FileBlocker){
 var awBlockerNonMutators = map[string]string{
 	"CheckContentDisposition": "reader", "CheckContentType": "reader", "CheckExt": "reader",
 	"CheckPath": "reader", "Count": "reader", "EmptyAuthoritative": "reader", "List": "reader",
-	"ListForPublish": "reader",
-	"SeedDefaults":   "start-up seed (built-in defaults): deliberately not a proof",
-	"SetPath":        "restores a parsed file (proven) or keeps the seed (unproven) — not a change",
+	"ListForPublish": "reader", "LoadErr": "reader", "Path": "reader",
+	"SeedDefaults": "start-up seed (built-in defaults): deliberately not a proof",
+	"SetPath":      "restores a parsed file (proven) or keeps the seed (unproven) — not a change",
 }
 
 var awBlockerNoOps = map[string]func(t *testing.T, fb *FileBlocker){
 	"Add existing":         func(t *testing.T, fb *FileBlocker) { fb.Add(".exe") },
 	"Remove absent":        func(t *testing.T, fb *FileBlocker) { fb.Remove(".aw-absent") },
+	"AddErr existing":      func(t *testing.T, fb *FileBlocker) { awMust(t, fb.AddErr(".exe")) },
+	"RemoveErr absent":     func(t *testing.T, fb *FileBlocker) { awMust(t, fb.RemoveErr(".aw-absent")) },
 	"ReplaceAll identical": func(t *testing.T, fb *FileBlocker) { fb.ReplaceAll(fb.List()) },
 }
 
@@ -235,7 +239,7 @@ var awProfileMutators = map[string]func(t *testing.T, s *FileProfileStore){
 
 var awProfileNonMutators = map[string]string{
 	"EmptyAuthoritative": "reader", "GetByID": "reader", "GetByName": "reader", "List": "reader",
-	"ListForPublish": "reader", "NameByID": "reader", "Revision": "reader", "SnapshotWithRevision": "reader",
+	"ListForPublish": "reader", "NameByID": "reader", "Path": "reader", "Revision": "reader", "SnapshotWithRevision": "reader",
 	"Load":    "restores a parsed file (proven) or seeds the built-ins (unproven) — not a change",
 	"SetPath": "test and wiring seam: the persistence path",
 	"Save":    "persists what is held; never changes contents",

@@ -107,9 +107,9 @@ var awMutators = map[string]func(t *testing.T, tf *Feed){
 
 var awNonMutators = map[string]string{
 	"AllowlistMaskedTotal": "reader", "CheckDomain": "reader", "CheckRequestURL": "reader",
-	"CheckURL": "reader", "DomainAllowlist": "reader", "DomainAllowlistForPublish": "reader",
+	"CheckURL": "reader", "DBPath": "reader", "DomainAllowlist": "reader", "DomainAllowlistForPublish": "reader",
 	"DomainAllowlisted": "reader", "Enabled": "reader", "ExportDomains": "reader", "ExportURLs": "reader",
-	"Health": "reader", "Stats": "reader", "SyncInterval": "reader", "SyncStatus": "reader",
+	"Health": "reader", "LoadErr": "reader", "Stats": "reader", "SyncInterval": "reader", "SyncStatus": "reader",
 	"Init":           "restores the database (proven or legacy seed) or seeds the defaults (unproven) — not a change",
 	"ImportFeedData": "feed data (URL and domain indicators), not the allowlist",
 	"Sync":           "fetches feed data; never changes the allowlist",
@@ -118,6 +118,7 @@ var awNonMutators = map[string]string{
 	"SeedForTest":    "test seam: feed data", "SeedSyncFailureForTest": "test seam: sync status",
 	"SeedSyncSuccessForTest": "test seam: sync status", "SetDBPathForTest": "test seam: the database path",
 	"SetEnabledForTest": "test seam: the enabled flag",
+	"SetGenerations":    "wiring: injects the write-generation tracker (internal/storegen); changes no contents",
 }
 
 var awNoOps = map[string]func(t *testing.T, tf *Feed){

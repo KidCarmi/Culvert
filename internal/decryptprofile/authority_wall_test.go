@@ -93,13 +93,14 @@ var awMutators = map[string]func(t *testing.T, s *Store){
 var awNonMutators = map[string]string{
 	"EmptyAuthoritative": "reader", "FailOpenScope": "reader", "FailOpenScopeByID": "reader",
 	"GetByID": "reader", "GetByName": "reader", "List": "reader", "ListForPublish": "reader",
-	"Names": "reader", "Path": "reader", "SnapshotView": "reader", "Version": "reader",
+	"Names": "reader", "Path": "reader", "SkippedAtLoad": "reader", "SnapshotView": "reader", "Version": "reader",
 	"Load":           "restores a parsed file (proven) or nothing (unproven) — not a change",
 	"SeedDefault":    "start-up seed (recommended-h2): deliberately not a proof",
 	"MutateDurable":  "the transaction wrapper every memory mutator above is driven inside",
 	"Save":           "persists what is held; never changes contents",
 	"SaveErr":        "persists what is held; never changes contents",
 	"SetPathForTest": "test seam: the persistence path",
+	"SetGenerations": "wiring: injects the write-generation tracker (internal/storegen); changes no contents",
 }
 
 var awNoOps = map[string]func(t *testing.T, s *Store){
