@@ -92,7 +92,10 @@ func cspIsolateSettingStores(t *testing.T) string {
 	connLimiter = newConnLimiter()
 	globalNodeGroups = NewNodeGroupStore(filepath.Join(dir, "node_groups.json"))
 	globalBandwidth = NewBandwidthManager(filepath.Join(dir, "bandwidth.json"))
-	rewriter.SetRules(nil)
+	// An authoritative empty rule set, as every other store here starts:
+	// SetRules(nil) over an empty set keeps whatever authority an earlier
+	// test left (CLU-010 R1), RestoreRules does not.
+	rewriter.RestoreRules(nil)
 	return blPath
 }
 
@@ -124,24 +127,40 @@ func cspServed(t *testing.T) ConfigSnapshot {
 }
 
 // cspAppliedOver is what a data plane that was serving prev holds after it
-// applies the snapshot the control plane serves now. The served JSON is
-// decoded OVER prev, not into a zero value: a field the wire omits (an
-// `omitempty` slice that became empty, an `omitempty` string that became "")
-// leaves prev's value in place, exactly as the data plane's nil/empty-skip
-// apply keeps its current copy. Decoding into a zero value made an omitted
-// field indistinguishable from an authoritative empty one, so a door whose
-// clear never reaches the fleet still passed (Codex review of #2187). Slices
-// and scalars, which every door view reads, are replaced by json.Unmarshal;
-// maps would merge, and no view reads one.
+// applies the snapshot the control plane serves now. A data plane decodes each
+// poll into a fresh snapshot (fetchAndApply) and then applies it field by field
+// with the empty-value semantics config_surfaces.go records for the field's
+// ConfigSnapshot binding; this models exactly that. A field the apply SKIPS
+// when it is zero (semNilSkipEmptyWipe: a nil slice, i.e. absent or omitted
+// from the wire; semSkipIfZero / semValidatedSkip: "" or 0) keeps prev's
+// value; a non-nil empty slice is an authoritative wipe; a semAlwaysReplace
+// field takes the served value even when the wire omitted it ("" stops the
+// OTLP exporter). Decoding into a zero value alone made an omitted field
+// indistinguishable from an authoritative empty one, so a door whose clear
+// never reaches the fleet passed (Codex review of #2187); decoding over prev
+// alone kept an omitted always-replace scalar the data plane actually clears.
 func cspAppliedOver(t *testing.T, prev ConfigSnapshot) ConfigSnapshot {
 	t.Helper()
 	cached, err := gcMarshalCache.serve(globalClusterCA.CACertFingerprint())
 	if err != nil {
 		t.Fatalf("enrolled marshal cache: %v", err)
 	}
-	dp := prev
+	var dp ConfigSnapshot
 	if err := json.Unmarshal(cached, &dp); err != nil {
-		t.Fatalf("decode served snapshot over the data plane's previous one: %v", err)
+		t.Fatalf("decode served snapshot: %v", err)
+	}
+	prevV, dpV := reflect.ValueOf(prev), reflect.ValueOf(&dp).Elem()
+	for i := range configSurfaces {
+		bindings := configSurfaces[i].Bindings
+		for j := range bindings {
+			b := &bindings[j]
+			if b.Struct != "ConfigSnapshot" || b.Apply == semNA || b.Apply == semAlwaysReplace {
+				continue
+			}
+			if f := dpV.FieldByName(b.Field); f.IsZero() {
+				f.Set(prevV.FieldByName(b.Field))
+			}
+		}
 	}
 	return dp
 }
@@ -153,40 +172,6 @@ type cspDoor struct {
 	edit func() *httptest.ResponseRecorder
 	view func(ConfigSnapshot) string // the setting as data planes are served it
 	live func() string               // the setting as this control plane enforces it
-	// wireDeadClear names the ConfigSnapshot wire field of a door whose edit
-	// CLEARS that field (its last entry, or an empty scalar). The field is
-	// `omitempty`, so the cleared value is never sent and a data plane keeps
-	// its previous copy: a recorded CLU-010 exception (wire-dead clear,
-	// config_surfaces.go WireWipeCapable), not a passing door. The list only
-	// shrinks: a door listed here that starts converging fails until its entry
-	// is removed, so the exception cannot outlive its fix.
-	wireDeadClear string
-}
-
-// cspWantWireDead pins a recorded wire-dead clear: the wire field is still
-// `omitempty` and a data plane still keeps its previous value. Either changing
-// (the clear now reaches the fleet) fails until the door's wireDeadClear entry
-// is removed.
-func cspWantWireDead(t *testing.T, d cspDoor, applied, live string) {
-	t.Helper()
-	snapType := reflect.TypeFor[ConfigSnapshot]()
-	omits := false
-	found := false
-	for i := range snapType.NumField() {
-		name, opts, _ := strings.Cut(snapType.Field(i).Tag.Get("json"), ",")
-		if name == d.wireDeadClear {
-			found, omits = true, strings.Contains(","+opts+",", ",omitempty,")
-		}
-	}
-	if !found {
-		t.Errorf("%s: wireDeadClear names %q, which is not a ConfigSnapshot wire field", d.name, d.wireDeadClear)
-		return
-	}
-	if !omits || applied == live {
-		t.Errorf("%s: recorded as a wire-dead clear of %q, but the clear now reaches data planes "+
-			"(omitempty=%v, data plane holds %q, control plane %q); remove its wireDeadClear entry",
-			d.name, d.wireDeadClear, omits, applied, live)
-	}
 }
 
 func cspSorted(in []string) string {
@@ -218,11 +203,9 @@ func cspWantPublished(t *testing.T, d cspDoor) {
 		t.Errorf("%s: the admin API accepted the change and the control plane enforces %q, but data planes are served %q",
 			d.name, live, served)
 	}
-	applied := d.view(cspAppliedOver(t, dpBefore))
-	switch {
-	case d.wireDeadClear != "":
-		cspWantWireDead(t, d, applied, live)
-	case applied != live:
+	// No exceptions: every door's clear reaches data planes (W-RC2b removed the
+	// recorded wire-dead clears; CLU-010 forbids recording a new one).
+	if applied := d.view(cspAppliedOver(t, dpBefore)); applied != live {
 		t.Errorf("%s: the control plane enforces %q, but a data plane that applies the served snapshot holds %q "+
 			"(an omitted field keeps the data plane's previous value)", d.name, live, applied)
 	}
@@ -345,7 +328,7 @@ func cspDoors() []cspDoor {
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiSSLBypass, "POST", "/api/ssl-bypass", map[string]any{"pattern": "*.csp-ssl.example"})
 			}},
-		{name: "DELETE /api/ssl-bypass", view: cspViewSSL, live: cspLiveSSL, wireDeadClear: "ssl_bypass_patterns",
+		{name: "DELETE /api/ssl-bypass", view: cspViewSSL, live: cspLiveSSL,
 			seed: func(t *testing.T) {
 				cspSeed(t, func() {
 					if err := sslBypass.Add("*.csp-ssl-del.example"); err != nil {
@@ -360,7 +343,7 @@ func cspDoors() []cspDoor {
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiRewrite, "POST", "/api/rewrite", map[string]any{"host": "csp-rw.example", "req_set": map[string]string{"X-Csp": "1"}})
 			}},
-		{name: "DELETE /api/rewrite?stableId=", view: cspViewRewrite, live: cspLiveRewrite, wireDeadClear: "rewrite_rules",
+		{name: "DELETE /api/rewrite?stableId=", view: cspViewRewrite, live: cspLiveRewrite,
 			seed: func(t *testing.T) {
 				w := ppDo(apiRewrite, "POST", "/api/rewrite", map[string]any{"host": "csp-rw-del.example", "req_set": map[string]string{"X-Csp": "1"}})
 				if w.Code >= 300 {
@@ -441,7 +424,7 @@ func cspDoors() []cspDoor {
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiFileblock, "POST", "/api/fileblock", map[string]any{"extension": ".cspx"})
 			}},
-		{name: "DELETE /api/fileblock?ext=", view: cspViewFileBlock, live: cspLiveFileBlock, wireDeadClear: "file_block_extensions",
+		{name: "DELETE /api/fileblock?ext=", view: cspViewFileBlock, live: cspLiveFileBlock,
 			seed: func(t *testing.T) { cspSeed(t, func() { fileBlocker.Add(".cspdel") }) },
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiFileblock, "DELETE", "/api/fileblock?ext=.cspdel", nil)
@@ -455,7 +438,7 @@ func cspDoors() []cspDoor {
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiOTLPConfig, "POST", "/api/otlp", map[string]any{"endpoint": "http://127.0.0.1:1/csp"})
 			}},
-		{name: "POST /api/otlp (disable)", view: cspViewOTLP, live: cspLiveOTLP, wireDeadClear: "otlp_endpoint",
+		{name: "POST /api/otlp (disable)", view: cspViewOTLP, live: cspLiveOTLP,
 			seed: func(t *testing.T) {
 				cspSeed(t, func() { globalOTLP.Configure("http://127.0.0.1:1/csp-off", nil) })
 			},
@@ -472,7 +455,7 @@ func cspDoors() []cspDoor {
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiNodeGroups, "POST", "/api/node-groups", map[string]any{"name": "csp-group", "label_selector": map[string]string{"site": "a"}})
 			}},
-		{name: "DELETE /api/node-groups?name=", view: cspViewNodeGroups, live: cspLiveNodeGroups, wireDeadClear: "node_groups",
+		{name: "DELETE /api/node-groups?name=", view: cspViewNodeGroups, live: cspLiveNodeGroups,
 			seed: func(t *testing.T) {
 				cspSeed(t, func() {
 					if _, err := globalNodeGroups.Add(NodeGroup{Name: "csp-group-del", LabelSelector: map[string]string{"site": "b"}}); err != nil {
@@ -487,7 +470,7 @@ func cspDoors() []cspDoor {
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiBandwidthPolicies, "POST", "/api/cluster/bandwidth", map[string]any{"name": "csp-bw", "max_bytes_per_sec": 1 << 20, "label_selector": map[string]string{"site": "a"}})
 			}},
-		{name: "DELETE /api/cluster/bandwidth?name=", view: cspViewBandwidth, live: cspLiveBandwidth, wireDeadClear: "bandwidth_policies",
+		{name: "DELETE /api/cluster/bandwidth?name=", view: cspViewBandwidth, live: cspLiveBandwidth,
 			seed: func(t *testing.T) {
 				cspSeed(t, func() {
 					if _, err := globalBandwidth.Add(BandwidthPolicy{Name: "csp-bw-del", MaxBytesPerSec: 1 << 20, LabelSelector: map[string]string{"site": "b"}}); err != nil {
@@ -636,11 +619,11 @@ func cspObjectDoors() []cspDoor {
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiCategoryGroups, "PUT", "/api/category-groups?id="+groupID("gate-group"), map[string]any{"name": "gate-group", "categories": []string{"csp-cat2"}})
 			}},
-		{name: "DELETE /api/category-groups?id=", view: cspViewGroups, live: cspLiveGroups, wireDeadClear: "category_groups",
+		{name: "DELETE /api/category-groups?id=", view: cspViewGroups, live: cspLiveGroups,
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiCategoryGroups, "DELETE", "/api/category-groups?id="+groupID("gate-group"), nil)
 			}},
-		{name: "DELETE /api/category-groups?name=", view: cspViewGroups, live: cspLiveGroups, wireDeadClear: "category_groups",
+		{name: "DELETE /api/category-groups?name=", view: cspViewGroups, live: cspLiveGroups,
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiCategoryGroups, "DELETE", "/api/category-groups?name=gate-group", nil)
 			}},

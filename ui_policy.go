@@ -622,56 +622,7 @@ func apiCategoryGroups(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
-		// Blocker B: reference scan + durable delete as one atomic decision
-		// under the exclusive side of the reference-integrity gate.
-		refScanDeleteLock()
-		defer refScanDeleteUnlock()
-		// Stable-ID addressing (rename-safe); resolve to the current name for the
-		// reference-integrity check + audit, then delete by id.
-		if id := strings.TrimSpace(r.URL.Query().Get("id")); id != "" {
-			before := globalCategoryGroups.GetByID(id)
-			if before == nil {
-				http.Error(w, "group not found", http.StatusNotFound)
-				return
-			}
-			if deleteBlockedByReferences(w, r, "category-group", before.Name, "category-group.remove.blocked") {
-				return
-			}
-			var name string
-			err := globalCategoryGroups.MutateDurable(parseIfVersion(r), func() error {
-				n, derr := globalCategoryGroups.DeleteByID(id)
-				name = n
-				return derr
-			})
-			if writeObjectMutationError(w, err) {
-				return
-			}
-			auditEventDiffID(r, "category-group.delete", name, id, "", nil, nil)
-			saveConfigVersion(sessionAdmin(r), "category-group.delete")
-			pubErr := publishClusterSettingChange("category-group.delete")
-			writeClusterSettingResult(w, map[string]any{"ok": true, "version": globalCategoryGroups.Version()}, pubErr)
-			return
-		}
-		name := strings.TrimSpace(r.URL.Query().Get("name"))
-		if name == "" {
-			http.Error(w, "name is required", http.StatusBadRequest)
-			return
-		}
-		// Referential integrity (policy-refs P0): block via the shared
-		// objectReferences walk so this 409 and GET /api/objects/references
-		// stay a single source of truth.
-		if deleteBlockedByReferences(w, r, "category-group", name, "category-group.remove.blocked") {
-			return
-		}
-		if err := globalCategoryGroups.MutateDurable(nil, func() error {
-			return globalCategoryGroups.Delete(name)
-		}); writeObjectMutationError(w, err) {
-			return
-		}
-		auditEvent(r, "category-group.delete", name, "")
-		saveConfigVersion(sessionAdmin(r), "category-group.delete")
-		pubErr := publishClusterSettingChange("category-group.delete")
-		writeClusterSettingResult(w, map[string]any{"ok": true}, pubErr)
+		categoryGroupDeleteDoor.serve(w, r)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -752,10 +703,12 @@ func apiCategoryGroupUpdateByID(w http.ResponseWriter, r *http.Request, id, name
 // and reconcileObjectRefNames converges at the next restart.
 func cascadeCategoryGroupRenameDurable(id, oldName, newName string) error {
 	var cascadeErr error
-	if n := policyStore.CascadeDestCategoryGroupRename(id, oldName, newName); n > 0 {
-		if perr := policyStore.SaveErr(); perr != nil && !errors.Is(perr, fileutil.ErrReplacedNotSynced) {
-			cascadeErr = fmt.Errorf("running policy: %w", perr)
-		}
+	// One durable commit of the running store (CLU-010): a publication waits
+	// for the write.
+	if _, perr := policyStore.applyDurably(func() int {
+		return policyStore.CascadeDestCategoryGroupRename(id, oldName, newName)
+	}); perr != nil && !errors.Is(perr, fileutil.ErrReplacedNotSynced) {
+		cascadeErr = fmt.Errorf("running policy: %w", perr)
 	}
 	if derr := policyDraft.cascadeDestCategoryGroupRename(id, oldName, newName); derr != nil {
 		if cascadeErr != nil {
@@ -873,10 +826,11 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 			// converges at the next restart via reconcileObjectRefNames.
 			var cascadeErr error
 			if renamed {
-				if n := policyStore.CascadeDecryptionProfileRename(id, before.Name, newName); n > 0 {
-					if perr := policyStore.SaveErr(); perr != nil && !errors.Is(perr, fileutil.ErrReplacedNotSynced) {
-						cascadeErr = fmt.Errorf("running policy: %w", perr)
-					}
+				// One durable commit of the running store (CLU-010).
+				if _, perr := policyStore.applyDurably(func() int {
+					return policyStore.CascadeDecryptionProfileRename(id, before.Name, newName)
+				}); perr != nil && !errors.Is(perr, fileutil.ErrReplacedNotSynced) {
+					cascadeErr = fmt.Errorf("running policy: %w", perr)
 				}
 				if derr := policyDraft.cascadeDecryptionProfileRename(id, before.Name, newName); derr != nil {
 					if cascadeErr != nil {
@@ -918,56 +872,7 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
-		// Blocker B: reference scan + durable delete as one atomic decision
-		// under the exclusive side of the reference-integrity gate.
-		refScanDeleteLock()
-		defer refScanDeleteUnlock()
-		// Stable-ID addressing (rename-safe); resolve to the current name for the
-		// reference-integrity check + audit, then delete by id.
-		if id := strings.TrimSpace(r.URL.Query().Get("id")); id != "" {
-			before := globalDecryptionProfiles.GetByID(id)
-			if before == nil {
-				http.Error(w, "profile not found", http.StatusNotFound)
-				return
-			}
-			if deleteBlockedByReferences(w, r, "decryption-profile", before.Name, "decryption-profile.remove.blocked") {
-				return
-			}
-			var name string
-			err := globalDecryptionProfiles.MutateDurable(parseIfVersion(r), func() error {
-				n, derr := globalDecryptionProfiles.DeleteByID(id)
-				name = n
-				return derr
-			})
-			if writeObjectMutationError(w, err) {
-				return
-			}
-			auditEventDiffID(r, "decryption-profile.delete", name, id, "", nil, nil)
-			saveConfigVersion(sessionAdmin(r), "decryption-profile.delete")
-			pubErr := publishClusterSettingChange("decryption-profile.delete")
-			writeClusterSettingResult(w, map[string]any{"ok": true, "version": globalDecryptionProfiles.Version()}, pubErr)
-			return
-		}
-		name := strings.TrimSpace(r.URL.Query().Get("name"))
-		if name == "" {
-			http.Error(w, "name is required", http.StatusBadRequest)
-			return
-		}
-		// Referential integrity: block while any rule references it, via the shared
-		// objectReferences walk so this 409 and GET /api/objects/references stay a
-		// single source of truth.
-		if deleteBlockedByReferences(w, r, "decryption-profile", name, "decryption-profile.remove.blocked") {
-			return
-		}
-		if err := globalDecryptionProfiles.MutateDurable(nil, func() error {
-			return globalDecryptionProfiles.Delete(name)
-		}); writeObjectMutationError(w, err) {
-			return
-		}
-		auditEvent(r, "decryption-profile.delete", name, "")
-		saveConfigVersion(sessionAdmin(r), "decryption-profile.delete")
-		pubErr := publishClusterSettingChange("decryption-profile.delete")
-		writeClusterSettingResult(w, map[string]any{"ok": true}, pubErr)
+		decryptionProfileDeleteDoor.serve(w, r)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

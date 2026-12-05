@@ -641,8 +641,9 @@ func applyConfigBackup(b *configBackup) error {
 	// top of this function has already refused a version holding a rule this
 	// build cannot enforce; nothing is skipped here (see storedRulesetError for
 	// why the write-time validator is not applied to stored data).
-	policyStore.ReplaceAll(b.PolicyRules)
-	policyStore.Save()
+	// One durable commit of the running store (CLU-010): a publication waits
+	// for the write. Best-effort as before (Save swallowed the error).
+	_ = policyStore.replaceAllDurably(b.PolicyRules)
 	// Anything but exactly "allow" is deny (unchanged); a non-canonical stored
 	// value is now reported in the response and audit by the caller.
 	applyRollbackDefaultAction(b.DefaultAction)
@@ -738,13 +739,11 @@ func persistFailureCount(err error) int {
 // persists, so these surfaces revert on restart (CHAOS-46, surfaced to the
 // caller as rollbackRuntimeOnlySurfaces).
 func applyFilterStoresFromBackup(b *configBackup) {
-	// File block extensions: remove all, then add.
-	for _, ext := range fileBlocker.List() {
-		fileBlocker.Remove(ext)
-	}
-	for _, ext := range b.FileBlockExtensions {
-		fileBlocker.Add(ext)
-	}
+	// File block extensions: replace the set in one install (it was remove
+	// all, then add each). Only a change proves the set (CLU-010 R1): a
+	// version holding the set the store already holds — the seeded defaults
+	// over the seeded defaults included — proves nothing.
+	fileBlocker.ReplaceAll(b.FileBlockExtensions)
 
 	// IP filter: remove all, set mode, then add. ClearAll is exactly the
 	// List+Remove loop it replaces (Remove filters by the same canonical

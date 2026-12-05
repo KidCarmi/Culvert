@@ -19,6 +19,7 @@
 package decryptprofile
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -357,7 +358,34 @@ type Store struct {
 	// save can never publish an in-flight mutation's memory). Nothing takes
 	// mu then saveMu or mutMu, nothing takes saveMu then mutMu.
 	saveMu sync.Mutex
+
+	// emptyAuth: the current profiles, EMPTY included, came from an existing
+	// file that parsed or were changed in this process (CLU-010 R1). A
+	// missing, unreadable or corrupt file restored nothing and leaves it
+	// false (EmptyAuthoritative). CLU-010 widens it from "empty" to
+	// "contents": the recommended-h2 profile start-up seeds on a first run
+	// (SeedDefault) is not authority either, so a control plane publishes a
+	// seed-only set as absent and never persists it. An admin mutation
+	// proves it in ONE place: MutateDurable, after the transaction's steps
+	// succeeded and changed the contents (timestamps aside), before it
+	// persists, while it holds the commit lock ListForPublish takes; the
+	// memory mutators (Add, Update, Delete, UpdateByID, Rename, DeleteByID)
+	// never assert it themselves, so none can forget it, and a step that
+	// changed nothing leaves an unproven set unproven. A bulk install
+	// asserts it only when it changes the contents (replaceContents — an
+	// identical set, the seed over the seed or an empty set over an
+	// unproven empty one, keeps the value it had); a parsed Load asserts it
+	// with the contents; a rollback (restoreSnapshot) reinstates the
+	// previous value with the previous contents.
+	emptyAuth atomic.Bool
 }
+
+// EmptyAuthoritative reports whether an EMPTY profile set is proven (CLU-010):
+// true once an existing file parsed, or a committed mutation or bulk install
+// ran in this process. A control plane publishes an empty set as a clear only
+// when this is true; an unproven empty is published as absent, so data planes
+// keep their own copy.
+func (s *Store) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
 
 // Version returns the durable per-store mutation generation (the ifVersion
 // fence value clients echo back on mutations).
@@ -506,7 +534,7 @@ func (s *Store) Load(path string) error {
 	if err != nil {
 		return err
 	}
-	migrated, skipped, certMigrated := s.replaceContents(profiles, true)
+	migrated, skipped, certMigrated := s.replaceContents(profiles, true, true)
 	s.mu.Lock()
 	s.version = loadedVersion
 	s.loadSkipped = skipped
@@ -595,7 +623,11 @@ func (s *Store) saveErrLocked() error {
 
 	s.mu.RLock()
 	path := s.path
-	if path == "" {
+	// An unproven profile set (empty, or only the seeded recommended-h2) is
+	// never written (CLU-010 R2): the file would parse as a restored set and
+	// the next restart would publish it to every data plane as
+	// authoritative. The file stays as it was.
+	if path == "" || !s.emptyAuth.Load() {
 		s.mu.RUnlock()
 		return nil
 	}
@@ -642,13 +674,13 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 	if ifVersion != nil && *ifVersion != cur {
 		return &VersionConflictError{Current: cur, Asserted: *ifVersion}
 	}
-	prev := s.List()       // value snapshot for the rollback path
-	clean := !s.aheadNow() // memory equals the file before the mutation (mutMu held)
+	prev, prevAuth := s.listWithAuth() // value snapshot (and its authority) for the rollback path
+	clean := !s.aheadNow()             // memory equals the file before the mutation (mutMu held)
 	if err := fn(); err != nil {
 		// fn is ATOMIC-or-nothing too: a composed mutation (content update +
 		// rename) that fails partway (e.g. rename collision after the content
 		// applied) must not half-land — restore the pre-mutation state.
-		s.restoreSnapshot(prev, cur)
+		s.restoreSnapshot(prev, cur, prevAuth)
 		s.markRevertedIf(clean)
 		return err
 	}
@@ -656,6 +688,11 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 	// Bump the LIVE value, never "captured + 1" (§7): serialized writers make
 	// them equal, but the live increment stays monotonic regardless.
 	s.version++
+	// The ONE place an admin mutation proves the set (CLU-010; see the
+	// field): only when the steps changed the contents, timestamps aside.
+	if !s.emptyAuth.Load() && !sameProfileValues(prev, s.listLocked()) {
+		s.emptyAuth.Store(true)
+	}
 	s.mu.Unlock()
 	// mutMu is already held for the whole transaction — call the internal
 	// publication helper directly (public SaveErr would self-deadlock).
@@ -664,7 +701,7 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 			obs.Warnf("DecryptionProfiles: mutation persisted but parent-dir sync failed: %v", err)
 			return nil
 		}
-		s.restoreSnapshot(prev, cur)
+		s.restoreSnapshot(prev, cur, prevAuth)
 		s.markRevertedIf(clean)
 		return fmt.Errorf("%w: %w", ErrPersist, err)
 	}
@@ -674,8 +711,11 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 // restoreSnapshot reinstalls a pre-mutation value snapshot and generation (the
 // MutateDurable rollback path). Rebuilds the name index like replace() but does
 // NOT re-validate (the snapshot came from this store) and does NOT bump version
-// (the failed mutation never happened).
-func (s *Store) restoreSnapshot(profiles []Profile, version int64) {
+// (the failed mutation never happened). The empty authority the snapshot had
+// is reinstated in the SAME critical section as its contents (CLU-010): a
+// reader in between would otherwise see the restored empty set with the
+// failed mutation's authority and publish it as a clear.
+func (s *Store) restoreSnapshot(profiles []Profile, version int64, emptyAuth bool) {
 	built := make(map[string]*Profile, len(profiles))
 	order := make([]string, 0, len(profiles))
 	for i := range profiles {
@@ -691,6 +731,7 @@ func (s *Store) restoreSnapshot(profiles []Profile, version int64) {
 	s.order = order
 	s.version = version
 	s.reindexLocked()
+	s.emptyAuth.Store(emptyAuth)
 	s.mu.Unlock()
 }
 
@@ -698,6 +739,37 @@ func (s *Store) restoreSnapshot(profiles []Profile, version int64) {
 func (s *Store) List() []Profile {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.listLocked()
+}
+
+// ListForPublish returns List and the empty authority read under ONE lock
+// (CLU-010): the control plane's capture decides whether an empty list is a
+// clear from the authority of exactly the contents it publishes. Reading the
+// two with separate calls would let a failed first create interleave and
+// publish [] for a change that was rolled back.
+//
+// It also observes only COMPLETED durable mutations: it takes mutMu, which
+// MutateDurable holds across apply → persist → rollback, so a
+// capture can never publish a mutation whose write then fails and is rolled
+// back (a phantom entry, or the wipe of the last one, that nothing would
+// republish). Lock order mutMu → mu, as every writer. Never call it while
+// holding mutMu.
+func (s *Store) ListForPublish() ([]Profile, bool) {
+	s.mutMu.Lock()
+	defer s.mutMu.Unlock()
+	return s.listWithAuth()
+}
+
+// listWithAuth is List plus the empty authority under one read lock, with no
+// mutMu: the rollback snapshot MutateDurable takes while holding mutMu.
+func (s *Store) listWithAuth() ([]Profile, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.listLocked(), s.emptyAuth.Load()
+}
+
+// listLocked is List's body; the caller holds mu (read or write).
+func (s *Store) listLocked() []Profile {
 	out := make([]Profile, 0, len(s.order))
 	for _, key := range s.order {
 		if p, ok := s.profiles[key]; ok {
@@ -901,10 +973,16 @@ func (s *Store) Delete(name string) error {
 // client's ifVersion comparison and its protected mutation — the two writer
 // classes observe exactly one serial order, and the fence generation cannot
 // alias across them.
+//
+// Only a change asserts authority (CLU-010 R1): a set installed over an
+// identical one (an empty set over an empty one, the seeded recommended-h2
+// over the seed — a rollback or import of a version captured before any
+// change) keeps the authority the set had. replaceContents settles it in the
+// critical section that installs the contents.
 func (s *Store) ReplaceAll(profiles []Profile) {
 	s.mutMu.Lock()
 	defer s.mutMu.Unlock()
-	s.replaceContents(profiles, false)
+	s.replaceContents(profiles, false, false)
 	s.mu.Lock()
 	s.version++
 	s.mu.Unlock()
@@ -919,7 +997,10 @@ func (s *Store) ReplaceAll(profiles []Profile) {
 // certVerification=permissive was fail-closed-migrated to strict (certMigrated).
 // Load persists (migrated>0 || certMigrated>0) only when skipped==0, so a rewrite
 // never drops skipped entries.
-func (s *Store) replaceContents(profiles []Profile, logSkips bool) (migrated, skipped, certMigrated int) {
+//
+// parsed marks Load's install of an existing file that parsed: it proves the
+// set, an empty one included, in the same critical section (CLU-010).
+func (s *Store) replaceContents(profiles []Profile, logSkips, parsed bool) (migrated, skipped, certMigrated int) {
 	built := make(map[string]*Profile, len(profiles))
 	order := make([]string, 0, len(profiles))
 	for i := range profiles {
@@ -965,11 +1046,97 @@ func (s *Store) replaceContents(profiles []Profile, logSkips bool) (migrated, sk
 		order = append(order, key)
 	}
 	s.mu.Lock()
+	changed := !sameProfiles(s.listLocked(), built, order)
 	s.profiles = built
 	s.order = order
 	s.reindexLocked()
+	if parsed || changed {
+		s.emptyAuth.Store(true)
+	}
 	s.mu.Unlock()
 	return migrated, skipped, certMigrated
+}
+
+// sameProfiles reports whether cur (in order) and the built set (in order)
+// hold the same profiles, timestamps aside: a re-installed set is not a
+// change because it was stamped at a different time (the seed on two
+// starts, a capture restored by a rollback).
+func sameProfiles(cur []Profile, built map[string]*Profile, order []string) bool {
+	if len(cur) != len(order) {
+		return false
+	}
+	for i, key := range order {
+		a, b := cur[i], copyOut(built[key])
+		a.CreatedAt, a.UpdatedAt, b.CreatedAt, b.UpdatedAt = "", "", "", ""
+		ja, errA := json.Marshal(a)
+		jb, errB := json.Marshal(b)
+		if errA != nil || errB != nil || !bytes.Equal(ja, jb) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameProfileValues reports whether a and b hold the same profiles in the
+// same order, timestamps aside (an Update that rewrites a profile with its
+// own fields is no change).
+func sameProfileValues(a, b []Profile) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		x.CreatedAt, x.UpdatedAt, y.CreatedAt, y.UpdatedAt = "", "", "", ""
+		jx, errX := json.Marshal(x)
+		jy, errY := json.Marshal(y)
+		if errX != nil || errY != nil || !bytes.Equal(jx, jy) {
+			return false
+		}
+	}
+	return true
+}
+
+// SeedDefault installs p as a start-up SEED (the recommended-h2 on-ramp on
+// a first run) unless a profile of that name exists, and reports whether it
+// did. p must carry its deterministic ID: the seed is never persisted
+// (CLU-010 — it is not authority, so a control plane publishes a seed-only
+// set as absent), so every start and every node re-creates it, and a rule
+// that references it must resolve the same ID everywhere. The authority
+// stays as it was.
+func (s *Store) SeedDefault(p Profile) (bool, error) {
+	p.Name = strings.TrimSpace(p.Name)
+	if err := Validate(&p); err != nil {
+		return false, err
+	}
+	if p.ID == "" {
+		return false, errors.New("a seeded profile needs its deterministic id")
+	}
+	key := strings.ToLower(p.Name)
+	s.mutMu.Lock()
+	defer s.mutMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.profiles[key]; exists {
+		return false, nil
+	}
+	if _, taken := s.byID[p.ID]; taken {
+		return false, nil
+	}
+	// A seed is not a change the file must catch up with: it is never
+	// written, and every start seeds it again, so a store that was not ahead
+	// of its file stays not ahead (the generation ledger).
+	clean := !s.gens.IsAhead(s.path)
+	now := time.Now().UTC().Format(time.RFC3339)
+	p.CreatedAt, p.UpdatedAt = now, now
+	np := p
+	np.securityGen = computeSecurityGen(&np)
+	s.profiles[key] = &np
+	s.order = append(s.order, key)
+	s.reindexLocked()
+	if clean {
+		s.markLoadedLocked()
+	}
+	return true, nil
 }
 
 // GetByID returns a copy of the profile with the given stable ID, or nil. O(1)

@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/hostutil"
@@ -54,6 +55,9 @@ type Matcher struct {
 	raw      []string  // raw strings for persistence and API listing
 	compiled []pattern // pre-compiled for fast matching
 	path     string    // optional JSON file path for persistence
+	// emptyAuth: the current contents, EMPTY included, came from a parsed
+	// file or a mutation in this process (EmptyAuthoritative).
+	emptyAuth atomic.Bool
 
 	// gens tracks whether the patterns changed after the file's last landed
 	// write (internal/storegen; generations.go). Injected by the application;
@@ -85,13 +89,19 @@ func compilePattern(p string) (pattern, error) {
 	return bp, nil
 }
 
-// Set atomically replaces all bypass patterns.
+// Set atomically replaces all bypass patterns. Only a change asserts empty
+// authority (CLU-010 R1): an empty list installed over an empty one (a
+// config-version rollback or import of a list that was never restored) keeps
+// the authority the list had.
 func (m *Matcher) Set(patterns []string) error {
 	compiled, err := compileAll(patterns)
 	if err != nil {
 		return err
 	}
 	m.mu.Lock()
+	if len(m.raw) > 0 || len(patterns) > 0 {
+		m.emptyAuth.Store(true)
+	}
 	m.installLocked(patterns, compiled)
 	m.gens.Mutated(m.path)
 	m.mu.Unlock()
@@ -142,6 +152,7 @@ func (m *Matcher) Load(path string) error {
 	}
 	m.mu.Lock()
 	m.installLocked(patterns, compiled)
+	m.emptyAuth.Store(true) // a parsed existing file proves the list, empty included
 	m.markLoadedLocked(base)
 	m.mu.Unlock()
 	return nil
@@ -161,9 +172,14 @@ func (m *Matcher) SaveErr() error {
 	path := m.path
 	raw := make([]string, len(m.raw))
 	copy(raw, m.raw)
+	unproven := len(raw) == 0 && !m.emptyAuth.Load()
 	gens, gen := m.gens, m.gens.Capture(path)
 	m.mu.RUnlock()
-	if path == "" {
+	// An unproven empty list is never written (CLU-010 R2): the file would
+	// parse as an existing empty list and the next restart would publish it
+	// to data planes as a clear. A no-op delete, an empty POST or an import
+	// that did not carry the list leaves the file as it was.
+	if path == "" || unproven {
 		return nil
 	}
 
@@ -200,6 +216,7 @@ func (m *Matcher) Add(p string) error {
 	}
 	m.raw = append(m.raw, p)
 	m.compiled = append(m.compiled, bp)
+	m.emptyAuth.Store(true)
 	m.gens.Mutated(m.path)
 	return nil
 }
@@ -212,12 +229,21 @@ func (m *Matcher) Remove(p string) bool {
 		if existing == p {
 			m.raw = append(m.raw[:i], m.raw[i+1:]...)
 			m.compiled = append(m.compiled[:i], m.compiled[i+1:]...)
+			m.emptyAuth.Store(true)
 			m.gens.Mutated(m.path)
 			return true
 		}
 	}
 	return false
 }
+
+// EmptyAuthoritative reports whether an EMPTY pattern list is a real state
+// rather than a failed or missing restore: true once Load parsed an existing file, or once any
+// mutation has changed the contents in this process (an empty list written
+// over an empty one is not a change, CLU-010 R1). A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (m *Matcher) EmptyAuthoritative() bool { return m.emptyAuth.Load() }
 
 // List returns a snapshot of all raw patterns.
 func (m *Matcher) List() []string {
@@ -226,6 +252,21 @@ func (m *Matcher) List() []string {
 	out := make([]string, len(m.raw))
 	copy(out, m.raw)
 	return out
+}
+
+// ListForPublish returns List and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+func (m *Matcher) ListForPublish() ([]string, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]string, len(m.raw))
+	copy(out, m.raw)
+	return out, m.emptyAuth.Load()
 }
 
 // Matches reports whether host matches any configured bypass pattern.

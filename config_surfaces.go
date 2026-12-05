@@ -89,10 +89,14 @@ type configSurfaceRow struct {
 	// EMPTY state must actually propagate CP→DP (clearing the last entry wipes
 	// the DP's copy). That requires the JSON tag to OMIT `omitempty` — else Go
 	// drops a non-nil empty slice on the wire and the DP reads it as nil→skip,
-	// keeping stale state. Today only rate_limit_exempt. Every OTHER
-	// semNilSkipEmptyWipe field keeps `omitempty`, so its []-wipe is
-	// intentionally wire-dead (an operator clearing the list must push a
-	// non-empty replacement); SnapshotWireWipe pins both postures.
+	// keeping stale state. The capture (wireList) sends the empty state as a
+	// non-nil slice only when the owner's authority is true (loaded from an
+	// existing file or changed in this process), read together with the
+	// contents through one ...ForPublish accessor; an unproven empty
+	// store serializes as null (absent) and never wipes the fleet. A
+	// semNilSkipEmptyWipe field that keeps `omitempty` has a wire-dead
+	// []-wipe: clearing it never reaches data planes (CLU-010 forbids a door
+	// onto one). SnapshotWireWipe pins tag and flag together.
 	WireWipeCapable bool
 	Note            string // constraint the flags can't express (ordering, validation, known gaps)
 	// RollbackExclusion is the operator-facing reason a kindConfig row is
@@ -172,8 +176,8 @@ var configSurfaces = []configSurfaceRow{
 			{Struct: "ConfigSnapshot", Field: "BlockedHosts", Apply: semAlwaysReplace}}},
 	{ID: "policy_rules", Kind: kindConfig, Owner: "policyStore",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "policy_rules",
-		ClusterSynced: true, SnapshotCap: maxSnapPolicyRules,
-		Note: "rollback validates per-rule (invalid rules silently dropped); apply ordered AFTER url_categories → category_groups; diff keys on Priority and compares Name only",
+		ClusterSynced: true, SnapshotCap: maxSnapPolicyRules, WireWipeCapable: true,
+		Note: "rollback validates per-rule (invalid rules silently dropped); apply ordered AFTER url_categories → category_groups; diff keys on Priority and compares Name only; ConfigSnapshot NO omitempty (W-RC2b): deleting the last running rule wipes DP rules, which then enforce the synced default action as the CP does",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "PolicyRules", Apply: semAlwaysReplace},
 			{Struct: "ConfigSnapshot", Field: "PolicyRules", Apply: semNilSkipEmptyWipe}}},
@@ -187,28 +191,30 @@ var configSurfaces = []configSurfaceRow{
 			{Struct: "ConfigSnapshot", Field: "DefaultAction", Apply: semSkipIfZero}}},
 	{ID: "rewrite_rules", Kind: kindConfig, Owner: "rewriter",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "rewrite_rules",
-		AdminDurable: true, ClusterSynced: true, SnapshotCap: maxSnapRewriteRules,
-		Note: "diff keys on Host only (in-place op edits on the same host are invisible); Rule.ID is a runtime handle reassigned by SetRules — not config identity",
+		AdminDurable: true, ClusterSynced: true, SnapshotCap: maxSnapRewriteRules, WireWipeCapable: true,
+		Note: "diff keys on Host only (in-place op edits on the same host are invisible); Rule.ID is a runtime handle reassigned by SetRules — not config identity; ConfigSnapshot NO omitempty (W-RC2b): deleting the last rule wipes DP rules, including rules a DP loaded from its own admin_settings (follower semantics, 2D-C §39)",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "RewriteRules", Apply: semAlwaysReplace},
 			{Struct: "AdminSettings", Field: "RewriteRules"},
 			{Struct: "ConfigSnapshot", Field: "RewriteRules", Apply: semNilSkipEmptyWipe}}},
 	{ID: "ssl_bypass", Kind: kindConfig, Owner: "sslBypass",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "ssl_bypass",
-		ClusterSynced: true, SnapshotCap: maxSnapSSLBypassPatterns,
+		ClusterSynced: true, SnapshotCap: maxSnapSSLBypassPatterns, WireWipeCapable: true,
+		Note: "ConfigSnapshot NO omitempty (W-RC2b): deleting the last pattern wipes DP patterns, including a DP's own ssl_bypass_patterns YAML seed (more inspection, not less)",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "SSLBypass", Apply: semAlwaysReplace},
 			{Struct: "ConfigSnapshot", Field: "SSLBypassPatterns", Apply: semNilSkipEmptyWipe}}},
 	{ID: "content_scan_patterns", Kind: kindConfig, Owner: "dpiScanner",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "content_scan_patterns",
-		ClusterSynced: true, SnapshotCap: maxSnapDPIPatterns,
-		Note: "invalid regex aborts patterns AND bypass hosts AND the shared envelope Save",
+		ClusterSynced: true, SnapshotCap: maxSnapDPIPatterns, WireWipeCapable: true,
+		Note: "invalid regex aborts patterns AND bypass hosts AND the shared envelope Save; ConfigSnapshot NO omitempty (W-RC2b): deleting the last pattern wipes DP patterns, including a DP's own content_scan_patterns YAML seed (a managed DP already refuses local edits: the CP is the single writer)",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "ContentScanPatterns", Apply: semValidatedSkip},
 			{Struct: "ConfigSnapshot", Field: "DPIPatterns", Apply: semNilSkipEmptyWipe}}},
 	{ID: "file_block_extensions", Kind: kindConfig, Owner: "fileBlocker",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "file_block_extensions",
-		ClusterSynced: true, SnapshotCap: maxSnapFileBlockExtensions,
+		ClusterSynced: true, SnapshotCap: maxSnapFileBlockExtensions, WireWipeCapable: true,
+		Note: "ConfigSnapshot NO omitempty (W-RC2b): removing the last extension wipes DP extensions, including a DP's own YAML/built-in default seed",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "FileBlockExtensions", Apply: semAlwaysReplace},
 			{Struct: "ConfigSnapshot", Field: "FileBlockExtensions", Apply: semNilSkipEmptyWipe}}},
@@ -315,22 +321,22 @@ var configSurfaces = []configSurfaceRow{
 			{Struct: "ConfigSnapshot", Field: "MaxConnsPerIP", Apply: semSkipIfZero}}},
 	{ID: "category_groups", Kind: kindConfig, Owner: "globalCategoryGroups",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "category_groups", DiffNilGuarded: true,
-		ClusterSynced: true, SnapshotCap: maxSnapCategoryGroups,
-		Note: "apply ordered after url_categories, before policy_rules (import and rollback both); import never wipes (merge = upsert-by-name)",
+		ClusterSynced: true, SnapshotCap: maxSnapCategoryGroups, WireWipeCapable: true,
+		Note: "apply ordered after url_categories, before policy_rules (import and rollback both); import never wipes (merge = upsert-by-name); ConfigSnapshot NO omitempty (W-RC2b): deleting the last group wipes DP groups",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "CategoryGroups", Apply: semNilSkipEmptyWipe},
 			{Struct: "ConfigSnapshot", Field: "CategoryGroups", Apply: semNilSkipEmptyWipe}}},
 	{ID: "decryption_profiles", Kind: kindConfig, Owner: "globalDecryptionProfiles",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "decryption_profiles", DiffNilGuarded: true,
 		ClusterSynced: true, SnapshotCap: maxSnapDecryptionProfiles, WireWipeCapable: true,
-		Note: "named 'how to decrypt' object referenced per rule; apply ordered before policy_rules (import and rollback); import never wipes (merge = upsert-by-name); configBackup field has NO omitempty; ConfigSnapshot field ALSO has NO omitempty (WireWipeCapable) — unlike category_groups, an empty set propagates CP→DP so a last-profile delete clears stale profiles on DP nodes (these govern security-relevant cert/H2/TLS settings)",
+		Note: "named 'how to decrypt' object referenced per rule; apply ordered before policy_rules (import and rollback); import never wipes (merge = upsert-by-name); configBackup field has NO omitempty; ConfigSnapshot field ALSO has NO omitempty (WireWipeCapable) — an empty set propagates CP→DP so a last-profile delete clears stale profiles on DP nodes (these govern security-relevant cert/H2/TLS settings)",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "DecryptionProfiles", Apply: semNilSkipEmptyWipe},
 			{Struct: "ConfigSnapshot", Field: "DecryptionProfiles", Apply: semNilSkipEmptyWipe}}},
 	{ID: "url_categories", Kind: kindConfig, Owner: "catStore",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "url_categories", DiffNilGuarded: true,
-		ClusterSynced: true, SnapshotCap: maxSnapURLCategories,
-		Note: "admin-managed Layer 1 only (communityDB untouched); import never wipes",
+		ClusterSynced: true, SnapshotCap: maxSnapURLCategories, WireWipeCapable: true,
+		Note: "admin-managed Layer 1 only (communityDB untouched); import never wipes; ConfigSnapshot NO omitempty (W-RC2b): deleting the last admin category wipes DP admin categories",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "URLCategories", Apply: semNilSkipEmptyWipe},
 			{Struct: "ConfigSnapshot", Field: "URLCategories", Apply: semNilSkipEmptyWipe}}},
@@ -553,7 +559,7 @@ var configSurfaces = []configSurfaceRow{
 	{ID: "trusted_proxy_cidrs_saved", Kind: kindSentinel, AdminDurable: true,
 		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "TrustedProxyCIDRsSaved"}}},
 	{ID: "rewrite_rules_saved", Kind: kindSentinel, AdminDurable: true,
-		Note:     "2D-C: saved-authoritative rewrite list (incl. explicit empty — deleting the last rule survives restart); sentinel-less legacy files keep the len>0 YAML-seed gate",
+		Note:     "2D-C: saved-authoritative rewrite list (incl. explicit empty — deleting the last rule survives restart); sentinel-less legacy files keep the len>0 YAML-seed gate. CLU-010 R2: stamped only for a proven rule set, whose list is written explicitly ([] when empty); a sentinel with an absent/null list (an earlier build's every-save stamp) restores without proving the empty set",
 		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "RewriteRulesSaved"}}},
 	{ID: "rewrite_seed_identities", Kind: kindSentinel, AdminDurable: true,
 		Note:     "2D-C final §7: durable identity LEDGER for YAML-seeded rewrite rules on nodes where AdminSettings does not own the rewrite surface — stable IDs re-attach per position+content each boot, written only by the targeted migration writer (never the omnibus snapshot, which drops it once the surface is admin-owned); node-local, OFF export/import/rollback/CP→DP",
@@ -577,7 +583,8 @@ var configSurfaces = []configSurfaceRow{
 
 	// ── ConfigSnapshot-only settings (cluster sync) ──────────────────────
 	{ID: "file_profiles", Kind: kindConfig, Owner: "globalProfileStore",
-		ClusterSynced: true, SnapshotCap: maxSnapFileProfiles,
+		ClusterSynced: true, SnapshotCap: maxSnapFileProfiles, WireWipeCapable: true,
+		Note:     "ConfigSnapshot NO omitempty (W-RC2b): deleting the last profile wipes DP profiles (built-ins a DP seeded at first run included); the capture is always non-nil",
 		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "FileProfiles", Apply: semNilSkipEmptyWipe}}},
 	{ID: "threat_feed_urls", Kind: kindConfig, Owner: "globalThreatFeed",
 		ClusterSynced: true, SnapshotCap: maxSnapThreatFeedURLs,
@@ -588,7 +595,7 @@ var configSurfaces = []configSurfaceRow{
 		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "ThreatFeedDomains", Apply: semSkipIfZero}}},
 	{ID: "threat_domain_allowlist", Kind: kindConfig, RollbackExclusion: "distributed to data-plane nodes via the cluster snapshot; putting it on rollback would create a control-plane/data-plane dual-authority hazard", Owner: "globalThreatFeed",
 		ClusterSynced: true, SnapshotCap: maxSnapDomainAllowlist, WireWipeCapable: true,
-		Note:     "no omitempty: the allowlist gates lookup verdicts, so an admin's full clear must reach DPs (stale allowlist = fail-open mask)",
+		Note:     "no omitempty: the allowlist gates lookup verdicts, so an admin's full clear must reach DPs (stale allowlist = fail-open mask); a seed-only (unproven) allowlist is sent as null (CLU-010)",
 		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "ThreatDomainAllowlist", Apply: semNilSkipEmptyWipe}}},
 	{ID: "session_hmac", Kind: kindConfig, Owner: "session", Sensitive: true, ClusterSynced: true,
 		Note:     "deliberate secret sync (cross-node sessions); redacted for unenrolled GetConfig callers; hex ≥32B validated on apply",
@@ -598,10 +605,12 @@ var configSurfaces = []configSurfaceRow{
 		Note:     "carries OIDC client secrets and LDAP bind credentials by design (DP-local auth); redacted for unenrolled callers (nil ⇒ absent ⇒ skip, so an enrolling DP is never wiped); compile-validated ReplaceAll, rejection aborts extended state; no omitempty — the stored+enabled set IS the CHAOS-88 revocation lever, so deleting the LAST profile must wipe DP copies",
 		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "IdPProfiles", Apply: semNilSkipEmptyWipe}}},
 	{ID: "bandwidth_policies", Kind: kindConfig, Owner: "globalBandwidth",
-		ClusterSynced: true, SnapshotCap: maxSnapBandwidthPolicies,
+		ClusterSynced: true, SnapshotCap: maxSnapBandwidthPolicies, WireWipeCapable: true,
+		Note:     "ConfigSnapshot NO omitempty (W-RC2b): deleting the last policy wipes DP policies; a CP whose store is not constructed sends nil (absent)",
 		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "BandwidthPolicies", Apply: semNilSkipEmptyWipe}}},
 	{ID: "node_groups", Kind: kindConfig, Owner: "globalNodeGroups",
-		ClusterSynced: true, SnapshotCap: maxSnapNodeGroups,
+		ClusterSynced: true, SnapshotCap: maxSnapNodeGroups, WireWipeCapable: true,
+		Note:     "ConfigSnapshot NO omitempty (W-RC2b): deleting the last group wipes DP groups; a CP whose store is not constructed sends nil (absent)",
 		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "NodeGroups", Apply: semNilSkipEmptyWipe}}},
 }
 
