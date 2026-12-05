@@ -251,6 +251,7 @@ func fetchMaintAgentStatus(ctx context.Context, ep AgentEndpoint) (agentStatusDo
 
 func registerMaintAgentStatusRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/maintenance-agent", apiMaintAgentStatus)
+	mux.HandleFunc("/api/maintenance-agent/policy", apiMaintAgentPolicy) // maint_agent_policy_write.go
 }
 
 // maintAgentStatusCache single-flights and briefly caches the agent status

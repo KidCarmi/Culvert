@@ -3845,3 +3845,13 @@ routes:
     audit_expected: false
     danger_level: none
     documented: true
+  - route: "/api/maintenance-agent/policy"
+    method: "PUT"
+    handler: "apiMaintAgentPolicy"
+    domain: "support"
+    visibility: admin-supported
+    min_role: "admin"
+    mutating: true
+    audit_expected: true
+    danger_level: high
+    documented: true

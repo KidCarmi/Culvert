@@ -708,6 +708,8 @@ var offRegistryRollbackExclusions = []rollbackExcludedSetting{
 	{ID: "bootstrap_registry_settings", Reason: "the custom container-registry settings for node bootstrap (registry_settings.json) are not captured by a version snapshot"},
 	{ID: "mcp_gateway_state", Reason: "MCP Agent Security Gateway policies, approvals, tool trust and rollout mode have their own durable stores and are not captured by a version snapshot"},
 	{ID: "policy_learning_state", Reason: "Policy Learning sessions and recommendations (policy_learning.json) are node-local advisory state, not versioned policy"},
+	{ID: "maint_agent_recovery_policy", Reason: "the maintenance agent's recovery policy overlay is agent host state in the agent's own state_dir (applied at the agent's next start), not Culvert configuration; a rollback can neither capture nor rewrite another process's file",
+		sources: []string{"maint_agent_policy_write.go:<file>"}},
 }
 
 // rollbackMarkersCoveredByRegistry maps off-rollback source markers whose

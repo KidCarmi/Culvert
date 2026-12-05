@@ -120,7 +120,7 @@ func newAdminUIHandler() http.Handler { //nolint:funlen // route registration; e
 	registerReleaseRoutes(mux)          // release_api.go    —  5 routes (P1.6d-0, no GUI)
 	registerSupportRoutes(mux)          // ui_support.go     —  2 routes (M1 Slice 1)
 	registerBackupsRoutes(mux)          // backups_api.go    —  1 route  (backup-archive visibility)
-	registerMaintAgentStatusRoutes(mux) // maint_agent_status_api.go — 1 route (maintenance-agent health visibility)
+	registerMaintAgentStatusRoutes(mux) // maint_agent_status_api.go — 2 routes (maintenance-agent health visibility + recovery-policy write)
 	registerDiagnoseRoutes(mux)         // diagnose.go       —  1 route  (M3 diagnose verbs)
 	registerMCPRoutes(mux)              // ui_mcp.go         — 14 routes (PR-9 MCP admin API)
 	registerPolicyLearningRoutes(mux)   // ui_policy_learning.go — 6 routes (ADR-0025 M5A)

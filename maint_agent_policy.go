@@ -21,8 +21,11 @@ package main
 // the payload then carries none: an absent value is never fabricated from
 // this build's idea of the agent's defaults.
 //
-// Read-only on purpose. The write path is designed, not built
-// (docs/engineering/MAINT-RECOVERY-POLICY-WRITE-PATH.md).
+// Milestone 2 (docs/engineering/MAINT-RECOVERY-POLICY-WRITE-PATH.md) adds
+// what the write path reports: the host's policy_lock, the overlay block
+// (state, revision, written_at, a fixed reason code) and each key's pending
+// next-start value, all decoded the same closed way. The write itself is
+// maint_agent_policy_write.go.
 
 import (
 	"regexp"
@@ -38,6 +41,22 @@ type agentPolicy struct {
 	ResumeInterruptedGate agentPolicySetting `json:"resume_interrupted_gate"`
 	RuntimeHealthInterval agentPolicySetting `json:"runtime_health_interval"`
 	RuntimeRecovery       agentPolicySetting `json:"runtime_recovery"`
+	// PolicyLock is the host's config.toml policy_lock (nil: an agent that
+	// predates the write path).
+	PolicyLock *bool `json:"policy_lock,omitempty"`
+	// Overlay is the remote overlay's state (nil: an agent without the write
+	// path, which is how the console tells one apart).
+	Overlay *agentPolicyOverlay `json:"overlay,omitempty"`
+}
+
+// agentPolicyOverlay is the agent's overlay block (server.PolicyOverlayStatus).
+// WrittenAt is kept as text and parsed here, so a garbled timestamp drops the
+// field instead of failing the whole status read.
+type agentPolicyOverlay struct {
+	State     string `json:"state"`
+	Revision  int64  `json:"revision"`
+	WrittenAt string `json:"written_at,omitempty"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 type agentPolicySetting struct {
@@ -48,12 +67,15 @@ type agentPolicySetting struct {
 	// Reason explains an effective value that differs from the configured
 	// one because the agent could not start the worker. Closed set.
 	Reason string `json:"reason,omitempty"`
+	// Pending is the value the next agent start runs with, when it differs
+	// from Effective (the overlay written since this start).
+	Pending *string `json:"pending,omitempty"`
 }
 
 // The closed sets this build understands, per key. runtime_health_interval
 // is a duration, decoded by policyInterval.
 var (
-	agentPolicySources        = map[string]bool{"default": true, "config": true}
+	agentPolicySources        = map[string]bool{"default": true, "config": true, "overlay": true}
 	agentPolicyReconcileModes = map[string]bool{"off": true, "converge": true}
 	agentPolicyResumeValues   = map[string]bool{"true": true, "false": true}
 	agentPolicyDigestRE       = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -95,6 +117,35 @@ func policySettingPayload(s agentPolicySetting, decode func(string) string) map[
 	if s.Reason != "" {
 		out["reason"] = closedOrUnknown(agentPolicyReasons, s.Reason)
 	}
+	if s.Pending != nil {
+		out["pending"] = decode(*s.Pending)
+	}
+	return out
+}
+
+// The closed sets of the overlay block.
+var (
+	agentPolicyOverlayStates  = map[string]bool{"none": true, "pending": true, "applied": true, "invalid": true, "locked": true}
+	agentPolicyOverlayReasons = map[string]bool{
+		"unreadable": true, "not_regular_file": true, "too_large": true, "malformed": true, "schema_newer": true,
+		"schema_invalid": true, "revision_invalid": true, "unknown_key": true, "value_not_qualified": true,
+		"rejected_by_validation": true,
+	}
+)
+
+// policyOverlayPayload shapes the overlay block: closed state and reason, a
+// non-negative revision, and a parseable timestamp, or the field is dropped.
+func policyOverlayPayload(o *agentPolicyOverlay) map[string]any {
+	out := map[string]any{"state": closedOrUnknown(agentPolicyOverlayStates, o.State)}
+	if o.Revision >= 0 {
+		out["revision"] = o.Revision
+	}
+	if at, err := time.Parse(time.RFC3339Nano, o.WrittenAt); err == nil {
+		out["written_at"] = at.UTC()
+	}
+	if o.Reason != "" {
+		out["reason"] = closedOrUnknown(agentPolicyOverlayReasons, o.Reason)
+	}
 	return out
 }
 
@@ -110,7 +161,7 @@ func maintAgentPolicyPayload(p *agentPolicy) map[string]any {
 	inSet := func(set map[string]bool) func(string) string {
 		return func(v string) string { return closedOrUnknown(set, v) }
 	}
-	return map[string]any{
+	out := map[string]any{
 		"config_digest":           digest,
 		"agent_version":           boundAgentField(p.AgentVersion),
 		"reconcile_on_startup":    policySettingPayload(p.ReconcileOnStartup, inSet(agentPolicyReconcileModes)),
@@ -118,4 +169,11 @@ func maintAgentPolicyPayload(p *agentPolicy) map[string]any {
 		"runtime_health_interval": policySettingPayload(p.RuntimeHealthInterval, policyInterval),
 		"runtime_recovery":        policySettingPayload(p.RuntimeRecovery, inSet(agentRecoveryPolicies)),
 	}
+	if p.PolicyLock != nil {
+		out["policy_lock"] = *p.PolicyLock
+	}
+	if p.Overlay != nil {
+		out["overlay"] = policyOverlayPayload(p.Overlay)
+	}
+	return out
 }

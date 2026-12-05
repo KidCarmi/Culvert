@@ -2760,7 +2760,7 @@
       },
       "MaintAgentPolicy": {
         "additionalProperties": false,
-        "description": "The maintenance agent's recovery policy as its running process applies it (read-only). For each of the four recovery policy keys: `configured`, the value the agent's config.toml sets (absent when the key is not set); `effective`, the value the agent runs with; and `source`, `config` when config.toml sets it or `default` when it is the default of the agent build named by `agent_version`. Every key is startup-only: a config.toml edited since the agent last started is not reflected until it restarts, and `config_digest` identifies the file it loaded. A value this build does not know is reported as unknown. Host-trust settings (peers, socket, state directory, compose files, health endpoint, settle window) are never reported here.",
+        "description": "The maintenance agent's recovery policy as its running process applies it. For each of the four recovery policy keys: `configured`, the value the agent's config.toml sets (absent when the key is not set); `effective`, the value the agent runs with; `source`, `config` when config.toml sets it, `overlay` when an admin set it from the console (PUT /api/maintenance-agent/policy), or `default` when it is the default of the agent build named by `agent_version`; and `pending`, the value the next agent start runs with when a console change since this start makes it differ. Every key is startup-only: a config.toml edited since the agent last started is not reflected until it restarts, and `config_digest` identifies the file it loaded. `policy_lock` and `overlay` are absent from an agent without the write path. A value this build does not know is reported as unknown. Host-trust settings (peers, socket, state directory, compose files, health endpoint, settle window) are never reported here.",
         "properties": {
           "agent_version": {
             "type": "string"
@@ -2768,6 +2768,59 @@
           "config_digest": {
             "description": "sha256:<hex> of the config.toml the agent loaded at its last start, or unknown.",
             "type": "string"
+          },
+          "overlay": {
+            "additionalProperties": false,
+            "description": "The console's recovery-policy overlay as the agent knows it.",
+            "properties": {
+              "reason": {
+                "description": "Why an invalid overlay was ignored.",
+                "enum": [
+                  "unreadable",
+                  "not_regular_file",
+                  "too_large",
+                  "malformed",
+                  "schema_newer",
+                  "schema_invalid",
+                  "revision_invalid",
+                  "unknown_key",
+                  "value_not_qualified",
+                  "rejected_by_validation",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "revision": {
+                "description": "The revision a change must name as expected_revision.",
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "description": "none: no overlay; pending: written since this start, applied at the next; applied: in effect; invalid: ignored at this start (config.toml and the defaults apply); locked: ignored under policy_lock.",
+                "enum": [
+                  "none",
+                  "pending",
+                  "applied",
+                  "invalid",
+                  "locked",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "written_at": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "policy_lock": {
+            "description": "The host's config.toml policy_lock: true refuses every console change and ignores the overlay.",
+            "type": "boolean"
           },
           "reconcile_on_startup": {
             "additionalProperties": false,
@@ -2789,10 +2842,19 @@
                 ],
                 "type": "string"
               },
+              "pending": {
+                "enum": [
+                  "off",
+                  "converge",
+                  "unknown"
+                ],
+                "type": "string"
+              },
               "source": {
                 "enum": [
                   "default",
                   "config",
+                  "overlay",
                   "unknown"
                 ],
                 "type": "string"
@@ -2824,10 +2886,19 @@
                 ],
                 "type": "string"
               },
+              "pending": {
+                "enum": [
+                  "true",
+                  "false",
+                  "unknown"
+                ],
+                "type": "string"
+              },
               "source": {
                 "enum": [
                   "default",
                   "config",
+                  "overlay",
                   "unknown"
                 ],
                 "type": "string"
@@ -2849,6 +2920,9 @@
               "effective": {
                 "type": "string"
               },
+              "pending": {
+                "type": "string"
+              },
               "reason": {
                 "description": "Set only when the agent could not start this worker (its runtime health store could not be opened), so effective is off whatever is configured.",
                 "enum": [
@@ -2861,6 +2935,7 @@
                 "enum": [
                   "default",
                   "config",
+                  "overlay",
                   "unknown"
                 ],
                 "type": "string"
@@ -2892,6 +2967,14 @@
                 ],
                 "type": "string"
               },
+              "pending": {
+                "enum": [
+                  "off",
+                  "restore_last_gated",
+                  "unknown"
+                ],
+                "type": "string"
+              },
               "reason": {
                 "description": "Set only when the agent could not start this worker (its runtime health store could not be opened), so effective is off whatever is configured.",
                 "enum": [
@@ -2904,6 +2987,7 @@
                 "enum": [
                   "default",
                   "config",
+                  "overlay",
                   "unknown"
                 ],
                 "type": "string"
@@ -2923,6 +3007,207 @@
           "resume_interrupted_gate",
           "runtime_health_interval",
           "runtime_recovery"
+        ],
+        "type": "object"
+      },
+      "MaintAgentPolicyWriteBody": {
+        "additionalProperties": false,
+        "description": "A recovery-policy change for the agent's next start. `set` names keys and qualified values; `unset` removes the console's value for a key (config.toml or the agent default applies again). At least one of them; a key may not be in both. `expected_revision` is the overlay revision the admin read (policy.overlay.revision; 0 when none).",
+        "properties": {
+          "confirm": {
+            "description": "Must be true: the admin confirmed the change, which takes effect when the agent restarts.",
+            "type": "boolean"
+          },
+          "expected_revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "set": {
+            "additionalProperties": false,
+            "properties": {
+              "reconcile_on_startup": {
+                "enum": [
+                  "converge",
+                  "off"
+                ],
+                "type": "string"
+              },
+              "resume_interrupted_gate": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "type": "string"
+              },
+              "runtime_health_interval": {
+                "enum": [
+                  "off",
+                  "1m",
+                  "5m",
+                  "15m",
+                  "1h",
+                  "6h",
+                  "24h"
+                ],
+                "type": "string"
+              },
+              "runtime_recovery": {
+                "enum": [
+                  "off",
+                  "restore_last_gated"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "unset": {
+            "items": {
+              "enum": [
+                "reconcile_on_startup",
+                "resume_interrupted_gate",
+                "runtime_health_interval",
+                "runtime_recovery"
+              ],
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "expected_revision",
+          "confirm"
+        ],
+        "type": "object"
+      },
+      "MaintAgentPolicyWriteError": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "enum": [
+              "invalid_request",
+              "unknown_key",
+              "value_not_qualified",
+              "confirmation_required",
+              "agent_not_configured",
+              "agent_unreachable",
+              "agent_without_write_path",
+              "key_pinned_by_host",
+              "policy_locked",
+              "revision_conflict",
+              "overlay_newer_schema",
+              "rate_limited",
+              "invalid_policy",
+              "body_too_large",
+              "audit_unavailable",
+              "overlay_write_failed",
+              "unknown",
+              "internal_error"
+            ],
+            "type": "string"
+          },
+          "key": {
+            "enum": [
+              "reconcile_on_startup",
+              "resume_interrupted_gate",
+              "runtime_health_interval",
+              "runtime_recovery"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "revision": {
+            "description": "With revision_conflict: the revision on file.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "MaintAgentPolicyWriteResult": {
+        "additionalProperties": false,
+        "properties": {
+          "deduped": {
+            "type": "boolean"
+          },
+          "effective_at": {
+            "enum": [
+              "next_agent_start"
+            ],
+            "type": "string"
+          },
+          "pending": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Each key whose next-start value differs from the running one, with that value (closed sets as in MaintAgentPolicy).",
+            "type": "object"
+          },
+          "request_id": {
+            "description": "The ULID the console sent the agent (in both audit trails).",
+            "type": "string"
+          },
+          "revision": {
+            "description": "The overlay revision now on file.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "description": "resume_chain_break: the next start runs with startup recovery or the gate resume off while the agent reports (or cannot rule out) interrupted operations, whose resume chain that start ends. provenance_off: the observer is off at the next start, so no image provenance is recorded.",
+                  "enum": [
+                    "resume_chain_break",
+                    "provenance_off"
+                  ],
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "open_records": {
+                  "description": "How many interrupted operations the agent reports, or unknown when it could not read its journal.",
+                  "oneOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "enum": [
+                        "unknown"
+                      ],
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "revision",
+          "request_id",
+          "pending",
+          "effective_at",
+          "warnings"
         ],
         "type": "object"
       },
@@ -16190,6 +16475,127 @@
         "x-culvert-idempotency": "safe",
         "x-culvert-introduced-version": "1.0.0",
         "x-culvert-permission": "viewer",
+        "x-culvert-stability": "stable",
+        "x-culvert-tenant-scope": "appliance",
+        "x-culvert-visibility": "admin-supported"
+      }
+    },
+    "/api/maintenance-agent/policy": {
+      "put": {
+        "description": "Changes one or more of the maintenance agent's four recovery policy keys (reconcile_on_startup, resume_interrupted_gate, runtime_health_interval, runtime_recovery) to a qualified value, for the agent's NEXT start (owner decision D3, milestone 2). The console re-validates the closed sets, requires `confirm: true`, and forwards the change to the CP-local agent's PUT /v1/policy with a fresh request id and the session's user as a claimed (unverified) actor. The agent refuses a key its config.toml sets (pinned by the host) and every change under the host's policy_lock, fences on `expected_revision`, accepts one change per 10 seconds, audits the change before writing it, and changes nothing in the running process. The console never restarts the agent. Every attempt, refusals included, is audited (maint_agent.policy.update); a saved change fires maint_agent_policy_changed. Not configuration versioned: the overlay is agent host state, which a configuration rollback does not capture or restore. No field takes a path, URL, file content, command or free key/value.",
+        "operationId": "setMaintenanceAgentPolicy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MaintAgentPolicyWriteBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintAgentPolicyWriteResult"
+                }
+              }
+            },
+            "description": "Saved for the next agent start."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintAgentPolicyWriteError"
+                }
+              }
+            },
+            "description": "Not a valid change, a key or value outside the closed sets, or no confirmation."
+          },
+          "403": {
+            "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintAgentPolicyWriteError"
+                }
+              }
+            },
+            "description": "The host pins the key or locks the policy, the revision changed, the overlay was written by a newer agent, or the agent has no write path."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintAgentPolicyWriteError"
+                }
+              }
+            },
+            "description": "The agent refused the request as too large."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintAgentPolicyWriteError"
+                }
+              }
+            },
+            "description": "The agent's validation rejects the resulting combination (for example runtime_recovery without the observer)."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintAgentPolicyWriteError"
+                }
+              }
+            },
+            "description": "One change per 10 seconds."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintAgentPolicyWriteError"
+                }
+              }
+            },
+            "description": "The agent could not be reached, could not audit or write the change, or refused with a reason this build does not know."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintAgentPolicyWriteError"
+                }
+              }
+            },
+            "description": "The maintenance agent is not configured."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "summary": "Change the maintenance agent's recovery policy for its next start",
+        "tags": [
+          "support"
+        ],
+        "x-culvert-audit-event": "maint_agent.policy.update",
+        "x-culvert-danger-level": "high",
+        "x-culvert-idempotency": "non-idempotent",
+        "x-culvert-introduced-version": "2.2.0",
+        "x-culvert-permission": "admin",
         "x-culvert-stability": "stable",
         "x-culvert-tenant-scope": "appliance",
         "x-culvert-visibility": "admin-supported"

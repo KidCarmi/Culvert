@@ -96,7 +96,7 @@ func recordPolicyAlerts(t *testing.T) *[]AlertPayload {
 	return &got
 }
 
-func putMaintAgentPolicy(t *testing.T, role UIRole, body string) (int, map[string]any) {
+func putMaintAgentPolicy(t *testing.T, role UIRole, body string) (code int, out map[string]any) {
 	t.Helper()
 	ctx := context.WithValue(context.Background(), uiRoleKey{}, role)
 	r := httptest.NewRequestWithContext(ctx, http.MethodPut, "/api/maintenance-agent/policy", strings.NewReader(body))
@@ -104,7 +104,6 @@ func putMaintAgentPolicy(t *testing.T, role UIRole, body string) (int, map[strin
 	r.RemoteAddr = "198.51.100.77:4242"
 	w := httptest.NewRecorder()
 	apiMaintAgentPolicy(w, r)
-	var out map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
 	return w.Code, out
 }
@@ -113,9 +112,10 @@ func putMaintAgentPolicy(t *testing.T, role UIRole, body string) (int, map[strin
 // discriminator in Detail (the ring is bounded: never assert on its length).
 func policyAuditWith(t *testing.T, discriminator string) (AuditEntry, bool) {
 	t.Helper()
-	for _, e := range auditGet() {
-		if e.Action == "maint_agent.policy.update" && strings.Contains(e.Detail, discriminator) {
-			return e, true
+	entries := auditGet()
+	for i := range entries {
+		if entries[i].Action == "maint_agent.policy.update" && strings.Contains(entries[i].Detail, discriminator) {
+			return entries[i], true
 		}
 	}
 	return AuditEntry{}, false
@@ -315,7 +315,7 @@ func TestMaintAgentPolicyPut_ResumeChainWarning(t *testing.T) {
 	if code, resp := putMaintAgentPolicy(t, RoleAdmin, `{"expected_revision":0,"set":{"resume_interrupted_gate":"false"},"confirm":true}`); code != http.StatusOK || !warned(resp) {
 		t.Errorf("resume off with an open record: %d %v, want the warning", code, resp)
 	}
-	agent = startFakePolicyAgent(t, agentStatusWithPolicy(false, ""))
+	startFakePolicyAgent(t, agentStatusWithPolicy(false, ""))
 	if code, resp := putMaintAgentPolicy(t, RoleAdmin, `{"expected_revision":0,"set":{"reconcile_on_startup":"off"},"confirm":true}`); code != http.StatusOK || warned(resp) {
 		t.Errorf("no open records: %d %v, want no warning", code, resp)
 	}
@@ -333,13 +333,13 @@ func TestMaintAgentPolicyPut_ResumeChainWarning(t *testing.T) {
 }
 
 // policyRBACRig is a three-role roster behind the production middleware chain.
-func policyRBACRig(t *testing.T) (http.Handler, map[UIRole]*http.Cookie) {
+func policyRBACRig(t *testing.T) (h http.Handler, cookies map[UIRole]*http.Cookie) {
 	t.Helper()
 	withSessionKey(t)
 	prev := cfg
 	t.Cleanup(func() { cfg = prev })
 	cfg = &Config{cache: authCacheStore{entries: map[string]*authCacheEntry{}}}
-	cookies := map[UIRole]*http.Cookie{}
+	cookies = map[UIRole]*http.Cookie{}
 	for name, role := range map[string]UIRole{"vera": RoleViewer, "otto": RoleOperator, "ada": RoleAdmin} {
 		if err := cfg.SetUIUser(name, "Sup3rSecret!x", role); err != nil {
 			t.Fatalf("seed %s: %v", name, err)
@@ -509,5 +509,18 @@ func TestMaintAgentPolicyGUI_EditForAdminsOnly(t *testing.T) {
 		if strings.Contains(choices, forbidden) {
 			t.Errorf("MAINT_AGENT_POLICY_CHOICES names %q", forbidden)
 		}
+	}
+}
+
+// TestMaintAgentPolicyPut_TrailingDataRefused: one JSON object and nothing
+// after it; a second value is refused before the agent is contacted.
+func TestMaintAgentPolicyPut_TrailingDataRefused(t *testing.T) {
+	agent := startFakePolicyAgent(t, agentStatusWithPolicy(false, ""))
+	body := `{"expected_revision":0,"set":{"runtime_health_interval":"5m"},"confirm":true}{"set":{"runtime_recovery":"restore_last_gated"}}`
+	if code, resp := putMaintAgentPolicy(t, RoleAdmin, body); code != http.StatusBadRequest || resp["error"] != "invalid_request" {
+		t.Fatalf("trailing value: %d %v, want 400 invalid_request", code, resp)
+	}
+	if n := len(agent.sent()); n != 0 {
+		t.Errorf("a request with trailing data reached the agent %d time(s)", n)
 	}
 }
