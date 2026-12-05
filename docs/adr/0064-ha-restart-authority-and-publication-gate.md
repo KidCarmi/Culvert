@@ -660,8 +660,20 @@ the node join that peer on a later attempt once it answers as leader.
 >   reconciliation step, where their semantics are wired and tested end to end.
 > - D2 — the provenance tag and keyring as an internal owner (`internal/provenance`): digest, tag,
 >   verification, key IDs, bounded order-independent union, storage form. Not wired.
-> - Next, in order: lineage, the record file and the counter in main (leader side); the standby's
->   resync; the digest at commit and the keyring's storage and sealed replication;
+> - D3a — the leader side in main: every control-plane activation (boot, promotion, admin enable) and
+>   HA genesis (`EnableAsLeader`) opens a lineage that is durable before its first commit. A promotion
+>   opens it before taking the lease and committing its epoch, because a demoted leader's Control Plane
+>   keeps running and its promotion activates nothing; leaving the leader role (or undoing an
+>   activation) ends it, so later commits are recorded on no lineage. Every leader commit's version is
+>   in `ha_ancestry.json` before the commit is visible; a record found mid-resync trusts nothing below
+>   the floor, as an unreadable one does. A boot activation refused for its lineage leaves the node
+>   HA-gated (as when its HA intent is unknown), never an ungated standalone. The counter takes the
+>   record's highest known version as a seed operand and refuses at the top of its range instead of
+>   wrapping. On a node whose `ha_config.json` says HA is configured (or cannot be read), and always
+>   for genesis, a lineage or commit that cannot be recorded is refused; a standalone node logs and
+>   continues. The interrupted-apply start guard needs a durable apply bracket and comes with the
+>   standby's resync. Nothing classifies by the record yet.
+> - Next, in order: the standby's resync; the digest at commit and the keyring's storage and sealed replication;
 >   the wire tuple; classification and the unarmed rule; arming and disarm; hold and reconciliation;
 >   release; upgrade-order guards.
 >

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/alerts"
+	"github.com/KidCarmi/Culvert/internal/ancestry"
 	"github.com/KidCarmi/Culvert/internal/halease"
 	"github.com/KidCarmi/Culvert/internal/reqlog"
 )
@@ -461,6 +462,13 @@ func (h *HAState) VerifyToken(token string) bool {
 func (h *HAState) EnableAsLeader(peerAddr string, autoFailover bool) (string, error) {
 	if h.Status().Role != "" {
 		return "", errHARoleHeld // early, before any lease work; re-checked under h.mu below
+	}
+	// ADR-0064 part D: HA genesis is a new activation; its lineage is durable
+	// before the epoch commit below (that lineage's first commit). Opened
+	// before any lease work, so a refusal leaves nothing to undo; a lineage
+	// whose enable then fails is empty and harmless.
+	if err := globalConfigStore.activateLineage("HA enable", true); err != nil {
+		return "", fmt.Errorf("HA enable refused: %w", err)
 	}
 	// ADR-0005 S2: even HA genesis must hold the fence when a lease backend
 	// is configured — otherwise the first leader never acquires, never
@@ -1524,14 +1532,17 @@ func (h *HAState) promote(reason string, opts ...promoteOpts) error {
 	if err := h.promotePastPromise(reason, opts); err != nil {
 		return err
 	}
-	h.mu.RLock()
-	pc := h.pc
-	h.mu.RUnlock()
+	pc := h.promoteContextSnapshot()
 	if !pc.set || pc.onPromote == nil {
 		h.promoted.Store(false)
 		logger.Printf("HA: promote (%s) requested but no promote context available — ignoring", reason)
 		return nil
 	}
+	lineage, ok := h.openPromotionLineage(reason)
+	if !ok {
+		return nil
+	}
+	defer h.endLineageUnlessLeader(lineage) // a promotion that does not complete ends the lineage it opened
 	// ADR-0005 S2: every path to leadership goes through the fence. Denied
 	// or transport-unknown ⇒ no promotion. A grant whose onPromote then
 	// fails leaves an unkept lease that simply expires after its TTL
@@ -1628,6 +1639,39 @@ func (h *HAState) promote(reason string, opts ...promoteOpts) error {
 
 	logger.Printf("HA: now serving as leader (promoted from standby, term=%d)", newTerm)
 	return nil
+}
+
+// promoteContextSnapshot reads the promote context.
+func (h *HAState) promoteContextSnapshot() promoteContext {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.pc
+}
+
+// openPromotionLineage opens the promotion's lineage (ADR-0064 part D):
+// every promotion is a new lineage, durable before this node takes the lease
+// or commits its epoch. A demoted leader's Control Plane is still running
+// (its onPromote activates nothing), so the lineage cannot wait for the
+// activation; on a standby with no Control Plane this is a no-op and the
+// activation opens it. false: the lineage could not be written, and the
+// promotion must not proceed (the once-guard is reset for a retry).
+func (h *HAState) openPromotionLineage(reason string) (ancestry.Lineage, bool) {
+	l, err := globalConfigStore.openLineage("promotion", true)
+	if err != nil {
+		h.promoted.Store(false)
+		logger.Printf("HA: promote (%q): %q — staying as standby", sanitizeLog(reason), sanitizeLog(err.Error()))
+		return l, false
+	}
+	return l, true
+}
+
+// endLineageUnlessLeader ends the lineage l a promotion opened when the
+// promotion did not leave this node the leader. Only l: the once-guard is
+// reset before this runs, so a retry may already hold a newer lineage.
+func (h *HAState) endLineageUnlessLeader(l ancestry.Lineage) {
+	if !h.IsLeader() {
+		globalConfigStore.endLineageIf(l)
+	}
 }
 
 // runOnPromote runs the promote context's onPromote, contained, and reports

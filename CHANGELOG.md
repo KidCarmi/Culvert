@@ -9,6 +9,23 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **The control plane now records which configuration versions it issued,
+  per activation (ADR-0064 part D, step 3a).**
+  - Every control-plane activation, HA promotion and HA enable opens a new
+    lineage, and every configuration commit while leading is written to
+    `ha_ancestry.json` (beside the version floor) before data planes can
+    see it. A node that stops leading stops recording on that lineage.
+    Nothing decides by the record yet; the publication gate will.
+  - On an HA-configured node, a lineage or commit that cannot be written is
+    refused: a promotion stays standby; a boot activation does not start
+    the Control Plane and holds the node HA-gated (leader-gated requests and
+    distributed configuration changes refused, `/healthz` 503) until it is
+    restarted with working storage; the commit is rejected, and its
+    `config_snapshot_rejected` page names the record, not the snapshot size;
+    HA enable fails. A standalone node logs the failure and continues.
+  - The version counter refuses a commit at the top of its range instead of
+    wrapping.
+
 - **Foundations of the HA publication safety gate (ADR-0064 part D, steps 1
   and 2; no behavior change).**
   - `internal/ancestry`: the record of which configuration versions, per
