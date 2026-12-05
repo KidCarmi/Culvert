@@ -13,6 +13,7 @@ package sslbypass
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -22,7 +23,17 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/hostutil"
+	"github.com/KidCarmi/Culvert/internal/storegen"
 )
+
+// writeFile is the persistence primitive, swappable ONLY for fault injection
+// and ordering in package-internal tests. Production is always
+// fileutil.AtomicWrite.
+var writeFile = fileutil.AtomicWrite
+
+// readFile is Load's read, swappable ONLY in package-internal tests (to run a
+// racing change inside a reload's read).
+var readFile = os.ReadFile
 
 // pattern holds one compiled bypass entry.
 // Glob patterns (e.g. "*.co.il") use hostutil.MatchFQDN semantics.
@@ -47,6 +58,16 @@ type Matcher struct {
 	// emptyAuth: the current contents, EMPTY included, came from a parsed
 	// file or a mutation in this process (EmptyAuthoritative).
 	emptyAuth atomic.Bool
+
+	// gens tracks whether the patterns changed after the file's last landed
+	// write (internal/storegen; generations.go). Injected by the application;
+	// nil tracks nothing. Read and written under mu.
+	gens *storegen.Tracker
+
+	// saveMu serializes SaveErr's snapshot and write, so saves land in
+	// snapshot order. Before, two saves could overlap and the older snapshot
+	// be renamed last, silently dropping the newer change from disk.
+	saveMu sync.Mutex
 }
 
 func compilePattern(p string) (pattern, error) {
@@ -72,35 +93,49 @@ func compilePattern(p string) (pattern, error) {
 // authority (CLU-010 R1): an empty list installed over an empty one (a
 // config-version rollback or import of a list that was never restored) keeps
 // the authority the list had.
-func (m *Matcher) Set(patterns []string) error { return m.set(patterns, false) }
+func (m *Matcher) Set(patterns []string) error {
+	compiled, err := compileAll(patterns)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if len(m.raw) > 0 || len(patterns) > 0 {
+		m.emptyAuth.Store(true)
+	}
+	m.installLocked(patterns, compiled)
+	m.gens.Mutated(m.path)
+	m.mu.Unlock()
+	return nil
+}
 
-// set is Set; parsed reports that patterns came from an existing file, which
-// proves the list (empty included) whatever it held before.
-func (m *Matcher) set(patterns []string, parsed bool) error {
+// compileAll compiles every pattern, or returns the first error.
+func compileAll(patterns []string) ([]pattern, error) {
 	compiled := make([]pattern, 0, len(patterns))
 	for _, p := range patterns {
 		bp, err := compilePattern(p)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		compiled = append(compiled, bp)
 	}
-	m.mu.Lock()
-	if parsed || len(m.raw) > 0 || len(patterns) > 0 {
-		m.emptyAuth.Store(true)
-	}
+	return compiled, nil
+}
+
+// installLocked replaces the live patterns. Caller holds mu for writing.
+func (m *Matcher) installLocked(patterns []string, compiled []pattern) {
 	m.raw = append([]string(nil), patterns...)
 	m.compiled = compiled
-	m.mu.Unlock()
-	return nil
 }
 
 // Load reads bypass patterns from a JSON file (array of strings).
 // A missing file is treated as an empty list (not an error).
 // Sets the persistence path so subsequent Save() calls write to this file.
 func (m *Matcher) Load(path string) error {
+	m.mu.Lock()
 	m.path = path
-	data, err := os.ReadFile(path) // #nosec G304 -- operator-configured path
+	m.mu.Unlock()
+	base := m.loadBaseline()    // before the read: a reload may race a save
+	data, err := readFile(path) // #nosec G304 -- operator-configured path
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -111,37 +146,59 @@ func (m *Matcher) Load(path string) error {
 	if err := json.Unmarshal(data, &patterns); err != nil {
 		return err
 	}
-	return m.set(patterns, true)
+	compiled, err := compileAll(patterns)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.installLocked(patterns, compiled)
+	m.emptyAuth.Store(true) // a parsed existing file proves the list, empty included
+	m.markLoadedLocked(base)
+	m.mu.Unlock()
+	return nil
 }
 
 // Save atomically persists the current patterns to the configured JSON file.
 // A temporary file + rename ensures a crash mid-write never corrupts the list.
-func (m *Matcher) Save() {
-	if m.path == "" {
-		return
-	}
+// Best-effort wrapper over SaveErr for the apply, rollback and seed paths.
+func (m *Matcher) Save() { _ = m.SaveErr() }
+
+// SaveErr is Save reporting whether the write landed. Callers that must not
+// claim a durable change (the operator door) report the error.
+func (m *Matcher) SaveErr() error {
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
 	m.mu.RLock()
+	path := m.path
 	raw := make([]string, len(m.raw))
 	copy(raw, m.raw)
 	unproven := len(raw) == 0 && !m.emptyAuth.Load()
+	gens, gen := m.gens, m.gens.Capture(path)
 	m.mu.RUnlock()
 	// An unproven empty list is never written (CLU-010 R2): the file would
 	// parse as an existing empty list and the next restart would publish it
 	// to data planes as a clear. A no-op delete, an empty POST or an import
 	// that did not carry the list leaves the file as it was.
-	if unproven {
-		return
+	if path == "" || unproven {
+		return nil
 	}
 
 	data, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
-		return
+		return fmt.Errorf("ssl bypass: encode: %w", err)
 	}
 	// Bucket-4 durability hardening: fileutil.AtomicWrite gives unique
 	// tmp + chmod + fsync(file) + rename + best-effort fsync(parent
 	// dir) — replaces the previous os.WriteFile+os.Rename which was
 	// atomic-via-rename but NOT fsynced.
-	_ = fileutil.AtomicWrite(m.path, data, 0o600)
+	werr := writeFile(path, data, 0o600)
+	if werr == nil || errors.Is(werr, fileutil.ErrReplacedNotSynced) {
+		gens.Saved(path, gen) // the content landed (an unsynced directory is the ledger's)
+	}
+	if werr != nil {
+		return fmt.Errorf("ssl bypass: %w", werr)
+	}
+	return nil
 }
 
 // Add appends a single pattern. No-ops if the pattern is already present.
@@ -160,6 +217,7 @@ func (m *Matcher) Add(p string) error {
 	m.raw = append(m.raw, p)
 	m.compiled = append(m.compiled, bp)
 	m.emptyAuth.Store(true)
+	m.gens.Mutated(m.path)
 	return nil
 }
 
@@ -172,6 +230,7 @@ func (m *Matcher) Remove(p string) bool {
 			m.raw = append(m.raw[:i], m.raw[i+1:]...)
 			m.compiled = append(m.compiled[:i], m.compiled[i+1:]...)
 			m.emptyAuth.Store(true)
+			m.gens.Mutated(m.path)
 			return true
 		}
 	}

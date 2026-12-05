@@ -28,6 +28,7 @@ import (
 	"sync"
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
+	"github.com/KidCarmi/Culvert/internal/storegen"
 )
 
 // SchemaVersion is the on-disk envelope schema for overrides.json. A file
@@ -90,6 +91,11 @@ type Store struct {
 	mu   sync.RWMutex
 	ov   Overrides
 	path string
+
+	// gens tracks whether memory changed after the file's last landed write
+	// (internal/storegen; generations.go). Injected by the application; nil
+	// tracks nothing. Read and written under mu.
+	gens *storegen.Tracker
 
 	// mutMu serializes EVERY runtime writer — the fenced durable replacement,
 	// the memory-only ReplaceAll (cluster apply / import / rollback), and
@@ -177,6 +183,7 @@ func (s *Store) Load(path string) error {
 	s.mu.Lock()
 	s.ov = norm
 	s.emptyAuth = true
+	s.markLoadedLocked() // memory is the file
 	s.mu.Unlock()
 	return nil
 }
@@ -227,6 +234,7 @@ func (s *Store) saveLocked() error {
 	path := s.path
 	env := fileEnvelope{SchemaVersion: SchemaVersion, Overrides: cloneOverrides(s.ov)}
 	unproven := overridesEmpty(s.ov) && !s.emptyAuth
+	gens, gen := s.gens, s.gens.Capture(path)
 	s.mu.RUnlock()
 	// An unproven empty set is never written (CLU-010 R2): the file would
 	// parse as an existing empty set and the next restart would publish
@@ -238,7 +246,11 @@ func (s *Store) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return writeFile(path, data, 0o600)
+	werr := writeFile(path, data, 0o600)
+	if werr == nil || errors.Is(werr, fileutil.ErrReplacedNotSynced) {
+		gens.Saved(path, gen) // the content landed (an unsynced directory is the ledger's)
+	}
+	return werr
 }
 
 // ReplaceAllDurable is the fenced durable FULL-SET replacement (2D-B.0b):
@@ -272,10 +284,12 @@ func (s *Store) ReplaceAllDurable(expectedRev *string, next Overrides, revOf fun
 	if err != nil {
 		return Overrides{}, err
 	}
+	clean := !s.aheadNow() // memory equals the file before the replacement (mutMu held)
 	s.mu.Lock()
 	prev, prevAuth := s.ov, s.emptyAuth
 	s.ov = norm
 	s.emptyAuth = changesAuthority(prev, norm, prevAuth)
+	s.gens.Mutated(s.path)
 	s.mu.Unlock()
 	if werr := s.saveLocked(); werr != nil {
 		if errors.Is(werr, fileutil.ErrReplacedNotSynced) {
@@ -285,6 +299,7 @@ func (s *Store) ReplaceAllDurable(expectedRev *string, next Overrides, revOf fun
 		s.ov = prev
 		s.emptyAuth = prevAuth
 		s.mu.Unlock()
+		s.markRevertedIf(clean)
 		return Overrides{}, fmt.Errorf("%w: %w", ErrPersist, werr)
 	}
 	return cloneOverrides(norm), nil
@@ -337,6 +352,7 @@ func (s *Store) ReplaceAll(o Overrides) error {
 	s.mu.Lock()
 	s.emptyAuth = changesAuthority(s.ov, norm, s.emptyAuth)
 	s.ov = norm
+	s.gens.Mutated(s.path) // memory-only: ahead until the caller's Save lands
 	s.mu.Unlock()
 	return nil
 }

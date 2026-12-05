@@ -37,6 +37,7 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/obs"
+	"github.com/KidCarmi/Culvert/internal/storegen"
 )
 
 // writeFile is the persistence primitive, swappable ONLY for fault injection in
@@ -222,6 +223,11 @@ type Store struct {
 	// reader can never pair new contents with an old signal (see readView).
 	rev atomic.Uint64
 
+	// gens tracks whether memory changed after the file's last landed write
+	// (internal/storegen; generations.go). Injected by the application; nil
+	// tracks nothing. Read and written under mu.
+	gens *storegen.Tracker
+
 	// view is the lock-free read side of the per-request group match
 	// (MatchesCategoryByID / MatchesCategory / GetByName / GetByID) and of
 	// Revision(). See readView.
@@ -360,6 +366,7 @@ func (s *Store) bumpRevLocked() {
 		s.emptyAuth.Store(true) // see the field: an empty result keeps its authority
 	}
 	s.rev.Add(1)
+	s.gens.Mutated(s.path) // every content change (Load undoes it: markLoadedLocked)
 	s.reindexByIDLocked()
 	s.publishLocked()
 }
@@ -491,6 +498,9 @@ func (s *Store) Load(path string) error {
 	// advanced revision — value and change signal are never out of step.
 	s.bumpRevLocked()
 	s.emptyAuth.Store(true) // a parsed existing file proves the set, empty included
+	if migrated == 0 {
+		s.markLoadedLocked() // memory is the file; backfilled IDs stay ahead until the Save below lands
+	}
 	s.mu.Unlock()
 
 	obs.Printf("CategoryGroups: loaded %d group(s) from %s", len(groups), path)
@@ -569,6 +579,7 @@ func (s *Store) saveErrLocked() error {
 		}
 	}
 	env := storeEnvelope{SchemaVersion: 1, Version: s.version, Groups: groups}
+	gens, gen := s.gens, s.gens.Capture(path)
 	s.mu.RUnlock()
 
 	data, err := json.MarshalIndent(env, "", "  ")
@@ -582,6 +593,7 @@ func (s *Store) saveErrLocked() error {
 	werr := writeFile(path, data, 0o600)
 	if werr == nil || errors.Is(werr, fileutil.ErrReplacedNotSynced) {
 		_ = os.Remove(path + ".meta") // superseded legacy sidecar (best-effort)
+		gens.Saved(path, gen)         // the content landed (an unsynced directory is the ledger's)
 	}
 	if werr != nil {
 		return fmt.Errorf("write category groups: %w", werr)
@@ -624,11 +636,13 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 		return &VersionConflictError{Current: cur, Asserted: *ifVersion}
 	}
 	prev, prevAuth := s.listWithAuth() // value snapshot (and its authority) for the rollback path
+	clean := !s.aheadNow()             // memory equals the file before the mutation (mutMu held)
 	if err := fn(); err != nil {
 		// fn is ATOMIC-or-nothing too: a composed mutation (content update +
 		// rename) that fails partway (e.g. rename collision after the content
 		// applied) must not half-land — restore the pre-mutation state.
 		s.restoreSnapshot(prev, cur, prevAuth)
+		s.markRevertedIf(clean)
 		return err
 	}
 	s.mu.Lock()
@@ -645,6 +659,7 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 			return nil
 		}
 		s.restoreSnapshot(prev, cur, prevAuth)
+		s.markRevertedIf(clean)
 		return fmt.Errorf("%w: %w", ErrPersist, err)
 	}
 	return nil

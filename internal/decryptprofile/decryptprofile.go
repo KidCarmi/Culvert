@@ -35,6 +35,7 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/obs"
+	"github.com/KidCarmi/Culvert/internal/storegen"
 )
 
 // writeFile is the persistence primitive, swappable ONLY for fault injection in
@@ -315,6 +316,16 @@ type Store struct {
 	order    []string            // insertion order for stable list output
 	path     string
 
+	// loadSkipped is how many entries the last Load skipped as invalid or
+	// duplicate. Those entries stay in the file but not in memory
+	// (SkippedAtLoad).
+	loadSkipped int
+
+	// gens tracks whether memory changed after the file's last landed write
+	// (internal/storegen; generations.go). Injected by the application; nil
+	// tracks nothing. Read and written under mu.
+	gens *storegen.Tracker
+
 	// version is the DURABLE per-store mutation generation (2D-A object
 	// concurrency): bumped on every successful admin mutation and on bulk
 	// installs (ReplaceAll), persisted ATOMICALLY WITH THE CONTENT in the
@@ -446,6 +457,7 @@ func (s *Store) reindexLocked() {
 	if len(s.order) > 0 || len(s.profiles) > 0 {
 		s.emptyAuth.Store(true) // see the field: an empty result keeps its authority
 	}
+	s.gens.Mutated(s.path) // every content change (Load undoes it: markLoadedLocked)
 }
 
 // Validate checks a profile's fields. Enforced on EVERY write path (Add/Update/
@@ -497,11 +509,17 @@ func copyOut(p *Profile) Profile {
 func (s *Store) Load(path string) error {
 	s.mu.Lock()
 	s.path = path
+	s.loadSkipped = 0
 	s.mu.Unlock()
 
 	data, err := os.ReadFile(path) // #nosec G304 -- operator-configured path
 	if err != nil {
-		return nil // first run — no file
+		if errors.Is(err, os.ErrNotExist) {
+			return nil // first run — no file
+		}
+		// An existing file that cannot be read is not a first run: report it.
+		// The store stays empty and bound to path, exactly as before.
+		return fmt.Errorf("read decryption profiles: %w", err)
 	}
 	// Format sniff (2D-A fence correction): the envelope couples content +
 	// epoch; a legacy bare array is still accepted, with its version taken
@@ -515,6 +533,14 @@ func (s *Store) Load(path string) error {
 	migrated, skipped, certMigrated := s.replaceContents(profiles, true, true)
 	s.mu.Lock()
 	s.version = loadedVersion
+	s.loadSkipped = skipped
+	if migrated == 0 && certMigrated == 0 {
+		// Memory is the file (skipped entries stay in the file and are skipped
+		// again on the next load). A backfill or migration stays ahead until
+		// the Save below lands — or, when that Save is withheld because
+		// entries were skipped, until the next admin save.
+		s.markLoadedLocked()
+	}
 	s.mu.Unlock()
 	obs.Printf("DecryptionProfiles: loaded %d profile(s) from %s", len(profiles), path)
 	// Persist backfilled IDs (?id= stability) and any fail-closed
@@ -535,6 +561,15 @@ func (s *Store) Load(path string) error {
 		}
 	}
 	return nil
+}
+
+// SkippedAtLoad reports how many entries the last Load skipped. They remain in
+// the file, which then holds content memory does not (and, for a legacy file,
+// the backfilled IDs of the profiles that did load are not persisted).
+func (s *Store) SkippedAtLoad() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.loadSkipped
 }
 
 // Save persists the current profiles to disk (atomic write). No-op when path
@@ -598,6 +633,7 @@ func (s *Store) saveErrLocked() error {
 		}
 	}
 	env := storeEnvelope{SchemaVersion: 1, Version: s.version, Profiles: profiles}
+	gens, gen := s.gens, s.gens.Capture(path)
 	s.mu.RUnlock()
 
 	data, err := json.MarshalIndent(env, "", "  ")
@@ -607,6 +643,7 @@ func (s *Store) saveErrLocked() error {
 	werr := writeFile(path, data, 0o600)
 	if werr == nil || errors.Is(werr, fileutil.ErrReplacedNotSynced) {
 		_ = os.Remove(path + ".meta") // superseded legacy sidecar (best-effort)
+		gens.Saved(path, gen)         // the content landed (an unsynced directory is the ledger's)
 	}
 	if werr != nil {
 		return fmt.Errorf("write decryption profiles: %w", werr)
@@ -633,11 +670,13 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 		return &VersionConflictError{Current: cur, Asserted: *ifVersion}
 	}
 	prev, prevAuth := s.listWithAuth() // value snapshot (and its authority) for the rollback path
+	clean := !s.aheadNow()             // memory equals the file before the mutation (mutMu held)
 	if err := fn(); err != nil {
 		// fn is ATOMIC-or-nothing too: a composed mutation (content update +
 		// rename) that fails partway (e.g. rename collision after the content
 		// applied) must not half-land — restore the pre-mutation state.
 		s.restoreSnapshot(prev, cur, prevAuth)
+		s.markRevertedIf(clean)
 		return err
 	}
 	s.mu.Lock()
@@ -655,6 +694,7 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 			return nil
 		}
 		s.restoreSnapshot(prev, cur, prevAuth)
+		s.markRevertedIf(clean)
 		return fmt.Errorf("%w: %w", ErrPersist, err)
 	}
 	return nil
@@ -1091,6 +1131,7 @@ func (s *Store) Rename(id, newName string) (oldName string, err error) {
 		// TestIDIndex_ConsistentAfterEveryMutation/Rename-case-only.
 		cur.Name = newName
 		cur.UpdatedAt = now
+		s.gens.Mutated(s.path) // a content change without a reindex
 		return oldName, nil
 	}
 	if _, taken := s.profiles[newKey]; taken {

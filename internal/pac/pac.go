@@ -79,6 +79,13 @@ type exclusionsProbe struct {
 	Exclusions *[]string `json:"exclusions"`
 }
 
+// Path returns the persistence path set by Load/LoadMigrate ("" = in memory only).
+func (s *Store) Path() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.path
+}
+
 // Load reads config from the JSON file; a missing file is a no-op.
 func (s *Store) Load(path string) error {
 	s.path = path
