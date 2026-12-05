@@ -1768,7 +1768,8 @@ func (r *e2eRig) assertInvariants(res *e2eResult, opID string, x e2eExpect, deci
 	res.eq("I6 interrupted op", "failed(agent_restart_interrupted)", o.opState)
 	// I7: retired iff converged, and only after an audit entry.
 	res.check("I7 retired iff converged", o.retired == converged, "retired="+strconv.FormatBool(converged), "retired="+strconv.FormatBool(o.retired))
-	if o.retired {
+	switch {
+	case o.retired:
 		// AGT-005: never retired without its audit entry (FAIL). Exactly one entry
 		// is the owner's stricter item-3 property (GAP): the agent writes the
 		// audit entry and then removes the record, so a kill between the two is
@@ -1776,12 +1777,12 @@ func (r *e2eRig) assertInvariants(res *e2eResult, opID string, x e2eExpect, deci
 		n := o.audits["succeeded"]
 		res.check("I7 audit before retire", n >= 1, ">= 1 succeeded", fmt.Sprintf("%d succeeded", n))
 		res.gapCheck("OWNER exactly one audit entry per retirement", n == 1, "1 succeeded", fmt.Sprintf("%d succeeded", n))
-	} else if o.recAfter != nil && r.journalFrozen {
+	case o.recAfter != nil && r.journalFrozen:
 		// The journal could not be written: the outcome reaches the operator
 		// through status, recovery_status.json and the CLI (assertVisibility);
 		// the record must show that nothing was written after the failure.
 		res.eq("I7 kept record unchanged (journal unwritable)", recStr(o.recBefore, "reconcile_outcome"), recStr(o.recAfter, "reconcile_outcome"))
-	} else if o.recAfter != nil {
+	case o.recAfter != nil:
 		res.eq("I7 kept record carries outcome", outcome, recStr(o.recAfter, "reconcile_outcome"))
 	}
 	// AGT-004: no pull at startup in any mode.
