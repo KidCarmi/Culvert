@@ -17,6 +17,12 @@
 //	    binaries and check contracts/management-surface.yaml against it and
 //	    against the manifest at <rev>. Report only unless -enforce is given.
 //
+//	contractcheck skips [-manifest path] [-registry path] events.json...
+//	    Read `go test -json` output and exit 1 when a test the manifest
+//	    registers (with -registry, also one the registry names), or any of its
+//	    subtests, reported skip (design §13.8). Fails closed on malformed or
+//	    empty evidence.
+//
 // Run from the repository root. See docs/engineering/PRODUCT-CONTRACTS.md.
 package main
 
@@ -36,7 +42,7 @@ const registryPath = "contracts/registry.yaml"
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: contractcheck validate | impact -base <rev> | surface [flags]")
+		fmt.Fprintln(os.Stderr, "usage: contractcheck validate | impact -base <rev> | surface [flags] | skips [flags] events.json...")
 		os.Exit(2)
 	}
 	var err error
@@ -47,6 +53,8 @@ func main() {
 		err = runImpact(os.Args[2:])
 	case "surface":
 		err = runSurface(os.Args[2:], os.Stdout)
+	case "skips":
+		err = runSkips(os.Args[2:], os.Stdout)
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
