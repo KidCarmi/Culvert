@@ -226,7 +226,7 @@ jobs:
 
       # cosign verifies candidate records in the plan step and signs below.
       - name: Install cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           # Pin the cosign BINARY (installer default drifts across majors; the
           # 2.x→3.x jump dropped the detached cert/signature output flags on
@@ -343,6 +343,11 @@ jobs:
             VERSION=${{ steps.chan.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # Always re-run the runtime stage: its `apk upgrade` layer is
+          # otherwise restored from cache indefinitely (the base tag and the
+          # RUN text do not change), shipping Alpine packages with published
+          # CVE fixes and failing the trivy gate. Builder stages stay cached.
+          no-cache-filters: runtime
           # Embed provenance + SBOM attestations directly in the image manifest.
           provenance: true
           sbom: true
@@ -702,7 +707,7 @@ jobs:
       # refuses a main candidate that lacks it (candidate-plan-tag.sh).
       - name: Install cosign
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: 'v3.0.6'
       - name: Record the qualification (signed)
@@ -823,7 +828,7 @@ jobs:
       # (@refs/tags/v*), so these steps never run on the main-push gate.
       - name: Install cosign
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: 'v3.0.6'
       - name: Sign catalog index keyless (cosign sign-blob → index.json.sigstore)
@@ -1072,7 +1077,7 @@ jobs:
 
       - name: Install cosign
         if: steps.promote.outputs.signed_tags != ''
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: 'v3.0.6'
 
@@ -1253,7 +1258,7 @@ jobs:
 
       - name: Install cosign
         if: steps.promote.outputs.signed_tags != ''
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: 'v3.0.6'
 
@@ -1374,7 +1379,7 @@ jobs:
           export CULVERT_RELEASE_SPEC_VERSION="${CULVERT_RELEASE_SPEC_VERSION#v}"
           go test -run '^TestReleaseResignGate$' -count=1 -v .
       - name: Install cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: 'v3.0.6'
       - name: Sign re-signed index keyless (cosign sign-blob → index.json.sigstore)
@@ -1604,7 +1609,7 @@ jobs:
 
       # Install cosign for keyless signing via Sigstore OIDC (no secrets needed).
       - name: Install cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: 'v3.0.6'
 
@@ -1650,7 +1655,7 @@ jobs:
       #   culvert.sbom.cdx.json
       - name: Install syft (pinned)
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
-        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - name: Generate + sign binary SBOMs (linux/amd64 leg)
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: |

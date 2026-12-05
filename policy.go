@@ -1854,9 +1854,10 @@ func (ps *PolicyStore) Evaluate(clientIP, identity, authSource, host string, gro
 // snapshot, its scan index and the canonical core, returning the first matching
 // published rule (nil = no match) without touching any counter. Evaluate is
 // this plus hit accounting and PolicyMatch construction, so a caller that must
-// observe the enforcement verdict without charging it — SOCKS5 shadow
-// evaluation (socks5_policy.go), ADR-0026 §4 — gets the SAME snapshot,
-// index and matcher the CONNECT path does, not a second walk.
+// observe a verdict without charging it (ADR-0026 §4; it served the retired
+// SOCKS5 shadow mode, and is the seam a candidate-policy simulation would use
+// on a candidate PolicyStore) gets the SAME snapshot, index and matcher the
+// CONNECT path does, not a second walk.
 //
 // The returned pointer is a PUBLISHED definition: callers read it and must not
 // mutate it or its counters.
@@ -1870,7 +1871,7 @@ func (ps *PolicyStore) matchAccessRule(clientIP, identity, authSource, host stri
 	// release stays load-bearing for the category half.
 	rules := ps.evaluationSnapshot()
 
-	// Enforcement (and shadow) path: the canonical core with the wall clock and no trace (the
+	// Enforcement path: the canonical core with the wall clock and no trace (the
 	// nil-trace branch is allocation-free). Normalize the destination host ONCE
 	// for the whole scan (each rule reuses its precomputed normFQDN; the core
 	// parses the client IP once for the precomputed srcIPNet), keeping the ~2

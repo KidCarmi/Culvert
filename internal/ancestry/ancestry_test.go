@@ -423,3 +423,19 @@ func TestDecode_RefusesInvalidRecords(t *testing.T) {
 		}
 	}
 }
+
+func TestParseLineage(t *testing.T) {
+	var l Lineage
+	for i := range l {
+		l[i] = byte(0xA0 + i)
+	}
+	got, err := ParseLineage(l.String())
+	if err != nil || got != l {
+		t.Fatalf("round trip: %v %v", got, err)
+	}
+	for _, bad := range []string{"", "a0", strings.ToUpper(l.String()), l.String() + "00", "zz" + l.String()[2:], Lineage{}.String()} {
+		if _, err := ParseLineage(bad); err == nil {
+			t.Errorf("%q parsed", bad)
+		}
+	}
+}

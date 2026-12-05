@@ -1411,6 +1411,15 @@ func applyHABundle(bundle *HAStateBundle, token string) bool {
 	// if a downstream apply step below fails — a higher floor never harms DPs.
 	noteReplicatedLeaderVersion(bundle.Version)
 
+	// ADR-0064 part D: before the first store mutation, a bundle from a
+	// lineage this standby does not follow makes its ancestry record trust
+	// nothing, durably; if that cannot be written, nothing is applied.
+	leaderLineage, leaderRecord, stated := bundleAncestry(bundle)
+	if err := globalConfigStore.beginStandbyResync(leaderLineage); err != nil {
+		logger.Printf("HA: %v — bundle not applied", err)
+		return false
+	}
+
 	if bundle.CACertPEM != "" {
 		if err := applyReplicatedCA([]byte(bundle.CACertPEM), bundle.CAKeyEncrypted, token); err != nil {
 			logger.Printf("HA: apply replicated CA failed (no state imported): %v", err)
@@ -1468,6 +1477,10 @@ func applyHABundle(bundle *HAStateBundle, token string) bool {
 	// is written; a failed write is reported and does not fail the sync.
 	persistHAStandbyBundle(bundle)
 
+	// ADR-0064 part D: only now, after every step, may the record follow the
+	// leader (capped at the version just applied) — and only if the apply
+	// reached its durability point. Otherwise it stays resyncing.
+	globalConfigStore.completeStandbyResync(leaderLineage, leaderRecord, stated, bundle.Version)
 	return true
 }
 
@@ -1652,11 +1665,21 @@ func (h *HAState) promoteContextSnapshot() promoteContext {
 // every promotion is a new lineage, durable before this node takes the lease
 // or commits its epoch. A demoted leader's Control Plane is still running
 // (its onPromote activates nothing), so the lineage cannot wait for the
-// activation; on a standby with no Control Plane this is a no-op and the
-// activation opens it. false: the lineage could not be written, and the
+// activation; on a standby with no Control Plane the activation continues
+// this lineage (activateControlPlane). false: the lineage could not be written, and the
 // promotion must not proceed (the once-guard is reset for a retry).
+//
+// It runs under haBundleApplyMu. The once-guard is already set, so an apply
+// that has not passed its guard is skipped (applyBundleUnlessPromoting); one
+// that has finishes first, leaving the record resyncing (which this lineage
+// resets to trust only itself) or following its leader. Without it, a lineage
+// opened mid-apply would make the apply skip its resyncing mark and then
+// refuse to follow, so the new leader's record would claim the history the
+// apply discarded.
 func (h *HAState) openPromotionLineage(reason string) (ancestry.Lineage, bool) {
+	haBundleApplyMu.Lock()
 	l, err := globalConfigStore.openLineage("promotion", true)
+	haBundleApplyMu.Unlock()
 	if err != nil {
 		h.promoted.Store(false)
 		logger.Printf("HA: promote (%q): %q — staying as standby", sanitizeLog(reason), sanitizeLog(err.Error()))
