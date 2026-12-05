@@ -694,7 +694,22 @@ the node join that peer on a later attempt once it answers as leader.
 >   test pins the bytes and digest of a fixed snapshot whose nested collections each hold a zero
 >   element. Nothing stores the committed bytes or serves the digest yet (the wire tuple and the
 >   preserved snapshot will).
-> - Next, in order: the keyring's storage and sealed replication;
+> - D3c-2a — the keyring's storage: every control-plane activation holds a provenance keyring before
+>   its first commit, `provenance-keyring.json` in the cluster CA directory, generated (one key) when
+>   there is none and stored the way the CA key is (plaintext unless `CULVERT_CLUSTER_CA_ENCRYPT` is
+>   set, then sealed under the CA key's KEK and migrated with the same quarantine and verify). A ring
+>   that cannot be read, decrypted or validated is never regenerated. On an HA-configured node a ring
+>   that cannot be loaded or persisted stops the activation, and a boot refused for it stays HA-gated
+>   (as for an unwritten lineage); a standalone node logs and continues (an unpersisted ring in memory
+>   only, which no later strict check accepts until that same ring is persisted). HA genesis and every
+>   promotion check the ring strictly before the fencing lease, so a deterministic keyring failure
+>   never fences a live leader or commits an epoch it cannot use. It is backed up with the CA and
+>   restored with the trust root; an archive that carries no ring (taken before it existed) keeps the
+>   live one rather than deleting it.
+>   *Refinement:* it is ensured at activation, before the lineage and the first commit, rather than
+>   inside the CA's own load, because the CA is loaded after the activation's first publish and its
+>   failure only disables enrollment. Nothing tags or verifies with the ring yet.
+> - Next, in order: the keyring's sealed replication (and its explicit rotation);
 >   the wire tuple; classification and the unarmed rule; arming and disarm; hold and reconciliation;
 >   release; upgrade-order guards.
 >

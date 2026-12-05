@@ -9,6 +9,19 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Control planes now hold a provenance keyring (ADR-0064 part D, step
+  3c-2a; nothing uses it yet).** Each control-plane activation loads
+  `provenance-keyring.json` from the cluster CA directory, or generates it
+  on the first activation of this build. It is stored like the cluster CA
+  key: encrypted under the same KEK when `CULVERT_CLUSTER_CA_ENCRYPT` is
+  set, with the same migration of a plaintext file. A keyring that cannot be
+  read or decrypted is never replaced. On an HA-configured node, a keyring
+  that cannot be loaded or saved stops the node from becoming a control
+  plane (and is held HA-gated), and HA enable or a promotion is refused
+  before taking the fencing lease; a standalone node logs it and
+  continues. `--backup` archives the keyring with the CA, and a trust-root
+  restore restores it; an archive without one keeps the live keyring.
+
 - **Each configuration commit now records a digest of the exact bytes it
   committed (ADR-0064 part D, step 3c-1; no behavior change).** The commit
   is stamped with its version and time before the existing size check
