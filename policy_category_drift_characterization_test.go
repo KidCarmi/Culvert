@@ -112,13 +112,14 @@ func TestPOL902_GroupMemberDriftIsUnreportedButRefusesBulkDoors(t *testing.T) {
 	}
 }
 
-// TestPOL902_DriftRefusesTheEpochRestamp: the commit every fenced HA
+// TestPOL902_DriftDoesNotRefuseTheEpochRestamp: the commit every fenced HA
 // transition makes before advertising a new epoch (RestampFenceEpoch, called
-// by commitGrant) re-validates the COMMITTED snapshot against the node's
-// CURRENT authorities. A snapshot that was valid when published is refused
-// once a feed generation drops a class one of its rules names, so commitGrant
-// abandons the grant and the transition (an HA promotion) is refused.
-func TestPOL902_DriftRefusesTheEpochRestamp(t *testing.T) {
+// by commitGrant) carries the COMMITTED content unchanged. Owner decision 4:
+// it is exempt from the object-reference graph, so a feed generation that
+// drops a class one of its rules names no longer refuses it (before the
+// decision it did, and commitGrant abandoned the grant: drift blocked HA
+// promotion). A FULL publish of the same content is still refused.
+func TestPOL902_DriftDoesNotRefuseTheEpochRestamp(t *testing.T) {
 	bulkCanonSetup(t)
 	epoch := int64(0)
 	prevEpoch := publishFenceEpoch
@@ -138,12 +139,19 @@ func TestPOL902_DriftRefusesTheEpochRestamp(t *testing.T) {
 
 	driftViewAfter(t)
 	epoch = 42
-	err := s.RestampFenceEpoch()
-	if err == nil || !strings.Contains(err.Error(), "reference graph") {
-		t.Fatalf("restamp after drift = %v; today the committed snapshot fails re-validation", err)
+	if err := s.RestampFenceEpoch(); err != nil {
+		t.Fatalf("restamp after drift = %v; the content-unchanged epoch commit must not take the reference graph", err)
 	}
-	if got := s.Get(); got.Epoch != committed.Epoch || got.Version != committed.Version {
-		t.Errorf("committed snapshot moved to v%d epoch %d; a refused restamp commits nothing", got.Version, got.Epoch)
+	got := s.Get()
+	if got.Epoch != 42 {
+		t.Errorf("committed epoch = %d, want 42", got.Epoch)
+	}
+	if len(got.PolicyRules) != 1 || got.PolicyRules[0].Name != "drop-drift" || got.PolicyRules[0].DestCategory != driftClass {
+		t.Errorf("the restamp changed the committed rules: %+v (was %+v)", got.PolicyRules, committed.PolicyRules)
+	}
+	err := s.Update(snap)
+	if err == nil || !strings.Contains(err.Error(), "reference graph") {
+		t.Errorf("full publish after drift = %v; the exemption is the restamp's alone", err)
 	}
 }
 
