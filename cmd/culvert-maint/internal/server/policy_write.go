@@ -200,8 +200,8 @@ func (p *PolicyState) apply(req *policyWriteRequest, peer auth.PeerInfo, al *aud
 	}
 	if err := p.writeOverlay(next); err != nil {
 		ev.Outcome, ev.FailureReason, ev.TS = audit.OutcomeFailed, "overlay_write_failed", now
-		if aerr := al.Write(ev); aerr != nil {
-			log.Printf("culvert-maint: WARN: could not audit the failed policy write (revision %d): %q", next.Revision, aerr.Error())
+		if al.Write(ev) != nil {
+			log.Printf("culvert-maint: WARN: could not audit the failed policy write; its intent entry is on file")
 		}
 		log.Printf("culvert-maint: policy write (revision %d) failed: %q", next.Revision, err.Error())
 		return nil, refuse(http.StatusInternalServerError, "overlay_write_failed")
@@ -210,7 +210,7 @@ func (p *PolicyState) apply(req *policyWriteRequest, peer auth.PeerInfo, al *aud
 	ev.Outcome = audit.OutcomeSucceeded
 	ev.TS = p.now().UTC()
 	if err := al.Write(ev); err != nil {
-		log.Printf("culvert-maint: WARN: could not audit the completion of policy write (revision %d; its intent entry is on file): %q", next.Revision, err.Error())
+		log.Printf("culvert-maint: WARN: could not audit the completion of a policy write; its intent entry is on file")
 	}
 	return p.response(false), nil
 }

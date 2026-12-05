@@ -14,6 +14,7 @@ package main
 
 import (
 	"log"
+	"path/filepath"
 	"sort"
 	"time"
 
@@ -21,6 +22,27 @@ import (
 	"culvert-maint/internal/config"
 	"culvert-maint/internal/server"
 )
+
+// loadConfig loads config.toml and applies the remote recovery-policy
+// overlay once, below it. The overlay never fails the start.
+func loadConfig(path string) (*config.Config, error) {
+	loaded, err := config.Load(path)
+	if err != nil {
+		return nil, err
+	}
+	return loaded.ApplyPolicyOverlay(), nil
+}
+
+// openAuditLog opens <state_dir>/audit.jsonl and records what this start did
+// with the overlay.
+func openAuditLog(cfg *config.Config) (al *audit.Logger, auditPath string, err error) {
+	auditPath = filepath.Join(cfg.StateDir, "audit.jsonl")
+	if al, err = audit.New(auditPath); err != nil {
+		return nil, "", err
+	}
+	auditPolicyOverlayAtStart(cfg, al, auditPath)
+	return al, auditPath, nil
+}
 
 // policyStartActor is the audit actor of the start-time entries: the agent
 // itself, not a peer.

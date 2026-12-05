@@ -115,7 +115,7 @@ func (r *policyRig) advance(d time.Duration) {
 	r.clockMu.Unlock()
 }
 
-func (r *policyRig) do(method, path, body string) (int, map[string]any) {
+func (r *policyRig) do(method, path, body string) (status int, out map[string]any) {
 	r.t.Helper()
 	req, err := http.NewRequestWithContext(context.Background(), method, "http://agent"+path, strings.NewReader(body))
 	if err != nil {
@@ -127,13 +127,12 @@ func (r *policyRig) do(method, path, body string) (int, map[string]any) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(resp.Body)
-	var out map[string]any
 	_ = json.Unmarshal(raw, &out)
 	return resp.StatusCode, out
 }
 
 // put sends a policy write. set is a JSON object body fragment.
-func (r *policyRig) put(expected int, set, unset, requestID string) (int, map[string]any) {
+func (r *policyRig) put(expected int, set, unset, requestID string) (status int, out map[string]any) {
 	r.t.Helper()
 	if set == "" {
 		set = "{}"

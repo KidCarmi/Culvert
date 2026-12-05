@@ -301,9 +301,9 @@ func writeOverlay(t *testing.T, stateDir, body string) {
 	}
 }
 
-func loadWithState(t *testing.T, extra string) (*Config, string) {
+func loadWithState(t *testing.T, extra string) (cfg *Config, state string) {
 	t.Helper()
-	state := t.TempDir()
+	state = t.TempDir()
 	cfg, err := Load(writeConfig(t, minimalValid+fmt.Sprintf("\nstate_dir = %q\n", state)+extra))
 	if err != nil {
 		t.Fatal(err)

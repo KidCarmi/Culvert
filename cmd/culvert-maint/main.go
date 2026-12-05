@@ -99,13 +99,10 @@ func newRunner(cfg *config.Config) (*runner.Runner, error) {
 }
 
 func run(configPath string) error {
-	loaded, err := config.Load(configPath)
+	cfg, err := loadConfig(configPath)
 	if err != nil {
 		return err
 	}
-	// The remote recovery-policy overlay applies here, once, below
-	// config.toml; it never fails the start (policy_start_audit.go).
-	cfg := loaded.ApplyPolicyOverlay()
 
 	// Per § 4.5: surface a WARN line whenever docker_group_lab is active.
 	if cfg.PrivilegeMode == config.PrivilegeDockerGroupLab {
@@ -133,13 +130,11 @@ func run(configPath string) error {
 	}
 	defer func() { _ = instLock.Release() }()
 
-	auditPath := filepath.Join(cfg.StateDir, "audit.jsonl")
-	al, err := audit.New(auditPath)
+	al, auditPath, err := openAuditLog(cfg)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = al.Close() }()
-	auditPolicyOverlayAtStart(cfg, al, auditPath)
 
 	// Idempotency-cache TTL is the larger of operation_timeout and
 	// 24h: an operator retrying an in-flight or recently-completed op
