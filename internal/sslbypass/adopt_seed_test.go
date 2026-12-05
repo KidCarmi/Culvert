@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -214,5 +215,42 @@ func TestSetFromPeer_IdenticalToTheSeedProvesAndWrites(t *testing.T) {
 	var onDisk []string
 	if err := json.Unmarshal(data, &onDisk); err != nil || !slices.Equal(onDisk, adoptSeedPatterns) {
 		t.Fatalf("file holds %q (%v), want the seed", data, err)
+	}
+}
+
+// TestSetFromPeer_DuringAFailingAdoptionKeepsThePeersAuthority: the leader's
+// identical list installed while an adoption waits on its write must outlive
+// the adoption's rollback (Codex P2 on #2243 at f6d4291).
+func TestSetFromPeer_DuringAFailingAdoptionKeepsThePeersAuthority(t *testing.T) {
+	m, _ := seededMatcher(t)
+	entered := make(chan struct{})
+	release := make(chan error)
+	var first sync.Once
+	prev := writeFile
+	writeFile = func(string, []byte, os.FileMode) error {
+		blocked := false
+		first.Do(func() { blocked = true })
+		if !blocked {
+			return nil
+		}
+		close(entered)
+		return <-release
+	}
+	t.Cleanup(func() { writeFile = prev })
+	adoptErr := make(chan error, 1)
+	go func() {
+		_, err := m.AdoptSeed(acceptAll)
+		adoptErr <- err
+	}()
+	<-entered
+	if err := m.SetFromPeer(adoptSeedPatterns); err != nil {
+		t.Fatal(err)
+	}
+	release <- errors.New("probe: disk full")
+	if err := <-adoptErr; err == nil {
+		t.Fatal("AdoptSeed over a failing write returned no error")
+	}
+	if l, auth := m.ListForPublish(); !auth || !slices.Equal(l, adoptSeedPatterns) {
+		t.Fatalf("after the adoption's rollback the peer's list is %v (authority %v); want it, authoritative", l, auth)
 	}
 }

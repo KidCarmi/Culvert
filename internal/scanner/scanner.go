@@ -198,7 +198,7 @@ func (s *ContentScanner) setPatterns(patterns []string, peer bool) error {
 		return err
 	}
 	s.mu.Lock()
-	if !slices.Equal(s.patterns().raw, patterns) || (peer && !s.emptyAuth.Load()) {
+	if peer || !slices.Equal(s.patterns().raw, patterns) {
 		s.emptyAuth.Store(true)
 		s.rev++
 	}
