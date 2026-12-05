@@ -364,8 +364,13 @@ func TestSOCKS5Policy_MetricsExposition(t *testing.T) {
 	if n := strings.Count(body, "culvert_socks5_policy_decisions_total{"); n != 5 {
 		t.Errorf("decisions series = %d, want exactly 5 (bounded labels)", n)
 	}
-	if strings.Contains(body, "would_block") || strings.Contains(body, `mode="shadow"`) {
-		t.Error("/metrics still carries a shadow series")
+	// Scoped to SOCKS5 series: other owners legitimately emit would_block
+	// (the MCP shadow evaluator's outcome label), and whether their families
+	// are present depends on which tests ran earlier in the process.
+	for _, l := range strings.Split(body, "\n") {
+		if strings.HasPrefix(l, "culvert_socks5_") && (strings.Contains(l, "would_block") || strings.Contains(l, `mode="shadow"`)) {
+			t.Errorf("/metrics still carries a SOCKS5 shadow series: %q", l)
+		}
 	}
 	if n := strings.Count(body, "culvert_socks5_requests_total{"); n != 3 {
 		t.Errorf("requests series = %d, want exactly 3 (bounded labels)", n)
