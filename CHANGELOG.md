@@ -9,6 +9,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Config snapshots now carry their provenance (ADR-0064 part D4a).** Each
+  snapshot a control plane commits records the activation lineage that
+  committed it, and every copy served to a data plane (full, delta and the
+  bootstrap path) carries the digest of the committed bytes and a provenance
+  tag over lineage, version and digest. A commit made without a keyring is
+  served untagged. The "unchanged" replies now report the committed version
+  and lineage. All fields are additive: older data planes ignore them, and
+  nothing yet acts on a tag.
 - **HA standbys now receive the leader's provenance keyring (ADR-0064
   part D, step 3c-2b; nothing uses it yet).** The HA bundle carries the
   keyring encrypted with the HA token, bound to its own field, so it cannot

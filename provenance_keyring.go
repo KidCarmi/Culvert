@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/ancestry"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/provenance"
 	"github.com/KidCarmi/Culvert/internal/secret"
@@ -277,4 +278,34 @@ func (k *provenanceKeyring) keyringDir() string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.dir
+}
+
+// signingKey is the held ring's signing key, or false when this node holds
+// no ring.
+func (k *provenanceKeyring) signingKey() (provenance.Key, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !k.held {
+		return provenance.Key{}, false
+	}
+	return k.ring.Signing()
+}
+
+// provenanceTagFor tags a commit of version on lineage with the given digest
+// under this node's signing key. A commit on no lineage, or on a node holding
+// no keyring, is untagged (false): it is still served, as unverifiable.
+func provenanceTagFor(lineage ancestry.Lineage, version int64, digest [provenance.DigestSize]byte) ([provenance.TagSize]byte, bool) {
+	if lineage.IsZero() {
+		return [provenance.TagSize]byte{}, false
+	}
+	key, ok := globalProvenanceKeyring.signingKey()
+	if !ok {
+		return [provenance.TagSize]byte{}, false
+	}
+	tag, err := provenance.Tag(key, lineage, version, digest)
+	if err != nil {
+		logger.Printf("Provenance: version %d committed untagged: %v", version, err)
+		return [provenance.TagSize]byte{}, false
+	}
+	return tag, true
 }

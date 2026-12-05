@@ -729,9 +729,23 @@ the node join that peer on a later attempt once it answers as leader.
 >   restored *leader* re-unites with its peer's keys when it next follows, not at the next poll.
 >   Explicit rotation (and rotation with the CA) is deferred to the release step with its admin
 >   surface: until then the ring holds one key per node that ever activated without one.
+> - D4a — the wire tuple, control-plane side: `ConfigSnapshot` gains `lineage`, `digest` and
+>   `provenance_tag` (hex, omitempty). The lineage is stamped into the candidate before the size gate,
+>   so it is part of the committed bytes the digest covers; the digest and tag are never in the
+>   committed bytes and are set only on served copies (both `GetConfig` paths and the delta
+>   remainder), read with the snapshot under one lock. The tag is computed once per commit with the
+>   ring's signing key, outside the store lock, and stays valid because the commit re-checks the
+>   lineage it was stamped with (a lineage opened or ended in between rebuilds the attempt). A commit
+>   on no lineage or without a keyring is untagged; a seeded leader snapshot is served with neither.
+>   The serve caches key on the tuple. The `unchanged` reply carries `committed_version` and
+>   `committed_lineage`; delta replies carry `target_lineage` (every mode) and `target_digest` /
+>   `target_tag` (a delta).
+>   *Refinements:* the fast path still compares the counter, not the committed snapshot's version,
+>   until the gate (classification) lands; data planes do not yet store or echo the tuple, ring
+>   entries do not yet bind a base lineage, and nothing verifies a tag yet (D4b and on).
 > - Next, in order:
->   the wire tuple; classification and the unarmed rule; arming and disarm; hold and reconciliation;
->   release; upgrade-order guards.
+>   the wire tuple's data-plane side and the delta base binding; classification and the unarmed rule;
+>   arming and disarm; hold and reconciliation; release; upgrade-order guards.
 >
 > **Refinements made in implementation** (each strictly safer; flagged for the owner):
 >
