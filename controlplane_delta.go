@@ -77,7 +77,12 @@ type blocklistDelta struct {
 	FP      string   `json:"fp"`     // synced fingerprint of the blocklist AT Version
 	Epoch   int64    `json:"epoch"`  // issuing CP's fencing epoch at publish time
 	Resync  bool     `json:"resync"` // true ⇒ delta too large; DP must full-resync to reach Version
-	bytes   int      // retained payload size (added+removed), for the byte budget
+	// BaseLineage is the lineage of the committed snapshot at Base (ADR-0064
+	// part D4b), or "" when Base is not a committed snapshot's version (the
+	// counter ran ahead of it) or that snapshot carried none. A request that
+	// states a lineage is offered a chain only from an entry whose base it is.
+	BaseLineage string `json:"base_lineage,omitempty"`
+	bytes       int    // retained payload size (added+removed), for the byte budget
 }
 
 // blocklistDeltaRing is a bounded, contiguous ring of per-version blocklist
@@ -414,6 +419,27 @@ func (c *deltaRemainderCache) reset() {
 	c.mu.Unlock()
 }
 
+// deltaChainFor is the ring chain from the request's base to cur, or false
+// when the request must resync: a gap or resync marker, a ring lagging the
+// store version (the record-after-unlock window, or a non-contiguous publish),
+// or a base under another lineage than the one the request states.
+func deltaChainFor(dreq getConfigDeltaRequest, cur int64) ([]blocklistDelta, bool) {
+	chain, latest, ok := globalConfigStore.deltaRing.chain(dreq.KnownVersion)
+	return chain, ok && latest == cur && deltaBaseMatches(chain, dreq.KnownLineage)
+}
+
+// deltaBaseMatches binds a chain's base on the lineage a request states
+// (ADR-0064 part D4b): the same version under another lineage is other
+// content, so it gets a resync, never a chain. A request that states none
+// (an older data plane, or one holding an untagged snapshot) binds on the
+// version alone, as before.
+func deltaBaseMatches(chain []blocklistDelta, knownLineage string) bool {
+	if knownLineage == "" {
+		return true
+	}
+	return len(chain) > 0 && chain[0].BaseLineage == knownLineage
+}
+
 // chainPayloadBytes approximates the wire size of a delta chain's host slices.
 func chainPayloadBytes(chain []blocklistDelta) int {
 	n := 0
@@ -473,10 +499,10 @@ func (s *controlPlaneServer) GetConfigDelta(ctx context.Context, req json.RawMes
 		return json.Marshal(getConfigDeltaReply{Mode: "unchanged", TargetVersion: cur, Epoch: epoch, TargetLineage: lineage})
 	}
 
-	chain, latest, ok := globalConfigStore.deltaRing.chain(dreq.KnownVersion)
-	if !ok || latest != cur {
-		// Gap, resync marker, or the ring lags the store version (the brief
-		// record-after-unlock window, or a non-contiguous publish). Full resync.
+	chain, ok := deltaChainFor(dreq, cur)
+	if !ok {
+		// Gap, resync marker, a lagging ring, or another lineage's base
+		// (deltaChainFor). Full resync.
 		statConfigDeltaResync.Add(1)
 		return json.Marshal(getConfigDeltaReply{Mode: "resync", TargetVersion: cur, Epoch: epoch, TargetLineage: lineage})
 	}

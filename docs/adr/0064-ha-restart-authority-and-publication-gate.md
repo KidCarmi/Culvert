@@ -743,9 +743,22 @@ the node join that peer on a later attempt once it answers as leader.
 >   *Refinements:* the fast path still compares the counter, not the committed snapshot's version,
 >   until the gate (classification) lands; data planes do not yet store or echo the tuple, ring
 >   entries do not yet bind a base lineage, and nothing verifies a tag yet (D4b and on).
+> - D4b — the wire tuple, data-plane side, and the delta base: a data plane keeps the tuple of the
+>   snapshot it applied (full or delta) with the version it belongs to, states it as `known_lineage`,
+>   `known_digest` and `known_tag` on `GetConfig`, `GetConfigDelta` and the heartbeat, and states
+>   nothing beside a version it does not belong to (a heartbeat built while an apply is in progress)
+>   or beside `known_version: 0`. An untagged snapshot or delta clears the whole tuple, lineage
+>   included. The last-good snapshot is persisted as served, so it already carries the tuple, and it
+>   seeds it at start. Ring entries record `base_lineage`, and a request that states a lineage is
+>   offered a chain only from an entry with that base; one that states none binds on the version as
+>   before. The control plane stores the heartbeat's tuple with the report; nothing classifies it yet.
+>   *Refinement:* ring entries keep the counter as their base version, and record a base lineage only
+>   when the counter equals the committed snapshot's version (otherwise none, so a stated lineage gets
+>   a resync from that entry). This is strictly narrower than today: the binding never offers a delta
+>   that version matching alone would refuse.
 > - Next, in order:
->   the wire tuple's data-plane side and the delta base binding; classification and the unarmed rule;
->   arming and disarm; hold and reconciliation; release; upgrade-order guards.
+>   classification and the unarmed rule; arming and disarm; hold and reconciliation; release;
+>   upgrade-order guards.
 >
 > **Refinements made in implementation** (each strictly safer; flagged for the owner):
 >

@@ -988,7 +988,10 @@ func validateSnapshotWireForPublish(snap ConfigSnapshot) ([]byte, error) {
 
 // configCommit carries what afterCommit needs from a commit made under s.mu.
 type configCommit struct {
-	base, target       int64
+	base, target int64
+	// baseLineage is the lineage of the committed snapshot at base, or ""
+	// when base (the counter) is not that snapshot's version.
+	baseLineage        string
 	epoch              int64
 	oldHosts, newHosts []string
 	subs               []chan struct{}
@@ -1008,6 +1011,9 @@ func (s *ConfigStore) commitLocked(kind publishKind, snap ConfigSnapshot, versio
 	// still references the outgoing snapshot's slice (safe — s.snap is replaced,
 	// not mutated in place).
 	c := configCommit{oldHosts: s.snap.BlockedHosts, base: s.version}
+	if s.snap.Version == s.version {
+		c.baseLineage = s.snap.Lineage
+	}
 	// version comes from nextVersionLocked, already in the ancestry record,
 	// and equals the version snap was stamped and digested with.
 	s.version = version
@@ -1278,7 +1284,10 @@ func (s *ConfigStore) afterCommit(c configCommit) {
 // one failed commit can never stall every later delta behind it.
 func (s *ConfigStore) recordCommitDelta(c configCommit) {
 	d := blocklistDelta{Version: c.target, Base: c.base, Epoch: c.epoch, Resync: true}
-	defer func() { s.deltaRing.complete(d) }()
+	defer func() {
+		d.BaseLineage = c.baseLineage
+		s.deltaRing.complete(d)
+	}()
 	if hook := afterCommitBeforeDelta; hook != nil {
 		hook(c.target)
 	}

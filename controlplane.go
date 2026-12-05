@@ -79,6 +79,17 @@ var (
 type getConfigDeltaRequest struct {
 	KnownVersion int64  `json:"known_version"`
 	KnownFP      string `json:"known_fp,omitempty"` // DP's current synced fingerprint (diagnostic)
+	knownProvenance
+}
+
+// knownProvenance is the provenance tuple a data plane states for the version
+// it holds (ADR-0064 part D4b): the lineage, digest and tag of the tagged
+// snapshot it applied, echoed and never verified by the node (it holds no
+// key). All empty when it holds an untagged snapshot or is an older build.
+type knownProvenance struct {
+	KnownLineage string `json:"known_lineage,omitempty"`
+	KnownDigest  string `json:"known_digest,omitempty"`
+	KnownTag     string `json:"known_tag,omitempty"`
 }
 
 // getConfigDeltaReply is the GetConfigDelta response.
@@ -122,6 +133,7 @@ type getConfigDeltaReply struct {
 // snapshot. Absent/zero (old DP, or first poll) means "send the full snapshot".
 type getConfigRequest struct {
 	KnownVersion int64 `json:"known_version,omitempty"`
+	knownProvenance
 }
 
 // configUnchangedReply is the tiny GetConfig response the CP returns when the
@@ -180,6 +192,10 @@ type MetricsReport struct {
 	LastGoodVersion          int64 `json:"last_good_version,omitempty"`
 	StoresDurable            bool  `json:"stores_durable,omitempty"`
 	ConfigDurabilityReported bool  `json:"config_durability_reported,omitempty"`
+	// The provenance tuple of the ConfigVersion this node applied (ADR-0064
+	// part D4b); empty when it states none. Stored with the report; a
+	// heartbeat counts only for the sender's own node.
+	knownProvenance
 }
 
 // nodeMetrics aggregates metrics from all connected Data Plane nodes.

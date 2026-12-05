@@ -9,6 +9,13 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Data planes now report the provenance of the configuration they hold
+  (ADR-0064 part D4b).** A data plane keeps the lineage, digest and tag of the
+  last snapshot or delta it applied, including across a restart, and states
+  them on its config polls and heartbeats. Applying an untagged snapshot
+  clears them. A delta is now offered only from a base with the lineage the
+  node states, so the same version from another lineage gets a full resync.
+  Older nodes and control planes ignore the new fields.
 - **Config snapshots now carry their provenance (ADR-0064 part D4a).** Each
   snapshot a control plane commits records the activation lineage that
   committed it, and every copy served to a data plane (full, delta and the
