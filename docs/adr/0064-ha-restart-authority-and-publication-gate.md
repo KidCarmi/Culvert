@@ -673,12 +673,30 @@ the node join that peer on a later attempt once it answers as leader.
 >   for genesis, a lineage or commit that cannot be recorded is refused; a standalone node logs and
 >   continues. The interrupted-apply start guard needs a durable apply bracket and comes with the
 >   standby's resync. Nothing classifies by the record yet.
-> - Next, in order: the standby's resync; the digest at commit and the keyring's storage and sealed replication;
+> - D3b — the standby side in main: a standby arms its record at start. Before the first store mutation
+>   of a bundle from a lineage it does not already follow (always the first bundle after entering
+>   standby), the record is written durably as resyncing; if that write fails the bundle is not
+>   applied. Only after the apply reached its durability point (no mutating region open, every tracked
+>   store durable, and the standby bundle file a restart replays durably holding this version) is the
+>   leader's record, as stated in the bundle, written with its open segment capped at the version just
+>   applied. A leader that states no record (an older build), a bundle whose version disagrees with its
+>   config's, or an apply that is not yet durable, leaves the record resyncing. A crash between the two
+>   writes leaves a mid-resync record, which the next load treats as trusting nothing (keeping the
+>   versions it knew as the horizon): the interrupted-apply start guard. At boot, a followed record
+>   (newest segment capped) that the bundle file's replay did not restore at or above its cap is made
+>   resyncing, because the node then holds its own configuration; a record of the node's own
+>   leadership is kept. A promotion's activation continues the lineage the promotion opened. The leader reads its snapshot, lineage and record in one critical section for the bundle,
+>   so a bundle never pairs one commit's config with another's record.
+> - Next, in order: the digest at commit and the keyring's storage and sealed replication;
 >   the wire tuple; classification and the unarmed rule; arming and disarm; hold and reconciliation;
 >   release; upgrade-order guards.
 >
 > **Refinements made in implementation** (each strictly safer; flagged for the owner):
 >
+> - A followed record's horizon is raised to the highest version the standby's own earlier segments
+>   knew. Those segments are not ancestry of what it now holds (the provenance argument still ignores
+>   them), but dropping their versions would let the counter seed below a version this node already
+>   issued, and would let an absent lineage at or below them read "absent" rather than unknown.
 > - A tombstone keeps the segment's `first` as well as its `last`. Without it a compacted segment would
 >   make versions below `first` trusted, contradicting "compaction only turns trusted into unknown".
 > - Compaction can turn a contradiction (a valid tag above a closed `last`) into "not ancestry" once that

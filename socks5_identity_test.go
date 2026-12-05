@@ -27,8 +27,8 @@ import (
 //     non-directory legacy provider — and an admin who is also a directory user
 //     authenticates only with the DIRECTORY password;
 //   - a registry-only LDAP deployment requires USER/PASS on SOCKS5;
-//   - identity-, group- and auth-source-scoped rules match SOCKS5 clients in
-//     shadow and in enforce, and the request log carries identity/auth source;
+//   - identity-, group- and auth-source-scoped rules decide SOCKS5 clients, and
+//     the request log carries identity/auth source;
 //   - a wrong password fails exactly as on HTTP (status, statAuthFail, an
 //     unattributed AUTH_FAIL entry), with the refusal reason recorded;
 //   - NO-AUTH is "unauth".
@@ -256,7 +256,7 @@ func socks5AuthedTry(t *testing.T, addr, user, pass, host string, port uint16) s
 }
 
 // identityRuleCases are identity/group/auth-source-scoped rulebases and whether
-// they admit the directory user alice, run in enforce and shadow.
+// they admit the directory user alice.
 var identityRuleCases = []struct {
 	name      string
 	rule      PolicyRule
@@ -275,7 +275,7 @@ var identityRuleCases = []struct {
 func TestSOCKS5Identity_RulesMatchInEnforce(t *testing.T) {
 	for _, tc := range identityRuleCases {
 		t.Run(tc.name, func(t *testing.T) {
-			env := newEnforceEnv(t, socks5PolicyEnforce, []PolicyRule{tc.rule}, "deny")
+			env := newEnforceEnv(t, []PolicyRule{tc.rule}, "deny")
 			installLDAPRegistry(t, "corp-ad", aliceStub())
 			got := socks5AuthedTry(t, env.addr, "alice", "ldap-pass", "localhost", env.port)
 			status := "POLICY_DEFAULT_DENY"
@@ -289,29 +289,6 @@ func TestSOCKS5Identity_RulesMatchInEnforce(t *testing.T) {
 			e := socks5Entry(t, "localhost", status)
 			if e.Identity != aliceDN || e.AuthSource != "corp-ad" {
 				t.Errorf("entry identity/auth_source = %q/%q, want %q/corp-ad", e.Identity, e.AuthSource, aliceDN)
-			}
-		})
-	}
-}
-
-// TestSOCKS5Identity_RulesMatchInShadow: the same rulebases in shadow record
-// allow/rule for a matching principal and would_block/default otherwise —
-// and still serve the connection.
-func TestSOCKS5Identity_RulesMatchInShadow(t *testing.T) {
-	for _, tc := range identityRuleCases {
-		t.Run(tc.name, func(t *testing.T) {
-			env := newEnforceEnv(t, socks5PolicyShadow, []PolicyRule{tc.rule}, "deny")
-			installLDAPRegistry(t, "corp-ad", aliceStub())
-			before := readShadowCounters()
-			got := socks5AuthedTry(t, env.addr, "alice", "ldap-pass", "localhost", env.port)
-			assertEnforceReply(t, got, 0x00)
-			assertTunnelEchoes(t, got.conn)
-			d := readShadowCounters().minus(before)
-			if tc.wantAllow && d.decisions[0][0] != 1 {
-				t.Errorf("shadow must record allow/rule for the matching principal: %+v", d)
-			}
-			if !tc.wantAllow && d.decisions[1][1] != 1 {
-				t.Errorf("shadow must record would_block/default for a non-matching principal: %+v", d)
 			}
 		})
 	}
@@ -361,7 +338,7 @@ func assertAuthFailEntry(t *testing.T, method, wantAction string) {
 // NO-AUTH client is "unauth" — an unauth-scoped rule decides it, and the entry
 // says so.
 func TestSOCKS5Identity_NoAuthIsUnauth(t *testing.T) {
-	env := newEnforceEnv(t, socks5PolicyEnforce,
+	env := newEnforceEnv(t,
 		[]PolicyRule{{Priority: 1, Name: "id-unauth-block", AuthSource: "unauth", DestFQDN: "*", Action: ActionBlockPage}}, "allow")
 	got := socks5Try(t, env.addr, socks5ATYPDomain, "localhost", env.port)
 	assertEnforceReply(t, got, 0x02)
