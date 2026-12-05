@@ -144,7 +144,7 @@ func newAdminUIHandler() http.Handler { //nolint:funlen // route registration; e
 // clean 500 is valid when nothing was committed; trackedRW preserves
 // ResponseController + SSE Flusher. Registers no route (C1/D0 unaffected).
 func uiMiddlewareChain(mux http.Handler) http.Handler {
-	return withAdminPanicRecovery(uiIPGuardMiddleware(securityMiddleware(uiAuthMiddleware(uiMetadataEnforcement(mux)))))
+	return withAdminPanicRecovery(uiIPGuardMiddleware(securityMiddleware(uiAuthMiddleware(haWriteGateMiddleware(uiMetadataEnforcement(mux))))))
 }
 
 func newAdminUIServer(port int) *http.Server {

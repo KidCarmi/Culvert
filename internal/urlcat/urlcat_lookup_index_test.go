@@ -21,7 +21,13 @@ import (
 //     form.
 //
 // referenceLookup is the algorithm as it stood before the index, kept verbatim
-// so the tests below compare against the real thing rather than a paraphrase.
+// so the tests below compare against the real thing rather than a paraphrase —
+// with ONE deliberate amendment: a pattern's trailing dot is trimmed, as the
+// membership index has always trimmed it (patternKey). The scan did not, so a
+// "example.com." pattern made example.com a member of its category that no
+// lookup classified, and the category-group short-circuit in package main
+// failed open on it. Precedence (earlier category, then Hosts order) and the
+// verbatim matchedBy are unchanged.
 func referenceLookup(entries []*Entry, host string, adminOnly bool) (category, matchedBy string, ok bool) {
 	h := hostutil.NormalizeHost(host)
 	for _, e := range entries {
@@ -29,7 +35,7 @@ func referenceLookup(entries []*Entry, host string, adminOnly bool) (category, m
 			continue
 		}
 		for _, p := range e.Hosts {
-			pl := strings.ToLower(p)
+			pl := strings.ToLower(strings.TrimSuffix(p, "."))
 			if h == pl || strings.HasSuffix(h, "."+pl) {
 				return e.Name, p, true
 			}
@@ -108,7 +114,7 @@ func TestLookupIndex_MatchesReferenceScan(t *testing.T) {
 			hosts: []string{"example.com", "sub.EXAMPLE.com"},
 		},
 		{
-			name: "trailing-dot pattern is not matched (pre-index behavior)",
+			name: "trailing-dot pattern names the same host (amended: matches membership)",
 			entries: []*Entry{
 				{Name: "Dotted", Hosts: []string{"example.com."}},
 				{Name: "Plain", Hosts: []string{"other.example"}},

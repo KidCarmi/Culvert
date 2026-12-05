@@ -1272,18 +1272,87 @@
         "additionalProperties": true,
         "description": "High-availability status.",
         "properties": {
+          "authority": {
+            "description": "Present as \"revalidating\" while a restarted leader without a fencing lease has not established exclusive leadership; authority_reason, authority_action and promise_status accompany it.",
+            "type": "string"
+          },
           "auto_promote_blocked": {
             "description": "Standby only. Empty when an automatic promotion would not be refused on synchronization grounds; otherwise the reason (no successful state sync yet in this standby stint, or the last one is older than the 10 minute freshness window). Evaluated on every read. Always empty when the node has no automatic failover path.",
             "type": "string"
           },
+          "config_restart_durable_through": {
+            "description": "Present when config_restart_trust is verified or unverified: the last configuration version the startup record shows as durable (0 when none).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "config_restart_trust": {
+            "description": "Control Plane only. The verdict on the commit record this process started with (see HealthStatus.config_restart_trust).",
+            "enum": [
+              "verified",
+              "unverified",
+              "no_record"
+            ],
+            "type": "string"
+          },
+          "config_restart_trust_reason": {
+            "description": "Present when config_restart_trust is unverified: why the record does not show the last committed configuration as durable.",
+            "type": "string"
+          },
+          "config_stores_durable": {
+            "description": "Whether a configuration commit made now would be recorded durable (see HealthStatus.config_stores_durable). The diagnostics row config_store_durability names the files that are not.",
+            "type": "boolean"
+          },
           "enabled": {
+            "type": "boolean"
+          },
+          "leadership_held": {
+            "description": "Whether this node holds HA leadership for leadership-dependent operations.",
+            "type": "boolean"
+          },
+          "promise_refused": {
+            "description": "Standby only. Why this standby last refused its revalidating leader a promise (lease mode, promoted, term mismatch, cap reached, write failed).",
+            "type": "string"
+          },
+          "promise_remaining_s": {
+            "description": "Standby only. Seconds left on this standby's promise not to promote, given to its revalidating leader (ADR-0064 part C); absent when it holds none. A manual promote is refused with 409 promise_pending meanwhile unless the request carries {\"break_promise\": true}.",
+            "type": "integer"
+          },
+          "promise_status": {
+            "description": "Revalidating leader only. The state of the standby promise this node needs to resume (ADR-0064 part C): requested, granted (committing), or refused with the standby's reason.",
+            "type": "string"
+          },
+          "publish_authorized": {
+            "description": "Whether this node may distribute configuration and accept changes to it. False for a node that holds the leader role without the fencing lease (publish_hold_reason says so).",
             "type": "boolean"
           },
           "role": {
             "type": "string"
           },
+          "standby_bundle_durable": {
+            "description": "Standby only: the latest standby bundle write landed and was synced. When false, a restart replays standby_bundle_version, which may be older than the bundle applied in memory.",
+            "type": "boolean"
+          },
+          "standby_bundle_replay": {
+            "description": "Standby boot only: whether the leader bundle this standby persisted before it restarted was replayed. A replayed bundle does not count as a sync; automatic promotion still needs a fresh one.",
+            "enum": [
+              "replayed",
+              "none",
+              "skipped",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "standby_bundle_replay_reason": {
+            "description": "Why the persisted standby bundle was skipped or failed to replay.",
+            "type": "string"
+          },
+          "standby_bundle_version": {
+            "description": "Standby only: the bundle version held by the persisted standby file, which a restart replays (0 when none landed).",
+            "format": "int64",
+            "type": "integer"
+          },
           "sync_refused": {
-            "description": "Standby only. Consecutive sync rounds in which the leader answered but this standby did not apply its state bundle; 0 after a successful sync. Replication is stalled while it is non-zero.",
+            "description": "Standby only, legacy mode (always 0 with a fencing lease). Sync rounds since the last successful sync, or since the node entered standby, in which the leader answered but this standby did not apply its state bundle. Replication is stalled while it is non-zero.",
             "type": "integer"
           }
         },
@@ -1481,7 +1550,7 @@
       },
       "ConfigImportResult": {
         "additionalProperties": true,
-        "description": "Import answer. `dryRun:true` answers add `sections`, `settings`, the upstream `plan` and `importDigest`; commits add `cluster_publish_rejected` when the fleet publish was refused. Upstream is reported as COUNTS only.",
+        "description": "Import answer. `dryRun:true` answers add `sections`, `settings`, the upstream `plan` and `importDigest`; commits add `cluster_publish_rejected` when the fleet publish was refused. Upstream is reported as COUNTS only. `warnings` lists what the import skipped or ignored instead of applying.",
         "properties": {
           "cluster_publish_rejected": {
             "type": "string"
@@ -1515,6 +1584,13 @@
           },
           "upstream": {
             "$ref": "#/components/schemas/UpstreamImportSummary"
+          },
+          "warnings": {
+            "description": "Items the import did not apply as written, one human-readable line each: skipped invalid policy rules (merge mode), Redirect rules whose host this node could not verify, rejected entries, and a defaultAction that is not exactly \"allow\" or \"deny\" (ignored, so the current default action is kept). Present when there is anything to report. A dryRun preview returns the policy-rule and defaultAction warnings the commit would return.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -2261,6 +2337,19 @@
         "additionalProperties": true,
         "description": "Node health. Additional fields (term, write_authority, lease_*,\nrequest-log health) are present depending on HA mode; the contract pins\nonly the always-present discriminator.\n",
         "properties": {
+          "config_restart_trust": {
+            "description": "Control Plane only. The verdict on the commit record this process\nstarted with: whether the last configuration committed before the\nrestart was durable. The reason is on the viewer-gated\nGET /api/cluster/ha and the config_restart_trust diagnostics row,\nnot here. Absent when no Control Plane was activated in this\nprocess. Never changes the HTTP status or `status`.\n",
+            "enum": [
+              "verified",
+              "unverified",
+              "no_record"
+            ],
+            "type": "string"
+          },
+          "config_stores_durable": {
+            "description": "Whether a configuration commit made now would be recorded durable:\nevery tracked configuration store file holds what this node enforces,\nand no admin settings save is outstanding. False after a failed store\nsave, after a rollback (until the next admin settings save), or while\na store file that could not be loaded at startup has not been saved.\nThe diagnostics row config_store_durability names the files. Present\nonce the store files are registered at startup. Never changes the\nHTTP status or `status`.\n",
+            "type": "boolean"
+          },
           "leader": {
             "type": "boolean"
           },
@@ -2920,15 +3009,28 @@
           "converged": {
             "type": "boolean"
           },
+          "durability_reported": {
+            "description": "The node's build reports configuration durability. When false, last_good_version and stores_durable are unknown, not zero.",
+            "type": "boolean"
+          },
           "fp_mismatch": {
             "description": "At the CP version but a different blocklist fingerprint (drift).",
             "type": "boolean"
+          },
+          "last_good_version": {
+            "description": "Snapshot version held by the node's last-known-good file, which a restart re-applies (0 when it has none). Lower than config_version when the node's latest last-good write failed.",
+            "format": "int64",
+            "type": "integer"
           },
           "node_id": {
             "type": "string"
           },
           "reporting": {
             "description": "Node reported T3 telemetry (old data planes omit it).",
+            "type": "boolean"
+          },
+          "stores_durable": {
+            "description": "The node's tracked configuration store files are all registered and their last writes landed. Informational; it does not affect converged.",
             "type": "boolean"
           },
           "uptime": {
@@ -8467,6 +8569,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as blocklist.remove.unpersisted, blocklist.bulk_remove.unpersisted or blocklist.cleanup.unattributed.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -8583,6 +8695,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as blocklist.add.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -8638,6 +8760,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as blocklist.exception.remove.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -8728,6 +8860,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as blocklist.exception.add.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -8783,6 +8925,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as blocklist.feed.delete.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -9010,6 +9162,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as blocklist.mode.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -10872,6 +11034,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as bandwidth.delete.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -10972,6 +11144,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as bandwidth.create.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -11256,8 +11438,24 @@
     },
     "/api/cluster/ha/promote": {
       "post": {
-        "description": "Promotes this node to HA leader (break-glass). Never refused because the standby is unsynchronized: when it never completed a state sync from the leader, or its last successful sync is older than the 10 minute freshness window, the 200 response carries a `warning` string naming that state, and the audit entry records it.",
+        "description": "Promotes this node to HA leader (break-glass). Never refused because the standby is unsynchronized: when it never completed a state sync from the leader, or its last successful sync is older than the 10 minute freshness window, the 200 response carries a `warning` string naming that state, and the audit entry records it. On a restarted leader without a fencing lease that is revalidating its authority (HA status `authority: revalidating`) it is the operator's assertion that the standby is gone (ADR-0064 part C): the peer is asked first, and the request is refused with 409 when it answers as leader (this node then joins it as standby) or answers at all without leading (starting or refusing: retry once it has settled). Otherwise the 200 response says whether the assertion was applied (`asserted`: a new term, with a `warning`) or a standby's poll resumed the node first (`asserted: false`, with a `message`). On a legacy standby that has promised its revalidating leader not to promote, the request is refused with 409 `promise_pending` and the remaining time, unless the body is `{\"break_promise\": true}` (audited; an operator-made split brain if that leader is alive).",
         "operationId": "promoteHA",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "break_promise": {
+                    "description": "Legacy standby only: promote although this standby promised its revalidating leader not to (ADR-0064 part C). Audited. Use only when that leader is known to be down — against a live leader it makes two leaders.",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "200": {
             "content": {
@@ -11275,6 +11473,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [
@@ -11479,6 +11680,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as nodegroup.delete.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -11569,6 +11780,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as nodegroup.create.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -12425,7 +12646,7 @@
                 }
               }
             },
-            "description": "Rollback applied, and every store it wrote reached disk\n(`status:rolled_back`, `stores_persisted:true`).\n`runtime_only_surfaces` lists the parts of the snapshot that are\nrestored to the RUNNING configuration but are not persisted by this\npath — they are re-read from admin settings on restart and will\nrevert (CHAOS-46).\n"
+            "description": "Rollback applied, and every store it wrote reached disk\n(`status:rolled_back`, `stores_persisted:true`).\n`runtime_only_surfaces` lists the parts of the snapshot that are\nrestored to the RUNNING configuration but are not persisted by this\npath — they are re-read from admin settings on restart and will\nrevert (CHAOS-46). `warnings` carries the pre-flight validation\nfindings and, when the stored `default_action` is not exactly\n`allow` or `deny` (including an empty value from an older version\nand the legacy `block`), the note that it was applied as deny; the\nsame note is recorded in the `config.rollback` audit detail.\n"
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -12543,6 +12764,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as connlimit.update.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -13716,6 +13947,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as policy.default_action.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -14556,6 +14797,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as fileblock.remove.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -14646,6 +14897,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as fileblock.add.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -18596,6 +18857,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as settings.otlp.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -20811,7 +21082,27 @@
             "description": "Commit policy draft."
           },
           "400": {
-            "$ref": "#/components/responses/PlainBadRequest"
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "rule \"block-feed\": referenced category \"Feed-Class\" does not exist in any current authority",
+                  "name": "Feed-Class",
+                  "referenceType": "category",
+                  "rule": "block-feed"
+                },
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "example": "a commit comment is required",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Malformed request, no draft to commit, a missing comment or an invalid candidate rule (plain text). A candidate rule that the commit adds, or whose references it changes, and that references a category, category group, decryption profile or file profile no current authority resolves (for example a feed generation dropped the class after the rule was staged) is refused as STRUCTURED JSON `{error, referenceType, name, rule}`; nothing is activated and the draft is kept. Rules the commit carries unchanged are not judged."
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
@@ -21968,6 +22259,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as security.update.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -23334,6 +23635,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as settings.session_timeout.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -23665,6 +23976,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as settings.network.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -23875,6 +24196,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as ssl_bypass.remove.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -23965,6 +24296,16 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as ssl_bypass.add.unpersisted). Body is plain text."
           }
         },
         "security": [

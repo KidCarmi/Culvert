@@ -47,6 +47,7 @@ package main
 // were blind" case and nothing more.
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"sync/atomic"
@@ -409,9 +410,9 @@ func (h *HAState) completeLeaseRecovery(started time.Time, suppressed int) bool 
 	}
 	h.term = termFromEpoch(h.leaseEpoch)
 	epoch := h.leaseEpoch
-	cfg := h.snapshotConfigLocked()
+	cfg, gen := h.snapshotConfigLocked(), h.transitionGen.Load()
 	h.mu.Unlock()
-	_ = saveHAConfig(cfg)
+	_ = h.saveConfigIfCurrent(cfg, gen) // dropped if the role changed meanwhile: that transition persists its own
 	h.startLeaseKeepalive()
 
 	statHALeaseReacquired.Add(1)
@@ -484,7 +485,14 @@ func (h *HAState) handleForeignFenceHolder(holder string, epoch int64) {
 	// StartAsStandby (inside enterStandbyResync) already flips the role, clears
 	// the promote guard and persists — nothing to duplicate here beyond the
 	// transition record and the alert.
-	if h.enterStandbyResync("foreign fence holder observed") {
+	err := h.enterStandbyResync("foreign fence holder observed")
+	if errors.Is(err, errStandbyStopping) {
+		// The process is stopping: nothing to resync, and nothing an
+		// operator must act on — no CRITICAL page.
+		logger.Printf("HA: a foreign fence holder was observed while this node is stopping — not re-entering standby")
+		return
+	}
+	if err == nil {
 		globalHAFailoverRing.Load().record("leader", "standby",
 			"fence taken by another node while unfenced", epoch, time.Now())
 		go alerts.Fire("ha_self_fenced", alerts.Payload{
