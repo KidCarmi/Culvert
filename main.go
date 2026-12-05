@@ -1810,7 +1810,7 @@ func initClusterCA(clusterDBPath string) {
 func initClusterCAIn(dir, legacyDir string) {
 	chosen, legacy := chooseClusterCADir(dir, legacyDir)
 	if legacy {
-		logger.Printf("ClusterCA: no CA in %q; loading the existing CA from legacy directory %q (stop the process and move its cluster-ca.* files to %q to adopt the new location)",
+		logger.Printf("ClusterCA: no CA in %q; loading the existing CA from legacy directory %q (stop the process and move its cluster-ca.* and "+provenanceKeyringFile+" files to %q to adopt the new location)",
 			sanitizeLog(dir), sanitizeLog(chosen), sanitizeLog(dir))
 	}
 	if err := globalClusterCA.InitOrLoad(chosen); err != nil {
@@ -1891,6 +1891,12 @@ func activateControlPlane(grpcAddr, certFile, keyFile, caFile, clusterDBPath str
 	// rebind attempt — a write every 30 s for the length of an outage, to
 	// re-derive state that has not changed.
 	globalConfigStore.armVersionPersistence(filepath.Join(dataDir, cpConfigVersionFile))
+	// ADR-0064 part D3c-2a: the provenance keyring exists before the first
+	// commit, stored beside the cluster CA. On an HA-configured node a keyring
+	// that cannot be loaded or persisted means this node does not lead.
+	if err := ensureActivationKeyring(clusterDBPath); err != nil {
+		return err
+	}
 	// ADR-0064 part D: this activation's lineage is durable before its first
 	// commit (the initial publish below). On an HA-configured node a lineage
 	// that cannot be written means this node does not become a control plane.

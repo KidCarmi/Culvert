@@ -480,6 +480,12 @@ key it unwraps — that would defeat at-rest encryption). This means:
   local `cluster-ca.kek`). Restoring the archive alone is not sufficient to
   bring an encrypted cluster CA back up — the KEK must be supplied through its
   normal env/secret path.
+- **The provenance keyring (`data/provenance-keyring.json`, ADR-0064 part D)
+  is archived and restored with the cluster CA** (trust root) and is sealed
+  under the same `cluster-ca` KEK when `CULVERT_CLUSTER_CA_ENCRYPT` is set,
+  so the same KEK must be provisioned for it. Its at-rest form is
+  validated at restore only when plaintext; an encrypted one is checked at
+  the next start, as the CA key is.
 - **If a KEK is lost, the keys it wraps are unrecoverable by design.** For the
   **cluster CA** (the one key that *is* in the backup) this means generating a
   new cluster CA and **re-enrolling** DP nodes. For a **DP node or CDR
