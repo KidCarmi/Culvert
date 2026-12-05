@@ -145,14 +145,14 @@ func policyProblem(file string, p *StandingPolicy, why []string) string {
 	return fmt.Sprintf("standing policy %s%s authorizes nothing: %s", file, id, strings.Join(why, "; "))
 }
 
-func parsePolicy(f PolicyFile, baseDate time.Time, components []string) (*StandingPolicy, []string) {
+func parsePolicy(f PolicyFile, baseDate time.Time, components []string) (p *StandingPolicy, why []string) {
 	if f.Mode != "100644" && f.Mode != "100755" {
 		return nil, []string{fmt.Sprintf("not a regular file (git mode %s)", f.Mode)}
 	}
 	if ext := path.Ext(f.Path); ext != ".yaml" && ext != ".yml" {
 		return nil, []string{"not a .yaml policy file"}
 	}
-	p := &StandingPolicy{}
+	p = &StandingPolicy{}
 	dec := yaml.NewDecoder(bytes.NewReader(f.Data), yaml.DisallowUnknownField(), yaml.Strict())
 	if err := dec.Decode(p); err != nil {
 		return nil, []string{"does not parse strictly: " + firstLine(err.Error())}
@@ -161,7 +161,6 @@ func parsePolicy(f PolicyFile, baseDate time.Time, components []string) (*Standi
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return p, []string{"more than one YAML document"}
 	}
-	var why []string
 	if !policyIDRe.MatchString(p.ID) {
 		why = append(why, fmt.Sprintf("id %q is not a policy id", p.ID))
 	}
@@ -246,7 +245,7 @@ func (p *StandingPolicy) checkGrant(components []string) []string {
 
 // compileClaimsMatch compiles the anchored pattern and refuses one that is
 // too long or matches everything.
-func compileClaimsMatch(pat string, components []string) (*regexp.Regexp, string) {
+func compileClaimsMatch(pat string, components []string) (re *regexp.Regexp, problem string) {
 	switch {
 	case strings.TrimSpace(pat) == "":
 		return nil, "claims_match is required"

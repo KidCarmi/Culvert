@@ -330,7 +330,7 @@ func TestGateWorkflowE2E(t *testing.T) {
 	// var with the guard on; the same policy added by the pull request
 	// itself authorizes nothing.
 	withPolicy := base.clone()
-	withPolicy[gatePolicyPath] = gatePolicySecret
+	withPolicy[gatePolicyPath] = gatePolicySP1
 	secretHead := withSecret(t, withPolicy, "GATE_DB_TOKEN")
 	for _, c := range []struct {
 		name      string

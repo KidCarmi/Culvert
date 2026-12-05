@@ -18,7 +18,7 @@ authorizes:
   requires: [doc, tests.redacted]
 `
 
-func loadOne(t *testing.T, path, mode, body, baseDate string) ([]*StandingPolicy, []string) {
+func loadOne(t *testing.T, path, mode, body, baseDate string) (valid []*StandingPolicy, problems []string) {
 	t.Helper()
 	return LoadPolicies(&PolicyInput{Files: []PolicyFile{{Path: path, Mode: mode, Data: []byte(body)}}, BaseDate: baseDate}, []string{"proxy", "maint"})
 }

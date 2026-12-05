@@ -18,8 +18,8 @@ const gatePolicyPath = "contracts/standing-policies/SP-001.yaml"
 
 const gateBaseDate = "2026-12-01T12:00:00Z"
 
-// gatePolicySecret pre-authorizes GATE_*_TOKEN env vars as secrets.
-const gatePolicySecret = `id: SP-001
+// gatePolicySP1 pre-authorizes GATE_*_TOKEN env vars as secrets.
+const gatePolicySP1 = `id: SP-001
 issued: 2026-11-01
 expires: 2027-10-31
 authorizes:
@@ -28,8 +28,8 @@ authorizes:
   requires: [doc, tests.redacted]
 `
 
-// gateCapToken is a complete secret classification of GATE_DB_TOKEN.
-const gateCapToken = `  - id: proxy.db.token
+// gateCapDBVar is a complete secret classification of GATE_DB_TOKEN.
+const gateCapDBVar = `  - id: proxy.db.token
     class: secret
     owner: security
     claims:
@@ -39,7 +39,7 @@ const gateCapToken = `  - id: proxy.db.token
       redacted: {file: "mgmt_surface_bindings_test.go", name: "TestSecretNonDisclosureCrawler"}
 `
 
-const gateBindingRowToken = `		{Capability: "proxy.db.token", Path: ""},
+const gateBindingRowDBVar = `		{Capability: "proxy.db.token", Path: ""},
 `
 
 // withSecret adds an env read named env and its complete secret capability
@@ -50,8 +50,8 @@ func withSecret(t *testing.T, g gateTree, env string) gateTree {
 `, `	_ = os.Getenv("GATE_INTERNAL")
 	_ = os.Getenv("`+env+`")
 `)
-	g = addCapability(t, g, strings.ReplaceAll(gateCapToken, "GATE_DB_TOKEN", env))
-	g = g.edit(t, gateBindings, gateBindingRowWidget, gateBindingRowWidget+gateBindingRowToken)
+	g = addCapability(t, g, strings.ReplaceAll(gateCapDBVar, "GATE_DB_TOKEN", env))
+	g = g.edit(t, gateBindings, gateBindingRowWidget, gateBindingRowWidget+gateBindingRowDBVar)
 	g["docs/secrets.md"] = "# Secrets\n"
 	return g
 }
@@ -73,7 +73,7 @@ func policyVerdict(t *testing.T, baseDate string, base, head gateTree, approved 
 }
 
 func TestPolicy_ControlTheFixtureWithAPolicyIsSound(t *testing.T) {
-	base := policyBase(map[string]string{gatePolicyPath: gatePolicySecret})
+	base := policyBase(map[string]string{gatePolicyPath: gatePolicySP1})
 	out, err := policyVerdict(t, gateBaseDate, base, base.clone())
 	mustPass(t, out, err)
 }
@@ -81,7 +81,7 @@ func TestPolicy_ControlTheFixtureWithAPolicyIsSound(t *testing.T) {
 // A valid base policy authorizes a matching secret classification with no
 // signature, and the use is listed with the policy id.
 func TestPolicy_AuthorizesAMatchingSecretAndListsTheUse(t *testing.T) {
-	base := policyBase(map[string]string{gatePolicyPath: gatePolicySecret})
+	base := policyBase(map[string]string{gatePolicyPath: gatePolicySP1})
 	out, err := policyVerdict(t, gateBaseDate, base, withSecret(t, base, "GATE_DB_TOKEN"))
 	mustPass(t, out, err)
 	if !strings.Contains(out, "POLICY SP-001 authorizes proxy.db.token (secret)") {
@@ -97,7 +97,7 @@ func TestPolicy_WithoutAPolicyASecretNeedsASignature(t *testing.T) {
 }
 
 func TestPolicy_NonMatchingClaimStillNeedsASignature(t *testing.T) {
-	base := policyBase(map[string]string{gatePolicyPath: gatePolicySecret})
+	base := policyBase(map[string]string{gatePolicyPath: gatePolicySP1})
 	out, err := policyVerdict(t, gateBaseDate, base, withSecret(t, base, "GATE_DB_PASSWORD"))
 	mustFail(t, out, err, "proxy.db.token: entering low-requirement class secret needs an owner approval")
 	if strings.Contains(out, "POLICY SP-001") {
@@ -109,7 +109,7 @@ func TestPolicy_NonMatchingClaimStillNeedsASignature(t *testing.T) {
 // not in the base, and adding it is a governance change.
 func TestPolicy_AddedInTheSamePullRequestAuthorizesNothing(t *testing.T) {
 	head := withSecret(t, gateBase(), "GATE_DB_TOKEN")
-	head[gatePolicyPath] = gatePolicySecret
+	head[gatePolicyPath] = gatePolicySP1
 	out, err := policyVerdict(t, gateBaseDate, gateBase(), head)
 	mustFail(t, out, err,
 		"proxy.db.token: entering low-requirement class secret needs an owner approval",
@@ -124,19 +124,19 @@ func TestPolicy_InvalidPoliciesAuthorizeNothingAndAreReported(t *testing.T) {
 	cases := []struct {
 		name, policy, baseDate, why string
 	}{
-		{"expired", strings.Replace(gatePolicySecret, "expires: 2027-10-31", "expires: 2026-11-30", 1), gateBaseDate, "expired"},
-		{"span over 12 months", strings.Replace(gatePolicySecret, "expires: 2027-10-31", "expires: 2027-11-02", 1), gateBaseDate, "12 months"},
-		{"issued after the base date", strings.Replace(gatePolicySecret, "issued: 2026-11-01", "issued: 2026-12-02", 1), gateBaseDate, "issued after"},
-		{"forbidden class", strings.Replace(gatePolicySecret, "class: secret", "class: internal_invariant", 1), gateBaseDate, "internal_invariant"},
-		{"bootstrap", strings.Replace(gatePolicySecret, "class: secret", "class: bootstrap", 1), gateBaseDate, "bootstrap"},
-		{"break_glass", strings.Replace(gatePolicySecret, "class: secret", "class: break_glass", 1), gateBaseDate, "break_glass"},
-		{"match-everything regex", strings.Replace(gatePolicySecret, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "'.*'", 1), gateBaseDate, "claims_match"},
-		{"broad regex", strings.Replace(gatePolicySecret, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "'env:proxy:[A-Z_]+'", 1), gateBaseDate, "claims_match"},
-		{"empty regex", strings.Replace(gatePolicySecret, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "''", 1), gateBaseDate, "claims_match"},
-		{"unknown requires term", strings.Replace(gatePolicySecret, "[doc, tests.redacted]", "[doc, reviewed]", 1), gateBaseDate, "reviewed"},
-		{"unknown field", gatePolicySecret + "exemptions: [EX-1]\n", gateBaseDate, "exemptions"},
-		{"unknown authorizes field", strings.Replace(gatePolicySecret, "  class: secret\n", "  class: secret\n  debt: true\n", 1), gateBaseDate, "debt"},
-		{"modules on a secret policy", strings.Replace(gatePolicySecret, "  class: secret\n", "  class: secret\n  modules: [example.com/dep]\n", 1), gateBaseDate, "modules"},
+		{"expired", strings.Replace(gatePolicySP1, "expires: 2027-10-31", "expires: 2026-11-30", 1), gateBaseDate, "expired"},
+		{"span over 12 months", strings.Replace(gatePolicySP1, "expires: 2027-10-31", "expires: 2027-11-02", 1), gateBaseDate, "12 months"},
+		{"issued after the base date", strings.Replace(gatePolicySP1, "issued: 2026-11-01", "issued: 2026-12-02", 1), gateBaseDate, "issued after"},
+		{"forbidden class", strings.Replace(gatePolicySP1, "class: secret", "class: internal_invariant", 1), gateBaseDate, "internal_invariant"},
+		{"bootstrap", strings.Replace(gatePolicySP1, "class: secret", "class: bootstrap", 1), gateBaseDate, "bootstrap"},
+		{"break_glass", strings.Replace(gatePolicySP1, "class: secret", "class: break_glass", 1), gateBaseDate, "break_glass"},
+		{"match-everything regex", strings.Replace(gatePolicySP1, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "'.*'", 1), gateBaseDate, "claims_match"},
+		{"broad regex", strings.Replace(gatePolicySP1, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "'env:proxy:[A-Z_]+'", 1), gateBaseDate, "claims_match"},
+		{"empty regex", strings.Replace(gatePolicySP1, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "''", 1), gateBaseDate, "claims_match"},
+		{"unknown requires term", strings.Replace(gatePolicySP1, "[doc, tests.redacted]", "[doc, reviewed]", 1), gateBaseDate, "reviewed"},
+		{"unknown field", gatePolicySP1 + "exemptions: [EX-1]\n", gateBaseDate, "exemptions"},
+		{"unknown authorizes field", strings.Replace(gatePolicySP1, "  class: secret\n", "  class: secret\n  debt: true\n", 1), gateBaseDate, "debt"},
+		{"modules on a secret policy", strings.Replace(gatePolicySP1, "  class: secret\n", "  class: secret\n  modules: [example.com/dep]\n", 1), gateBaseDate, "modules"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -158,14 +158,14 @@ func TestPolicy_InvalidPoliciesAuthorizeNothingAndAreReported(t *testing.T) {
 
 // Two policies with one id are both invalid.
 func TestPolicy_DuplicateIDsAreInvalid(t *testing.T) {
-	base := policyBase(map[string]string{gatePolicyPath: gatePolicySecret, "contracts/standing-policies/SP-001b.yaml": gatePolicySecret})
+	base := policyBase(map[string]string{gatePolicyPath: gatePolicySP1, "contracts/standing-policies/SP-001b.yaml": gatePolicySP1})
 	out, err := policyVerdict(t, gateBaseDate, base, withSecret(t, base, "GATE_DB_TOKEN"))
 	mustFail(t, out, err, "duplicate", "proxy.db.token: entering low-requirement class secret needs an owner approval")
 }
 
 // The clock is the base commit's committer date, not wall time or -today.
 func TestPolicy_UsesTheBaseCommitDate(t *testing.T) {
-	base := policyBase(map[string]string{gatePolicyPath: gatePolicySecret})
+	base := policyBase(map[string]string{gatePolicyPath: gatePolicySP1})
 	head := withSecret(t, base, "GATE_DB_TOKEN")
 	t.Run("valid at the base date, -today long after expiry", func(t *testing.T) {
 		t.Setenv("GIT_COMMITTER_DATE", gateBaseDate)
@@ -205,14 +205,14 @@ func slicesIndex(s []string, v string) int {
 // new secret capability is a classification the policy covers.
 func TestPolicy_ClassChangeOfAnExistingCapabilityNeedsASignature(t *testing.T) {
 	withOld := func(capYAML string) gateTree {
-		g := policyBase(map[string]string{gatePolicyPath: gatePolicySecret}).edit(t, "main.go", `	_ = os.Getenv("GATE_INTERNAL")
+		g := policyBase(map[string]string{gatePolicyPath: gatePolicySP1}).edit(t, "main.go", `	_ = os.Getenv("GATE_INTERNAL")
 `, `	_ = os.Getenv("GATE_INTERNAL")
 	_ = os.Getenv("GATE_OLD_TOKEN")
 `)
 		g["docs/secrets.md"] = "# Secrets\n"
 		return addCapability(t, g, capYAML)
 	}
-	secretOld := `  - id: proxy.old.token
+	reclassifiedOld := `  - id: proxy.old.token
     class: secret
     owner: security
     claims:
@@ -233,12 +233,12 @@ func TestPolicy_ClassChangeOfAnExistingCapabilityNeedsASignature(t *testing.T) {
       - "env:proxy:GATE_OLD_TOKEN"
     rationale: "an internal invariant"
 `)
-		head := bound(withOld(secretOld))
+		head := bound(withOld(reclassifiedOld))
 		out, err := policyVerdict(t, gateBaseDate, base, head)
 		mustFail(t, out, err, "proxy.old.token: entering low-requirement class secret needs an owner approval")
 	})
 	t.Run("positive/claim moved off the baseline into a new secret", func(t *testing.T) {
-		base := policyBase(map[string]string{gatePolicyPath: gatePolicySecret}).edit(t, "main.go", `	_ = os.Getenv("GATE_INTERNAL")
+		base := policyBase(map[string]string{gatePolicyPath: gatePolicySP1}).edit(t, "main.go", `	_ = os.Getenv("GATE_INTERNAL")
 `, `	_ = os.Getenv("GATE_INTERNAL")
 	_ = os.Getenv("GATE_OLD_TOKEN")
 `).edit(t, gateManifest, `      - "env:proxy:GATE_TUNING"
@@ -248,7 +248,7 @@ func TestPolicy_ClassChangeOfAnExistingCapabilityNeedsASignature(t *testing.T) {
 		head := bound(base.clone().edit(t, gateManifest, `      - "env:proxy:GATE_OLD_TOKEN"
 `, ""))
 		head["docs/secrets.md"] = "# Secrets\n"
-		head = addCapability(t, head, secretOld)
+		head = addCapability(t, head, reclassifiedOld)
 		out, err := policyVerdict(t, gateBaseDate, base, head)
 		mustPass(t, out, err)
 		if !strings.Contains(out, "POLICY SP-001 authorizes proxy.old.token (secret)") {
@@ -350,7 +350,7 @@ func TestPolicyBypass_EditingABasePolicyAuthorizesNothingNew(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			base := policyBase(map[string]string{gatePolicyPath: gatePolicySecret})
+			base := policyBase(map[string]string{gatePolicyPath: gatePolicySP1})
 			head := withSecret(t, base, c.env)
 			head = head.edit(t, gatePolicyPath, c.from, c.to)
 			out, err := policyVerdict(t, c.baseDate, base, head)
@@ -360,7 +360,7 @@ func TestPolicyBypass_EditingABasePolicyAuthorizesNothingNew(t *testing.T) {
 		})
 	}
 	t.Run("extend an expired policy's expires", func(t *testing.T) {
-		expired := strings.Replace(gatePolicySecret, "expires: 2027-10-31", "expires: 2026-11-30", 1)
+		expired := strings.Replace(gatePolicySP1, "expires: 2027-10-31", "expires: 2026-11-30", 1)
 		base := policyBase(map[string]string{gatePolicyPath: expired})
 		head := withSecret(t, base, "GATE_DB_TOKEN").edit(t, gatePolicyPath, "expires: 2026-11-30", "expires: 2027-10-31")
 		out, err := policyVerdict(t, gateBaseDate, base, head)
@@ -369,9 +369,9 @@ func TestPolicyBypass_EditingABasePolicyAuthorizesNothingNew(t *testing.T) {
 			"governance change to "+gatePolicyPath)
 	})
 	t.Run("add a second policy", func(t *testing.T) {
-		base := policyBase(map[string]string{gatePolicyPath: gatePolicySecret})
+		base := policyBase(map[string]string{gatePolicyPath: gatePolicySP1})
 		head := withSecret(t, base, "GATE_DB_PASSWORD")
-		head["contracts/standing-policies/SP-003.yaml"] = strings.Replace(strings.Replace(gatePolicySecret, "SP-001", "SP-003", 1), "_TOKEN'", "_PASSWORD'", 1)
+		head["contracts/standing-policies/SP-003.yaml"] = strings.Replace(strings.Replace(gatePolicySP1, "SP-001", "SP-003", 1), "_TOKEN'", "_PASSWORD'", 1)
 		out, err := policyVerdict(t, gateBaseDate, base, head)
 		mustFail(t, out, err, "proxy.db.token: entering low-requirement class secret needs an owner approval",
 			"governance change to contracts/standing-policies/SP-003.yaml")
@@ -381,7 +381,7 @@ func TestPolicyBypass_EditingABasePolicyAuthorizesNothingNew(t *testing.T) {
 // A policy file must be a regular file in the base: a symlink authorizes
 // nothing.
 func TestPolicy_SymlinkedPolicyIsRefused(t *testing.T) {
-	base := policyBase(map[string]string{"notes/policy.yaml": gatePolicySecret})
+	base := policyBase(map[string]string{"notes/policy.yaml": gatePolicySP1})
 	head := withSecret(t, base, "GATE_DB_TOKEN")
 	t.Setenv("GIT_COMMITTER_DATE", gateBaseDate)
 	aux := t.TempDir()
