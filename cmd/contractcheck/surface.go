@@ -19,8 +19,8 @@ import (
 
 // surfaceFlags are the flags of `contractcheck surface`.
 type surfaceFlags struct {
-	base, manifest, frontend, bindings, approvals, today, openapi, inventory string
-	enforce, summary                                                         bool
+	base, manifest, frontend, bindings, approvals, policySignatures, today, openapi, inventory string
+	enforce, summary                                                                           bool
 }
 
 func parseSurfaceFlags(args []string) (*surfaceFlags, error) {
@@ -31,7 +31,8 @@ func parseSurfaceFlags(args []string) (*surfaceFlags, error) {
 	fs.StringVar(&f.frontend, "frontend", "", "frontend extractor TSV (internal/contracts/surface/frontend/extract.js output)")
 	fs.StringVar(&f.bindings, "bindings", "", "repository-relative Go file holding func mgmtBindings() (with -enforce, default "+surface.BindingsPath+")")
 	fs.StringVar(&f.approvals, "approvals", "", "file of verified approval digests, one per line (built by the trusted workflow)")
-	fs.StringVar(&f.today, "today", time.Now().UTC().Format("2006-01-02"), "date expiries are checked against (YYYY-MM-DD)")
+	fs.StringVar(&f.policySignatures, "policy-signatures", "", "file of verified standing-policy digests, one per line (built by the trusted workflow from the BASE checkout); without it no base standing policy authorizes")
+	fs.StringVar(&f.today, "today", time.Now().UTC().Format("2006-01-02"), "the live clock (YYYY-MM-DD, default the wall clock in UTC): exemption expiries, approval windows and standing-policy validity are checked against it. The trusted workflow never sets it; pass it only to re-verify a historical run deterministically")
 	fs.StringVar(&f.openapi, "openapi", "api/openapi/openapi.yaml", "OpenAPI spec, relative to the repository root ('' to skip)")
 	fs.StringVar(&f.inventory, "inventory", "", "also write the discovered declarations as TSV to this file")
 	fs.BoolVar(&f.enforce, "enforce", false, "exit 1 when the contract does not hold (default: report only)")
@@ -59,7 +60,7 @@ func parseSurfaceFlags(args []string) (*surfaceFlags, error) {
 // another file, so neither the workflow nor a pull request chooses it.
 func (f *surfaceFlags) enforced() error {
 	for _, in := range []struct{ flag, value string }{
-		{"-base", f.base}, {"-frontend", f.frontend}, {"-approvals", f.approvals}, {"-openapi", f.openapi},
+		{"-base", f.base}, {"-frontend", f.frontend}, {"-approvals", f.approvals}, {"-policy-signatures", f.policySignatures}, {"-openapi", f.openapi},
 	} {
 		if in.value == "" {
 			return fmt.Errorf("surface: -enforce requires %s: a missing gate input must not switch its checks off", in.flag)
@@ -129,6 +130,12 @@ func surfaceInput(f *surfaceFlags) (*surface.RunInput, func(), error) {
 			return nil, noop, err
 		}
 		if in.Governance, err = governanceInput(f.base); err != nil {
+			return nil, noop, err
+		}
+		if in.Policies, err = basePolicies(in.Governance.Base.(*gitBase), in.Base); err != nil {
+			return nil, noop, err
+		}
+		if in.Policies.Signed, err = readPolicySignatures(f.policySignatures); err != nil {
 			return nil, noop, err
 		}
 	}
@@ -218,20 +225,41 @@ func showAtRev(rev, name string) ([]byte, error) {
 
 var digestRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
+// readPolicySignatures reads the verified standing-policy digests; nil when
+// the file was not supplied (then no policy authorizes).
+func readPolicySignatures(name string) (map[string]bool, error) {
+	if name == "" {
+		return nil, nil
+	}
+	list, err := readDigests(name, "policy signatures")
+	if err != nil {
+		return nil, err
+	}
+	signed := make(map[string]bool, len(list))
+	for _, d := range list {
+		signed[d] = true
+	}
+	return signed, nil
+}
+
 // readApprovals reads verified digests. Anything that is not a digest is an
 // error: the file is produced by the trusted workflow, never by the PR.
 func readApprovals(name string) ([]string, error) {
 	if name == "" {
 		return nil, nil
 	}
+	return readDigests(name, "approvals")
+}
+
+func readDigests(name, what string) ([]string, error) {
 	b, err := os.ReadFile(filepath.Clean(name)) // #nosec G304 G703 -- operator/CI-supplied path of a gate input
 	if err != nil {
-		return nil, fmt.Errorf("surface: read approvals: %w", err)
+		return nil, fmt.Errorf("surface: read %s: %w", what, err)
 	}
 	var out []string
 	for _, l := range strings.Fields(string(b)) {
 		if !digestRe.MatchString(l) {
-			return nil, fmt.Errorf("surface: approvals: %q is not a digest", l)
+			return nil, fmt.Errorf("surface: %s: %q is not a digest", what, l)
 		}
 		out = append(out, l)
 	}

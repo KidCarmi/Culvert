@@ -1,23 +1,40 @@
 #!/bin/sh
-# verify-approvals.sh <allowed_signers> <approvals dir>
+# verify-approvals.sh <allowed_signers> <signatures dir> [<namespace>]
 #
-# Prints, one per line, every approval digest whose signature verifies against
-# <allowed_signers> in the Management Surface Contract namespace (ADR-0066,
-# design §5.4). The trusted workflow runs THIS script from the BASE branch,
-# with the BASE allowed-signers file, over the pull request's
-# contracts/approvals/*.sig, and passes the output to
-# `contractcheck surface -approvals`. A signature by any key not in the BASE
-# list approves nothing.
+# Prints, one per line, every digest whose signature verifies against
+# <allowed_signers> in <namespace> (ADR-0066, design §5.4 and §16.2). The
+# trusted workflow runs THIS script from the BASE branch, with the BASE
+# allowed-signers file, twice:
 #
-# The approved content is the digest itself: `printf %s <digest> | ssh-keygen
-# -Y sign -n culvert-mgmt-approval -f <key>`, saved as <digest>.sig. The file
-# name is untrusted input, so only a regular file named by exactly 32 lowercase
-# hex digits is considered; everything else is ignored.
+#   - culvert-mgmt-approval (the default): over the pull request's
+#     contracts/approvals/*.sig, output passed to `contractcheck surface
+#     -approvals`;
+#   - culvert-standing-policy: over the BASE checkout's
+#     contracts/standing-policies/*.sig (never the pull request's), output
+#     passed to `contractcheck surface -policy-signatures`. A standing policy
+#     authorizes only when its owner signature verifies here, in this run.
+#
+# A signature by any key not in the BASE list approves nothing, and a
+# signature made in one namespace never verifies in the other.
+#
+# The signed content is the digest itself: `printf %s <digest> | ssh-keygen
+# -Y sign -n <namespace> -f <key>`, saved as <digest>.sig. The file name is
+# untrusted input, so only a regular file named by exactly 32 lowercase hex
+# digits is considered; everything else is ignored.
 set -eu
 
 signers=$1
 dir=$2
-ns=culvert-mgmt-approval
+ns=${3:-culvert-mgmt-approval}
+
+# Only the two namespaces the checker knows; anything else is a caller error.
+case "$ns" in
+culvert-mgmt-approval | culvert-standing-policy) ;;
+*)
+	echo "verify-approvals.sh: unknown namespace $ns" >&2
+	exit 2
+	;;
+esac
 
 # The signer list must be a regular file, never a symlink: a symlink could
 # point the base's trust root at an ungoverned file (ASTRA round 6).

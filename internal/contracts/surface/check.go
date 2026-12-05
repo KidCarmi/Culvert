@@ -27,6 +27,15 @@ type CheckInput struct {
 	// Bindings is the binding table at base and head; records are signed
 	// over the capability's binding rows too. Nil when not checked.
 	Bindings *BindingsInput
+	// Policies are the valid BASE standing policies (LoadPolicies) and
+	// BaseGoSum each base product module directory's go.sum (standing.go).
+	Policies  []*StandingPolicy
+	BaseGoSum map[string][]byte
+	// Unusable are the base policies that authorize nothing; a
+	// classification one of them would have covered names it.
+	Unusable []UnusablePolicy
+	// PolicyUses, when set, receives one line per standing-policy use.
+	PolicyUses *[]string
 }
 
 // checker accumulates problems for one Check run.

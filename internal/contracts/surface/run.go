@@ -45,8 +45,11 @@ type RunInput struct {
 	// extract with no rows is a problem, not a note, because the trusted
 	// workflow always supplies them (ADR-0066 W-PR2: fail closed).
 	RequireInputs bool
-	Options       Options
-	GUIComponent  string // default DefaultGUIComponent
+	// Policies are the BASE revision's standing policies; nil when not
+	// supplied (no base). Never read from the head.
+	Policies     *PolicyInput
+	Options      Options
+	GUIComponent string // default DefaultGUIComponent
 }
 
 // Report is the deterministic result of Run.
@@ -57,8 +60,13 @@ type Report struct {
 	Debt           int
 	BaselineClaims int
 	BaseCompared   bool
-	Notes          []string
-	Problems       []string
+	// PolicyScopes is each valid base policy's exact authorized set and the
+	// discovered declarations in it; PolicyUses lists every standing-policy
+	// use (design §16.2 rule 3).
+	PolicyScopes []string
+	PolicyUses   []string
+	Notes        []string
+	Problems     []string
 }
 
 // Sound reports whether the contract holds.
@@ -116,8 +124,22 @@ func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 	if err != nil {
 		r.Problems = append(r.Problems, err.Error())
 	}
-	r.Problems = append(r.Problems, Check(CheckInput{Head: head, Base: base, Decls: inv.Decls, Tree: os.DirFS(in.Repo),
-		Approved: set(in.Approved), Today: in.Today, Frontend: fe, Bindings: in.Bindings})...)
+	ci := CheckInput{Head: head, Base: base, Decls: inv.Decls, Tree: os.DirFS(in.Repo),
+		Approved: set(in.Approved), Today: in.Today, Frontend: fe, Bindings: in.Bindings, PolicyUses: &r.PolicyUses}
+	if base != nil && in.Policies != nil {
+		// An unusable BASE policy is a NOTE, never a PROBLEM: it must not
+		// block unrelated pull requests (design §16.2 defaults).
+		ci.Policies, ci.Unusable = LoadPolicies(in.Policies, in.Today, components(base))
+		ci.BaseGoSum = in.Policies.BaseGoSum
+		for _, u := range ci.Unusable {
+			r.Notes = append(r.Notes, u.Message)
+		}
+		for _, p := range ci.Policies {
+			r.PolicyScopes = append(r.PolicyScopes, p.Scope(inv.Decls))
+		}
+	}
+	r.Problems = append(r.Problems, Check(ci)...)
+	r.PolicyUses = uniqSorted(r.PolicyUses)
 	if fe != nil {
 		gui := in.GUIComponent
 		if gui == "" {
@@ -240,6 +262,12 @@ func (r *Report) Write(w io.Writer, enforcing bool) error {
 	for _, n := range r.Notes {
 		fmt.Fprintf(&b, "NOTE %s\n", EscapeText(n))
 	}
+	for _, sc := range r.PolicyScopes {
+		fmt.Fprintf(&b, "%s\n", EscapeText(sc))
+	}
+	for _, u := range r.PolicyUses {
+		fmt.Fprintf(&b, "%s\n", EscapeText(u))
+	}
 	for _, p := range r.Problems {
 		fmt.Fprintf(&b, "PROBLEM %s\n", EscapeText(p))
 	}
@@ -322,6 +350,14 @@ func unsafeRune(r rune) bool {
 		return true
 	}
 	return false
+}
+
+func components(m *Manifest) []string {
+	out := make([]string, 0, len(m.Products))
+	for _, p := range m.Products {
+		out = append(out, p.Component)
+	}
+	return out
 }
 
 func (r *Report) kindCounts() string {
