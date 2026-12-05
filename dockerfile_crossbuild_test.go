@@ -245,9 +245,9 @@ func TestDockerfileCrossBuild_RejectsHostArchMutations(t *testing.T) {
 	maintFrom := dockerfileFromLine(t, src, "maintbuilder")
 	runtimeFrom := dockerfileFromLine(t, src, "runtime")
 	const (
-		maintEnv    = "CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -buildvcs=false \\\n      -ldflags=\"-s -w -X culvert-maint"
-		maintArgs   = "ARG VERSION=\nARG TARGETOS\nARG TARGETARCH\nRUN VER="
-		proxyEnv    = "CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -buildvcs=false -ldflags=\"-s -w -X main.version"
+		maintEnv  = "CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -buildvcs=false \\\n      -ldflags=\"-s -w -X culvert-maint"
+		maintArgs = "ARG VERSION=\nARG TARGETOS\nARG TARGETARCH\nRUN VER="
+		proxyEnv  = "CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -buildvcs=false -ldflags=\"-s -w -X main.version"
 	)
 
 	mutations := []struct {
