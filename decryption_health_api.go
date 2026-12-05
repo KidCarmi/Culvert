@@ -95,7 +95,7 @@ func apiDecryptionHealth(w http.ResponseWriter, r *http.Request) {
 			"pending":            aeStats.Pending,
 			"hit_total":          atomic.LoadInt64(&autoExcludeHitCounter),
 			"rescue_total":       atomic.LoadInt64(&autoExcludeRescueCounter),
-			"surge_total":        atomic.LoadInt64(&autoExcludeSurgeCounter),
+			"surge_total":        autoExcludeSurge.Fired(),
 			"fail_open_profiles": foProfiles,
 			"fail_open_rules":    foRules,
 		},
