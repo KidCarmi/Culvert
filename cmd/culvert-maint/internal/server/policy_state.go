@@ -36,6 +36,10 @@ type PolicyState struct {
 	// invalid is the start's reason code while the on-disk overlay is the
 	// invalid one found at start ("" otherwise).
 	invalid string
+	// invalidRevision is that overlay's revision when it decoded (merged
+	// validation rejected it), 0 otherwise. It is both advertised and the
+	// write fence, so a repair continues the sequence (revisions never repeat).
+	invalidRevision uint64
 	// lastWrite is when this process last wrote the overlay (rate limit).
 	lastWrite time.Time
 	// now, beforeRename and onDirSync are test seams.
@@ -52,16 +56,18 @@ func NewPolicyState(cfg *config.Config) *PolicyState {
 	case config.OverlayStateApplied, config.OverlayStateLocked:
 		ps.current = &config.Overlay{Schema: config.OverlaySchema, Revision: st.Revision, Keys: st.Keys.Clone(), WrittenAt: st.WrittenAt, RequestID: st.RequestID}
 	case config.OverlayStateInvalid:
-		ps.invalid = st.Reason
+		ps.invalid, ps.invalidRevision = st.Reason, st.Revision
 	}
 	return ps
 }
 
-// revision is the overlay's current revision (0: none, or the invalid one
-// found at start). Caller holds mu.
+// revision is the overlay's current revision: the one this process knows,
+// else the invalid start overlay's (0 when none, or when it did not decode).
+// Status advertises exactly this value and writes are fenced on it. Caller
+// holds mu.
 func (p *PolicyState) revision() uint64 {
 	if p.current == nil {
-		return 0
+		return p.invalidRevision
 	}
 	return p.current.Revision
 }
@@ -85,7 +91,7 @@ func (p *PolicyState) overlayStatus() *PolicyOverlayStatus {
 	case p.cfg.PolicyLock:
 		return p.withHeader(&PolicyOverlayStatus{State: config.OverlayStateLocked})
 	case p.invalid != "":
-		return &PolicyOverlayStatus{State: config.OverlayStateInvalid, Reason: p.invalid, Revision: p.cfg.PolicyOverlay.Revision}
+		return &PolicyOverlayStatus{State: config.OverlayStateInvalid, Reason: p.invalid, Revision: p.revision()}
 	case p.current == nil:
 		return &PolicyOverlayStatus{State: config.OverlayStateNone}
 	case p.cfg.PolicyOverlay.State == config.OverlayStateApplied && p.current.Revision == p.cfg.PolicyOverlay.Revision:

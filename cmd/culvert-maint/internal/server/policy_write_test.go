@@ -516,3 +516,39 @@ func TestPolicyPut_FirstWritePersistsPolicyDirEntry(t *testing.T) {
 		}
 	}
 }
+
+// TestPolicyPut_InvalidOverlayRepairUsesAdvertisedRevision: an overlay the
+// merged validation rejects at start (here: the host pins
+// reconcile_on_startup off under a resume_interrupted_gate=true overlay) is
+// advertised with its revision, and a repair fenced on that advertised
+// revision is accepted and continues the sequence. The GUI always fences on
+// the status revision, so a mismatch would make the overlay unrepairable.
+func TestPolicyPut_InvalidOverlayRepairUsesAdvertisedRevision(t *testing.T) {
+	r := newPolicyRig(t, "", "")
+	if code, resp := r.put(0, `{"resume_interrupted_gate":"true"}`, "", newID(1)); code != http.StatusOK {
+		t.Fatalf("%d %v", code, resp)
+	}
+	r.stop()
+	cfgPath := filepath.Join(filepath.Dir(r.sock), "config.toml")
+	f, err := os.OpenFile(cfgPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("reconcile_on_startup = \"off\"\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	r.start(cfgPath)
+	p := r.policy()
+	if p.Overlay == nil || p.Overlay.State != config.OverlayStateInvalid || p.Overlay.Revision != 1 {
+		t.Fatalf("overlay = %+v, want invalid at revision 1", p.Overlay)
+	}
+	r.advance(time.Minute)
+	code, resp := r.put(1, `{"runtime_health_interval":"5m"}`, "", newID(2)) // the advertised revision, asserted above
+	if code != http.StatusOK {
+		t.Fatalf("repair fenced on the advertised revision: HTTP %d %v", code, resp)
+	}
+	if rev, _ := resp["revision"].(float64); rev != 2 {
+		t.Errorf("repair revision = %v, want 2 (revisions never repeat)", resp["revision"])
+	}
+}
