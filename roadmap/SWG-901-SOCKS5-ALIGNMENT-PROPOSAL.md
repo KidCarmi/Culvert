@@ -4,6 +4,8 @@
 > Evidence-backed investigation for the verification program (see roadmap/VERIFICATION-PROGRAM.md); a known, documented architecture gap (SWG-901), not a newly introduced vulnerability.
 >
 > **Implementation (2026-12-04):** stages 1–4 landed (#2196–#2199); enforce is opt-in and SWG-901 stays open until the default flips. See roadmap/VERIFICATION-PROGRAM.md.
+>
+> **Superseded in part (2026-12-05):** enforce became the default and `legacy` was retired (#2234); then, by owner decision, `shadow` and `proxy.socks5_policy_mode` were retired too, so SOCKS5 always enforces. The `legacy → shadow → enforce` staging below is history. Candidate-policy preview moves to a protocol-independent proposal (roadmap/CANDIDATE-POLICY-SIMULATION-PROPOSAL.md).
 
 Revision inspected: `8178c19` (clean worktree). Read-only investigation; no code changed.
 Contract: `contracts/registry.yaml:577-586` (SWG-901, `open`, `owner_approved: false`).
