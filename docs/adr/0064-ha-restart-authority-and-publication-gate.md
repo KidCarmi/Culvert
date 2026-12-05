@@ -656,7 +656,10 @@ the node join that peer on a later attempt once it answers as leader.
 >
 > - D1 — the ancestry record as an internal owner (`internal/ancestry`): segments, tombstones, horizon,
 >   lookup, compaction, `FollowLeader`, storage form. Not wired; nothing reads it yet.
-> - Next, in order: the provenance tag and keyring; lineage, the record file and the counter in main;
+> - D2 — the provenance tag and keyring as an internal owner (`internal/provenance`): digest, tag,
+>   verification, key IDs, bounded order-independent union, storage form. Not wired.
+> - Next, in order: lineage, the record file and the counter in main (leader side); the standby's
+>   resync; the digest at commit and the keyring's storage and sealed replication;
 >   the wire tuple; classification and the unarmed rule; arming and disarm; hold and reconciliation;
 >   release; upgrade-order guards.
 >
