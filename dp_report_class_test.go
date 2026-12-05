@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -359,5 +360,40 @@ func TestReportClass_HAStatusCarriesIt(t *testing.T) {
 	if got.Gate.Armed || got.Gate.Classes["not_ancestry"] != 1 || len(got.Gate.Nodes) != 1 ||
 		got.Gate.Nodes[0].NodeID != "ip:y" || len(got.Gate.Lines) != 1 {
 		t.Fatalf("publication_gate %+v", got.Gate)
+	}
+}
+
+// The live pruning predicate: a node is current only while enrolled, not
+// revoked, under the serial that authenticated its entry.
+func TestReportClass_PrunesAgainstTheClusterStore(t *testing.T) {
+	resetCPSecurityTestGlobals(t)
+	enrolNode(t, "node-c", 0xc2)
+	enrolNode(t, "node-d", 0xd1)
+	tab := &dpClassTable{entries: map[string]dpClassEntry{
+		"node-c": {Class: classNotAncestry, Serial: "c1"}, // re-enrolled since (now c2)
+		"node-d": {Class: classNotAncestry, Serial: "d1"},
+		"node-e": {Class: classNotAncestry, Serial: "e1"}, // removed
+		"node-f": {Class: classNotAncestry, Serial: "d1"}, // another node's serial
+	}}
+	tab.status(enrolledUnderSerial)
+	if len(tab.entries) != 1 {
+		t.Fatalf("entries left %v, want only node-d", tab.entries)
+	}
+	if _, ok := tab.entries["node-d"]; !ok {
+		t.Fatal("a current node was pruned")
+	}
+}
+
+// The status lists at most dpClassStatusNodeLimit non-trusted nodes, the
+// first by ID, while the counts cover them all.
+func TestReportClass_TheNodeListIsBounded(t *testing.T) {
+	tab := &dpClassTable{entries: map[string]dpClassEntry{}}
+	for i := 0; i < dpClassStatusNodeLimit+5; i++ {
+		tab.note(fmt.Sprintf("n%03d", i), dpClassEntry{Class: classUnknown})
+	}
+	st := tab.status(func(string, string) bool { return true })
+	if len(st.Nodes) != dpClassStatusNodeLimit || st.Nodes[0].NodeID != "n000" ||
+		st.Classes["unknown"] != dpClassStatusNodeLimit+5 {
+		t.Fatalf("nodes %d (first %q), unknown %d", len(st.Nodes), st.Nodes[0].NodeID, st.Classes["unknown"])
 	}
 }
