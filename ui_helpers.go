@@ -208,6 +208,62 @@ func validateRuleUniqueness(rule PolicyRule, existingRules []PolicyRule, editPri
 	return nil
 }
 
+// validateVerbatimPriorities is the SET half of the shared uniqueness check
+// (POL-006), for the doors that install a rule set with its priorities as
+// written: a replace-mode import and a draft commit. validateRuleUniqueness
+// cannot serve them alone: it identifies the rule being judged by its
+// priority, so it cannot see another rule holding the same one, and it skips a
+// priority <= 0 because the single-rule doors assign one (Add). Here nothing
+// is assigned, so two rules holding the same priority, 0 and negative
+// included, would install a tie decided only by stored order (POL-001). It
+// returns the index of the first rule that shares its priority with an earlier
+// one, and the error naming the earlier rule; -1 and nil when there is none.
+//
+// A tie whose two rules both hold that priority unchanged from running (same
+// ID, same priority) is inherited, not new: a legacy rulebase that a faithful
+// restore admitted, reported by the policy_priority_ties diagnostics row.
+// Refusing it would block every unrelated draft on that node until someone
+// renumbered it. A replace import passes running nil: everything it installs
+// comes from the payload, so every tie in it is new.
+func validateVerbatimPriorities(rules, running []PolicyRule) (int, error) {
+	runningPriority := make(map[string]int, len(running))
+	for i := range running {
+		if running[i].ID != "" {
+			runningPriority[running[i].ID] = running[i].Priority
+		}
+	}
+	inherited := func(r *PolicyRule) bool {
+		p, ok := runningPriority[r.ID]
+		return ok && p == r.Priority // running never maps an empty ID
+	}
+	first := make(map[int]int, len(rules)) // priority -> index of the first rule holding it
+	for i := range rules {
+		j, seen := first[rules[i].Priority]
+		if !seen {
+			first[rules[i].Priority] = i
+			continue
+		}
+		if inherited(&rules[i]) && inherited(&rules[j]) {
+			continue
+		}
+		return i, fmt.Errorf("priority %d is already in use by rule %q", rules[i].Priority,
+			sanitizeLog(boundedRuleName(rules[j].Name)))
+	}
+	return -1, nil
+}
+
+// keepAddressedPriority gives an update-by-priority body with no usable
+// priority (absent, 0 or negative) the addressed rule's priority, as an
+// id-addressed edit always does (POL-006). Stored verbatim, such a value let a
+// second rule share the slot: two edits without a priority both landed at 0.
+// validateRuleUniqueness skips its duplicate check for a priority <= 0, so the
+// caller normalizes BEFORE it, and the audit then records the stored value.
+func keepAddressedPriority(rule *PolicyRule, addressed int) {
+	if rule.Priority <= 0 {
+		rule.Priority = addressed
+	}
+}
+
 // validateRuleShape is the STATE-INDEPENDENT half of validatePolicyRule: the
 // structural checks a request fails on its own, whatever the rulebase holds.
 // The API handlers run it BEFORE the fence (a 400 that no refresh can fix).
@@ -497,15 +553,53 @@ func validateRuleIngress(rule PolicyRule) error {
 	return checkRuleIngress(context.Background(), rule).strict()
 }
 
-// checkRuleIngress is checkRuleShape plus the source literal check for an
-// access rule; an auth rule scopes clients with subjectMatch, which
-// validateAuthRule covers.
+// checkRuleIngress is checkRuleShape plus two state-independent checks:
+//
+//   - the reserved-"Any" door (POL-008), for every rule type: an auth rule
+//     scopes its destination through the same matcher (matchDestNorm), so a
+//     destCategory "any" is as inert there as on an access rule;
+//   - the source literal check, for an access rule only; an auth rule scopes
+//     clients with subjectMatch, which validateAuthRule covers.
+//
+// Being in the core, both reach every operator-facing door, the ruleset
+// import included (policy_ruleset_ingress.go). The stored and wire doors do
+// not run it: a stored reserved-name variant keeps loading and is reported by
+// the unresolved-reference diagnostics (policy_category_health.go), never
+// rewritten.
 func checkRuleIngress(ctx context.Context, rule PolicyRule) ruleCheck {
 	c := checkRuleShape(ctx, rule)
+	if c.err == nil {
+		c.err = validateDestCategoryNotReservedVariant(rule.DestCategory)
+	}
 	if c.err == nil && ruleTypeOf(&rule) != ruleTypeAuth {
 		c.err = validateRuleSourceIP(rule.SourceIP)
 	}
 	return c
+}
+
+// validateDestCategoryNotReservedVariant refuses a destCategory that case-folds
+// to the reserved wildcard "Any" without being exactly "Any" (POL-008).
+//
+// Only exact "Any" and "" are wildcards on the hot path (matchDestNorm,
+// policy.go); category matching folds case, so "any" or "ANY" is a reference to
+// a CATEGORY of that name. It matches nothing unless some authority carries the
+// name, which makes a Drop rule written as "any" silently inert. The value is
+// refused at the door, state-independently, and NEVER canonicalized: rewriting
+// a stored "any" to "Any" would turn a Drop that matches nothing into drop-all
+// (and an Allow into allow-all). Stored rules keep loading unchanged.
+func validateDestCategoryNotReservedVariant(c URLCategory) error {
+	if c == CategoryAny || !strings.EqualFold(string(c), string(CategoryAny)) {
+		return nil
+	}
+	return fmt.Errorf(`destCategory %q is not a category; use "Any" (exact) or omit destCategory for any destination`, string(c))
+}
+
+// reservedCategoryName reports whether a category NAME case-folds to the
+// reserved wildcard "Any". Such a name can never be referenced by a rule as
+// written ("Any" is the wildcard; every other spelling is refused at the rule
+// door), so creating one only manufactures the ambiguity POL-008 closes.
+func reservedCategoryName(name string) bool {
+	return strings.EqualFold(name, string(CategoryAny))
 }
 
 // validateRuleSourceIP reports whether a SourceIP is one the matcher can ever

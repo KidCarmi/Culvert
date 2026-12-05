@@ -1403,7 +1403,12 @@ culvert_socks5_posture_refused_total %d
 			socks5PosturePendingGauge(),
 			socks5PostureRefusedTotal(),
 		)
+		// SWG-901 stage 3: SOCKS5 USER/PASS refusals by reason (socks5_auth.go).
+		writeSOCKS5AuthMetrics(w)
 	}
+	// SWG-901: SOCKS5 Stage-2 policy evidence. Emitted only in shadow or enforce
+	// mode (absent on a legacy node); see socks5_policy.go.
+	writeSOCKS5PolicyMetrics(w)
 
 	// CHAOS-113: the scan sidecar listener. Emitted ONLY where the sidecar is
 	// configured, for the reason the SOCKS5 and cluster_ca gauges document:
@@ -1672,6 +1677,10 @@ culvert_dns_resolve_degraded %d
 	// so adding a block here is invisible to CI and permanent. Measured, not
 	// assumed — this block cost 6 and the extraction gives it back.
 	writeIdPMetadataMetrics(w)
+
+	// POL-008: stored rules whose category / category-group reference no
+	// current authority resolves (policy_category_health.go).
+	writePolicyUnresolvedRefMetrics(w)
 
 	// RISK-027: MCP Agent Security Gateway capability health. Emitted ONLY on a
 	// node that requested MCP — `culvert_mcp_gateway_up 0` on a node that never had
@@ -1945,6 +1954,7 @@ culvert_decrypt_autoexclude_surge_total %d
 
 	// Append per-rule hit counters, latency histogram, and CDR metrics.
 	ruleMet.WritePrometheus(&ruleMetBuf)
+	policyPriorityTiesWritePrometheus(&ruleMetBuf) // culvert_policy_priority_ties (POL-001 tie visibility)
 	decProfMintlsRejects.writePrometheus(&ruleMetBuf)
 	autoExcludeLearns.writePrometheus(&ruleMetBuf)
 	autoExcludeHitsByScope.writePrometheus(&ruleMetBuf) // F6: per-scope autoexclude hit counter
@@ -1966,11 +1976,12 @@ culvert_decrypt_autoexclude_surge_total %d
 	liveFeedWritePrometheus(&ruleMetBuf)
 	releaseCatalogWritePrometheus(&ruleMetBuf)
 	pacWritePrometheus(&ruleMetBuf)
-	supportWritePrometheus(&ruleMetBuf)   // culvert_support_bundle_retention_* (M5 retention observability)
-	saasFeedWritePrometheus(&ruleMetBuf)  // culvert_saasfeed_* (F3b-4 signed-feed observability)
-	writeMCPTelemetryMetrics(&ruleMetBuf) // culvert_mcp_* (QUAL-3 durable telemetry, low-cardinality)
-	writeMCPShadowMetrics(&ruleMetBuf)    // culvert_mcp_shadow_* (controlled Shadow activation, low-cardinality)
-	fmt.Fprint(w, ruleMetBuf.String())    //nolint:errcheck // writes to http.ResponseWriter; an error only means the client disconnected
+	supportWritePrometheus(&ruleMetBuf)       // culvert_support_bundle_retention_* (M5 retention observability)
+	saasFeedWritePrometheus(&ruleMetBuf)      // culvert_saasfeed_* (F3b-4 signed-feed observability)
+	defaultActionWritePrometheus(&ruleMetBuf) // culvert_default_action_noncanonical* (owner decision D)
+	writeMCPTelemetryMetrics(&ruleMetBuf)     // culvert_mcp_* (QUAL-3 durable telemetry, low-cardinality)
+	writeMCPShadowMetrics(&ruleMetBuf)        // culvert_mcp_shadow_* (controlled Shadow activation, low-cardinality)
+	fmt.Fprint(w, ruleMetBuf.String())        //nolint:errcheck // writes to http.ResponseWriter; an error only means the client disconnected
 }
 
 // writeIdPMetadataMetrics emits the interactive-IdP document health block.
