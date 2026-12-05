@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -224,5 +225,60 @@ func TestSetDomainAllowlistFromPeer_IdenticalToTheSeedProvesAndPersists(t *testi
 	restarted.Init(dbPath, time.Hour)
 	if got, auth := restarted.DomainAllowlistForPublish(); !auth || !slices.Equal(got, seed) {
 		t.Fatalf("a restart restored %d entries (authority %v); want the peer-installed defaults as authority", len(got), auth)
+	}
+}
+
+// TestSetDomainAllowlistFromPeer_DuringAFailingAdoptionKeepsThePeersAuthority:
+// the leader's identical allowlist installed while an adoption waits on its
+// write must outlive the adoption's rollback (Codex P2 on #2243 at f6d4291).
+func TestSetDomainAllowlistFromPeer_DuringAFailingAdoptionKeepsThePeersAuthority(t *testing.T) {
+	tf := New()
+	tf.Init(filepath.Join(t.TempDir(), "feed.json"), time.Hour)
+	seed, _ := tf.DomainAllowlistForPublish()
+	entered := make(chan struct{})
+	release := make(chan error)
+	var first sync.Once
+	prev := writeFile
+	writeFile = func(string, []byte, os.FileMode) error {
+		blocked := false
+		first.Do(func() { blocked = true })
+		if !blocked {
+			return nil
+		}
+		close(entered)
+		return <-release
+	}
+	t.Cleanup(func() { writeFile = prev })
+	adoptErr := make(chan error, 1)
+	go func() {
+		_, err := tf.AdoptAllowlistSeed(func([]string) error { return nil })
+		adoptErr <- err
+	}()
+	<-entered
+	tf.mu.RLock()
+	revBefore := tf.allowlistRev
+	tf.mu.RUnlock()
+	peerErr := make(chan error, 1)
+	go func() { peerErr <- tf.SetDomainAllowlistFromPeer(seed) }() // its save waits for the adoption
+	// Wait (bounded) until the peer's in-memory install has run while the
+	// adoption still holds its write; a peer install that is not recorded as
+	// a change never advances the revision, and the rollback then wins.
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		tf.mu.RLock()
+		moved := tf.allowlistRev != revBefore
+		tf.mu.RUnlock()
+		if moved {
+			break
+		}
+	}
+	release <- errors.New("probe: disk full")
+	if err := <-adoptErr; err == nil {
+		t.Fatal("AdoptAllowlistSeed over a failing write returned no error")
+	}
+	if err := <-peerErr; err != nil {
+		t.Fatal(err)
+	}
+	if l, auth := tf.DomainAllowlistForPublish(); !auth || len(l) != len(seed) {
+		t.Fatalf("after the adoption's rollback the peer's allowlist has %d entries (authority %v); want the seed, authoritative", len(l), auth)
 	}
 }

@@ -122,7 +122,7 @@ func (m *Matcher) set(patterns []string, peer bool) error {
 		return err
 	}
 	m.mu.Lock()
-	if !slices.Equal(m.raw, patterns) || (peer && !m.emptyAuth.Load()) {
+	if peer || !slices.Equal(m.raw, patterns) {
 		m.emptyAuth.Store(true)
 		m.rev++
 	}

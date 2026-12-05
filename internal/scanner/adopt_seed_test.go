@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -212,5 +213,42 @@ func TestSet_IdenticalToTheSeedStaysUnproven(t *testing.T) {
 	}
 	if _, auth := s.ListForPublish(); auth {
 		t.Fatal("re-installing the seed locally proved it")
+	}
+}
+
+// TestSetFromPeer_DuringAFailingAdoptionKeepsThePeersAuthority: on an HA
+// standby an adoption can be waiting on its write when the leader's snapshot
+// installs the same list. The adoption holds authority only provisionally;
+// the peer install is the leader's authority and must outlive the adoption's
+// rollback (Codex P2 on #2243 at f6d4291).
+func TestSetFromPeer_DuringAFailingAdoptionKeepsThePeersAuthority(t *testing.T) {
+	s, _, _ := seededScanner(t)
+	entered := make(chan struct{})
+	release := make(chan error)
+	var first sync.Once
+	s.SetWriteFileForTest(func(string, []byte) error {
+		blocked := false
+		first.Do(func() { blocked = true })
+		if !blocked {
+			return nil
+		}
+		close(entered)
+		return <-release
+	})
+	adoptErr := make(chan error, 1)
+	go func() {
+		_, err := s.AdoptSeed(func([]string) error { return nil })
+		adoptErr <- err
+	}()
+	<-entered
+	if err := s.SetFromPeer(adoptSeedPatterns); err != nil {
+		t.Fatal(err)
+	}
+	release <- errors.New("probe: disk full")
+	if err := <-adoptErr; err == nil {
+		t.Fatal("AdoptSeed over a failing write returned no error")
+	}
+	if l, auth := s.ListForPublish(); !auth || !slices.Equal(l, adoptSeedPatterns) {
+		t.Fatalf("after the adoption's rollback the peer's list is %v (authority %v); want it, authoritative", l, auth)
 	}
 }

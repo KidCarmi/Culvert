@@ -1236,7 +1236,7 @@ func (tf *Feed) RemoveDomainAllowlist(domain string) error {
 func (tf *Feed) mutateAllowlist(change func(next map[string]bool) map[string]bool, peer bool) error {
 	tf.mu.Lock()
 	next := change(cloneAllowlist(tf.domainAllowlist))
-	if !sameAllowlist(tf.domainAllowlist, next) || (peer && !tf.allowlistAuth) {
+	if peer || !sameAllowlist(tf.domainAllowlist, next) {
 		tf.allowlistAuth = true
 		tf.allowlistRev++
 	}
