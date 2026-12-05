@@ -110,7 +110,9 @@ func (s *controlPlaneServer) GetConfig(ctx context.Context, req json.RawMessage)
 	var greq getConfigRequest
 	_ = json.Unmarshal(req, &greq) // tolerate empty/"{}"/garbage → KnownVersion 0
 	if greq.KnownVersion > 0 && greq.KnownVersion >= globalConfigStore.Version() {
-		return json.Marshal(configUnchangedReply{ConfigUnchanged: true, Version: greq.KnownVersion})
+		cv, cl := globalConfigStore.committedSnapshotVersionLineage()
+		return json.Marshal(configUnchangedReply{ConfigUnchanged: true, Version: greq.KnownVersion,
+			CommittedVersion: cv, CommittedLineage: cl})
 	}
 
 	// GetConfig is called during initial poll before enrollment completes, so
@@ -142,7 +144,7 @@ func (s *controlPlaneServer) GetConfig(ctx context.Context, req json.RawMessage)
 		return nil, status.Errorf(codes.ResourceExhausted, "unenrolled config-pull rate exceeded; enroll to poll without limit")
 	}
 
-	snap := globalConfigStore.Get()
+	snap := globalConfigStore.servedSnapshot()
 	if fp != "" {
 		snap.CAFingerprint = fp
 	}
@@ -274,7 +276,10 @@ type configMarshalCache struct {
 	store   *ConfigStore
 	version int64
 	caFP    string
-	bytes   json.RawMessage
+	// digest and tag are part of the key: the served bytes carry them, and
+	// a snapshot that is not this node's commit (seeded) serves without.
+	digest, tag string
+	bytes       json.RawMessage
 }
 
 // serve returns the marshaled full snapshot for the current published version
@@ -287,11 +292,12 @@ func (c *configMarshalCache) serve(fp string) (json.RawMessage, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	store := globalConfigStore
-	snap := store.Get()
+	snap := store.servedSnapshot()
 	if fp != "" {
 		snap.CAFingerprint = fp
 	}
-	if c.bytes != nil && c.store == store && c.version == snap.Version && c.caFP == fp {
+	if c.bytes != nil && c.store == store && c.version == snap.Version && c.caFP == fp &&
+		c.digest == snap.Digest && c.tag == snap.ProvenanceTag {
 		return c.bytes, nil
 	}
 	b, err := json.Marshal(snap)
@@ -299,6 +305,7 @@ func (c *configMarshalCache) serve(fp string) (json.RawMessage, error) {
 		return nil, status.Errorf(codes.Internal, "marshal: %v", err)
 	}
 	c.store, c.version, c.caFP, c.bytes = store, snap.Version, fp, b
+	c.digest, c.tag = snap.Digest, snap.ProvenanceTag
 	return b, nil
 }
 
@@ -308,6 +315,7 @@ func (c *configMarshalCache) serve(fp string) (json.RawMessage, error) {
 func (c *configMarshalCache) reset() {
 	c.mu.Lock()
 	c.store, c.version, c.caFP, c.bytes = nil, 0, "", nil
+	c.digest, c.tag = "", ""
 	c.mu.Unlock()
 }
 

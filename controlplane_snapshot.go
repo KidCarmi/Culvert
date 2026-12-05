@@ -39,7 +39,18 @@ type ConfigSnapshot struct {
 	// Epoch is the issuing CP's fencing epoch (ADR-0005 S3; 0 = legacy).
 	// DPs reject snapshots below their last-seen epoch and ratchet forward
 	// otherwise, so a fenced-out zombie CP cannot roll a DP's config back.
-	Epoch                 int64    `json:"epoch,omitempty"`
+	Epoch int64 `json:"epoch,omitempty"`
+	// Lineage is the activation lineage that committed this snapshot (hex;
+	// ADR-0064 part D). It is part of the committed bytes. Empty when the
+	// commit was on no lineage (no control-plane persistence).
+	Lineage string `json:"lineage,omitempty"`
+	// Digest and ProvenanceTag are set only on a SERVED copy (hex): the
+	// digest of the committed bytes and kid||HMAC(K, lineage, version,
+	// digest). The committed bytes carry neither — that is what the digest
+	// is over — and a snapshot that is not this node's own commit, or was
+	// committed without a keyring, carries no tag.
+	Digest                string   `json:"digest,omitempty"`
+	ProvenanceTag         string   `json:"provenance_tag,omitempty"`
 	BlockedHosts          []string `json:"blocked_hosts"`
 	IPFilterMode          string   `json:"ip_filter_mode"`
 	IPList                []string `json:"ip_list"`
@@ -520,6 +531,10 @@ type ConfigStore struct {
 	// in): a digest is only ever taken over committed bytes, never over a
 	// re-encode.
 	digest [provenance.DigestSize]byte
+	// tag is the commit's provenance tag over (lineage, version, digest),
+	// valid while tagged; computed with digest, cleared with it.
+	tag    [provenance.TagSize]byte
+	tagged bool
 	// versionPath, when non-empty, is the durable floor file for version
 	// (CHAOS-01). Armed by armVersionPersistence at CP activation; empty in
 	// DP-only processes and in tests that build a bare ConfigStore.
@@ -988,7 +1003,7 @@ type configCommit struct {
 //
 // snap arrives stamped with version and its commit time (commitPublish), so
 // that digest is over the exact bytes this commit installs.
-func (s *ConfigStore) commitLocked(kind publishKind, snap ConfigSnapshot, version int64, digest [provenance.DigestSize]byte) configCommit {
+func (s *ConfigStore) commitLocked(kind publishKind, snap ConfigSnapshot, version int64, proof commitProof) configCommit {
 	// Capture the pre-publish blocklist + version for the delta ring. oldHosts
 	// still references the outgoing snapshot's slice (safe — s.snap is replaced,
 	// not mutated in place).
@@ -998,7 +1013,7 @@ func (s *ConfigStore) commitLocked(kind publishKind, snap ConfigSnapshot, versio
 	s.version = version
 	c.newHosts = snap.BlockedHosts
 	c.target, c.epoch = s.version, snap.Epoch
-	s.snap, s.digest = snap, digest
+	s.snap, s.digest, s.tag, s.tagged = snap, proof.digest, proof.tag, proof.tagged
 	s.published = true
 	s.clearPublishErrLocked(kind)
 	s.noteCommitDurabilityLocked()
@@ -1039,6 +1054,10 @@ type committedView struct {
 	version   int64
 	published bool
 	ownerGen  uint64 // the ownership generation (cpAddrOwnerGen) at this read
+	// lineage is the activation lineage at this read: the candidate is
+	// stamped with it, so a lineage opened or ended before the commit is a
+	// changed base (the attempt rebuilds and is stamped again).
+	lineage ancestry.Lineage
 }
 
 // publishPlan is the per-kind part of a publish; commitPublish is the rest.
@@ -1083,7 +1102,7 @@ func (s *ConfigStore) commitPublish(p publishPlan) (committed bool, err error) {
 	for attempt := 0; attempt < cpAddrMergeAttempts; attempt++ {
 		s.mu.RLock()
 		own := s.cpAddrOwnerLocked()
-		cur := committedView{snap: s.snap, version: s.version, published: s.published, ownerGen: own.gen}
+		cur := committedView{snap: s.snap, version: s.version, published: s.published, ownerGen: own.gen, lineage: s.lineage}
 		s.mu.RUnlock()
 
 		epoch := publishFenceEpoch()
@@ -1112,6 +1131,10 @@ func (s *ConfigStore) commitPublish(p publishPlan) (committed bool, err error) {
 		if verr != nil {
 			return false, s.rejectPublish(p.kind, verr)
 		}
+		// Tagged outside the store lock (the keyring has its own); valid for
+		// the commit because the commit re-checks the lineage and the version.
+		proof := commitProof{digest: digest}
+		proof.tag, proof.tagged = provenanceTagFor(cur.lineage, cand.Version, digest)
 		if p.beforeCommit != nil {
 			p.beforeCommit()
 		}
@@ -1136,7 +1159,7 @@ func (s *ConfigStore) commitPublish(p publishPlan) (committed bool, err error) {
 			s.mu.Unlock()
 			return false, s.rejectPublish(p.kind, err)
 		}
-		c := s.commitLocked(p.kind, cand, next, digest)
+		c := s.commitLocked(p.kind, cand, next, proof)
 		recordPublishedSnapshotSizes(cand) // under the commit lock: the record matches the last commit
 		s.mu.Unlock()
 		s.afterCommit(c)
@@ -1144,6 +1167,31 @@ func (s *ConfigStore) commitPublish(p publishPlan) (committed bool, err error) {
 	}
 	// Reported through the ordinary rejection path (logged, alerted, latched).
 	return false, s.rejectPublish(p.kind, p.exhausted)
+}
+
+// commitProof is what a commit attests about its bytes: their digest and,
+// when this node held a keyring and a lineage, the provenance tag.
+type commitProof struct {
+	digest [provenance.DigestSize]byte
+	tag    [provenance.TagSize]byte
+	tagged bool
+}
+
+// servedSnapshot is the committed snapshot as served: a copy carrying the
+// commit's digest and tag (hex), read with it under one lock. A snapshot that
+// is not this node's own commit carries neither, whatever it was given.
+func (s *ConfigStore) servedSnapshot() ConfigSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	snap := s.snap
+	snap.Digest, snap.ProvenanceTag = "", ""
+	if s.digest != ([provenance.DigestSize]byte{}) {
+		snap.Digest = hex.EncodeToString(s.digest[:])
+		if s.tagged {
+			snap.ProvenanceTag = hex.EncodeToString(s.tag[:])
+		}
+	}
+	return snap
 }
 
 // committedDigest is the published snapshot with its digest, read together;
@@ -1166,6 +1214,10 @@ func stampAndDigest(kind publishKind, cand ConfigSnapshot, base committedView) (
 		return cand, [provenance.DigestSize]byte{}, err
 	}
 	cand.Version, cand.UpdatedAt = v, time.Now().UTC().Format(time.RFC3339)
+	cand.Lineage, cand.Digest, cand.ProvenanceTag = "", "", ""
+	if !base.lineage.IsZero() {
+		cand.Lineage = base.lineage.String()
+	}
 	committedBytes, err := validatePublishCandidate(kind, cand)
 	if err != nil {
 		return cand, [provenance.DigestSize]byte{}, err
@@ -1187,7 +1239,8 @@ func (s *ConfigStore) nextVersionLocked() (int64, error) {
 // attempt bound to the previous owner then stops (publishOwnerChanged).
 func (s *ConfigStore) committedIsLocked(base committedView) bool {
 	return s.version == base.version && s.snap.Version == base.snap.Version &&
-		s.published == base.published && s.cpAddrOwnerGen == base.ownerGen
+		s.published == base.published && s.cpAddrOwnerGen == base.ownerGen &&
+		s.lineage == base.lineage
 }
 
 // clearPublishErrLocked clears the rejection latch of one kind. Caller holds
@@ -1576,7 +1629,7 @@ func (s *ConfigStore) seedReplicatedSnapshot(snap ConfigSnapshot) {
 	s.mu.Lock()
 	// Not this node's commit: the leader's committed bytes are not here, and
 	// a re-encode is never digested.
-	s.snap, s.digest = snap, [provenance.DigestSize]byte{}
+	s.snap, s.digest, s.tagged = snap, [provenance.DigestSize]byte{}, false
 	if snap.Version > s.version {
 		s.version = snap.Version
 	}
@@ -1606,17 +1659,26 @@ func (s *ConfigStore) Version() int64 {
 	return s.version
 }
 
-// committedVersionEpoch returns the committed version and the fencing epoch
-// the committed snapshot is stamped with (0 before the first publish), read
-// together under one lock: the epoch a reply describing that version must
-// carry (GetConfigDelta).
-func (s *ConfigStore) committedVersionEpoch() (version, epoch int64) {
+// committedVersionEpochLineage returns the committed version, the fencing
+// epoch the committed snapshot is stamped with (0 before the first publish)
+// and its lineage (hex, "" when none), read together under one lock: what a
+// reply describing that version must carry (GetConfigDelta).
+func (s *ConfigStore) committedVersionEpochLineage() (version, epoch int64, lineage string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.published {
-		epoch = s.snap.Epoch
+		epoch, lineage = s.snap.Epoch, s.snap.Lineage
 	}
-	return s.version, epoch
+	return s.version, epoch, lineage
+}
+
+// committedSnapshotVersionLineage is the committed snapshot's own version and
+// lineage (never the counter), read together: the unchanged reply's
+// diagnostics.
+func (s *ConfigStore) committedSnapshotVersionLineage() (version int64, lineage string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.snap.Version, s.snap.Lineage
 }
 
 // Subscribe returns a channel that receives a signal on every config update.
