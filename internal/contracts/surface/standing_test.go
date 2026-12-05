@@ -79,3 +79,36 @@ func TestStandingPolicy_RefusedShapes(t *testing.T) {
 		})
 	}
 }
+
+// Codex review of ed4c58d on #2235: a duplicate id disables BOTH policies even
+// when one of them is expired or otherwise invalid. Otherwise the expiry of one
+// twin would silently reactivate the other, a grant no owner signed anew.
+func TestStandingPolicy_DuplicateIDWithAnUnusableTwinAuthorizesNothing(t *testing.T) {
+	expired := strings.Replace(strings.Replace(unitPolicy, "issued: 2026-11-01", "issued: 2025-11-01", 1),
+		"expires: 2027-11-01", "expires: 2026-11-15", 1)
+	malformed := strings.Replace(unitPolicy, "class: secret", "class: break_glass", 1)
+	for name, twin := range map[string]string{"expired twin": expired, "invalid twin": malformed} {
+		t.Run(name, func(t *testing.T) {
+			valid, unusable := LoadPolicies(&PolicyInput{Files: []PolicyFile{
+				{Path: "contracts/standing-policies/a.yaml", Mode: "100644", Data: []byte(unitPolicy)},
+				{Path: "contracts/standing-policies/b.yaml", Mode: "100644", Data: []byte(twin)},
+			}, BaseDate: "2026-12-01"}, []string{"proxy", "maint"})
+			if len(valid) != 0 {
+				t.Fatalf("a policy whose id is shared with an unusable twin still authorizes (%d valid)", len(valid))
+			}
+			var dupNamed bool
+			for _, u := range unusable {
+				if strings.Contains(u.Message, "a.yaml") && strings.Contains(u.Message, "duplicate id") {
+					dupNamed = true
+				}
+			}
+			if !dupNamed {
+				t.Fatalf("the usable twin is not reported as a duplicate: %v", unusable)
+			}
+		})
+	}
+	// Control: the twin alone (no duplicate) is just unusable, and unitPolicy alone is valid.
+	if valid, _ := loadOne(t, "contracts/standing-policies/a.yaml", "100644", unitPolicy, "2026-12-01"); len(valid) != 1 {
+		t.Fatal("control: the single valid policy is refused")
+	}
+}
