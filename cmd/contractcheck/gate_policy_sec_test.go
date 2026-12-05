@@ -168,3 +168,30 @@ func TestPolicySec_ScopeIsReported(t *testing.T) {
 		}
 	}
 }
+
+// Gap 4, report-only laundering. While MSC_ENFORCE is "false" nothing blocks
+// a merge, so a standing policy can reach main WITHOUT the governance-digest
+// signature that was supposed to be its owner authorization. Once the guard
+// is flipped, that base file must still authorize nothing: authority has to
+// be intrinsic to the policy and verified when it is USED.
+func TestPolicySec_ReportOnlyLaunderedPolicyHasNoAuthority(t *testing.T) {
+	// 1. Report-only: the pull request that adds the policy is a governance
+	//    change without a signature. The verdict says so, but the guard is
+	//    off, so it merges anyway.
+	main := gateBase()
+	adding := policyBase(map[string]string{gatePolicyPath: gatePolicySP1})
+	out, err := policyVerdict(t, gateBaseDate, main, adding)
+	mustFail(t, out, err, "governance change to "+gatePolicyPath)
+
+	// 2. Enforcement on: a later pull request relies on the merged, never
+	//    signed policy.
+	out, err = policyVerdict(t, gateBaseDate, adding, withSecret(t, adding, "GATE_DB_TOKEN"))
+	mustFail(t, out, err, "proxy.db.token: entering low-requirement class secret needs an owner approval")
+	if strings.Contains(out, "POLICY SP-001 authorizes") {
+		t.Fatalf("a policy merged without an owner signature authorized a classification:\n%s", out)
+	}
+	if note := reportLine(out, "NOTE standing policy "+gatePolicyPath); !strings.Contains(note, "authorizes nothing") {
+		t.Fatalf("no NOTE says the unsigned policy authorizes nothing:\n%s", out)
+	}
+	noGovernance(t, out)
+}
