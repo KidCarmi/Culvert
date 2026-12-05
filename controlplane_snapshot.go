@@ -525,6 +525,9 @@ type ConfigStore struct {
 	// HA genesis or a promotion); every commit on it refuses when it cannot
 	// be recorded, whatever ha_config.json says yet.
 	lineageStrict bool
+	// following is the leader lineage a standby's record follows (written
+	// after a durable apply); zero while resyncing, leading or never synced.
+	following ancestry.Lineage
 	// commitDurable and durableThrough are the commit durability record
 	// (durability PR5a), written with the floor in the same atomic write:
 	// commitDurable says whether every registered configuration store's latest

@@ -117,7 +117,7 @@ func TestAncestryBoundary_NoAppImportsOrSharedState(t *testing.T) {
 		t.Fatalf("inspected %d production files, want doc.go and ancestry.go", checked)
 	}
 	sort.Strings(exported)
-	want := "Absent Ancestor BeyondCapped BeyondClosed Capped Closed Decode Encode End FollowLeader Lineage MaxSegments MaxStoredSegments MaxTombstones Normal Open Record Resyncing Segment State Tombstone Unknown Verdict"
+	want := "Absent Ancestor BeyondCapped BeyondClosed Capped Closed Decode Encode End FollowLeader Lineage MaxSegments MaxStoredSegments MaxTombstones Normal Open ParseLineage Record Resyncing Segment State Tombstone Unknown Verdict"
 	if got := strings.Join(exported, " "); got != want {
 		t.Fatalf("exported surface changed:\n got %s\nwant %s", got, want)
 	}
