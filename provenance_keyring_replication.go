@@ -166,6 +166,12 @@ func (k *provenanceKeyring) mergeReplicated(dir string, other provenance.Ring) e
 	defer k.mu.Unlock()
 	local, found, err := loadProvenanceKeyring(dir)
 	if err != nil {
+		if k.dir == dir {
+			// The held ring is no longer the stored one: a strict check
+			// (ensureHAKeyring) must re-read the file and refuse until it is
+			// repaired, not trust the earlier load.
+			k.persisted = false
+		}
 		return fmt.Errorf("%w: the local keyring cannot be read (%w); it is not overwritten", errKeyringUnavailable, err)
 	}
 	if !found && k.held && k.dir == dir {

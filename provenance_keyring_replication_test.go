@@ -306,6 +306,45 @@ func TestReplicatedKeyring_FailuresRefuseAndKeepTheLocalRing(t *testing.T) {
 	})
 }
 
+// A standby whose stored ring turns unreadable after a successful merge does
+// not promote on the earlier load: the failed merge withdraws the
+// persisted claim, the strict check re-reads, and a repaired file satisfies it.
+func TestReplicatedKeyring_UnreadableAfterAMergeStopsPromotion(t *testing.T) {
+	t.Setenv(clusterCAEncryptEnvVar, "")
+	leader := testRing(t, 6, 9)
+	blob, err := haSeal(mustEncodeRing(t, leader), "tok", provenanceKeysAAD(haTokenScope("tok")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshKeyring(t)
+	dir := standbyKeyringDir(t)
+	if err := applyReplicatedKeyring(blob, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureHAKeyring(); err != nil {
+		t.Fatalf("a merged ring does not satisfy promotion: %v", err)
+	}
+	if err := os.WriteFile(keyringFile(dir), []byte(`{corrupt`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := haSeal(mustEncodeRing(t, testRing(t, 9, 90)), "tok", provenanceKeysAAD(haTokenScope("tok")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyReplicatedKeyring(changed, "tok"); !errors.Is(err, errKeyringUnavailable) {
+		t.Fatalf("err=%v", err)
+	}
+	if err := ensureHAKeyring(); !errors.Is(err, errKeyringUnavailable) {
+		t.Fatalf("promotion trusted a keyring file now unreadable: %v", err)
+	}
+	if err := writeProvenanceKeyring(dir, leader); err != nil { // the operator restores the file
+		t.Fatal(err)
+	}
+	if err := ensureHAKeyring(); err != nil {
+		t.Fatalf("a repaired keyring does not satisfy promotion: %v", err)
+	}
+}
+
 // A ring held in memory only (a standalone node that could not persist it)
 // keeps its keys in the union when the standby can persist again.
 func TestReplicatedKeyring_AnInMemoryRingJoinsTheUnion(t *testing.T) {
