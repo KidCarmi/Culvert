@@ -1,0 +1,910 @@
+api	src/api/auth.ts:132	GET	/api/setup/status	apiRequest
+api	src/api/auth.ts:138	GET	/api/auth/status	apiRequest
+api	src/api/auth.ts:153	POST	/api/auth/login	apiRequest
+api	src/api/auth.ts:161	POST	/api/auth/logout	apiRequest
+api	src/api/auth.ts:178	POST	/api/setup/complete	apiRequest
+api	src/api/cdr.ts:96	GET	/api/cdr/config	apiRequest
+api	src/api/cdr.ts:116	PUT	/api/cdr/config	apiRequest
+api	src/api/cdr.ts:269	GET	/api/cdr/instances	apiRequest
+api	src/api/cdr.ts:295	DELETE	/api/cdr/instances?name={…}	apiRequest
+api	src/api/cdr.ts:382	POST	/api/cdr/instances/enroll	apiRequest
+api	src/api/cdr.ts:451	POST	/api/cdr/instances/revoke	apiRequest
+api	src/api/cdr.ts:467	POST	/api/cdr/instances/revoke	apiRequest
+api	src/api/cdr.ts:552	POST	/api/cdr/instances/enroll/recover	apiRequest
+api	src/api/cdr.ts:661	GET	/api/cdr/instances/enroll/receipts	apiRequest
+api	src/api/cdr.ts:672	DELETE	/api/cdr/instances/enroll/receipts?operationId={…}	apiRequest
+api	src/api/cdr.ts:795	GET	/api/cdr/policies	apiRequest
+api	src/api/cdr.ts:820	POST	/api/cdr/policies	apiRequest
+api	src/api/cdr.ts:831	DELETE	/api/cdr/policies?name={…}	apiRequest
+api	src/api/cdr.ts:849	DELETE	/api/cdr/policies?name={…}&position={…}	apiRequest
+api	src/api/cdr.ts:936	GET	/api/cdr/health	apiRequest
+api	src/api/cdr.ts:1014	POST	/api/cdr/test?filename={…}	apiRequest
+api	src/api/contentsec.ts:132	GET	/api/security-scan/status	apiRequest
+api	src/api/contentsec.ts:143	POST	/api/security-scan/feeds/sync	apiRequest
+api	src/api/contentsec.ts:203	GET	/api/security-scan/feeds/domain-allowlist	apiRequest
+api	src/api/contentsec.ts:234	PUT	/api/security-scan/feeds/domain-allowlist	apiRequest
+api	src/api/contentsec.ts:288	GET	/api/security-scan/yara/rules	apiRequest
+api	src/api/contentsec.ts:315	GET	/api/security-scan/yara/rules/{…}	apiRequest
+api	src/api/contentsec.ts:350	POST	/api/security-scan/yara/rules	apiRequest
+api	src/api/contentsec.ts:364	PUT	/api/security-scan/yara/rules/{…}	apiRequest
+api	src/api/contentsec.ts:384	DELETE	/api/security-scan/yara/rules/{…}?ifRevision={…}	apiRequest
+api	src/api/contentsec.ts:424	POST	/api/security-scan/yara/validate	apiRequest
+api	src/api/contentsec.ts:461	POST	/api/security-scan/yara/reload	apiRequest
+api	src/api/contentsec.ts:493	GET	/api/security-scan/yara/settings	apiRequest
+api	src/api/contentsec.ts:518	PUT	/api/security-scan/yara/settings	apiRequest
+api	src/api/contentsec.ts:562	GET	/api/security-scan/exclusions	apiRequest
+api	src/api/contentsec.ts:575	PUT	/api/security-scan/exclusions	apiRequest
+api	src/api/contentsec.ts:603	GET	/api/security-scan/svc	apiRequest
+api	src/api/contentsec.ts:635	GET	/api/security-scan/cache	apiRequest
+api	src/api/contentsec.ts:646	DELETE	/api/security-scan/cache	apiRequest
+api	src/api/contentsec.ts:677	GET	/api/dpi	apiRequest
+api	src/api/contentsec.ts:699	POST	/api/dpi	apiRequest
+api	src/api/contentsec.ts:710	DELETE	/api/dpi?pattern={…}	apiRequest
+api	src/api/contentsec.ts:735	GET	/api/dpi/bypass	apiRequest
+api	src/api/contentsec.ts:747	PUT	/api/dpi/bypass	apiRequest
+api	src/api/dcobjects.ts:84	GET	/api/fileblock/profiles/state	apiRequest
+api	src/api/dcobjects.ts:111	POST	DYNAMIC	apiRequest
+api	src/api/dcobjects.ts:132	PUT	DYNAMIC	apiRequest
+api	src/api/dcobjects.ts:151	DELETE	DYNAMIC	apiRequest
+api	src/api/dcobjects.ts:288	GET	/api/rewrite/state	apiRequest
+api	src/api/dcobjects.ts:322	POST	DYNAMIC	apiRequest
+api	src/api/dcobjects.ts:334	DELETE	DYNAMIC	apiRequest
+api	src/api/decryption.ts:194	GET	/api/decryption/health	apiRequest
+api	src/api/decryption.ts:306	GET	/api/decryption/redaction	apiRequest
+api	src/api/decryption.ts:319	PUT	/api/decryption/redaction	apiRequest
+api	src/api/decryption.ts:337	PUT	/api/decryption/redaction	apiRequest
+api	src/api/decryption.ts:456	GET	/api/decryption-exclusions?limit={…}	apiRequest
+api	src/api/decryption.ts:470	DELETE	/api/decryption-exclusions?scope={…}&host={…}	apiRequest
+api	src/api/decryption.ts:485	DELETE	/api/decryption-exclusions	apiRequest
+api	src/api/decryption.ts:544	GET	/api/decryption-exclusions/tunables	apiRequest
+api	src/api/decryption.ts:561	PUT	/api/decryption-exclusions/tunables?ifRevision={…}	apiRequest
+api	src/api/diagnose.ts:644	POST	/api/diagnose/{…}	apiRequest
+api	src/api/policy.ts:190	GET	/api/policy	apiRequest
+api	src/api/policy.ts:352	DYNAMIC	/api/policy/test	apiRequest
+api	src/api/policy.ts:415	GET	/api/objects/references?{…}	apiRequest
+api	src/api/objects.ts:150	GET	/api/category-groups	apiRequest
+api	src/api/objects.ts:271	GET	/api/decryption-profiles	apiRequest
+api	src/api/objects.ts:336	POST	DYNAMIC	apiRequest
+api	src/api/objects.ts:356	PUT	DYNAMIC	apiRequest
+api	src/api/objects.ts:372	DELETE	DYNAMIC	apiRequest
+api	src/api/objects.ts:413	POST	DYNAMIC	apiRequest
+api	src/api/objects.ts:434	PUT	DYNAMIC	apiRequest
+api	src/api/objects.ts:450	DELETE	DYNAMIC	apiRequest
+api	src/api/ops.ts:70	GET	/api/stats	apiRequest
+api	src/api/ops.ts:92	GET	/api/timeseries	apiRequest
+api	src/api/ops.ts:121	GET	/api/dashboard/health	apiRequest
+api	src/api/ops.ts:153	GET	/api/dashboard/threats	apiRequest
+api	src/api/ops.ts:186	GET	/api/dashboard/top-rules	apiRequest
+api	src/api/ops.ts:328	GET	/api/logs?{…}	apiRequest
+api	src/api/ops.ts:347	GET	/api/logs?{…}	apiRequest
+api	src/api/ops.ts:412	GET	/api/audit?{…}	apiRequest
+api	src/api/ops.ts:476	GET	/api/diagnostics	apiRequest
+api	src/api/ops.ts:562	GET	/api/governance/control-plane	apiRequest
+api	src/api/pac.ts:1144	GET	/api/pac/profiles	apiRequest
+api	src/api/pac.ts:1150	GET	/api/pac/pools	apiRequest
+api	src/api/pac.ts:1205	POST	/api/pac/profiles	apiRequest
+api	src/api/pac.ts:1223	PUT	DYNAMIC	apiRequest
+api	src/api/pac.ts:1235	DELETE	{…}?revision={…}	apiRequest
+api	src/api/pac.ts:1258	POST	/api/pac/pools	apiRequest
+api	src/api/pac.ts:1271	PUT	/api/pac/pools/{…}	apiRequest
+api	src/api/pac.ts:1283	DELETE	/api/pac/pools/{…}?etag={…}	apiRequest
+api	src/api/pac.ts:1304	GET	{…}{…}	apiRequest
+api	src/api/pac.ts:1317	POST	DYNAMIC	apiRequest
+api	src/api/pac.ts:1351	POST	DYNAMIC	apiRequest
+api	src/api/pac.ts:1386	POST	DYNAMIC	apiRequest
+api	src/api/pac.ts:1408	POST	DYNAMIC	apiRequest
+api	src/api/pac.ts:1424	POST	DYNAMIC	apiRequest
+api	src/api/pac.ts:1439	GET	/api/pac/posture/exceptions	apiRequest
+api	src/api/pac.ts:1475	PUT	/api/pac/posture/exceptions/{…}	apiRequest
+api	src/api/pac.ts:1491	DELETE	/api/pac/posture/exceptions/{…}?revision={…}	apiRequest
+api	src/api/pac.ts:1499	GET	/api/pac/posture/inventory	apiRequest
+api	src/api/pac.ts:1507	GET	/api/pac-config	apiRequest
+api	src/api/pac.ts:1515	POST	/api/pac-config	apiRequest
+api	src/api/pac.ts:1532	POST	/api/pac/simulate	apiRequest
+api	src/api/policyAuth.ts:204	GET	/api/authpolicy	apiRequest
+api	src/api/policyAuth.ts:336	POST	DYNAMIC	apiRequest
+api	src/api/policyAuth.ts:352	PUT	DYNAMIC	apiRequest
+api	src/api/policyAuth.ts:370	DELETE	DYNAMIC	apiRequest
+api	src/api/policyAuth.ts:387	POST	DYNAMIC	apiRequest
+api	src/api/policyAuth.ts:424	GET	/api/settings	apiRequest
+api	src/api/policyAuth.ts:437	PUT	/api/settings/default-auth-outcome	apiRequest
+api	src/api/policyAuth.ts:494	GET	/api/idp	apiRequest
+api	src/api/policyDraft.ts:112	GET	/api/policy/draft	apiRequest
+api	src/api/policyDraft.ts:132	PUT	/api/policy/draft	apiRequest
+api	src/api/policyDraft.ts:161	POST	/api/policy/draft/commit?ifVersion={…}	apiRequest
+api	src/api/policyDraft.ts:184	POST	/api/policy/draft/revert	apiRequest
+api	src/api/policyLearning.ts:237	GET	/api/policy-learning	apiRequest
+api	src/api/policyLearning.ts:293	GET	/api/policy-learning/config	apiRequest
+api	src/api/policyLearning.ts:333	PUT	/api/policy-learning/config	apiRequest
+api	src/api/policyLearning.ts:348	POST	/api/policy-learning/session	apiRequest
+api	src/api/policyLearning.ts:377	GET	/api/policy-learning/sessions	apiRequest
+api	src/api/policyLearning.ts:695	GET	/api/policy-learning/recommendations	apiRequest
+api	src/api/policyLearning.ts:741	POST	/api/policy-learning/recommendations/generate	apiRequest
+api	src/api/policyLearning.ts:781	POST	/api/policy-learning/recommendations	apiRequest
+api	src/api/policyLearning.ts:802	POST	/api/policy-learning/recommendations	apiRequest
+api	src/api/policyWrite.ts:222	POST	DYNAMIC	apiRequest
+api	src/api/policyWrite.ts:235	PUT	DYNAMIC	apiRequest
+api	src/api/policyWrite.ts:251	DELETE	DYNAMIC	apiRequest
+api	src/api/policyWrite.ts:263	POST	DYNAMIC	apiRequest
+api	src/api/policyWrite.ts:284	GET	/api/default-action	apiRequest
+api	src/api/policyWrite.ts:295	POST	/api/default-action	apiRequest
+api	src/api/policyWrite.ts:321	GET	/api/category-groups	apiRequest
+api	src/api/policyWrite.ts:331	GET	/api/decryption-profiles	apiRequest
+api	src/api/policyWrite.ts:344	GET	/api/fileblock/profiles/state	apiRequest
+api	src/api/policyWrite.ts:355	GET	/api/urlcat	apiRequest
+api	src/api/retention.ts:133	GET	/api/logs/retention	apiRequest
+api	src/api/retention.ts:162	DYNAMIC	/api/logs/retention	apiRequest
+api	src/api/retention.ts:168	DYNAMIC	/api/logs/purge	apiRequest
+api	src/api/upstream.ts:756	GET	/api/upstream	apiRequest
+api	src/api/upstream.ts:990	POST	/api/upstream/entries	apiRequest
+api	src/api/upstream.ts:1013	PUT	/api/upstream/entries/{…}	apiRequest
+api	src/api/upstream.ts:1034	DELETE	/api/upstream/entries/{…}?revision={…}	apiRequest
+api	src/api/upstream.ts:1067	POST	/api/upstream/entries/{…}/credential	apiRequest
+api	src/api/upstream.ts:1086	POST	/api/upstream/entries/{…}/credential	apiRequest
+api	src/api/upstream.ts:1127	POST	/api/upstream/health	apiRequest
+api	src/api/urlcat.ts:180	GET	/api/urlcat/state	apiRequest
+api	src/api/urlcat.ts:218	POST	DYNAMIC	apiRequest
+api	src/api/urlcat.ts:231	PUT	DYNAMIC	apiRequest
+api	src/api/urlcat.ts:247	DELETE	DYNAMIC	apiRequest
+api	src/api/urlcat.ts:260	POST	DYNAMIC	apiRequest
+api	src/api/urlcat.ts:277	DELETE	DYNAMIC	apiRequest
+api	src/api/urlcat.ts:317	GET	/api/urlcat/lookup?host={…}	apiRequest
+api	src/api/urlcat.ts:386	GET	/api/urlcat/feed-status	apiRequest
+api	src/api/urlcat.ts:533	GET	/api/saas-feed/status	apiRequest
+api	src/api/urlcat.ts:596	GET	/api/saas-feed/settings	apiRequest
+api	src/api/urlcat.ts:615	PUT	DYNAMIC	apiRequest
+api	src/api/urlcat.ts:680	GET	/api/saas-feed/overrides	apiRequest
+api	src/api/urlcat.ts:705	PUT	DYNAMIC	apiRequest
+api	src/api/urlcat.ts:750	POST	/api/saas-feed/refresh	apiRequest
+api	src/features/monitor/HistoryPage.tsx:245	GET	/api/export?format={…}	apiDownloadRequest
+test	e2e/admin-budget-isolation.spec.ts	runs	a browser-driven admin ceremony succeeds after the loopback mutation budget is spent	
+test	e2e/cdr-2ec.spec.ts	runs	viewer reads every tab; zero mutation controls; zero mutation requests	
+test	e2e/cdr-2ec.spec.ts	runs	admin: runtime toggle round-trip through the T2 ceremony, restored	
+test	e2e/cdr-2ec.spec.ts	skippable	admin: real enrollment, real definite refusal, lineage-aware delete, receipt immutability	
+test	e2e/cdr-2ec.spec.ts	runs	admin: policy add → duplicate 409 → unknown-outcome latch → real delete	
+test	e2e/cdr-2ec.spec.ts	runs	admin: the test harness reports the truthful no-active-client failure once	
+test	e2e/content-security-2ea.spec.ts	runs	viewer inspects every section; no write controls mount; no deprecated aliases	
+test	e2e/content-security-2ea.spec.ts	runs	operator gets the DPI pattern surface and nothing admin-only	
+test	e2e/content-security-2ea.spec.ts	runs	admin: reversible DPI bypass mutation with ceremony, stale fence refused, state restored	
+test	e2e/content-security-2ea.spec.ts	runs	admin: YARA validate is validation-only; rule create + ceremonial delete reflect authoritative state	
+test	e2e/content-security-2ea.spec.ts	runs	admin: manual feed sync is truthful with feeds disabled; zero external requests	
+test	e2e/dc-2dc.spec.ts	runs	file profiles: create (server normalization), rename keeps identity + cascades onto the referencing rule, referenced delete refused, delete after unreference	
+test	e2e/dc-2dc.spec.ts	runs	header rewrite: UI create receives a server-owned stableId, evaluation order renders truthfully, delete addresses the stableId	
+test	e2e/dc-2dc.spec.ts	runs	header rewrite: a stale revision fence refuses the delete with the shared structured 409 — nothing applied	
+test	e2e/decryption-2eb-lifecycle.spec.ts	runs	lost rotation response: identity survives a page reload, resolves LANDED from the receipt, zero second rotation	
+test	e2e/decryption-2eb-lifecycle.spec.ts	runs	ambiguous recovery ceremony resolves the latch without any mutation of the pseudonym key	
+test	e2e/decryption-2eb-lifecycle.spec.ts	runs	SPA navigation (no reload): the stale cache never classifies; a post-return GET resolves LANDED, one rotation total	
+test	e2e/decryption-2eb.spec.ts	runs	viewer reads every section; zero mutation controls; node-local scope visible	
+test	e2e/decryption-2eb.spec.ts	runs	operator gets the exclusion actions and nothing admin-only	
+test	e2e/decryption-2eb.spec.ts	runs	admin: privacy posture round-trip and a real T3 pseudonym rotation, restored	
+test	e2e/decryption-2eb.spec.ts	runs	admin: tunable mutation with fence, deterministic stale conflict, restored	
+test	e2e/decryption-2eb.spec.ts	runs	clear-all runs the ceremony and reports the truthful volatile outcome	
+test	e2e/fe2.spec.ts	runs	lazy design-system route loads through the manifest chain	
+test	e2e/fe2.spec.ts	runs	theme switches without reload and persists	
+test	e2e/fe2.spec.ts	runs	shell keyboard navigation: skip link first, nav reachable	
+test	e2e/fe2.spec.ts	runs	dialog focus lifecycle under the native top layer	
+test	e2e/fe2.spec.ts	runs	tier-3 typed confirmation ceremony	
+test	e2e/fe2.spec.ts	runs	reduced motion collapses durations	
+test	e2e/fe2.spec.ts	runs	zoom/narrow reflow: no page-level horizontal scroll, nav fully opens	
+test	e2e/fe2.spec.ts	runs	1024x768 shell remains usable	
+test	e2e/fe3-auth.spec.ts	runs	configured appliance shows Login — no shell flash	
+test	e2e/fe3-auth.spec.ts	runs	invalid password: controlled error, no session-expiry transition	
+test	e2e/fe3-auth.spec.ts	runs	TOTP: second step, invalid code error, success via real code	
+test	e2e/fe3-auth.spec.ts	runs	logout: server revocation, teardown, storage hygiene (§23)	
+test	e2e/fe3-auth.spec.ts	runs	session expiry: boundary 401 → one teardown → login; route intent honored	
+test	e2e/fe3-auth.spec.ts	runs	RBAC navigation: viewer, operator, admin differences	
+test	e2e/fe3-auth.spec.ts	runs	TLS fallback warning renders BEFORE credentials and inside the shell	
+test	e2e/fe3-auth.spec.ts	runs	unauthenticated /app/design-system deep link shows Login, not the gallery	
+test	e2e/fe3-evidence.spec.ts	runs	capture FE-3 auth evidence	
+test	e2e/fe3-multitab.spec.ts	runs	tab A adopts the replaced viewer identity after teardown — no reload	
+test	e2e/fe3-setup.spec.ts	runs	fresh appliance shows Setup — never a shell flash, gallery gated	
+test	e2e/fe3-setup.spec.ts	runs	client-side validation mirrors the server and never dials	
+test	e2e/fe3-setup.spec.ts	runs	persistence failure: 500 keeps setup retryable, form preserved	
+test	e2e/fe3-setup.spec.ts	runs	credential setup completes: auto-login confirmed by fresh auth/status → AppShell	
+test	e2e/fe4-evidence.spec.ts	runs	capture FE-4 monitor evidence	
+test	e2e/fe4.spec.ts	runs	overview loads one snapshot set, manual refresh advances freshness, zero SSE	
+test	e2e/fe4.spec.ts	runs	failed refresh keeps the previous snapshot and never fakes freshness	
+test	e2e/fe4.spec.ts	runs	traffic: bounded default query over seeded history, cursor paging with distinct pages	
+test	e2e/fe4.spec.ts	runs	traffic: draft→Apply server-side filters, deep-link reload, empty state, range validation	
+test	e2e/fe4.spec.ts	runs	traffic: a superseded in-flight query is cancelled and never overwrites the newer result	
+test	e2e/fe4.spec.ts	runs	traffic: a scan-limited segment is never a terminal empty state and Continue searches on	
+test	e2e/fe4.spec.ts	runs	traffic tells the truth when persistent history is disabled	
+test	e2e/fe4.spec.ts	runs	audit: bounded window, pagination controls, detail expansion	
+test	e2e/fe4.spec.ts	runs	diagnostics: snapshot with first-class operator_action; explicit run only	
+test	e2e/fe4.spec.ts	runs	governance: admin sees enforcement posture and counters	
+test	e2e/fe4.spec.ts	runs	viewer: no run-diagnostic card, no governance nav, server-authoritative 403	
+test	e2e/fe4.spec.ts	runs	monitor surfaces reflow at 1024×768 and 640×800 (≈200% zoom)	
+test	e2e/history-2am.spec.ts	runs	admin reads History & Storage on an enabled appliance (nav + posture + usage)	
+test	e2e/history-2am.spec.ts	runs	viewer reads status + export exists, and NO mutation controls are mounted	
+test	e2e/history-2am.spec.ts	runs	JSON + CSV recent-memory exports download with correct types and truthful scope wording	
+test	e2e/history-2am.spec.ts	runs	bad Content-Type and oversized Content-Length are rejected as controlled errors	
+test	e2e/history-2am.spec.ts	runs	signing out during an export aborts it; nothing downloads across identities	
+test	e2e/history-2am.spec.ts	runs	admin journey: enable with retention → edit retention → purge → disable (truth copy) → purge while disabled	
+test	e2e/history-2am.spec.ts	runs	client-side bounds block a bad Save with no request; server 400/409 pinned at the API (flows 7–9)	
+test	e2e/history-2am.spec.ts	runs	unknown Save outcome: prior snapshot kept, unconfirmed declared, blocked until Refresh (flow 10)	
+test	e2e/history-2am.spec.ts	runs	unknown Purge outcome: dialog closes into the unconfirmed state with the required copy (flow 13)	
+test	e2e/history-2am.spec.ts	runs	auth boundary during a Save leaks nothing into the next session (flow 21)	
+test	e2e/network-2fg.spec.ts	runs	N1 network navigation: the sidebar reaches PAC and Upstream and both routes are served	
+test	e2e/network-2fg.spec.ts	runs	Upstream (admin) and PAC (viewer floor)	
+test	e2e/network-2fg.spec.ts	runs	an operator sees no mutation control on PAC or Upstream; the appliance refuses operator and viewer mutations with 403 and nothing changes	
+test	e2e/network-2fg.spec.ts	runs	the config.yaml entry is labelled read-only with no controls, survives a reload, and every mutation on it is refused yaml_owned	
+test	e2e/network-2fg.spec.ts	runs	the marker survives a reload and SPA navigation, surfaces for its owner without the token, and the auth boundary clears it	
+test	e2e/network-2fg.spec.ts	runs	a publish that never left the browser latches the marker; signing out clears it and the profile is untouched	
+test	e2e/network-2fg.spec.ts	runs	N6 PAC: a raw server error body never reaches the DOM, URL or storage; the outcome stays unresolved	
+test	e2e/network-2fg.spec.ts	runs	N7 node-local labels on PAC lifecycle, PAC exceptions and Upstream health stay after reload and Refresh; Upstream persists nothing	
+test	e2e/pac-2fe-c.spec.ts	runs	R1 bounded history + superseded publication: Recover proves 'committed as revision 1, no longer active' — never 'did not land'	
+test	e2e/pac-2fe-c.spec.ts	runs	R2 not received: the base is unchanged so Recover keeps the operation unresolved; the explicit re-send reuses the operationId and lands	
+test	e2e/pac-2fe-c.spec.ts	runs	R6 A → B navigation and reload: an unresolved operation on A withholds publish on B until A is resolved	
+test	e2e/pac-2fe-c.spec.ts	runs	R7 two-admin draft: the local edit keeps its base revision across Refresh; the stale save is refused and rendered; re-basing is explicit	
+test	e2e/pac-2fe-c.spec.ts	runs	R8 local navigation guard: a dirty editor asks before a tab switch; Cancel keeps the edit	
+test	e2e/pac-2fe-c2.spec.ts	runs	R9 currently-active truth: publish → lost response → direct profile PUT → Recover reports the commit as NO LONGER active	
+test	e2e/pac-2fe-c2.spec.ts	runs	R10 delete + recreate reproducing the original base: Recover keeps the operation unresolved (broken continuity) and withholds the re-send	
+test	e2e/pac-2fe-c2.spec.ts	runs	R11 delete + recreate reaching a higher revision after the operation landed: Recover never says 'did not land'	
+test	e2e/pac-2fe-c3.spec.ts	runs	R12 a publish held before the appliance and released after a same-revision replace import is refused and commits nothing	
+test	e2e/pac-2fe-c3.spec.ts	runs	R13 an evicted commit whose original base is restored by a replace import stays unresolved with broken continuity and the re-send is withheld	
+test	e2e/pac-2fe.spec.ts	runs	viewer reads every tab; zero mutation controls; zero non-GET requests; node-local labels	
+test	e2e/pac-2fe.spec.ts	runs	admin: publish (revision 1), publish again (revision 2), roll back to 1 through the T2 ceremony	
+test	e2e/pac-2fe.spec.ts	runs	admin: a concurrent publish makes the page's reviewed revision stale; 409 stale is rendered with the current token and never auto-retried	
+test	e2e/pac-2fe.spec.ts	runs	admin: the bound DIRECT challenge is invalidated by a pool change underneath it; a fresh challenge then lands	
+test	e2e/pac-2fe.spec.ts	runs	admin: a publish whose response is lost latches UNKNOWN with the persisted operation id; Recover resolves LANDED from the lifecycle GET	
+test	e2e/policy-2a.spec.ts	runs	admin → Access Rules renders the same read surface (server order preserved)	
+test	e2e/policy-2a.spec.ts	runs	Stage-1 auth rules are absent from the Access Rules table	
+test	e2e/policy-2a.spec.ts	runs	manual Refresh advances freshness; failed Refresh preserves the previous snapshot	
+test	e2e/policy-2a.spec.ts	runs	filter narrows without reordering; clearing restores; row detail expands	
+test	e2e/policy-2a.spec.ts	runs	Where Used fetches on explicit interest and lists the real referencing rule	
+test	e2e/policy-2a.spec.ts	runs	a new deep link overrides the active filter via a real Where Used link; A → B → A re-locates	
+test	e2e/policy-2a.spec.ts	runs	tester: no-match renders default action, running rulebase, and the full trace	
+test	e2e/policy-2a.spec.ts	runs	tester: matched rule renders verdict + rulebase=running, and mutates NOTHING	
+test	e2e/policy-2a.spec.ts	runs	draft=true: Access Rules shows the candidate truth and the tester reports rulebase=draft	
+test	e2e/policy-2a.spec.ts	runs	real Traffic ruleId deep-links to the exact highlighted Access Rule	
+test	e2e/policy-2a.spec.ts	runs	stale/nonexistent ruleId gets the truthful not-in-snapshot callout	
+test	e2e/policy-2a.spec.ts	runs	scale: deep link to a bottom rule reaches and highlights it within budget	
+test	e2e/policy-2a.spec.ts	runs	deep link survives a hard refresh; in-memory filter state does not	
+test	e2e/policy-2a.spec.ts	runs	auth boundary aborts an in-flight tester run; no result crosses identities	
+test	e2e/policy-2b.spec.ts	runs	500-rule scale: open editor, edit a bulk rule, save; create + T1 delete ceremony (live wording)	
+test	e2e/policy-2b.spec.ts	runs	500-rule scale: stage, discard, and apply a reorder with deterministic controls; then restore	
+test	e2e/policy-2b.spec.ts	runs	two clients, same version: A edits, B's stale edit gets the REAL server 409 and is not applied	
+test	e2e/policy-2b.spec.ts	runs	shared draft: actor warning for the second operator; stale draft mutation conflicts; commit fence refuses unreviewed changes	
+test	e2e/policy-2b.spec.ts	runs	draft → browser reload keeps the candidate; commit ceremony activates it; running survives reload	
+test	e2e/policy-2b.spec.ts	runs	live edit survives a full page reload (§37)	
+test	e2e/policy-2b.spec.ts	runs	revert ceremony discards the shared candidate with its impact truth	
+test	e2e/policy-2b.spec.ts	runs	default action: T2 ceremony with immediate-live truth; value restored	
+test	e2e/policy-2c.spec.ts	runs	auth rules: fixture rules render with Exempt-is-not-Allow; admin create/edit/T2-delete journey (all live)	
+test	e2e/policy-2c.spec.ts	runs	operator: authentication rules render read-only — no mutation or default-outcome controls	
+test	e2e/policy-2c.spec.ts	runs	two-client auth fencing: a stale edit gets the structured 409; reorder vs edit has exactly one winner	
+test	e2e/policy-2c.spec.ts	runs	auth mutation under an active draft: baseStale surfaces, the DraftBar goes critical, commit refuses, revert recovers	
+test	e2e/policy-2c.spec.ts	runs	default authentication: tier-3 typed REQUIRE flips to Default, typed OPEN restores the fixture's Exempt	
+test	e2e/policy-2c.spec.ts	runs	policy learning journey: enable → session → proxied traffic → complete → generate (honest facts) → disable	
+test	e2e/policy-2c.spec.ts	runs	post-accept lifecycle: disabled draft rule committed by a second admin keeps its stable id into RUNNING (the running-now shape)	
+test	e2e/policy-2d.spec.ts	runs	category groups: operator CRUD journey — create, edit membership, rename (same object ID), delete	
+test	e2e/policy-2d.spec.ts	runs	group referenced by an access rule: Where Used finds it, delete is refused with the real consumer, rename keeps the rule's object link	
+test	e2e/policy-2d.spec.ts	runs	decryption profiles: create keeps tri-state inherit; fail-open warns before save; rename keeps the stable ID; permissive is never offered	
+test	e2e/policy-2d.spec.ts	runs	rename with an active draft: a draft-only reference follows and commits to the SAME object ID; a running-reference cascade truthfully stales the draft base	
+test	e2e/policy-2d.spec.ts	runs	viewer reads both object surfaces without mutation controls; signing out clears open editor state	
+test	e2e/smoke.spec.ts	runs	new UI renders under strict CSP with no console errors or external requests	
+test	e2e/smoke.spec.ts	runs	legacy root remains the old frontend, separately	
+test	e2e/upstream-2fd.spec.ts	runs	canary password + sealed ciphertext are absent from every browser sink	
+test	e2e/upstream-2ff-c.spec.ts	runs	K1/K2 admin: a landed create with its media type stripped, then a T2 replace answered by a generic view, are UNPROVEN and recovered by read-back	
+test	e2e/upstream-2ff-c.spec.ts	runs	K3/K4 admin: secret-bearing refusals never reach the DOM; a status/code mismatch is not a verdict	
+test	e2e/upstream-2ff.spec.ts	runs	viewer reads mode, coverage and node-local truth; zero mutation controls; zero non-GET requests	
+test	e2e/upstream-2ff.spec.ts	runs	admin: create → seal credential (canary) → no browser sink carries it → credential_bound → credential_present → T3 clear → delete	
+test	e2e/upstream-2ff.spec.ts	runs	admin: a concurrent API edit makes the page's edit stale; the server token renders, exactly one PUT; after Refresh the edit lands	
+test	e2e/upstream-2ff.spec.ts	runs	admin: a manual probe inside the appliance's window is refused 429 (rendered, never retried); after the server-declared Retry-After it is accepted	
+test	e2e/upstream-2ff.spec.ts	runs	admin: an imported declared credential lands in requiresReplacement; the banner + row state render; T2 replace resolves it	
+test	e2e/urlcat-2db.spec.ts	runs	url categories: operator CRUD journey with the revision fence	
+test	e2e/urlcat-2db.spec.ts	runs	two-client stale category write is a structured 409 — no silent overwrite	
+test	e2e/urlcat-2db.spec.ts	runs	lookup renders Uncategorized as taxonomy truth	
+test	e2e/urlcat-2db.spec.ts	runs	feed status + signed status render server truth while the feed stays dormant	
+test	e2e/urlcat-2db.spec.ts	runs	settings: interval-only save round-trips with the settings revision	
+test	e2e/urlcat-2db.spec.ts	runs	overrides: fenced replace and clear-all with subtree ceremony	
+test	e2e/visual-evidence.spec.ts	runs	capture visual evidence	
+test	src/test/api-hardening.test.ts	runs	accepts admin-API paths verbatim	
+test	src/test/api-hardening.test.ts	runs	rejects every non-API shape without normalizing it	
+test	src/test/api-hardening.test.ts	runs	NEVER invokes fetch for a rejected target	
+test	src/test/api-hardening.test.ts	runs	invokes fetch with the exact accepted path	
+test	src/test/api-hardening.test.ts	runs	stops reading a huge body well before consuming it, and cancels	
+test	src/test/api-hardening.test.ts	runs	is UTF-8 safe across chunk boundaries	
+test	src/test/api-hardening.test.ts	runs	yields empty text for a bodyless response	
+test	src/test/api-hardening.test.ts	runs	accepts application/json with parameters, case-insensitively	
+test	src/test/api-hardening.test.ts	runs	rejects lookalikes, other types, and absence	
+test	src/test/api-hardening.test.ts	runs	A: a query created while offline executes its queryFn immediately	
+test	src/test/api-hardening.test.ts	runs	B: a mutation fired while offline executes immediately, never pauses	
+test	src/test/api-hardening.test.ts	runs	C: a failed offline mutation is NOT replayed when connectivity returns	
+test	src/test/api-hardening.test.ts	runs	D: mutations never retry	
+test	src/test/api-hardening.test.ts	runs	E: the profile pins networkMode always + refetchOnReconnect false explicitly	
+test	src/test/app.test.tsx	runs	mounts the application shell with navigation and overview	
+test	src/test/auth-continuity.test.ts	runs	A: different user revalidates → ONE teardown; cache cleared BEFORE the new identity is observed	
+test	src/test/auth-continuity.test.ts	runs	B: same user, changed role → ONE teardown before the new role renders	
+test	src/test/auth-continuity.test.ts	runs	C: same user + same role → NO teardown; TLS fields may refresh	
+test	src/test/auth-continuity.test.ts	runs	D: server loggedOut → teardown → unauthenticated with the session-ended reason	
+test	src/test/auth-continuity.test.ts	runs	E: bootstrap identity while previously authenticated → teardown → auth_error	
+test	src/test/auth-continuity.test.ts	runs	E2: malformed identity payload (decode failure) fails closed with teardown	
+test	src/test/auth-continuity.test.ts	runs	F: transport failure preserves the current identity — no teardown, no fake state	
+test	src/test/auth-continuity.test.ts	runs	F2: five concurrent revalidations of one identity change → ONE read, ONE teardown, ONE transition	
+test	src/test/auth-continuity.test.ts	runs	G: racing boundary 401 + identity-change revalidation → ONE teardown	
+test	src/test/auth-continuity.test.ts	runs	refresh() itself never swaps an authenticated identity without the boundary	
+test	src/test/auth-continuity.test.ts	runs	boundary 401s reported through the client join the same collapsed boundary	
+test	src/test/auth-core.test.ts	runs	decodes setup status incl. TLS fallback fields	
+test	src/test/auth-core.test.ts	runs	decodes a legacy setup response that still carries the reason	
+test	src/test/auth-core.test.ts	runs	decodes logged-out and authenticated auth status	
+test	src/test/auth-core.test.ts	runs	marks the pre-setup bootstrap shape intentionally	
+test	src/test/auth-core.test.ts	runs	rejects invalid roles and malformed payloads	
+test	src/test/auth-core.test.ts	runs	decodes the login union and rejects impossible shapes	
+test	src/test/auth-core.test.ts	runs	expected-policy 401 does NOT invoke the boundary handler	
+test	src/test/auth-core.test.ts	runs	boundary-policy 401 (the default) invokes the handler	
+test	src/test/auth-core.test.ts	runs	five simultaneous boundary 401s collapse to ONE teardown	
+test	src/test/auth-core.test.ts	runs	boot orders setup/status FIRST: needsSetup wins	
+test	src/test/auth-core.test.ts	runs	configured + logged out → unauthenticated	
+test	src/test/auth-core.test.ts	runs	configured + valid identity → authenticated with role	
+test	src/test/auth-core.test.ts	runs	configured + bootstrap shape fails CLOSED to auth_error	
+test	src/test/auth-core.test.ts	runs	transport/decode failure → auth_error, never an assumed session	
+test	src/test/auth-core.test.ts	runs	TLS fallback fields carry through every phase	
+test	src/test/auth-core.test.ts	runs	logout posts once, duplicates join, honest unconfirmed outcome	
+test	src/test/auth-core.test.ts	runs	confirmed logout reports confirmed	
+test	src/test/auth-core.test.ts	runs	mirrors server doctrine viewer < operator < admin	
+test	src/test/auth-core.test.ts	runs	honors known internal routes and falls back to Overview	
+test	src/test/auth-core.test.ts	runs	falls back to Overview when the new role is not authorized (mechanism)	
+test	src/test/auth-core.test.ts	runs	usernames: 1–64 after trim	
+test	src/test/auth-core.test.ts	runs	passwords: length, classes, and the 72-BYTE bcrypt limit	
+test	src/test/auth-logout-race.test.ts	runs	A: logout + same-identity revalidation → one POST, one teardown, deliberate-logout UX	
+test	src/test/auth-logout-race.test.ts	runs	B: logout + revalidation discovering loggedOut → one teardown, logout UX wins	
+test	src/test/auth-logout-race.test.ts	runs	C: logout + identity-replacement revalidation → one teardown, explicit logout wins	
+test	src/test/auth-logout-race.test.ts	runs	D: logout + boundary 401 → one teardown, no transition storm, logout UX final	
+test	src/test/auth-logout-race.test.ts	runs	logout AFTER a completed expiry boundary transitions without re-running owners	
+test	src/test/auth-logout-race.test.ts	runs	a NEW authenticated episode re-arms exactly-once teardown	
+test	src/test/auth-pages.test.tsx	runs	TOTP: transition, invalid 401 w/o boundary, lockout, success clears secrets	
+test	src/test/auth-pages.test.tsx	runs	login 401 renders a form error without any boundary transition	
+test	src/test/auth-pages.test.tsx	runs	setup persistence-failure 500 stays retryable and preserves the form	
+test	src/test/bloblowner.test.ts	runs	delivers an active run: URL created, download triggered, URL revoked, ownership cleared	
+test	src/test/bloblowner.test.ts	runs	a new download supersedes: predecessor aborted, its result cannot deliver	
+test	src/test/bloblowner.test.ts	runs	abortAndRevoke (unmount) cancels the run and no later delivery happens	
+test	src/test/bloblowner.test.ts	runs	the FE-3 authentication boundary aborts the in-flight download; no object URL crosses identities	
+test	src/test/bloblowner.test.ts	runs	deterministic names pass through; hostile names are neutralized	
+test	src/test/cdr-2fg-red.test.tsx	runs	G1 an unresolved subject never classifies or deletes the stored marker	
+test	src/test/cdr-2fg-red.test.tsx	runs	G2 a marker survives the unresolved first render and surfaces once the owner is authoritative	
+test	src/test/cdr-2fg-red.test.tsx	runs	G3 (control) a confirmed mismatch clears the marker and never surfaces it	
+test	src/test/cdr-2fg-red.test.tsx	runs	G4 nothing is dispatched while the subject is unresolved; the ceremony opens once it resolves	
+test	src/test/cdr-2fg-red.test.tsx	runs	G5 a real logout through the auth machine clears the marker the owner surfaced	
+test	src/test/cdr-2fg-red.test.tsx	runs	G6 (control) the unresolved render triggers no recovery call and claims no outcome	
+test	src/test/cdr-api.test.ts	runs	decodes the full shape	
+test	src/test/cdr-api.test.ts	runs	fails closed on a missing derived failOpen	
+test	src/test/cdr-api.test.ts	runs	preserves an unknown failMode string verbatim	
+test	src/test/cdr-api.test.ts	runs	decodes entries with and without enrichment; enabled defaults true	
+test	src/test/cdr-api.test.ts	runs	fails closed on an entry without a name	
+test	src/test/cdr-api.test.ts	runs	preserves an unknown mode verbatim	
+test	src/test/cdr-api.test.ts	runs	decodes the aggregate + live poller fields	
+test	src/test/cdr-api.test.ts	runs	fails closed when the engine claim is absent	
+test	src/test/cdr-api.test.ts	runs	deleteCDRInstance requires the orphaned-trust fingerprint in the response	
+test	src/test/cdr-api.test.ts	runs	enrollCDRInstance sends the token once and returns a token-free result with the post-operation facts	
+test	src/test/cdr-api.test.ts	runs	testCDRFile uploads raw bytes (no JSON header) with the filename query	
+test	src/test/cdr-enroll-recovery.test.tsx	runs	writes a verified non-secret recovery marker BEFORE the POST and keeps it on a lost response	
+test	src/test/cdr-enroll-recovery.test.tsx	runs	sends NO enrollment when the recovery marker cannot be persisted	
+test	src/test/cdr-enroll-recovery.test.tsx	runs	a pending marker mounts the recovery surface; a foreign-subject marker is not inherited	
+test	src/test/cdr-enroll-recovery.test.tsx	runs	an authoritative terminal outcome clears the marker; the auth boundary clears it too	
+test	src/test/cdr-page.test.tsx	runs	viewer mounts ZERO mutation controls on every tab	
+test	src/test/cdr-page.test.tsx	runs	admin disable ceremony issues the absolute-state PUT after confirm	
+test	src/test/cdr-page.test.tsx	runs	delete is a typed T3 ceremony and the notice carries the orphaned fingerprint	
+test	src/test/cdr-page.test.tsx	runs	revoke failure surfaces the server's second-instance requirement verbatim	
+test	src/test/cdr-page.test.tsx	runs	an unknown enrollment outcome latches, clears the single-use token, and never retries	
+test	src/test/cdr-page.test.tsx	runs	a duplicate policy name renders the 409 conflict; delete is a T2 ceremony	
+test	src/test/cdr-tl2-red.test.tsx	runs	a failed auto-enable is rendered from the returned facts, never as 'auto-enabled', and never invites re-enrollment	
+test	src/test/cdr-tl2-red.test.tsx	runs	Abandon clears only the browser marker; no appliance receipt is deleted	
+test	src/test/cdr-trust-lifecycle.test.tsx	runs	LANDED_AND_STORED clears the marker and reports the enrolled credential	
+test	src/test/cdr-trust-lifecycle.test.tsx	runs	NOT_ISSUED clears the marker; AMBIGUOUS keeps it for a later retry	
+test	src/test/cdr-trust-lifecycle.test.tsx	runs	ISSUED_BUT_NOT_STORED offers the orphan-revocation ceremony and accepts only a proven deny	
+test	src/test/cdr-trust-lifecycle.test.tsx	runs	ISSUED_BUT_NOT_STORED without a pooled caller shows the exact Sluice-host command	
+test	src/test/cdr-trust-lifecycle.test.tsx	runs	a server refusal that NAMES the operation keeps the marker for resolution	
+test	src/test/cdr-trust-lifecycle.test.tsx	runs	the lineage is visible on the row and every generation is listed on the delete ceremony	
+test	src/test/cdr-trust-lifecycle.test.tsx	runs	an unproven revocation (502) is rendered verbatim and produces no success; a proven one lists every outcome	
+test	src/test/cdr-trust-lifecycle.test.tsx	runs	a degraded policy store blocks adds and repairs by fenced position	
+test	src/test/contentsec-api.test.ts	runs	decodes a local-mode snapshot and keeps absent fields absent	
+test	src/test/contentsec-api.test.ts	runs	preserves an unrecognized scan mode VERBATIM (never coerced)	
+test	src/test/contentsec-api.test.ts	runs	requires the two identity fields	
+test	src/test/contentsec-api.test.ts	runs	decodes lists with the revision fence; requires the revision	
+test	src/test/contentsec-api.test.ts	runs	decodes the inventory incl. file→rules map	
+test	src/test/contentsec-api.test.ts	runs	preserves unknown posture strings on settings VERBATIM	
+test	src/test/contentsec-api.test.ts	runs	decodes both validate outcomes	
+test	src/test/contentsec-api.test.ts	runs	decodes svc and the disabled cache honestly	
+test	src/test/contentsec-api.test.ts	runs	decodes DPI config	
+test	src/test/contentsec-api.test.ts	runs	decodes the managed-DP ownership signal (editable=false) verbatim	
+test	src/test/contentsec-api.test.ts	runs	every write asserts its fence in the body; reads never submit one	
+test	src/test/contentsec-api.test.ts	runs	uses ONLY canonical /api/dpi paths — never the deprecated aliases	
+test	src/test/contentsec-api.test.ts	runs	recognizes the shared structured revision 409 from the 2E-A surfaces	
+test	src/test/contentsec-api.test.ts	runs	surfaces cluster_publish_rejected as the distinct fleet fact on the allowlist PUT	
+test	src/test/contentsec-api.test.ts	runs	decodes the DPI mutation fleet facts: 200-with-fact and 204 full success	
+test	src/test/contentsec-api.test.ts	runs	YARA DELETE always asserts the reviewed revision as ?ifRevision=	
+test	src/test/contentsec-page.test.tsx	runs	viewer: zero write controls mounted on any tab	
+test	src/test/contentsec-page.test.tsx	runs	operator: exactly the DPI pattern surface; no admin controls	
+test	src/test/contentsec-page.test.tsx	runs	admin: write controls mounted	
+test	src/test/contentsec-page.test.tsx	runs	admin bypass save: ceremony with counts, ifRevision echoed, refresh after	
+test	src/test/contentsec-page.test.tsx	runs	stale bypass save: structured 409 becomes the fresh-truth notice, nothing crashes	
+test	src/test/contentsec-page.test.tsx	runs	network-lost exclusions save latches the unknown outcome	
+test	src/test/contentsec-page.test.tsx	runs	cache clear: ceremony states scope, DELETE issued on confirm	
+test	src/test/contentsec-page.test.tsx	runs	no interaction ever touches the deprecated /api/content-scan aliases	
+test	src/test/contentsec-page.test.tsx	runs	YARA delete: ceremony bound to the reviewed revision; DELETE asserts it	
+test	src/test/contentsec-page.test.tsx	runs	stale YARA delete: structured 409 preserves the rule and forces fresh truth	
+test	src/test/contentsec-page.test.tsx	runs	DPI add renders the fleet publication rejection as a distinct fact	
+test	src/test/contentsec-page.test.tsx	runs	managed data plane: cluster-synced surfaces mount read-only; node-local stays writable	
+test	src/test/dc-pages.test.tsx	runs	file profiles: viewer reads with built-in badge and no mutation controls	
+test	src/test/dc-pages.test.tsx	runs	file profiles: create posts the fenced mutation with normalized extensions	
+test	src/test/dc-pages.test.tsx	runs	file profiles: rename shows the identity truth and PUTs by stable id	
+test	src/test/dc-pages.test.tsx	runs	file profiles: a revision-fence 409 surfaces as the not-applied notice	
+test	src/test/dc-pages.test.tsx	runs	file profiles: a lost connection latches unknown-outcome and blocks writes	
+test	src/test/dc-pages.test.tsx	runs	file profiles: delete is fenced and addressed by stable id	
+test	src/test/dc-pages.test.tsx	runs	header rewrite: viewer sees rules in evaluation order with no controls	
+test	src/test/dc-pages.test.tsx	runs	header rewrite: create posts fenced structured ops and never a stableId	
+test	src/test/dc-pages.test.tsx	runs	header rewrite: zero header operations is refused before any request	
+test	src/test/dc-pages.test.tsx	runs	header rewrite: delete addresses the stableId and honors the fence 409	
+test	src/test/dc-pages.test.tsx	runs	header rewrite: a lost connection latches unknown-outcome	
+test	src/test/dc-pages.test.tsx	runs	header rewrite: the identity-degradation 503 renders truthfully with no controls	
+test	src/test/dcobjects-api.test.ts	runs	decodes profiles with the revision fence and derives builtIn from the ID	
+test	src/test/dcobjects-api.test.ts	runs	tolerates null/absent profiles but requires id and revision	
+test	src/test/dcobjects-api.test.ts	runs	decodes full rules and preserves EVALUATION order verbatim	
+test	src/test/dcobjects-api.test.ts	runs	tolerates a pre-backfill rule without stableId (renders, not addressable)	
+test	src/test/dcobjects-api.test.ts	runs	requires the revision and the legacy numeric id	
+test	src/test/dcobjects-api.test.ts	runs	lowercases, adds the leading dot, dedupes, drops empties	
+test	src/test/dcobjects-api.test.ts	runs	parses Header-Name: value lines and flags malformed lines	
+test	src/test/dcobjects-api.test.ts	runs	parses one header name per line for Remove sections	
+test	src/test/dcobjects-api.test.ts	runs	summarizes set/add/remove compactly and renders — when empty	
+test	src/test/dcobjects-api.test.ts	runs	recognizes the structured conflict from both surfaces	
+test	src/test/dcobjects-api.test.ts	runs	recognizes the structured 503 and rejects other errors	
+test	src/test/decryption-api.test.ts	runs	decodes the aggregate and preserves unknown taxonomy keys verbatim	
+test	src/test/decryption-api.test.ts	runs	fails closed on a missing section	
+test	src/test/decryption-api.test.ts	runs	decodes the coherent snapshot including the rotation identity truth	
+test	src/test/decryption-api.test.ts	runs	fails closed when key_id, revision, or the rotation identity is missing (pre-correction appliance)	
+test	src/test/decryption-api.test.ts	runs	privacy PUT asserts the fence and never carries a rotation	
+test	src/test/decryption-api.test.ts	runs	rotation sends rotate_key + operation identity + the fence and NO posture field	
+test	src/test/decryption-api.test.ts	runs	mintRotationOperationId mints fresh 128-bit (32-hex) identities (never reused)	
+test	src/test/decryption-api.test.ts	runs	decodes entries, stats, and the coherent tunables revision	
+test	src/test/decryption-api.test.ts	runs	fails closed when tunables_revision is missing (pre-2E-B appliance)	
+test	src/test/decryption-api.test.ts	runs	exclusion reads are bounded; evict/clear address the volatile cache truthfully	
+test	src/test/decryption-api.test.ts	runs	decodes tunables meta (server-owned defaults + bounds)	
+test	src/test/decryption-api.test.ts	runs	tunables PUT asserts the fence in the query and snake_case values in the body	
+test	src/test/decryption-api.test.ts	runs	tunablesRelax flags only protection-reducing changes	
+test	src/test/decryption-page.test.tsx	runs	viewer: zero mutation controls on any tab; lifetime labels + node-local copy present	
+test	src/test/decryption-page.test.tsx	runs	operator: exactly the volatile exclusion actions; no privacy/tunable controls	
+test	src/test/decryption-page.test.tsx	runs	admin: privacy, rotation, and tunable controls mount	
+test	src/test/decryption-page.test.tsx	runs	privacy OFF is a T2 ceremony; the PUT asserts the reviewed revision	
+test	src/test/decryption-page.test.tsx	runs	rotation is a T3 typed ceremony bound to fresh truth, with no CA confusion	
+test	src/test/decryption-page.test.tsx	runs	rotation unknown outcome latches and resolves LANDED from OUR receipt in fresh truth	
+test	src/test/decryption-page.test.tsx	runs	evict: exact target, volatile copy, refreshed truth after	
+test	src/test/decryption-page.test.tsx	runs	clear-all: T2 ceremony that never claims to delete policy	
+test	src/test/decryption-page.test.tsx	runs	tunables: tightening saves directly with the fence; a stale 409 preserves the form	
+test	src/test/decryption-page.test.tsx	runs	tunables: a relaxing change requires the guardrail ceremony	
+test	src/test/decryption-page.test.tsx	runs	no interaction touches CDR, content-security writes, or certificate endpoints	
+test	src/test/decryption-recovery-freshness.test.tsx	runs	A: a restored operation is never classified from the pre-operation cache — a forced fresh GET resolves it LANDED	
+test	src/test/decryption-recovery-freshness.test.tsx	runs	B: with a warm cached snapshot and a pending marker, Rotate is not actionable and nothing classifies until fresh truth arrives	
+test	src/test/decryption-recovery-freshness.test.tsx	runs	C: a failed recovery fetch retains marker + latch and offers an explicit retry; only the retried fresh truth resolves	
+test	src/test/decryption-recovery-freshness.test.tsx	runs	D: a throwing sessionStorage.setItem blocks the dispatch entirely; retry works once storage does	
+test	src/test/decryption-recovery-freshness.test.tsx	runs	E: a silent write (read-back mismatch) also blocks the dispatch — the marker must be provably recoverable	
+test	src/test/decryption-recovery-storage.test.tsx	runs	A: a transient storage read failure never reads as 'no marker' — blocked, then retry restores and resolves X	
+test	src/test/decryption-recovery-storage.test.tsx	runs	B: an unsupported-version record blocks Rotate, is never silently discarded, and requires the typed DISCARD ceremony	
+test	src/test/decryption-recovery-storage.test.tsx	runs	C: syntactically valid JSON that fails the marker schema is fail-closed, never a silent 'none'	
+test	src/test/decryption-recovery-storage.test.tsx	runs	D: with storage readable and no marker, the normal no-recovery flow is unchanged	
+test	src/test/decryption-recovery-storage.test.tsx	runs	E: a discard whose removal cannot be verified stays blocked; a later verified removal unblocks	
+test	src/test/decryption-rotation-lifecycle.test.tsx	runs	A/E: an unresolved operation survives unmount/remount; ambiguous truth keeps Rotate blocked and the marker retained	
+test	src/test/decryption-rotation-lifecycle.test.tsx	runs	C: after remount, OUR receipt proves LANDED; the marker clears and a NEW rotation uses a new id	
+test	src/test/decryption-rotation-lifecycle.test.tsx	runs	D: after remount, an unchanged sequence proves NOT-LANDED; the marker clears and a NEW rotation uses a new id	
+test	src/test/decryption-rotation-lifecycle.test.tsx	runs	F: the ambiguous-recovery ceremony clears the marker only after the typed confirmation and dispatches NO mutation	
+test	src/test/decryption-rotation-lifecycle.test.tsx	runs	G: a pending marker from a DIFFERENT authenticated subject is discarded, never inherited	
+test	src/test/decryption-rotation-lifecycle.test.tsx	runs	H/I: the marker is written BEFORE dispatch and carries ONLY the non-secret recovery facts	
+test	src/test/decryption-rotation.test.tsx	runs	a concurrent rotation is AMBIGUOUS for our lost operation — never 'landed', still latched	
+test	src/test/decryption-rotation.test.tsx	runs	NOT-LANDED resolution clears the latch and allows a NEW rotation with a NEW operation id	
+test	src/test/decryption-rotation.test.tsx	runs	LANDED resolution (our receipt exists) becomes a durable notice, unlatches, and never re-rotates	
+test	src/test/diagnose-decoders.test.ts	runs	accepts the real v1 shape and normalizes it	
+test	src/test/diagnose-decoders.test.ts	runs	fails closed on a missing required field	
+test	src/test/diagnose-decoders.test.ts	runs	fails closed on a wrong-typed required field	
+test	src/test/diagnose-decoders.test.ts	runs	rejects an unsupported schema_version and a missing one	
+test	src/test/diagnose-decoders.test.ts	runs	rejects a bare {schema_version: 1}	
+test	src/test/diagnose-decoders.test.ts	runs	storage: a malformed check row fails closed	
+test	src/test/diagnose-decoders.test.ts	runs	upstream: a malformed proxy row fails closed	
+test	src/test/diagnose-decoders.test.ts	runs	config: a malformed utilization row fails closed	
+test	src/test/diagnose-decoders.test.ts	runs	all: a malformed nested sub-result fails closed	
+test	src/test/diagnose-decoders.test.ts	runs	go nil-slice empties (null) decode as empty for present arrays	
+test	src/test/diagnose-decoders.test.ts	runs	all: normalizes nested sub-results into sections	
+test	src/test/download-client.test.ts	runs	rejects non-API targets BEFORE any fetch	
+test	src/test/download-client.test.ts	runs	accepts an allowlisted media type (parameters tolerated) and returns the blob	
+test	src/test/download-client.test.ts	runs	rejects an unexpected media type — arbitrary server bytes never become a download	
+test	src/test/download-client.test.ts	runs	rejects an explicit Content-Length over the cap before reading	
+test	src/test/download-client.test.ts	runs	enforces the cap at the streaming reader when Content-Length is absent/dishonest — controlled error, no partial success	
+test	src/test/download-client.test.ts	runs	propagates HTTP errors with the bounded server text	
+test	src/test/download-client.test.ts	runs	an aborted download rejects with kind=aborted	
+test	src/test/fe4-cancellation.test.ts	runs	overview: the boundary aborts all five in-flight snapshot fetches and nothing enters the next identity's cache	
+test	src/test/fe4-cancellation.test.ts	runs	audit: representative single-query proof of the same contract	
+test	src/test/fe4-cancellation.test.ts	runs	one controller per run: a new run aborts its predecessor; settle clears only the active run	
+test	src/test/fe4-cancellation.test.ts	runs	abort() cancels the active run and clears ownership (unmount path)	
+test	src/test/fe4-cancellation.test.ts	runs	a delayed diagnose request aborts at the auth boundary and its result cannot render	
+test	src/test/foundation.test.ts	runs	committed dist passes the generated-bundle security scan	
+test	src/test/foundation.test.ts	runs	manifest has a hashed entry chunk for the shell	
+test	src/test/foundation.test.ts	runs	generated types carry the do-not-edit provenance header	
+test	src/test/history-page.test.tsx	runs	viewer mounts the read surface + export, and NO mutation controls exist	
+test	src/test/history-page.test.tsx	runs	admin Save with an unobserved outcome: prior snapshot kept, outcome declared unconfirmed, mutations blocked until a fresh GET	
+test	src/test/history-page.test.tsx	runs	unknown Save: a FAILED refresh keeps the latch and blocked controls; only a fresh successful GET (S2) resolves and is adopted	
+test	src/test/history-page.test.tsx	runs	unknown Purge: failed refresh keeps 'Purge outcome unconfirmed' and no success ack; a later successful GET resolves	
+test	src/test/objects-api.test.ts	runs	decodes the full envelope including the fence version	
+test	src/test/objects-api.test.ts	runs	tolerates null/absent groups and missing timestamps; requires id, name, version	
+test	src/test/objects-api.test.ts	runs	keeps the InspectHTTP2 tri-state: absent and null are inherit, never false	
+test	src/test/objects-api.test.ts	runs	decodes every declared enum value; absent enum fields read as inherit	
+test	src/test/objects-api.test.ts	runs	never offers or accepts the retired permissive value	
+test	src/test/objects-api.test.ts	runs	surfaces an unknown security enum as a DEGRADED entry — never coerced	
+test	src/test/objects-api.test.ts	runs	requires the fence version on the envelope	
+test	src/test/objects-api.test.ts	runs	recognizes the structured shape	
+test	src/test/objects-api.test.ts	runs	returns null for non-409s, unstructured bodies, and the version-conflict shape	
+test	src/test/objects-catgroups-page.test.tsx	runs	viewer: reads groups with stable IDs; no mutation controls	
+test	src/test/objects-catgroups-page.test.tsx	runs	marks member categories that no longer resolve as unresolved	
+test	src/test/objects-catgroups-page.test.tsx	runs	operator: create posts the fenced mutation with name + categories	
+test	src/test/objects-catgroups-page.test.tsx	runs	operator: rename shows the ID-stability truth and PUTs by stable id	
+test	src/test/objects-catgroups-page.test.tsx	runs	keeps a dangling member on save unless explicitly unchecked	
+test	src/test/objects-catgroups-page.test.tsx	runs	delete refused by the server renders the authoritative consumers	
+test	src/test/objects-catgroups-page.test.tsx	runs	a version-fence 409 surfaces as the refreshed-objects notice	
+test	src/test/objects-catgroups-page.test.tsx	runs	a lost connection latches the unknown-outcome state and blocks writes	
+test	src/test/objects-decryptprofiles-page.test.tsx	runs	viewer: renders tri-state + enum truth; no mutation controls	
+test	src/test/objects-decryptprofiles-page.test.tsx	runs	renders a contract-violating profile as a degraded read-only row	
+test	src/test/objects-decryptprofiles-page.test.tsx	runs	the certificate-verification select never offers permissive	
+test	src/test/objects-decryptprofiles-page.test.tsx	runs	selecting onInspectError=fail-open surfaces the adaptive-exclusion warning before save	
+test	src/test/objects-decryptprofiles-page.test.tsx	runs	inherit is serialized by omission — never collapsed into false	
+test	src/test/objects-decryptprofiles-page.test.tsx	runs	rename PUTs by stable id and states the exclusion scope stays valid	
+test	src/test/objects-decryptprofiles-page.test.tsx	runs	a referenced delete renders the server's consumers and keeps the row	
+test	src/test/objects-decryptprofiles-page.test.tsx	runs	selecting certVerification=skip surfaces the disabled-verification warning	
+test	src/test/ops-decoders.test.ts	runs	defaults optional fields explicitly	
+test	src/test/ops-decoders.test.ts	runs	decodes the decryption block when present	
+test	src/test/ops-decoders.test.ts	runs	fails closed on a missing required field	
+test	src/test/ops-decoders.test.ts	runs	decodes the full page shape	
+test	src/test/ops-decoders.test.ts	runs	decodes a scan-limited continuation page	
+test	src/test/ops-decoders.test.ts	runs	carries no total — and requires the truth-telling fields	
+test	src/test/ops-decoders.test.ts	runs	validates the verdict/status enum fail-closed	
+test	src/test/ops-decoders.test.ts	runs	defaults operator_action to empty	
+test	src/test/ops-decoders.test.ts	runs	extracts numeric counters sorted and reads the health block	
+test	src/test/ops-decoders.test.ts	runs	maps the backend health vocabulary to badge severities (Codex fix)	
+test	src/test/ops-decoders.test.ts	runs	requires the persistence-truth fields	
+test	src/test/ops-decoders.test.ts	runs	resolves presets relative to now	
+test	src/test/ops-decoders.test.ts	runs	requires both custom bounds	
+test	src/test/ops-decoders.test.ts	runs	rejects unparsable and inverted custom ranges	
+test	src/test/ops-decoders.test.ts	runs	accepts a valid custom range	
+test	src/test/ops-decoders.test.ts	runs	isTimePreset guards without casts	
+test	src/test/pac-2fe-c-red-page.test.tsx	runs	P7 admin: a tab switch with unsaved draft edits asks first; Cancel keeps the editor, Discard leaves	
+test	src/test/pac-2fe-c-red-page.test.tsx	runs	P8 admin: '← All profiles' with unsaved draft edits asks first	
+test	src/test/pac-2fe-c-red-page.test.tsx	runs	P9 admin: an edit stays bound to its base draft revision across Refresh; the conflict is explicit and never silently re-based	
+test	src/test/pac-2fe-c-red-page.test.tsx	runs	P10 admin: an unresolved operation on ANOTHER profile withholds publish here and names it	
+test	src/test/pac-2fe-c-red-page.test.tsx	runs	P11 admin: an UNREADABLE recovery store withholds dispatch	
+test	src/test/pac-2fe-c-red-page.test.tsx	runs	P12 admin: absence from a bounded ring keeps the marker; the operation lookup then proves 'committed, no longer active'	
+test	src/test/pac-2fe-c-red-page.test.tsx	runs	P13 admin: a not-observed operation stays unresolved; the explicit re-send reuses the SAME operationId and candidate	
+test	src/test/pac-2fe-c-red-page.test.tsx	runs	P14 admin: a 2xx naming another operation, or without the positive commit flag, is UNRESOLVED — never 'Published'	
+test	src/test/pac-2fe-c-red-page.test.tsx	runs	P14b admin: published:false on a 200 is not a commit	
+test	src/test/pac-2fe-c-red-page.test.tsx	runs	P15 admin: an intermediary 502 after dispatch is UNRESOLVED (marker kept, publish withheld)	
+test	src/test/pac-2fe-c-red-page.test.tsx	runs	P16 admin: the marker records the reviewed candidate's server digest	
+test	src/test/pac-2fe-c-red.test.ts	runs	C1a absence from a TRUNCATED shown ring (20 listed) is unresolved, never not_landed — even when the base moved	
+test	src/test/pac-2fe-c-red.test.ts	runs	C1b absence from a FULL retained ring (server lookup: retained == cap, not found) is unresolved	
+test	src/test/pac-2fe-c-red.test.ts	runs	C1c a history reset at or after the dispatch, or an unacknowledged reset, makes absence unresolved	
+test	src/test/pac-2fe-c-red.test.ts	runs	C1d absent from a COMPLETE ring with the base UNCHANGED stays unresolved (the request may still reach intent persistence)	
+test	src/test/pac-2fe-c-red.test.ts	runs	C1e absent from a COMPLETE ring with the fence MOVED is the only proven non-commit	
+test	src/test/pac-2fe-c-red.test.ts	runs	C1f a decided+recorded operation is landed with its history revision; currently active only while activeN is that revision	
+test	src/test/pac-2fe-c-red.test.ts	runs	C1g the server-side lookup decides when the operation is beyond the 20 shown	
+test	src/test/pac-2fe-c-red.test.ts	runs	C1h an aborted decision is landed but NOT committed	
+test	src/test/pac-2fe-c-red.test.ts	runs	C1i a profile whose active spec and history are gone cannot prove anything	
+test	src/test/pac-2fe-c-red.test.ts	runs	C2a a write never overwrites a DIFFERENT outstanding operation	
+test	src/test/pac-2fe-c-red.test.ts	runs	C2b the SAME operation may be re-persisted (a resolved re-send)	
+test	src/test/pac-2fe-c-red.test.ts	runs	C2c unreadable storage refuses a write and keeps the unreadable content	
+test	src/test/pac-2fe-c-red.test.ts	runs	C2d unavailable storage refuses a write	
+test	src/test/pac-2fe-c-red.test.ts	runs	C2e a clear is ownership-matched: a late completion of another operation cannot erase the marker	
+test	src/test/pac-2fe-c-red.test.ts	runs	C3a an undecodable or wrongly-typed 2xx is UNRESOLVED (marker kept)	
+test	src/test/pac-2fe-c-red.test.ts	runs	C3b an intermediary 5xx without an authoritative PAC decision is UNRESOLVED	
+test	src/test/pac-2fe-c-red.test.ts	runs	C3c an authoritative structured decision stays a decision	
+test	src/test/pac-2fe-c-red.test.ts	runs	C3d a decoded result must carry the dispatched identity and the action's positive commit flag	
+test	src/test/pac-2fe-c-red.test.ts	runs	C5a the lifecycle decoder keeps draftSpecDigest, the retained/cap counts and the operation lookup	
+test	src/test/pac-2fe-c-red.test.ts	runs	C5b the client asks the appliance for ONE operation by id	
+test	src/test/pac-2fe-c2-red-page.test.tsx	runs	P17 admin: a changed history epoch keeps the operation unresolved, names the broken continuity and withholds the re-send	
+test	src/test/pac-2fe-c2-red-page.test.tsx	runs	P18 admin: re-send → challenge → confirmation → 409 stale keeps the marker (original dispatch time) and reads back authoritatively	
+test	src/test/pac-2fe-c2-red-page.test.tsx	runs	P19 admin: re-send → challenge → confirmation → transport loss keeps the ORIGINAL bindings (dispatch time, candidate digest)	
+test	src/test/pac-2fe-c2-red-page.test.tsx	runs	P20 CONTROL admin: a reload while the re-send's challenge is open keeps the unresolved operation, its marker and the withheld publish	
+test	src/test/pac-2fe-c2-red-page.test.tsx	runs	P21 admin: a committed operation whose spec was replaced by a direct profile PUT is reported as no longer active	
+test	src/test/pac-2fe-c2-red.test.ts	runs	D1 an ACKNOWLEDGED reset stamped by a server clock that runs BEHIND the browser is not dismissed by arithmetic — the epoch changed, so the operation stays unresolved	
+test	src/test/pac-2fe-c2-red.test.ts	runs	D2 delete + recreate whose active revision climbed PAST the reviewed one: the empty new ring is no evidence — unresolved, never not_landed	
+test	src/test/pac-2fe-c2-red.test.ts	runs	D3 delete + recreate reproducing the ORIGINAL revision and spec: the base looks unchanged but the epoch is new — unresolved (a re-send would run the operation again)	
+test	src/test/pac-2fe-c2-red.test.ts	runs	D4 a marker WITHOUT continuity evidence (no incarnation) never proves non-commit, even against a complete ring and a moved fence	
+test	src/test/pac-2fe-c2-red.test.ts	runs	D4b CONTROL — same epoch, complete ring, absent, fence moved ⇒ not_landed is still provable	
+test	src/test/pac-2fe-c2-red.test.ts	runs	D5a a direct profile PUT replaced the spec (activeRevision 4, another digest) while activeN still points at the committed revision ⇒ committed, NOT currently active	
+test	src/test/pac-2fe-c2-red.test.ts	runs	D5b a direct PUT that re-saved the IDENTICAL spec still moved the store revision past the commit ⇒ NOT currently active	
+test	src/test/pac-2fe-c2-red.test.ts	runs	D5c CONTROL — the store still serves exactly what the commit produced ⇒ currently active	
+test	src/test/pac-2fe-c2-red.test.ts	runs	D6a a rewrite with a different candidate digest / dispatch time / fences is REFUSED and the original evidence survives	
+test	src/test/pac-2fe-c2-red.test.ts	runs	D6b CONTROL — an identical re-persist of the same operation is allowed	
+test	src/test/pac-2fe-c2-red.test.ts	runs	D6c the marker records the history epoch and the collection fence it was reviewed in (a reload must recover them)	
+test	src/test/pac-2fe-c2-red.test.ts	runs	D7a historyIncarnation, revision storeRevision, lookup specDigest/storeRevision decode	
+test	src/test/pac-2fe-c2-red.test.ts	runs	D8a publish sends expectedHistoryIncarnation	
+test	src/test/pac-2fe-c2-red.test.ts	runs	D8b rollback sends expectedHistoryIncarnation	
+test	src/test/pac-2fe-c3-red-page.test.tsx	runs	P22 admin: an EMPTY history epoch identity withholds publish and sends nothing	
+test	src/test/pac-2fe-c3-red-page.test.tsx	runs	P23 admin: the dispatched publish carries the reviewed active spec digest as its own fence	
+test	src/test/pac-2fe-c3-red.test.ts	runs	D9a publish sends expectedActiveSpecDigest	
+test	src/test/pac-2fe-c3-red.test.ts	runs	D9b rollback sends expectedActiveSpecDigest	
+test	src/test/pac-2fe-red-page.test.tsx	runs	P1 viewer: zero mutation controls on every tab, zero non-GET requests, node-local labels	
+test	src/test/pac-2fe-red-page.test.tsx	runs	P2 admin: a stale publish renders the server's current revision and is never auto-retried	
+test	src/test/pac-2fe-red-page.test.tsx	runs	P3 admin: the DIRECT challenge shows the binding, needs the exact typed value, and the retry echoes it verbatim with the same operationId	
+test	src/test/pac-2fe-red-page.test.tsx	runs	P4 admin: challenge_stale on retry names the changed fields and is not retried blindly	
+test	src/test/pac-2fe-red-page.test.tsx	runs	P5 admin: a lost response latches UNKNOWN with the operation id persisted before dispatch; Recover resolves LANDED from the lifecycle GET	
+test	src/test/pac-2fe-red-page.test.tsx	runs	P6 admin: history_reset withholds publish and the acknowledgement binds the reviewed active revision + spec digest	
+test	src/test/pac-2fe-red.test.ts	runs	decodes every field and keeps operations/revisions/diff	
+test	src/test/pac-2fe-red.test.ts	runs	rejects an unknown state enum instead of mapping it	
+test	src/test/pac-2fe-red.test.ts	runs	decodes 428 precondition_required and 409 stale with the server token	
+test	src/test/pac-2fe-red.test.ts	runs	is null for non-fence refusals	
+test	src/test/pac-2fe-red.test.ts	runs	decodes confirm_required with the binding preserved verbatim	
+test	src/test/pac-2fe-red.test.ts	runs	decodes challenge_stale with the changed list	
+test	src/test/pac-2fe-red.test.ts	runs	decodes the history_reset refusal with the ack binding	
+test	src/test/pac-2fe-red.test.ts	runs	publish carries the client operationId, the reviewed draft and the fence; the confirm echo is verbatim	
+test	src/test/pac-2fe-red.test.ts	runs	delete profile carries the revision as a query parameter and no body	
+test	src/test/pac-2fe-red.test.ts	runs	mints RFC 4122 UUIDs for operation identity (the server requires a UUID)	
+test	src/test/pac-2fe-red.test.ts	runs	landed when a decided operation carries our id	
+test	src/test/pac-2fe-red.test.ts	runs	pending when the pending op is ours; ambiguous when the ambiguity names us	
+test	src/test/pac-2fe-red.test.ts	runs	absent + base unchanged is UNRESOLVED; absent + complete ring + moved fence is the only proven non-commit	
+test	src/test/pac-2fe-red.test.ts	runs	write verifies by read-back and is subject-bound	
+test	src/test/pac-2fe-red.test.ts	runs	a corrupting storage fails the write (no marker ⇒ no dispatch)	
+test	src/test/pac-2fe-red.test.ts	runs	non-UUID operation ids and unreadable payloads are refused / typed	
+test	src/test/platform.test.ts	runs	persists only valid preferences and stamps data-theme	
+test	src/test/platform.test.ts	runs	rejects garbage stored values	
+test	src/test/platform.test.ts	runs	resolves system against prefers-color-scheme	
+test	src/test/platform.test.ts	runs	reads primitives and composes	
+test	src/test/platform.test.ts	runs	fails closed with precise paths	
+test	src/test/platform.test.ts	runs	decodes a JSON success through the boundary	
+test	src/test/platform.test.ts	runs	models backend errors as bounded (status, text)	
+test	src/test/platform.test.ts	runs	rejects non-JSON success bodies and decode failures	
+test	src/test/platform.test.ts	runs	classifies retries: never 4xx, bounded 5xx/network	
+test	src/test/platform.test.ts	runs	applies the CULVERT security defaults	
+test	src/test/policy-auth-api.test.ts	runs	decodes the full derived schema	
+test	src/test/policy-auth-api.test.ts	runs	marks an UNKNOWN outcome fail-closed (outcomeKnown null, not editable)	
+test	src/test/policy-auth-api.test.ts	runs	marks an UNKNOWN predicate type fail-closed (never treated as cidr)	
+test	src/test/policy-auth-api.test.ts	runs	a missing auth spec decodes (degraded) but is never editable	
+test	src/test/policy-auth-api.test.ts	runs	malformed nested shapes fail closed with DecodeError	
+test	src/test/policy-auth-api.test.ts	runs	decodes the envelope incl. the RUNNING version contract and the server note verbatim	
+test	src/test/policy-auth-api.test.ts	runs	a missing version fails closed (pre-2C envelope is not silently accepted)	
+test	src/test/policy-auth-api.test.ts	runs	seeds faithfully and serializes ONLY auth-editable PolicyRule keys	
+test	src/test/policy-auth-api.test.ts	runs	emits enabled/schedule/providerRefs/broadExemption only when set	
+test	src/test/policy-auth-api.test.ts	runs	the frozen enum and its guard agree	
+test	src/test/policy-authrules.test.tsx	runs	viewer: rules render read-only; no mutation or default-outcome controls	
+test	src/test/policy-authrules.test.tsx	runs	operator: STILL read-only — the backend is admin-only and the page mirrors it	
+test	src/test/policy-authrules.test.tsx	runs	renders the server's Exempt note verbatim and badges Exempt as a warning-class waiver	
+test	src/test/policy-authrules.test.tsx	runs	admin create: POSTs the serialized auth rule with ifVersion asserted	
+test	src/test/policy-authrules.test.tsx	runs	editor warns when an Access Policy Draft is active: the save invalidates its baseline	
+test	src/test/policy-authrules.test.tsx	runs	admin delete: tier-2 ceremony names the rule and immediacy; DELETE goes by stable id with ifVersion	
+test	src/test/policy-authrules.test.tsx	runs	admin reorder: staged move + apply POSTs {ids} in the new order; a 409 discards visibly	
+test	src/test/policy-authrules.test.tsx	runs	admin reorder conflict: the 409 discards the staging visibly, nothing silently reapplies	
+test	src/test/policy-authrules.test.tsx	runs	a rule with an unknown outcome renders its raw value and its Edit control is disabled	
+test	src/test/policy-authrules.test.tsx	runs	default outcome to Exempt: tier-3 requires the typed word OPEN; PUT carries the exact body	
+test	src/test/policy-authrules.test.tsx	runs	default outcome back to Default: tier-3 typed REQUIRE	
+test	src/test/policy-authrules.test.tsx	runs	unknown current default (§19): the control blocks changes until fresh recognizable truth	
+test	src/test/policy-authrules.test.tsx	runs	SSORequired provider refs: resolved refs render; a dangling ref is marked unresolved, never dropped	
+test	src/test/policy-authrules.test.tsx	runs	a ?rule= deep link opens the linked rule's detail by stable ID	
+test	src/test/policy-authrules.test.tsx	runs	a valid-but-absent ?rule= renders the truthful not-in-snapshot callout	
+test	src/test/policy-commit.test.tsx	runs	the review shows diff counts + names, every shadow finding with advisory copy, and a tester link; comment is REQUIRED	
+test	src/test/policy-commit.test.tsx	runs	commit posts the reviewed candidate version + comment; success is declared only after refreshed truth agrees	
+test	src/test/policy-commit.test.tsx	runs	a commit version conflict warns that unreviewed changes would have been activated, and offers a review reload	
+test	src/test/policy-commit.test.tsx	runs	a persistence failure surfaces the server's draft-retained truth verbatim and clears nothing	
+test	src/test/policy-commit.test.tsx	runs	commit success with DISAGREEING refreshed state renders the controlled inconsistency posture	
+test	src/test/policy-decoders.test.ts	runs	decodes a valid running envelope	
+test	src/test/policy-decoders.test.ts	runs	decodes a valid draft envelope	
+test	src/test/policy-decoders.test.ts	runs	decodes the persisted flag	
+test	src/test/policy-decoders.test.ts	runs	fails closed on an invalid version	
+test	src/test/policy-decoders.test.ts	runs	fails closed on a malformed rule	
+test	src/test/policy-decoders.test.ts	runs	classifies access rules (both spellings) as access	
+test	src/test/policy-decoders.test.ts	runs	excludes Stage-1 auth rules from the access surface	
+test	src/test/policy-decoders.test.ts	runs	handles an unknown future rule type fail-closed (never an access rule)	
+test	src/test/policy-decoders.test.ts	runs	does not equate server count with rules.length	
+test	src/test/policy-decoders.test.ts	runs	decodes the matched union	
+test	src/test/policy-decoders.test.ts	runs	decodes the no-match union with defaultAction	
+test	src/test/policy-decoders.test.ts	runs	accepts only the supported rulebase values	
+test	src/test/policy-decoders.test.ts	runs	fails closed on a malformed trace	
+test	src/test/policy-decoders.test.ts	runs	fails closed on a malformed auth block	
+test	src/test/policy-decoders.test.ts	runs	rejects a matched payload missing its rule/action contract	
+test	src/test/policy-decoders.test.ts	runs	rejects a no-match payload missing defaultAction, and bare payloads	
+test	src/test/policy-decoders.test.ts	runs	decodes a valid empty reference set	
+test	src/test/policy-decoders.test.ts	runs	decodes an access-rule reference	
+test	src/test/policy-decoders.test.ts	runs	decodes an auth-rule reference (non-navigable surface before 2C)	
+test	src/test/policy-decoders.test.ts	runs	fails closed on a malformed reference row	
+test	src/test/policy-decoders.test.ts	runs	accepts a plausible ULID	
+test	src/test/policy-decoders.test.ts	runs	rejects malformed and oversized values	
+test	src/test/policy-deeplink.test.tsx	runs	a new deep link is authoritative over the active filter: reset → row exists → focus → highlight → announce	
+test	src/test/policy-deeplink.test.tsx	runs	A → B → A locates and announces A again	
+test	src/test/policy-deeplink.test.tsx	runs	valid → malformed clears the previous highlight and announcement	
+test	src/test/policy-deeplink.test.tsx	runs	valid → nonexistent-but-plausible clears old state and shows the truthful callout	
+test	src/test/policy-defaultaction.test.tsx	runs	viewer sees the current default action with no mutation control	
+test	src/test/policy-defaultaction.test.tsx	runs	the ceremony states LIVE-immediately + never-staged EVEN with Require Commit armed; success renders the returned server value	
+test	src/test/policy-defaultaction.test.tsx	runs	an unknown outcome latches THIS control until a fresh successful GET of the default-action truth	
+test	src/test/policy-draftbar.test.tsx	runs	state A (live-write): admin gets the arm control; the ceremony PUTs require_commit true	
+test	src/test/policy-draftbar.test.tsx	runs	state A: operator sees the mode truth but no mode controls	
+test	src/test/policy-draftbar.test.tsx	runs	state B (armed, no draft): staged-write truth + admin disarm; a dirty-draft 409 shows the server refusal verbatim	
+test	src/test/policy-draftbar.test.tsx	runs	state C (shared candidate): actor, pending counts, revert ceremony with impact; actor warning only for a DIFFERENT user	
+test	src/test/policy-draftbar.test.tsx	runs	state C: no shared-actor warning when the current user opened the draft	
+test	src/test/policy-draftbar.test.tsx	runs	state D (stranded): admin may resume review or revert; commit is never offered	
+test	src/test/policy-draftbar.test.tsx	runs	state D (stranded): operator gets the warning and safe revert, never resume or commit	
+test	src/test/policy-draftbar.test.tsx	runs	2C §8 (stale base): critical callout with the exact guidance; commit entry withheld; revert still offered	
+test	src/test/policy-draftbar.test.tsx	runs	2C §8 (fresh base): no stale callout; commit entry offered; absent baseStale decodes as fresh	
+test	src/test/policy-editor.test.tsx	runs	viewer mounts NO mutation controls (absent, not disabled)	
+test	src/test/policy-editor.test.tsx	runs	operator edit submits the FULL preserved definition, fenced with the snapshot version, without server-owned fields	
+test	src/test/policy-editor.test.tsx	runs	structured 409 preserves the form, blocks resubmit, and clears on fresh server truth	
+test	src/test/policy-editor.test.tsx	runs	unknown outcome latches the page: controls blocked, failed refresh keeps the latch, fresh policy+draft resolves	
+test	src/test/policy-editor.test.tsx	runs	delete ceremony names the rule and fences the DELETE with the snapshot version	
+test	src/test/policy-learning-api.test.ts	runs	decodes every field of the full DTO	
+test	src/test/policy-learning-api.test.ts	runs	carries server staleness verbatim and decision metadata	
+test	src/test/policy-learning-api.test.ts	runs	an unknown state is preserved verbatim and classified unknown	
+test	src/test/policy-learning-api.test.ts	runs	malformed nested evidence fails closed	
+test	src/test/policy-learning-api.test.ts	runs	decodes the session DTO with quality facts	
+test	src/test/policy-learning-api.test.ts	runs	decodes the status envelope (enabled shape)	
+test	src/test/policy-learning-api.test.ts	runs	decodes the disabled status shape (no engine)	
+test	src/test/policy-learning-api.test.ts	runs	decodes config with the READ-ONLY thresholds contract	
+test	src/test/policy-learning-page.test.tsx	runs	viewer: NODE-LOCAL + ADVISORY notes render verbatim; quality facts shown; zero controls	
+test	src/test/policy-learning-page.test.tsx	runs	operator: session + generate + reject offered; governance and accept are NOT	
+test	src/test/policy-learning-page.test.tsx	runs	operator start: POSTs {action:start}; the T1 ceremony states scope honestly	
+test	src/test/policy-learning-page.test.tsx	runs	operator generate: POSTs {session_id} and renders the server summary facts	
+test	src/test/policy-learning-page.test.tsx	runs	admin accept: exact ceremony wording; POST body is exactly {id, action, if_version}; success renders server truth + review link	
+test	src/test/policy-learning-page.test.tsx	runs	draft mode NOT armed: no Accept button, an explanation instead, and NO way to arm from this page	
+test	src/test/policy-learning-page.test.tsx	runs	stale recommendation: server stale_reasons render; Accept is not offered as fresh	
+test	src/test/policy-learning-page.test.tsx	runs	already_done accept converges idempotently and says so	
+test	src/test/policy-learning-page.test.tsx	runs	operator reject: decision-only POST with the bounded reason	
+test	src/test/policy-learning-page.test.tsx	runs	disable while a session is active: the server 409 renders verbatim (complete or cancel first)	
+test	src/test/policy-learning-page.test.tsx	runs	state B: verification sees the target in RUNNING — Policy state advanced, NOT an inconsistency	
+test	src/test/policy-learning-page.test.tsx	runs	state C: already_done=true with the target in RUNNING — legitimate idempotent success, no draft requirement	
+test	src/test/policy-learning-page.test.tsx	runs	state D: target exists but is now enabled/edited — state advanced, never 'Accept corrupted'	
+test	src/test/policy-learning-page.test.tsx	runs	state E: target absent / draft reverted — state advanced, historical Accepted truth retained	
+test	src/test/policy-learning-page.test.tsx	runs	state F: verification GET failure — verification unavailable, no false inconsistency assertion	
+test	src/test/policy-reorder.test.tsx	runs	entering reorder mode blocks create/edit/delete and pauses the filter; moves stage locally with NO server mutation	
+test	src/test/policy-reorder.test.tsx	runs	Apply posts the full old-priorities-in-new-order permutation, fenced with the snapshot version	
+test	src/test/policy-reorder.test.tsx	runs	Discard clears the staged permutation without any server call	
+test	src/test/policy-reorder.test.tsx	runs	a 409 on Apply discards the staged permutation VISIBLY and explains — never rebases	
+test	src/test/policy-reorder.test.tsx	runs	an unknown Apply outcome discards the untrustworthy staging and latches all mutations	
+test	src/test/policy-tester-ownership.test.ts	runs	shares ONE implementation with FE-4 diagnostics (no fork)	
+test	src/test/policy-tester-ownership.test.ts	runs	a new tester run aborts its predecessor at the network layer	
+test	src/test/policy-tester-ownership.test.ts	runs	unmount abort cancels the active run and clears ownership	
+test	src/test/policy-tester-ownership.test.ts	runs	the authentication boundary aborts an in-flight tester run and its result cannot render into the next identity	
+test	src/test/policy-whereused.test.tsx	runs	fetches only on explicit operator interest	
+test	src/test/policy-whereused.test.tsx	runs	access-rule/policy consumers deep-link by stable ID to the migrated route	
+test	src/test/policy-whereused.test.tsx	runs	auth-rule and category-group consumers deep-link by stable ID (2D-A §19)	
+test	src/test/policy-whereused.test.tsx	runs	an auth-rule consumer with an unreviewed view string renders info-only	
+test	src/test/policy-whereused.test.tsx	runs	an arbitrary/malicious server view string can never mint a route	
+test	src/test/policy-write.test.ts	runs	preserves every editable field on edit and never emits server-owned data	
+test	src/test/policy-write.test.ts	runs	tri-states absent on the wire stay absent in the replacement body	
+test	src/test/policy-write.test.ts	runs	create carries the requested priority hint; zero means server-assigned	
+test	src/test/policy-write.test.ts	runs	refuses to seed from auth rules, unknown ruleTypes, and unsupported actions	
+test	src/test/policy-write.test.ts	runs	a legacy rule with no ruleType round-trips without inventing one	
+test	src/test/policy-write.test.ts	runs	decodes the structured 409	
+test	src/test/policy-write.test.ts	runs	returns null for non-409, plain-text 409, and wrong-shape JSON	
+test	src/test/policy-write.test.ts	runs	inactive: common truth only, no invented candidate fields	
+test	src/test/policy-write.test.ts	runs	active: requires diff/pendingCount/version; tolerates null shadows	
+test	src/test/policy-write.test.ts	runs	active missing candidate fields fails closed	
+test	src/test/policy-write.test.ts	runs	stranded recovery shape decodes: active draft with requireCommit OFF	
+test	src/test/pr-c10-codex-red.test.tsx	runs	control: an answer naming another IPv6 literal stays unproven	
+test	src/test/pr-c10-codex-red.test.tsx	runs	New entry / Edit / Delete entry stay disabled until the probe answers, then re-enable	
+test	src/test/pr-c11-codex-red.test.tsx	runs	control: an answer naming another numeric host stays unproven	
+test	src/test/pr-c12-codex-red.test.tsx	runs	control: an answer keeping a trailing dot the appliance would have stripped stays unproven	
+test	src/test/pr-c13-codex-red.test.tsx	runs	control: an answer naming a host that decodes to different letters stays unproven	
+test	src/test/pr-c13-codex-red.test.tsx	runs	control: a returned host with a malformed punycode label stays unproven	
+test	src/test/pr-c14-codex-red.test.tsx	runs	create with a host carrying a leading NEXT LINE resolves	
+test	src/test/pr-c14-codex-red.test.tsx	runs	control: an answer dropping a ZERO WIDTH SPACE the appliance keeps stays unproven	
+test	src/test/pr-c14-codex-red.test.tsx	runs	the editor's draftToSpec trims exactly as the appliance does	
+test	src/test/pr-c15-codex-red.test.tsx	runs	decodes probe.manualInFlight	
+test	src/test/pr-c15-codex-red.test.tsx	runs	polls until no run is in flight and the health advanced, then reads the results back	
+test	src/test/pr-c15-codex-red.test.tsx	runs	control: no run in flight and no health advanced stays unproven	
+test	src/test/pr-c9-codex-red.test.tsx	runs	control: an answer naming another username, host or port stays unproven	
+test	src/test/retention-decoders.test.ts	runs	decodes an enabled store with full usage	
+test	src/test/retention-decoders.test.ts	runs	decodes a disabled-but-configurable store with minimal usage — absent stats stay undefined, never zero	
+test	src/test/retention-decoders.test.ts	runs	decodes a disabled non-configurable store	
+test	src/test/retention-decoders.test.ts	runs	decodes encryption posture combinations	
+test	src/test/retention-decoders.test.ts	runs	decodes a capped (approximate) count	
+test	src/test/retention-decoders.test.ts	runs	guard optional disk fields absent decode as undefined	
+test	src/test/retention-decoders.test.ts	runs	fails closed on a wrong required type	
+test	src/test/retention-decoders.test.ts	runs	fails closed on malformed nested usage	
+test	src/test/retention-decoders.test.ts	runs	fails closed on a malformed estimate	
+test	src/test/retention-decoders.test.ts	runs	fails closed on a malformed guard	
+test	src/test/retention-decoders.test.ts	runs	rejects bare/incomplete payloads	
+test	src/test/traffic-status.test.tsx	runs	renders content/inspection blocks as critical, fail-open CDR error as warn, unknown as neutral	
+test	src/test/traffic-status.test.tsx	runs	states what the status means, and never invents a meaning for an unknown status	
+test	src/test/traffic-status.test.tsx	runs	offers the emitted statuses in the Status filter and sends them verbatim	
+test	src/test/upstream-2ff-c-red-page.test.tsx	runs	Q2 a manual probe answered by a generic view (no explicit result) is unproven	
+test	src/test/upstream-2ff-c-red-page.test.tsx	runs	Q3a a refusal whose error/authority carry a password never reaches the DOM	
+test	src/test/upstream-2ff-c-red-page.test.tsx	runs	Q3b a 400 echoing the submitted T2 password never reaches the DOM	
+test	src/test/upstream-2ff-c-red-page.test.tsx	runs	Q3c a 2xx malformed body carrying the password never reaches the DOM	
+test	src/test/upstream-2ff-c-red-page.test.tsx	runs	Q3d a failed initial GET whose body carries a secret never reaches the DOM	
+test	src/test/upstream-2ff-c-red-page.test.tsx	runs	Q4 a malformed fence is never stringified and never a 'nothing changed' verdict	
+test	src/test/upstream-2ff-c-red-page.test.tsx	runs	Q5 a status/code mismatch is not an authoritative verdict	
+test	src/test/upstream-2ff-c-red-unproven.test.ts	runs	U1 transport deaths are unproven	
+test	src/test/upstream-2ff-c-red-unproven.test.ts	runs	U2 an unverifiable 2xx is unproven	
+test	src/test/upstream-2ff-c-red-unproven.test.ts	runs	U3 a recognised refusal is a verdict; an unrecognised non-2xx body is not	
+test	src/test/upstream-2ff-c-red.test.ts	runs	a generic view without `entry` is unproven	
+test	src/test/upstream-2ff-c-red.test.ts	runs	an `entry` naming another authority is unproven	
+test	src/test/upstream-2ff-c-red.test.ts	runs	an `entry` that is not managed is unproven	
+test	src/test/upstream-2ff-c-red.test.ts	runs	an `entry` absent from the returned list is unproven	
+test	src/test/upstream-2ff-c-red.test.ts	runs	a generic view without `entry` is unproven	
+test	src/test/upstream-2ff-c-red.test.ts	runs	an `entry` with another id is unproven	
+test	src/test/upstream-2ff-c-red.test.ts	runs	an `entry` that does not reflect the submitted port is unproven	
+test	src/test/upstream-2ff-c-red.test.ts	runs	replace: an `entry` still reporting `none` is unproven	
+test	src/test/upstream-2ff-c-red.test.ts	runs	replace: a generic view without `entry` is unproven	
+test	src/test/upstream-2ff-c-red.test.ts	runs	replace: the republished list row must also read `configured`	
+test	src/test/upstream-2ff-c-red.test.ts	runs	clear: an `entry` still reporting `configured` is unproven	
+test	src/test/upstream-2ff-c-red.test.ts	runs	clear: an `entry` with another id is unproven	
+test	src/test/upstream-2ff-c-red.test.ts	runs	a generic view without `deleted` is unproven	
+test	src/test/upstream-2ff-c-red.test.ts	runs	`deleted` naming another id is unproven	
+test	src/test/upstream-2ff-c-red.test.ts	runs	a list that still carries the id is unproven	
+test	src/test/upstream-2ff-c-red.test.ts	runs	a generic view without `summary` is unproven	
+test	src/test/upstream-2ff-c-red.test.ts	runs	a summary without `ok: true` is unproven	
+test	src/test/upstream-2ff-c-red.test.ts	runs	create	
+test	src/test/upstream-2ff-c-red.test.ts	runs	create normalises host case, trailing dot and the default port	
+test	src/test/upstream-2ff-c-red.test.ts	runs	update	
+test	src/test/upstream-2ff-c-red.test.ts	runs	replace	
+test	src/test/upstream-2ff-c-red.test.ts	runs	clear	
+test	src/test/upstream-2ff-c-red.test.ts	runs	delete	
+test	src/test/upstream-2ff-c-red.test.ts	runs	probe	
+test	src/test/upstream-2ff-c-red.test.ts	runs	vanished needs an id	
+test	src/test/upstream-2ff-c-red.test.ts	runs	credential_bound needs id + revision + a credential-state enum	
+test	src/test/upstream-2ff-c-red.test.ts	runs	probe refusals need a numeric retryAfterSeconds	
+test	src/test/upstream-2ff-c-red.test.ts	runs	confirm_required needs confirmValue equal to the id	
+test	src/test/upstream-2ff-c-red.test.ts	runs	an id that is not a safe token is refused	
+test	src/test/upstream-2ff-c-red.test.ts	runs	an authority with a userinfo password is dropped from the typed facts	
+test	src/test/upstream-2ff-c-red.test.ts	runs	a safe authority is kept	
+test	src/test/upstream-2ff-red-page.test.tsx	runs	P1 viewer: zero mutation controls, zero non-GET requests, node-local + mode + coverage shown	
+test	src/test/upstream-2ff-red-page.test.tsx	runs	P2 admin: a YAML-owned entry is read-only beside a managed entry with controls	
+test	src/test/upstream-2ff-red-page.test.tsx	runs	P3 admin: create carries the loaded document revision; 409 stale renders the server token and is never auto-retried	
+test	src/test/upstream-2ff-red-page.test.tsx	runs	P3b admin: 428 precondition_required renders the server's current revision	
+test	src/test/upstream-2ff-red-page.test.tsx	runs	P4a admin: editing a credentialed entry's authority renders 409 credential_bound as the server fact	
+test	src/test/upstream-2ff-red-page.test.tsx	runs	P4b admin: deleting a credentialed entry renders 409 credential_present; the token travels in the query only	
+test	src/test/upstream-2ff-red-page.test.tsx	runs	P5 admin: T2 replace — password field, body-only transport, no trace in DOM / URL / storage afterwards	
+test	src/test/upstream-2ff-red-page.test.tsx	runs	P6 admin: T3 clear needs the exact entry id typed; the body carries confirm and no password	
+test	src/test/upstream-2ff-red-page.test.tsx	runs	P7a admin: a rate-limited manual probe renders retryAfterSeconds and is not retried	
+test	src/test/upstream-2ff-red-page.test.tsx	runs	P7b admin: a completed manual probe renders the counts-only summary	
+test	src/test/upstream-2ff-red-page.test.tsx	runs	P8a: no_eligible_parent + requiresReplacement render the critical banner without a bypass claim	
+test	src/test/upstream-2ff-red-page.test.tsx	runs	P8b: direct_fallback says traffic is bypassing the chain	
+test	src/test/upstream-2ff-red-page.test.tsx	runs	P9 admin: a rejected stored document renders the degraded fact and the 409 document_rejected	
+test	src/test/upstream-2ff-red-page.test.tsx	runs	P10 admin: a mutation whose transport died latches the page UNKNOWN and disables further mutations	
+test	src/test/upstream-2ff-red.test.ts	runs	decodes the complete 2F-C/2F-D read model	
+test	src/test/upstream-2ff-red.test.ts	runs	decodes the optional degraded / yamlDegraded / summary / entry fields	
+test	src/test/upstream-2ff-red.test.ts	runs	tolerates a null entries list (the wire shape of an empty pool)	
+test	src/test/upstream-2ff-red.test.ts	runs	the enum vocabularies are exactly the frozen 2F-C/2F-D sets	
+test	src/test/upstream-2ff-red.test.ts	runs	428 precondition_required carries the server's current revision	
+test	src/test/upstream-2ff-red.test.ts	runs	409 stale carries the server's current revision + id	
+test	src/test/upstream-2ff-red.test.ts	runs	a 409 with another code is NOT a fence	
+test	src/test/upstream-2ff-red.test.ts	runs	duplicate_authority carries the count and nothing else about the entry	
+test	src/test/upstream-2ff-red.test.ts	runs	confirm_required carries the server-named confirm field + value	
+test	src/test/upstream-2ff-red.test.ts	runs	an unknown code, a text/plain body, or a transport death is never classified	
+test	src/test/upstream-2ff-red.test.ts	runs	create carries the DOCUMENT revision and exactly the spec keys	
+test	src/test/upstream-2ff-red.test.ts	runs	update carries the ENTRY revision on PUT /entries/{id}	
+test	src/test/upstream-2ff-red.test.ts	runs	delete carries the token in the QUERY only, with no body	
+test	src/test/upstream-2ff-red.test.ts	runs	replace (T2) sends the password in the BODY only, never the URL	
+test	src/test/upstream-2ff-red.test.ts	runs	clear (T3) sends the typed confirm and NO password key	
+test	src/test/upstream-2ff-red.test.ts	runs	the manual probe is a bodiless POST /api/upstream/health	
+test	src/test/upstream-2ff-red.test.ts	runs	no mutation ever asserts the derived credential state	
+test	src/test/upstream-2ff-red.test.ts	runs	a username-only authority is the legitimate shape and decodes	
+test	src/test/upstream-2ff-red.test.ts	runs	decodes the counts-only summary	
+test	src/test/upstream-2ff-red.test.ts	runs	only direct_fallback says traffic is bypassing; both degraded modes are critical (C11)	
+test	src/test/upstream-2ff-red.test.ts	runs	coverage always reads plain-HTTP-only and never claims protection (C7)	
+test	src/test/upstream-2ff-red.test.ts	runs	credential states: requiresReplacement is distinct and ineligible (C12)	
+test	src/test/upstream-2ff-red.test.ts	runs	health renders the bounded reason enum only	
+test	src/test/urlcat-api.test.ts	runs	decodes categories + the server-owned revision and ownership truth	
+test	src/test/urlcat-api.test.ts	runs	refuses a payload without a revision (fail-closed)	
+test	src/test/urlcat-api.test.ts	runs	refuses a row without the server-owned writable truth (fail-closed)	
+test	src/test/urlcat-api.test.ts	runs	refuses a missing or unknown builtInAuthority (fail-closed)	
+test	src/test/urlcat-api.test.ts	runs	recognizes the Blocker-D structured 409	
+test	src/test/urlcat-api.test.ts	runs	returns null for a revision conflict (distinct 409 shape)	
+test	src/test/urlcat-api.test.ts	runs	recognizes the structured 409	
+test	src/test/urlcat-api.test.ts	runs	returns null for a plain-text 409 (e.g. strict-create name collision)	
+test	src/test/urlcat-api.test.ts	runs	returns null for non-409s and non-ApiErrors	
+test	src/test/urlcat-api.test.ts	runs	keeps an empty category as taxonomy truth (never reinterpreted)	
+test	src/test/urlcat-api.test.ts	runs	keeps UT1 unconfigured fields null — never fabricated zeros	
+test	src/test/urlcat-api.test.ts	runs	null facts stay null — never version 0 / epoch / '0 hosts changed'	
+test	src/test/urlcat-api.test.ts	runs	decodes a full activation delta when present	
+test	src/test/urlcat-api.test.ts	runs	passes an unknown state through for degraded rendering — never coerced	
+test	src/test/urlcat-api.test.ts	runs	the bounded vocabulary matches the server's nine states	
+test	src/test/urlcat-api.test.ts	runs	decodes the resolved branch	
+test	src/test/urlcat-api.test.ts	runs	decodes the resolve_error branch and cluster_publish_rejected	
+test	src/test/urlcat-api.test.ts	runs	refuses a payload without a revision (fail-closed fence input)	
+test	src/test/urlcat-api.test.ts	runs	treats {} overrides as the legitimate empty set	
+test	src/test/urlcat-api.test.ts	runs	decodes all three kinds with subtree keys	
+test	src/test/urlcat-page.test.tsx	runs	renders type truth and the UT1 community label — never generic feed-backed	
+test	src/test/urlcat-page.test.tsx	runs	strict create sends the fenced POST and the editor mirrors the host cap	
+test	src/test/urlcat-page.test.tsx	runs	a stale-revision 409 renders the Not applied notice — never a silent overwrite	
+test	src/test/urlcat-page.test.tsx	runs	a delete refused by references renders the server's consumers	
+test	src/test/urlcat-page.test.tsx	runs	lookup runs manually and renders Uncategorized as taxonomy truth	
+test	src/test/urlcat-page.test.tsx	runs	stale state renders the LKG-serving truth, never 'not serving'	
+test	src/test/urlcat-page.test.tsx	runs	never_succeeded nulls render as Never activated — no zeros, no epochs	
+test	src/test/urlcat-page.test.tsx	runs	an unknown state renders the degraded callout — never coerced healthy	
+test	src/test/urlcat-page.test.tsx	runs	managed-DP settings render CP ownership and no save control	
+test	src/test/urlcat-page.test.tsx	runs	cluster_publish_rejected renders local-saved-fleet-rejected — never Save failed	
+test	src/test/urlcat-page.test.tsx	runs	signed-feed owned built-ins lose Edit/Delete, offer Manage with Overrides (tab switch), and the page explains authority	
+test	src/test/urlcat-page.test.tsx	runs	local authority keeps built-in rows editable and shows no ownership callout	
+test	src/test/urlcat-page.test.tsx	runs	overrides render subtree copy and clear-all shows counts in the T2 dialog	
+test	src/test/urlcat-page.test.tsx	runs	a stale override replacement renders the conflict notice and keeps the set	
