@@ -4731,6 +4731,7 @@ Firefox (all platforms):
         <div class="panel-header"><span class="panel-title">High Availability</span></div>
         <div style="padding:20px">
           <div class="banner warn" id="ha-authority-banner" role="alert" style="display:none;margin-bottom:16px;align-items:flex-start"></div>
+          <div class="banner warn" id="ha-gate-banner" style="display:none;margin-bottom:16px;align-items:flex-start"></div>
           <div id="ha-disabled-section">
             <p style="color:var(--muted);font-size:.85rem;margin-bottom:16px">
               Enable Active/Passive HA to run a standby Control Plane that automatically takes over
@@ -19767,6 +19768,17 @@ async function loadHA(isCP) {
       } else {
         haCmd.textContent = '';
       }
+      // ADR-0064 part D: what polling data planes state about the
+      // configuration they hold, classified against this node's record.
+      // Display only; textContent per line (the lines are server text).
+      const gateBanner = document.getElementById('ha-gate-banner');
+      const gateLines = (r.publication_gate && Array.isArray(r.publication_gate.lines)) ? r.publication_gate.lines : [];
+      gateBanner.replaceChildren(...gateLines.map(line => {
+        const div = document.createElement('div');
+        div.textContent = String(line);
+        return div;
+      }));
+      gateBanner.style.display = gateLines.length > 0 ? '' : 'none';
       // Recent role transitions (M5) - newest first, from the bounded ring.
       const fevWrap = document.getElementById('ha-failover-events');
       const fevBody = document.getElementById('ha-failover-tbody');

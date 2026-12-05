@@ -469,6 +469,7 @@ func (s *controlPlaneServer) GetConfigDelta(ctx context.Context, req json.RawMes
 	}
 	var dreq getConfigDeltaRequest
 	_ = json.Unmarshal(req, &dreq) // tolerate empty/garbage → KnownVersion 0 → resync
+	noteDataPlaneReport(ctx, "", dpReport{Version: dreq.KnownVersion, knownProvenance: dreq.knownProvenance})
 
 	enrolled := callerIsEnrolledNode(ctx)
 	if !enrolled {

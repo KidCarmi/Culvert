@@ -1274,6 +1274,32 @@ components:
         standby_bundle_version: { type: integer, format: int64, description: 'Standby only: the bundle version held by the persisted standby file, which a restart replays (0 when none landed).' }
         standby_bundle_durable: { type: boolean, description: 'Standby only: the latest standby bundle write landed and was synced. When false, a restart replays standby_bundle_version, which may be older than the bundle applied in memory.' }
         sync_refused: { type: integer, description: 'Standby only, legacy mode (always 0 with a fencing lease). Sync rounds since the last successful sync, or since the node entered standby, in which the leader answered but this standby did not apply its state bundle. Replication is stalled while it is non-zero.' }
+        publication_gate:
+          type: object
+          description: >-
+            Control Plane: what the data planes polling this node state about the configuration they hold,
+            classified against this node's ancestry record and provenance keyring (ADR-0064 part D). In-memory,
+            one entry per node; display only, it changes nothing that is served.
+          properties:
+            armed: { type: boolean, description: 'Whether the publication gate is armed. Always false until arming is implemented.' }
+            classes:
+              type: object
+              additionalProperties: { type: integer }
+              description: 'Nodes per class: holds_nothing, trusted (an ancestor of this node''s configuration), not_ancestry (a validly tagged version this node never received), contradiction (a valid tag above a version the record knows exactly), unknown (no lineage, no valid tag, or not decidable).'
+            lineage_less: { type: integer, description: 'Nodes that state no lineage (an older build, or a node holding an untagged snapshot).' }
+            overflow: { type: integer, format: int64, description: 'Reports from further nodes not recorded because the table is full.' }
+            nodes:
+              type: array
+              description: 'The nodes not classified trusted or holds_nothing, by node ID, at most 50.'
+              items:
+                type: object
+                properties:
+                  node_id: { type: string }
+                  class: { type: string }
+                  version: { type: integer, format: int64 }
+                  lineage: { type: string }
+                  seen: { type: string, format: date-time }
+            lines: { type: array, items: { type: string }, description: 'Operator-facing summary lines for the conditions above.' }
     SupportStatus:
       type: object
       description: Supportability status (debug level, bundle state, retention).
