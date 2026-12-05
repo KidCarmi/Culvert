@@ -240,19 +240,11 @@ func startControlPlaneWithHAResume(cfg clusterStartupConfig, ctx context.Context
 	// restore and re-persist a stale leader (CodeRabbit review of #1556).
 	resumeLeadership := func() { resumeLeadershipIfStillPersisted() }
 	if err := enableControlPlaneResilient(cfg.CPAddr, cfg.CPCert, cfg.CPKey, cfg.CPCA, cfg.ClusterDBPath, resumeLeadership); err != nil {
-		// Reached only for a refusal that no retry can fix (an empty address, or
-		// a listener already starting) — never for a bind or TLS fault, which
-		// the supervisor owns. Still not fatal: a misconfigured cluster plane
+		// Reached only for a refusal that no retry can fix (an empty address, a
+		// listener already starting, or an HA lineage that could not be
+		// written) — never for a bind or TLS fault, which the supervisor owns. Still not fatal: a misconfigured cluster plane
 		// must not cost this node's traffic.
-		logErrorf("ControlPlane: not enabled: %v — this node continues as a standalone gateway", err)
-		if globalHA.bootRevalidationHeld() {
-			// The leadership decision runs on the listener's first bind, which
-			// will now never happen: the boot write hold cannot clear. Fail
-			// closed and say so — the exit is a restart.
-			logErrorf("HA: this node is a persisted HA leader whose authority was never checked (the Control Plane " +
-				"listener did not start) — distributed configuration changes stay refused until the node is restarted " +
-				"with a working Control Plane listener")
-		}
+		reportControlPlaneNotEnabled(err)
 	}
 }
 
@@ -555,4 +547,26 @@ func buildEtcdTLSConfig(cfg clusterStartupConfig) (*tls.Config, error) {
 		tlsCfg.RootCAs = pool
 	}
 	return tlsCfg, nil
+}
+
+// reportControlPlaneNotEnabled handles a boot activation refused for good
+// (enableControlPlaneResilient returned an error).
+func reportControlPlaneNotEnabled(err error) {
+	logErrorf("ControlPlane: not enabled: %v — this node continues as a standalone gateway", err)
+	if errors.Is(err, errLineageNotPersisted) {
+		// ADR-0064 part D: an HA-configured node whose lineage could not be
+		// written does not lead and does not publish. Without an HA role it
+		// would otherwise read as standalone and accept distributed writes:
+		// hold it HA-gated, as a node whose HA intent is unknown, until a
+		// restart with working storage.
+		noteHAIntentUnreadable(err)
+	}
+	if globalHA.bootRevalidationHeld() {
+		// The leadership decision runs on the listener's first bind, which
+		// will now never happen: the boot write hold cannot clear. Fail
+		// closed and say so — the exit is a restart.
+		logErrorf("HA: this node is a persisted HA leader whose authority was never checked (the Control Plane " +
+			"listener did not start) — distributed configuration changes stay refused until the node is restarted " +
+			"with a working Control Plane listener")
+	}
 }

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/ancestry"
 	"github.com/KidCarmi/Culvert/internal/catoverride"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/mcp/cpdp"
@@ -514,6 +515,16 @@ type ConfigStore struct {
 	// (CHAOS-01). Armed by armVersionPersistence at CP activation; empty in
 	// DP-only processes and in tests that build a bare ConfigStore.
 	versionPath string
+	// ancestry is the ancestry record (ADR-0064 part D), written to
+	// ancestryPath before each commit is visible; lineage is this
+	// activation's (zero until activateLineage). Armed with versionPath.
+	ancestry     ancestry.Record
+	ancestryPath string
+	lineage      ancestry.Lineage
+	// lineageStrict: the lineage was opened strict (an HA-configured node,
+	// HA genesis or a promotion); every commit on it refuses when it cannot
+	// be recorded, whatever ha_config.json says yet.
+	lineageStrict bool
 	// commitDurable and durableThrough are the commit durability record
 	// (durability PR5a), written with the floor in the same atomic write:
 	// commitDurable says whether every registered configuration store's latest
@@ -672,6 +683,9 @@ func (s *ConfigStore) armVersionPersistence(path string) {
 	if rv := replicatedLeaderConfigVersion.Load(); rv > seed {
 		seed = rv
 	}
+	// The ancestry record's highest known version is a trusted operand too.
+	s.loadAncestryLocked(ancestryPathFor(filepath.Dir(path)), seed)
+	seed = max(seed, s.ancestry.MaxLast())
 	if seed > s.version {
 		s.version = seed
 	}
@@ -951,15 +965,13 @@ type configCommit struct {
 // rejection latch of its OWN kind: an address-only commit carries none of a
 // rejected full publish's policy, so the fleet is still frozen on it (Codex
 // review of #1556).
-func (s *ConfigStore) commitLocked(kind publishKind, snap ConfigSnapshot) configCommit {
+func (s *ConfigStore) commitLocked(kind publishKind, snap ConfigSnapshot, version int64) configCommit {
 	// Capture the pre-publish blocklist + version for the delta ring. oldHosts
 	// still references the outgoing snapshot's slice (safe — s.snap is replaced,
 	// not mutated in place).
 	c := configCommit{oldHosts: s.snap.BlockedHosts, base: s.version}
-	// Strictly above everything this store has served or been seeded with: the
-	// counter and the committed snapshot's own version (a replicated leader
-	// snapshot is folded in by seedReplicatedSnapshot; the max is the backstop).
-	s.version = max(s.version, s.snap.Version) + 1
+	// version comes from nextVersionLocked, already in the ancestry record.
+	s.version = version
 	snap.Version = s.version
 	snap.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	c.newHosts = snap.BlockedHosts
@@ -1086,7 +1098,15 @@ func (s *ConfigStore) commitPublish(p publishPlan) (committed bool, err error) {
 			s.mu.Unlock()
 			continue // stale base or stale stamp: rebuild, revalidate
 		}
-		c := s.commitLocked(p.kind, cand)
+		next, err := s.nextVersionLocked()
+		if err == nil {
+			err = s.recordCommitLocked(next)
+		}
+		if err != nil {
+			s.mu.Unlock()
+			return false, s.rejectPublish(p.kind, err)
+		}
+		c := s.commitLocked(p.kind, cand, next)
 		recordPublishedSnapshotSizes(cand) // under the commit lock: the record matches the last commit
 		s.mu.Unlock()
 		s.afterCommit(c)
@@ -1094,6 +1114,14 @@ func (s *ConfigStore) commitPublish(p publishPlan) (committed bool, err error) {
 	}
 	// Reported through the ordinary rejection path (logged, alerted, latched).
 	return false, s.rejectPublish(p.kind, p.exhausted)
+}
+
+// nextVersionLocked is the version the next commit takes: strictly above
+// everything this store has served or been seeded with, the counter and the
+// committed snapshot's own version (a replicated leader snapshot is folded in
+// by seedReplicatedSnapshot; the max is the backstop). Caller holds s.mu.
+func (s *ConfigStore) nextVersionLocked() (int64, error) {
+	return versionPlus(max(s.version, s.snap.Version))
 }
 
 // committedIsLocked reports whether the committed state is still exactly the
@@ -1323,11 +1351,15 @@ func (s *ConfigStore) rejectPublish(kind publishKind, err error) error {
 		// the HA transition that needed it (commitGrant).
 		return err
 	}
+	remedy := "reduce the oversized collection to resume sync"
+	if r := ancestryRejectRemedy(err); r != "" {
+		remedy = r // the snapshot is fine: say what is actually wrong
+	}
 	payload := AlertPayload{
 		Event:  "config_snapshot_rejected",
 		Actor:  "culvert",
 		Source: "cluster",
-		Detail: "config publish rejected at commit: " + err.Error() + " — the cluster stays on the last valid config; reduce the oversized collection to resume sync",
+		Detail: "config publish rejected at commit: " + err.Error() + " — the cluster stays on the last valid config; " + remedy,
 	}
 	fireAlert("config_snapshot_rejected", payload)
 	return err
