@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -494,5 +495,24 @@ func TestPolicyPut_NewerSchemaOverlay(t *testing.T) {
 	}
 	if got := string(r.overlayBytes()); got != newer {
 		t.Fatalf("the newer overlay was rewritten: %s", got)
+	}
+}
+
+// TestPolicyPut_FirstWritePersistsPolicyDirEntry: the first write creates
+// <state_dir>/policy; its entry lives in state_dir, so state_dir is fsynced
+// too (as journal.New does for reconcile/). Without it a crash after the 200
+// can lose the whole directory, and with it the acknowledged overlay.
+func TestPolicyPut_FirstWritePersistsPolicyDirEntry(t *testing.T) {
+	r := newPolicyRig(t, "", "")
+	var synced []string
+	r.srv.policy.onDirSync = func(dir string) { synced = append(synced, dir) }
+	if code, resp := r.put(0, `{"runtime_health_interval":"5m"}`, "", testRequestID); code != http.StatusOK {
+		t.Fatalf("%d %v", code, resp)
+	}
+	policyDir := filepath.Dir(config.OverlayPath(r.state))
+	for _, want := range []string{policyDir, filepath.Dir(policyDir)} {
+		if !slices.Contains(synced, want) {
+			t.Errorf("first write did not fsync %s (synced %v)", want, synced)
+		}
 	}
 }

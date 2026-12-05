@@ -38,9 +38,10 @@ type PolicyState struct {
 	invalid string
 	// lastWrite is when this process last wrote the overlay (rate limit).
 	lastWrite time.Time
-	// now and beforeRename are test seams.
+	// now, beforeRename and onDirSync are test seams.
 	now          func() time.Time
 	beforeRename func()
+	onDirSync    func(dir string)
 }
 
 // NewPolicyState records what cfg's start did with the overlay.
@@ -140,6 +141,13 @@ func (p *PolicyState) writeOverlay(o *config.Overlay) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("policy: mkdir: %w", err)
 	}
+	// The policy directory's own entry lives in state_dir: fsync it so a
+	// first write's 200 survives a crash (as journal.New does for
+	// reconcile/). Always, not only on creation: an earlier attempt may
+	// have created the directory and failed before this point.
+	if err := p.syncDir(filepath.Dir(dir)); err != nil {
+		return err
+	}
 	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
 		return errors.New("policy: the overlay path is not a regular file")
 	}
@@ -157,6 +165,14 @@ func (p *PolicyState) writeOverlay(o *config.Overlay) error {
 	}
 	if err := os.Rename(tmpName, path); err != nil { // #nosec G703 -- both names are under the agent's own state_dir
 		return fmt.Errorf("policy: rename: %w", err)
+	}
+	return p.syncDir(dir)
+}
+
+// syncDir fsyncs dir, reporting it to the test seam first.
+func (p *PolicyState) syncDir(dir string) error {
+	if p.onDirSync != nil {
+		p.onDirSync(dir)
 	}
 	return syncDir(dir)
 }

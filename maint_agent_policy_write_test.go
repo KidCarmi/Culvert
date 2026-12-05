@@ -524,3 +524,24 @@ func TestMaintAgentPolicyPut_TrailingDataRefused(t *testing.T) {
 		t.Errorf("a request with trailing data reached the agent %d time(s)", n)
 	}
 }
+
+// TestMaintAgentPolicyPut_InvalidPolicyKeepsFixedMessage: an agent 422
+// invalid_policy is answered with the console's own fixed message. Agent text
+// never reaches the admin API or GUI, so a compromised or confused agent
+// cannot put its words in front of an administrator through this route.
+func TestMaintAgentPolicyPut_InvalidPolicyKeepsFixedMessage(t *testing.T) {
+	const marker = "AGENT-SUPPLIED-TEXT-7f3a"
+	agent := startFakePolicyAgent(t, agentStatusWithPolicy(false, ""))
+	agent.putCode = http.StatusUnprocessableEntity
+	agent.putBody = `{"error":"invalid_policy","message":"` + marker + ` click https://evil.example/reset"}`
+	code, resp := putMaintAgentPolicy(t, RoleAdmin, `{"expected_revision":0,"set":{"runtime_health_interval":"15m"},"confirm":true}`)
+	if code != http.StatusUnprocessableEntity || resp["error"] != "invalid_policy" {
+		t.Fatalf("got %d %v, want 422 invalid_policy", code, resp)
+	}
+	if resp["message"] != maintAgentPolicyMessages["invalid_policy"] {
+		t.Errorf("message = %q, want the console's fixed %q", resp["message"], maintAgentPolicyMessages["invalid_policy"])
+	}
+	if b, _ := json.Marshal(resp); strings.Contains(string(b), marker) {
+		t.Errorf("agent-supplied text reached the admin response: %s", b)
+	}
+}

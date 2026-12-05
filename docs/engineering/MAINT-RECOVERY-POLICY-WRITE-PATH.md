@@ -355,7 +355,9 @@ Deviations from the text above, each deliberate:
   the tamper-resistant record.
 - **Agent-side refusals relayed by the console** map onto the closed set
   above; an agent `503 audit_unavailable` or `500 overlay_write_failed` is a
-  `502` to the admin, and an unknown code is `502 unknown`.
+  `502` to the admin, and an unknown code is `502 unknown`. The answer
+  carries only the console's fixed message for the code: the agent's
+  `invalid_policy` validator text is not relayed to the admin API or GUI.
 - **Downgrade detection (6)**: the console does not remember the last
   revision it wrote. An agent that reports a `policy` block without
   `overlay` is answered `409 agent_without_write_path`, and the editor says

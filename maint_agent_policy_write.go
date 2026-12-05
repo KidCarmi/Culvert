@@ -256,11 +256,9 @@ func (a *policyWriteAttempt) relayRefusal(agentStatus int, ans *maintAgentPolicy
 	if code == "revision_conflict" && ans.Revision != nil && *ans.Revision >= 0 {
 		extra["revision"] = *ans.Revision
 	}
-	if code == "invalid_policy" && ans.Message != "" {
-		// The agent's own validator message, which names keys and values of
-		// the closed sets only; bounded, never audited, rendered as text.
-		extra["message"] = boundAgentField(ans.Message)
-	}
+	// ans.Message is never relayed: the admin API and GUI answer only the
+	// console's fixed message for the code, so agent text cannot reach an
+	// administrator through this route (closed message set, §8.9).
 	a.refuse(status, code, extra)
 }
 
@@ -345,7 +343,7 @@ var maintAgentPolicyMessages = map[string]string{
 	"revision_conflict":        "the policy changed since it was read; reload and try again",
 	"overlay_newer_schema":     "a newer agent wrote the policy overlay; this agent will not change it",
 	"rate_limited":             "one change per 10 seconds; try again shortly",
-	"invalid_policy":           "the agent rejected this combination",
+	"invalid_policy":           "the agent rejected this combination of settings: a setting requires another one (for example runtime_recovery needs runtime_health_interval on)",
 	"body_too_large":           "the request is too large",
 	"audit_unavailable":        "the agent could not audit the change, so it wrote nothing",
 	"overlay_write_failed":     "the agent could not write the change",
