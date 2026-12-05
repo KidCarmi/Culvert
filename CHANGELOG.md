@@ -223,6 +223,21 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A new priority tie can no longer be installed through a draft commit or a
+  replace-mode config import (POL-006, owner decision C: strict priority
+  validation).**
+  - The draft commit checked each rule against the rulebase excluding its
+    own priority, so it never saw a second rule at the same priority; a
+    replace import missed two rules at priority 0 or below, such as two
+    unnumbered rules, which it installed as a tie at 0.
+  - Both now refuse a new shared priority (400, naming both rules; a refused
+    commit keeps the draft and a refused import changes nothing). A tie
+    already in the running policy for the same rules does not block a draft
+    commit. Nothing is renumbered.
+  - Merge import and the policy API still give an unnumbered rule a free
+    priority. Upgrade note: a replace import of a hand-written backup with
+    two unnumbered rules is now refused; number them.
+
 - **A config commit is no longer recorded durable while a store file that
   could not be loaded at startup still holds older content (durability
   workstream PR5b-2).**
