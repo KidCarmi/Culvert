@@ -1122,6 +1122,10 @@ func (s *Store) SeedDefault(p Profile) (bool, error) {
 	if _, taken := s.byID[p.ID]; taken {
 		return false, nil
 	}
+	// A seed is not a change the file must catch up with: it is never
+	// written, and every start seeds it again, so a store that was not ahead
+	// of its file stays not ahead (the generation ledger).
+	clean := !s.gens.IsAhead(s.path)
 	now := time.Now().UTC().Format(time.RFC3339)
 	p.CreatedAt, p.UpdatedAt = now, now
 	np := p
@@ -1129,6 +1133,9 @@ func (s *Store) SeedDefault(p Profile) (bool, error) {
 	s.profiles[key] = &np
 	s.order = append(s.order, key)
 	s.reindexLocked()
+	if clean {
+		s.markLoadedLocked()
+	}
 	return true, nil
 }
 

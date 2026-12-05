@@ -590,6 +590,11 @@ func (s *Store) Load(path string) error {
 			s.entries = DefaultEntries()
 			s.rebuildIndex()
 			s.emptyAuth.Store(false)
+			// The seed is never written, and every start rebuilds the same
+			// seed from the missing file: memory is not ahead of the file, so
+			// the generation ledger does not record later commits as undurable
+			// on its account.
+			s.markLoadedLocked()
 			s.mu.Unlock()
 			s.mutMu.Unlock()
 			return nil
@@ -604,7 +609,7 @@ func (s *Store) Load(path string) error {
 	s.entries = entries
 	s.rebuildIndex()
 	s.emptyAuth.Store(true)
-	s.markLoadedLocked() // memory is the file (seeded defaults above stay ahead until their Save lands)
+	s.markLoadedLocked() // memory is the file
 	s.mu.Unlock()
 	return nil
 }
@@ -1053,6 +1058,9 @@ func (s *Store) SeedBuiltInNames(names []string) int {
 	defer s.mutMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A seed is not a change the file must catch up with: every start seeds
+	// the same names again. A store that was not ahead stays not ahead.
+	clean := !s.gens.IsAhead(s.path)
 	have := make(map[string]bool, len(s.entries))
 	for _, e := range s.entries {
 		have[strings.ToLower(e.Name)] = true
@@ -1068,6 +1076,9 @@ func (s *Store) SeedBuiltInNames(names []string) int {
 	}
 	if added > 0 {
 		s.rebuildIndex()
+		if clean {
+			s.markLoadedLocked()
+		}
 	}
 	return added
 }
