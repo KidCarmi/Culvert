@@ -26,7 +26,8 @@ jobs:
   contracts:
     name: "Gate · product contracts"
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Raised from 10: the report-only surface steps type-check the PR tree.
+    timeout-minutes: 20
     steps:
       - name: Check out the base branch (trusted checker)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,8 +44,23 @@ jobs:
 
       - uses: ./.github/actions/setup-go-cache
 
+      # Every go invocation of this job runs hardened (ASTRA round 7, enforced
+      # by TestASTRA7_TrustedGoInvocationsAreHardened): GOWORK=off so no
+      # go.work substitutes a dependency, GOENV=off so no go env file applies,
+      # GOFLAGS set here so nothing inherited changes resolution (-mod=readonly:
+      # the build list is exactly go.mod/go.sum), CGO_ENABLED=0, and the
+      # toolchain asserted local (setup-go exports GOTOOLCHAIN=local; this
+      # workflow may not assign it, see toolchain_consistency_test.go).
       - name: Build the checker from the base branch
-        run: go build -o "$RUNNER_TEMP/contractcheck" ./cmd/contractcheck
+        env:
+          GOWORK: "off"
+          GOENV: "off"
+          CGO_ENABLED: "0"
+          GOFLAGS: "-mod=readonly"
+        run: |
+          set -euo pipefail
+          [ "$(go env GOTOOLCHAIN)" = local ] || { echo "::error::the Go toolchain is not pinned"; exit 1; }
+          go build -o "$RUNNER_TEMP/contractcheck" ./cmd/contractcheck
 
       - name: Assess contract impact
         working-directory: pr
@@ -53,3 +69,140 @@ jobs:
           parents=$(git rev-list --parents -n1 HEAD | wc -w)
           [ "$parents" -eq 3 ] || { echo "::error::the pull request merge ref is not a merge commit; resolve conflicts and re-run"; exit 1; }
           "$RUNNER_TEMP/contractcheck" impact -base HEAD^1 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # ── Management Surface Contract (ADR-0066): REPORT-ONLY ─────────────────
+      # Every step below is continue-on-error and only writes to the job
+      # summary: nothing here can fail the gate until the owner activates it
+      # after real-product behavioural verification (design §12, PR-2). The
+      # checker, the TypeScript extractor, the signature script and the
+      # allowed-signers list all come from the BASE checkout at the workspace
+      # root; ./pr is only ever parsed. No step runs go generate, go test,
+      # go run, go build, npm scripts or any other code from ./pr.
+      #
+      # Toolchain: the Go compiler is the one setup-go-cache installed above
+      # from the BASE go.mod (go-version-file: go.mod at the workspace root,
+      # which is the base checkout). setup-go exports GOTOOLCHAIN=local and the
+      # composite's last step fails unless it is, so a pull request's go.mod
+      # `toolchain`/`go` line can never select or download another compiler:
+      # with a newer requirement `go list` refuses instead. The workflow itself
+      # must not assign GOTOOLCHAIN (toolchain_consistency_test.go forbids it,
+      # because setup-go then ignores the go.mod pin); the surface step
+      # re-asserts the value instead.
+      - name: Locate the base module cache (surface contract)
+        id: modcache
+        continue-on-error: true
+        env:
+          GOWORK: "off"
+          GOENV: "off"
+          CGO_ENABLED: "0"
+          GOFLAGS: "-mod=readonly"
+        run: |
+          set -euo pipefail
+          [ "$(go env GOTOOLCHAIN)" = local ] || { echo "::error::the Go toolchain is not pinned"; exit 1; }
+          echo "dir=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      # The TypeScript compiler at exactly the version and integrity hash the
+      # BASE frontend/package-lock.json pins, installed into an empty temp
+      # directory from a lockfile built here: the pull request's package.json,
+      # lockfile, .npmrc and node_modules are never read. `npm ci` verifies the
+      # integrity hash; --ignore-scripts means no install script runs. The
+      # runner image's own Node runs the extractor (it is not PR content).
+      - name: Install the base-pinned TypeScript compiler (surface contract)
+        id: tsc
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          mkdir -p msc-ts
+          node - "$GITHUB_WORKSPACE/frontend/package-lock.json" msc-ts <<'JS'
+          const fs = require("fs");
+          const [lockPath, dir] = process.argv.slice(2);
+          const entry = JSON.parse(fs.readFileSync(lockPath, "utf8")).packages["node_modules/typescript"];
+          if (!entry || !entry.version || !entry.integrity || !/^https:\/\/registry\.npmjs\.org\//.test(entry.resolved || "")) {
+            throw new Error("base lockfile has no pinned registry typescript entry");
+          }
+          const deps = { typescript: entry.version };
+          fs.writeFileSync(`${dir}/package.json`, JSON.stringify({ name: "msc-ts", private: true, dependencies: deps }));
+          fs.writeFileSync(`${dir}/package-lock.json`, JSON.stringify({
+            name: "msc-ts", lockfileVersion: 3, requires: true,
+            packages: { "": { name: "msc-ts", dependencies: deps }, "node_modules/typescript": entry },
+          }));
+          JS
+          cd msc-ts
+          npm ci --ignore-scripts --no-audit --no-fund --userconfig /dev/null
+          node -e 'process.stdout.write("typescript " + require("typescript").version + "\n")'
+
+      - name: Extract the pull request's frontend bindings (surface contract, data only)
+        id: frontend
+        if: steps.tsc.outcome == 'success'
+        continue-on-error: true
+        env:
+          NODE_PATH: ${{ runner.temp }}/msc-ts/node_modules
+          NODE_OPTIONS: ""
+        run: node internal/contracts/surface/frontend/extract.js pr/frontend > "$RUNNER_TEMP/msc-frontend.tsv"
+
+      # An approval is an OpenSSH signature over a digest, by a key in the
+      # BASE contracts/approvals/allowed_signers (empty until the owner adds
+      # theirs). Only digests whose signatures verify are passed on. The signer
+      # list is itself governed (ASTRA rounds 5 and 6): the checker derives the
+      # governance boundary from THIS job's executable closure (this file, the
+      # local actions it uses, every repository path its steps name, the
+      # checker's build closure) and reports any change to it, or to the
+      # manifest's owners/tools/products, unless a BASE key signed that exact
+      # transition from this base. A symlinked governed path is refused, and
+      # the change installing the first key is a trust-on-first-use SIGNER
+      # BOOTSTRAP the owner must author and merge. Keep every path a step
+      # reads or runs literal, so the derivation (and its self-test) sees it.
+      - name: Verify approval signatures against the base signers (surface contract)
+        id: approvals
+        continue-on-error: true
+        run: sh internal/contracts/surface/verify-approvals.sh contracts/approvals/allowed_signers pr/contracts/approvals > "$RUNNER_TEMP/msc-approvals.txt"
+
+      # go/packages type-checks ./pr by running `go list`, which reads the
+      # pull request's go.mod and may download the modules it names: data
+      # downloads, never code execution, under this environment:
+      #   GOWORK=off        a go.work in the PR cannot pull in other directories
+      #   GOENV=off         no go env file is consulted
+      #   CGO_ENABLED=0     no C compiler is ever invoked on PR sources
+      #   GOFLAGS=-mod=mod  only go.mod/go.sum under ./pr may be rewritten
+      #   GOPROXY           the base job's module cache as a read-only file
+      #                     proxy, then proxy.golang.org, and NO `direct`
+      #                     entry, so no VCS command ever runs on a PR-named host
+      #   GOSUMDB           every download is verified against sum.golang.org
+      #   GONOSUMDB, GONOPROXY, GOPRIVATE, GOINSECURE empty: no module is
+      #                     exempted from the proxy or the checksum database
+      #   GOMODCACHE, GOCACHE in a temp dir, so nothing the PR names is saved
+      #                     into the base-scoped setup-go cache
+      - name: Management surface contract (report only)
+        id: surface
+        continue-on-error: true
+        working-directory: pr
+        env:
+          GOWORK: "off"
+          GOENV: "off"
+          CGO_ENABLED: "0"
+          GOFLAGS: "-mod=mod"
+          GOPROXY: file://${{ steps.modcache.outputs.dir }}/cache/download,https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+          GONOSUMDB: ""
+          GONOPROXY: ""
+          GOPRIVATE: ""
+          GOINSECURE: ""
+          GOMODCACHE: ${{ runner.temp }}/msc-gomodcache
+          GOCACHE: ${{ runner.temp }}/msc-gocache
+        run: |
+          set -euo pipefail
+          toolchain=$(go -C "$GITHUB_WORKSPACE" env GOTOOLCHAIN)
+          [ "$toolchain" = local ] || { echo "::error::the Go toolchain is not pinned (GOTOOLCHAIN is $toolchain)"; exit 1; }
+          args=(-summary -base HEAD^1 -approvals "$RUNNER_TEMP/msc-approvals.txt")
+          if [ -s "$RUNNER_TEMP/msc-frontend.tsv" ]; then args+=(-frontend "$RUNNER_TEMP/msc-frontend.tsv"); fi
+          # -summary escapes every PR-controlled string onto one line and picks
+          # a fence longer than any backtick run, so PR text cannot close the
+          # fence and forge summary content (ASTRA round 5). Errors go to the
+          # job log only, never into the summary.
+          if ! "$RUNNER_TEMP/contractcheck" surface "${args[@]}" > "$RUNNER_TEMP/msc-summary.md" 2> "$RUNNER_TEMP/msc-stderr.txt"; then
+            cat "$RUNNER_TEMP/msc-stderr.txt" >&2
+            echo "contractcheck surface failed; see the job log." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/msc-summary.md"

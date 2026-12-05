@@ -1,0 +1,18 @@
+# Management Surface Contract approval signers (ADR-0066, design §5.4).
+#
+# EMPTY ON PURPOSE. Until the owner adds a key here, no approval verifies, so
+# every new exemption and every entry into a low-requirement class
+# (internal_invariant, bootstrap, secret, break_glass, dependency) is reported
+# as unapproved. Nobody else may add a key: an agent or contributor key here
+# turns signed approval into self-approval.
+#
+# The owner adds ONE line per key, in ssh-keygen ALLOWED SIGNERS format,
+# restricted to the approval namespace, from a key that is never provisioned to
+# an agent environment:
+#
+#   owner@culvert namespaces="culvert-mgmt-approval" ssh-ed25519 AAAA...
+#
+# The gate reads this file from the BASE branch only, so a pull request cannot
+# add its own signer. An approval is `ssh-keygen -Y sign -n
+# culvert-mgmt-approval` over the digest `contractcheck surface` prints, saved
+# as contracts/approvals/<digest>.sig.

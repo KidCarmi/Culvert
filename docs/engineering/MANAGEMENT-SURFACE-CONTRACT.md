@@ -927,6 +927,71 @@ the defect class it targets also hides inside the gate's own assumptions.
 The prototype cannot show that the class is closed. The trend shows it is
 being closed by rules rather than by patterns.
 
+### Round 5 (production, on `9f00bbb`)
+
+The first round against the production implementation (PR-1, #2184). Each
+`TestASTRA5_*` regression was written first and failed on `9f00bbb`, then
+passed after the fix.
+
+| # | Sev | Bypass | Disposition | Evidence |
+|---|---|---|---|---|
+| 1 | P1 | The signer list was unauthenticated: PR A adds an agent key to `allowed_signers` unsigned; once merged, PR B's exemption signed by it verifies | Fixed. Any change to the **governance surface** (the signer list, `contracts/standing-policies/**`, `internal/contracts/**`, `cmd/contractcheck/**`, the gate workflow, and the manifest's `owners`/`tools`/`products`) needs an approval by a BASE key over a governance digest (§16.2). The change installing the first key is reported as `SIGNER BOOTSTRAP (trust on first use)` | `TestASTRA5_SignerListChangeNeedsBaseSignature`, `TestASTRA5_SignerBootstrapIsReported` (cmd/contractcheck), `TestASTRA5_GovernanceDigestBindsTheChange` |
+| 2 | P1 | An unsigned `amended`/`retired` record excused any weakening: a class downgrade, surface or test removal, probe-vector removal | Fixed. A record excuses a weakening only when its digest (`{record id, reason, head capability or null}`) is approved by a base signer; an unsigned record excuses nothing and the report names the digest to sign. The same rule governs probe vectors | `TestASTRA5_UnsignedRecordExcusesNothing`, `TestASTRA5_UnsignedRecordDoesNotExcuseProbeVectorRemoval` |
+| 3 | P2 | `expand := os.ExpandEnv`, `all := os.Environ` (and `syscall.Environ`, `(*exec.Cmd).Environ`) used as values were invisible | Fixed by applying the closed-world rule to every declaration API: a non-call reference to a special env reader is an alias declaration, and no initialiser is followed for an API the fixed point does not model | `TestASTRA5_SpecialEnvReadersAsValuesAreDeclarations` |
+| 4 | P2 | Route registration through an interface receiver (`var r reg = mux; r.HandleFunc("/x", h)`) | Fixed both ways: a call or method value of an interface method named `Handle`/`HandleFunc` with a string first parameter is a route declaration (constant pattern, dynamic site or alias); converting a value whose method set holds net/http's registrar methods to such an interface is a `conversion@` route declaration wherever the target type is static (assignment, typed var, argument, explicit conversion, return, composite element, send). Bound: a concrete router type from another library is not recognised by name; its module is a `dependency` declaration | `TestASTRA5_RouteRegistrationThroughAnInterface` |
+| 5 | P2 | PR-controlled strings were written verbatim into the fenced job summary, so a newline and a fence forged content | Fixed. Every interpolated value is escaped onto one line (CR, LF, other controls, U+2028/U+2029, bidi overrides and isolates rendered as escapes) and capped at 2,000 runes; `-summary` emits the report inside a fence longer than any backtick run in it, and errors go to the job log only | `TestASTRA5_ReportEscapesUntrustedText`, `TestASTRA5_SummaryModeIsFenced` |
+
+All earlier `TestASTRA1-4_*` regressions are kept. The real tree's inventory
+is unchanged by the round-5 discovery rules (1,091 declarations, same ids).
+
+### Round 6 (production, on `5e83c0c`)
+
+All four findings were in the governance layer added by round 5. Each
+`TestASTRA6_*` regression failed on `5e83c0c` and passes after the fix.
+
+| # | Sev | Bypass | Disposition | Evidence |
+|---|---|---|---|---|
+| 1 | P1 | The governance digest bound only head content, so an approval of signer transition K→K+A also authorized K+B→K+A (silently removing B), or reinstated a revoked key | Fixed. The digest binds the resolved base commit and, per changed governed path, the base entry (git mode, blob id or absent) and the head entry (git mode, SHA-256 or deleted), plus before/after projections and owners/tools/products: one transition from one base | `TestASTRA6_ApprovalBindsOneTransitionFromOneBase` (cmd/contractcheck) |
+| 2 | P1 | A record's digest did not bind the binding row, so one signed probe-vector removal excused any further removal | Fixed. The record digest binds the full transition the comparisons read: base and head capability, base and head binding rows (path, `Valid`, `Invalid`, `Direct`) | `TestASTRA6_RecordApprovalBindsTheBindingRow` |
+| 3 | P1 | The trusted job runs `.github/actions/setup-go-cache` before verifying signatures; it was not governed, so a merged change to it could rewrite the signer list at run time | Fixed as a class: the governance surface is the job's executable closure, derived mechanically from the base and head workflow (local actions recursively, every path a step names, the checker's `go/packages` build closure and its `go.mod`/`go.sum` projection, the TypeScript lockfile entry). A self-test fails if the workflow names a repository path the surface does not cover | `TestASTRA6_LocalActionOfTheTrustedJobIsGoverned` (cmd/contractcheck), `TestASTRA6_GovernanceSurfaceCoversEveryWorkflowReference`, `TestASTRA6_CheckerBuildClosureGovernsOnlyItsModules` |
+| 4 | P1 | A governed file replaced by a symlink to an ungoverned file with identical bytes kept its digest; later edits to the target added authority | Fixed. A governed path that is or passes through a symlink, or is not a regular file, is refused outright; the git mode is in the digest; `verify-approvals.sh` refuses a symlinked or non-regular signer list | `TestASTRA6_GovernedSymlinkIsRefused` (cmd/contractcheck), `TestASTRA6_VerifyApprovalsRefusesASymlinkedSignerList` |
+
+The derivation is bounded by what it can read: a step that computes a path at
+run time (`$VAR/file`) is not resolved, so workflow paths stay literal (a
+comment in the workflow says so) and the self-test checks every literal. The
+real tree's surface run is unchanged: sound against `e4e8435` (no base
+manifest) and against `HEAD`.
+
+### Round 7 (production, on `cf763a0`)
+
+All three findings were in the checker's **build inputs**, the part of the
+governance surface round 6 derived from go.mod/go.sum text. Each `TestASTRA7_*`
+regression failed on `cf763a0` and passes after the fix. The class closed:
+**govern the effective build, not its textual inputs.**
+
+| # | Sev | Bypass | Disposition | Evidence |
+|---|---|---|---|---|
+| 1 | P1 | A checker dependency replaced by an in-repository module was left out of the go.mod projection, so staging an unused module in one unsigned PR and activating it through go.mod in another was ungoverned | Fixed. The projection is now the **effective build list**: `./cmd/contractcheck`'s closure loaded with go/packages from the base (materialized from git) and the head under the hardened environment, binding every module's path, version, replacement (module path and version; for a directory inside the checkout, its path and the mode and SHA-256 of every file the build reads there, whose package directories are also governed) and go.sum lines, plus go.mod's `go`, `toolchain` and `godebug`. A go.mod change that leaves it unchanged stays free | `TestASTRA7_InRepoReplacementOfACheckerDependencyIsGoverned` (cmd/contractcheck), reworked `TestASTRA6_CheckerBuildClosureGovernsOnlyItsModules` |
+| 2 | P1 | Projected files skipped the regular-file and ancestor-symlink checks, so a symlink to an ungoverned file with identical bytes passed | Fixed. Every governed path, full or projected (go.mod, go.sum, `frontend/package-lock.json`, files read through a directory replacement), is checked before it is read, and projected entries carry the mode | `TestASTRA7_ProjectedPathSymlinkIsRefused` (cmd/contractcheck) |
+| 3 | P1 | A PR-added `go.work` substituting a checker dependency was ungoverned, and the trusted `go build` ran without `GOWORK=off`, so after merge it would build the substitute | Fixed both ways. Every go invocation of the trusted job runs with `GOWORK=off`, `GOENV=off`, an explicit `GOFLAGS` (`-mod=readonly`; only the PR-data step uses `-mod=mod`), `CGO_ENABLED=0` and an asserted `GOTOOLCHAIN=local`; the checker's own `go list` calls append the same except the toolchain, which they inherit from that asserted environment. `go.work`, `go.work.sum` and `vendor/` are governed in full. Discovery failure no longer skips the governance rule | `TestASTRA7_GoWorkIsGoverned` (cmd/contractcheck), `TestASTRA7_TrustedGoInvocationsAreHardened` (also asserted by the round-6 boundary self-test) |
+
+### Round 8 (production, on `1e749da`)
+
+No findings. The request aimed ASTRA at the round-7 mechanism:
+- gaps in the effective-build projection: build constraints, `//go:embed`, cgo/assembly, `go:linkname`, pruned modules, GODEBUG and toolchain lines;
+- disagreement between the base materialization and head loads;
+- remaining unhardened go, node or shell invocations in the trusted job;
+- fail-open load paths.
+
+The first attempt ended with an internal Codex error and the retry returned no
+findings. Across the production rounds, findings went 5 → 4 → 3 → 0.
+
+"No findings" is not proof of completeness. The §13 residuals still hold, as do
+the round-7 residuals (the checker's `go list` inherits the asserted
+toolchain; out-of-checkout replacements are bound by path; run-time-built paths
+are not resolved). Blocking activation still waits on real-product behavioral
+verification (§16.3).
+
 ## 16. Owner decisions and implementation plan (2026-11-30)
 
 ### 16.1 Decisions
@@ -982,6 +1047,73 @@ authorizes:
 4. **Bounded.** Policies expire within 12 months. An expired policy
    authorizes nothing.
 
+**Governance surface and signer bootstrap (ASTRA rounds 5 and 6).**
+
+Principle: **the governance boundary is the trusted job's executable closure,
+derived mechanically, and an approval authorizes exactly one transition from
+one base.**
+
+- **The surface is derived, not listed** (`governance_surface.go`), from both
+  the base and the head copies of `.github/workflows/product-contracts.yml`:
+  - the workflow file itself;
+  - every local action it uses (`uses: ./...`), recursively, as a whole
+    directory (today `.github/actions/setup-go-cache`);
+  - every repository path a step names: in `run:` scripts executed from the
+    workspace root or prefixed with `$GITHUB_WORKSPACE`, in `with:`/`env:`
+    values and in local actions' input defaults (the signer list,
+    `verify-approvals.sh`, `frontend/extract.js`, `./cmd/contractcheck`);
+  - the checker's **effective build** (round 7): its import closure loaded
+    with go/packages from the base and the head under the hardened
+    environment. In-repository packages are governed as directories (all
+    non-test files directly inside); every module is bound with its path,
+    version, replacement (for a directory inside the checkout: the mode and
+    SHA-256 of every file the build reads there) and go.sum lines, plus
+    go.mod's `go`, `toolchain` and `godebug`;
+  - `go.work`, `go.work.sum` and `vendor/` in full;
+  - the files the checker reads from the base itself: the signer list and
+    `contracts/standing-policies/`;
+  - `go.mod` and `go.sum` only through the effective build (a bump of a
+    module the checker does not import needs no signature), and
+    `frontend/package-lock.json` by projection (the `typescript` entry the job
+    installs);
+  - and the manifest's `owners`, `tools` and `products`.
+
+  `TestASTRA6_GovernanceSurfaceCoversEveryWorkflowReference` tokenizes every
+  string of the real workflow and its local actions with an independent rule
+  and fails if one names a repository path the derived surface does not cover,
+  so the boundary cannot drift when the workflow is edited.
+- **The governance digest binds one transition from one base**: the resolved
+  base commit; for every changed governed path (from
+  `git diff --name-only --no-renames -z <base>`, the impact command's hardened
+  listing), sorted, its base entry (git mode and blob id, or absent) and head
+  entry (git mode and SHA-256 of its content, or deleted); for each changed
+  projection, the SHA-256 of the base and head projections; and the base and
+  head `owners`, `tools` and `products`. An approval of signer transition
+  K→K+A therefore does not authorize K+B→K+A, nor the reinstatement of a
+  revoked key from another base.
+- **Regular files only.** A governed path, full or projected, that is, or
+  passes through, a symlink, or is any other non-regular file, is refused
+  outright, signed or not, before it is read; the git mode is part of the
+  digest. `verify-approvals.sh` refuses a
+  non-regular or symlinked signer list.
+- **Bootstrap.** While the base signer list is empty nobody can sign. The
+  change that installs the first key(s) is reported as `SIGNER BOOTSTRAP
+  (trust on first use)` on a dedicated line, never accepted silently: the
+  owner installs their key in a pull request they author and merge
+  themselves. Every later signer change needs a base-key signature, so key
+  rotation is a new key added in a change signed by an old key. Any other
+  governance change made while the base list is empty is reported as not
+  approvable until the owner's key is installed.
+- **Records.** An `amended`/`retired` record excuses a weakening only when a
+  base signer approved its digest: the record id and reason plus the exact
+  transition the comparison reads for that capability (base and head manifest
+  entries, base and head binding rows with path, `Valid`, `Invalid` and
+  `Direct`). Unsigned records excuse nothing, and a signature excuses exactly
+  the weakening it describes.
+- The rule applies once the base has a manifest; the change introducing the
+  manifest has nothing to compare. In report-only mode these are `PROBLEM`
+  lines; `-enforce` fails on them.
+
 **Escalation matrix (requirement 5).** Everything else stays fully autonomous.
 
 | Change | Gate outcome |
@@ -1022,6 +1154,21 @@ The trusted `pull_request_target` job:
   PR-supplied binary. TypeScript comes from the base lockfile, installed with
   scripts disabled, outside the PR tree.
 - **Permissions:** `contents: read`, `persist-credentials: false`, no secrets.
+- **Trusted build: govern the effective build, not its textual inputs.**
+  Every go invocation of the job (the checker build, the module-cache lookup,
+  the surface run) sets `GOWORK=off`, `GOENV=off`, `CGO_ENABLED=0` and an
+  explicit `GOFLAGS` (`-mod=readonly`, except `-mod=mod` for the step that
+  loads `./pr` as data) and asserts `GOTOOLCHAIN=local`;
+  `TestASTRA7_TrustedGoInvocationsAreHardened` fails if one does not. The
+  governance digest binds the checker's effective build list (§16.2), so any
+  route to a different dependency (a require or replace edit, an in-repository
+  replacement, a go.sum change, a workspace) is a governed transition.
+- **Governed closure:** everything this job executes or reads from the base
+  (the workflow, its local actions, the scripts and files its steps name, the
+  checker's build closure and its build inputs in `go.mod`/`go.sum`, the
+  TypeScript lockfile entry) is the governance surface of §16.2, derived
+  mechanically from the workflow; a change to it needs a base-key signature
+  over that exact transition.
 
 **Residual.** Module downloads are network I/O on the trusted runner, but they
 are not code execution. Isolating them further, for example in a separate job
