@@ -135,6 +135,14 @@ type Store struct {
 	order  []string          // insertion order for stable list output
 	path   string
 
+	// emptyAuth: the current groups, EMPTY included, came from a parsed file
+	// or a mutation in this process (EmptyAuthoritative). Set by Load, and by
+	// bumpRevLocked whenever the store holds a group; MutateDurable's rollback
+	// puts the previous value back. Only a change proves an empty set
+	// (CLU-010 R1): emptying a non-empty store keeps the true it already had,
+	// and an empty set written over an empty one keeps whatever it had.
+	emptyAuth atomic.Bool
+
 	// byID maps each group's stable ID to its CURRENT lowercase name key in
 	// groups, so an ID-addressed lookup is one map probe instead of a walk of
 	// every group.
@@ -354,6 +362,9 @@ func New() *Store {
 // someone has to remember. catgroup_byid_index_test.go pins that no bare
 // s.rev.Add(1) survives outside this function.
 func (s *Store) bumpRevLocked() {
+	if len(s.groups) > 0 {
+		s.emptyAuth.Store(true) // see the field: an empty result keeps its authority
+	}
 	s.rev.Add(1)
 	s.gens.Mutated(s.path) // every content change (Load undoes it: markLoadedLocked)
 	s.reindexByIDLocked()
@@ -486,6 +497,7 @@ func (s *Store) Load(path string) error {
 	// the new contents, so any reader that can observe them already sees the
 	// advanced revision — value and change signal are never out of step.
 	s.bumpRevLocked()
+	s.emptyAuth.Store(true) // a parsed existing file proves the set, empty included
 	if migrated == 0 {
 		s.markLoadedLocked() // memory is the file; backfilled IDs stay ahead until the Save below lands
 	}
@@ -550,7 +562,10 @@ func (s *Store) saveErrLocked() error {
 
 	s.mu.RLock()
 	path := s.path
-	if path == "" {
+	// An unproven empty group set is never written (CLU-010 R2): the file
+	// would parse as an existing empty set and the next restart would publish
+	// category_groups: [] to every data plane. The file stays as it was.
+	if path == "" || (len(s.groups) == 0 && !s.emptyAuth.Load()) {
 		s.mu.RUnlock()
 		return nil
 	}
@@ -620,13 +635,13 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 	if ifVersion != nil && *ifVersion != cur {
 		return &VersionConflictError{Current: cur, Asserted: *ifVersion}
 	}
-	prev := s.List()       // value snapshot for the rollback path
-	clean := !s.aheadNow() // memory equals the file before the mutation (mutMu held)
+	prev, prevAuth := s.listWithAuth() // value snapshot (and its authority) for the rollback path
+	clean := !s.aheadNow()             // memory equals the file before the mutation (mutMu held)
 	if err := fn(); err != nil {
 		// fn is ATOMIC-or-nothing too: a composed mutation (content update +
 		// rename) that fails partway (e.g. rename collision after the content
 		// applied) must not half-land — restore the pre-mutation state.
-		s.restoreSnapshot(prev, cur)
+		s.restoreSnapshot(prev, cur, prevAuth)
 		s.markRevertedIf(clean)
 		return err
 	}
@@ -643,7 +658,7 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 			obs.Warnf("CategoryGroups: mutation persisted but parent-dir sync failed: %v", err)
 			return nil
 		}
-		s.restoreSnapshot(prev, cur)
+		s.restoreSnapshot(prev, cur, prevAuth)
 		s.markRevertedIf(clean)
 		return fmt.Errorf("%w: %w", ErrPersist, err)
 	}
@@ -652,8 +667,9 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 
 // restoreSnapshot reinstalls a pre-mutation value snapshot and generation (the
 // MutateDurable rollback path). Rebuilds indexes like ReplaceAll but does NOT
-// bump version (the failed mutation never happened).
-func (s *Store) restoreSnapshot(groups []Group, version int64) {
+// bump version (the failed mutation never happened), and puts back whether
+// the empty state was authoritative (EmptyAuthoritative).
+func (s *Store) restoreSnapshot(groups []Group, version int64, emptyAuth bool) {
 	built := make(map[string]*Group, len(groups))
 	order := make([]string, 0, len(groups))
 	for i := range groups {
@@ -668,13 +684,54 @@ func (s *Store) restoreSnapshot(groups []Group, version int64) {
 	s.order = order
 	s.version = version
 	s.bumpRevLocked() // contents may have changed twice (mutate + restore) — memo readers must refresh
+	s.emptyAuth.Store(emptyAuth)
 	s.mu.Unlock()
 }
+
+// EmptyAuthoritative reports whether an EMPTY group set is a real state
+// rather than a failed or missing restore: true once Load parsed an existing file, or once any
+// mutation has changed the contents in this process. A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (s *Store) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
 
 // List returns a copy of all groups (safe for JSON serialization).
 func (s *Store) List() []Group {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.listLocked()
+}
+
+// ListForPublish returns List and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+//
+// It also observes only COMPLETED durable mutations: it takes mutMu, which
+// MutateDurable holds across apply → persist → rollback, so a
+// capture can never publish a mutation whose write then fails and is rolled
+// back (a phantom entry, or the wipe of the last one, that nothing would
+// republish). Lock order mutMu → mu, as every writer. Never call it while
+// holding mutMu.
+func (s *Store) ListForPublish() ([]Group, bool) {
+	s.mutMu.Lock()
+	defer s.mutMu.Unlock()
+	return s.listWithAuth()
+}
+
+// listWithAuth is List plus the empty authority under one read lock, with no
+// mutMu: the rollback snapshot MutateDurable takes while holding mutMu.
+func (s *Store) listWithAuth() ([]Group, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.listLocked(), s.emptyAuth.Load()
+}
+
+// listLocked is List's body; the caller holds mu (read or write).
+func (s *Store) listLocked() []Group {
 	out := make([]Group, 0, len(s.order))
 	for _, key := range s.order {
 		if g, ok := s.groups[key]; ok {

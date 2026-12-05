@@ -149,8 +149,12 @@ type forwardView struct {
 // F3b-4 cutover consults it so the SaaS taxonomy (BuiltIn=true) is served by
 // the atomic effective view instead of double-served from here.
 type Store struct {
-	mu         sync.RWMutex
-	entries    []*Entry
+	mu      sync.RWMutex
+	entries []*Entry
+	// emptyAuth: the current entries, EMPTY included, came from a parsed file
+	// or a mutation in this process (EmptyAuthoritative). A failed durable
+	// mutation's rollback puts the previous value back.
+	emptyAuth  atomic.Bool
 	index      map[string]map[string]bool // lowercase cat → lowercase host set (ALL entries)
 	adminIndex map[string]map[string]bool // same, BuiltIn=false entries only
 	// fwd is the lock-free publication of index+adminIndex above, consumed
@@ -586,6 +590,7 @@ func (s *Store) Load(path string) error {
 	s.mu.Lock()
 	s.entries = entries
 	s.rebuildIndex()
+	s.emptyAuth.Store(true)
 	s.markLoadedLocked() // memory is the file (seeded defaults above stay ahead until their Save lands)
 	s.mu.Unlock()
 	return nil
@@ -622,7 +627,10 @@ func (s *Store) saveErrLocked() error {
 
 	s.mu.RLock()
 	path := s.path
-	if path == "" {
+	// An unproven empty taxonomy is never written (CLU-010 R2): the file
+	// would parse as an existing empty list and the next restart would
+	// publish url_categories: [] to every data plane.
+	if path == "" || (len(s.entries) == 0 && !s.emptyAuth.Load()) {
 		s.mu.RUnlock()
 		return nil
 	}
@@ -647,7 +655,9 @@ func (s *Store) saveErrLocked() error {
 }
 
 // snapshotEntries deep-copies the current entries for the rollback path.
-func (s *Store) snapshotEntries() []*Entry {
+// It returns the authority of exactly those entries (one read lock), the
+// pair restoreEntries reinstates together.
+func (s *Store) snapshotEntries() ([]*Entry, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]*Entry, len(s.entries))
@@ -656,17 +666,18 @@ func (s *Store) snapshotEntries() []*Entry {
 		cp.Hosts = append([]string(nil), e.Hosts...)
 		out[i] = &cp
 	}
-	return out
+	return out, s.emptyAuth.Load()
 }
 
 // restoreEntries reinstalls a pre-mutation snapshot (rollback). rebuildIndex
 // re-derives every index and invalidates the fingerprint memo, so the
 // semantic revision returns to the pre-mutation identity automatically (the
 // fingerprint is content-derived).
-func (s *Store) restoreEntries(prev []*Entry) {
+func (s *Store) restoreEntries(prev []*Entry, emptyAuth bool) {
 	s.mu.Lock()
 	s.entries = prev
 	s.rebuildIndex()
+	s.emptyAuth.Store(emptyAuth)
 	s.mu.Unlock()
 }
 
@@ -693,7 +704,7 @@ func (s *Store) mutateDurable(expectedRev *string, fn func() error) error {
 			return &RevisionConflictError{Current: cur, Asserted: *expectedRev}
 		}
 	}
-	prev := s.snapshotEntries()
+	prev, prevAuth := s.snapshotEntries()
 	clean := !s.aheadNow() // memory equals the file before the mutation (mutMu held)
 	if err := fn(); err != nil {
 		return err // memory-only mutators are atomic per operation; nothing landed
@@ -703,7 +714,7 @@ func (s *Store) mutateDurable(expectedRev *string, fn func() error) error {
 			obs.Warnf("URLCategories: mutation persisted but parent-dir sync failed: %v", err)
 			return nil
 		}
-		s.restoreEntries(prev)
+		s.restoreEntries(prev, prevAuth)
 		s.markRevertedIf(clean)
 		return fmt.Errorf("%w: %w", ErrPersist, err)
 	}
@@ -730,6 +741,7 @@ func (s *Store) CreateDurable(expectedRev *string, name string, hosts []string) 
 		}
 		s.entries = append(s.entries, &Entry{Name: name, Hosts: hosts, BuiltIn: false})
 		s.rebuildIndex()
+		s.emptyAuth.Store(true) // a change proves the set (CLU-010 R1), as setMem
 		return nil
 	})
 }
@@ -789,10 +801,44 @@ func (s *Store) BuiltInFlag(name string) (builtIn, found bool) {
 	return false, false
 }
 
+// EmptyAuthoritative reports whether an EMPTY category set is a real state
+// rather than a failed or missing restore: true once Load parsed an existing file, or once any
+// mutation has changed the contents in this process. A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (s *Store) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
+
 // All returns a copy of all category entries.
 func (s *Store) All() []Entry {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.allLocked()
+}
+
+// AllForPublish returns All and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+//
+// It also observes only COMPLETED durable mutations: it takes mutMu, which
+// mutateDurable holds across apply → persist → rollback, so a
+// capture can never publish a mutation whose write then fails and is rolled
+// back (a phantom entry, or the wipe of the last one, that nothing would
+// republish). Lock order mutMu → mu, as every writer. Never call it while
+// holding mutMu.
+func (s *Store) AllForPublish() ([]Entry, bool) {
+	s.mutMu.Lock()
+	defer s.mutMu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.allLocked(), s.emptyAuth.Load()
+}
+
+// allLocked is All's body; the caller holds mu (read or write).
+func (s *Store) allLocked() []Entry {
 	out := make([]Entry, len(s.entries))
 	for i, e := range s.entries {
 		cp := *e
@@ -896,6 +942,11 @@ func (s *Store) ReplaceAll(cats []Entry) {
 	s.mutMu.Lock()
 	defer s.mutMu.Unlock()
 	s.mu.Lock()
+	// Only a change asserts empty authority (CLU-010 R1): an empty taxonomy
+	// installed over an empty one keeps the authority it had.
+	if len(s.entries) > 0 || len(cats) > 0 {
+		s.emptyAuth.Store(true)
+	}
 	s.entries = make([]*Entry, len(cats))
 	for i := range cats {
 		cp := cats[i]
@@ -941,10 +992,12 @@ func (s *Store) setMem(name string, hosts []string, builtIn bool) error {
 		}
 		e.Hosts = hosts
 		s.rebuildIndex()
+		s.emptyAuth.Store(true)
 		return nil
 	}
 	s.entries = append(s.entries, &Entry{Name: name, Hosts: hosts, BuiltIn: builtIn})
 	s.rebuildIndex()
+	s.emptyAuth.Store(true)
 	return nil
 }
 
@@ -970,6 +1023,7 @@ func (s *Store) deleteMem(name string) error {
 		}
 		s.entries = append(s.entries[:i], s.entries[i+1:]...)
 		s.rebuildIndex()
+		s.emptyAuth.Store(true)
 		return nil
 	}
 	return fmt.Errorf("category %q not found", name)
@@ -1014,6 +1068,7 @@ func (s *Store) addHostMem(category, host string) error {
 		// invalidate the fingerprint memo. O(1) by contract — see
 		// invalidateFingerprintLocked and addHostToIndexes.
 		s.invalidateFingerprintLocked()
+		s.emptyAuth.Store(true)
 		return nil
 	}
 	return fmt.Errorf("category %q not found", category)
@@ -1131,6 +1186,7 @@ func (s *Store) removeHostMem(category, host string) error {
 				}
 				e.Hosts = append(e.Hosts[:i], e.Hosts[i+1:]...)
 				s.rebuildIndex()
+				s.emptyAuth.Store(true)
 				return nil
 			}
 			return fmt.Errorf("host %q not in category %q", host, category)

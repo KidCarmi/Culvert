@@ -357,7 +357,28 @@ type Store struct {
 	// save can never publish an in-flight mutation's memory). Nothing takes
 	// mu then saveMu or mutMu, nothing takes saveMu then mutMu.
 	saveMu sync.Mutex
+
+	// emptyAuth: the current profiles, EMPTY included, came from an existing
+	// file that parsed or were changed in this process (CLU-010 R1). A
+	// missing, unreadable or corrupt file restored nothing and leaves it
+	// false (EmptyAuthoritative). Every write happens under mu (write lock)
+	// in the critical section that writes the contents it describes, so a
+	// reader holding mu (ListForPublish) sees a matching pair: reindexLocked,
+	// which every content write ends with, asserts it for a non-empty set
+	// (an empty result keeps its authority — emptying a non-empty set
+	// leaves it true, an empty set written over an unproven empty one leaves
+	// it false); a parsed Load asserts it with the contents; a rollback
+	// (restoreSnapshot) reinstates the previous value with the previous
+	// contents.
+	emptyAuth atomic.Bool
 }
+
+// EmptyAuthoritative reports whether an EMPTY profile set is proven (CLU-010):
+// true once an existing file parsed, or a committed mutation or bulk install
+// ran in this process. A control plane publishes an empty set as a clear only
+// when this is true; an unproven empty is published as absent, so data planes
+// keep their own copy.
+func (s *Store) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
 
 // Version returns the durable per-store mutation generation (the ifVersion
 // fence value clients echo back on mutations).
@@ -433,6 +454,9 @@ func (s *Store) reindexLocked() {
 		add(p)
 	}
 	s.byID = byID
+	if len(s.order) > 0 || len(s.profiles) > 0 {
+		s.emptyAuth.Store(true) // see the field: an empty result keeps its authority
+	}
 	s.gens.Mutated(s.path) // every content change (Load undoes it: markLoadedLocked)
 }
 
@@ -506,7 +530,7 @@ func (s *Store) Load(path string) error {
 	if err != nil {
 		return err
 	}
-	migrated, skipped, certMigrated := s.replaceContents(profiles, true)
+	migrated, skipped, certMigrated := s.replaceContents(profiles, true, true)
 	s.mu.Lock()
 	s.version = loadedVersion
 	s.loadSkipped = skipped
@@ -595,7 +619,10 @@ func (s *Store) saveErrLocked() error {
 
 	s.mu.RLock()
 	path := s.path
-	if path == "" {
+	// An unproven empty profile set is never written (CLU-010 R2): the file
+	// would parse as an existing empty set and the next restart would publish
+	// decryption_profiles: [] to every data plane. The file stays as it was.
+	if path == "" || (len(s.order) == 0 && !s.emptyAuth.Load()) {
 		s.mu.RUnlock()
 		return nil
 	}
@@ -642,19 +669,21 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 	if ifVersion != nil && *ifVersion != cur {
 		return &VersionConflictError{Current: cur, Asserted: *ifVersion}
 	}
-	prev := s.List()       // value snapshot for the rollback path
-	clean := !s.aheadNow() // memory equals the file before the mutation (mutMu held)
+	prev, prevAuth := s.listWithAuth() // value snapshot (and its authority) for the rollback path
+	clean := !s.aheadNow()             // memory equals the file before the mutation (mutMu held)
 	if err := fn(); err != nil {
 		// fn is ATOMIC-or-nothing too: a composed mutation (content update +
 		// rename) that fails partway (e.g. rename collision after the content
 		// applied) must not half-land — restore the pre-mutation state.
-		s.restoreSnapshot(prev, cur)
+		s.restoreSnapshot(prev, cur, prevAuth)
 		s.markRevertedIf(clean)
 		return err
 	}
 	s.mu.Lock()
 	// Bump the LIVE value, never "captured + 1" (§7): serialized writers make
-	// them equal, but the live increment stays monotonic regardless.
+	// them equal, but the live increment stays monotonic regardless. The
+	// empty authority was already set by fn's own content writes
+	// (reindexLocked), in the critical sections that wrote the contents.
 	s.version++
 	s.mu.Unlock()
 	// mutMu is already held for the whole transaction — call the internal
@@ -664,7 +693,7 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 			obs.Warnf("DecryptionProfiles: mutation persisted but parent-dir sync failed: %v", err)
 			return nil
 		}
-		s.restoreSnapshot(prev, cur)
+		s.restoreSnapshot(prev, cur, prevAuth)
 		s.markRevertedIf(clean)
 		return fmt.Errorf("%w: %w", ErrPersist, err)
 	}
@@ -674,8 +703,11 @@ func (s *Store) MutateDurable(ifVersion *int64, fn func() error) error {
 // restoreSnapshot reinstalls a pre-mutation value snapshot and generation (the
 // MutateDurable rollback path). Rebuilds the name index like replace() but does
 // NOT re-validate (the snapshot came from this store) and does NOT bump version
-// (the failed mutation never happened).
-func (s *Store) restoreSnapshot(profiles []Profile, version int64) {
+// (the failed mutation never happened). The empty authority the snapshot had
+// is reinstated in the SAME critical section as its contents (CLU-010): a
+// reader in between would otherwise see the restored empty set with the
+// failed mutation's authority and publish it as a clear.
+func (s *Store) restoreSnapshot(profiles []Profile, version int64, emptyAuth bool) {
 	built := make(map[string]*Profile, len(profiles))
 	order := make([]string, 0, len(profiles))
 	for i := range profiles {
@@ -691,6 +723,7 @@ func (s *Store) restoreSnapshot(profiles []Profile, version int64) {
 	s.order = order
 	s.version = version
 	s.reindexLocked()
+	s.emptyAuth.Store(emptyAuth)
 	s.mu.Unlock()
 }
 
@@ -698,6 +731,37 @@ func (s *Store) restoreSnapshot(profiles []Profile, version int64) {
 func (s *Store) List() []Profile {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.listLocked()
+}
+
+// ListForPublish returns List and the empty authority read under ONE lock
+// (CLU-010): the control plane's capture decides whether an empty list is a
+// clear from the authority of exactly the contents it publishes. Reading the
+// two with separate calls would let a failed first create interleave and
+// publish [] for a change that was rolled back.
+//
+// It also observes only COMPLETED durable mutations: it takes mutMu, which
+// MutateDurable holds across apply → persist → rollback, so a
+// capture can never publish a mutation whose write then fails and is rolled
+// back (a phantom entry, or the wipe of the last one, that nothing would
+// republish). Lock order mutMu → mu, as every writer. Never call it while
+// holding mutMu.
+func (s *Store) ListForPublish() ([]Profile, bool) {
+	s.mutMu.Lock()
+	defer s.mutMu.Unlock()
+	return s.listWithAuth()
+}
+
+// listWithAuth is List plus the empty authority under one read lock, with no
+// mutMu: the rollback snapshot MutateDurable takes while holding mutMu.
+func (s *Store) listWithAuth() ([]Profile, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.listLocked(), s.emptyAuth.Load()
+}
+
+// listLocked is List's body; the caller holds mu (read or write).
+func (s *Store) listLocked() []Profile {
 	out := make([]Profile, 0, len(s.order))
 	for _, key := range s.order {
 		if p, ok := s.profiles[key]; ok {
@@ -901,10 +965,15 @@ func (s *Store) Delete(name string) error {
 // client's ifVersion comparison and its protected mutation — the two writer
 // classes observe exactly one serial order, and the fence generation cannot
 // alias across them.
+//
+// Only a change asserts empty authority (CLU-010 R1): an empty set installed
+// over an empty one (a rollback or import of a set that was never restored)
+// keeps the authority the set had. replaceContents settles it in the
+// critical section that installs the contents (reindexLocked).
 func (s *Store) ReplaceAll(profiles []Profile) {
 	s.mutMu.Lock()
 	defer s.mutMu.Unlock()
-	s.replaceContents(profiles, false)
+	s.replaceContents(profiles, false, false)
 	s.mu.Lock()
 	s.version++
 	s.mu.Unlock()
@@ -919,7 +988,10 @@ func (s *Store) ReplaceAll(profiles []Profile) {
 // certVerification=permissive was fail-closed-migrated to strict (certMigrated).
 // Load persists (migrated>0 || certMigrated>0) only when skipped==0, so a rewrite
 // never drops skipped entries.
-func (s *Store) replaceContents(profiles []Profile, logSkips bool) (migrated, skipped, certMigrated int) {
+//
+// parsed marks Load's install of an existing file that parsed: it proves the
+// set, an empty one included, in the same critical section (CLU-010).
+func (s *Store) replaceContents(profiles []Profile, logSkips, parsed bool) (migrated, skipped, certMigrated int) {
 	built := make(map[string]*Profile, len(profiles))
 	order := make([]string, 0, len(profiles))
 	for i := range profiles {
@@ -968,6 +1040,9 @@ func (s *Store) replaceContents(profiles []Profile, logSkips bool) (migrated, sk
 	s.profiles = built
 	s.order = order
 	s.reindexLocked()
+	if parsed {
+		s.emptyAuth.Store(true)
+	}
 	s.mu.Unlock()
 	return migrated, skipped, certMigrated
 }

@@ -1354,11 +1354,10 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	// with an invalid rule. In merge mode a rule that fails validation is
 	// skipped (not aborted whole); collect why, so "ok:true" never hides a
 	// silently-dropped rule from the admin (see warnings below).
-	warnings := importPolicyRules(&b, ruleChecks, replaceMode)
 	// The durable write is checked, not assumed: the imported rules are live
 	// from here on, and a swallowed failure answered "ok" while the policy file
 	// still held the previous rules — a restart then reverted the import.
-	policyPersistErr := persistImportedPolicy()
+	warnings, policyPersistErr := importPolicyRulesDurably(&b, ruleChecks, replaceMode)
 	// Exact "allow"/"deny" applies; anything else keeps the current action
 	// (unchanged) and is reported instead of ignored silently (POL-007).
 	warnings = append(warnings, applyImportDefaultAction(b.DefaultAction)...)
@@ -1594,6 +1593,18 @@ func writeImportResult(w http.ResponseWriter, resp map[string]any, policyPersist
 		return
 	}
 	jsonOK(w, resp)
+}
+
+// importPolicyRulesDurably applies the imported policy rules and writes them
+// as ONE durable commit of the running store (CLU-010): it holds the store's
+// commit lock across the apply and the write, so a publication captures the
+// rules before the import or after its write returned. It does not roll back
+// (a failed write leaves the import live and is answered as not durable).
+func importPolicyRulesDurably(b *configBackup, checks importRuleChecks, replaceMode bool) ([]string, error) {
+	policyStore.commitMu.Lock()
+	defer policyStore.commitMu.Unlock()
+	warnings := importPolicyRules(b, checks, replaceMode)
+	return warnings, persistImportedPolicy()
 }
 
 // persistImportedPolicy writes the imported running policy to disk and reports

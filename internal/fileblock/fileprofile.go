@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -60,6 +61,9 @@ type FileProfileStore struct {
 	mu       sync.RWMutex
 	profiles []*FileExtProfile
 	path     string
+	// emptyAuth: the current profiles, EMPTY included, came from a parsed
+	// file or a mutation in this process (EmptyAuthoritative).
+	emptyAuth atomic.Bool
 }
 
 // builtInProfiles seeds the store on first use so existing policy rules that
@@ -182,6 +186,7 @@ func (s *FileProfileStore) Load(path string) error {
 		return fmt.Errorf("refusing persisted profile set: %w", err)
 	}
 	s.profiles = loaded
+	s.emptyAuth.Store(true)
 	return nil
 }
 
@@ -203,7 +208,10 @@ func (s *FileProfileStore) Path() string {
 }
 
 func (s *FileProfileStore) saveLocked() error {
-	if s.path == "" {
+	// An unproven empty profile set is never written (CLU-010 R2): the file
+	// would parse as an existing empty set and the next restart would publish
+	// file_profiles: [] to every data plane. The file stays as it was.
+	if s.path == "" || (len(s.profiles) == 0 && !s.emptyAuth.Load()) {
 		return nil
 	}
 	data, err := json.MarshalIndent(s.profiles, "", "  ")
@@ -220,6 +228,13 @@ func (s *FileProfileStore) Save() error {
 	return s.saveLocked()
 }
 
+// EmptyAuthoritative reports whether an EMPTY profile set is a real state
+// rather than a failed or missing restore: true once Load parsed an existing file, or once any
+// mutation has changed the contents in this process. A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (s *FileProfileStore) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
+
 // List returns a copy of all profiles.
 func (s *FileProfileStore) List() []*FileExtProfile {
 	s.mu.RLock()
@@ -227,6 +242,23 @@ func (s *FileProfileStore) List() []*FileExtProfile {
 	out := make([]*FileExtProfile, len(s.profiles))
 	copy(out, s.profiles)
 	return out
+}
+
+// ListForPublish returns value copies of the profiles and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+func (s *FileProfileStore) ListForPublish() ([]FileExtProfile, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]FileExtProfile, len(s.profiles))
+	for i, p := range s.profiles {
+		out[i] = *p
+	}
+	return out, s.emptyAuth.Load()
 }
 
 // ReplaceAll atomically replaces all profiles in memory and persists the new
@@ -247,6 +279,11 @@ func (s *FileProfileStore) ReplaceAll(profiles []FileExtProfile) error {
 		return err
 	}
 	s.mu.Lock()
+	// Only a change asserts empty authority (CLU-010 R1): an empty set
+	// installed over an empty one keeps the authority the set had.
+	if len(s.profiles) > 0 || len(profiles) > 0 {
+		s.emptyAuth.Store(true)
+	}
 	s.profiles = make([]*FileExtProfile, len(profiles))
 	for i := range profiles {
 		p := profiles[i]
@@ -369,6 +406,13 @@ func (s *FileProfileStore) fenceLocked(ifRevision string) error {
 // not-synced write DID land the new content, so memory moves forward and the
 // sentinel is returned for the caller to surface. Caller holds s.mu.
 func (s *FileProfileStore) commitLocked(target []*FileExtProfile) error {
+	// Only a change asserts empty authority (CLU-010 R1), and an unproven
+	// empty set is never written (R2): an empty target over an unproven empty
+	// set changed nothing, so there is nothing to commit.
+	if len(target) == 0 && len(s.profiles) == 0 && !s.emptyAuth.Load() {
+		s.profiles = target
+		return nil
+	}
 	if s.path != "" {
 		data, err := json.MarshalIndent(target, "", "  ")
 		if err != nil {
@@ -379,10 +423,12 @@ func (s *FileProfileStore) commitLocked(target []*FileExtProfile) error {
 				return err // hard failure: memory and restart truth stay OLD
 			}
 			s.profiles = target
+			s.emptyAuth.Store(true)
 			return err // landed content: new truth, degraded durability surfaced
 		}
 	}
 	s.profiles = target
+	s.emptyAuth.Store(true)
 	return nil
 }
 

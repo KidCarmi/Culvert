@@ -641,8 +641,9 @@ func applyConfigBackup(b *configBackup) error {
 	// top of this function has already refused a version holding a rule this
 	// build cannot enforce; nothing is skipped here (see storedRulesetError for
 	// why the write-time validator is not applied to stored data).
-	policyStore.ReplaceAll(b.PolicyRules)
-	policyStore.Save()
+	// One durable commit of the running store (CLU-010): a publication waits
+	// for the write. Best-effort as before (Save swallowed the error).
+	_ = policyStore.replaceAllDurably(b.PolicyRules)
 	// Anything but exactly "allow" is deny (unchanged); a non-canonical stored
 	// value is now reported in the response and audit by the caller.
 	applyRollbackDefaultAction(b.DefaultAction)

@@ -83,6 +83,15 @@ type FileBlocker struct {
 	// mutation. Nil until the first publish, which is indistinguishable from an
 	// empty set — the shape a zero-valued FileBlocker already had.
 	view atomic.Pointer[blockerView]
+
+	// emptyAuth: the current contents, EMPTY included, came from a parsed
+	// file or a mutation in this process (EmptyAuthoritative). Set by a
+	// parsed SetPath load, and by publishLocked (which every mutator calls)
+	// whenever the set holds an extension. Only a change proves an empty set
+	// (CLU-010 R1): emptying a non-empty set keeps the true it already had,
+	// and an empty set written over an empty one (a rollback, an import, a
+	// no-op Remove) keeps whatever it had.
+	emptyAuth atomic.Bool
 }
 
 // blockerView is the immutable snapshot the per-transaction checks read. Its
@@ -106,6 +115,9 @@ func (fb *FileBlocker) publishLocked() {
 		cp[ext] = on
 	}
 	fb.view.Store(&blockerView{extensions: cp})
+	if len(fb.extensions) > 0 {
+		fb.emptyAuth.Store(true) // see the field: an empty result keeps its authority
+	}
 }
 
 // NewBlocker returns an empty, ready-to-use FileBlocker. package main holds the
@@ -152,6 +164,7 @@ func (fb *FileBlocker) SetPath(p string) {
 		fb.extensions[fb.norm(ext)] = true
 	}
 	fb.publishLocked()
+	fb.emptyAuth.Store(true) // a parsed existing file proves the set, empty included
 	fb.mu.Unlock()
 }
 
@@ -175,8 +188,11 @@ func (fb *FileBlocker) LoadErr() error {
 func (fb *FileBlocker) save() { _ = fb.saveErr() }
 
 // saveErr is save reporting whether the write landed. Caller holds fb.mu.
+// An unproven empty set is never written (CLU-010 R2): the file would parse
+// as an existing empty set and the next restart would publish
+// file_block_extensions: [] to every data plane.
 func (fb *FileBlocker) saveErr() error {
-	if fb.path == "" {
+	if fb.path == "" || (len(fb.extensions) == 0 && !fb.emptyAuth.Load()) {
 		return nil
 	}
 	exts := make([]string, 0, len(fb.extensions))
@@ -271,6 +287,13 @@ func (fb *FileBlocker) RemoveErr(ext string) error {
 	return fb.saveErr()
 }
 
+// EmptyAuthoritative reports whether an EMPTY extension set is a real state
+// rather than a failed or missing restore: true once SetPath parsed an existing file, or once any
+// mutation has changed the contents in this process. A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (fb *FileBlocker) EmptyAuthoritative() bool { return fb.emptyAuth.Load() }
+
 // List returns a snapshot of the blocked extensions.
 func (fb *FileBlocker) List() []string {
 	fb.mu.RLock()
@@ -280,6 +303,23 @@ func (fb *FileBlocker) List() []string {
 		out = append(out, ext)
 	}
 	return out
+}
+
+// ListForPublish returns List and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+func (fb *FileBlocker) ListForPublish() ([]string, bool) {
+	fb.mu.RLock()
+	defer fb.mu.RUnlock()
+	out := make([]string, 0, len(fb.extensions))
+	for ext := range fb.extensions {
+		out = append(out, ext)
+	}
+	return out, fb.emptyAuth.Load()
 }
 
 // ClearAll removes all blocked extensions. Used by config import "replace" mode.

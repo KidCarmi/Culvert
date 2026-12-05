@@ -43,6 +43,9 @@ type ContentScanner struct {
 	set      atomic.Pointer[patternSet]
 	path     string // optional JSON file path for persistence
 	maxBytes int64  // max bytes buffered per response (default 1 MiB)
+	// emptyAuth: the current contents, EMPTY included, came from a parsed
+	// file or a mutation in this process (EmptyAuthoritative).
+	emptyAuth atomic.Bool
 
 	// writeFile overrides Save's durable-publication step (nil ⇒
 	// fileutil.AtomicWrite). Test-only seam so the publication boundary can be
@@ -146,9 +149,15 @@ func (s *ContentScanner) SetPath(path string) {
 
 // dpiContentFile is the on-disk JSON envelope supporting both legacy
 // (array-of-patterns) and new ({patterns, bypass_hosts}) formats.
+//
+// Patterns is a pointer so the file keeps the list's provenance (CLU-010): an
+// explicit [] is a parsed empty list, while a null or absent list restored
+// nothing. The patterns share this file with the bypass hosts, so a
+// bypass-host save must not write never-restored patterns as a parsed empty
+// list that the next restart would publish to data planes as a clear.
 type dpiContentFile struct {
-	Patterns    []string `json:"patterns"`
-	BypassHosts []string `json:"bypass_hosts,omitempty"`
+	Patterns    *[]string `json:"patterns,omitempty"`
+	BypassHosts []string  `json:"bypass_hosts,omitempty"`
 }
 
 // Enabled returns true when at least one pattern is loaded.
@@ -158,12 +167,17 @@ func (s *ContentScanner) Enabled() bool {
 
 // Set atomically replaces the full pattern list.  Returns an error if any
 // pattern fails to compile; on error the existing patterns are unchanged.
+// Only a change asserts empty authority (CLU-010 R1): an empty list installed
+// over an empty one keeps the authority the list had.
 func (s *ContentScanner) Set(patterns []string) error {
 	compiled, err := compilePatterns(patterns)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
+	if len(s.patterns().raw) > 0 || len(patterns) > 0 {
+		s.emptyAuth.Store(true)
+	}
 	s.set.Store(&patternSet{raw: append([]string(nil), patterns...), compiled: compiled})
 	s.gens.Mutated(s.path)
 	s.mu.Unlock()
@@ -186,6 +200,13 @@ func compilePatterns(patterns []string) ([]*regexp.Regexp, error) {
 // Load reads a JSON array of regex strings (legacy format) or a dpiContentFile
 // envelope ({patterns, bypass_hosts}) from path. If the file does not exist,
 // Load succeeds (empty scanner — no patterns active).
+//
+// A null or absent pattern list restored nothing, so the empty result is not
+// authoritative (CLU-010): earlier builds wrote null both for a clear and for
+// patterns that were never restored, and the two cannot be told apart.
+// Failing toward "unproven" keeps data planes' DPI patterns; the next
+// deliberate pattern change proves the list again. An explicit list read
+// from the file proves it, empty included, whatever it held before.
 func (s *ContentScanner) Load(path string) error {
 	s.mu.Lock()
 	s.path = path
@@ -203,12 +224,17 @@ func (s *ContentScanner) Load(path string) error {
 	if err != nil {
 		return err
 	}
-	compiled, err := compilePatterns(patterns)
+	var raw []string
+	if patterns != nil {
+		raw = *patterns
+	}
+	compiled, err := compilePatterns(raw)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	s.set.Store(&patternSet{raw: append([]string(nil), patterns...), compiled: compiled})
+	s.set.Store(&patternSet{raw: append([]string(nil), raw...), compiled: compiled})
+	s.emptyAuth.Store(patterns != nil)
 	if hasBypass {
 		s.bypassHosts = normalizeBypassHosts(bypass)
 	}
@@ -219,8 +245,9 @@ func (s *ContentScanner) Load(path string) error {
 
 // decodeContentFile parses the envelope ({patterns, bypass_hosts}) or the
 // legacy array. hasBypass is true for the envelope, whose bypass list
-// replaces the live one; the legacy array leaves it untouched.
-func decodeContentFile(data []byte) (patterns, bypass []string, hasBypass bool, err error) {
+// replaces the live one; the legacy array leaves it untouched. patterns is
+// nil when the file holds a null or absent list (see Load).
+func decodeContentFile(data []byte) (patterns *[]string, bypass []string, hasBypass bool, err error) {
 	trimmed := strings.TrimLeft(string(data), " \t\r\n")
 	if strings.HasPrefix(trimmed, "{") {
 		var env dpiContentFile
@@ -238,8 +265,9 @@ func decodeContentFile(data []byte) (patterns, bypass []string, hasBypass bool, 
 // Save persists the current pattern list and bypass host list to the
 // configured file path. Uses an atomic write (tmp + rename) so a crash never
 // leaves a partial file. No-op if no path is configured. Writes the envelope
-// format when bypass hosts are present, otherwise the legacy array format so
-// existing tooling keeps working. Tier 3.4.
+// format when bypass hosts are present or the patterns are an unproven empty
+// list, otherwise the legacy array format so existing tooling keeps working.
+// Tier 3.4.
 //
 // Returns the write error (2E-A durability truth): the admin handlers must
 // not report a durable configuration change that never reached disk. Callers
@@ -263,15 +291,25 @@ func (s *ContentScanner) Save() error {
 	for h := range s.bypassHosts {
 		bypass = append(bypass, h)
 	}
+	// An unproven empty pattern list is left out of the file (CLU-010): this
+	// save may be for the bypass hosts alone, and writing the never-restored
+	// patterns as [] would make the next restart read them as a parsed,
+	// authoritative empty list. A proven list, empty included, is written
+	// explicitly.
+	var patterns *[]string
+	if len(raw) > 0 || s.emptyAuth.Load() {
+		p := append([]string{}, raw...)
+		patterns = &p
+	}
 	var data []byte
-	if len(bypass) > 0 {
+	if len(bypass) > 0 || patterns == nil {
 		env := dpiContentFile{
-			Patterns:    append([]string(nil), raw...),
+			Patterns:    patterns,
 			BypassHosts: bypass,
 		}
 		data, _ = json.MarshalIndent(env, "", "  ")
 	} else {
-		data, _ = json.MarshalIndent(raw, "", "  ")
+		data, _ = json.MarshalIndent(*patterns, "", "  ")
 	}
 	write := s.writeFile
 	gens, gen := s.gens, s.gens.Capture(path)
@@ -367,6 +405,7 @@ func (s *ContentScanner) Add(pattern string) error {
 		raw:      append(append([]string(nil), cur.raw...), pattern),
 		compiled: append(append([]*regexp.Regexp(nil), cur.compiled...), re),
 	})
+	s.emptyAuth.Store(true)
 	s.gens.Mutated(s.path)
 	s.mu.Unlock()
 	return nil
@@ -391,11 +430,19 @@ func (s *ContentScanner) Remove(pattern string) bool {
 		next.raw = append(append(next.raw, cur.raw[:i]...), cur.raw[i+1:]...)
 		next.compiled = append(append(next.compiled, cur.compiled[:i]...), cur.compiled[i+1:]...)
 		s.set.Store(next)
+		s.emptyAuth.Store(true)
 		s.gens.Mutated(s.path)
 		return true
 	}
 	return false
 }
+
+// EmptyAuthoritative reports whether an EMPTY pattern list is a real state
+// rather than a failed or missing restore: true once Load parsed an existing file, or once any
+// mutation has changed the contents in this process. A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (s *ContentScanner) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
 
 // List returns a snapshot of all raw pattern strings.
 func (s *ContentScanner) List() []string {
@@ -403,6 +450,25 @@ func (s *ContentScanner) List() []string {
 	out := make([]string, len(raw))
 	copy(out, raw)
 	return out
+}
+
+// ListForPublish returns List and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+// The pattern view is published lock-free for the scan hot path, but every
+// view store happens under s.mu together with the authority, so the read
+// lock here pairs them.
+func (s *ContentScanner) ListForPublish() ([]string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	raw := s.patterns().raw
+	out := make([]string, len(raw))
+	copy(out, raw)
+	return out, s.emptyAuth.Load()
 }
 
 // dpiRegexTimeout limits how long a single DPI regex match may run.
