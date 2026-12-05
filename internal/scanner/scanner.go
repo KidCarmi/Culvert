@@ -10,6 +10,7 @@ package scanner
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -21,6 +22,7 @@ import (
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/hostutil"
 	"github.com/KidCarmi/Culvert/internal/obs"
+	"github.com/KidCarmi/Culvert/internal/storegen"
 )
 
 // ContentScanner holds pre-compiled DPI regex patterns and applies them to
@@ -66,7 +68,16 @@ type ContentScanner struct {
 	// internal content mirrors, CI artifact servers, etc. where DPI false
 	// positives would otherwise block legitimate traffic.
 	bypassHosts map[string]bool
+
+	// gens tracks whether the patterns or bypass hosts changed after the
+	// file's last landed write (internal/storegen; generations.go). Injected
+	// by the application; nil tracks nothing. Read and written under mu.
+	gens *storegen.Tracker
 }
+
+// readFile is Load's read, swappable ONLY in package-internal tests (to run a
+// racing change inside a reload's read).
+var readFile = os.ReadFile
 
 // patternSet is an immutable snapshot of the compiled pattern list: raw[i] is
 // the source string for compiled[i]. Never mutated after publication — see the
@@ -148,18 +159,28 @@ func (s *ContentScanner) Enabled() bool {
 // Set atomically replaces the full pattern list.  Returns an error if any
 // pattern fails to compile; on error the existing patterns are unchanged.
 func (s *ContentScanner) Set(patterns []string) error {
+	compiled, err := compilePatterns(patterns)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.set.Store(&patternSet{raw: append([]string(nil), patterns...), compiled: compiled})
+	s.gens.Mutated(s.path)
+	s.mu.Unlock()
+	return nil
+}
+
+// compilePatterns compiles every pattern, or returns the first error.
+func compilePatterns(patterns []string) ([]*regexp.Regexp, error) {
 	compiled := make([]*regexp.Regexp, 0, len(patterns))
 	for _, p := range patterns {
 		re, err := regexp.Compile(p)
 		if err != nil {
-			return fmt.Errorf("invalid DPI pattern %q: %w", p, err)
+			return nil, fmt.Errorf("invalid DPI pattern %q: %w", p, err)
 		}
 		compiled = append(compiled, re)
 	}
-	s.mu.Lock()
-	s.set.Store(&patternSet{raw: append([]string(nil), patterns...), compiled: compiled})
-	s.mu.Unlock()
-	return nil
+	return compiled, nil
 }
 
 // Load reads a JSON array of regex strings (legacy format) or a dpiContentFile
@@ -169,32 +190,49 @@ func (s *ContentScanner) Load(path string) error {
 	s.mu.Lock()
 	s.path = path
 	s.mu.Unlock()
+	base := s.loadBaseline() // before the read: a reload may race a save
 
-	data, err := os.ReadFile(path) // #nosec G304 -- operator-configured path
+	data, err := readFile(path) // #nosec G304 -- operator-configured path
 	if os.IsNotExist(err) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("content-scan file read error: %w", err)
 	}
-	// Detect envelope vs legacy array.
+	patterns, bypass, hasBypass, err := decodeContentFile(data)
+	if err != nil {
+		return err
+	}
+	compiled, err := compilePatterns(patterns)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.set.Store(&patternSet{raw: append([]string(nil), patterns...), compiled: compiled})
+	if hasBypass {
+		s.bypassHosts = normalizeBypassHosts(bypass)
+	}
+	s.markLoadedLocked(base)
+	s.mu.Unlock()
+	return nil
+}
+
+// decodeContentFile parses the envelope ({patterns, bypass_hosts}) or the
+// legacy array. hasBypass is true for the envelope, whose bypass list
+// replaces the live one; the legacy array leaves it untouched.
+func decodeContentFile(data []byte) (patterns, bypass []string, hasBypass bool, err error) {
 	trimmed := strings.TrimLeft(string(data), " \t\r\n")
 	if strings.HasPrefix(trimmed, "{") {
 		var env dpiContentFile
 		if err := json.Unmarshal(data, &env); err != nil {
-			return fmt.Errorf("content-scan JSON parse error: %w", err)
+			return nil, nil, false, fmt.Errorf("content-scan JSON parse error: %w", err)
 		}
-		if err := s.Set(env.Patterns); err != nil {
-			return err
-		}
-		s.SetBypassHosts(env.BypassHosts)
-		return nil
+		return env.Patterns, env.BypassHosts, true, nil
 	}
-	var patterns []string
 	if err := json.Unmarshal(data, &patterns); err != nil {
-		return fmt.Errorf("content-scan JSON parse error: %w", err)
+		return nil, nil, false, fmt.Errorf("content-scan JSON parse error: %w", err)
 	}
-	return s.Set(patterns)
+	return patterns, nil, false, nil
 }
 
 // Save persists the current pattern list and bypass host list to the
@@ -236,17 +274,22 @@ func (s *ContentScanner) Save() error {
 		data, _ = json.MarshalIndent(raw, "", "  ")
 	}
 	write := s.writeFile
+	gens, gen := s.gens, s.gens.Capture(path)
 	s.mu.RUnlock()
 
 	if path == "" || data == nil {
 		return nil
 	}
-	if write != nil {
-		return write(path, data)
+	if write == nil {
+		// Bucket-4 durability hardening: AtomicWrite gives unique tmp + chmod +
+		// fsync(file) + rename + best-effort fsync(parent dir).
+		write = func(p string, d []byte) error { return fileutil.AtomicWrite(p, d, 0o600) }
 	}
-	// Bucket-4 durability hardening: AtomicWrite gives unique tmp + chmod +
-	// fsync(file) + rename + best-effort fsync(parent dir).
-	return fileutil.AtomicWrite(path, data, 0o600)
+	werr := write(path, data)
+	if werr == nil || errors.Is(werr, fileutil.ErrReplacedNotSynced) {
+		gens.Saved(path, gen) // the content landed (an unsynced directory is the ledger's)
+	}
+	return werr
 }
 
 // SetWriteFileForTest installs a durable-publication seam (nil restores the
@@ -262,6 +305,15 @@ func (s *ContentScanner) SetWriteFileForTest(fn func(path string, data []byte) e
 // SetBypassHosts atomically replaces the DPI bypass host list. Hosts are
 // lower-cased and trimmed. Tier 3.4.
 func (s *ContentScanner) SetBypassHosts(hosts []string) {
+	m := normalizeBypassHosts(hosts)
+	s.mu.Lock()
+	s.bypassHosts = m
+	s.gens.Mutated(s.path)
+	s.mu.Unlock()
+}
+
+// normalizeBypassHosts lowercases, trims and strips ports, dropping empties.
+func normalizeBypassHosts(hosts []string) map[string]bool {
 	m := make(map[string]bool, len(hosts))
 	for _, h := range hosts {
 		h = hostutil.StripHostPort(strings.TrimSpace(strings.ToLower(h)))
@@ -269,9 +321,7 @@ func (s *ContentScanner) SetBypassHosts(hosts []string) {
 			m[h] = true
 		}
 	}
-	s.mu.Lock()
-	s.bypassHosts = m
-	s.mu.Unlock()
+	return m
 }
 
 // BypassHosts returns a sorted copy of the current DPI bypass host list.
@@ -317,6 +367,7 @@ func (s *ContentScanner) Add(pattern string) error {
 		raw:      append(append([]string(nil), cur.raw...), pattern),
 		compiled: append(append([]*regexp.Regexp(nil), cur.compiled...), re),
 	})
+	s.gens.Mutated(s.path)
 	s.mu.Unlock()
 	return nil
 }
@@ -340,6 +391,7 @@ func (s *ContentScanner) Remove(pattern string) bool {
 		next.raw = append(append(next.raw, cur.raw[:i]...), cur.raw[i+1:]...)
 		next.compiled = append(append(next.compiled, cur.compiled[:i]...), cur.compiled[i+1:]...)
 		s.set.Store(next)
+		s.gens.Mutated(s.path)
 		return true
 	}
 	return false

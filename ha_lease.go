@@ -458,7 +458,7 @@ func (h *HAState) selfFenceWhen(held func() bool, reason string) {
 	// ADR-0005 S4: resync from the S0-recorded ex-standby (the presumptive
 	// new leader) so this node converges instead of serving frozen state.
 	// Falls back to the passive S2 stance when target/material is missing.
-	h.enterStandbyResync("self-fence")
+	_ = h.enterStandbyResync("self-fence") // a failure is logged inside; a self-fenced node serves nothing either way
 }
 
 // WriteAllowed is the lease-layer write-authority primitive (ADR-0005 S2).

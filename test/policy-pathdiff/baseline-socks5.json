@@ -1,0 +1,55 @@
+{
+ "seed": "heldout-1",
+ "scale": 1,
+ "generator": "pathdiffgen/1",
+ "verifier_fingerprint": "5bebc8008f375442",
+ "requests": 25000,
+ "compared_decisions": 18054,
+ "signatures": {
+  "socks5-not-applicable|combo|na:unparsable": 455,
+  "socks5-not-applicable|dest|na:unparsable": 1368,
+  "socks5-not-applicable|identity|na:identity": 2582,
+  "socks5-not-applicable|src|na:client": 2400
+ },
+ "by_stratum": {
+  "combo": {
+   "match": 2330,
+   "na:unparsable": 455,
+   "nomatch": 782,
+   "refused": 33,
+   "requests": 3600
+  },
+  "dest": {
+   "match": 6816,
+   "na:unparsable": 1368,
+   "nomatch": 2508,
+   "refused": 108,
+   "requests": 10800
+  },
+  "identity": {
+   "match": 48,
+   "na:identity": 2582,
+   "nomatch": 570,
+   "requests": 3200
+  },
+  "plain": {
+   "match": 1175,
+   "nomatch": 1225,
+   "requests": 2400
+  },
+  "publish": {
+   "match": 793,
+   "nomatch": 1207,
+   "requests": 2000
+  },
+  "src": {
+   "na:client": 2400,
+   "requests": 2400
+  },
+  "stale": {
+   "match": 303,
+   "nomatch": 297,
+   "requests": 600
+  }
+ }
+}
