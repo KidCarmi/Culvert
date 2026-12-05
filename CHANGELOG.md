@@ -9,6 +9,18 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **A configuration commit is no longer recorded durable while a session
+  secret or cluster enrollment change is still unwritten (durability
+  workstream, generation race part 3b).**
+  - The session secret and `cluster.json` now count their changes, and
+    `config_store_durability` names them while memory is ahead. Every
+    configuration store on the durability ledger is now tracked.
+  - Node heartbeats and connected/disconnected status are not counted: they
+    change every few seconds, are not configuration, and would keep
+    `cluster.json` listed almost permanently.
+  - A session key that lives only in memory by design (the boot key, an
+    environment override, a data plane's received key before any rotation is
+    persisted) is not counted either: there is nothing to write.
 - **A configuration commit is no longer recorded durable while an SSL bypass
   or DPI change is still unwritten (durability workstream, generation race
   part 3a).**
