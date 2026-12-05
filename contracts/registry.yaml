@@ -1898,3 +1898,41 @@ contracts:
       - "controlplane_client.go"
     question: "UNDEFINED: no stated policy for binary downgrade (unknown config keys fail to load) or control-plane/data-plane version skew. Define supported skew?"
     compatibility: "Undecided; see question."
+
+  - id: MGT-001
+    area: management-surface
+    status: enforced
+    owner_approved: false
+    invariant: "Every capability bound in the management-surface binding table, driven through the real admin route and RBAC stack, starting from representative non-empty owner state, refuses an unauthenticated caller, every role below its writer and each declared invalid value with no effect on its owner's live enforcement, its state file or the audit trail (the audit ring byte-for-byte unchanged); the role refusals hold both with the C2 metadata gate enforcing and in its break-glass shadow mode, where the handler's own role check alone refuses. Each value accepted from the declared writer (its least admitted role) is enforced by the data-path owner, leaves the live owner and a fresh owner reloaded from disk holding exactly the complete state the binding's declared write semantics (adds or replaces) predict, and leaves exactly one audit entry attributed to that writer's authenticated identity; after every accepted write of a cluster-synced capability a new snapshot is published and the real data-plane apply of it onto a fresh owner enforces every value written so far. The harness fails when the apply, the persist, the audit or the publish of an accepted write is dropped, when only the first write's publish is dropped, when a refused request leaves any audit entry, when the handler's role check is bypassed, when a refusal empties the owner, when a persist drops earlier values, and when the handler demands a role above the declared writer."
+    authority: "Management Surface Contract (ADR-0066, docs/engineering/MANAGEMENT-SURFACE-CONTRACT.md); each capability's owner in contracts/management-surface.yaml."
+    code:
+      - "mgmt_surface_bindings_test.go"
+      - "mgmt_surface_harness_test.go"
+      - "mgmt_surface_selftest_test.go"
+      - "ui_security.go"
+      - "pac.go"
+      - "internal/scanner/scanner.go"
+      - "internal/pac/pac.go"
+      - "controlplane_client.go"
+      - "controlplane_server.go"
+      - "ui_rbac.go"
+      - "ui_metadata_enforcement.go"
+    configs: []
+    transitions:
+      permitted:
+        - "adding a binding row, or a probe value to an existing row"
+        - "an accepted write that applies, persists, audits and (when cluster-synced) publishes"
+      forbidden:
+        - "an accepted write that the data path does not enforce, that a reload loses, or that leaves no attributable audit entry"
+        - "a refused (RBAC or validation) write that changes the owner, its state file or any entry of the audit trail"
+        - "an accepted write whose live or reloaded owner state differs from the complete state its declared write semantics predict (e.g. a persist that drops earlier values)"
+        - "a handler that refuses the binding's declared writer (a role check above the declared writer)"
+        - "a handler that relies on the C2 metadata gate for its role check (a lower role admitted with the gate in break-glass shadow)"
+        - "a cluster-synced write that does not itself publish a snapshot a data plane converges to (a later publish carrying it does not count)"
+        - "removing a binding row or a probe value, or a harness phase that executes no assertion"
+    tests:
+      - {file: "mgmt_surface_bindings_test.go", name: TestManagementSurfaceConformance}
+      - {file: "mgmt_surface_bindings_test.go", name: TestSecretNonDisclosureCrawler}
+      - {file: "mgmt_surface_selftest_test.go", name: TestManagementSurfaceHarness_SelfTest}
+    validation: integration
+    compatibility: "Tests only: no runtime behaviour changes. Bound today: proxy.security.dpi_patterns (customer_managed, cluster-synced) and proxy.pac.default_proxy_endpoint (advanced_admin, node-local). The gate reads the table with contractcheck surface -bindings mgmt_surface_bindings_test.go."

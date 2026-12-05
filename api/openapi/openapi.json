@@ -1780,13 +1780,15 @@
         "description": "Provide a single pattern or a list.",
         "properties": {
           "pattern": {
-            "type": "string"
+            "type": "string",
+            "x-culvert-capability": "proxy.security.dpi_patterns"
           },
           "patterns": {
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": "array",
+            "x-culvert-capability": "proxy.security.dpi_patterns"
           }
         },
         "type": "object"
@@ -3326,10 +3328,12 @@
             "type": "array"
           },
           "proxyHost": {
-            "type": "string"
+            "type": "string",
+            "x-culvert-capability": "proxy.pac.default_proxy_endpoint"
           },
           "proxyPort": {
-            "type": "integer"
+            "type": "integer",
+            "x-culvert-capability": "proxy.pac.default_proxy_endpoint"
           },
           "revision": {
             "description": "Optimistic-concurrency token (2F-A). Reads always carry a non-zero value; a POST must echo the value it loaded (428 when absent, 409 `stale` when it changed). Advances by one per committed save.",
