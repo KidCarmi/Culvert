@@ -534,3 +534,61 @@ func TestStandbyAncestry_PromotionWaitsForAnApplyInProgress(t *testing.T) {
 		t.Fatalf("record after a promotion over an interrupted apply: %+v (old lineage %s): want only the new lineage", rec, old)
 	}
 }
+
+// A failed promotion clears its once-guard before its deferred cleanup ends
+// its lineage. A sync apply in that window ends the stale lineage itself, so
+// the record is marked resyncing and then follows the leader rather than
+// keeping the discarded local history.
+func TestStandbyAncestry_ApplyEndsAFailedPromotionsLineage(t *testing.T) {
+	durIsolateCommon(t)
+	withHAStandbyDataDir(t)
+	snap, l, rec := leaderBundleAncestry(t)
+	enc, err := ancestry.Encode(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	origStore := globalConfigStore
+	t.Cleanup(func() { globalConfigStore = origStore })
+	globalConfigStore = standbyStore(t, dir, true)
+	stale, err := globalConfigStore.openLineage("promotion", true) // its cleanup has not run
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := standbyWith(func() error { return nil }) // promoted is false: the guard was cleared
+
+	ok, skipped := h.applyBundleUnlessPromoting(&HAStateBundle{
+		Version: snap.Version, ClusterState: json.RawMessage(`{}`),
+		Config:  ConfigSnapshot{Version: snap.Version, DefaultAction: "allow"},
+		Lineage: l.String(), Ancestry: enc,
+	}, "dur-token")
+	if !ok || skipped {
+		t.Fatalf("apply ok=%v skipped=%v", ok, skipped)
+	}
+	got := readAncestry(t, dir)
+	if got.State != ancestry.Normal || got.Lookup(l, snap.Version) != ancestry.Ancestor {
+		t.Fatalf("record %+v: want the leader followed", got)
+	}
+	for _, s := range got.Segments {
+		if s.Lineage == stale {
+			t.Fatalf("the failed promotion's lineage %s is still trusted: %+v", stale, got)
+		}
+	}
+	if !globalConfigStore.lineage.IsZero() {
+		t.Fatal("the stale lineage is still held")
+	}
+
+	// The next poll of the same bundle continues the followed lineage: it
+	// writes nothing.
+	writes := countAncestryWrites(t)
+	if ok, _ := h.applyBundleUnlessPromoting(&HAStateBundle{
+		Version: snap.Version, ClusterState: json.RawMessage(`{}`),
+		Config:  ConfigSnapshot{Version: snap.Version, DefaultAction: "allow"},
+		Lineage: l.String(), Ancestry: enc,
+	}, "dur-token"); !ok {
+		t.Fatal("repeat apply refused")
+	}
+	if *writes != 0 {
+		t.Fatalf("an unchanged poll wrote the record %d times", *writes)
+	}
+}
