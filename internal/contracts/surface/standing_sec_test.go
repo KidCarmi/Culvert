@@ -1,6 +1,8 @@
 package surface
 
 import (
+	"math/rand/v2"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -91,5 +93,86 @@ func TestStandingPolicySec_UnreadableIDDisablesEveryPolicy(t *testing.T) {
 				t.Fatalf("a file that asserts no SP-001 disabled it: %v", unusable)
 			}
 		})
+	}
+}
+
+// Gap 3, regex scope: claim_template's scope is decided from its text alone.
+// Every broad shape is refused; narrow ones are accepted.
+func TestStandingPolicySec_ClaimTemplateScopeIsBounded(t *testing.T) {
+	comps := []string{"proxy", "maint"}
+	refused := map[string]string{
+		"env:proxy:*":                   "too broad",
+		"env:proxy:CULVERT_*":           "too broad", // a product-wide prefix, no trailing word
+		"env:proxy:*_TOKEN":             "too broad", // a family word alone: every token of every subsystem
+		"env:proxy:GAT*_TOKEN":          "too broad", // 3 characters before the *
+		"env:proxy:GATE_*_ID":           "too broad", // 3 characters after the *
+		"env:proxy:GATE_*_*_TOKEN":      "more than one *",
+		"env:proxy:GATE_.*_TOKEN":       "alphabet",
+		"env:proxy:GATE_[A-Z]+_TOKEN":   "alphabet",
+		"env:proxy:gate_*_token":        "alphabet", // env names are upper case
+		"(?i)env:proxy:GATE_*_TOKEN":    "kind",
+		"route:proxy:GET /api/*_secret": "kind",
+		"module:proxy:example.com/*_m":  "kind",
+		"surface:proxy:*_password":      "kind",
+		"env:other:GATE_*_TOKEN":        "base product",
+		"env:proxy:":                    "names no declaration",
+		"env:proxy":                     "not <kind>:<component>:<name>",
+		"":                              "required",
+	}
+	for tmpl, why := range refused {
+		_, problem := parseClaimTemplate(tmpl, comps)
+		if !strings.Contains(problem, why) {
+			t.Errorf("template %q: problem %q does not say %q", tmpl, problem, why)
+		}
+	}
+	for _, tmpl := range []string{
+		"env:proxy:GATE_DB_TOKEN", "env:proxy:GATE_*_TOKEN", "env:maint:CULVERT_*_PASSPHRASE",
+		"file:proxy:toml:*_password", "flag:proxy:main:-*_secret_file",
+	} {
+		if _, problem := parseClaimTemplate(tmpl, comps); problem != "" {
+			t.Errorf("narrow template %q refused: %s", tmpl, problem)
+		}
+	}
+}
+
+// matches is checked against an independent oracle: the anchored regular
+// expression the template's documented set denotes, over generated claims
+// that mix every alphabet's edge characters.
+func TestStandingPolicySec_ClaimTemplateMatchesItsDocumentedSet(t *testing.T) {
+	comps := []string{"proxy", "maint"}
+	oracle := func(tm *claimTemplate) *regexp.Regexp {
+		head := regexp.QuoteMeta(tm.kind + ":" + tm.component + ":")
+		if !tm.wild {
+			return regexp.MustCompile("^" + head + regexp.QuoteMeta(tm.prefix) + "$")
+		}
+		return regexp.MustCompile("^" + head + regexp.QuoteMeta(tm.prefix) + templateKinds[tm.kind].class + "+" + regexp.QuoteMeta(tm.suffix) + "$")
+	}
+	pieces := []string{"GATE_", "_TOKEN", "DB", "db", "X", "_", ":", ".", "-", "@", "/", "*", "toml:", "main:-", "_password", "\n", "é", ""}
+	rng := rand.New(rand.NewPCG(1, 2)) // #nosec G404 -- deterministic test input
+	for _, text := range []string{"env:proxy:GATE_*_TOKEN", "env:proxy:GATE_DB_TOKEN", "file:proxy:toml:*_password", "flag:maint:main:-*_password"} {
+		tm, problem := parseClaimTemplate(text, comps)
+		if problem != "" {
+			t.Fatalf("%q: %s", text, problem)
+		}
+		re := oracle(tm)
+		var hits int
+		for i := 0; i < 20000; i++ {
+			var b strings.Builder
+			b.WriteString([]string{"env:proxy:", "env:maint:", "file:proxy:", "flag:maint:", "env:proxy:GATE_", "file:proxy:toml:", "flag:maint:main:-"}[rng.IntN(7)])
+			for n := rng.IntN(5); n > 0; n-- {
+				b.WriteString(pieces[rng.IntN(len(pieces))])
+			}
+			claim := b.String()
+			got, want := tm.matches(claim), re.MatchString(claim)
+			if got != want {
+				t.Fatalf("template %q on %q: matches = %v, documented set says %v", text, claim, got, want)
+			}
+			if got {
+				hits++
+			}
+		}
+		if hits == 0 {
+			t.Errorf("template %q: no generated claim is in its set, so the comparison proves little", text)
+		}
 	}
 }

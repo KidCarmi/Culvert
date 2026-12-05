@@ -24,7 +24,7 @@ issued: 2026-11-01
 expires: 2027-10-31
 authorizes:
   class: secret
-  claims_match: 'env:proxy:GATE_[A-Z0-9_]+_TOKEN'
+  claim_template: 'env:proxy:GATE_*_TOKEN'
   requires: [doc, tests.redacted]
 `
 
@@ -136,9 +136,11 @@ func TestPolicy_InvalidPoliciesAuthorizeNothingAndAreReported(t *testing.T) {
 		{"forbidden class", strings.Replace(gatePolicySP1, "class: secret", "class: internal_invariant", 1), "internal_invariant", false},
 		{"bootstrap", strings.Replace(gatePolicySP1, "class: secret", "class: bootstrap", 1), "bootstrap", false},
 		{"break_glass", strings.Replace(gatePolicySP1, "class: secret", "class: break_glass", 1), "break_glass", false},
-		{"match-everything regex", strings.Replace(gatePolicySP1, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "'.*'", 1), "claims_match", true},
-		{"broad regex", strings.Replace(gatePolicySP1, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "'env:proxy:[A-Z_]+'", 1), "claims_match", true},
-		{"empty regex", strings.Replace(gatePolicySP1, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "''", 1), "claims_match", false},
+		{"match-everything template", strings.Replace(gatePolicySP1, "'env:proxy:GATE_*_TOKEN'", "'env:proxy:*'", 1), "claim_template", true},
+		{"prefix-only template", strings.Replace(gatePolicySP1, "'env:proxy:GATE_*_TOKEN'", "'env:proxy:GATE_*'", 1), "claim_template", true},
+		{"regex instead of a template", strings.Replace(gatePolicySP1, "'env:proxy:GATE_*_TOKEN'", "'env:proxy:[A-Z_]+'", 1), "claim_template", false},
+		{"empty template", strings.Replace(gatePolicySP1, "'env:proxy:GATE_*_TOKEN'", "''", 1), "claim_template", false},
+		{"old claims_match field", strings.Replace(gatePolicySP1, "claim_template:", "claims_match:", 1), "claims_match", false},
 		{"unknown requires term", strings.Replace(gatePolicySP1, "[doc, tests.redacted]", "[doc, reviewed]", 1), "reviewed", true},
 		{"unknown field", gatePolicySP1 + "exemptions: [EX-1]\n", "exemptions", false},
 		{"unknown authorizes field", strings.Replace(gatePolicySP1, "  class: secret\n", "  class: secret\n  debt: true\n", 1), "debt", false},
@@ -379,13 +381,13 @@ func TestPolicy_DependencyNotInTheBaseGoSumIsNotAuthorized(t *testing.T) {
 }
 
 // Permanent bypass regressions: editing a base policy in the pull request
-// (widening claims_match, extending expires, changing the class) authorizes
+// (widening claim_template, extending expires, changing the class) authorizes
 // nothing beyond the base policy until it is merged with an owner signature.
 func TestPolicyBypass_EditingABasePolicyAuthorizesNothingNew(t *testing.T) {
 	cases := []struct {
 		name, from, to, env, baseDate string
 	}{
-		{"widen claims_match", "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "'env:proxy:GATE_[A-Z0-9_]+_(TOKEN|PASSWORD)'", "GATE_DB_PASSWORD", gateBaseDate},
+		{"widen claim_template", "'env:proxy:GATE_*_TOKEN'", "'env:proxy:GATE_*_PASSWORD'", "GATE_DB_PASSWORD", gateBaseDate},
 		{"change the class", "class: secret", "class: internal_invariant", "GATE_DB_PASSWORD", gateBaseDate},
 	}
 	for _, c := range cases {

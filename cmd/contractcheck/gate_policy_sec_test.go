@@ -107,8 +107,12 @@ func TestPolicySec_WorkflowLeavesTheLiveClockToTheRunner(t *testing.T) {
 // claims (the empty claim and one-character keys); a free RE2 pattern that
 // misses those probes can still match every declaration of a kind. Each of
 // these base policies would pre-authorize GATE_DB_PASSWORD (and nearly every
-// other env var) as a secret, so none may authorize anything.
+// other env var) as a secret, so none may authorize anything: neither as the
+// retired free-RE2 claims_match field nor as a claim_template value, and
+// neither may a broad template.
 func TestPolicySec_BroadPatternsAuthorizeNothing(t *testing.T) {
+	const line = "  claim_template: 'env:proxy:GATE_*_TOKEN'\n"
+	cases := map[string]string{}
 	for name, pat := range map[string]string{
 		"two or more of anything":       `env:proxy:.{2,}`,
 		"anything with an underscore":   `env:proxy:.+_.*`,
@@ -118,9 +122,24 @@ func TestPolicySec_BroadPatternsAuthorizeNothing(t *testing.T) {
 		"alternation with a broad half": `env:proxy:GATE_[A-Z0-9_]+_TOKEN|env:proxy:[A-Z]{2,}[A-Z_]*`,
 		"case folding":                  `(?i)env:proxy:g[a-z_]{3,}`,
 	} {
+		cases["claims_match/"+name] = "  claims_match: '" + pat + "'\n"
+		cases["claim_template/"+name] = "  claim_template: '" + pat + "'\n"
+	}
+	for name, tmpl := range map[string]string{
+		"wildcard name":       `env:proxy:*`,
+		"product prefix only": `env:proxy:GATE_*`,
+		"short anchors":       `env:proxy:*_PASSWORD`,
+		"two wildcards":       `env:proxy:GATE_*_*_PASSWORD`,
+		"lower-case env name": `env:proxy:gate_*_password`,
+	} {
+		cases["template/"+name] = "  claim_template: '" + tmpl + "'\n"
+	}
+	for name, repl := range cases {
 		t.Run(name, func(t *testing.T) {
-			policy := strings.Replace(gatePolicySP1, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "'"+pat+"'", 1)
-			base := policyBase(map[string]string{gatePolicyPath: policy})
+			base := policyBase(map[string]string{gatePolicyPath: strings.Replace(gatePolicySP1, line, repl, 1)})
+			if !strings.Contains(base[gatePolicyPath], repl) {
+				t.Fatal("the fixture mutation did not apply")
+			}
 			out, err := policyVerdict(t, gateBaseDate, base, withSecret(t, base, "GATE_DB_PASSWORD"))
 			mustFail(t, out, err, "proxy.db.token: entering low-requirement class secret needs an owner approval")
 			if strings.Contains(out, "POLICY SP-001 authorizes") {
@@ -131,5 +150,21 @@ func TestPolicySec_BroadPatternsAuthorizeNothing(t *testing.T) {
 			}
 			noGovernance(t, out)
 		})
+	}
+}
+
+// The authorized set of a valid policy is printed in every run, with the
+// discovered declarations inside it, and each use lists the concrete claims.
+func TestPolicySec_ScopeIsReported(t *testing.T) {
+	base := policyBase(map[string]string{gatePolicyPath: gatePolicySP1})
+	out, err := policyVerdict(t, gateBaseDate, base, withSecret(t, base, "GATE_DB_TOKEN"))
+	mustPass(t, out, err)
+	for _, want := range []string{
+		"POLICY-SCOPE SP-001 (secret, expires 2027-10-31): env:proxy:GATE_*_TOKEN where * is one or more of [A-Z0-9_]; discovered declarations in scope: env:proxy:GATE_DB_TOKEN",
+		"POLICY SP-001 authorizes proxy.db.token (secret): env:proxy:GATE_DB_TOKEN",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the report does not say %q:\n%s", want, out)
+		}
 	}
 }

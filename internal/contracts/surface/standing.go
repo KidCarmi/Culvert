@@ -31,9 +31,14 @@ import (
 // its own digest" of §16.2 rule 2. There is no other signature format.
 //
 // Owner-reviewable defaults (design §16.2, "Standing-policy defaults"):
-//   - claims_match is Go RE2, implicitly anchored (^(?:...)$, a full match),
-//     at most maxClaimsMatch bytes, and refused when it matches the empty
-//     claim or any one-character key of any declaration kind (match-all);
+//   - a secret policy's scope is claim_template, not a pattern language: a
+//     literal kind (env, flag or file), a literal base product component and
+//     a name of literal characters with at most one `*` that matches one or
+//     more characters of the kind's name alphabet, anchored on each side by
+//     at least minTemplateAnchor literal characters (standing_template.go).
+//     The authorized set is exactly
+//     characterizable from the text, so it is printed in the report
+//     (POLICY-SCOPE) with the discovered declarations it covers;
 //   - requires is a closed vocabulary of evidence the gate extracts itself
 //     (requiresTerms); an unknown term invalidates the policy;
 //   - a policy carries issued and expires; expires - issued is at most
@@ -69,7 +74,6 @@ const StandingPoliciesDir = "contracts/standing-policies"
 
 const (
 	maxPolicyMonths = 12
-	maxClaimsMatch  = 256
 )
 
 // requiresTerms is the closed evidence vocabulary and the classes each term
@@ -105,10 +109,10 @@ type PolicyInput struct {
 
 // PolicyGrant is what a policy authorizes.
 type PolicyGrant struct {
-	Class       string   `yaml:"class"`
-	ClaimsMatch string   `yaml:"claims_match"`
-	Requires    []string `yaml:"requires"`
-	Modules     []string `yaml:"modules"`
+	Class         string   `yaml:"class"`
+	ClaimTemplate string   `yaml:"claim_template"`
+	Requires      []string `yaml:"requires"`
+	Modules       []string `yaml:"modules"`
 }
 
 // UnusablePolicy is a base policy that authorizes nothing: expired, invalid
@@ -118,7 +122,7 @@ type UnusablePolicy struct {
 	// authorizes nothing: <why>"); it is reported as a NOTE.
 	Message string
 	// grant is the policy as far as its grant could be read (class plus a
-	// compiled claims_match or a module list), so a classification it would
+	// parsed claim_template or a module list), so a classification it would
 	// have covered can name it; nil when unreadable.
 	grant *StandingPolicy
 	ref   string // "standing policy <path> (<id>)"
@@ -132,7 +136,7 @@ type StandingPolicy struct {
 	Expires    string      `yaml:"expires"`
 	Authorizes PolicyGrant `yaml:"authorizes"`
 
-	claims *regexp.Regexp
+	tmpl *claimTemplate
 }
 
 var (
@@ -299,7 +303,7 @@ func newUnusable(file string, p *StandingPolicy, why []string) UnusablePolicy {
 	}
 	u := UnusablePolicy{ref: ref, why: strings.Join(why, "; ")}
 	u.Message = ref + " authorizes nothing: " + u.why
-	if p != nil && preAuthorizable[p.Authorizes.Class] && (p.claims != nil || len(p.Authorizes.Modules) > 0) {
+	if p != nil && preAuthorizable[p.Authorizes.Class] && (p.tmpl != nil || len(p.Authorizes.Modules) > 0) {
 		u.grant = p
 	}
 	return u
@@ -421,16 +425,16 @@ func (p *StandingPolicy) checkGrant(components []string) []string {
 		if len(g.Modules) > 0 {
 			why = append(why, "modules is only for a dependency policy")
 		}
-		// The pattern is kept even when refused, so a classification this
-		// (unusable) policy would have covered can name it.
-		re, msg := compileClaimsMatch(g.ClaimsMatch, components)
+		// A well-formed template is kept even when its scope is refused, so a
+		// classification this (unusable) policy would have covered can name it.
+		tmpl, msg := parseClaimTemplate(g.ClaimTemplate, components)
 		if msg != "" {
 			why = append(why, msg)
 		}
-		p.claims = re
+		p.tmpl = tmpl
 	case ClassDependency:
-		if g.ClaimsMatch != "" {
-			why = append(why, "claims_match is not allowed on a dependency policy: list exact modules")
+		if g.ClaimTemplate != "" {
+			why = append(why, "claim_template is not allowed on a dependency policy: list exact modules")
 		}
 		if len(g.Modules) == 0 {
 			why = append(why, "a dependency policy needs modules")
@@ -442,42 +446,6 @@ func (p *StandingPolicy) checkGrant(components []string) []string {
 		}
 	}
 	return why
-}
-
-// compileClaimsMatch compiles the anchored pattern and refuses one that is
-// too long or matches everything.
-func compileClaimsMatch(pat string, components []string) (re *regexp.Regexp, problem string) {
-	switch {
-	case strings.TrimSpace(pat) == "":
-		return nil, "claims_match is required"
-	case len(pat) > maxClaimsMatch:
-		return nil, fmt.Sprintf("claims_match is longer than %d bytes", maxClaimsMatch)
-	}
-	re, err := regexp.Compile(`^(?:` + pat + `)$`)
-	if err != nil {
-		return nil, "claims_match does not compile: " + oneLine(err.Error())
-	}
-	for _, probe := range matchAllProbes(components) {
-		if re.MatchString(probe) {
-			return re, fmt.Sprintf("claims_match matches %q: a policy must name a narrow family of declarations, not match everything", probe)
-		}
-	}
-	return re, ""
-}
-
-// matchAllProbes are claims no narrow policy may match: the empty claim and a
-// one-character key of every declaration kind for every component.
-func matchAllProbes(components []string) []string {
-	probes := []string{""}
-	comps := append([]string{DefaultGUIComponent}, components...)
-	for _, kind := range []string{KindEnv, KindFlag, KindFile, KindRoute, KindSurface, KindModule, KindMain} {
-		for _, comp := range comps {
-			for _, key := range []string{"X", "x", "0", "_", "-"} {
-				probes = append(probes, kind+":"+comp+":"+key)
-			}
-		}
-	}
-	return probes
 }
 
 // standingPolicy returns the valid policy that pre-authorizes cp entering its
@@ -503,7 +471,7 @@ func (c *checker) covers(p *StandingPolicy, cp *Capability) bool {
 	for _, cl := range cp.Claims {
 		switch p.Authorizes.Class {
 		case ClassSecret:
-			if p.claims == nil || !p.claims.MatchString(cl) {
+			if p.tmpl == nil || !p.tmpl.matches(cl) {
 				return false
 			}
 		case ClassDependency:
@@ -596,4 +564,30 @@ func policyUse(p *StandingPolicy, cp *Capability) string {
 	cl := append([]string{}, cp.Claims...)
 	sort.Strings(cl)
 	return fmt.Sprintf("POLICY %s authorizes %s (%s): %s", p.ID, cp.ID, cp.Class, strings.Join(cl, ", "))
+}
+
+// Scope is the exact set a valid policy authorizes and the discovered
+// declarations inside it, for the report (design §16.2 rule 3: routine
+// pre-authorization is auditable, so its breadth is visible in every run, not
+// only at use).
+func (p *StandingPolicy) Scope(decls []Decl) string {
+	var set string
+	switch p.Authorizes.Class {
+	case ClassSecret:
+		set = p.tmpl.describe()
+	case ClassDependency:
+		set = "modules " + strings.Join(p.Authorizes.Modules, ", ") + " at a version the base go.sum holds"
+	}
+	var in []string
+	for _, d := range decls {
+		id := d.ID()
+		if (p.tmpl != nil && p.tmpl.matches(id)) || (p.Authorizes.Class == ClassDependency && d.Kind == KindModule && contains(p.Authorizes.Modules, d.Key)) {
+			in = append(in, id)
+		}
+	}
+	found := "none"
+	if len(in) > 0 {
+		found = strings.Join(in, ", ")
+	}
+	return fmt.Sprintf("POLICY-SCOPE %s (%s, expires %s): %s; discovered declarations in scope: %s", p.ID, p.Authorizes.Class, p.Expires, set, found)
 }
