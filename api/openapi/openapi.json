@@ -1385,7 +1385,7 @@
         "type": "object"
       },
       "ClusterPublishRejected": {
-        "description": "Present only when the accepted change was NOT published to the fleet - the commit-time refusal reason (over a cluster-sync cap, no leadership, configuration stores not loaded). The local durable change is kept; data planes stay on the last valid snapshot; the refusal is also logged and, except for the start-up refusal, latched in Diagnostics (LastPublishError) and alerted (config_snapshot_rejected). CLU-010.",
+        "description": "Present only when the accepted change was NOT published to the fleet - the commit-time refusal reason (over a cluster-sync cap, no leadership, configuration stores not loaded). The local durable change is kept; data planes stay on the last valid snapshot; the refusal is also logged and, except for the start-up refusal, latched in Diagnostics (LastPublishError); only a commit-time rejection (over a cluster-sync cap) is alerted (config_snapshot_rejected), a no-leadership refusal pages nothing. CLU-010.",
         "type": "string"
       },
       "ClusterRateLimits": {

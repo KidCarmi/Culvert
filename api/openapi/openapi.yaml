@@ -2979,7 +2979,7 @@ components:
         extensions: { type: array, items: { type: string }, nullable: true }
     ClusterPublishRejected:
       type: string
-      description: "Present only when the accepted change was NOT published to the fleet - the commit-time refusal reason (over a cluster-sync cap, no leadership, configuration stores not loaded). The local durable change is kept; data planes stay on the last valid snapshot; the refusal is also logged and, except for the start-up refusal, latched in Diagnostics (LastPublishError) and alerted (config_snapshot_rejected). CLU-010."
+      description: "Present only when the accepted change was NOT published to the fleet - the commit-time refusal reason (over a cluster-sync cap, no leadership, configuration stores not loaded). The local durable change is kept; data planes stay on the last valid snapshot; the refusal is also logged and, except for the start-up refusal, latched in Diagnostics (LastPublishError); only a commit-time rejection (over a cluster-sync cap) is alerted (config_snapshot_rejected), a no-leadership refusal pages nothing. CLU-010."
     ClusterSettingResult:
       type: object
       description: "Answer of a door that changes a setting or object the cluster configuration snapshot carries (CLU-010). The door-specific fields are unchanged; cluster_publish_rejected is added only when the fleet publish was refused."
