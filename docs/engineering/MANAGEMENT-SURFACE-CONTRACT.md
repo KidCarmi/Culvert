@@ -1010,10 +1010,11 @@ verification (§16.3).
 the owner a bottleneck for routine work: a new secret env var, a well-known
 transitive dependency.
 
-**Mechanism.** A standing policy is a signed YAML document in
-`contracts/standing-policies/`. Its signature is verified against the **base**
-allowed-signers file, exactly like an approval. It pre-authorizes one narrow,
-mechanically checkable kind of classification:
+**Mechanism.** A standing policy is a YAML document in
+`contracts/standing-policies/`, signed by the owner over its own content
+digest. The signature is verified against the **base** allowed-signers file
+in every run that uses the policy, like an approval. It pre-authorizes one
+narrow, mechanically checkable kind of classification:
 
 ```yaml
 id: SP-001
@@ -1021,7 +1022,7 @@ issued: 2026-06-01             # see "Standing-policy defaults" below
 expires: 2027-05-31            # at most 12 months, then it must be re-signed
 authorizes:
   class: secret                 # the only field the policy grants
-  claims_match: '^env:proxy:CULVERT_[A-Z0-9_]+_(PASSPHRASE|KEK|TOKEN|SECRET)$'
+  claim_template: 'env:proxy:CULVERT_*_TOKEN'
   requires: [doc, tests.redacted]   # evidence the gate extracts itself
 ```
 
@@ -1041,39 +1042,93 @@ authorizes:
    - any change to owners, tools, signers, standing policies, the checker or
      the workflow
 2. **Agents cannot widen authority.** Policies, owners and signers are read
-   from the base. A policy added or changed in the same PR authorizes nothing
-   until it is merged with a per-entry owner signature over its own digest.
+   from the base. A policy added or changed in the same PR authorizes nothing.
+   A base policy authorizes only while an owner signature over its own digest
+   verifies against the base signers, checked when it is used.
 3. **Visible use.** Every use is listed in the job summary with the policy ID,
-   so routine pre-authorization is auditable, not silent.
+   and every valid policy's exact scope is listed in every run, so routine
+   pre-authorization is auditable, not silent.
 4. **Bounded.** Policies expire within 12 months. An expired policy
    authorizes nothing (it is reported as a `NOTE`; see the defaults below).
 
 **Standing-policy defaults (owner-reviewable, W-PR2b).** The mechanism is in
-`internal/contracts/surface/standing.go`. The details below were open in this
-section. They are engineering defaults, chosen to fail closed and to add no
-new authority; the owner may revise any of them.
+`internal/contracts/surface/standing.go` and `standing_template.go`. The
+details below were open in this section. They are engineering defaults,
+chosen to fail closed and to add no new authority; the owner may revise any of
+them. The W-PR2b security hardening (stale base clock, malformed duplicates,
+pattern scope, report-only laundering, rule B) is pinned by
+`TestPolicySec_*` (cmd/contractcheck) and `TestStandingPolicySec_*`.
 
-- **Per-entry signature over a policy.** `contracts/standing-policies/**` is
-  governance surface, so adding or changing a policy is a governance change.
-  The existing approval by a base key over that transition's governance digest
-  is the "per-entry owner signature over its own digest" of rule 2. There is
-  no second signature format and no second storage.
+- **Per-entry signature over a policy: intrinsic, verified at use.** Merging
+  a policy is not authority. While the gate is report-only
+  (`MSC_ENFORCE=false`) nothing blocks a merge, so a policy can reach the base
+  without any signature; it must stay powerless after enforcement is switched
+  on. So a base policy authorizes only when **all** of these hold in the run
+  that uses it:
+  - its digest is `StandingPolicyDigest`: the same 32-lowercase-hex digest
+    convention as approvals, over the policy file's exact bytes,
+    domain-separated by its kind (`standing-policy`). Any byte change voids
+    the signature;
+  - an OpenSSH signature over that digest, made in the namespace
+    `culvert-standing-policy` (never `culvert-mgmt-approval`, so an approval
+    signature can never stand in for it, nor the reverse), is filed in the
+    base as `contracts/standing-policies/<digest>.sig`;
+  - the trusted workflow's step `Verify standing-policy signatures against the
+    base signers` runs `verify-approvals.sh` from the base checkout, with the
+    base `contracts/approvals/allowed_signers`, over the base checkout's
+    `contracts/standing-policies` in that namespace, and the digest is in its
+    output. Nothing is read from `./pr`. The output is passed to the checker
+    as `-policy-signatures`, which `-enforce` requires (fail closed). The
+    signer's allowed-signers line must admit the namespace
+    (`namespaces="culvert-mgmt-approval,culvert-standing-policy"`).
 
-  The command reads policies only from the base commit's git objects, never
-  from the working tree. So a policy the pull request adds or edits
+  An unsigned or badly signed base policy is invalid: a `NOTE` that prints
+  the digest to sign, and it authorizes nothing
+  (`TestPolicySec_ReportOnlyLaunderedPolicyHasNoAuthority`,
+  `TestPolicySec_ReportOnlyThenEnforcementWithRealSignatures`, and the
+  workflow cases `guard off/unsigned policy merges (report only)` then
+  `guard on/policy merged unsigned has no authority`).
+
+  `contracts/standing-policies/**` is also governance surface, so adding or
+  changing a policy or its signature is a governance change, reported as
+  one. The command reads policies only from the base commit's git objects
+  and their signatures only from the base checkout, never from the pull
+  request. So a policy or signature the pull request adds or edits
   authorizes nothing in that pull request's run
   (`TestPolicy_AddedInTheSamePullRequestAuthorizesNothing`,
   `TestPolicyBypass_*`).
+
+  The policies come from the merge ref's base parent (`HEAD^1`) and the
+  signatures from the base branch checkout at the workspace root. Both are
+  trusted base content; when the base branch has moved since the merge ref
+  was computed, a policy authorizes only if it is in `HEAD^1` **and** its
+  signature is still in the current base, so removing a signature takes
+  effect at once.
 - **Strict documents.** Each policy is one YAML document in a regular `.yaml`
   file with these fields only: `id`, `issued`, `expires`, and `authorizes`
-  (`class`, `claims_match`, `requires`, `modules`). Unknown fields are
-  rejected.
+  (`class`, `claim_template`, `requires`, `modules`). Unknown fields are
+  rejected (including the retired free-RE2 `claims_match`).
 
   An exemption, debt or governance grant therefore cannot even be written
   down. Any defect makes the whole policy invalid: it authorizes nothing. A
   policy is never partially applied.
+- **Unique ids, read independently of strict decoding.** Two policies with one
+  `id` are both invalid. Every id a regular `.yaml`/`.yml` file under the
+  directory asserts takes part in duplicate detection, before and
+  independently of any other check: the strictly decoded `id` plus, from a
+  separate lenient pass over the YAML syntax tree (nothing decoded into Go
+  values; tags and anchors stripped; duplicate keys allowed), the top-level
+  `id` scalar of **every** document in the file. So a twin with an unknown
+  field, a wrong type, a duplicate key or its id in a second document still
+  disables the id.
 
-  `id`s are unique; two policies with one `id` are both invalid.
+  A file whose asserted id cannot be read (it is not YAML, or a top-level
+  `id` key or value is not a plain scalar, or it uses a merge key `<<`)
+  makes **every** policy invalid: no id is then provably unique. Each is a
+  `NOTE`, so nothing unrelated is blocked; the owner fixes or removes the
+  file. A malformed file that asserts another id, or no `id` at all,
+  disables nothing else (`TestStandingPolicySec_MalformedTwinStillDisablesItsID`,
+  `TestStandingPolicySec_UnreadableIDDisablesEveryPolicy`).
 - **Expired or invalid base policy (owner decision).** It authorizes nothing,
   so the gate still fails closed, but it must not block unrelated pull
   requests:
@@ -1083,9 +1138,9 @@ new authority; the owner may revise any of them.
     pull request that classifies nothing it would have covered passes.
   - A classification in the same pull request that only that policy would
     have covered still needs a per-entry signature, so it is a `PROBLEM`.
-    When the policy's grant can still be read (class plus `claims_match` or
-    `modules`), that `PROBLEM` line names the policy and why it authorizes
-    nothing, so the cause is obvious.
+    When the policy's grant can still be read (class plus a well-formed
+    `claim_template`, or `modules`), that `PROBLEM` line names the policy and
+    why it authorizes nothing, so the cause is obvious.
   - Two base policies with one `id` are both reported as `NOTE`s and both
     authorize nothing.
   - A policy the pull request adds or edits is unchanged: the edit is a
@@ -1102,13 +1157,34 @@ new authority; the owner may revise any of them.
   Moving a claim off the `unclassified` baseline into a *new* capability is a
   new classification, and is covered. Reclassifying an entry in place
   (`b.class` differs from `h.class`) is a class change, and is not.
-- **`claims_match`** (`secret` only):
-  - It is Go RE2, implicitly anchored as `^(?:…)$`, so a claim must match in
-    full.
-  - It is at most 256 bytes.
-  - It is refused when it matches the empty claim, or a one-character key of
-    any declaration kind for any base product component (for example
-    `env:proxy:X`). That rules out `.*`, `.+` and `env:proxy:[A-Z_]+`.
+- **`claim_template`** (`secret` only). Not a pattern language: a free
+  regular expression's scope is not decidable from heuristics (any finite
+  set of match-all probes is missed by `env:proxy:.{2,}`, `.+_.*`,
+  alternations or case folding), so a template's authorized set is decided
+  from its text alone. A template is `<kind>:<component>:<name>`:
+  - `kind` is a literal from a closed set: `env`, `flag` or `file` (the
+    setting kinds a secret can claim);
+  - `component` is a literal naming a base product;
+  - `name` is literal characters of the kind's key alphabet (`env`:
+    `[A-Z0-9_]`; `flag`, `file`: `[A-Za-z0-9_.:-]`) with at most one `*`.
+    Without `*` the template authorizes exactly one claim. With it, the `*`
+    matches one or more characters of the kind's wildcard alphabet only
+    (`env`: `[A-Z0-9_]`; `flag`, `file`: `[A-Za-z0-9_]`, so never `:`, `.`,
+    `@` or `/`: it cannot span a path segment or reach a dynamic or alias
+    site), and it must be anchored by at least 4 literal characters on
+    **each** side. A template names a family within a namespace by its
+    trailing word (`CULVERT_*_TOKEN`); a namespace alone (`CULVERT_*`) or a
+    word alone (`*_TOKEN`) is refused;
+  - matching is exact byte comparison (no case folding), and the template is
+    at most 128 bytes.
+
+  Because the set is exactly characterizable, every valid policy is printed
+  in every run as `POLICY-SCOPE <id> (<class>, expires <date>): <set>;
+  discovered declarations in scope: <claims>`, for example
+  `env:proxy:CULVERT_*_TOKEN where * is one or more of [A-Z0-9_]`
+  (`TestPolicySec_BroadPatternsAuthorizeNothing`,
+  `TestStandingPolicySec_ClaimTemplateScopeIsBounded`, and a differential
+  test against the anchored regular expression of the documented set).
 - **`requires`.** A closed vocabulary of evidence the gate extracts itself;
   any other term invalidates the policy.
   - `doc`: the capability's `doc` names a file that exists.
@@ -1116,25 +1192,48 @@ new authority; the owner may revise any of them.
     recorded as debt, and resolves to a test that runs.
 - **Expiry and clock.**
   - A policy carries `issued` and `expires`, with `expires - issued` at most
-    12 months.
-  - `issued` may not be after the base date. Otherwise a future `issued`
-    would stretch the policy's real lifetime.
-  - The clock is the base commit's committer date (UTC), not wall time or
-    `-today`, so re-runs agree.
-  - A policy has expired *on* its `expires` date, the same convention as
-    `approval_expires`.
+    12 months. A policy has expired *on* its `expires` date, the same
+    convention as `approval_expires`.
+  - A policy is valid only when `issued <= d < expires` holds for **both**
+    dates below.
+  - **The live clock authorizes.** It is the checker's `-today`, the same
+    date exemption expiries and approval windows use. The base-built checker
+    defaults it to the runner's wall clock (UTC), and the trusted workflow
+    never passes `-today`
+    (`TestPolicySec_WorkflowLeavesTheLiveClockToTheRunner`), so no pull
+    request data can set it. A policy that has expired *now* authorizes
+    nothing, however old the base.
+  - **The base commit's committer date can only refuse more.** It is
+    author-controlled, and a re-run reuses an old event's merge ref, so it
+    never makes a policy valid. A policy issued after the commit that carries
+    it, or already expired when that commit was made, is invalid too
+    (`TestPolicySec_StaleBaseClock`).
+  - **Historical re-verification is deterministic** by passing the original
+    run's date as `-today` explicitly: the same base commit then yields the
+    same verdict. A plain re-run is a *live* authorization and may differ
+    once a policy has expired.
 - **`dependency` allowlist.** It is pinned inside the signed policy itself as
   `authorizes: {class: dependency, modules: [exact module paths]}`.
-  `claims_match` and patterns are refused.
+  `claim_template` and patterns are refused.
   - A module is covered only when its discovered version has a content line
     in the base `go.sum` of its product (a transitive dependency becoming
     direct).
   - A module replaced by a directory or another module is never covered,
     because the code that runs is not the module `go.sum` names.
-- **Use.** A covered classification needs no capability-digest approval and no
-  `approval_expires`; the policy carries its own expiry. Every use is listed in
-  the report as
+- **Use.** A covered classification needs no capability-digest approval.
+  Every use is listed in the report as
   `POLICY <id> authorizes <capability> (<class>): <claims>`.
+
+  It skips its own `approval_expires` **only** when the policy provides an
+  effective, enforceable expiration boundary (owner rule B,
+  `StandingPolicy.EnforceableExpiry`): the policy's dates were validated
+  against this run's live clock, today is before its `expires`, and its span
+  is at most 12 months. Otherwise the classification needs its own live
+  `approval_expires`, and the `PROBLEM` names the policy
+  (`TestStandingPolicySec_ApprovalExpiresSkipNeedsALiveEnforceableExpiry`).
+  Through the command every valid policy meets this, because the loader and
+  the check share one clock; the condition is the check's own boundary, not
+  an assumption about how a policy was loaded.
 
   A policy authorizes a classification only in the pull request that enters
   it. A merged classification is never re-authorized against the policy,
@@ -1172,8 +1271,9 @@ one base.**
     SHA-256 of every file the build reads there) and go.sum lines, plus
     go.mod's `go`, `toolchain` and `godebug`;
   - `go.work`, `go.work.sum` and `vendor/` in full;
-  - the files the checker reads from the base itself: the signer list and
-    `contracts/standing-policies/`;
+  - the files the checker and the signature steps read from the base itself:
+    the signer list and `contracts/standing-policies/` (policies and their
+    signatures);
   - `go.mod` and `go.sum` only through the effective build (a bump of a
     module the checker does not import needs no signature), and
     `frontend/package-lock.json` by projection (the `typescript` entry the job
@@ -1289,7 +1389,9 @@ its verdict fails the job:
 - **Standing policies** (§16.2) are implemented in W-PR2b with the
   owner-reviewable defaults recorded there. No policy file is shipped, so
   until the owner merges one, every low-requirement classification needs a
-  per-entry signature. That is stricter, not weaker.
+  per-entry signature. That is stricter, not weaker. A policy's authority is
+  its own owner signature, verified in every run that uses it, so a policy
+  merged while the guard is off gains nothing when it is switched on.
 
 ### 16.4 Trusted analyzer environment (requirement 2)
 
