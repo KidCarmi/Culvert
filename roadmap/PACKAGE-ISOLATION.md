@@ -1465,3 +1465,50 @@ Recorded here because it adds a boundary.
 - **Done.** Every ledger target is `genTracked`: the memory-first stores in
   G2, the SSL bypass list and DPI scanner in G3a, the session secret and
   `cluster.json` in G3b.
+
+### HA ancestry record (NEW OWNER, 2026-12-05)
+
+Not an extraction: a new HA-domain owner created by an owner decision
+(ADR-0064 part D, design revision 3: the publication safety gate is an
+allowlist). Recorded here because it adds a boundary.
+
+- **Owner.** `internal/ancestry` owns the ancestry record: per lineage, the
+  range of versions that are ancestors of the content a node holds, with
+  open, closed and capped ends; tombstones and a horizon that bound it;
+  `Lookup` (the verdict a reported `(lineage, version)` gets); the record's
+  only transitions (`Activate`, `Commit`, `FollowLeader`); retention with
+  pins (`Compact`); and the strict stored form (`Encode`, `Decode`).
+  Standard-library encoding only; no package state (no sentinel error
+  value), no `init`, no goroutine, no I/O, clock or randomness. Boundary test
+  with negative controls; property test over 4200 activations; fuzz target
+  `FuzzDecode`.
+- **Stays main.** The lineage IDs and when an activation happens, the record
+  file and its durable writes, the resync protocol around a bundle apply,
+  the version counter, and every decision built on a verdict (the gate's
+  classification, arming, hold and release). None of it is wired yet: the
+  next part D steps do that.
+- **Not done.** `fuzz-nightly.yml` is a hand-maintained matrix; adding
+  `{ target: FuzzDecode, pkg: "./internal/ancestry" }` is a workflow edit
+  left to the owner, as for IM-001.
+
+### Configuration provenance tag (NEW OWNER, 2026-12-05)
+
+Not an extraction: a new HA-domain owner created by the same owner decision
+(ADR-0064 part D, design revision 3). Recorded here because it adds a
+boundary.
+
+- **Owner.** `internal/provenance` owns the digest over committed bytes,
+  the provenance tag (`kid || HMAC-SHA-256(K, context || lineage || version
+  || digest)`), its verification against every ring key with the tag's ID,
+  key IDs and collision-free generation (`NewKey`, randomness injected), the
+  bounded union of rings (`Merge`, order-independent so peers agree), and
+  the ring's stored form. Standard-library crypto and encoding only; no
+  package state, no `init`, no goroutine, no randomness or clock of its own.
+  Boundary test with negative controls; golden tag cross-checked against an
+  independent implementation; fuzz targets `FuzzDecode` and `FuzzVerify`.
+- **Stays main.** Where the ring is stored (beside the cluster CA key) and
+  how it is sealed for HA replication, when keys are generated and rotated,
+  computing the digest at commit, and every decision built on a
+  verification. None of it is wired yet.
+- **Not done.** `fuzz-nightly.yml` entries for both targets are a workflow
+  edit left to the owner.

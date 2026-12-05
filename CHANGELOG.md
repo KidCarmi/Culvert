@@ -9,6 +9,17 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Foundations of the HA publication safety gate (ADR-0064 part D, steps 1
+  and 2; no behavior change).**
+  - `internal/ancestry`: the record of which configuration versions, per
+    control-plane activation, are ancestors of what a node holds. The gate
+    decides by it (an allowlist) instead of by version numbers.
+  - `internal/provenance`: the tag that proves a control plane really
+    committed a version, so a data plane's report can never make it act on
+    a version that was not issued.
+  - Neither is wired yet. ADR-0064 now carries part D's design (revision 3,
+    from draft PR #2146) and the implementation status.
+
 - **A configuration commit is no longer recorded durable while a session
   secret or cluster enrollment change is still unwritten (durability
   workstream, generation race part 3b).**
