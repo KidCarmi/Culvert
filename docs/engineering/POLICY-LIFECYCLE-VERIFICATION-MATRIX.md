@@ -48,6 +48,10 @@ are TESTED unless an independent oracle also exists.
 | ReplaceAll / UpdateByID / DeleteByID sequences publish what the model predicts | VERIFIED | #2166 `publication_sequence` (410 comparisons, independent model) |
 | A reader never sees a half-published snapshot | TESTED | #2166 `SnapshotAtomicity` under `-race` |
 | Equal priorities evaluate in stored order (POL-001 amended) | VERIFIED where it must equal the old sort; TESTED for ties | differential against the old comparator (sorted inputs, n ≤ 12); `TestPolicyTieOrder_TiedDropStoredFirstDecides` (Drop stored first won 7/40 layouts on main) |
+| A stored rule whose category stops resolving after it was written (drift) matches nothing; a drifted Drop rule fails open (POL-902 open) | UNRESOLVED (open contract question; behaviour reproduced) | `TestPOL902_DriftedRuleMatchesNothing` pins today's behaviour; decision pending, `roadmap/POL-902-CATEGORY-DRIFT-PROPOSAL.md` |
+| Drift is reported wherever it refuses a bulk door | UNRESOLVED (reproduced: fails) | a group that lost a member is not reported yet refuses every snapshot (`TestPOL902_GroupMemberDriftIsUnreportedButRefusesBulkDoors`) |
+| Drift cannot block a fenced HA transition | UNRESOLVED (reproduced: fails) | the content-unchanged epoch restamp re-validates against current authorities and is refused (`TestPOL902_DriftRefusesTheEpochRestamp`) |
+| A Data Plane accepts what its Control Plane validated | UNRESOLVED (POL-902 question 2; reproduced: fails) | a DP on another view generation refuses the snapshot (`TestPOL902_DataPlaneJudgesAgainstItsOwnAuthorities`) |
 | Category membership ⊆ classification, per tier (the category-group short-circuit's premise) | VERIFIED (store tier) / ASSUMED (view and community tiers) | property test with control (#2164); view/community consistency reasoned from code |
 | The armed effective view and the store tier normalise hosts identically (IDN, whitespace) | UNRESOLVED | the store keys `ToLower(TrimSuffix(h,"."))`, the view `hostutil.NormalizeHost(TrimSpace(h))`; a cross-tier lead, not a reproduced defect |
 

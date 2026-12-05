@@ -165,7 +165,9 @@ The decisions above are recorded as made and are not edited here. What has lande
 - **Decision 3 (policy B/C/D): implemented, each independently, with one part outstanding.**
   - B: #2215, contract POL-008 (`enforced`). The reserved-`Any` check sits in the shared ingress
     core (POL-006), so imports refuse it too. Stored rules keep loading and are reported. Drift
-    after writing is the open question POL-902.
+    after writing is the open question POL-902, now reproduced (a drifted Drop rule fails open;
+    drift can freeze cluster publishes and block a fenced HA transition) with options in
+    [POL-902-CATEGORY-DRIFT-PROPOSAL.md](POL-902-CATEGORY-DRIFT-PROPOSAL.md).
   - C: #2165, POL-001 amended (stored order for equal priorities, tie gauge and diagnostics row).
     New ties are refused at the draft commit and at a replace import through the set half of the
     shared uniqueness check (POL-006 amended, replacing #2037's door-local checks). The meaning of
@@ -187,7 +189,7 @@ The decisions above are recorded as made and are not edited here. What has lande
 |---|---|---|
 | AGT-900 startup crash recovery: failure matrix (A1–X6) and staged implementation | [AGT-900-STARTUP-RECOVERY-PROPOSAL.md](AGT-900-STARTUP-RECOVERY-PROPOSAL.md) | Implemented; converge and resumed health gates are default on (see status above). `converge_adopt` as worded in the proposal was not approved; the related behaviour that landed is resuming an interrupted health gate (ADR-0062 slice 7), and adopt-only revalidation is an open PR (#2201) |
 | `final_running_digest` = verified running image or "unverified" | [FINAL-RUNNING-DIGEST-PROPOSAL.md](FINAL-RUNNING-DIGEST-PROPOSAL.md) | Implemented (#2032); AGT-006 `enforced`, `owner_approved: false` |
-| Invalid categories, equal priorities, `default_action` spellings | [POLICY-SEMANTICS-B-C-D-PROPOSAL.md](POLICY-SEMANTICS-B-C-D-PROPOSAL.md) | B, C and D implemented (POL-008, POL-001 and POL-006 amended, POL-007). Open: the renumber endpoint, POL-902 |
+| Invalid categories, equal priorities, `default_action` spellings | [POLICY-SEMANTICS-B-C-D-PROPOSAL.md](POLICY-SEMANTICS-B-C-D-PROPOSAL.md) | B, C and D implemented (POL-008, POL-001 and POL-006 amended, POL-007). Open: the renumber endpoint, POL-902 (proposal: [POL-902-CATEGORY-DRIFT-PROPOSAL.md](POL-902-CATEGORY-DRIFT-PROPOSAL.md)) |
 | SOCKS5 Stage-2 alignment (SWG-901) | [SWG-901-SOCKS5-ALIGNMENT-PROPOSAL.md](SWG-901-SOCKS5-ALIGNMENT-PROPOSAL.md) | Implemented; SOCKS5 always enforces: `legacy`, `shadow` and the setting are retired (SWG-901 `enforced`). Nothing left |
 
 Headline findings from those investigations (each verified at source):
