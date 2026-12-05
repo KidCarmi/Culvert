@@ -1046,7 +1046,7 @@ authorizes:
 3. **Visible use.** Every use is listed in the job summary with the policy ID,
    so routine pre-authorization is auditable, not silent.
 4. **Bounded.** Policies expire within 12 months. An expired policy
-   authorizes nothing.
+   authorizes nothing (it is reported as a `NOTE`; see the defaults below).
 
 **Standing-policy defaults (owner-reviewable, W-PR2b).** The mechanism is in
 `internal/contracts/surface/standing.go`. The details below were open in this
@@ -1070,10 +1070,31 @@ new authority; the owner may revise any of them.
   rejected.
 
   An exemption, debt or governance grant therefore cannot even be written
-  down. Any defect makes the whole policy invalid: it authorizes nothing, and
-  a `PROBLEM` names it. A policy is never partially applied.
+  down. Any defect makes the whole policy invalid: it authorizes nothing. A
+  policy is never partially applied.
 
   `id`s are unique; two policies with one `id` are both invalid.
+- **Expired or invalid base policy (owner decision).** It authorizes nothing,
+  so the gate still fails closed, but it must not block unrelated pull
+  requests:
+  - The run reports a `NOTE` that names the policy and the reason, for
+    example `NOTE standing policy contracts/standing-policies/SP-001.yaml
+    (SP-001) authorizes nothing: expired ...`. It is not a `PROBLEM`, so a
+    pull request that classifies nothing it would have covered passes.
+  - A classification in the same pull request that only that policy would
+    have covered still needs a per-entry signature, so it is a `PROBLEM`.
+    When the policy's grant can still be read (class plus `claims_match` or
+    `modules`), that `PROBLEM` line names the policy and why it authorizes
+    nothing, so the cause is obvious.
+  - Two base policies with one `id` are both reported as `NOTE`s and both
+    authorize nothing.
+  - A policy the pull request adds or edits is unchanged: the edit is a
+    governance change and is reported as one, and malformed head content is
+    a `PROBLEM` as before.
+
+  Tests: `TestPolicy_InvalidPoliciesAuthorizeNothingAndAreReported`,
+  `TestPolicy_DuplicateIDsAreInvalid`, and the guard-on workflow case
+  `expired base policy, unrelated change`.
 - **Classes.** Only `secret` and `dependency`. A policy naming
   `internal_invariant`, `bootstrap`, `break_glass` or any other class is
   invalid. A class change of an existing capability is never covered.
@@ -1114,6 +1135,16 @@ new authority; the owner may revise any of them.
   `approval_expires`; the policy carries its own expiry. Every use is listed in
   the report as
   `POLICY <id> authorizes <capability> (<class>): <claims>`.
+
+  A policy authorizes a classification only in the pull request that enters
+  it. A merged classification is never re-authorized against the policy,
+  because later pull requests compare base to head: once the entry is in the
+  base it is no longer entering its class. So a policy's later expiry or
+  removal does not invalidate what it authorized while it was valid, and
+  revoking a classification it authorized takes its own change. A later pull
+  request that grows the entry (adds claims) is checked again as entering,
+  against the base policies of that pull request; one that changes its class
+  needs a per-entry signature.
 
 No policy file ships with the mechanism, so it grants nothing until the owner
 merges one.
