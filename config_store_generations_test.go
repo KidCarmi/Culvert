@@ -168,7 +168,7 @@ func TestConfigStoreGenerations_ArmedBeforeStoreLoadsAndFeedWriters(t *testing.T
 	if phase < 0 || arm < 0 || arm < phase {
 		t.Fatalf("runStartupSequence: store phase@%d arm@%d, want the arm inside the store phase", phase, arm)
 	}
-	for _, later := range []string{"initBlocklist(s)", "initScanning(s)", "initBackgroundServices(s)", "registerConfigLedgerTargets()"} {
+	for _, later := range []string{"initBlocklist(s)", "initSSLBypassAndDPI(s)", "initScanning(s)", "initBackgroundServices(s)", "registerConfigLedgerTargets()"} {
 		if i := at(later); i < 0 || i < arm {
 			t.Errorf("runStartupSequence: %s@%d runs before armConfigStoreGenerations@%d: a change it makes would go uncounted", later, i, arm)
 		}

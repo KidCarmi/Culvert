@@ -279,8 +279,8 @@ for example, `policy_loaded` is **informational** in `/ready`
   cause. Fix the file and restart to keep that content; saving the setting
   instead replaces the file with what the node enforces now, and the older
   content is lost. It also lists the blocklist files, the threat feed
-  database and the policy, category group, decryption profile, URL category
-  and category override files while a change made in memory has not been
+  database and the policy, category group, decryption profile, URL category,
+  category override, SSL bypass and DPI files while a change made in memory has not been
   written yet (no since-time: nothing has failed). That is normally a save
   still in progress and clears when it lands; a file that stays listed had
   its save fail or never run, so save that setting again. A rejected or
