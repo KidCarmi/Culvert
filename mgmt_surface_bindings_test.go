@@ -38,8 +38,11 @@ type binding struct {
 	// Direct marks a capability a host path (file reload, SIGHUP) can also
 	// set; no bound capability has one yet.
 	Direct bool
-	// Secret marks a row that seeds the non-disclosure crawler.
-	Secret bool
+	// Secret marks a row that seeds the non-disclosure crawler; SeedSecret
+	// writes the crawler's canary into every place the capability's claims
+	// hold the secret (mgmt_surface_crawler_test.go).
+	Secret     bool
+	SeedSecret mgmtSecretSeeder
 	// Writer is the least role the api_write route admits; every lower role
 	// and an unauthenticated caller must be refused with no effect.
 	Writer UIRole
@@ -86,6 +89,21 @@ func mgmtBindings() []binding {
 			Write:      mgmtWriteReplaces,
 			Engine:     mgmtPACEndpointEngine(),
 		},
+		{
+			// secret: the session HMAC key (env, live signing key, persisted
+			// GUI rotation). The GET /api/session-secret status route is the
+			// one most likely to be changed to echo it.
+			Capability: "proxy.secret.session_secret",
+			Secret:     true,
+			SeedSecret: mgmtSeedSessionSecret,
+		},
+		{
+			// secret: the key-at-rest KEK (env model C; the dynamic site reads
+			// the same variable).
+			Capability: "proxy.secret.kek",
+			Secret:     true,
+			SeedSecret: mgmtSeedKEK,
+		},
 	}
 }
 
@@ -111,23 +129,36 @@ func TestManagementSurfaceConformance(t *testing.T) {
 	}
 }
 
-// TestSecretNonDisclosureCrawler is the generic secret crawler of design §7:
-// every secret row is seeded with a sentinel and every read surface is
-// fetched for it. No secret capability is bound yet: each secret's
-// "redacted" test is recorded debt in contracts/management-surface.yaml, and
-// the gate requires a row only when it is not. Binding one must come with the
-// crawler, so a secret row fails here until it exists.
+// TestSecretNonDisclosureCrawler is the generic secret crawler of design §7
+// and §13.9: every secret row is seeded with a fresh canary in the secret's
+// real sources, then EVERY GET route of uiRoutes, the no-input diagnose
+// verbs and a downloaded support bundle are fetched as an authenticated admin
+// through the real middleware chain, and no response body, header or audit
+// entry may carry the canary in any encoding. It reads the route table, not
+// the bindings or the OpenAPI annotations, so an existing route changed to
+// return a secret fails here without any declaration changing. A secret whose
+// "redacted" test is recorded debt has no row (contracts/management-surface.yaml).
 func TestSecretNonDisclosureCrawler(t *testing.T) {
 	bs := mgmtBindings()
-	secrets := 0
+	var secrets []*binding
 	for i := range bs {
 		if !bs[i].Secret {
 			continue
 		}
-		secrets++
-		t.Errorf("secret binding %s: the non-disclosure crawler has no seeding for it yet; bind the secret together with its crawler", bs[i].Capability)
+		if bs[i].SeedSecret == nil {
+			t.Fatalf("secret binding %s has no SeedSecret: the crawler cannot seed it", bs[i].Capability)
+		}
+		secrets = append(secrets, &bs[i])
 	}
-	if secrets == 0 {
-		t.Log("no secret capability is bound: every secret's redacted test is recorded debt (contracts/management-surface.yaml)")
+	if len(secrets) == 0 {
+		t.Fatal("no secret binding: the crawler would prove nothing")
 	}
+	s := newMgmtSession(t)
+	s.isolate(t)
+	run := mgmtCrawlSecrets(t, s, secrets)
+	requireMgmtCrawlCoverage(t, run, secrets)
+	for _, f := range run.findings {
+		t.Errorf("secret disclosed: %s carries %s", f.where, f.what)
+	}
+	t.Logf("crawled %d requests for %d secret(s); %d disclosure(s)", len(run.fetched), len(secrets), len(run.findings))
 }

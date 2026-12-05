@@ -108,6 +108,11 @@ capabilities:
     claims:
       - "env:proxy:CULVERT_SESSION_SECRET"
     doc: "docs/OPERATIONS.md"
+    # The generic non-disclosure crawler (design §7, §13.9) seeds a canary into
+    # the env claim, the live signing key and the persisted GUI rotation, then
+    # fetches every GET route, the diagnose verbs and a support bundle.
+    tests:
+      redacted: {file: "mgmt_surface_bindings_test.go", name: "TestSecretNonDisclosureCrawler"}
   - id: proxy.secret.kek
     class: secret
     owner: security
@@ -115,6 +120,8 @@ capabilities:
       - "env:proxy:CULVERT_KEK"
       - "env:proxy:dynamic@secret.kek"
     doc: "docs/OPERATIONS.md"
+    tests:
+      redacted: {file: "mgmt_surface_bindings_test.go", name: "TestSecretNonDisclosureCrawler"}
   - id: proxy.breakglass.authbypass_disable
     class: break_glass
     owner: security
@@ -968,15 +975,13 @@ debt:
   - capability: maint.action.backup
     root_cause: RC5-contract-tests-unregistered
     missing: ["tests.audit"]
-  - capability: proxy.secret.session_secret
-    root_cause: RC5-contract-tests-unregistered
-    missing: ["tests.redacted"]
-  - capability: proxy.secret.kek
-    root_cause: RC5-contract-tests-unregistered
-    missing: ["tests.redacted"]
   - capability: proxy.breakglass.authbypass_disable
     root_cause: RC2-effective-config-not-surfaced
     missing: ["effective_state", "tests.surfaced"]
+  # Kept: the passphrase is resolved inside the culvert-maint process (its own
+  # module, cmd/culvert-maint) from an env name the request carries; no proxy
+  # admin route reads it, so the proxy-side crawler cannot seed or observe it.
+  # Closing it needs a crawler over the agent's own socket API.
   - capability: maint.secret.backup_passphrase_ref
     root_cause: RC1-agent-policy-no-management-plane
     missing: ["tests.redacted"]
