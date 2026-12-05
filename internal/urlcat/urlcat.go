@@ -436,15 +436,28 @@ func New(entries []*Entry) *Store {
 
 // patternKey is the index key of a configured host pattern, for the forward
 // (category→hosts, membership) and the reverse (host→pattern, classification)
-// indices alike: lower-cased, one trailing dot removed (RFC 1034 §3.1: a
-// trailing dot names the same name). The request side is canonicalised by
-// hostutil.NormalizeHost, which also drops the trailing dot.
+// indices alike: the canonical form the request host is matched in —
+// hostutil.NormalizeHost (IDNA → A-label, lower-cased, one trailing dot
+// removed; RFC 1034 §3.1) of the pattern with surrounding whitespace trimmed.
+//
+// It must equal the request side's canonicalisation, not just resemble it:
+// every probe (MatchesHostNorm, lookupIn) looks up hostutil.NormalizeHost(host),
+// so a pattern keyed in any other form is a DEAD pattern. Hosts are stored
+// verbatim by Set, ReplaceAll, Load and the API's create/replace, so the old
+// key (ToLower+TrimSuffix only) left a Unicode IDN ("bücher.example") or a
+// whitespace-padded pattern matching nothing — a category Block rule over it
+// enforced nothing — while the signed-feed effective view, which keys the same
+// patterns through NormalizeHost(TrimSpace) (BuiltInHostMemberships) and
+// documents MatchesHost's exact semantics, matched them. On an IDNA failure
+// NormalizeHost falls back to exactly the old key, so a pattern that does not
+// IDNA-encode is keyed as before. Stored patterns stay verbatim (matchedBy and
+// the persisted/wire form are unchanged); only the index key moves.
 //
 // It is the single definition because the two directions must agree: package
 // main short-circuits a category-group rule to "no match" when no tier
 // classifies the host, which is sound only while every member is classified
 // (TestPatternKey_ClassificationCoversMembership).
-func patternKey(h string) string { return strings.ToLower(strings.TrimSuffix(h, ".")) }
+func patternKey(h string) string { return hostutil.NormalizeHost(strings.TrimSpace(h)) }
 
 // rebuildIndex reconstructs every derived index from s.entries and
 // invalidates the cached content fingerprint.
@@ -480,6 +493,13 @@ func (s *Store) rebuildIndex() {
 			// through what the equivalent destCategory rule blocked
 			// (fail-open, surfaced by #2016).
 			pk := patternKey(h)
+			if pk == "" {
+				// An empty or whitespace-only pattern names no host. Keyed, it
+				// would be reachable by the suffix walk of a host that still
+				// ends in a dot after NormalizeHost (it drops only one); the
+				// effective view skips it too (BuiltInHostMemberships).
+				continue
+			}
 			set[pk] = true
 
 			ref := patternRef{entry: int32(ei), host: int32(hi)}
@@ -1283,6 +1303,9 @@ func (s *Store) addHostToIndexes(ei int, e *Entry, key, host string) {
 		set[h] = true
 	}
 	pk := patternKey(host)
+	if pk == "" {
+		return // names no host; rebuildIndex skips it too
+	}
 	set[pk] = true
 
 	// CLONE-then-swap the OUTER map, never assign into it: the live outer map
@@ -1338,7 +1361,7 @@ func (s *Store) removeHostMem(category, host string) error {
 		if strings.EqualFold(e.Name, category) {
 			host = hostutil.NormalizeHost(strings.TrimSpace(host))
 			for i, h := range e.Hosts {
-				if hostutil.NormalizeHost(h) != host {
+				if patternKey(h) != host {
 					continue
 				}
 				e.Hosts = append(e.Hosts[:i], e.Hosts[i+1:]...)
