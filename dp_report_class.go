@@ -197,6 +197,7 @@ func noteDataPlaneReport(ctx context.Context, statedNodeID string, rep dpReport)
 		Class: class, LineageLess: lineageLess, Version: rep.Version,
 		Lineage: rep.KnownLineage, Serial: serial, Seen: time.Now(),
 	})
+	globalPublicationGateAlerts.maybeEvaluate(globalDPClassTable, time.Now())
 }
 
 // prune drops authenticated entries whose node is no longer enrolled under
@@ -301,4 +302,5 @@ func plural(n int, one, many string) string {
 // status reply. The gate is never armed before the arming step.
 func addPublicationGateStatus(resp map[string]any) {
 	resp["publication_gate"] = globalDPClassTable.status(enrolledUnderSerial)
+	globalPublicationGateAlerts.maybeEvaluate(globalDPClassTable, time.Now())
 }

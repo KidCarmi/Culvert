@@ -20381,6 +20381,16 @@ function resetBlockPage() {
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="ha_lease_reacquired"> HA fencing lease re-acquired (write authority restored)</label>
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="ha_resume_unfenced"> HA node read-only and not recovering (operator action required)</label>
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="ha_manual_failover_required"> HA manual failover required (leader unreachable, auto-failover off)</label>
+        <!-- ADR-0064 part D: what polling data planes state about the configuration
+             they hold. not_ancestry: a node holds a validly tagged version this
+             control plane never received (unreplicated commits of a previous
+             leader, or a split brain). contradiction: a valid tag above a version
+             the ancestry record knows exactly (restore from backup, memory revert,
+             key compromise). Paged once on entering; recovered only after ten
+             clear minutes. -->
+        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="publication_gate_not_ancestry"> Data planes hold configuration this control plane never received</label>
+        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="publication_gate_contradiction"> A data plane's provenance tag contradicts the ancestry record</label>
+        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="publication_gate_recovered"> Data-plane provenance condition cleared (ten minutes)</label>
       </div>
     </div>
     <div class="form-group">

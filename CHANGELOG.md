@@ -9,6 +9,20 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Alerts on data-plane provenance conditions (ADR-0064 part D5b).** Two new
+  webhook events, with Alerts-panel checkboxes:
+  - `publication_gate_not_ancestry`: data planes hold a validly tagged version
+    this control plane never received (unreplicated commits of a previous
+    leader, or a split brain).
+  - `publication_gate_contradiction`: a data plane's tag contradicts the
+    ancestry record (restore from backup, memory revert, or key compromise).
+
+  Each pages once on entering, with the node count. `publication_gate_recovered`
+  fires only after ten clear minutes, and a flapping condition never re-pages.
+  Only nodes that reported within five minutes count. A page is spent only when
+  an enabled webhook subscribes to its event, so subscribing during an episode
+  still pages. Evaluation runs at most every 15 seconds, off the poll path.
+
 - **The fencing lease records every grant (ADR-0064 part D6a).** Each
   acquire also writes `/culvert/ha/leader-history`, in the same etcd
   transaction as the lease key. That key holds the holder and a caller note,
