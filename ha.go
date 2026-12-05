@@ -467,6 +467,9 @@ func (h *HAState) EnableAsLeader(peerAddr string, autoFailover bool) (string, er
 	// before the epoch commit below (that lineage's first commit). Opened
 	// before any lease work, so a refusal leaves nothing to undo; a lineage
 	// whose enable then fails is empty and harmless.
+	if err := ensureHAKeyring(); err != nil {
+		return "", fmt.Errorf("HA enable refused: %w", err)
+	}
 	if err := globalConfigStore.activateLineage("HA enable", true); err != nil {
 		return "", fmt.Errorf("HA enable refused: %w", err)
 	}
@@ -1677,6 +1680,9 @@ func (h *HAState) promoteContextSnapshot() promoteContext {
 // refuse to follow, so the new leader's record would claim the history the
 // apply discarded.
 func (h *HAState) openPromotionLineage(reason string) (ancestry.Lineage, bool) {
+	if !h.promotionHasKeyring(reason) { // ADR-0064 part D3c-2a: the keyring first
+		return ancestry.Lineage{}, false
+	}
 	haBundleApplyMu.Lock()
 	l, err := globalConfigStore.openLineage("promotion", true)
 	haBundleApplyMu.Unlock()
@@ -1686,6 +1692,17 @@ func (h *HAState) openPromotionLineage(reason string) (ancestry.Lineage, bool) {
 		return l, false
 	}
 	return l, true
+}
+
+// promotionHasKeyring is ADR-0064 part D3c-2a's check before the lineage and
+// the fencing lease (ensureHAKeyring); a refusal leaves a retryable standby.
+func (h *HAState) promotionHasKeyring(reason string) bool {
+	if err := ensureHAKeyring(); err != nil {
+		h.promoted.Store(false)
+		logger.Printf("HA: promote (%q): %q — staying as standby", sanitizeLog(reason), sanitizeLog(err.Error()))
+		return false
+	}
+	return true
 }
 
 // endLineageUnlessLeader ends the lineage l a promotion opened when the
