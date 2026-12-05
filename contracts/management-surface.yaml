@@ -346,6 +346,8 @@ capabilities:
       - "file:proxy:yaml:proxy.ocsp_check"
       - "file:proxy:yaml:proxy.policy_file"
       - "file:proxy:yaml:proxy.port"
+      - "file:proxy:yaml:proxy.socks5_bind"
+      - "file:proxy:yaml:proxy.socks5_policy_mode"
       - "file:proxy:yaml:proxy.socks5_port"
       - "file:proxy:yaml:proxy.ssl_bypass_file"
       - "file:proxy:yaml:proxy.ssl_bypass_patterns[]"
@@ -521,6 +523,7 @@ capabilities:
       - "flag:proxy:default:-scan-svc-listen"
       - "flag:proxy:default:-scan-svc-url"
       - "flag:proxy:default:-session-timeout"
+      - "flag:proxy:default:-socks5-bind"
       - "flag:proxy:default:-socks5-port"
       - "flag:proxy:default:-support-bundle"
       - "flag:proxy:default:-syslog"
@@ -783,6 +786,11 @@ capabilities:
       - "surface:proxy:policy_learning_saved"
       - "surface:proxy:policy_rules"
       - "surface:proxy:policy_version"
+  - id: baseline.proxy.persisted.proxy
+    class: unclassified
+    owner: platform
+    claims:
+      - "surface:proxy:proxy_auth_established"
   - id: baseline.proxy.persisted.rate
     class: unclassified
     owner: platform
