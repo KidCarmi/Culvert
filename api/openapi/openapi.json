@@ -4856,6 +4856,199 @@
         },
         "type": "object"
       },
+      "SeededListAdoptConflict": {
+        "additionalProperties": false,
+        "properties": {
+          "current_fingerprint": {
+            "type": "string"
+          },
+          "error": {
+            "enum": [
+              "stale_fingerprint",
+              "already_authoritative",
+              "not_seeded"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "SeededListAdoptRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "fingerprint": {
+            "description": "The fingerprint read from GET /api/cluster/seeded-lists.",
+            "type": "string"
+          },
+          "list": {
+            "description": "A list name from GET /api/cluster/seeded-lists.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "list",
+          "fingerprint"
+        ],
+        "type": "object"
+      },
+      "SeededListAdoptResult": {
+        "additionalProperties": false,
+        "properties": {
+          "adopted": {
+            "type": "boolean"
+          },
+          "adoption": {
+            "$ref": "#/components/schemas/SeededListAdoption"
+          },
+          "changed": {
+            "description": "False for the idempotent repeat of the recorded adoption.",
+            "type": "boolean"
+          },
+          "cluster_publish_rejected": {
+            "$ref": "#/components/schemas/ClusterPublishRejected"
+          },
+          "list": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "list",
+          "adopted",
+          "changed",
+          "adoption"
+        ],
+        "type": "object"
+      },
+      "SeededListAdoption": {
+        "additionalProperties": false,
+        "description": "The provenance of the list's latest adoption.",
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "adopted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "list": {
+            "type": "string"
+          },
+          "persistence": {
+            "description": "How the adoption was kept: written to the store's file, or held in memory (the record is then its only durable proof and is replayed at start-up). A record without it is never replayed.",
+            "enum": [
+              "file",
+              "memory"
+            ],
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "yaml-seed",
+              "builtin"
+            ],
+            "type": "string"
+          },
+          "superseded_at": {
+            "description": "When an in-memory adoption met a store that now keeps a file; a superseded record is never replayed.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "list",
+          "source",
+          "actor",
+          "adopted_at",
+          "fingerprint"
+        ],
+        "type": "object"
+      },
+      "SeededListStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "adoption": {
+            "$ref": "#/components/schemas/SeededListAdoption"
+          },
+          "available": {
+            "description": "False when this node carries no such list (the threat feed disabled).",
+            "type": "boolean"
+          },
+          "entries": {
+            "type": "integer"
+          },
+          "fingerprint": {
+            "description": "sha256 of the list's canonical contents; the adoption fence.",
+            "type": "string"
+          },
+          "list": {
+            "description": "The ConfigSnapshot field the list is published as.",
+            "enum": [
+              "ssl_bypass_patterns",
+              "dpi_patterns",
+              "file_block_extensions",
+              "url_categories",
+              "decryption_profiles",
+              "file_profiles",
+              "threat_domain_allowlist"
+            ],
+            "type": "string"
+          },
+          "persisted": {
+            "description": "The owner keeps the list in a file.",
+            "type": "boolean"
+          },
+          "proven": {
+            "description": "The list is fleet authority (a parsed file, an operator change or an adoption).",
+            "type": "boolean"
+          },
+          "seeded": {
+            "description": "The list holds an unproven start-up seed (unproven and not empty): adoptable.",
+            "type": "boolean"
+          },
+          "source": {
+            "description": "Where the seed comes from; present only when seeded.",
+            "enum": [
+              "yaml-seed",
+              "builtin"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "list",
+          "available",
+          "seeded",
+          "proven",
+          "entries",
+          "persisted"
+        ],
+        "type": "object"
+      },
+      "SeededLists": {
+        "additionalProperties": false,
+        "properties": {
+          "lists": {
+            "items": {
+              "$ref": "#/components/schemas/SeededListStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "lists"
+        ],
+        "type": "object"
+      },
       "SessionSecretRotated": {
         "additionalProperties": false,
         "properties": {
@@ -12142,6 +12335,119 @@
         "x-culvert-idempotency": "safe",
         "x-culvert-introduced-version": "1.0.0",
         "x-culvert-permission": "viewer",
+        "x-culvert-stability": "stable",
+        "x-culvert-tenant-scope": "appliance",
+        "x-culvert-visibility": "admin-supported"
+      }
+    },
+    "/api/cluster/seeded-lists": {
+      "get": {
+        "description": "CLU-010 seeded-configuration adoption. One row per ConfigSnapshot list that a node can seed at start-up when nothing was restored (the built-in defaults, or this node's YAML configuration). A seeded list is unproven: it is never written to its file and a control plane publishes it as absent, so data planes keep their own copy, until an operator changes it or adopts it (POST /api/cluster/seeded-lists/adopt). The fingerprint is what the adoption is fenced on.",
+        "operationId": "getSeededLists",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeededLists"
+                }
+              }
+            },
+            "description": "Seeded-list status."
+          },
+          "403": {
+            "$ref": "#/components/responses/PlainForbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "summary": "Seeded configuration lists",
+        "tags": [
+          "cluster"
+        ],
+        "x-culvert-idempotency": "safe",
+        "x-culvert-introduced-version": "2.1.0",
+        "x-culvert-permission": "viewer",
+        "x-culvert-stability": "stable",
+        "x-culvert-tenant-scope": "appliance",
+        "x-culvert-visibility": "admin-supported"
+      }
+    },
+    "/api/cluster/seeded-lists/adopt": {
+      "post": {
+        "description": "Makes one seeded list fleet authority exactly as it stands (CLU-010; owner decision: YAML-seeded configuration does not automatically become fleet authority). The body names the list and the fingerprint read from GET /api/cluster/seeded-lists and carries no list content (unknown fields are refused), so this door cannot edit configuration. A provenance record (list, source, actor, time, fingerprint) is written to seeded_adoptions.json and the owner persists the list through its ordinary durable save; then the adoption is audited (seeded_list.adopt), a configuration version is saved and the snapshot is published. Repeating the recorded adoption with the same fingerprint is idempotent (changed=false; nothing audited, versioned or published).",
+        "operationId": "adoptSeededList",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeededListAdoptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeededListAdoptResult"
+                }
+              }
+            },
+            "description": "Adopted (or the idempotent repeat). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the durable adoption is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
+          },
+          "400": {
+            "$ref": "#/components/responses/PlainBadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeededListAdoptConflict"
+                }
+              }
+            },
+            "description": "Nothing changed. stale_fingerprint: the list no longer holds the contents that were read (current_fingerprint carries what it holds now); already_authoritative: the list is already fleet authority (an operator change or a parsed file proved it); not_seeded: the list holds no start-up seed (an unproven empty list, or the threat feed is disabled)."
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The adoption could not be persisted; the owner took its authority back and the provenance record was rolled back, so nothing changed (audited as seeded_list.adopt.unpersisted). Body is plain text."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "summary": "Adopt a seeded list as fleet authority",
+        "tags": [
+          "cluster"
+        ],
+        "x-culvert-audit-event": "seeded_list.adopt",
+        "x-culvert-danger-level": "medium",
+        "x-culvert-idempotency": "idempotent",
+        "x-culvert-introduced-version": "2.1.0",
+        "x-culvert-permission": "admin",
         "x-culvert-stability": "stable",
         "x-culvert-tenant-scope": "appliance",
         "x-culvert-visibility": "admin-supported"

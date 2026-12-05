@@ -795,6 +795,41 @@ func (s *Store) mutateDurable(expectedRev *string, fn func() error) error {
 	return nil
 }
 
+// AdoptSeed makes the current, unproven taxonomy (the seeded built-ins and
+// UT1 names) authority as it stands (CLU-010 seeded-configuration adoption)
+// and persists it through the durable save. check runs under the mutation
+// lock with the current entries; its error refuses the adoption unchanged
+// (the caller's content fence). It reports false, with no error, when the
+// taxonomy is already authority (nothing to adopt). A failed save takes the
+// authority back (mutMu serializes every writer, so nothing changed in
+// between) and returns ErrPersist; ErrReplacedNotSynced landed the content
+// and is success.
+func (s *Store) AdoptSeed(check func(current []Entry) error) (bool, error) {
+	s.mutMu.Lock()
+	defer s.mutMu.Unlock()
+	clean := !s.aheadNow() // memory equals the file before the adoption (mutMu held)
+	s.mu.Lock()
+	if s.emptyAuth.Load() {
+		s.mu.Unlock()
+		return false, nil
+	}
+	if err := check(s.allLocked()); err != nil {
+		s.mu.Unlock()
+		return false, err
+	}
+	s.emptyAuth.Store(true)
+	s.gens.Mutated(s.path) // the file is behind memory until the save lands
+	s.mu.Unlock()
+	if err := s.saveErrLocked(); err != nil && !errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		s.mu.Lock()
+		s.emptyAuth.Store(false)
+		s.mu.Unlock()
+		s.markRevertedIf(clean)
+		return false, fmt.Errorf("%w: %w", ErrPersist, err)
+	}
+	return true, nil
+}
+
 // CreateDurable is the fenced v2 "create category" primitive — STRICT create
 // (2D-B §10): an existing case-insensitive name is refused with ErrNameExists,
 // never silently updated. Enforces MaxHostsPerCategory.
@@ -1004,6 +1039,23 @@ func (s *Store) ReplaceAllChecked(cats []Entry) error {
 	return nil
 }
 
+// ReplaceAllCheckedFromPeer is ReplaceAllChecked for a taxonomy received in a
+// peer's configuration snapshot.
+// A non-nil list in a peer's configuration snapshot (the cluster leader's,
+// or an HA peer's) IS the leader's authority: the leader publishes only
+// proven lists and sends an unproven one as absent. So this install asserts
+// authority even when the contents equal this node's own unproven seed — an
+// HA standby holding the same seed as a list the leader adopted must, once
+// promoted, publish it. Only the snapshot-apply path calls it; a local
+// rollback or import keeps the "only a change proves" rule (CLU-010 R1).
+func (s *Store) ReplaceAllCheckedFromPeer(cats []Entry) error {
+	if err := ValidateEntries(cats); err != nil {
+		return err
+	}
+	s.replaceAll(cats, true)
+	return nil
+}
+
 // ReplaceAll atomically replaces all categories. Holds mutMu so a bulk
 // install orders against the v2 revision fence and the publication/commit
 // boundary (2D-B §12); memory-only — the callers' separate Save() reacquires
@@ -1013,15 +1065,19 @@ func (s *Store) ReplaceAllChecked(cats []Entry) error {
 // class — startup Load's legacy-compatibility installs (and tests). Every
 // RUNTIME bulk path (cluster snapshot apply, config import, rollback) must go
 // through ReplaceAllChecked / ValidateEntries instead (Blocker C).
-func (s *Store) ReplaceAll(cats []Entry) {
+func (s *Store) ReplaceAll(cats []Entry) { s.replaceAll(cats, false) }
+
+// replaceAll is ReplaceAll's body; peer asserts authority whatever the
+// contents (ReplaceAllCheckedFromPeer).
+func (s *Store) replaceAll(cats []Entry, peer bool) {
 	s.mutMu.Lock()
 	defer s.mutMu.Unlock()
 	s.mu.Lock()
 	// Only a change asserts authority (CLU-010 R1): a taxonomy installed over
 	// an identical one (an empty one over an empty one, the seed over the
 	// seed — a rollback or import of a version captured before any change)
-	// keeps the authority it had.
-	if !sameEntries(s.entries, cats) {
+	// keeps the authority it had. A peer's taxonomy is authority as sent.
+	if peer || !sameEntries(s.entries, cats) {
 		s.emptyAuth.Store(true)
 	}
 	s.entries = make([]*Entry, len(cats))

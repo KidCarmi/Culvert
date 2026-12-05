@@ -104,12 +104,13 @@ func awBlockerProven(fb *FileBlocker, path string) []string {
 }
 
 var awBlockerMutators = map[string]func(t *testing.T, fb *FileBlocker){
-	"Add":        func(t *testing.T, fb *FileBlocker) { fb.Add(".aw") },
-	"Remove":     func(t *testing.T, fb *FileBlocker) { fb.Remove(".exe") },
-	"AddErr":     func(t *testing.T, fb *FileBlocker) { awMust(t, fb.AddErr(".aw")) },
-	"RemoveErr":  func(t *testing.T, fb *FileBlocker) { awMust(t, fb.RemoveErr(".exe")) },
-	"ReplaceAll": func(t *testing.T, fb *FileBlocker) { fb.ReplaceAll([]string{".aw"}) },
-	"ClearAll":   func(t *testing.T, fb *FileBlocker) { fb.ClearAll() },
+	"Add":                func(t *testing.T, fb *FileBlocker) { fb.Add(".aw") },
+	"Remove":             func(t *testing.T, fb *FileBlocker) { fb.Remove(".exe") },
+	"AddErr":             func(t *testing.T, fb *FileBlocker) { awMust(t, fb.AddErr(".aw")) },
+	"RemoveErr":          func(t *testing.T, fb *FileBlocker) { awMust(t, fb.RemoveErr(".exe")) },
+	"ReplaceAll":         func(t *testing.T, fb *FileBlocker) { fb.ReplaceAll([]string{".aw"}) },
+	"ReplaceAllFromPeer": func(t *testing.T, fb *FileBlocker) { fb.ReplaceAllFromPeer([]string{".aw"}) },
+	"ClearAll":           func(t *testing.T, fb *FileBlocker) { fb.ClearAll() },
 }
 
 var awBlockerNonMutators = map[string]string{
@@ -117,6 +118,7 @@ var awBlockerNonMutators = map[string]string{
 	"CheckPath": "reader", "Count": "reader", "EmptyAuthoritative": "reader", "List": "reader",
 	"ListForPublish": "reader", "LoadErr": "reader", "Path": "reader",
 	"SeedDefaults": "start-up seed (built-in defaults): deliberately not a proof",
+	"AdoptSeed":    "explicit seeded-list adoption (CLU-010): proves the seed as it stands, changes no contents (adopt_seed_test.go)",
 	"SetPath":      "restores a parsed file (proven) or keeps the seed (unproven) — not a change",
 }
 
@@ -235,14 +237,18 @@ var awProfileMutators = map[string]func(t *testing.T, s *FileProfileStore){
 	"ReplaceAll": func(t *testing.T, s *FileProfileStore) {
 		awMust(t, s.ReplaceAll([]FileExtProfile{{ID: "aw-id", Name: "aw", Extensions: []string{".aw"}}}))
 	},
+	"ReplaceAllFromPeer": func(t *testing.T, s *FileProfileStore) {
+		awMust(t, s.ReplaceAllFromPeer([]FileExtProfile{{ID: "aw-id", Name: "aw", Extensions: []string{".aw"}}}))
+	},
 }
 
 var awProfileNonMutators = map[string]string{
 	"EmptyAuthoritative": "reader", "GetByID": "reader", "GetByName": "reader", "List": "reader",
 	"ListForPublish": "reader", "NameByID": "reader", "Path": "reader", "Revision": "reader", "SnapshotWithRevision": "reader",
-	"Load":    "restores a parsed file (proven) or seeds the built-ins (unproven) — not a change",
-	"SetPath": "test and wiring seam: the persistence path",
-	"Save":    "persists what is held; never changes contents",
+	"Load":      "restores a parsed file (proven) or seeds the built-ins (unproven) — not a change",
+	"AdoptSeed": "explicit seeded-list adoption (CLU-010): proves the seed as it stands, changes no contents (adopt_seed_test.go)",
+	"SetPath":   "test and wiring seam: the persistence path",
+	"Save":      "persists what is held; never changes contents",
 }
 
 var awProfileNoOps = map[string]func(t *testing.T, s *FileProfileStore){

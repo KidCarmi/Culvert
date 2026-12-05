@@ -95,14 +95,19 @@ type Feed struct {
 	// authority: a control plane publishes an unproven allowlist as absent
 	// and never persists it. Guarded by mu, written with the allowlist.
 	allowlistAuth bool
-	dbPath        string
-	syncInterval  time.Duration
-	lastSync      time.Time // time of the most recent sync attempt, success or failure
-	lastSuccess   time.Time // time of the most recent sync where every feed fetched cleanly
-	lastSyncErr   string    // summary of the most recent failure(s); empty when the last sync fully succeeded
-	totalEntries  atomic.Int64
-	maskedHits    atomic.Int64 // domain hits suppressed by the allowlist (security-bypass observability)
-	enabled       bool
+	// allowlistRev counts allowlist changes (a seed, a restore, a mutation
+	// that changed it), under mu. AdoptAllowlistSeed takes its authority back
+	// after a failed save only when nothing changed the allowlist since it
+	// asserted it: a change in between proved it on its own.
+	allowlistRev uint64
+	dbPath       string
+	syncInterval time.Duration
+	lastSync     time.Time // time of the most recent sync attempt, success or failure
+	lastSuccess  time.Time // time of the most recent sync where every feed fetched cleanly
+	lastSyncErr  string    // summary of the most recent failure(s); empty when the last sync fully succeeded
+	totalEntries atomic.Int64
+	maskedHits   atomic.Int64 // domain hits suppressed by the allowlist (security-bypass observability)
+	enabled      bool
 
 	// loadErr is why an existing persisted DB could not be read or parsed at
 	// Init (nil when it loaded or did not exist): the feed then starts empty
@@ -145,6 +150,20 @@ type Feed struct {
 	// land after a newer one (an admin allowlist edit) that the tracker
 	// already recorded. Lock order: saveMu, then mu.
 	saveMu sync.Mutex
+
+	// adoptMu fences the allowlist adoption transaction (CLU-010):
+	// AdoptAllowlistSeed holds it for its whole body (check → assert
+	// authority → its database write → rollback), and both publication
+	// (DomainAllowlistForPublish) and every other database write (saveToDisk)
+	// take it. So neither a capture nor an ordinary save (the sync loop, an
+	// import, an allowlist edit) can observe an adoption whose write then
+	// fails and is taken back: the rollback clears the authority only in
+	// memory, so a save that landed it first would make a restart restore the
+	// rejected adoption. Saves wait behind an adoption (rare, bounded by one
+	// write). Publication deliberately does NOT take saveMu, which also covers
+	// the large feed-database write of every sync and would stall each
+	// snapshot capture behind it. Lock order: adoptMu → saveMu → mu.
+	adoptMu sync.Mutex
 }
 
 // SetGenerations injects the write-generation tracker.
@@ -276,6 +295,7 @@ func (tf *Feed) Init(dbPath string, syncInterval time.Duration) {
 	// it with a persisted list, and only a change proves it.
 	if len(tf.domainAllowlist) == 0 && !tf.allowlistAuth {
 		tf.domainAllowlist = defaultAllowlistSet()
+		tf.allowlistRev++
 	}
 	tf.publishLocked()
 	tf.mu.Unlock()
@@ -1016,6 +1036,11 @@ func (tf *Feed) Health() Health {
 // degraded state on OBSERVED evidence (a clean round), never on elapsed time.
 var syncObserver atomic.Pointer[func(SyncOutcome)]
 
+// writeFile is saveToDisk's durable write, swappable ONLY for fault injection
+// and ordering in package-internal tests. Production is always
+// fileutil.AtomicWrite.
+var writeFile = fileutil.AtomicWrite
+
 // SetSyncObserver publishes the sync observer. A nil fn clears it.
 func SetSyncObserver(fn func(SyncOutcome)) {
 	if fn == nil {
@@ -1095,7 +1120,14 @@ func (tf *Feed) DomainAllowlist() []string {
 // that recorded it as set, or changed in this process. The seeded defaults
 // are not: a control plane publishes them as absent, so data planes keep
 // their own allowlist (a fresh one seeds the same defaults).
+//
+// It also observes only COMPLETED adoptions: it takes adoptMu, which
+// AdoptAllowlistSeed holds across assert → save → rollback, so a capture can
+// never publish the seeded defaults as authority whose save then fails and is
+// taken back. Lock order adoptMu → mu. Never call it while holding adoptMu.
 func (tf *Feed) DomainAllowlistForPublish() ([]string, bool) {
+	tf.adoptMu.Lock()
+	defer tf.adoptMu.Unlock()
 	tf.mu.RLock()
 	defer tf.mu.RUnlock()
 	return tf.sortedAllowlistLocked(), tf.allowlistAuth
@@ -1132,8 +1164,8 @@ func sameAllowlist(a, b map[string]bool) bool {
 	return true
 }
 
-// SetDomainAllowlist replaces the entire allowlist and persists to disk.
-func (tf *Feed) SetDomainAllowlist(domains []string) error {
+// normalisedAllowlist is domains as an allowlist set (normalised, blanks dropped).
+func normalisedAllowlist(domains []string) map[string]bool {
 	next := make(map[string]bool, len(domains))
 	for _, d := range domains {
 		d = normaliseDomain(d)
@@ -1141,7 +1173,27 @@ func (tf *Feed) SetDomainAllowlist(domains []string) error {
 			next[d] = true
 		}
 	}
-	return tf.mutateAllowlist(func(map[string]bool) map[string]bool { return next })
+	return next
+}
+
+// SetDomainAllowlist replaces the entire allowlist and persists to disk.
+func (tf *Feed) SetDomainAllowlist(domains []string) error {
+	next := normalisedAllowlist(domains)
+	return tf.mutateAllowlist(func(map[string]bool) map[string]bool { return next }, false)
+}
+
+// SetDomainAllowlistFromPeer is SetDomainAllowlist for an allowlist received
+// in a peer's configuration snapshot.
+// A non-nil list in a peer's configuration snapshot (the cluster leader's,
+// or an HA peer's) IS the leader's authority: the leader publishes only
+// proven lists and sends an unproven one as absent. So this install asserts
+// authority even when the contents equal this node's own unproven seed — an
+// HA standby holding the same seed as a list the leader adopted must, once
+// promoted, publish it. Only the snapshot-apply path calls it; a local
+// rollback or import keeps the "only a change proves" rule (CLU-010 R1).
+func (tf *Feed) SetDomainAllowlistFromPeer(domains []string) error {
+	next := normalisedAllowlist(domains)
+	return tf.mutateAllowlist(func(map[string]bool) map[string]bool { return next }, true)
 }
 
 // AddDomainAllowlist adds a domain to the allowlist and persists.
@@ -1153,7 +1205,7 @@ func (tf *Feed) AddDomainAllowlist(domain string) error {
 	return tf.mutateAllowlist(func(next map[string]bool) map[string]bool {
 		next[domain] = true
 		return next
-	})
+	}, false)
 }
 
 // RemoveDomainAllowlist removes a domain from the allowlist and persists.
@@ -1162,7 +1214,7 @@ func (tf *Feed) RemoveDomainAllowlist(domain string) error {
 	return tf.mutateAllowlist(func(next map[string]bool) map[string]bool {
 		delete(next, domain)
 		return next
-	})
+	}, false)
 }
 
 // mutateAllowlist is the ONE mutation path of the domain allowlist
@@ -1178,11 +1230,15 @@ func (tf *Feed) RemoveDomainAllowlist(domain string) error {
 // published readView that CheckDomain/CheckURL read without a lock, so
 // writing into it would be a data race against every in-flight request.
 // Allowlist edits are admin-rate, the map is tens of entries.
-func (tf *Feed) mutateAllowlist(change func(next map[string]bool) map[string]bool) error {
+//
+// peer (SetDomainAllowlistFromPeer) asserts the authority whatever the
+// contents: a peer's allowlist is the leader's authority as sent.
+func (tf *Feed) mutateAllowlist(change func(next map[string]bool) map[string]bool, peer bool) error {
 	tf.mu.Lock()
 	next := change(cloneAllowlist(tf.domainAllowlist))
-	if !sameAllowlist(tf.domainAllowlist, next) {
+	if peer || !sameAllowlist(tf.domainAllowlist, next) {
 		tf.allowlistAuth = true
+		tf.allowlistRev++
 	}
 	tf.domainAllowlist = next
 	tf.markLocked()
@@ -1195,6 +1251,50 @@ func (tf *Feed) mutateAllowlist(change func(next map[string]bool) map[string]boo
 		}
 	}
 	return nil
+}
+
+// AdoptAllowlistSeed makes the current, unproven allowlist (the seeded
+// defaults) authority as it stands (CLU-010 seeded-configuration adoption)
+// and persists it through the ordinary database save, which then writes it
+// with domain_allowlist_proven. check runs under the feed's lock with the
+// sorted allowlist; its error refuses the adoption unchanged (the caller's
+// content fence). It reports false, with no error, when the allowlist is
+// already authority (nothing to adopt). A failed save takes the authority
+// back, unless the allowlist changed in the meantime (that change proved
+// it), and returns the save's error; the database stays marked ahead until
+// a later save lands (errs toward "not durable"). With no database the
+// adoption holds in memory. The whole transaction runs under adoptMu, so a
+// capture (DomainAllowlistForPublish) sees only its outcome.
+func (tf *Feed) AdoptAllowlistSeed(check func(current []string) error) (bool, error) {
+	tf.adoptMu.Lock()
+	defer tf.adoptMu.Unlock()
+	tf.mu.Lock()
+	if tf.allowlistAuth {
+		tf.mu.Unlock()
+		return false, nil
+	}
+	if err := check(tf.sortedAllowlistLocked()); err != nil {
+		tf.mu.Unlock()
+		return false, err
+	}
+	tf.allowlistAuth = true
+	rev := tf.allowlistRev
+	tf.markLocked()
+	dbPath := tf.dbPath
+	tf.mu.Unlock()
+	if dbPath == "" {
+		return true, nil
+	}
+	err := tf.saveToDiskLocked()
+	if err == nil || errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		return true, nil
+	}
+	tf.mu.Lock()
+	if tf.allowlistRev == rev {
+		tf.allowlistAuth = false
+	}
+	tf.mu.Unlock()
+	return false, err
 }
 
 // ── Feed fetching ─────────────────────────────────────────────────────────────
@@ -1420,9 +1520,21 @@ func (tf *Feed) restoreAllowlistLocked(db *feedDB) {
 		}
 	}
 	tf.allowlistAuth = db.DomainAllowlistProven || !sameAllowlist(tf.domainAllowlist, defaultAllowlistSet())
+	tf.allowlistRev++
 }
 
+// saveToDisk writes the feed database. It takes adoptMu first, so no
+// ordinary save lands while an allowlist adoption's outcome is pending (see
+// adoptMu). Callers hold none of the feed's locks.
 func (tf *Feed) saveToDisk() error {
+	tf.adoptMu.Lock()
+	defer tf.adoptMu.Unlock()
+	return tf.saveToDiskLocked()
+}
+
+// saveToDiskLocked is saveToDisk's body. The caller holds adoptMu (never
+// saveMu or mu): AdoptAllowlistSeed calls it directly.
+func (tf *Feed) saveToDiskLocked() error {
 	tf.saveMu.Lock()
 	defer tf.saveMu.Unlock()
 	tf.mu.RLock()
@@ -1469,7 +1581,7 @@ func (tf *Feed) saveToDisk() error {
 	// tmp + chmod + fsync(file) + rename + best-effort fsync(parent
 	// dir) — replaces the previous os.WriteFile+os.Rename which was
 	// atomic-via-rename but NOT fsynced (P6.2 SC-4).
-	if err := fileutil.AtomicWrite(path, data, 0o600); err != nil {
+	if err := writeFile(path, data, 0o600); err != nil {
 		return err
 	}
 	gens.Saved(path, gen)

@@ -12,9 +12,15 @@ package sslbypass
 // with that decision as landed: the skip leaves the file as it stands, and
 // memory already equals what a restart rebuilds from it. Only a change
 // proves the list (R1) and nothing restores "unproven", so an unproven list
-// is the empty list this process started with, unchanged, over a missing
-// file (an unreadable or unparseable one is fatal at start-up,
-// loadInspectionRules). Without it, an empty Set over an empty list left the
+// is what this process started with, unchanged: the empty list over a
+// missing file, or the configuration seed (Seed) over a missing or parsed
+// empty file, which every start seeds again from the same configuration (an
+// unreadable or unparseable file is fatal at start-up, loadInspectionRules).
+// Seed therefore keeps a matcher that was not ahead not ahead. AdoptSeed
+// marks the list changed before its save, and a failed adoption save takes
+// the authority back and, when nothing else was waiting, the mark with it:
+// the list is again the unproven seed a restart rebuilds. Without the skip
+// rule, an empty Set over an empty list left the
 // matcher ahead for the life of the process. Callers keep a change whose
 // save failed (no rollback), so it stays ahead until a later save lands. A
 // Load records that memory is the file only when nothing was waiting for a

@@ -49,14 +49,15 @@ func loadFileBlocking(cfg fileBlockStartupConfig) error {
 // The built-in defaults are a SEED, not authority (CLU-010): a control
 // plane publishes a set that holds only them as absent (data planes keep
 // their own; a fresh one seeds the same defaults) and never persists it.
-// Extensions from this node's configuration keep their historical
-// treatment (they install as a change); whether a control plane's
-// configured seed is fleet authority is an open owner decision.
+// Extensions from this node's configuration are a seed too (owner decision:
+// YAML-seeded configuration does not automatically become fleet authority):
+// unproven until an operator changes them or adopts them explicitly (POST
+// /api/cluster/seeded-lists/adopt). Before the decision they installed as a
+// change.
 func loadFileBlockerExtensions(exts []string) {
+	fileBlockSeedFromConfig.Store(len(exts) > 0)
 	if len(exts) > 0 {
-		for _, ext := range exts {
-			fileBlocker.Add(ext)
-		}
+		fileBlocker.SeedDefaults(exts)
 	} else {
 		fileBlocker.SeedDefaults(fileblock.DefaultBlockedExts)
 	}
