@@ -278,11 +278,17 @@ for example, `policy_loaded` is **informational** in `/ready`
   store while the file keeps its older content. The startup log names the
   cause. Fix the file and restart to keep that content; saving the setting
   instead replaces the file with what the node enforces now, and the older
-  content is lost. It also lists the blocklist files and the threat feed
-  database while a change made in memory has not been written yet (no
-  since-time: nothing has failed). That is normally a save still in progress
-  and clears when it lands; a file that stays listed had its save fail or
-  never run, so save that setting again. The row never
+  content is lost. It also lists the blocklist files, the threat feed
+  database and the policy, category group, decryption profile, URL category
+  and category override files while a change made in memory has not been
+  written yet (no since-time: nothing has failed). That is normally a save
+  still in progress and clears when it lands; a file that stays listed had
+  its save fail or never run, so save that setting again. A rejected or
+  unsaved admin change that the store rolled back is not listed: memory is
+  the file again. Two cases stay listed until the next save of that
+  setting: decryption profiles loaded at startup with IDs to assign and an
+  entry skipped (the store withholds the save so the skipped entry is not
+  erased), and policy rules a failed save rolled back. The row never
   changes `/ready`. A failed or unsynced file adds nothing to the
   diagnostics verdict, because `storage_path` is already warning; a
   rollback's `admin_settings.json` entry can be what holds the verdict at

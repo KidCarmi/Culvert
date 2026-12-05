@@ -1435,13 +1435,19 @@ Recorded here because it adds a boundary.
 
 - **Owner.** `internal/storegen` owns the per-file mutation and saved
   generations (`Tracker`: `Mutated`, `Capture`, `Saved`, `Retain`, `Ahead`,
-  `AnyAhead`). Standard library only (`sync`, `sort`, `path/filepath`); no
+  `AnyAhead`, `IsAhead`). Standard library only (`sync`, `sort`, `path/filepath`); no
   package state, no `init`, no goroutine; a nil `*Tracker` is a no-op.
   Boundary test with negative controls.
-- **Store side.** `internal/blocklist` and `internal/threatfeed` take an
-  injected tracker (`SetGenerations`), mark under their write lock and
-  record `Saved` only after `AtomicWrite` lands. They import `storegen`
-  only for the type.
+- **Store side.** `internal/blocklist`, `internal/threatfeed`,
+  `internal/catgroup`, `internal/decryptprofile`, `internal/urlcat` and
+  `internal/catoverride` take an injected tracker (`SetGenerations`), mark
+  under their write lock and record `Saved` only after `AtomicWrite` lands.
+  The four memory-first stores also record a `Load` of the file as saved
+  and, after a rollback, record saved again only when memory equalled the
+  file before the mutation (`Tracker.IsAhead`, read under the store's
+  mutation lock). They import `storegen` only for the type. The running
+  `PolicyStore` (main) does the same through `bumpVersion` and `saveTo`
+  (`policy_store_generations.go`).
 - **Stays main.** The instance (`configStoreGens`, armed as the first
   step of `runStartupSequence`'s store phase, before any store loads or feed
   writer starts), the injector map,
@@ -1449,7 +1455,6 @@ Recorded here because it adds a boundary.
   durability predicate (`configStoresDurableNow`), the `Retain` call on each
   ledger registration and the `config_store_durability` row
   (`config_store_generations.go`).
-- **Not done.** Memory-first stores (policy, category groups, decryption
-  profiles, URL categories, category overrides) and `sslBypass`,
-  `dpiScanner`, the session secret and `cluster.json` are classified
-  pending and tracked by follow-up PRs.
+- **Not done.** `sslBypass`, `dpiScanner`, the session secret and
+  `cluster.json` are classified pending and tracked by a follow-up PR (G3).
+  The memory-first stores followed in G2.

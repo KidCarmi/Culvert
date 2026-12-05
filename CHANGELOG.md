@@ -9,6 +9,20 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **A configuration commit is no longer recorded durable while a policy,
+  category group, decryption profile, URL category or category override
+  change is still unwritten (durability workstream, generation race part
+  2).**
+  - These five stores now count their changes the way the blocklist and
+    threat feed do, and `config_store_durability` names their files while
+    memory is ahead.
+  - They change memory first and roll back when the save fails or the change
+    is refused. A rollback of a store whose memory matched its file before
+    the change is not reported; one over an unsaved change still is. Loading
+    a file is not a change; a load that assigns IDs or migrates values is,
+    until its save lands.
+  - Policy rules rolled back after a failed save stay listed until the next
+    policy save (the failed save is already reported).
 - **A configuration commit is no longer recorded durable while a blocklist or
   threat feed change is still unwritten (durability workstream, generation
   race part 1).**
@@ -22,9 +36,8 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     file, `config_stores_durable` is false, the commit record's
     `stores_durable` is false, and `config_store_durability` names the file.
   - Every configuration store the ledger tracks now declares how this window
-    is closed for it; the remaining stores (policy, category groups,
-    decryption profiles, URL categories, category overrides, SSL bypass, DPI,
-    session secret, `cluster.json`) are named pending and follow.
+    is closed for it; the remaining stores (SSL bypass, DPI, session secret,
+    `cluster.json`) are named pending and follow.
   - Saves of one blocklist file, and of the threat feed database, now run
     one at a time. Before, a feed merge and an admin edit could save at
     once and the older snapshot could be renamed last, silently dropping
