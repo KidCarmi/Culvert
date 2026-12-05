@@ -171,10 +171,11 @@ The decisions above are recorded as made and are not edited here. What has lande
     that check in the shared uniqueness helper, and the meaning of priority 0 at each door is an
     open owner decision (#2037).
   - D: #2214, contract POL-007 (`enforced`). The raw value is kept on disk until an explicit set.
-- **Decision 4 (SOCKS5): stages 1–4 implemented** (#2196, #2197, #2198), with identity through the
-  shared authentication architecture (#2199). SWG-901 stays `open`: `socks5_policy_mode` still
-  defaults to `legacy`, so enforcement is opt-in until the owner flips the default and retires
-  `legacy`, as the owner correction plans.
+- **Decision 4 (SOCKS5): implemented** (#2196, #2197, #2198), with identity through the shared
+  authentication architecture (#2199). Per the owner correction, once the differential and e2e
+  verification passed, `enforce` became the default and `legacy` was retired (refused at
+  startup); SWG-901 is `enforced`. `shadow` remains as an explicit preview until it is removed
+  with the setting.
 
 ### Proposal documents
 
@@ -183,7 +184,7 @@ The decisions above are recorded as made and are not edited here. What has lande
 | AGT-900 startup crash recovery: failure matrix (A1–X6) and staged implementation | [AGT-900-STARTUP-RECOVERY-PROPOSAL.md](AGT-900-STARTUP-RECOVERY-PROPOSAL.md) | Implemented; converge and resumed health gates are default on (see status above). `converge_adopt` as worded in the proposal was not approved; the related behaviour that landed is resuming an interrupted health gate (ADR-0062 slice 7), and adopt-only revalidation is an open PR (#2201) |
 | `final_running_digest` = verified running image or "unverified" | [FINAL-RUNNING-DIGEST-PROPOSAL.md](FINAL-RUNNING-DIGEST-PROPOSAL.md) | Implemented (#2032); AGT-006 `enforced`, `owner_approved: false` |
 | Invalid categories, equal priorities, `default_action` spellings | [POLICY-SEMANTICS-B-C-D-PROPOSAL.md](POLICY-SEMANTICS-B-C-D-PROPOSAL.md) | B, C (store level) and D implemented (POL-008, POL-001 amended, POL-007). Open: refusing new ties (#2037), the renumber endpoint, POL-902 |
-| SOCKS5 Stage-2 alignment (SWG-901) | [SWG-901-SOCKS5-ALIGNMENT-PROPOSAL.md](SWG-901-SOCKS5-ALIGNMENT-PROPOSAL.md) | Stages 1–4 implemented; enforce is opt-in. Open: flipping the default and retiring `legacy` (SWG-901) |
+| SOCKS5 Stage-2 alignment (SWG-901) | [SWG-901-SOCKS5-ALIGNMENT-PROPOSAL.md](SWG-901-SOCKS5-ALIGNMENT-PROPOSAL.md) | Implemented; enforce is the default and `legacy` is retired (SWG-901 `enforced`). Left: removing `shadow` and the setting |
 
 Headline findings from those investigations (each verified at source):
 - AGT-900: 36 of 147 crash vectors would today be "adopted" as a successful upgrade

@@ -19,9 +19,11 @@ import (
 type modeName = string
 
 const (
-	modeEnforce modeName = "enforce"
+	modeEnforce modeName = "enforce" // run with the key ABSENT: enforce is the default
 	modeShadow  modeName = "shadow"
-	modeLegacy  modeName = "legacy"
+	// modeLegacy is the retired value; it is only ever started to prove the
+	// binary refuses it (legacyRefusalCheck).
+	modeLegacy modeName = "legacy"
 )
 
 // logWant is a request-log expectation. Empty fields are not checked except
@@ -29,7 +31,7 @@ const (
 type logWant struct {
 	method, host, status, rule, action, identity, authSource string
 	// forbidStatusPrefix: no entry for this method+host written by the probe
-	// may carry a status with this prefix (shadow/legacy: "POLICY_").
+	// may carry a status with this prefix (shadow: "POLICY_").
 	forbidStatusPrefix string
 }
 
@@ -57,7 +59,7 @@ type relation int
 const (
 	relParity          relation = iota // same normalised verdict on both protocols
 	relInspectContract                 // SOCKS5 refuses what CONNECT inspects; neither tunnels it uninspected
-	relModeDifference                  // shadow/legacy: SOCKS5 is not policy-enforced, CONNECT is (expected gap)
+	relModeDifference                  // shadow: SOCKS5 is not policy-enforced, CONNECT is (expected gap)
 	relDocumentedHTTP                  // a recorded difference, not parity (admin-console credential)
 )
 
@@ -137,7 +139,7 @@ func policyCase(s policySpec) tcase {
 	}
 	passObs := obsTunnel
 	if s.tls {
-		passObs = obsUninspectedTLS // legacy/shadow: the documented gap enforce closes
+		passObs = obsUninspectedTLS // shadow: the documented gap enforce closes
 	}
 	ruleField := s.rule
 	if ruleField == "" {
@@ -160,14 +162,7 @@ func policyCase(s policySpec) tcase {
 			forbidStatusPrefix: "POLICY_"},
 		deltas: merge(map[string]float64{decisionsKey(modeShadow, shadowVerdict, s.reason): 1}, noHits),
 	}
-	legacy := probeWant{
-		obs: passObs,
-		log: &logWant{method: "SOCKS5", status: "OK", rule: mustBeEmpty, identity: s.identity, authSource: idpProfileID,
-			forbidStatusPrefix: "POLICY_"},
-		deltas: noHits,
-		absent: []string{"culvert_socks5_policy_decisions_total", "culvert_socks5_requests_total"},
-	}
-	tc.socks[modeEnforce], tc.socks[modeShadow], tc.socks[modeLegacy] = enforce, shadow, legacy
+	tc.socks[modeEnforce], tc.socks[modeShadow] = enforce, shadow
 
 	httpAction := s.httpAction
 	if httpAction == "" {
@@ -178,7 +173,7 @@ func policyCase(s policySpec) tcase {
 		log: &logWant{method: "CONNECT", status: s.httpStatus, rule: ruleField, action: httpAction,
 			identity: s.identity, authSource: idpProfileID},
 	}
-	for _, m := range []modeName{modeEnforce, modeShadow, modeLegacy} {
+	for _, m := range []modeName{modeEnforce, modeShadow} {
 		tc.http[m] = httpWant
 	}
 	switch {
@@ -187,7 +182,7 @@ func policyCase(s policySpec) tcase {
 	default:
 		tc.rel[modeEnforce] = relParity
 	}
-	for _, m := range []modeName{modeShadow, modeLegacy} {
+	for _, m := range []modeName{modeShadow} {
 		if verdictOf(s.httpObs) == "ALLOW" {
 			tc.rel[m] = relParity
 		} else {
@@ -209,11 +204,11 @@ func merge(a, b map[string]float64) map[string]float64 {
 }
 
 func allModes(w probeWant) map[modeName]probeWant {
-	return map[modeName]probeWant{modeEnforce: w, modeShadow: w, modeLegacy: w}
+	return map[modeName]probeWant{modeEnforce: w, modeShadow: w}
 }
 
 func allRel(r relation) map[modeName]relation {
-	return map[modeName]relation{modeEnforce: r, modeShadow: r, modeLegacy: r}
+	return map[modeName]relation{modeEnforce: r, modeShadow: r}
 }
 
 func buildCases() []tcase {
@@ -255,7 +250,7 @@ func buildCases() []tcase {
 	// P1 is the first authenticated probe of each Culvert process: the
 	// directory must have seen alice's real bind.
 	p1 := cases[0].socks
-	for _, m := range []modeName{modeEnforce, modeShadow, modeLegacy} {
+	for _, m := range []modeName{modeEnforce, modeShadow} {
 		w := p1[m]
 		w.ldap = &ldapWant{desc: "directory saw a successful bind as " + aliceDN, sinceStart: true,
 			match: func(e ldapEvent) bool {

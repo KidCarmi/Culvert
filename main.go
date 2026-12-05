@@ -1318,7 +1318,7 @@ func initSOCKS5(s *startupState) {
 	// disclosure reads the installed mode, so it runs after: logging and
 	// diagnostics only, a no-op when SOCKS5 is disabled.
 	installSOCKS5PolicyMode(s.fc.Proxy.SOCKS5PolicyMode, s.socks5PortVal > 0)
-	logSOCKS5LegacyPolicyPosture(s.socks5PortVal)
+	noteSOCKS5PolicyListener(s.socks5PortVal)
 	if s.socks5PortVal > 0 {
 		// CHAOS-102: arm the pre-posture gate BEFORE the bind. startSOCKS5
 		// blocks until the first bind(2) resolves and the accept loop is

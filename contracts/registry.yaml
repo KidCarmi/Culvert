@@ -30,6 +30,8 @@ protected:
   - .github/workflows/product-contracts.yml
 
 amended:
+  - id: SWG-901
+    reason: "Owner direction of 2026-11-23 (decision 4 correction): after differential and e2e verification pass, move to secure enforcement defaults and retire legacy. Both conditions hold on main: the parity harness (socks5_parity_test.go: policy, threat-feed and identity differentials with negative controls) and the real-network suite (test/socks5-e2e: every row PASS, every mutant caught; rerun for this change with enforce exercised as the default and two new mutants). An absent or empty proxy.socks5_policy_mode now selects enforce; \"legacy\" (no Stage-2 evaluation) is retired and refused at load naming its replacement, so a config that still asks for it stops startup instead of being served with a posture it did not choose; shadow stays as an explicit preview. The mode's zero value is now enforce, and an invalid value resolves to enforce, so an unset or mis-parsed state fails closed. The status moves from open to enforced: the open question (when enforce becomes the default and legacy goes) is answered. The invariant now says SOCKS5 is decided by Stage-2 policy unless shadow is set; one forbidden transition (serving a destination unevaluated because the key is absent) and two tests are added (TestSOCKS5PolicyMode_DefaultEnforces, TestSOCKS5PolicyMode_ConfigKey). One registered test is edited on purpose: TestSOCKS5ThreatFeed_RefusedInEveryMode no longer lists legacy, which no longer exists; it still runs shadow and enforce. The policy metric families and the socks5_policy_enforcement diagnostics row appear only on a node with the listener configured, so an ordinary appliance's /metrics, diagnostics and startup log are unchanged. Unchanged: the listener stays off unless configured, inspection is refused rather than downgraded, the threat feed and the password-only credential resolver apply in every mode. owner_approved stays false: the owner approved the behaviour, not this wording."
   - id: POL-002
     reason: >-
       Removed the stale CULVERT_DEFAULT_ACTION entry from configs: no code reads
@@ -1470,9 +1472,9 @@ contracts:
 
   - id: SWG-901
     area: swg-enforcement
-    status: open
+    status: enforced
     owner_approved: false
-    invariant: "With proxy.socks5_policy_mode: enforce, a SOCKS5 CONNECT is decided by the same Stage-2 evaluator, rulebase and default action as HTTP and CONNECT, for the principal the shared proxy credential resolver produced (\"unauth\" without credentials); a verdict SOCKS5 cannot honour, including an Allow rule that requires TLS inspection, is refused, never tunnelled uninspected. In every mode SOCKS5 applies the threat-intelligence feed in the CONNECT pre-dispatch order, and SOCKS5 USER/PASS is verified only by password-verifying (directory) providers through the shared resolver: never by an interactive or token provider, and never by, or by falling back to, an admin-console credential."
+    invariant: "Unless proxy.socks5_policy_mode is set to shadow (an explicit preview that evaluates and records but never refuses), a SOCKS5 CONNECT is decided by the same Stage-2 evaluator, rulebase and default action as HTTP and CONNECT, for the principal the shared proxy credential resolver produced (\"unauth\" without credentials); a verdict SOCKS5 cannot honour, including an Allow rule that requires TLS inspection, is refused, never tunnelled uninspected. In every mode SOCKS5 applies the threat-intelligence feed in the CONNECT pre-dispatch order, and SOCKS5 USER/PASS is verified only by password-verifying (directory) providers through the shared resolver: never by an interactive or token provider, and never by, or by falling back to, an admin-console credential. The retired value legacy is refused at load."
     authority: "SOCKS5 listener (socks5.go), its authentication (socks5_auth.go) and its Stage-2 hook (socks5_policy.go, socks5_policy_enforce.go); evaluator in policy.go; credential resolution in proxy_credential.go, shared with HTTP proxy Basic."
     code:
       - "socks5.go"
@@ -1483,7 +1485,9 @@ contracts:
     transitions:
       permitted:
         - "enforce: an Allow verdict proceeds to the SSRF guard and dial"
+        - "shadow, set explicitly: a verdict is recorded and the connection served"
       forbidden:
+        - "serving a SOCKS5 destination without Stage-2 evaluation because proxy.socks5_policy_mode is absent, empty or legacy"
         - "enforce: serving a destination the CONNECT dispatcher would refuse for the same principal"
         - "enforce: tunnelling uninspected a destination CONNECT would inspect"
         - "any mode: serving a threat-feed-listed destination"
@@ -1497,9 +1501,10 @@ contracts:
       - {file: "socks5_parity_test.go", name: TestSOCKS5Identity_SharedResolverEqualsHTTPBasic}
       - {file: "socks5_identity_test.go", name: TestSOCKS5Auth_AdminCredentialNeverAuthenticates}
       - {file: "socks5_identity_test.go", name: TestSOCKS5Auth_ProviderClasses}
+      - {file: "socks5_policy_test.go", name: TestSOCKS5PolicyMode_DefaultEnforces}
+      - {file: "socks5_policy_test.go", name: TestSOCKS5PolicyMode_ConfigKey}
     validation: integration
-    question: "Owner Decision 4 put SOCKS5 inside the managed boundary and enforce is implemented, but it is opt-in: the default mode is still legacy, which evaluates no Stage-2 policy. When does enforce become the default (removing legacy), and is the contract then promoted to enforced with this wording?"
-    compatibility: "Intentional breaking changes (pre-customer, owner direction 2026-11-23; CHANGELOG 'Changed (breaking)'): in every mode the threat feed refuses listed domains, and SOCKS5 credentials are checked only by LDAP providers, never the admin-console account, so a gateway with only admin-console accounts refuses every SOCKS5 client. Enabling enforce can refuse connections legacy served (default deny, identity/group rules, Inspect rules). The mode setting and legacy are transitional. Releases without the key or the enforce value refuse to start with it."
+    compatibility: "Intentional breaking changes (pre-customer, owner direction 2026-11-23; CHANGELOG 'Changed (breaking)'): in every mode the threat feed refuses listed domains, and SOCKS5 credentials are checked only by LDAP providers, never the admin-console account, so a gateway with only admin-console accounts refuses every SOCKS5 client. Enforce is the default: a node with the SOCKS5 listener that never set the key now refuses connections the former legacy default served (default deny when rules exist, identity/group rules, Inspect rules). A config that sets socks5_policy_mode: legacy stops startup; remove the key, or set shadow to preview. The setting itself is transitional (shadow goes later). Releases without the key or the enforce value refuse to start with it."
 
   - id: POL-900
     area: policy
