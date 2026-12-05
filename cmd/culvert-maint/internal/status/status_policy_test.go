@@ -69,8 +69,9 @@ func TestPolicyStatus_FromLoadedConfig(t *testing.T) {
 
 // TestSnapshot_PolicyIsTheLiveConfig: the provider reads the Config it was
 // given (the same pointer main wires into the server), not a copy taken at
-// construction, and the JSON block is the closed set: four keys, a digest and
-// a version, and no host-trust key.
+// construction, and the JSON block is the closed set: four keys, a digest, a
+// version and the host's policy_lock (milestone 2), and no host-trust key.
+// The overlay block is added by the server (PolicyState.Decorate), not here.
 func TestSnapshot_PolicyIsTheLiveConfig(t *testing.T) {
 	p := newProvider(t, fakeBin(t), config.PrivilegeSudoers)
 	p.cfg.ReconcileOnStartup, p.cfg.ResumeInterruptedGate = config.ReconcileConverge, true
@@ -93,7 +94,7 @@ func TestSnapshot_PolicyIsTheLiveConfig(t *testing.T) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"agent_version", "config_digest", "reconcile_on_startup", "resume_interrupted_gate", "runtime_health_interval", "runtime_recovery"}
+	want := []string{"agent_version", "config_digest", "reconcile_on_startup", "resume_interrupted_gate", "runtime_health_interval", "runtime_recovery", "policy_lock"}
 	if len(m) != len(want) {
 		t.Errorf("policy keys = %d (%s), want exactly %v", len(m), raw, want)
 	}

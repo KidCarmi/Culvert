@@ -56,7 +56,7 @@ func (r *crashRig) overlayPolicy() overlayPolicyView {
 }
 
 // putPolicy sends PUT /v1/policy over the real socket.
-func (r *crashRig) putPolicy(body string) (int, map[string]any) {
+func (r *crashRig) putPolicy(body string) (status int, out map[string]any) {
 	r.t.Helper()
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPut, "http://agent/v1/policy", bytes.NewReader([]byte(body)))
 	if err != nil {
@@ -68,7 +68,6 @@ func (r *crashRig) putPolicy(body string) (int, map[string]any) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(resp.Body)
-	var out map[string]any
 	_ = json.Unmarshal(raw, &out)
 	return resp.StatusCode, out
 }
@@ -120,7 +119,7 @@ func TestPolicyOverlay_ReconcileActsOnTheNextStart(t *testing.T) {
 	r := newCrashRig(t)
 	r.dropConfigKey("reconcile_on_startup") // default converge, not pinned
 	r.start()
-	code, resp := r.putPolicy(`{"expected_revision":0,"set":{"resume_interrupted_gate":"false"},"request_id":"01JDQ7Z5ZK8Q3W4E5R6T7Y8U01","claimed_actor":{"user":"alice","source":"culvert-admin"}}`)
+	code, resp := r.putPolicy(`{"expected_revision":0,"set":{"resume_interrupted_gate":"false"},"request_id":"01JDQ7Z5ZK8Q3W4E5R6T7Y8V01","claimed_actor":{"user":"alice","source":"culvert-admin"}}`)
 	if code != http.StatusOK {
 		t.Fatalf("PUT /v1/policy: HTTP %d %v; agent output:\n%s", code, resp, r.logs.String())
 	}
@@ -158,7 +157,7 @@ func TestPolicyOverlay_ReconcileActsOnTheNextStart(t *testing.T) {
 func TestPolicyOverlay_ObserverAndRecoveryActOnTheNextStart(t *testing.T) {
 	r := newCrashRig(t)
 	r.start()
-	code, resp := r.putPolicy(`{"expected_revision":0,"set":{"runtime_health_interval":"1m","runtime_recovery":"restore_last_gated"},"request_id":"01JDQ7Z5ZK8Q3W4E5R6T7Y8U02"}`)
+	code, resp := r.putPolicy(`{"expected_revision":0,"set":{"runtime_health_interval":"1m","runtime_recovery":"restore_last_gated"},"request_id":"01JDQ7Z5ZK8Q3W4E5R6T7Y8V02"}`)
 	if code != http.StatusOK {
 		t.Fatalf("PUT /v1/policy: HTTP %d %v", code, resp)
 	}
@@ -199,10 +198,10 @@ func TestPolicyOverlay_InvalidAtStart(t *testing.T) {
 	if p.ReconcileOnStartup.Effective != "off" || p.ReconcileOnStartup.Source != "config" {
 		t.Errorf("reconcile = %+v, want config.toml's off", p.ReconcileOnStartup)
 	}
+	r.kill() // reaps the process, so its output is complete and quiescent
 	if strings.Contains(r.logs.String(), "allow_peers") {
 		t.Errorf("the agent logged overlay content:\n%s", r.logs.String())
 	}
-	r.kill()
 	r.start()
 	if n := r.agentAudits("policy.overlay_invalid"); n != 1 {
 		t.Errorf("%d policy.overlay_invalid entries after two starts, want 1", n)

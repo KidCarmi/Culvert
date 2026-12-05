@@ -340,6 +340,10 @@ type Server struct {
 
 	// observer is the runtime health observer's state (runtime_observer.go).
 	observer runtimeObserver
+
+	// policy is the remote recovery-policy overlay as this process knows it
+	// (policy_state.go): PUT /v1/policy writes it, GET /v1/status reports it.
+	policy *PolicyState
 }
 
 // New constructs a Server. Returns an error if any required option is
@@ -387,6 +391,7 @@ func New(opts Options) (*Server, error) {
 		opts:            opts, startedAt: time.Now(), opDrainTimeout: drain, opSem: make(chan struct{}, maxRO),
 		mutations: mutations, startHazard: atOpen.Pending, startOnlyUp: atOpen.OnlyUp, settlePoll: defaultSettlePoll,
 		reconcileLock: opts.InstanceLock,
+		policy:        NewPolicyState(opts.Cfg),
 	}
 	srv.startMarkerLive.Store(atOpen.NamesCommand)
 	return srv, nil
@@ -620,6 +625,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/upgrades/apply", s.withAuth(s.handleUpgradeApply))
 	mux.HandleFunc("POST /v1/rollbacks", s.withAuth(s.handleRollback))
 
+	// Recovery-policy write path (owner decision D3, milestone 2): the four
+	// recovery policy keys into the overlay the next start applies.
+	mux.HandleFunc("PUT /v1/policy", s.withAuth(s.handlePolicyPut))
+
 	// Authenticated catch-all under /v1/* so unknown /v1 paths get a
 	// peer-rejection rather than leaking that the path doesn't exist.
 	mux.HandleFunc("/v1/", s.withAuth(func(w http.ResponseWriter, r *http.Request, _ auth.PeerInfo) {
@@ -675,6 +684,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, _ auth.Pee
 	}
 	if st.AgentVersion == "" {
 		st.AgentVersion = Version
+	}
+	if st.Policy != nil {
+		s.policy.Decorate(st.Policy)
 	}
 	writeJSON(w, http.StatusOK, st)
 }

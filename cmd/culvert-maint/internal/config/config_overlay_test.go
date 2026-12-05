@@ -17,10 +17,10 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-const overlayULID = "01JDQ7Z5ZK8Q3W4E5R6T7Y8U9B"
+const overlayULID = "01JDQ7Z5ZK8Q3W4E5R6T7Y8V9B"
 
 func validOverlayJSON(keys string) string {
-	return `{"schema":1,"revision":3,"keys":{` + keys + `},"written_at":"2026-12-01T10:00:00Z","request_id":"01JDQ7Z5ZK8Q3W4E5R6T7Y8U9A"}`
+	return `{"schema":1,"revision":3,"keys":{` + keys + `},"written_at":"2026-12-01T10:00:00Z","request_id":"01JDQ7Z5ZK8Q3W4E5R6T7Y8V9A"}`
 }
 
 // TestDecodeOverlay_Strict (§8.1): unknown field, unknown key, a value outside
@@ -142,22 +142,7 @@ func TestResolvePolicy_Matrix(t *testing.T) {
 		KeyRuntimeHealthInterval: {"", "off", "1m", "5m", "15m", "1h", "6h", "24h"},
 		KeyRuntimeRecovery:       {"", "off", "restore_last_gated"},
 	}
-	var overlays []PolicyValues
-	for _, a := range sets[KeyReconcileOnStartup] {
-		for _, b := range sets[KeyResumeInterruptedGate] {
-			for _, c := range sets[KeyRuntimeHealthInterval] {
-				for _, d := range sets[KeyRuntimeRecovery] {
-					v := PolicyValues{}
-					for k, val := range map[string]string{KeyReconcileOnStartup: a, KeyResumeInterruptedGate: b, KeyRuntimeHealthInterval: c, KeyRuntimeRecovery: d} {
-						if val != "" {
-							v[k] = val
-						}
-					}
-					overlays = append(overlays, v)
-				}
-			}
-		}
-	}
+	overlays := matrixOverlays(sets)
 	checked, refused := 0, 0
 	for mask := 0; mask < 16; mask++ {
 		for _, lock := range []bool{false, true} {
@@ -179,41 +164,9 @@ func TestResolvePolicy_Matrix(t *testing.T) {
 				continue
 			}
 			for _, ov := range overlays {
-				want := base
-				if !lock {
-					for k, v := range ov {
-						if !pinned[k] {
-							want += k + " = " + overlayTOML(k, v) + "\n"
-						}
-					}
-				}
-				var raw rawConfig
-				if _, derr := toml.Decode(want, &raw); derr != nil {
-					t.Fatalf("oracle config does not decode: %v\n%s", derr, want)
-				}
-				exp, expErr := validate(&raw)
-				got, gotErr := cfg.ResolvePolicy(ov)
 				checked++
-				if (expErr != nil) != (gotErr != nil) {
-					t.Fatalf("lock=%v pins=%v overlay=%v: ResolvePolicy err %v, validate err %v", lock, pinned, ov, gotErr, expErr)
-				}
-				if expErr != nil {
+				if checkMatrixCase(t, cfg, base, pinned, lock, ov) {
 					refused++
-					if gotErr.Error() != expErr.Error() {
-						t.Errorf("refusal message %q, want the validator's %q", gotErr, expErr)
-					}
-					continue
-				}
-				if got.ReconcileOnStartup != exp.ReconcileOnStartup || got.ResumeInterruptedGate != exp.ResumeInterruptedGate ||
-					got.RuntimeHealthInterval != exp.RuntimeHealthInterval || got.RuntimeRecovery != exp.RuntimeRecovery {
-					t.Fatalf("lock=%v pins=%v overlay=%v: got %v/%v/%v/%v, want %v/%v/%v/%v", lock, pinned, ov,
-						got.ReconcileOnStartup, got.ResumeInterruptedGate, got.RuntimeHealthInterval, got.RuntimeRecovery,
-						exp.ReconcileOnStartup, exp.ResumeInterruptedGate, exp.RuntimeHealthInterval, exp.RuntimeRecovery)
-				}
-				// Provenance stays config.toml's; the overlay never shows up
-				// as "configured".
-				if got.PolicyConfigured != cfg.PolicyConfigured || got.Digest != cfg.Digest {
-					t.Fatalf("ResolvePolicy changed the config.toml provenance: %+v / %q", got.PolicyConfigured, got.Digest)
 				}
 			}
 		}
@@ -221,6 +174,77 @@ func TestResolvePolicy_Matrix(t *testing.T) {
 	if checked < 16*2*216 || refused == 0 {
 		t.Fatalf("matrix checked %d combinations, %d refusals: it is not exercising the merge", checked, refused)
 	}
+}
+
+// matrixOverlays is every combination of the closed sets ("" = absent).
+func matrixOverlays(sets map[string][]string) []PolicyValues {
+	var overlays []PolicyValues
+	for _, a := range sets[KeyReconcileOnStartup] {
+		for _, b := range sets[KeyResumeInterruptedGate] {
+			for _, c := range sets[KeyRuntimeHealthInterval] {
+				for _, d := range sets[KeyRuntimeRecovery] {
+					overlays = append(overlays, nonEmptyValues(map[string]string{KeyReconcileOnStartup: a, KeyResumeInterruptedGate: b, KeyRuntimeHealthInterval: c, KeyRuntimeRecovery: d}))
+				}
+			}
+		}
+	}
+	return overlays
+}
+
+func nonEmptyValues(m map[string]string) PolicyValues {
+	v := PolicyValues{}
+	for k, val := range m {
+		if val != "" {
+			v[k] = val
+		}
+	}
+	return v
+}
+
+// matrixOracle is the config.toml the merge must be equivalent to: base,
+// plus each unpinned overlay key unless the host locks the policy.
+func matrixOracle(t *testing.T, base string, pinned map[string]bool, lock bool, ov PolicyValues) (*Config, error) {
+	t.Helper()
+	want := base
+	for k, v := range ov {
+		if !lock && !pinned[k] {
+			want += k + " = " + overlayTOML(k, v) + "\n"
+		}
+	}
+	var raw rawConfig
+	if _, derr := toml.Decode(want, &raw); derr != nil {
+		t.Fatalf("oracle config does not decode: %v\n%s", derr, want)
+	}
+	return validate(&raw)
+}
+
+// checkMatrixCase compares ResolvePolicy with the oracle for one case and
+// reports whether it was a refusal.
+func checkMatrixCase(t *testing.T, cfg *Config, base string, pinned map[string]bool, lock bool, ov PolicyValues) bool {
+	t.Helper()
+	exp, expErr := matrixOracle(t, base, pinned, lock, ov)
+	got, gotErr := cfg.ResolvePolicy(ov)
+	if (expErr != nil) != (gotErr != nil) {
+		t.Fatalf("lock=%v pins=%v overlay=%v: ResolvePolicy err %v, validate err %v", lock, pinned, ov, gotErr, expErr)
+	}
+	if expErr != nil {
+		if gotErr.Error() != expErr.Error() {
+			t.Errorf("refusal message %q, want the validator's %q", gotErr, expErr)
+		}
+		return true
+	}
+	if got.ReconcileOnStartup != exp.ReconcileOnStartup || got.ResumeInterruptedGate != exp.ResumeInterruptedGate ||
+		got.RuntimeHealthInterval != exp.RuntimeHealthInterval || got.RuntimeRecovery != exp.RuntimeRecovery {
+		t.Fatalf("lock=%v pins=%v overlay=%v: got %v/%v/%v/%v, want %v/%v/%v/%v", lock, pinned, ov,
+			got.ReconcileOnStartup, got.ResumeInterruptedGate, got.RuntimeHealthInterval, got.RuntimeRecovery,
+			exp.ReconcileOnStartup, exp.ResumeInterruptedGate, exp.RuntimeHealthInterval, exp.RuntimeRecovery)
+	}
+	// Provenance stays config.toml's; the overlay never shows up as
+	// "configured".
+	if got.PolicyConfigured != cfg.PolicyConfigured || got.Digest != cfg.Digest {
+		t.Fatalf("ResolvePolicy changed the config.toml provenance: %+v / %q", got.PolicyConfigured, got.Digest)
+	}
+	return false
 }
 
 // TestResolvePolicy_NeedsALoadedConfig: a Config not built by Load has no
@@ -291,92 +315,113 @@ func loadWithState(t *testing.T, extra string) (*Config, string) {
 // source, invalid (falls back to config.toml, owner question Q2 decided),
 // locked, a pinned key ignored, and a symlink refused.
 func TestApplyPolicyOverlay_AtStart(t *testing.T) {
-	t.Run("none", func(t *testing.T) {
-		cfg, _ := loadWithState(t, "")
-		got := cfg.ApplyPolicyOverlay()
-		if got.PolicyOverlay.State != OverlayStateNone || got.RuntimeHealthInterval != 0 {
-			t.Errorf("no overlay: %+v", got.PolicyOverlay)
-		}
-	})
-	t.Run("applied", func(t *testing.T) {
-		cfg, state := loadWithState(t, "\nreconcile_on_startup = \"off\"\n")
-		writeOverlay(t, state, validOverlayJSON(`"runtime_health_interval":"5m","runtime_recovery":"restore_last_gated","reconcile_on_startup":"converge"`))
-		got := cfg.ApplyPolicyOverlay()
-		st := got.PolicyOverlay
-		if st.State != OverlayStateApplied || st.Revision != 3 || st.Reason != "" || !strings.HasPrefix(st.Digest, "sha256:") {
-			t.Fatalf("state = %+v", st)
-		}
-		if got.RuntimeHealthInterval != 5*time.Minute || got.RuntimeRecovery != RecoveryRestoreLastGated {
-			t.Errorf("overlay values not in force: %v %v", got.RuntimeHealthInterval, got.RuntimeRecovery)
-		}
-		// reconcile_on_startup is pinned by config.toml: the overlay's
-		// converge must not win.
-		if got.ReconcileOnStartup != ReconcileOff || st.Applied[KeyReconcileOnStartup] {
-			t.Errorf("a pinned key was overridden: %v, applied %v", got.ReconcileOnStartup, st.Applied)
-		}
-		if !st.Applied[KeyRuntimeHealthInterval] || !st.Applied[KeyRuntimeRecovery] || len(st.Applied) != 2 {
-			t.Errorf("applied = %v", st.Applied)
-		}
-		if got.PolicyConfigured != cfg.PolicyConfigured {
-			t.Error("the overlay leaked into what config.toml is reported to say")
-		}
-	})
-	t.Run("invalid falls back to config.toml", func(t *testing.T) {
-		cfg, state := loadWithState(t, "\nruntime_health_interval = \"2m\"\n")
-		writeOverlay(t, state, validOverlayJSON(`"runtime_recovery":"restore_anything"`))
-		got := cfg.ApplyPolicyOverlay()
-		if got.PolicyOverlay.State != OverlayStateInvalid || got.PolicyOverlay.Reason != OverlayReasonValueNotQualified {
-			t.Fatalf("state = %+v", got.PolicyOverlay)
-		}
-		if got.RuntimeHealthInterval != 2*time.Minute || got.RuntimeRecovery != RecoveryOff || len(got.PolicyOverlay.Applied) != 0 {
-			t.Errorf("an invalid overlay changed values: %v %v", got.RuntimeHealthInterval, got.RuntimeRecovery)
-		}
-	})
-	t.Run("merged configuration refused by validate", func(t *testing.T) {
-		cfg, state := loadWithState(t, "\nresume_interrupted_gate = true\n")
-		writeOverlay(t, state, validOverlayJSON(`"reconcile_on_startup":"off"`))
-		got := cfg.ApplyPolicyOverlay()
-		if got.PolicyOverlay.State != OverlayStateInvalid || got.PolicyOverlay.Reason != OverlayReasonRejectedByValidation {
-			t.Fatalf("state = %+v", got.PolicyOverlay)
-		}
-		if got.ReconcileOnStartup != ReconcileConverge || !got.ResumeInterruptedGate {
-			t.Error("a refused merge was half applied")
-		}
-	})
-	t.Run("locked", func(t *testing.T) {
-		cfg, state := loadWithState(t, "\npolicy_lock = true\n")
-		writeOverlay(t, state, validOverlayJSON(`"runtime_health_interval":"5m"`))
-		got := cfg.ApplyPolicyOverlay()
-		if got.PolicyOverlay.State != OverlayStateLocked || got.RuntimeHealthInterval != 0 {
-			t.Errorf("lock ignored: %+v %v", got.PolicyOverlay, got.RuntimeHealthInterval)
-		}
-	})
-	t.Run("symlink", func(t *testing.T) {
-		cfg, state := loadWithState(t, "")
-		target := filepath.Join(t.TempDir(), "elsewhere.json")
-		if err := os.WriteFile(target, []byte(validOverlayJSON(`"runtime_health_interval":"5m"`)), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Join(state, "policy"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(target, OverlayPath(state)); err != nil {
-			t.Fatal(err)
-		}
-		got := cfg.ApplyPolicyOverlay()
-		if got.PolicyOverlay.State != OverlayStateInvalid || got.PolicyOverlay.Reason != OverlayReasonNotRegular || got.RuntimeHealthInterval != 0 {
-			t.Errorf("a symlinked overlay was followed: %+v", got.PolicyOverlay)
-		}
-	})
-	t.Run("stray temp file from a killed write is ignored", func(t *testing.T) {
-		cfg, state := loadWithState(t, "")
-		writeOverlay(t, state, validOverlayJSON(`"runtime_health_interval":"1h"`))
-		if err := os.WriteFile(filepath.Join(state, "policy", ".overlay-123.tmp"), []byte(`{"schema":1,"revis`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		got := cfg.ApplyPolicyOverlay()
-		if got.PolicyOverlay.State != OverlayStateApplied || got.RuntimeHealthInterval != time.Hour {
-			t.Errorf("state = %+v", got.PolicyOverlay)
-		}
-	})
+	for _, c := range []struct {
+		name string
+		fn   func(*testing.T)
+	}{
+		{"none", overlayAtStartNone},
+		{"applied", overlayAtStartApplied},
+		{"invalid falls back to config.toml", overlayAtStartInvalidFallsBackToConfigtoml},
+		{"merged configuration refused by validate", overlayAtStartMergedConfigurationRefusedByValidate},
+		{"locked", overlayAtStartLocked},
+		{"symlink", overlayAtStartSymlink},
+		{"stray temp file from a killed write is ignored", overlayAtStartStrayTempFileFromAKilledWriteIsIgnored},
+	} {
+		t.Run(c.name, c.fn)
+	}
+}
+
+func overlayAtStartNone(t *testing.T) {
+	cfg, _ := loadWithState(t, "")
+	got := cfg.ApplyPolicyOverlay()
+	if got.PolicyOverlay.State != OverlayStateNone || got.RuntimeHealthInterval != 0 {
+		t.Errorf("no overlay: %+v", got.PolicyOverlay)
+	}
+}
+
+func overlayAtStartApplied(t *testing.T) {
+	cfg, state := loadWithState(t, "\nreconcile_on_startup = \"off\"\n")
+	writeOverlay(t, state, validOverlayJSON(`"runtime_health_interval":"5m","runtime_recovery":"restore_last_gated","reconcile_on_startup":"converge"`))
+	got := cfg.ApplyPolicyOverlay()
+	st := got.PolicyOverlay
+	if st.State != OverlayStateApplied || st.Revision != 3 || st.Reason != "" || !strings.HasPrefix(st.Digest, "sha256:") {
+		t.Fatalf("state = %+v", st)
+	}
+	if got.RuntimeHealthInterval != 5*time.Minute || got.RuntimeRecovery != RecoveryRestoreLastGated {
+		t.Errorf("overlay values not in force: %v %v", got.RuntimeHealthInterval, got.RuntimeRecovery)
+	}
+	// reconcile_on_startup is pinned by config.toml: the overlay's
+	// converge must not win.
+	if got.ReconcileOnStartup != ReconcileOff || st.Applied[KeyReconcileOnStartup] {
+		t.Errorf("a pinned key was overridden: %v, applied %v", got.ReconcileOnStartup, st.Applied)
+	}
+	if !st.Applied[KeyRuntimeHealthInterval] || !st.Applied[KeyRuntimeRecovery] || len(st.Applied) != 2 {
+		t.Errorf("applied = %v", st.Applied)
+	}
+	if got.PolicyConfigured != cfg.PolicyConfigured {
+		t.Error("the overlay leaked into what config.toml is reported to say")
+	}
+}
+
+func overlayAtStartInvalidFallsBackToConfigtoml(t *testing.T) {
+	cfg, state := loadWithState(t, "\nruntime_health_interval = \"2m\"\n")
+	writeOverlay(t, state, validOverlayJSON(`"runtime_recovery":"restore_anything"`))
+	got := cfg.ApplyPolicyOverlay()
+	if got.PolicyOverlay.State != OverlayStateInvalid || got.PolicyOverlay.Reason != OverlayReasonValueNotQualified {
+		t.Fatalf("state = %+v", got.PolicyOverlay)
+	}
+	if got.RuntimeHealthInterval != 2*time.Minute || got.RuntimeRecovery != RecoveryOff || len(got.PolicyOverlay.Applied) != 0 {
+		t.Errorf("an invalid overlay changed values: %v %v", got.RuntimeHealthInterval, got.RuntimeRecovery)
+	}
+}
+
+func overlayAtStartMergedConfigurationRefusedByValidate(t *testing.T) {
+	cfg, state := loadWithState(t, "\nresume_interrupted_gate = true\n")
+	writeOverlay(t, state, validOverlayJSON(`"reconcile_on_startup":"off"`))
+	got := cfg.ApplyPolicyOverlay()
+	if got.PolicyOverlay.State != OverlayStateInvalid || got.PolicyOverlay.Reason != OverlayReasonRejectedByValidation {
+		t.Fatalf("state = %+v", got.PolicyOverlay)
+	}
+	if got.ReconcileOnStartup != ReconcileConverge || !got.ResumeInterruptedGate {
+		t.Error("a refused merge was half applied")
+	}
+}
+
+func overlayAtStartLocked(t *testing.T) {
+	cfg, state := loadWithState(t, "\npolicy_lock = true\n")
+	writeOverlay(t, state, validOverlayJSON(`"runtime_health_interval":"5m"`))
+	got := cfg.ApplyPolicyOverlay()
+	if got.PolicyOverlay.State != OverlayStateLocked || got.RuntimeHealthInterval != 0 {
+		t.Errorf("lock ignored: %+v %v", got.PolicyOverlay, got.RuntimeHealthInterval)
+	}
+}
+
+func overlayAtStartSymlink(t *testing.T) {
+	cfg, state := loadWithState(t, "")
+	target := filepath.Join(t.TempDir(), "elsewhere.json")
+	if err := os.WriteFile(target, []byte(validOverlayJSON(`"runtime_health_interval":"5m"`)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(state, "policy"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, OverlayPath(state)); err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.ApplyPolicyOverlay()
+	if got.PolicyOverlay.State != OverlayStateInvalid || got.PolicyOverlay.Reason != OverlayReasonNotRegular || got.RuntimeHealthInterval != 0 {
+		t.Errorf("a symlinked overlay was followed: %+v", got.PolicyOverlay)
+	}
+}
+
+func overlayAtStartStrayTempFileFromAKilledWriteIsIgnored(t *testing.T) {
+	cfg, state := loadWithState(t, "")
+	writeOverlay(t, state, validOverlayJSON(`"runtime_health_interval":"1h"`))
+	if err := os.WriteFile(filepath.Join(state, "policy", ".overlay-123.tmp"), []byte(`{"schema":1,"revis`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.ApplyPolicyOverlay()
+	if got.PolicyOverlay.State != OverlayStateApplied || got.RuntimeHealthInterval != time.Hour {
+		t.Errorf("state = %+v", got.PolicyOverlay)
+	}
 }

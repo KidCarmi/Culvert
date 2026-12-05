@@ -50,7 +50,7 @@ type policyRig struct {
 	stop      func()
 }
 
-const testRequestID = "01JDQ7Z5ZK8Q3W4E5R6T7Y8U9A"
+const testRequestID = "01JDQ7Z5ZK8Q3W4E5R6T7Y8V9A"
 
 // newPolicyRig starts an agent server whose Config is loaded from a real
 // config.toml (extra is appended) with the overlay applied, as main does.
@@ -181,16 +181,16 @@ func (r *policyRig) audits(kind string) []audit.Event {
 		r.t.Fatal(err)
 	}
 	var out []audit.Event
-	for _, e := range evs {
-		if e.Kind == kind {
-			out = append(out, e)
+	for i := range evs {
+		if evs[i].Kind == kind {
+			out = append(out, evs[i])
 		}
 	}
 	return out
 }
 
 // newID returns a distinct valid ULID per call within a test.
-func newID(n int) string { return fmt.Sprintf("01JDQ7Z5ZK8Q3W4E5R6T7Y8U%02d", n) }
+func newID(n int) string { return fmt.Sprintf("01JDQ7Z5ZK8Q3W4E5R6T7Y8V%02d", n) }
 
 // TestPolicyPut_WritesOverlayAndChangesNothingNow (§8.5, first half): a write
 // lands in the overlay file, the running agent's effective values do not
@@ -421,9 +421,16 @@ func TestPolicyPut_KillBetweenAuditAndRename(t *testing.T) {
 	before := r.overlayBytes()
 	r.advance(time.Minute)
 	r.srv.policy.beforeRename = func() { panic(http.ErrAbortHandler) } // the kill
-	code, _ := r.put(1, `{"runtime_health_interval":"1h"}`, "", newID(2))
-	if code == http.StatusOK {
-		t.Fatal("the killed write answered 200")
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPut, "http://agent/v1/policy",
+		strings.NewReader(`{"expected_revision":1,"set":{"runtime_health_interval":"1h"},"request_id":"`+newID(2)+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := r.client.Do(req); err == nil {
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Fatal("the killed write answered 200")
+		}
 	}
 	if !bytes.Equal(before, r.overlayBytes()) {
 		t.Fatalf("overlay changed by a write killed before its rename:\n%s\nwas\n%s", r.overlayBytes(), before)
@@ -455,7 +462,7 @@ func TestPolicyPut_RequestBytesNeverWritten(t *testing.T) {
 		t.Fatalf("%d %v", code, resp)
 	}
 	got := r.overlayBytes()
-	if bytes.Contains(got, []byte("MARKER")) || bytes.Contains(got, []byte(`5`)) || bytes.Contains(got, []byte("expected_revision")) {
+	if bytes.Contains(got, []byte("MARKER")) || bytes.Contains(got, []byte(` : `)) || bytes.Contains(got, []byte("expected_revision")) {
 		t.Fatalf("request bytes reached the overlay: %s", got)
 	}
 	ov, _ := config.DecodeOverlay(got)

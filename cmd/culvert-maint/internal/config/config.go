@@ -123,14 +123,15 @@ type Config struct {
 	// explicitly, is the operator's override: report only and change nothing
 	// in Docker (AGT-004).
 	//
-	// GUI-parity deferral (recorded, like other startup-only/host-trust keys):
-	// this is a host-local, startup-only safety switch in the agent's root-owned
-	// config.toml. It has no runtime mutation endpoint on purpose (the designed
-	// write path is docs/engineering/MAINT-RECOVERY-POLICY-WRITE-PATH.md, not
-	// built). Its configured and effective values, and where the effective one
-	// came from, are surfaced read-only in GET /v1/status `policy`, which the
-	// main app relays to the Support panel; what the reconcile did is in
-	// `reconcile` (absent when off).
+	// Startup-only: it is read once per start and never changed in a running
+	// agent. Besides config.toml it can come from the remote recovery-policy
+	// overlay (overlay.go; docs/engineering/MAINT-RECOVERY-POLICY-WRITE-PATH.md),
+	// which PUT /v1/policy writes and the next start applies: below config.toml
+	// (an explicit key here pins it) and never under policy_lock. Its
+	// configured, effective and pending values, and where the effective one
+	// came from, are surfaced in GET /v1/status `policy`, which the main app
+	// relays to the Support panel; what the reconcile did is in `reconcile`
+	// (absent when off).
 	ReconcileOnStartup ReconcileMode
 
 	// ResumeInterruptedGate lets the converge reconcile resume an interrupted
@@ -177,6 +178,22 @@ type Config struct {
 	// Digest identifies the config.toml bytes Load decoded: "sha256:<hex>".
 	// Empty for a Config not built by Load.
 	Digest string
+
+	// PolicyLock is config.toml's policy_lock (default false: unlocked, owner
+	// question Q1 of the write-path design, decided). True pins all four
+	// recovery policy keys to config.toml and this build's defaults and
+	// refuses every remote write (overlay.go). It is a host-trust setting:
+	// never writable through any API, reported read-only.
+	PolicyLock bool
+
+	// PolicyOverlay is what this start did with the remote overlay
+	// (ApplyPolicyOverlay). The zero value is a Config the overlay was never
+	// applied to.
+	PolicyOverlay OverlayStart
+
+	// policyBase is config.toml's raw configuration, the base every overlay
+	// merge starts from (ResolvePolicy). Nil for a Config not built by Load.
+	policyBase *rawConfig
 }
 
 // PolicyConfigured is the raw, already validated, value of each recovery
@@ -255,6 +272,7 @@ type rawConfig struct {
 	ResumeInterrupted   *bool    `toml:"resume_interrupted_gate"` // nil: the mode's default
 	RuntimeHealth       string   `toml:"runtime_health_interval"`
 	RuntimeRecovery     string   `toml:"runtime_recovery"`
+	PolicyLock          *bool    `toml:"policy_lock"`
 }
 
 const (
@@ -297,6 +315,7 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	cfg.Digest = digest
+	cfg.policyBase = raw
 	return cfg, nil
 }
 
@@ -593,6 +612,7 @@ func validate(raw *rawConfig) (*Config, error) {
 		return nil, err
 	}
 	cfg.PolicyConfigured = policyConfigured(raw)
+	cfg.PolicyLock = raw.PolicyLock != nil && *raw.PolicyLock
 
 	return cfg, nil
 }

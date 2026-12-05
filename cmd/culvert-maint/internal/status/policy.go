@@ -1,8 +1,6 @@
 package status
 
 import (
-	"strconv"
-
 	"culvert-maint/internal/config"
 	"culvert-maint/internal/server"
 )
@@ -30,27 +28,7 @@ func (p *Provider) addPolicy(st *server.Status) {
 	st.Policy = pol
 }
 
-// policyStatus renders cfg's recovery policy.
+// policyStatus renders cfg's recovery policy (server.RenderPolicy).
 func policyStatus(cfg *config.Config) *server.PolicyStatus {
-	pc := cfg.PolicyConfigured
-	interval := server.PolicyIntervalOff
-	if cfg.RuntimeHealthInterval > 0 {
-		interval = cfg.RuntimeHealthInterval.String()
-	}
-	return &server.PolicyStatus{
-		ConfigDigest:          cfg.Digest,
-		AgentVersion:          server.Version,
-		ReconcileOnStartup:    policySetting(pc.ReconcileOnStartup, string(cfg.ReconcileOnStartup)),
-		ResumeInterruptedGate: policySetting(pc.ResumeInterruptedGate, strconv.FormatBool(cfg.ResumeInterruptedGate)),
-		RuntimeHealthInterval: policySetting(pc.RuntimeHealthInterval, interval),
-		RuntimeRecovery:       policySetting(pc.RuntimeRecovery, string(cfg.RuntimeRecovery)),
-	}
-}
-
-func policySetting(configured, effective string) server.PolicySetting {
-	src := server.PolicySourceDefault
-	if configured != "" {
-		src = server.PolicySourceConfig
-	}
-	return server.PolicySetting{Configured: configured, Effective: effective, Source: src}
+	return server.RenderPolicy(cfg)
 }
