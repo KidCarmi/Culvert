@@ -28,6 +28,7 @@ import (
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/hostutil"
 	"github.com/KidCarmi/Culvert/internal/obs"
+	"github.com/KidCarmi/Culvert/internal/storegen"
 )
 
 // MaxHostsPerCategory is the post-mutation size bound for ONE category,
@@ -163,6 +164,11 @@ type Store struct {
 	hostIndex      map[string]patternRef
 	adminHostIndex map[string]patternRef
 	path           string
+
+	// gens tracks whether memory changed after the file's last landed write
+	// (internal/storegen; generations.go). Injected by the application; nil
+	// tracks nothing. Read and written under mu.
+	gens *storegen.Tracker
 
 	// fp is the REVISION-KEYED memo of the semantic ContentFingerprint. It is
 	// filled lazily by the first reader after a mutation, never by the writer
@@ -352,6 +358,7 @@ type fingerprintCache struct {
 // is disabled and nothing ever reads the fingerprint at all.
 func (s *Store) invalidateFingerprintLocked() {
 	s.rev.Add(1)
+	s.gens.Mutated(s.path) // every content change (Load undoes it: markLoadedLocked)
 }
 
 // computeFingerprint derives the canonical content hash (see
@@ -415,6 +422,18 @@ func New(entries []*Entry) *Store {
 	return s
 }
 
+// patternKey is the index key of a configured host pattern, for the forward
+// (category→hosts, membership) and the reverse (host→pattern, classification)
+// indices alike: lower-cased, one trailing dot removed (RFC 1034 §3.1: a
+// trailing dot names the same name). The request side is canonicalised by
+// hostutil.NormalizeHost, which also drops the trailing dot.
+//
+// It is the single definition because the two directions must agree: package
+// main short-circuits a category-group rule to "no match" when no tier
+// classifies the host, which is sound only while every member is classified
+// (TestPatternKey_ClassificationCoversMembership).
+func patternKey(h string) string { return strings.ToLower(strings.TrimSuffix(h, ".")) }
+
 // rebuildIndex reconstructs every derived index from s.entries and
 // invalidates the cached content fingerprint.
 // Caller must hold s.mu (write or be the sole owner).
@@ -440,17 +459,18 @@ func (s *Store) rebuildIndex() {
 		key := strings.ToLower(e.Name)
 		set := make(map[string]bool, len(e.Hosts))
 		for hi, h := range e.Hosts {
-			set[strings.ToLower(strings.TrimSuffix(h, "."))] = true
+			// ONE key for both directions (patternKey). The forward
+			// (membership) set and the reverse (classification) index used
+			// to disagree on a trailing dot, so a pattern "example.com." made
+			// example.com a MEMBER of its category while no tier CLASSIFIED
+			// it; package main's category-group matcher answers "no group"
+			// for an unclassified host, so a destCategoryGroup Deny rule let
+			// through what the equivalent destCategory rule blocked
+			// (fail-open, surfaced by #2016).
+			pk := patternKey(h)
+			set[pk] = true
 
-			// NOTE the deliberately DIFFERENT key normalization: the
-			// category→hosts set above trims a trailing dot, the reverse
-			// index does not. That mirrors LookupHost's original comparison
-			// (strings.ToLower(p), no TrimSuffix) exactly. The two matchers
-			// have disagreed on a "example.com."-shaped pattern since before
-			// this index existed; reproducing the difference keeps this a
-			// pure cost change. Reconciling them is a separate decision.
 			ref := patternRef{entry: int32(ei), host: int32(hi)}
-			pk := strings.ToLower(h)
 			// First declaration wins: entries are walked in order, so an
 			// already-present key was declared by an earlier (entry, host)
 			// position and therefore outranks this one.
@@ -566,6 +586,7 @@ func (s *Store) Load(path string) error {
 	s.mu.Lock()
 	s.entries = entries
 	s.rebuildIndex()
+	s.markLoadedLocked() // memory is the file (seeded defaults above stay ahead until their Save lands)
 	s.mu.Unlock()
 	return nil
 }
@@ -606,6 +627,7 @@ func (s *Store) saveErrLocked() error {
 		return nil
 	}
 	data, err := json.MarshalIndent(s.entries, "", "  ")
+	gens, gen := s.gens, s.gens.Capture(path)
 	s.mu.RUnlock()
 	if err != nil {
 		return fmt.Errorf("marshal url categories: %w", err)
@@ -614,7 +636,11 @@ func (s *Store) saveErrLocked() error {
 	// tmp + chmod + fsync(file) + rename + best-effort fsync(parent
 	// dir) — replaces the previous os.WriteFile+os.Rename which was
 	// atomic-via-rename but NOT fsynced (P6.1 UC-1).
-	if werr := writeFile(path, data, 0o600); werr != nil {
+	werr := writeFile(path, data, 0o600)
+	if werr == nil || errors.Is(werr, fileutil.ErrReplacedNotSynced) {
+		gens.Saved(path, gen) // the content landed (an unsynced directory is the ledger's)
+	}
+	if werr != nil {
 		return fmt.Errorf("write url categories: %w", werr)
 	}
 	return nil
@@ -668,6 +694,7 @@ func (s *Store) mutateDurable(expectedRev *string, fn func() error) error {
 		}
 	}
 	prev := s.snapshotEntries()
+	clean := !s.aheadNow() // memory equals the file before the mutation (mutMu held)
 	if err := fn(); err != nil {
 		return err // memory-only mutators are atomic per operation; nothing landed
 	}
@@ -677,6 +704,7 @@ func (s *Store) mutateDurable(expectedRev *string, fn func() error) error {
 			return nil
 		}
 		s.restoreEntries(prev)
+		s.markRevertedIf(clean)
 		return fmt.Errorf("%w: %w", ErrPersist, err)
 	}
 	return nil
@@ -1036,7 +1064,8 @@ func (s *Store) addHostToIndexes(ei int, e *Entry, key, host string) {
 	for h := range s.index[key] {
 		set[h] = true
 	}
-	set[strings.ToLower(strings.TrimSuffix(host, "."))] = true
+	pk := patternKey(host)
+	set[pk] = true
 
 	// CLONE-then-swap the OUTER map, never assign into it: the live outer map
 	// is aliased by the currently published forwardView, so `s.index[key] = set`
@@ -1056,11 +1085,10 @@ func (s *Store) addHostToIndexes(ei int, e *Entry, key, host string) {
 		s.adminIndex = admin
 	}
 
-	// Same deliberate normalization split as rebuildIndex: the reverse key
-	// keeps a trailing dot.
+	// The reverse key is the same patternKey as the forward set above (see
+	// rebuildIndex).
 	// #nosec G115 -- slice indices: non-negative and bounded by len
 	ref := patternRef{entry: int32(ei), host: int32(len(e.Hosts) - 1)}
-	pk := strings.ToLower(host)
 	if cur, dup := s.hostIndex[pk]; !dup || ref.less(cur) {
 		s.hostIndex[pk] = ref
 	}
