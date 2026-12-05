@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -335,14 +337,27 @@ func TestReportClass_Status(t *testing.T) {
 	}
 }
 
-// The HA status reply carries the gate's classification status.
+// GET /api/cluster/ha carries the gate's classification status, and the reply
+// matches the OpenAPI contract.
 func TestReportClass_HAStatusCarriesIt(t *testing.T) {
 	freshDPClassTable(t)
-	globalDPClassTable.note("ip:y", dpClassEntry{Class: classNotAncestry})
-	resp := map[string]any{}
-	addPublicationGateStatus(resp)
-	st, ok := resp["publication_gate"].(dpClassStatus)
-	if !ok || st.Classes["not_ancestry"] != 1 || st.Armed {
-		t.Fatalf("publication_gate %+v", resp["publication_gate"])
+	globalDPClassTable.note("ip:y", dpClassEntry{Class: classNotAncestry, Version: 12, Lineage: lineageOf(0x51).String()})
+	rec := httptest.NewRecorder()
+	apiClusterHA(rec, viewerReqM(http.MethodGet, "/api/cluster/ha"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET: %d", rec.Code)
+	}
+	if err := loadContract(t).ValidateJSONResponse("GET", "/api/cluster/ha", rec.Code, rec.Body.Bytes()); err != nil {
+		t.Fatalf("response does not match the OpenAPI contract: %v", err)
+	}
+	var got struct {
+		Gate dpClassStatus `json:"publication_gate"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Gate.Armed || got.Gate.Classes["not_ancestry"] != 1 || len(got.Gate.Nodes) != 1 ||
+		got.Gate.Nodes[0].NodeID != "ip:y" || len(got.Gate.Lines) != 1 {
+		t.Fatalf("publication_gate %+v", got.Gate)
 	}
 }
