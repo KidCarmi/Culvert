@@ -777,10 +777,23 @@ the node join that peer on a later attempt once it answers as leader.
 >   a node that stopped polling does not hold it open. Evaluation is started from the report path and
 >   the status read, at most every 15 seconds, on its own guarded goroutine (no long-lived loop; with no
 >   reports and no status reads an open condition recovers at the next of either). Alerts-panel
->   checkboxes for all three.
+>   checkboxes for all three. A page is latched only when an enabled webhook subscribes to its event
+>   (the delivered-only rule of `latchOncePerEpisodeOnDelivery`), so subscribing during an episode pages.
 >   *Refinement:* the armed-gate conditions (held, unknown present, lineage-less present) are paged with
 >   arming, on the same engine: before arming, unknown nodes are served as today and nothing is held,
 >   so paging them would page every upgraded cluster for nothing.
+> - D6a — the lease history key (`internal/halease`): every grant also puts `/culvert/ha/leader-history`
+>   (holder and a caller note, bound to no lease) in the lease's own transaction and reads its previous
+>   value; `AcquireNoting` returns the previous holder, note and epoch (its mod revision), and `Acquire`
+>   is `AcquireNoting` with no note, so every grant records itself. A value this package did not write is
+>   reported malformed, never as the caller's own. The fake models revision gaps
+>   (`SetRevisionStepForTest`); one suite runs on the fake and on embedded etcd. Not wired: nothing
+>   reads it yet. Writing it from now on means a later build that arms on it finds history.
+>   *Refinement:* the key is named under the lease key's own prefix, so an etcd role granted the prefix
+>   `/culvert/ha/leader` covers it (runbook updated). A role granted the exact lease key alone (enough
+>   before) refuses the two-key transaction; the acquire then falls back to the lease key alone and
+>   reports `Previous.Unrecorded`, so leadership never depends on the history key. What arming does with
+>   an unrecorded history is arming's decision.
 > - Next, in order:
 >   arming and disarm, with the unarmed rule, the fast path and the armed-gate alerts; hold and
 >   reconciliation; release; upgrade-order guards.
