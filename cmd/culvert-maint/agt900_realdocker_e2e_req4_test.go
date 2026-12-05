@@ -95,12 +95,28 @@ func (r *e2eRig) killInsideTransfer(opID, at string) error {
 		return err
 	}
 	werr := st.Wait() // strace exits when the tracee dies
+	// strace exits when the tracee dies; an agent still alive after it means
+	// strace stopped for another reason and the injected kill never fired.
+	alive := procAlive(pid)
 	r.killProc(p)
 	if ctx.Err() != nil {
 		return fmt.Errorf("the agent never reached the %s step (strace: %v %s)", at, werr, serr.String())
 	}
+	if alive {
+		return fmt.Errorf("strace exited (%v %s) with the agent still running: no injected kill at the %s step", werr, serr.String(), at)
+	}
 	r.jcheck("after the kill inside the transfer")
 	return nil
+}
+
+// procAlive reports whether pid is a live (not zombie) process.
+func procAlive(pid int) bool {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)) // #nosec G304 -- procfs
+	if err != nil {
+		return false
+	}
+	i := bytes.LastIndexByte(b, ')')
+	return i >= 0 && i+2 < len(b) && b[i+2] != 'Z' && b[i+2] != 'X'
 }
 
 // tracedAll reports whether every thread of pid has a tracer.
@@ -154,14 +170,19 @@ func (e *e2eEnv) caseProvenanceKilled(t *testing.T, name, at string) {
 		return
 	}
 	res.how += "; then the reconcile " + what
-	if why := r.killMissedBoundary(opID, at); why != "" {
-		// The kill fires on the first matching syscall after the attach. When
-		// the agent took another branch first (a refusal inside the gate
-		// window, audited at the end of its pass), that write was killed
-		// instead: the scenario under test never happened, so nothing after
-		// it can be graded against it.
-		res.err = "the kill did not land at the " + at + " step: " + why
-		return
+	// The audit kill fires on the first write to audit.jsonl after the attach.
+	// When the agent took another branch first (a refusal inside the gate
+	// window, audited at the end of its pass), that write was killed instead:
+	// the scenario under test never happened, so nothing after it can be graded
+	// against it. The unlink kill is filtered to the record's own path, so it
+	// can only be the retirement: whatever state it finds is the agent's own
+	// ordering, graded by the k1 checks (a retirement before the audit entry or
+	// before the pass is a FAIL, never an ERROR).
+	if at == "audit" {
+		if why := r.killMissedBoundary(opID); why != "" {
+			res.err = "the kill did not land at the audit step: " + why
+			return
+		}
 	}
 	res.prefix = "k1 "
 	res.check("record kept", r.record(opID) != nil, "the record is on disk", fmt.Sprint(r.record(opID) != nil))
@@ -184,11 +205,10 @@ func (e *e2eEnv) caseProvenanceKilled(t *testing.T, name, at string) {
 	}
 }
 
-// killMissedBoundary says why the agent was not at the kill's intended step
-// when it died, or "" when it was: the resumed gate's pass is durable (the
-// audit step follows it) and, for the unlink, the `:resumed` entry is
-// written. The killed agent's last log lines say which branch it took.
-func (r *e2eRig) killMissedBoundary(opID, at string) string {
+// killMissedBoundary says why the agent was not at the audit step when it
+// died, or "" when it was: the resumed gate's pass is durable (the audit step
+// follows it). The killed agent's last log lines say which branch it took.
+func (r *e2eRig) killMissedBoundary(opID string) string {
 	result := "no record"
 	if rec := r.record(opID); rec != nil {
 		result = "no checkpoint"
@@ -198,9 +218,6 @@ func (r *e2eRig) killMissedBoundary(opID, at string) string {
 				result = ""
 			}
 		}
-	}
-	if result == "" && at == "remove" && r.auditFileEntries(opID, ":resumed", "succeeded") != 1 {
-		result = "no `:resumed` entry before the unlink"
 	}
 	if result == "" {
 		return ""
@@ -409,8 +426,12 @@ func (e *e2eEnv) caseReconcileCutInsideUp(t *testing.T, name string) {
 	res.prefix = "k1 "
 	cuts := r.mutating(p)
 	res.eq("the cut attempt moved the tag and ran up", "[tag:prior,up]", "["+strings.Join(cuts, ",")+"]")
-	s := e.snap()
-	res.check("no proxy running after the cut", s.Status != "running", "not running", e.describe(s))
+	// Counted directly: snap() describes one container and reports a second,
+	// or a Docker error, only in Err, which must not read as "not running".
+	running, perr := e.docker("ps", "-q", "--filter", "label=com.docker.compose.project="+e.project,
+		"--filter", "label=com.docker.compose.service=proxy", "--filter", "status=running")
+	res.check("no proxy running after the cut", perr == nil && strings.TrimSpace(running) == "",
+		"0 running proxy containers", fmt.Sprintf("running=%q err=%v (%s)", strings.TrimSpace(running), perr, e.describe(e.snap())))
 	rec := r.record(opID)
 	res.eq("attempts after the cut", "1 begun, 1 open, 0 credited",
 		fmt.Sprintf("%d begun, %d open, %d credited", recInt(rec, "reconcile_attempts"), recInt(rec, "reconcile_open"), recInt(rec, "reconcile_noeffect")))
@@ -419,6 +440,20 @@ func (e *e2eEnv) caseReconcileCutInsideUp(t *testing.T, name string) {
 	r.assertConvergeObs(res, opID, x, &o)
 	res.check("the cut attempt was not credited", !strings.Contains(o.proc.logs.String(), "credited as an interruption"),
 		"no `credited as an interruption` in the agent log", firstLineWith(o.proc.logs.String(), "credited"))
+	// The durable record of the budget decision: a credit is written into the
+	// `:reconciled` entry (credited_no_effect), so the log line is not the
+	// only evidence.
+	nRec, nCred := 0, 0
+	for _, l := range strings.Split(readFile(filepath.Join(r.state, "audit.jsonl")), "\n") {
+		if strings.Contains(l, `"op_id":"`+opID+`"`) && strings.Contains(l, `:reconciled"`) {
+			nRec++
+			if strings.Contains(l, `"credited_no_effect":true`) {
+				nCred++
+			}
+		}
+	}
+	res.check("the cut attempt was not credited (audit)", nRec >= 1 && nCred == 0,
+		">= 1 `:reconciled` entry, none credited_no_effect", fmt.Sprintf("%d entries, %d credited", nRec, nCred))
 	r.killProc(r.a)
 	res.prefix = ""
 	if o.err == nil && o.retired {

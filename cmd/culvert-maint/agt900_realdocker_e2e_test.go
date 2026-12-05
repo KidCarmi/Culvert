@@ -1781,7 +1781,7 @@ func (r *e2eRig) assertInvariants(res *e2eResult, opID string, x e2eExpect, deci
 		// The journal could not be written: the outcome reaches the operator
 		// through status, recovery_status.json and the CLI (assertVisibility);
 		// the record must show that nothing was written after the failure.
-		res.eq("I7 kept record unchanged (journal unwritable)", recStr(o.recBefore, "reconcile_outcome"), recStr(o.recAfter, "reconcile_outcome"))
+		res.eq("fault held: kept record unchanged (journal unwritable)", recStr(o.recBefore, "reconcile_outcome"), recStr(o.recAfter, "reconcile_outcome"))
 	case o.recAfter != nil:
 		res.eq("I7 kept record carries outcome", outcome, recStr(o.recAfter, "reconcile_outcome"))
 	}

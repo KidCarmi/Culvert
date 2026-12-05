@@ -208,13 +208,13 @@ declare -A MUTANT_CASES=(
   [rs_epoch_unchecked]='^(rs_ckpt_refused_after_override_start)$'
   # ADR-0063: visibility (P1a), the no-effect credit (P2), the provenance
   # transfer (P3a), the resume chain and adopt-only revalidation (P3b)
-  [vis_summary_clear]='^(operator_retag_unarmed|rs_refused_after_another_start)$'
+  [vis_summary_clear]='^(operator_retag_unarmed|rs_refused_after_another_start|reconcile_deadline_abandoned)$'
   [p2_credit_uncapped]='^(ng_noeffect_bounded)$'
   [p2_credit_ignores_basis]='^(ng_delayed_stop_no_credit)$'
   [p2_credit_ignores_leftovers]='^(ng_delayed_leftover_no_credit)$'
   [p2_credit_ignores_settle]='^(ng_noeffect_settle_off_charged)$'
   [p2_credit_ignores_marker]='^(dg_noeffect_marker_base_agent)$'
-  [p3a_no_transfer]='^(pv_resume_adopt_transfers|pv_revalidate_adopt_transfers)$'
+  [p3a_no_transfer]='^(pv_resume_adopt_transfers|pv_revalidate_adopt_transfers|pv_verified_adopt_transfers)$'
   [p3a_retire_without_provenance]='^(pv_store_unwritable_keeps_record)$'
   [p3b_gate_without_checkpoint]='^(pv_journal_unwritable_no_gate)$'
   [p3b_chain_unchecked]='^(rs_refused_after_another_start|rs_ckpt_refused_after_override_start|ng_stale_after_off_start)$'
@@ -376,9 +376,14 @@ if s.count(old) == 1:
 PY
       ;;
   esac
-  grep -q 'NEGATIVE CONTROL' "$f" || incomplete "mutant $1 did not apply"
+  # Every edit carries the marker: a mutant applies only if ALL its edits did
+  # (half of a two-edit mutant is a different mutant).
+  local want=1 got
+  case "$1" in cl_restore_no_settle|p3b_chain_unchecked|p3b_cap_ignored) want=2 ;; esac
+  got=$(grep -rho 'NEGATIVE CONTROL' "$2" --include='*.go' | wc -l)
+  [ "$got" = "$want" ] || incomplete "mutant $1 applied $got of $want edit(s)"
   echo "   mutant $1:"
-  diff -u "$MAINT/${f#"$2"/}" "$f" | sed 's/^/     /'
+  diff -ru "$MAINT" "$2" | sed 's/^/     /'
 }
 if [ "$NEGCTL" = 1 ]; then
   RUNS="${AGT900_MUTANTS:-$MUTANTS_ALL}"

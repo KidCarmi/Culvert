@@ -11,8 +11,10 @@ package main
 //   - assertVisibility: every kept record is reported by GET /v1/status
 //     `recovery`, state_dir/recovery_status.json and `culvert-maint
 //     --recovery-status` (AGT-011, requirement 1), on every converge restart
-//     of every row, with the main application never started (see its
-//     comment for what it does not cover);
+//     checked by assertConvergeObs that keeps a record recovery_required or
+//     retires it, and on the abandoned pass of reconcile_deadline_abandoned,
+//     with the main application never started (the README lists what it does
+//     not cover);
 //   - adversarial rows (ng_): stale gate evidence never reuses the original
 //     operation's authority, a revalidation checkpoint is never laundered into
 //     a fresh resume, the no-effect credit is bounded and is never granted
@@ -342,6 +344,21 @@ func assertNoInstalled(r *e2eRig, res *e2eResult, _ string) {
 func postInstalled(r *e2eRig, res *e2eResult, opID string, _ *restartObs) {
 	assertInstalled(r, res, opID)
 }
+
+// dropInstalled: the upgrade writes installed.json itself right after its
+// `verified` phase write (noteInstalledBestEffort), and the polled kill at
+// `verified` lands before or after that write. Removing the file recreates the
+// state where it did not land, so only the adoption's transfer can write it.
+func dropInstalled(r *e2eRig, _ string) (string, error) {
+	if err := os.Remove(r.installedPath()); err != nil && !os.IsNotExist(err) {
+		return "", fmt.Errorf("remove installed.json: %w", err)
+	}
+	if statOK(r.installedPath()) {
+		return "", errors.New("installed.json is still present")
+	}
+	return "installed.json absent before the restart (the upgrade's own write removed if it had landed)", nil
+}
+
 func postNoInstalled(r *e2eRig, res *e2eResult, opID string, _ *restartObs) {
 	assertNoInstalled(r, res, opID)
 }
@@ -460,6 +477,9 @@ func e2eADR0063Converge() []e2eConverge {
 		// D3: a fresh resumed gate's adoption transfers the provenance ...
 		{name: "pv_resume_adopt_transfers", target: "good", point: "ready@up_after:1", cfgExtra: e2eHealthOn,
 			expect: xResumed("target_gate_interrupted"), ckpt: ckTargetOpen("good"), post: postInstalled},
+		// ... and so does an adoption at `verified` (D3's third adoption path)
+		{name: "pv_verified_adopt_transfers", target: "good", point: "verified", cfgExtra: e2eHealthOn, mutate: dropInstalled,
+			expect: xp("adopt", "verified_target_live", []string{}, "good", "good", true, "done", ""), ckpt: ckTargetPass, post: postInstalled},
 		// ... and creates none with the store off (no authority is expanded)
 		{name: "pv_store_off_no_provenance", target: "good", point: "ready@up_after:1",
 			expect: xResumed("target_gate_interrupted"), ckpt: ckTargetOpen("good"), post: postNoInstalled},
