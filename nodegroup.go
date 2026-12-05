@@ -129,7 +129,8 @@ func createNodeGroupAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auditEvent(r, "nodegroup.create", sanitizeLog(created.Name), fmt.Sprintf("label_selector=%v", created.LabelSelector))
-	jsonOK(w, map[string]any{"ok": true, "group": created})
+	pubErr := publishClusterSettingChange("nodegroup.create")
+	writeClusterSettingResult(w, map[string]any{"ok": true, "group": created}, pubErr)
 }
 
 func deleteNodeGroupAPI(w http.ResponseWriter, r *http.Request) {
@@ -148,7 +149,8 @@ func deleteNodeGroupAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auditEvent(r, "nodegroup.delete", sanitizeLog(name), "deleted")
-	jsonOK(w, map[string]any{"ok": true})
+	pubErr := publishClusterSettingChange("nodegroup.delete")
+	writeClusterSettingResult(w, map[string]any{"ok": true}, pubErr)
 }
 
 // apiNodeGroupMembership returns detailed membership info for a specific group (F9).

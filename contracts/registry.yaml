@@ -30,6 +30,8 @@ protected:
   - .github/workflows/product-contracts.yml
 
 amended:
+  - id: CLU-003
+    reason: "RC2 (CLU-010): category groups, decryption profiles and file profiles are carried by the configuration snapshot, so an edit to one (create, content update, delete, or a rename no rule references) is now published when accepted even though it leaves the running rulebase unchanged. Before, these edits published only when a rename rewrote running rules (publishIfRunningPolicyChangedSince, now removed) and otherwise reached data planes at the next unrelated publish. CLU-003's 'leaves the rulebase unchanged ... publishes nothing' is narrowed to 'nothing on account of the rulebase'; no registered CLU-003 test was edited. TestPolicyEditsPublish_ObjectRenameCascade (not registered) now asserts the unreferenced rename publishes exactly once with the served rules unchanged. Not owner-approved wording."
   - id: SWG-901
     reason: "Owner direction of 2026-11-23 (decision 4 correction): after differential and e2e verification pass, move to secure enforcement defaults and retire legacy. Both conditions hold on main: the parity harness (socks5_parity_test.go: policy, threat-feed and identity differentials with negative controls) and the real-network suite (test/socks5-e2e: every row PASS, every mutant caught; rerun for this change with enforce exercised as the default and two new mutants). An absent or empty proxy.socks5_policy_mode now selects enforce; \"legacy\" (no Stage-2 evaluation) is retired and refused at load naming its replacement, so a config that still asks for it stops startup instead of being served with a posture it did not choose; shadow stays as an explicit preview. The mode's zero value is now enforce, and an invalid value resolves to enforce, so an unset or mis-parsed state fails closed. The status moves from open to enforced: the open question (when enforce becomes the default and legacy goes) is answered. The invariant now says SOCKS5 is decided by Stage-2 policy unless shadow is set; one forbidden transition (serving a destination unevaluated because the key is absent) and two tests are added (TestSOCKS5PolicyMode_DefaultEnforces, TestSOCKS5PolicyMode_ConfigKey). One registered test is edited on purpose: TestSOCKS5ThreatFeed_RefusedInEveryMode no longer lists legacy, which no longer exists; it still runs shadow and enforce. The policy metric families and the socks5_policy_enforcement diagnostics row appear only on a node with the listener configured, so an ordinary appliance's /metrics, diagnostics and startup log are unchanged. Unchanged: the listener stays off unless configured, inspection is refused rather than downgraded, the threat feed and the password-only credential resolver apply in every mode. owner_approved stays false: the owner approved the behaviour, not this wording."
   - id: POL-006
@@ -1131,7 +1133,7 @@ contracts:
     area: cluster-sync
     status: enforced
     owner_approved: false
-    invariant: "On a control plane (including one whose listener bind is still pending), a committed change to the running policy rulebase is published to the fleet at commit, at most once per request, and the published snapshot is captured after every change whose publish already committed; a refused, failed or staged (draft) edit, a request that leaves the rulebase unchanged, or an edit on a node that is not a control plane, publishes nothing."
+    invariant: "On a control plane (including one whose listener bind is still pending), a committed change to the running policy rulebase is published to the fleet at commit, at most once per request, and the published snapshot is captured after every change whose publish already committed; a refused, failed or staged (draft) edit, a request that leaves the rulebase unchanged, or an edit on a node that is not a control plane, publishes nothing on account of the rulebase (a change to a shared object or setting the snapshot carries publishes under CLU-010)."
     authority: "Policy publication (policy_publish.go) over the control-plane snapshot store (controlplane_snapshot.go)."
     code:
       - "policy_publish.go"
@@ -1425,6 +1427,42 @@ contracts:
       - {file: "ha_restart_authority_fixes_test.go", name: TestStaleLeader_DeniedLeaseResumeDistributesNothing}
     validation: integration
     compatibility: "A legacy HA leader that restarts while its standby is down or partitioned no longer leads until the standby promises not to promote (automatic, on its next poll), the standby promotes and the node joins it (automatic), or an operator promotes it; a standby of an older build never promises, so upgrade the standby first; it never resumes by itself on time alone. Enabling HA on a node that already holds an HA role is refused with 409. An older standby build is recognised by its poll. In lease mode a leader role without the lease no longer serves configuration; a data plane that has never received one cannot get its first from such a node."
+  - id: CLU-010
+    area: cluster-sync
+    status: enforced
+    owner_approved: false
+    invariant: "On a control plane, an admin-accepted change to a setting or shared object the configuration snapshot carries (default action, blocklist including feed purge and manual feed sync, SSL bypass, rewrite rules, URL categories and their hosts, IP filter mode and list, rate limit and its exemptions, file-block extensions, the per-IP connection cap, the OTLP endpoint, the default-auth-outcome mirror, node groups, bandwidth policies, category groups, decryption profiles, file profiles, the shared session secret) is published to the fleet when the request is accepted, once per request, after the handler's own audit, persistence and configuration version. Persisted, enforced and published values agree after the request and after a control-plane restart. When the publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the accepted local change stands, nothing is committed, the fleet stays on the last valid snapshot, and the refusal is returned to the caller as cluster_publish_rejected and, except for the start-up ordering refusal, latched in LastPublishError; only a commit-time rejection (over a cluster-sync cap) is alerted (config_snapshot_rejected), because a no-leadership refusal has nothing wrong with the configuration and pages nothing (refusePublishWithoutLeadership). Settings with no snapshot field (the Auth Exempt runtime kill switch, blocklist exceptions, blocklist mode, the blocklist feed configuration) are node-local and publish nothing; a standalone gateway or a data plane publishes nothing. Recorded exception (wire-dead clears): a change that empties a snapshot field serialized with omitempty and not WireWipeCapable (the last SSL-bypass pattern, rewrite rule, file-block extension, node group, bandwidth policy or category group; disabling the OTLP endpoint) is published and served, but the wire omits the empty value and data planes keep their previous copy until a non-empty value is published. These doors are listed in TestClusterSettingPublish_EveryDoorPublishes, which decodes the served snapshot over the data plane's previous one, and the list only shrinks."
+    authority: "Cluster-synced settings publication (cluster_setting_publish.go) over the control-plane snapshot store (controlplane_snapshot.go publishCurrentConfigSnapshot); the admin handlers are its doors."
+    code:
+      - "cluster_setting_publish.go"
+      - "ui_policy.go"
+      - "ui_security.go"
+      - "ui_config.go"
+      - "nodegroup.go"
+      - "bandwidth.go"
+    configs: []
+    transitions:
+      permitted:
+        - "adding a cluster-synced settings door that publishes through publishClusterSettingChange"
+        - "moving a setting into the snapshot together with a door that publishes it"
+      forbidden:
+        - "an admin-accepted cluster-synced setting that is enforced on the control plane but not published"
+        - "a door publishing before its own persistence, or more than once per request"
+        - "a refused publish answered without cluster_publish_rejected, or rolled into a silent success"
+        - "publishing from a standalone gateway or a data plane"
+        - "publishing a node-local setting by inventing a snapshot field for it without an owner decision"
+        - "recording a new wire-dead clear exception for a door, or keeping one whose clear now reaches data planes"
+    tests:
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_EveryDoorPublishes}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_NodeLocalSettingsDoNotPublish}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_OnlyOnAControlPlane}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_DurableAcrossRestartAndCrash}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_RefusedPublishIsSurfacedAndConverges}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_OverlappingEditCannotBeOverwritten}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_ParallelEditsConverge}
+      - {file: "cluster_setting_publish_test.go", name: TestClusterSettingPublish_DataPlaneConvergesInOrder}
+    validation: integration
+    compatibility: "No wire or on-disk change. Data planes see a new snapshot version per accepted settings change instead of at the next unrelated publish. A 204 settings door whose publish is refused answers 200 with cluster_publish_rejected (the DPI-removal precedent); a JSON-object door adds the field. The default-auth-outcome snapshot field stays an informational mirror that data planes do not enforce. Wire-dead clears are unchanged by this contract: making a clear reach data planes is a wire change per field (an omitempty slice becomes WireWipeCapable; a scalar such as the OTLP endpoint needs an explicit disabled signal, since \"\" cannot distinguish disabled from an older control plane) and a behavior change for data planes whose own configuration seeds the field."
 
   - id: REC-001
     area: failure-recovery

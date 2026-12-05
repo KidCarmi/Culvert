@@ -334,7 +334,8 @@ func finishSecurityUpdate(w http.ResponseWriter, r *http.Request) {
 	auditEvent(r, "security.update", "ip_filter+rate_limit",
 		fmt.Sprintf("mode=%s rpm=%d", ipf.Mode(), rl.Limit()))
 	saveConfigVersion(sessionAdmin(r), "security.update")
-	jsonOK(w, map[string]any{"ok": true})
+	pubErr := publishClusterSettingChange("security.update")
+	writeClusterSettingResult(w, map[string]any{"ok": true}, pubErr)
 }
 
 // GET/POST /api/settings
@@ -649,7 +650,8 @@ func apiFileblock(w http.ResponseWriter, r *http.Request) {
 		}
 		auditEvent(r, "fileblock.add", fmt.Sprintf("%d extension(s)", added), "")
 		saveConfigVersion(sessionAdmin(r), "fileblock.add")
-		jsonOK(w, map[string]any{"added": added})
+		pubErr := publishClusterSettingChange("fileblock.add")
+		writeClusterSettingResult(w, map[string]any{"added": added}, pubErr)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
@@ -668,7 +670,8 @@ func apiFileblock(w http.ResponseWriter, r *http.Request) {
 		}
 		auditEvent(r, "fileblock.remove", ext, "")
 		saveConfigVersion(sessionAdmin(r), "fileblock.remove")
-		w.WriteHeader(http.StatusNoContent)
+		pubErr := publishClusterSettingChange("fileblock.remove")
+		writeClusterSettingNoContent(w, map[string]any{"removed": ext}, pubErr)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -753,7 +756,8 @@ func apiFileblockProfiles(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		auditEvent(r, "fileprofile.create", prof.Name, fmt.Sprintf("%d extensions", len(prof.Extensions)))
-		jsonOK(w, prof)
+		pubErr := publishClusterSettingChange("fileprofile.create")
+		writeClusterSettingResult(w, prof, pubErr)
 
 	case http.MethodPut:
 		if !requireRole(w, r, RoleOperator) {
@@ -807,7 +811,8 @@ func apiFileblockProfileDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auditEvent(r, "fileprofile.delete", id, "")
-	w.WriteHeader(http.StatusNoContent)
+	pubErr := publishClusterSettingChange("fileprofile.delete")
+	writeClusterSettingNoContent(w, map[string]any{"deleted": id}, pubErr)
 }
 
 // apiFileblockProfileUpdate is the PUT branch of apiFileblockProfiles (the
@@ -848,7 +853,6 @@ func apiFileblockProfileUpdate(w http.ResponseWriter, r *http.Request) {
 	// 2xx over a known-failed durable domain — and converges at the next
 	// restart via reconcileObjectRefNames.
 	var cascadeErr error
-	policyGen := runningPolicyGeneration()
 	if renamed {
 		cascadeErr = cascadeFileProfileRenameDurable(id, beforeName, newName)
 		detail += ", renamed from " + sanitizeLog(beforeName)
@@ -860,9 +864,9 @@ func apiFileblockProfileUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auditEvent(r, "fileprofile.update", body.Name, detail)
-	// A rename that rewrote running rules changed the served rulebase.
-	pubErr := publishIfRunningPolicyChangedSince(policyGen, "fileprofile.rename")
-	jsonOK(w, withClusterPublishRejection(map[string]any{"ok": true, "revision": globalProfileStore.Revision()}, pubErr))
+	// The profile is in the snapshot (and a rename rewrote running rules).
+	pubErr := publishClusterSettingChange("fileprofile.update")
+	writeClusterSettingResult(w, map[string]any{"ok": true, "revision": globalProfileStore.Revision()}, pubErr)
 }
 
 func apiSecScanStatus(w http.ResponseWriter, r *http.Request) {
