@@ -73,13 +73,19 @@ type Previous struct {
 	// Malformed: the value could not be decoded (Holder and Note are empty,
 	// Epoch is still the grant's). A caller must not read it as its own.
 	Malformed bool
+	// Unrecorded: the backend refused the history write (an etcd role granted
+	// the lease key alone, which was enough before this key existed), so the
+	// grant was made without it, exactly as before, and nothing was read.
+	// Found is false. Leadership never depends on the history key.
+	Unrecorded bool
 }
 
 // HistoryAcquirer is a Provider whose grants are recorded in the history key.
 // AcquireNoting is Acquire that records note with the grant and returns what
 // the history key held before it. A denied acquire writes nothing and returns
 // a zero Previous. Acquire is AcquireNoting with an empty note, so every
-// grant updates the history key, whichever method made it.
+// grant updates the history key, whichever method made it. A backend that
+// refuses the history write still grants, and reports Previous.Unrecorded.
 type HistoryAcquirer interface {
 	AcquireNoting(ctx context.Context, candidateID, note string) (granted bool, st Status, prev Previous, err error)
 }

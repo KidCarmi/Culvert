@@ -779,7 +779,10 @@ the node join that peer on a later attempt once it answers as leader.
 >   (`SetRevisionStepForTest`); one suite runs on the fake and on embedded etcd. Not wired: nothing
 >   reads it yet. Writing it from now on means a later build that arms on it finds history.
 >   *Refinement:* the key is named under the lease key's own prefix, so an etcd role granted the prefix
->   `/culvert/ha/leader` covers it (runbook updated).
+>   `/culvert/ha/leader` covers it (runbook updated). A role granted the exact lease key alone (enough
+>   before) refuses the two-key transaction; the acquire then falls back to the lease key alone and
+>   reports `Previous.Unrecorded`, so leadership never depends on the history key. What arming does with
+>   an unrecorded history is arming's decision.
 > - Next, in order:
 >   alerts (D5b); arming and disarm, with the unarmed rule and the fast path; hold and reconciliation;
 >   release; upgrade-order guards.

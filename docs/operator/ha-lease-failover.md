@@ -42,12 +42,14 @@ both, and logs that it did):
 - TLS strongly recommended in production: give etcd a server cert and point
   Culvert at the CA (`--ha-etcd-ca`); add client certs (`--ha-etcd-cert/key`)
   if etcd requires client auth.
-- If etcd enforces role-based access, the Culvert user needs read and write on
-  the **prefix** `/culvert/ha/leader`. Each acquire writes two keys in one
-  transaction: the lease key `/culvert/ha/leader` and the grant history
-  `/culvert/ha/leader-history` (ADR-0064 part D). The history key is bound to
-  no lease and is never deleted. A grant on the exact key alone makes every
-  acquire fail.
+- If etcd enforces role-based access, grant the Culvert user read and write on
+  the **prefix** `/culvert/ha/leader`. It covers the lease key
+  `/culvert/ha/leader` and the grant history `/culvert/ha/leader-history`
+  (ADR-0064 part D), which each acquire writes in the same transaction. The
+  history key is bound to no lease and is never deleted. A role granted the
+  exact lease key alone still elects a leader: the acquire falls back to the
+  lease key and leaves the history unrecorded. Later HA safeguards rely on that
+  history, so widen such a role to the prefix.
 
 ## Enabling
 

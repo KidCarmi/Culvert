@@ -80,12 +80,15 @@ func (e *Etcd) AcquireNoting(ctx context.Context, candidateID, note string) (boo
 	if err != nil {
 		return false, Status{}, Previous{}, fmt.Errorf("halease: lease grant: %w", err)
 	}
-	txn, err := e.cli.Txn(ctx).
-		If(clientv3.Compare(clientv3.CreateRevision(leaderKey), "=", 0)).
-		Then(clientv3.OpPut(leaderKey, candidateID, clientv3.WithLease(grant.ID)),
-			clientv3.OpPut(historyKey, encodeHistory(candidateID, note), clientv3.WithPrevKV())).
-		Else(clientv3.OpGet(leaderKey)).
-		Commit()
+	txn, err := e.acquireTxn(ctx, candidateID, grant.ID, encodeHistory(candidateID, note))
+	unrecorded := false
+	if errors.Is(err, rpctypes.ErrPermissionDenied) {
+		// A role granted the lease key alone (enough before the history key
+		// existed) refuses the whole transaction. Leadership must not depend
+		// on the history key: acquire exactly as before, without it.
+		unrecorded = true
+		txn, err = e.acquireTxn(ctx, candidateID, grant.ID, "")
+	}
 	if err != nil {
 		// The grant may leak until its TTL if this revoke also fails —
 		// harmless: an unattached lease pins no key.
@@ -99,9 +102,11 @@ func (e *Etcd) AcquireNoting(ctx context.Context, candidateID, note string) (boo
 		e.mu.Lock()
 		e.leaseID, e.epoch, e.holder = grant.ID, epoch, candidateID
 		e.mu.Unlock()
-		var prev Previous
-		if put := txn.Responses[1].GetResponsePut(); put != nil && put.PrevKv != nil {
-			prev = decodeHistory(put.PrevKv.Value, put.PrevKv.ModRevision)
+		prev := Previous{Unrecorded: unrecorded}
+		if !unrecorded {
+			if put := txn.Responses[1].GetResponsePut(); put != nil && put.PrevKv != nil {
+				prev = decodeHistory(put.PrevKv.Value, put.PrevKv.ModRevision)
+			}
 		}
 		return true, Status{Holder: candidateID, Epoch: epoch, ValidFor: time.Duration(e.ttl) * time.Second}, prev, nil
 	}
@@ -118,6 +123,26 @@ func (e *Etcd) AcquireNoting(ctx context.Context, candidateID, note string) (boo
 		st.ValidFor = time.Duration(ttl.TTL) * time.Second
 	}
 	return false, st, Previous{}, nil
+}
+
+// acquireTxn commits the acquire transaction: put the lease-bound key iff it
+// does not exist, else read it. With a history value it also puts the history
+// key, reading its previous value; with none it is the transaction as it was
+// before the history key existed.
+func (e *Etcd) acquireTxn(ctx context.Context, candidateID string, lease clientv3.LeaseID, history string) (*clientv3.TxnResponse, error) {
+	then := []clientv3.Op{clientv3.OpPut(leaderKey, candidateID, clientv3.WithLease(lease))}
+	if history != "" {
+		then = append(then, clientv3.OpPut(historyKey, history, clientv3.WithPrevKV()))
+	}
+	txn, err := e.cli.Txn(ctx).
+		If(clientv3.Compare(clientv3.CreateRevision(leaderKey), "=", 0)).
+		Then(then...).
+		Else(clientv3.OpGet(leaderKey)).
+		Commit()
+	if err != nil {
+		return nil, fmt.Errorf("etcd txn: %w", err)
+	}
+	return txn, nil
 }
 
 // Renew implements Provider: keepalive our lease, then re-verify the key

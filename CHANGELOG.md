@@ -15,8 +15,10 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   and is bound to no lease, so it survives a lapse. The acquire returns the
   previous grant's holder, note and epoch (`halease.HistoryAcquirer`). Nothing
   reads it yet; arming will. If etcd enforces role-based access, grant the
-  prefix `/culvert/ha/leader` (see `docs/operator/ha-lease-failover.md`). The
-  test fake can now model revision gaps.
+  prefix `/culvert/ha/leader` (see `docs/operator/ha-lease-failover.md`). A role
+  granted only the exact lease key, which was enough before, still elects a
+  leader: the acquire falls back to the lease key alone and reports the history
+  unrecorded. The test fake can now model revision gaps.
 
 - **The control plane classifies what each data plane says it holds
   (ADR-0064 part D5a).** Every `GetConfig`, `GetConfigDelta` and heartbeat
