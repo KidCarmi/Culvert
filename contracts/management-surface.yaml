@@ -83,9 +83,27 @@ capabilities:
       - "file:maint:toml:health_base_url"
       - "file:maint:toml:health_path"
       - "file:maint:toml:ready_path"
+      # Host-only switch that disables the remote recovery-policy write path
+      # (and pins every key); never writable from the admin API it fences.
+      - "file:maint:toml:policy_lock"
       - "file:maint:toml:interrupted_settle"
       - "flag:maint:default:-config"
     doc: "packaging/culvert-maint/config.example.toml"
+  # The agent-side endpoint of the recovery-policy write path (ADR-0066 W-D3
+  # milestone 2, contract AGT-020). One route serves the three
+  # maint.recovery.* settings, and a declaration is claimed once, so it is its
+  # own action rather than one setting's claim. The console relays it as
+  # PUT /api/maintenance-agent/policy (admin, audited, closed sets).
+  - id: maint.recovery.policy_write
+    class: operational_action
+    owner: maintenance-agent
+    claims:
+      - "route:maint:PUT /v1/policy"
+    surfaces:
+      api_write: "proxy:PUT /api/maintenance-agent/policy"
+    tests:
+      rbac: {file: "maint_agent_policy_write_test.go", name: "TestMaintAgentPolicyPut_RBACThroughTheMiddleware"}
+      audit: {file: "maint_agent_policy_write_test.go", name: "TestMaintAgentPolicyPut_ForwardsAuditsAndAlerts"}
   - id: maint.action.rollback
     class: operational_action
     owner: maintenance-agent
