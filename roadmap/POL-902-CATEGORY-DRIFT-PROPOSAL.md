@@ -1,6 +1,7 @@
 # POL-902: category references that stop resolving after they were written
 
-> **Status: proposal, not approved.** Contract POL-902 is `open`. This page records what the
+> **Status: proposal. Decision 4 is decided (2026-12-05, owner: yes); decisions 1, 2, 3 and 5
+> are open.** Contract POL-902 is `open`. This page records what the
 > product does today (each point reproduced by a test), what that costs, and the decisions the
 > owner needs to make. Nothing here changes behaviour, except one alert-text correction (below)
 > that does not depend on any decision.
@@ -32,7 +33,7 @@ not approvals of it.
 |---|---|---|
 | 1 | A drifted rule **matches nothing**. The condition is neither skipped nor a wildcard; the scan falls through. A drifted **Drop rule fails open** to the next rule or a default allow, and a drifted Allow rule fails closed to a default deny. The rule is reported: one log line, the `culvert_policy_rules_unresolved_refs` gauge, and the `policy_category_resolution` diagnostics row. | `TestPOL902_DriftedRuleMatchesNothing` |
 | 2 | A group that still exists but **lost a member** keeps matching through its surviving members. The reporter checks only that the group exists, so it **reports nothing**, while the snapshot gate judges every member of every carried group and **refuses the whole candidate**. | `TestPOL902_GroupMemberDriftIsUnreportedButRefusesBulkDoors` |
-| 3 | The commit every **fenced HA transition** makes before it advertises a new epoch (`RestampFenceEpoch`, called by `commitGrant`) re-validates the committed, unchanged snapshot against the node's **current** authorities. After drift it is refused, and `commitGrant` abandons the grant: **drift can block an HA promotion.** | `TestPOL902_DriftRefusesTheEpochRestamp` |
+| 3 | The commit every **fenced HA transition** makes before it advertises a new epoch (`RestampFenceEpoch`, called by `commitGrant`) re-validates the committed, unchanged snapshot against the node's **current** authorities. After drift it was refused, and `commitGrant` abandoned the grant: **drift could block an HA promotion.** Fixed by decision 4 (slice 1). | `TestPOL902_DriftDoesNotRefuseTheEpochRestamp`, `TestPOL902_FencedPromotionSurvivesCategoryDrift` |
 | 4 | **Closure, reproduced:** the snapshot gate resolves names against the applying node's own view and community DB, and the snapshot carries nothing about the publisher's resolvable set. A Data Plane on another view generation **refuses the whole snapshot** the Control Plane accepted and keeps enforcing its previous configuration. It raises no alert; the `dp_config_snapshot_apply` diagnostics row fails. | `TestPOL902_DataPlaneJudgesAgainstItsOwnAuthorities` |
 
 Further consequences, from code; the tests above reproduce the mechanism:
@@ -146,8 +147,10 @@ changed-reference check both still refuse it.
 
 Each slice lands independently.
 
-1. **HA unblock (F-b).** One listed exemption, plus a test: drift no longer refuses
-   `RestampFenceEpoch`. The characterization test flips deliberately.
+1. **HA unblock (F-b). Done (decision 4).** `validatePublishCandidate` runs the epoch restamp
+   through `validateRestampedSnapshot`: every content gate except the reference graph. The
+   characterization test flipped deliberately, and a fenced promote after drift is tested end
+   to end. A full or address publish still takes the graph.
 2. **Reporting.** Group members, re-evaluation hooks, the alert and the row text.
 3. **Fleet unfreeze (F-a).** Shared with the draft commit's changed-reference rule.
 4. **Closure (C-a).** Data Plane category edges become reported, not refused.
@@ -159,6 +162,7 @@ Each slice lands independently.
 2. Add the `policy_reference_unresolved` webhook alert (recommended: yes)?
 3. Bulk doors: judge only references a candidate introduces or changes (recommended), or every
    reference (today)?
-4. Exempt the reference graph from the content-unchanged epoch restamp (recommended: yes, first)?
+4. Exempt the reference graph from the content-unchanged epoch restamp (recommended: yes,
+   first)? **Decided 2026-12-05: yes. Slice 1 implements it.**
 5. Closure: should Data Planes leave category names to the Control Plane and report them locally
    (recommended; no wire change), take a wire field, or keep refusing?

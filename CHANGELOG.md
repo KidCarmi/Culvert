@@ -246,6 +246,16 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Category drift no longer blocks an HA promotion (POL-902, owner decision 4).**
+  - Every fenced HA transition first commits the committed configuration,
+    unchanged, with only its new fencing epoch.
+  - That commit re-checked category references against the node's current
+    categories. If a feed update had since dropped a category one of the rules
+    names, the commit was refused, the grant was abandoned and the node stayed
+    standby on every attempt.
+  - The epoch-only commit now skips that one check. Every other check still
+    runs, and a full or address publish still checks references.
+
 - **A configuration publish refused for a dangling reference no longer tells
   the operator to shrink a collection.** The cluster's reference check judges
   category names against the node's current category authorities, so after a
