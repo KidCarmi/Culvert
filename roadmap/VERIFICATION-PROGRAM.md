@@ -167,9 +167,11 @@ The decisions above are recorded as made and are not edited here. What has lande
     core (POL-006), so imports refuse it too. Stored rules keep loading and are reported. Drift
     after writing is the open question POL-902.
   - C: #2165, POL-001 amended (stored order for equal priorities, tie gauge and diagnostics row).
-    **Not done:** refusing NEW ties at the draft commit and at a replace import. POL-006 requires
-    that check in the shared uniqueness helper, and the meaning of priority 0 at each door is an
-    open owner decision (#2037).
+    New ties are refused at the draft commit and at a replace import through the set half of the
+    shared uniqueness check (POL-006 amended, replacing #2037's door-local checks). The meaning of
+    priority 0 is unchanged at every door: the single-rule API and merge import assign one, a
+    replace import and a draft commit keep it as written, so strict validation refuses a duplicate
+    of it there. A tie inherited unchanged from running does not block a draft commit.
   - D: #2214, contract POL-007 (`enforced`). The raw value is kept on disk until an explicit set.
 - **Decision 4 (SOCKS5): stages 1–4 implemented** (#2196, #2197, #2198), with identity through the
   shared authentication architecture (#2199). SWG-901 stays `open`: `socks5_policy_mode` still
@@ -182,7 +184,7 @@ The decisions above are recorded as made and are not edited here. What has lande
 |---|---|---|
 | AGT-900 startup crash recovery: failure matrix (A1–X6) and staged implementation | [AGT-900-STARTUP-RECOVERY-PROPOSAL.md](AGT-900-STARTUP-RECOVERY-PROPOSAL.md) | Implemented; converge and resumed health gates are default on (see status above). `converge_adopt` as worded in the proposal was not approved; the related behaviour that landed is resuming an interrupted health gate (ADR-0062 slice 7), and adopt-only revalidation is an open PR (#2201) |
 | `final_running_digest` = verified running image or "unverified" | [FINAL-RUNNING-DIGEST-PROPOSAL.md](FINAL-RUNNING-DIGEST-PROPOSAL.md) | Implemented (#2032); AGT-006 `enforced`, `owner_approved: false` |
-| Invalid categories, equal priorities, `default_action` spellings | [POLICY-SEMANTICS-B-C-D-PROPOSAL.md](POLICY-SEMANTICS-B-C-D-PROPOSAL.md) | B, C (store level) and D implemented (POL-008, POL-001 amended, POL-007). Open: refusing new ties (#2037), the renumber endpoint, POL-902 |
+| Invalid categories, equal priorities, `default_action` spellings | [POLICY-SEMANTICS-B-C-D-PROPOSAL.md](POLICY-SEMANTICS-B-C-D-PROPOSAL.md) | B, C and D implemented (POL-008, POL-001 and POL-006 amended, POL-007). Open: the renumber endpoint, POL-902 |
 | SOCKS5 Stage-2 alignment (SWG-901) | [SWG-901-SOCKS5-ALIGNMENT-PROPOSAL.md](SWG-901-SOCKS5-ALIGNMENT-PROPOSAL.md) | Stages 1–4 implemented; enforce is opt-in. Open: flipping the default and retiring `legacy` (SWG-901) |
 
 Headline findings from those investigations (each verified at source):

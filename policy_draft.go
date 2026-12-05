@@ -508,6 +508,13 @@ func (c *policyDraftCoordinator) commitActivate(ifVersion *int64) (policyDraftDi
 			return policyDraftDiff{}, fmt.Errorf("candidate rule %s is invalid: %w", sanitizeLog(cand[i].Name), err)
 		}
 	}
+	// validateCandidateRule passes each rule's own priority as editPriority, so
+	// it cannot see another rule at the SAME priority: the set check refuses a
+	// NEW tie (POL-006); one inherited unchanged from running does not block.
+	if i, err := validateVerbatimPriorities(cand, policyStore.List()); err != nil {
+		c.mu.Unlock()
+		return policyDraftDiff{}, fmt.Errorf("candidate rule %s is invalid: %w", sanitizeLog(cand[i].Name), err)
+	}
 	// Reference door (POL-008): a rule this commit adds or re-points must
 	// resolve NOW, not merely when it was staged. Judged inside the same
 	// critical section as the activation; the handler holds the shared side of
