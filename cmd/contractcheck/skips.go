@@ -25,13 +25,13 @@ import (
 // With -registry the product contracts registry's tests are checked too.
 // Fails closed on unreadable, malformed or empty evidence.
 func runSkips(args []string, stdout io.Writer) error {
-	fs := flag.NewFlagSet("skips", flag.ContinueOnError)
-	manifest := fs.String("manifest", surface.ManifestPath, "management surface manifest whose registered tests may not skip")
-	registry := fs.String("registry", "", "also refuse skips of the tests this product contracts registry names (e.g. "+registryPath+")")
-	if err := fs.Parse(args); err != nil {
+	fl := flag.NewFlagSet("skips", flag.ContinueOnError)
+	manifest := fl.String("manifest", surface.ManifestPath, "management surface manifest whose registered tests may not skip")
+	registry := fl.String("registry", "", "also refuse skips of the tests this product contracts registry names (e.g. "+registryPath+")")
+	if err := fl.Parse(args); err != nil {
 		return err
 	}
-	return checkSkips(os.DirFS("."), *manifest, *registry, fs.Args(), stdout)
+	return checkSkips(os.DirFS("."), *manifest, *registry, fl.Args(), stdout)
 }
 
 // checkSkips reads the registered tests from tree and the evidence from the
@@ -54,9 +54,9 @@ func checkSkips(tree fs.FS, manifestPath, registryPath string, files []string, o
 		skips = append(skips, s...)
 		events += n
 	}
-	fmt.Fprintf(out, "skips: %d registered test(s), %d event(s) in %d file(s)\n", len(targets), events, len(files))
+	_, _ = fmt.Fprintf(out, "skips: %d registered test(s), %d event(s) in %d file(s)\n", len(targets), events, len(files))
 	for _, s := range skips {
-		fmt.Fprintln(out, "SKIPPED", s)
+		_, _ = fmt.Fprintln(out, "SKIPPED", s)
 	}
 	if len(skips) > 0 {
 		return fmt.Errorf("skips: %d skip(s) of registered tests or their subtests: a registered test that does not run proves nothing", len(skips))
@@ -64,7 +64,7 @@ func checkSkips(tree fs.FS, manifestPath, registryPath string, files []string, o
 	return nil
 }
 
-func skipsInFile(name string, targets []contracts.SkipTarget) ([]string, int, error) {
+func skipsInFile(name string, targets []contracts.SkipTarget) (skips []string, events int, err error) {
 	f, err := os.Open(filepath.Clean(name))
 	if err != nil {
 		return nil, 0, fmt.Errorf("skips: %w", err)

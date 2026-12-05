@@ -59,7 +59,7 @@ func mgmtSeedSessionSecret(t *testing.T, canary []byte) {
 	t.Cleanup(func() {
 		session.SetSigningKey(prevKey)
 		if readErr == nil {
-			_ = os.WriteFile(path, prevFile, 0o600) //nolint:errcheck // best-effort restore of a test directory
+			_ = os.WriteFile(path, prevFile, 0o600) // #nosec G703 -- the session-secret path under the per-test data directory; best-effort restore
 			return
 		}
 		_ = os.Remove(path) //nolint:errcheck // best-effort cleanup of a test directory
@@ -401,9 +401,10 @@ func (run *mgmtCrawlRun) audit(t *testing.T) {
 	for _, f := range mgmtFindCanaries(mgmtAuditRing(t), run.canaries) {
 		run.findings = append(run.findings, mgmtCrawlFinding{where: "audit ring", what: f})
 	}
-	for _, e := range auditGet() {
-		for _, f := range mgmtFindCanaries([]byte(fmt.Sprintf("%+v", e)), run.canaries) {
-			run.findings = append(run.findings, mgmtCrawlFinding{where: "audit entry " + e.Action, what: f})
+	entries := auditGet()
+	for i := range entries {
+		for _, f := range mgmtFindCanaries([]byte(fmt.Sprintf("%+v", entries[i])), run.canaries) {
+			run.findings = append(run.findings, mgmtCrawlFinding{where: "audit entry " + entries[i].Action, what: f})
 		}
 	}
 }
