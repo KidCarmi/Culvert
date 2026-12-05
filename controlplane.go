@@ -158,6 +158,15 @@ type MetricsReport struct {
 	// count and a legacy build that cannot report one decode identically, so
 	// the CP keys "is this node's count trustworthy?" on this bit instead.
 	AuditDropsReported bool `json:"audit_drops_reported,omitempty"`
+	// Durability telemetry (durability PR6). LastGoodVersion is the snapshot
+	// version the node's last-known-good file holds, so the version a restart
+	// would come back on; StoresDurable is configStoresDurableReport() on the
+	// node (store files are registered and every one's last write landed). ConfigDurabilityReported
+	// is their capability bit, as AuditDropsReported is for the drop count:
+	// with omitempty, "not durable" and "legacy build" otherwise decode alike.
+	LastGoodVersion          int64 `json:"last_good_version,omitempty"`
+	StoresDurable            bool  `json:"stores_durable,omitempty"`
+	ConfigDurabilityReported bool  `json:"config_durability_reported,omitempty"`
 }
 
 // nodeMetrics aggregates metrics from all connected Data Plane nodes.

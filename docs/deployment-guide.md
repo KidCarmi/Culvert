@@ -19,6 +19,18 @@ Culvert supports three deployment modes. Choose the one that fits your scale.
 Everything runs in one process — proxy, admin UI, policy engine, scanning.
 This is the default and works for most deployments.
 
+> **SOCKS5 (contract SWG-901).** The examples in this guide enable the
+> optional SOCKS5 listener with `-socks5-port 1080`. Access policy decides
+> SOCKS5 connections by default, as it does HTTP and CONNECT: policy rules and
+> the default action apply. SOCKS5 has no TLS inspection, so an Allow rule that
+> requires inspection refuses the connection. The IP filter, rate and
+> connection limits, LDAP USER/PASS (never an admin-console account), the
+> blocklist, the threat feed, plugins and the private-destination (SSRF) guard
+> always apply. The retired `socks5_policy_mode: legacy` stops startup; see
+> [SOCKS5 policy](operator/socks5-policy.md).
+> **Omit `-socks5-port` (and the `1080` port mapping) unless you need SOCKS5**,
+> and consider `-socks5-bind` to keep it off external interfaces.
+
 ### Docker Compose
 
 ```yaml
@@ -58,6 +70,27 @@ docker compose up -d
 
 Open `https://localhost:9090` to complete the setup wizard.
 
+> **Proxy authentication needs a proxy identity provider.** The administrator
+> account the setup wizard creates (and any account in `ui_users.json`, or
+> `-user`/`-pass`) signs in to the admin UI and API only. It does **not**
+> authenticate proxy traffic, over HTTP or SOCKS5. To require proxy users to
+> authenticate, configure an LDAP/Active Directory or OIDC provider under
+> **Objects → Identity Providers** (or a legacy `ldap`/`oidc` block in
+> `config.yaml`). Until one exists, a node with an administrator answers every
+> proxy request that requires authentication with a `407` that nothing
+> satisfies; requests an `Exempt` rule or the `Exempt` default covers
+> ("open mode" in the wizard) are served as before. See
+> [authentication rules](operator/authentication-rules.md).
+
+> **SOCKS5 and access policy.** The examples on this page enable the SOCKS5
+> listener (`-socks5-port 1080`). Drop the flag (and the `1080` port mapping)
+> if you do not need SOCKS5. If you keep it, SOCKS5 connections are decided by
+> the same access policy as HTTP and CONNECT (the default; no setting needed),
+> in addition to authentication, the blocklist, the threat feed and the SSRF
+> guard. SOCKS5 users sign in with a directory
+> (LDAP) account; admin-console accounts cannot sign in to SOCKS5. See
+> [SOCKS5 policy](operator/socks5-policy.md).
+
 ### Binary
 
 ```bash
@@ -80,7 +113,7 @@ export CULVERT_CA_PASSPHRASE="your-strong-passphrase"
 | Endpoint | URL |
 |----------|-----|
 | HTTP/HTTPS Proxy | `http://proxy-host:8080` |
-| SOCKS5 Proxy | `socks5://proxy-host:1080` |
+| SOCKS5 Proxy (optional; policy not enforced, see caveat above) | `socks5://proxy-host:1080` |
 | Admin Web UI | `https://proxy-host:9090` |
 | PAC File | `http://proxy-host:9090/proxy.pac` |
 | Prometheus Metrics | `http://proxy-host:8080/metrics` |
@@ -177,6 +210,10 @@ export CULVERT_CA_PASSPHRASE="your-strong-passphrase"
 
 ### Step 3: Add Data Plane Nodes (GUI Enrollment)
 
+> The Data Plane examples below pass `-socks5-port 1080`. Policy is not
+> enforced on SOCKS5 traffic - see the [SOCKS5 caveat](#1-standalone-single-node)
+> in section 1 - so omit it unless you need SOCKS5.
+
 The easiest way to add nodes is through the Admin UI enrollment system.
 No manual certificate management needed.
 
@@ -253,6 +290,10 @@ From the Admin UI cluster panel you can:
 - **Manage enrollment tokens** — view active/consumed/expired tokens
 
 ### Docker Compose (multi-node)
+
+> The Data Plane examples below pass `-socks5-port 1080`. Policy is not
+> enforced on SOCKS5 traffic - see the [SOCKS5 caveat](#1-standalone-single-node)
+> in section 1 - so omit it unless you need SOCKS5.
 
 ```yaml
 # docker-compose.multi.yml
