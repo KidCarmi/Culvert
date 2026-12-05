@@ -9,11 +9,15 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -119,10 +123,15 @@ type Config struct {
 	// explicitly, is the operator's override: report only and change nothing
 	// in Docker (AGT-004).
 	//
-	// GUI-parity deferral (recorded, like other startup-only/host-trust keys):
-	// this is a host-local, startup-only safety switch in the agent's root-owned
-	// config.toml. It has no runtime mutation endpoint on purpose; its effect is
-	// surfaced read-only in GET /v1/status `reconcile` (absent when off).
+	// Startup-only: it is read once per start and never changed in a running
+	// agent. Besides config.toml it can come from the remote recovery-policy
+	// overlay (overlay.go; docs/engineering/MAINT-RECOVERY-POLICY-WRITE-PATH.md),
+	// which PUT /v1/policy writes and the next start applies: below config.toml
+	// (an explicit key here pins it) and never under policy_lock. Its
+	// configured, effective and pending values, and where the effective one
+	// came from, are surfaced in GET /v1/status `policy`, which the main app
+	// relays to the Support panel; what the reconcile did is in `reconcile`
+	// (absent when off).
 	ReconcileOnStartup ReconcileMode
 
 	// ResumeInterruptedGate lets the converge reconcile resume an interrupted
@@ -158,6 +167,42 @@ type Config struct {
 	// Same GUI-parity deferral as ReconcileOnStartup; its state is surfaced
 	// read-only in GET /v1/status `runtime_recovery` (absent when off).
 	RuntimeRecovery RecoveryMode
+
+	// PolicyConfigured is what config.toml itself said for the four recovery
+	// policy keys above, as validate read it ("" when the key is absent or
+	// empty, which validate treats the same way). It is provenance only: the
+	// effective values are the typed fields above, the ones the reconcile, the
+	// observer and the recovery read. GET /v1/status `policy` reports both.
+	PolicyConfigured PolicyConfigured
+
+	// Digest identifies the config.toml bytes Load decoded: "sha256:<hex>".
+	// Empty for a Config not built by Load.
+	Digest string
+
+	// PolicyLock is config.toml's policy_lock (default false: unlocked, owner
+	// question Q1 of the write-path design, decided). True pins all four
+	// recovery policy keys to config.toml and this build's defaults and
+	// refuses every remote write (overlay.go). It is a host-trust setting:
+	// never writable through any API, reported read-only.
+	PolicyLock bool
+
+	// PolicyOverlay is what this start did with the remote overlay
+	// (ApplyPolicyOverlay). The zero value is a Config the overlay was never
+	// applied to.
+	PolicyOverlay OverlayStart
+
+	// policyBase is config.toml's raw configuration, the base every overlay
+	// merge starts from (ResolvePolicy). Nil for a Config not built by Load.
+	policyBase *rawConfig
+}
+
+// PolicyConfigured is the raw, already validated, value of each recovery
+// policy key in config.toml. An empty string means the key was not set.
+type PolicyConfigured struct {
+	ReconcileOnStartup    string
+	ResumeInterruptedGate string // "true" or "false"
+	RuntimeHealthInterval string
+	RuntimeRecovery       string
 }
 
 // RecoveryMode is the closed set of runtime_recovery values.
@@ -227,6 +272,7 @@ type rawConfig struct {
 	ResumeInterrupted   *bool    `toml:"resume_interrupted_gate"` // nil: the mode's default
 	RuntimeHealth       string   `toml:"runtime_health_interval"`
 	RuntimeRecovery     string   `toml:"runtime_recovery"`
+	PolicyLock          *bool    `toml:"policy_lock"`
 }
 
 const (
@@ -260,31 +306,44 @@ var proxyRepoShapeRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:-]{0,254}$`
 // Config on success, or an error describing exactly which key failed.
 // On any failure, the agent must NOT proceed with partial defaults.
 func Load(path string) (*Config, error) {
-	raw, err := readFile(path)
+	raw, digest, err := readFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return validate(raw)
+	cfg, err := validate(raw)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Digest = digest
+	cfg.policyBase = raw
+	return cfg, nil
 }
 
-// readFile loads the TOML file with strict decoding (unknown keys fail).
-func readFile(path string) (*rawConfig, error) {
+// readFile loads the TOML file with strict decoding (unknown keys fail) and
+// returns the digest of exactly the bytes it decoded (one read, so the digest
+// cannot describe a different version of the file than the values).
+func readFile(path string) (*rawConfig, string, error) {
 	if path == "" {
-		return nil, errors.New("config: path is empty")
+		return nil, "", errors.New("config: path is empty")
+	}
+	b, err := os.ReadFile(path) // #nosec G304 -- the operator-supplied --config path; root-owned, read once at startup
+	if err != nil {
+		return nil, "", fmt.Errorf("config: parse %s: %w", path, err)
 	}
 	var raw rawConfig
-	md, err := toml.DecodeFile(path, &raw)
+	md, err := toml.Decode(string(b), &raw)
 	if err != nil {
-		return nil, fmt.Errorf("config: parse %s: %w", path, err)
+		return nil, "", fmt.Errorf("config: parse %s: %w", path, err)
 	}
 	if undecoded := md.Undecoded(); len(undecoded) > 0 {
 		keys := make([]string, 0, len(undecoded))
 		for _, k := range undecoded {
 			keys = append(keys, k.String())
 		}
-		return nil, fmt.Errorf("config: unknown key(s) in %s: %s", path, strings.Join(keys, ", "))
+		return nil, "", fmt.Errorf("config: unknown key(s) in %s: %s", path, strings.Join(keys, ", "))
 	}
-	return &raw, nil
+	sum := sha256.Sum256(b)
+	return &raw, "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
 // validateComposeFile enforces the acceptance set packaging/culvert-maint/
@@ -552,8 +611,25 @@ func validate(raw *rawConfig) (*Config, error) {
 	if cfg.RuntimeRecovery, err = parseRuntimeRecovery(raw.RuntimeRecovery, cfg.RuntimeHealthInterval); err != nil {
 		return nil, err
 	}
+	cfg.PolicyConfigured = policyConfigured(raw)
+	cfg.PolicyLock = raw.PolicyLock != nil && *raw.PolicyLock
 
 	return cfg, nil
+}
+
+// policyConfigured records what config.toml said for the recovery policy keys.
+// Called only after every one of them validated, so each value is one Load
+// accepted. It decides no value: the effective ones are resolved above.
+func policyConfigured(raw *rawConfig) PolicyConfigured {
+	pc := PolicyConfigured{
+		ReconcileOnStartup:    raw.ReconcileOnStartup,
+		RuntimeHealthInterval: raw.RuntimeHealth,
+		RuntimeRecovery:       raw.RuntimeRecovery,
+	}
+	if raw.ResumeInterrupted != nil {
+		pc.ResumeInterruptedGate = strconv.FormatBool(*raw.ResumeInterrupted)
+	}
+	return pc
 }
 
 // parseRuntimeRecovery reads runtime_recovery. Absent or empty is off; any

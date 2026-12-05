@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
@@ -41,6 +42,9 @@ type Manager struct {
 	policies []Policy
 	path     string
 	limiters map[string]*tokenBucket // keyed by policy name
+	// emptyAuth: the current contents, EMPTY included, came from a parsed
+	// file or a mutation in this process (EmptyAuthoritative).
+	emptyAuth atomic.Bool
 	// loadErr is why an existing store file could not be read or parsed by
 	// NewManager (nil when it loaded or did not exist): the manager then
 	// starts empty while the file still holds policies (LoadErr).
@@ -118,6 +122,8 @@ func NewManager(path string) *Manager {
 			obs.Printf("Bandwidth: failed to parse %s: %v", path, jerr)
 			m.policies = nil
 			m.loadErr = fmt.Errorf("parse bandwidth store: %w", jerr)
+		} else {
+			m.emptyAuth.Store(true)
 		}
 	case !errors.Is(err, os.ErrNotExist):
 		obs.Printf("Bandwidth: could not read %q: %v — starting with no policies", obs.Sanitize(path), err)
@@ -146,6 +152,14 @@ func NewManager(path string) *Manager {
 	return m
 }
 
+// EmptyAuthoritative reports whether an EMPTY policy set is a real state
+// rather than a failed or missing restore: true once the store parsed its file, or once any
+// mutation has changed the contents in this process (an empty set written
+// over an empty one is not a change, CLU-010 R1). A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (m *Manager) EmptyAuthoritative() bool { return m.emptyAuth.Load() }
+
 // List returns a copy of all policies.
 func (m *Manager) List() []Policy {
 	m.mu.RLock()
@@ -153,6 +167,21 @@ func (m *Manager) List() []Policy {
 	out := make([]Policy, len(m.policies))
 	copy(out, m.policies)
 	return out
+}
+
+// ListForPublish returns List and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+func (m *Manager) ListForPublish() ([]Policy, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Policy, len(m.policies))
+	copy(out, m.policies)
+	return out, m.emptyAuth.Load()
 }
 
 // Add validates and appends a new policy, persists, and returns it. A failed
@@ -200,6 +229,7 @@ func (m *Manager) AddErr(p Policy) (added Policy, persistErr, err error) {
 	if p.MaxBytesPerSec > 0 {
 		m.limiters[p.Name] = newTokenBucket(p.MaxBytesPerSec)
 	}
+	m.emptyAuth.Store(true)
 	return p, m.saveLockedErr(), nil
 }
 
@@ -216,12 +246,14 @@ func (m *Manager) DeleteErr(name string) (found bool, persistErr error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	for i, p := range m.policies {
-		if p.Name == name {
-			m.policies = append(m.policies[:i], m.policies[i+1:]...)
-			delete(m.limiters, name)
-			return true, m.saveLockedErr()
+	for i := range m.policies {
+		if m.policies[i].Name != name {
+			continue
 		}
+		m.policies = append(m.policies[:i], m.policies[i+1:]...)
+		delete(m.limiters, name)
+		m.emptyAuth.Store(true)
+		return true, m.saveLockedErr()
 	}
 	return false, nil
 }
@@ -238,10 +270,15 @@ func (m *Manager) Save() {
 func (m *Manager) saveLocked() { _ = m.saveLockedErr() }
 
 // saveLockedErr is saveLocked that also returns the failure. An in-memory
-// manager (path "") has nothing to persist. Caller must hold at least a read
-// lock.
+// manager (path "") has nothing to persist. An unproven empty policy set is
+// never written (CLU-010 R2): the file would parse as an existing empty set
+// and the next restart would publish it to data planes as a clear. Caller
+// must hold at least a read lock.
 func (m *Manager) saveLockedErr() error {
 	if m.path == "" {
+		return nil
+	}
+	if len(m.policies) == 0 && !m.emptyAuth.Load() {
 		return nil
 	}
 	data, err := json.MarshalIndent(m.policies, "", "  ")
@@ -321,10 +358,15 @@ func (m *Manager) AllowBytes(policyName string, n int64) bool {
 }
 
 // ReplaceAll atomically replaces all policies (used for config sync from CP).
+// Only a change asserts empty authority (CLU-010 R1): an empty set installed
+// over an empty one keeps the authority the set had.
 func (m *Manager) ReplaceAll(policies []Policy) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if len(m.policies) > 0 || len(policies) > 0 {
+		m.emptyAuth.Store(true)
+	}
 	m.policies = make([]Policy, len(policies))
 	copy(m.policies, policies)
 

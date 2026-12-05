@@ -1187,6 +1187,20 @@ func logImportRuleWarnings(warnings []string) []string {
 	return warnings
 }
 
+// importFileBlockExtensions applies an imported file-block extension list.
+// Replace mode installs the set in one change-aware step (CLU-010 R1:
+// importing the set the store already holds proves nothing); merge mode adds
+// each extension.
+func importFileBlockExtensions(exts []string, replaceMode bool) {
+	if replaceMode && len(exts) > 0 {
+		fileBlocker.ReplaceAll(exts)
+		return
+	}
+	for _, ext := range exts {
+		fileBlocker.Add(ext)
+	}
+}
+
 // POST /api/config/import — import configuration from an exported JSON file.
 // Each section is applied atomically; partial failures are logged but do not abort.
 // With ?dryRun=true the handler returns a read-only preview and applies nothing.
@@ -1354,11 +1368,10 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	// with an invalid rule. In merge mode a rule that fails validation is
 	// skipped (not aborted whole); collect why, so "ok:true" never hides a
 	// silently-dropped rule from the admin (see warnings below).
-	warnings := importPolicyRules(&b, ruleChecks, replaceMode)
 	// The durable write is checked, not assumed: the imported rules are live
 	// from here on, and a swallowed failure answered "ok" while the policy file
 	// still held the previous rules — a restart then reverted the import.
-	policyPersistErr := persistImportedPolicy()
+	warnings, policyPersistErr := importPolicyRulesDurably(&b, ruleChecks, replaceMode)
 	// Exact "allow"/"deny" applies; anything else keeps the current action
 	// (unchanged) and is reported instead of ignored silently (POL-007).
 	warnings = append(warnings, applyImportDefaultAction(b.DefaultAction)...)
@@ -1423,13 +1436,7 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 		dpiScanner.Save()
 	}
 
-	// File block extensions.
-	if replaceMode && len(b.FileBlockExtensions) > 0 {
-		fileBlocker.ClearAll()
-	}
-	for _, ext := range b.FileBlockExtensions {
-		fileBlocker.Add(ext)
-	}
+	importFileBlockExtensions(b.FileBlockExtensions, replaceMode)
 
 	// Security.
 	if b.IPFilterMode != "" {
@@ -1594,6 +1601,18 @@ func writeImportResult(w http.ResponseWriter, resp map[string]any, policyPersist
 		return
 	}
 	jsonOK(w, resp)
+}
+
+// importPolicyRulesDurably applies the imported policy rules and writes them
+// as ONE durable commit of the running store (CLU-010): it holds the store's
+// commit lock across the apply and the write, so a publication captures the
+// rules before the import or after its write returned. It does not roll back
+// (a failed write leaves the import live and is answered as not durable).
+func importPolicyRulesDurably(b *configBackup, checks importRuleChecks, replaceMode bool) ([]string, error) {
+	policyStore.commitMu.Lock()
+	defer policyStore.commitMu.Unlock()
+	warnings := importPolicyRules(b, checks, replaceMode)
+	return warnings, persistImportedPolicy()
 }
 
 // persistImportedPolicy writes the imported running policy to disk and reports
@@ -1935,7 +1954,10 @@ func apiSessionSecret(w http.ResponseWriter, r *http.Request) {
 		}
 		auditEvent(r, "settings.session_secret", "rotated", detail)
 		adminSettingsSave()
-		jsonOK(w, map[string]any{"ok": true, "overridden_by_env": envOverride})
+		// Deliberate secret sync (session_hmac row): cross-node sessions need
+		// every enrolled data plane on the rotated key.
+		pubErr := publishClusterSettingChange("settings.session_secret")
+		writeClusterSettingResult(w, map[string]any{"ok": true, "overridden_by_env": envOverride}, pubErr)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -2372,7 +2394,10 @@ func apiDefaultAuthOutcome(w http.ResponseWriter, r *http.Request) {
 		auditEvent(r, "settings.update", "defaultAuthOutcome", "Default — unmatched traffic requires authentication")
 	}
 	logger.Printf("UI: default authentication set to %q", sanitizeLog(string(outcome)))
-	jsonOK(w, map[string]any{"ok": true, "defaultAuthOutcome": string(outcome)})
+	// The snapshot carries this as an informational mirror (data planes do not
+	// enforce it); publishing keeps the served mirror equal to the CP's value.
+	pubErr := publishClusterSettingChange("settings.default_auth_outcome")
+	writeClusterSettingResult(w, map[string]any{"ok": true, "defaultAuthOutcome": string(outcome)}, pubErr)
 }
 
 // GET/PUT /api/settings/log-level — view/change runtime log level.
@@ -2588,7 +2613,10 @@ func apiConnLimit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		auditEvent(r, "connlimit.update", limit, "")
-		jsonOK(w, map[string]any{"ok": true, "enabled": connLimiter.Enabled(), "maxPerIP": connLimiter.MaxPerIP()})
+		// The snapshot carries the cap only; enablement stays node-local
+		// (applySnapshotTrafficExceptBlocklist, CHAOS-112).
+		pubErr := publishClusterSettingChange("connlimit.update")
+		writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": connLimiter.Enabled(), "maxPerIP": connLimiter.MaxPerIP()}, pubErr)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -2704,7 +2732,9 @@ func apiOTLPConfig(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			auditEvent(r, "settings.otlp", "disabled", "")
-			jsonOK(w, map[string]any{"ok": true, "enabled": false})
+			// "" is an active clear on data planes (otlp_endpoint row).
+			pubErr := publishClusterSettingChange("settings.otlp")
+			writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": false}, pubErr)
 			return
 		}
 		// Inline SSRF guard: validate scheme + reject private hosts (CodeQL CWE-918).
@@ -2724,7 +2754,8 @@ func apiOTLPConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		auditEvent(r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export enabled (metrics + traces)")
-		jsonOK(w, map[string]any{"ok": true, "enabled": true, "endpoint": body.Endpoint})
+		pubErr := publishClusterSettingChange("settings.otlp")
+		writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": true, "endpoint": body.Endpoint}, pubErr)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}

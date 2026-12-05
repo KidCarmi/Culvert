@@ -1,0 +1,18 @@
+openapi: 3.1.0
+info:
+  title: fixture
+  version: "1"
+paths:
+  /api/settings/log-level:
+    get:
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LogLevel"}
+components:
+  schemas:
+    LogLevel:
+      type: object
+      properties:
+        level: {type: string}

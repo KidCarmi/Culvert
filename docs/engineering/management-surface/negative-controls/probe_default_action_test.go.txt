@@ -1,0 +1,41 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+// Probe (isolated worktree only): the generic "applies" check of the
+// Management Surface harness pointed at a real capability. On a control
+// plane, the engine that enforces the default action for the FLEET is the
+// published ConfigSnapshot, so "applied" means the published snapshot carries
+// the value the admin API accepted.
+func TestMgmtProbe_DefaultActionReachesPublishedSnapshot(t *testing.T) {
+	setupProxyTest(t)
+	snapshotPolicyStoreForTest(t)
+	cpAddrActiveCP(t, "10.0.0.2:50051")
+	setDefaultPolicyAction("allow")
+	if err := publishCurrentConfigSnapshot(); err != nil {
+		t.Fatalf("seed publish: %v", err)
+	}
+	if got := globalConfigStore.Get().DefaultAction; got != "allow" {
+		t.Fatalf("precondition: published default = %q", got)
+	}
+	ctx := context.WithValue(context.Background(), uiRoleKey{}, RoleAdmin)
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/default-action", bytes.NewReader([]byte(`{"action":"deny"}`)))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	apiDefaultAction(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST: %d %s", w.Code, w.Body)
+	}
+	if got := defaultPolicyAction(); got != "deny" {
+		t.Fatalf("control plane engine: %q, want deny", got)
+	}
+	if got := globalConfigStore.Get().DefaultAction; got != "deny" {
+		t.Errorf("applies (fleet): admin API accepted default action \"deny\" and the control plane enforces it, but the snapshot published to data planes still says %q", got)
+	}
+}

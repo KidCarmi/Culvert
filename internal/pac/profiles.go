@@ -167,6 +167,32 @@ type ProfileStore struct {
 	// `lastWriteId`) was not sufficient: any unrelated later write replaced
 	// it and a genuine commit was then reconciled as refused.
 	provenance map[string]string
+	// profilesAuth / poolsAuth: the current profile (pool) list, an EMPTY
+	// one included, came from an existing file that recorded it or a
+	// committed write that changed it (ProfilesEmptyAuthoritative,
+	// PoolsEmptyAuthoritative). Authority is PER LIST although both share one
+	// file (CLU-010 R1): creating the first pool changes the pools only and
+	// leaves a never-restored profile list unproven. Guarded by mu.
+	profilesAuth bool
+	poolsAuth    bool
+}
+
+// ProfilesEmptyAuthoritative reports whether an EMPTY profile list is proven
+// (CLU-010): true once an existing file recorded the list or a write changed
+// it in this process. A missing file (first run), a null list and a write
+// that leaves an empty list empty prove nothing; a control plane publishes
+// the empty list as absent then, so data planes keep their copy.
+func (s *ProfileStore) ProfilesEmptyAuthoritative() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.profilesAuth
+}
+
+// PoolsEmptyAuthoritative is ProfilesEmptyAuthoritative for the pool list.
+func (s *ProfileStore) PoolsEmptyAuthoritative() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.poolsAuth
 }
 
 // profilesFile is the on-disk shape of the store: the config plus the
@@ -212,6 +238,13 @@ func (s *ProfileStore) Load(path string) error {
 	normalizeProfileRevisions(&s.cfg)
 	s.modTime = time.Now()
 	s.gen++
+	// An explicit list proves it, an empty one included; an absent or null
+	// list restored nothing (CLU-010). Earlier builds wrote null only for a
+	// list that was never set (deleting the last profile or pool leaves a
+	// non-nil empty list, written as []), and this build writes an unproven
+	// empty list as null and a proven one as [] (setLocked).
+	s.profilesAuth = f.Profiles != nil
+	s.poolsAuth = f.Pools != nil
 	return nil
 }
 
@@ -254,6 +287,18 @@ func (s *ProfileStore) Get() ProfilesConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return copyProfilesConfig(s.cfg)
+}
+
+// GetForPublish returns Get and the profile and pool lists' empty authority,
+// all read under ONE lock (CLU-010): the control plane's capture decides
+// whether each empty list is a clear from the authority of exactly the
+// contents it publishes. Three separate calls would let a write interleave
+// (a failed one included) and pair a list read before it with an authority
+// read during or after it.
+func (s *ProfileStore) GetForPublish() (cfg ProfilesConfig, profilesAuth, poolsAuth bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return copyProfilesConfig(s.cfg), s.profilesAuth, s.poolsAuth
 }
 
 // ProfileSetHook is a TEST-ONLY observation seam invoked at the entry of
@@ -350,8 +395,12 @@ func (s *ProfileStore) setLocked(cfg ProfilesConfig, commitProfileID, commitWrit
 	next := copyProfilesConfig(cfg)
 	normalizeProfileRevisions(&next)
 	prov := nextProvenance(s.cfg, s.provenance, next, commitProfileID, commitWriteID)
+	// Only a change to a list asserts its empty authority (CLU-010 R1).
+	profilesAuth := s.profilesAuth || len(s.cfg.Profiles) > 0 || len(next.Profiles) > 0
+	poolsAuth := s.poolsAuth || len(s.cfg.Pools) > 0 || len(next.Pools) > 0
 	if s.path != "" {
-		data, err := json.MarshalIndent(profilesFile{ProfilesConfig: next, Provenance: prov}, "", "  ")
+		onDisk := profilesFile{ProfilesConfig: onDiskProfiles(next, profilesAuth, poolsAuth), Provenance: prov}
+		data, err := json.MarshalIndent(onDisk, "", "  ")
 		if err != nil {
 			return err
 		}
@@ -363,7 +412,28 @@ func (s *ProfileStore) setLocked(cfg ProfilesConfig, commitProfileID, commitWrit
 	s.provenance = prov
 	s.modTime = time.Now()
 	s.gen++
+	s.profilesAuth, s.poolsAuth = profilesAuth, poolsAuth
 	return nil
+}
+
+// onDiskProfiles is cfg as the file records it (CLU-010 R2): a proven empty
+// list is written explicitly as [], an unproven one as null, so the next
+// restart's Load restores exactly the authority each list has now. Older
+// binaries read either as an empty list.
+func onDiskProfiles(cfg ProfilesConfig, profilesAuth, poolsAuth bool) ProfilesConfig {
+	if len(cfg.Profiles) == 0 {
+		cfg.Profiles = nil
+		if profilesAuth {
+			cfg.Profiles = []Profile{}
+		}
+	}
+	if len(cfg.Pools) == 0 {
+		cfg.Pools = nil
+		if poolsAuth {
+			cfg.Pools = []Pool{}
+		}
+	}
+	return cfg
 }
 
 // nextProvenance derives the per-profile writer provenance of next from the
@@ -451,13 +521,17 @@ type ProfileState struct {
 	Path       string
 	ModTime    time.Time
 	Provenance map[string]string
+	// ProfilesEmptyAuth / PoolsEmptyAuth: the per-list empty authority.
+	ProfilesEmptyAuth bool
+	PoolsEmptyAuth    bool
 }
 
 // Snapshot returns the store's full state (test support, -shuffle hermetic).
 func (s *ProfileStore) Snapshot() ProfileState {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return ProfileState{Cfg: copyProfilesConfig(s.cfg), Path: s.path, ModTime: s.modTime, Provenance: copyProvenance(s.provenance)}
+	return ProfileState{Cfg: copyProfilesConfig(s.cfg), Path: s.path, ModTime: s.modTime, Provenance: copyProvenance(s.provenance),
+		ProfilesEmptyAuth: s.profilesAuth, PoolsEmptyAuth: s.poolsAuth}
 }
 
 // Restore resets the store to a previously captured state (test support).
@@ -468,6 +542,7 @@ func (s *ProfileStore) Restore(st ProfileState) {
 	s.path = st.Path
 	s.modTime = st.ModTime
 	s.provenance = copyProvenance(st.Provenance)
+	s.profilesAuth, s.poolsAuth = st.ProfilesEmptyAuth, st.PoolsEmptyAuth
 	s.gen++
 }
 

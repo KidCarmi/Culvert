@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
@@ -33,6 +34,9 @@ type Store struct {
 	mu     sync.RWMutex
 	groups []Group
 	path   string
+	// emptyAuth: the current contents, EMPTY included, came from a parsed
+	// file or a mutation in this process (EmptyAuthoritative).
+	emptyAuth atomic.Bool
 	// loadErr is why an existing store file could not be read or parsed by
 	// NewStore (nil when it loaded or did not exist): the store then starts
 	// empty while the file still holds groups (LoadErr).
@@ -64,6 +68,8 @@ func NewStore(path string) *Store {
 			obs.Printf("NodeGroups: failed to parse %q: %v", obs.Sanitize(path), err2)
 			s.groups = nil
 			s.loadErr = fmt.Errorf("parse node group store: %w", err2)
+		} else {
+			s.emptyAuth.Store(true)
 		}
 	case !errors.Is(err, os.ErrNotExist):
 		obs.Printf("NodeGroups: could not read %q: %v — starting with no groups", obs.Sanitize(path), err)
@@ -81,6 +87,14 @@ func NewStore(path string) *Store {
 	}
 	return s
 }
+
+// EmptyAuthoritative reports whether an EMPTY group set is a real state
+// rather than a failed or missing restore: true once the store parsed its file, or once any
+// mutation has changed the contents in this process (an empty set written
+// over an empty one is not a change, CLU-010 R1). A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (s *Store) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
 
 // Get returns a copy of a named group and true if found.
 func (s *Store) Get(name string) (Group, bool) {
@@ -101,6 +115,21 @@ func (s *Store) List() []Group {
 	out := make([]Group, len(s.groups))
 	copy(out, s.groups)
 	return out
+}
+
+// ListForPublish returns List and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+func (s *Store) ListForPublish() ([]Group, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Group, len(s.groups))
+	copy(out, s.groups)
+	return out, s.emptyAuth.Load()
 }
 
 // Add validates and appends a new node group. A failed write is logged only;
@@ -138,6 +167,7 @@ func (s *Store) AddErr(g Group) (added Group, persistErr, err error) {
 	}
 	g.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	s.groups = append(s.groups, g)
+	s.emptyAuth.Store(true)
 	return g, s.saveLockedErr(), nil
 }
 
@@ -156,6 +186,7 @@ func (s *Store) DeleteErr(name string) (found bool, persistErr error) {
 	for i, g := range s.groups {
 		if g.Name == name {
 			s.groups = append(s.groups[:i], s.groups[i+1:]...)
+			s.emptyAuth.Store(true)
 			return true, s.saveLockedErr()
 		}
 	}
@@ -174,10 +205,15 @@ func (s *Store) Save() {
 func (s *Store) saveLocked() { _ = s.saveLockedErr() }
 
 // saveLockedErr is saveLocked that also returns the failure. An in-memory
-// store (path "") has nothing to persist. Caller must hold at least a read
-// lock.
+// store (path "") has nothing to persist. An unproven empty group set is
+// never written (CLU-010 R2): the file would parse as an existing empty set
+// and the next restart would publish it to data planes as a clear. Caller
+// must hold at least a read lock.
 func (s *Store) saveLockedErr() error {
 	if s.path == "" {
+		return nil
+	}
+	if len(s.groups) == 0 && !s.emptyAuth.Load() {
 		return nil
 	}
 	data, err := json.MarshalIndent(s.groups, "", "  ")
@@ -193,9 +229,14 @@ func (s *Store) saveLockedErr() error {
 }
 
 // ReplaceAll atomically replaces all groups (used by config snapshot sync).
+// Only a change asserts empty authority (CLU-010 R1): an empty set installed
+// over an empty one keeps the authority the set had.
 func (s *Store) ReplaceAll(groups []Group) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(s.groups) > 0 || len(groups) > 0 {
+		s.emptyAuth.Store(true)
+	}
 	s.groups = make([]Group, len(groups))
 	copy(s.groups, groups)
 	s.saveLocked()

@@ -294,9 +294,20 @@ type PolicySchedule struct {
 // definitions. Published revisions are immutable except for each rule's shared
 // atomic hit-accounting cell.
 type PolicyStore struct {
-	mu     sync.RWMutex
-	saveMu sync.Mutex // serializes snapshot-through-policy-and-meta publication
-	rules  []*PolicyRule
+	// commitMu orders the running store's durable COMMITS against the
+	// control plane's capture (CLU-010): every door that changes the running
+	// rules and then persists them (and rolls the change back when the write
+	// fails) holds it exclusively across apply → persist → rollback, and
+	// SnapshotForPublish takes it shared. A publication therefore observes
+	// only completed durable mutations, never the deletion of the last rule
+	// or a phantom rule that a failed write is about to undo (nothing would
+	// republish after the rollback). Lock order: policyDraft.mu → commitMu →
+	// saveMu → mu. Never publish, capture or call SnapshotForPublish while
+	// holding it; the regions it covers take no other store's lock.
+	commitMu sync.RWMutex
+	mu       sync.RWMutex
+	saveMu   sync.Mutex // serializes snapshot-through-policy-and-meta publication
+	rules    []*PolicyRule
 	// verified is the rule slice for which evaluationSnapshot's publication
 	// check has already passed. It is a memo of a property publication
 	// establishes, never a second source of truth: `rules` alone decides what
@@ -311,11 +322,18 @@ type PolicyStore struct {
 	// the running store only; nil tracks nothing. Read and written under mu.
 	gens *storegen.Tracker
 	// adoptUnsaved is set when Load adopted a path whose file did not exist
-	// and the immediate write of the current in-memory rules FAILED: the path
-	// is configured but nothing is on disk, so Persisted() must keep reporting
-	// false (the GUI warning stays up) until a later write succeeds. Only a
-	// successful SaveErr, or a later Load, clears it.
+	// and nothing has been written there yet: the immediate write of the
+	// current in-memory rules failed, or the store held zero rules and Load
+	// deliberately wrote nothing (CLU-010). The path is configured but nothing
+	// is on disk, so Persisted() must keep reporting false (the GUI warning
+	// stays up) until a later write succeeds. Only a successful SaveErr, or a
+	// later Load, clears it.
 	adoptUnsaved atomic.Bool
+	// emptyAuth: the running rules, EMPTY included, came from a parsed policy
+	// file or a mutation in this process (bumpVersion). A missing file adopted
+	// as a fresh install restored nothing and leaves it false
+	// (EmptyAuthoritative).
+	emptyAuth atomic.Bool
 	// rulesetRefused records the most recent ruleset refused whole for an
 	// unrecognized ruleType (policy_ruletype_gate.go). Cleared when a later
 	// Load or ReplaceAll accepts one. Diagnostic state; never feeds evaluation.
@@ -384,8 +402,97 @@ func (ps *PolicyStore) Persisted() bool {
 	return ps.path != "" && !ps.adoptUnsaved.Load()
 }
 
-// bumpVersion must be called under ps.mu.Lock().
-func (ps *PolicyStore) bumpVersion() {
+// EmptyAuthoritative reports whether an EMPTY rulebase is a real state
+// rather than a failed or missing restore: true once Load parsed an existing policy file, or once any
+// mutation has changed the contents in this process. Writing an empty
+// rulebase over an empty one is not a change and keeps the current value
+// (CLU-010 R1). A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+// Every write of the bit happens under ps.mu (write lock) in the critical
+// section that writes the rules it describes; a reader that pairs it with the
+// rules must use SnapshotForPublish or listWithAuth, never this and List.
+func (ps *PolicyStore) EmptyAuthoritative() bool { return ps.emptyAuth.Load() }
+
+// SnapshotForPublish is SnapshotWithVersion plus the empty authority, all
+// read under ONE read lock (CLU-010): the control plane's capture decides
+// whether an empty rulebase is a clear from the authority of exactly the
+// rules it publishes. Two reads would let a failed first create interleave
+// (rules [] read before it, authority true read during it) and publish
+// policy_rules: [] for a change that was rolled back.
+//
+// It takes commitMu shared first, so it also waits for an in-flight durable
+// commit (apply → persist → rollback) to finish: what it returns is a state
+// that committed, or the one before the commit began. Lock order commitMu →
+// mu; never call it while holding commitMu.
+func (ps *PolicyStore) SnapshotForPublish() (PolicyStoreSnapshot, bool) {
+	ps.commitMu.RLock()
+	defer ps.commitMu.RUnlock()
+	ps.mu.RLock()
+	defer ps.mu.RUnlock()
+	return PolicyStoreSnapshot{
+		Rules:     ps.listLocked(),
+		Version:   ps.version,
+		UpdatedAt: ps.updatedAt,
+	}, ps.emptyAuth.Load()
+}
+
+// applyDurably runs apply, an in-memory change to the running rules that
+// reports how many rules it changed, and persists the result when it changed
+// any, all under commitMu (CLU-010), so a publication captures the state
+// before the change or the state after its write returned, never the window
+// in between. It does not roll back: the doors that use it (the object
+// rename cascades, the startup name reconcile, a configuration-version
+// rollback, a data-plane snapshot) keep the in-memory change when the write
+// fails, by design. The returned error is SaveErr's, ErrReplacedNotSynced
+// included; apply must not publish or take commitMu.
+func (ps *PolicyStore) applyDurably(apply func() int) (int, error) {
+	ps.commitMu.Lock()
+	defer ps.commitMu.Unlock()
+	n := apply()
+	if n == 0 {
+		return 0, nil
+	}
+	return n, ps.SaveErr()
+}
+
+// replaceAllDurably is ReplaceAll followed by SaveErr under commitMu: see
+// applyDurably.
+func (ps *PolicyStore) replaceAllDurably(rules []PolicyRule) error {
+	_, err := ps.applyDurably(func() int {
+		ps.ReplaceAll(rules)
+		return 1
+	})
+	return err
+}
+
+// listWithAuth is List plus the empty authority from the same read lock: the
+// pre-mutation pair a failed-persist rollback (restoreAfterFailedPersist)
+// reinstates together.
+func (ps *PolicyStore) listWithAuth() ([]PolicyRule, bool) {
+	ps.mu.RLock()
+	defer ps.mu.RUnlock()
+	return ps.listLocked(), ps.emptyAuth.Load()
+}
+
+// bumpVersion must be called under ps.mu.Lock(), after a mutation that
+// changed a rule: the rulebase held that rule before or holds it now, so the
+// change asserts empty authority. A bulk mutation that may install an empty
+// rulebase over an empty one calls bumpVersionFrom instead.
+func (ps *PolicyStore) bumpVersion() { ps.bumpVersionFrom(false) }
+
+// bumpVersionFrom must be called under ps.mu.Lock(), after the mutation
+// installed ps.rules. wasEmpty reports whether the rulebase was empty before
+// it. Only a CHANGE to the rulebase asserts empty authority (CLU-010 R1): an
+// empty rulebase replaced by an empty one (a config-version rollback or an
+// import of a version captured over an unrestored empty rulebase) changed
+// nothing, so it keeps the authority it had. Otherwise an unrestored empty
+// rulebase would become authoritative and the next publication would send
+// policy_rules: [] to every data plane.
+func (ps *PolicyStore) bumpVersionFrom(wasEmpty bool) {
+	if !wasEmpty || len(ps.rules) > 0 {
+		ps.emptyAuth.Store(true)
+	}
 	ps.gens.Mutated(ps.path) // every rule mutation bumps the version
 	ps.version++
 	ps.updatedAt = time.Now().UTC().Format(time.RFC3339)
@@ -437,6 +544,53 @@ func warnInertSourceIP(r *PolicyRule) {
 	}
 }
 
+// adoptMissingPath is Load's branch for a configured path with no file yet:
+// a fresh install, or a hot
+// reload (applyHotReload) that just turned persistence on for a
+// store that may already hold in-memory-only rules from before
+// the switch. Persisted() reports durability from ps.path alone,
+// so without this write it would start claiming true the instant
+// the path is set, even though the current rules exist nowhere
+// on disk — silencing the GUI warning while a crash before the
+// next mutation would still discard them. Best-effort and never
+// fatal: SaveErr's own atomic-write failure (e.g. the parent
+// directory doesn't exist) must not turn a graceful load into a
+// boot failure at initPolicy — that failure surfaces the normal
+// way, on the next rule mutation's own persist attempt.
+// adoptUnsaved is set BEFORE the path is exposed, and only
+// SaveErr's own successful write (via saveTo) clears it — never
+// here. Clearing it here first and only re-setting it on a
+// failed save left a window, between the unlock below and
+// SaveErr returning, where a concurrent GET /api/policy read
+// path != "" && !adoptUnsaved and reported persisted:true for
+// rules that had not yet reached disk (Codex review, PR #1445).
+//
+// A store holding ZERO rules is adopted without a write (CLU-010).
+// Writing it would create a parsed zero-rule file, so the NEXT
+// restart would load that file as an authoritative empty rulebase
+// and publish it to every data plane as a clear: the wipe the
+// missing file was kept from causing on this boot. Without the
+// write every restart sees the same unrestored (missing) store
+// and data planes keep their rules. adoptUnsaved stays true, so
+// Persisted() reports false until the first mutation's own save
+// creates the file.
+func (ps *PolicyStore) adoptMissingPath(path string) {
+	ps.mu.Lock()
+	ps.path = path
+	ps.adoptUnsaved.Store(true)
+	empty := len(ps.rules) == 0
+	if !empty {
+		ps.gens.Mutated(path) // the current rules are on no disk until the save below lands
+	}
+	ps.mu.Unlock()
+	if empty {
+		return // nothing to write, so memory is not ahead of the (missing) file
+	}
+	if saveErr := ps.SaveErr(); saveErr != nil {
+		logWarnf("Policy: adopted %s but could not persist current rules yet: %v", sanitizeLog(path), saveErr)
+	}
+}
+
 // Load reads rules from a JSON file. Missing file is treated as empty ruleset.
 //
 // ps.path is adopted ONLY on a definite outcome — a successful adopt-write
@@ -454,33 +608,7 @@ func (ps *PolicyStore) Load(path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			// Adopting a path with no file yet — a fresh install, or a hot
-			// reload (applyHotReload) that just turned persistence on for a
-			// store that may already hold in-memory-only rules from before
-			// the switch. Persisted() reports durability from ps.path alone,
-			// so without this write it would start claiming true the instant
-			// the path is set, even though the current rules exist nowhere
-			// on disk — silencing the GUI warning while a crash before the
-			// next mutation would still discard them. Best-effort and never
-			// fatal: SaveErr's own atomic-write failure (e.g. the parent
-			// directory doesn't exist) must not turn a graceful load into a
-			// boot failure at initPolicy — that failure surfaces the normal
-			// way, on the next rule mutation's own persist attempt.
-			// adoptUnsaved is set BEFORE the path is exposed, and only
-			// SaveErr's own successful write (via saveTo) clears it — never
-			// here. Clearing it here first and only re-setting it on a
-			// failed save left a window, between the unlock below and
-			// SaveErr returning, where a concurrent GET /api/policy read
-			// path != "" && !adoptUnsaved and reported persisted:true for
-			// rules that had not yet reached disk (Codex review, PR #1445).
-			ps.mu.Lock()
-			ps.path = path
-			ps.adoptUnsaved.Store(true)
-			ps.gens.Mutated(path) // the current rules are on no disk until the save below lands
-			ps.mu.Unlock()
-			if saveErr := ps.SaveErr(); saveErr != nil {
-				logWarnf("Policy: adopted %s but could not persist current rules yet: %v", sanitizeLog(path), saveErr)
-			}
+			ps.adoptMissingPath(path)
 			return nil
 		}
 		// A real read failure (permissions, I/O error): the OLD path/rules
@@ -500,6 +628,10 @@ func (ps *PolicyStore) Load(path string) error {
 	for _, r := range rules {
 		warnLoadedRule(r)
 	}
+	// The install and the ID-migration save below are one durable commit
+	// (CLU-010): a publication waits for both.
+	ps.commitMu.Lock()
+	defer ps.commitMu.Unlock()
 	ps.mu.Lock()
 	ps.path = path
 	previousCounters := make(map[string]*policyRuleCounters, len(ps.rules))
@@ -518,6 +650,7 @@ func (ps *PolicyStore) Load(path string) error {
 	ps.sortLocked()
 	// A successfully parsed, existing file is durable by definition.
 	ps.adoptUnsaved.Store(false)
+	ps.emptyAuth.Store(true)
 	ps.markLoadedLocked(base, migrated == 0)
 	ps.mu.Unlock()
 	// Restore persisted version from sidecar .meta file.
@@ -651,6 +784,17 @@ func (ps *PolicyStore) saveTo(path string) error {
 	ps.saveMu.Lock()
 	defer ps.saveMu.Unlock()
 	ps.mu.RLock()
+	// An unproven empty rulebase is never written (CLU-010 R2): the file
+	// would parse as an existing, empty policy and the next restart would
+	// load it as authoritative and publish policy_rules: [] to every data
+	// plane. Nothing on disk is the truth for a rulebase that restored
+	// nothing; the first real change writes the file. adoptUnsaved is left as
+	// it is, so Persisted() keeps reporting false until then.
+	if len(ps.rules) == 0 && !ps.emptyAuth.Load() {
+		ps.markSkippedLocked(path) // memory is what a restart rebuilds from the file as it stands
+		ps.mu.RUnlock()
+		return nil
+	}
 	// Snapshot without hit counts for persistence.
 	snapshot := make([]PolicyRule, len(ps.rules))
 	for i, r := range ps.rules {
@@ -760,7 +904,22 @@ func (ps *PolicyStore) listLocked() []PolicyRule {
 // policy_ruleset_ingress.go); this store-level gate is the one the stored and
 // wire doors rely on (cluster sync, rollback, and any other direct ReplaceAll
 // caller). The phase that wires the matcher activates these rules.
-func (ps *PolicyStore) ReplaceAll(rules []PolicyRule) {
+func (ps *PolicyStore) ReplaceAll(rules []PolicyRule) { ps.replaceAll(rules, nil) }
+
+// restoreAfterFailedPersist reinstates the rules AND the empty-authority bit
+// captured before a mutation whose persist failed (CLU-010). The rollback is
+// not a mutation: an unrestored empty rulebase must stay unproven, or the next
+// unrelated publication would send policy_rules as [] and wipe data planes on
+// the strength of a write that never happened. Both are set under ps.mu, so a
+// concurrent capture never sees the restored empty list with the mutation's
+// authority.
+func (ps *PolicyStore) restoreAfterFailedPersist(rules []PolicyRule, emptyAuth bool) {
+	ps.replaceAll(rules, &emptyAuth)
+}
+
+// replaceAll is ReplaceAll; a non-nil emptyAuth replaces the authority bit the
+// replacement would otherwise assert.
+func (ps *PolicyStore) replaceAll(rules []PolicyRule, emptyAuth *bool) {
 	// A rule this build cannot enforce (unknown ruleType, or any shape
 	// policyRulePersistable refuses): refuse the whole replacement and keep the
 	// current rules (POL-005, policy_ruletype_gate.go). Every production caller
@@ -770,6 +929,7 @@ func (ps *PolicyStore) ReplaceAll(rules []PolicyRule) {
 		return
 	}
 	ps.mu.Lock()
+	wasEmpty := len(ps.rules) == 0
 	ps.rulesetRefused.Store(nil)
 	announced := ps.retainedUnknownLocked()
 	out := make([]*PolicyRule, 0, len(rules))
@@ -796,7 +956,10 @@ func (ps *PolicyStore) ReplaceAll(rules []PolicyRule) {
 	}
 	ps.rules = out
 	ps.sortLocked()
-	ps.bumpVersion()
+	ps.bumpVersionFrom(wasEmpty)
+	if emptyAuth != nil {
+		ps.emptyAuth.Store(*emptyAuth)
+	}
 	ps.mu.Unlock()
 }
 
@@ -1302,9 +1465,10 @@ func (ps *PolicyStore) Reorder(orderedPriorities []int) bool {
 		}
 		r.Priority = newIdx + 1
 	}
+	wasEmpty := len(ps.rules) == 0
 	ps.rules = next
 	ps.sortLocked()
-	ps.bumpVersion()
+	ps.bumpVersionFrom(wasEmpty) // reordering an empty rulebase changes nothing
 	return true
 }
 

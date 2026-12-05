@@ -68,7 +68,8 @@ var startupStepPhases = map[string]startupPhase{
 	"initPolicy": phaseStores, "initURLCategories": phaseStores, "initFileBlocking": phaseStores,
 	"reconcileObjectRefNames": phaseStores, "initSSLBypassAndDPI": phaseStores, "initH2InspectServer": phaseStores,
 	"initRewriteAndDefaultAction": phaseStores, "initScanning": phaseStores, "initUpstreamProxy": phaseStores,
-	"initCDR": phaseStores, "initMTLSAndOCSP": phaseStores, "initBackgroundServices": phaseStores,
+	"initSeededAdoptions": phaseStores,
+	"initCDR":             phaseStores, "initMTLSAndOCSP": phaseStores, "initBackgroundServices": phaseStores,
 	// initSOCKS5 BINDS in the store phase but serves nothing: it arms the
 	// pre-posture gate first (TestCHAOS102_Wall_*), released in phaseTraffic.
 	"initSOCKS5": phaseStores, "initPersistentAdminState": phaseStores, "initPolicyLearning": phaseStores,

@@ -198,7 +198,7 @@ func rvRepublishRestoreSnapshot(t *testing.T) {
 	snap := s.List()
 	rvMust(t, "Update", s.Update("Prod", []string{"marketing"}))
 
-	s.restoreSnapshot(snap, s.Version())
+	s.restoreSnapshot(snap, s.Version(), s.EmptyAuthoritative())
 	if matched, _ := s.MatchesCategoryByID(id, "ai"); !matched {
 		t.Error("after restoreSnapshot: the restored category does not match")
 	}
