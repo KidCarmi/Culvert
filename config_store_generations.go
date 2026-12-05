@@ -58,8 +58,9 @@ var configStoreGenerationInjectors = map[string]func(*storegen.Tracker){
 var configStoreGens atomic.Pointer[storegen.Tracker]
 
 // armConfigStoreGenerations starts generation tracking on every tracked
-// store with a fresh tracker. Runs at startup beside the ledger
-// registration, after the stores are loaded: a load is not a mutation.
+// store with a fresh tracker. Runs as the first step of the startup store
+// phase, before any store loads and before the background feed writers that
+// phase starts; a load is not a mutation, so nothing is recorded for it.
 func armConfigStoreGenerations() {
 	t := storegen.New()
 	for _, inject := range configStoreGenerationInjectors {

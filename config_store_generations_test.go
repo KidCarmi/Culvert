@@ -151,20 +151,27 @@ func TestConfigStoreGenerations_RegistrationRetiresARetiredFile(t *testing.T) {
 	}
 }
 
-// Startup arms tracking right after the ledger registration, before the role
-// activation (the first writer). Source check: runStartupSequence needs the
-// whole process to run, which no unit test does.
-func TestConfigStoreGenerations_ArmedAtStartupBeforeActivation(t *testing.T) {
+// Startup arms tracking as the first step of the store phase, before any
+// store loads and before the background writers that phase starts (the
+// threat feed syncer in initScanning, the blocklist feeds in
+// initBackgroundServices): a change they made before arming would be
+// uncounted. Source check: runStartupSequence needs the whole process to run,
+// which no unit test does.
+func TestConfigStoreGenerations_ArmedBeforeStoreLoadsAndFeedWriters(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join(pkgSourceDir(), "main.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	fn := cpFuncBody(t, string(src), "func runStartupSequence(")
-	reg := strings.Index(fn, "\tregisterConfigLedgerTargets()")
-	arm := strings.Index(fn, "\tarmConfigStoreGenerations()")
-	act := strings.Index(fn, "Phase 3: role activation")
-	if reg < 0 || arm < 0 || act < 0 || reg >= arm || arm >= act {
-		t.Fatalf("runStartupSequence: registration@%d arm@%d activation@%d, want registration < arm < activation", reg, arm, act)
+	at := func(call string) int { return strings.Index(fn, "\t"+call) }
+	phase, arm := at("enterStartupStoresPhase()"), at("armConfigStoreGenerations()")
+	if phase < 0 || arm < 0 || arm < phase {
+		t.Fatalf("runStartupSequence: store phase@%d arm@%d, want the arm inside the store phase", phase, arm)
+	}
+	for _, later := range []string{"initBlocklist(s)", "initScanning(s)", "initBackgroundServices(s)", "registerConfigLedgerTargets()"} {
+		if i := at(later); i < 0 || i < arm {
+			t.Errorf("runStartupSequence: %s@%d runs before armConfigStoreGenerations@%d: a change it makes would go uncounted", later, i, arm)
+		}
 	}
 }
 

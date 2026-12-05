@@ -78,8 +78,8 @@ var startupStepPhases = map[string]startupPhase{
 	// reads paths only, loads nothing, and must precede the activation.
 	"registerConfigLedgerTargets": phaseStores,
 	// Arms configuration-store generation tracking (config_store_generations.go);
-	// loads nothing, and must follow the registration and precede the
-	// activation, the first writer.
+	// loads nothing, and must precede every store loader and background
+	// writer of phase 2.
 	"armConfigStoreGenerations": phaseStores,
 	// POL-008: the first unresolved-category-reference report. Read-only (a
 	// log line per reference; enforcement unchanged); it must follow
@@ -205,10 +205,10 @@ func startupLifecycleMarkerError(calls []string) string {
 		// activation's replay writes them (storage_ledger_targets.go).
 		{"loadReleaseManagement", "registerConfigLedgerTargets"},
 		{"registerConfigLedgerTargets", "enterStartupActivationPhase"},
-		// Generation tracking arms after the stores load (a load is not a
-		// mutation) and before the activation writes them.
-		{"registerConfigLedgerTargets", "armConfigStoreGenerations"},
-		{"armConfigStoreGenerations", "enterStartupActivationPhase"},
+		// Generation tracking arms before any phase-2 store loads or
+		// background writer starts (a load is not a mutation).
+		{"enterStartupStoresPhase", "armConfigStoreGenerations"},
+		{"armConfigStoreGenerations", "initConnAndRateLimit"},
 		{"enterStartupActivationPhase", "activateClusterRoles"},
 		{"activateClusterRoles", "restoreHitCountsAfterActivation"},
 		{"restoreHitCountsAfterActivation", "markNodeReady"},

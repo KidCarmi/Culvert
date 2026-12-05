@@ -1442,8 +1442,9 @@ Recorded here because it adds a boundary.
   injected tracker (`SetGenerations`), mark under their write lock and
   record `Saved` only after `AtomicWrite` lands. They import `storegen`
   only for the type.
-- **Stays main.** The instance (`configStoreGens`, armed in
-  `runStartupSequence` after the ledger registration), the injector map,
+- **Stays main.** The instance (`configStoreGens`, armed as the first
+  step of `runStartupSequence`'s store phase, before any store loads or feed
+  writer starts), the injector map,
   the per-target coverage classification (`configLedgerTarget.gen`), the
   durability predicate (`configStoresDurableNow`), the `Retain` call on each
   ledger registration and the `config_store_durability` row
