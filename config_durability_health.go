@@ -25,9 +25,11 @@ package main
 
 // configStoresDurableNow reports whether a commit made now would be recorded
 // durable. noteCommitDurabilityLocked uses the same predicate, so the two can
-// never disagree.
+// never disagree. A tracked store whose memory is ahead of its last landed
+// write (a save not yet landed, or one that failed) makes it false at once,
+// before the ledger learns the save's outcome (config_store_generations.go).
 func configStoresDurableNow() bool {
-	return storageLedgerClean() && !adminSettingsSavesInFlight()
+	return storageLedgerClean() && !adminSettingsSavesInFlight() && !configStoreGenerationsAhead()
 }
 
 // configStoresDurableReport is the heartbeat's stores_durable. Unlike

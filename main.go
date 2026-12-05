@@ -314,6 +314,13 @@ func runStartupSequence(s *startupState) *http.Server {
 
 	// ── Phase 2: configuration stores, then cross-store reconciliation ──────
 	enterStartupStoresPhase()
+	// Configuration-store generation tracking (config_store_generations.go)
+	// arms FIRST: background writers start inside this phase (the threat
+	// feed syncer in initScanning, the blocklist feeds in
+	// initBackgroundServices), and a change they make before arming would
+	// go uncounted. A store load is not a mutation, so arming before the
+	// loads records nothing spurious.
+	armConfigStoreGenerations()
 	initConnAndRateLimit(s)
 	initBlocklist(s)
 	initRootCA(s)

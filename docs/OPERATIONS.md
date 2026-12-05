@@ -278,7 +278,11 @@ for example, `policy_loaded` is **informational** in `/ready`
   store while the file keeps its older content. The startup log names the
   cause. Fix the file and restart to keep that content; saving the setting
   instead replaces the file with what the node enforces now, and the older
-  content is lost. The row never
+  content is lost. It also lists the blocklist files and the threat feed
+  database while a change made in memory has not been written yet (no
+  since-time: nothing has failed). That is normally a save still in progress
+  and clears when it lands; a file that stays listed had its save fail or
+  never run, so save that setting again. The row never
   changes `/ready`. A failed or unsynced file adds nothing to the
   diagnostics verdict, because `storage_path` is already warning; a
   rollback's `admin_settings.json` entry can be what holds the verdict at
@@ -314,8 +318,9 @@ for example, `policy_loaded` is **informational** in `/ready`
   carry the two facts the rows above rest on. `config_stores_durable`
   (boolean, present once the store files are registered at startup) says
   whether a configuration commit made now would be recorded durable: false
-  for as long as `config_store_durability` lists a file or an admin settings
-  save is outstanding. `config_restart_trust` (`verified`, `unverified` or
+  for as long as `config_store_durability` lists a file, an admin settings
+  save is outstanding, or a blocklist or threat feed change has not been
+  written yet. `config_restart_trust` (`verified`, `unverified` or
   `no_record`, Control Plane only) is the verdict of the
   `config_restart_trust` row. `/healthz` is unauthenticated, so it carries
   these states only; the viewer-gated `GET /api/cluster/ha` adds

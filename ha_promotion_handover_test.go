@@ -106,6 +106,13 @@ func TestPromotionHandover_LeaderRestartKeepsTheAdoptedConfig(t *testing.T) {
 	setDefaultPolicyAction("allow")
 	origRequireCommit := requireCommitEnabled()
 	t.Cleanup(func() { setRequireCommit(origRequireCommit) })
+	// The boot replay writes process globals (the rewrite rules and the
+	// load-time rewrite ownership flags finalizeRewriteSeedIdentities
+	// consumes); restore them, or a later LoadAdminSettings in this binary
+	// takes the settings-owned path and a test that expects the rewrite
+	// identity degradation latch sees none.
+	durRestoreRewriteLoadState(t)
+	t.Cleanup(rewriter.Snapshot())
 	s := readAdminSettingsFile(t, path)
 	applyAdminSecurity(&s)
 	if defaultPolicyAction() != "deny" || rl.Limit() != 555 {

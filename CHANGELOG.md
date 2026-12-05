@@ -9,6 +9,26 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **A configuration commit is no longer recorded durable while a blocklist or
+  threat feed change is still unwritten (durability workstream, generation
+  race part 1).**
+  - Before, a commit that captured a store's new memory while that store's
+    save was still running was recorded durable, and stayed so if the save
+    then failed: the durability ledger learns a save's outcome only when it
+    ends.
+  - The blocklist (main file and `.manual` sidecar) and the threat feed
+    database now count each change to their memory and the change their last
+    landed write held (`internal/storegen`). While memory is ahead of the
+    file, `config_stores_durable` is false, the commit record's
+    `stores_durable` is false, and `config_store_durability` names the file.
+  - Every configuration store the ledger tracks now declares how this window
+    is closed for it; the remaining stores (policy, category groups,
+    decryption profiles, URL categories, category overrides, SSL bypass, DPI,
+    session secret, `cluster.json`) are named pending and follow.
+  - Saves of one blocklist file, and of the threat feed database, now run
+    one at a time. Before, a feed merge and an admin edit could save at
+    once and the older snapshot could be renamed last, silently dropping
+    the newer change from disk.
 - **A promoted standby makes the configuration it adopted durable
   (durability workstream PR8).**
   - Before, a node promoted from standby enforced and published the leader's

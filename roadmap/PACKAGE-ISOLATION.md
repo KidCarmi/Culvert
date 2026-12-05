@@ -1426,3 +1426,30 @@ because it adds a boundary.
   capture and apply (registry row `proxy_auth_established`).
 - **Not done.** No reset endpoint (Exempt policy is the only authorized
   unauthenticated access).
+
+### Configuration-store generations (NEW OWNER, 2026-12-04)
+
+Not an extraction: a new durability-domain owner created by an owner
+decision (durability workstream, "close the race the ledger cannot see").
+Recorded here because it adds a boundary.
+
+- **Owner.** `internal/storegen` owns the per-file mutation and saved
+  generations (`Tracker`: `Mutated`, `Capture`, `Saved`, `Retain`, `Ahead`,
+  `AnyAhead`). Standard library only (`sync`, `sort`, `path/filepath`); no
+  package state, no `init`, no goroutine; a nil `*Tracker` is a no-op.
+  Boundary test with negative controls.
+- **Store side.** `internal/blocklist` and `internal/threatfeed` take an
+  injected tracker (`SetGenerations`), mark under their write lock and
+  record `Saved` only after `AtomicWrite` lands. They import `storegen`
+  only for the type.
+- **Stays main.** The instance (`configStoreGens`, armed as the first
+  step of `runStartupSequence`'s store phase, before any store loads or feed
+  writer starts), the injector map,
+  the per-target coverage classification (`configLedgerTarget.gen`), the
+  durability predicate (`configStoresDurableNow`), the `Retain` call on each
+  ledger registration and the `config_store_durability` row
+  (`config_store_generations.go`).
+- **Not done.** Memory-first stores (policy, category groups, decryption
+  profiles, URL categories, category overrides) and `sslBypass`,
+  `dpiScanner`, the session secret and `cluster.json` are classified
+  pending and tracked by follow-up PRs.

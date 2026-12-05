@@ -43,6 +43,7 @@ import (
 	"github.com/KidCarmi/Culvert/internal/hostutil"
 	"github.com/KidCarmi/Culvert/internal/obs"
 	"github.com/KidCarmi/Culvert/internal/ssrf"
+	"github.com/KidCarmi/Culvert/internal/storegen"
 )
 
 // entry records the threat intel source for a URL or domain.
@@ -119,6 +120,32 @@ type Feed struct {
 	// view is the lock-free read side of the three per-request lookups
 	// (Enabled / CheckDomain / CheckURL). See readView.
 	view atomic.Pointer[readView]
+
+	// gens tracks whether the URLs, domains or allowlist changed after the
+	// DB file's last landed write (internal/storegen). Injected by the
+	// application; nil tracks nothing. Read and written under mu.
+	gens *storegen.Tracker
+
+	// saveMu serializes saveToDisk from the generation capture through the
+	// rename, so a slower save of an older snapshot (the sync loop) can never
+	// land after a newer one (an admin allowlist edit) that the tracker
+	// already recorded. Lock order: saveMu, then mu.
+	saveMu sync.Mutex
+}
+
+// SetGenerations injects the write-generation tracker.
+func (tf *Feed) SetGenerations(t *storegen.Tracker) {
+	tf.mu.Lock()
+	tf.gens = t
+	tf.mu.Unlock()
+}
+
+// markLocked records a change to what the DB file holds (URLs, domains,
+// allowlist). Caller holds mu for writing.
+func (tf *Feed) markLocked() {
+	if tf.dbPath != "" {
+		tf.gens.Mutated(tf.dbPath)
+	}
 }
 
 // readView is the immutable read-side projection of the feed, published under
@@ -417,6 +444,7 @@ func (tf *Feed) applySync(newURLs, newDomains map[string]entry, failures []strin
 	entries := int64(len(newURLs))
 	tf.urls = newURLs
 	tf.domains = newDomains
+	tf.markLocked()
 	tf.lastSync = now
 	if len(failures) == 0 {
 		tf.lastSuccess = now
@@ -1064,6 +1092,7 @@ func (tf *Feed) SetDomainAllowlist(domains []string) error {
 			tf.domainAllowlist[d] = true
 		}
 	}
+	tf.markLocked()
 	tf.publishLocked()
 	tf.mu.Unlock()
 	if tf.dbPath != "" {
@@ -1089,6 +1118,7 @@ func (tf *Feed) AddDomainAllowlist(domain string) error {
 	next := cloneAllowlist(tf.domainAllowlist)
 	next[domain] = true
 	tf.domainAllowlist = next
+	tf.markLocked()
 	tf.publishLocked()
 	tf.mu.Unlock()
 	if tf.dbPath != "" {
@@ -1108,6 +1138,7 @@ func (tf *Feed) RemoveDomainAllowlist(domain string) error {
 	next := cloneAllowlist(tf.domainAllowlist)
 	delete(next, domain)
 	tf.domainAllowlist = next
+	tf.markLocked()
 	tf.publishLocked()
 	tf.mu.Unlock()
 	if tf.dbPath != "" {
@@ -1331,6 +1362,8 @@ func (tf *Feed) loadFromDisk(path string) error {
 }
 
 func (tf *Feed) saveToDisk() error {
+	tf.saveMu.Lock()
+	defer tf.saveMu.Unlock()
 	tf.mu.RLock()
 	allowlist := make([]string, 0, len(tf.domainAllowlist))
 	for d := range tf.domainAllowlist {
@@ -1359,6 +1392,8 @@ func (tf *Feed) saveToDisk() error {
 		Domains:         domains,
 		DomainAllowlist: allowlist,
 	}
+	path, gens := tf.dbPath, tf.gens
+	gen := gens.Capture(path)
 	tf.mu.RUnlock()
 
 	data, err := json.Marshal(db)
@@ -1369,7 +1404,11 @@ func (tf *Feed) saveToDisk() error {
 	// tmp + chmod + fsync(file) + rename + best-effort fsync(parent
 	// dir) — replaces the previous os.WriteFile+os.Rename which was
 	// atomic-via-rename but NOT fsynced (P6.2 SC-4).
-	return fileutil.AtomicWrite(tf.dbPath, data, 0o600)
+	if err := fileutil.AtomicWrite(path, data, 0o600); err != nil {
+		return err
+	}
+	gens.Saved(path, gen)
+	return nil
 }
 
 // Save is the caller-facing wrapper around saveToDisk. Used by paths
@@ -1448,6 +1487,7 @@ func (tf *Feed) ImportFeedData(urls map[string]int64, domains map[string]int64) 
 	tf.mu.Lock()
 	tf.urls = newURLs
 	tf.domains = newDomains
+	tf.markLocked()
 	tf.lastSync = time.Now()
 	tf.publishLocked()
 	tf.mu.Unlock()
