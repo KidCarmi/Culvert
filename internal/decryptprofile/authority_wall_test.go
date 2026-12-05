@@ -88,6 +88,10 @@ var awMutators = map[string]func(t *testing.T, s *Store){
 		s.ReplaceAll([]Profile{{Name: "aw"}})
 		awMust(t, s.SaveErr()) // bulk installs are memory-only; callers save
 	},
+	"ReplaceAllFromPeer": func(t *testing.T, s *Store) {
+		s.ReplaceAllFromPeer([]Profile{{Name: "aw"}})
+		awMust(t, s.SaveErr())
+	},
 }
 
 var awNonMutators = map[string]string{

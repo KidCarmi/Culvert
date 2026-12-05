@@ -141,7 +141,30 @@ accessor takes the lock its adoption holds across assert → save → rollback
 profiles, `mu` for file-block extensions and file profiles, which save under
 it, and the narrow `adoptMu` for the threat-feed allowlist, which is
 deliberately not the feed database's `saveMu`), so a cluster snapshot never
-captures an adoption whose save then fails and is taken back.
+captures an adoption whose save then fails and is taken back. The same
+holds for the owner's own durable writes: SSL bypass, DPI, URL categories and
+decryption profiles already serialize every save on the lock their adoption
+holds, and every threat-feed database write (the sync loop, imports,
+allowlist edits) takes `adoptMu`, so no ordinary save can persist
+`domain_allowlist_proven` before the adoption's own write is known — a
+rollback clears the authority only in memory, and a restart would otherwise
+restore the rejected adoption.
+
+Peer installs: a non-nil list in a peer's configuration snapshot (the leader's
+full or delta snapshot, an HA standby bundle, a data plane's last-known-good
+replay) IS the leader's authority, because the leader publishes only proven
+lists and sends an unproven one as absent. The snapshot apply therefore
+installs every seedable list through its owner's `...FromPeer` installer
+(`SetFromPeer` for SSL bypass and DPI, `ReplaceAllCheckedFromPeer` for URL
+categories, `ReplaceAllFromPeer` for decryption profiles, file profiles and
+file-block extensions, `SetDomainAllowlistFromPeer` for the threat-feed
+allowlist), which proves the list even when it equals this node's own
+unproven seed and writes it with the following save. Otherwise an HA standby
+holding the same seed as a list the leader adopted would stay unproven and,
+once promoted, publish the adopted list as absent to newly joining data
+planes. A local rollback or import keeps the ordinary installers, where only
+a change proves (CLU-010 R1); an absent (`null`) field leaves the node's list
+untouched.
 
 ### 4. Backward compatibility
 

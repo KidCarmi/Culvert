@@ -78,3 +78,30 @@ func TestAdoptSeed_FailedSaveTakesAuthorityBack(t *testing.T) {
 		t.Fatal("a failed adoption left the store ahead")
 	}
 }
+
+// A profile set in a peer's configuration snapshot is the leader's
+// authority: ReplaceAllFromPeer proves it even when it equals this node's own
+// unproven seed, and the following save writes it. The local ReplaceAll of
+// the same set (a rollback or import) keeps it unproven.
+func TestReplaceAllFromPeer_IdenticalToTheSeedProvesAndWrites(t *testing.T) {
+	s, path := seededProfiles(t)
+	seed := s.List()
+	s.ReplaceAll(seed)
+	if _, auth := s.ListForPublish(); auth {
+		t.Fatal("a local re-install of the seed proved it")
+	}
+	s.ReplaceAllFromPeer(seed)
+	if got, auth := s.ListForPublish(); !auth || len(got) != 1 {
+		t.Fatalf("after a peer install of the seed: %+v, authority %v; want the seed, authority", got, auth)
+	}
+	if err := s.SaveErr(); err != nil {
+		t.Fatal(err)
+	}
+	r := New()
+	if err := r.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	if got, auth := r.ListForPublish(); !auth || len(got) != 1 || got[0].ID != "adopt-seed" {
+		t.Fatalf("a restart restored %+v (authority %v); want the peer-installed seed", got, auth)
+	}
+}

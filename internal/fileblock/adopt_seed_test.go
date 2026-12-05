@@ -132,3 +132,51 @@ func TestProfileAdoptSeed_RefusalAndFailureChangeNothing(t *testing.T) {
 		t.Fatal("an adoption whose save failed kept its authority")
 	}
 }
+
+// An extension set in a peer's configuration snapshot is the leader's
+// authority: ReplaceAllFromPeer proves it even when it equals this node's own
+// unproven seed, and writes it. The local ReplaceAll of the same set (a
+// rollback or import) keeps it unproven and unwritten.
+func TestBlockerReplaceAllFromPeer_IdenticalToTheSeedProvesAndWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fileblock.json")
+	fb := seededBlocker(t, path)
+	seed := []string{".seeda", ".seedb"}
+	fb.ReplaceAll(seed)
+	if fb.EmptyAuthoritative() {
+		t.Fatal("a local re-install of the seed proved it")
+	}
+	fb.ReplaceAllFromPeer(seed)
+	if !fb.EmptyAuthoritative() {
+		t.Fatal("a peer install of the seed is not authority")
+	}
+	fresh := NewBlocker()
+	fresh.SetPath(path)
+	got := fresh.List()
+	slices.Sort(got)
+	if !fresh.EmptyAuthoritative() || !slices.Equal(got, seed) {
+		t.Fatalf("a restart restored %v (authority %v); want the peer-installed seed", got, fresh.EmptyAuthoritative())
+	}
+}
+
+// The same for the file-extension profiles (the seeded built-ins).
+func TestProfileReplaceAllFromPeer_IdenticalToTheSeedProvesAndWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profiles.json")
+	s := &FileProfileStore{}
+	if err := s.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	seed, _ := s.ListForPublish()
+	if err := s.ReplaceAll(seed); err != nil || s.EmptyAuthoritative() {
+		t.Fatalf("a local re-install of the seed: err %v, authority %v; want unproven", err, s.EmptyAuthoritative())
+	}
+	if err := s.ReplaceAllFromPeer(seed); err != nil {
+		t.Fatal(err)
+	}
+	if !s.EmptyAuthoritative() {
+		t.Fatal("a peer install of the seed is not authority")
+	}
+	fresh := &FileProfileStore{}
+	if err := fresh.Load(path); err != nil || !fresh.EmptyAuthoritative() || len(fresh.List()) != len(seed) {
+		t.Fatalf("a restart: err %v, authority %v, %d profiles", err, fresh.EmptyAuthoritative(), len(fresh.List()))
+	}
+}

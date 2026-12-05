@@ -100,7 +100,10 @@ func awProven(tf *Feed, path string) []string {
 }
 
 var awMutators = map[string]func(t *testing.T, tf *Feed){
-	"SetDomainAllowlist":    func(t *testing.T, tf *Feed) { awMust(t, tf.SetDomainAllowlist([]string{"aw.example"})) },
+	"SetDomainAllowlist": func(t *testing.T, tf *Feed) { awMust(t, tf.SetDomainAllowlist([]string{"aw.example"})) },
+	"SetDomainAllowlistFromPeer": func(t *testing.T, tf *Feed) {
+		awMust(t, tf.SetDomainAllowlistFromPeer([]string{"aw.example"}))
+	},
 	"AddDomainAllowlist":    func(t *testing.T, tf *Feed) { awMust(t, tf.AddDomainAllowlist("aw.example")) },
 	"RemoveDomainAllowlist": func(t *testing.T, tf *Feed) { awMust(t, tf.RemoveDomainAllowlist(tf.DomainAllowlist()[0])) },
 }

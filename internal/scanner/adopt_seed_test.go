@@ -180,3 +180,37 @@ func TestAdoptSeed_PublishWaitsForTheSaveOutcome(t *testing.T) {
 		t.Fatalf("after the failed adoption the capture saw %v (authority %v); want the seed, unproven", p.list, p.auth)
 	}
 }
+
+// A list in a peer's configuration snapshot is the leader's authority (it
+// publishes only proven lists): SetFromPeer proves it even when it equals
+// this node's own unproven seed, and the following save writes it.
+func TestSetFromPeer_IdenticalToTheSeedProvesAndWrites(t *testing.T) {
+	s, tr, path := seededScanner(t)
+	if err := s.SetFromPeer(slices.Clone(adoptSeedPatterns)); err != nil {
+		t.Fatal(err)
+	}
+	if got, auth := s.ListForPublish(); !auth || !slices.Equal(got, adoptSeedPatterns) {
+		t.Fatalf("after a peer install of the seed: %v, authority %v; want the seed, authority", got, auth)
+	}
+	if !tr.IsAhead(path) {
+		t.Fatal("a peer install that proved the list did not mark the file behind memory")
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	r, got := reloaded(t, path)
+	if !r.EmptyAuthoritative() || !slices.Equal(got, adoptSeedPatterns) {
+		t.Fatalf("a restart restored %v (authority %v); want the peer-installed seed, authority", got, r.EmptyAuthoritative())
+	}
+}
+
+// Set of exactly the seed (a local rollback or import) keeps it unproven.
+func TestSet_IdenticalToTheSeedStaysUnproven(t *testing.T) {
+	s, _, _ := seededScanner(t)
+	if err := s.Set(slices.Clone(adoptSeedPatterns)); err != nil {
+		t.Fatal(err)
+	}
+	if _, auth := s.ListForPublish(); auth {
+		t.Fatal("re-installing the seed locally proved it")
+	}
+}

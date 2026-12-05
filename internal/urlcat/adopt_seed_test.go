@@ -79,3 +79,32 @@ func TestAdoptSeed_FailedSaveTakesAuthorityBack(t *testing.T) {
 		t.Fatal("a failed adoption left the store ahead: memory is again the seed a restart rebuilds")
 	}
 }
+
+// A taxonomy in a peer's configuration snapshot is the leader's authority:
+// ReplaceAllCheckedFromPeer proves it even when it equals this node's own
+// unproven seed, and the following save writes it. The local ReplaceAll of
+// the same taxonomy (a rollback or import) keeps it unproven.
+func TestReplaceAllCheckedFromPeer_IdenticalToTheSeedProvesAndWrites(t *testing.T) {
+	s, path := seededCategories(t)
+	seed := s.All()
+	s.ReplaceAll(seed)
+	if _, auth := s.AllForPublish(); auth {
+		t.Fatal("a local re-install of the seed proved it")
+	}
+	if err := s.ReplaceAllCheckedFromPeer(seed); err != nil {
+		t.Fatal(err)
+	}
+	if got, auth := s.AllForPublish(); !auth || len(got) != len(seed) {
+		t.Fatalf("after a peer install of the seed: %d entries, authority %v; want the seed, authority", len(got), auth)
+	}
+	if err := s.SaveErr(); err != nil {
+		t.Fatal(err)
+	}
+	r := New(nil)
+	if err := r.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	if got, auth := r.AllForPublish(); !auth || len(got) != len(seed) {
+		t.Fatalf("a restart restored %d entries (authority %v); want the peer-installed seed", len(got), auth)
+	}
+}

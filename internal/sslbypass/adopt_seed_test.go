@@ -189,3 +189,30 @@ func TestAdoptSeed_PublishWaitsForTheSaveOutcome(t *testing.T) {
 		t.Fatalf("after the failed adoption the capture saw %v (authority %v); want the seed, unproven", p.list, p.auth)
 	}
 }
+
+// A list in a peer's configuration snapshot is the leader's authority (it
+// publishes only proven lists): SetFromPeer proves it even when it equals
+// this node's own unproven seed, and the following save writes the file.
+func TestSetFromPeer_IdenticalToTheSeedProvesAndWrites(t *testing.T) {
+	m, path := seededMatcher(t)
+	if err := m.SetFromPeer(slices.Clone(adoptSeedPatterns)); err != nil {
+		t.Fatal(err)
+	}
+	if got, auth := m.ListForPublish(); !auth || !slices.Equal(got, adoptSeedPatterns) {
+		t.Fatalf("after a peer install of the seed: %v, authority %v; want the seed, authority", got, auth)
+	}
+	if !m.gens.IsAhead(path) {
+		t.Fatal("a peer install that proved the list did not mark the file behind memory")
+	}
+	if err := m.SaveErr(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the peer-installed list was not written: %v", err)
+	}
+	var onDisk []string
+	if err := json.Unmarshal(data, &onDisk); err != nil || !slices.Equal(onDisk, adoptSeedPatterns) {
+		t.Fatalf("file holds %q (%v), want the seed", data, err)
+	}
+}

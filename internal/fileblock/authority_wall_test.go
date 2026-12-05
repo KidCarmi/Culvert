@@ -104,12 +104,13 @@ func awBlockerProven(fb *FileBlocker, path string) []string {
 }
 
 var awBlockerMutators = map[string]func(t *testing.T, fb *FileBlocker){
-	"Add":        func(t *testing.T, fb *FileBlocker) { fb.Add(".aw") },
-	"Remove":     func(t *testing.T, fb *FileBlocker) { fb.Remove(".exe") },
-	"AddErr":     func(t *testing.T, fb *FileBlocker) { awMust(t, fb.AddErr(".aw")) },
-	"RemoveErr":  func(t *testing.T, fb *FileBlocker) { awMust(t, fb.RemoveErr(".exe")) },
-	"ReplaceAll": func(t *testing.T, fb *FileBlocker) { fb.ReplaceAll([]string{".aw"}) },
-	"ClearAll":   func(t *testing.T, fb *FileBlocker) { fb.ClearAll() },
+	"Add":                func(t *testing.T, fb *FileBlocker) { fb.Add(".aw") },
+	"Remove":             func(t *testing.T, fb *FileBlocker) { fb.Remove(".exe") },
+	"AddErr":             func(t *testing.T, fb *FileBlocker) { awMust(t, fb.AddErr(".aw")) },
+	"RemoveErr":          func(t *testing.T, fb *FileBlocker) { awMust(t, fb.RemoveErr(".exe")) },
+	"ReplaceAll":         func(t *testing.T, fb *FileBlocker) { fb.ReplaceAll([]string{".aw"}) },
+	"ReplaceAllFromPeer": func(t *testing.T, fb *FileBlocker) { fb.ReplaceAllFromPeer([]string{".aw"}) },
+	"ClearAll":           func(t *testing.T, fb *FileBlocker) { fb.ClearAll() },
 }
 
 var awBlockerNonMutators = map[string]string{
@@ -235,6 +236,9 @@ var awProfileMutators = map[string]func(t *testing.T, s *FileProfileStore){
 	},
 	"ReplaceAll": func(t *testing.T, s *FileProfileStore) {
 		awMust(t, s.ReplaceAll([]FileExtProfile{{ID: "aw-id", Name: "aw", Extensions: []string{".aw"}}}))
+	},
+	"ReplaceAllFromPeer": func(t *testing.T, s *FileProfileStore) {
+		awMust(t, s.ReplaceAllFromPeer([]FileExtProfile{{ID: "aw-id", Name: "aw", Extensions: []string{".aw"}}}))
 	},
 }
 

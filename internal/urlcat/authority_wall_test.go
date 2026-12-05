@@ -82,6 +82,10 @@ var awMutators = map[string]func(t *testing.T, s *Store){
 		awMust(t, s.ReplaceAllChecked([]Entry{{Name: "aw", Hosts: []string{"aw.example"}}}))
 		awMust(t, s.SaveErr())
 	},
+	"ReplaceAllCheckedFromPeer": func(t *testing.T, s *Store) {
+		awMust(t, s.ReplaceAllCheckedFromPeer([]Entry{{Name: "aw", Hosts: []string{"aw.example"}}}))
+		awMust(t, s.SaveErr())
+	},
 	"ReplaceHostsDurable": func(t *testing.T, s *Store) {
 		awMust(t, s.ReplaceHostsDurable(nil, "Social Media", []string{"aw.example"}))
 	},

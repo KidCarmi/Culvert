@@ -179,13 +179,26 @@ func (s *ContentScanner) Enabled() bool {
 // Only a change asserts authority (CLU-010 R1): a list installed over an
 // identical one (an empty list over an empty one, or the configuration seed
 // over itself) keeps the authority the list had.
-func (s *ContentScanner) Set(patterns []string) error {
+func (s *ContentScanner) Set(patterns []string) error { return s.setPatterns(patterns, false) }
+
+// SetFromPeer is Set for a list received in a peer's configuration snapshot.
+// A non-nil list in a peer's configuration snapshot (the cluster leader's,
+// or an HA peer's) IS the leader's authority: the leader publishes only
+// proven lists and sends an unproven one as absent. So this install asserts
+// authority even when the contents equal this node's own unproven seed — an
+// HA standby holding the same seed as a list the leader adopted must, once
+// promoted, publish it. Only the snapshot-apply path calls it; a local
+// rollback or import keeps the "only a change proves" rule (CLU-010 R1).
+func (s *ContentScanner) SetFromPeer(patterns []string) error { return s.setPatterns(patterns, true) }
+
+// setPatterns is Set's body; peer asserts authority whatever the contents.
+func (s *ContentScanner) setPatterns(patterns []string, peer bool) error {
 	compiled, err := compilePatterns(patterns)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	if !slices.Equal(s.patterns().raw, patterns) {
+	if !slices.Equal(s.patterns().raw, patterns) || (peer && !s.emptyAuth.Load()) {
 		s.emptyAuth.Store(true)
 		s.rev++
 	}

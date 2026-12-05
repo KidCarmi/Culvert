@@ -151,13 +151,17 @@ type Feed struct {
 	// already recorded. Lock order: saveMu, then mu.
 	saveMu sync.Mutex
 
-	// adoptMu fences publication on the allowlist adoption transaction
-	// (CLU-010): AdoptAllowlistSeed holds it for its whole body (check →
-	// assert authority → saveToDisk → rollback) and DomainAllowlistForPublish
-	// takes it, so a capture never publishes an adoption whose save then
-	// fails and is taken back. Deliberately NOT saveMu: saveMu is taken
-	// inside saveToDisk (it does not span the adoption) and also covers the
-	// large feed-database write of every sync, which would stall each
+	// adoptMu fences the allowlist adoption transaction (CLU-010):
+	// AdoptAllowlistSeed holds it for its whole body (check → assert
+	// authority → its database write → rollback), and both publication
+	// (DomainAllowlistForPublish) and every other database write (saveToDisk)
+	// take it. So neither a capture nor an ordinary save (the sync loop, an
+	// import, an allowlist edit) can observe an adoption whose write then
+	// fails and is taken back: the rollback clears the authority only in
+	// memory, so a save that landed it first would make a restart restore the
+	// rejected adoption. Saves wait behind an adoption (rare, bounded by one
+	// write). Publication deliberately does NOT take saveMu, which also covers
+	// the large feed-database write of every sync and would stall each
 	// snapshot capture behind it. Lock order: adoptMu → saveMu → mu.
 	adoptMu sync.Mutex
 }
@@ -1160,8 +1164,8 @@ func sameAllowlist(a, b map[string]bool) bool {
 	return true
 }
 
-// SetDomainAllowlist replaces the entire allowlist and persists to disk.
-func (tf *Feed) SetDomainAllowlist(domains []string) error {
+// normalisedAllowlist is domains as an allowlist set (normalised, blanks dropped).
+func normalisedAllowlist(domains []string) map[string]bool {
 	next := make(map[string]bool, len(domains))
 	for _, d := range domains {
 		d = normaliseDomain(d)
@@ -1169,7 +1173,27 @@ func (tf *Feed) SetDomainAllowlist(domains []string) error {
 			next[d] = true
 		}
 	}
-	return tf.mutateAllowlist(func(map[string]bool) map[string]bool { return next })
+	return next
+}
+
+// SetDomainAllowlist replaces the entire allowlist and persists to disk.
+func (tf *Feed) SetDomainAllowlist(domains []string) error {
+	next := normalisedAllowlist(domains)
+	return tf.mutateAllowlist(func(map[string]bool) map[string]bool { return next }, false)
+}
+
+// SetDomainAllowlistFromPeer is SetDomainAllowlist for an allowlist received
+// in a peer's configuration snapshot.
+// A non-nil list in a peer's configuration snapshot (the cluster leader's,
+// or an HA peer's) IS the leader's authority: the leader publishes only
+// proven lists and sends an unproven one as absent. So this install asserts
+// authority even when the contents equal this node's own unproven seed — an
+// HA standby holding the same seed as a list the leader adopted must, once
+// promoted, publish it. Only the snapshot-apply path calls it; a local
+// rollback or import keeps the "only a change proves" rule (CLU-010 R1).
+func (tf *Feed) SetDomainAllowlistFromPeer(domains []string) error {
+	next := normalisedAllowlist(domains)
+	return tf.mutateAllowlist(func(map[string]bool) map[string]bool { return next }, true)
 }
 
 // AddDomainAllowlist adds a domain to the allowlist and persists.
@@ -1181,7 +1205,7 @@ func (tf *Feed) AddDomainAllowlist(domain string) error {
 	return tf.mutateAllowlist(func(next map[string]bool) map[string]bool {
 		next[domain] = true
 		return next
-	})
+	}, false)
 }
 
 // RemoveDomainAllowlist removes a domain from the allowlist and persists.
@@ -1190,7 +1214,7 @@ func (tf *Feed) RemoveDomainAllowlist(domain string) error {
 	return tf.mutateAllowlist(func(next map[string]bool) map[string]bool {
 		delete(next, domain)
 		return next
-	})
+	}, false)
 }
 
 // mutateAllowlist is the ONE mutation path of the domain allowlist
@@ -1206,10 +1230,13 @@ func (tf *Feed) RemoveDomainAllowlist(domain string) error {
 // published readView that CheckDomain/CheckURL read without a lock, so
 // writing into it would be a data race against every in-flight request.
 // Allowlist edits are admin-rate, the map is tens of entries.
-func (tf *Feed) mutateAllowlist(change func(next map[string]bool) map[string]bool) error {
+//
+// peer (SetDomainAllowlistFromPeer) asserts the authority whatever the
+// contents: a peer's allowlist is the leader's authority as sent.
+func (tf *Feed) mutateAllowlist(change func(next map[string]bool) map[string]bool, peer bool) error {
 	tf.mu.Lock()
 	next := change(cloneAllowlist(tf.domainAllowlist))
-	if !sameAllowlist(tf.domainAllowlist, next) {
+	if !sameAllowlist(tf.domainAllowlist, next) || (peer && !tf.allowlistAuth) {
 		tf.allowlistAuth = true
 		tf.allowlistRev++
 	}
@@ -1258,7 +1285,7 @@ func (tf *Feed) AdoptAllowlistSeed(check func(current []string) error) (bool, er
 	if dbPath == "" {
 		return true, nil
 	}
-	err := tf.saveToDisk()
+	err := tf.saveToDiskLocked()
 	if err == nil || errors.Is(err, fileutil.ErrReplacedNotSynced) {
 		return true, nil
 	}
@@ -1496,7 +1523,18 @@ func (tf *Feed) restoreAllowlistLocked(db *feedDB) {
 	tf.allowlistRev++
 }
 
+// saveToDisk writes the feed database. It takes adoptMu first, so no
+// ordinary save lands while an allowlist adoption's outcome is pending (see
+// adoptMu). Callers hold none of the feed's locks.
 func (tf *Feed) saveToDisk() error {
+	tf.adoptMu.Lock()
+	defer tf.adoptMu.Unlock()
+	return tf.saveToDiskLocked()
+}
+
+// saveToDiskLocked is saveToDisk's body. The caller holds adoptMu (never
+// saveMu or mu): AdoptAllowlistSeed calls it directly.
+func (tf *Feed) saveToDiskLocked() error {
 	tf.saveMu.Lock()
 	defer tf.saveMu.Unlock()
 	tf.mu.RLock()

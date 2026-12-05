@@ -103,13 +103,26 @@ func compilePattern(p string) (pattern, error) {
 // list over an empty one, or the configuration seed over itself — a
 // config-version rollback or import of a list that was never restored or
 // changed) keeps the authority the list had.
-func (m *Matcher) Set(patterns []string) error {
+func (m *Matcher) Set(patterns []string) error { return m.set(patterns, false) }
+
+// SetFromPeer is Set for a list received in a peer's configuration snapshot.
+// A non-nil list in a peer's configuration snapshot (the cluster leader's,
+// or an HA peer's) IS the leader's authority: the leader publishes only
+// proven lists and sends an unproven one as absent. So this install asserts
+// authority even when the contents equal this node's own unproven seed — an
+// HA standby holding the same seed as a list the leader adopted must, once
+// promoted, publish it. Only the snapshot-apply path calls it; a local
+// rollback or import keeps the "only a change proves" rule (CLU-010 R1).
+func (m *Matcher) SetFromPeer(patterns []string) error { return m.set(patterns, true) }
+
+// set is Set's body; peer asserts authority whatever the contents.
+func (m *Matcher) set(patterns []string, peer bool) error {
 	compiled, err := compileAll(patterns)
 	if err != nil {
 		return err
 	}
 	m.mu.Lock()
-	if !slices.Equal(m.raw, patterns) {
+	if !slices.Equal(m.raw, patterns) || (peer && !m.emptyAuth.Load()) {
 		m.emptyAuth.Store(true)
 		m.rev++
 	}

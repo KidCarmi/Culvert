@@ -539,3 +539,67 @@ func TestSeededLists_LegacyRecordWithoutPersistenceIsNotReplayed(t *testing.T) {
 	}
 	csdWantServed(t, "ssl_bypass_patterns", false, "a legacy record without persistence")
 }
+
+// sltSeededSnapshotFields are the seedable lists, by wire field.
+var sltSeededSnapshotFields = []string{
+	"ssl_bypass_patterns", "dpi_patterns", "url_categories", "decryption_profiles",
+	"file_profiles", "file_block_extensions", "threat_domain_allowlist",
+}
+
+// sltLeaderSnapshot is the snapshot a leader that adopted every seedable list
+// publishes when its lists are exactly what this node seeded: this node's
+// capture with each seeded list carried (non-nil) as this node holds it.
+func sltLeaderSnapshot(t *testing.T) ConfigSnapshot {
+	t.Helper()
+	snap := CurrentConfigSnapshot()
+	snap.SSLBypassPatterns, _ = sslBypass.ListForPublish()
+	snap.DPIPatterns, _ = dpiScanner.ListForPublish()
+	snap.URLCategories, _ = catStore.AllForPublish()
+	snap.DecryptionProfiles, _ = globalDecryptionProfiles.ListForPublish()
+	snap.FileProfiles, _ = globalProfileStore.ListForPublish()
+	snap.FileBlockExtensions, _ = fileBlocker.ListForPublish()
+	snap.ThreatDomainAllowlist, _ = globalThreatFeed.DomainAllowlistForPublish()
+	raw, err := json.Marshal(snap) // over the wire, as a peer receives it
+	ccpMust(t, err)
+	var out ConfigSnapshot
+	ccpMust(t, json.Unmarshal(raw, &out))
+	return out
+}
+
+// TestSeededLists_PeerSnapshotOfTheSeedIsAuthority: an HA standby (or data
+// plane) still holding its own unproven seeds applies a leader snapshot that
+// carries each list, identical to the seed (the leader adopted it). A
+// non-nil list in a peer snapshot IS the leader's authority — the leader
+// publishes only proven lists — so the install must prove it even though the
+// contents did not change; promoted, the node must publish every list, or
+// newly joining data planes never receive the adopted lists.
+func TestSeededLists_PeerSnapshotOfTheSeedIsAuthority(t *testing.T) {
+	sltControlPlane(t)
+	t.Cleanup(resetDPLastSeenEpochForTest())
+	for _, f := range sltSeededSnapshotFields {
+		csdWantServed(t, f, false, "a node on its own seeds")
+	}
+	if err := applyConfigSnapshot(sltLeaderSnapshot(t)); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	for _, f := range sltSeededSnapshotFields {
+		csdWantServed(t, f, true, "a node that applied the leader's list identical to its seed")
+	}
+}
+
+// TestSeededLists_PeerSnapshotAbsentListLeavesTheSeed (regression): a list the
+// leader sends as absent (its own seed, unproven) leaves this node's seed
+// untouched and unproven.
+func TestSeededLists_PeerSnapshotAbsentListLeavesTheSeed(t *testing.T) {
+	sltControlPlane(t)
+	t.Cleanup(resetDPLastSeenEpochForTest())
+	if err := applyConfigSnapshot(CurrentConfigSnapshot()); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	for _, f := range sltSeededSnapshotFields {
+		csdWantServed(t, f, false, "a node that applied a snapshot without the list")
+	}
+	if got := sltStatus(t, "ssl_bypass_patterns"); !got.Seeded || got.Entries != 1 {
+		t.Fatalf("the seed after an absent peer list = %+v; want it seeded and unchanged", got)
+	}
+}

@@ -1749,9 +1749,13 @@ func applySnapshotTrafficExceptBlocklist(snap ConfigSnapshot) {
 		_ = policyStore.replaceAllDurably(snap.PolicyRules)
 	}
 
-	// SSL bypass patterns.
+	// SSL bypass patterns. Every seedable list below installs through its
+	// owner's ...FromPeer installer: a non-nil list here IS the leader's
+	// authority (it publishes only proven lists), so it is proven even when
+	// it equals this node's own unproven seed (CLU-010 seeded-configuration
+	// adoption) — an HA standby must publish an adopted list once promoted.
 	if snap.SSLBypassPatterns != nil {
-		if err := sslBypass.Set(snap.SSLBypassPatterns); err != nil {
+		if err := sslBypass.SetFromPeer(snap.SSLBypassPatterns); err != nil {
 			logger.Printf("DataPlane: SSL bypass patterns: %v", err)
 		} else {
 			// P3.4 caller-side persist (Bucket-4 fsync-safe Save
@@ -1768,7 +1772,7 @@ func applySnapshotTrafficExceptBlocklist(snap ConfigSnapshot) {
 	// Set above; the aggregate maxSnapURLCategoryHosts snapshot cap is NOT
 	// this invariant.
 	if snap.URLCategories != nil {
-		if err := catStore.ReplaceAllChecked(snap.URLCategories); err != nil {
+		if err := catStore.ReplaceAllCheckedFromPeer(snap.URLCategories); err != nil {
 			logger.Printf("DataPlane: URL categories rejected (taxonomy unchanged): %v", err)
 		} else {
 			// P3.4 caller-side persist (Bucket-4 fsync-safe Save
@@ -1788,7 +1792,7 @@ func applySnapshotTrafficExceptBlocklist(snap ConfigSnapshot) {
 	// is defense-in-depth and must never install a set the preflight would
 	// have refused.
 	if snap.FileProfiles != nil {
-		if err := globalProfileStore.ReplaceAll(snap.FileProfiles); err != nil {
+		if err := globalProfileStore.ReplaceAllFromPeer(snap.FileProfiles); err != nil {
 			logger.Printf("ConfigSnapshot: file profiles NOT applied: %v", err)
 		}
 	}
@@ -1806,7 +1810,7 @@ func applySnapshotTrafficExceptBlocklist(snap ConfigSnapshot) {
 
 	// DPI patterns.
 	if snap.DPIPatterns != nil {
-		if err := dpiScanner.Set(snap.DPIPatterns); err != nil {
+		if err := dpiScanner.SetFromPeer(snap.DPIPatterns); err != nil {
 			logger.Printf("DataPlane: DPI patterns: %v", err)
 		} else {
 			// P3.4 caller-side persist (Bucket-4 fsync-safe Save
@@ -1925,7 +1929,9 @@ func applySnapshotClusterRuntime(snap ConfigSnapshot) {
 		// a CP whose allowlist is only the seeded defaults (null, CLU-010)
 		// from replacing the DP's allowlist; a proven allowlist is always
 		// sent (no omitempty), so an explicit `[]` clear DOES propagate.
-		if err := globalThreatFeed.SetDomainAllowlist(snap.ThreatDomainAllowlist); err != nil {
+		// A peer's allowlist is the leader's authority, proven even when it
+		// equals the seeded defaults (SetDomainAllowlistFromPeer).
+		if err := globalThreatFeed.SetDomainAllowlistFromPeer(snap.ThreatDomainAllowlist); err != nil {
 			logger.Printf("DataPlane: threat feed domain allowlist applied in memory but failed to persist: %v", err)
 		}
 	}
@@ -1987,7 +1993,8 @@ func applySnapshotExtendedState(snap ConfigSnapshot) {
 	// Named decryption profiles (nil-skip; applied here alongside category groups —
 	// both are named objects the policy rules reference by name).
 	if snap.DecryptionProfiles != nil {
-		globalDecryptionProfiles.ReplaceAll(snap.DecryptionProfiles)
+		// The leader's authority, proven even when it equals the seed.
+		globalDecryptionProfiles.ReplaceAllFromPeer(snap.DecryptionProfiles)
 		globalDecryptionProfiles.Save()
 	}
 
@@ -1997,7 +2004,8 @@ func applySnapshotExtendedState(snap ConfigSnapshot) {
 	// ClearAll + per-extension Add loop produced N+1 fsynced writes
 	// per snapshot apply (cap 10_000 per maxSnapFileBlockExtensions).
 	if snap.FileBlockExtensions != nil {
-		fileBlocker.ReplaceAll(snap.FileBlockExtensions)
+		// The leader's authority, proven even when it equals the seed.
+		fileBlocker.ReplaceAllFromPeer(snap.FileBlockExtensions)
 	}
 
 	// OTLP endpoint (CRIT-3).

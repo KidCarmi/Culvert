@@ -295,12 +295,18 @@ func (fb *FileBlocker) AddErr(ext string) error {
 // critical section that installs it, before the save. It returns the save's
 // error (the *Err mutators report it; the others discard it).
 func (fb *FileBlocker) mutate(next func(set map[string]bool) map[string]bool) error {
+	return fb.mutateWith(next, false)
+}
+
+// mutateWith is mutate; peer asserts authority whatever the contents
+// (ReplaceAllFromPeer).
+func (fb *FileBlocker) mutateWith(next func(set map[string]bool) map[string]bool, peer bool) error {
 	fb.mu.Lock()
 	defer fb.mu.Unlock()
 	cur := make(map[string]bool, len(fb.extensions)+1)
 	maps.Copy(cur, fb.extensions)
 	set := next(cur)
-	if !maps.Equal(fb.extensions, set) {
+	if peer || !maps.Equal(fb.extensions, set) {
 		fb.emptyAuth.Store(true)
 	}
 	fb.extensions = set
@@ -325,7 +331,22 @@ func (fb *FileBlocker) mutate(next func(set map[string]bool) map[string]bool) er
 // require deep-comparing maps under the lock and add a fast-path
 // that could deviate from the long-term durability guarantee, which
 // is out of CL-13 scope per the user brief.
-func (fb *FileBlocker) ReplaceAll(exts []string) {
+func (fb *FileBlocker) ReplaceAll(exts []string) { fb.replaceAll(exts, false) }
+
+// ReplaceAllFromPeer is ReplaceAll for an extension set received in a peer's
+// configuration snapshot.
+// A non-nil list in a peer's configuration snapshot (the cluster leader's,
+// or an HA peer's) IS the leader's authority: the leader publishes only
+// proven lists and sends an unproven one as absent. So this install asserts
+// authority even when the contents equal this node's own unproven seed — an
+// HA standby holding the same seed as a list the leader adopted must, once
+// promoted, publish it. Only the snapshot-apply path calls it; a local
+// rollback or import keeps the "only a change proves" rule (CLU-010 R1).
+func (fb *FileBlocker) ReplaceAllFromPeer(exts []string) { fb.replaceAll(exts, true) }
+
+// replaceAll is ReplaceAll's body; peer asserts authority whatever the
+// contents.
+func (fb *FileBlocker) replaceAll(exts []string, peer bool) {
 	newSet := make(map[string]bool, len(exts))
 	for _, e := range exts {
 		e = fb.norm(e)
@@ -334,7 +355,7 @@ func (fb *FileBlocker) ReplaceAll(exts []string) {
 		}
 		newSet[e] = true
 	}
-	_ = fb.mutate(func(map[string]bool) map[string]bool { return newSet }) // best-effort, as before
+	_ = fb.mutateWith(func(map[string]bool) map[string]bool { return newSet }, peer) // best-effort, as before
 }
 
 // Remove deletes an extension from the block list and persists.
