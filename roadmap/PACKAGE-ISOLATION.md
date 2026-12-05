@@ -1511,6 +1511,8 @@ boundary.
 - **Stays main.** Where the ring is stored (beside the cluster CA key) and
   how it is sealed for HA replication, when keys are generated and rotated,
   computing the digest at commit, and every decision built on a
-  verification. None of it is wired yet.
+  verification. The digest at commit is wired (step 3c-1: `Digest` over the
+  bytes the commit's size gate marshals); the ring, tags and verification
+  are not yet.
 - **Not done.** `fuzz-nightly.yml` entries for both targets are a workflow
   edit left to the owner.
