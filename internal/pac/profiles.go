@@ -184,6 +184,13 @@ type profilesFile struct {
 // nothing was written.
 var ErrProfilesChanged = errors.New("pac profiles: the active store changed since the candidate was built")
 
+// Path returns the persistence path set by Load ("" = in memory only).
+func (s *ProfileStore) Path() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.path
+}
+
 // Load reads config from the JSON file; a missing file is a no-op.
 func (s *ProfileStore) Load(path string) error {
 	s.mu.Lock()

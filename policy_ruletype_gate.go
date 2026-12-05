@@ -360,6 +360,7 @@ func hotReloadPolicyFile(path string) (applyDefaultAction bool) {
 		return false
 	}
 	logger.Printf("Reload: policy %d rules", len(policyStore.List()))
+	reportUnresolvedCategoryRefs() // POL-008: a reloaded rule can carry a dangling reference
 	return true
 }
 
