@@ -771,7 +771,7 @@ the node join that peer on a later attempt once it answers as leader.
 >   failover would answer it to a data plane that applied a commit the standby never replicated, and no
 >   release exists yet to clear that node, so it would stay on its configuration with no remedy but a
 >   wipe. They land with arming. Alerts with hysteresis follow as D5b.
-> - D5b — alerts with hysteresis: `publication_gate_not_ancestry` and `publication_gate_contradiction`
+> - D5b — alerts with hysteresis (engine in `internal/gatealert`, wiring in main): `publication_gate_not_ancestry` and `publication_gate_contradiction`
 >   page once on entering, with counts; `publication_gate_recovered` only after ten clear minutes; no
 >   re-page while a condition flaps. A condition counts only nodes that reported within five minutes, so
 >   a node that stopped polling does not hold it open. Evaluation is started from the report path and

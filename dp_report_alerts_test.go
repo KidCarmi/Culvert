@@ -33,37 +33,6 @@ func recordGateAlerts(t *testing.T) func() []AlertPayload {
 	}
 }
 
-// One page on entering; none while it flaps; recovery only after the
-// condition has stayed clear for the whole clear period.
-func TestGateAlerts_Hysteresis(t *testing.T) {
-	var h hysteresis
-	t0 := time.Unix(1_700_000_000, 0)
-	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
-	steps := []struct {
-		minute          int
-		present         bool
-		page, recovered bool
-	}{
-		{0, false, false, false}, // clear and inactive: nothing
-		{1, true, true, false},   // enters: one page
-		{2, true, false, false},  // still present: no re-page
-		{3, false, false, false}, // clear starts
-		{8, true, false, false},  // flaps back before ten clear minutes: no page
-		{9, false, false, false}, // clear restarts here
-		{18, false, false, false},
-		{19, false, false, true}, // ten clear minutes since minute 9: recovered
-		{20, false, false, false},
-		{21, true, true, false}, // a new episode pages again
-	}
-	for _, s := range steps {
-		page, recovered := h.step(s.present, true, at(s.minute), 10*time.Minute)
-		if page != s.page || recovered != s.recovered {
-			t.Fatalf("minute %d present %v: page %v recovered %v, want %v %v",
-				s.minute, s.present, page, recovered, s.page, s.recovered)
-		}
-	}
-}
-
 // The evaluation pages each condition with its count, counts only nodes that
 // reported within the freshness window, and pages recovery after the clear
 // period.
@@ -197,9 +166,10 @@ func TestGateAlerts_EveryEventIsSubscribableInTheGUI(t *testing.T) {
 	}
 }
 
-// A page raised while nobody subscribes is not spent: the condition stays
-// unpaged, and once a webhook subscribes the next evaluation pages it
-// (Codex P2 on #2255).
+// The wiring consults the subscription seam: a page raised while nobody
+// subscribes is not spent, and once a webhook subscribes the next evaluation
+// pages it (Codex P2 on #2255; the engine's own rule is tested in
+// internal/gatealert).
 func TestGateAlerts_APageWaitsForASubscriber(t *testing.T) {
 	got := recordGateAlerts(t)
 	subscribed := false
@@ -209,23 +179,13 @@ func TestGateAlerts_APageWaitsForASubscriber(t *testing.T) {
 	a := globalPublicationGateAlerts
 	a.evaluate(tab, now)
 	a.evaluate(tab, now.Add(time.Minute))
-	if len(got()) != 0 || a.notAncestry.active {
-		t.Fatalf("paged nobody, or spent the episode: %+v active %v", got(), a.notAncestry.active)
+	if len(got()) != 0 || a.engine.Active(alertGateNotAncestry) {
+		t.Fatalf("paged nobody, or spent the episode: %+v", got())
 	}
 	subscribed = true
 	tab.entries["a"] = dpClassEntry{Class: classNotAncestry, Seen: now.Add(2 * time.Minute)}
 	a.evaluate(tab, now.Add(2*time.Minute))
 	if alerts := got(); len(alerts) != 1 || alerts[0].Event != alertGateNotAncestry {
 		t.Fatalf("a subscriber added during the episode was not paged: %+v", alerts)
-	}
-
-	// Never paged, never recovered: a condition that clears unpaged sends no
-	// recovery.
-	var h hysteresis
-	if page, _ := h.step(true, false, now, time.Minute); page || h.active {
-		t.Fatal("an undeliverable page was latched")
-	}
-	if _, recovered := h.step(false, false, now.Add(time.Hour), time.Minute); recovered {
-		t.Fatal("an unpaged condition recovered")
 	}
 }

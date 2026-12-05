@@ -1520,3 +1520,22 @@ boundary.
   verification are not yet.
 - **Not done.** `fuzz-nightly.yml` entries for both targets are a workflow
   edit left to the owner.
+
+### Publication-gate alert engine (NEW OWNER, 2026-12-05)
+
+Not an extraction: a new HA-domain owner for ADR-0064 part D5b, created at
+review so the alert state machine and its white-box tests do not live in
+package main.
+
+- **Owner.** `internal/gatealert` owns the hysteresis (one page on entering a
+  condition, recovery only after `ClearFor` clear, no re-page while it
+  flaps), the delivered-only latch (a page is spent only when the injected
+  `subscribed` reports a subscriber), the event names and the alert text.
+  Standard library only (`strconv`, `sync`, `time`); no package state, no
+  `init`, no goroutine, no clock of its own (`time.Now`/`Since`/`Until`
+  rejected). Boundary test with negative controls and a pinned exported
+  surface.
+- **Stays main.** The report table and freshness window that produce the
+  counts, when evaluations run (report path and status read, rate limited,
+  on a guarded goroutine), the subscription index (`alerts.HasSubscriber`)
+  and dispatch (`deferStartupAlert`), and the Alerts-panel checkboxes.
