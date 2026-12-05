@@ -498,3 +498,42 @@ func TestAncestryRejectRemedy(t *testing.T) {
 		t.Errorf("an oversized snapshot got an ancestry remedy: %q", r)
 	}
 }
+
+// HA genesis and promotion commit their epoch before ha_config.json says HA
+// is configured: a strict lineage refuses an unrecordable commit regardless.
+func TestAncestry_StrictLineageRefusesUnrecordableCommitsBeforeHAConfigSaysSo(t *testing.T) {
+	s := armedAncestryStore(t, t.TempDir(), false) // ha_config.json: not (yet) HA
+	if err := s.activateLineage("HA enable", true); err != nil {
+		t.Fatal(err)
+	}
+	failAncestryWrites(t)
+	if err := s.Update(ConfigSnapshot{BlockedHosts: []string{"x.example"}}); err == nil || !errors.Is(err, errAncestryNotPersisted) {
+		t.Fatalf("an unrecordable commit on a strict lineage: %v, want refused", err)
+	}
+	if got := s.Get(); len(got.BlockedHosts) != 0 {
+		t.Fatalf("the refused commit became visible: %v", got.BlockedHosts)
+	}
+}
+
+// A failed promotion attempt ends only the lineage it opened: a retry that
+// already opened a newer one keeps it.
+func TestAncestry_FailedPromotionNeverEndsARetrysLineage(t *testing.T) {
+	promotionFixture(t)
+	h := standbyWith(func() error { return nil })
+	mine, ok := h.openPromotionLineage("first attempt")
+	if !ok || mine.IsZero() {
+		t.Fatal("no lineage opened")
+	}
+	retry, ok := h.openPromotionLineage("retry")
+	if !ok {
+		t.Fatal("retry opened no lineage")
+	}
+	h.endLineageUnlessLeader(mine) // the first attempt's deferred cleanup, after the retry opened
+	if globalConfigStore.lineage != retry {
+		t.Fatal("the first attempt's cleanup ended the retry's lineage: the retry would lead recording nothing")
+	}
+	h.endLineageUnlessLeader(retry)
+	if !globalConfigStore.lineage.IsZero() {
+		t.Fatal("an attempt that did not lead kept its lineage")
+	}
+}

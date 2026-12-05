@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/alerts"
+	"github.com/KidCarmi/Culvert/internal/ancestry"
 	"github.com/KidCarmi/Culvert/internal/halease"
 	"github.com/KidCarmi/Culvert/internal/reqlog"
 )
@@ -1537,10 +1538,11 @@ func (h *HAState) promote(reason string, opts ...promoteOpts) error {
 		logger.Printf("HA: promote (%s) requested but no promote context available — ignoring", reason)
 		return nil
 	}
-	if !h.openPromotionLineage(reason) {
+	lineage, ok := h.openPromotionLineage(reason)
+	if !ok {
 		return nil
 	}
-	defer h.endLineageUnlessLeader() // a promotion that does not complete ends the lineage it opened
+	defer h.endLineageUnlessLeader(lineage) // a promotion that does not complete ends the lineage it opened
 	// ADR-0005 S2: every path to leadership goes through the fence. Denied
 	// or transport-unknown ⇒ no promotion. A grant whose onPromote then
 	// fails leaves an unkept lease that simply expires after its TTL
@@ -1653,20 +1655,22 @@ func (h *HAState) promoteContextSnapshot() promoteContext {
 // activation; on a standby with no Control Plane this is a no-op and the
 // activation opens it. false: the lineage could not be written, and the
 // promotion must not proceed (the once-guard is reset for a retry).
-func (h *HAState) openPromotionLineage(reason string) bool {
-	if err := globalConfigStore.activateLineage("promotion", true); err != nil {
+func (h *HAState) openPromotionLineage(reason string) (ancestry.Lineage, bool) {
+	l, err := globalConfigStore.openLineage("promotion", true)
+	if err != nil {
 		h.promoted.Store(false)
 		logger.Printf("HA: promote (%q): %q — staying as standby", sanitizeLog(reason), sanitizeLog(err.Error()))
-		return false
+		return l, false
 	}
-	return true
+	return l, true
 }
 
-// endLineageUnlessLeader ends the lineage a promotion opened when the
-// promotion did not leave this node the leader.
-func (h *HAState) endLineageUnlessLeader() {
+// endLineageUnlessLeader ends the lineage l a promotion opened when the
+// promotion did not leave this node the leader. Only l: the once-guard is
+// reset before this runs, so a retry may already hold a newer lineage.
+func (h *HAState) endLineageUnlessLeader(l ancestry.Lineage) {
 	if !h.IsLeader() {
-		globalConfigStore.endLineage()
+		globalConfigStore.endLineageIf(l)
 	}
 }
 

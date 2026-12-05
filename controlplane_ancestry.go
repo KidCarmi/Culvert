@@ -129,30 +129,41 @@ func (s *ConfigStore) writeAncestryLocked(rec ancestry.Record) error {
 // lineage that cannot be written is an error and nothing changes: the
 // activation must not lead. Otherwise the failure is logged and the lineage
 // is used in memory.
+//
+// A strict lineage stays strict for every commit on it: an HA genesis or a
+// promotion commits its epoch before ha_config.json says HA is configured.
 func (s *ConfigStore) activateLineage(reason string, strict bool) error {
+	_, err := s.openLineage(reason, strict)
+	return err
+}
+
+// openLineage is activateLineage returning the lineage it opened (zero when
+// the store is not armed), so a caller that must later end it ends only its
+// own (endLineageIf).
+func (s *ConfigStore) openLineage(reason string, strict bool) (ancestry.Lineage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ancestryPath == "" {
-		return nil // not armed (no control-plane persistence): nothing to record
+		return ancestry.Lineage{}, nil // not armed (no control-plane persistence): nothing to record
 	}
 	var l ancestry.Lineage
 	if _, err := ancestryRand.Read(l[:]); err != nil {
-		return fmt.Errorf("ancestry: lineage ID: %w", err)
+		return ancestry.Lineage{}, fmt.Errorf("ancestry: lineage ID: %w", err)
 	}
 	next := s.ancestry.Clone()
 	if err := next.Activate(l); err != nil {
-		return err
+		return ancestry.Lineage{}, err
 	}
 	next.Compact(nil)
 	if err := s.writeAncestryLocked(next); err != nil {
 		if strict {
-			return fmt.Errorf("%w (%s): %w", errLineageNotPersisted, reason, err)
+			return ancestry.Lineage{}, fmt.Errorf("%w (%s): %w", errLineageNotPersisted, reason, err)
 		}
 		logger.Printf("ControlPlane: ancestry record write failed for %s (%v) — standalone, continuing", reason, err)
 	}
-	s.ancestry, s.lineage = next, l
+	s.ancestry, s.lineage, s.lineageStrict = next, l, strict
 	logger.Printf("ControlPlane: activation lineage %s opened (%s)", l, reason)
-	return nil
+	return l, nil
 }
 
 // recordCommitLocked puts version v in the record before the commit becomes
@@ -167,7 +178,7 @@ func (s *ConfigStore) recordCommitLocked(v int64) error {
 		return fmt.Errorf("ancestry: %w", err)
 	}
 	if err := s.writeAncestryLocked(next); err != nil {
-		if haConfiguredForAncestry() {
+		if s.lineageStrict || haConfiguredForAncestry() {
 			return fmt.Errorf("%w, commit refused: %w", errAncestryNotPersisted, err)
 		}
 		logger.Printf("ControlPlane: ancestry record write failed for version %d (%v) — standalone, continuing", v, err)
@@ -181,7 +192,17 @@ func (s *ConfigStore) recordCommitLocked(v int64) error {
 // recorded on no lineage.
 func (s *ConfigStore) endLineage() {
 	s.mu.Lock()
-	s.lineage = ancestry.Lineage{}
+	s.lineage, s.lineageStrict = ancestry.Lineage{}, false
+	s.mu.Unlock()
+}
+
+// endLineageIf ends the lineage only while it is still l: an attempt that
+// opened l never ends a lineage a later attempt opened. A zero l is a no-op.
+func (s *ConfigStore) endLineageIf(l ancestry.Lineage) {
+	s.mu.Lock()
+	if s.lineage == l { // a zero l matches only a zero lineage: nothing to end
+		s.lineage, s.lineageStrict = ancestry.Lineage{}, false
+	}
 	s.mu.Unlock()
 }
 

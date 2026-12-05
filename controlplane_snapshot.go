@@ -521,6 +521,10 @@ type ConfigStore struct {
 	ancestry     ancestry.Record
 	ancestryPath string
 	lineage      ancestry.Lineage
+	// lineageStrict: the lineage was opened strict (an HA-configured node,
+	// HA genesis or a promotion); every commit on it refuses when it cannot
+	// be recorded, whatever ha_config.json says yet.
+	lineageStrict bool
 	// commitDurable and durableThrough are the commit durability record
 	// (durability PR5a), written with the floor in the same atomic write:
 	// commitDurable says whether every registered configuration store's latest
