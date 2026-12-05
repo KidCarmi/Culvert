@@ -756,9 +756,24 @@ the node join that peer on a later attempt once it answers as leader.
 >   when the counter equals the committed snapshot's version (otherwise none, so a stated lineage gets
 >   a resync from that entry). This is strictly narrower than today: the binding never offers a delta
 >   that version matching alone would refuse.
+> - D5a — classification, display only: every report on `GetConfig` (the fast path included),
+>   `GetConfigDelta` and the heartbeat is classified by the decision table against this node's record
+>   and keyring (tags verified against an immutable copy of the ring, never under the keyring's lock)
+>   and kept in an in-memory table of one entry per identity (4096, with an overflow count). An enrolled
+>   node is accounted by the NodeID its current, non-revoked certificate authenticates; its entry is
+>   pruned when that node is removed, re-enrolled or revoked. Under `--cluster-insecure` a caller with no
+>   certificate is accounted to the NodeID it states, or to its address, never authenticated. Unenrolled
+>   callers are not recorded. `GET /api/cluster/ha` carries `publication_gate` (counts per class, the
+>   lineage-less aggregate, up to 50 non-trusted nodes, operator lines) and the HA panel shows the lines.
+>   *Refinement (sequencing):* the unarmed rule (a valid tag that is not ancestry, or contradicts the
+>   record, is answered `unchanged`) and the fast path on the committed snapshot's version are **not**
+>   in this step. The rule was designed for a world in which every promotion arms; before arming, every
+>   failover would answer it to a data plane that applied a commit the standby never replicated, and no
+>   release exists yet to clear that node, so it would stay on its configuration with no remedy but a
+>   wipe. They land with arming. Alerts with hysteresis follow as D5b.
 > - Next, in order:
->   classification and the unarmed rule; arming and disarm; hold and reconciliation; release;
->   upgrade-order guards.
+>   alerts (D5b); arming and disarm, with the unarmed rule and the fast path; hold and reconciliation;
+>   release; upgrade-order guards.
 >
 > **Refinements made in implementation** (each strictly safer; flagged for the owner):
 >

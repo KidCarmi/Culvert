@@ -109,6 +109,9 @@ func (s *controlPlaneServer) GetConfig(ctx context.Context, req json.RawMessage)
 	}
 	var greq getConfigRequest
 	_ = json.Unmarshal(req, &greq) // tolerate empty/"{}"/garbage → KnownVersion 0
+	// ADR-0064 D5a: classify and record what the caller states. Fast-path
+	// polls count too. It decides nothing about the reply.
+	noteDataPlaneReport(ctx, "", dpReport{Version: greq.KnownVersion, knownProvenance: greq.knownProvenance})
 	if greq.KnownVersion > 0 && greq.KnownVersion >= globalConfigStore.Version() {
 		cv, cl := globalConfigStore.committedSnapshotVersionLineage()
 		return json.Marshal(configUnchangedReply{ConfigUnchanged: true, Version: greq.KnownVersion,
@@ -328,25 +331,32 @@ func (c *configMarshalCache) reset() {
 // enrollment) — a missing peer cert or missing TLS info yields false, so
 // unauthenticated bootstrap callers are correctly treated as unenrolled.
 func callerIsEnrolledNode(ctx context.Context) bool {
+	_, ok := enrolledCallerNodeID(ctx)
+	return ok
+}
+
+// enrolledCallerNodeID is the enrolled node whose current, non-revoked
+// certificate authenticated the request, or false (no TLS peer certificate,
+// a revoked serial, or one no enrolled node holds).
+func enrolledCallerNodeID(ctx context.Context) (string, bool) {
+	serial, ok := peerCertSerial(ctx)
+	if !ok {
+		return "", false
+	}
+	return globalClusterStore.EnrolledNodeForSerial(serial)
+}
+
+// peerCertSerial is the serial (hex) of the request's TLS peer certificate.
+func peerCertSerial(ctx context.Context) (string, bool) {
 	p, ok := peer.FromContext(ctx)
 	if !ok || p.AuthInfo == nil {
-		return false
+		return "", false
 	}
 	tlsInfo, ok := p.AuthInfo.(credentials.TLSInfo)
 	if !ok || len(tlsInfo.State.PeerCertificates) == 0 {
-		return false
+		return "", false
 	}
-	serial := tlsInfo.State.PeerCertificates[0].SerialNumber.Text(16)
-	if globalClusterStore.IsRevoked(serial) {
-		return false
-	}
-	nodes := globalClusterStore.ListNodes()
-	for i := range nodes { // index-based: EnrolledNode is 176 bytes (rangeValCopy)
-		if nodes[i].CertSerial == serial {
-			return true
-		}
-	}
-	return false
+	return tlsInfo.State.PeerCertificates[0].SerialNumber.Text(16), true
 }
 
 func (s *controlPlaneServer) PushMetrics(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
@@ -363,6 +373,7 @@ func (s *controlPlaneServer) PushMetrics(ctx context.Context, raw json.RawMessag
 	nodeMetricsMu.Lock()
 	nodeMetrics[report.NodeID] = report
 	nodeMetricsMu.Unlock()
+	noteDataPlaneReport(ctx, report.NodeID, dpReport{Version: report.ConfigVersion, knownProvenance: report.knownProvenance})
 
 	// Update heartbeat. M5 PR-B: carry the DP's reported build version so the
 	// cluster node list shows which culvert version each node is actually on.

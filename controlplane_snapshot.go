@@ -1690,6 +1690,13 @@ func (s *ConfigStore) committedSnapshotVersionLineage() (version int64, lineage 
 	return s.snap.Version, s.snap.Lineage
 }
 
+// lookupAncestry classifies (l, v) against this node's ancestry record (D5).
+func (s *ConfigStore) lookupAncestry(l ancestry.Lineage, v int64) ancestry.Verdict {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.ancestry.Lookup(l, v)
+}
+
 // Subscribe returns a channel that receives a signal on every config update.
 func (s *ConfigStore) Subscribe() chan struct{} {
 	ch := make(chan struct{}, 1)

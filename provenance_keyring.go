@@ -28,6 +28,7 @@ import (
 	"io/fs"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/ancestry"
@@ -58,6 +59,11 @@ type provenanceKeyring struct {
 	held      bool       // ring was loaded or generated for dir
 	persisted bool       // ring is the one stored in dir
 	sealed    sealedRing // the ring sealed for the HA bundle (D3c-2b)
+	// verifier is an immutable copy of the held ring, published on every
+	// install, that tags are verified against without k.mu: the request path
+	// classifies data-plane reports (D5) and k.mu can be held across the
+	// ring's own disk I/O. Nil while no ring is held.
+	verifier atomic.Pointer[provenance.Ring]
 }
 
 // install makes ring the held ring for dir. Called with k.mu held. A sealed
@@ -67,6 +73,15 @@ func (k *provenanceKeyring) install(dir string, ring provenance.Ring, persisted 
 		k.sealed = sealedRing{}
 	}
 	k.dir, k.ring, k.held, k.persisted = dir, ring, true, persisted
+	k.verifier.Store(&provenance.Ring{Keys: append([]provenance.Key(nil), ring.Keys...)})
+}
+
+// verify reports whether tag is a valid provenance tag for (lineage, version,
+// digest) under the held ring. False when no ring is held: an unverifiable tag
+// is never evidence.
+func (k *provenanceKeyring) verify(tag []byte, lineage ancestry.Lineage, version int64, digest [provenance.DigestSize]byte) bool {
+	ring := k.verifier.Load()
+	return ring != nil && ring.Verify(tag, lineage, version, digest)
 }
 
 var globalProvenanceKeyring = &provenanceKeyring{}

@@ -2275,6 +2275,7 @@ func apiClusterHA(w http.ResponseWriter, r *http.Request) {
 		addAuthorityStatus(resp)
 		addConfigDurabilityStatus(resp)
 		addHAStandbyBundleStatus(resp)
+		addPublicationGateStatus(resp)
 		// M5: recent role-transition history (promotions + self-fences), newest
 		// first. Raw facts for the HA panel; empty when nothing has transitioned.
 		resp["failover_events"] = globalHAFailoverRing.Load().list()

@@ -9,6 +9,19 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **The control plane classifies what each data plane says it holds
+  (ADR-0064 part D5a).** Every `GetConfig`, `GetConfigDelta` and heartbeat
+  report is classified against this node's ancestry record and provenance
+  keyring: holds nothing, trusted, not ancestry (a validly tagged version this
+  node never received), contradiction, or unknown. One in-memory entry per
+  node (bounded at 4096, with an overflow count), pruned when the node is
+  removed, re-enrolled or revoked. `GET /api/cluster/ha` reports it as
+  `publication_gate` (counts, the lineage-less aggregate, up to 50 non-trusted
+  nodes, operator lines), and the HA panel shows the lines. Display only:
+  nothing served changes. Under `--cluster-insecure` a caller without a
+  certificate is accounted to the node ID it states, or its address, and is
+  never authenticated.
+
 - **Data planes now report the provenance of the configuration they hold
   (ADR-0064 part D4b).** A data plane keeps the lineage, digest and tag of the
   last snapshot or delta it applied, including across a restart, and states

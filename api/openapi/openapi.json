@@ -1321,6 +1321,65 @@
             "description": "Revalidating leader only. The state of the standby promise this node needs to resume (ADR-0064 part C): requested, granted (committing), or refused with the standby's reason.",
             "type": "string"
           },
+          "publication_gate": {
+            "description": "Control Plane: what the data planes polling this node state about the configuration they hold, classified against this node's ancestry record and provenance keyring (ADR-0064 part D). In-memory, one entry per node; display only, it changes nothing that is served.",
+            "properties": {
+              "armed": {
+                "description": "Whether the publication gate is armed. Always false until arming is implemented.",
+                "type": "boolean"
+              },
+              "classes": {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "description": "Nodes per class: holds_nothing, trusted (an ancestor of this node's configuration), not_ancestry (a validly tagged version this node never received), contradiction (a valid tag above a version the record knows exactly), unknown (no lineage, no valid tag, or not decidable).",
+                "type": "object"
+              },
+              "lineage_less": {
+                "description": "Nodes that state no lineage (an older build, or a node holding an untagged snapshot).",
+                "type": "integer"
+              },
+              "lines": {
+                "description": "Operator-facing summary lines for the conditions above.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "nodes": {
+                "description": "The nodes not classified trusted or holds_nothing, by node ID, at most 50.",
+                "items": {
+                  "properties": {
+                    "class": {
+                      "type": "string"
+                    },
+                    "lineage": {
+                      "type": "string"
+                    },
+                    "node_id": {
+                      "type": "string"
+                    },
+                    "seen": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "version": {
+                      "format": "int64",
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "overflow": {
+                "description": "Reports from further nodes not recorded because the table is full.",
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
           "publish_authorized": {
             "description": "Whether this node may distribute configuration and accept changes to it. False for a node that holds the leader role without the fencing lease (publish_hold_reason says so).",
             "type": "boolean"
