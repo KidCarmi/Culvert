@@ -309,27 +309,38 @@ func policyFileIDs(f PolicyFile, p *StandingPolicy) (ids []string, known bool) {
 		if !ok {
 			continue // not a mapping: it asserts no id
 		}
-		for _, mv := range m.Values {
-			if _, merge := unwrapNode(mv.Key).(*ast.MergeKeyNode); merge {
-				known = false
-				continue
-			}
-			key, ok := scalarText(mv.Key)
-			if !ok {
-				known = false
-				continue
-			}
-			if key != "id" {
-				continue
-			}
-			id, ok := scalarText(mv.Value)
-			if !ok {
-				known = false
-				continue
-			}
-			if id != "" {
-				ids = appendUniq(ids, id)
-			}
+		docIDs, docKnown := mappingIDs(m)
+		for _, id := range docIDs {
+			ids = appendUniq(ids, id)
+		}
+		known = known && docKnown
+	}
+	return ids, known
+}
+
+// mappingIDs is the `id` values a top-level mapping asserts; known is false
+// when a key or an id value is not a plain scalar, or a merge key could
+// inject one.
+func mappingIDs(m *ast.MappingNode) (ids []string, known bool) {
+	known = true
+	for _, mv := range m.Values {
+		if _, merge := unwrapNode(mv.Key).(*ast.MergeKeyNode); merge {
+			known = false
+			continue
+		}
+		key, ok := scalarText(mv.Key)
+		if !ok {
+			known = false
+			continue
+		}
+		if key != "id" {
+			continue
+		}
+		switch id, ok := scalarText(mv.Value); {
+		case !ok:
+			known = false
+		case id != "":
+			ids = append(ids, id)
 		}
 	}
 	return ids, known
@@ -419,10 +430,6 @@ func parsePolicy(f PolicyFile, clk policyClock, components []string) (p *Standin
 	return p, why
 }
 
-func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
-}
-
 // firstLine is the first line of a parser error (goccy appends a source
 // excerpt on the following lines).
 func firstLine(s string) string {
@@ -451,7 +458,7 @@ type policyClock struct {
 	base, live time.Time
 }
 
-func newPolicyClock(baseDate, today string) (policyClock, string) {
+func newPolicyClock(baseDate, today string) (clk policyClock, problem string) {
 	base, err := time.Parse(dateLayout, baseDate)
 	if err != nil {
 		return policyClock{}, fmt.Sprintf("the base commit date %q is not a date", baseDate)

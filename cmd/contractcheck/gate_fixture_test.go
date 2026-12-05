@@ -3,7 +3,6 @@ package main
 import (
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -257,8 +256,9 @@ const testOwnerPolicySig = "TEST STAND-IN: an owner signature the workflow verif
 
 // signPolicies adds the owner stand-in signature of every policy file in g.
 func signPolicies(g gateTree) gateTree {
-	for p, body := range g {
-		if path.Dir(p) == surface.StandingPoliciesDir && (path.Ext(p) == ".yaml" || path.Ext(p) == ".yml") {
+	for name, body := range g {
+		if rest, ok := strings.CutPrefix(name, surface.StandingPoliciesDir+"/"); ok && !strings.Contains(rest, "/") &&
+			(strings.HasSuffix(rest, ".yaml") || strings.HasSuffix(rest, ".yml")) {
 			g[surface.StandingPoliciesDir+"/"+surface.StandingPolicyDigest([]byte(body))+".sig"] = testOwnerPolicySig
 		}
 	}
@@ -268,8 +268,9 @@ func signPolicies(g gateTree) gateTree {
 // standInVerified lists the digests of g's stand-in signature files.
 func standInVerified(g gateTree) []string {
 	var out []string
-	for p, body := range g {
-		if d, ok := strings.CutSuffix(path.Base(p), ".sig"); ok && path.Dir(p) == surface.StandingPoliciesDir && body == testOwnerPolicySig {
+	for name, body := range g {
+		rest, ok := strings.CutPrefix(name, surface.StandingPoliciesDir+"/")
+		if d, isSig := strings.CutSuffix(rest, ".sig"); ok && isSig && !strings.Contains(d, "/") && body == testOwnerPolicySig {
 			out = append(out, d)
 		}
 	}

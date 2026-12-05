@@ -340,19 +340,8 @@ func TestGateWorkflowE2E(t *testing.T) {
 	// with the guard on; the same policy added by the pull request itself
 	// authorizes nothing, and so does the policy merged while the guard was
 	// off without that signature (report-only laundering).
-	keys := t.TempDir()
-	ownerKey, ownerLine := newPolicySigner(t, keys, "owner")
-	signedBase := func(g gateTree) gateTree {
-		g = g.clone()
-		g[surface.SignersPath] = "# signers\n" + ownerLine
-		for p, body := range g {
-			if strings.HasPrefix(p, surface.StandingPoliciesDir+"/") && strings.HasSuffix(p, ".yaml") {
-				d := surface.StandingPolicyDigest([]byte(body))
-				g[surface.StandingPoliciesDir+"/"+d+".sig"] = signIn(t, ownerKey, surface.StandingPolicyNamespace, d)
-			}
-		}
-		return g
-	}
+	ownerKey, ownerLine := newPolicySigner(t, t.TempDir(), "owner")
+	signedBase := func(g gateTree) gateTree { return realSigned(t, g, ownerKey, ownerLine) }
 	withSigners := signedBase(base)
 	withPolicy := withSigners.clone()
 	withPolicy[gatePolicyPath] = gatePolicySP1
@@ -411,4 +400,19 @@ func TestGateWorkflowE2E(t *testing.T) {
 			}
 		})
 	}
+}
+
+// realSigned returns g with ownerLine as its signer list and a real owner
+// signature (ownerKey, standing-policy namespace) over every policy in it.
+func realSigned(t *testing.T, g gateTree, ownerKey, ownerLine string) gateTree {
+	t.Helper()
+	g = g.clone()
+	g[surface.SignersPath] = "# signers\n" + ownerLine
+	for p, body := range g {
+		if strings.HasPrefix(p, surface.StandingPoliciesDir+"/") && strings.HasSuffix(p, ".yaml") {
+			d := surface.StandingPolicyDigest([]byte(body))
+			g[surface.StandingPoliciesDir+"/"+d+".sig"] = signIn(t, ownerKey, surface.StandingPolicyNamespace, d)
+		}
+	}
+	return g
 }
