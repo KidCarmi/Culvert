@@ -543,7 +543,12 @@ linked above is the only supported reference.
   fixed or restored (deleting it generates a new ring, which makes tags
   issued under the old one unverifiable). When moving a legacy cluster CA
   directory, move this file with the `cluster-ca.*` files. Restoring an
-  archive taken before the keyring existed keeps the live one.
+  archive taken before the keyring existed keeps the live one. An HA standby
+  adds the leader's keys to its own keyring at every sync (sealed in transit
+  with the HA token). If its own keyring is unreadable it is never
+  overwritten: the standby keeps syncing policy and revocations, logs
+  `the leader's provenance keyring was not merged`, and cannot be promoted
+  until the KEK is fixed or the file restored.
 * `config_versions/v{N}.json` — automatic config snapshots (50 kept)
 * `ha_ancestry.json` — which configuration versions this node's
   configuration descends from (ADR-0064 part D): on a Control Plane, those

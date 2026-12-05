@@ -896,6 +896,12 @@ type HAStateBundle struct {
 	// keeps its record resyncing (trusts nothing).
 	Lineage  string          `json:"lineage,omitempty"`
 	Ancestry json.RawMessage `json:"ancestry,omitempty"`
+	// ProvenanceKeysEncrypted is the leader's provenance keyring, sealed like
+	// CAKeyEncrypted with associated data binding it to this field and the HA
+	// token's scope (ADR-0064 part D3c-2b). Omitted when the leader holds no
+	// ring; an older standby ignores it, and a standby receiving none keeps
+	// its own ring.
+	ProvenanceKeysEncrypted string `json:"provenance_keys_encrypted,omitempty"`
 }
 
 // fitRevocationsToBudget returns the highest-value prefix of entries whose
@@ -1006,6 +1012,13 @@ func normalizeAdvertisedAddr(ctx context.Context, adv string) string {
 // haEncryptKey encrypts data with AES-256-GCM using a key derived from the
 // HA token via PBKDF2-SHA256. Returns base64(salt + nonce + ciphertext).
 func haEncryptKey(plaintext []byte, token string) (string, error) {
+	return haSeal(plaintext, token, nil)
+}
+
+// haSeal is haEncryptKey with associated data, which the blob is bound to:
+// it opens only with the same aad (ADR-0064 part D: the provenance keyring's
+// field name and token scope). A nil aad is the original format.
+func haSeal(plaintext []byte, token string, aad []byte) (string, error) {
 	salt := make([]byte, 32)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
@@ -1023,7 +1036,7 @@ func haEncryptKey(plaintext []byte, token string) (string, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
-	ct := gcm.Seal(nil, nonce, plaintext, nil)
+	ct := gcm.Seal(nil, nonce, plaintext, aad)
 	out := make([]byte, 0, len(salt)+len(nonce)+len(ct))
 	out = append(out, salt...)
 	out = append(out, nonce...)
@@ -1034,6 +1047,11 @@ func haEncryptKey(plaintext []byte, token string) (string, error) {
 // haDecryptKey decrypts a base64-encoded (salt + nonce + ciphertext) blob
 // using the HA token as passphrase.
 func haDecryptKey(encoded string, token string) ([]byte, error) {
+	return haOpen(encoded, token, nil)
+}
+
+// haOpen opens a blob haSeal sealed with the same associated data.
+func haOpen(encoded string, token string, aad []byte) ([]byte, error) {
 	data, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
 		return nil, err
@@ -1053,7 +1071,7 @@ func haDecryptKey(encoded string, token string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return gcm.Open(nil, nonce, ct, nil)
+	return gcm.Open(nil, nonce, ct, aad)
 }
 
 // HASync returns the full state bundle for HA standby replication.
@@ -1145,6 +1163,14 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 	// present and returns before writing anything.
 	mergeAndPersistRevocations(nil, "HA leader")
 
+	// ADR-0064 part D3c-2b: the keyring, sealed once per ring and token. A
+	// seal failure omits it (the standby keeps its own ring) rather than
+	// failing the sync, which a standby would count toward failover.
+	provenanceKeys, sealErr := globalProvenanceKeyring.sealedForBundle(req.Token)
+	if sealErr != nil {
+		logger.Printf("HA: provenance keyring not sent: %v", sealErr)
+	}
+
 	published, lineage, ancestryRec := globalConfigStore.leaderAncestryForBundle()
 	bundle := HAStateBundle{
 		ClusterState:     stateJSON,
@@ -1158,6 +1184,8 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 		Revocations:      sessionRevoked.ExportRevocations(), // CHAOS-68: the standby verifies the same cookies
 		Lineage:          lineage,                            // ADR-0064 part D: what the standby follows
 		Ancestry:         ancestryRec,
+		// ADR-0064 part D3c-2b
+		ProvenanceKeysEncrypted: provenanceKeys,
 	}
 
 	return marshalHABundleWithinFrame(bundle, maxHABundleWireBytes)

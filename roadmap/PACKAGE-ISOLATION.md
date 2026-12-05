@@ -1514,7 +1514,9 @@ boundary.
   verification. The digest at commit is wired (step 3c-1: `Digest` over the
   bytes the commit's size gate marshals), and so is the ring's storage
   (step 3c-2a: `provenance_keyring.go` stores the `Encode` form beside the
-  cluster CA key, under its at-rest rules); replication, tags and
+  cluster CA key, under its at-rest rules) and its sealed replication
+  (step 3c-2b: `provenance_keyring_replication.go` seals the stored form
+  for the HA bundle and the standby unites rings with `Merge`); tags and
   verification are not yet.
 - **Not done.** `fuzz-nightly.yml` entries for both targets are a workflow
   edit left to the owner.

@@ -709,7 +709,27 @@ the node join that peer on a later attempt once it answers as leader.
 >   *Refinement:* it is ensured at activation, before the lineage and the first commit, rather than
 >   inside the CA's own load, because the CA is loaded after the activation's first publish and its
 >   failure only disables enrollment. Nothing tags or verifies with the ring yet.
-> - Next, in order: the keyring's sealed replication (and its explicit rotation);
+> - D3c-2b — the keyring's sealed replication: the leader's `HASync` bundle carries its ring as
+>   `provenance_keys_encrypted`, sealed like `ca_key_encrypted` with associated data binding the blob to
+>   that field name and the HA token's scope (a domain-separated SHA-256 of the token), so it opens as
+>   no other field and under no other token; the CA key's format is unchanged. The sealed blob is cached
+>   and re-sealed only when the ring or the token changes. The standby merges it into its own ring as
+>   the bounded union and persists the result in its cluster CA directory after the CA and before any
+>   state is imported. A blob that does not open or decode (an unknown future format included), a
+>   local ring that cannot be read (always re-read, never overwritten), or a union that cannot be
+>   persisted does **not** refuse the bundle: its policy and revocations still apply, and the node
+>   cannot lead while its own ring is unreadable (promotion checks it strictly). The failure is logged
+>   when it starts and clears, and retried when the leader's blob changes or every 15 minutes; a merged
+>   blob is not opened again. A leader that cannot seal the ring omits it rather than failing the sync.
+>   A bundle without the field (an older leader) leaves the standby's ring as it is, and the standby
+>   bundle file never carries it.
+>   *Refinements:* the CA's refuse-the-bundle rule is not copied, because a standby frozen on stale
+>   revocations over a key nothing verifies yet is the worse failure; no key is pinned yet (references arrive with the wire tuple and the preserved
+>   snapshot), so the union drops only beyond 16 keys; replication runs leader to standby only, so a
+>   restored *leader* re-unites with its peer's keys when it next follows, not at the next poll.
+>   Explicit rotation (and rotation with the CA) is deferred to the release step with its admin
+>   surface: until then the ring holds one key per node that ever activated without one.
+> - Next, in order:
 >   the wire tuple; classification and the unarmed rule; arming and disarm; hold and reconciliation;
 >   release; upgrade-order guards.
 >

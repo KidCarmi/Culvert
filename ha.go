@@ -1429,6 +1429,11 @@ func applyHABundle(bundle *HAStateBundle, token string) bool {
 			return false
 		}
 	}
+	// ADR-0064 part D3c-2b: the leader's provenance keys join this standby's
+	// ring, durably, with the CA and before any state is imported. A keyring
+	// that cannot be merged never refuses the bundle (its policy and
+	// revocations still apply); it keeps this node from leading instead.
+	noteReplicatedKeyring(bundle.ProvenanceKeysEncrypted, token)
 
 	// Apply cluster state (only after the CA has been validated + applied).
 	if err := globalClusterStore.ImportFullState(bundle.ClusterState); err != nil {
