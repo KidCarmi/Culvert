@@ -771,6 +771,18 @@ the node join that peer on a later attempt once it answers as leader.
 >   failover would answer it to a data plane that applied a commit the standby never replicated, and no
 >   release exists yet to clear that node, so it would stay on its configuration with no remedy but a
 >   wipe. They land with arming. Alerts with hysteresis follow as D5b.
+> - D6a — the lease history key (`internal/halease`): every grant also puts `/culvert/ha/leader-history`
+>   (holder and a caller note, bound to no lease) in the lease's own transaction and reads its previous
+>   value; `AcquireNoting` returns the previous holder, note and epoch (its mod revision), and `Acquire`
+>   is `AcquireNoting` with no note, so every grant records itself. A value this package did not write is
+>   reported malformed, never as the caller's own. The fake models revision gaps
+>   (`SetRevisionStepForTest`); one suite runs on the fake and on embedded etcd. Not wired: nothing
+>   reads it yet. Writing it from now on means a later build that arms on it finds history.
+>   *Refinement:* the key is named under the lease key's own prefix, so an etcd role granted the prefix
+>   `/culvert/ha/leader` covers it (runbook updated). A role granted the exact lease key alone (enough
+>   before) refuses the two-key transaction; the acquire then falls back to the lease key alone and
+>   reports `Previous.Unrecorded`, so leadership never depends on the history key. What arming does with
+>   an unrecorded history is arming's decision.
 > - Next, in order:
 >   alerts (D5b); arming and disarm, with the unarmed rule and the fast path; hold and reconciliation;
 >   release; upgrade-order guards.
