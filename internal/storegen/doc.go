@@ -22,6 +22,10 @@
 //     includes. The returned generation is what the write will hold.
 //   - Saved(path, gen) is called after that write LANDED. A failed write
 //     records nothing: the durability ledger already records the failure.
+//   - IsAhead(path) reports one path. A store whose rollback restores memory
+//     samples it before the mutation (under the lock that serializes its
+//     writers): if memory was not ahead then, it equals the file again after
+//     the rollback, and the store records Saved(path, Capture(path)).
 //   - Retain(paths) forgets every other path, for a store rebound to a new
 //     file.
 //   - Ahead() names the paths whose memory is ahead of the last landed

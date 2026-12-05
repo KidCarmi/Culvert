@@ -51,16 +51,16 @@ func configLedgerTargets() []configLedgerTarget {
 			}
 			return []string{p, p + ".manual"}
 		}},
-		{owner: "policyStore", gen: genPendingMemoryFirst, paths: func() []string { return one(policyStore.Path()) }},
+		{owner: "policyStore", gen: genTracked, paths: func() []string { return one(policyStore.Path()) }},
 		{owner: "sslBypass", gen: genPendingOther, paths: func() []string { return one(sslBypass.Path()) }},
 		{owner: "dpiScanner", gen: genPendingOther, paths: func() []string { return one(dpiScanner.Path()) }},
 		{owner: "fileBlocker", gen: genClosedByLock, paths: func() []string { return one(fileBlocker.Path()) }},
 		{owner: "pacStore", gen: genClosedByLock, paths: func() []string { return one(pacStore.Path()) }},
 		{owner: "pacProfiles", gen: genClosedByLock, paths: func() []string { return one(pacProfiles.Path()) }},
-		{owner: "globalCategoryGroups", gen: genPendingMemoryFirst, paths: func() []string { return one(globalCategoryGroups.Path()) }},
-		{owner: "globalDecryptionProfiles", gen: genPendingMemoryFirst, paths: func() []string { return one(globalDecryptionProfiles.Path()) }},
-		{owner: "catStore", gen: genPendingMemoryFirst, paths: func() []string { return one(catStore.Path()) }},
-		{owner: "globalCategoryOverrides", gen: genPendingMemoryFirst, paths: func() []string { return one(globalCategoryOverrides.Path()) }},
+		{owner: "globalCategoryGroups", gen: genTracked, paths: func() []string { return one(globalCategoryGroups.Path()) }},
+		{owner: "globalDecryptionProfiles", gen: genTracked, paths: func() []string { return one(globalDecryptionProfiles.Path()) }},
+		{owner: "catStore", gen: genTracked, paths: func() []string { return one(catStore.Path()) }},
+		{owner: "globalCategoryOverrides", gen: genTracked, paths: func() []string { return one(globalCategoryOverrides.Path()) }},
 		{owner: "globalProfileStore", gen: genClosedByLock, paths: func() []string { return one(globalProfileStore.Path()) }},
 		{owner: "globalThreatFeed", gen: genTracked, paths: func() []string { return one(globalThreatFeed.DBPath()) }},
 		{owner: "idpRegistry", gen: genClosedByLock, paths: func() []string {

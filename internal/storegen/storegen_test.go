@@ -112,3 +112,19 @@ func TestTracker_RetainForgetsRetiredFiles(t *testing.T) {
 	var nilT *Tracker
 	nilT.Retain(nil)
 }
+
+func TestTracker_IsAheadIsPerPath(t *testing.T) {
+	tr := New()
+	tr.Mutated("/d/a.json")
+	if !tr.IsAhead("/d/./a.json") || tr.IsAhead("/d/b.json") || tr.IsAhead("") {
+		t.Fatal("IsAhead must report only the mutated path")
+	}
+	tr.Saved("/d/a.json", tr.Capture("/d/a.json"))
+	if tr.IsAhead("/d/a.json") {
+		t.Fatal("ahead after its write landed")
+	}
+	var nilT *Tracker
+	if nilT.IsAhead("/d/a.json") {
+		t.Fatal("a nil tracker reported a path ahead")
+	}
+}

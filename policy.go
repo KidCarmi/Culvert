@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -12,8 +13,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/hostutil"
 	"github.com/KidCarmi/Culvert/internal/sslbypass"
+	"github.com/KidCarmi/Culvert/internal/storegen"
 	"github.com/KidCarmi/Culvert/internal/urlcat"
 )
 
@@ -303,6 +306,10 @@ type PolicyStore struct {
 	path      string
 	version   int64  // incremented on every mutation
 	updatedAt string // RFC3339 timestamp of last mutation
+	// gens tracks whether the rules changed after the file's last landed
+	// write (internal/storegen; policy_store_generations.go). Injected for
+	// the running store only; nil tracks nothing. Read and written under mu.
+	gens *storegen.Tracker
 	// adoptUnsaved is set when Load adopted a path whose file did not exist
 	// and the immediate write of the current in-memory rules FAILED: the path
 	// is configured but nothing is on disk, so Persisted() must keep reporting
@@ -379,6 +386,7 @@ func (ps *PolicyStore) Persisted() bool {
 
 // bumpVersion must be called under ps.mu.Lock().
 func (ps *PolicyStore) bumpVersion() {
+	ps.gens.Mutated(ps.path) // every rule mutation bumps the version
 	ps.version++
 	ps.updatedAt = time.Now().UTC().Format(time.RFC3339)
 }
@@ -467,6 +475,7 @@ func (ps *PolicyStore) Load(path string) error {
 			ps.mu.Lock()
 			ps.path = path
 			ps.adoptUnsaved.Store(true)
+			ps.gens.Mutated(path) // the current rules are on no disk until the save below lands
 			ps.mu.Unlock()
 			if saveErr := ps.SaveErr(); saveErr != nil {
 				logWarnf("Policy: adopted %s but could not persist current rules yet: %v", sanitizeLog(path), saveErr)
@@ -508,6 +517,7 @@ func (ps *PolicyStore) Load(path string) error {
 	ps.sortLocked()
 	// A successfully parsed, existing file is durable by definition.
 	ps.adoptUnsaved.Store(false)
+	ps.markLoadedLocked(migrated == 0)
 	ps.mu.Unlock()
 	// Restore persisted version from sidecar .meta file.
 	ps.loadMeta()
@@ -648,6 +658,7 @@ func (ps *PolicyStore) saveTo(path string) error {
 		snapshot[i].LastHit = "" // computed display field — never persist it into the rules file
 	}
 	meta := policyMeta{Version: ps.version, UpdatedAt: ps.updatedAt}
+	gens, gen := ps.gens, ps.gens.Capture(path)
 	ps.mu.RUnlock()
 
 	data, err := json.MarshalIndent(snapshot, "", "  ")
@@ -658,8 +669,12 @@ func (ps *PolicyStore) saveTo(path string) error {
 	// Skip saveMeta on failure so the .meta sidecar can't record a newer
 	// version/timestamp than the rules actually on disk.
 	if err := atomicWriteFile(path, data, 0o600); err != nil {
+		if errors.Is(err, fileutil.ErrReplacedNotSynced) {
+			gens.Saved(path, gen) // the content landed (an unsynced directory is the ledger's)
+		}
 		return fmt.Errorf("write policy rules: %w", err)
 	}
+	gens.Saved(path, gen)
 	ps.mu.Lock()
 	if ps.path == path {
 		ps.adoptUnsaved.Store(false)

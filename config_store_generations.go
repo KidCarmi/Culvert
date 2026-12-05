@@ -40,9 +40,6 @@ const (
 	// genAdminTickets: admin_settings.json, whose detached saves carry
 	// completion tickets (admin_settings_save_ticket.go).
 	genAdminTickets
-	// genPendingMemoryFirst: open; memory-first-then-rollback stores, tracked
-	// by the G2 PR.
-	genPendingMemoryFirst
 	// genPendingOther: open; tracked by the G3 PR.
 	genPendingOther
 )
@@ -50,8 +47,13 @@ const (
 // configStoreGenerationInjectors are the stores that report generations,
 // keyed by ledger owner. Every genTracked target has exactly one entry.
 var configStoreGenerationInjectors = map[string]func(*storegen.Tracker){
-	"bl":               func(t *storegen.Tracker) { bl.SetGenerations(t) },
-	"globalThreatFeed": func(t *storegen.Tracker) { globalThreatFeed.SetGenerations(t) },
+	"bl":                       func(t *storegen.Tracker) { bl.SetGenerations(t) },
+	"globalThreatFeed":         func(t *storegen.Tracker) { globalThreatFeed.SetGenerations(t) },
+	"policyStore":              func(t *storegen.Tracker) { policyStore.SetGenerations(t) },
+	"globalCategoryGroups":     func(t *storegen.Tracker) { globalCategoryGroups.SetGenerations(t) },
+	"globalDecryptionProfiles": func(t *storegen.Tracker) { globalDecryptionProfiles.SetGenerations(t) },
+	"catStore":                 func(t *storegen.Tracker) { catStore.SetGenerations(t) },
+	"globalCategoryOverrides":  func(t *storegen.Tracker) { globalCategoryOverrides.SetGenerations(t) },
 }
 
 // configStoreGens is the armed tracker; nil until startup arms it.

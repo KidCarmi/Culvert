@@ -109,6 +109,21 @@ func (t *Tracker) Ahead() []string {
 	return out
 }
 
+// IsAhead reports whether path's memory changed after its last landed write.
+// A store that rolls a refused mutation back samples it first: memory that
+// was not ahead before the mutation equals the file again after the rollback,
+// and the store records that with Saved(path, Capture(path)). False on a nil
+// tracker or an empty path.
+func (t *Tracker) IsAhead(path string) bool {
+	if t == nil || path == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	g, ok := t.paths[key(path)]
+	return ok && g.mutated > g.saved
+}
+
 // AnyAhead reports whether any path's memory is ahead of its last landed
 // write, without allocating.
 func (t *Tracker) AnyAhead() bool {

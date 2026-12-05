@@ -28,6 +28,7 @@ import (
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/hostutil"
 	"github.com/KidCarmi/Culvert/internal/obs"
+	"github.com/KidCarmi/Culvert/internal/storegen"
 )
 
 // MaxHostsPerCategory is the post-mutation size bound for ONE category,
@@ -163,6 +164,11 @@ type Store struct {
 	hostIndex      map[string]patternRef
 	adminHostIndex map[string]patternRef
 	path           string
+
+	// gens tracks whether memory changed after the file's last landed write
+	// (internal/storegen; generations.go). Injected by the application; nil
+	// tracks nothing. Read and written under mu.
+	gens *storegen.Tracker
 
 	// fp is the REVISION-KEYED memo of the semantic ContentFingerprint. It is
 	// filled lazily by the first reader after a mutation, never by the writer
@@ -352,6 +358,7 @@ type fingerprintCache struct {
 // is disabled and nothing ever reads the fingerprint at all.
 func (s *Store) invalidateFingerprintLocked() {
 	s.rev.Add(1)
+	s.gens.Mutated(s.path) // every content change (Load undoes it: markLoadedLocked)
 }
 
 // computeFingerprint derives the canonical content hash (see
@@ -579,6 +586,7 @@ func (s *Store) Load(path string) error {
 	s.mu.Lock()
 	s.entries = entries
 	s.rebuildIndex()
+	s.markLoadedLocked() // memory is the file (seeded defaults above stay ahead until their Save lands)
 	s.mu.Unlock()
 	return nil
 }
@@ -619,6 +627,7 @@ func (s *Store) saveErrLocked() error {
 		return nil
 	}
 	data, err := json.MarshalIndent(s.entries, "", "  ")
+	gens, gen := s.gens, s.gens.Capture(path)
 	s.mu.RUnlock()
 	if err != nil {
 		return fmt.Errorf("marshal url categories: %w", err)
@@ -627,7 +636,11 @@ func (s *Store) saveErrLocked() error {
 	// tmp + chmod + fsync(file) + rename + best-effort fsync(parent
 	// dir) — replaces the previous os.WriteFile+os.Rename which was
 	// atomic-via-rename but NOT fsynced (P6.1 UC-1).
-	if werr := writeFile(path, data, 0o600); werr != nil {
+	werr := writeFile(path, data, 0o600)
+	if werr == nil || errors.Is(werr, fileutil.ErrReplacedNotSynced) {
+		gens.Saved(path, gen) // the content landed (an unsynced directory is the ledger's)
+	}
+	if werr != nil {
 		return fmt.Errorf("write url categories: %w", werr)
 	}
 	return nil
@@ -681,6 +694,7 @@ func (s *Store) mutateDurable(expectedRev *string, fn func() error) error {
 		}
 	}
 	prev := s.snapshotEntries()
+	clean := !s.aheadNow() // memory equals the file before the mutation (mutMu held)
 	if err := fn(); err != nil {
 		return err // memory-only mutators are atomic per operation; nothing landed
 	}
@@ -690,6 +704,7 @@ func (s *Store) mutateDurable(expectedRev *string, fn func() error) error {
 			return nil
 		}
 		s.restoreEntries(prev)
+		s.markRevertedIf(clean)
 		return fmt.Errorf("%w: %w", ErrPersist, err)
 	}
 	return nil
