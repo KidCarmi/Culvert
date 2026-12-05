@@ -9,10 +9,10 @@ import (
 
 // Standing policies (ADR-0066 D2, design §16.2; W-PR2b). A policy is read
 // from the BASE revision only, so authority comes from an owner-approved
-// merge, never from the pull request that uses it. Its clock is the base
-// commit's committer date. These tests run the gate exactly as the workflow
-// does (gateVerdict); the base commit's date is pinned with
-// GIT_COMMITTER_DATE.
+// merge, never from the pull request that uses it. It must be valid at the
+// live clock (-today, gateToday here) and at the base commit's committer
+// date. These tests run the gate exactly as the workflow does (gateVerdict);
+// the base commit's date is pinned with GIT_COMMITTER_DATE.
 
 const gatePolicyPath = "contracts/standing-policies/SP-001.yaml"
 
@@ -198,8 +198,13 @@ func TestPolicy_DuplicateIDsAreInvalid(t *testing.T) {
 	mustFail(t, out, err, "proxy.db.token: entering low-requirement class secret needs an owner approval")
 }
 
-// The clock is the base commit's committer date, not wall time or -today.
-func TestPolicy_UsesTheBaseCommitDate(t *testing.T) {
+// The clock (gap 1 of the security hardening): a policy must be valid at
+// BOTH the live clock (-today) and the base commit's committer date. This
+// replaces the original "base date only, so re-runs agree" rule, under which a
+// stale or forged base date kept an expired policy authorizing; a historical
+// run is reproduced by passing its date as -today instead. The full matrix is
+// TestPolicySec_StaleBaseClock.
+func TestPolicy_UsesTheLiveClockAndTheBaseCommitDate(t *testing.T) {
 	base := policyBase(map[string]string{gatePolicyPath: gatePolicySP1})
 	head := withSecret(t, base, "GATE_DB_TOKEN")
 	t.Run("valid at the base date, -today long after expiry", func(t *testing.T) {
@@ -209,11 +214,11 @@ func TestPolicy_UsesTheBaseCommitDate(t *testing.T) {
 		args[slicesIndex(args, "-today")+1] = "2030-01-01"
 		var b strings.Builder
 		err := runSurface(args, &b)
-		mustPass(t, b.String(), err)
+		mustFail(t, b.String(), err, "expired on 2027-10-31 (live clock 2030-01-01)")
 	})
 	t.Run("expired at the base date, -today before expiry", func(t *testing.T) {
 		out, err := policyVerdict(t, "2027-11-01T00:00:00Z", base, head)
-		mustFail(t, out, err, "expired")
+		mustFail(t, out, err, "expired on 2027-10-31 (base commit date 2027-11-01)")
 	})
 }
 

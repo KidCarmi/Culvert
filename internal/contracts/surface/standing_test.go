@@ -20,7 +20,7 @@ authorizes:
 
 func loadOne(t *testing.T, path, mode, body, baseDate string) (valid []*StandingPolicy, problems []string) {
 	t.Helper()
-	valid, unusable := LoadPolicies(&PolicyInput{Files: []PolicyFile{{Path: path, Mode: mode, Data: []byte(body)}}, BaseDate: baseDate}, []string{"proxy", "maint"})
+	valid, unusable := LoadPolicies(&PolicyInput{Files: []PolicyFile{{Path: path, Mode: mode, Data: []byte(body)}}, BaseDate: baseDate}, baseDate, []string{"proxy", "maint"})
 	for _, u := range unusable {
 		problems = append(problems, u.Message)
 	}
@@ -92,7 +92,7 @@ func TestStandingPolicy_DuplicateIDWithAnUnusableTwinAuthorizesNothing(t *testin
 			valid, unusable := LoadPolicies(&PolicyInput{Files: []PolicyFile{
 				{Path: "contracts/standing-policies/a.yaml", Mode: "100644", Data: []byte(unitPolicy)},
 				{Path: "contracts/standing-policies/b.yaml", Mode: "100644", Data: []byte(twin)},
-			}, BaseDate: "2026-12-01"}, []string{"proxy", "maint"})
+			}, BaseDate: "2026-12-01"}, "2026-12-01", []string{"proxy", "maint"})
 			if len(valid) != 0 {
 				t.Fatalf("a policy whose id is shared with an unusable twin still authorizes (%d valid)", len(valid))
 			}

@@ -126,7 +126,7 @@ func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 	if base != nil && in.Policies != nil {
 		// An unusable BASE policy is a NOTE, never a PROBLEM: it must not
 		// block unrelated pull requests (design §16.2 defaults).
-		ci.Policies, ci.Unusable = LoadPolicies(in.Policies, components(base))
+		ci.Policies, ci.Unusable = LoadPolicies(in.Policies, in.Today, components(base))
 		ci.BaseGoSum = in.Policies.BaseGoSum
 		for _, u := range ci.Unusable {
 			r.Notes = append(r.Notes, u.Message)

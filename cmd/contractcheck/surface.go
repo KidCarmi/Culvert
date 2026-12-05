@@ -31,7 +31,7 @@ func parseSurfaceFlags(args []string) (*surfaceFlags, error) {
 	fs.StringVar(&f.frontend, "frontend", "", "frontend extractor TSV (internal/contracts/surface/frontend/extract.js output)")
 	fs.StringVar(&f.bindings, "bindings", "", "repository-relative Go file holding func mgmtBindings() (with -enforce, default "+surface.BindingsPath+")")
 	fs.StringVar(&f.approvals, "approvals", "", "file of verified approval digests, one per line (built by the trusted workflow)")
-	fs.StringVar(&f.today, "today", time.Now().UTC().Format("2006-01-02"), "date expiries are checked against (YYYY-MM-DD)")
+	fs.StringVar(&f.today, "today", time.Now().UTC().Format("2006-01-02"), "the live clock (YYYY-MM-DD, default the wall clock in UTC): exemption expiries, approval windows and standing-policy validity are checked against it. The trusted workflow never sets it; pass it only to re-verify a historical run deterministically")
 	fs.StringVar(&f.openapi, "openapi", "api/openapi/openapi.yaml", "OpenAPI spec, relative to the repository root ('' to skip)")
 	fs.StringVar(&f.inventory, "inventory", "", "also write the discovered declarations as TSV to this file")
 	fs.BoolVar(&f.enforce, "enforce", false, "exit 1 when the contract does not hold (default: report only)")

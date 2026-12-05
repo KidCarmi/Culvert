@@ -1,8 +1,14 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/goccy/go-yaml"
+
+	"github.com/KidCarmi/Culvert/internal/contracts/surface"
 )
 
 // Security hardening of the standing-policy mechanism (ADR-0066 D2, design
@@ -66,4 +72,33 @@ func TestPolicySec_StaleBaseClock(t *testing.T) {
 			t.Fatalf("the policy use is not listed:\n%s", out)
 		}
 	})
+}
+
+// The live clock is trusted only because no pull-request data can set it:
+// the base workflow never passes -today, so the base-built checker uses the
+// runner's wall clock (its flag default). Pin that, so a later workflow edit
+// cannot route a date from the pull request (or anywhere else) into it.
+func TestPolicySec_WorkflowLeavesTheLiveClockToTheRunner(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", surface.DefaultWorkflow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf wfFile
+	if err := yaml.Unmarshal(b, &wf); err != nil {
+		t.Fatal(err)
+	}
+	var surfaceRuns int
+	for _, job := range wf.Jobs {
+		for _, s := range job.Steps {
+			if strings.Contains(s.Run, "-today") {
+				t.Errorf("step %q passes -today: the standing-policy and approval clock must be the runner's wall clock", s.Name)
+			}
+			if strings.Contains(s.Run, "contractcheck\" surface") {
+				surfaceRuns++
+			}
+		}
+	}
+	if surfaceRuns == 0 {
+		t.Fatal("no step runs contractcheck surface: the check above proves nothing")
+	}
 }

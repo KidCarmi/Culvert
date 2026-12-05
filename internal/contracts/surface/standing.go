@@ -35,9 +35,15 @@ import (
 //   - requires is a closed vocabulary of evidence the gate extracts itself
 //     (requiresTerms); an unknown term invalidates the policy;
 //   - a policy carries issued and expires; expires - issued is at most
-//     maxPolicyMonths; issued may not be after the base date; the clock is
-//     the BASE commit's committer date, so re-runs agree; a policy has
-//     expired on its expires date (the same convention as approval_expires);
+//     maxPolicyMonths; it is valid only when issued <= d < expires holds at
+//     BOTH the trusted live clock (the checker's -today: the runner's wall
+//     clock in the workflow, the same date approval windows use) and the base
+//     commit's committer date (policyClock). The live clock authorizes; the
+//     author-controlled base date can only refuse more, so a stale or forged
+//     base date never revives an expired policy. A historical run is
+//     re-verified deterministically by passing its date as -today; a policy
+//     has expired on its expires date (the same convention as
+//     approval_expires);
 //   - a dependency policy lists exact module paths (no patterns) and covers a
 //     module only at a version the BASE go.sum of its product already holds.
 //
@@ -81,7 +87,9 @@ type PolicyFile struct {
 // PolicyInput is what the standing-policy rule reads, all from the base.
 type PolicyInput struct {
 	Files []PolicyFile
-	// BaseDate is the base commit's committer date (YYYY-MM-DD, UTC).
+	// BaseDate is the base commit's committer date (YYYY-MM-DD, UTC). It is
+	// author-controlled, so it can only invalidate a policy; the live clock
+	// (LoadPolicies' today) is what authorizes.
 	BaseDate string
 	// BaseGoSum is each base product module directory's go.sum.
 	BaseGoSum map[string][]byte
@@ -124,17 +132,19 @@ var (
 	modulePathRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)+(/[A-Za-z0-9._~-]+)*$`)
 )
 
-// LoadPolicies parses and validates the base policies. components are the
-// base products' components (for the match-all probe). Every expired,
+// LoadPolicies parses and validates the base policies. today is the live
+// clock (RunInput.Today, the checker's -today: the runner's wall clock in the
+// trusted workflow), the same date the approval windows use; components are
+// the base products' components (for the match-all probe). Every expired,
 // invalid or duplicate policy is unusable: it authorizes nothing.
-func LoadPolicies(in *PolicyInput, components []string) (valid []*StandingPolicy, unusable []UnusablePolicy) {
+func LoadPolicies(in *PolicyInput, today string, components []string) (valid []*StandingPolicy, unusable []UnusablePolicy) {
 	if in == nil {
 		return nil, nil
 	}
-	baseDate, err := time.Parse(dateLayout, in.BaseDate)
-	if err != nil {
+	clk, problem := newPolicyClock(in.BaseDate, today)
+	if problem != "" {
 		for _, f := range in.Files {
-			unusable = append(unusable, newUnusable(f.Path, nil, []string{fmt.Sprintf("the base commit date %q is not a date", in.BaseDate)}))
+			unusable = append(unusable, newUnusable(f.Path, nil, []string{problem}))
 		}
 		return nil, unusable
 	}
@@ -142,7 +152,7 @@ func LoadPolicies(in *PolicyInput, components []string) (valid []*StandingPolicy
 	var parsed []*StandingPolicy
 	paths := map[*StandingPolicy]string{}
 	for _, f := range in.Files {
-		p, why := parsePolicy(f, baseDate, components)
+		p, why := parsePolicy(f, clk, components)
 		// Record every decoded id BEFORE filtering unusable policies: a duplicate
 		// disables both twins even when one is expired or invalid, so the expiry
 		// of one never silently reactivates the other (§16.2).
@@ -181,7 +191,7 @@ func newUnusable(file string, p *StandingPolicy, why []string) UnusablePolicy {
 	return u
 }
 
-func parsePolicy(f PolicyFile, baseDate time.Time, components []string) (p *StandingPolicy, why []string) {
+func parsePolicy(f PolicyFile, clk policyClock, components []string) (p *StandingPolicy, why []string) {
 	if f.Mode != "100644" && f.Mode != "100755" {
 		return nil, []string{fmt.Sprintf("not a regular file (git mode %s)", f.Mode)}
 	}
@@ -200,7 +210,7 @@ func parsePolicy(f PolicyFile, baseDate time.Time, components []string) (p *Stan
 	if !policyIDRe.MatchString(p.ID) {
 		why = append(why, fmt.Sprintf("id %q is not a policy id", p.ID))
 	}
-	why = append(why, p.checkDates(baseDate)...)
+	why = append(why, p.checkDates(clk)...)
 	why = append(why, p.checkGrant(components)...)
 	return p, why
 }
@@ -216,8 +226,42 @@ func firstLine(s string) string {
 	return strings.TrimSpace(l)
 }
 
-// checkDates: issued <= base date < expires <= issued + 12 months.
-func (p *StandingPolicy) checkDates(baseDate time.Time) []string {
+// policyClock is the two dates a policy's validity is checked at (design
+// §16.2 "Expiry and clock"):
+//
+//   - live, the trusted live clock: RunInput.Today, which the base-built
+//     checker takes from the runner's wall clock (-today's default; the
+//     trusted workflow never passes -today, so no pull request data can set
+//     it). This is what AUTHORIZES: a policy must be in force now.
+//   - base, the base commit's committer date. It is author-controlled and a
+//     re-run reuses an old event's merge ref, so it is never trusted to make a
+//     policy valid; it only refuses more: a policy issued after the commit
+//     that carries it, or already expired when that commit was made, is
+//     invalid too.
+//
+// A policy is valid only when issued <= d < expires holds for BOTH dates. For
+// a deterministic, reproducible re-verification of a historical run, pass the
+// original run's date as -today explicitly; the same base commit then yields
+// the same verdict.
+type policyClock struct {
+	base, live time.Time
+}
+
+func newPolicyClock(baseDate, today string) (policyClock, string) {
+	base, err := time.Parse(dateLayout, baseDate)
+	if err != nil {
+		return policyClock{}, fmt.Sprintf("the base commit date %q is not a date", baseDate)
+	}
+	live, err := time.Parse(dateLayout, today)
+	if err != nil {
+		return policyClock{}, fmt.Sprintf("the live clock (-today) %q is not a date", today)
+	}
+	return policyClock{base: base, live: live}, ""
+}
+
+// checkDates: issued <= d < expires for d in {base date, live clock}, and
+// expires <= issued + 12 months.
+func (p *StandingPolicy) checkDates(clk policyClock) []string {
 	issued, err1 := time.Parse(dateLayout, p.Issued)
 	expires, err2 := time.Parse(dateLayout, p.Expires)
 	switch {
@@ -233,11 +277,16 @@ func (p *StandingPolicy) checkDates(baseDate time.Time) []string {
 	if expires.After(issued.AddDate(0, maxPolicyMonths, 0)) {
 		why = append(why, fmt.Sprintf("expires - issued is more than %d months", maxPolicyMonths))
 	}
-	if issued.After(baseDate) {
-		why = append(why, fmt.Sprintf("issued after the base commit date %s", baseDate.Format(dateLayout)))
-	}
-	if !expires.After(baseDate) {
-		why = append(why, fmt.Sprintf("expired on %s (base commit date %s)", p.Expires, baseDate.Format(dateLayout)))
+	for _, at := range []struct {
+		name string
+		date time.Time
+	}{{"base commit date", clk.base}, {"live clock", clk.live}} {
+		if issued.After(at.date) {
+			why = append(why, fmt.Sprintf("issued after the %s %s", at.name, at.date.Format(dateLayout)))
+		}
+		if !expires.After(at.date) {
+			why = append(why, fmt.Sprintf("expired on %s (%s %s)", p.Expires, at.name, at.date.Format(dateLayout)))
+		}
 	}
 	return why
 }
