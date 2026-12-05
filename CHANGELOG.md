@@ -423,6 +423,22 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Security
 
+- **A URL-category pattern written as a Unicode domain name, or with
+  surrounding whitespace, now matches its destination.** Category patterns are
+  stored as typed (the category API, config import and rollback, cluster
+  apply and the legacy SaaS merge keep them verbatim), and the category store
+  indexed them lower-cased only while every request host is IDNA-normalised.
+  So a pattern such as `bücher.example`, or ` blocked.example ` pasted from a
+  list, matched no traffic in any spelling, and a Block or Drop rule over that
+  category enforced nothing (fail-open), on both the category and the
+  category-group path. For built-in categories the signed-feed view already
+  matched those patterns, so the decision also changed with whether the view
+  was armed. The store now indexes every pattern in the request's canonical
+  form (`hostutil.NormalizeHost` of the trimmed pattern), the form the view
+  uses; stored patterns, the persisted file, the cluster wire form and the
+  category fingerprint are unchanged. Patterns that do not IDNA-encode are
+  indexed as before, and a blank pattern names no host.
+
 - **A legacy HA leader no longer resumes leadership on its saved role alone
   (ADR-0064 part C).** Without a fencing lease, a leader that restarted read
   `role: leader` from `ha_config.json` and led again — also when its standby
