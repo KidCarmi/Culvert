@@ -122,3 +122,53 @@ func countLeases(t *testing.T, p *Etcd) int {
 	}
 	return len(resp.Leases)
 }
+
+// The history suite against a real etcd: the previous epoch is the history
+// put's mod revision, which equals the earlier grant's create revision.
+func TestEtcd_History_Embedded(t *testing.T) {
+	if testing.Short() {
+		t.Skip("embedded etcd leg skipped in -short mode")
+	}
+	clientURL := startEmbeddedEtcd(t)
+	p, err := NewEtcd(Config{Endpoints: []string{"http://" + clientURL}, TTL: 2 * time.Second})
+	if err != nil {
+		t.Fatalf("NewEtcd: %v", err)
+	}
+	defer p.Close() //nolint:errcheck // test cleanup
+	testHistory(t, p, func(t *testing.T) {
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			st, err := p.Read(context.Background())
+			if err == nil && st.Holder == "" {
+				return
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		t.Fatal("lease did not expire within 15s")
+	})
+
+	// A history value this package did not write is reported malformed,
+	// with the epoch of the write that stored it.
+	ctx := context.Background()
+	put, err := p.cli.Put(ctx, historyKey, "junk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		granted, _, prev, err := p.AcquireNoting(ctx, "cp-z", "l")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if granted {
+			if want := (Previous{Found: true, Epoch: put.Header.Revision, Malformed: true}); prev != want {
+				t.Fatalf("previous = %+v, want %+v", prev, want)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("lease did not lapse")
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}

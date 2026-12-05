@@ -19,6 +19,10 @@ import (
 // hand-rolled-witness durability finding).
 const leaderKey = "/culvert/ha/leader"
 
+// historyKey records every grant (ADR-0064 part D): bound to no lease, so it
+// survives a lapse. See Previous.
+const historyKey = "/culvert/ha/leader-history"
+
 // Config configures the etcd-backed Provider.
 type Config struct {
 	Endpoints   []string
@@ -61,25 +65,32 @@ func NewEtcd(cfg Config) (*Etcd, error) {
 	return &Etcd{cli: cli, ttl: ttlSec}, nil
 }
 
-// Acquire implements Provider: a single transaction that puts the
-// lease-bound key iff it does not exist. etcd deletes the key when the
-// old holder's lease expires, so "free or expired" is exactly
-// create_revision == 0.
+// Acquire implements Provider: AcquireNoting with no note.
 func (e *Etcd) Acquire(ctx context.Context, candidateID string) (bool, Status, error) {
+	granted, st, _, err := e.AcquireNoting(ctx, candidateID, "")
+	return granted, st, err
+}
+
+// AcquireNoting implements HistoryAcquirer: a single transaction that puts the
+// lease-bound key iff it does not exist, and with it the history key, reading
+// the history key's previous value. etcd deletes the lease key when the old
+// holder's lease expires, so "free or expired" is exactly create_revision == 0.
+func (e *Etcd) AcquireNoting(ctx context.Context, candidateID, note string) (bool, Status, Previous, error) {
 	grant, err := e.cli.Grant(ctx, e.ttl)
 	if err != nil {
-		return false, Status{}, fmt.Errorf("halease: lease grant: %w", err)
+		return false, Status{}, Previous{}, fmt.Errorf("halease: lease grant: %w", err)
 	}
 	txn, err := e.cli.Txn(ctx).
 		If(clientv3.Compare(clientv3.CreateRevision(leaderKey), "=", 0)).
-		Then(clientv3.OpPut(leaderKey, candidateID, clientv3.WithLease(grant.ID))).
+		Then(clientv3.OpPut(leaderKey, candidateID, clientv3.WithLease(grant.ID)),
+			clientv3.OpPut(historyKey, encodeHistory(candidateID, note), clientv3.WithPrevKV())).
 		Else(clientv3.OpGet(leaderKey)).
 		Commit()
 	if err != nil {
 		// The grant may leak until its TTL if this revoke also fails —
 		// harmless: an unattached lease pins no key.
 		_, _ = e.cli.Revoke(context.WithoutCancel(ctx), grant.ID)
-		return false, Status{}, fmt.Errorf("halease: acquire txn: %w", err)
+		return false, Status{}, Previous{}, fmt.Errorf("halease: acquire txn: %w", err)
 	}
 
 	if txn.Succeeded {
@@ -88,7 +99,11 @@ func (e *Etcd) Acquire(ctx context.Context, candidateID string) (bool, Status, e
 		e.mu.Lock()
 		e.leaseID, e.epoch, e.holder = grant.ID, epoch, candidateID
 		e.mu.Unlock()
-		return true, Status{Holder: candidateID, Epoch: epoch, ValidFor: time.Duration(e.ttl) * time.Second}, nil
+		var prev Previous
+		if put := txn.Responses[1].GetResponsePut(); put != nil && put.PrevKv != nil {
+			prev = decodeHistory(put.PrevKv.Value, put.PrevKv.ModRevision)
+		}
+		return true, Status{Holder: candidateID, Epoch: epoch, ValidFor: time.Duration(e.ttl) * time.Second}, prev, nil
 	}
 
 	// Denied: someone holds it. Release our unused grant and report theirs.
@@ -96,13 +111,13 @@ func (e *Etcd) Acquire(ctx context.Context, candidateID string) (bool, Status, e
 	kvs := txn.Responses[0].GetResponseRange().Kvs
 	if len(kvs) == 0 {
 		// Holder vanished between txn evaluation and now; caller retries.
-		return false, Status{}, nil
+		return false, Status{}, Previous{}, nil
 	}
 	st := Status{Holder: string(kvs[0].Value), Epoch: kvs[0].CreateRevision}
 	if ttl, err := e.cli.TimeToLive(ctx, clientv3.LeaseID(kvs[0].Lease)); err == nil && ttl.TTL > 0 {
 		st.ValidFor = time.Duration(ttl.TTL) * time.Second
 	}
-	return false, st, nil
+	return false, st, Previous{}, nil
 }
 
 // Renew implements Provider: keepalive our lease, then re-verify the key
