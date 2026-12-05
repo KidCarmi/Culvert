@@ -57,6 +57,11 @@ var startupStepPhases = map[string]startupPhase{
 	"initLogStore": phaseIdentity, "initGeoIP": phaseIdentity, "initUIAccessPolicy": phaseIdentity,
 	"initPAC": phaseIdentity, "initLegacyAuthProviders": phaseIdentity, "initMetricsToken": phaseIdentity,
 	"initClusterIdentity": phaseIdentity, "enterStartupIdentityPhase": phaseIdentity,
+	// ADR-0063: opens the durable proxy-authentication posture marker. Identity
+	// phase, and BEFORE every step that can establish it (the legacy providers
+	// and the IdP registry load in initUIAccessPolicy establish it fail-closed);
+	// pinned in startupLifecycleMarkerError.
+	"initProxyAuthPosture": phaseIdentity, "proxyAuthPosturePath": phaseIdentity,
 
 	"enterStartupStoresPhase": phaseStores,
 	"initConnAndRateLimit":    phaseStores, "initBlocklist": phaseStores, "initRootCA": phaseStores,
@@ -69,6 +74,17 @@ var startupStepPhases = map[string]startupPhase{
 	"initSOCKS5": phaseStores, "initPersistentAdminState": phaseStores, "initPolicyLearning": phaseStores,
 	"initMCPRuntime": phaseStores, "initMCPToolTrust": phaseStores, "initMCPRollout": phaseStores,
 	"initMCPDistribution": phaseStores, "loadReleaseManagement": phaseStores, "resolveReleaseStartupConfig": phaseStores,
+	// Registers the bound stores' files with the config durability ledger;
+	// reads paths only, loads nothing, and must precede the activation.
+	"registerConfigLedgerTargets": phaseStores,
+	// Arms configuration-store generation tracking (config_store_generations.go);
+	// loads nothing, and must precede every store loader and background
+	// writer of phase 2.
+	"armConfigStoreGenerations": phaseStores,
+	// POL-008: the first unresolved-category-reference report. Read-only (a
+	// log line per reference; enforcement unchanged); it must follow
+	// initURLCategories, which loads the authorities it judges against.
+	"armUnresolvedCategoryRefReporting": phaseStores,
 
 	// The activation, then the one reconciliation that publishes (it must
 	// follow the role being active), then the node is marked ready.
@@ -180,9 +196,19 @@ func startupLifecycleMarkerError(calls []string) string {
 	}
 	for _, pair := range [][2]string{
 		{"enterStartupIdentityPhase", "initAuth"},
+		{"initProxyAuthPosture", "initUIAccessPolicy"},
+		{"initProxyAuthPosture", "initLegacyAuthProviders"},
 		{"initClusterIdentity", "enterStartupStoresPhase"},
 		{"enterStartupStoresPhase", "initConnAndRateLimit"},
 		{"loadReleaseManagement", "enterStartupActivationPhase"},
+		// The ledger registers the bound stores' files before the
+		// activation's replay writes them (storage_ledger_targets.go).
+		{"loadReleaseManagement", "registerConfigLedgerTargets"},
+		{"registerConfigLedgerTargets", "enterStartupActivationPhase"},
+		// Generation tracking arms before any phase-2 store loads or
+		// background writer starts (a load is not a mutation).
+		{"enterStartupStoresPhase", "armConfigStoreGenerations"},
+		{"armConfigStoreGenerations", "initConnAndRateLimit"},
 		{"enterStartupActivationPhase", "activateClusterRoles"},
 		{"activateClusterRoles", "restoreHitCountsAfterActivation"},
 		{"restoreHitCountsAfterActivation", "markNodeReady"},
