@@ -78,8 +78,11 @@ func TestClusterUnprovenEmpty_FailedDraftActivationKeepsEmptyUnproven(t *testing
 	setRequireCommit(true)
 
 	disabled := false
+	// No DestCategory: a draft commit validates every category reference
+	// against the current authorities (policy_ref_validation.go, POL-005), and
+	// this test is about the failed persist, not a dangling reference.
 	rule := PolicyRule{
-		ID: newRuleID(), Name: "cup-draft", SourceGroup: "g", DestCategory: "cup-cat",
+		ID: newRuleID(), Name: "cup-draft", SourceGroup: "g",
 		Action: ActionAllow, SSLAction: SSLInspect, Enabled: &disabled,
 	}
 	stampRuleMetadataForWrite(&rule, nil, "cup")
