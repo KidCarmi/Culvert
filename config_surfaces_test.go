@@ -709,12 +709,13 @@ func snapshotCapturedFields(t *testing.T) map[string]bool {
 // snapshotSelectorBase reports whether expr denotes the ConfigSnapshot value
 // in controlplane_snapshot.go: the ident `snap` (CurrentConfigSnapshot local,
 // Update param, and any future capture-helper *ConfigSnapshot param
-// conventionally named snap) or the selector `s.snap` (the ConfigStore.snap
-// field).
+// conventionally named snap), the ident `cand` (commitPublish's candidate,
+// stamped with its commit version and time before the size gate marshals it,
+// ADR-0064 part D) or the selector `s.snap` (the ConfigStore.snap field).
 func snapshotSelectorBase(expr ast.Expr) bool {
 	switch e := expr.(type) {
 	case *ast.Ident:
-		return e.Name == "snap"
+		return e.Name == "snap" || e.Name == "cand"
 	case *ast.SelectorExpr:
 		return e.Sel.Name == "snap"
 	}

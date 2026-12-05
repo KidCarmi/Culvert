@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/mcp/cpdp"
 	"github.com/KidCarmi/Culvert/internal/pac"
+	"github.com/KidCarmi/Culvert/internal/provenance"
 	"github.com/KidCarmi/Culvert/internal/session"
 	"github.com/KidCarmi/Culvert/internal/urlcat"
 )
@@ -528,6 +530,13 @@ type ConfigStore struct {
 	mu      sync.RWMutex
 	snap    ConfigSnapshot
 	version int64
+	// digest is SHA-256 over the committed snapshot's exact marshalled bytes
+	// (ADR-0064 part D, "Provenance tag"), computed once per commit from the
+	// bytes the size gate measured. Zero while s.snap is not this node's own
+	// commit (nothing committed yet, or a replicated leader snapshot seeded
+	// in): a digest is only ever taken over committed bytes, never over a
+	// re-encode.
+	digest [provenance.DigestSize]byte
 	// versionPath, when non-empty, is the durable floor file for version
 	// (CHAOS-01). Armed by armVersionPersistence at CP activation; empty in
 	// DP-only processes and in tests that build a bare ConfigStore.
@@ -932,7 +941,7 @@ func (s *ConfigStore) setCPAddressSource(build func() []string) {
 // A promote's FIRST publish is a full one and stays gated
 // (preflightFirstPublish). Any other kind takes every gate: the exemption is
 // listed, never inferred.
-func validatePublishCandidate(kind publishKind, cand ConfigSnapshot) error {
+func validatePublishCandidate(kind publishKind, cand ConfigSnapshot) ([]byte, error) {
 	switch kind {
 	case publishAddresses, publishEpoch:
 		return validateSnapshotWireForPublish(cand)
@@ -943,7 +952,7 @@ func validatePublishCandidate(kind publishKind, cand ConfigSnapshot) error {
 
 // validateSnapshotForPublish runs every commit-time gate a FULL publish passes
 // (Update). Returns the RAW error; the caller routes it through rejectPublish.
-func validateSnapshotForPublish(snap ConfigSnapshot) error {
+func validateSnapshotForPublish(snap ConfigSnapshot) ([]byte, error) {
 	// Gate 0 — rewrite management-identity degradation: while the latch is
 	// set, CurrentConfigSnapshot has captured KNOWN-ephemeral rewrite
 	// StableIDs that must not be distributed to the fleet as authoritative
@@ -952,29 +961,31 @@ func validateSnapshotForPublish(snap ConfigSnapshot) error {
 	// alerted, LastPublishError; the fleet stays on the last valid snapshot —
 	// rather than silently omitting or re-minting the rewrite slice.
 	if d := rewriteIdentityDegraded(); d != nil {
-		return fmt.Errorf("rewrite management identity degraded (%s): refusing to publish ephemeral rewrite StableIDs as authoritative fleet identity", d.reason)
+		return nil, fmt.Errorf("rewrite management identity degraded (%s): refusing to publish ephemeral rewrite StableIDs as authoritative fleet identity", d.reason)
 	}
 	return validateSnapshotWireForPublish(snap)
 }
 
 // validateSnapshotWireForPublish is the size gates every publish kind passes:
-// an address-only candidate can still grow the snapshot past the frame.
-func validateSnapshotWireForPublish(snap ConfigSnapshot) error {
+// an address-only candidate can still grow the snapshot past the frame. It
+// returns the marshalled bytes it measured: for a candidate already stamped
+// with its version and time, those are the committed bytes.
+func validateSnapshotWireForPublish(snap ConfigSnapshot) ([]byte, error) {
 	// Gate 1 — entry counts (fast pre-check).
 	if err := validateConfigSnapshot(snap); err != nil {
-		return err
+		return nil, err
 	}
 	// Gate 2 — marshaled BYTE budget. Counts can pass while long strings push
 	// the snapshot past the frame; measuring the real wire size here stops a
 	// byte-oversized config from committing and then failing every DP fetch.
 	b, err := json.Marshal(snap)
 	if err != nil {
-		return fmt.Errorf("config snapshot marshal failed: %w", err)
+		return nil, fmt.Errorf("config snapshot marshal failed: %w", err)
 	}
 	if len(b) > snapshotWireBudget {
-		return fmt.Errorf("config snapshot wire size=%d bytes exceeds budget %d (too large to sync in one CP↔DP frame)", len(b), snapshotWireBudget)
+		return nil, fmt.Errorf("config snapshot wire size=%d bytes exceeds budget %d (too large to sync in one CP↔DP frame)", len(b), snapshotWireBudget)
 	}
-	return nil
+	return b, nil
 }
 
 // configCommit carries what afterCommit needs from a commit made under s.mu.
@@ -991,18 +1002,20 @@ type configCommit struct {
 // rejection latch of its OWN kind: an address-only commit carries none of a
 // rejected full publish's policy, so the fleet is still frozen on it (Codex
 // review of #1556).
-func (s *ConfigStore) commitLocked(kind publishKind, snap ConfigSnapshot, version int64) configCommit {
+//
+// snap arrives stamped with version and its commit time (commitPublish), so
+// that digest is over the exact bytes this commit installs.
+func (s *ConfigStore) commitLocked(kind publishKind, snap ConfigSnapshot, version int64, digest [provenance.DigestSize]byte) configCommit {
 	// Capture the pre-publish blocklist + version for the delta ring. oldHosts
 	// still references the outgoing snapshot's slice (safe — s.snap is replaced,
 	// not mutated in place).
 	c := configCommit{oldHosts: s.snap.BlockedHosts, base: s.version}
-	// version comes from nextVersionLocked, already in the ancestry record.
+	// version comes from nextVersionLocked, already in the ancestry record,
+	// and equals the version snap was stamped and digested with.
 	s.version = version
-	snap.Version = s.version
-	snap.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	c.newHosts = snap.BlockedHosts
 	c.target, c.epoch = s.version, snap.Epoch
-	s.snap = snap
+	s.snap, s.digest = snap, digest
 	s.published = true
 	s.clearPublishErrLocked(kind)
 	s.noteCommitDurabilityLocked()
@@ -1112,7 +1125,8 @@ func (s *ConfigStore) commitPublish(p publishPlan) (committed bool, err error) {
 			return false, nil
 		}
 		cand.Epoch = epoch
-		if verr := validatePublishCandidate(p.kind, cand); verr != nil {
+		cand, digest, verr := stampAndDigest(p.kind, cand, cur)
+		if verr != nil {
 			return false, s.rejectPublish(p.kind, verr)
 		}
 		if p.beforeCommit != nil {
@@ -1125,6 +1139,13 @@ func (s *ConfigStore) commitPublish(p publishPlan) (committed bool, err error) {
 			continue // stale base or stale stamp: rebuild, revalidate
 		}
 		next, err := s.nextVersionLocked()
+		if err == nil && next != cand.Version {
+			// Unreachable while committedIsLocked holds (the version is a
+			// function of the base it checks); kept so a future change to
+			// either cannot commit bytes digested under another version.
+			s.mu.Unlock()
+			continue
+		}
 		if err == nil {
 			err = s.recordCommitLocked(next)
 		}
@@ -1132,7 +1153,7 @@ func (s *ConfigStore) commitPublish(p publishPlan) (committed bool, err error) {
 			s.mu.Unlock()
 			return false, s.rejectPublish(p.kind, err)
 		}
-		c := s.commitLocked(p.kind, cand, next)
+		c := s.commitLocked(p.kind, cand, next, digest)
 		recordPublishedSnapshotSizes(cand) // under the commit lock: the record matches the last commit
 		s.mu.Unlock()
 		s.afterCommit(c)
@@ -1140,6 +1161,33 @@ func (s *ConfigStore) commitPublish(p publishPlan) (committed bool, err error) {
 	}
 	// Reported through the ordinary rejection path (logged, alerted, latched).
 	return false, s.rejectPublish(p.kind, p.exhausted)
+}
+
+// committedDigest is the published snapshot with its digest, read together;
+// a zero digest when the snapshot is not this node's own commit.
+func (s *ConfigStore) committedDigest() (snap ConfigSnapshot, digest [provenance.DigestSize]byte) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.snap, s.digest
+}
+
+// stampAndDigest stamps cand with the version its commit will take and the
+// commit time BEFORE the size gate marshals it: the bytes the gate measures
+// are then the committed bytes, and their digest is taken once, here, with no
+// second marshal (outside the lock: a full marshal must not stall pollers).
+// The version is a function of the base alone (nextVersionLocked), and
+// commitPublish commits only on that same base.
+func stampAndDigest(kind publishKind, cand ConfigSnapshot, base committedView) (ConfigSnapshot, [provenance.DigestSize]byte, error) {
+	v, err := versionPlus(max(base.version, base.snap.Version))
+	if err != nil {
+		return cand, [provenance.DigestSize]byte{}, err
+	}
+	cand.Version, cand.UpdatedAt = v, time.Now().UTC().Format(time.RFC3339)
+	committedBytes, err := validatePublishCandidate(kind, cand)
+	if err != nil {
+		return cand, [provenance.DigestSize]byte{}, err
+	}
+	return cand, provenance.Digest(committedBytes), nil
 }
 
 // nextVersionLocked is the version the next commit takes: strictly above
@@ -1326,9 +1374,16 @@ func (s *ConfigStore) RestampFenceEpoch() error {
 // uses it before its activation starts the Control Plane listener
 // (commitGrant): an activation whose first publish would be rejected must be
 // refused before that listener exists, not after.
+//
+// It measures snap stamped as a commit would be, with the widest possible
+// version: the commit gate measures the stamped candidate (stampAndDigest),
+// and a preflight that measured fewer bytes could pass a snapshot whose first
+// commit is then refused after the listener exists.
 func preflightFirstPublish(snap ConfigSnapshot) error {
 	snap.Epoch = publishFenceEpoch()
-	return validatePublishCandidate(publishFull, snap) // the activation's first publish is a full one (Update)
+	snap.Version, snap.UpdatedAt = math.MaxInt64, time.Now().UTC().Format(time.RFC3339)
+	_, err := validatePublishCandidate(publishFull, snap) // the activation's first publish is a full one (Update)
+	return err
 }
 
 // keepEpochStampIfCommitted reports whether the committed snapshot already
@@ -1536,7 +1591,9 @@ var errPublishWithoutLeadership = fmt.Errorf("config publish refused: this node 
 // by ServableConfig/published and, with HA on, by the leader gate.
 func (s *ConfigStore) seedReplicatedSnapshot(snap ConfigSnapshot) {
 	s.mu.Lock()
-	s.snap = snap
+	// Not this node's commit: the leader's committed bytes are not here, and
+	// a re-encode is never digested.
+	s.snap, s.digest = snap, [provenance.DigestSize]byte{}
 	if snap.Version > s.version {
 		s.version = snap.Version
 	}

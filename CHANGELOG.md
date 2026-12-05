@@ -9,6 +9,15 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Each configuration commit now records a digest of the exact bytes it
+  committed (ADR-0064 part D, step 3c-1; no behavior change).** The commit
+  is stamped with its version and time before the existing size check
+  measures it, and SHA-256 over those bytes is kept beside the published
+  snapshot for the publication gate. No extra marshal is made. The HA
+  first-publish preflight now measures the snapshot as it will be
+  committed (with its version and time), so it refuses a snapshot whose
+  first commit would exceed the size budget, instead of passing it.
+
 - **An HA standby now records whose configuration history it holds
   (ADR-0064 part D, step 3b).**
   - The leader's HA bundle carries its lineage and ancestry record (both

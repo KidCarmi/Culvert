@@ -685,9 +685,16 @@ the node join that peer on a later attempt once it answers as leader.
 >   versions it knew as the horizon): the interrupted-apply start guard. At boot, a followed record
 >   (newest segment capped) that the bundle file's replay did not restore at or above its cap is made
 >   resyncing, because the node then holds its own configuration; a record of the node's own
->   leadership is kept. A promotion's activation continues the lineage the promotion opened. The leader reads its snapshot, lineage and record in one critical section for the bundle,
->   so a bundle never pairs one commit's config with another's record.
-> - Next, in order: the digest at commit and the keyring's storage and sealed replication;
+>   leadership is kept. A promotion's activation continues the lineage the promotion opened. The
+>   leader reads its snapshot, lineage and record in one critical section for the bundle, so a bundle
+>   never pairs one commit's config with another's record.
+> - D3c-1 — the digest at commit: every commit's candidate is stamped with the version it will take and
+>   its commit time before the size gate marshals it, and SHA-256 over those exact bytes is kept beside
+>   the published snapshot. A replicated leader snapshot seeded into a standby carries none. A golden
+>   test pins the bytes and digest of a fixed snapshot whose nested collections each hold a zero
+>   element. Nothing stores the committed bytes or serves the digest yet (the wire tuple and the
+>   preserved snapshot will).
+> - Next, in order: the keyring's storage and sealed replication;
 >   the wire tuple; classification and the unarmed rule; arming and disarm; hold and reconciliation;
 >   release; upgrade-order guards.
 >
@@ -697,6 +704,12 @@ the node join that peer on a later attempt once it answers as leader.
 >   knew. Those segments are not ancestry of what it now holds (the provenance argument still ignores
 >   them), but dropping their versions would let the counter seed below a version this node already
 >   issued, and would let an absent lineage at or below them read "absent" rather than unknown.
+> - The digest is taken in `commitPublish`, from the bytes the size gate already marshals, rather than
+>   by a second marshal in `commitLocked`: the version a commit takes is a function of the committed
+>   base alone, so the candidate is stamped with it outside the lock and the commit proceeds only on
+>   that base (and only while the stamped version is still the next one). Same bytes, once per commit,
+>   without a full marshal under the store lock. The first-publish preflight measures the snapshot
+>   stamped with the widest version, so it never passes what the commit then refuses.
 > - A tombstone keeps the segment's `first` as well as its `last`. Without it a compacted segment would
 >   make versions below `first` trusted, contradicting "compaction only turns trusted into unknown".
 > - Compaction can turn a contradiction (a valid tag above a closed `last`) into "not ancestry" once that
