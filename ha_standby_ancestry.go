@@ -113,7 +113,7 @@ func (s *ConfigStore) beginStandbyResync(leader ancestry.Lineage) error {
 	}
 	next := s.ancestry.Clone()
 	next.State = ancestry.Resyncing
-	if s.ancestry.State != ancestry.Resyncing {
+	if s.ancestry.State != ancestry.Resyncing || s.resyncNotDurable {
 		if err := s.writeAncestryLocked(next); err != nil {
 			return fmt.Errorf("ancestry: record not marked resyncing: %w", err)
 		}
@@ -192,7 +192,8 @@ func (s *ConfigStore) followLeader(leader ancestry.Record, l ancestry.Lineage, a
 // node boots on its own configuration and the record is made resyncing. A
 // record of this node's own leadership describes its own stores and is kept.
 // A failed write still leaves memory resyncing (a promotion then trusts only
-// itself); the next boot checks again.
+// itself) and is retried before the next bundle mutates a store
+// (resyncNotDurable).
 func (s *ConfigStore) settleStandbyBootAncestry(st haStandbyBundleStatus) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -206,7 +207,8 @@ func (s *ConfigStore) settleStandbyBootAncestry(st haStandbyBundleStatus) {
 	next := s.ancestry.Clone()
 	next.State = ancestry.Resyncing
 	if err := s.writeAncestryLocked(next); err != nil {
-		logger.Printf("HA: ancestry record not marked resyncing at boot (%v) — it trusts nothing in memory", err)
+		logger.Printf("HA: ancestry record not marked resyncing at boot (%v) — it trusts nothing in memory, and the next bundle writes the mark before it applies", err)
+		s.resyncNotDurable = true
 	}
 	s.ancestry, s.following = next, ancestry.Lineage{}
 	logger.Printf("HA: ancestry record trusts versions up to %d but the boot replay restored %q v%d — it trusts nothing until the next sync",

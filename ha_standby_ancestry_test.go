@@ -592,3 +592,34 @@ func TestStandbyAncestry_ApplyEndsAFailedPromotionsLineage(t *testing.T) {
 		t.Fatalf("an unchanged poll wrote the record %d times", *writes)
 	}
 }
+
+// A boot resyncing mark that could not be written is retried before the next
+// bundle mutates a store: memory saying resyncing is not the file saying so.
+func TestStandbyAncestry_AFailedBootMarkIsRetriedBeforeTheNextApply(t *testing.T) {
+	dir, _, s := followedStandby(t)
+	heal := failAncestryWrites(t)
+	s.settleStandbyBootAncestry(haStandbyBundleStatus{Replay: "none"})
+	if s.ancestry.State != ancestry.Resyncing {
+		t.Fatal("memory does not trust nothing after a failed boot mark")
+	}
+	if got := readAncestry(t, dir).State; got != ancestry.Normal {
+		t.Fatalf("fixture: the failed write changed the file to %v", got)
+	}
+	if err := s.beginStandbyResync(ancestry.Lineage{1}); err == nil {
+		t.Fatal("a bundle was allowed to apply while the mark still could not be written")
+	}
+	heal()
+	if err := s.beginStandbyResync(ancestry.Lineage{1}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readAncestry(t, dir).State; got != ancestry.Resyncing {
+		t.Fatalf("the file says %v before the apply: the retried mark was skipped", got)
+	}
+	writes := countAncestryWrites(t)
+	if err := s.beginStandbyResync(ancestry.Lineage{1}); err != nil {
+		t.Fatal(err)
+	}
+	if *writes != 0 {
+		t.Fatalf("a durable resyncing record was rewritten %d times", *writes)
+	}
+}

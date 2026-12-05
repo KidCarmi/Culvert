@@ -124,7 +124,11 @@ func (s *ConfigStore) writeAncestryLocked(rec ancestry.Record) error {
 	if err != nil {
 		return err
 	}
-	return ancestryWriteFile(s.ancestryPath, data, 0o600)
+	if err := ancestryWriteFile(s.ancestryPath, data, 0o600); err != nil {
+		return err
+	}
+	s.resyncNotDurable = false
+	return nil
 }
 
 // activateLineage opens a new lineage for this activation and writes it
