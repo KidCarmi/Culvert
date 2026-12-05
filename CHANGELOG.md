@@ -1661,6 +1661,23 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Changed (breaking)
 
+- **The SOCKS5 `shadow` mode and `proxy.socks5_policy_mode` are retired
+  (contract SWG-901, owner decision of 2026-12-05).** SOCKS5 always enforces
+  the active access policy; no configuration value turns that off.
+  - `socks5_policy_mode: shadow` (evaluate and record, never refuse) stops
+    startup naming the key, as `legacy` already did, and so does any value
+    other than `enforce`. Remove the key. Before upgrading a node that ran
+    `shadow`, review its `would_block` evidence: each one becomes a refusal.
+  - `socks5_policy_mode: enforce` still loads, has no effect, and is logged
+    as retired.
+  - Gone with the mode: the `SOCKS5 POLICY_WOULD_BLOCK` log line and the
+    `culvert_socks5_policy_decisions_total{mode="shadow"}` and
+    `verdict="would_block"` series. The enforce series keep their labels
+    (`mode="enforce"`), so existing dashboards and alerts still match. The
+    `socks5_policy_enforcement` diagnostics row is always `ok`.
+  - Previewing a candidate rulebase is proposed as a protocol-independent
+    policy-engine capability (`roadmap/CANDIDATE-POLICY-SIMULATION-PROPOSAL.md`),
+    not a per-listener switch.
 - **SOCKS5 is policy-enforced by default, and the `legacy` mode is retired
   (contract SWG-901, owner decision 4).**
   - A node with the SOCKS5 listener and no `proxy.socks5_policy_mode` now

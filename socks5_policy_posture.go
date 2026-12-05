@@ -4,17 +4,13 @@ package main
 // Nothing here changes how a SOCKS5 connection is handled.
 //
 // Stage 1 (#2033) disclosed the legacy posture; stage 3 (#2045) added shadow
-// and enforce. Enforce is now the default and legacy is retired (refused at
-// load, socks5_policy.go), so the disclosure is derived from the INSTALLED
-// mode at the time it is read:
-//
-//   - enforce: Stage-2 decides; rules that need TLS inspection are refused.
-//   - shadow:  Stage-2 evaluated and recorded, never enforced (explicit preview).
+// and enforce. Both legacy and shadow are now retired (socks5_policy.go), so
+// SOCKS5 always enforces and the row states that posture:
 //
 // One surface, only on a node that configured the listener: a report-only
-// `socks5_policy_enforcement` row on /api/diagnostics, OK in enforce and WARN
-// in shadow. Both modes announce themselves at startup in
-// installSOCKS5PolicyMode.
+// `socks5_policy_enforcement` row on /api/diagnostics, always OK. The code is
+// an operator contract, so it stays even though it can no longer warn.
+// installSOCKS5PolicyMode also announces the posture at startup.
 //
 // Deliberately NOT a /readyz row: /readyz is unauthenticated on the proxy port,
 // and announcing "policy is not enforced on this port" to every network client
@@ -41,7 +37,7 @@ const socks5PolicyEnforcementCode = "socks5_policy_enforcement"
 var socks5PolicyListenerPort atomic.Int64
 
 // noteSOCKS5PolicyListener records that the listener is configured (port > 0).
-// main calls it AFTER installSOCKS5PolicyMode. With SOCKS5 disabled it does
+// main calls it after installSOCKS5PolicyMode. With SOCKS5 disabled it does
 // nothing at all, so the ordinary appliance's diagnostics report and metrics
 // are unchanged.
 func noteSOCKS5PolicyListener(port int) {
@@ -51,36 +47,28 @@ func noteSOCKS5PolicyListener(port int) {
 	socks5PolicyListenerPort.Store(int64(port))
 }
 
-// socks5AlwaysApplied is what every SOCKS5 mode applies (socks5.go,
+// socks5AlwaysApplied is what SOCKS5 applies besides Stage-2 policy (socks5.go,
 // socks5_auth.go): stated once so the rows cannot drift apart.
 const socks5AlwaysApplied = "the IP filter, rate and connection limits, USER/PASS through the shared password-only " +
 	"credential resolver (LDAP providers; never an admin-console account; OIDC/SAML refused), the blocklist, the " +
 	"threat feed, plugins and the private-destination (SSRF) guard"
 
 // checkSOCKS5PolicyEnforcement is the report-only `socks5_policy_enforcement`
-// row for the installed mode. Contributes NO row when SOCKS5 is not configured,
-// so a normal appliance's report and verdict are unchanged.
+// row. Contributes NO row when SOCKS5 is not configured, so a normal
+// appliance's report and verdict are unchanged.
 func checkSOCKS5PolicyEnforcement() []OperatorContractCheck {
 	port := socks5PolicyListenerPort.Load()
 	if port <= 0 {
 		return nil
 	}
-	row := OperatorContractCheck{Code: socks5PolicyEnforcementCode, Status: diagWarn}
-	if loadSOCKS5PolicyMode() == socks5PolicyShadow {
-		row.Message = fmt.Sprintf("SOCKS5 policy enforcement: shadow (evaluated, not enforced). The SOCKS5 listener on "+
-			"port %d evaluates policy rules and the default action and records the verdict, but never refuses a "+
-			"connection because of it. It applies %s (contract SWG-901)", port, socks5AlwaysApplied)
-		row.OperatorAction = "Review culvert_socks5_policy_decisions_total{mode=\"shadow\"} and the SOCKS5 " +
-			"POLICY_WOULD_BLOCK log lines, then remove proxy.socks5_policy_mode (enforce is the default) and restart. " +
-			"Report-only: SOCKS5 traffic handling is unchanged."
-		return []OperatorContractCheck{row}
-	}
-	row.Status = diagOK
-	row.Message = fmt.Sprintf("SOCKS5 policy enforcement: enforce. The SOCKS5 listener on port %d is decided by the "+
-		"Stage-2 policy evaluator and default action CONNECT uses; rules that require TLS inspection are refused "+
-		"(inspection_unsupported). It also applies %s (contract SWG-901)", port, socks5AlwaysApplied)
-	row.OperatorAction = "None. Report-only."
-	return []OperatorContractCheck{row}
+	return []OperatorContractCheck{{
+		Code:   socks5PolicyEnforcementCode,
+		Status: diagOK,
+		Message: fmt.Sprintf("SOCKS5 policy enforcement: enforce. The SOCKS5 listener on port %d is decided by the "+
+			"Stage-2 policy evaluator and default action CONNECT uses; rules that require TLS inspection are refused "+
+			"(inspection_unsupported). It also applies %s (contract SWG-901)", port, socks5AlwaysApplied),
+		OperatorAction: "None. Report-only.",
+	}}
 }
 
 // resetSOCKS5PolicyListenerForTest clears the configured marker. Test
