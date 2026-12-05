@@ -49,7 +49,7 @@ are TESTED unless an independent oracle also exists.
 | A reader never sees a half-published snapshot | TESTED | #2166 `SnapshotAtomicity` under `-race` |
 | Equal priorities evaluate in stored order (POL-001 amended) | VERIFIED where it must equal the old sort; TESTED for ties | differential against the old comparator (sorted inputs, n ≤ 12); `TestPolicyTieOrder_TiedDropStoredFirstDecides` (Drop stored first won 7/40 layouts on main) |
 | Category membership ⊆ classification, per tier (the category-group short-circuit's premise) | VERIFIED (store tier) / ASSUMED (view and community tiers) | property test with control (#2164); view/community consistency reasoned from code |
-| The armed effective view and the store tier normalise hosts identically (IDN, whitespace) | UNRESOLVED | the store keys `ToLower(TrimSuffix(h,"."))`, the view `hostutil.NormalizeHost(TrimSpace(h))`; a cross-tier lead, not a reproduced defect |
+| The armed effective view and the store tier normalise hosts identically (IDN, whitespace) | TESTED | Reproduced as a fail-open, then fixed: the store keyed patterns `ToLower(TrimSuffix(h,"."))` while requests and the view use `hostutil.NormalizeHost(TrimSpace(h))`, so a Unicode or padded pattern was dead and a Block rule over it enforced nothing. `patternKey` now uses the view's form. `TestCategoryRule_IDNAndPaddedPatternsAreEnforced` (store and armed view), `TestCategoryTiers_BuiltInStoreAgreesWithArmedView` (cross-tier differential), `TestPatternKey_EveryWriteDoorMatchesCanonically` (New, ReplaceAll, Set, Load, AddHost) |
 
 ## 4. Identity and request context
 
