@@ -15,8 +15,8 @@ package main
 //
 // Coverage is declared per ledger target (configLedgerTarget.gen) and pinned
 // by TestConfigStoreGenerations_EveryLedgerTargetIsClassified: a store is
-// tracked here, or its window is closed another way (named), or it is still
-// open and named for a later PR, so a gap is never silent.
+// tracked here or its window is closed another way (named), so a gap is
+// never silent.
 
 import (
 	"path/filepath"
@@ -40,9 +40,6 @@ const (
 	// genAdminTickets: admin_settings.json, whose detached saves carry
 	// completion tickets (admin_settings_save_ticket.go).
 	genAdminTickets
-	// genPendingOther: open; the session secret and cluster.json, tracked
-	// by a follow-up PR.
-	genPendingOther
 )
 
 // configStoreGenerationInjectors are the stores that report generations,
@@ -57,6 +54,8 @@ var configStoreGenerationInjectors = map[string]func(*storegen.Tracker){
 	"globalCategoryOverrides":  func(t *storegen.Tracker) { globalCategoryOverrides.SetGenerations(t) },
 	"sslBypass":                func(t *storegen.Tracker) { sslBypass.SetGenerations(t) },
 	"dpiScanner":               func(t *storegen.Tracker) { dpiScanner.SetGenerations(t) },
+	"session":                  func(t *storegen.Tracker) { sessionSecretGens.Store(t) },
+	ledgerOwnerClusterStore:    func(t *storegen.Tracker) { globalClusterStore.SetGenerations(t) },
 }
 
 // configStoreGens is the armed tracker; nil until startup arms it.

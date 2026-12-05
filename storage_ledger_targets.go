@@ -80,7 +80,7 @@ func configLedgerTargets() []configLedgerTarget {
 			}
 			return one(globalNodeGroups.Path())
 		}},
-		{owner: "session", gen: genPendingOther, paths: func() []string {
+		{owner: "session", gen: genTracked, paths: func() []string {
 			// <dataDir>/.session_secret (session_secret_persist.go). With no
 			// data directory nothing is persisted at a stable location.
 			if dataDir == "" {
@@ -93,7 +93,7 @@ func configLedgerTargets() []configLedgerTarget {
 			defer adminSettingsMu.Unlock()
 			return one(adminSettingsPath)
 		}},
-		{owner: ledgerOwnerClusterStore, gen: genPendingOther, paths: func() []string {
+		{owner: ledgerOwnerClusterStore, gen: genTracked, paths: func() []string {
 			globalClusterStore.mu.RLock()
 			defer globalClusterStore.mu.RUnlock()
 			return one(globalClusterStore.path)

@@ -826,6 +826,7 @@ func (s *controlPlaneServer) RenewCert(ctx context.Context, raw json.RawMessage)
 		node.CertSerial = serial
 		node.CertExpiry = expiry
 		globalClusterStore.st.Nodes[req.NodeID] = node
+		globalClusterStore.markChangedLocked()
 	}
 	if err := globalClusterStore.saveLocked(); err != nil {
 		logger.Printf("RenewCert: failed to persist updated node: %v", err)
