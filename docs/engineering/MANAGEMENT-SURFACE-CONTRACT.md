@@ -758,6 +758,41 @@ Each step is independently mergeable and leaves main green.
    and a `skip` result for a registered test **or any of its subtests** fails
    that job. A parent whose child skipped still reports itself as passing
    (ASTRA r2).
+
+   *Implemented (execution evidence).* `contractcheck skips -manifest
+   contracts/management-surface.yaml <events.json>...` reads `go test -json`
+   (test2json) events and fails on any `"Action":"skip"` whose test is a
+   manifest-registered Go test or a descendant of one (`Name/…`, any depth),
+   matched on the test's package import path (the nearest `go.mod` of its
+   file) as well as its name. It fails closed on a line that is not a JSON
+   test event, on an empty or missing evidence file and on a manifest with no
+   registered Go test (`internal/contracts/skips.go`,
+   `cmd/contractcheck/skips.go`; fixtures in `TestSkips_*` and
+   `TestSkipsCmd_*`). It is wired into `.github/workflows/qa-race-shards.yml`,
+   job `race-verdict`, step "Registered tests did not skip (management
+   surface contract, execution evidence)", right after the race verdict and
+   before the coverage upload. That job is the race engine of both the Fast PR
+   Gate (`test-race`) and the QA gate (`qa-race`); the step reads the test2json
+   evidence the root shards (`race-shards/shard-*/chunk-*.json`) and the
+   non-root lane (`race-lane/lane.json`) already record, so nothing that runs
+   changes. `TestQARaceShards_RegisteredTestsNeverSkip` pins the step
+   (blocking, unconditional, before the upload).
+
+   *Remains.* (a) The step runs in the untrusted `pull_request` lane, like the
+   harness itself: its checker is governed (`cmd/contractcheck` and
+   `internal/contracts` are in the trusted job's build closure, so a pull
+   request that edits them is a reported governance change), but its wiring in
+   `qa-race-shards.yml` is not in the product-contracts governance boundary,
+   and it reads the head manifest (removing a registration is caught by the
+   base comparison of the surface gate, not here). (b) The product contracts
+   registry's tests are not wired: `-registry contracts/registry.yaml` checks
+   them too and is implemented and tested, but whether any of its ~470 tests
+   skips in the unprivileged hosted runners has not been observed (locally,
+   as root, the 305 root-package registered tests produced no skip event at
+   all; the other packages were not measured), so turning it on waits for one
+   hosted run's evidence. (c) The check proves "did not
+   skip", not "ran": a registered test absent from the evidence is the race
+   verdict's inventory concern, not this step's.
 9. **Annotation completeness is a design rule, not prototype code yet.** The
    rule: every property of every mutating request schema must carry
    `x-culvert-capability: <id>` or `"-"` (data, not a setting), so a new
@@ -765,6 +800,47 @@ Each step is independently mergeable and leaves main green.
    request properties in 131 operations, to be ratcheted down like the
    manifest baseline (PR-1/PR-7). Until then, a handler that starts writing an
    internal knob through an *existing* field is caught only behaviorally.
+
+   *Implemented (secret non-disclosure, behavioral side).* An existing route
+   changed to *return* a secret is now caught behaviorally:
+   `TestSecretNonDisclosureCrawler` (`mgmt_surface_bindings_test.go`, helpers
+   in `mgmt_surface_crawler_test.go`) seeds a fresh 32-byte canary for every
+   secret row through the row's `SeedSecret`, into the real sources the
+   claims name and the owner they feed: `proxy.secret.session_secret` into
+   `CULVERT_SESSION_SECRET`, the live signing key and the persisted GUI
+   rotation (through the production `rotateSessionSecret`);
+   `proxy.secret.kek` into `CULVERT_KEK` (the only name its dynamic site is
+   given). It then fetches, as an authenticated admin through the production
+   middleware chain, **every** `uiRoutes` path that admits GET (184 requests on
+   this tree), the no-input diagnose verbs, and a support bundle created at
+   level 4, approved and downloaded (the gzip and every tar member are
+   unpacked). No response body or header, and no audit entry, may carry the
+   canary as raw bytes, hex (any case), a 16-hex-character prefix, base64,
+   base64url or base64 of the hex text. Positive controls prove each seed is
+   where the product reads it, the crawl must reach every GET route, no route
+   may answer 401, and the named read surfaces (`/api/session-secret`,
+   `/api/diagnostics`, `/api/config/export`, `/api/export`, the bundle
+   download) must answer 200. One route, the `/api/events` SSE stream, is read
+   for a bounded window instead of to completion; that list may hold at most
+   one entry. Both capabilities now register the crawler as their `redacted`
+   test, and their `tests.redacted` debt entries are gone. Failing-first
+   evidence: five temporary mutants (the session-secret GET echoing the env
+   value; the same GET returning the signing key as JSON bytes; a KEK prefix
+   in a response header of another route; the KEK in an audit entry; the
+   session secret written raw into a support-bundle section) each failed the
+   crawler, and it passes once they are reverted.
+
+   *Remains.* (a) The static half of this item, the annotation-completeness
+   rule, is still unimplemented. (b) `maint.secret.backup_passphrase_ref`
+   keeps its debt entry: the passphrase is resolved inside the culvert-maint
+   process (its own module) and no proxy admin route reads it, so it needs a
+   crawler over the agent's socket API. (c) Not crawled: a prefix route's
+   per-object items (`/api/idp/<id>` and similar are fetched only at the
+   prefix, with no seeded object), POST-only reads other than the diagnose
+   verbs and the bundle (the encrypted and sealed bundle exports carry only
+   ciphertext), listeners other than the admin UI (metrics, MCP), and log
+   output. (d) File-model KEKs (`<keydir>/*.kek`) are not claimed by
+   `proxy.secret.kek` and are not seeded.
 10. **External modules are declared, not analysed.** Since ASTRA r4, a module
     from outside the checkout that executes in the binary must be claimed by
     a signed `dependency` capability. A *version bump* of an existing
@@ -1382,7 +1458,9 @@ its verdict fails the job:
   gate (`TestGateBypass_RenamesOrMovesTheBindingTable`).
 - **The behavioral harness (MGT-001)** runs in the untrusted `pull_request`
   lane, in the root package of the Fast PR Gate's sharded race job. It is
-  never run by the trusted job.
+  never run by the trusted job. The secret crawler (§13.9) runs there too, and
+  the same race engine's verdict job refuses a skip of any registered test or
+  subtest (`contractcheck skips`, §13.8).
 - **Local reproduction.** `TestGateWorkflowE2E` (opt-in with
   `CULVERT_MSC_WORKFLOW_E2E=1`) runs the workflow's own `run:` steps verbatim
   against synthetic merge trees, with the guard off and on.
