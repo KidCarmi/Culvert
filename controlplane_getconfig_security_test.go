@@ -65,6 +65,12 @@ func resetCPSecurityTestGlobals(t *testing.T) {
 	t.Helper()
 	origSnap := globalConfigStore.Get()
 	origVer := globalConfigStore.version
+	// The counter and the ancestry record move together (ADR-0064 part D): a
+	// test that rewinds one must rewind the other, or a store left armed by an
+	// earlier test refuses the next commit as below its own record.
+	globalConfigStore.mu.RLock()
+	origAncestry := globalConfigStore.ancestry.Clone()
+	globalConfigStore.mu.RUnlock()
 	// globalClusterStore is swapped out for a fresh instance so tests
 	// don't leak nodes into each other; restored on cleanup.
 	origCS := globalClusterStore
@@ -74,6 +80,7 @@ func resetCPSecurityTestGlobals(t *testing.T) {
 		globalConfigStore.mu.Lock()
 		globalConfigStore.snap = origSnap
 		globalConfigStore.version = origVer
+		globalConfigStore.ancestry = origAncestry
 		globalConfigStore.mu.Unlock()
 	})
 }

@@ -2824,7 +2824,7 @@ Firefox (all platforms):
           </div>
           <p class="hint">
             Scoped <strong>auth rules are evaluated first and always enforce</strong> - this setting applies <strong>only to traffic that no rule matches</strong>.<br>
-            <strong>Require authentication</strong> - unmatched traffic must authenticate (407 / SSO), unless no auth backend is configured.<br>
+            <strong>Require authentication</strong> - unmatched traffic must authenticate (407 / SSO), unless no auth backend is configured. Proxy users authenticate through an LDAP or OIDC identity provider; admin-console accounts never authenticate proxy traffic.<br>
             <strong>Open unmatched traffic</strong> - unmatched traffic is admitted without credentials (authSource <code style="font-size:.75rem;background:var(--surface2);padding:1px 5px;border-radius:3px">unauth</code>). This is <strong>not Allow</strong>: Stage-2 policy still decides access and <strong>default-deny still applies</strong>.
           </p>
           <div id="s-default-auth-enforce-warn" style="display:none;margin-top:6px;padding:8px 12px;border-radius:6px;font-size:.78rem;background:rgba(251,191,36,.1);border:1px solid rgba(251,191,36,.3);color:#fbbf24">
@@ -4730,6 +4730,7 @@ Firefox (all platforms):
       <div class="panel" style="margin-top:16px;display:none" id="cluster-ha-panel">
         <div class="panel-header"><span class="panel-title">High Availability</span></div>
         <div style="padding:20px">
+          <div class="banner warn" id="ha-authority-banner" role="alert" style="display:none;margin-bottom:16px;align-items:flex-start"></div>
           <div id="ha-disabled-section">
             <p style="color:var(--muted);font-size:.85rem;margin-bottom:16px">
               Enable Active/Passive HA to run a standby Control Plane that automatically takes over
@@ -5901,6 +5902,8 @@ document.addEventListener('click', e => {
     case 'loadGovernance':    loadGovernance(); break;
     case 'enableControlPlane': enableControlPlane(); break;
     case 'enableHA':          enableHA(); break;
+    case 'promoteHA':         promoteHA(); break;
+    case 'assertHALeadership': assertHALeadership(); break;
     case 'copyHADeployCmd':   copyHADeployCmd(); break;
     case 'loadClusterCA':     loadClusterCA(); break;
     case 'loadClusterConvergence': loadClusterConvergence(true); break;
@@ -8298,6 +8301,12 @@ function renderImportPreview(data) {
     settings.forEach(s => { html += `<li>${escHtml(s.setting)}: <span style="color:var(--fg)">${escHtml(s.value)}</span></li>`; });
     html += `</ul>`;
   }
+  const warnings = data.warnings || [];
+  if (warnings.length > 0) {
+    html += `<p style="margin-top:10px;font-weight:600;color:var(--warn)">Not applied</p><ul style="margin:4px 0 0 18px;color:var(--warn)">`;
+    warnings.forEach(w => { html += `<li>${escHtml(w)}</li>`; });
+    html += `</ul>`;
+  }
   html += `</div>`;
   el.innerHTML = html;
   el.style.display = 'block';
@@ -8528,6 +8537,11 @@ async function rollbackConfigVersion(version) {
       body: JSON.stringify({version})
     });
     toast(`Rolled back to v${version} successfully.`, 'ok');
+    // A rollback still applies with warnings (e.g. a stored default action
+    // that is not "allow"/"deny" is applied as deny) — never hide them.
+    if (data && Array.isArray(data.warnings) && data.warnings.length) {
+      toast(`Rollback to v${version} warnings: ${data.warnings.join('; ')}`, 'error');
+    }
     loadConfigVersions();
     fetchBlocklist(); loadBlocklistMode(); fetchPolicy(); loadSecurity();
   } catch (err) {
@@ -19675,21 +19689,70 @@ async function promoteHA() {
     haShowPromoteWarning(r.warning);
     loadCluster();
   } catch(e) {
+    // A standby that promised its revalidating leader not to promote answers
+    // 409 promise_pending with the remaining time; the override is API-only
+    // (ADR-0064 part C: a one-click split brain must not be the easy path).
     toast('Promote failed: ' + e.message, 'error');
   } finally {
     btn.disabled = false; btn.textContent = 'Promote this Control Plane to Leader';
   }
 }
 
+// assertHALeadership - ADR-0064 part C: the recovery action of a revalidating
+// node. Same endpoint and the same Tier-3 ceremony as a manual promotion. The
+// server asks the standby once more first: if it answers as leader the request
+// is refused with 409 naming it, and this node joins it instead.
+async function assertHALeadership() {
+  const ok = await confirmDanger({
+    title: 'Assert leadership on this Control Plane',
+    msg: 'Only do this if the standby is permanently gone. This node could not establish that it still leads after its restart. The standby is asked once more: if it answers as leader, the request is refused and this node joins it; if it answers at all (starting, refusing), the request is refused and you can retry once it has settled.',
+    impact: 'If the standby promoted and is merely unreachable from here, the cluster ends up with TWO leaders and diverging state (split-brain). This node then leads a new term; the former standby is still asked on every restart and joined if it leads.',
+    rollback: 'If the standby returns as a leader, demote one of the two and let it resync from the other.',
+    confirmWord: 'ASSERT',
+    okLabel: 'Assert leadership',
+  });
+  if (!ok) return;
+  const btn = document.getElementById('ha-assert-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Asserting…'; }
+  try {
+    const r = await api('/api/cluster/ha/promote', { method: 'POST' });
+    if (!r) return;
+    toast('This Control Plane leads again', 'success');
+    await loadCluster();
+    if (r.asserted === false) haShowPromoteWarning(r.message, 'Assertion not applied.');
+    else haShowPromoteWarning(r.warning, 'Leadership asserted without evidence.');
+  } catch(e) {
+    toast('Assertion refused: ' + e.message, 'error');
+    loadCluster();
+  }
+}
+
+// haRenderAuthority - ADR-0064 part C: this node cannot show it leads (a
+// restarted leader without a fencing lease). Configuration changes are refused
+// meanwhile; say why and what to do. Server text is escaped (CWE-79).
+function haRenderAuthority(r) {
+  const box = document.getElementById('ha-authority-banner');
+  let html = '';
+  if (r.authority === 'revalidating') {
+    html = '<div style="flex:1;min-width:0"><strong>Leadership not established after restart.</strong> '
+      + escHtml(String(r.authority_reason || '')) + '<br>' + escHtml(String(r.authority_action || ''))
+      + (r.promise_status ? '<br>Standby promise: ' + escHtml(String(r.promise_status)) : '')
+      + '<div style="margin-top:10px"><button class="btn warn" id="ha-assert-btn" data-click="assertHALeadership">'
+      + 'Assert leadership (the standby is permanently gone)</button></div></div>';
+  }
+  box.innerHTML = html;
+  box.style.display = html ? '' : 'none';
+}
+
 // haShowPromoteWarning - the promotion succeeded on a standby that had not
 // synced the old leader's configuration. Shown until dismissed; the same text
 // is in the audit entry. Server text is escaped (CWE-79).
-function haShowPromoteWarning(warning) {
+function haShowPromoteWarning(warning, title) {
   const box = document.getElementById('ha-promote-warning');
   if (!warning) { box.style.display = 'none'; box.innerHTML = ''; return; }
-  box.innerHTML = '<div style="flex:1;min-width:0"><strong>Promoted on unsynchronized state.</strong> '
+  box.innerHTML = '<div style="flex:1;min-width:0"><strong>' + escHtml(title || 'Promoted on unsynchronized state.') + '</strong> '
     + escHtml(String(warning))
-    + ' Review the policy, blocklist and default action on this node before data planes rely on it.</div>'
+    + (title ? '' : ' Review the policy, blocklist and default action on this node before data planes rely on it.') + '</div>'
     + '<button class="btn ghost sm" data-click="haDismissPromoteWarning">Dismiss</button>';
   box.style.display = '';
 }
@@ -19701,8 +19764,18 @@ async function loadHA(isCP) {
   try {
     const r = await api('/api/cluster/ha');
     if (!r) return;
+    haRenderAuthority(r);
     const disabledSec = document.getElementById('ha-disabled-section');
     const enabledSec = document.getElementById('ha-enabled-section');
+    if (r.authority === 'revalidating') {
+      // A revalidating node holds no HA role, so "enabled" is false - but HA
+      // IS configured. Offering the fresh-enable form here would mint a new
+      // HA token and orphan the standby; the recovery action is the assert
+      // button in the authority banner.
+      disabledSec.style.display = 'none';
+      enabledSec.style.display = 'none';
+      return;
+    }
     if (r.enabled) {
       disabledSec.style.display = 'none';
       enabledSec.style.display = '';

@@ -64,7 +64,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/session"
 )
 
@@ -94,7 +93,7 @@ func sessionSecretPath() string { return filepath.Join(dataDir, sessionSecretFil
 // persistSessionSecret writes key durably (atomic, fsynced, 0600).
 func persistSessionSecret(key []byte) error {
 	data := []byte(hex.EncodeToString(key) + "\n")
-	if err := fileutil.AtomicWrite(sessionSecretPath(), data, 0o600); err != nil {
+	if err := sessionSecretWriteFile(sessionSecretPath(), data, 0o600); err != nil {
 		return fmt.Errorf("persist session secret: %w", err)
 	}
 	reconcileSessionSecretQuarantine()
@@ -145,8 +144,7 @@ func reconcileSessionSecretQuarantine() {
 func rotateSessionSecret(key []byte) error {
 	sessionSecretRotateMu.Lock()
 	defer sessionSecretRotateMu.Unlock()
-	session.SetSigningKey(key)
-	return persistSessionSecret(key)
+	return installAndPersistSessionSecret(key)
 }
 
 // readPersistedSessionSecret returns (nil, nil) when no file exists, the key
@@ -267,8 +265,8 @@ func sessionSecretRotationRefusal() string {
 func installReceivedSessionSecret(key []byte, always bool, source string) {
 	sessionSecretRotateMu.Lock()
 	defer sessionSecretRotateMu.Unlock()
-	session.SetSigningKey(key)
 	if os.Getenv("CULVERT_SESSION_SECRET") != "" {
+		session.SetSigningKey(key)
 		// #2170 L2: the env override wins at every boot, and operators set it
 		// precisely to keep the key off disk; never write the leader's key.
 		receivedSecretEnvSkipLog.Do(func() {
@@ -284,11 +282,14 @@ func installReceivedSessionSecret(key []byte, always bool, source string) {
 	present := existing != nil || rerr != nil || len(sessionSecretQuarantineSiblings(path)) > 0
 	switch {
 	case !always && !present:
+		session.SetSigningKey(key)
 		return // a data plane without a persisted rotation does not create one
 	case rerr == nil && bytes.Equal(existing, key):
+		session.SetSigningKey(key)
+		markSessionSecretOnDisk(path) // memory and the file hold the same key
 		return
 	}
-	if err := persistSessionSecret(key); err != nil {
+	if err := installAndPersistSessionSecret(key); err != nil {
 		logger.Printf("Session: %s: the session secret received from the leader is in effect but could not be persisted (a restart would not use it): %q",
 			source, sanitizeLog(err.Error()))
 		return
