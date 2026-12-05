@@ -9,6 +9,19 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **HA standbys now receive the leader's provenance keyring (ADR-0064
+  part D, step 3c-2b; nothing uses it yet).** The HA bundle carries the
+  keyring encrypted with the HA token, bound to its own field, so it cannot
+  be opened under another token or as another field. The leader re-encrypts
+  it only when the keyring changes. The standby adds the leader's keys to
+  its own and saves the result next to its cluster CA before applying
+  anything else from the bundle. If the keyring cannot be opened or saved,
+  or the standby's own keyring is unreadable (it is never overwritten), the
+  standby logs it, still applies the bundle's policy and revocations, and
+  retries every 15 minutes or when the leader's keyring changes. It cannot
+  be promoted while its own keyring is unreadable. A leader on an older
+  build sends no keyring, and the standby keeps its own.
+
 - **Control planes now hold a provenance keyring (ADR-0064 part D, step
   3c-2a; nothing uses it yet).** Each control-plane activation loads
   `provenance-keyring.json` from the cluster CA directory, or generates it

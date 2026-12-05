@@ -54,8 +54,18 @@ type provenanceKeyring struct {
 	mu        sync.Mutex
 	dir       string
 	ring      provenance.Ring
-	held      bool // ring was loaded or generated for dir
-	persisted bool // ring is the one stored in dir
+	held      bool       // ring was loaded or generated for dir
+	persisted bool       // ring is the one stored in dir
+	sealed    sealedRing // the ring sealed for the HA bundle (D3c-2b)
+}
+
+// install makes ring the held ring for dir. Called with k.mu held. A sealed
+// copy of a different ring is dropped.
+func (k *provenanceKeyring) install(dir string, ring provenance.Ring, persisted bool) {
+	if !ringsMatch(k.ring, ring) {
+		k.sealed = sealedRing{}
+	}
+	k.dir, k.ring, k.held, k.persisted = dir, ring, true, persisted
 }
 
 var globalProvenanceKeyring = &provenanceKeyring{}
@@ -101,7 +111,7 @@ func (k *provenanceKeyring) ensure(dir string, strict bool) error {
 		return k.refuse(strict, err)
 	}
 	if found {
-		k.dir, k.ring, k.held, k.persisted = dir, ring, true, true
+		k.install(dir, ring, true)
 		return nil
 	}
 	if same {
@@ -118,11 +128,11 @@ func (k *provenanceKeyring) ensure(dir string, strict bool) error {
 			return fmt.Errorf("%w: %w; an HA-configured node that cannot persist its keyring does not lead", errKeyringUnavailable, err)
 		}
 		logger.Printf("Provenance: keyring could not be persisted (%v); keeping it in memory only", err)
-		k.dir, k.ring, k.held, k.persisted = dir, ring, true, false
+		k.install(dir, ring, false)
 		return nil
 	}
 	logger.Printf("Provenance: persisted the provenance keyring")
-	k.dir, k.ring, k.held, k.persisted = dir, ring, true, true
+	k.install(dir, ring, true)
 	return nil
 }
 
