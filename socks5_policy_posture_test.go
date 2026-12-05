@@ -16,13 +16,8 @@ func withSOCKS5PolicyListenerReset(t *testing.T) {
 
 // TestSOCKS5PolicyPosture_SilentWhenDisabled pins that a node without the
 // SOCKS5 listener logs nothing and contributes no diagnostics row and no
-// SOCKS5 policy metric series, now that enforce is every node's default mode,
-// and that a configured listener logs no warning (legacy, the one posture that
-// warned, is retired).
+// SOCKS5 policy metric series, and that a configured listener logs no warning.
 func TestSOCKS5PolicyPosture_SilentWhenDisabled(t *testing.T) {
-	prev := loadSOCKS5PolicyMode()
-	t.Cleanup(func() { setSOCKS5PolicyMode(prev) })
-	setSOCKS5PolicyMode(socks5PolicyEnforce)
 	for _, port := range []int{0, -1} {
 		withSOCKS5PolicyListenerReset(t)
 		out := captureLogger(t, func() {
@@ -56,13 +51,11 @@ func TestSOCKS5PolicyPosture_SilentWhenDisabled(t *testing.T) {
 
 // TestSOCKS5PolicyPosture_DiagnosticsRow pins the report-only operator
 // contract row: present only once the listener is configured, absent
-// otherwise, OK in the default mode, and unchanged by the below-admin
+// otherwise, OK, and unchanged by the below-admin
 // rendering.
 func TestSOCKS5PolicyPosture_DiagnosticsRow(t *testing.T) {
 	resetDiagVerdictGlobals(t)
 	withSOCKS5PolicyListenerReset(t)
-	prev := loadSOCKS5PolicyMode()
-	t.Cleanup(func() { setSOCKS5PolicyMode(prev) })
 	installSOCKS5PolicyMode("", true)
 
 	if c := findDiagnosticCheck(buildOperatorContract(), socks5PolicyEnforcementCode); c != nil {
@@ -76,7 +69,7 @@ func TestSOCKS5PolicyPosture_DiagnosticsRow(t *testing.T) {
 		t.Fatalf("SOCKS5 configured: %s row missing from the operator contract", socks5PolicyEnforcementCode)
 	}
 	if c.Status != diagOK {
-		t.Fatalf("default mode is enforce: row must be OK, got %+v", *c)
+		t.Fatalf("SOCKS5 always enforces: row must be OK, got %+v", *c)
 	}
 	if !strings.Contains(c.Message, "enforcement: enforce") || !strings.Contains(c.Message, "SWG-901") {
 		t.Errorf("message must state the enforce posture and the contract, got %q", c.Message)
@@ -89,13 +82,10 @@ func TestSOCKS5PolicyPosture_DiagnosticsRow(t *testing.T) {
 
 // TestSOCKS5PolicyPosture_ReadinessUnchanged pins that the disclosure
 // adds nothing to /ready: no row, and the default and strict verdicts are the
-// same with and without the posture recorded. /readyz is unauthenticated, so a
-// row there would announce the unenforced port to every network client.
+// same with and without the posture recorded. /readyz is unauthenticated, so
+// it must not disclose listener posture to every network client.
 func TestSOCKS5PolicyPosture_ReadinessUnchanged(t *testing.T) {
 	withSOCKS5PolicyListenerReset(t)
-	prev := loadSOCKS5PolicyMode()
-	t.Cleanup(func() { setSOCKS5PolicyMode(prev) })
-	setSOCKS5PolicyMode(socks5PolicyShadow) // the posture that discloses "not enforced"
 	for _, target := range []string{"/ready", "/ready?strict=1"} {
 		resetSOCKS5PolicyListenerForTest()
 		beforeCode, beforeStatus, beforeChecks := readyChecks(t, target)
@@ -117,44 +107,31 @@ func TestSOCKS5PolicyPosture_ReadinessUnchanged(t *testing.T) {
 	}
 }
 
-// TestSOCKS5PolicyPosture_DerivedFromInstalledMode pins that the disclosure
-// follows the INSTALLED mode: shadow warns in diagnostics (its startup line
-// comes from installSOCKS5PolicyMode); enforce reports OK. Neither logs a
-// startup WARNING. No row in any mode may describe the pre-#2045 identity path
-// (an admin-console credential authenticating SOCKS5), and every row names
-// the threat feed, which applies in every mode.
-func TestSOCKS5PolicyPosture_DerivedFromInstalledMode(t *testing.T) {
+// TestSOCKS5PolicyPosture_RowStatesEnforcedPosture pins the row's content: OK,
+// the enforce posture, no startup WARNING, never the pre-#2045 identity path
+// (an admin-console credential authenticating SOCKS5), and the threat feed.
+// (It compared the shadow and enforce rows while shadow existed.)
+func TestSOCKS5PolicyPosture_RowStatesEnforcedPosture(t *testing.T) {
 	resetDiagVerdictGlobals(t)
-	prev := loadSOCKS5PolicyMode()
-	t.Cleanup(func() { setSOCKS5PolicyMode(prev) })
-
-	cases := []struct {
-		mode       socks5PolicyMode
-		wantStatus string
-		wantMsg    string
-	}{
-		{socks5PolicyShadow, diagWarn, "shadow (evaluated, not enforced)"},
-		{socks5PolicyEnforce, diagOK, "enforcement: enforce"},
+	withSOCKS5PolicyListenerReset(t)
+	out := captureLogger(t, func() { noteSOCKS5PolicyListener(1080) })
+	if strings.Contains(out, "WARNING") {
+		t.Errorf("no startup WARNING is expected, got %q", out)
 	}
-	for _, tc := range cases {
-		withSOCKS5PolicyListenerReset(t)
-		setSOCKS5PolicyMode(tc.mode)
-		out := captureLogger(t, func() { noteSOCKS5PolicyListener(1080) })
-		if strings.Contains(out, "WARNING") {
-			t.Errorf("mode %d: no startup WARNING is expected, got %q", tc.mode, out)
-		}
-		c := findDiagnosticCheck(buildOperatorContract(), socks5PolicyEnforcementCode)
-		if c == nil {
-			t.Fatalf("mode %d: row missing", tc.mode)
-		}
-		if c.Status != tc.wantStatus || !strings.Contains(c.Message, tc.wantMsg) {
-			t.Errorf("mode %d: row %s %q, want %s containing %q", tc.mode, c.Status, c.Message, tc.wantStatus, tc.wantMsg)
-		}
-		if strings.Contains(c.Message, "local admin credential") || !strings.Contains(c.Message, "never an admin-console account") {
-			t.Errorf("mode %d: row misstates SOCKS5 identity: %q", tc.mode, c.Message)
-		}
-		if !strings.Contains(c.Message, "threat feed") {
-			t.Errorf("mode %d: row must state the threat feed applies: %q", tc.mode, c.Message)
-		}
+	c := findDiagnosticCheck(buildOperatorContract(), socks5PolicyEnforcementCode)
+	if c == nil {
+		t.Fatal("row missing")
+	}
+	if c.Status != diagOK || !strings.Contains(c.Message, "enforcement: enforce") {
+		t.Errorf("row %s %q, want OK containing the enforce posture", c.Status, c.Message)
+	}
+	if strings.Contains(c.Message, "shadow") || strings.Contains(c.Message, "not enforced") {
+		t.Errorf("row still describes a non-enforced posture: %q", c.Message)
+	}
+	if strings.Contains(c.Message, "local admin credential") || !strings.Contains(c.Message, "never an admin-console account") {
+		t.Errorf("row misstates SOCKS5 identity: %q", c.Message)
+	}
+	if !strings.Contains(c.Message, "threat feed") {
+		t.Errorf("row must state the threat feed applies: %q", c.Message)
 	}
 }

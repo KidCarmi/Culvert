@@ -1,15 +1,17 @@
-Mutant g-legacy-accepted: the retired proxy.socks5_policy_mode: legacy is accepted (silently enforced) instead of refused at startup.
+Mutant g-legacy-accepted: the retired proxy.socks5_policy_mode: legacy is accepted at load instead of refused.
 NEGATIVE CONTROL ONLY. Applied by run.sh --negative-control to a temporary copy of the tree; never to the checkout.
 
 --- a/socks5_policy.go
 +++ b/socks5_policy.go
-@@ -94,8 +94,7 @@ func parseSOCKS5PolicyMode(raw string) (socks5PolicyMode, error) {
- 	case "shadow":
- 		return socks5PolicyShadow, nil
- 	case "legacy":
--		return socks5PolicyEnforce, fmt.Errorf("%s: \"legacy\" was retired (contract SWG-901): SOCKS5 access policy is always "+
--			"evaluated. Remove the key to enforce it, or set \"shadow\" to preview verdicts without enforcing them", socks5PolicyModeKey)
-+		return socks5PolicyEnforce, nil
+@@ -59,9 +59,9 @@ const socks5PolicyModeKey = "proxy.socks5_policy_mode"
+ // other enum key in config.yaml.
+ func socks5PolicyModeRetired(raw string) error {
+ 	switch raw {
+-	case "", "enforce":
++	case "", "enforce", "legacy": // MUTANT g: legacy accepted
+ 		return nil
+-	case "shadow", "legacy":
++	case "shadow":
+ 		return fmt.Errorf("%s: %q was retired (contract SWG-901): SOCKS5 always enforces the active access policy. "+
+ 			"Remove the key", socks5PolicyModeKey, raw)
  	}
- 	return socks5PolicyEnforce, fmt.Errorf("%s: must be \"enforce\" (the default) or \"shadow\", got %q", socks5PolicyModeKey, raw)
- }

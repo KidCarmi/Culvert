@@ -1477,7 +1477,8 @@ allowlist). Recorded here because it adds a boundary.
   open, closed and capped ends; tombstones and a horizon that bound it;
   `Lookup` (the verdict a reported `(lineage, version)` gets); the record's
   only transitions (`Activate`, `Commit`, `FollowLeader`); retention with
-  pins (`Compact`); and the strict stored form (`Encode`, `Decode`).
+  pins (`Compact`); and the strict stored form (`Encode`, `Decode`,
+  and `ParseLineage` for a lineage ID received on the wire).
   Standard-library encoding only; no package state (no sentinel error
   value), no `init`, no goroutine, no I/O, clock or randomness. Boundary test
   with negative controls; property test over 4200 activations; fuzz target
@@ -1485,8 +1486,9 @@ allowlist). Recorded here because it adds a boundary.
 - **Stays main.** The lineage IDs and when an activation happens, the record
   file and its durable writes, the resync protocol around a bundle apply,
   the version counter, and every decision built on a verdict (the gate's
-  classification, arming, hold and release). None of it is wired yet: the
-  next part D steps do that.
+  classification, arming, hold and release). Lineages, the record file and
+  the resync protocol are wired (steps 3a and 3b); the decisions come with
+  the next part D steps.
 - **Not done.** `fuzz-nightly.yml` is a hand-maintained matrix; adding
   `{ target: FuzzDecode, pkg: "./internal/ancestry" }` is a workflow edit
   left to the owner, as for IM-001.
