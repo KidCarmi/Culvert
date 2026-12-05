@@ -136,7 +136,7 @@ func replays(trace []string, violates func(State) bool) bool {
 }
 
 func TestCheck_TransitionAndBoundedCounterexamples(t *testing.T) {
-	r := checkOne(t, `[{"id":"T","status":"approved","kind":"transition","then":[["tag","==",{"prev":"tag"}]]}]`)
+	r := checkOne(t, `[{"id":"T","status":"approved","kind":"transition","if":[["rt","==",false]],"then":[["tag","==",{"prev":"tag"}]]}]`)
 	if want := []string{"ok", "ok", "skip", "ok", "ok"}; r.Verdict != VerdictFail || !reflect.DeepEqual(r.Trace, want) || r.State["tag"] != "T" {
 		t.Errorf("transition: %s %v tag=%v, want FAIL %v ending with tag=T", r.Verdict, r.Trace, r.State["tag"], want)
 	}
@@ -230,7 +230,8 @@ func TestParseProperties_RejectsWhatWouldSilentlyNotBeChecked(t *testing.T) {
 const (
 	propFailing = `{"id":"F","status":"%s","kind":"state","text":"fails","if":[["terminal","==",true]],"then":[["tag_ahead","==",false]]}`
 	propVacuous = `{"id":"V","status":"%s","kind":"state","text":"unreachable trigger","if":[["pc","==","nowhere"]],"then":[["tag","==","T"]]}`
-	propHolds   = `{"id":"P","status":"%s","kind":"state","text":"holds","if":[["terminal","==",true]],"then":[["jr","==","removed"]]}`
+	// Since ADR-0062 slice 1 only a SUCCEEDED terminal op is sure to have retired its record.
+	propHolds = `{"id":"P","status":"%s","kind":"state","text":"holds","if":[["terminal","==",true],["op","==","succeeded"]],"then":[["jr","==","removed"]]}`
 )
 
 func propFile(entries ...string) []byte {

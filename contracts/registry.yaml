@@ -29,7 +29,95 @@ protected:
   - cmd/contractcheck/**
   - .github/workflows/product-contracts.yml
 
-amended: []
+amended:
+  - id: SWG-901
+    reason: "Owner decision of 2026-12-05: retire the SOCKS5 shadow mode and its transitional setting; SOCKS5 must always enforce the active access policy and no listener-wide policy bypass may remain. Candidate-policy preview is kept as an architectural direction for a shared, protocol-independent capability (separate proposal), not a per-listener switch. The invariant drops its shadow exception and now says SOCKS5 is always decided by Stage-2 policy and that proxy.socks5_policy_mode is retired: shadow, legacy and any unknown value stop startup naming the key; enforce, the only behaviour and the value earlier documentation told operators to write, still loads, has no effect and is logged as retired, so such configs keep starting. The permitted shadow transition is removed and the forbidden transition now covers every configured value. Tests: added TestSOCKS5PolicyMode_ShadowRetiredAtLoad and TestSOCKS5Policy_NoListenerWideBypass (both written first and failing on the previous main, which served a destination policy refuses with the key set to shadow); TestSOCKS5ThreatFeed_RefusedInEveryMode is renamed TestSOCKS5ThreatFeed_Refused because there is one mode, with the same assertions; registered tests edited on purpose: TestSOCKS5Enforce_VerdictEqualsCONNECTVerdict no longer also runs the removed shadow evaluator over its corpus, TestSOCKS5PolicyMode_ConfigKey now pins the retired-key handling, TestSOCKS5PolicyMode_DefaultEnforces no longer installs a mode, and the enforce tests call newEnforceEnv without a mode argument. Unchanged: the culvert_socks5_policy_decisions_total series identity (mode=\"enforce\", now constant), the socks5_policy_enforcement diagnostics row (always OK), inspection refused rather than downgraded, the threat feed and the password-only credential resolver. owner_approved stays false: the owner approved the behaviour, not this wording."
+  - id: SWG-901
+    reason: "Owner direction of 2026-11-23 (decision 4 correction): after differential and e2e verification pass, move to secure enforcement defaults and retire legacy. Both conditions hold on main: the parity harness (socks5_parity_test.go: policy, threat-feed and identity differentials with negative controls) and the real-network suite (test/socks5-e2e: every row PASS, every mutant caught; rerun for this change with enforce exercised as the default and two new mutants). An absent or empty proxy.socks5_policy_mode now selects enforce; \"legacy\" (no Stage-2 evaluation) is retired and refused at load naming its replacement, so a config that still asks for it stops startup instead of being served with a posture it did not choose; shadow stays as an explicit preview. The mode's zero value is now enforce, and an invalid value resolves to enforce, so an unset or mis-parsed state fails closed. The status moves from open to enforced: the open question (when enforce becomes the default and legacy goes) is answered. The invariant now says SOCKS5 is decided by Stage-2 policy unless shadow is set; one forbidden transition (serving a destination unevaluated because the key is absent) and two tests are added (TestSOCKS5PolicyMode_DefaultEnforces, TestSOCKS5PolicyMode_ConfigKey). One registered test is edited on purpose: TestSOCKS5ThreatFeed_RefusedInEveryMode no longer lists legacy, which no longer exists; it still runs shadow and enforce. The policy metric families and the socks5_policy_enforcement diagnostics row appear only on a node with the listener configured, so an ordinary appliance's /metrics, diagnostics and startup log are unchanged. Unchanged: the listener stays off unless configured, inspection is refused rather than downgraded, the threat feed and the password-only credential resolver apply in every mode. owner_approved stays false: the owner approved the behaviour, not this wording."
+  - id: POL-006
+    reason: "Owner decision C (2026-11-23: deterministic ordering and strict priority validation), the door-level half of #2037 that POL-001's store-level amendment deferred because POL-006 requires it in the shared uniqueness check. validateRuleUniqueness identifies the rule it judges by its priority and skips a priority <= 0 (the single-rule API and merge import assign one through Add), so the two doors that install a rule set with its priorities as written could create a tie: a draft commit (tie-blind at every priority) and a replace-mode import (at priority 0 or below, e.g. two unnumbered rules, which ReplaceAll installs both at 0). The shared uniqueness check gains its set half, validateVerbatimPriorities (ui_helpers.go), used by both: a NEW shared priority is refused, naming both rules; a tie whose two rules hold that priority unchanged from running (same ID, same priority) does not block a draft commit, so a legacy rulebase does not strand drafts. A replace import passes no running set: every tie in it is new. A positive tie at replace import keeps the message the per-rule check gave it. Nothing is renumbered; merge import, the single-rule API, load, rollback and CP sync are unchanged. The invariant gains that sentence, one forbidden transition is added and the compatibility text names the newly refused case. One registered test is edited on purpose: TestRulesetIngress_ReplaceImportStillAcceptsAValidRuleset installed two unnumbered rules, which the policy API accepts only because Add numbers them, and which replace import installed as a tie at 0; its second unnumbered rule now has priority 3 (one unnumbered rule stays, still valid), and its comment says why. Mutants: removing the draft-commit call, removing the import call, treating no tie as inherited, accepting a tie when one side is inherited, and skipping priorities <= 0 each fail the new tests. owner_approved stays false: the owner approved the behaviour, not this wording."
+  - id: POL-002
+    reason: >-
+      Removed the stale CULVERT_DEFAULT_ACTION entry from configs: no code reads
+      that environment variable (the default action comes from YAML
+      default_action, admin_settings.json, the admin API, config import,
+      config-version rollback and the CP snapshot only), so the entry described
+      a configuration surface that does not exist. Invariant, code paths and
+      tests are unchanged; whether such a variable should exist is a separate
+      decision. Made with owner decision D (non-canonical default actions are
+      enforced as deny and reported, recorded as POL-007). POL-900's open
+      question (boot-only derivation, and how a derived allow persists) is
+      deliberately not resolved by this change.
+  - id: CLU-004
+    reason: "ADR-0064 part C (owner decision of 2026-11-28), widening in the same direction, no registered test edited. In legacy mode a sync round counts as answered — and so not toward the leader-unreachable threshold — not only when a bundle came back and was not applied, but also when the leader rejects the HA token (PermissionDenied), answers the marked live-leader refusal CULVERT_LEADER_REFUSED (it could not record the standby sync durably; not bounded), reports CULVERT_PUBLISH_NOT_AUTHORIZED, or reports CULVERT_NODE_STARTING; the last two for at most half the freshness window of one run, after which such rounds count again so neither a leader hung in start-up nor one that keeps refusing can block failover. Starting and holding answers never refresh the last-successful-sync time. The refusal alert has its own fire-once latch. The eligibility predicate itself is unchanged. Rule-2 standby promise (owner decision of round 7, ADR-0064 part C): while a legacy standby holds a valid promise given to its revalidating leader, it does not promote — automatic failover is blocked (promote() itself refuses, for every caller), a manual promote is refused with 409 promise_pending unless the operator passes the audited break_promise override — and the manual-failover page is suppressed; when the promise ends without a sync the failure streak restarts at 0 (the starting-grace clock is not reset). An auto-failover standby's promised time per episode is capped at the starting grace, so the worst case of a dead leader grows by at most one promise duration. The earlier CULVERT_LEADER_PROVING grace restart is removed. Tests added in ha_legacy_authority_test.go, ha_legacy_refused_bundle_test.go, ha_restart_authority_fixes_test.go and ha_promise_test.go (TestPromise_WhilePromisedTheStandbyNeitherPromotesNorPages, TestPromise_AnEndedPromiseRestartsTheFailureCount, TestPromise_AGrantAndAManualPromoteNeverBothWin, TestPromise_TheEpisodeCapAppliesOnlyWithAutomaticFailover). Not owner-approved wording."
+  - id: POL-001
+    reason: "Integrated 2026-11-29 on current main (store-level part of #2037; the door-level refusal of NEW ties is deferred because POL-006 requires it in the shared uniqueness check). Owner decision C (policy semantics): rules with EQUAL priority now evaluate in stored order (policy file, config-version snapshot, backup or CP snapshot order). Publication used sort.Slice, which is the identity on every sorted input and stable for n <= 12, so steady-state rulebases keep exactly the order they had; only an unsorted input with ties at n >= 13 (gap add, priority edit or move on a tied rulebase, or the first load of a hand-edited unsorted file) used to get an unchosen pdqsort permutation. Proven by a differential test against the old comparator. Existing rules are never renumbered; culvert_policy_priority_ties and the policy_priority_ties diagnostics row report ties. There is no upgrade-time order warning: pre-customer, there is no installed base to migrate (owner, 2026-11-23)."
+  - id: SWG-901
+    reason: "Narrowed from 'SOCKS5 traffic is subject to the same policy evaluation as HTTP and CONNECT' to the enforce mode that now implements it (SWG-901 stage 3/enforce; design record roadmap/SWG-901-SOCKS5-ALIGNMENT-PROPOSAL.md §6.5), and widened to the threat feed (D7) and the shared credential resolver (D8) on its password-only channel with no admin-console fallback (owner direction 2026-11-23). Owner Decision 4 placed SOCKS5 inside the managed boundary; the default mode stays legacy until the owner decides otherwise, so the entry stays open with that question. Inspect refuses per the owner direction of 2026-11-23, which supersedes D5."
+  - id: AGT-900
+    reason: "Owner direction of 2026-11-29 (ADR-0062 closure accepted): resume_interrupted_gate becomes on by default under converge, so the agent completes an authorized upgrade's interrupted health gate whenever the existing evidence establishes that doing so is safe; the explicit false is kept as the override and an explicit true with off is still refused. Absent, it is true with converge and false with off (an off agent runs no reconcile). Only the default changes: every admission condition of a resume (fresh image identity with the pinned digest, the recorded id at restarted, no armed rollback, Compose shown finished after a death inside up, the epoch and two-gate-run cap), the journal semantics and the never-replay boundary are unchanged, and no refusal condition is relaxed. The invariant and the resume transition say 'on (the default under converge)' instead of '= true'. Registered tests edited: TestConvergeRecovery_EveryKillPoint now expects the three kill points between the target's start and its gate (up_done_unrecorded, restarted_at_health_gate, restarted_at_verify) to resume and retire with one :resumed entry and no Docker change, and checks no :reconciled entry is written for them; its previous expectation is now TestConvergeRecovery_ResumeOffOverrideReports (registered: every kill point with the override false, those three reported exactly as before). TestLoad_ResumeInterruptedGate pins absent, explicit and off. A mutant restoring the old default fails all three kill points. owner_approved stays false: the owner approved the behaviour, not this wording."
+  - id: AGT-900
+    reason: "Owner direction of 2026-11-28 on AGT-900: converge becomes the default after the combined real-Docker qualification of the final implementation (#2158: root/sudoers x containerd/classic, 83 rows each, 0 FAIL, 0 ERROR, 15 of 15 mutants caught), recovering automatically whenever safety can be established, deferring and retrying temporary infrastructure failures, requiring an operator only when the state cannot be safely resolved, and keeping an explicit override. An absent or empty reconcile_on_startup now loads as \"converge\"; \"off\" is kept as the explicit override and behaves exactly as before. The decision table, plan, attempt cap, settle window, instance lock and every forbidden transition are unchanged: only which mode an unset key selects. The invariant's last sentence is reworded from 'with the default off' to the explicit override. Status moves from open to enforced: the owner has decided the open question (whether converge may be the default) and the registered tests guard it; TestConvergeRecovery_IsTheDefault (the real agent with no key converges; a mutant restoring the old default fails it) and TestLoad_ReconcileOnStartup are registered. resume_interrupted_gate stays false by default (owner decision 4 is unchanged) and runtime_recovery stays off. owner_approved stays false: the owner approved the behaviour, not this wording."
+  - id: AGT-004
+    reason: "Converge is now the default for reconcile_on_startup (AGT-900 amendment of the same change). AGT-004's guarantee, that startup changes nothing in Docker and removes no interrupted record, now holds for the explicit override \"off\" instead of the default; with no key an agent runs converge. The invariant and compatibility text say so, including the upgrade note that an install which never set the key changes behaviour. Every forbidden transition is unchanged (they already said 'with reconcile_on_startup off'). The crash-rig tests that pin off-mode behaviour (TestCrashRecovery_EveryKillPoint and its siblings) now write reconcile_on_startup = \"off\" in their config rather than relying on the default, so they still pin exactly that mode. Two registered AGT-004 tests are edited: TestLoad_ReconcileOnStartup now expects an absent or empty key to load as converge (\"off\" still loads as off, and every invalid value is still refused), and TestOffMode_StatusAndStateUnchanged's comment says the rig sets \"off\" explicitly (its assertions are unchanged). Not owner-approved wording."
+  - id: UPG-901
+    reason: "Owner decision of 2026-11-28: resolve the readiness contract by classifying each check by its operational consequence instead of switching the gate to strict readiness. The open question ('which readiness does an upgrade require?') is answered: the default verdict, read with each row's class. The recorded invariant 'the upgrade health gate fails when the new image is degraded' was never what the code did and is not what the owner chose: degraded rows report the node's environment, and failing maintenance on them would fail every DP upgrade during a CP outage and make runtime recovery roll back images that are not at fault. The entry moves to enforced with the class semantics, its transitions and new tests; TestHandleReady_StrictGatesFailRows stays listed. The default /ready verdict is unchanged for every state (pinned by the existing gating and report-only tests). owner_approved stays false: the owner approved the direction, not this wording."
+  - id: AGT-900
+    reason: "ADR-0062 closure (owner direction of 2026-11-28 for converge: defer and retry temporary infrastructure failures). A record deferred because Docker could not be read (docker_unavailable) was decided again only at the next agent start, so a dockerd that came up minutes after the agent left an interrupted operation reported, its proxy possibly down, until a restart. It is now decided again in the same process once Docker answers: a read-only `compose ps` after 30s, doubling to 5m, then its own reconcile.startup operation under the maintenance lock (an operator's operation holding the lock postpones it), only for the records still in the journal, through the same decision, plan, attempt cap and audit. A deferral still counts no attempt. The command attribution is still acted on at most once per process: a pass that only deferred decided and acted on nothing, so it hands the attribution back for the retry. The deferral transition is widened by that clause; the invariant text is unchanged; tests are added and none registered is edited. owner_approved stays false."
+  - id: AGT-900
+    reason: "ADR-0062 gap 6. A standalone image rollback (rollbacks.create mode=image) used to record only its admission, so after a crash every state but 'the tag never moved' was recovery_required, including a rollback that finished and passed its gate. It now records what an upgrade records, through the same writers: the prior (running image id, digest, repo-bound reference) and the target at captured, the fail-closed write-ahead barrier before its tag move, restarted with the digest-verified target id, a gate:target checkpoint begun fail-closed, and verified. A record past admission is decided exactly as an upgrade record, so the converge reconcile may now realign, restore the prior after a death inside its own `compose up`, resume its interrupted gate (resume_interrupted_gate) and adopt it at verified, under the same conditions; permitted transitions 6 and 9 are widened by naming it. The invariant text is unchanged: it already covers any image change. A record still at admitted (an agent before gap 6 wrote nothing else and no barrier) is decided as before, now pinned by a new forbidden transition and property RV20 with four mutants. The lifecycle model gains the kind (580,608 -> 725,760 inputs, differential and baseline updated; no model property moved). New tests are added; no registered test of this contract was edited. owner_approved stays false."
+  - id: AGT-005
+    reason: "ADR-0062 gap 6. The registered TestEndState_ImageRollback_FailedInRestart_Kept asserted that the kept record of a standalone image rollback that failed in its restart is still at phase admitted ('this class writes no later phase'). That rollback now writes the fail-closed barrier and its prior before its tag move, so the test now asserts phase restarting with the prior and the target recorded. What the contract guards is unchanged and still asserted: the record is kept because the end state is not proven safe. The retirement rules are unchanged. owner_approved stays false."
+  - id: AGT-010
+    reason: "Owner approval of 2026-11-28. The owner kept the trigger at 3 consecutive not_ready samples and approved the entry as worded, including its admission conditions, provenance requirements, compatibility checks, durable attempt limits and recovery semantics. The entry moves from open to enforced with owner_approved true; its question is answered, so it is removed, and the decision is recorded in authority. The invariant, transitions, code paths, tests and compatibility text are unchanged, and runtime_recovery stays off by default. Its real-Docker qualification (slice 6, PR 4: 24/24 rows across root/sudoers x containerd/classic, with negative controls) is the evidence the owner asked for before deciding."
+  - id: AGT-009
+    reason: "ADR-0062 slice 6, PR 3: the provenance files are now read, by the runtime recovery's admission only (AGT-010, runtime_recovery on, default off). The invariant said 'nothing in this build acts on them'; it now says who reads them and what they can authorize (acting only on an image installed.json or a kept upgrade record of this agent names; restoring only an image gated.json holds). How they are written is unchanged and no registered test was edited. owner_approved stays false."
+  - id: AGT-001
+    reason: "ADR-0062 slice 6, PR 3: runtime.recover is a new state-changing kind. It holds the maintenance lock while it runs, like reconcile.startup, so an operator's state-changing request gets 409 naming it; it is begun only when no operation holds the lock. The invariant (one state-changing operation at a time) is unchanged; one permitted holder and one forbidden admission are added, with a test. No registered test was edited (ops_test.go's kind list gains the kind). owner_approved stays false."
+  - id: AGT-900
+    reason: "ADR-0062 slice 6, PR 2 (owner decision of 2026-11-28: runtime recovery acts only on images this agent installed). The startup reconcile now decides a new record kind, runtime.recover, which slice 6's executor (PR 3, not in this build) writes armed at phase restarted before it moves anything. It is decided by the unchanged armed-rollback branch, so the steps are exactly those already permitted for an armed inline rollback, with one added gate: any verdict that tags or starts the prior needs the prior image's data-epoch labels to admit the data directory's current epoch (AGT-008, read at this start); incompatible or unknown reports recovery_required (restore_incompatible / restore_compatibility_unknown) and changes nothing. A runtime.recover record not armed, or at any phase but restarted, is reported. The invariant is widened by that one clause; upgrade and image-rollback records decide exactly as before (the lifecycle model's decision table is unchanged for them, and the differential test compares the real decision with it over all 580,608 inputs). New permitted and forbidden transitions and tests are added; no registered test was edited. Nothing in this build writes such a record, so behaviour is unchanged until PR 3. owner_approved stays false."
+  - id: AGT-900
+    reason: "Owner decision of 2026-11-26 (ADR-0062 slice 7): resume an interrupted health gate after a death inside the operation's own compose up when Compose is shown to have finished. Real-Docker qualification showed up_done_unrecorded, the case the owner chose on 2026-11-25, is attributed as a death inside compose up (the agent was killed before its compose up returned to it, though Docker had finished the recreate), which the slice 7 rule 'never resume after a death inside compose up' refused. Asked, the owner chose to allow it with proof: the proxy container runs the identified target and compose ps -a (slice 4's read-only evidence) lists no never-started proxy container; a leftover, unreadable or unread listing resumes nothing. The permitted and forbidden transitions are narrowed to that. The listing is read only with resume_interrupted_gate on and the proxy running, so nothing more is read with the switch off (pinned by the new TestResume_OffDoesNotReadTheComposeListingWithTheStackUp). No registered test is edited; the invariant text is unchanged; owner_approved stays false."
+  - id: AGT-900
+    reason: "ADR-0062 slice 7 correction (owner decision of 2026-11-25 to cover up_done_unrecorded). The real-Docker qualification showed that case is at phase restarting with no recorded target id (the restart records it in the write the death skipped), which the first slice 7 wording refused, so the owner's case was not covered. The permitted resume now also applies at restarting, with the image identified on fresh facts (container, tag and validated target reference on one id, not the prior's, carrying the pinned digest: the restart's own check, made now); at restarted the recorded id must still agree. The digest condition is now a precondition at both phases (an image without the pinned digest is reported, no longer gated then rolled back). Two registered tests are edited on purpose: TestResume_RefusedWithoutFreshEvidence no longer lists 'the record is at restarting' as a refusal (it now lists a restarting record WITH a recorded id, a second start at restarting, and a recorded id of another image), and TestResume_VerifyMismatchRollsBack now changes the digest after the gate, since a mismatch before it is no longer gated (pinned by the new TestResume_RefusedWhenTheImageLacksThePinnedDigest). The invariant text is unchanged; owner_approved stays false."
+  - id: AGT-900
+    reason: "ADR-0062 slice 7 (owner decision 4 of 2026-11-24: safe forward resumption of interrupted health gates as a separately qualified slice; owner decision of 2026-11-25: it also covers a gate that never began). With the new resume_interrupted_gate = true (default false, accepted only with converge), the startup reconcile may now ADOPT a target whose interrupted health gate it runs again at this start and that passes it and its digest verify, where it reported recovery_required/target_live_ungated before. The invariant is widened by that one clause; 'never starts an image that has not passed the health gate' and 'adopting or restarting a target that never passed the health gate' are unchanged (the target is adopted only after a passed gate, and nothing is started). A failed resumed gate goes, in the same start, through the unchanged armed-rollback finish. New permitted and forbidden transitions and tests are added; no registered test was edited. With the switch off nothing changes, pinned by TestResume_OffLeavesTheTargetReported and RV19's 'the switch changes no other verdict'. owner_approved stays false: the owner approved the direction, not this wording."
+  - id: AGT-900
+    reason: "Owner decision of 2026-11-24 (restore_prior), built as ADR-0062 slice 4 on #2051's plan executor and #2103's command attribution. With reconcile_on_startup = \"converge\", a start that finds no proxy container running for an upgrade at restarting or restarted, and that found the previous agent process died inside a `compose up` of that record's own operation, retags to the validated prior reference, runs `compose up` (once more if a fresh read shows nothing running), gates and verifies by image id before retiring the record. Until now that state was always recovery_required (stack_down): an outage until an operator acted (measured on real Docker at kill points 9-12). The invariant's 'or reports recovery_required and changes nothing' is reworded because a restore, like an armed rollback, that fails its gate has changed Docker and then reports. The earlier marker-based design (#2093) was parked after three independent reviews found wrong restores; the attribution it now rests on is per operation, taken once, never decisive on its own (ADR-0062 slice 4 obligations). An independent review found the attribution can outlive a `compose up` that returned while the state directory could not be written, so an operator's later `compose down` would have been undone (B1, reproduced). By the owner's decision of 2026-11-25 a restore also requires Docker's evidence of that death: a proxy service container (not a `compose run` one-off) in state created, listed through a new read-only `compose ps -a` sudoers rule. Without it, or without the rule, nothing is started and the record is reported. Default stays off; owner_approved stays false."
+  - id: AGT-004
+    reason: "Owner decision 1 on AGT-900 approved an opt-in startup reconcile (reconcile_on_startup = \"converge\", default \"off\"). \"Changes nothing in Docker\" and \"removes no journal record at startup\" now hold for the default \"off\" mode, which is unchanged and still pinned by the same tests; with \"converge\" the startup may retag to the recorded prior image, finish an armed rollback, and retire a record it verified converged, as AGT-900 states. Pulling at startup, and reporting an interrupted operation as succeeded, stay forbidden in both modes."
+  - id: AGT-005
+    reason: "Owner decision 1 on AGT-900 (recommendation D4): with reconcile_on_startup = \"converge\", the startup reconcile may also retire an interrupted record, but only after it verified convergence by image id and wrote the audit entry first. In the default \"off\" mode retirement is unchanged: only a later successful upgrade or image rollback."
+  - id: AGT-005
+    reason: "restore.commit is now journaled and an interrupted restore is reported at every start (ADR-0061 addendum, 2026-11-24). Without a way to clear it, the entry of an interrupted restore would stay until the next image change, which on an appliance that is restored but not upgraded is indefinitely. The set of retiring operations is therefore WIDENED by one case: a later restore.commit or rollbacks mode=data that succeeds (its commit command returned success and its health check passed) retires the interrupted records of the restore-class kinds only (restore.commit, rollbacks mode=data), audit entry first, by the same interrupted_superseded mechanism. It never retires an upgrade or image-rollback record, because a restore does not re-pin the image tag; that is a new forbidden transition with its own tests. The existing rules are unchanged and no registered test was edited: a successful upgrade or image rollback still retires every other record, and the converge reconcile still retires only after verified convergence. Not owner-approved; the wording is the implementer's."
+  - id: AGT-900
+    reason: "Owner decision 1 resolved the open question for an opt-in, conservative converge mode: default off; no adoption of an unverified target; recovery_required when evidence is insufficient; Docker unavailable defers. The invariant is restated for that mode, with its tests; the entry stays open until a real-Docker e2e verifies it (owner, 2026-11-23). owner_approved stays false."
+  - id: AGT-900
+    reason: "Owner decision 1 (2026-11-23): finish an already-armed rollback. Real-Docker e2e finding 2 (PR #2043): when the journal proves the inline rollback was armed but the agent was killed before the rollback's own `docker tag` (container and tag still on the target that failed its gate), converge reported recovery_required and left the failed image running. It now retags to the record's validated prior reference, rechecks Docker immediately before each mutation (any change its own steps do not explain stops it), runs `compose up`, gates the prior image afresh and verifies container, tag and prior reference by image id, within the persisted attempt cap. No armed record is retired without a fresh ready probe of the prior image: one found with container and tag on the prior, and one realigned by retag alone (container already on the prior), are kept recovery_required until the prior answers ready; an armed record at phase verified contradicts the journal and is reported. The entry stays open and owner_approved stays false."
+  - id: POL-004
+    reason: "Owner decision of 2026-11-24 (POL-005 widening). The invariant is unchanged. The control at the end of TestPOL004_RollbackKeepsARetainedUnknownActionRule asserted that a restore SKIPS a Redirect rule with no location; a restore no longer skips any stored rule, so the control now asserts that rule is restored beside the unknown-action rule."
+  - id: POL-005
+    reason: "Owner decision of 2026-11-24, explicitly revising SEC-POLICYDROP-1: the invariant is widened from 'a rule whose ruleType is unrecognised' to 'any rule this build cannot enforce as written' (an access rule carrying a subjectMatch or an auth spec, an invalid auth rule, a null entry). Load and ReplaceAll used to drop such a rule and install the rest; a dropped Block rule under default allow forwarded its traffic (measured: 200, backend reached). The gate, its doors and the eight pre-existing POL-005 tests are unchanged; tests are added. Existing tests elsewhere that asserted the per-rule drop were migrated to assert whole-ruleset refusal. An empty entry (null or {}) is refused at every door. Rollback applies the gate and then restores every stored rule as stored, instead of skipping rules the write-time validator refuses. Record: docs/engineering/security-reviews/2026-11-24-ruleset-refusal-supersedes-per-rule-drop.md."
+  - id: AGT-004
+    reason: "ADR-0062, owner decision 2 (2026-11-24): the state_dir instance lock is now held in EVERY mode, taken before anything under state_dir is read or rewritten and before the socket is bound, so a second agent on the same state_dir refuses to start (it used to serve and admit operations beside the first, and replace its socket). Off mode still changes nothing in Docker and runs no reconcile; TestOffMode_StatusAndStateUnchanged now asserts the off-mode agent HOLDS the lock instead of asserting no lock file exists. Not owner-approved wording."
+  - id: AGT-900
+    reason: "ADR-0062, owner decision 2: a second agent process on the same state_dir no longer starts and skips its reconcile; it refuses to start (non-zero exit, no socket, no Docker change, record kept) while the first keeps serving. TestConvergeRecovery_SecondInstanceSkips is replaced by TestConvergeRecovery_SecondInstanceRefusesToStart. The reconcile still takes the lock itself when a server is built without it (tests), so its skipped_second_instance state remains reachable there. Not owner-approved wording."
+  - id: POL-005
+    reason: "Owner decision of 2026-11-24 (unknown JSON fields: unify the contract across all entry points, prefer explicit rejection, preserve compatibility through an explicit strategy). The invariant is widened again, in the same direction: a rule object carrying a JSON key this build has no field for (a misspelt condition, or one added by a newer release), or the same key twice (the last value won), is a rule it cannot enforce as written, because a condition present in the document is not enforced and the rule matches more than was written. Measured before the change: the policy file, a stored config version, a pending draft and a control-plane snapshot each installed an Allow narrowed only by an unknown key as an Allow for every source. The operator doors already refused an unknown key (400 'invalid JSON') and accepted a duplicate; they now refuse both and name the rule and the keys. The gate, its doors, its Diagnostics code and every registered test are unchanged; tests are added. Compatibility strategy, now part of the contract: every rule key other than the reserved 'annotations' container is an enforcement condition, 'annotations' is carried in canonical form (on which it is bounded) and never interpreted, and a test pins today's key set. A rule list given twice in one document is refused likewise. Key matching stays case-insensitive, documents around rules (ConfigSnapshot sections) stay tolerant, and no legacy key is allowlisted because the available history holds none on a rule. Record: docs/engineering/security-reviews/2026-11-24-unknown-rule-fields-refused.md."
+  - id: AGT-004
+    reason: "ADR-0062 slice 3 (command attribution). The invariant is unchanged for every start that serves. One start is now refused: when a journal record says the agent died inside a docker compose command (an open command intent) and that start cannot remove the intent from the record, the agent exits before serving, and before any journal record is audited, counted or reported (the idempotency store has already been opened by then, and has marked its own in-flight requests interrupted, as at every start). If several records hold intents and a later one cannot be rewritten, the earlier ones have already had theirs removed, and what they showed is lost with that start; a record a newer agent wrote is detected before any is touched. Until now an unwritable journal never stopped startup. Reason: such a start would report the interruption with the intent still on disk; an operator could react to the report (stop the stack), and the next start would find the same intent, take it for new, and a later recovery could act on it. The first start that can write is then the first to report. A journal that holds no open intent is reported from memory as before (TestInitJournal_ReadOnlyJournalStillReports stands). With an unwritable state directory the agent could not have run any operation, only reported; systemd restarts it. A record written by a newer agent that carries an open intent is refused the same way with its own message, since this build may not rewrite it. This narrowing was agreed between the two engineering sessions working on ADR-0062 and is written into its rule 2; owner_approved stays false and the owner has been told."
+  - id: AGT-004
+    reason: "ADR-0062 slice 2 (journal schema version). A journal record written by a NEWER agent (schema above this build's) is listed in status like any interrupted record, but this build never rewrites or removes it, so a later successful image change does not clear it: its fields may say the state is unsafe in a way this build cannot read. This narrows 'lists it until a later image change succeeds' for that one case; records this build or an older agent wrote are unchanged, and no registered test was edited (new tests: TestRetire_NewerRecordIsNeverSuperseded, TestNewerSchema_IsNeverRewrittenOrRemoved). Not owner-approved; the wording is the implementer's."
+  - id: AGT-005
+    reason: "ADR-0062 slice 2. Retirement is narrowed, never widened: a record a newer agent wrote is never removed by this build, neither by a later success nor by the converge reconcile (which reports it recovery_required/record_from_newer_agent without reading Docker), and no interrupted_superseded entry is written for it. Unknown keys of any record now survive every rewrite, and an agent released before slice 2 is fenced off a directory holding schema-2 records (it refuses to serve on the fence record's unknown phase). Existing retirement rules and their tests are unchanged. Not owner-approved; the wording is the implementer's."
+  - id: AGT-004
+    reason: "ADR-0062 slice 1 (owner decision 1: keep durable operation records until the appliance state is proven safe). A journaled operation that ENDS failed without proving its end state safe now keeps its record: it is listed in status at once and reported by every later start exactly like an interrupted operation, but marked with its own failure reason instead of agent_restart_interrupted, and its interruption audit entry is not written (it has its terminal entry). Startup with reconcile_on_startup = off may now remove one kind of record: one whose operation ENDED (it carries terminal_outcome, written before the terminal audit) and either succeeded or proved its end state safe, and only after that operation's terminal audit entry is on file (written at that start if the audit log lacks it). This finishes the operation's own terminal sequence that a kill cut short; it is not a reconcile, reads no Docker and changes nothing in Docker. The forbidden transition is narrowed from 'removing a journal record at startup' to 'removing the record of an interrupted operation, or of an ended one whose end state is not proven safe'. No registered AGT-004 test was edited. Not owner-approved; the wording is the implementer's."
+  - id: AGT-005
+    reason: "ADR-0062 slice 1. Before, the orchestrator removed an operation's own record at every terminal state and only then wrote the terminal audit entry. Now: (1) the operation's own record is removed at its end only when it succeeded or proved its end state safe (upgrades.apply: never wrote the write-ahead barrier, or its inline rollback passed its gate and verify; rollbacks.create mode=image: failed before rollback_restart; restore-class: never reached the stopping stage, or committed and passed its health check), and only after its terminal audit entry is durable; (2) otherwise the record is KEPT and is retired exactly like an interrupted record (later successful upgrade or image rollback; for a restore-class record also a later established restore; verified converge), each retirement first completing the kept record's own terminal entry if it was never durable. Two registered tests were edited because they asserted the old removal of the failing operation's OWN record, never a retirement: TestRetireRestore_NotWhenTheRestoreDidNotEstablishItsState now expects the failed restore's own record beside the untouched stale ones when it had stopped the stack, and TestRetireRestore_AuditFailureKeepsRecord now also expects the op's own record to stay (its audit entry could not be written). Every stale-record assertion is unchanged. Not owner-approved; the wording is the implementer's."
+  - id: AGT-900
+    reason: "ADR-0062 slice 1. With reconcile_on_startup = converge the startup reconcile now also decides records KEPT by operations that ended failed without proving their end state safe, with the same, unchanged decision table and the same retirement rule (verified convergence and the :reconciled audit entry first); before retiring such a record it completes the record's own terminal audit entry if it was never durable. The decision table, the attempt cap and the forbidden transitions are unchanged; the invariant is widened from 'after a crash during an image change' to also cover 'after an image change that failed without proving its end state safe'. Not owner-approved; the wording is the implementer's."
+  - id: AGT-002
+    reason: "ADR-0062 slice 1, no change to the invariant. Two registered tests (TestApply_PinnedTag_UpFailsBeforeRecreate_RollbackDisabled_TagRestored, TestApply_PinnedTag_RestoreHappensInsideJournalWindow) ended with an incidental assertion that the failed upgrade's journal record was removed. Such an upgrade failed past the write-ahead barrier with no inline rollback that passed its gate, so its record is now KEPT (AGT-005 amendment). The assertion is replaced by a stricter one: exactly the op's own record remains, stamped failed:command_error and audited. Every tag and container assertion is unchanged. Not owner-approved."
 retired: []
 
 contracts:
@@ -82,10 +170,11 @@ contracts:
     area: policy
     status: enforced
     owner_approved: false
-    invariant: "Enabled access rules are evaluated in priority order and the first match decides; no match returns no decision."
-    authority: "Policy engine (policy.go)."
+    invariant: "Enabled access rules are evaluated in priority order, rules with equal priority in stored order, and the first match decides; no match returns no decision."
+    authority: "Policy engine (policy.go, policy_tie_order.go)."
     code:
       - "policy.go"
+      - "policy_tie_order.go"
     configs: []
     transitions:
       permitted:
@@ -93,11 +182,20 @@ contracts:
       forbidden:
         - "a later rule overriding an earlier match"
         - "a disabled rule deciding a request"
+        - "a publication reordering rules that share a priority"
+        - "renumbering stored priorities without an explicit operator action"
     tests:
       - {file: "policy_test.go", name: TestPolicyStore_Evaluate_FirstMatch}
       - {file: "policy_flow_e2e_test.go", name: TestPolicyFlow_PriorityFirstMatchWins}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_StableSortMatchesLegacyWhereItMustAgree}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_UntouchedTiesKeepOrderAcrossWriters}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_LoadUnsortedTiedFileKeepsStoredOrder}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_ReplaceAllAndSnapshotKeepTieOrder}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_EvaluateUnchangedForSortedInputs}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_TiedDropStoredFirstDecides}
+      - {file: "policy_tie_api_test.go", name: TestPolicyTies_PutByPriorityWithoutBodyPriorityKeepsStoredSlot}
     validation: integration
-    compatibility: "Every stored rulebase depends on this order; changing it changes the meaning of existing customer policies."
+    compatibility: "Every stored rulebase depends on this order; changing it changes the meaning of existing customer policies. Ties already stored keep the order they have in the file, snapshot or backup; a tied rulebase that drifted under the old sort keeps its persisted (drifted) order."
 
   - id: POL-002
     area: policy
@@ -110,7 +208,6 @@ contracts:
       - "proxy.go"
     configs:
       - "default_action"
-      - "CULVERT_DEFAULT_ACTION"
     transitions:
       permitted:
         - "explicit allow or deny chosen by the operator"
@@ -159,8 +256,212 @@ contracts:
         - "an unrecognised action falling through to allow"
     tests:
       - {file: "policy_unknown_action_test.go", name: TestSECPOLICYACTION1_UnknownActionBlocksAndIsTerminal}
+      - {file: "policy_unknown_action_test.go", name: TestSECPOLICYACTION1_ReplaceAllRetainsUnknownActionAndBlocks}
+      - {file: "policy_unknown_action_test.go", name: TestSECPOLICYACTION1_LoadRetainsUnknownActionAndBlocks}
+      - {file: "policy_unknown_action_e2e_test.go", name: TestPOL004E2E_ReplaceAllUnknownActionNeverReachesBackend}
+      - {file: "policy_unknown_action_e2e_test.go", name: TestPOL004E2E_LoadUnknownActionNeverReachesBackend}
+      - {file: "policy_unknown_action_doors_test.go", name: TestPOL004_RollbackKeepsARetainedUnknownActionRule}
+      - {file: "policy_unknown_action_doors_test.go", name: TestPOL004_DraftCommitIsNotBlockedByAnInheritedUnknownActionRule}
     validation: integration
     compatibility: "A rulebase written by a newer release must not become permissive on an older one."
+
+  - id: POL-005
+    area: policy
+    status: enforced
+    owner_approved: false
+    invariant: "A ruleset containing a rule this build cannot enforce as written (an unrecognised ruleType, a JSON key the build has no rule field for, the same key given twice, or any shape the persistability gate refuses) is refused whole at every door, and the running and persisted policy are unchanged. No replacement, normalization, migration or compatibility conversion may silently remove an enforcement rule."
+    authority: "Policy store and its bulk doors (policy_ruletype_gate.go, policy.go)."
+    code:
+      - "policy_ruletype_gate.go"
+      - "policy_preflight.go"
+      - "policy_unknown_field.go"
+    configs: []
+    transitions:
+      permitted:
+        - "adding a new recognised ruleType together with the stage that evaluates it"
+      forbidden:
+        - "installing a rule of an unrecognised ruleType, which no stage evaluates"
+        - "dropping such a rule and applying the rest of the ruleset"
+        - "starting with the default action in place of a policy file that was refused"
+        - "applying a reloaded default action over the rules of the previous configuration when the reloaded policy file was refused"
+        - "reporting, auditing or versioning a refused ruleset as applied"
+        - "dropping a rule the build cannot enforce and installing the rest of the ruleset"
+        - "restoring a stored config version without one of its rules"
+        - "installing an empty rule entry (null or {}), which matches every request"
+        - "installing a rule decoded from JSON with a key the build has no field for, the key ignored"
+        - "failing to decode a control-plane snapshot because of an unknown top-level section"
+        - "installing a rule decoded from JSON in which one field was given twice, the last value kept"
+        - "adding a rule key for information that is not an enforcement condition (it belongs inside annotations)"
+        - "interpreting the contents of a rule's annotations, or dropping them in the store, the policy file, an export or a snapshot"
+        - "raising the size or depth bound of annotations"
+        - "bounding annotations on any form other than the canonical one Culvert's encoders write (a ruleset accepted once must stay accepted after save, export and publish)"
+        - "keeping only the last of two rule lists given under the same key in one document"
+        - "decoding a rule onto anything but a zero value"
+    tests:
+      - {file: "policy_unknown_ruletype_test.go", name: TestUnknownRuleType_E2E_BulkReplaceIsRefusedAndLastKnownGoodStillBlocks}
+      - {file: "policy_unknown_ruletype_test.go", name: TestUnknownRuleType_E2E_PolicyFileReloadIsRefusedAndLastKnownGoodStillBlocks}
+      - {file: "policy_unknown_ruletype_test.go", name: TestUnknownRuleType_E2E_SnapshotIsRefusedBeforeAnyMutation}
+      - {file: "policy_unknown_ruletype_test.go", name: TestUnknownRuleType_RollbackAndImportAreRefusedWhole}
+      - {file: "policy_unknown_ruletype_test.go", name: TestUnknownRuleType_NewWritesAreRefusedAndKnownTypesAreNot}
+      - {file: "policy_unknown_ruletype_test.go", name: TestUnknownRuleType_RollbackHandlerRefusesWith400AndRecordsNothing}
+      - {file: "policy_unknown_ruletype_test.go", name: TestUnknownRuleType_PendingDraftIsNotReloadedAndCannotWipeThePolicy}
+      - {file: "policy_unknown_ruletype_test.go", name: TestUnknownRuleType_ReloadKeepsTheRunningDefaultActionWhenThePolicyFileIsRefused}
+      - {file: "policy_unenforceable_rule_test.go", name: TestUnenforceableRule_E2E_BulkReplaceIsRefusedAndTheBlockStillHolds}
+      - {file: "policy_unenforceable_rule_test.go", name: TestUnenforceableRule_E2E_PolicyFileIsRefusedAndTheBlockStillHolds}
+      - {file: "policy_unenforceable_rule_test.go", name: TestUnenforceableRule_E2E_SnapshotIsRefusedBeforeAnyMutation}
+      - {file: "policy_unenforceable_rule_test.go", name: TestUnenforceableRule_EveryReasonRefusesTheWholeRulesetAtBothStoreDoors}
+      - {file: "policy_unenforceable_rule_test.go", name: TestUnenforceableRule_RollbackRefusesWholeOrRestoresEveryStoredRule}
+      - {file: "policy_unenforceable_rule_test.go", name: TestUnenforceableRule_RepeatedRefusalIsLoggedOnceAndCountedEveryTime}
+      - {file: "policy_unenforceable_rule_test.go", name: TestPolicyPreflight_ListsEveryRefusedRuleAndChangesNothing}
+      - {file: "policy_unknown_field_test.go", name: TestUnknownRuleField_WhatCountsAsUnknown}
+      - {file: "policy_unknown_field_test.go", name: TestUnknownRuleField_EveryKeyIsNamedBoundedAndNotSticky}
+      - {file: "policy_unknown_field_test.go", name: TestRuleKeys_AreAPinnedSetAndNewOnesAreConditions}
+      - {file: "policy_unknown_field_test.go", name: TestRuleKeys_AnnotationsAreCarriedVerbatimNeverInterpretedAndBounded}
+      - {file: "policy_unknown_field_test.go", name: TestRuleKeys_DuplicateKeyIsRefusedAtEveryDoorClass}
+      - {file: "policy_unknown_field_test.go", name: TestRuleKeys_FetchAndApplyAndDeltaRemainderRefuseAndTheCleanSnapshotApplies}
+      - {file: "policy_unknown_field_test.go", name: TestRuleKeys_RefusedLastGoodSnapshotAtBootIsADiagnosticsRow}
+      - {file: "policy_unknown_field_test.go", name: TestRuleKeys_StartupFatalDoesNotClaimARunningPolicy}
+      - {file: "policy_unknown_field_test.go", name: TestRuleKeys_AnnotationsBoundIsAFixedPointOfEveryEncoder}
+      - {file: "policy_unknown_field_test.go", name: TestRuleKeys_AnnotatedRulesetSurvivesItsOwnSaveExportAndPublish}
+      - {file: "policy_unknown_field_test.go", name: TestRuleKeys_RuleListGivenTwiceIsRefusedAtEveryDoor}
+      - {file: "policy_unknown_field_test.go", name: TestRuleKeys_NothingSurvivesAnEarlierDecodeAndCopiesDoNotAlias}
+      - {file: "policy_unknown_field_test.go", name: TestRuleKeys_PreflightChecksEveryLocationAndLabelsByShape}
+      - {file: "policy_unknown_field_test.go", name: TestRuleKeys_ColdDataIsOnePointerAndTheRuleKeepsItsSizeClass}
+      - {file: "policy_unknown_field_test.go", name: TestUnknownRuleField_SingleRuleAPIRefusesByNameAndChangesNothing}
+      - {file: "policy_unknown_field_test.go", name: TestUnknownRuleField_GetThenPutRoundTripsThroughTheRealHandlers}
+      - {file: "policy_unknown_field_test.go", name: TestUnknownRuleField_ImportIsRefusedInEveryModeAndNamesTheRule}
+      - {file: "policy_unknown_field_test.go", name: TestUnknownRuleField_PolicyFileIsRefusedAtLoadReloadAndStartup}
+      - {file: "policy_unknown_field_test.go", name: TestUnknownRuleField_StoredVersionAndPendingDraftAreRefused}
+      - {file: "policy_unknown_field_test.go", name: TestUnknownRuleField_SnapshotIsRefusedBeforeAnyMutationAndTheEnvelopeStaysTolerant}
+      - {file: "policy_unknown_field_test.go", name: TestUnknownRuleField_PreflightListsEveryRuleAndPOL004IsUntouched}
+    validation: integration
+    compatibility: "A node handed a ruleset from a newer release keeps enforcing its last accepted policy; a policy file it cannot fully understand stops startup, as a malformed file does. Every rule key except the annotations container is an enforcement condition: when a later release adds one and a rule uses it, older nodes refuse the whole snapshot (blocklist and IP-filter changes included) until upgraded; information that is not a condition travels inside annotations and never causes a refusal. A hand-edited policy file with an extra, misspelt or repeated rule key stops startup after upgrade; `culvert policy-check` lists such keys beforehand."
+
+  - id: POL-006
+    area: policy
+    status: enforced
+    owner_approved: false
+    invariant: "Every door through which an operator submits policy rules runs the one shared per-rule check (checkRuleIngress) and the shared uniqueness check; no door has a rule of its own. A rule that is invalid, or that the node cannot enforce as written (a schedule timezone it cannot load), is refused at all of them: a replace-mode config import holding one is refused whole before any section applies, with the running and persisted policy unchanged, and a merge-mode import skips and reports it, leaving any existing rule of the same identity untouched. A finding may be installed with a warning only when its enforcement is fail-closed at the point of use; today that is one finding, a Redirect host whose DNS lookup failed or was not made in time (the serve path re-checks it and answers 403): the single-rule API refuses it, an import installs it with a per-rule warning. An address literal is classified without DNS and never reaches that class. An import whose request is cancelled applies nothing. Recorded exceptions: the live SSO provider-reference check runs at the auth-policy API only (registry drift must not drop stored rules), and a draft commit re-validates its candidate without the source-literal check, because the candidate holds rules inherited from the running policy. The two doors that install a rule set with its priorities as written, a replace-mode import and a draft commit, refuse a NEW shared priority at any value, 0 and negative included, through the set half of the shared uniqueness check; a tie whose rules both hold that priority unchanged from running does not block a draft commit."
+    authority: "Policy rule ingress validation (policy_ruleset_ingress.go, ui_helpers.go)."
+    code:
+      - "policy_ruleset_ingress.go"
+      - "ui_helpers.go"
+    configs: []
+    transitions:
+      permitted:
+        - "adding a check to the shared per-rule validation, which then applies at every operator-facing door"
+        - "merge-mode import skipping an invalid rule and reporting it in warnings"
+        - "an import installing a Redirect rule whose host this node could not resolve, with a warning naming it"
+      forbidden:
+        - "a validation rule that exists at one operator-facing door only, other than the recorded exceptions"
+        - "a replace-mode import installing a rule that is invalid"
+        - "a replace-mode import or a draft commit installing a priority tie that running did not already hold for the same rules, or renumbering a rule to avoid one"
+        - "applying any section of an import whose rule set was refused, or auditing or versioning it"
+        - "refusing an import because the importing node's resolver could not answer for a Redirect host"
+        - "installing, at an operator door, a rule whose schedule timezone the node cannot load, or overwriting a working rule with one"
+        - "treating a private, loopback, link-local or metadata address literal as unverifiable, whatever the state of the request context"
+        - "adding a finding to the install-with-warning class whose enforcement is not fail-closed at the point of use"
+        - "installing an unverified rule without a warning in the response, or a dry run that omits a warning the commit returns"
+        - "running the ingress validation at a stored or wire door (policy file, rollback, control-plane snapshot, pending draft), where it could stop a node starting, rolling back or following its control plane"
+    tests:
+      - {file: "policy_ruleset_ingress_test.go", name: TestRulesetIngress_ReplaceImportRefusesWhatThePolicyAPIRefuses}
+      - {file: "policy_ruleset_ingress_test.go", name: TestRulesetIngress_ReplaceImportStillAcceptsAValidRuleset}
+      - {file: "policy_ruleset_ingress_test.go", name: TestRulesetIngress_E2E_RefusedReplaceImportKeepsTheBlockInForce}
+      - {file: "policy_ruleset_ingress_test.go", name: TestRulesetIngress_MergeImportSkipsAndReportsAnInertSourceIP}
+      - {file: "policy_ruleset_ingress_test.go", name: TestRulesetIngress_RefusalIsBoundedAndSanitized}
+      - {file: "policy_ruleset_ingress_test.go", name: TestRulesetIngress_StoredAndWireDoorsStayOnThePureGate}
+      - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_ReplaceImportSurvivesAResolverOutage}
+      - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_ReplaceImportRefusesARedirectToAPrivateAddress}
+      - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_PolicyAPIStillRefusesAnUnverifiableRule}
+      - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_UnloadableTimezoneIsRefusedNotInstalled}
+      - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_MergeNeverOverwritesAWorkingRuleWithAnUnloadableTimezone}
+      - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_TypoTimezoneIsInvalidOnANodeWithTzdata}
+      - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_RedirectAddressLiteralsAreClassifiedWithoutDNS}
+      - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_CancelledRequestAppliesNothing}
+      - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_SpentBudgetDoesNotLaunderALiteral}
+      - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_MergeDryRunIsSilentAndTouchesNothing}
+      - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_VerdictsAreNotReusedForAnotherRuleSet}
+      - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_ImportVerificationIsTimeBounded}
+      - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_MergePreviewAgreesWithApplyAndWarningsAreBounded}
+      - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_UnsupportedVersionIsReportedBeforeRuleValidation}
+      - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_ExportOfAnAPIBuiltPolicyReimports}
+      - {file: "policy_tie_ingress_test.go", name: TestValidateVerbatimPriorities}
+      - {file: "policy_tie_ingress_test.go", name: TestPolicyTies_DraftCommitRefusesNewTieButKeepsInheritedOne}
+      - {file: "policy_tie_ingress_test.go", name: TestPolicyTies_ReplaceImportRefusesTieAtAnyPriority}
+      - {file: "policy_tie_ingress_test.go", name: TestPolicyTies_MergeImportStillAssignsFreePriorities}
+    validation: integration
+    compatibility: "A replace-mode import that used to succeed can be refused, including a backup this system exported while its policy held a rule from a policy file, a snapshot, a restored version or an older release that the API refuses: an inert sourceIP, duplicate names or priorities (including two rules at priority 0 or below, such as two unnumbered rules, which the policy API numbers but a replace import would install as a tie), an unnamed rule, a missing, case-folded or unknown action, a Redirect with an empty, non-http or private target, a schedule timezone the node cannot load. The 400 names the rule and the reason. A backup of a valid policy restores on a node without DNS, with warnings; on a node without a timezone database its scheduled rules are refused until tzdata is installed. A draft commit that would create a new priority tie is refused with the draft kept; a tie already in running does not block it. Stored policy, rollback and cluster sync are unaffected. Evaluation of an empty action is unchanged (POL-901)."
+
+  - id: POL-007
+    area: policy
+    status: enforced
+    owner_approved: false
+    invariant: "A stored default action that is not exactly allow or deny is enforced as deny and reported, never reinterpreted as allow: admin settings warn (log, metric, diagnostics) and keep the stored value until an explicit set, rollback reports it in its response and audit, import ignores it with a warning, and a cluster snapshot carrying it is applied with a warning, not rejected."
+    authority: "Default-action ingestion (default_action_noncanonical.go) over setDefaultPolicyAction (proxy.go); owner decision D."
+    code:
+      - "default_action_noncanonical.go"
+      - "admin_settings.go"
+      - "configversion.go"
+      - "ui_config.go"
+      - "controlplane_snapshot.go"
+      - "proxy.go"
+    configs:
+      - "default_action"
+    transitions:
+      permitted:
+        - "an explicit allow or deny set by the operator replacing a non-canonical stored value"
+      forbidden:
+        - "a non-canonical stored value enforced as allow"
+        - "a non-canonical stored value enforced without a warning"
+        - "an unrelated admin-settings save rewriting a non-canonical stored value"
+        - "a cluster snapshot rejected only because its default action is non-canonical"
+    tests:
+      - {file: "default_action_noncanonical_test.go", name: TestSetDefaultPolicyAction_SemanticsUnchanged}
+      - {file: "default_action_noncanonical_test.go", name: TestAdminSettingsDefaultAction_NoncanonicalDeniesWarnsAndRaisesGauge}
+      - {file: "default_action_noncanonical_test.go", name: TestAdminSettingsDefaultAction_UnrelatedSaveKeepsRawValue}
+      - {file: "default_action_noncanonical_test.go", name: TestRollback_NoncanonicalDefaultActionWarnsInRealResponseAndAudit}
+      - {file: "default_action_noncanonical_test.go", name: TestImport_NoncanonicalDefaultActionIgnoredWithWarning}
+      - {file: "default_action_noncanonical_test.go", name: TestSnapshotApply_NoncanonicalDefaultActionDeniesWarnsAndCounts}
+      - {file: "default_action_noncanonical_test.go", name: TestAdminSettingsDefaultAction_DPLastGoodReplayRetiresRawValue}
+      - {file: "default_action_noncanonical_test.go", name: TestImport_DefaultActionWarningIsAppendedToRuleWarnings}
+    validation: integration
+    compatibility: "A hand-edited admin_settings.json, version file, backup or newer CP snapshot may carry such a value; all of them already failed closed, and reading Allow as allow would flip those deployments to allow-all."
+
+  - id: POL-008
+    area: policy
+    status: enforced
+    owner_approved: false
+    invariant: "A new or modified rule whose destCategory or destCategoryGroup no current category authority resolves is refused, and so is a destCategory that spells the reserved wildcard in any case other than exact \"Any\"; exact \"Any\" and empty are the only wildcards. Stored rules are never refused or rewritten: they load and enforce as before and are reported as unresolved."
+    authority: "Rule write doors (ui_helpers.go checkRuleIngress, shared by every operator-facing door per POL-006, policy_ref_validation.go validateRuleObjectRefs) and draft commit (policy_draft.go commitActivate); stored-rule reporting in policy_category_health.go."
+    code:
+      - "ui_helpers.go"
+      - "ui_authpolicy.go"
+      - "policy_ref_validation.go"
+      - "policy_draft.go"
+      - "policy_category_health.go"
+    configs: []
+    transitions:
+      permitted:
+        - "exact \"Any\" or an empty destCategory meaning any destination"
+        - "a stored rule with an unresolved reference loading unchanged and being reported"
+        - "an existing category whose name case-folds to \"Any\" staying loadable, editable and deletable"
+      forbidden:
+        - "accepting a new or modified rule whose destCategory is \"any\", \"ANY\" or another non-exact case of \"Any\""
+        - "a config import (replace or merge) installing a rule whose destCategory is a non-exact case of \"Any\""
+        - "canonicalizing a stored destCategory variant of \"any\" to the wildcard \"Any\""
+        - "a draft commit activating an added or re-pointed rule whose reference no longer resolves"
+        - "creating a new category whose name case-folds to \"Any\""
+    tests:
+      - {file: "policy_category_validation_test.go", name: TestPOL008_ReservedAnyVariantRefusedOnEveryRuleDoor}
+      - {file: "policy_category_validation_test.go", name: TestPOL008_ReservedCategoryNameRefusedAtCreation}
+      - {file: "policy_category_validation_test.go", name: TestPOL008_PreexistingAnyCategoryKeepsTodaysBehaviour}
+      - {file: "policy_category_validation_test.go", name: TestPOL008_StoredAnyNeverBecomesTheWildcard}
+      - {file: "policy_category_validation_test.go", name: TestPOL008_StoredDanglingRuleReportedAfterCategoriesLoad}
+      - {file: "policy_category_validation_test.go", name: TestPOL008_ViewTransitionReportsDriftedRule}
+      - {file: "policy_category_validation_test.go", name: TestPOL008_DraftCommitRefusedAfterReferencedClassDisappears}
+      - {file: "policy_category_validation_test.go", name: TestPOL008_ImportDoorsRefuseReservedAnyVariant}
+    validation: integration
+    compatibility: "Customer-visible: API clients that sent destCategory \"any\"/\"ANY\" now get 400 (the value never meant any destination; it matched only a category of that name). Creating a category named Any in any case is refused. A draft commit whose added or changed rule references a category that disappeared since staging is refused 400. Stored rules, policy files, backups and cluster snapshots load unchanged; a rule written as \"any\" keeps matching exactly what it matched before."
 
   - id: AUTH-001
     area: authn-authz
@@ -239,6 +540,74 @@ contracts:
       - {file: "auth_logout_revocation_test.go", name: TestSECREVOKE1_GenuineLogoutStillRevokes}
     validation: integration
     compatibility: "Revocations are persisted and synchronised to HA peers."
+
+  - id: AUTH-005
+    area: authn-authz
+    status: enforced
+    owner_approved: false
+    invariant: "An admin-console credential never authenticates proxy traffic, over HTTP proxy Basic or SOCKS5, and when proxy authentication is required but no proxy provider can verify a presented credential the request is refused, never admitted unauthenticated."
+    authority: "Shared in-band proxy credential resolver (proxy_credential.go), Stage-1 gate (proxy.go resolveRequestAuth), credential-capable predicate (diagnostics.go hasCredentialCapableProvider). Owner Decision 2, 2026-11-23."
+    code:
+      - "proxy_credential.go"
+    configs: []
+    transitions:
+      permitted:
+        - "adding a dedicated proxy-user provider behind the shared resolver"
+      forbidden:
+        - "the admin pair or a roster account resolving as a proxy identity on any channel"
+        - "falling back to the admin account after a proxy provider rejects a credential"
+        - "a removed or disabled proxy provider turning a gateway with accounts into unauthenticated access"
+    tests:
+      - {file: "proxy_auth_no_admin_test.go", name: TestProxyCredential_AdminPairNeverResolves}
+      - {file: "proxy_auth_no_admin_test.go", name: TestProxyAuthNoAdmin_AdminOnlyRefusesEveryCredential}
+      - {file: "proxy_auth_no_admin_test.go", name: TestProxyAuthNoAdmin_MissingProviderFailsClosed}
+      - {file: "proxy_credential_parity_test.go", name: TestProxyCredentialParity_HTTPAndSOCKS5}
+    validation: integration
+    compatibility: "Breaking for deployments whose clients used the admin account for proxy authentication: they need an LDAP or OIDC provider (CHANGELOG, Changed (breaking)). Explicit Exempt access is unchanged."
+
+  - id: AUTH-006
+    area: authn-authz
+    status: enforced
+    owner_approved: false
+    invariant: "Once proxy authentication has been established on a node it cannot disappear silently: after the first proxy identity provider activation, a node with no usable provider refuses traffic that requires authentication (HTTP 407; SOCKS5 offers only USER/PASS and refuses it) instead of admitting it unauthenticated, across restarts, configuration-version rollback, config import, backup restore and control-plane snapshots. Only an explicit Exempt authentication rule or the Exempt default admits traffic without credentials."
+    authority: "Owner decision 'Durable Authentication Posture', 2026-11-23 (ADR-0063). Durable monotonic ratchet internal/authposture; activation hooks, migration and Diagnostics in proxy_auth_posture.go; Stage-1 term requiredWithoutVerifier (proxy.go resolveRequestAuth) and socks5AuthRequired (socks5_auth.go); restore merge (restore.go stageProxyAuthPosture); merge-only CP->DP field ConfigSnapshot.ProxyAuthEstablished (controlplane_snapshot.go CurrentConfigSnapshot, syncSnapshotIdPProfiles)."
+    code:
+      - "internal/authposture/*.go"
+      - "proxy_auth_posture.go"
+    configs: []
+    transitions:
+      permitted:
+        - "a fresh node (no provider ever activated, no migration evidence) keeping Stage 1 inert and SOCKS5 NO-AUTH"
+        - "establishing the posture through any proxy identity provider activation, migration evidence or a restored archive"
+        - "an operator admitting credential-free traffic with an Exempt rule or the Exempt default"
+      forbidden:
+        - "clearing or lowering the posture through any API, configuration write, rollback, import, restore or control-plane snapshot"
+        - "deleting, disabling or failing to load the last provider turning an established node into unauthenticated access"
+        - "provider disappearance creating an implicit Exempt decision"
+        - "reporting a provider activation successful before the posture marker is durable on a path that can refuse it"
+        - "a corrupt or unreadable marker reading as not established"
+        - "a data-plane node applying an established control plane's snapshot staying fresh, or a snapshot with the posture false or absent lowering an established node"
+    tests:
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_FreshInstallUnchanged}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_ActivationPathsEstablish}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_ActivationRefusedWhenMarkerCannotBeWritten}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_ConfiguredProviderFailsToLoad}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_RemovalThenRestartStillRefuses}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_ConfigImportAndRollbackNeverClear}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_ClusterSnapshotsNeverClear}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_ExplicitExemptUnchanged}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_MarkerFailClosedAndMigration}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_BackupRestoreSetsNeverClears}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_ConcurrentActivationAndRequests}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_GateReadAllocFree}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_ControlPlanePostureReachesFreshDP}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_SnapshotPostureFalseOrAbsentNeverLowers}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_SnapshotPostureWriteFailureRejects}
+      - {file: "internal/authposture/ratchet_test.go", name: TestRatchet_NeverLowers}
+      - {file: "internal/authposture/ratchet_test.go", name: TestEstablish_WriteAhead}
+      - {file: "internal/authposture/ratchet_test.go", name: TestMergeForRestore}
+    validation: integration
+    compatibility: "Breaking at upgrade for a node that stores identity provider profiles (or a legacy ldap block) but has no usable provider: it is established by migration and refuses authentication-required traffic it used to admit as unauth (CHANGELOG, Changed (breaking)). Explicit Exempt access is unchanged; fresh installations are unchanged."
 
   - id: TLS-001
     area: tls-inspection
@@ -322,6 +691,37 @@ contracts:
     validation: unit
     compatibility: "The floor file is persisted state on deployed appliances."
 
+  - id: UPG-003
+    area: upgrade
+    status: enforced
+    owner_approved: false
+    invariant: "The data epoch marker <dataDir>/.data-epoch only ever rises: a proxy boot raises it to the build's epoch before any store loads and never lowers it, and a build at the implicit epoch 1 writes nothing (an absent marker in an existing data directory is epoch 1). The final image carries io.culvert.data-epoch.min and .max equal to the build's oldest readable and current epoch. culvert --print-data-epoch reports the marker read-only, and an unreadable marker or a missing data directory is an error, never epoch 1."
+    authority: "Data-compatibility contract (internal/dataepoch, data_epoch.go, Dockerfile). Design: docs/adr/0062-maintenance-agent-durable-lifecycle-execution.md slice 6a; owner decision 2026-11-28 (add the contract before runtime recovery); docs/engineering/data-epoch.md."
+    code:
+      - "internal/dataepoch/*.go"
+      - "data_epoch.go"
+    configs: []
+    transitions:
+      permitted:
+        - "raising the marker to the build's epoch at boot"
+        - "booting on data a newer build wrote, with a warning"
+      forbidden:
+        - "lowering the data epoch marker"
+        - "writing a marker at the implicit epoch"
+        - "reporting an unreadable marker or a missing data directory as epoch 1"
+        - "an image whose data-epoch labels differ from the build's range"
+        - "raising dataepoch.Current before backup carries the marker and restore can never lower it"
+    tests:
+      - {file: "internal/dataepoch/dataepoch_test.go", name: TestRaiseTo_NeverLowersAndWritesOnlyToRaise}
+      - {file: "internal/dataepoch/dataepoch_test.go", name: TestRead_RefusesWhatIsNotAMarker}
+      - {file: "internal/dataepoch/dataepoch_test.go", name: TestRead_AMissingDataDirectoryIsNotTheImplicitEpoch}
+      - {file: "data_epoch_test.go", name: TestDockerfile_DataEpochLabelsMatchTheBuild}
+      - {file: "data_epoch_test.go", name: TestDataEpoch_BumpObligationsTripwire}
+      - {file: "data_epoch_test.go", name: TestCheckDataEpochAtBoot_NeverLowersOrInvents}
+      - {file: "data_epoch_test.go", name: TestPrintDataEpoch}
+    validation: unit
+    compatibility: "New and inert at epoch 1: no build writes the marker, so existing data directories are unchanged, and an image from before this change has no labels (the maintenance agent never puts such an image back on data). The one-shot is additive."
+
   - id: BKP-001
     area: backup-restore
     status: enforced
@@ -379,6 +779,43 @@ contracts:
     validation: integration
     compatibility: "A backup must not be sufficient on its own to decrypt data at rest."
 
+  - id: BKP-004
+    area: backup-restore
+    status: enforced
+    owner_approved: false
+    invariant: "A restore commit on a data directory that cannot be renamed (a volume mount point, or an unwritable parent) is all or nothing: it is reported as committed only after every file taken from the archive was read back and matched the backup manifest, and after a failure or a kill at any point the data directory holds its complete previous content by the next start, or Culvert refuses to start. The previous content is kept after a commit."
+    authority: "Restore commit (restore.go, restore_inplace.go)."
+    code:
+      - "restore_inplace.go"
+      - "restore_layout_linux.go"
+    configs: []
+    transitions:
+      permitted:
+        - "undoing an interrupted in-place restore at the next start, or at the start of the next restore, while holding the single-writer lock"
+        - "refusing to start when the intent record is unusable, when a name exists both in the data directory and in the backup directory, or when the single-writer lock cannot be established"
+        - "refusing the commit, with nothing changed, while a running process holds the single-writer lock"
+      forbidden:
+        - "starting on a data directory that mixes previous and restored content"
+        - "completing (rolling forward) an interrupted restore"
+        - "reporting a commit whose restored files were not verified against the manifest"
+        - "deleting previous content during recovery"
+        - "offering the backup directory of an unfinished restore for cleanup"
+        - "evaluating a restore guard against a half-swapped data directory"
+        - "swapping, or undoing another restore's swap, while a live process holds the single-writer lock, whatever CULVERT_ALLOW_MULTIPLE_WRITERS says"
+        - "running the whole-directory swap, a backup or a support bundle over an unfinished in-place restore"
+    tests:
+      - {file: "restore_inplace_test.go", name: TestRestoreInPlace_CrashAtEveryStep_NextStartHoldsThePreviousContent}
+      - {file: "restore_inplace_test.go", name: TestRestoreInPlace_RollbackKilledPartWayIsFinishedByTheNextStart}
+      - {file: "restore_inplace_test.go", name: TestRestoreInPlace_GuardsAreEvaluatedAfterAnUnfinishedRestoreIsUndone}
+      - {file: "restore_inplace_test.go", name: TestRestoreInPlace_OverrideDoesNotSwapUnderALiveHolder}
+      - {file: "restore_inplace_test.go", name: TestRestoreInPlace_VerificationFailureRollsBack}
+      - {file: "restore_inplace_test.go", name: TestRestoreInPlace_StartupWithoutTheLockRefusesAndChangesNothing}
+      - {file: "restore_inplace_test.go", name: TestRestoreInPlace_UnusableIntentRecordStopsEverything}
+      - {file: "restore_inplace_test.go", name: TestRestoreInPlace_LiveWriterRefusesBeforeAnyChange}
+      - {file: "restore_inplace_test.go", name: TestCleanupLeftovers_NeverOffersTheBackupOfAnUnfinishedRestore}
+    validation: integration
+    compatibility: "New on-disk state under <data dir>/.restore/ (intent.json version 1). A build that predates it ignores the directory: started on a volume holding an unfinished in-place restore it would run on the half-swapped content, so finish or undo a restore before downgrading. Backups never include the directory."
+
   - id: AGT-001
     area: agent-lifecycle
     status: enforced
@@ -391,12 +828,18 @@ contracts:
     transitions:
       permitted:
         - "read-only operations concurrently"
+        - "the opt-in startup reconcile (reconcile.startup) holding the lock while it runs, with reads served"
+        - "the opt-in runtime recovery (runtime.recover) holding the lock while it runs, with reads served"
       forbidden:
         - "two state-changing operations running together"
+        - "an operator's state-changing request admitted while the startup reconcile runs"
+        - "an operator's state-changing request admitted while a runtime recovery runs, or a runtime recovery begun while any operation holds the lock"
     tests:
       - {file: "cmd/culvert-maint/internal/ops/ops_test.go", name: TestManager_SecondStateChangingOpReturnsConflict}
+      - {file: "cmd/culvert-maint/startup_reconcile_converge_test.go", name: TestConvergeRecovery_KillDuringReconcile}
+      - {file: "cmd/culvert-maint/internal/server/runtime_recovery_test.go", name: TestRuntimeRecovery_RefusesWithoutEveryCondition}
     validation: unit
-    compatibility: "Upgrade and backup must not interleave on an appliance."
+    compatibility: "Upgrade and backup must not interleave on an appliance. reconcile.startup is a state-changing kind no API admits; it exists only with reconcile_on_startup = \"converge\"."
 
   - id: AGT-002
     area: agent-lifecycle
@@ -446,6 +889,169 @@ contracts:
       - {file: "cmd/culvert-maint/internal/server/rollback_target_select_test.go", name: TestDeriveRollbackTarget_SelectsFirstRefPassingTheGate}
     validation: integration
     compatibility: "Docker's containerd image store (observed on Docker 29.10) reports the local culvert/proxy name beside the registry name; the classic store does not."
+
+  - id: AGT-006
+    area: agent-lifecycle
+    status: enforced
+    owner_approved: false
+    invariant: "An upgrade's reported final running image is one the agent captured after its last container recreate attempt; otherwise the result says it is unverified and names no image. The reported digest is an allow-listed registry digest, never an image id or a local-only reference."
+    authority: "Maintenance agent upgrade apply (cmd/culvert-maint, separate module). Design: roadmap/FINAL-RUNNING-DIGEST-PROPOSAL.md (owner decision 2, option C)."
+    code:
+      - "cmd/culvert-maint/internal/server/running_evidence.go"
+      - "cmd/culvert-maint/internal/server/inline_rollback.go"
+      - "cmd/culvert-maint/internal/server/handlers_upgrade_apply.go"
+    configs: []
+    transitions:
+      permitted:
+        - "one read-only final capture in the report stage when the evidence is stale or missing"
+        - "final_running_state unverified with empty digest and image id when no capture after the last up succeeds"
+        - "final_running_digest empty with final_running_image_id set for a verified image without an allow-listed registry reference"
+      forbidden:
+        - "reporting final_running_state verified from accumulator flags or the pinned or rollback target alone"
+        - "putting an image id or a local-only reference into final_running_digest"
+        - "any mutating Docker call to establish the final running image"
+    tests:
+      - {file: "cmd/culvert-maint/internal/server/running_evidence_test.go", name: TestRunningEvidence_VerifiedOnlyByACaptureAfterTheLastUp}
+      - {file: "cmd/culvert-maint/internal/server/running_evidence_test.go", name: TestApply_FinalRunning_NeverReportsAGuessAsVerified}
+      - {file: "cmd/culvert-maint/internal/server/pinned_tag_consistency_test.go", name: TestApply_PinnedTag_UpFailsAfterRecreate_RollbackDisabled_TagNotMoved}
+    validation: integration
+    compatibility: "Additive result keys final_running_state and final_running_image_id. final_running_digest keeps its key and type; its value changes from an inferred digest to the captured registry digest, or empty when unverified. Consumers must read final_running_state before treating an empty digest as meaningful."
+
+  - id: AGT-007
+    area: agent-lifecycle
+    status: enforced
+    owner_approved: false
+    invariant: "The runtime health observer (runtime_health_interval, default off) never begins an operation, never changes Docker, and never writes a journal record or an audit entry; it writes only state_dir/health. It keeps a sample only when the proxy container, its image and the fixed tag were the same before and after the probe and neither the maintenance lock nor the settle window was in the way on either side. last_good.json is written only when the production health gate passed on such a sample and the image has a repo-bound, allow-listed digest reference; no unhealthy, unknown, stale or discarded observation overwrites or clears it."
+    authority: "Maintenance agent (cmd/culvert-maint, separate module). Design: docs/adr/0062-maintenance-agent-durable-lifecycle-execution.md slice 5; owner decision 5 (2026-11-24): last-known-good evidence preserved across unhealthy observations."
+    code:
+      - "cmd/culvert-maint/internal/server/runtime_observer.go"
+      - "cmd/culvert-maint/internal/runtimehealth/*.go"
+    configs: []
+    transitions:
+      permitted:
+        - "recording an unhealthy or unknown observation over a gated one in latest.json"
+        - "replacing last_good with a later image that passes the gate the same way"
+        - "skipping a sample while the maintenance lock is held or the settle window is open"
+      forbidden:
+        - "the observer beginning an operation, running a state-changing Docker command, or writing a journal record or audit entry"
+        - "keeping a sample whose container, image, running state or fixed tag changed across the probe"
+        - "gating, or writing last_good, while the fixed tag could not be inspected"
+        - "writing or clearing last_good from an unhealthy, unknown, stale or discarded observation"
+        - "recording as last_good an image without a repo-bound, allow-listed digest reference"
+        - "reporting a container id in GET /v1/status runtime_health"
+    tests:
+      - {file: "cmd/culvert-maint/internal/server/runtime_observer_test.go", name: TestObserver_GatedRecordsLastGood}
+      - {file: "cmd/culvert-maint/internal/server/runtime_recovery_test.go", name: TestRuntimeRecovery_ObserverTicksTrigger}
+      - {file: "cmd/culvert-maint/internal/server/runtime_observer_test.go", name: TestObserver_BadObservationsKeepLastGood}
+      - {file: "cmd/culvert-maint/internal/server/runtime_observer_test.go", name: TestObserver_IdentityChangeAcrossTheProbeDiscards}
+      - {file: "cmd/culvert-maint/internal/server/runtime_observer_test.go", name: TestObserver_UnreadableTagNeverGates}
+      - {file: "cmd/culvert-maint/internal/server/runtime_observer_test.go", name: TestObserver_SkipsWhileTheLockIsHeldOrTheWindowIsOpen}
+      - {file: "cmd/culvert-maint/internal/server/runtime_observer_test.go", name: TestObserver_WritesOnlyTheHealthDirectory}
+      - {file: "cmd/culvert-maint/internal/server/runtime_observer_test.go", name: TestObserver_GatedWithoutValidatedRefIsNotLastGood}
+      - {file: "cmd/culvert-maint/internal/server/runtime_observer_test.go", name: TestObserver_LastGoodIsRepoBoundWhateverTheAllowlist}
+      - {file: "cmd/culvert-maint/internal/server/runtime_observer_test.go", name: TestObserver_LastGoodHonoursANarrowAllowlist}
+      - {file: "cmd/culvert-maint/internal/runtimehealth/runtimehealth_test.go", name: TestStore_LatestNeverTouchesLastGood}
+      - {file: "cmd/culvert-maint/internal/status/status_runtime_health_test.go", name: TestRuntimeHealth_NoContainerID}
+      - {file: "cmd/culvert-maint/internal/status/status_runtime_health_test.go", name: TestRuntimeHealth_AbsentWhenOff}
+    validation: unit
+    compatibility: "New, off by default: with runtime_health_interval unset nothing runs, nothing is written and the GET /v1/status payload is unchanged. When on, it adds state_dir/health/{latest,last_good}.json (schema 1; a reader refuses any other schema, an unknown field or a file over 16 KiB) and the additive status key runtime_health. An older agent ignores the directory; a downgrade leaves it in place unread."
+
+  - id: AGT-008
+    area: agent-lifecycle
+    status: enforced
+    owner_approved: false
+    invariant: "The maintenance agent treats an image as able to run on the current data only when the data epoch read through `cli --print-data-epoch` succeeded and lies within the image's io.culvert.data-epoch.min..max labels. An unreadable or absent report, an unlabelled image, one label without the other, or a malformed label is unknown, never compatible; a data epoch outside the range is incompatible."
+    authority: "Maintenance agent (cmd/culvert-maint, separate module). Design: docs/adr/0062-maintenance-agent-durable-lifecycle-execution.md slice 6a; owner decision 5 (image and data compatibility before restoring an earlier image) and owner decision 2026-11-28; the proxy side is UPG-003."
+    code:
+      - "cmd/culvert-maint/internal/server/data_compat.go"
+      - "cmd/culvert-maint/internal/runner/data_epoch.go"
+    configs: []
+    transitions:
+      permitted:
+        - "reading the data epoch through the profile-gated cli service"
+      forbidden:
+        - "treating an unlabelled image, or an unreadable data epoch, as compatible"
+        - "treating a data epoch outside the image's labelled range as compatible"
+        - "accepting a data-epoch report with an unknown field, a missing field or more than one line"
+    tests:
+      - {file: "cmd/culvert-maint/internal/server/data_compat_test.go", name: TestDataCompat}
+      - {file: "cmd/culvert-maint/internal/runner/data_epoch_test.go", name: TestParseDataEpoch}
+      - {file: "cmd/culvert-maint/internal/runner/data_epoch_test.go", name: TestParseEpochLabels}
+      - {file: "cmd/culvert-maint/internal/runner/data_epoch_test.go", name: TestDataEpochTemplate}
+    validation: unit
+    compatibility: "Additive: a new read-only template and its fixed-argv sudoers line. An install whose sudoers file predates the line cannot read the data epoch, so every check is unknown and nothing is ever restored (fails closed). No caller acts on it until slice 6."
+
+  - id: AGT-009
+    area: agent-lifecycle
+    status: enforced
+    owner_approved: false
+    invariant: "<state_dir>/health/installed.json is written only by an upgrade this agent ran, after its health gate and digest verify passed, and names the image it installed and the image it replaced; an upgrade that failed its gate or was already current writes nothing. <state_dir>/health/gated.json holds at most two distinct images, newest first, and is changed only by a passed runtime gate on an image with a repo-bound, allow-listed digest reference. Both are written only when the runtime health store is on; they are read only by the runtime recovery's admission (AGT-010), which may act on an image only when installed.json or a kept upgrade record of this agent names it, and may restore only an image gated.json holds."
+    authority: "Maintenance agent (cmd/culvert-maint, separate module). Design: docs/adr/0062-maintenance-agent-durable-lifecycle-execution.md slice 6 (PR 1); owner decision 2026-11-28 (runtime recovery acts only on images this agent installed)."
+    code:
+      - "cmd/culvert-maint/internal/runtimehealth/provenance.go"
+      - "cmd/culvert-maint/internal/server/runtime_provenance.go"
+    configs: []
+    transitions:
+      permitted:
+        - "replacing installed.json with a later verified upgrade"
+        - "moving an image already in gated.json to the front when it is gated again"
+      forbidden:
+        - "writing installed.json for an upgrade that failed, was already current, or did not pass its digest verify"
+        - "writing installed.json for an image rollback"
+        - "changing gated.json from an unhealthy, unknown, stale or discarded observation"
+        - "keeping more than two images, or the same image twice, in gated.json"
+    tests:
+      - {file: "cmd/culvert-maint/internal/server/runtime_provenance_test.go", name: TestProvenance_VerifiedUpgradeRecordsInstalled}
+      - {file: "cmd/culvert-maint/internal/server/runtime_provenance_test.go", name: TestProvenance_OnlyAVerifiedUpgradeWithTheStoreOn}
+      - {file: "cmd/culvert-maint/internal/server/runtime_provenance_test.go", name: TestObserver_KeepsTheGatedHistory}
+      - {file: "cmd/culvert-maint/internal/runtimehealth/provenance_test.go", name: TestNoteGated_KeepsTwoDistinctNewestFirst}
+      - {file: "cmd/culvert-maint/internal/runtimehealth/provenance_test.go", name: TestInstalled_Refusals}
+      - {file: "cmd/culvert-maint/internal/runtimehealth/provenance_test.go", name: TestReadGated_Refusals}
+    validation: unit
+    compatibility: "Additive files under <state_dir>/health (schema 1), written only with runtime_health_interval on. An older agent ignores them; slice 6's executor (AGT-010) reads them only with runtime_recovery on."
+
+  - id: AGT-010
+    area: agent-lifecycle
+    status: enforced
+    owner_approved: true
+    invariant: "With runtime_recovery = \"restore_last_gated\" (default off; accepted only with runtime_health_interval on), the agent changes Docker at runtime only as a runtime.recover operation holding the maintenance lock, begun after 3 consecutive kept not_ready samples of one proxy container and image X, and only when, read fresh under the lock: the settle window is over; that container runs with the fixed tag on X; X is the image installed.json names or the target of a kept upgrade record of this agent; the image R that change replaced is in gated.json, its gated reference passes the repo-bound exact-digest gate and the image allowlist, and it is local as R; R's data-epoch labels admit the data's epoch; and fewer than 2 recoveries were begun for X from that source, counted per (source, image) for every source still in force (installed.json's or a record still in the journal), so two sources authorizing opposite directions cannot alternate past the cap. It counts the attempt and writes the armed runtime.recover record (prior R, target X) before anything moves, both fail-closed, then runs the startup reconcile's armed-rollback plan (AGT-900). Anything else is reported and changes nothing."
+    authority: "Maintenance agent (cmd/culvert-maint, separate module). Design: docs/adr/0062-maintenance-agent-durable-lifecycle-execution.md slice 6 (PR 3); owner decision 2026-11-28 (runtime recovery acts only on images this agent installed). Real-Docker qualification (slice 6, PR 4): test/agt900-e2e/README.md, runtime recovery rows, 24/24 PASS across root/sudoers x containerd/classic on 529ee4f, with negative controls. Owner approval 2026-11-28: the trigger stays at 3 consecutive not_ready samples, and the wording is approved as written, including its admission conditions, provenance requirements, compatibility checks, durable attempt limits and recovery semantics; runtime recovery stays off by default."
+    code:
+      - "cmd/culvert-maint/internal/server/runtime_recovery.go"
+      - "cmd/culvert-maint/internal/server/runtime_recovery_admit.go"
+      - "cmd/culvert-maint/internal/runtimehealth/recover_attempts.go"
+    configs:
+      - "cmd/culvert-maint/internal/config/config.go"
+    transitions:
+      permitted:
+        - "retagging to R's gated, validated reference, `compose up`, a fresh gate and verification by image id, then audit-first retirement of its own record, as the armed-rollback plan of AGT-900"
+        - "reporting a refusal in GET /v1/status runtime_recovery without beginning an operation"
+      forbidden:
+        - "acting with runtime_recovery off, or without the observer"
+        - "acting on fewer than 3 consecutive kept not_ready samples of the same container and image"
+        - "acting on an image this agent did not install: a hand retag, a hand `compose up`, or an image no installed.json or kept upgrade record of this agent names"
+        - "restoring an image not in gated.json, without a repo-bound allow-listed reference, not local as that image, or not proven compatible with the data"
+        - "acting while the settle window is open or another operation holds the lock, or when the fixed tag is not on the running image"
+        - "moving anything before the attempt is counted and the armed record written, or beyond 2 recoveries begun for one install"
+        - "forgetting the count of a source still in force when another is counted, or trimming the counter instead of refusing at its bound"
+        - "removing its record before the operation's terminal audit entry is durable (the orchestrator's terminal sequence: stamp the outcome, audit, then settle)"
+        - "retiring any record but its own"
+    tests:
+      - {file: "cmd/culvert-maint/internal/server/runtime_recovery_test.go", name: TestRuntimeRecovery_RestoresTheReplacedImage}
+      - {file: "cmd/culvert-maint/internal/server/runtime_recovery_test.go", name: TestRuntimeRecovery_RefusesWithoutEveryCondition}
+      - {file: "cmd/culvert-maint/internal/server/runtime_recovery_test.go", name: TestRuntimeRecovery_AdmissionRepeatedUnderTheLock}
+      - {file: "cmd/culvert-maint/internal/server/runtime_recovery_test.go", name: TestRuntimeRecovery_TheCapIsDurable}
+      - {file: "cmd/culvert-maint/internal/server/runtime_recovery_test.go", name: TestRuntimeRecovery_FromAKeptUpgradeRecord}
+      - {file: "cmd/culvert-maint/internal/server/runtime_recovery_test.go", name: TestRuntimeRecovery_NoPingPongBetweenTwoSources}
+      - {file: "cmd/culvert-maint/internal/server/runtime_recovery_test.go", name: TestRuntimeRecovery_TerminalAuditBeforeTheRecordGoes}
+      - {file: "cmd/culvert-maint/internal/runtimehealth/recover_attempts_test.go", name: TestRecoverAttempts_KeepsEverySourceInForce}
+      - {file: "cmd/culvert-maint/internal/server/runtime_recovery_test.go", name: TestRuntimeRecovery_TriggerCountsConsecutiveNotReady}
+      - {file: "cmd/culvert-maint/internal/server/runtime_recovery_test.go", name: TestRuntimeRecovery_ObserverTicksTrigger}
+      - {file: "cmd/culvert-maint/internal/server/runtime_recovery_test.go", name: TestRuntimeRecovery_WorkerRunsATriggerAndStops}
+      - {file: "cmd/culvert-maint/internal/config/config_runtime_recovery_test.go", name: TestLoad_RuntimeRecovery}
+      - {file: "cmd/culvert-maint/internal/runtimehealth/recover_attempts_test.go", name: TestRecoverAttempts_Refusals}
+    validation: unit
+    compatibility: "New, default off: nothing changes unless runtime_recovery is set. Adds <state_dir>/health/recover_attempts.json (schema 1). An agent older than this key refuses to start with it present; one before PR 2 reports a runtime.recover record as an interrupted operation of unknown kind."
 
   - id: CFG-001
     area: config-compatibility
@@ -523,6 +1129,305 @@ contracts:
     validation: integration
     compatibility: "Data planes ignore versions they have already seen."
 
+  - id: CLU-003
+    area: cluster-sync
+    status: enforced
+    owner_approved: false
+    invariant: "On a control plane (including one whose listener bind is still pending), a committed change to the running policy rulebase is published to the fleet at commit, at most once per request, and the published snapshot is captured after every change whose publish already committed; a refused, failed or staged (draft) edit, a request that leaves the rulebase unchanged, or an edit on a node that is not a control plane, publishes nothing."
+    authority: "Policy publication (policy_publish.go) over the control-plane snapshot store (controlplane_snapshot.go)."
+    code:
+      - "policy_publish.go"
+      - "policy_mutation.go"
+      - "controlplane_snapshot.go"
+    configs: []
+    transitions:
+      permitted:
+        - "adding a policy door that publishes through publishRunningPolicyChange"
+      forbidden:
+        - "a committed rule edit that reaches data planes only at the next unrelated publish"
+        - "publishing a staged draft edit, a refused edit or an edit whose persistence failed"
+        - "a publish committing a snapshot captured before another publisher's committed change (an older rulebase at a higher version)"
+    tests:
+      - {file: "policy_edits_publish_test.go", name: TestPolicyEditsPublish_RuleDoors}
+      - {file: "policy_edits_publish_test.go", name: TestPolicyEditsPublish_DraftStagesSilentlyAndCommitPublishesOnce}
+      - {file: "policy_edits_publish_test.go", name: TestPolicyEditsPublish_RefusedOrFailedEditDoesNotPublish}
+      - {file: "policy_edits_publish_test.go", name: TestPolicyEditsPublish_OnlyOnAControlPlane}
+      - {file: "policy_edits_publish_test.go", name: TestPolicyEditsPublish_ConcurrentEditCannotBeOverwrittenByAnOlderCapture}
+      - {file: "policy_edits_publish_test.go", name: TestPolicyEditsPublish_NoChangeDoesNotPublish}
+      - {file: "policy_edits_publish_test.go", name: TestPolicyEditsPublish_BindPendingControlPlanePublishes}
+    validation: integration
+    compatibility: "Data planes apply a published snapshot whole; an edit that was waiting for a publish is delivered by the first policy edit after upgrade."
+
+  - id: CLU-005
+    area: cluster-sync
+    status: enforced
+    owner_approved: false
+    invariant: "A control plane's first publish at start-up, and so everything it serves once its listener is bound, is captured after every configuration store has loaded; before the bind a poller is refused, never served a partially loaded configuration."
+    authority: "Start-up sequence (main.go runStartupSequence) and cluster activation (cluster_startup.go)."
+    code:
+      - "cluster_startup.go"
+      - "main.go"
+    configs: []
+    transitions:
+      permitted:
+        - "adding a store loader or reconciliation before activateClusterRoles"
+        - "adding a traffic gate or listener after activateClusterRoles"
+      forbidden:
+        - "activating a cluster role (publish, listener bind, HA resume, standby join) before the configuration stores have loaded"
+        - "changing the publish, bind, HA-resume order inside the control-plane activation"
+    tests:
+      - {file: "startup_sequence_order_test.go", name: TestStartupSequence_PhasesNeverGoBackwards}
+      - {file: "startup_sequence_order_test.go", name: TestStartupSequence_NothingBeforeTheActivationActivates}
+      - {file: "startup_sequence_order_test.go", name: TestStartupSequence_NothingAfterTheActivationLoadsAStore}
+      - {file: "startup_sequence_order_test.go", name: TestStartupSequence_MainRunsTheOneSequence}
+      - {file: "startup_sequence_order_test.go", name: TestClusterHalves_ControlPlane_IdentityEarly_ServesOnlyLoadedConfig}
+      - {file: "startup_sequence_order_test.go", name: TestClusterHalves_ControlPlane_LeaseLeaderResumeCommitsItsEpoch}
+    validation: integration
+    compatibility: "The control-plane listener binds later in the boot; data planes see connection refused until then and keep their last-good configuration. The real-binary form of these tests is TestBinaryStartup_* (build tag proxybinload)."
+
+  - id: CLU-007
+    area: cluster-sync
+    status: enforced
+    owner_approved: false
+    invariant: "A control plane's cluster listener answers every request with the CULVERT_NODE_STARTING status (gRPC Unavailable, with the start-up phase and elapsed seconds) from the moment its identity is established until the node is ready, and serves a configuration snapshot only when the node is ready and publication is authorized. The listener that answers before the activation has no handler that reads a store, publishes, enrols or leads. A live-state publish is refused before every configuration store has loaded. A legacy-mode standby treats the starting answer as proof that its leader is alive — not counted toward failover, not a sync — for a bounded grace; a lease-mode standby counts it."
+    authority: "Node lifecycle (node_lifecycle.go), the early listener (cp_starting_listener.go), the standby's reading of it (ha_leader_answer.go) and leadership/publication authority (ha_authority.go)."
+    code:
+      - "node_lifecycle.go"
+      - "cp_starting_listener.go"
+      - "ha_leader_answer.go"
+      - "ha_authority.go"
+    configs: []
+    transitions:
+      permitted:
+        - "replacing ha_authority.go's stub answers with real leadership and publication-gate answers"
+      forbidden:
+        - "inferring readiness, leadership or publication authority from a listener being bound"
+        - "registering a real handler on the early listener"
+        - "serving a snapshot before the node is ready, or publishing before the stores have loaded"
+        - "changing the status code or the leading token of the starting answer (released peers classify on them)"
+    tests:
+      - {file: "node_lifecycle_test.go", name: TestCPStartingListener_EveryMethodAnswersStartingAndNothingElse}
+      - {file: "node_lifecycle_test.go", name: TestNodeLifecycle_RealServerServesNothingUntilReady}
+      - {file: "node_lifecycle_test.go", name: TestNodeLifecycle_HandOver_PollerNeverSeesConfigBeforeReady}
+      - {file: "node_lifecycle_test.go", name: TestNodeLifecycle_WireStatusesAreDistinct}
+      - {file: "node_lifecycle_test.go", name: TestNodeLifecycle_PublishIsRefusedBeforeStoresLoadAndWithoutLeadership}
+      - {file: "node_lifecycle_test.go", name: TestNodeLifecycle_Lease_PeerTookTheLeaseDuringSlowStoreLoad}
+      - {file: "ha_starting_leader_test.go", name: TestLegacyStandby_SlowLeaderStartDoesNotPromote}
+      - {file: "ha_starting_leader_test.go", name: TestLegacyStandby_LeaderHungInStartupPromotesAfterTheGrace}
+      - {file: "ha_starting_leader_test.go", name: TestLeaseStandby_StartingAnswerStillCounts}
+    validation: integration
+    compatibility: "Unavailable is what every released data plane and standby already retries on. A standby on an earlier release does not recognise the marker and counts a starting answer as a failed round, as it counted a closed port: upgrade the standby before the leader."
+
+  - id: CLU-006
+    area: cluster-sync
+    status: enforced
+    owner_approved: false
+    invariant: "A data plane validates its cluster identity before loading any store, and replays its last-good snapshot after its own configuration stores have loaded and before the SOCKS5 pre-posture gate, the admin UI and the proxy listener open (the default-off MCP runtime listener binds earlier and enforces its own durable local state). When that replay is accepted, the node's default action and every slice the snapshot carries (policy rules included) are the snapshot's, active and persisted, whatever its node-local files and admin settings held. When there is no last-good snapshot, or it is unreadable, over a cap, or refused (identity-provider sync, an unenforceable rule), nothing is replayed and the node keeps its file-loaded state until it next syncs."
+    authority: "Start-up sequence (main.go runStartupSequence) and data-plane start-up (dp_enrollment.go)."
+    code:
+      - "dp_enrollment.go"
+      - "cluster_startup.go"
+      - "main.go"
+    configs: []
+    transitions:
+      permitted: []
+      forbidden:
+        - "replaying the last-good snapshot before the stores it writes into are loaded and bound to their files"
+        - "re-deriving or reloading the default action or policy rules over the replayed snapshot later in start-up"
+        - "opening the SOCKS5 pre-posture gate, the admin UI or the proxy listener before the replay"
+    tests:
+      - {file: "startup_sequence_order_test.go", name: TestStartupSequence_PhasesNeverGoBackwards}
+      - {file: "startup_sequence_order_test.go", name: TestClusterHalves_DataPlane_ReplayAfterStores_KeepsControlPlaneState}
+      - {file: "startup_sequence_order_test.go", name: TestClusterHalves_DataPlane_FirstEnrolmentNoLastGood}
+      - {file: "startup_sequence_order_test.go", name: TestClusterHalves_DataPlane_IdentityIsValidatedInTheEarlyHalf}
+      - {file: "startup_sequence_order_test.go", name: TestStartupSequence_NothingAfterTheActivationLoadsAStore}
+      - {file: "socks5_posture_gate_chaos_test.go", name: TestCHAOS102_Wall_ThePostureRestoreReleasesTheGate}
+    validation: integration
+    compatibility: "Existing data directories need no migration: the policy file is rewritten from the last-good snapshot at the first start on this build. The node holds no durable record of the configuration version it last APPLIED other than the last-good snapshot itself, so a last-good file whose write failed (and is therefore older than the node's local files) is replayed over them at boot and corrected at the next successful sync."
+
+  - id: CLU-004
+    area: cluster-sync
+    status: enforced
+    owner_approved: false
+    invariant: "A standby control plane is promoted to leader automatically only if it successfully applied a state bundle from the leader it currently stands by for, during its current standby stint, within the freshness window (10 minutes). One predicate decides this for lease-arbitrated and for legacy (--ha-auto-failover) failover. In legacy mode a sync round in which the leader answered but its bundle was not applied does not count toward the leader-unreachable threshold, so a standby does not promote against a leader that is answering. A standby that never synced, whose every sync was refused or failed, or whose last successful sync is older than the window stays a read-only standby, keeps retrying, and reports the condition; it serves no configuration to data planes, which keep their last applied configuration. Manual promotion is never refused on these grounds and states the unsynchronized state in its response, log and audit entry."
+    authority: "HA failover decision (ha_failover.go), over the standby sync loop (ha.go)."
+    code:
+      - "ha_failover.go"
+      - "ha.go"
+    configs:
+      - "ha-auto-failover"
+      - "ha-etcd-endpoints"
+    transitions:
+      permitted:
+        - "an operator promoting an unsynchronized standby manually (break-glass), with the warning"
+        - "a planned, leader-requested handoff, which is only honoured in a sync round that applied"
+      forbidden:
+        - "an automatic promotion deciding synchronization eligibility by anything other than the shared predicate"
+        - "automatically promoting a standby that never applied the leader's configuration, in either mode"
+        - "counting a refused, failed or panicked sync round as a successful sync"
+        - "in legacy mode, counting a sync round the leader answered toward the leader-unreachable threshold"
+        - "carrying the evidence of a successful sync from one standby stint into the next (a demoted leader promoting on state it synced before it led)"
+        - "refusing a manual promotion because the standby is unsynchronized"
+    tests:
+      - {file: "ha_failover_sync_eligibility_test.go", name: TestLegacyAutoFailover_NeverSyncedStandbyIsNotPromoted}
+      - {file: "ha_failover_sync_eligibility_test.go", name: TestLegacyAutoFailover_RefusedOnlySyncIsNotPromoted}
+      - {file: "ha_failover_sync_eligibility_test.go", name: TestLegacyAutoFailover_RepeatedRefusalsNeverPromote}
+      - {file: "ha_failover_sync_eligibility_test.go", name: TestLegacyAutoFailover_StaleSyncIsNotPromoted}
+      - {file: "ha_failover_sync_eligibility_test.go", name: TestLegacyAutoFailover_SyncedStandbyStillPromotes}
+      - {file: "ha_failover_sync_eligibility_test.go", name: TestLegacyAutoFailover_StandbyRestart}
+      - {file: "ha_failover_sync_eligibility_test.go", name: TestLegacyAutoFailover_LeaderFlapping}
+      - {file: "ha_failover_sync_eligibility_test.go", name: TestLegacyAutoFailover_ConcurrentAutoAttemptsOnUnsyncedStandby}
+      - {file: "ha_failover_sync_eligibility_test.go", name: TestAutoFailover_SyncEligibilityParityAcrossLeaseAndLegacy}
+      - {file: "ha_failover_sync_eligibility_test.go", name: TestManualPromotion_UnsyncedStandbyPromotesWithExplicitWarning}
+      - {file: "ha_legacy_refused_bundle_test.go", name: TestLegacyAutoFailover_LiveLeaderRefusedBundleNeverPromotes}
+      - {file: "ha_legacy_refused_bundle_test.go", name: TestLegacyAutoFailover_UnreachableLeaderAfterRefusedRoundsStillPromotes}
+      - {file: "ha_legacy_refused_bundle_test.go", name: TestLegacyAutoFailover_AnsweredRoundRestartsTheUnreachableStreak}
+      - {file: "ha_legacy_refused_bundle_test.go", name: TestLeaseMode_AnsweredButRejectedRoundsStillCountTowardFailover}
+      - {file: "ha_standby_reentry_sync_test.go", name: TestStandbyReentry_FencedExLeaderDoesNotRepromoteOnPreFenceSync}
+      - {file: "ha_standby_reentry_sync_test.go", name: TestStandbyReentry_FencedExLeaderPromotesAfterSyncingFromNewLeader}
+      - {file: "ha_failover_test.go", name: TestLeaseAutoPromote_FreshnessGate}
+    validation: integration
+    compatibility: "A legacy HA pair with --ha-auto-failover whose standby has not synced (never, not since its last restart, or not within 10 minutes) no longer fails over by itself; the operator promotes it manually. The evidence of a successful sync is held in memory only, so it does not survive a standby restart. Lease-mode decisions are unchanged except one: a leader that was demoted (self-fence, or a foreign lease holder observed) and re-entered standby no longer auto-promotes until it has applied one bundle from its new leader; before, it could within 10 minutes of the sync it made before it led."
+
+  - id: CLU-008
+    area: cluster-sync
+    status: enforced
+    owner_approved: false
+    invariant: "Without a fencing lease, a control plane whose persisted HA role is leader resumes leadership after a restart only on evidence of exclusive authority: no standby ever synced from it, its recorded standby grants a promise not to promote (persisted by the standby before it is sent, authenticated with the HA token in both directions, scoped to the term of the last bundle it applied) and the resume commits before the bound the leader measures on its own monotonic clock from issuing the request (S + D − M; no timestamp crosses the wire; a poll alone is never evidence and the node never resumes by itself on time alone), or an operator asserts it while the peer does not answer as leader. A peer that answers as leader of any term makes it join that peer as standby automatically, also against an operator's assertion, which is then refused naming the peer. A peer that answers without a leader reply (any answer a standby classifies as a live leader, or a deadline or frame limit on an established connection) is not gone: an assertion is then refused. A successful assertion starts a new leadership scope (the standby records are cleared, the former standby address is kept only as a probe target that never counts as a synced standby, and the term moves to one the standby cannot have promoted to), is consumed by the attempt that reads it, and is saved only if no HA transition overtook the attempt, so later restarts resume without an operator until a standby syncs again, and join the former standby if it is found leading. Every step that commits a leadership decision (persisting a scope or config, exposing the leader role, adopting a peer and its token, entering standby) re-checks it atomically with its effect under the attempt's starting role-transition generation: an HA transition or role claim since the attempt began refuses it, and a decision past its deadline is not applied (the node stays revalidating), never applied late; so a resume never replaces the persisted config of an HA transition that overtook it and never exposes the role after a stall during which the standby promoted, also when this node restarted during the revalidation. A peer that rejects this cluster's HA token is not gone, for a restart as for an assertion; the exit offered is redeploying this node as a standby, and taking HA off only once that peer no longer serves the fleet. Legacy mode cannot guarantee a single leader; the fencing lease is the supported way to get exclusive leadership. That a standby has synced is recorded durably before the first bundle is answered, within the leadership (HA token and term) it was recorded under, and no later writer of the HA config clears it there; a leader that cannot record it answers a marked refusal that a standby counts as an answer, not as an unreachable leader. Peer unreachability is never evidence. Until authority is established the node holds no HA role: leader-gated RPCs, CA issuance and admin changes to distributed configuration (per route: ConfigSnapshot or HA-bundle state) are refused with the reason, /healthz is 503, and the proxy, admin reads, diagnostics and node-local settings keep working. The distributed-configuration hold of a persisted legacy leader is armed at boot, before the Control Plane listener binds, and the same hold applies while the persisted HA config cannot be read (it cannot tell whether this node still leads), including the probe that follows a read recovering a legacy leader config. With a fencing lease, a node that holds the leader role without the lease distributes no configuration at all: GetConfig, GetConfigDelta and HASync answer Unavailable CULVERT_PUBLISH_NOT_AUTHORIZED, and it publishes nothing."
+    authority: "Legacy restart revalidation (ha_legacy_authority.go) over the persisted-intent gate (ha_intent.go) and the admin write gate (ha_write_gate.go)."
+    code:
+      - "ha_legacy_authority.go"
+      - "ha_write_gate.go"
+      - "ha_write_classes.go"
+      - "ha_leadership_commit.go"
+      - "ha_promise.go"
+      - "ha_promise_standby.go"
+      - "ha_authority.go"
+    configs:
+      - "ha-auto-failover"
+    transitions:
+      permitted:
+        - "an operator asserting leadership on a revalidating node through the promote endpoint when the peer does not answer as leader, audited with a warning"
+        - "applying the node-local part of a SIGHUP reload during the write hold"
+        - "resuming at once in lease mode, where the lease is the authority"
+      forbidden:
+        - "resuming legacy leadership because the peer could not be reached"
+        - "taking another restarting leader's probe for a standby's poll"
+        - "resuming leadership on an operator's assertion while the peer answers as leader"
+        - "resuming leadership on an operator's assertion while the peer answers from its control-plane listener without leading"
+        - "holding a node-local admin setting during the revalidation, or any admin write on an HA standby"
+        - "letting a revalidating leader's starting answer restrain a standby's failover beyond the starting grace, except under a promise the standby persisted (capped per episode when it fails over automatically)"
+        - "applying an operator's assertion, or any decision, on a probe of the peer that a grant interrupted"
+        - "breaking a standby's promise without auditing the break, or auditing a break when no promise was held"
+        - "committing a leadership decision after an HA transition since its attempt began, or after its deadline"
+        - "resuming legacy leadership on a standby poll that carries no valid promise from the recorded standby, or after the promise's bound"
+        - "a standby granting a promise it has not persisted, or granting while promoted, promoting or in lease mode"
+        - "a standby promoting (automatically, manually or on a planned handoff) while it holds a valid promise, except by the audited break_promise override"
+        - "accepting a distributed-configuration admin change from a persisted legacy leader before its authority decision has resolved, including during a delayed first bind"
+        - "accepting a distributed-configuration admin change while the persisted HA config cannot be read, or while a read that recovered a legacy leader config probes the peer"
+        - "replacing a held HA role with a fresh HA enable"
+        - "resuming on a grant issued to an earlier incarnation of this leader"
+        - "paging a rejected-snapshot alert for a publish refused for want of leadership"
+        - "serving a configuration snapshot or a replication bundle from a leader role that does not hold the fencing lease"
+        - "refusing reads, authentication, diagnostics or the HA recovery endpoints while revalidating"
+    tests:
+      - {file: "ha_write_hold_unreadable_test.go", name: TestWriteHold_UnreadableThenRecoveredLegacyLeaderIsHeldThroughTheProbe}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_NoStandbyEverSyncedResumesAtOnce}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_SilentPeerFailsClosed}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_StandbyPollEstablishesAuthorityAndIsAnswered}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_PeerLeadsLaterTermJoinsAsStandby}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_PeerLeadsAnyTermJoinsAsStandby}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_SyncedStandbyWithoutAnAddressStillBlocksTheShortcut}
+      - {file: "ha_legacy_authority_test.go", name: TestHASync_RecordsTheStandbySyncDurablyBeforeAnswering}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_SlowResumeNeverCostsTheStandbyAFailedRound}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestReview2_LeaderThatCannotRecordTheSyncIsNotTakenForDead}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestReview2_FailedAddressSaveNeverRefusesHASync}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_OperatorAssertsLeadership}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_LeaseModeIsNotSubjectToIt}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyStandby_StartingLeaderIsAnAnsweredRound}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyStandby_StartingGraceExpiresAndTheLateLeaderJoinsAsStandby}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyStandby_HoldingLeaderIsAliveOnlyForTheGrace}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestReview4_NoBundleLeavesBeforeTheSyncRecordIsDurable}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestSyncRecord_ResumeDoesNotOverwriteIt}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestSyncRecord_StaleWriterKeepsItAndOtherScopesDoNotInheritIt}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestHAConfigWriters_AStaleWriteIsDroppedAfterARoleTransition}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestReview_AGrantPastItsBoundIsNotEvidence}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestReview2_IdPProfileMutationsObeyTheWriteHold}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestReview3_IdPReadsAreNotRefusedDuringAHold}
+      - {file: "ha_restart_authority_round2_test.go", name: TestSighupReload_HoldGatesOnlyTheDistributedPart}
+      - {file: "ha_restart_authority_round2_test.go", name: TestAssertion_ProbesThePeerAndNeverOverridesALeadingOne}
+      - {file: "ha_restart_authority_round2_test.go", name: TestAssertion_StartsANewScopeSoLaterRestartsResumeByThemselves}
+      - {file: "ha_restart_authority_round2_test.go", name: TestResume_ClaimedByATransitionNeverPersistsItsStaleConfig}
+      - {file: "ha_restart_authority_round2_test.go", name: TestPublishWithoutLeadership_DoesNotPageARejectedSnapshot}
+      - {file: "ha_restart_authority_round2_test.go", name: TestStandby_AdminWritesAreNotHeld}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertionProbe_AStartingPeerIsNotGone}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertionProbe_ARefusingPeerIsNotGone}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertionProbe_ASlowLeadingPeerIsJoined}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertionProbe_APeerThatOutlastsTheDeadlineOnALiveConnectionIsNotGone}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertionProbe_ADownPeerLetsTheAssertionApply}
+      - {file: "ha_restart_authority_round3_test.go", name: TestHASync_ARevalidationProbeIsAnsweredWithTheTermAlone}
+      - {file: "ha_restart_authority_round3_test.go", name: TestLegacyRestart_HoldRefusesOnlyDistributedRoutes}
+      - {file: "ha_restart_authority_round3_test.go", name: TestHAWriteClasses_EveryCandidateRouteIsClassified}
+      - {file: "ha_restart_authority_round3_test.go", name: TestHAWriteClasses_TheTableMatchesConfigSnapshotAndTheHABundle}
+      - {file: "ha_restart_authority_round3_test.go", name: TestHAWriteClasses_NodeLocalHandlersDoNotPublish}
+      - {file: "ha_restart_authority_round3_test.go", name: TestLegacyRestart_PollsCoalesceOntoAHungResume}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertion_TheFormerPeerThatLeadsIsJoinedOnTheNextRestart}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertion_TheFormerPeerThatPollsAsStandbyIsRecorded}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertion_TheTermIsDistinctFromThePeersPromotionTerm}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertion_AFreshEnableDuringTheProbeIsNotOverwritten}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertion_IsSpentOnceItsScopeIsSaved}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertion_ReportsWhenAPollResumedTheNodeFirst}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertion_TheRefusalNamesThePeerWhenTheNodeCouldNotJoin}
+      - {file: "ha_restart_authority_round4_test.go", name: TestCommit_AStalledResumeSaveNeverExposesTheRoleAfterTheStandbyPromoted}
+      - {file: "ha_restart_authority_round4_test.go", name: TestCommit_AResumeInsideTheBoundCompletes}
+      - {file: "ha_restart_authority_round4_test.go", name: TestCommit_AStallAfterTheSaveIsCaughtAtExposure}
+      - {file: "ha_restart_authority_round5_test.go", name: TestCommit_AnEnableAfterAJoinIsRefused}
+      - {file: "ha_restart_authority_round5_test.go", name: TestCommit_TheStandbySaveIsGenerationGuarded}
+      - {file: "ha_restart_authority_round5_test.go", name: TestLeaseRecovery_AForeignHolderSeenWhileStoppingDoesNotPage}
+      - {file: "ha_restart_authority_round5_test.go", name: TestLegacyBoot_TheWriteHoldIsArmedBeforeTheFirstBind}
+      - {file: "ha_restart_authority_round5_test.go", name: TestLegacyRestart_AJoinDuringStopIsDecided}
+      - {file: "ha_promise_test.go", name: TestPromise_TheStandbyPersistsBeforeItGrants}
+      - {file: "ha_promise_test.go", name: TestPromise_AnUnauthenticatedRequestIsRefused}
+      - {file: "ha_promise_test.go", name: TestPromise_AGrantAndAManualPromoteNeverBothWin}
+      - {file: "ha_promise_test.go", name: TestPromise_BreakPromisePromotesAndIsAudited}
+      - {file: "ha_promise_test.go", name: TestPromise_WhilePromisedTheStandbyNeitherPromotesNorPages}
+      - {file: "ha_promise_test.go", name: TestPromise_AnEndedPromiseRestartsTheFailureCount}
+      - {file: "ha_promise_test.go", name: TestPromise_ARestartedStandbyHonoursThePromiseOnDisk}
+      - {file: "ha_promise_test.go", name: TestPromise_TheEpisodeCapAppliesOnlyWithAutomaticFailover}
+      - {file: "ha_promise_test.go", name: TestPromise_ScopeIsTheLastAppliedTerm}
+      - {file: "ha_promise_final_test.go", name: TestPromise_E2E_AHostnameStandbyResumesItsLeader}
+      - {file: "ha_promise_final_test.go", name: TestPromise_E2E_AMultiHomedStandbyResumesItsLeader}
+      - {file: "ha_promise_final_test.go", name: TestPromise_E2E_TheIPLiteralBranch}
+      - {file: "ha_promise_final_test.go", name: TestPromise_ABreakIsAuditedEvenWhenThePromotionThenFails}
+      - {file: "ha_promise_final_test.go", name: TestPromise_BreakPromiseWithNoPromiseHeldIsNotAuditedAsABreak}
+      - {file: "ha_promise_final_test.go", name: TestPromise_TheStandbysHAStatusShowsItsPromise}
+      - {file: "ha_promise_final_test.go", name: TestPromise_AFailedRenewalSendsTheGrantWithItsReason}
+      - {file: "ha_promise_final_test.go", name: TestPromise_TheLeaderShowsAGrantWithItsRenewalRefusal}
+      - {file: "ha_promise_final_test.go", name: TestPromise_AFailedWriteDoesNotStartTheEpisode}
+      - {file: "ha_promise_final_test.go", name: TestPromise_TheBoundIsExclusive}
+      - {file: "ha_promise_final_test.go", name: TestPromise_ACancelledProbeIsInconclusive}
+      - {file: "ha_promise_final_test.go", name: TestPromise_AGrantAlreadyHeldSkipsTheProbe}
+      - {file: "ha_promise_final_test.go", name: TestAssertion_AnInterruptedProbeAppliesNothing}
+      - {file: "ha_promise_test.go", name: TestPromise_ALeaseModeStandbyRefuses}
+      - {file: "ha_promise_test.go", name: TestPromise_AnAppliedSyncEndsTheEpisode}
+      - {file: "ha_promise_test.go", name: TestPromise_AnOlderLeaderGetsTheStandbysOldBehaviour}
+      - {file: "ha_promise_test.go", name: TestPromise_AGrantInAnAbandonedPollStillRestrains}
+      - {file: "ha_promise_test.go", name: TestPromise_TheLeaderAcceptsAGrantOnlyFromTheRecordedStandby}
+      - {file: "ha_promise_test.go", name: TestPromise_TheLeaderIgnoresAForgedOrStaleGrant}
+      - {file: "ha_promise_test.go", name: TestPromise_ANewIncarnationNeedsItsOwnGrant}
+      - {file: "ha_promise_test.go", name: TestPromise_ARefusalIsShownOnTheLeader}
+      - {file: "ha_promise_test.go", name: TestPromise_AGrantCancelsARunningProbe}
+      - {file: "ha_restart_authority_round4_test.go", name: TestCommit_AFreshEnableDuringTheProbeIsNotUndoneByAJoin}
+      - {file: "ha_restart_authority_round4_test.go", name: TestCommit_EveryCommitPointGoesThroughTheHelper}
+      - {file: "ha_restart_authority_round4_test.go", name: TestAssertionProbe_APeerSlowerThanFifteenSecondsIsJoinedOnALargeConfig}
+      - {file: "ha_restart_authority_round4_test.go", name: TestLegacyRestart_AFormerPeerUnderAnotherTokenIsNotGone}
+      - {file: "ha_restart_authority_round4_test.go", name: TestAssertion_ReportsTheProbeOfItsOwnAttempt}
+      - {file: "ha_restart_authority_round4_test.go", name: TestAssertion_WarningCarriesTheSessionKeyNote}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestScenario_SimultaneousRestartOfTwoPersistedLeadersFailsClosed}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestStaleLeader_DeniedLeaseResumeDistributesNothing}
+    validation: integration
+    compatibility: "A legacy HA leader that restarts while its standby is down or partitioned no longer leads until the standby promises not to promote (automatic, on its next poll), the standby promotes and the node joins it (automatic), or an operator promotes it; a standby of an older build never promises, so upgrade the standby first; it never resumes by itself on time alone. Enabling HA on a node that already holds an HA role is refused with 409. An older standby build is recognised by its poll. In lease mode a leader role without the lease no longer serves configuration; a data plane that has never received one cannot get its first from such a node."
+
   - id: REC-001
     area: failure-recovery
     status: enforced
@@ -576,14 +1481,41 @@ contracts:
 
   - id: SWG-901
     area: swg-enforcement
-    status: open
+    status: enforced
     owner_approved: false
-    invariant: "SOCKS5 traffic is subject to the same policy evaluation as HTTP and CONNECT."
-    authority: "SOCKS5 listener (socks5.go)."
+    invariant: "A SOCKS5 CONNECT is always decided by the same Stage-2 evaluator, rulebase and default action as HTTP and CONNECT, for the principal the shared proxy credential resolver produced (\"unauth\" without credentials); no configuration value bypasses it. A verdict SOCKS5 cannot honour, including an Allow rule that requires TLS inspection, is refused, never tunnelled uninspected. SOCKS5 applies the threat-intelligence feed in the CONNECT pre-dispatch order, and SOCKS5 USER/PASS is verified only by password-verifying (directory) providers through the shared resolver: never by an interactive or token provider, and never by, or by falling back to, an admin-console credential. proxy.socks5_policy_mode is retired: shadow, legacy and any unknown value are refused at load; enforce has no effect."
+    authority: "SOCKS5 listener (socks5.go), its authentication (socks5_auth.go) and its Stage-2 hook (socks5_policy.go, socks5_policy_enforce.go); evaluator in policy.go; credential resolution in proxy_credential.go, shared with HTTP proxy Basic."
     code:
       - "socks5.go"
-    question: "UNDEFINED: SOCKS5 applies admission, auth, blocklist and SSRF checks but never calls the policy engine. Is SOCKS5 inside the managed policy boundary, or an explicitly unmanaged interface?"
-    compatibility: "Undecided; see question."
+      - "socks5_policy.go"
+      - "socks5_policy_enforce.go"
+      - "socks5_auth.go"
+      - "proxy_credential.go"
+    transitions:
+      permitted:
+        - "an Allow verdict proceeds to the SSRF guard and dial"
+      forbidden:
+        - "serving a SOCKS5 destination without enforcing its Stage-2 verdict, whatever proxy.socks5_policy_mode is set to"
+        - "starting with proxy.socks5_policy_mode set to shadow, legacy or any value other than enforce"
+        - "serving a destination the CONNECT dispatcher would refuse for the same principal"
+        - "tunnelling uninspected a destination CONNECT would inspect"
+        - "serving a threat-feed-listed destination"
+        - "authenticating a SOCKS5 client with an admin-console credential, or with an OIDC/SAML provider"
+    tests:
+      - {file: "socks5_policy_enforce_test.go", name: TestSOCKS5Enforce_ActionTable}
+      - {file: "socks5_parity_test.go", name: TestSOCKS5Enforce_VerdictEqualsCONNECTVerdict}
+      - {file: "socks5_parity_test.go", name: TestSOCKS5Enforce_DifferentialCatchesBypassAndIdentityLoss}
+      - {file: "socks5_threatfeed_test.go", name: TestSOCKS5ThreatFeed_Refused}
+      - {file: "socks5_parity_test.go", name: TestSOCKS5ThreatFeed_VerdictEqualsCONNECT}
+      - {file: "socks5_parity_test.go", name: TestSOCKS5Identity_SharedResolverEqualsHTTPBasic}
+      - {file: "socks5_identity_test.go", name: TestSOCKS5Auth_AdminCredentialNeverAuthenticates}
+      - {file: "socks5_identity_test.go", name: TestSOCKS5Auth_ProviderClasses}
+      - {file: "socks5_policy_test.go", name: TestSOCKS5PolicyMode_DefaultEnforces}
+      - {file: "socks5_policy_test.go", name: TestSOCKS5PolicyMode_ConfigKey}
+      - {file: "socks5_shadow_retired_test.go", name: TestSOCKS5PolicyMode_ShadowRetiredAtLoad}
+      - {file: "socks5_shadow_retired_test.go", name: TestSOCKS5Policy_NoListenerWideBypass}
+    validation: integration
+    compatibility: "Intentional breaking changes (pre-customer, owner direction 2026-11-23; CHANGELOG 'Changed (breaking)'): in every mode the threat feed refuses listed domains, and SOCKS5 credentials are checked only by LDAP providers, never the admin-console account, so a gateway with only admin-console accounts refuses every SOCKS5 client. Enforce is the default: a node with the SOCKS5 listener that never set the key now refuses connections the former legacy default served (default deny when rules exist, identity/group rules, Inspect rules). A config that sets socks5_policy_mode: legacy or shadow stops startup (owner decisions 2026-11-23 and 2026-12-05); remove the key. enforce still loads and is logged as retired. The shadow preview's evidence is gone with it: the POLICY_WOULD_BLOCK log line and the mode=\"shadow\" / verdict=\"would_block\" metric series; the enforce series are unchanged. Releases without the key or the enforce value refuse to start with it."
 
   - id: POL-900
     area: policy
@@ -606,6 +1538,19 @@ contracts:
     code:
       - "authpolicy.go"
     question: "UNDEFINED: a rule with an empty action currently installs and resolves to allow. Require an explicit action?"
+    compatibility: "Undecided; see question."
+
+  - id: POL-902
+    area: policy
+    status: open
+    owner_approved: false
+    invariant: "A stored rule whose category or category-group reference stops resolving after it was written is handled by a decided policy, and the data plane judges category references against the same resolvable set as the control plane."
+    authority: "Category authorities (catStore, signed SaaS feed view and overrides, community DB) and the bulk reference gates (bulk_ref_validation.go, controlplane_snapshot.go)."
+    code:
+      - "policy_category_health.go"
+      - "bulk_ref_validation.go"
+      - "controlplane_snapshot.go"
+    question: "UNDEFINED: (1) Drift: a feed generation, SaaS override, view arm/disarm or a missing community DB can leave a stored rule's category unresolved after it was written; today it is kept and reported (log, culvert_policy_rules_unresolved_refs, policy_category_resolution row) but matches no traffic, which is fail-open for a Drop rule, and every bulk door (import, rollback, cluster publish) then refuses the whole candidate carrying it, which can freeze a fleet on its last snapshot. Keep report-only, or act (alert, block publish earlier, fail closed)? (2) Closure: the DP validates a snapshot against its own view and community DB (postApplyCategoryClosure), so a CP rule keyed on a community category may be rejected by a DP without that DB (inferred, not reproduced). Should the DP judge against the CP's resolvable set? That needs a wire field."
     compatibility: "Undecided; see question."
 
   - id: TLS-900
@@ -670,82 +1615,277 @@ contracts:
 
   - id: UPG-901
     area: upgrade
-    status: open
+    status: enforced
     owner_approved: false
-    invariant: "The upgrade health gate fails when the new image is degraded."
-    authority: "Maintenance agent health gate; readiness endpoint."
+    invariant: "Every /ready row carries one class, critical, degraded or advisory, from one table that names every row the proxy can write. The default /ready verdict is 503 exactly when a critical row fails, and the critical rows are those that gated it before classes existed (session_secret, config_snapshot_validator, shutdown, startup, clamav). Every maintenance-agent gate (upgrade, image rollback, restore and data-rollback health check, startup reconcile, resumed gate, runtime health) passes only on a 2xx whose body lists no failing critical row; failing degraded rows, and failing rows without a class, let the step complete and are recorded as a warning; failing advisory rows are only listed. /ready?strict=1 fails on any failing row. Docker's HEALTHCHECK probes /health, liveness only."
+    authority: "Owner decision 2026-11-28 (ADR-0062 closure): do not switch the gate to strict readiness; classify each check by its operational consequence. Readiness: healthcheck.go, readiness_classes.go; maintenance agent probe: cmd/culvert-maint/internal/health. Documented in docs/OPERATIONS.md (/ready checks map; How each consumer uses readiness)."
     code:
       - "healthcheck.go"
+      - "readiness_classes.go"
+      - "cmd/culvert-maint/internal/health/*.go"
       - "cmd/culvert-maint/internal/config/*.go"
+    configs: []
+    transitions:
+      permitted:
+        - "a maintenance step completing with failing degraded rows, recorded as a warning in its stage output and operation log"
+        - "adding a /ready row together with its class in readiness_classes.go"
+      forbidden:
+        - "a /ready row written with no class"
+        - "the default verdict failing on a degraded or advisory row, or passing with a critical row failing"
+        - "widening or narrowing the critical rows without an amended record"
+        - "a maintenance gate passing on a 2xx whose body lists a failing critical row"
+        - "a failing degraded row reported as nothing (no warning)"
     tests:
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_resume_test.go", name: TestResume_DegradedReadinessIsRecordedAsAWarning}
       - {file: "readyz_dp_health_test.go", name: TestHandleReady_StrictGatesFailRows}
-    question: "CONTRADICTION: /ready returns 200 while report-only rows fail (only ?strict=1 gates), the Dockerfile comment says otherwise, and the agent polls non-strict /ready. Which readiness does an upgrade require?"
-    compatibility: "Undecided; see question."
+      - {file: "readiness_classes_test.go", name: TestReadiness_EveryRowIsClassified}
+      - {file: "readiness_classes_test.go", name: TestReadiness_CriticalIsTheFormerGatingSet}
+      - {file: "readiness_classes_test.go", name: TestReadiness_DefaultVerdictIsTheCriticalRows}
+      - {file: "readiness_classes_test.go", name: TestHandleReady_RowsCarryTheirClass}
+      - {file: "cmd/culvert-maint/internal/health/classes_test.go", name: TestProbe_ReadinessClasses}
+    validation: unit
+    compatibility: "Additive: each /ready row gains a class field; no status code, row name or top-level field changes, and the default verdict is unchanged for every state (the critical rows are the former gating rows). A proxy image older than the classes sends rows without a class: the agent judges its 2xx as before and reports its failing rows as warnings. A newer agent against an older proxy, or an older agent against a newer proxy, gates exactly as before."
 
   - id: AGT-004
     area: agent-lifecycle
     status: enforced
     owner_approved: false
-    invariant: "After the maintenance agent dies during an upgrade or rollback, its next start reports the operation as failed with how far it got, lists it in status until a later image change succeeds, and changes nothing in Docker."
+    invariant: "After the maintenance agent dies during an upgrade or rollback, its next start reports the operation as failed with how far it got and lists it in status until a later image change succeeds; an operation that ended failed without proving its end state safe keeps its record and is listed and reported the same way, with its own failure reason. With reconcile_on_startup = \"off\" (the operator's explicit override; the default is \"converge\" since the ADR-0062 closure) startup changes nothing in Docker. What \"converge\" may change is AGT-900."
     authority: "Maintenance agent (cmd/culvert-maint, separate module). Lifecycle: docs/adr/0061-maintenance-agent-crash-journal-lifecycle.md."
     code:
       - "cmd/culvert-maint/main.go"
       - "cmd/culvert-maint/internal/journal/*.go"
       - "cmd/culvert-maint/internal/server/interrupted.go"
+      - "cmd/culvert-maint/internal/server/terminal_record.go"
+      - "cmd/culvert-maint/internal/ops/orchestrator.go"
+      - "cmd/culvert-maint/internal/ops/terminal.go"
       - "cmd/culvert-maint/internal/status/*.go"
+      - "cmd/culvert-maint/internal/config/*.go"
     configs: []
     transitions:
       permitted:
         - "reporting the same interrupted operation again at every later start"
         - "starting while Docker is unreachable"
+        - "removing, at startup, the record of an operation that ended succeeded or with its end state proven safe, after its terminal audit entry is on file"
       forbidden:
         - "reporting an interrupted operation as succeeded"
-        - "pulling, tagging or recreating containers at startup"
-        - "removing a journal record at startup"
+        - "reporting a failed operation as succeeded, or a kept failed operation as agent_restart_interrupted"
+        - "pulling, tagging or recreating containers at startup with reconcile_on_startup off"
+        - "removing the record of an interrupted operation, or of an ended one whose end state is not proven safe, at startup with reconcile_on_startup off"
+        - "writing an operation's terminal audit entry twice, or removing its record before that entry is durable"
+        - "pulling an image at startup in any mode"
         - "returning an image reference from a journal record that failed the repo-bound digest check"
     tests:
       - {file: "cmd/culvert-maint/startup_crash_recovery_test.go", name: TestCrashRecovery_EveryKillPoint}
+      - {file: "cmd/culvert-maint/command_intent_crash_test.go", name: TestCommandIntent_DiedInsideUp}
+      - {file: "cmd/culvert-maint/command_intent_crash_test.go", name: TestCommandIntent_KilledAfterTheCommandReturned}
+      - {file: "cmd/culvert-maint/startup_intent_consume_test.go", name: TestInitJournal_TakesTheIntentOnceAndInEveryMode}
+      - {file: "cmd/culvert-maint/startup_intent_consume_test.go", name: TestTakeCommandIntents_AnIntentThatCannotBeRemovedStopsTheStart}
+      - {file: "cmd/culvert-maint/startup_intent_consume_test.go", name: TestInitJournal_ARefusedStartLeavesNothingBehind}
+      - {file: "cmd/culvert-maint/command_intent_crash_test.go", name: TestCommandIntent_ASecondAgentDoesNotTakeALiveIntent}
       - {file: "cmd/culvert-maint/startup_crash_recovery_test.go", name: TestCrashRecovery_RepeatedRestartsAreIdempotent}
       - {file: "cmd/culvert-maint/startup_crash_recovery_test.go", name: TestCrashRecovery_DockerUnavailableAtStartup}
       - {file: "cmd/culvert-maint/startup_crash_recovery_test.go", name: TestCrashRecovery_ForgedRecordRefsAreNotRepeated}
       - {file: "cmd/culvert-maint/startup_journal_test.go", name: TestInitJournal_AuditsOnceAndCountsStarts}
+      - {file: "cmd/culvert-maint/startup_journal_test.go", name: TestInitJournal_KeptFailedRecord_ReportedWithItsReasonAuditedOnce}
+      - {file: "cmd/culvert-maint/startup_journal_test.go", name: TestInitJournal_EndedSucceededRecord_AuditedThenRemoved}
+      - {file: "cmd/culvert-maint/startup_journal_test.go", name: TestInitJournal_KillAfterTerminalAudit_NoSecondEntry}
+      - {file: "cmd/culvert-maint/startup_journal_test.go", name: TestInitJournal_EndedRecordWithAuditUnavailable_NotRemoved}
+      - {file: "cmd/culvert-maint/internal/server/terminal_record_test.go", name: TestTerminalCrash_KillBeforeAudit_StartupWritesItOnceAndKeeps}
+      - {file: "cmd/culvert-maint/internal/ops/terminal_test.go", name: TestTerminal_RecordThenAuditThenSettleThenFinish}
+      - {file: "cmd/culvert-maint/internal/status/status_terminal_test.go", name: TestSnapshot_KeptRecordOfThisProcessIsListed}
+      - {file: "cmd/culvert-maint/startup_reconcile_converge_test.go", name: TestOffMode_StatusAndStateUnchanged}
+      - {file: "cmd/culvert-maint/internal/config/config_reconcile_test.go", name: TestLoad_ReconcileOnStartup}
     validation: integration
-    compatibility: "The journal file gains optional keys an older agent ignores. Whether startup may also act on a record is AGT-900."
+    compatibility: "The journal file gains optional keys an older agent ignores. reconcile_on_startup defaults to \"converge\" (it defaulted to \"off\" until the ADR-0062 closure, so an install that never set it changes behaviour on upgrade; \"off\" keeps the old one); an agent that predates the key refuses to start with it set (unknown config keys fail to load), so remove it before a downgrade, after which that agent runs \"off\". What startup may change with \"converge\" is AGT-900."
 
   - id: AGT-005
     area: agent-lifecycle
     status: enforced
     owner_approved: false
-    invariant: "An interrupted operation's journal record is removed only when a later upgrade or image rollback succeeds after re-pinning the image tag and passing the health gate, and the removal is audited."
+    invariant: "An interrupted operation's journal record is removed only when a later upgrade or image rollback succeeds after re-pinning the image tag and passing the health gate; or, for the record of an interrupted restore or data rollback only, when a later restore or data rollback succeeds after its commit returned success and its health check passed; or, with reconcile_on_startup = \"converge\", when the startup reconcile verified convergence by image id. The removal is audited first. A restore or data rollback never removes the record of an interrupted upgrade or image rollback. The same rules retire the record an operation KEPT because it ended failed without proving its end state safe (ADR-0062 slice 1); an operation removes its own record at its end only when it succeeded or proved its end state safe, and only after its terminal audit entry is durable."
     authority: "Maintenance agent (cmd/culvert-maint, separate module). Lifecycle: docs/adr/0061-maintenance-agent-crash-journal-lifecycle.md."
     code:
       - "cmd/culvert-maint/internal/server/journal_retire.go"
+      - "cmd/culvert-maint/internal/server/restore_journal.go"
+      - "cmd/culvert-maint/internal/server/startup_reconcile.go"
+      - "cmd/culvert-maint/internal/server/terminal_record.go"
     configs: []
     transitions:
       permitted:
         - "keeping the record after a failed recovery attempt"
+        - "a successful restore or data rollback removing the record of an earlier interrupted restore or data rollback"
+        - "a successful upgrade or image rollback removing the record of an interrupted restore or data rollback, as it removes every other record"
+        - "keeping the record when the startup reconcile reports recovery_required, defers, or cannot write its audit entry"
       forbidden:
         - "removing the record when a later operation failed"
         - "removing the record on an already-current upgrade, which re-pins nothing"
         - "removing a record without an audit entry"
+        - "the startup reconcile removing a record before its audit entry is written or without verified convergence"
+        - "a restore or data rollback removing the record of an interrupted upgrade or image rollback"
+        - "removing a restore record when the later restore failed, or did not commit and pass its health check"
+        - "the startup reconcile removing, or acting on, the record of an interrupted restore or data rollback"
+        - "an operation removing its own record after a failure that did not prove its end state safe"
+        - "removing an operation's own record before its terminal audit entry is durable"
     tests:
       - {file: "cmd/culvert-maint/startup_crash_recovery_test.go", name: TestCrashRecovery_NewUpgradeConvergesAndRetiresTheRecord}
       - {file: "cmd/culvert-maint/startup_crash_recovery_test.go", name: TestCrashRecovery_AlreadyCurrentUpgradeDoesNotRetire}
       - {file: "cmd/culvert-maint/startup_crash_recovery_test.go", name: TestCrashRecovery_FailedRecoveryKeepsTheRecord}
       - {file: "cmd/culvert-maint/internal/server/journal_retire_test.go", name: TestRetire_SuccessOfAnEstablishingOpRetiresStaleRecords}
+      - {file: "cmd/culvert-maint/internal/server/journal_retire_test.go", name: TestRetire_AuditFailureKeepsRecord}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_test.go", name: TestStartupReconcile_AuditFailureKeepsRecord}
+      - {file: "cmd/culvert-maint/startup_reconcile_converge_test.go", name: TestConvergeRecovery_EveryKillPoint}
+      - {file: "cmd/culvert-maint/internal/server/journal_retire_restore_test.go", name: TestRetireRestore_SuccessRetiresRestoreRecordsOnly}
+      - {file: "cmd/culvert-maint/internal/server/journal_retire_restore_test.go", name: TestRetireRestore_NeverAnUpgradeRecord}
+      - {file: "cmd/culvert-maint/internal/server/journal_retire_restore_test.go", name: TestRetireRestore_NotWhenTheRestoreDidNotEstablishItsState}
+      - {file: "cmd/culvert-maint/internal/server/journal_retire_restore_test.go", name: TestRetireRestore_AuditFailureKeepsRecord}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_restore_test.go", name: TestStartupReconcile_RestoreRecordIsReportedOnly}
+      - {file: "cmd/culvert-maint/startup_restore_crash_test.go", name: TestRestoreCrash_LaterRestoreRetiresTheRecord}
+      - {file: "cmd/culvert-maint/startup_restore_crash_test.go", name: TestRestoreCrash_RestoreDoesNotRetireAnInterruptedUpgrade}
+      - {file: "cmd/culvert-maint/internal/server/terminal_record_test.go", name: TestEndState_Apply_FailedBeforeBarrier_Removed}
+      - {file: "cmd/culvert-maint/internal/server/terminal_record_test.go", name: TestEndState_Apply_FailedPastBarrierNoRollback_Kept}
+      - {file: "cmd/culvert-maint/internal/server/terminal_record_test.go", name: TestEndState_Apply_InlineRollbackPassedGate_Removed}
+      - {file: "cmd/culvert-maint/internal/server/terminal_record_test.go", name: TestEndState_Apply_InlineRollbackFailedGate_Kept}
+      - {file: "cmd/culvert-maint/internal/server/terminal_record_test.go", name: TestEndState_ImageRollback_FailedBeforeTagMove_Removed}
+      - {file: "cmd/culvert-maint/internal/server/terminal_record_test.go", name: TestEndState_ImageRollback_FailedInRestart_Kept}
+      - {file: "cmd/culvert-maint/internal/server/terminal_record_test.go", name: TestEndState_ImageRollback_FailedGate_Kept}
+      - {file: "cmd/culvert-maint/internal/server/terminal_record_test.go", name: TestEndState_Restore_FailedBeforeStop_Removed}
+      - {file: "cmd/culvert-maint/internal/server/terminal_record_test.go", name: TestEndState_Restore_FailedAfterStop_Kept}
+      - {file: "cmd/culvert-maint/internal/server/terminal_record_test.go", name: TestEndState_Restore_CommittedAndHealthy_Removed}
+      - {file: "cmd/culvert-maint/internal/server/terminal_record_test.go", name: TestKeptRecord_RetiredByALaterSuccess}
+      - {file: "cmd/culvert-maint/internal/server/terminal_record_test.go", name: TestKeptRecord_RetirementCompletesAMissingTerminalEntryFirst}
+      - {file: "cmd/culvert-maint/internal/ops/terminal_test.go", name: TestTerminal_AuditFailureNeverSettles}
     validation: integration
-    compatibility: "Before this entry a record was never removed and was reported again at every start."
+    compatibility: "Before this entry a record was never removed and was reported again at every start. Since the ADR-0061 addendum of 2026-11-24 restore.commit is journaled too; an agent that predates that reports such a record as an interrupted operation of unknown kind and retires it on its next successful upgrade or image rollback."
 
   - id: AGT-900
     area: agent-lifecycle
-    status: open
+    status: enforced
     owner_approved: false
-    invariant: "After a crash during an image change, the agent returns Docker to a known-good image at startup."
-    authority: "Maintenance agent (cmd/culvert-maint)."
+    invariant: "With reconcile_on_startup = \"converge\", after a crash during an image change, or after an image change that failed without proving its end state safe (its record kept, ADR-0062 slice 1), the next start either leaves the fixed tag and the proxy container on the same image, identified by image id as the pre-change image or as a target the journal proves passed its health gate and digest verify (and that answers ready now), or, with resume_interrupted_gate on (the default under converge since the owner direction of 2026-11-29; false is the override), as a target whose interrupted health gate it ran again at this start and that passed it and its digest verify, or reports recovery_required. It changes Docker only to bring back the pre-change image (finishing an armed rollback, including the agent's own runtime recovery (a runtime.recover record) only when the image it restores is proven compatible with the current data, or restoring it when no proxy container runs, this agent start found the previous process died inside a `compose up` of that record's own operation, and Docker still lists the never-started proxy service container such a death leaves), and a change that fails its gate or verification is kept and reported. It never starts an image that has not passed the health gate. \"converge\" is the default (owner direction of 2026-11-28, after the combined real-Docker qualification of the ADR-0062 closure); with the explicit override \"off\" it changes nothing (AGT-004)."
+    authority: "Maintenance agent (cmd/culvert-maint). Owner decision 1 on the AGT-900 recovery proposal; lifecycle docs/adr/0061-maintenance-agent-crash-journal-lifecycle.md."
     code:
       - "cmd/culvert-maint/main.go"
-    question: "UNDEFINED: the reconcile decision logic exists and is tested but has no production caller on main. Who ships it, and what does the operator do meanwhile?"
-    compatibility: "Undecided; see question."
+      - "cmd/culvert-maint/internal/server/startup_reconcile.go"
+      - "cmd/culvert-maint/internal/server/reconcile_decision_v2.go"
+      - "cmd/culvert-maint/internal/server/reconcile_resume.go"
+      - "cmd/culvert-maint/internal/server/reconcile_runtime_recover.go"
+      - "cmd/culvert-maint/internal/runner/reconcile_read.go"
+      - "cmd/culvert-maint/internal/runner/runner.go"
+      - "packaging/sudoers/culvert-maint"
+      - "cmd/culvert-maint/internal/journal/*.go"
+    configs:
+      - "cmd/culvert-maint/internal/config/config.go"
+    transitions:
+      permitted:
+        - "retagging to the recorded, validated prior reference while the container provably runs that image"
+        - "`compose up` with the fixed tag already on the prior image when the journal records an armed inline rollback, then gating and verifying it"
+        - "when the journal records an armed inline rollback whose own retag never ran (container and tag on the target), retagging to the validated prior reference, re-reading Docker, then `compose up`, a fresh health gate and verification by image id"
+        - "retiring, without any Docker change, an armed record whose container and tag are on the prior image once it answers ready"
+        - "adopting, without any Docker change, a target recorded at phase verified that runs under the tag and answers ready"
+        - "deferring, with no action and no attempt counted, while Docker cannot be read; then deciding the deferred record again in the same process once Docker answers (a read-only `compose ps` after 30s, doubling to 5m), as its own reconcile.startup operation under the maintenance lock, through the same decision and plan"
+        - "with resume_interrupted_gate on (the default under converge; an explicit true is accepted only with converge, an explicit false is the override), for an upgrade, or a standalone image rollback past admission (ADR-0062 gap 6), at restarted or restarting whose container, fixed tag and validated target reference are freshly read on one image id other than the prior's whose RepoDigests list the pinned digest (at restarted the id the restart recorded, at restarting none recorded yet), no armed rollback, no death inside the operation's `compose up` found by this start unless the proxy container runs and `compose ps -a` lists no never-started proxy container (Compose finished that recreate), and no agent start but this one since the gate began (an open gate:target checkpoint on that id with epoch = interrupted_seen - 1 below two gate runs begun, or no checkpoint at interrupted_seen 1): writing the gate checkpoint ahead fail-closed, a fresh health gate, then verifying container and tag by image id and the running digest, and adopting the target without any Docker change (one `:resumed` audit entry); when that gate or verify fails, writing the result and rollback_armed fail-closed and, in the same start, finishing the rollback exactly as for an armed record whose own retag never ran"
+        - "retiring a record after verified convergence and an audit entry"
+        - "for a runtime.recover record (the agent's runtime recovery writes it armed at phase restarted, prior = the image an upgrade it installed replaced, target = that installed image), exactly the steps permitted for an armed inline rollback, when the prior image's data-epoch labels admit the data directory's current epoch (AGT-008), read at this start"
+        - "when no proxy container runs, the record is an upgrade, or a standalone image rollback past admission (ADR-0062 gap 6), at restarting or restarted (armed or not), this agent start found that the previous process died inside a `compose up` of that record's own operation (taken once per process), and `compose ps -a` lists a proxy service container (not a `compose run` one-off) in state created, what that death leaves (read again before every Docker change up to the reconcile's own first `up`), retagging to the validated prior reference whose local image is the recorded prior, `compose up` (once more if a fresh read shows nothing running), each after a fresh Docker read that still decides it, then a fresh health gate and verification by image id"
+      forbidden:
+        - "adopting or restarting a target that never passed the health gate"
+        - "pulling an image, `compose down`, or moving the tag to the target at startup"
+        - "acting on a record whose references failed validation, or after the attempt cap"
+        - "acting without a durable write-ahead attempt, or on a decision Docker no longer supports"
+        - "a tag or `compose up` without a fresh Docker read immediately before it that supports it"
+        - "`compose up` while the fixed tag is not on the validated prior image, or a second `up` after the gate failed"
+        - "finishing a rollback the journal does not prove armed, or an armed record at phase verified"
+        - "retiring an armed record found on the prior image without a fresh ready probe"
+        - "retiring an armed record after a realign (retag only) without a fresh ready probe of the prior"
+        - "starting any container when no proxy container runs unless this start found the agent died inside a `compose up` of that record's own operation and Docker lists a created proxy service container; restoring on the journal's attribution alone, on a `compose run` one-off, or when `compose ps -a` cannot be read or understood (for one, a sudoers file without its rule); restoring over an upgrade at phase verified; restoring a prior that is not local and identical to the recorded one; restoring when the fixed tag is on an image other than the prior or the target"
+        - "acting on the command attribution more than once per process, or on the attribution alone without Docker's live state matching the record"
+        - "flipping the interrupted operation to succeeded"
+        - "resuming a health gate with resume_interrupted_gate off; at phase verified; for an image that does not carry the pinned digest, or whose id disagrees with the one the restart recorded (or, at restarting, with any id recorded); for an armed record; after this start found a death inside the operation's `compose up` while `compose ps -a` lists a never-started proxy container, cannot be read, or was not read; on a checkpoint naming another image, already ended, or seen by another agent start since it began; beyond two gate runs begun; or without the gate checkpoint durably written ahead"
+        - "rolling back after a failed resumed gate without rollback_armed durably written, and replaying the interrupted operation's own `docker tag` or `compose up`"
+        - "reconciling while another agent process holds the instance lock"
+        - "tagging or starting the prior image of a runtime.recover record when its compatibility with the current data is incompatible, or unknown (no or malformed epoch labels, labels that cannot be read, or a data epoch that cannot be read)"
+        - "acting on a runtime.recover record that is not armed or not at phase restarted"
+        - "acting on a standalone image rollback record still at phase admitted (written without a barrier) other than finding Docker unmoved"
+    tests:
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_retry_test.go", name: TestReconcileRetry_DecidesOnceDockerAnswers}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_retry_test.go", name: TestReconcileRetry_YieldsToAnOperationHoldingTheLock}
+      - {file: "cmd/culvert-maint/internal/server/standalone_rollback_journal_test.go", name: TestStandaloneRollback_EveryCrashPointConverges}
+      - {file: "cmd/culvert-maint/internal/server/standalone_rollback_journal_test.go", name: TestStandaloneRollback_LegacyRecordStillOnlyReported}
+      - {file: "cmd/culvert-maint/startup_reconcile_converge_test.go", name: TestConvergeRecovery_EveryKillPoint}
+      - {file: "cmd/culvert-maint/startup_reconcile_converge_test.go", name: TestConvergeRecovery_VerifiedPhaseAdopts}
+      - {file: "cmd/culvert-maint/startup_reconcile_converge_test.go", name: TestConvergeRecovery_IsTheDefault}
+      - {file: "cmd/culvert-maint/startup_reconcile_converge_test.go", name: TestConvergeRecovery_ResumeOffOverrideReports}
+      - {file: "cmd/culvert-maint/internal/config/config_reconcile_test.go", name: TestLoad_ReconcileOnStartup}
+      - {file: "cmd/culvert-maint/startup_reconcile_converge_test.go", name: TestConvergeRecovery_FinishesAnArmedRollback}
+      - {file: "cmd/culvert-maint/startup_reconcile_converge_test.go", name: TestConvergeRecovery_KillDuringReconcile}
+      - {file: "cmd/culvert-maint/startup_reconcile_converge_test.go", name: TestConvergeRecovery_DockerUnavailableDefers}
+      - {file: "cmd/culvert-maint/startup_reconcile_converge_test.go", name: TestConvergeRecovery_SecondInstanceRefusesToStart}
+      - {file: "cmd/culvert-maint/internal/server/reconcile_decision_v2_test.go", name: TestReconcileDecisionV2_ExhaustiveProperties}
+      - {file: "cmd/culvert-maint/internal/server/reconcile_decision_v2_test.go", name: TestReconcileDecisionV2_NegativeControls}
+      - {file: "cmd/culvert-maint/internal/server/reconcile_decision_v2_test.go", name: TestReconcileDecisionV2_FailureMatrix}
+      - {file: "cmd/culvert-maint/internal/server/reconcile_decision_v2_test.go", name: TestReconcilePlan_NegativeControls}
+      - {file: "cmd/culvert-maint/internal/server/reconcile_resume_test.go", name: TestReconcileResume_ExhaustiveProperties}
+      - {file: "cmd/culvert-maint/internal/server/reconcile_resume_test.go", name: TestReconcileResume_NegativeControls}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_resume_test.go", name: TestResume_OffLeavesTheTargetReported}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_resume_test.go", name: TestResume_PassedGateAdoptsAndRetires}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_resume_test.go", name: TestResume_RefusedWithoutFreshEvidence}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_resume_test.go", name: TestResume_RefusedWhenTheImageLacksThePinnedDigest}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_resume_test.go", name: TestResume_AfterADeathInsideItsOwnUp}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_resume_test.go", name: TestResume_OffDoesNotReadTheComposeListingWithTheStackUp}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_resume_test.go", name: TestResume_FailedGateFinishesTheRollbackInTheSameStart}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_resume_test.go", name: TestResume_VerifyMismatchRollsBack}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_resume_test.go", name: TestResume_UnwritableCheckpointRunsNoGate}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_resume_test.go", name: TestResume_UnwritableArmAfterAFailedGateIsReported}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_resume_test.go", name: TestResume_AuditedButNotRemovedIsOnlyRemoved}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_resume_test.go", name: TestResume_CheckpointWrittenAheadForTheNextStart}
+      - {file: "cmd/culvert-maint/internal/config/config_reconcile_test.go", name: TestLoad_ResumeInterruptedGate}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_restore_prior_test.go", name: TestStartupReconcile_RestoresPriorAfterADeathInsideItsOwnUp}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_restore_prior_test.go", name: TestStartupReconcile_StackDownWithoutAttributionIsOnlyReported}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_restore_prior_test.go", name: TestStartupReconcile_AttributionIsForThatOperationAndTakenOnce}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_restore_prior_test.go", name: TestStartupReconcile_RestoreRechecksDockerBeforeItsUp}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_restore_prior_test.go", name: TestStartupReconcile_RestoreRechecksDockerBeforeItsSecondUp}
+      - {file: "cmd/culvert-maint/internal/server/reconcile_runtime_recover_test.go", name: TestRuntimeRecover_Decision}
+      - {file: "cmd/culvert-maint/internal/server/reconcile_runtime_recover_test.go", name: TestRuntimeRecover_NeverActsWithoutProof}
+      - {file: "cmd/culvert-maint/internal/server/reconcile_runtime_recover_test.go", name: TestRuntimeRecover_TheKindIsWhatGates}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_runtime_recover_test.go", name: TestRuntimeRecover_StartupFinishesItWhenCompatible}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_runtime_recover_test.go", name: TestRuntimeRecover_StartupRefusesWithoutProof}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_runtime_recover_test.go", name: TestRuntimeRecover_StartupAfterTheRetag}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_runtime_recover_test.go", name: TestRuntimeRecover_CompatibilityRereadBeforeTheUp}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_restore_prior_test.go", name: TestStartupReconcile_RestoreKindAndPhaseGuards}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_restore_prior_test.go", name: TestStartupReconcile_RestoreIsBoundedByTheAttemptCap}
+      - {file: "cmd/culvert-maint/restore_prior_converge_test.go", name: TestRestorePrior_TheAgentDiedInsideItsOwnUp}
+      - {file: "cmd/culvert-maint/restore_prior_converge_test.go", name: TestRestorePrior_NoIntentNoRestore}
+      - {file: "cmd/culvert-maint/restore_prior_converge_test.go", name: TestRestorePrior_CaseA_AStartHasLooked}
+      - {file: "cmd/culvert-maint/restore_prior_converge_test.go", name: TestRestorePrior_CaseE_TheFirstStartWasInModeOff}
+      - {file: "cmd/culvert-maint/restore_prior_converge_test.go", name: TestRestorePrior_CaseC_ARestoreWhoseUpReturnedIsNotACrash}
+      - {file: "cmd/culvert-maint/restore_prior_converge_test.go", name: TestRestorePrior_ARestoreThatDiesInItsOwnUpIsRetriedOnce}
+      - {file: "cmd/culvert-maint/restore_prior_converge_test.go", name: TestRestorePrior_TheOperatorsComposeDownIsNotUndone}
+      - {file: "cmd/culvert-maint/restore_prior_converge_test.go", name: TestRestorePrior_WithoutTheSudoersRuleNothingIsRestored}
+      - {file: "cmd/culvert-maint/restore_prior_converge_test.go", name: TestRestorePrior_CaseB_TwoRecordsTheOlderDoesNothing}
+      - {file: "cmd/culvert-maint/restore_prior_converge_test.go", name: TestRestorePrior_CaseD_ClockBehindBeganChangesNothing}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_up_evidence_test.go", name: TestStartupReconcile_NoLeftoverNoRestore}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_up_evidence_test.go", name: TestStartupReconcile_UnreadableEvidenceNoRestore}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_up_evidence_test.go", name: TestStartupReconcile_EvidenceIsRecheckedBeforeTheFirstChange}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_up_evidence_test.go", name: TestStartupReconcile_EvidenceIsRecheckedBeforeTheFirstUp}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_up_evidence_test.go", name: TestStartupReconcile_StaleCloseThenOperatorDownIsNotRestored}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_up_evidence_test.go", name: TestStartupReconcile_AStaleOneOffIsNotEvidence}
+      - {file: "cmd/culvert-maint/internal/runner/proxy_leftover_test.go", name: TestProxyCreatedLeftover_OnlyACreatedProxyIsEvidence}
+      - {file: "cmd/culvert-maint/internal/runner/proxy_leftover_test.go", name: TestComposeStatusAll_IsReadOnly}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_test.go", name: TestStartupReconcile_WriteAheadFailureMeansNoAction}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_test.go", name: TestStartupReconcile_DockerChangedBeforeActionIsNotActedOn}
+      - {file: "cmd/culvert-maint/startup_reconcile_finish_armed_test.go", name: TestConvergeRecovery_ArmedRollbackTagNeverMoved}
+      - {file: "cmd/culvert-maint/startup_reconcile_finish_armed_test.go", name: TestConvergeRecovery_KillDuringArmedFinish}
+      - {file: "cmd/culvert-maint/internal/server/reconcile_decision_v2_test.go", name: TestReconcilePlan_NegativeControls}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_finish_armed_test.go", name: TestStartupReconcile_ArmedTTDockerChangedBeforeEachMutation}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_finish_armed_test.go", name: TestStartupReconcile_ArmedTTGateFailsThenRestarts}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_finish_armed_test.go", name: TestStartupReconcile_ArmedTTVerifyMismatchIsCapped}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_finish_armed_test.go", name: TestStartupReconcile_ArmedRealignRetiresOnlyOnAFreshProbe}
+      - {file: "cmd/culvert-maint/internal/server/terminal_record_test.go", name: TestKeptRecord_ConvergeDecidesItLikeAnInterruptedRecord}
+      - {file: "cmd/culvert-maint/internal/server/terminal_record_test.go", name: TestKeptRecord_ConvergeWritesAMissingTerminalEntryBeforeRetiring}
+    validation: integration
+    question: "OPEN until verified on a real Docker daemon (owner, 2026-11-23): does the conservative converge mode hold its safety properties against real Docker (the real-Docker e2e)? If it does, should converge become the default before the first customer release?"
+    compatibility: "Opt-in; the default \"off\" is the AGT-004 behaviour. Proven against a fake Docker exec layer and the shell Docker model only, not yet against a real daemon (the proposal's real-Docker e2e is not built). Enabling it by default, and adopting a live target that never passed its gate, are not decided and are excluded by owner decision 1. A record from an agent that predates rollback_armed is never finished as a rollback; it is reported. Finishing an armed rollback whose retag never ran (real-Docker e2e finding 2) is proven against the same fakes only; the real-Docker e2e must be re-run on it."
 
   - id: CFG-900
     area: config-compatibility

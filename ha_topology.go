@@ -73,9 +73,14 @@ func (h *HAState) setTopologyLocked(role, peer, transition string) {
 		return
 	}
 	h.role, h.peerAddr = role, peer
+	h.formerStandbyAddr = "" // scoped to the asserted leadership it was kept for (a resume restores it)
+	h.transitionGen.Add(1)   // ha_config.json writers that snapshotted before this are stale
 	h.syncFenceEpochLocked() // the stamp derives from the role: the role-less floor ends here
 	if h != haTopologySource() {
 		return
+	}
+	if role != "leader" {
+		globalConfigStore.endLineage() // ADR-0064 part D: no longer leading (s.mu never waits on h.mu)
 	}
 	h.topologyRepublish = transition // the latest change wins: the republish derives from live state
 }

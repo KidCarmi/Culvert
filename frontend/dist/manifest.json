@@ -1,6 +1,6 @@
 {
   "index.html": {
-    "file": "assets/index-DIBBMmof.js",
+    "file": "assets/index-orBw6nse.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -12,7 +12,7 @@
     ]
   },
   "src/features/gallery/GalleryPage.tsx": {
-    "file": "assets/GalleryPage-CVkC_maE.js",
+    "file": "assets/GalleryPage-Yow4Mj1A.js",
     "name": "GalleryPage",
     "src": "src/features/gallery/GalleryPage.tsx",
     "isDynamicEntry": true,

@@ -653,7 +653,7 @@ func (c *DataPlaneClient) fetchAndApply(ctx context.Context) {
 	// subsequent legitimate snapshot via the "snap.Version <= lastVersion"
 	// short-circuit below.
 	if err := validateConfigSnapshot(snap); err != nil {
-		logger.Printf("DataPlane: rejecting config snapshot v%d: %v", snap.Version, err)
+		logSnapshotRejection("config snapshot", snap.Version, err)
 		markConfigSnapshotApplyRejected()
 		return
 	}
@@ -805,7 +805,7 @@ func (c *DataPlaneClient) applyDeltaReply(reply getConfigDeltaReply) bool {
 		return true // still before any mutation
 	}
 	if err := validateConfigSnapshot(remainder); err != nil {
-		logger.Printf("DataPlane: rejecting delta remainder v%d: %v", reply.TargetVersion, err)
+		logSnapshotRejection("delta remainder", reply.TargetVersion, err)
 		markConfigSnapshotApplyRejected()
 		return false
 	}
@@ -908,6 +908,11 @@ func (c *DataPlaneClient) buildMetricsReport() MetricsReport {
 		// instead of the fact only being visible on this DP's own /healthz.
 		AuditClusterPushDrops: auditPendingDrops(),
 		AuditDropsReported:    true,
+		// Durability PR6: what this node would restart on, and whether its
+		// store files hold what it enforces.
+		LastGoodVersion:          dpLastGoodDurableVersion(),
+		StoresDurable:            configStoresDurableReport(),
+		ConfigDurabilityReported: true,
 	}
 }
 
