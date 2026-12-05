@@ -1949,7 +1949,7 @@ culvert_decrypt_autoexclude_surge_total %d
 `,
 		aeStats.Pending,
 		atomic.LoadInt64(&autoExcludeRescueCounter),
-		atomic.LoadInt64(&autoExcludeSurgeCounter),
+		autoExcludeSurge.Fired(),
 	)
 
 	// Append per-rule hit counters, latency histogram, and CDR metrics.
