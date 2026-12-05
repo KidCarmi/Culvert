@@ -1017,6 +1017,7 @@ mechanically checkable kind of classification:
 
 ```yaml
 id: SP-001
+issued: 2026-06-01             # see "Standing-policy defaults" below
 expires: 2027-05-31            # at most 12 months, then it must be re-signed
 authorizes:
   class: secret                 # the only field the policy grants
@@ -1046,6 +1047,76 @@ authorizes:
    so routine pre-authorization is auditable, not silent.
 4. **Bounded.** Policies expire within 12 months. An expired policy
    authorizes nothing.
+
+**Standing-policy defaults (owner-reviewable, W-PR2b).** The mechanism is in
+`internal/contracts/surface/standing.go`. The details below were open in this
+section. They are engineering defaults, chosen to fail closed and to add no
+new authority; the owner may revise any of them.
+
+- **Per-entry signature over a policy.** `contracts/standing-policies/**` is
+  governance surface, so adding or changing a policy is a governance change.
+  The existing approval by a base key over that transition's governance digest
+  is the "per-entry owner signature over its own digest" of rule 2. There is
+  no second signature format and no second storage.
+
+  The command reads policies only from the base commit's git objects, never
+  from the working tree. So a policy the pull request adds or edits
+  authorizes nothing in that pull request's run
+  (`TestPolicy_AddedInTheSamePullRequestAuthorizesNothing`,
+  `TestPolicyBypass_*`).
+- **Strict documents.** Each policy is one YAML document in a regular `.yaml`
+  file with these fields only: `id`, `issued`, `expires`, and `authorizes`
+  (`class`, `claims_match`, `requires`, `modules`). Unknown fields are
+  rejected.
+
+  An exemption, debt or governance grant therefore cannot even be written
+  down. Any defect makes the whole policy invalid: it authorizes nothing, and
+  a `PROBLEM` names it. A policy is never partially applied.
+
+  `id`s are unique; two policies with one `id` are both invalid.
+- **Classes.** Only `secret` and `dependency`. A policy naming
+  `internal_invariant`, `bootstrap`, `break_glass` or any other class is
+  invalid. A class change of an existing capability is never covered.
+
+  Moving a claim off the `unclassified` baseline into a *new* capability is a
+  new classification, and is covered. Reclassifying an entry in place
+  (`b.class` differs from `h.class`) is a class change, and is not.
+- **`claims_match`** (`secret` only):
+  - It is Go RE2, implicitly anchored as `^(?:…)$`, so a claim must match in
+    full.
+  - It is at most 256 bytes.
+  - It is refused when it matches the empty claim, or a one-character key of
+    any declaration kind for any base product component (for example
+    `env:proxy:X`). That rules out `.*`, `.+` and `env:proxy:[A-Z_]+`.
+- **`requires`.** A closed vocabulary of evidence the gate extracts itself;
+  any other term invalidates the policy.
+  - `doc`: the capability's `doc` names a file that exists.
+  - `tests.redacted` (`secret` only): the `redacted` test is registered, not
+    recorded as debt, and resolves to a test that runs.
+- **Expiry and clock.**
+  - A policy carries `issued` and `expires`, with `expires - issued` at most
+    12 months.
+  - `issued` may not be after the base date. Otherwise a future `issued`
+    would stretch the policy's real lifetime.
+  - The clock is the base commit's committer date (UTC), not wall time or
+    `-today`, so re-runs agree.
+  - A policy has expired *on* its `expires` date, the same convention as
+    `approval_expires`.
+- **`dependency` allowlist.** It is pinned inside the signed policy itself as
+  `authorizes: {class: dependency, modules: [exact module paths]}`.
+  `claims_match` and patterns are refused.
+  - A module is covered only when its discovered version has a content line
+    in the base `go.sum` of its product (a transitive dependency becoming
+    direct).
+  - A module replaced by a directory or another module is never covered,
+    because the code that runs is not the module `go.sum` names.
+- **Use.** A covered classification needs no capability-digest approval and no
+  `approval_expires`; the policy carries its own expiry. Every use is listed in
+  the report as
+  `POLICY <id> authorizes <capability> (<class>): <claims>`.
+
+No policy file ships with the mechanism, so it grants nothing until the owner
+merges one.
 
 **Governance surface and signer bootstrap (ASTRA rounds 5 and 6).**
 
@@ -1121,7 +1192,7 @@ one base.**
 | New capability with full surfaces and tests; new route; new customer setting with its surfaces | Passes, no human |
 | Reclassifying out of `unclassified` into a full-requirement class; shrinking debt | Passes, no human |
 | A classification inside a standing policy's scope | Passes, listed |
-| Exemption; entry into `internal_invariant`/`bootstrap`/`break_glass`; weakening (class downgrade, surface/test removal, probe-vector removal); exposure-boundary change; new external dependency outside policy scope; any gate/signer/policy change | Owner signature |
+| Exemption; entry into `internal_invariant`/`bootstrap`/`break_glass`, or into `secret` outside a standing policy's scope; weakening (class downgrade, surface/test removal, probe-vector removal); exposure-boundary change; new external dependency outside policy scope; any gate/signer/policy change | Owner signature |
 
 ### 16.3 Activation criteria (requirement 1)
 
@@ -1184,16 +1255,10 @@ its verdict fails the job:
 - **Local reproduction.** `TestGateWorkflowE2E` (opt-in with
   `CULVERT_MSC_WORKFLOW_E2E=1`) runs the workflow's own `run:` steps verbatim
   against synthetic merge trees, with the guard off and on.
-- **Not yet implemented.** Standing policies (§16.2) wait on the owner
-  decisions listed in W-PR2's report:
-  - the policy digest and signature location;
-  - the dependency allowlist;
-  - the `requires` vocabulary;
-  - the `claims_match` dialect;
-  - the expiry reference.
-
-  Until then, every low-requirement classification needs a per-entry
-  signature. That is stricter, not weaker.
+- **Standing policies** (§16.2) are implemented in W-PR2b with the
+  owner-reviewable defaults recorded there. No policy file is shipped, so
+  until the owner merges one, every low-requirement classification needs a
+  per-entry signature. That is stricter, not weaker.
 
 ### 16.4 Trusted analyzer environment (requirement 2)
 
@@ -1307,7 +1372,7 @@ directly.
 | W-RC2 | Failing tests → fleet-publish remediation + product contract | Yes (security fix) |
 | W-D3 | Policy visibility on #2116 + recovery alert; write-path design | Yes (additive visibility) |
 | W-PR3 | Real-product harness, harness self-test, DP convergence fixture | Tests |
-| W-PR2 | Blocking activation (after §16.3 criteria) + standing policies. Enforcing step behind the `MSC_ENFORCE` guard, shipped off; standing policies await owner decisions (§16.3 "Activation (W-PR2)") | CI |
+| W-PR2 | Blocking activation (after §16.3 criteria) + standing policies. Enforcing step behind the `MSC_ENFORCE` guard, shipped off (§16.3 "Activation (W-PR2)"). W-PR2b: the standing-policy mechanism with owner-reviewable defaults (§16.2), no policy shipped | CI |
 
 **ASTRA (requirement 7)** reviews each production PR adversarially. All 18
 prototype regressions move into the production test suite permanently.
