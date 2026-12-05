@@ -79,6 +79,9 @@ func (h *HAState) setTopologyLocked(role, peer, transition string) {
 	if h != haTopologySource() {
 		return
 	}
+	if role != "leader" {
+		globalConfigStore.endLineage() // ADR-0064 part D: no longer leading (s.mu never waits on h.mu)
+	}
 	h.topologyRepublish = transition // the latest change wins: the republish derives from live state
 }
 

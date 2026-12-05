@@ -1886,6 +1886,12 @@ func activateControlPlane(grpcAddr, certFile, keyFile, caFile, clusterDBPath str
 	// rebind attempt — a write every 30 s for the length of an outage, to
 	// re-derive state that has not changed.
 	globalConfigStore.armVersionPersistence(filepath.Join(dataDir, cpConfigVersionFile))
+	// ADR-0064 part D: this activation's lineage is durable before its first
+	// commit (the initial publish below). On an HA-configured node a lineage
+	// that cannot be written means this node does not become a control plane.
+	if err := globalConfigStore.activateLineage("control-plane activation", haConfiguredForAncestry()); err != nil {
+		return err
+	}
 	// CHAOS-71: from here on the CP address list is owned by its source, so a
 	// full publish captured before a delayed bind can never overwrite the list
 	// the activation publishes (ConfigStore.Update).
