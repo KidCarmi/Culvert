@@ -242,6 +242,7 @@ func (s *Store) saveLocked() error {
 	// parse as an existing empty set and the next restart would publish
 	// category_overrides: {} to every data plane. The file stays as it was.
 	if path == "" || unproven {
+		gens.Saved(path, gen) // skipped: memory is what a restart rebuilds from the file as it stands (generations.go)
 		return nil
 	}
 	data, err := json.MarshalIndent(env, "", "  ")

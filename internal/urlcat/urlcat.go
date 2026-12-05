@@ -649,6 +649,7 @@ func (s *Store) saveErrLocked() error {
 	// written (CLU-010 R2): the file would parse as a restored list and the
 	// next restart would publish it to every data plane as authoritative.
 	if path == "" || !s.emptyAuth.Load() {
+		s.markSkippedLocked() // memory is what a restart rebuilds from the file as it stands
 		s.mu.RUnlock()
 		return nil
 	}
