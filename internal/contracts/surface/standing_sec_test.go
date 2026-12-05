@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 // Security hardening of the standing-policy parser (design §16.2; W-PR2b).
@@ -280,4 +281,75 @@ func TestStandingPolicySec_SignatureNamespaceIsSeparate(t *testing.T) {
 	if err := exec.CommandContext(context.Background(), "sh", "verify-approvals.sh", signers, dir, "culvert-anything").Run(); err == nil { // #nosec G204 -- as above
 		t.Fatal("an unknown namespace was accepted")
 	}
+}
+
+// Gap 5, rule B: a policy-authorized classification may skip its own
+// approval_expires ONLY when the authorizing policy provides an effective,
+// enforceable expiration boundary: its expiry validated against the live
+// clock of THIS check, and a span of at most 12 months. Check trusts the
+// policies it is handed, so the skip must be decided at use, not assumed
+// from how the policy was loaded.
+func TestStandingPolicySec_ApprovalExpiresSkipNeedsALiveEnforceableExpiry(t *testing.T) {
+	const loadClock = "2026-12-01"
+	policy := strings.Replace(unitPolicy, "  requires: [doc, tests.redacted]\n", "", 1)
+	valid, unusable := LoadPolicies(ownerSigned(&PolicyInput{Files: []PolicyFile{
+		{Path: "contracts/standing-policies/a.yaml", Mode: "100644", Data: []byte(policy)},
+	}, BaseDate: loadClock}), loadClock, []string{"proxy"})
+	if len(valid) != 1 {
+		t.Fatalf("control: %v", unusable)
+	}
+	loaded := valid[0]
+	products := []Product{{Component: "proxy", ModuleDir: ".", Main: "example.com/p"}}
+	base := &Manifest{Version: 1, Owners: []string{"security"}, Products: products}
+	head := &Manifest{Version: 1, Owners: []string{"security"}, Products: products, Capabilities: []Capability{{
+		ID: "proxy.db.token", Class: ClassSecret, Owner: "security", Claims: []string{"env:proxy:CULVERT_DB_TOKEN"},
+	}}}
+	decls := []Decl{{Kind: KindEnv, Component: "proxy", Key: "CULVERT_DB_TOKEN"}}
+	check := func(p *StandingPolicy, today string) []string {
+		var uses []string
+		ps := Check(CheckInput{Head: head, Base: base, Decls: decls, Tree: fstest.MapFS{}, Today: today,
+			Policies: []*StandingPolicy{p}, PolicyUses: &uses})
+		if len(uses) != 1 {
+			t.Fatalf("control: the policy does not cover the classification (uses %v, problems %v)", uses, ps)
+		}
+		return ps
+	}
+	const needs = "proxy.db.token: entering low-requirement class secret: approval_expires"
+	t.Run("positive/loaded at this clock, within its window", func(t *testing.T) {
+		if ps := check(loaded, loadClock); hasProblem(ps, needs) {
+			t.Fatalf("a live-validated policy did not replace approval_expires: %v", ps)
+		}
+	})
+	t.Run("negative/past its expiry at this check's clock", func(t *testing.T) {
+		if ps := check(loaded, "2028-01-01"); !hasProblem(ps, needs) {
+			t.Fatalf("a policy past its expiry let the classification skip approval_expires: %v", ps)
+		}
+	})
+	t.Run("negative/validated at another clock", func(t *testing.T) {
+		if ps := check(loaded, "2027-01-01"); !hasProblem(ps, needs) {
+			t.Fatalf("a policy validated at another clock let the classification skip approval_expires: %v", ps)
+		}
+	})
+	hand := func(issued, expires string) *StandingPolicy {
+		return &StandingPolicy{ID: "SP-HAND", Issued: issued, Expires: expires, Authorizes: loaded.Authorizes, tmpl: loaded.tmpl}
+	}
+	for name, p := range map[string]*StandingPolicy{
+		"no expiry":            hand("", ""),
+		"span over 12 months":  hand("2026-01-01", "2028-01-01"),
+		"never live-validated": hand("2026-11-01", "2027-06-01"),
+		"unparseable expiry":   hand("2026-11-01", "soon"),
+	} {
+		t.Run("negative/hand-built policy, "+name, func(t *testing.T) {
+			if ps := check(p, loadClock); !hasProblem(ps, needs) {
+				t.Fatalf("a policy without an enforceable expiry let the classification skip approval_expires: %v", ps)
+			}
+		})
+	}
+	t.Run("positive/its own live approval_expires satisfies the other side", func(t *testing.T) {
+		head.Capabilities[0].ApprovalExpires = "2027-01-15"
+		defer func() { head.Capabilities[0].ApprovalExpires = "" }()
+		if ps := check(hand("", ""), loadClock); hasProblem(ps, needs) {
+			t.Fatalf("a live approval_expires was not accepted: %v", ps)
+		}
+	})
 }
