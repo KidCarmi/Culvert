@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/goccy/go-yaml"
+	"github.com/goccy/go-yaml/ast"
+	"github.com/goccy/go-yaml/parser"
 )
 
 // Standing policies (design §16.2, owner decision D2): a signed, narrow,
@@ -46,6 +48,12 @@ import (
 //     approval_expires);
 //   - a dependency policy lists exact module paths (no patterns) and covers a
 //     module only at a version the BASE go.sum of its product already holds.
+//   - ids are unique. Every id a regular .yaml file asserts takes part in
+//     duplicate detection, read by a lenient, non-decoding pass over the YAML
+//     syntax tree (the top-level `id` scalar of every document) in addition to
+//     strict decoding, so a twin that does not decode still disables the id;
+//     a file whose asserted id cannot be read (not YAML, a non-scalar id, a
+//     merge key) disables every policy (policyFileIDs).
 //
 // Any defect makes the whole policy invalid: it authorizes nothing and is
 // never partially applied. An expired or invalid BASE policy is a NOTE, not a
@@ -151,13 +159,20 @@ func LoadPolicies(in *PolicyInput, today string, components []string) (valid []*
 	byID := map[string][]string{}
 	var parsed []*StandingPolicy
 	paths := map[*StandingPolicy]string{}
+	var unreadable []string
 	for _, f := range in.Files {
 		p, why := parsePolicy(f, clk, components)
-		// Record every decoded id BEFORE filtering unusable policies: a duplicate
-		// disables both twins even when one is expired or invalid, so the expiry
-		// of one never silently reactivates the other (§16.2).
-		if p != nil && p.ID != "" {
-			byID[p.ID] = append(byID[p.ID], f.Path)
+		// Every id a policy file asserts takes part in duplicate detection,
+		// BEFORE and independent of strict decoding or any other validity
+		// check (§16.2): a duplicate disables both twins even when one is
+		// expired, invalid or does not decode at all, so a broken or expired
+		// copy never leaves the other authorizing.
+		ids, known := policyFileIDs(f, p)
+		for _, id := range ids {
+			byID[id] = appendUniq(byID[id], f.Path)
+		}
+		if !known {
+			unreadable = append(unreadable, f.Path)
 		}
 		if len(why) > 0 {
 			unusable = append(unusable, newUnusable(f.Path, p, why))
@@ -167,15 +182,114 @@ func LoadPolicies(in *PolicyInput, today string, components []string) (valid []*
 		paths[p] = f.Path
 	}
 	for _, p := range parsed {
-		if dup := byID[p.ID]; len(dup) > 1 {
+		switch dup := byID[p.ID]; {
+		case len(unreadable) > 0:
+			unusable = append(unusable, newUnusable(paths[p], p, []string{"the id asserted by " + strings.Join(unreadable, ", ") + " cannot be read, so no policy id is provably unique"}))
+		case len(dup) > 1:
 			unusable = append(unusable, newUnusable(paths[p], p, []string{"duplicate id, also in " + strings.Join(dup, ", ")}))
-			continue
+		default:
+			valid = append(valid, p)
 		}
-		valid = append(valid, p)
 	}
 	sort.Slice(valid, func(i, j int) bool { return valid[i].ID < valid[j].ID })
 	sort.Slice(unusable, func(i, j int) bool { return unusable[i].Message < unusable[j].Message })
 	return valid, unusable
+}
+
+func appendUniq(xs []string, x string) []string {
+	if contains(xs, x) {
+		return xs
+	}
+	return append(xs, x)
+}
+
+// policyFileIDs is every id a policy file asserts: the strictly decoded id
+// (when decoding got that far) and, read leniently from the YAML syntax tree
+// with nothing decoded into Go values, the top-level `id` scalar of EVERY
+// document in the file. Only a regular .yaml/.yml file asserts ids.
+//
+// known is false when the file asserts an id that cannot be read: it is not
+// YAML at all, or a top-level `id` key or value is not a plain scalar (an
+// alias, a collection, a complex key) or a merge key (`<<`) could inject one.
+// No policy id is then provably unique, so LoadPolicies disables EVERY
+// policy (fail closed on authority; each is a NOTE, so nothing unrelated is
+// blocked) until the file is fixed or removed. A file that asserts no id at
+// all (no `id` key) collides with nothing.
+func policyFileIDs(f PolicyFile, p *StandingPolicy) (ids []string, known bool) {
+	if f.Mode != "100644" && f.Mode != "100755" {
+		return nil, true
+	}
+	if ext := path.Ext(f.Path); ext != ".yaml" && ext != ".yml" {
+		return nil, true
+	}
+	if p != nil && p.ID != "" {
+		ids = append(ids, p.ID)
+	}
+	file, err := parser.ParseBytes(f.Data, 0, parser.AllowDuplicateMapKey())
+	if err != nil {
+		return ids, false
+	}
+	known = true
+	for _, doc := range file.Docs {
+		m, ok := unwrapNode(doc.Body).(*ast.MappingNode)
+		if !ok {
+			continue // not a mapping: it asserts no id
+		}
+		for _, mv := range m.Values {
+			if _, merge := unwrapNode(mv.Key).(*ast.MergeKeyNode); merge {
+				known = false
+				continue
+			}
+			key, ok := scalarText(mv.Key)
+			if !ok {
+				known = false
+				continue
+			}
+			if key != "id" {
+				continue
+			}
+			id, ok := scalarText(mv.Value)
+			if !ok {
+				known = false
+				continue
+			}
+			if id != "" {
+				ids = appendUniq(ids, id)
+			}
+		}
+	}
+	return ids, known
+}
+
+// unwrapNode strips tags and anchors, which do not change a scalar's text.
+func unwrapNode(n ast.Node) ast.Node {
+	for {
+		switch x := n.(type) {
+		case *ast.TagNode:
+			n = x.Value
+		case *ast.AnchorNode:
+			n = x.Value
+		default:
+			return n
+		}
+	}
+}
+
+// scalarText is a plain scalar's text; ok is false for anything else.
+func scalarText(n ast.Node) (string, bool) {
+	switch x := unwrapNode(n).(type) {
+	case nil:
+		return "", true
+	case *ast.NullNode:
+		return "", true
+	case *ast.StringNode:
+		return x.Value, true
+	case *ast.LiteralNode:
+		return x.Value.Value, true
+	case *ast.IntegerNode, *ast.FloatNode, *ast.BoolNode, *ast.InfinityNode, *ast.NanNode:
+		return x.GetToken().Value, true
+	}
+	return "", false
 }
 
 func newUnusable(file string, p *StandingPolicy, why []string) UnusablePolicy {
