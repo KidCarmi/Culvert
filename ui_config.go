@@ -1935,7 +1935,10 @@ func apiSessionSecret(w http.ResponseWriter, r *http.Request) {
 		}
 		auditEvent(r, "settings.session_secret", "rotated", detail)
 		adminSettingsSave()
-		jsonOK(w, map[string]any{"ok": true, "overridden_by_env": envOverride})
+		// Deliberate secret sync (session_hmac row): cross-node sessions need
+		// every enrolled data plane on the rotated key.
+		pubErr := publishClusterSettingChange("settings.session_secret")
+		writeClusterSettingResult(w, map[string]any{"ok": true, "overridden_by_env": envOverride}, pubErr)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -2372,7 +2375,10 @@ func apiDefaultAuthOutcome(w http.ResponseWriter, r *http.Request) {
 		auditEvent(r, "settings.update", "defaultAuthOutcome", "Default — unmatched traffic requires authentication")
 	}
 	logger.Printf("UI: default authentication set to %q", sanitizeLog(string(outcome)))
-	jsonOK(w, map[string]any{"ok": true, "defaultAuthOutcome": string(outcome)})
+	// The snapshot carries this as an informational mirror (data planes do not
+	// enforce it); publishing keeps the served mirror equal to the CP's value.
+	pubErr := publishClusterSettingChange("settings.default_auth_outcome")
+	writeClusterSettingResult(w, map[string]any{"ok": true, "defaultAuthOutcome": string(outcome)}, pubErr)
 }
 
 // GET/PUT /api/settings/log-level — view/change runtime log level.
@@ -2588,7 +2594,10 @@ func apiConnLimit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		auditEvent(r, "connlimit.update", limit, "")
-		jsonOK(w, map[string]any{"ok": true, "enabled": connLimiter.Enabled(), "maxPerIP": connLimiter.MaxPerIP()})
+		// The snapshot carries the cap only; enablement stays node-local
+		// (applySnapshotTrafficExceptBlocklist, CHAOS-112).
+		pubErr := publishClusterSettingChange("connlimit.update")
+		writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": connLimiter.Enabled(), "maxPerIP": connLimiter.MaxPerIP()}, pubErr)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -2704,7 +2713,9 @@ func apiOTLPConfig(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			auditEvent(r, "settings.otlp", "disabled", "")
-			jsonOK(w, map[string]any{"ok": true, "enabled": false})
+			// "" is an active clear on data planes (otlp_endpoint row).
+			pubErr := publishClusterSettingChange("settings.otlp")
+			writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": false}, pubErr)
 			return
 		}
 		// Inline SSRF guard: validate scheme + reject private hosts (CodeQL CWE-918).
@@ -2724,7 +2735,8 @@ func apiOTLPConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		auditEvent(r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export enabled (metrics + traces)")
-		jsonOK(w, map[string]any{"ok": true, "enabled": true, "endpoint": body.Endpoint})
+		pubErr := publishClusterSettingChange("settings.otlp")
+		writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": true, "endpoint": body.Endpoint}, pubErr)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}

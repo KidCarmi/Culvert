@@ -1384,6 +1384,10 @@
         ],
         "type": "object"
       },
+      "ClusterPublishRejected": {
+        "description": "Present only when the accepted change was NOT published to the fleet - the commit-time refusal reason (over a cluster-sync cap, no leadership, configuration stores not loaded). The local durable change is kept; data planes stay on the last valid snapshot; the refusal is also logged and, except for the start-up refusal, latched in Diagnostics (LastPublishError); only a commit-time rejection (over a cluster-sync cap) is alerted (config_snapshot_rejected), a no-leadership refusal pages nothing. CLU-010.",
+        "type": "string"
+      },
       "ClusterRateLimits": {
         "additionalProperties": true,
         "properties": {
@@ -1475,6 +1479,16 @@
         "required": [
           "active"
         ],
+        "type": "object"
+      },
+      "ClusterSettingResult": {
+        "additionalProperties": true,
+        "description": "Answer of a door that changes a setting or object the cluster configuration snapshot carries (CLU-010). The door-specific fields are unchanged; cluster_publish_rejected is added only when the fleet publish was refused.",
+        "properties": {
+          "cluster_publish_rejected": {
+            "$ref": "#/components/schemas/ClusterPublishRejected"
+          }
+        },
         "type": "object"
       },
       "ClusterStatus": {
@@ -4278,6 +4292,61 @@
         ],
         "type": "object"
       },
+      "RewriteRuleAdded": {
+        "additionalProperties": false,
+        "description": "The created rewrite rule (RewriteRuleFull) plus cluster_publish_rejected when the fleet publish was refused (CLU-010).",
+        "properties": {
+          "cluster_publish_rejected": {
+            "$ref": "#/components/schemas/ClusterPublishRejected"
+          },
+          "host": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "req_add": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "req_remove": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "req_set": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "resp_add": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "resp_remove": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resp_set": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "stableId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "RewriteRuleFull": {
         "additionalProperties": false,
         "properties": {
@@ -4965,6 +5034,9 @@
       "SessionSecretRotated": {
         "additionalProperties": false,
         "properties": {
+          "cluster_publish_rejected": {
+            "$ref": "#/components/schemas/ClusterPublishRejected"
+          },
           "ok": {
             "type": "boolean"
           },
@@ -8728,12 +8800,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Delete blocklist entry."
+            "description": "Delete blocklist entry. Also the answer, instead of 204, when the fleet publish was refused (CLU-010) - the local durable change is kept and the body carries cluster_publish_rejected."
+          },
+          "204": {
+            "description": "Applied, persisted and published to the fleet (CLU-010)."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -8854,12 +8928,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Add blocklist entry."
+            "description": "Add blocklist entry. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -9084,12 +9157,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Deleted."
+            "description": "Deleted. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -9229,12 +9301,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Sync blocklist feeds."
+            "description": "Sync blocklist feeds. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -9795,12 +9866,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Deleted (restart-durable on 2xx)."
+            "description": "Deleted (restart-durable on 2xx). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -9906,12 +9976,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Created (restart-durable on 2xx — a persistence failure returns 500 with the mutation rolled back)."
+            "description": "Created (restart-durable on 2xx — a persistence failure returns 500 with the mutation rolled back). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -9986,12 +10055,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Updated (restart-durable on 2xx)."
+            "description": "Updated (restart-durable on 2xx). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -11193,12 +11261,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Delete bandwidth policy."
+            "description": "Delete bandwidth policy. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -11303,12 +11370,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Set bandwidth policy."
+            "description": "Set bandwidth policy. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -11839,12 +11905,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Deleted."
+            "description": "Deleted. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -11939,12 +12004,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Updated."
+            "description": "Updated. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -12923,12 +12987,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Updated."
+            "description": "Updated. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -13670,12 +13733,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Deleted (restart-durable on 2xx)."
+            "description": "Deleted (restart-durable on 2xx). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -13781,12 +13843,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Created (restart-durable on 2xx — a persistence failure returns 500 with the mutation rolled back)."
+            "description": "Created (restart-durable on 2xx — a persistence failure returns 500 with the mutation rolled back). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -13861,12 +13922,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Updated (restart-durable on 2xx)."
+            "description": "Updated (restart-durable on 2xx). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -14106,12 +14166,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Updated."
+            "description": "Updated. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -14956,12 +15015,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Delete blocked extension."
+            "description": "Delete blocked extension. Also the answer, instead of 204, when the fleet publish was refused (CLU-010) - the local durable change is kept and the body carries cluster_publish_rejected."
+          },
+          "204": {
+            "description": "Applied, persisted and published to the fleet (CLU-010)."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -15056,12 +15117,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Updated."
+            "description": "Updated. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -15138,12 +15198,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Delete file-block profile."
+            "description": "Delete file-block profile. Also the answer, instead of 204, when the fleet publish was refused (CLU-010) - the local durable change is kept and the body carries cluster_publish_rejected."
+          },
+          "204": {
+            "description": "Applied, persisted and published to the fleet (CLU-010)."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -15250,12 +15312,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Create file-block profile."
+            "description": "Create file-block profile. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -15333,12 +15394,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Update file-block profile."
+            "description": "Update file-block profile. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -19016,12 +19076,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Set OTLP config."
+            "description": "Set OTLP config. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -21839,12 +21898,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Deleted."
+            "description": "Deleted. Also the answer, instead of 204, when the fleet publish was refused (CLU-010) - the local durable change is kept and the body carries cluster_publish_rejected."
+          },
+          "204": {
+            "description": "Applied, persisted and published to the fleet (CLU-010)."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -21960,11 +22021,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RewriteRuleFull"
+                  "$ref": "#/components/schemas/RewriteRuleAdded"
                 }
               }
             },
-            "description": "The created rule with its server-assigned stableId (and process-local integer id)."
+            "description": "The created rule with its server-assigned stableId (and process-local integer id). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -22418,12 +22479,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Updated."
+            "description": "Updated. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -23701,7 +23761,7 @@
                 }
               }
             },
-            "description": "Updated."
+            "description": "Updated. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -23951,12 +24011,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Set default auth outcome."
+            "description": "Set default auth outcome. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -24200,12 +24259,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Set unauth mode (legacy alias)."
+            "description": "Set unauth mode (legacy alias). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -24355,12 +24413,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Delete TLS-inspection bypass."
+            "description": "Delete TLS-inspection bypass. Also the answer, instead of 204, when the fleet publish was refused (CLU-010) - the local durable change is kept and the body carries cluster_publish_rejected."
+          },
+          "204": {
+            "description": "Applied, persisted and published to the fleet (CLU-010)."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -24455,12 +24515,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Updated."
+            "description": "Updated. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -27176,12 +27235,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Delete URL category."
+            "description": "Delete URL category. Also the answer, instead of 204, when the fleet publish was refused (CLU-010) - the local durable change is kept and the body carries cluster_publish_rejected."
+          },
+          "204": {
+            "description": "Applied, persisted and published to the fleet (CLU-010)."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -27277,12 +27338,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Create URL category."
+            "description": "Create URL category. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -27352,12 +27412,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Update URL category."
+            "description": "Update URL category. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -27474,12 +27533,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Delete URL-category host."
+            "description": "Delete URL-category host. Also the answer, instead of 204, when the fleet publish was refused (CLU-010) - the local durable change is kept and the body carries cluster_publish_rejected."
+          },
+          "204": {
+            "description": "Applied, persisted and published to the fleet (CLU-010)."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -27538,12 +27599,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ClusterSettingResult"
                 }
               }
             },
-            "description": "Add URL-category host."
+            "description": "Add URL-category host. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
