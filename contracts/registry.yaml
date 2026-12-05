@@ -1051,6 +1051,65 @@ contracts:
     validation: unit
     compatibility: "New, default off: nothing changes unless runtime_recovery is set. Adds <state_dir>/health/recover_attempts.json (schema 1). An agent older than this key refuses to start with it present; one before PR 2 reports a runtime.recover record as an interrupted operation of unknown kind."
 
+  - id: AGT-020
+    area: agent-lifecycle
+    status: enforced
+    owner_approved: false
+    invariant: "The maintenance agent's remote recovery-policy overlay (<state_dir>/policy/overlay.json, written only by PUT /v1/policy and by the console only through PUT /api/maintenance-agent/policy) holds only the four keys reconcile_on_startup, resume_interrupted_gate, runtime_health_interval and runtime_recovery, only with their qualified values (runtime_recovery off or restore_last_gated; runtime_health_interval off, 1m, 5m, 15m, 1h, 6h or 24h), never over a host pin or lock (a key config.toml sets is never overridden or written; policy_lock = true refuses every write and the overlay is not applied), effective at the next start (a write changes nothing in the running agent, whose status reports the difference as pending), and audited by the agent before it is written (the audit entry with the verified peer UID is appended before the atomic rename; if it cannot be, nothing is written). Its values are resolved by the existing validate over config.toml's raw configuration; an overlay that does not decode or validate at start is ignored as a whole (config.toml and the defaults apply) and the agent still starts."
+    authority: "Owner decision D3, milestone 2 (ADR-0066 W-D3). Design: docs/engineering/MAINT-RECOVERY-POLICY-WRITE-PATH.md, owner questions Q1-Q5 decided as recorded in its section 9 (policy_lock default unlocked; invalid overlay falls back and alerts; an explicit config.toml key pins it; the interval preset menu; no console restart). Recovery semantics stay with AGT-004/AGT-900/AGT-010 and the Recovery GAP workstream; this entry adds no semantics to any key."
+    code:
+      - "cmd/culvert-maint/internal/config/overlay.go"
+      - "cmd/culvert-maint/internal/server/policy_write.go"
+      - "cmd/culvert-maint/internal/server/policy_state.go"
+      - "cmd/culvert-maint/policy_start_audit.go"
+      - "maint_agent_policy_write.go"
+    configs:
+      - "cmd/culvert-maint/internal/config/config.go"
+      - "packaging/culvert-maint/config.example.toml"
+    transitions:
+      permitted:
+        - "an admin's confirmed change of the four keys to qualified values, re-validated by the console, written by the agent after its audit entry, applied at the agent's next start"
+        - "removing the console's value for a key (config.toml or the default applies again at the next start)"
+        - "ignoring an overlay that does not decode or validate at start, reporting it invalid with a fixed reason code, auditing that once, and starting on config.toml and the defaults"
+      forbidden:
+        - "any key other than the four, or any value outside the qualified sets, in a request, the console's forwarded request or the overlay (host-trust keys, interrupted_settle, policy_lock, recovery_abort and internal safety constants included)"
+        - "an overlay value overriding a key config.toml sets, or any write or applied overlay under policy_lock"
+        - "a write changing the running agent's effective values"
+        - "writing the overlay before its agent audit entry is appended, or writing anything when that append fails"
+        - "writing request bytes to the overlay instead of the agent's own encoding of the validated values"
+        - "a path, URL, file content, command or free key/value in either API"
+        - "a non-admin console role, or an unconfirmed request, reaching the agent"
+        - "a configuration version created by the console's write"
+        - "refusing to start because of the overlay"
+    tests:
+      - {file: "cmd/culvert-maint/internal/config/config_overlay_test.go", name: TestDecodeOverlay_Strict}
+      - {file: "cmd/culvert-maint/internal/config/config_overlay_test.go", name: TestEncodeOverlay_RefusesWhatTheDecoderWould}
+      - {file: "cmd/culvert-maint/internal/config/config_overlay_test.go", name: TestResolvePolicy_Matrix}
+      - {file: "cmd/culvert-maint/internal/config/config_overlay_test.go", name: TestLoad_PolicyLock}
+      - {file: "cmd/culvert-maint/internal/config/config_overlay_test.go", name: TestApplyPolicyOverlay_AtStart}
+      - {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: TestPolicyPut_WritesOverlayAndChangesNothingNow}
+      - {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: TestPolicyPut_Refusals}
+      - {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: TestPolicyPut_RateLimited}
+      - {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: TestPolicyPut_RevisionFenceAndUnset}
+      - {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: TestPolicyPut_IdempotentOnRequestID}
+      - {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: TestPolicyPut_NonAllowlistedPeerIsRefused}
+      - {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: TestPolicyPut_AuditFailureWritesNothing}
+      - {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: TestPolicyPut_KillBetweenAuditAndRename}
+      - {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: TestPolicyPut_RequestBytesNeverWritten}
+      - {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: TestPolicyPut_NewerSchemaOverlay}
+      - {file: "cmd/culvert-maint/policy_overlay_test.go", name: TestPolicyOverlay_ReconcileActsOnTheNextStart}
+      - {file: "cmd/culvert-maint/policy_overlay_test.go", name: TestPolicyOverlay_ObserverAndRecoveryActOnTheNextStart}
+      - {file: "cmd/culvert-maint/policy_overlay_test.go", name: TestPolicyOverlay_InvalidAtStart}
+      - {file: "maint_agent_policy_write_test.go", name: TestMaintAgentPolicyPut_ForwardsAuditsAndAlerts}
+      - {file: "maint_agent_policy_write_test.go", name: TestMaintAgentPolicyPut_ConfirmationRequired}
+      - {file: "maint_agent_policy_write_test.go", name: TestMaintAgentPolicyPut_ClosedSetsBeforeTheAgent}
+      - {file: "maint_agent_policy_write_test.go", name: TestMaintAgentPolicyPut_AgentRefusalsAreRelayedAndAudited}
+      - {file: "maint_agent_policy_write_test.go", name: TestMaintAgentPolicyPut_RBACThroughTheMiddleware}
+      - {file: "maint_agent_policy_write_test.go", name: TestMaintAgentPolicyPut_ResumeChainWarning}
+      - {file: "maint_agent_policy_no_versioning_test.go", name: TestMaintAgentPolicyPut_DoesNotCreateConfigVersion}
+    validation: unit
+    compatibility: "New. An agent without the write path runs exactly as before and the console answers agent_without_write_path. Adds the optional host key policy_lock (an older agent refuses to start with it present: remove it before downgrading) and <state_dir>/policy/overlay.json (schema 1), which an older agent ignores, running on config.toml. With no overlay and no lock, behaviour is identical to the previous build."
+
   - id: CFG-001
     area: config-compatibility
     status: enforced
