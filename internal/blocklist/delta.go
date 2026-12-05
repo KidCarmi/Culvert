@@ -159,6 +159,23 @@ func (b *Store) ApplyDelta(added, removed []string) {
 	for i := range b.syncedFP {
 		b.syncedFP[i] ^= acc[i]
 	}
+	b.removeDeltaLocked(remSet)
+	for tok := range addSet {
+		if strings.HasPrefix(tok, "*.") {
+			b.wildcards[tok[1:]] = true
+		} else {
+			b.exact[tok] = true
+		}
+	}
+	if len(addSet) > 0 || len(remSet) > 0 {
+		b.markMainLocked()
+	}
+	b.mu.Unlock()
+}
+
+// removeDeltaLocked drops a delta's removed hosts from enforcement and from
+// feed attribution. Caller holds mu for writing.
+func (b *Store) removeDeltaLocked(remSet map[string]struct{}) {
 	for tok := range remSet {
 		if b.manual[tok] {
 			continue // never delete an admin manual block from ENFORCEMENT
@@ -172,15 +189,4 @@ func (b *Store) ApplyDelta(added, removed []string) {
 			delete(b.feedSrc, tok)
 		}
 	}
-	for tok := range addSet {
-		if strings.HasPrefix(tok, "*.") {
-			b.wildcards[tok[1:]] = true
-		} else {
-			b.exact[tok] = true
-		}
-	}
-	if len(addSet) > 0 || len(remSet) > 0 {
-		b.markMainLocked()
-	}
-	b.mu.Unlock()
 }

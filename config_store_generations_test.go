@@ -155,7 +155,7 @@ func TestConfigStoreGenerations_RegistrationRetiresARetiredFile(t *testing.T) {
 // activation (the first writer). Source check: runStartupSequence needs the
 // whole process to run, which no unit test does.
 func TestConfigStoreGenerations_ArmedAtStartupBeforeActivation(t *testing.T) {
-	src, err := os.ReadFile("main.go")
+	src, err := os.ReadFile(filepath.Join(pkgSourceDir(), "main.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestConfigStoreGenerations_ArmedAtStartupBeforeActivation(t *testing.T) {
 	reg := strings.Index(fn, "\tregisterConfigLedgerTargets()")
 	arm := strings.Index(fn, "\tarmConfigStoreGenerations()")
 	act := strings.Index(fn, "Phase 3: role activation")
-	if reg < 0 || arm < 0 || act < 0 || !(reg < arm && arm < act) {
+	if reg < 0 || arm < 0 || act < 0 || reg >= arm || arm >= act {
 		t.Fatalf("runStartupSequence: registration@%d arm@%d activation@%d, want registration < arm < activation", reg, arm, act)
 	}
 }

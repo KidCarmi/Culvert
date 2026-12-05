@@ -77,6 +77,10 @@ var startupStepPhases = map[string]startupPhase{
 	// Registers the bound stores' files with the config durability ledger;
 	// reads paths only, loads nothing, and must precede the activation.
 	"registerConfigLedgerTargets": phaseStores,
+	// Arms configuration-store generation tracking (config_store_generations.go);
+	// loads nothing, and must follow the registration and precede the
+	// activation, the first writer.
+	"armConfigStoreGenerations": phaseStores,
 	// POL-008: the first unresolved-category-reference report. Read-only (a
 	// log line per reference; enforcement unchanged); it must follow
 	// initURLCategories, which loads the authorities it judges against.
@@ -201,6 +205,10 @@ func startupLifecycleMarkerError(calls []string) string {
 		// activation's replay writes them (storage_ledger_targets.go).
 		{"loadReleaseManagement", "registerConfigLedgerTargets"},
 		{"registerConfigLedgerTargets", "enterStartupActivationPhase"},
+		// Generation tracking arms after the stores load (a load is not a
+		// mutation) and before the activation writes them.
+		{"registerConfigLedgerTargets", "armConfigStoreGenerations"},
+		{"armConfigStoreGenerations", "enterStartupActivationPhase"},
 		{"enterStartupActivationPhase", "activateClusterRoles"},
 		{"activateClusterRoles", "restoreHitCountsAfterActivation"},
 		{"restoreHitCountsAfterActivation", "markNodeReady"},
