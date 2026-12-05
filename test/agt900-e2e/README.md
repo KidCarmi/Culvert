@@ -922,30 +922,33 @@ the epoch is checked.
 
 ### Recorded results: 2026-12-05 (ADR-0063, both modes, both stores, full suite)
 
-Source `3e491555770eb329cfc714edc48e5b753b3bdbd1` (clean tree: P3b, which
-contains P1a, P2 and P3a, plus this harness; the commit that adds this section
-changes this README only), Docker 29.9.3, Compose 5.7.1, base agent for the
-`dg_` rows `8bc65ddf4`. The four cells ran side by side (`AGT900_POOL_INDEX`
-0 to 3, 5 shards each), with the negative control and then the repeated
-trials on index 4.
+Source `dc16f5be0` (clean tree: P3b, which contains P1a, P2 and P3a, plus
+this harness; the commit that adds this section changes this README only),
+Docker 29.9.3, Compose 5.7.1, base agent for the `dg_` rows `8bc65ddf4`. The
+four cells ran side by side (`AGT900_POOL_INDEX` 0 to 3, 5 shards each), with
+the negative control and then the repeated trials on index 4.
 
 | Mode / store | rows | PASS | FAIL | ERROR | GAP | REFUSAL | checks ok | time |
 |---|---|---|---|---|---|---|---|---|
-| root/containerd | 120 | 99 | 0 | 0 | 12 | 9 | 3328 | 6 h 51 m |
-| sudoers/containerd | 120 | 99 | 0 | 0 | 12 | 9 | 3678 | 7 h 03 m |
-| root/classic | 120 | 99 | 0 | 0 | 12 | 9 | 3328 | 6 h 48 m |
-| sudoers/classic | 120 | 99 | 0 | 0 | 12 | 9 | 3678 | 7 h 01 m |
+| root/containerd | 121 | 100 | 0 | 0 | 12 | 9 | 3367 | 6 h 56 m |
+| sudoers/containerd | 121 | 100 | 0 | 0 | 12 | 9 | 3721 | 7 h 09 m |
+| root/classic | 121 | 100 | 0 | 0 | 12 | 9 | 3367 | 6 h 51 m |
+| sudoers/classic | 121 | 100 | 0 | 0 | 12 | 9 | 3721 | 7 h 05 m |
 
-Every shard's plan matched its results (5 × 24 = 120 per cell). Every verdict
-is identical in the four cells, and so is every observed decision, action list
-and end state; only timings, ULIDs, container ids and the number of processes
-a cut `compose up` had started differ. `run.sh` exited 3 (GAPs only) in every
-shard. The 12 GAPs are exactly the `e2eDeliberate` rows of the table above and
-the 9 REFUSALs exactly the `e2eRefusals` rows (D1: 3, D6: 6).
+Every shard's plan matched its results (25 + 4 × 24 = 121 per cell). Every
+verdict is identical in the four cells, and so is every observed decision,
+action list and end state; only timings, ULIDs, ids and hashes, temporary
+paths, the number of processes a cut `compose up` had started, whether a
+polled kill needed a second try, and the per-mode note on how the prior digest
+is pinned differ. `run.sh` exited 3 (GAPs only) in every shard. The 12 GAPs
+are exactly the `e2eDeliberate` rows of the table above and the 9 REFUSALs
+exactly the `e2eRefusals` rows (D1: 3, D6: 6).
 
 **Negative control** (`--negative-control`, root/containerd, same source):
-every one of the 33 mutants was caught by at least one FAIL row, with 0 ERROR
-rows in every mutant run (an ERROR never counts as a catch). `run.sh` exited 0.
+every one of the 33 mutants applied in full and was caught by at least one
+FAIL row, with 0 ERROR rows in every mutant run (an ERROR never counts as a
+catch); `p3a_no_transfer` and `vis_summary_clear` each by 3 rows, including
+the rows added after the review. `run.sh` exited 0 (3 h 41 m).
 
 **Repeated crash-boundary trials** (`AGT900_REPEAT=3`, same source), the 15
 rows whose outcome depends on where a kill, a cut or a dockerd restart lands:
@@ -959,7 +962,7 @@ rows whose outcome depends on where a kill, a cut or a dockerd restart lands:
 
 | Mode / store | runs | PASS | FAIL | ERROR | GAP | REFUSAL | time |
 |---|---|---|---|---|---|---|---|
-| root/containerd | 45 | 33 | 0 | 0 | 6 | 6 | 3 h 14 m |
+| root/containerd | 45 | 33 | 0 | 0 | 6 | 6 | 3 h 15 m |
 | sudoers/classic | 45 | 33 | 0 | 0 | 6 | 6 | 3 h 19 m |
 
 Every row had the same verdict in all six of its runs (the GAPs: the two D2
@@ -970,17 +973,30 @@ audit step (`killMissedBoundary`); the other rows hold the agent at a block
 point and their expectations depend on where it died (a misplaced kill
 changes the reason, the actions or the final checkpoint, so it FAILs).
 
-**Discovery run** (the same suite at `e833f7de6`, before the last two fixes):
-two FAILs, both on root/containerd, both fixed in the source above.
-`cl_retry_realign` showed a real agent defect: a status snapshot read the
-live reconcile tracker more than once, around the journal listing, so one
-snapshot could combine views from before and after a pass ended and report
-`recovery_required` for a record that pass retired (the conservative
-direction: a false alarm, never a false clear).
-Fixed in P1a (`eb6c763aa`: one frozen reconcile view per snapshot, with a
-unit test that fails without it). `pv_killed_entering_audit` was a harness
-defect: the kill landed after the step, so the row graded a sequence that had
-not happened; such a row is now an ERROR (`451c5f6fb`).
+**History of this qualification.**
+
+- Discovery run (the suite at `e833f7de6`): two FAILs, both on
+  root/containerd. `cl_retry_realign` showed a real agent defect: a status
+  snapshot read the live reconcile tracker more than once, around the journal
+  listing, so one snapshot could combine views from before and after a pass
+  ended and report `recovery_required` for a record that pass retired (the
+  conservative direction: a false alarm, never a false clear). Fixed in P1a
+  (`eb6c763aa`: one frozen reconcile view per snapshot, with a unit test that
+  fails without it). `pv_killed_entering_audit` was a harness defect: the kill
+  landed after the step, so the row graded a sequence that had not happened;
+  such a row is now an ERROR (`451c5f6fb`).
+- First full qualification (`3e4915557`): 4 × 120 rows, 0 FAIL, 0 ERROR, the
+  same 12 GAPs and 9 REFUSALs; 33 of 33 mutants caught; 90 repeated runs with
+  one verdict per row.
+- Independent adversarial review of that harness: no false pass. It found that
+  D3's adopt-at-`verified` path was not exercised (now
+  `pv_verified_adopt_transfers`), that visibility was claimed for every
+  restart of every row (now checked on the abandoned pass as well, and the
+  claim is scoped), and eight grading nits (the unlink kill graded instead of
+  discarded, the injected death verified, the credit checked on the durable
+  audit entry, the running-proxy count, a mutant applying only in full, and
+  the limits listed under "Harness notes"). Fixed in `dc16f5be0`, the source
+  of the results above.
 
 ## Recorded results: 2026-11-23, run 2 (both modes, both stores)
 
