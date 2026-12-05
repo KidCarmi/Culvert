@@ -1,6 +1,6 @@
 package main
 
-// socks5_policy_enforce.go — SWG-901: proxy.socks5_policy_mode: enforce.
+// socks5_policy_enforce.go — SWG-901: SOCKS5 Stage-2 enforcement.
 //
 // The Stage-2 verdict decides the connection, with the CONNECT dispatcher's
 // semantics (applyPolicyDecision) mapped onto what a SOCKS5 server can say:
@@ -15,7 +15,7 @@ package main
 //	Allow                       → proceed to the SSRF guard and dial; the OK entry carries the rule
 //
 // 0x02 is RFC 1928's "connection not allowed by ruleset". It is the real
-// decision path, so — unlike shadow — it charges exactly what a CONNECT
+// decision path, so it charges exactly what a CONNECT
 // charges: PolicyStore.Evaluate (rule hit counter and last-hit stamp),
 // ruleMet (Prometheus rule hits), statBlocked, and one request-log entry per
 // decision with identity, rule name, rule ID and auth source. A panic in the
@@ -49,7 +49,7 @@ func socks5EnforcePolicy(conn net.Conn, who ProxyIdentity, host string, atyp byt
 	if !v.refuse && match != nil && resolveSSLDecision(match, policyHost, who.ClientIP).Action == SSLInspect {
 		v.refuse, v.reason = true, socks5ReasonInspection
 	}
-	noteSOCKS5PolicyDecision(socks5PolicyEnforce, v)
+	noteSOCKS5PolicyDecision(v)
 	if v.refuse {
 		refuseSOCKS5ByPolicy(conn, who, host, match, v)
 		return socks5Grant{}, false

@@ -19,7 +19,7 @@ import (
 // socks5_identity_test.go, socks5_threatfeed_test.go) so verification and
 // production changes are reviewable independently.
 //
-//   - Stage-2 policy: the enforce (and shadow) verdict equals the REAL CONNECT
+//   - Stage-2 policy: the SOCKS5 verdict equals the REAL CONNECT
 //     dispatcher's verdict — Evaluate + applyPolicyDecision + the SSL decision —
 //     for every (principal, host, default action). Controls: an evaluator
 //     bypass, and a path that drops the resolved identity.
@@ -102,23 +102,11 @@ func (discardConn) Write(p []byte) (int, error) { return len(p), nil }
 // the CONNECT labels: allowed → allow; refused for inspection → inspect;
 // otherwise → block.
 func enforceDecision(who ProxyIdentity, host string) string {
-	before := socks5PolicyDecisions[1][1][2].Load()
+	before := socks5PolicyDecisions[1][2].Load()
 	if _, ok := socks5EnforcePolicy(discardConn{}, who, host, socks5ATYPDomain); ok {
 		return "allow"
 	}
-	if socks5PolicyDecisions[1][1][2].Load() > before {
-		return "inspect"
-	}
-	return "block"
-}
-
-// shadowDecision maps the shadow verdict onto the same labels.
-func shadowDecision(who ProxyIdentity, host string) string {
-	v := socks5ShadowEvaluate(who, host)
-	switch {
-	case !v.refuse:
-		return "allow"
-	case v.reason == socks5ReasonInspection:
+	if socks5PolicyDecisions[1][2].Load() > before {
 		return "inspect"
 	}
 	return "block"
@@ -161,20 +149,18 @@ func setupIdentityDifferential(t *testing.T) {
 	policyStore.mu.Unlock()
 }
 
-// TestSOCKS5Enforce_VerdictEqualsCONNECTVerdict is the differential oracle for
-// enforce (and, on the same corpus, for shadow): for every principal, host and
-// default action, SOCKS5 decides what CONNECT decides.
+// TestSOCKS5Enforce_VerdictEqualsCONNECTVerdict is the differential oracle: for
+// every principal, host and default action, SOCKS5 decides what CONNECT
+// decides. (It also ran the shadow evaluator while that mode existed.)
 func TestSOCKS5Enforce_VerdictEqualsCONNECTVerdict(t *testing.T) {
 	setupIdentityDifferential(t)
-	for name, decide := range map[string]decisionFn{"enforce": enforceDecision, "shadow": shadowDecision} {
-		mismatches, tally := enforceMismatches(t, decide)
-		for _, m := range mismatches {
-			t.Errorf("%s/CONNECT divergence: %s", name, m)
-		}
-		// Non-vacuous: every outcome must be exercised substantially.
-		if tally["allow"] < 10 || tally["block"] < 20 || tally["inspect"] < 2 {
-			t.Fatalf("%s: corpus too one-sided to prove agreement: %v", name, tally)
-		}
+	mismatches, tally := enforceMismatches(t, enforceDecision)
+	for _, m := range mismatches {
+		t.Errorf("SOCKS5/CONNECT divergence: %s", m)
+	}
+	// Non-vacuous: every outcome must be exercised substantially.
+	if tally["allow"] < 10 || tally["block"] < 20 || tally["inspect"] < 2 {
+		t.Fatalf("corpus too one-sided to prove agreement: %v", tally)
 	}
 }
 

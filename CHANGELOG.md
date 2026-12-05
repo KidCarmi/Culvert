@@ -9,6 +9,20 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **An HA standby now records whose configuration history it holds
+  (ADR-0064 part D, step 3b).**
+  - The leader's HA bundle carries its lineage and ancestry record (both
+    omitted by older builds, which newer standbys accept).
+  - Before applying a bundle from a leader it does not already follow, a
+    standby writes `ha_ancestry.json` as resyncing (trusting nothing); if
+    that write fails the bundle is not applied and the next poll retries.
+    After the apply is durable in every store and in the standby bundle
+    file, the record follows the leader's, capped at the version just
+    applied. A leader on an older build leaves the standby's record
+    resyncing, and so does a restart whose bundle replay did not restore
+    what the record followed.
+  - Nothing decides by the record yet; the publication gate will.
+
 - **The control plane now records which configuration versions it issued,
   per activation (ADR-0064 part D, step 3a).**
   - Every control-plane activation, HA promotion and HA enable opens a new
@@ -1647,6 +1661,23 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Changed (breaking)
 
+- **The SOCKS5 `shadow` mode and `proxy.socks5_policy_mode` are retired
+  (contract SWG-901, owner decision of 2026-12-05).** SOCKS5 always enforces
+  the active access policy; no configuration value turns that off.
+  - `socks5_policy_mode: shadow` (evaluate and record, never refuse) stops
+    startup naming the key, as `legacy` already did, and so does any value
+    other than `enforce`. Remove the key. Before upgrading a node that ran
+    `shadow`, review its `would_block` evidence: each one becomes a refusal.
+  - `socks5_policy_mode: enforce` still loads, has no effect, and is logged
+    as retired.
+  - Gone with the mode: the `SOCKS5 POLICY_WOULD_BLOCK` log line and the
+    `culvert_socks5_policy_decisions_total{mode="shadow"}` and
+    `verdict="would_block"` series. The enforce series keep their labels
+    (`mode="enforce"`), so existing dashboards and alerts still match. The
+    `socks5_policy_enforcement` diagnostics row is always `ok`.
+  - Previewing a candidate rulebase is proposed as a protocol-independent
+    policy-engine capability (`roadmap/CANDIDATE-POLICY-SIMULATION-PROPOSAL.md`),
+    not a per-listener switch.
 - **SOCKS5 is policy-enforced by default, and the `legacy` mode is retired
   (contract SWG-901, owner decision 4).**
   - A node with the SOCKS5 listener and no `proxy.socks5_policy_mode` now
