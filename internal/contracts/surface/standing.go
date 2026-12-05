@@ -143,11 +143,16 @@ func LoadPolicies(in *PolicyInput, components []string) (valid []*StandingPolicy
 	paths := map[*StandingPolicy]string{}
 	for _, f := range in.Files {
 		p, why := parsePolicy(f, baseDate, components)
+		// Record every decoded id BEFORE filtering unusable policies: a duplicate
+		// disables both twins even when one is expired or invalid, so the expiry
+		// of one never silently reactivates the other (§16.2).
+		if p != nil && p.ID != "" {
+			byID[p.ID] = append(byID[p.ID], f.Path)
+		}
 		if len(why) > 0 {
 			unusable = append(unusable, newUnusable(f.Path, p, why))
 			continue
 		}
-		byID[p.ID] = append(byID[p.ID], f.Path)
 		parsed = append(parsed, p)
 		paths[p] = f.Path
 	}
