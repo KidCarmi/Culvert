@@ -195,6 +195,13 @@ func (s *FileProfileStore) SetPath(p string) {
 	s.mu.Unlock()
 }
 
+// Path returns the persistence file path ("" = no persistence).
+func (s *FileProfileStore) Path() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.path
+}
+
 func (s *FileProfileStore) saveLocked() error {
 	if s.path == "" {
 		return nil
