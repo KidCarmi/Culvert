@@ -237,6 +237,35 @@ func (s *FileProfileStore) saveLocked() error {
 	return fileutil.AtomicWrite(s.path, data, 0o600)
 }
 
+// AdoptSeed makes the current, unproven profile set (the seeded built-ins)
+// authority as it stands (CLU-010 seeded-configuration adoption) and
+// persists it through the ordinary save. check runs under the store's lock
+// with value copies of the current profiles; its error refuses the adoption
+// unchanged (the caller's content fence). It reports false, with no error,
+// when the set is already authority (nothing to adopt). The save runs under
+// the same lock, so a failed save takes the authority back exactly.
+func (s *FileProfileStore) AdoptSeed(check func(current []FileExtProfile) error) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.emptyAuth.Load() {
+		return false, nil
+	}
+	cur := make([]FileExtProfile, len(s.profiles))
+	for i, p := range s.profiles {
+		cur[i] = *p
+		cur[i].Extensions = append([]string(nil), p.Extensions...)
+	}
+	if err := check(cur); err != nil {
+		return false, err
+	}
+	s.emptyAuth.Store(true)
+	if err := s.saveLocked(); err != nil && !errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		s.emptyAuth.Store(false)
+		return false, err
+	}
+	return true, nil
+}
+
 // Save persists the current profile set to the configured path.
 func (s *FileProfileStore) Save() error {
 	s.mu.Lock()
@@ -291,14 +320,34 @@ func (s *FileProfileStore) ListForPublish() ([]FileExtProfile, bool) {
 // mutations must NEVER use this path — they go through Create/Update/Delete,
 // which are durable-or-nothing. Tests are the other callers (state seeding).
 func (s *FileProfileStore) ReplaceAll(profiles []FileExtProfile) error {
+	return s.replaceAll(profiles, false)
+}
+
+// ReplaceAllFromPeer is ReplaceAll for a profile set received in a peer's
+// configuration snapshot.
+// A non-nil list in a peer's configuration snapshot (the cluster leader's,
+// or an HA peer's) IS the leader's authority: the leader publishes only
+// proven lists and sends an unproven one as absent. So this install asserts
+// authority even when the contents equal this node's own unproven seed — an
+// HA standby holding the same seed as a list the leader adopted must, once
+// promoted, publish it. Only the snapshot-apply path calls it; a local
+// rollback or import keeps the "only a change proves" rule (CLU-010 R1).
+func (s *FileProfileStore) ReplaceAllFromPeer(profiles []FileExtProfile) error {
+	return s.replaceAll(profiles, true)
+}
+
+// replaceAll is ReplaceAll's body; peer asserts authority whatever the
+// contents.
+func (s *FileProfileStore) replaceAll(profiles []FileExtProfile, peer bool) error {
 	if err := ValidateProfiles(profiles); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	// Only a change asserts authority (CLU-010 R1): a set installed over an
 	// identical one (an empty one over an empty one, the built-ins over the
-	// seeded built-ins) keeps the authority it had.
-	if !sameProfiles(s.profiles, profiles) {
+	// seeded built-ins) keeps the authority it had. A peer's set is
+	// authority as sent.
+	if peer || !sameProfiles(s.profiles, profiles) {
 		s.emptyAuth.Store(true)
 	}
 	s.profiles = make([]*FileExtProfile, len(profiles))

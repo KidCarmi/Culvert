@@ -100,7 +100,10 @@ func awProven(tf *Feed, path string) []string {
 }
 
 var awMutators = map[string]func(t *testing.T, tf *Feed){
-	"SetDomainAllowlist":    func(t *testing.T, tf *Feed) { awMust(t, tf.SetDomainAllowlist([]string{"aw.example"})) },
+	"SetDomainAllowlist": func(t *testing.T, tf *Feed) { awMust(t, tf.SetDomainAllowlist([]string{"aw.example"})) },
+	"SetDomainAllowlistFromPeer": func(t *testing.T, tf *Feed) {
+		awMust(t, tf.SetDomainAllowlistFromPeer([]string{"aw.example"}))
+	},
 	"AddDomainAllowlist":    func(t *testing.T, tf *Feed) { awMust(t, tf.AddDomainAllowlist("aw.example")) },
 	"RemoveDomainAllowlist": func(t *testing.T, tf *Feed) { awMust(t, tf.RemoveDomainAllowlist(tf.DomainAllowlist()[0])) },
 }
@@ -117,8 +120,9 @@ var awNonMutators = map[string]string{
 	"Save":           "persists what is held; never changes contents",
 	"SeedForTest":    "test seam: feed data", "SeedSyncFailureForTest": "test seam: sync status",
 	"SeedSyncSuccessForTest": "test seam: sync status", "SetDBPathForTest": "test seam: the database path",
-	"SetEnabledForTest": "test seam: the enabled flag",
-	"SetGenerations":    "wiring: injects the write-generation tracker (internal/storegen); changes no contents",
+	"SetEnabledForTest":  "test seam: the enabled flag",
+	"AdoptAllowlistSeed": "explicit seeded-list adoption (CLU-010): proves the seed as it stands, changes no contents (adopt_seed_test.go)",
+	"SetGenerations":     "wiring: injects the write-generation tracker (internal/storegen); changes no contents",
 }
 
 var awNoOps = map[string]func(t *testing.T, tf *Feed){

@@ -5021,6 +5021,25 @@ Firefox (all platforms):
         </div>
       </div>
 
+      <!-- CLU-010 seeded-configuration adoption -->
+      <div class="panel" style="margin-top:16px;display:none" id="cluster-seeded-panel">
+        <div class="panel-header">
+          <span class="panel-title">Seeded configuration</span>
+          <button class="btn ghost sm" data-click="loadSeededLists">Refresh</button>
+        </div>
+        <div class="panel-body">
+          <p class="hint">
+            Lists this node seeded at start-up because nothing was restored: the built-in defaults, or this node's YAML
+            configuration. A seeded list is not fleet authority. It is never written to its file, and the Control Plane
+            publishes it as absent, so data planes keep their own copy. Adopt a list to make it fleet authority exactly as
+            shown (it is written and published to every data plane); changing a list makes it authority too.
+          </p>
+          <div id="seeded-lists-table">
+            <em style="color:var(--muted);font-size:.82rem">Loading seeded lists...</em>
+          </div>
+        </div>
+      </div>
+
       <!-- Add Bandwidth Modal -->
       <div id="add-bw-modal" style="display:none;position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.5);display:none;align-items:center;justify-content:center">
         <div style="background:var(--surface);border-radius:10px;padding:28px;max-width:480px;width:90%">
@@ -5928,6 +5947,8 @@ document.addEventListener('click', e => {
     case 'hideAddBandwidthModal': hideAddBandwidthModal(); break;
     case 'createBandwidthPolicy': createBandwidthPolicy(); break;
     case 'deleteBandwidthPolicy': deleteBandwidthPolicy(arg); break;
+    case 'loadSeededLists':   loadSeededLists(true); break;
+    case 'adoptSeededList':   adoptSeededList(arg, arg2); break;
 
 
     // ── CDR (Sluice) ──
@@ -19132,6 +19153,7 @@ async function loadCluster() {
     loadClusterRateLimits(showCluster);
     loadNodeGroups(showCluster);
     loadBandwidthPolicies(showCluster);
+    loadSeededLists(isCP);
     loadClusterHealth(isCP);
     loadClusterRevocations(showCluster);
     loadClusterAudit(isCP);
@@ -19510,6 +19532,77 @@ async function deleteBandwidthPolicy(name) {
     loadBandwidthPolicies(true);
     toast('Bandwidth policy deleted');
   } catch(e) { toast('Failed: ' + e.message, 'error'); }
+}
+
+// ── Seeded configuration (CLU-010 adoption) ─────────────────────────────
+const SEEDED_LIST_LABELS = {
+  ssl_bypass_patterns: 'SSL bypass patterns',
+  dpi_patterns: 'DPI patterns',
+  file_block_extensions: 'Blocked file extensions',
+  url_categories: 'URL categories',
+  decryption_profiles: 'Decryption profiles',
+  file_profiles: 'File-extension profiles',
+  threat_domain_allowlist: 'Threat-feed domain allowlist',
+};
+
+async function loadSeededLists(show) {
+  const panel = document.getElementById('cluster-seeded-panel');
+  if (!show) { panel.style.display = 'none'; return; }
+  panel.style.display = '';
+  const el = document.getElementById('seeded-lists-table');
+  try {
+    const r = await api('/api/cluster/seeded-lists');
+    renderSeededLists(el, (r && r.lists) || []);
+  } catch(e) {
+    el.innerHTML = `<em style="color:var(--red);font-size:.82rem">Failed: ${escHtml(e.message)}</em>`;
+  }
+}
+
+function seededListState(row) {
+  if (!row.available) return '<span style="color:var(--muted)">Not on this node</span>';
+  if (row.proven) return '<span style="color:var(--green)">Fleet authority</span>';
+  if (row.seeded) return '<span style="color:#f59e0b">Seeded (not published)</span>';
+  return '<span style="color:var(--muted)">Empty (nothing to adopt)</span>';
+}
+
+function renderSeededLists(el, rows) {
+  let html = '<table class="table" style="font-size:.82rem"><thead><tr><th>List</th><th>Source</th><th>Entries</th><th>State</th><th>Last adoption</th><th></th></tr></thead><tbody>';
+  rows.forEach(row => {
+    const a = row.adoption;
+    const adopted = a ? `${escHtml(a.adopted_at)} by ${escHtml(a.actor)}<br><code style="font-size:.7rem">${escHtml(a.source)}</code>` : '-';
+    const action = row.seeded
+      ? `<button class="btn sm" data-min-role="admin" data-click="adoptSeededList" data-arg="${escHtml(row.list)}" data-arg2="${escHtml(row.fingerprint)}">Adopt</button>`
+      : '';
+    html += `<tr>
+      <td><strong>${escHtml(SEEDED_LIST_LABELS[row.list] || row.list)}</strong><br><code style="font-size:.7rem">${escHtml(row.list)}</code></td>
+      <td>${row.seeded ? escHtml(row.source === 'yaml-seed' ? 'YAML configuration' : 'Built-in defaults') : '-'}</td>
+      <td>${row.available ? row.entries : '-'}</td>
+      <td>${seededListState(row)}${row.fingerprint ? `<br><code style="font-size:.7rem" title="${escHtml(row.fingerprint)}">${escHtml(row.fingerprint.slice(0, 19))}…</code>` : ''}</td>
+      <td style="font-size:.75rem">${adopted}</td>
+      <td>${action}</td>
+    </tr>`;
+  });
+  html += '</tbody></table>';
+  el.innerHTML = html;
+}
+
+async function adoptSeededList(list, fingerprint) {
+  const label = SEEDED_LIST_LABELS[list] || list;
+  if (!await confirmAction('Adopt Seeded List', `Make "${label}" fleet authority exactly as it stands? It is written to its file and published to every data plane, replacing their copy.`)) return;
+  try {
+    const r = await api('/api/cluster/seeded-lists/adopt', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ list, fingerprint })
+    });
+    if (r && r.cluster_publish_rejected) {
+      toast('Adopted on this node, but the fleet publish was refused: ' + r.cluster_publish_rejected, 'error');
+    } else {
+      toast(r && r.changed === false ? 'Already adopted' : 'Adopted as fleet authority');
+    }
+  } catch(e) {
+    toast('Adoption failed: ' + e.message, 'error');
+  }
+  loadSeededLists(true);
 }
 
 async function loadClusterHealth(show) {

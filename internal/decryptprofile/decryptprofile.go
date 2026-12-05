@@ -628,6 +628,7 @@ func (s *Store) saveErrLocked() error {
 	// the next restart would publish it to every data plane as
 	// authoritative. The file stays as it was.
 	if path == "" || !s.emptyAuth.Load() {
+		s.markSkippedLocked() // memory is what a restart rebuilds from the file as it stands
 		s.mu.RUnlock()
 		return nil
 	}
@@ -654,6 +655,42 @@ func (s *Store) saveErrLocked() error {
 		return fmt.Errorf("write decryption profiles: %w", werr)
 	}
 	return nil
+}
+
+// AdoptSeed makes the current, unproven profile set (the seeded
+// recommended-h2) authority as it stands (CLU-010 seeded-configuration
+// adoption) and persists it through the durable save. check runs under the
+// mutation lock with the current profiles; its error refuses the adoption
+// unchanged (the caller's content fence). It reports false, with no error,
+// when the set is already authority (nothing to adopt). The contents do not
+// change, so the edit fence (Version) does not move. A failed save takes the
+// authority back (mutMu serializes every writer, so nothing changed in
+// between) and returns ErrPersist; ErrReplacedNotSynced landed the content
+// and is success.
+func (s *Store) AdoptSeed(check func(current []Profile) error) (bool, error) {
+	s.mutMu.Lock()
+	defer s.mutMu.Unlock()
+	clean := !s.aheadNow() // memory equals the file before the adoption (mutMu held)
+	s.mu.Lock()
+	if s.emptyAuth.Load() {
+		s.mu.Unlock()
+		return false, nil
+	}
+	if err := check(s.listLocked()); err != nil {
+		s.mu.Unlock()
+		return false, err
+	}
+	s.emptyAuth.Store(true)
+	s.gens.Mutated(s.path) // the file is behind memory until the save lands
+	s.mu.Unlock()
+	if err := s.saveErrLocked(); err != nil && !errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		s.mu.Lock()
+		s.emptyAuth.Store(false)
+		s.mu.Unlock()
+		s.markRevertedIf(clean)
+		return false, fmt.Errorf("%w: %w", ErrPersist, err)
+	}
+	return true, nil
 }
 
 // MutateDurable runs ONE admin mutation with the OPTIONAL expected-version
@@ -979,10 +1016,25 @@ func (s *Store) Delete(name string) error {
 // over the seed — a rollback or import of a version captured before any
 // change) keeps the authority the set had. replaceContents settles it in the
 // critical section that installs the contents.
-func (s *Store) ReplaceAll(profiles []Profile) {
+func (s *Store) ReplaceAll(profiles []Profile) { s.replaceAll(profiles, false) }
+
+// ReplaceAllFromPeer is ReplaceAll for a profile set received in a peer's
+// configuration snapshot.
+// A non-nil list in a peer's configuration snapshot (the cluster leader's,
+// or an HA peer's) IS the leader's authority: the leader publishes only
+// proven lists and sends an unproven one as absent. So this install asserts
+// authority even when the contents equal this node's own unproven seed — an
+// HA standby holding the same seed as a list the leader adopted must, once
+// promoted, publish it. Only the snapshot-apply path calls it; a local
+// rollback or import keeps the "only a change proves" rule (CLU-010 R1).
+func (s *Store) ReplaceAllFromPeer(profiles []Profile) { s.replaceAll(profiles, true) }
+
+// replaceAll is ReplaceAll's body; peer asserts authority whatever the
+// contents (replaceContents' proves).
+func (s *Store) replaceAll(profiles []Profile, peer bool) {
 	s.mutMu.Lock()
 	defer s.mutMu.Unlock()
-	s.replaceContents(profiles, false, false)
+	s.replaceContents(profiles, false, peer)
 	s.mu.Lock()
 	s.version++
 	s.mu.Unlock()
@@ -998,9 +1050,11 @@ func (s *Store) ReplaceAll(profiles []Profile) {
 // Load persists (migrated>0 || certMigrated>0) only when skipped==0, so a rewrite
 // never drops skipped entries.
 //
-// parsed marks Load's install of an existing file that parsed: it proves the
-// set, an empty one included, in the same critical section (CLU-010).
-func (s *Store) replaceContents(profiles []Profile, logSkips, parsed bool) (migrated, skipped, certMigrated int) {
+// proves marks an install that is authority whatever its contents: Load's
+// install of an existing file that parsed, or a peer's snapshot
+// (ReplaceAllFromPeer). It proves the set, an empty one included, in the same
+// critical section (CLU-010).
+func (s *Store) replaceContents(profiles []Profile, logSkips, proves bool) (migrated, skipped, certMigrated int) {
 	built := make(map[string]*Profile, len(profiles))
 	order := make([]string, 0, len(profiles))
 	for i := range profiles {
@@ -1050,7 +1104,7 @@ func (s *Store) replaceContents(profiles []Profile, logSkips, parsed bool) (migr
 	s.profiles = built
 	s.order = order
 	s.reindexLocked()
-	if parsed || changed {
+	if proves || changed {
 		s.emptyAuth.Store(true)
 	}
 	s.mu.Unlock()

@@ -568,6 +568,7 @@ func (s *Store) saveErrLocked() error {
 	// would parse as an existing empty set and the next restart would publish
 	// category_groups: [] to every data plane. The file stays as it was.
 	if path == "" || (len(s.groups) == 0 && !s.emptyAuth.Load()) {
+		s.markSkippedLocked() // memory is what a restart rebuilds from the file as it stands
 		s.mu.RUnlock()
 		return nil
 	}

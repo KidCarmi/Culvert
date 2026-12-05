@@ -791,6 +791,7 @@ func (ps *PolicyStore) saveTo(path string) error {
 	// nothing; the first real change writes the file. adoptUnsaved is left as
 	// it is, so Persisted() keeps reporting false until then.
 	if len(ps.rules) == 0 && !ps.emptyAuth.Load() {
+		ps.markSkippedLocked(path) // memory is what a restart rebuilds from the file as it stands
 		ps.mu.RUnlock()
 		return nil
 	}

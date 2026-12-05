@@ -82,6 +82,10 @@ var awMutators = map[string]func(t *testing.T, s *Store){
 		awMust(t, s.ReplaceAllChecked([]Entry{{Name: "aw", Hosts: []string{"aw.example"}}}))
 		awMust(t, s.SaveErr())
 	},
+	"ReplaceAllCheckedFromPeer": func(t *testing.T, s *Store) {
+		awMust(t, s.ReplaceAllCheckedFromPeer([]Entry{{Name: "aw", Hosts: []string{"aw.example"}}}))
+		awMust(t, s.SaveErr())
+	},
 	"ReplaceHostsDurable": func(t *testing.T, s *Store) {
 		awMust(t, s.ReplaceHostsDurable(nil, "Social Media", []string{"aw.example"}))
 	},
@@ -99,6 +103,7 @@ var awNonMutators = map[string]string{
 	"Path": "reader", "Revision": "reader", "SnapshotWithRevision": "reader",
 	"Load":             "restores a parsed file (proven) or seeds the built-ins (unproven) — not a change",
 	"SeedBuiltInNames": "start-up seed (UT1 names): deliberately not a proof",
+	"AdoptSeed":        "explicit seeded-list adoption (CLU-010): proves the seed as it stands, changes no contents (adopt_seed_test.go)",
 	"Save":             "persists what is held; never changes contents",
 	"SaveErr":          "persists what is held; never changes contents",
 	"SetPathForTest":   "test seam: the persistence path",
