@@ -448,18 +448,54 @@ console shows it in the same Support panel, read through `GET
 does not know is shown as `unknown`). To be paged, subscribe a webhook to
 `maint_agent_runtime_recovery` (see "Runtime alerts" below).
 
+### Seeing the recovery policy in effect
+
+The four keys above that decide what the agent does by itself
+(`reconcile_on_startup`, `resume_interrupted_gate`, `runtime_health_interval`,
+`runtime_recovery`) are read once, when the agent starts. To see the values
+the running agent actually uses, without reading `config.toml` and working out
+the defaults yourself:
+
+- **Admin console**: Support view, Maintenance Agent panel, **Recovery policy
+  (read-only)**. Any role that can open the Support view can see it.
+- **Admin API**: `GET /api/maintenance-agent` → `policy`.
+- **On the host**: `GET /v1/status` on the agent socket → `policy`.
+
+For each key it shows:
+
+| Field | Meaning |
+|---|---|
+| `effective` | the value the agent runs with now. `runtime_health_interval` is a duration such as `5m0s`, or `off` |
+| `source` | `config` when `config.toml` sets the key; `default` when it does not and the value is the default of the agent version shown (`agent_version`). A default can change with an agent upgrade, as `reconcile_on_startup` and `resume_interrupted_gate` did |
+| `configured` | the value `config.toml` sets; absent ("not set" in the panel) when it does not |
+
+`config_digest` is the SHA-256 of the `config.toml` the agent loaded when it
+last started. The values only change when the agent restarts: if you edited
+`config.toml` since, compare `sha256sum /etc/culvert-maint/config.toml` with
+the digest. If they differ, the panel still shows the old values; restart the
+agent (`sudo systemctl restart culvert-maint`) to apply the edit.
+
+The console shows a value it does not recognise (from a newer agent) as
+`unknown`. An agent older than this view reports no `policy`, and the panel
+says so instead of guessing. The values cannot be changed from the console:
+edit `config.toml` on the host and restart the agent. Host settings such as
+`allow_peers`, the socket, `state_dir`, the compose files, the health endpoint
+and `interrupted_settle` are deliberately not shown.
+
 ### Runtime alerts
 
-Two webhook events (Alerts panel, or `POST /api/alerts/webhooks`) report the
-two features above. Nothing is read from the agent unless a webhook subscribes
-to one of them; then the admin console reads `GET /v1/status` at the agent's
-own `runtime_health_interval` (never more often than once a minute), on the
-node where the agent runs.
+Three webhook events (Alerts panel, or `POST /api/alerts/webhooks`) report the
+two features above and the startup recovery verdict. Nothing is read from the
+agent unless a webhook subscribes to one of them; then the admin console reads
+`GET /v1/status` at the agent's own `runtime_health_interval` (never more often
+than once a minute; every 5 minutes when the observer is off), on the node
+where the agent runs.
 
 | Event | Fires | Again |
 |---|---|---|
 | `maint_agent_runtime_unhealthy` | when the agent reports the running proxy image `unhealthy` (no proxy, stopped, `/ready` failing) or `stale` (no reading for three intervals) | only after the agent has reported the image `gated`, or another image, in between |
 | `maint_agent_runtime_recovery` | for each runtime recovery that `recovered` or `failed`, and for a refusal (nothing was changed) | a refusal: only for a different reason or image, or after another outcome |
+| `maint_agent_recovery_required` | when the agent reports `recovery_required`: an interrupted or failed upgrade, rollback or restore that it could not prove safe and that needs you (see [above](#after-the-agent-stops-during-an-upgrade-or-rollback)). The page names up to three of the operations | only after the agent has reported `recovery_required` false, or stopped reporting it, in between. A restart of the console while it is still true reports it once more. With `reconcile_on_startup = "off"` the agent does not report `recovery_required`, so this event does not fire; the panel still lists the interrupted operations |
 
 A page is used up only when it reaches a webhook: a condition that began
 before anything subscribed is reported once a webhook subscribes.
