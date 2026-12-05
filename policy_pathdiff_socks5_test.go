@@ -69,18 +69,15 @@ type pdSOCKS5 struct {
 
 func pdSOCKS5Setup(t *testing.T) *pdSOCKS5 {
 	t.Helper()
-	prev := loadSOCKS5PolicyMode()
-	setSOCKS5PolicyMode(socks5PolicyEnforce)
-	t.Cleanup(func() { setSOCKS5PolicyMode(prev) })
 	ln := startSOCKS5Listener(t)
 	return &pdSOCKS5{addr: ln.Addr().String()}
 }
 
 func pdSOCKS5EnforceDecisions() int64 {
 	var n int64
-	for r := range socks5PolicyDecisions[1] {
-		for k := range socks5PolicyDecisions[1][r] {
-			n += socks5PolicyDecisions[1][r][k].Load()
+	for r := range socks5PolicyDecisions {
+		for k := range socks5PolicyDecisions[r] {
+			n += socks5PolicyDecisions[r][k].Load()
 		}
 	}
 	return n

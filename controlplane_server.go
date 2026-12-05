@@ -889,6 +889,13 @@ type HAStateBundle struct {
 	// replicate, and a standby predating this field simply ignores it — the
 	// pre-existing behaviour, never worse.
 	Revocations []RevocationEntry `json:"revocations,omitempty"`
+	// Lineage and Ancestry are the leader's activation lineage the Config was
+	// committed on and its ancestry record (ADR-0064 part D), captured with
+	// Config in one critical section. Omitted when the leader holds no
+	// lineage; an older standby ignores them, and a standby receiving none
+	// keeps its record resyncing (trusts nothing).
+	Lineage  string          `json:"lineage,omitempty"`
+	Ancestry json.RawMessage `json:"ancestry,omitempty"`
 }
 
 // fitRevocationsToBudget returns the highest-value prefix of entries whose
@@ -1138,7 +1145,7 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 	// present and returns before writing anything.
 	mergeAndPersistRevocations(nil, "HA leader")
 
-	published := globalConfigStore.Get()
+	published, lineage, ancestryRec := globalConfigStore.leaderAncestryForBundle()
 	bundle := HAStateBundle{
 		ClusterState:     stateJSON,
 		CACertPEM:        string(globalClusterCA.CACertPEM()),
@@ -1149,6 +1156,8 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 		LeaderTerm:       globalHA.Status().Term,             // ADR-0004 Slice 1c/P2: seed standby epoch
 		Epoch:            globalHA.CurrentEpoch(),            // ADR-0005 S3: puller-side fence input
 		Revocations:      sessionRevoked.ExportRevocations(), // CHAOS-68: the standby verifies the same cookies
+		Lineage:          lineage,                            // ADR-0064 part D: what the standby follows
+		Ancestry:         ancestryRec,
 	}
 
 	return marshalHABundleWithinFrame(bundle, maxHABundleWireBytes)
