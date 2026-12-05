@@ -208,6 +208,41 @@ func TestMerge_BoundedUnionWithPins(t *testing.T) {
 	}
 }
 
+// One material seen with two creation times (a peer re-adding a key) keeps
+// the earlier, in either argument order; a key whose ID does not match its
+// material is dropped.
+func TestMerge_DuplicateMaterialAndBadIDsAreOrderIndependent(t *testing.T) {
+	early, late := seqKey(1, 5), seqKey(1, 9) // same material
+	other := seqKey(40, 7)
+	bad := seqKey(80, 8)
+	bad.ID[0] ^= 1
+	a, b := Ring{Keys: []Key{early, other}}, Ring{Keys: []Key{late, bad}}
+	ab, ba := Merge(a, b, nil), Merge(b, a, nil)
+	if ea, eb := mustEncode(t, ab), mustEncode(t, ba); !bytes.Equal(ea, eb) {
+		t.Fatalf("merge depends on argument order:\n%s\n%s", ea, eb)
+	}
+	if len(ab.Keys) != 2 || ab.Keys[0].Created != 5 {
+		t.Fatalf("merged = %+v, want the earlier copy and the other key only", ab.Keys)
+	}
+	if s, _ := ab.Signing(); s.Material != other.Material {
+		t.Fatal("the signing key depends on a duplicate's creation time")
+	}
+}
+
+func TestValidate_RefusesWhatDecodeWould(t *testing.T) {
+	var r Ring
+	for i := range MaxStoredKeys + 1 {
+		r.Keys = append(r.Keys, seqKey(byte(i), int64(i)))
+	}
+	if _, err := Encode(r); err == nil {
+		t.Fatal("a ring over MaxStoredKeys was encoded")
+	}
+	r.Keys = r.Keys[:MaxStoredKeys]
+	if _, err := Decode(mustEncode(t, r)); err != nil {
+		t.Fatalf("an encoded ring at the bound does not decode: %v", err)
+	}
+}
+
 func mustEncode(t *testing.T, r Ring) []byte {
 	t.Helper()
 	b, err := Encode(r)
@@ -241,7 +276,7 @@ func TestEncodeDecode(t *testing.T) {
 		b, _ := json.Marshal(map[string]any{"format": 1, "keys": keys})
 		return string(b)
 	}
-	many := make([]map[string]any, MaxKeys*4+1) // distinct and ordered: only the bound refuses it
+	many := make([]map[string]any, MaxStoredKeys+1) // distinct and ordered: only the bound refuses it
 	for i := range many {
 		k := seqKey(byte(i), int64(i))
 		many[i] = wk(hex.EncodeToString(k.Material[:]), hex.EncodeToString(k.ID[:]), k.Created)

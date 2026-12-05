@@ -19,6 +19,9 @@ const (
 	DigestSize = sha256.Size
 	TagSize    = IDSize + sha256.Size
 	MaxKeys    = 16
+	// MaxStoredKeys bounds a stored ring: pinned keys may keep it above
+	// MaxKeys.
+	MaxStoredKeys = MaxKeys * 4
 	// maxRegenerations bounds the key-ID collision loop (a collision of a
 	// 32-bit ID within a 16-key ring is about 1 in 2^28).
 	maxRegenerations = 8
@@ -137,21 +140,29 @@ func NewKey(rand io.Reader, r *Ring, created int64) (Key, error) {
 }
 
 // Merge returns the bounded union of r and other: every distinct key (by
-// material), in retention order (Created, then ID, then material), keeping
-// every pinned key and, beyond MaxKeys, dropping the oldest unpinned ones.
+// material; one material seen with two creation times keeps the earlier), in
+// retention order (Created, then ID, then material), keeping every pinned key
+// and, beyond MaxKeys, dropping the oldest unpinned ones. A key whose ID does
+// not match its material is dropped. The result does not depend on argument
+// order, so peers merging each other's rings agree.
 func Merge(r, other Ring, pinned func(KeyID) bool) Ring {
-	all := make([]Key, 0, len(r.Keys)+len(other.Keys))
-	seen := make(map[[KeySize]byte]struct{}, cap(all))
+	byMaterial := make(map[[KeySize]byte]Key, len(r.Keys)+len(other.Keys))
 	for _, ks := range [][]Key{r.Keys, other.Keys} {
 		for _, k := range ks {
-			if _, dup := seen[k.Material]; dup {
+			if IDOf(k.Material) != k.ID {
 				continue
 			}
-			seen[k.Material] = struct{}{}
-			all = append(all, k)
+			if cur, dup := byMaterial[k.Material]; dup && cur.Created <= k.Created {
+				continue
+			}
+			byMaterial[k.Material] = k
 		}
 	}
-	sort.SliceStable(all, func(i, j int) bool { return keyLess(all[i], all[j]) })
+	all := make([]Key, 0, len(byMaterial))
+	for _, k := range byMaterial {
+		all = append(all, k)
+	}
+	sort.Slice(all, func(i, j int) bool { return keyLess(all[i], all[j]) })
 	excess := len(all) - MaxKeys
 	out := make([]Key, 0, min(len(all), MaxKeys))
 	for i, k := range all {
@@ -224,7 +235,7 @@ func Decode(data []byte) (Ring, error) {
 	if w.Format != ringFormat {
 		return Ring{}, fmt.Errorf("provenance: format %d", w.Format)
 	}
-	if len(w.Keys) > MaxKeys*4 {
+	if len(w.Keys) > MaxStoredKeys {
 		return Ring{}, errors.New("provenance: ring exceeds its bounds")
 	}
 	var r Ring
@@ -247,8 +258,12 @@ func Decode(data []byte) (Ring, error) {
 	return r, nil
 }
 
-// Validate checks every key's ID, distinct material and retention order.
+// Validate checks the bound, every key's ID, distinct material and
+// retention order.
 func (r *Ring) Validate() error {
+	if len(r.Keys) > MaxStoredKeys {
+		return fmt.Errorf("provenance: %d keys exceed %d", len(r.Keys), MaxStoredKeys)
+	}
 	seen := make(map[[KeySize]byte]struct{}, len(r.Keys))
 	for i, k := range r.Keys {
 		if IDOf(k.Material) != k.ID {

@@ -655,7 +655,9 @@ the node join that peer on a later attempt once it answers as leader.
 > **Implementation status.**
 >
 > - D1 — the ancestry record as an internal owner (`internal/ancestry`): segments, tombstones, horizon,
->   lookup, compaction, `FollowLeader`, storage form. Not wired; nothing reads it yet.
+>   lookup, compaction, `FollowLeader`, storage form. Not wired; nothing reads it yet. The adoption
+>   operations (extending an adopted lineage's cap, the ancestry-prefix check) are added with the
+>   reconciliation step, where their semantics are wired and tested end to end.
 > - D2 — the provenance tag and keyring as an internal owner (`internal/provenance`): digest, tag,
 >   verification, key IDs, bounded order-independent union, storage form. Not wired.
 > - Next, in order: lineage, the record file and the counter in main (leader side); the standby's

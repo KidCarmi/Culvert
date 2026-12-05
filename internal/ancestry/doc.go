@@ -31,12 +31,13 @@
 //
 // Lookup classifies a reported (lineage, version) against the record. The
 // verdict says nothing about a provenance tag or whether a gate is armed; the
-// caller combines those (ADR-0064 part D, "Decision"). Compaction only ever
-// turns Ancestor into Unknown, and never turns Ancestor or Unknown into a
-// verdict that can raise evidence; the one transition it allows beyond that
-// is BeyondClosed (a contradiction: a valid tag there exists only after a
-// restore, a memory revert or a key compromise) becoming Absent once the
-// lineage itself is forgotten.
+// caller combines those (ADR-0064 part D, "Decision"). A segment that
+// committed nothing has an exact Last of 0, so every version on it is above
+// its end. Compaction only ever turns Ancestor into Unknown, and never turns
+// Ancestor or Unknown into a verdict that can raise evidence; the one
+// transition it allows beyond that is BeyondClosed (a contradiction: a valid
+// tag there exists only after a restore, a memory revert or a key
+// compromise) becoming Absent once the lineage itself is forgotten.
 //
 // # Boundary
 //

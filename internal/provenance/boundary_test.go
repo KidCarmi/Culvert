@@ -120,7 +120,7 @@ func TestProvenanceBoundary_NoAppImportsOrSharedState(t *testing.T) {
 		t.Fatalf("inspected %d production files, want doc.go and provenance.go", checked)
 	}
 	sort.Strings(exported)
-	want := "Decode Digest DigestSize Encode IDOf IDSize Key KeyID KeySize MaxKeys Merge NewKey Ring Tag TagSize"
+	want := "Decode Digest DigestSize Encode IDOf IDSize Key KeyID KeySize MaxKeys MaxStoredKeys Merge NewKey Ring Tag TagSize"
 	if got := strings.Join(exported, " "); got != want {
 		t.Fatalf("exported surface changed:\n got %s\nwant %s", got, want)
 	}

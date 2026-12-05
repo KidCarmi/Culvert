@@ -33,7 +33,7 @@ func mustActivate(t *testing.T, r *Record, l Lineage, versions ...int64) {
 
 // The decision table's inputs, one case per verdict path.
 func TestLookup_EveryVerdict(t *testing.T) {
-	a, b, c, gone := lin(1), lin(2), lin(3), lin(9)
+	a, b, c, gone, empty := lin(1), lin(2), lin(3), lin(9), lin(4)
 	var leader Record
 	mustActivate(t, &leader, a, 10, 11, 12)
 	rec, err := FollowLeader(leader, a, 11) // capped at the applied watermark 11
@@ -41,6 +41,7 @@ func TestLookup_EveryVerdict(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustActivate(t, &rec, b, 20, 21) // this node later leads on b, then restarts
+	mustActivate(t, &rec, empty)     // led, committed nothing, restarted
 	mustActivate(t, &rec, c, 30)     // b is closed at 21; c is open at 30
 	rec.Horizon = 5
 
@@ -57,6 +58,9 @@ func TestLookup_EveryVerdict(t *testing.T) {
 		{"closed, above its exact last", b, 22, BeyondClosed},
 		{"open, inside", c, 30, Ancestor},
 		{"open, above its exact last", c, 31, BeyondClosed},
+		{"empty closed segment (exact last 0)", empty, 1, BeyondClosed},
+		{"empty segment, zero version", empty, 0, Unknown},
+		{"empty segment, negative version", empty, -1, Unknown},
 		{"absent lineage above the horizon", gone, 6, Absent},
 		{"absent lineage at the horizon", gone, 5, Unknown},
 		{"zero lineage", Lineage{}, 30, Unknown},
@@ -84,8 +88,8 @@ func TestActivateAndCommit(t *testing.T) {
 		t.Error("a zero lineage was activated")
 	}
 	mustActivate(t, &r, lin(1))
-	if got := r.Lookup(lin(1), 1); got != Unknown {
-		t.Errorf("an open segment that committed nothing trusts %d", got)
+	if got := r.Lookup(lin(1), 1); got != BeyondClosed {
+		t.Errorf("an open segment that committed nothing (exact last 0) reads %d, want BeyondClosed", got)
 	}
 	if err := r.Commit(lin(1), 7); err != nil {
 		t.Fatal(err)
@@ -172,14 +176,32 @@ func TestCompact_SegmentsBecomeTombstonesWithPins(t *testing.T) {
 	before := r.Clone()
 	pinned := lin(1)
 	r.Compact(func(l Lineage) bool { return l == pinned })
-	if len(r.Segments) != MaxSegments || len(r.Tombstones) != 2 {
+	// The newest 64 stay, plus the pinned one outside them: only lineage 2,
+	// outside the newest 64 and unpinned, is compacted.
+	if len(r.Segments) != MaxSegments+1 || len(r.Tombstones) != 1 {
 		t.Fatalf("segments=%d tombstones=%d", len(r.Segments), len(r.Tombstones))
 	}
 	if r.Segments[0].Lineage != pinned {
 		t.Fatal("the pinned segment was compacted")
 	}
-	if r.Tombstones[0].Lineage != lin(2) || r.Tombstones[1].Lineage != lin(3) {
-		t.Fatalf("not the oldest unpinned segments: %+v", r.Tombstones)
+	if r.Tombstones[0].Lineage != lin(2) {
+		t.Fatalf("not the oldest unpinned segment: %+v", r.Tombstones)
+	}
+	// A decoded record may hold its open segment anywhere: oldest, it still
+	// stays.
+	openOldest := Record{Segments: append([]Segment{{Lineage: lin(1000), End: Open}}, before.Segments[:len(before.Segments)-1]...)}
+	openOldest.Segments[len(openOldest.Segments)-1].End = Closed
+	if err := openOldest.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	openOldest.Compact(nil)
+	if openOldest.Segments[0].Lineage != lin(1000) {
+		t.Fatal("an open segment outside the newest was compacted")
+	}
+	pinnedInside := before.Clone() // a pin inside the newest 64 does not make room for an older one
+	pinnedInside.Compact(func(l Lineage) bool { return l == lin(30) })
+	if len(pinnedInside.Segments) != MaxSegments || len(pinnedInside.Tombstones) != 2 {
+		t.Fatalf("pin inside the newest: segments=%d tombstones=%d", len(pinnedInside.Segments), len(pinnedInside.Tombstones))
 	}
 	if r.Segments[len(r.Segments)-1].End != Open {
 		t.Fatal("the open segment was compacted")
@@ -225,11 +247,16 @@ func allowed(before, after Verdict) bool {
 // versionOf is the first version activation k committed in the property run.
 func versionOf(k uint32) int64 { return 101 + int64(k-1)*3 }
 
-// growOne adds activation i: either this node leading (an open segment that
-// closes the previous one) or a followed leader (a capped segment).
+// growOne adds activation i: this node leading (an open segment that closes
+// the previous one; every fifth commits nothing) or a followed leader (a
+// capped segment).
 func growOne(t *testing.T, r *Record, i uint32, followed bool) {
 	t.Helper()
 	l, v := lin(i), versionOf(i)
+	if i%5 == 0 && !followed {
+		mustActivate(t, r, l) // an activation that committed nothing
+		return
+	}
 	if !followed {
 		mustActivate(t, r, l, v, v+1)
 		return
@@ -261,7 +288,7 @@ func checkCompaction(t *testing.T, before, after *Record, ks []uint32) {
 				t.Fatalf("lineage %d v%d went %d -> %d", k, ver, a, b)
 			case b == Ancestor && a != Ancestor:
 				t.Fatalf("compaction trusted lineage %d v%d", k, ver)
-			case evidence(b) && !evidence(a) && a != BeyondClosed:
+			case evidence(b) && !evidence(a) && a != BeyondClosed: // the documented forgotten contradiction
 				t.Fatalf("compaction created evidence for lineage %d v%d", k, ver)
 			}
 		}
@@ -338,6 +365,26 @@ func TestEncodeDecode_RoundTrip(t *testing.T) {
 	}
 }
 
+// A record Encode accepts, Decode accepts: a node never writes a file it
+// cannot read back at the next start.
+func TestEncode_RefusesWhatDecodeWould(t *testing.T) {
+	var r Record
+	for i := uint32(1); i <= MaxStoredSegments+1; i++ {
+		r.Segments = append(r.Segments, Segment{Lineage: lin(i), First: 1, Last: 1, End: Closed})
+	}
+	if _, err := Encode(r); err == nil {
+		t.Fatal("a record over MaxStoredSegments was encoded")
+	}
+	r.Segments = r.Segments[:MaxStoredSegments]
+	data, err := Encode(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Decode(data); err != nil {
+		t.Fatalf("an encoded record at the bound does not decode: %v", err)
+	}
+}
+
 func TestDecode_RefusesInvalidRecords(t *testing.T) {
 	seg := func(l, end string, first, last int64) map[string]any {
 		return map[string]any{"lineage": l, "first": first, "last": last, "end": end}
@@ -369,6 +416,7 @@ func TestDecode_RefusesInvalidRecords(t *testing.T) {
 		"too many segments":  rec("normal", many, nil),
 		"negative horizon":   `{"format":1,"state":"normal","segments":[],"horizon":-1}`,
 		"overflowing number": `{"format":1,"state":"normal","segments":[],"horizon":99999999999999999999}`,
+		"upper-case lineage": rec("normal", []map[string]any{seg(strings.ToUpper(l1), "closed", 1, 1)}, nil),
 	} {
 		if _, err := Decode([]byte(data)); err == nil {
 			t.Errorf("%s: decoded", name)

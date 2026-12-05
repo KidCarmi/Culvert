@@ -99,7 +99,7 @@ func (r Record) Clone() Record {
 
 // Lookup classifies (l, v).
 func (r *Record) Lookup(l Lineage, v int64) Verdict {
-	if r.State != Normal || l.IsZero() { // a non-positive version is below every range and the horizon
+	if r.State != Normal || l.IsZero() || v <= 0 {
 		return Unknown
 	}
 	if i := r.segmentIndex(l); i >= 0 {
@@ -116,7 +116,7 @@ func (r *Record) Lookup(l Lineage, v int64) Verdict {
 
 func classify(s Segment, v int64) Verdict {
 	switch {
-	case s.First == 0 || v < s.First:
+	case v < s.First:
 		return Unknown
 	case v <= s.Last:
 		return Ancestor
@@ -202,9 +202,6 @@ func FollowLeader(leader Record, l Lineage, applied int64) (Record, error) {
 	if s.First == 0 || applied < s.First || applied > s.Last {
 		return Record{}, fmt.Errorf("ancestry: applied version %d outside the leader's segment %d..%d", applied, s.First, s.Last)
 	}
-	if s.First == 0 {
-		s.First = applied
-	}
 	s.Last, s.End = applied, Capped
 	return out, nil
 }
@@ -222,19 +219,16 @@ func (r *Record) MaxLast() int64 {
 	return m
 }
 
-// Compact enforces the retention bounds. The open segment and every segment
-// for which pinned reports true stay; beyond MaxSegments the oldest of the
-// rest become tombstones; beyond MaxTombstones the oldest tombstones fold
-// into the horizon.
+// Compact enforces the retention bounds: the newest MaxSegments segments
+// stay, and so do the open segment and every segment for which pinned
+// reports true; the rest become tombstones, oldest first. Beyond
+// MaxTombstones the oldest tombstones fold into the horizon.
 func (r *Record) Compact(pinned func(Lineage) bool) {
-	keep := len(r.Segments)
-	if keep > MaxSegments {
-		excess := keep - MaxSegments
+	if newest := len(r.Segments) - MaxSegments; newest > 0 {
 		kept := r.Segments[:0:0]
-		for _, s := range r.Segments {
-			if excess > 0 && s.End != Open && (pinned == nil || !pinned(s.Lineage)) {
+		for i, s := range r.Segments {
+			if i < newest && s.End != Open && (pinned == nil || !pinned(s.Lineage)) {
 				r.Tombstones = append(r.Tombstones, Tombstone(s))
-				excess--
 				continue
 			}
 			kept = append(kept, s)
@@ -257,8 +251,8 @@ func (r *Record) Validate() error {
 	if r.Horizon < 0 {
 		return errors.New("ancestry: negative horizon")
 	}
-	if len(r.Tombstones) > MaxTombstones {
-		return fmt.Errorf("ancestry: %d tombstones exceed %d", len(r.Tombstones), MaxTombstones)
+	if len(r.Segments) > MaxStoredSegments || len(r.Tombstones) > MaxTombstones {
+		return fmt.Errorf("ancestry: %d segments or %d tombstones exceed the bounds", len(r.Segments), len(r.Tombstones))
 	}
 	seen := make(map[Lineage]struct{}, len(r.Segments)+len(r.Tombstones))
 	open := 0
@@ -354,7 +348,7 @@ func toWire(s Segment) wireSegment {
 func fromWire(w wireSegment) (Segment, error) {
 	var s Segment
 	b, err := hex.DecodeString(w.Lineage)
-	if err != nil || len(b) != len(s.Lineage) {
+	if err != nil || len(b) != len(s.Lineage) || hex.EncodeToString(b) != w.Lineage {
 		return s, fmt.Errorf("ancestry: lineage %q", w.Lineage)
 	}
 	copy(s.Lineage[:], b)
