@@ -128,10 +128,10 @@ func TestMaintAgentPolicyGUI_RendersReadOnlyWithTextContent(t *testing.T) {
 	}
 	s := string(raw)
 	status := jsFunctionBody(t, s, "function renderMaintAgentStatus(data)")
-	if !strings.Contains(status, "el.appendChild(renderMaintAgentPolicy(data.policy));") {
+	if !strings.Contains(status, "el.appendChild(renderMaintAgentPolicy(data.policy, data));") {
 		t.Error("renderMaintAgentStatus does not render the policy block")
 	}
-	fn := jsFunctionBody(t, s, "function renderMaintAgentPolicy(policy)")
+	fn := jsFunctionBody(t, s, "function renderMaintAgentPolicy(policy, data)")
 	for _, banned := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "<input", "<button", "data-click", "api("} {
 		if strings.Contains(fn, banned) {
 			t.Errorf("renderMaintAgentPolicy contains %q: it must be read-only and textContent-only", banned)

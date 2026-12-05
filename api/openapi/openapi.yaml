@@ -1552,14 +1552,18 @@ components:
       type: object
       description: >-
         The maintenance agent's recovery policy as its running process
-        applies it (read-only). For each of the four recovery policy keys:
-        `configured`, the value the agent's config.toml sets (absent when the
-        key is not set); `effective`, the value the agent runs with; and
-        `source`, `config` when config.toml sets it or `default` when it is
-        the default of the agent build named by `agent_version`. Every key is
-        startup-only: a config.toml edited since the agent last started is not
-        reflected until it restarts, and `config_digest` identifies the file
-        it loaded. A value this build does not know is reported as unknown.
+        applies it. For each of the four recovery policy keys: `configured`,
+        the value the agent's config.toml sets (absent when the key is not
+        set); `effective`, the value the agent runs with; `source`, `config`
+        when config.toml sets it, `overlay` when an admin set it from the
+        console (PUT /api/maintenance-agent/policy), or `default` when it is
+        the default of the agent build named by `agent_version`; and
+        `pending`, the value the next agent start runs with when a console
+        change since this start makes it differ. Every key is startup-only:
+        a config.toml edited since the agent last started is not reflected
+        until it restarts, and `config_digest` identifies the file it loaded.
+        `policy_lock` and `overlay` are absent from an agent without the
+        write path. A value this build does not know is reported as unknown.
         Host-trust settings (peers, socket, state directory, compose files,
         health endpoint, settle window) are never reported here.
       required: [config_digest, agent_version, reconcile_on_startup, resume_interrupted_gate, runtime_health_interval, runtime_recovery]
@@ -1567,6 +1571,17 @@ components:
       properties:
         config_digest: { type: string, description: 'sha256:<hex> of the config.toml the agent loaded at its last start, or unknown.' }
         agent_version: { type: string }
+        policy_lock: { type: boolean, description: 'The host''s config.toml policy_lock: true refuses every console change and ignores the overlay.' }
+        overlay:
+          type: object
+          description: The console's recovery-policy overlay as the agent knows it.
+          required: [state]
+          additionalProperties: false
+          properties:
+            state: { type: string, enum: [none, pending, applied, invalid, locked, unknown], description: 'none: no overlay; pending: written since this start, applied at the next; applied: in effect; invalid: ignored at this start (config.toml and the defaults apply); locked: ignored under policy_lock.' }
+            revision: { type: integer, format: int64, minimum: 0, description: 'The revision a change must name as expected_revision.' }
+            written_at: { type: string, format: date-time }
+            reason: { type: string, enum: [unreadable, not_regular_file, too_large, malformed, schema_newer, schema_invalid, revision_invalid, unknown_key, value_not_qualified, rejected_by_validation, unknown], description: 'Why an invalid overlay was ignored.' }
         reconcile_on_startup:
           type: object
           description: What the agent does at start with an operation its previous process left unfinished (converge, or off to report only).
@@ -1575,7 +1590,8 @@ components:
           properties:
             configured: { type: string, enum: ['off', converge, unknown] }
             effective: { type: string, enum: ['off', converge, unknown] }
-            source: { type: string, enum: [default, config, unknown] }
+            source: { type: string, enum: [default, config, overlay, unknown] }
+            pending: { type: string, enum: ['off', converge, unknown] }
         resume_interrupted_gate:
           type: object
           description: Whether the startup reconcile resumes an upgrade's health gate the previous process did not finish.
@@ -1584,7 +1600,8 @@ components:
           properties:
             configured: { type: string, enum: ['true', 'false', unknown] }
             effective: { type: string, enum: ['true', 'false', unknown] }
-            source: { type: string, enum: [default, config, unknown] }
+            source: { type: string, enum: [default, config, overlay, unknown] }
+            pending: { type: string, enum: ['true', 'false', unknown] }
         runtime_health_interval:
           type: object
           description: How often the runtime health observer samples the running proxy, as a Go duration (for example 5m0s), or off.
@@ -1593,7 +1610,8 @@ components:
           properties:
             configured: { type: string }
             effective: { type: string }
-            source: { type: string, enum: [default, config, unknown] }
+            source: { type: string, enum: [default, config, overlay, unknown] }
+            pending: { type: string }
             reason: { type: string, enum: [runtime_health_store_unavailable, unknown], description: 'Set only when the agent could not start this worker (its runtime health store could not be opened), so effective is off whatever is configured.' }
         runtime_recovery:
           type: object
@@ -1603,8 +1621,75 @@ components:
           properties:
             configured: { type: string, enum: ['off', restore_last_gated, unknown] }
             effective: { type: string, enum: ['off', restore_last_gated, unknown] }
-            source: { type: string, enum: [default, config, unknown] }
+            source: { type: string, enum: [default, config, overlay, unknown] }
+            pending: { type: string, enum: ['off', restore_last_gated, unknown] }
             reason: { type: string, enum: [runtime_health_store_unavailable, unknown], description: 'Set only when the agent could not start this worker (its runtime health store could not be opened), so effective is off whatever is configured.' }
+    MaintAgentPolicyWriteBody:
+      type: object
+      description: >-
+        A recovery-policy change for the agent's next start. `set` names keys
+        and qualified values; `unset` removes the console's value for a key
+        (config.toml or the agent default applies again). At least one of
+        them; a key may not be in both. `expected_revision` is the overlay
+        revision the admin read (policy.overlay.revision; 0 when none).
+      required: [expected_revision, confirm]
+      additionalProperties: false
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        set:
+          type: object
+          additionalProperties: false
+          properties:
+            reconcile_on_startup: { type: string, enum: [converge, 'off'] }
+            resume_interrupted_gate: { type: string, enum: ['true', 'false'] }
+            runtime_health_interval: { type: string, enum: ['off', 1m, 5m, 15m, 1h, 6h, 24h] }
+            runtime_recovery: { type: string, enum: ['off', restore_last_gated] }
+        unset:
+          type: array
+          maxItems: 4
+          uniqueItems: true
+          items: { type: string, enum: [reconcile_on_startup, resume_interrupted_gate, runtime_health_interval, runtime_recovery] }
+        confirm: { type: boolean, description: 'Must be true: the admin confirmed the change, which takes effect when the agent restarts.' }
+    MaintAgentPolicyWriteResult:
+      type: object
+      required: [revision, request_id, pending, effective_at, warnings]
+      additionalProperties: false
+      properties:
+        revision: { type: integer, format: int64, minimum: 0, description: 'The overlay revision now on file.' }
+        request_id: { type: string, description: 'The ULID the console sent the agent (in both audit trails).' }
+        deduped: { type: boolean }
+        pending:
+          type: object
+          description: Each key whose next-start value differs from the running one, with that value (closed sets as in MaintAgentPolicy).
+          additionalProperties: { type: string }
+        effective_at: { type: string, enum: [next_agent_start] }
+        warnings:
+          type: array
+          items:
+            type: object
+            required: [code, message]
+            additionalProperties: false
+            properties:
+              code: { type: string, enum: [resume_chain_break, provenance_off], description: 'resume_chain_break: the next start runs with startup recovery or the gate resume off while the agent reports (or cannot rule out) interrupted operations, whose resume chain that start ends. provenance_off: the observer is off at the next start, so no image provenance is recorded.' }
+              message: { type: string }
+              open_records:
+                description: How many interrupted operations the agent reports, or unknown when it could not read its journal.
+                oneOf:
+                  - { type: integer, minimum: 0 }
+                  - { type: string, enum: [unknown] }
+    MaintAgentPolicyWriteError:
+      type: object
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+          enum: [invalid_request, unknown_key, value_not_qualified, confirmation_required, agent_not_configured, agent_unreachable,
+            agent_without_write_path, key_pinned_by_host, policy_locked, revision_conflict, overlay_newer_schema, rate_limited,
+            invalid_policy, body_too_large, audit_unavailable, overlay_write_failed, unknown, internal_error]
+        message: { type: string }
+        key: { type: string, enum: [reconcile_on_startup, resume_interrupted_gate, runtime_health_interval, runtime_recovery] }
+        revision: { type: integer, format: int64, minimum: 0, description: 'With revision_conflict: the revision on file.' }
     MaintAgentRuntimeRecovery:
       type: object
       description: >-
@@ -14756,3 +14841,84 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/MaintAgentStatus' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+  /api/maintenance-agent/policy:
+    put:
+      operationId: setMaintenanceAgentPolicy
+      tags: [support]
+      summary: Change the maintenance agent's recovery policy for its next start
+      description: >-
+        Changes one or more of the maintenance agent's four recovery policy
+        keys (reconcile_on_startup, resume_interrupted_gate,
+        runtime_health_interval, runtime_recovery) to a qualified value, for
+        the agent's NEXT start (owner decision D3, milestone 2). The console
+        re-validates the closed sets, requires `confirm: true`, and forwards
+        the change to the CP-local agent's PUT /v1/policy with a fresh
+        request id and the session's user as a claimed (unverified) actor.
+        The agent refuses a key its config.toml sets (pinned by the host) and
+        every change under the host's policy_lock, fences on
+        `expected_revision`, accepts one change per 10 seconds, audits the
+        change before writing it, and changes nothing in the running process.
+        The console never restarts the agent. Every attempt, refusals
+        included, is audited (maint_agent.policy.update); a saved change
+        fires maint_agent_policy_changed. Not configuration versioned: the
+        overlay is agent host state, which a configuration rollback does not
+        capture or restore. No field takes a path, URL, file content, command
+        or free key/value.
+      security:
+        - sessionCookie: []
+        - basicAuth: []
+      x-culvert-visibility: admin-supported
+      x-culvert-permission: admin
+      x-culvert-tenant-scope: appliance
+      x-culvert-stability: stable
+      x-culvert-idempotency: non-idempotent
+      x-culvert-introduced-version: 2.2.0
+      x-culvert-danger-level: high
+      x-culvert-audit-event: maint_agent.policy.update
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteBody' }
+      responses:
+        '200':
+          description: Saved for the next agent start.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteResult' }
+        '400':
+          description: Not a valid change, a key or value outside the closed sets, or no confirmation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteError' }
+        '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409':
+          description: The host pins the key or locks the policy, the revision changed, the overlay was written by a newer agent, or the agent has no write path.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteError' }
+        '413':
+          description: The agent refused the request as too large.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteError' }
+        '422':
+          description: The agent's validation rejects the resulting combination (for example runtime_recovery without the observer).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteError' }
+        '429':
+          description: One change per 10 seconds.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteError' }
+        '502':
+          description: The agent could not be reached, could not audit or write the change, or refused with a reason this build does not know.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteError' }
+        '503':
+          description: The maintenance agent is not configured.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteError' }

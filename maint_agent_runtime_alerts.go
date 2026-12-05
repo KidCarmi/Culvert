@@ -9,7 +9,7 @@ package main
 // runtime_recovery is on, puts back the image an upgrade of its own replaced
 // (runtime_recovery). Both are visible in GET /api/maintenance-agent, but
 // nothing told an operator who was not looking. Three events ride the
-// existing fireAlert seam:
+// existing fireAlert seam (and a fourth, below):
 //
 //	maint_agent_runtime_unhealthy — the agent reports runtime_health unhealthy
 //	                                or stale. A CONDITION: one page per
@@ -34,11 +34,23 @@ package main
 //	                                standing episode once more (its latch is
 //	                                in memory), the same accepted trade as the
 //	                                attempt window below.
+//	maint_agent_policy_invalid    — the agent reports its recovery-policy
+//	                                overlay invalid: the start ignored it as a
+//	                                whole and runs config.toml and the defaults
+//	                                (owner question Q2, decided). A CONDITION:
+//	                                one page per episode, which ends when the
+//	                                agent reports any other overlay state or no
+//	                                overlay. The page carries the fixed reason
+//	                                code only, never file content.
+//
+// maint_agent_policy_changed (a write accepted) is fired by the console's own
+// write handler (maint_agent_policy_write.go), not here: every remote write
+// goes through it.
 //
 // Why a poller, and why only while someone subscribes. The main app reads the
 // agent only when an admin opens the panel, and each GET /v1/status runs a
 // `docker compose ps` on the host. The loop therefore polls ONLY while a
-// webhook subscribes to one of the three events (subscribing is the opt-in;
+// webhook subscribes to one of these events (subscribing is the opt-in;
 // there is no setting, so the GUI-parity rule does not apply), and at the
 // agent's own sampling interval (never faster than a minute): polling faster
 // than the agent samples cannot learn anything new.
@@ -101,6 +113,8 @@ var maintAgentRuntimeSubscribed = func(event string) bool {
 		return alertStore().HasSubscriber("maint_agent_runtime_recovery")
 	case "maint_agent_recovery_required":
 		return alertStore().HasSubscriber("maint_agent_recovery_required")
+	case "maint_agent_policy_invalid":
+		return alertStore().HasSubscriber("maint_agent_policy_invalid")
 	}
 	return false
 }
@@ -113,6 +127,8 @@ type maintAgentRuntimeWatch struct {
 	unhealthyLatched bool
 	// recoveryRequiredLatched: this recovery_required episode has been paged.
 	recoveryRequiredLatched bool
+	// policyInvalidLatched: this invalid-overlay episode has been paged.
+	policyInvalidLatched bool
 	// lastAttemptAt: the newest attempt already handled (paged, or folded into
 	// an earlier page of the same refusal).
 	lastAttemptAt time.Time
@@ -149,7 +165,7 @@ func startMaintAgentRuntimeAlerts(ctx context.Context) {
 // wait before the next read.
 func (w *maintAgentRuntimeWatch) poll(ctx context.Context) time.Duration {
 	if !maintAgentRuntimeSubscribed("maint_agent_runtime_unhealthy") && !maintAgentRuntimeSubscribed("maint_agent_runtime_recovery") &&
-		!maintAgentRuntimeSubscribed("maint_agent_recovery_required") {
+		!maintAgentRuntimeSubscribed("maint_agent_recovery_required") && !maintAgentRuntimeSubscribed("maint_agent_policy_invalid") {
 		return maintAgentRuntimeIdlePoll
 	}
 	ep, ok := resolveLocalMaintAgentEndpoint()
@@ -218,6 +234,9 @@ func (w *maintAgentRuntimeWatch) evaluate(doc agentStatusDoc, now time.Time, sub
 	if p, ok := w.evalRecoveryRequired(&doc, subscribed); ok {
 		out = append(out, p)
 	}
+	if p, ok := w.evalPolicyInvalid(doc.Policy, subscribed); ok {
+		out = append(out, p)
+	}
 	w.lastReadAt = now
 	return out
 }
@@ -264,6 +283,23 @@ func (w *maintAgentRuntimeWatch) evalRecoveryRequired(doc *agentStatusDoc, subsc
 	}
 	w.recoveryRequiredLatched = true
 	return AlertPayload{Event: "maint_agent_recovery_required", Host: "maintenance-agent", Detail: recoveryRequiredDetail(doc), Source: "maint_agent"}, true
+}
+
+// evalPolicyInvalid is the invalid-overlay episode rule. Caller holds w.mu.
+// The page is consumed only when it is delivered.
+func (w *maintAgentRuntimeWatch) evalPolicyInvalid(p *agentPolicy, subscribed func(string) bool) (AlertPayload, bool) {
+	if p == nil || p.Overlay == nil || p.Overlay.State != "invalid" {
+		w.policyInvalidLatched = false
+		return AlertPayload{}, false
+	}
+	if w.policyInvalidLatched || !subscribed("maint_agent_policy_invalid") {
+		return AlertPayload{}, false
+	}
+	w.policyInvalidLatched = true
+	reason := closedOrUnknown(agentPolicyOverlayReasons, p.Overlay.Reason)
+	return AlertPayload{Event: "maint_agent_policy_invalid", Host: "maintenance-agent", Source: "maint_agent",
+		Detail: "maintenance agent: the recovery policy overlay is invalid (" + reason + ") and was ignored; " +
+			"config.toml and the defaults are in effect. See Support, Maintenance agent."}, true
 }
 
 // recoveryRequiredDetail words a recovery_required page: how many operations

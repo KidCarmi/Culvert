@@ -1,6 +1,10 @@
 # Maintenance agent recovery policy: secure management write path (design)
 
-Status: **design only, not implemented** (owner decision D3, milestone 2).
+Status: **implemented** (owner decision D3, milestone 2; ADR-0066 W-D3),
+contract AGT-020. Section 10 maps each part of this design to the code and
+records where the implementation differs from the text. Owner questions Q1-Q5
+are decided (section 9).
+
 Milestone 1, read-only visibility, is built: the agent's `GET /v1/status`
 `policy` block (`cmd/culvert-maint/internal/server/status_policy.go`,
 `internal/status/policy.go`), its closed-set relay in `GET
@@ -285,14 +289,87 @@ Main app:
     the next start, audited by the agent before it is written") with the tests
     above registered.
 
-## 9. Owner questions
+## 9. Owner questions (decided, reversible)
 
-- **Q1** Default of `policy_lock` for new installs: unlocked (recommended; the
-  blast radius is within the proxy UID's existing authority) or locked with an
-  installer prompt.
-- **Q2** Invalid overlay: fall back to `config.toml` and alert (recommended), or
-  refuse to start like a corrupt journal record.
-- **Q3** Should an explicit `config.toml` key pin it (recommended), or should a
-  separate per-key allowlist (`policy_remote = [...]`) decide?
-- **Q4** `runtime_health_interval` presets: is the proposed menu right?
-- **Q5** Is a console-triggered agent restart wanted later? Not proposed here.
+Each was decided as recommended, with the rationale below. Each decision is
+reversible in a later release without a data migration: the overlay format
+and the config.toml keys do not depend on any of them.
+
+- **Q1** Default of `policy_lock` for new installs: **unlocked** (absent means
+  false; the shipped example has `#policy_lock = false` commented out).
+  Rationale: the blast radius is within the proxy UID's existing authority,
+  which can already call the agent's rollbacks and upgrades; a host that does
+  not accept remote policy changes sets the lock or pins the key. Reversal:
+  an installer prompt or a locked default.
+- **Q2** Invalid overlay: **fall back to `config.toml` and the defaults,
+  report `overlay.state = invalid` with a fixed reason, audit
+  `policy.overlay_invalid` once per distinct overlay, and alert
+  (`maint_agent_policy_invalid`); never refuse to start.** Rationale: the
+  root-owned file is the authoritative baseline and every value it can produce
+  is qualified; refusing to start would take the whole agent API down for a
+  non-security file.
+- **Q3** **An explicit `config.toml` key pins it**; no separate per-key
+  allowlist. Rationale: one place states host intent, the shipped example
+  leaves all four unpinned, and a pin is visible as `source: config`.
+- **Q4** `runtime_health_interval` presets: **the proposed menu** (`off`,
+  `1m`, `5m`, `15m`, `1h`, `6h`, `24h`). config.toml keeps accepting any
+  duration in range; only the remote surface is a preset menu.
+- **Q5** Console-triggered agent restart: **no.** A change takes effect at the
+  next start the host causes (host restart, agent upgrade, or `systemctl
+  restart culvert-maint`). Rationale: a restart endpoint would let the proxy
+  trigger a startup reconcile at will.
+
+## 10. Implementation map and deviations
+
+| Design | Implementation |
+|---|---|
+| Overlay format, strict decode, fixed reason codes (2.1, 2.4) | `cmd/culvert-maint/internal/config/overlay.go` (`DecodeOverlay`, `EncodeOverlay`, `ApplyPolicyOverlay`) |
+| Precedence and the one `validate` (2.2) | `Config.ResolvePolicy`: the overlay's unpinned values are copied into a copy of config.toml's raw configuration and the existing `validate` resolves it; `config.go` keeps `policyBase` and gains `policy_lock` |
+| Effect at the next start, `pending`, `overlay` (2.3) | `main.go` applies the overlay once after `config.Load`; `internal/server/policy_state.go` reports pending and the overlay block on `GET /v1/status`; `policy_start_audit.go` audits `policy.applied` / `policy.overlay_invalid` once |
+| Agent `PUT /v1/policy` (3.1) | `internal/server/policy_write.go` |
+| Main app `PUT /api/maintenance-agent/policy` (3.2) | `maint_agent_policy_write.go`; closed decoding of the new status fields in `maint_agent_policy.go`; `maint_agent_policy_invalid` in `maint_agent_runtime_alerts.go`; GUI in `static/index.html` (`renderMaintAgentPolicyEditor`, `submitMaintAgentPolicy`) |
+| Versioning exclusion | `config_surfaces.go` `maint_agent_recovery_policy`, `roadmap/CONFIG-VERSIONING-TRIAGE.md` 4.12, `maint_agent_policy_no_versioning_test.go` |
+
+Deviations from the text above, each deliberate:
+
+- **Idempotency** is keyed on the overlay's own `request_id` (stored in the
+  file, so it survives a restart), not on the operations manager's
+  idempotency store: a retry of the write that produced the overlay on file
+  answers `200 deduped: true` and writes nothing. A policy write is not an
+  operation and holds no maintenance lock.
+- **Two agent audit entries per write**: `policy.update` with outcome
+  `started` before the rename (the write-ahead entry; its failure means `503
+  audit_unavailable` and nothing is written) and `succeeded` (or `failed`,
+  `overlay_write_failed`) after it.
+- **Oversize** body: `413 body_too_large` rather than a generic `400`.
+- **Unset of a pinned key** is accepted (it only removes the overlay's stale
+  value for a key the host pinned since); a `set` of a pinned key is refused.
+  Under `policy_lock` every write, unset included, is refused.
+- **Validation at start runs twice**: once over config.toml alone (it yields
+  `state_dir` and the Q2 fallback) and once over the merge. It is the same
+  `validate`; there is still no second validator.
+- **`maint_agent_policy_changed`** is fired by the console's write handler,
+  not by a status poller: every remote write passes through it, and a
+  compromised proxy is the main app itself, so a poller in the same process
+  would add no detection. The agent's own audit entry (verified peer UID) is
+  the tamper-resistant record.
+- **Agent-side refusals relayed by the console** map onto the closed set
+  above; an agent `503 audit_unavailable` or `500 overlay_write_failed` is a
+  `502` to the admin, and an unknown code is `502 unknown`. The answer
+  carries only the console's fixed message for the code: the agent's
+  `invalid_policy` validator text is not relayed to the admin API or GUI.
+- **Downgrade detection (6)**: the console does not remember the last
+  revision it wrote. An agent that reports a `policy` block without
+  `overlay` is answered `409 agent_without_write_path`, and the editor says
+  the agent version cannot apply console changes.
+
+Consequences the confirmation states (from the Recovery GAP workstream,
+ADR-0063): a start with `reconcile_on_startup` not `converge` or
+`resume_interrupted_gate` off permanently ends the resume chain of every open
+(interrupted) record (P3b), so the API answers a `resume_chain_break` warning
+and the GUI confirmation warns when the change turns either key off while the
+agent reports interrupted operations (or cannot read its journal); and
+`runtime_health_interval` off turns the health store off, so the P3a
+provenance transfer records nothing (`provenance_off` warning, confirmation
+text). `interrupted_settle`, a future `recovery_abort` (ADR-0067, host-only)
+and the per-record ack/retry/abort actions stay off the overlay.

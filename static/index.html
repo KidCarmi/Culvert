@@ -16686,30 +16686,37 @@ function renderMaintAgentStatus(data) {
   }
   el.innerHTML = warning + renderMaintAgentRecovery(data) + '<table class="tbl" style="width:100%">' +
     rows.map(r => '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td></tr>').join('') + '</table>';
-  el.appendChild(renderMaintAgentPolicy(data.policy));
+  el.appendChild(renderMaintAgentPolicy(data.policy, data));
 }
 
 // The agent's recovery policy (owner decision D3: customer-facing recovery
-// visibility, read-only). For each of the four recovery policy keys: the
-// value the agent runs with, whether config.toml sets it or it is the agent
-// build's default, and what config.toml says. The main app decodes each value
-// as a closed set (maint_agent_policy.go); this renders it with textContent
-// only. Every key is startup-only and set in the agent's root-owned
-// config.toml; the config digest says which file version the agent loaded.
-// An agent that predates the block reports nothing, and nothing is invented.
+// visibility). For each of the four recovery policy keys: the value the agent
+// runs with, where it came from (config.toml, the console's overlay, or the
+// agent build's default), what config.toml says, and the value the next agent
+// start runs with when the console changed it since. The main app decodes
+// each value as a closed set (maint_agent_policy.go); this renders it with
+// textContent only. An agent that predates the block reports nothing, and
+// nothing is invented. Admins also get the editor below (milestone 2).
 const MAINT_AGENT_POLICY_KEYS = [
   ['reconcile_on_startup', 'Startup recovery (reconcile_on_startup)'],
   ['resume_interrupted_gate', 'Resume an interrupted health gate (resume_interrupted_gate)'],
   ['runtime_health_interval', 'Runtime health observer (runtime_health_interval)'],
   ['runtime_recovery', 'Runtime recovery (runtime_recovery)'],
 ];
-function renderMaintAgentPolicy(policy) {
+const MAINT_AGENT_POLICY_OVERLAY_STATES = {
+  none: 'no console change on file',
+  pending: 'changed from the console; takes effect when the agent next starts',
+  applied: 'the console\'s change is in effect',
+  invalid: 'the console\'s change on file is invalid and was ignored; config.toml and the defaults are in effect',
+  locked: 'locked on the host (policy_lock): console changes are refused and ignored',
+};
+function renderMaintAgentPolicy(policy, data) {
   const box = document.createElement('div');
   box.id = 'support-maint-agent-policy';
   box.style.marginTop = '.5rem';
   const title = document.createElement('div');
   title.style.fontWeight = '600';
-  title.textContent = 'Recovery policy (read-only)';
+  title.textContent = 'Recovery policy';
   box.appendChild(title);
   const hint = document.createElement('p');
   hint.className = 'hint';
@@ -16718,18 +16725,19 @@ function renderMaintAgentPolicy(policy) {
     box.appendChild(hint);
     return box;
   }
-  hint.textContent = 'Set in /etc/culvert-maint/config.toml on the host. Each value takes effect when the agent next starts; ' +
+  hint.textContent = 'Set in /etc/culvert-maint/config.toml on the host, or changed by an admin below. Each value takes effect when the agent next starts; ' +
     'a "default" is the default of agent ' + String(policy.agent_version || 'unknown') + ', which an agent upgrade can change.';
   box.appendChild(hint);
   const table = document.createElement('table');
   table.className = 'tbl';
   table.style.width = '100%';
   const head = table.insertRow();
-  for (const h of ['Setting', 'In effect', 'Source', 'config.toml']) {
+  for (const h of ['Setting', 'In effect', 'Source', 'config.toml', 'Next start']) {
     const th = document.createElement('th');
     th.textContent = h;
     head.appendChild(th);
   }
+  const sources = {config: 'config.toml', default: 'agent default', overlay: 'console'};
   for (const [key, label] of MAINT_AGENT_POLICY_KEYS) {
     const s = policy[key] || {};
     const tr = table.insertRow();
@@ -16744,15 +16752,188 @@ function renderMaintAgentPolicy(policy) {
     } else if (s.reason) {
       eff.textContent += ' (not running: unknown reason)';
     }
-    tr.insertCell().textContent = s.source === 'config' ? 'config.toml' : (s.source === 'default' ? 'agent default' : 'unknown');
+    tr.insertCell().textContent = sources[s.source] || 'unknown';
     tr.insertCell().textContent = s.configured === undefined ? 'not set' : String(s.configured);
+    const next = tr.insertCell();
+    next.textContent = s.pending === undefined ? 'same' : String(s.pending);
+    if (s.pending !== undefined) next.style.fontWeight = '600';
   }
   box.appendChild(table);
+  const ov = policy.overlay;
+  if (ov && typeof ov === 'object') {
+    const p = document.createElement('p');
+    p.className = 'hint';
+    let txt = 'Console changes: ' + (MAINT_AGENT_POLICY_OVERLAY_STATES[ov.state] || 'unknown state');
+    if (ov.reason) txt += ' (' + String(ov.reason) + ')';
+    if (ov.revision) txt += '; revision ' + String(ov.revision);
+    if (ov.written_at) txt += ', written ' + String(ov.written_at);
+    p.textContent = txt;
+    if (ov.state === 'invalid') p.style.color = 'var(--warn, #f59e0b)';
+    box.appendChild(p);
+  }
   const digest = document.createElement('p');
   digest.className = 'hint';
   digest.textContent = 'Config loaded at the agent\'s last start: ' + String(policy.config_digest || 'unknown');
   box.appendChild(digest);
+  if (typeof uiRole !== 'undefined' && uiRole === 'admin') {
+    box.appendChild(renderMaintAgentPolicyEditor(policy, data));
+  }
   return box;
+}
+
+// The qualified values an admin may choose per key (owner question Q4,
+// decided). The agent and the main app enforce the same closed lists; this is
+// only the menu. Host-trust keys, interrupted_settle and the agent's internal
+// safety constants are not offered, and neither is the host lock.
+const MAINT_AGENT_POLICY_CHOICES = {
+  reconcile_on_startup: ['converge', 'off'],
+  resume_interrupted_gate: ['true', 'false'],
+  runtime_health_interval: ['off', '1m', '5m', '15m', '1h', '6h', '24h'],
+  runtime_recovery: ['off', 'restore_last_gated'],
+};
+
+// The admin's editor (owner decision D3, milestone 2;
+// docs/engineering/MAINT-RECOVERY-POLICY-WRITE-PATH.md §3.3). A key that
+// config.toml sets is pinned by the host and is not editable; under the
+// host's policy_lock nothing is. Each change is saved for the NEXT agent
+// start; this console never restarts the agent.
+function renderMaintAgentPolicyEditor(policy, data) {
+  const wrap = document.createElement('div');
+  wrap.setAttribute('data-min-role', 'admin');
+  wrap.id = 'support-maint-agent-policy-edit';
+  wrap.style.marginTop = '.5rem';
+  const title = document.createElement('div');
+  title.style.fontWeight = '600';
+  title.textContent = 'Change the recovery policy (admin)';
+  wrap.appendChild(title);
+  const note = document.createElement('p');
+  note.className = 'hint';
+  wrap.appendChild(note);
+  if (!policy.overlay) {
+    note.textContent = 'This agent version cannot change its recovery policy from the console. Upgrade the maintenance agent, or edit config.toml on the host.';
+    return wrap;
+  }
+  if (policy.policy_lock === true) {
+    note.textContent = 'The recovery policy is set on the host: policy_lock = true in config.toml refuses every console change.';
+    return wrap;
+  }
+  note.textContent = 'Saved changes take effect when the agent next starts. A key set in config.toml is set on the host and cannot be changed here.';
+  const table = document.createElement('table');
+  table.className = 'tbl';
+  table.style.width = '100%';
+  const selects = {};
+  for (const [key, label] of MAINT_AGENT_POLICY_KEYS) {
+    const s = policy[key] || {};
+    const tr = table.insertRow();
+    tr.insertCell().textContent = label;
+    const cell = tr.insertCell();
+    if (s.source === 'config' || s.configured !== undefined) {
+      cell.textContent = 'set on the host (config.toml): ' + String(s.configured === undefined ? s.effective : s.configured);
+      continue;
+    }
+    const sel = document.createElement('select');
+    sel.setAttribute('aria-label', label);
+    const keep = document.createElement('option');
+    keep.value = '';
+    keep.textContent = 'no change';
+    sel.appendChild(keep);
+    const unset = document.createElement('option');
+    unset.value = '__unset__';
+    unset.textContent = 'remove the console value (config.toml or the agent default)';
+    sel.appendChild(unset);
+    for (const v of MAINT_AGENT_POLICY_CHOICES[key]) {
+      const o = document.createElement('option');
+      o.value = v;
+      o.textContent = v;
+      sel.appendChild(o);
+    }
+    selects[key] = sel;
+    cell.appendChild(sel);
+  }
+  wrap.appendChild(table);
+  if (!Object.keys(selects).length) {
+    const p = document.createElement('p');
+    p.className = 'hint';
+    p.textContent = 'Every key is set on the host; nothing can be changed here.';
+    wrap.appendChild(p);
+    return wrap;
+  }
+  const save = document.createElement('button');
+  save.className = 'btn primary';
+  save.textContent = 'Save for the next agent start';
+  save.addEventListener('click', () => {
+    const changes = {set: {}, unset: []};
+    for (const [key, sel] of Object.entries(selects)) {
+      if (sel.value === '__unset__') changes.unset.push(key);
+      else if (sel.value) changes.set[key] = sel.value;
+    }
+    if (!Object.keys(changes.set).length && !changes.unset.length) {
+      toast('Choose at least one change', 'warning');
+      return;
+    }
+    submitMaintAgentPolicy(policy, data, changes);
+  });
+  wrap.appendChild(save);
+  return wrap;
+}
+
+// submitMaintAgentPolicy confirms and sends one change to the admin API,
+// which forwards it to the agent. The confirmation states each change, that
+// nothing changes now (it takes effect when the agent restarts), and the
+// consequences: runtime recovery on or startup recovery off asks for the key
+// name; turning startup recovery or the gate resume off while the agent
+// reports interrupted operations ends their resume chain (ADR-0063 P3b); the
+// observer off means the next start records no image provenance (P3a).
+async function submitMaintAgentPolicy(policy, data, changes) {
+  const lines = [];
+  for (const [key, label] of MAINT_AGENT_POLICY_KEYS) {
+    const now = String((policy[key] || {}).effective || 'unknown');
+    if (key in changes.set) lines.push(label + ': ' + now + ' -> ' + changes.set[key]);
+    else if (changes.unset.includes(key)) lines.push(label + ': ' + now + ' -> config.toml or the agent default');
+  }
+  const impact = ['Nothing changes now: the change takes effect when the agent restarts. This console does not restart the agent.'];
+  const ops = Array.isArray(data && data.interrupted_operations) ? data.interrupted_operations : [];
+  const resumeChain = changes.set.reconcile_on_startup === 'off' || changes.set.resume_interrupted_gate === 'false';
+  if (resumeChain && ops.length) {
+    impact.push('The agent reports ' + ops.length + ' interrupted operation(s). Starting with this off permanently ends their resume chain (resume_chain): the next start will not resume or finish them.');
+  } else if (resumeChain && data && data.interrupted_operations_error) {
+    impact.push('Whether the agent has interrupted operations is unknown (it could not read its journal). If it has any, starting with this off permanently ends their resume chain (resume_chain).');
+  }
+  if (changes.set.runtime_health_interval === 'off' || changes.unset.includes('runtime_health_interval')) {
+    impact.push('With the runtime health observer off the agent keeps no health store, so the next start records no image provenance for runtime recovery.');
+  }
+  let ok;
+  const dangerKey = changes.set.runtime_recovery === 'restore_last_gated' ? 'runtime_recovery'
+    : (changes.set.reconcile_on_startup === 'off' ? 'reconcile_on_startup' : '');
+  if (dangerKey) {
+    ok = await confirmDanger({title: 'Change the maintenance agent\'s recovery policy', msg: lines.join('; '),
+      impact: impact.join(' '), rollback: 'save the previous value; it takes effect at the following agent start',
+      confirmWord: dangerKey, okLabel: 'Save'});
+  } else {
+    ok = await confirmAction('Change the maintenance agent\'s recovery policy', lines.join('; '), 'Save',
+      {impact: impact.join(' '), okStyle: 'primary'});
+  }
+  if (!ok) return;
+  const rev = (policy.overlay && typeof policy.overlay.revision === 'number') ? policy.overlay.revision : 0;
+  let resp, body;
+  try {
+    resp = await apiFetch('/api/maintenance-agent/policy', {method: 'PUT', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({expected_revision: rev, set: changes.set, unset: changes.unset, confirm: true})});
+    body = await resp.json().catch(() => ({}));
+  } catch (e) {
+    toast('Could not save the recovery policy: ' + e.message, 'error');
+    return;
+  }
+  if (!resp.ok) {
+    toast('Not saved: ' + String(body.message || body.error || ('HTTP ' + resp.status)), 'error');
+    loadMaintAgentStatus();
+    return;
+  }
+  toast('Saved (revision ' + String(body.revision) + '); it takes effect when the agent restarts');
+  for (const w of (Array.isArray(body.warnings) ? body.warnings : [])) {
+    if (w && w.message) toast(String(w.message), 'warning');
+  }
+  loadMaintAgentStatus();
 }
 
 // The agent's crash-recovery journal (interrupted upgrades, rollbacks and
@@ -20414,6 +20595,8 @@ function resetBlockPage() {
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_runtime_unhealthy" title="Fires once when the maintenance agent reports the running proxy image unhealthy or stale; again only after it has been healthy (or another image) in between."> Proxy runtime unhealthy (agent)</label>
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_runtime_recovery" title="Fires when the maintenance agent's runtime recovery restores the previous image or fails to, and once per distinct reason when it refuses to act."> Runtime recovery attempt (agent)</label>
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_recovery_required" title="Fires once when the maintenance agent reports recovery_required: an interrupted or failed upgrade, rollback or restore it could not prove safe needs an operator. Again only after it has been resolved in between."> Recovery required (agent)</label>
+        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_policy_changed" title="Fires when an admin saves a change to the maintenance agent's recovery policy from this console. The change takes effect when the agent next starts."> Recovery policy changed (agent)</label>
+        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_policy_invalid" title="Fires once when the maintenance agent reports its console recovery-policy change invalid: it was ignored and config.toml and the defaults are in effect. Again only after another state in between."> Recovery policy invalid (agent)</label>
         <!-- Adaptive decryption-exclusion alerts: the store filters on exact event
              names (or "*"), so these must be listed here for GUI-managed webhooks
              to subscribe (same class as the release-catalog events above). -->
