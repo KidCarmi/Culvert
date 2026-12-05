@@ -47,7 +47,7 @@ var threatDomains = map[string]string{
 // TestSOCKS5ThreatFeed_RefusedInEveryMode: the listed domain is refused before
 // any dial in every mode, and the clean destination still connects.
 func TestSOCKS5ThreatFeed_RefusedInEveryMode(t *testing.T) {
-	for _, mode := range []socks5PolicyMode{socks5PolicyLegacy, socks5PolicyShadow, socks5PolicyEnforce} {
+	for _, mode := range []socks5PolicyMode{socks5PolicyShadow, socks5PolicyEnforce} {
 		t.Run(modeName(mode), func(t *testing.T) {
 			env := newEnforceEnv(t, mode, nil, "allow")
 			withDomainThreatFeed(t, threatDomains)
@@ -71,12 +71,7 @@ func TestSOCKS5ThreatFeed_RefusedInEveryMode(t *testing.T) {
 	}
 }
 
-func modeName(m socks5PolicyMode) string {
-	if m == socks5PolicyLegacy {
-		return "legacy"
-	}
-	return socks5ModeLabel(m)
-}
+func modeName(m socks5PolicyMode) string { return socks5ModeLabel(m) }
 
 // TestSOCKS5ThreatFeed_Order: a destination on both the blocklist and the feed
 // is BLOCKED (blocklist first, as CONNECT); a listed destination an Allow rule

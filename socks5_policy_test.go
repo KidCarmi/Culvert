@@ -317,28 +317,31 @@ var shadowTableCases = []struct {
 }
 
 // TestSOCKS5Shadow_NeverRefusesAndRecordsVerdict is the core stage-2 gate. Each
-// destination is connected twice over a real handshake — once in legacy, once
-// in shadow — and must be served IDENTICALLY (reply 0x00, bytes relayed, the
-// same request-log entry with no policy attribution). Only shadow records the
-// verdict, and the would_block cases log POLICY_WOULD_BLOCK.
+// destination is connected twice over a real handshake in shadow — once with
+// an empty rulebase and default allow (the baseline), once with the case's
+// rules — and must be served IDENTICALLY (reply 0x00, bytes relayed, the same
+// request-log entry with no policy attribution): the verdict never changes
+// the outcome. The would_block cases log POLICY_WOULD_BLOCK. (The baseline was
+// legacy mode until legacy was retired; an empty rulebase is the same "no
+// policy" reference inside the mode under test.)
 func TestSOCKS5Shadow_NeverRefusesAndRecordsVerdict(t *testing.T) {
 	for _, tc := range shadowTableCases {
 		t.Run(tc.name, func(t *testing.T) {
-			var legacy socks5Outcome
-			t.Run("legacy", func(t *testing.T) {
-				out, delta, logs := runSOCKS5Once(t, socks5PolicyLegacy, tc.rules, tc.defaultAction, tc.atyp, tc.host)
-				legacy = out
-				if delta != (shadowCounters{}) {
-					t.Errorf("legacy mode moved the shadow counters: %+v", delta)
+			var baseline socks5Outcome
+			t.Run("baseline", func(t *testing.T) {
+				out, _, logs := runSOCKS5Once(t, socks5PolicyShadow, nil, "allow", tc.atyp, tc.host)
+				baseline = out
+				if out.reply != 0x00 {
+					t.Fatalf("baseline refused %s (0x%02x)", tc.host, out.reply)
 				}
 				if strings.Contains(logs, "POLICY_WOULD_BLOCK") {
-					t.Errorf("legacy mode logged a would-block line:\n%s", logs)
+					t.Errorf("an empty rulebase with default allow logged a would-block line:\n%s", logs)
 				}
 			})
 			t.Run("shadow", func(t *testing.T) {
 				out, delta, logs := runSOCKS5Once(t, socks5PolicyShadow, tc.rules, tc.defaultAction, tc.atyp, tc.host)
-				if out != legacy {
-					t.Fatalf("shadow changed the connection outcome: shadow=%+v legacy=%+v", out, legacy)
+				if out != baseline {
+					t.Fatalf("the shadow verdict changed the connection outcome: rules=%+v baseline=%+v", out, baseline)
 				}
 				if out.reply != 0x00 {
 					t.Fatalf("SOCKS5 reply = 0x%02x, want 0x00: shadow must never refuse", out.reply)
@@ -608,51 +611,43 @@ func TestSOCKS5Shadow_DoesNotChargePolicyAccounting(t *testing.T) {
 	}
 }
 
-// ── Legacy ─────────────────────────────────────────────────────────────────
+// ── Default (no key) ───────────────────────────────────────────────────────
 
-// TestSOCKS5Shadow_LegacyEvaluatesNothing pins the default: with rules that
-// would block every destination, a legacy connection is served, no evaluation
-// is counted (the decision counter is charged by EVERY evaluation, so an
-// unchanged counter proves none ran), the rule's hit counter is untouched, no
-// would-block line is logged and the metric families are absent from /metrics.
-func TestSOCKS5Shadow_LegacyEvaluatesNothing(t *testing.T) {
+// TestSOCKS5PolicyMode_DefaultEnforces pins the SWG-901 default: a node that
+// configures the SOCKS5 listener and leaves proxy.socks5_policy_mode unset is
+// decided by Stage-2 policy. With a rule that drops every destination, both a
+// domain and an IPv4 destination are refused, the rule is charged, and the
+// enforce series appear on /metrics. A mutant restoring an unenforced default
+// serves them and fails here.
+func TestSOCKS5PolicyMode_DefaultEnforces(t *testing.T) {
 	setupProxyTest(t)
-	sink := captureLoggerForTest(t)
-	useSOCKS5PolicyModeForTest(t, socks5PolicyLegacy)
-	openSOCKS5WouldBlockLogForTest(t)
-	installPolicyForTest(t, []PolicyRule{{Priority: 1, Name: "legacy-drop-all", DestFQDN: "*", Action: ActionDrop}}, "deny")
+	_ = captureLoggerForTest(t)
+	useSOCKS5PolicyModeForTest(t, socks5PolicyShadow) // the install below must replace it
+	installSOCKS5PolicyMode("", true)
+	if got := loadSOCKS5PolicyMode(); got != socks5PolicyEnforce {
+		t.Fatalf("no key installed %v, want enforce", got)
+	}
+	resetSOCKS5PolicyListenerForTest()
+	t.Cleanup(resetSOCKS5PolicyListenerForTest)
+	noteSOCKS5PolicyListener(1080)
+	installPolicyForTest(t, []PolicyRule{{Priority: 1, Name: "default-drop-all", DestFQDN: "*", Action: ActionDrop}}, "deny")
 	t.Cleanup(reqlog.SwapRingForTest())
 	allowLoopbackSOCKS5ForTest(t)
 	port := startEchoServerForTest(t)
 	ln := startSOCKS5Listener(t)
 
-	before := readShadowCounters()
 	for _, d := range []struct {
 		atyp byte
 		host string
 	}{{socks5ATYPDomain, "localhost"}, {socks5ATYPIPv4, "127.0.0.1"}} {
-		reply, conn := socks5ConnectATYP(t, ln.Addr().String(), d.atyp, d.host, port)
-		if reply != 0x00 {
-			t.Fatalf("legacy refused %s (0x%02x)", d.host, reply)
-		}
-		assertTunnelEchoes(t, conn)
+		got := socks5Try(t, ln.Addr().String(), d.atyp, d.host, port)
+		assertEnforceReply(t, got, socks5NoReply) // Drop: RST, as CONNECT drops
 	}
-	if d := readShadowCounters().minus(before); d != (shadowCounters{}) {
-		t.Errorf("legacy mode evaluated or counted: %+v", d)
+	if hits := ruleHitsForTest(t, "default-drop-all"); hits < 2 {
+		t.Errorf("the drop-all rule was charged %d time(s), want 2", hits)
 	}
-	for _, r := range policyStore.List() {
-		if r.HitCount != 0 {
-			t.Errorf("legacy mode charged rule %q (%d hits)", r.Name, r.HitCount)
-		}
-	}
-	if strings.Contains(sink.String(), "POLICY_WOULD_BLOCK") || strings.Contains(sink.String(), "policy mode") {
-		t.Errorf("legacy mode logged something new:\n%s", sink.String())
-	}
-	body := scrapeMetricsNoToken(t)
-	for _, fam := range []string{"culvert_socks5_policy_decisions_total", "culvert_socks5_requests_total"} {
-		if strings.Contains(body, fam) {
-			t.Errorf("legacy /metrics exposes %s; the series must be absent outside shadow mode", fam)
-		}
+	if body := scrapeMetricsNoToken(t); !strings.Contains(body, `culvert_socks5_policy_decisions_total{mode="enforce"`) {
+		t.Error("the default mode must expose the enforce series on /metrics")
 	}
 }
 
@@ -684,6 +679,9 @@ func TestSOCKS5Shadow_MetricsExposition(t *testing.T) {
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			useSOCKS5PolicyModeForTest(t, tc.mode)
+			resetSOCKS5PolicyListenerForTest()
+			t.Cleanup(resetSOCKS5PolicyListenerForTest)
+			noteSOCKS5PolicyListener(1080) // the families exist only on a node with the listener
 			body := scrapeMetricsNoToken(t)
 			c := readShadowCounters()
 			d := c.decisions
@@ -930,22 +928,23 @@ func loadConfigForTest(t *testing.T, yaml string) (*FileConfig, error) {
 	return loadFileConfig(path)
 }
 
-// TestSOCKS5PolicyMode_ConfigKey pins the YAML contract: absent → legacy,
-// legacy/shadow/enforce accepted, anything else rejected.
+// TestSOCKS5PolicyMode_ConfigKey pins the YAML contract: absent → enforce,
+// shadow/enforce accepted, the retired legacy refused naming its replacement,
+// anything else rejected.
 func TestSOCKS5PolicyMode_ConfigKey(t *testing.T) {
 	cases := []struct {
 		name, yaml string
 		want       socks5PolicyMode
 		wantErr    string
 	}{
-		{"absent", "proxy:\n  socks5_port: 1080\n", socks5PolicyLegacy, ""},
-		{"legacy", "proxy:\n  socks5_policy_mode: legacy\n", socks5PolicyLegacy, ""},
+		{"absent", "proxy:\n  socks5_port: 1080\n", socks5PolicyEnforce, ""},
+		{"legacy_retired", "proxy:\n  socks5_policy_mode: legacy\n", 0, `"legacy" was retired`},
 		{"shadow", "proxy:\n  socks5_policy_mode: shadow\n", socks5PolicyShadow, ""},
 		{"enforce", "proxy:\n  socks5_policy_mode: enforce\n", socks5PolicyEnforce, ""},
 		{"enforce_case_sensitive", "proxy:\n  socks5_policy_mode: Enforce\n", 0, `got "Enforce"`},
 		{"garbage", "proxy:\n  socks5_policy_mode: observe\n", 0, `got "observe"`},
 		{"case_sensitive", "proxy:\n  socks5_policy_mode: Shadow\n", 0, `got "Shadow"`},
-		{"empty_string_is_absent", "proxy:\n  socks5_policy_mode: \"\"\n", socks5PolicyLegacy, ""},
+		{"empty_string_is_absent", "proxy:\n  socks5_policy_mode: \"\"\n", socks5PolicyEnforce, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -967,9 +966,12 @@ func TestSOCKS5PolicyMode_ConfigKey(t *testing.T) {
 	}
 }
 
-// TestInstallSOCKS5PolicyMode pins the startup install: legacy logs nothing
-// (byte-identical startup output), shadow installs and announces itself, and
-// shadow or enforce without a listener says it has no effect.
+// TestInstallSOCKS5PolicyMode pins the startup install: no key installs
+// enforce and announces it when the listener is configured, logs nothing when
+// it is not (an ordinary appliance's startup output is unchanged); shadow
+// installs and announces itself; an explicit mode without a listener says it
+// has no effect; a value that slipped past validation (legacy) installs
+// enforce, fail closed.
 func TestInstallSOCKS5PolicyMode(t *testing.T) {
 	cases := []struct {
 		raw        string
@@ -977,8 +979,9 @@ func TestInstallSOCKS5PolicyMode(t *testing.T) {
 		want       socks5PolicyMode
 		wantLogSub string
 	}{
-		{"", true, socks5PolicyLegacy, ""},
-		{"legacy", true, socks5PolicyLegacy, ""},
+		{"", true, socks5PolicyEnforce, "inspection_unsupported"},
+		{"", false, socks5PolicyEnforce, ""},
+		{"legacy", true, socks5PolicyEnforce, "enforcing"},
 		{"shadow", true, socks5PolicyShadow, "NEVER refused"},
 		{"shadow", false, socks5PolicyShadow, "listener is disabled"},
 		{"enforce", true, socks5PolicyEnforce, "inspection_unsupported"},
@@ -987,14 +990,17 @@ func TestInstallSOCKS5PolicyMode(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.raw+"/"+strconv.FormatBool(c.listener), func(t *testing.T) {
 			sink := captureLoggerForTest(t)
-			useSOCKS5PolicyModeForTest(t, socks5PolicyLegacy)
+			useSOCKS5PolicyModeForTest(t, socks5PolicyShadow)
+			if c.want == socks5PolicyShadow {
+				useSOCKS5PolicyModeForTest(t, socks5PolicyEnforce)
+			}
 			installSOCKS5PolicyMode(c.raw, c.listener)
 			if got := loadSOCKS5PolicyMode(); got != c.want {
 				t.Fatalf("installed %v, want %v", got, c.want)
 			}
 			logs := sink.String()
 			if c.wantLogSub == "" && logs != "" {
-				t.Fatalf("legacy install logged %q; startup output must be unchanged", logs)
+				t.Fatalf("install logged %q; startup output must be unchanged", logs)
 			}
 			if c.wantLogSub != "" && !strings.Contains(logs, c.wantLogSub) {
 				t.Fatalf("install log %q missing %q", logs, c.wantLogSub)

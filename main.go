@@ -294,6 +294,11 @@ func runStartupSequence(s *startupState) *http.Server {
 	// initClusterIdentity, answers every peer "starting".
 	enterStartupIdentityPhase()
 	initAuth(s)
+	// Durable Authentication Posture (ADR-0063): open the marker BEFORE any
+	// path that can activate a proxy identity provider (registry load, legacy
+	// providers, cluster snapshots); the missing-marker migration completes in
+	// loadPersistentAdminState once every source of evidence is loaded.
+	initProxyAuthPosture(proxyAuthPosturePath())
 	initSession(s)
 	initObservability(s)
 	initLogStore(s)
@@ -309,6 +314,13 @@ func runStartupSequence(s *startupState) *http.Server {
 
 	// ── Phase 2: configuration stores, then cross-store reconciliation ──────
 	enterStartupStoresPhase()
+	// Configuration-store generation tracking (config_store_generations.go)
+	// arms FIRST: background writers start inside this phase (the threat
+	// feed syncer in initScanning, the blocklist feeds in
+	// initBackgroundServices), and a change they make before arming would
+	// go uncounted. A store load is not a mutation, so arming before the
+	// loads records nothing spurious.
+	armConfigStoreGenerations()
 	initConnAndRateLimit(s)
 	initBlocklist(s)
 	initRootCA(s)
@@ -326,6 +338,12 @@ func runStartupSequence(s *startupState) *http.Server {
 	// no write, no version movement — on a clean boot. Runs long before any
 	// listener starts (startUI / startProxy come after the init block).
 	reconcileObjectRefNames()
+	// POL-008: report stored rules whose category / category-group reference
+	// no category authority resolves. Here, not in PolicyStore.Load: the
+	// authorities (catStore, groups, effective view, community DB) load in
+	// initURLCategories, AFTER initPolicy — judging at Load would report every
+	// category reference as dangling. Read-only; enforcement is unchanged.
+	armUnresolvedCategoryRefReporting()
 	initSSLBypassAndDPI(s)
 	initH2InspectServer() // PR3d: eager-build the shared graceful-shutdown H2 server
 	initRewriteAndDefaultAction(s)
@@ -342,6 +360,10 @@ func runStartupSequence(s *startupState) *http.Server {
 	initMCPRollout(s)      // PR-11: disabled-by-default rollout composition (Gateway/Management isolated)
 	initMCPDistribution(s) // PR-12: disabled-by-default DP applier composition (after rollout state is restored)
 	loadReleaseManagement(resolveReleaseStartupConfig())
+	// Every configuration store is bound to its file: register those files
+	// with the config durability ledger (storage_ledger_targets.go) before
+	// the activation, whose standby/data-plane replay writes them.
+	registerConfigLedgerTargets()
 
 	// ── Phase 3: role activation ────────────────────────────────────────────
 	// Every store CurrentConfigSnapshot captures, and every store a snapshot
@@ -1296,7 +1318,7 @@ func initSOCKS5(s *startupState) {
 	// disclosure reads the installed mode, so it runs after: logging and
 	// diagnostics only, a no-op when SOCKS5 is disabled.
 	installSOCKS5PolicyMode(s.fc.Proxy.SOCKS5PolicyMode, s.socks5PortVal > 0)
-	logSOCKS5LegacyPolicyPosture(s.socks5PortVal)
+	noteSOCKS5PolicyListener(s.socks5PortVal)
 	if s.socks5PortVal > 0 {
 		// CHAOS-102: arm the pre-posture gate BEFORE the bind. startSOCKS5
 		// blocks until the first bind(2) resolves and the accept loop is
@@ -1452,7 +1474,7 @@ func installSignalHandlers(s *startupState) (quit, sighup chan os.Signal) {
 		}
 		reloaded.logDeprecatedRateLimitKey()
 		applyHotReload(reloaded)
-		logger.Println("Config reloaded successfully")
+		logger.Println("Config reload finished")
 	})
 	go reloader.run(appLifecycleCtx)
 	return quit, sighup
@@ -1864,6 +1886,12 @@ func activateControlPlane(grpcAddr, certFile, keyFile, caFile, clusterDBPath str
 	// rebind attempt — a write every 30 s for the length of an outage, to
 	// re-derive state that has not changed.
 	globalConfigStore.armVersionPersistence(filepath.Join(dataDir, cpConfigVersionFile))
+	// ADR-0064 part D: this activation's lineage is durable before its first
+	// commit (the initial publish below). On an HA-configured node a lineage
+	// that cannot be written means this node does not become a control plane.
+	if err := openActivationLineage(); err != nil {
+		return err
+	}
 	// CHAOS-71: from here on the CP address list is owned by its source, so a
 	// full publish captured before a delayed bind can never overwrite the list
 	// the activation publishes (ConfigStore.Update).
@@ -1924,6 +1952,28 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 // FileConfig. It only touches settings that can be changed without restarting
 // listeners (blocklist, policy, rewrite rules, rate limit, default action, etc.).
 func applyHotReload(fc *FileConfig) {
+	// ADR-0064: the DISTRIBUTED part of a reload obeys the same hold as an
+	// admin write (a node that cannot show it leads, a leader role without the
+	// lease). The node-local part — this node's own upstream proxy pool — is
+	// an independent service and still applies (the admin gate draws the same
+	// line per route: ha_write_classes.go).
+	if reason, held := haWriteHold(); held {
+		logger.Printf("Reload: distributed configuration (blocklist, policy, default action, rate limit, IP filter, "+
+			"rewrite rules) NOT reloaded: %q; node-local settings are applied. Send SIGHUP again once the hold is cleared",
+			sanitizeLog(reason))
+		applyHotReloadNodeLocal(fc)
+		return
+	}
+	policyReloaded := applyHotReloadDistributed(fc)
+	applyHotReloadNodeLocal(fc)
+	// Last: a reloaded policy file is a change to the running rulebase and
+	// reaches the fleet now, with everything else this reload applied.
+	publishAfterPolicyFileReload(fc.Proxy.PolicyFile, policyReloaded)
+}
+
+// applyHotReloadDistributed applies the settings a leader distributes, and
+// reports whether the policy file was reloaded.
+func applyHotReloadDistributed(fc *FileConfig) (policyReloaded bool) {
 	// Blocklist
 	if fc.Proxy.Blocklist != "" {
 		if err := bl.Load(fc.Proxy.Blocklist); err != nil {
@@ -1934,7 +1984,10 @@ func applyHotReload(fc *FileConfig) {
 	}
 
 	// Policy rules
-	policyReloaded := hotReloadPolicyFile(fc.Proxy.PolicyFile)
+	policyReloaded = hotReloadPolicyFile(fc.Proxy.PolicyFile)
+	// Either may have rebound its store to another file: the durability
+	// ledger follows (storage_ledger_targets.go).
+	refreshConfigLedgerTargets()
 
 	// Default action. Skipped when the policy file was refused: see
 	// hotReloadPolicyFile (POL-005).
@@ -1973,7 +2026,12 @@ func applyHotReload(fc *FileConfig) {
 		publishRewriteRules(fc.Rewrite)
 		logger.Printf("Reload: rewrite %d rules", len(fc.Rewrite))
 	}
+	return policyReloaded
+}
 
+// applyHotReloadNodeLocal applies the settings that belong to this node alone
+// and are never distributed.
+func applyHotReloadNodeLocal(fc *FileConfig) {
 	// Upstream proxy pool. Gated on a non-empty YAML list so a reload with no
 	// upstream section does not wipe GUI-configured proxies; resolution is
 	// shared with the startup slice (resolveUpstreamPoolStartupConfig).
@@ -1988,8 +2046,4 @@ func applyHotReload(fc *FileConfig) {
 		applyUpstreamProxy()
 		logger.Printf("Reload: upstream %s", formatUpstreamSummary(ucfg.Proxies))
 	}
-
-	// Last: a reloaded policy file is a change to the running rulebase and
-	// reaches the fleet now, with everything else this reload applied.
-	publishAfterPolicyFileReload(fc.Proxy.PolicyFile, policyReloaded)
 }

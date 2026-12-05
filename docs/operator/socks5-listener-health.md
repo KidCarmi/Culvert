@@ -28,9 +28,9 @@ How SOCKS5 meets access policy depends on `proxy.socks5_policy_mode`
 
 | Mode | Stage-2 policy (rules, default action) | Diagnostics row |
 |---|---|---|
-| `legacy` (default) | Not evaluated | `warn`, plus one startup `WARNING` line |
+| `enforce` (default; key absent) | Decides, like CONNECT; rules that require TLS inspection are refused | `ok` |
 | `shadow` | Evaluated and recorded, never enforced | `warn` |
-| `enforce` | Decides, like CONNECT; rules that require TLS inspection are refused | `ok` |
+| `legacy` | Retired: refused at startup | — |
 
 In **every** mode SOCKS5 applies the per-IP connection limit, IP filter, rate
 limit, destination-name length/IDNA/zoned-IPv6 checks, USER/PASS through the
@@ -75,7 +75,7 @@ degraded, `fail` while down, and it carries the consecutive-error count, the
 reason class and a suggested action.
 
 **`/api/diagnostics`** — the `socks5_policy_enforcement` row (report-only;
-`warn` in legacy and shadow, `ok` in enforce) while the listener is
+`ok` in enforce, `warn` in shadow) while the listener is
 configured; see [Policy enforcement](#policy-enforcement).
 
 **`/readyz`** — a `socks5` row. **Report-only**: a node whose SOCKS5 listener is
