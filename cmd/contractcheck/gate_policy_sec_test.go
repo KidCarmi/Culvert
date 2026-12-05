@@ -102,3 +102,34 @@ func TestPolicySec_WorkflowLeavesTheLiveClockToTheRunner(t *testing.T) {
 		t.Fatal("no step runs contractcheck surface: the check above proves nothing")
 	}
 }
+
+// Gap 3, regex scope. The original narrowness check probed a finite set of
+// claims (the empty claim and one-character keys); a free RE2 pattern that
+// misses those probes can still match every declaration of a kind. Each of
+// these base policies would pre-authorize GATE_DB_PASSWORD (and nearly every
+// other env var) as a secret, so none may authorize anything.
+func TestPolicySec_BroadPatternsAuthorizeNothing(t *testing.T) {
+	for name, pat := range map[string]string{
+		"two or more of anything":       `env:proxy:.{2,}`,
+		"anything with an underscore":   `env:proxy:.+_.*`,
+		"character classes":             `env:proxy:[A-Z]+_[A-Z_]+`,
+		"product prefix only":           `env:proxy:GATE_.+`,
+		"alternation across kinds":      `(?:env|flag|file):proxy:GATE_[A-Z_]{2,}`,
+		"alternation with a broad half": `env:proxy:GATE_[A-Z0-9_]+_TOKEN|env:proxy:[A-Z]{2,}[A-Z_]*`,
+		"case folding":                  `(?i)env:proxy:g[a-z_]{3,}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			policy := strings.Replace(gatePolicySP1, "'env:proxy:GATE_[A-Z0-9_]+_TOKEN'", "'"+pat+"'", 1)
+			base := policyBase(map[string]string{gatePolicyPath: policy})
+			out, err := policyVerdict(t, gateBaseDate, base, withSecret(t, base, "GATE_DB_PASSWORD"))
+			mustFail(t, out, err, "proxy.db.token: entering low-requirement class secret needs an owner approval")
+			if strings.Contains(out, "POLICY SP-001 authorizes") {
+				t.Fatalf("a broad pattern authorized a classification:\n%s", out)
+			}
+			if note := reportLine(out, "NOTE standing policy "+gatePolicyPath); !strings.Contains(note, "authorizes nothing") {
+				t.Fatalf("no NOTE refuses the broad policy:\n%s", out)
+			}
+			noGovernance(t, out)
+		})
+	}
+}
