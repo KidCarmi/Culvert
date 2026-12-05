@@ -1135,6 +1135,66 @@ becomes **blocking** only when all of these hold:
 Until then PR-1 runs **report-only**. Its summary states "declaration coverage
 only; no behavioral proof" in so many words.
 
+**Activation (W-PR2).** PR-3 met these criteria. The trusted step now always
+runs `contractcheck surface -enforce`, and an activation guard decides whether
+its verdict fails the job:
+
+- **The guard** is the job-level constant `MSC_ENFORCE` in
+  `.github/workflows/product-contracts.yml`. Every Management Surface Contract
+  step has `continue-on-error: ${{ env.MSC_ENFORCE != 'true' }}`.
+- **It cannot be flipped by a pull request.** `pull_request_target` always runs
+  the base copy of the workflow, and the workflow is in the governance surface,
+  so editing it is a signed transition. A pull request cannot flip the guard,
+  drop `-enforce` or change the checker for its own run.
+  `TestGateBypass_EditsTheWorkflow` and `TestGateBypass_EditsTheChecker` pin
+  this.
+- **It ships `"false"`.** Every summary states the guard state and the verdict
+  the blocking gate would reach. The owner sets it to `"true"` once the gate
+  has run green in hosted CI.
+- **Blocking.** With the guard on, every `PROBLEM` fails the gate. That
+  includes:
+  - a new customer-managed capability without its surfaces;
+  - an internal, secret or break-glass control on an API or GUI surface;
+  - a removed binding row or probe value;
+  - any weakening without an owner-approved record;
+  - a new unclassified declaration;
+  - a governance change without a base-key signature.
+
+  Everything in the "Passes, no human" rows of the §16.2 matrix still passes
+  without a human. `cmd/contractcheck/gate_rules_test.go` holds a negative and
+  a positive fixture per rule.
+- **Fail closed on inputs.** With `-enforce`, the checker refuses to run
+  without `-base`, `-frontend`, `-approvals` or `-openapi`. It reports each of
+  these as a `PROBLEM`, not a `NOTE`:
+  - a base with no manifest;
+  - a missing binding table, frontend extract or OpenAPI spec;
+  - an empty frontend extract.
+
+  With the guard on, a failure of any step that produces an input fails the
+  job.
+- **Binding table.** The checker reads it at the fixed path
+  `surface.BindingsPath` (`mgmt_surface_bindings_test.go`), from the base
+  build. The workflow does not name it: a path literal in the workflow would
+  become part of the governed closure (§16.2), so every binding-row change
+  would need a signature. Renaming, moving or stubbing the table fails the
+  gate (`TestGateBypass_RenamesOrMovesTheBindingTable`).
+- **The behavioral harness (MGT-001)** runs in the untrusted `pull_request`
+  lane, in the root package of the Fast PR Gate's sharded race job. It is
+  never run by the trusted job.
+- **Local reproduction.** `TestGateWorkflowE2E` (opt-in with
+  `CULVERT_MSC_WORKFLOW_E2E=1`) runs the workflow's own `run:` steps verbatim
+  against synthetic merge trees, with the guard off and on.
+- **Not yet implemented.** Standing policies (§16.2) wait on the owner
+  decisions listed in W-PR2's report:
+  - the policy digest and signature location;
+  - the dependency allowlist;
+  - the `requires` vocabulary;
+  - the `claims_match` dialect;
+  - the expiry reference.
+
+  Until then, every low-requirement classification needs a per-entry
+  signature. That is stricter, not weaker.
+
 ### 16.4 Trusted analyzer environment (requirement 2)
 
 The trusted `pull_request_target` job:
@@ -1247,7 +1307,7 @@ directly.
 | W-RC2 | Failing tests → fleet-publish remediation + product contract | Yes (security fix) |
 | W-D3 | Policy visibility on #2116 + recovery alert; write-path design | Yes (additive visibility) |
 | W-PR3 | Real-product harness, harness self-test, DP convergence fixture | Tests |
-| W-PR2 | Blocking activation (after §16.3 criteria) + standing policies | CI |
+| W-PR2 | Blocking activation (after §16.3 criteria) + standing policies. Enforcing step behind the `MSC_ENFORCE` guard, shipped off; standing policies await owner decisions (§16.3 "Activation (W-PR2)") | CI |
 
 **ASTRA (requirement 7)** reviews each production PR adversarially. All 18
 prototype regressions move into the production test suite permanently.

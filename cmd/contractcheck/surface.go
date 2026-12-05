@@ -29,7 +29,7 @@ func parseSurfaceFlags(args []string) (*surfaceFlags, error) {
 	fs.StringVar(&f.base, "base", "", "base revision whose manifest (and binding table) is the reference; empty compares nothing")
 	fs.StringVar(&f.manifest, "manifest", surface.ManifestPath, "manifest path, relative to the repository root")
 	fs.StringVar(&f.frontend, "frontend", "", "frontend extractor TSV (internal/contracts/surface/frontend/extract.js output)")
-	fs.StringVar(&f.bindings, "bindings", "", "repository-relative Go file holding func mgmtBindings()")
+	fs.StringVar(&f.bindings, "bindings", "", "repository-relative Go file holding func mgmtBindings() (with -enforce, default "+surface.BindingsPath+")")
 	fs.StringVar(&f.approvals, "approvals", "", "file of verified approval digests, one per line (built by the trusted workflow)")
 	fs.StringVar(&f.today, "today", time.Now().UTC().Format("2006-01-02"), "date expiries are checked against (YYYY-MM-DD)")
 	fs.StringVar(&f.openapi, "openapi", "api/openapi/openapi.yaml", "OpenAPI spec, relative to the repository root ('' to skip)")
@@ -45,7 +45,30 @@ func parseSurfaceFlags(args []string) (*surfaceFlags, error) {
 	if _, err := time.Parse("2006-01-02", f.today); err != nil {
 		return nil, fmt.Errorf("surface: -today %q is not a date", f.today)
 	}
+	if f.enforce {
+		if err := f.enforced(); err != nil {
+			return nil, err
+		}
+	}
 	return f, nil
+}
+
+// enforced makes the blocking gate fail closed on its inputs (ADR-0066
+// W-PR2): an input the trusted workflow did not supply must never switch a
+// check off. The binding table is read at its fixed path unless a test names
+// another file, so neither the workflow nor a pull request chooses it.
+func (f *surfaceFlags) enforced() error {
+	for _, in := range []struct{ flag, value string }{
+		{"-base", f.base}, {"-frontend", f.frontend}, {"-approvals", f.approvals}, {"-openapi", f.openapi},
+	} {
+		if in.value == "" {
+			return fmt.Errorf("surface: -enforce requires %s: a missing gate input must not switch its checks off", in.flag)
+		}
+	}
+	if f.bindings == "" {
+		f.bindings = surface.BindingsPath
+	}
+	return nil
 }
 
 // runSurface evaluates the Management Surface Contract on the working tree
@@ -95,7 +118,7 @@ func runSurface(args []string, out io.Writer) error {
 }
 
 func surfaceInput(f *surfaceFlags) (*surface.RunInput, func(), error) {
-	in := &surface.RunInput{Repo: ".", Today: f.today}
+	in := &surface.RunInput{Repo: ".", Today: f.today, RequireInputs: f.enforce}
 	noop := func() {}
 	var err error
 	if in.Head, err = readOptional(f.manifest); err != nil {
