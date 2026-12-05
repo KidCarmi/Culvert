@@ -1458,6 +1458,10 @@ Recorded here because it adds a boundary.
   durability predicate (`configStoresDurableNow`), the `Retain` call on each
   ledger registration and the `config_store_durability` row
   (`config_store_generations.go`).
-- **Not done.** The session secret and `cluster.json` are classified
-  pending and tracked by a follow-up PR (G3b). The memory-first stores
-  followed in G2, the SSL bypass list and DPI scanner in G3a.
+- **Main-owned files.** The session secret (`session_secret_generations.go`)
+  and `cluster.json` (`cluster_store_generations.go`) are tracked in main,
+  where their writers live; heartbeat liveness and memory-only session keys
+  are deliberately not marked.
+- **Done.** Every ledger target is `genTracked`: the memory-first stores in
+  G2, the SSL bypass list and DPI scanner in G3a, the session secret and
+  `cluster.json` in G3b.
