@@ -105,7 +105,7 @@ func (c *checker) lowRequirementApprovals() {
 			c.bad("%s: entering low-requirement class %s: approval_expires %s: the signature can no longer be used", cp.ID, cp.Class, msg)
 		}
 		if d := CapabilityDigest(cp); !c.in.Approved[d] {
-			c.bad("%s: entering low-requirement class %s needs an owner approval bound to digest %s", cp.ID, cp.Class, d)
+			c.bad("%s: entering low-requirement class %s needs an owner approval bound to digest %s%s", cp.ID, cp.Class, d, c.unusableCover(base[cp.ID], cp))
 		}
 	}
 }

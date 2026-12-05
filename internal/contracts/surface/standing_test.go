@@ -20,7 +20,11 @@ authorizes:
 
 func loadOne(t *testing.T, path, mode, body, baseDate string) (valid []*StandingPolicy, problems []string) {
 	t.Helper()
-	return LoadPolicies(&PolicyInput{Files: []PolicyFile{{Path: path, Mode: mode, Data: []byte(body)}}, BaseDate: baseDate}, []string{"proxy", "maint"})
+	valid, unusable := LoadPolicies(&PolicyInput{Files: []PolicyFile{{Path: path, Mode: mode, Data: []byte(body)}}, BaseDate: baseDate}, []string{"proxy", "maint"})
+	for _, u := range unusable {
+		problems = append(problems, u.Message)
+	}
+	return valid, problems
 }
 
 func TestStandingPolicy_TwelveMonthBoundaryIsInclusive(t *testing.T) {

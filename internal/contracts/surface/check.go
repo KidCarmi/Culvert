@@ -31,6 +31,9 @@ type CheckInput struct {
 	// BaseGoSum each base product module directory's go.sum (standing.go).
 	Policies  []*StandingPolicy
 	BaseGoSum map[string][]byte
+	// Unusable are the base policies that authorize nothing; a
+	// classification one of them would have covered names it.
+	Unusable []UnusablePolicy
 	// PolicyUses, when set, receives one line per standing-policy use.
 	PolicyUses *[]string
 }

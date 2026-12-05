@@ -41,8 +41,14 @@ import (
 //   - a dependency policy lists exact module paths (no patterns) and covers a
 //     module only at a version the BASE go.sum of its product already holds.
 //
-// Any defect makes the whole policy invalid: it authorizes nothing and is a
-// PROBLEM. A policy is never partially applied.
+// Any defect makes the whole policy invalid: it authorizes nothing and is
+// never partially applied. An expired or invalid BASE policy is a NOTE, not a
+// PROBLEM (owner decision on W-PR2b, under D2's "no recurring bottleneck"):
+// a merged policy's expiry date or defect must not block unrelated pull
+// requests until the owner clears it. A
+// classification that only that policy would have covered still needs a
+// per-entry signature, and its PROBLEM names the policy. A policy a pull
+// request adds or edits is a governance change, reported as one.
 
 // StandingPoliciesDir holds the policies, one YAML document per file.
 const StandingPoliciesDir = "contracts/standing-policies"
@@ -89,6 +95,20 @@ type PolicyGrant struct {
 	Modules     []string `yaml:"modules"`
 }
 
+// UnusablePolicy is a base policy that authorizes nothing: expired, invalid
+// or a duplicate id.
+type UnusablePolicy struct {
+	// Message names the policy and why ("standing policy <path> (<id>)
+	// authorizes nothing: <why>"); it is reported as a NOTE.
+	Message string
+	// grant is the policy as far as its grant could be read (class plus a
+	// compiled claims_match or a module list), so a classification it would
+	// have covered can name it; nil when unreadable.
+	grant *StandingPolicy
+	ref   string // "standing policy <path> (<id>)"
+	why   string
+}
+
 // StandingPolicy is one parsed, valid policy.
 type StandingPolicy struct {
 	ID         string      `yaml:"id"`
@@ -105,44 +125,55 @@ var (
 )
 
 // LoadPolicies parses and validates the base policies. components are the
-// base products' components (for the match-all probe). Every invalid policy
-// is a problem and is left out.
-func LoadPolicies(in *PolicyInput, components []string) (valid []*StandingPolicy, problems []string) {
+// base products' components (for the match-all probe). Every expired,
+// invalid or duplicate policy is unusable: it authorizes nothing.
+func LoadPolicies(in *PolicyInput, components []string) (valid []*StandingPolicy, unusable []UnusablePolicy) {
 	if in == nil {
 		return nil, nil
 	}
 	baseDate, err := time.Parse(dateLayout, in.BaseDate)
-	if err != nil && len(in.Files) > 0 {
-		return nil, []string{fmt.Sprintf("standing policies authorize nothing: the base commit date %q is not a date", in.BaseDate)}
+	if err != nil {
+		for _, f := range in.Files {
+			unusable = append(unusable, newUnusable(f.Path, nil, []string{fmt.Sprintf("the base commit date %q is not a date", in.BaseDate)}))
+		}
+		return nil, unusable
 	}
 	byID := map[string][]string{}
 	var parsed []*StandingPolicy
+	paths := map[*StandingPolicy]string{}
 	for _, f := range in.Files {
 		p, why := parsePolicy(f, baseDate, components)
 		if len(why) > 0 {
-			problems = append(problems, policyProblem(f.Path, p, why))
+			unusable = append(unusable, newUnusable(f.Path, p, why))
 			continue
 		}
 		byID[p.ID] = append(byID[p.ID], f.Path)
 		parsed = append(parsed, p)
+		paths[p] = f.Path
 	}
 	for _, p := range parsed {
-		if paths := byID[p.ID]; len(paths) > 1 {
-			problems = append(problems, fmt.Sprintf("standing policy %s authorizes nothing: duplicate id %s (%s)", strings.Join(paths, ", "), p.ID, strings.Join(paths, ", ")))
+		if dup := byID[p.ID]; len(dup) > 1 {
+			unusable = append(unusable, newUnusable(paths[p], p, []string{"duplicate id, also in " + strings.Join(dup, ", ")}))
 			continue
 		}
 		valid = append(valid, p)
 	}
 	sort.Slice(valid, func(i, j int) bool { return valid[i].ID < valid[j].ID })
-	return valid, uniqSorted(problems)
+	sort.Slice(unusable, func(i, j int) bool { return unusable[i].Message < unusable[j].Message })
+	return valid, unusable
 }
 
-func policyProblem(file string, p *StandingPolicy, why []string) string {
-	id := ""
+func newUnusable(file string, p *StandingPolicy, why []string) UnusablePolicy {
+	ref := "standing policy " + file
 	if p != nil && p.ID != "" {
-		id = " (" + p.ID + ")"
+		ref += " (" + p.ID + ")"
 	}
-	return fmt.Sprintf("standing policy %s%s authorizes nothing: %s", file, id, strings.Join(why, "; "))
+	u := UnusablePolicy{ref: ref, why: strings.Join(why, "; ")}
+	u.Message = ref + " authorizes nothing: " + u.why
+	if p != nil && preAuthorizable[p.Authorizes.Class] && (p.claims != nil || len(p.Authorizes.Modules) > 0) {
+		u.grant = p
+	}
+	return u
 }
 
 func parsePolicy(f PolicyFile, baseDate time.Time, components []string) (p *StandingPolicy, why []string) {
@@ -222,6 +253,8 @@ func (p *StandingPolicy) checkGrant(components []string) []string {
 		if len(g.Modules) > 0 {
 			why = append(why, "modules is only for a dependency policy")
 		}
+		// The pattern is kept even when refused, so a classification this
+		// (unusable) policy would have covered can name it.
 		re, msg := compileClaimsMatch(g.ClaimsMatch, components)
 		if msg != "" {
 			why = append(why, msg)
@@ -258,7 +291,7 @@ func compileClaimsMatch(pat string, components []string) (re *regexp.Regexp, pro
 	}
 	for _, probe := range matchAllProbes(components) {
 		if re.MatchString(probe) {
-			return nil, fmt.Sprintf("claims_match matches %q: a policy must name a narrow family of declarations, not match everything", probe)
+			return re, fmt.Sprintf("claims_match matches %q: a policy must name a narrow family of declarations, not match everything", probe)
 		}
 	}
 	return re, ""
@@ -370,6 +403,24 @@ func (c *checker) evidence(p *StandingPolicy, cp *Capability) bool {
 		}
 	}
 	return true
+}
+
+// unusableCover names the unusable base policies whose grant would have
+// covered cp, for its PROBLEM line ("" when none).
+func (c *checker) unusableCover(b, cp *Capability) string {
+	if b != nil && b.Class != cp.Class {
+		return ""
+	}
+	var named []string
+	for _, u := range c.in.Unusable {
+		if u.grant != nil && u.grant.Authorizes.Class == cp.Class && c.covers(u.grant, cp) {
+			named = append(named, u.ref+" would cover it but authorizes nothing: "+u.why)
+		}
+	}
+	if len(named) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(named, "; ") + ")"
 }
 
 // policyUse is the summary line listing one use (§16.2 rule 3).
