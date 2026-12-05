@@ -151,6 +151,7 @@ func TestPolicy_InvalidPoliciesAuthorizeNothingAndAreReported(t *testing.T) {
 			if strings.Contains(out, "POLICY SP-001 authorizes") {
 				t.Fatalf("an invalid policy authorized a classification:\n%s", out)
 			}
+			noGovernance(t, out)
 		})
 	}
 }
@@ -179,6 +180,15 @@ func TestPolicy_UsesTheBaseCommitDate(t *testing.T) {
 		out, err := policyVerdict(t, "2027-11-01T00:00:00Z", base, head)
 		mustFail(t, out, err, "expired")
 	})
+}
+
+// noGovernance asserts a verdict is not (also) caused by a governance change,
+// so a negative fixture fails for the reason it is about.
+func noGovernance(t *testing.T, out string) {
+	t.Helper()
+	if strings.Contains(out, "governance change") {
+		t.Fatalf("the fixture changes the governance surface, so the verdict proves nothing about the policy:\n%s", out)
+	}
 }
 
 func slicesIndex(s []string, v string) int {
@@ -247,52 +257,49 @@ func TestPolicy_ClassChangeOfAnExistingCapabilityNeedsASignature(t *testing.T) {
 	})
 }
 
-// gateDep is a local module the product can import.
-func gateDep(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	write(t, filepath.Join(dir, "go.mod"), "module example.com/dep\n\ngo 1.25\n")
-	write(t, filepath.Join(dir, "dep.go"), "// Package dep is a dependency fixture.\npackage dep\n\n// OK is used by the product.\nconst OK = true\n")
-	return dir
-}
+// The dependency fixture is a real, dependency-free module already in the
+// local module cache (the repository's own YAML library), so discovery needs
+// no network. A directory replacement would not do: the code that runs is
+// not the module go.sum names, and the policy rightly never covers it.
+const (
+	gateDepModule  = "github.com/goccy/go-yaml"
+	gateDepVersion = "v1.19.2"
+	gateDepSum     = "github.com/goccy/go-yaml v1.19.2 h1:PmFC1S6h8ljIz6gMRBopkjP1TVT7xuwrButHID66PoM=\n" +
+		"github.com/goccy/go-yaml v1.19.2/go.mod h1:XBurs7gK8ATbW4ZPGKgcbrY1Br56PdM69F7LkFRi1kA=\n"
+)
 
 const gatePolicyDep = `id: SP-002
 issued: 2026-11-01
 expires: 2027-10-31
 authorizes:
   class: dependency
-  modules: [example.com/dep]
+  modules: [github.com/goccy/go-yaml]
 `
 
 const gateCapDep = `  - id: proxy.dep
     class: dependency
     owner: platform
     claims:
-      - "module:proxy:example.com/dep"
+      - "module:proxy:github.com/goccy/go-yaml"
     rationale: "a transitive dependency the product now imports directly"
 `
 
-// depTrees returns a base whose go.mod already requires the module and whose
-// go.sum lists sumVersion, and a head that imports it at headVersion.
-func depTrees(t *testing.T, sumVersion, headVersion string) (base, head gateTree) {
+// depTrees returns a base whose go.sum is baseSum and a head that imports
+// the module at gateDepVersion.
+func depTrees(t *testing.T, baseSum string) (base, head gateTree) {
 	t.Helper()
-	dep := gateDep(t)
-	gomod := func(v string) string {
-		return "module example.com/gate\n\ngo 1.25\n\nrequire example.com/dep " + v + "\n\nreplace example.com/dep " + v + " => " + dep + "\n"
-	}
 	base = policyBase(map[string]string{"contracts/standing-policies/SP-002.yaml": gatePolicyDep})
-	base["go.mod"] = gomod(sumVersion)
-	base["go.sum"] = "example.com/dep " + sumVersion + " h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n" +
-		"example.com/dep " + sumVersion + "/go.mod h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n"
+	base["go.sum"] = baseSum
 	head = base.clone()
-	head["go.mod"] = gomod(headVersion)
-	head = head.edit(t, "main.go", "import (\n", "import (\n\t\"example.com/dep\"\n")
-	head = head.edit(t, "main.go", "\t_ = configSurfaces[0].ID\n", "\t_ = configSurfaces[0].ID\n\t_ = dep.OK\n")
+	head["go.mod"] = "module example.com/gate\n\ngo 1.25\n\nrequire " + gateDepModule + " " + gateDepVersion + "\n"
+	head["go.sum"] = gateDepSum
+	head = head.edit(t, "main.go", "import (\n", "import (\n\t\"github.com/goccy/go-yaml\"\n")
+	head = head.edit(t, "main.go", "\t_ = configSurfaces[0].ID\n", "\t_ = configSurfaces[0].ID\n\t_, _ = yaml.Marshal(1)\n")
 	return base, addCapability(t, head, gateCapDep)
 }
 
 func TestPolicy_DependencyInTheBaseGoSumIsAuthorized(t *testing.T) {
-	base, head := depTrees(t, "v1.0.0", "v1.0.0")
+	base, head := depTrees(t, gateDepSum)
 	out, err := policyVerdict(t, gateBaseDate, base, head)
 	mustPass(t, out, err)
 	if !strings.Contains(out, "POLICY SP-002 authorizes proxy.dep (dependency)") {
@@ -302,27 +309,32 @@ func TestPolicy_DependencyInTheBaseGoSumIsAuthorized(t *testing.T) {
 
 func TestPolicy_DependencyNotInTheBaseGoSumIsNotAuthorized(t *testing.T) {
 	t.Run("missing", func(t *testing.T) {
-		base, head := depTrees(t, "v1.0.0", "v1.0.0")
-		base["go.sum"] = ""
+		base, head := depTrees(t, "")
 		out, err := policyVerdict(t, gateBaseDate, base, head)
 		mustFail(t, out, err, "proxy.dep: entering low-requirement class dependency needs an owner approval")
+		noGovernance(t, out)
 	})
 	t.Run("another version", func(t *testing.T) {
-		base, head := depTrees(t, "v1.0.0", "v1.1.0")
+		base, head := depTrees(t, strings.ReplaceAll(gateDepSum, "v1.19.2", "v1.19.1"))
 		out, err := policyVerdict(t, gateBaseDate, base, head)
 		mustFail(t, out, err, "proxy.dep: entering low-requirement class dependency needs an owner approval")
+		noGovernance(t, out)
 	})
 	t.Run("module not on the policy's list", func(t *testing.T) {
-		base, head := depTrees(t, "v1.0.0", "v1.0.0")
-		base["contracts/standing-policies/SP-002.yaml"] = strings.Replace(gatePolicyDep, "[example.com/dep]", "[example.com/other]", 1)
+		base, head := depTrees(t, gateDepSum)
+		base["contracts/standing-policies/SP-002.yaml"] = strings.Replace(gatePolicyDep, "[github.com/goccy/go-yaml]", "[github.com/goccy/other]", 1)
+		head["contracts/standing-policies/SP-002.yaml"] = base["contracts/standing-policies/SP-002.yaml"]
 		out, err := policyVerdict(t, gateBaseDate, base, head)
 		mustFail(t, out, err, "proxy.dep: entering low-requirement class dependency needs an owner approval")
+		noGovernance(t, out)
 	})
 	t.Run("pattern instead of a module path", func(t *testing.T) {
-		base, head := depTrees(t, "v1.0.0", "v1.0.0")
-		base["contracts/standing-policies/SP-002.yaml"] = strings.Replace(gatePolicyDep, "[example.com/dep]", "['example.com/.*']", 1)
+		base, head := depTrees(t, gateDepSum)
+		base["contracts/standing-policies/SP-002.yaml"] = strings.Replace(gatePolicyDep, "[github.com/goccy/go-yaml]", "['github.com/goccy/.*']", 1)
+		head["contracts/standing-policies/SP-002.yaml"] = base["contracts/standing-policies/SP-002.yaml"]
 		out, err := policyVerdict(t, gateBaseDate, base, head)
 		mustFail(t, out, err, "standing policy contracts/standing-policies/SP-002.yaml", "proxy.dep: entering low-requirement class dependency needs an owner approval")
+		noGovernance(t, out)
 	})
 }
 

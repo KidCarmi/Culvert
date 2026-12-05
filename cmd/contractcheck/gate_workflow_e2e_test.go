@@ -326,6 +326,33 @@ func TestGateWorkflowE2E(t *testing.T) {
 		{"guard on/binding row deleted", rowDeleted, true, true, []string{"PROBLEM proxy.widget.size: no behavioural binding row", "MSC_ENFORCE=true"}},
 		{"guard on/frontend deleted", noFrontend, true, true, []string{"PROBLEM frontend extract is empty"}},
 	}
+	// Standing policies (W-PR2b): a BASE policy authorizes a new secret env
+	// var with the guard on; the same policy added by the pull request
+	// itself authorizes nothing.
+	withPolicy := base.clone()
+	withPolicy[gatePolicyPath] = gatePolicySecret
+	secretHead := withSecret(t, withPolicy, "GATE_DB_TOKEN")
+	for _, c := range []struct {
+		name      string
+		base      gateTree
+		jobFails  bool
+		inSummary string
+	}{
+		{"guard on/base policy authorizes a new secret", withPolicy, false, "POLICY SP-001 authorizes proxy.db.token (secret)"},
+		{"guard on/policy added by the pull request", base, true, "proxy.db.token: entering low-requirement class secret needs an owner approval"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("GIT_COMMITTER_DATE", gateBaseDate)
+			r := runWorkflow(t, c.base, secretHead, true)
+			sum := r.summaryText()
+			if r.failed != c.jobFails {
+				t.Errorf("job failed = %v, want %v (outcomes %v)\n%s", r.failed, c.jobFails, r.outcomes, sum)
+			}
+			if !strings.Contains(sum, c.inSummary) {
+				t.Errorf("the job summary does not say %q:\n%s", c.inSummary, sum)
+			}
+		})
+	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			r := runWorkflow(t, base, c.head, c.enforce)
