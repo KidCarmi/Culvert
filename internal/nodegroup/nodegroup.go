@@ -8,6 +8,7 @@ package nodegroup
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -32,6 +33,18 @@ type Store struct {
 	mu     sync.RWMutex
 	groups []Group
 	path   string
+	// loadErr is why an existing store file could not be read or parsed by
+	// NewStore (nil when it loaded or did not exist): the store then starts
+	// empty while the file still holds groups (LoadErr).
+	loadErr error
+}
+
+// LoadErr reports why the store file existed but could not be read or parsed
+// when the store was created, or nil.
+func (s *Store) LoadErr() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.loadErr
 }
 
 // Path returns the persistence file ("" = in memory only).
@@ -45,11 +58,16 @@ func (s *Store) Path() string {
 func NewStore(path string) *Store {
 	s := &Store{path: path}
 	data, err := os.ReadFile(path) // #nosec G304 -- operator-configured store path
-	if err == nil {
+	switch {
+	case err == nil:
 		if err2 := json.Unmarshal(data, &s.groups); err2 != nil {
 			obs.Printf("NodeGroups: failed to parse %q: %v", obs.Sanitize(path), err2)
 			s.groups = nil
+			s.loadErr = fmt.Errorf("parse node group store: %w", err2)
 		}
+	case !errors.Is(err, os.ErrNotExist):
+		obs.Printf("NodeGroups: could not read %q: %v — starting with no groups", obs.Sanitize(path), err)
+		s.loadErr = err
 	}
 	if s.groups == nil {
 		s.groups = []Group{}
@@ -85,48 +103,63 @@ func (s *Store) List() []Group {
 	return out
 }
 
-// Add validates and appends a new node group.
+// Add validates and appends a new node group. A failed write is logged only;
+// AddErr reports it.
 func (s *Store) Add(g Group) (Group, error) {
+	added, _, err := s.AddErr(g)
+	return added, err
+}
+
+// AddErr is Add that also reports a failed write. err is a validation
+// refusal: nothing changed. persistErr means the group IS applied in memory
+// but did not reach disk, so a restart drops it.
+func (s *Store) AddErr(g Group) (added Group, persistErr, err error) {
 	if g.Name == "" {
-		return Group{}, fmt.Errorf("name is required")
+		return Group{}, nil, fmt.Errorf("name is required")
 	}
 	if len(g.LabelSelector) == 0 {
-		return Group{}, fmt.Errorf("label_selector must not be empty")
+		return Group{}, nil, fmt.Errorf("label_selector must not be empty")
 	}
 	// Validate label keys/values: DNS-like alphanumeric + dots/dashes/colons/underscores.
 	for k, v := range g.LabelSelector {
 		if k == "" {
-			return Group{}, fmt.Errorf("label key must not be empty")
+			return Group{}, nil, fmt.Errorf("label key must not be empty")
 		}
 		if len(k) > 253 || len(v) > 253 {
-			return Group{}, fmt.Errorf("label key/value must be <= 253 characters")
+			return Group{}, nil, fmt.Errorf("label key/value must be <= 253 characters")
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, existing := range s.groups {
 		if existing.Name == g.Name {
-			return Group{}, fmt.Errorf("group %q already exists", g.Name)
+			return Group{}, nil, fmt.Errorf("group %q already exists", g.Name)
 		}
 	}
 	g.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	s.groups = append(s.groups, g)
-	s.saveLocked()
-	return g, nil
+	return g, s.saveLockedErr(), nil
 }
 
-// Delete removes a node group by name. Returns true if found and removed.
+// Delete removes a node group by name. Returns true if found and removed. A
+// failed write is logged only; DeleteErr reports it.
 func (s *Store) Delete(name string) bool {
+	found, _ := s.DeleteErr(name)
+	return found
+}
+
+// DeleteErr is Delete that also reports a failed write: persistErr means the
+// group IS removed in memory but still on disk, so a restart restores it.
+func (s *Store) DeleteErr(name string) (found bool, persistErr error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, g := range s.groups {
 		if g.Name == name {
 			s.groups = append(s.groups[:i], s.groups[i+1:]...)
-			s.saveLocked()
-			return true
+			return true, s.saveLockedErr()
 		}
 	}
-	return false
+	return false, nil
 }
 
 // Save persists the current groups to disk.
@@ -136,16 +169,27 @@ func (s *Store) Save() {
 	s.saveLocked()
 }
 
-// saveLocked writes groups to disk. Caller must hold at least a read lock.
-func (s *Store) saveLocked() {
+// saveLocked writes groups to disk, logging a failure. Caller must hold at
+// least a read lock.
+func (s *Store) saveLocked() { _ = s.saveLockedErr() }
+
+// saveLockedErr is saveLocked that also returns the failure. An in-memory
+// store (path "") has nothing to persist. Caller must hold at least a read
+// lock.
+func (s *Store) saveLockedErr() error {
+	if s.path == "" {
+		return nil
+	}
 	data, err := json.MarshalIndent(s.groups, "", "  ")
 	if err != nil {
 		obs.Printf("NodeGroups: marshal error: %v", err)
-		return
+		return fmt.Errorf("node groups: marshal: %w", err)
 	}
 	if err := fileutil.AtomicWrite(s.path, data, 0o600); err != nil {
 		obs.Printf("NodeGroups: write error: %v", err)
+		return fmt.Errorf("node groups: %w", err)
 	}
+	return nil
 }
 
 // ReplaceAll atomically replaces all groups (used by config snapshot sync).

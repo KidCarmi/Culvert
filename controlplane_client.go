@@ -908,6 +908,11 @@ func (c *DataPlaneClient) buildMetricsReport() MetricsReport {
 		// instead of the fact only being visible on this DP's own /healthz.
 		AuditClusterPushDrops: auditPendingDrops(),
 		AuditDropsReported:    true,
+		// Durability PR6: what this node would restart on, and whether its
+		// store files hold what it enforces.
+		LastGoodVersion:          dpLastGoodDurableVersion(),
+		StoresDurable:            configStoresDurableReport(),
+		ConfigDurabilityReported: true,
 	}
 }
 

@@ -26,7 +26,7 @@ type FileConfig struct {
 		UISANs                []string `yaml:"ui_sans"`                 // additional SANs for self-signed cert (IPs or hostnames)
 		SOCKS5Port            int      `yaml:"socks5_port"`             // 0 = disabled
 		SOCKS5Bind            string   `yaml:"socks5_bind"`             // IP literal to bind the SOCKS5 listener to (e.g. "127.0.0.1"); empty = all interfaces (startup-only)
-		SOCKS5PolicyMode      string   `yaml:"socks5_policy_mode"`      // "" / "legacy" (default: no Stage-2 evaluation) | "shadow" (evaluate + record, never enforce) | "enforce" (Stage-2 verdict decides). Startup-only; see socks5_policy.go
+		SOCKS5PolicyMode      string   `yaml:"socks5_policy_mode"`      // "" / "enforce" (default: the Stage-2 verdict decides) | "shadow" (evaluate + record, never enforce). "legacy" is retired and refused. Startup-only; see socks5_policy.go
 		MetricsToken          string   `yaml:"metrics_token"`           // Bearer token for /metrics; empty=open
 		PolicyFile            string   `yaml:"policy_file"`             // JSON file for PBAC policy rules
 		CAPath                string   `yaml:"ca_path"`                 // Path for encrypted Root CA bundle

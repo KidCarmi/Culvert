@@ -408,10 +408,10 @@ func startCulvert(bin, mode, dir string, ldapAddr string) (*culvert, error) {
 	}
 	c.reqLog = filepath.Join(dir, "requests.jsonl")
 	c.logPath = filepath.Join(dir, "culvert.log")
-	// legacy is exercised as the DEFAULT: the key is absent, which is what
-	// every existing deployment runs.
+	// enforce is exercised as the DEFAULT: the key is absent, which is what a
+	// deployment that never set it runs. Any other mode is written explicitly.
 	modeLine := ""
-	if mode != "legacy" {
+	if mode != "enforce" {
 		modeLine = fmt.Sprintf("  socks5_policy_mode: %s\n", mode)
 	}
 	yaml := fmt.Sprintf(`proxy:

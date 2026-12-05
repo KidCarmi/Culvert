@@ -2,7 +2,8 @@
 
 Status of the policy and proxy-authentication security boundary across its whole lifecycle, as
 measured on the integrated candidate of the 2026-11-29 policy-integrity campaign (branch
-`claude/admiring-goodall-s4lsds`, rebased on main `90ce22c`). Every row names its evidence; a row
+`claude/admiring-goodall-s4lsds`, rebased on main `90ce22c`). Rows closed after that measurement by
+#2214 (POL-007) and #2215 (POL-008) were updated on 2026-12-04 and cite the merged tests. Every row names its evidence; a row
 without executable evidence is never marked better than ASSUMED.
 
 | Status | Meaning |
@@ -25,10 +26,10 @@ are TESTED unless an independent oracle also exists.
 | A ruleset holding a rule the build cannot enforce is refused whole (POL-005) | TESTED | POL-005 registered tests (main); #2029's harness broke on exactly this gate, which is how its widening was noticed |
 | `PUT ?priority=` without a body priority keeps the stored slot | TESTED | `TestPolicyTies_PutByPriorityWithoutBodyPriorityKeepsStoredSlot` (#2165) |
 | A category host typed with a trailing dot means the same host everywhere | VERIFIED (consequence) | `TestPatternKey_ClassificationCoversMembership` (3,000 generated taxonomies + control) and the door-to-wire tests in #2164 |
-| A new priority tie is refused at the draft commit and at a replace import at priority 0 | UNRESOLVED | Reproduced by the campaign's investigation; deferred from #2037 because POL-006 requires the check in the shared uniqueness helper |
-| A reserved `Any` case variant is refused when a category of that name exists; categories named `ANY` are refused | UNRESOLVED | #2036's remaining value; reproduced by the campaign's investigation (not re-run by the campaign owner) |
-| A staged rule whose category disappears before the draft commit is refused at commit | UNRESOLVED | #2036; reproduced by the investigation |
-| A non-canonical default action is reported at every door | UNRESOLVED | #2040; enforcement is fail-closed (row 5.4) but rollback of `""`/`"block"`, import and snapshot are silent |
+| A new priority tie is refused at the draft commit and at a replace import at priority 0 | TESTED | POL-006 amended: `TestPolicyTies_DraftCommitRefusesNewTieButKeepsInheritedOne`, `TestPolicyTies_ReplaceImportRefusesTieAtAnyPriority`, `TestValidateVerbatimPriorities` (five mutants of `validateVerbatimPriorities` and its two call sites each fail them); merge import unchanged (`TestPolicyTies_MergeImportStillAssignsFreePriorities`) |
+| A reserved `Any` case variant is refused when a category of that name exists; categories named `ANY` are refused | TESTED | POL-008 (#2215): `TestPOL008_PreexistingAnyCategoryKeepsTodaysBehaviour`, `TestPOL008_ReservedCategoryNameRefusedAtCreation`, `TestPOL008_ImportDoorsRefuseReservedAnyVariant` (negative control: removing the check from `checkRuleIngress` fails them) |
+| A staged rule whose category disappears before the draft commit is refused at commit | TESTED | POL-008 (#2215): `TestPOL008_DraftCommitRefusedAfterReferencedClassDisappears` |
+| A non-canonical default action is reported at every door | TESTED | POL-007 (#2214): admin settings, rollback, import (preview and commit) and snapshot tests; enforcement stays fail-closed (row 5.4) |
 
 ## 2. Persistence, import, export and rollback
 
@@ -38,7 +39,7 @@ are TESTED unless an independent oracle also exists.
 | Export, then replace-import, restores rules, IDs, order, default action and decisions | TESTED | `TestPolicyTies_ExportReplaceImportRoundTrips` |
 | Stored ties keep their order across load, rollback and CP snapshot | TESTED | `TestPolicyTieOrder_LoadUnsortedTiedFileKeepsStoredOrder`, `..._ReplaceAllAndSnapshotKeepTieOrder` (fail under `sort.Slice`) |
 | The proxy-authentication posture marker is on no config surface and is merged monotonically by restore (AUTH-006) | TESTED | #2060's restore matrix and marker tests |
-| A non-canonical stored default action written back verbatim until an explicit set | UNRESOLVED | #2040 (needs rebase; plan in the campaign report) |
+| A non-canonical stored default action written back verbatim until an explicit set | TESTED | POL-007 (#2214): `TestAdminSettingsDefaultAction_UnrelatedSaveKeepsRawValue` |
 
 ## 3. Policy compilation and publication
 
@@ -68,7 +69,7 @@ are TESTED unless an independent oracle also exists.
 | Enabled rules in priority order, first match decides (R1–R14) | VERIFIED | #2166: 96,000 random + 4,510 grid comparisons, 0 mismatches, stdlib-only model |
 | The five entry paths name the same deciding rule | VERIFIED | pathdiff: 125,000 path decisions, 0 decision splits, mutation campaign 12/15 killed |
 | A category-group rule decides like the OR of its member categories | TESTED | #2164 door-level test with an independent membership oracle (trailing-dot shape); `categorygroup_membership_test.go` (main) |
-| Default action spellings other than exact `allow` apply deny (5.4) | VERIFIED (fail-closed) | #2166 R15: every spelling → deny; reporting is UNRESOLVED (row 1) |
+| Default action spellings other than exact `allow` apply deny (5.4) | VERIFIED (fail-closed) | #2166 R15: every spelling → deny; reporting is TESTED (POL-007, #2214) |
 | Ties (R2), malformed/zoned source IPs (R6), unresolved categories (R12) | UNRESOLVED (model Unspecified) | reported, never asserted, by #2166 |
 
 ## 6. Protocol-specific enforcement
@@ -82,7 +83,7 @@ are TESTED unless an independent oracle also exists.
 | SOCKS5 applies the blocklist and plugins to an IPv6 (ATYP 0x04) destination, and dials it bracketed once | TESTED | `TestSOCKS5IPv6_BlocklistMatchesTheBareAddress`, `TestSOCKS5IPv6_DialTargetIsBracketedOnce` (#2169; both fail on main) |
 | SOCKS5 refuses zoned IPv6 in the DOMAIN form (#2055) | TESTED | `TestZonedIPv6Dest_SOCKS5DomainFormRefused`, which fails if #2045's extracted gate drops main's check (integration hazard found and closed) |
 | The SOCKS5 posture disclosure states the mode actually installed | TESTED | `TestSOCKS5PolicyPosture_DerivedFromInstalledMode` (fails 7 ways on #2033's code) |
-| SOCKS5 is policy-enforced by default | UNRESOLVED | SWG-901 open: default stays `legacy` until the owner flips it; enforce is opt-in |
+| SOCKS5 is policy-enforced by default | TESTED + mutation | SWG-901 `enforced`: `TestSOCKS5PolicyMode_DefaultEnforces`, `TestSOCKS5PolicyMode_ConfigKey` (legacy refused); e2e enforce rows run with the key absent and E0 starts the binary with `legacy` (`results/2026-12-05.md`); mutants f-default-unenforced and g-legacy-accepted CAUGHT |
 | A plain-HTTP WebSocket upgrade never forwards `Proxy-Authorization` to the origin | TESTED | real sockets, origin records headers; fails with the fix reverted (#2035) |
 | A WebSocket upgrade to a silent origin is bounded and released on client hang-up | TESTED | #2079 (`-race`, measured 470 goroutines → 0) |
 | Zoned IPv6 reaches the same address on a host with IPv6 loopback | UNRESOLVED | pathdiff `DialAlias` LEAD: no IPv6 loopback on the recording host |
@@ -91,7 +92,7 @@ are TESTED unless an independent oracle also exists.
 
 | Property | Status | Evidence |
 |---|---|---|
-| Real binary, real sockets, real LDAP: Allow/Drop/Block_Page/Redirect/Inspect/default-deny/group/identity/threat, SOCKS5 vs CONNECT, three modes | TESTED + mutation | `test/socks5-e2e`: 162/162 PASS, 5/5 mutants CAUGHT (`results/2026-11-29.md`) |
+| Real binary, real sockets, real LDAP: Allow/Drop/Block_Page/Redirect/Inspect/default-deny/group/identity/threat, SOCKS5 vs CONNECT, enforce (default) and shadow, legacy refused | TESTED + mutation | `test/socks5-e2e`: 109/109 PASS, 7/7 mutants CAUGHT (`results/2026-12-05.md`) |
 | A category-group Deny blocks HTTP and CONNECT on the wire, origin not contacted | TESTED | `TestCategoryGroup_TrailingDotPattern_BlockedOnTheWire` (both verbs forwarded on main) |
 | Allow, Redirect and Drop in the generated campaign | TESTED (table only) | pathdiff `ActionDispatch` ten-row table; the campaign generates Block_Page rules only |
 
@@ -102,7 +103,7 @@ are TESTED unless an independent oracle also exists.
 | Configuration mutations audit first, then save a config version (with recorded exclusions) | ASSUMED | main's existing tests; not re-examined in this campaign |
 | Posture establishment is audited as `auth.proxy_posture.established` | TESTED | #2060 |
 | SOCKS5 post-auth request-log entries carry identity and auth source | TESTED | #2045; e2e request-log assertions on every P row |
-| Rollback/import record a non-canonical default action | UNRESOLVED | #2040 |
+| Rollback/import record a non-canonical default action | TESTED | POL-007 (#2214): `TestRollback_NoncanonicalDefaultActionWarnsInRealResponseAndAudit`, `TestImport_NoncanonicalDefaultActionIgnoredWithWarning` |
 
 ## 9. Restart, HA synchronisation and recovery
 
@@ -110,9 +111,9 @@ are TESTED unless an independent oracle also exists.
 |---|---|---|
 | CP→DP carries an established posture merge-only; false/absent never lowers | TESTED | #2060 |
 | Tie order survives a CP snapshot | TESTED | `TestPolicyTieOrder_ReplaceAllAndSnapshotKeepTieOrder` |
-| A DP's last-good replay after a raw non-canonical admin-settings default action ends canonical on the next save | ASSUMED | reasoned from code by the campaign's investigation; no test (#2040 follow-up) |
+| A DP's last-good replay after a raw non-canonical admin-settings default action ends canonical on the next save | TESTED | `TestAdminSettingsDefaultAction_DPLastGoodReplayRetiresRawValue` (#2214; negative control: removing the word fence fails it) |
 | Policy publication on a control plane at commit; snapshot captured inside the publish commit | TESTED | main #2096 tests; not re-examined |
-| Restart with the SOCKS5 policy mode | TESTED | startup-only setting; e2e E1 asserts the startup announcement per mode |
+| Restart with the SOCKS5 policy mode | TESTED | startup-only setting; e2e E1 asserts the startup announcement per mode (enforce with the key absent); E0 asserts `legacy` refuses to start |
 
 ## Defects confirmed in this campaign
 

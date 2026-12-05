@@ -72,6 +72,7 @@ func TestSOCKS5IPv6_BlocklistMatchesTheBareAddress(t *testing.T) {
 // succeed and every refusal read as a DNS failure.
 func TestSOCKS5IPv6_DialTargetIsBracketedOnce(t *testing.T) {
 	setupProxyTest(t)
+	installPolicyForTest(t, nil, "allow") // transport test: SOCKS5 is policy-enforced, so admit the destination
 	sink := captureLoggerForTest(t)
 	ln := startSOCKS5Listener(t)
 	_ = socks5IPv6Connect(t, ln.Addr().String(), net.ParseIP("::1"), 443)

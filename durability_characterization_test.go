@@ -83,11 +83,15 @@ const (
 	flipPR3b   = "PR3b"
 	flipPR3c   = "PR3c"
 	flipPR4    = "PR4"
-	flipPR5    = "PR5"
 	flipPR6    = "PR6"
 	flipPR7    = "PR7"
 	flipPR8    = "PR8"
 	flipSecret = "session-secret PR"
+	// flipBundle marks the (c) store rows option A of the durability plan
+	// deliberately leaves as they are: a standby store whose own write fails
+	// is still not written, but PR7's standby bundle file makes the restart
+	// independent of it (TestDurabilityCharacterization_StandbyRestartReplaysBundle).
+	flipBundle = "none (PR7 covers the restart through the standby bundle, not per store)"
 )
 
 // durOutcome is what one run of a door or an apply produced.
@@ -636,7 +640,7 @@ func durApplyRows() []durApplyRow {
 			// controlplane_snapshot.go applySnapshotBlocklist: bl.Save() is void.
 			name: "blocklist feed entries", store: durStoreBlocklist(),
 			fill:   func(s *ConfigSnapshot) { s.BlockedHosts = []string{durBLHost} },
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			// applySnapshotTrafficExceptBlocklist: policyStore.Save() is void
@@ -645,19 +649,19 @@ func durApplyRows() []durApplyRow {
 			fill: func(s *ConfigSnapshot) {
 				s.PolicyRules = ruleList{{Name: durRuleName, Priority: 1, Action: ActionAllow, DestFQDN: "dur-policy.example"}}
 			},
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			name: "SSL bypass patterns", store: durStoreSSLBypass(),
 			fill:   func(s *ConfigSnapshot) { s.SSLBypassPatterns = []string{durSSLPattern} },
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			name: "URL categories", store: durStoreURLCategories(),
 			fill: func(s *ConfigSnapshot) {
 				s.URLCategories = []CategoryEntry{{Name: durCatName, Hosts: []string{durCatHost}}}
 			},
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			// FileProfileStore.ReplaceAll: deliberate FOLLOWER posture — memory
@@ -668,32 +672,32 @@ func durApplyRows() []durApplyRow {
 			fill: func(s *ConfigSnapshot) {
 				s.FileProfiles = []FileExtProfile{{ID: "dur-fileprofile-id", Name: durFPName, Extensions: []string{".durfp"}}}
 			},
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			// dpiScanner.Save()'s error is discarded by the apply.
 			name: "DPI patterns", store: durStoreDPI(),
 			fill:   func(s *ConfigSnapshot) { s.DPIPatterns = []string{durDPIPattern} },
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			name: "category groups", store: durStoreCategoryGroups(),
 			fill: func(s *ConfigSnapshot) {
 				s.CategoryGroups = []CategoryGroup{{ID: "durcatgroup1", Name: durCGName, Categories: []string{durCatName}}}
 			},
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			name: "decryption profiles", store: durStoreDecryptProfiles(),
 			fill: func(s *ConfigSnapshot) {
 				s.DecryptionProfiles = []DecryptionProfile{{ID: "durdecrypt01", Name: durDPName}}
 			},
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			name: "file-block extensions", store: durStoreFileBlock(),
 			fill:   func(s *ConfigSnapshot) { s.FileBlockExtensions = []string{durFBExt} },
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			// internal/bandwidth saveLocked: logs the write error only.
@@ -701,7 +705,7 @@ func durApplyRows() []durApplyRow {
 			fill: func(s *ConfigSnapshot) {
 				s.BandwidthPolicies = []BandwidthPolicy{{Name: durBWName, LabelSelector: map[string]string{"env": "dur"}, MaxBytesPerSec: 1024}}
 			},
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			// internal/nodegroup saveLocked: logs the write error only.
@@ -709,7 +713,7 @@ func durApplyRows() []durApplyRow {
 			fill: func(s *ConfigSnapshot) {
 				s.NodeGroups = []NodeGroup{{Name: durNGName, LabelSelector: map[string]string{"env": "dur"}}}
 			},
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			// applySnapshotSaaSFeed: the Save error is logged, the apply goes on.
@@ -717,14 +721,14 @@ func durApplyRows() []durApplyRow {
 			fill: func(s *ConfigSnapshot) {
 				s.CategoryOverrides = &CategoryOverrides{Tombstones: []string{durTombstone}}
 			},
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			// "applied in memory but failed to persist" is logged; the apply
 			// goes on ("fail-safe apply").
 			name: "threat-feed domain allowlist", store: durStoreThreatAllowlist(),
 			fill:   func(s *ConfigSnapshot) { s.ThreatDomainAllowlist = []string{durAllowDomain} },
-			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: flipPR6, flipC: flipBundle,
 		},
 		{
 			// CHAOS-77: Store.Set is persist-before-swap, so the slice is
@@ -759,7 +763,7 @@ func durApplyRows() []durApplyRow {
 			// error is discarded (`_ = cs.saveLocked()`), the import stands
 			// and the resync reports success.
 			name: "cluster state (HA bundle only)", store: durStoreClusterState(), haOnly: true,
-			broken: durVoidSave, healthy: durHealthyAll, flipB: "-", flipC: flipPR7,
+			broken: durVoidSave, healthy: durHealthyAll, flipB: "-", flipC: flipBundle,
 		},
 	}
 }
@@ -782,6 +786,7 @@ func durRunApplyC(t *testing.T, snap ConfigSnapshot, row durApplyRow, bindCluste
 		durStoreClusterState().bind(t, durHealthyPath(t, "cluster.json"))
 	}
 	resetReplicatedLeaderVersion(t)
+	isolateHAStandbyBundle(t) // the resync writes the standby bundle (PR7)
 	origCS := globalConfigStore
 	globalConfigStore = &ConfigStore{}
 	t.Cleanup(func() { globalConfigStore = origCS })
@@ -794,7 +799,8 @@ func durRunApplyC(t *testing.T, snap ConfigSnapshot, row durApplyRow, bindCluste
 	snap.Version = leaderVersion
 	ok := applyHABundle(&HAStateBundle{Version: leaderVersion, ClusterState: clusterState, Config: snap}, "dur-token")
 	// The replicated leader version is recorded up front on every resync
-	// (CHAOS-01), refused or not; it is memory-only (lost on restart — PR7).
+	// (CHAOS-01), refused or not. PR7's standby bundle carries it across a
+	// restart for an accepted bundle.
 	if got := replicatedLeaderConfigVersion.Load(); got != leaderVersion {
 		t.Errorf("replicated leader version = %d, want %d recorded by the resync", got, leaderVersion)
 	}
@@ -848,10 +854,19 @@ func TestDurabilityCharacterization_ApplyPaths(t *testing.T) {
 					t.Errorf("TODAY's outcome changed (flipped by %s): got %s, want %s", path.flip, got, row.broken)
 				}
 				// Negative control (CHAOS-45): every failed durable write on
-				// the apply path degrades the operator contract — nothing
-				// later in the same apply writes successfully.
-				if row.broken.Observed && !storageDegraded() {
-					t.Errorf("storageDegraded() = false after %s failed to persist on the apply path", row.store.file)
+				// the apply path degrades the operator contract. On (c) the
+				// standby bundle (PR7) is written last, in dataDir, which this
+				// harness leaves healthy; the process-wide flag deliberately
+				// clears on any later successful write, so there the failed
+				// store stays visible through the per-file ledger (row.broken
+				// .Ledger, asserted above) and the flag clears only because
+				// that bundle landed.
+				if row.broken.Observed {
+					bundleLanded := path.ha && haStandbyBundleStatusNow().Durable
+					if degraded := storageDegraded(); degraded == bundleLanded {
+						t.Errorf("storageDegraded() = %v after %s failed to persist on the apply path (standby bundle landed after it: %v)",
+							degraded, row.store.file, bundleLanded)
+					}
 				}
 			})
 			t.Run(path.label+"/"+row.name+"/healthy", func(t *testing.T) {
@@ -876,7 +891,6 @@ type durDoorRow struct {
 	store  durStore
 	setup  func(t *testing.T) // extra isolation the door needs (optional)
 	call   func(t *testing.T, actor string) *httptest.ResponseRecorder
-	async  bool // the door persists through adminSettingsSave (detached)
 	broken durOutcome
 	// healthy is the negative control on a writable target.
 	healthy durOutcome
@@ -897,9 +911,6 @@ func durRunDoorRow(t *testing.T, row durDoorRow, path string) durOutcome {
 	var rec *httptest.ResponseRecorder
 	observed := durObserved(row.store.file, func() {
 		rec = row.call(t, actor)
-		if row.async {
-			adminSettingsSaveWG.Wait() // the detached save is part of this door's effect
-		}
 	})
 	return durOutcome{
 		Status:   rec.Code,
@@ -942,30 +953,34 @@ const (
 	durIPAdd   = "198.51.100.77"
 	durBaseURL = "https://dur-base.example"
 	durConnMax = 77
+	// durSessionHours differs from the 8h default so the row cannot pass on
+	// an untouched TTL.
+	durSessionHours = 37
 )
 
 func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the table is the documentation
 	ok := func(version bool, audit string) durOutcome {
 		return durOutcome{Status: http.StatusOK, Version: version, Audit: audit, Live: true, Disk: durMarker}
 	}
-	// voidDoor: 200, the change is live, a version (when the door takes one)
-	// is committed over a store file that never landed.
-	voidDoor := func(version bool, audit string) durOutcome {
-		return durOutcome{Status: http.StatusOK, Version: version, Audit: audit, Live: true, Disk: durAbsent, Observed: true, Ledger: true}
+	// unpersisted: the 2E-A target a flipped row now asserts — memory kept,
+	// 500, the `.unpersisted` audit, no version (durability_door.go).
+	unpersisted := func(audit string, ledger bool) durOutcome {
+		return durOutcome{Status: http.StatusInternalServerError, Audit: audit + ".unpersisted",
+			Live: true, Disk: durAbsent, Observed: true, Ledger: ledger}
 	}
 	return []durDoorRow{
 		{
-			// ui_policy.go blocklistAdd → AddManualBulk → Save/saveManual,
-			// all `_ = AtomicWrite`.
+			// ui_policy.go blocklistAdd → AddManualBulkErr: flipped by PR3a
+			// from a void 200 + version to 2E-A.
 			name: "blocklist add", store: durStoreBlocklist(),
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(blocklistAdd, durReq(t, http.MethodPost, "/api/blocklist", actor, map[string]any{"host": durBLHost}))
 			},
-			broken: voidDoor(true, "blocklist.add"), healthy: ok(true, "blocklist.add"), flip: flipPR3a,
+			broken: unpersisted("blocklist.add", true), healthy: ok(true, "blocklist.add"), flip: flipPR3a,
 		},
 		{
-			// apiBlocklistMode → SetMode → saveMode (`.mode` sidecar), void.
-			// Node-local: the mode is not in the cluster snapshot.
+			// apiBlocklistMode → SetModeErr (`.mode` sidecar): flipped by PR3a
+			// to 2E-A. Node-local: the mode is not in the cluster snapshot.
 			name: "blocklist mode", store: durStore{
 				file: "blocklist.txt.mode",
 				bind: func(t *testing.T, path string) {
@@ -983,74 +998,78 @@ func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the t
 			},
 			// Ledger: false — the .mode sidecar is node-local (not in the
 			// snapshot), so it is not a registered ledger target.
-			broken:  durOutcome{Status: http.StatusOK, Version: true, Audit: "blocklist.mode", Live: true, Disk: durAbsent, Observed: true},
+			broken:  unpersisted("blocklist.mode", false),
 			healthy: ok(true, "blocklist.mode"), flip: flipPR3a,
 		},
 		{
-			// ui_policy.go apiSSLBypass POST → sslBypass.Save(), void.
+			// ui_policy.go apiSSLBypass POST → sslBypass.SaveErr: flipped by
+			// PR3b from a void 200 + version to 2E-A.
 			name: "ssl bypass add", store: durStoreSSLBypass(),
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(apiSSLBypass, durReq(t, http.MethodPost, "/api/ssl-bypass", actor, map[string]any{"pattern": durSSLPattern}))
 			},
-			broken: voidDoor(true, "ssl_bypass.add"), healthy: ok(true, "ssl_bypass.add"), flip: flipPR3b,
+			broken: unpersisted("ssl_bypass.add", true), healthy: ok(true, "ssl_bypass.add"), flip: flipPR3b,
 		},
 		{
-			// ui_security.go apiFileblock POST → FileBlocker.Add → save, void.
+			// ui_security.go apiFileblock POST → FileBlocker.AddErr: flipped by
+			// PR3b to 2E-A.
 			name: "file-block extension add", store: durStoreFileBlock(),
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(apiFileblock, durReq(t, http.MethodPost, "/api/fileblock", actor, map[string]any{"extension": durFBExt}))
 			},
-			broken: voidDoor(true, "fileblock.add"), healthy: ok(true, "fileblock.add"), flip: flipPR3b,
+			broken: unpersisted("fileblock.add", true), healthy: ok(true, "fileblock.add"), flip: flipPR3b,
 		},
 		{
-			// bandwidth.go apiBandwidthPolicies POST → Add → saveLocked (log
-			// only). This door takes NO config version, even when healthy.
+			// bandwidth.go apiBandwidthPolicies POST → AddErr: flipped by PR3c
+			// from a void 200 to 2E-A. This door takes NO config version, even
+			// when healthy.
 			name: "bandwidth policy create", store: durStoreBandwidth(),
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(apiBandwidthPolicies, durReq(t, http.MethodPost, "/api/bandwidth", actor, BandwidthPolicy{
 					Name: durBWName, LabelSelector: map[string]string{"env": "dur"}, MaxBytesPerSec: 1024,
 				}))
 			},
-			broken: voidDoor(false, "bandwidth.create"), healthy: ok(false, "bandwidth.create"), flip: flipPR3c,
+			broken: unpersisted("bandwidth.create", true), healthy: ok(false, "bandwidth.create"), flip: flipPR3c,
 		},
 		{
-			// nodegroup.go createNodeGroupAPI → Add → saveLocked (log only).
-			// No config version, even when healthy.
+			// nodegroup.go createNodeGroupAPI → AddErr: flipped by PR3c to
+			// 2E-A. No config version, even when healthy.
 			name: "node group create", store: durStoreNodeGroups(),
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(createNodeGroupAPI, durReq(t, http.MethodPost, "/api/node-groups", actor, NodeGroup{
 					Name: durNGName, LabelSelector: map[string]string{"env": "dur"},
 				}))
 			},
-			broken: voidDoor(false, "nodegroup.create"), healthy: ok(false, "nodegroup.create"), flip: flipPR3c,
+			broken: unpersisted("nodegroup.create", true), healthy: ok(false, "nodegroup.create"), flip: flipPR3c,
 		},
 		{
-			// ui_policy.go apiDefaultAction → adminSettingsSave() (detached,
-			// error discarded) then saveConfigVersion.
-			name: "default action", async: true,
+			// ui_policy.go apiDefaultAction → saveAdminSettingsForDoor: flipped
+			// by PR4 from a detached save (error discarded) + version to 2E-A.
+			name: "default action",
 			store: durAdminSettingsStore(
 				func() bool { return defaultPolicyAction() == "allow" },
 				func(s AdminSettings) bool { return s.DefaultAction == "allow" }),
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
-				return durServe(apiDefaultAction, durReq(t, http.MethodPost, "/api/policy/default", actor, map[string]any{"action": "allow"}))
+				return durServe(apiDefaultAction, durReq(t, http.MethodPost, "/api/default-action", actor, map[string]any{"action": "allow"}))
 			},
-			broken: voidDoor(true, "policy.default_action"), healthy: ok(true, "policy.default_action"), flip: flipPR4,
+			broken: unpersisted("policy.default_action", true), healthy: ok(true, "policy.default_action"), flip: flipPR4,
 		},
 		{
 			// ui_security.go apiSecurity (IP filter + rate limit) →
-			// adminSettingsSave() then saveConfigVersion.
-			name: "security update (IP filter)", async: true,
+			// saveAdminSettingsForDoor: flipped by PR4 to 2E-A.
+			name: "security update (IP filter)",
 			store: durAdminSettingsStore(
 				func() bool { return slices.Contains(ipf.List(), durIPAdd) },
 				func(s AdminSettings) bool { return slices.Contains(s.IPFilterList, durIPAdd) }),
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(apiSecurity, durReq(t, http.MethodPost, "/api/security", actor, map[string]any{"ipAdd": durIPAdd}))
 			},
-			broken: voidDoor(true, "security.update"), healthy: ok(true, "security.update"), flip: flipPR4,
+			broken: unpersisted("security.update", true), healthy: ok(true, "security.update"), flip: flipPR4,
 		},
 		{
-			// ui_config.go apiConnLimit → adminSettingsSave(); no version.
-			name: "connection limit", async: true,
+			// ui_config.go apiConnLimit → saveAdminSettingsForDoor: flipped by
+			// PR4 to 2E-A; no version, even when healthy.
+			name: "connection limit",
 			setup: func(t *testing.T) {
 				orig := connLimiter
 				connLimiter = newConnLimiter()
@@ -1062,12 +1081,13 @@ func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the t
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(apiConnLimit, durReq(t, http.MethodPost, "/api/connlimit", actor, map[string]any{"maxPerIP": durConnMax}))
 			},
-			broken: voidDoor(false, "connlimit.update"), healthy: ok(false, "connlimit.update"), flip: flipPR4,
+			broken: unpersisted("connlimit.update", true), healthy: ok(false, "connlimit.update"), flip: flipPR4,
 		},
 		{
-			// ui_config.go apiNetworkSettings → adminSettingsSave(); no
-			// version on purpose (ui_config.go: not in the rollback surface).
-			name: "network settings (base URL)", async: true,
+			// ui_config.go apiNetworkSettings → saveAdminSettingsForDoor:
+			// flipped by PR4 to 2E-A; no version on purpose (ui_config.go: not
+			// in the rollback surface).
+			name: "network settings (base URL)",
 			setup: func(t *testing.T) {
 				origCIDRs, origSANs := ListTrustedProxyCIDRs(), uiExtraSANs
 				t.Cleanup(func() {
@@ -1081,21 +1101,38 @@ func durDoorRows() []durDoorRow { //nolint:funlen // one literal per door; the t
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(apiNetworkSettings, durReq(t, http.MethodPost, "/api/settings/network", actor, map[string]any{"base_url": durBaseURL}))
 			},
-			broken: voidDoor(false, "settings.network"), healthy: ok(false, "settings.network"), flip: flipPR4,
+			broken: unpersisted("settings.network", true), healthy: ok(false, "settings.network"), flip: flipPR4,
 		},
 		{
-			// ui_config.go apiOTLPConfig disable branch → adminSettingsSave().
+			// ui_config.go apiOTLPConfig disable branch →
+			// saveAdminSettingsForDoor: flipped by PR4 to 2E-A.
 			// The enable branch dials an off-box collector through the SSRF
 			// guard, so the door is characterized through the disable branch:
 			// the durable claim is "OTLP export is off".
-			name: "OTLP export (disable)", async: true,
+			name: "OTLP export (disable)",
 			store: durAdminSettingsStore(
 				func() bool { return !globalOTLP.Enabled() },
 				func(s AdminSettings) bool { return s.OTLPEndpoint == "" }),
 			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
 				return durServe(apiOTLPConfig, durReq(t, http.MethodPost, "/api/otlp", actor, map[string]any{"endpoint": ""}))
 			},
-			broken: voidDoor(false, "settings.otlp"), healthy: ok(false, "settings.otlp"), flip: flipPR4,
+			broken: unpersisted("settings.otlp", true), healthy: ok(false, "settings.otlp"), flip: flipPR4,
+		},
+		{
+			// ui_config.go apiSessionTimeout → saveAdminSettingsForDoor: added
+			// and flipped by PR4 (it took the same detached save); no version.
+			name: "session timeout",
+			setup: func(t *testing.T) {
+				orig := getSessionTTL()
+				t.Cleanup(func() { SetSessionTTL(orig) })
+			},
+			store: durAdminSettingsStore(
+				func() bool { return getSessionTTL() == durSessionHours*time.Hour },
+				func(s AdminSettings) bool { return s.SessionTimeoutHours == durSessionHours }),
+			call: func(t *testing.T, actor string) *httptest.ResponseRecorder {
+				return durServe(apiSessionTimeout, durReq(t, http.MethodPost, "/api/session-timeout", actor, map[string]any{"hours": durSessionHours}))
+			},
+			broken: unpersisted("settings.session_timeout", true), healthy: ok(false, "settings.session_timeout"), flip: flipPR4,
 		},
 		// ── Controls: doors that already report or refuse today. ──
 		{
@@ -1150,7 +1187,7 @@ func TestDurabilityCharacterization_OperatorDoors(t *testing.T) {
 			// the version file's successful write has already cleared the
 			// process-wide flag — PR1's masking finding. The ledger still
 			// names the store file that did not land.
-			if row.broken.Version && !row.async && got.Observed {
+			if row.broken.Version && got.Observed {
 				if storageDegraded() {
 					t.Errorf("storageDegraded() = true after the version write; PR1 pinned it masked — update this assertion")
 				}
@@ -1180,8 +1217,9 @@ func TestDurabilityCharacterization_OperatorDoors(t *testing.T) {
 // carrying the non-durable host. The committed snapshot itself is never
 // persisted; only the version floor is.
 //
-// Flipped by PR5: the commit stays visible but records stores_durable=false
-// in the same write as the floor.
+// Flipped by PR5a: the commit stays visible (decision iv: no refusal) but
+// records stores_durable=false in the same write as the floor, and a restart
+// reads that record as unverified.
 func TestDurabilityCharacterization_CommitVisibleOverFailedSave(t *testing.T) {
 	durIsolateCommon(t)
 	store := durStoreBlocklist()
@@ -1190,14 +1228,17 @@ func TestDurabilityCharacterization_CommitVisibleOverFailedSave(t *testing.T) {
 	durRegisterLedger(t)
 
 	rec := durServe(blocklistAdd, durReq(t, http.MethodPost, "/api/blocklist", durActor(), map[string]any{"host": durBLHost}))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("blocklist door status = %d, want today's 200 over the failed save; body=%s", rec.Code, rec.Body.String())
+	// PR3a: the door now reports the failed save (2E-A) instead of a 200 —
+	// but it keeps the host live in memory, so the commit below still
+	// captures it over a file that never landed. That window is what PR5
+	// records on the commit.
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("blocklist door status = %d, want the 2E-A 500 over the failed save; body=%s", rec.Code, rec.Body.String())
 	}
 
 	// PR2: the input PR5 will read at commit time already knows. The door's
-	// failed save is in the ledger (the door commits a config version, so the
-	// process-wide flag is masked by then), and it stays there across the
-	// unrelated commit below.
+	// failed save is in the ledger, and it stays there across the unrelated
+	// commit below.
 	if !durLedgerNames(store.file) || storageLedgerClean() {
 		t.Fatalf("ledger before the commit = %+v, want %s named", storageLedgerSnapshot(), store.file)
 	}
@@ -1207,7 +1248,7 @@ func TestDurabilityCharacterization_CommitVisibleOverFailedSave(t *testing.T) {
 	cs.armVersionPersistence(floor)
 	before := cs.Get().Version
 	if err := cs.UpdateFrom(CurrentConfigSnapshot); err != nil {
-		t.Fatalf("UpdateFrom: %v — today's commit does not consult store durability (%s)", err, flipPR5)
+		t.Fatalf("UpdateFrom: %v — the commit records durability, it never refuses (decision iv)", err)
 	}
 	snap := cs.Get()
 	if snap.Version <= before {
@@ -1220,12 +1261,17 @@ func TestDurabilityCharacterization_CommitVisibleOverFailedSave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("version floor not written: %v", err)
 	}
-	var st map[string]any
+	var st cpConfigVersionState
 	if err := json.Unmarshal(raw, &st); err != nil {
 		t.Fatalf("parse floor: %v", err)
 	}
-	if _, has := st["stores_durable"]; has {
-		t.Errorf("floor record %s already carries stores_durable — %s has landed; update this row", raw, flipPR5)
+	// PR5a: the record names this commit as not durable, in the same write as
+	// the version; no earlier commit on record was durable.
+	if st.Version != snap.Version || st.StoresDurable == nil || *st.StoresDurable || st.DurableThrough != 0 {
+		t.Errorf("floor record %s, want version=%d stores_durable=false and no durable_through", raw, snap.Version)
+	}
+	if got := restartTrustOf(floor); got.State != restartTrustUnverified {
+		t.Errorf("restart trust over this record = %+v, want unverified", got)
 	}
 	if got := durDisk(t, store, path); got != durAbsent {
 		t.Errorf("blocklist reload = %s, want %s: the committed host is not on disk", got, durAbsent)
@@ -1237,19 +1283,23 @@ func TestDurabilityCharacterization_CommitVisibleOverFailedSave(t *testing.T) {
 	}
 }
 
-// ── Standby restart loses the memory-only slices ────────────────────────────
+// ── Standby restart replays the bundle ──────────────────────────────────────
 
-// TestDurabilityCharacterization_StandbyRestartLosesMemoryOnlySlices: an HA
-// standby applies a leader bundle whose memory-only slices differ from the
-// node's own boot settings, then "restarts". Nothing persists the bundle
-// (cluster_startup.go replays nothing), and the apply path never writes
-// admin_settings.json, so boot rebuilds those slices from the node's own
-// settings — not from the bundle it was serving.
+// TestDurabilityCharacterization_StandbyRestartReplaysBundle is the flipped
+// standby row (it was ...StandbyRestartLosesMemoryOnlySlices). An HA standby
+// applies a leader bundle whose memory-only slices differ from the node's own
+// boot settings, then "restarts".
 //
-// Flipped by PR7 (the standby persists the bundle and replays it at boot) and,
-// for a promoted node, PR8 (durable handover at promotion). The session HMAC
-// slice is already flipped by the session-secret PR: the standby persists it.
-func TestDurabilityCharacterization_StandbyRestartLosesMemoryOnlySlices(t *testing.T) {
+// The apply path still never writes admin_settings.json (a follower's local
+// settings are its own), so the boot settings alone still rebuild the node's
+// own values. PR7 then replays the persisted standby bundle at standby boot
+// (cluster_startup.go startHAStandby), which brings every slice back to the
+// bundle's value. A promoted node keeps the bundle across a restart as leader
+// through PR8's handover at promotion, which writes admin_settings.json at the
+// promotion only, never on this apply path
+// (TestPromotionHandover_LeaderRestartKeepsTheAdoptedConfig). The session HMAC slice was
+// already flipped by the session-secret PR: the standby persists it.
+func TestDurabilityCharacterization_StandbyRestartReplaysBundle(t *testing.T) {
 	durIsolateCommon(t)
 	withAdminSettingsDurableState(t)
 	origRewrite := rewriter.List()
@@ -1320,7 +1370,7 @@ func TestDurabilityCharacterization_StandbyRestartLosesMemoryOnlySlices(t *testi
 		t.Fatal(err)
 	}
 	if !bytes.Equal(after, bootRaw) {
-		t.Fatalf("admin_settings.json changed on the apply path (%s/%s landed?): %s", flipPR7, flipPR8, after)
+		t.Fatalf("admin_settings.json changed on the apply path (%s/%s regressed: the handover writes it at promotion only): %s", flipPR7, flipPR8, after)
 	}
 	if bytes.Contains(after, []byte(snap.SessionHMAC)) {
 		t.Error("admin_settings.json carries the bundle's session HMAC")
@@ -1365,8 +1415,31 @@ func TestDurabilityCharacterization_StandbyRestartLosesMemoryOnlySlices(t *testi
 	}
 	for slice, ok := range restarted {
 		if !ok {
-			t.Errorf("after restart, %s is not the BOOT value — today a standby restart must lose the bundle's value (flipped by PR7)", slice)
+			t.Errorf("after the boot settings alone, %s is not the BOOT value — admin_settings.json must stay the node's own until a promotion (%s writes it at promotion only)", slice, flipPR8)
 		}
+	}
+
+	// 4. PR7: the standby boot replays the persisted bundle over them.
+	resetReplicatedLeaderVersion(t)
+	replayHAStandbyBundle()
+	if st := haStandbyBundleStatusNow(); st.Replay != "replayed" || st.ReplayVersion != 4242 {
+		t.Fatalf("standby boot did not replay the persisted bundle: %+v", st)
+	}
+	replayed := map[string]bool{
+		"default action": defaultPolicyAction() == "allow",
+		"IP filter":      ipf.Mode() == "allow" && slices.Contains(ipf.List(), "198.51.100.9"),
+		"rate limit":     rl.Limit() == 555,
+		"base URL":       proxyExternalBaseURL == "https://bundle.example",
+		"OTLP":           globalOTLP.Endpoint() == "https://otlp.bundle.invalid",
+		"rewrite rules":  slices.ContainsFunc(rewriter.List(), func(r RewriteRule) bool { return r.Host == "dur-rewrite.example" }),
+	}
+	for slice, ok := range replayed {
+		if !ok {
+			t.Errorf("after the standby replay, %s is not the bundle's value — the %s replay has regressed", slice, flipPR7)
+		}
+	}
+	if got := replicatedLeaderConfigVersion.Load(); got != 4242 {
+		t.Errorf("replicated leader version after restart = %d, want 4242: a promotion must publish above the old leader", got)
 	}
 
 	// Session HMAC: FLIPPED by the session-secret PR (#2170 F1/F2) — the

@@ -267,8 +267,122 @@ for example, `policy_loaded` is **informational** in `/ready`
   the affected settings again; the row clears file by file. A store that
   refuses a change it cannot save (policy rules, PAC, IdP profiles) is also
   listed after such a refusal, although nothing was applied — save it once
-  more to clear it. The row never changes `/ready` or the diagnostics
-  verdict.
+  more to clear it. After a configuration rollback it also lists
+  `admin_settings.json`: the rollback restores the default action, IP
+  filter and rate-limit settings to the running configuration without
+  saving them (CHAOS-46), so a restart would bring back their pre-rollback
+  values. Nothing failed; save any admin setting to clear it. It also lists
+  each store file that exists but could not be loaded at startup
+  (unreadable, unparsable, or with records dropped as invalid, and not
+  moved aside): the node runs with defaults or partial content for that
+  store while the file keeps its older content. The startup log names the
+  cause. Fix the file and restart to keep that content; saving the setting
+  instead replaces the file with what the node enforces now, and the older
+  content is lost. It also lists the blocklist files, the threat feed
+  database and the policy, category group, decryption profile, URL category,
+  category override, SSL bypass, DPI, session secret and `cluster.json` files
+  while a change made in memory has not been written yet (no since-time:
+  nothing has failed). Node heartbeats, status and GeoIP labels in
+  `cluster.json`, and session keys that are memory-only by design
+  (environment override, a data plane's received key), never list a file. That is normally a save
+  still in progress and clears when it lands; a file that stays listed had
+  its save fail or never run, so save that setting again. A rejected or
+  unsaved admin change that the store rolled back is not listed: memory is
+  the file again. Two cases stay listed until the next save of that
+  setting: decryption profiles loaded at startup with IDs to assign and an
+  entry skipped (the store withholds the save so the skipped entry is not
+  erased), and policy rules a failed save rolled back. The row never
+  changes `/ready`. A failed or unsynced file adds nothing to the
+  diagnostics verdict, because `storage_path` is already warning; a
+  rollback's `admin_settings.json` entry can be what holds the verdict at
+  `warn`.
+* **`config_restart_trust`.** `warn` row, Control Plane only, present when
+  the commit record this process started with does not show the last
+  configuration it committed as durable. Every config commit now records,
+  in the same write as the config-version floor (`cp_config_version.json`),
+  whether every tracked configuration store file's latest save had landed
+  (`stores_durable`) and the last version for which that held
+  (`durable_through`). At startup the record is read back. The reason names
+  the cause: not every store file held the running configuration when that
+  version was committed (with the last durable version), the record
+  predates this tracking (written by an older build), or the record is
+  corrupt or unreadable. A commit is not durable when a store save had
+  failed, when an admin settings save had not finished (a publish waits up
+  to 2 seconds for the saves requested before it), while a store file that
+  could not be loaded at startup has not yet been saved, or after a rollback,
+  whose default action, IP filter and rate-limit settings are not saved
+  until the next admin settings save (`config_store_durability` lists
+  `admin_settings.json` until then). What to do: check
+  that the configuration this node enforces is what you expect, and save
+  again anything missing or stale. The next commit made while every store
+  save succeeds is recorded as durable, and the row clears at the next
+  restart after it. No row appears on a first activation (no record yet) or
+  when the record is durable. The row never changes `/ready`, and nothing
+  is refused because of it. Like any `warn` row it holds the diagnostics
+  verdict at `warn` while present, which is until that restart, even if
+  every save since startup succeeded: it describes the configuration this
+  process started with.
+* **Configuration durability on `/healthz` and `GET /api/cluster/ha`.** For
+  a load balancer or fleet monitor that does not read diagnostics, both
+  carry the two facts the rows above rest on. `config_stores_durable`
+  (boolean, present once the store files are registered at startup) says
+  whether a configuration commit made now would be recorded durable: false
+  for as long as `config_store_durability` lists a file, an admin settings
+  save is outstanding, or a blocklist or threat feed change has not been
+  written yet. `config_restart_trust` (`verified`, `unverified` or
+  `no_record`, Control Plane only) is the verdict of the
+  `config_restart_trust` row. `/healthz` is unauthenticated, so it carries
+  these states only; the viewer-gated `GET /api/cluster/ha` adds
+  `config_restart_trust_reason` and `config_restart_durable_through` (the
+  last version the startup record shows as durable). Neither field changes
+  the HTTP status or `status`: a node whose configuration is not durable
+  keeps serving and stays in the load balancer. Alert on
+  `config_stores_durable: false` lasting more than a few seconds, or on
+  `config_restart_trust: unverified`, and read the diagnostics rows for the
+  files and the remedy.
+* **Data-plane durability on `GET /api/cluster/convergence`.** Each data
+  plane reports in its heartbeat, and the Control Plane shows per node:
+  `last_good_version`, the snapshot version in the node's last-known-good
+  file, which is what a restart re-applies; and `stores_durable`, whether
+  the node's store files are registered and their last writes all landed.
+  `durability_reported` is false for a build that predates these fields;
+  read the other two as unknown, not as zero or false. A node whose
+  `last_good_version` stays below its `config_version` enforces a version
+  it would not restart on: check that node's `dp_last_known_good_config`
+  and `config_store_durability` diagnostics rows. Neither field changes
+  `converged`, which still means "applied the Control Plane's version".
+* **HA standby bundle (`ha_standby_config_snapshot.json`).** A standby
+  writes the leader bundle it applied to this file in `dataDir` (0600; it
+  carries the IdP secrets, like the data plane's last-known-good file). The
+  session signing key is left out: `.session_secret` is its only file, so a
+  replay never rolls back a rotation, and a node with
+  `CULVERT_SESSION_SECRET` set still keeps the key off disk. It rewrites the file only when the leader's
+  version, epoch or term changes. At standby boot it replays the file
+  before it starts syncing, so a restarted standby enforces the cluster's
+  configuration instead of its own boot settings. A replay never counts as
+  a sync: automatic promotion still needs a fresh one, and a manual
+  promotion before the first sync is warned as promoted on "bundle vN …
+  replayed from disk". The file is not replayed when it is at or below the
+  node's own committed version (an ex-leader rejoining as standby), when it
+  is corrupt, or when its format stamp is one this build does not read.
+  `GET /api/cluster/ha` reports `standby_bundle_replay` (and
+  `standby_bundle_replay_reason`), `standby_bundle_version` and
+  `standby_bundle_durable`. A failed write does not fail the sync; while
+  `standby_bundle_durable` is false a restart replays the older
+  `standby_bundle_version`. The file is not in configuration backups.
+* **Promotion handover (`admin_settings.json`).** A standby being promoted
+  (automatically, manually or by a planned handoff) saves its
+  `admin_settings.json` once, after it wins the lease and before the Control
+  Plane activates and publishes. The configuration it adopted from the old
+  leader (default action, IP filter, rate limit, rewrite rules, base URL,
+  OTLP and the other admin settings) thereby becomes its own, so a restart as
+  leader keeps enforcing and publishing it. This is the only point at which a
+  standby writes that file: syncing a bundle never does. A promotion waits
+  for a bundle apply already in progress, so it never saves half a bundle,
+  and once it begins the standby applies no further bundle. A failed save never
+  refuses the promotion. It is logged, `admin_settings.json` stays on the
+  configuration durability ledger, and `config_stores_durable` is false (leader
+  commits are recorded not durable) until a later admin-settings save lands.
 
 ---
 
@@ -420,6 +534,13 @@ linked above is the only supported reference.
   old `/app` copy, so customised categories would otherwise be lost.
 * `cluster.json`, `cluster-ca.crt/key` — cluster identity
 * `config_versions/v{N}.json` — automatic config snapshots (50 kept)
+* `ha_ancestry.json` — Control Plane only: which configuration versions
+  each activation of this node issued (ADR-0064 part D). Not archived by
+  `--backup`, like the version floor `cp_config_version.json`: a restored
+  copy would claim history this node no longer holds. A corrupt or unreadable
+  file is replaced at the next activation by one that trusts nothing
+  below the version floor. On an HA-configured node a write failure refuses
+  the commit (and the activation), so fix the storage, not the file.
 * `ui_users.json` — admin accounts (bcrypt hashes)
 * `audit.jsonl`, `requests.jsonl` — audit and request logs
 * `.culvert-writer.lock` — the single-writer lock (zero bytes; see below).
