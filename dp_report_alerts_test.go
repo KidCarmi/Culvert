@@ -13,7 +13,7 @@ import (
 // fresh alert state.
 func recordGateAlerts(t *testing.T) func() []AlertPayload {
 	t.Helper()
-	origFire, origState := publicationGateAlertFire, globalPublicationGateAlerts
+	origFire, origState, origSub := publicationGateAlertFire, globalPublicationGateAlerts, publicationGateSubscribed
 	var mu sync.Mutex
 	var got []AlertPayload
 	publicationGateAlertFire = func(_ string, p AlertPayload) {
@@ -22,7 +22,10 @@ func recordGateAlerts(t *testing.T) func() []AlertPayload {
 		mu.Unlock()
 	}
 	globalPublicationGateAlerts = &publicationGateAlerts{}
-	t.Cleanup(func() { publicationGateAlertFire, globalPublicationGateAlerts = origFire, origState })
+	publicationGateSubscribed = func(string) bool { return true }
+	t.Cleanup(func() {
+		publicationGateAlertFire, globalPublicationGateAlerts, publicationGateSubscribed = origFire, origState, origSub
+	})
 	return func() []AlertPayload {
 		mu.Lock()
 		defer mu.Unlock()
@@ -53,7 +56,7 @@ func TestGateAlerts_Hysteresis(t *testing.T) {
 		{21, true, true, false}, // a new episode pages again
 	}
 	for _, s := range steps {
-		page, recovered := h.step(s.present, at(s.minute), 10*time.Minute)
+		page, recovered := h.step(s.present, true, at(s.minute), 10*time.Minute)
 		if page != s.page || recovered != s.recovered {
 			t.Fatalf("minute %d present %v: page %v recovered %v, want %v %v",
 				s.minute, s.present, page, recovered, s.page, s.recovered)
@@ -191,5 +194,38 @@ func TestGateAlerts_EveryEventIsSubscribableInTheGUI(t *testing.T) {
 		if !gui[ev] {
 			t.Errorf("%s has no Alerts-panel checkbox", ev)
 		}
+	}
+}
+
+// A page raised while nobody subscribes is not spent: the condition stays
+// unpaged, and once a webhook subscribes the next evaluation pages it
+// (Codex P2 on #2255).
+func TestGateAlerts_APageWaitsForASubscriber(t *testing.T) {
+	got := recordGateAlerts(t)
+	subscribed := false
+	publicationGateSubscribed = func(event string) bool { return subscribed && event == alertGateNotAncestry }
+	now := time.Unix(1_700_000_000, 0)
+	tab := &dpClassTable{entries: map[string]dpClassEntry{"a": {Class: classNotAncestry, Seen: now}}}
+	a := globalPublicationGateAlerts
+	a.evaluate(tab, now)
+	a.evaluate(tab, now.Add(time.Minute))
+	if len(got()) != 0 || a.notAncestry.active {
+		t.Fatalf("paged nobody, or spent the episode: %+v active %v", got(), a.notAncestry.active)
+	}
+	subscribed = true
+	tab.entries["a"] = dpClassEntry{Class: classNotAncestry, Seen: now.Add(2 * time.Minute)}
+	a.evaluate(tab, now.Add(2*time.Minute))
+	if alerts := got(); len(alerts) != 1 || alerts[0].Event != alertGateNotAncestry {
+		t.Fatalf("a subscriber added during the episode was not paged: %+v", alerts)
+	}
+
+	// Never paged, never recovered: a condition that clears unpaged sends no
+	// recovery.
+	var h hysteresis
+	if page, _ := h.step(true, false, now, time.Minute); page || h.active {
+		t.Fatal("an undeliverable page was latched")
+	}
+	if _, recovered := h.step(false, false, now.Add(time.Hour), time.Minute); recovered {
+		t.Fatal("an unpaged condition recovered")
 	}
 }

@@ -29,6 +29,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/KidCarmi/Culvert/internal/alerts"
 )
 
 const (
@@ -55,6 +57,14 @@ const crashComponentPublicationGateAlert = "publication_gate_alert"
 // publicationGateAlertFire is the emission seam (tests swap in a recorder).
 var publicationGateAlertFire = deferStartupAlert
 
+// publicationGateSubscribed reports whether an enabled webhook subscribes to
+// an event (the lock-free subscription index; a test seam). A page is latched
+// only when it can reach a subscriber: one raised while nobody subscribes —
+// the default posture, and every evaluation before the webhooks load — is not
+// spent, so an operator who subscribes during the episode is paged at the
+// next evaluation (the rule latchOncePerEpisodeOnDelivery documents).
+var publicationGateSubscribed = alerts.HasSubscriber
+
 // hysteresis is one aggregate condition's alert state.
 type hysteresis struct {
 	active     bool
@@ -62,10 +72,15 @@ type hysteresis struct {
 }
 
 // step folds whether the condition is present at now. It pages on entering
-// the condition and recovers only once it has stayed clear for clearFor.
-func (h *hysteresis) step(present bool, now time.Time, clearFor time.Duration) (page, recovered bool) {
+// the condition when the page is deliverable — otherwise the condition stays
+// unpaged and the next step tries again — and recovers only once it has
+// stayed clear for clearFor.
+func (h *hysteresis) step(present, deliverable bool, now time.Time, clearFor time.Duration) (page, recovered bool) {
 	switch {
 	case present && !h.active:
+		if !deliverable {
+			return false, false
+		}
 		h.active, h.clearSince = true, time.Time{}
 		return true, false
 	case present:
@@ -132,7 +147,8 @@ func (a *publicationGateAlerts) evaluateWith(t *dpClassTable, now time.Time, fir
 // appendGateAlert steps h with whether n nodes are in the condition and
 // appends the page or recovery it produces.
 func appendGateAlert(out []AlertPayload, h *hysteresis, n int, now time.Time, event, what, cleared string) []AlertPayload {
-	page, recovered := h.step(n > 0, now, publicationGateAlertClear)
+	deliverable := n > 0 && !h.active && publicationGateSubscribed(event)
+	page, recovered := h.step(n > 0, deliverable, now, publicationGateAlertClear)
 	switch {
 	case page:
 		return append(out, AlertPayload{Event: event, Source: "publication_gate",
