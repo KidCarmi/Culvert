@@ -16747,10 +16747,19 @@ function renderMaintAgentRecovery(data) {
   }
   const ops = Array.isArray(data.interrupted_operations) ? data.interrupted_operations : [];
   if (!ops.length) return html;
-  const title = data.recovery_required ? 'Recovery required' : 'Unfinished maintenance operations';
+  // ADR-0063 Phase 1: the agent's own recovery summary, when it sends one,
+  // decides the title (it also covers reconcile_on_startup "off").
+  const rc = data.recovery || null;
+  const required = rc ? rc.state === 'recovery_required' : !!data.recovery_required;
+  const title = required ? 'Recovery required' : 'Unfinished maintenance operations';
   html += '<div style="border:1px solid var(--red);border-radius:6px;padding:.5rem .75rem;margin-bottom:.5rem">' +
     '<p style="color:var(--red);font-weight:600;margin:0 0 .25rem">' + escHtml(title) + ' (' + ops.length +
     (data.interrupted_operations_truncated ? ' of ' + escHtml(String(data.interrupted_operations_truncated)) : '') + ')</p>';
+  if (rc && rc.observed_readiness) {
+    html += '<p class="hint" style="margin:0 0 .25rem">The running proxy was observed ' +
+      escHtml(String(rc.observed_readiness).replace(/_/g, ' ')) +
+      (rc.observed_at ? ' at ' + escHtml(String(rc.observed_at)) : '') + ' (observation only; the agent decided nothing on it).</p>';
+  }
   for (const o of ops) {
     const facts = [];
     if (o.journal_phase) facts.push('stopped at ' + escHtml(String(o.journal_phase)));
@@ -20320,7 +20329,7 @@ function resetBlockPage() {
              these is subscribed, so an event missing here never fires. -->
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_runtime_unhealthy" title="Fires once when the maintenance agent reports the running proxy image unhealthy or stale; again only after it has been healthy (or another image) in between."> Proxy runtime unhealthy (agent)</label>
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_runtime_recovery" title="Fires when the maintenance agent's runtime recovery restores the previous image or fails to, and once per distinct reason when it refuses to act."> Runtime recovery attempt (agent)</label>
-        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_recovery_required" title="Fires once when the maintenance agent reports recovery_required: an interrupted or failed upgrade, rollback or restore it could not prove safe needs an operator. Again only after it has been resolved in between."> Recovery required (agent)</label>
+        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_recovery_required" title="Fires once when the maintenance agent reports recovery_required: an interrupted or failed upgrade, rollback or restore it could not prove safe needs an operator (in every reconcile mode, with an agent that reports its recovery summary). Again only after it has been resolved in between. The agent also reports this itself, without this application: its log and culvert-maint --recovery-status on the host."> Recovery required (agent)</label>
         <!-- Adaptive decryption-exclusion alerts: the store filters on exact event
              names (or "*"), so these must be listed here for GUI-managed webhooks
              to subscribe (same class as the release-catalog events above). -->

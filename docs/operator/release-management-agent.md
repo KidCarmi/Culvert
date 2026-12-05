@@ -509,6 +509,15 @@ read: the console reads the agent at the agent's `runtime_health_interval`,
 which can be up to 24 hours. A console image that predates these alerts sends
 neither.
 
+`maint_agent_recovery_required` is the main application's channel only. The
+agent reports the same thing without the main application: its log
+(`WARNING recovery_status=recovery_required`), `state_dir/recovery_status.json`
+and `culvert-maint --recovery-status` (ADR-0063 Phase 1). Monitor that too: the
+main application runs in the proxy container whose image may be the one at
+fault. With an agent that reports its recovery summary, the event also fires
+under `reconcile_on_startup = "off"`, and an agent restart does not page a
+standing episode again.
+
 ### After the agent stops during a restore
 
 A restore (`POST /v1/restores/commit`) and a data rollback (`POST /v1/rollbacks`

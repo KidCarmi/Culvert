@@ -27,9 +27,16 @@ package main
 //	                                interrupted or failed upgrade, rollback or
 //	                                restore it could not prove safe, which
 //	                                needs an operator. A CONDITION: one page
-//	                                per episode, which ends when the agent
-//	                                reports recovery_required false or stops
-//	                                reporting it (reconcile_on_startup off).
+//	                                per episode. From an agent that sends its
+//	                                recovery summary (ADR-0063 Phase 1) the
+//	                                episode covers every reconcile mode and
+//	                                ends only on "clear"; from an older agent
+//	                                it ends when recovery_required is false or
+//	                                no longer reported. This is the main
+//	                                application's channel only: the agent
+//	                                also reports it without this process,
+//	                                which runs in the proxy whose image may be
+//	                                the one at fault.
 //	                                A restart of this process pages a
 //	                                standing episode once more (its latch is
 //	                                in memory), the same accepted trade as the
@@ -255,8 +262,11 @@ const maintAgentRecoveryRequiredOpsListed = 3
 // evalRecoveryRequired is the recovery_required episode rule. Caller holds
 // w.mu. The page is consumed only when it is delivered.
 func (w *maintAgentRuntimeWatch) evalRecoveryRequired(doc *agentStatusDoc, subscribed func(string) bool) (AlertPayload, bool) {
-	if doc.RecoveryRequired == nil || !*doc.RecoveryRequired {
+	switch recoveryEpisode(doc) {
+	case episodeOver:
 		w.recoveryRequiredLatched = false // resolved, or no longer reported
+		return AlertPayload{}, false
+	case episodeUnchanged:
 		return AlertPayload{}, false
 	}
 	if w.recoveryRequiredLatched || !subscribed("maint_agent_recovery_required") {
@@ -264,6 +274,37 @@ func (w *maintAgentRuntimeWatch) evalRecoveryRequired(doc *agentStatusDoc, subsc
 	}
 	w.recoveryRequiredLatched = true
 	return AlertPayload{Event: "maint_agent_recovery_required", Host: "maintenance-agent", Detail: recoveryRequiredDetail(doc), Source: "maint_agent"}, true
+}
+
+// The recovery_required episode as the agent reports it.
+const (
+	episodeOver      = iota // nothing to act on: the episode ends
+	episodeUnchanged        // no news either way: the episode stands as it is
+	episodeRequired         // an operator must act
+)
+
+// recoveryEpisode reads the agent's own recovery summary (ADR-0063 Phase 1,
+// AGT-011) when it sends one: it covers every reconcile mode (under "off"
+// every unresolved record is the operator's) and records the reconcile
+// finished without deciding. Only "clear" ends the episode: "pending" (every
+// agent start passes through it while its reconcile runs) and "unknown" are no
+// news, so an agent restart does not re-page a standing episode. An agent that
+// predates the summary is read from its converge-only top-level
+// recovery_required, as before.
+func recoveryEpisode(doc *agentStatusDoc) int {
+	if doc.Recovery != nil {
+		switch closedOrUnknown(agentRecoveryStates, doc.Recovery.State) {
+		case "recovery_required":
+			return episodeRequired
+		case "clear":
+			return episodeOver
+		}
+		return episodeUnchanged
+	}
+	if doc.RecoveryRequired == nil || !*doc.RecoveryRequired {
+		return episodeOver
+	}
+	return episodeRequired
 }
 
 // recoveryRequiredDetail words a recovery_required page: how many operations
@@ -282,7 +323,10 @@ func recoveryRequiredDetail(doc *agentStatusDoc) string {
 			d += " (" + boundAgentField(ops[i].ReconcileOutcome) + ")"
 		}
 	}
-	return d + ". See Support, Maintenance agent."
+	if rc := doc.Recovery; rc != nil && rc.ObservedReadiness != "" {
+		d += "; the running proxy was observed " + closedOrUnknown(agentObserved, rc.ObservedReadiness)
+	}
+	return d + ". See Support, Maintenance agent; on the host, culvert-maint --recovery-status."
 }
 
 // evalRecovery is the per-attempt rule. Caller holds w.mu.
