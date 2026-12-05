@@ -456,8 +456,9 @@ The four keys above that decide what the agent does by itself
 the running agent actually uses, without reading `config.toml` and working out
 the defaults yourself:
 
-- **Admin console**: Support view, Maintenance Agent panel, **Recovery policy
-  (read-only)**. Any role that can open the Support view can see it.
+- **Admin console**: Support view, Maintenance Agent panel, **Recovery
+  policy**. Any role that can open the Support view can see it; admins can
+  also change it (next section).
 - **Admin API**: `GET /api/maintenance-agent` → `policy`.
 - **On the host**: `GET /v1/status` on the agent socket → `policy`.
 
@@ -466,8 +467,15 @@ For each key it shows:
 | Field | Meaning |
 |---|---|
 | `effective` | the value the agent runs with now. `runtime_health_interval` is a duration such as `5m0s`, or `off` |
-| `source` | `config` when `config.toml` sets the key; `default` when it does not and the value is the default of the agent version shown (`agent_version`). A default can change with an agent upgrade, as `reconcile_on_startup` and `resume_interrupted_gate` did |
+| `source` | `config` when `config.toml` sets the key; `overlay` ("console" in the panel) when an admin set it from the console; `default` when neither does and the value is the default of the agent version shown (`agent_version`). A default can change with an agent upgrade, as `reconcile_on_startup` and `resume_interrupted_gate` did |
 | `configured` | the value `config.toml` sets; absent ("not set" in the panel) when it does not |
+| `pending` | the value the NEXT agent start runs with, present only when a console change made since this start makes it differ ("Next start" in the panel) |
+
+Agents with the console write path also report `policy_lock` (the host's
+lock, below) and `overlay`: `state` (`none`, `pending`: changed since this
+start; `applied`: in effect; `invalid`: ignored at this start; `locked`:
+ignored under `policy_lock`), `revision`, `written_at`, and for an invalid
+overlay a fixed `reason` code.
 
 `config_digest` is the SHA-256 of the `config.toml` the agent loaded when it
 last started. The values only change when the agent restarts: if you edited
@@ -477,16 +485,90 @@ agent (`sudo systemctl restart culvert-maint`) to apply the edit.
 
 The console shows a value it does not recognise (from a newer agent) as
 `unknown`. An agent older than this view reports no `policy`, and the panel
-says so instead of guessing. The values cannot be changed from the console:
-edit `config.toml` on the host and restart the agent. Host settings such as
-`allow_peers`, the socket, `state_dir`, the compose files, the health endpoint
-and `interrupted_settle` are deliberately not shown.
+says so instead of guessing. Host settings such as `allow_peers`, the socket,
+`state_dir`, the compose files, the health endpoint and `interrupted_settle`
+are deliberately not shown.
+
+### Changing the recovery policy from the console
+
+An admin can change the same four keys from the console (Support view,
+Maintenance Agent panel, **Change the recovery policy**), or with `PUT
+/api/maintenance-agent/policy` (admin role, `confirm: true`; see the API
+reference). Viewers and operators cannot. Only these values are offered:
+
+| Key | Values |
+|---|---|
+| `reconcile_on_startup` | `converge`, `off` |
+| `resume_interrupted_gate` | `true`, `false` (`true` only with `converge`) |
+| `runtime_health_interval` | `off`, `1m`, `5m`, `15m`, `1h`, `6h`, `24h` |
+| `runtime_recovery` | `off`, `restore_last_gated` (only with the observer on) |
+
+"Remove the console value" puts a key back to what `config.toml` or the agent
+default says. Nothing else can be changed remotely: no host setting, no
+`interrupted_settle`, no threshold or attempt cap, and not the lock itself.
+
+**It takes effect when the agent next starts.** The agent writes the change to
+`/var/lib/culvert-maint/policy/overlay.json` and changes nothing in the
+running process; the panel shows the new value under "Next start" until then.
+The console never restarts the agent: the change applies at the next host
+restart, agent upgrade, or `sudo systemctl restart culvert-maint`.
+
+**The host stays in charge** through the root-owned `config.toml`:
+
+- a key set there (uncommented) is pinned: the console shows it as "set on
+  the host" and the agent refuses a change to it (`key_pinned_by_host`);
+- `policy_lock = true` refuses every console change (`policy_locked`) and
+  makes the agent ignore the overlay at start. It can only be set in
+  `config.toml`.
+
+The shipped example leaves all four keys and the lock commented out, so a
+default install lets admins manage all four.
+
+**Before you confirm**, read what the dialog says:
+
+- Turning on `runtime_recovery` or turning `reconcile_on_startup` off asks you
+  to type the key's name.
+- Turning `reconcile_on_startup` or `resume_interrupted_gate` off while the
+  agent reports interrupted operations: the next start with it off
+  permanently ends those operations' resume chain, so that start and every
+  later one will not resume or finish them; resolve them first (see
+  [above](#after-the-agent-stops-during-an-upgrade-or-rollback)). The API
+  answers a `resume_chain_break` warning, also when the agent could not read
+  its journal and the answer is unknown.
+- Turning `runtime_health_interval` off turns the agent's health store off:
+  the next start records no image provenance for runtime recovery
+  (`provenance_off` warning), so a later runtime recovery may have nothing it
+  is allowed to restore.
+
+Every attempt, refused or not, is in the console's audit log
+(`maint_agent.policy.update`). The agent records each change in its own
+`audit.jsonl` before writing it (`policy.update`, with the verified peer UID
+and the console user marked unverified), and at the next start records
+`policy.applied` (or `policy.overlay_invalid`). A change is not a
+configuration version: a configuration rollback does not undo it. The agent
+accepts one change per 10 seconds, and a change made from another tab since
+you loaded the panel is refused (`revision_conflict`); reload and retry.
+
+If the overlay file cannot be used at start (corrupt, unknown key, a value
+that is no longer valid, written by a newer agent), the agent ignores it as a
+whole, runs on `config.toml` and the defaults, reports `overlay.state =
+invalid` with the reason, audits it once and keeps serving; the
+`maint_agent_policy_invalid` alert fires. Save a new change (or delete the
+file on the host) to clear it.
+
+Downgrading the agent below this version: the older agent ignores the overlay
+and runs on `config.toml`; remove `policy_lock` from `config.toml` first (an
+older agent refuses to start with a key it does not know). The console then
+reports that the agent cannot apply console changes. Wiping `state_dir`
+removes the overlay.
 
 ### Runtime alerts
 
-Three webhook events (Alerts panel, or `POST /api/alerts/webhooks`) report the
-two features above and the startup recovery verdict. Nothing is read from the
-agent unless a webhook subscribes to one of them; then the admin console reads
+Webhook events (Alerts panel, or `POST /api/alerts/webhooks`) report the two
+features above, the startup recovery verdict and the recovery policy. Except
+for `maint_agent_policy_changed`, which the console sends when an admin saves
+a change, nothing is read from the agent unless a webhook subscribes to one of
+them; then the admin console reads
 `GET /v1/status` at the agent's own `runtime_health_interval` (never more often
 than once a minute; every 5 minutes when the observer is off), on the node
 where the agent runs.
@@ -496,6 +578,8 @@ where the agent runs.
 | `maint_agent_runtime_unhealthy` | when the agent reports the running proxy image `unhealthy` (no proxy, stopped, `/ready` failing) or `stale` (no reading for three intervals) | only after the agent has reported the image `gated`, or another image, in between |
 | `maint_agent_runtime_recovery` | for each runtime recovery that `recovered` or `failed`, and for a refusal (nothing was changed) | a refusal: only for a different reason or image, or after another outcome |
 | `maint_agent_recovery_required` | when the agent reports `recovery_required`: an interrupted or failed upgrade, rollback or restore that it could not prove safe and that needs you (see [above](#after-the-agent-stops-during-an-upgrade-or-rollback)). The page names up to three of the operations | only after the agent has reported `recovery_required` false, or stopped reporting it, in between. A restart of the console while it is still true reports it once more. With `reconcile_on_startup = "off"` the agent does not report `recovery_required`, so this event does not fire; the panel still lists the interrupted operations |
+| `maint_agent_policy_changed` | when an admin saves a recovery-policy change from this console (keys, who, revision; it takes effect at the next agent start) | for every saved change |
+| `maint_agent_policy_invalid` | when the agent reports its overlay `invalid` (ignored at start; `config.toml` and the defaults apply). The page carries the fixed reason code | only after the agent has reported another overlay state in between |
 
 A page is used up only when it reaches a webhook: a condition that began
 before anything subscribed is reported once a webhook subscribes.
