@@ -8,6 +8,41 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-05 — `CHAOS-134` CLAIMED (placeholder, commit one). Domain: the
+ADMIN AUDIT TRAIL'S OWN LOSS ACCOUNTING — the DEFERRED-OPEN BACKLOG at a
+SHUTDOWN. `internal/audit` states one contract for durable-write loss, in its
+own words: "count EVERY failure, log only the FIRST"
+(`internal/audit/audit.go:72`), and `deferred.go` restates it for the backlog
+it introduced — "Entries the backlog had to discard are charged to WriteErrors
+when the file opens" (`internal/audit/deferred.go:23`). WHEN THE FILE OPENS is
+the only exit that charges. `Close()` — the `audit-log-close` shutdown hook at
+order 135 (`main_shutdown.go:566`) — executes
+`deferredPath, backlog, backlogDropped = "", nil, 0`
+(`internal/audit/audit.go:254`) with NO `countWriteErrorsN`, no log line and no
+observer call, so up to `MaxRing` (500) admin-action entries that never reached
+any durable record are destroyed at exit and `WriteErrors()` — documented as
+"the operator's count of entries missing from the durable trail" and surfaced on
+`/api/stats`, `/healthz` and `/metrics` (`internal/audit/audit.go:140`) — reads
+**0** through the whole loss. Nothing anywhere records that the gap existed.
+The same uncounted clear appears at `deferred.go:129` (re-arm on a different
+path), `:151` and `:177` (the "another writer is live" arms). What makes this
+the shape this register keeps finding is that the process ANNOUNCES the
+opposite at boot: `armAuditDeferredOpen` logs "entries recorded until it opens
+are kept and written to it first (up to the newest 500)"
+(`audit_persist_retry.go:133`), and the operator who does the thing the old
+documentation told them to do — fix the mount, then restart — gets that promise
+broken in silence. The log closer runs at order 140 (`main_shutdown.go:571`),
+AFTER the audit close, so a line emitted from this path WOULD reach the
+operator's log file and outlive the process; the hole is that nothing emits
+one. CWE-778, the same class as `ST-8`/`CHAOS-24`, in the one file that
+already owns the counter. Id claimed in this committed row before any code was
+written, per the convention below and checked against `origin/main` rather
+than the working tree per the 2026-09-25 amendment: `CHAOS-126` is the highest
+id anywhere on `origin/main` (at `d491e00`), and of the open pull requests
+#2226 (`CHAOS-133`), #2175 (`132`), #2155 (`131`), #2133 (`130`), #2125
+(`129`), #2119 (`128`) and #2075/#2015 (both `127`) hold 127–133. This sweep
+took 134 and will not move.
+
 **2026-11-21 — `CHAOS-126` CLAIMED (placeholder, commit one). Domain: the
 OBSERVABILITY PLANE'S OWN LOSS ACCOUNTING — the OTLP SPAN BUFFER at a
 collector failure and at a restart. `SpanExporter.push` DRAINS the ring buffer
