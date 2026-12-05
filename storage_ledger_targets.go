@@ -52,8 +52,8 @@ func configLedgerTargets() []configLedgerTarget {
 			return []string{p, p + ".manual"}
 		}},
 		{owner: "policyStore", gen: genTracked, paths: func() []string { return one(policyStore.Path()) }},
-		{owner: "sslBypass", gen: genPendingOther, paths: func() []string { return one(sslBypass.Path()) }},
-		{owner: "dpiScanner", gen: genPendingOther, paths: func() []string { return one(dpiScanner.Path()) }},
+		{owner: "sslBypass", gen: genTracked, paths: func() []string { return one(sslBypass.Path()) }},
+		{owner: "dpiScanner", gen: genTracked, paths: func() []string { return one(dpiScanner.Path()) }},
 		{owner: "fileBlocker", gen: genClosedByLock, paths: func() []string { return one(fileBlocker.Path()) }},
 		{owner: "pacStore", gen: genClosedByLock, paths: func() []string { return one(pacStore.Path()) }},
 		{owner: "pacProfiles", gen: genClosedByLock, paths: func() []string { return one(pacProfiles.Path()) }},

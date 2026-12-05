@@ -1440,14 +1440,17 @@ Recorded here because it adds a boundary.
   Boundary test with negative controls.
 - **Store side.** `internal/blocklist`, `internal/threatfeed`,
   `internal/catgroup`, `internal/decryptprofile`, `internal/urlcat` and
-  `internal/catoverride` take an injected tracker (`SetGenerations`), mark
+  `internal/catoverride`, `internal/sslbypass` and `internal/scanner` take
+  an injected tracker (`SetGenerations`), mark
   under their write lock and record `Saved` only after `AtomicWrite` lands.
   The four memory-first stores also record a `Load` of the file as saved
   and, after a rollback, record saved again only when memory equalled the
   file before the mutation (`Tracker.IsAhead`, read under the store's
   mutation lock). They import `storegen` only for the type. The running
   `PolicyStore` (main) does the same through `bumpVersion` and `saveTo`
-  (`policy_store_generations.go`).
+  (`policy_store_generations.go`). Stores whose `Load` can run while a save
+  is in flight (policy hot reload, SSL bypass, DPI) record a load as saved
+  only when nothing awaited a save at the read and nothing changed since.
 - **Stays main.** The instance (`configStoreGens`, armed as the first
   step of `runStartupSequence`'s store phase, before any store loads or feed
   writer starts), the injector map,
@@ -1455,6 +1458,6 @@ Recorded here because it adds a boundary.
   durability predicate (`configStoresDurableNow`), the `Retain` call on each
   ledger registration and the `config_store_durability` row
   (`config_store_generations.go`).
-- **Not done.** `sslBypass`, `dpiScanner`, the session secret and
-  `cluster.json` are classified pending and tracked by a follow-up PR (G3).
-  The memory-first stores followed in G2.
+- **Not done.** The session secret and `cluster.json` are classified
+  pending and tracked by a follow-up PR (G3b). The memory-first stores
+  followed in G2, the SSL bypass list and DPI scanner in G3a.

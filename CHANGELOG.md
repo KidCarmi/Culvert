@@ -9,6 +9,17 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **A configuration commit is no longer recorded durable while an SSL bypass
+  or DPI change is still unwritten (durability workstream, generation race
+  part 3a).**
+  - The SSL bypass list and the DPI patterns and bypass hosts now count
+    their changes like the other stores, and `config_store_durability` names
+    their files while memory is ahead.
+  - Saves of the SSL bypass list now run one at a time. Before, two saves
+    could overlap and the older snapshot could be renamed last, silently
+    dropping the newer change from disk.
+  - A reload that races a save of these files is not recorded durable.
+  - The session secret and `cluster.json` follow.
 - **A configuration commit is no longer recorded durable while a policy,
   category group, decryption profile, URL category or category override
   change is still unwritten (durability workstream, generation race part

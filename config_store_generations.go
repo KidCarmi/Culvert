@@ -40,7 +40,8 @@ const (
 	// genAdminTickets: admin_settings.json, whose detached saves carry
 	// completion tickets (admin_settings_save_ticket.go).
 	genAdminTickets
-	// genPendingOther: open; tracked by the G3 PR.
+	// genPendingOther: open; the session secret and cluster.json, tracked
+	// by a follow-up PR.
 	genPendingOther
 )
 
@@ -54,6 +55,8 @@ var configStoreGenerationInjectors = map[string]func(*storegen.Tracker){
 	"globalDecryptionProfiles": func(t *storegen.Tracker) { globalDecryptionProfiles.SetGenerations(t) },
 	"catStore":                 func(t *storegen.Tracker) { catStore.SetGenerations(t) },
 	"globalCategoryOverrides":  func(t *storegen.Tracker) { globalCategoryOverrides.SetGenerations(t) },
+	"sslBypass":                func(t *storegen.Tracker) { sslBypass.SetGenerations(t) },
+	"dpiScanner":               func(t *storegen.Tracker) { dpiScanner.SetGenerations(t) },
 }
 
 // configStoreGens is the armed tracker; nil until startup arms it.
