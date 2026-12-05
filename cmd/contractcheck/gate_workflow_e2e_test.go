@@ -237,6 +237,14 @@ func runWorkflow(t *testing.T, base, head gateTree, enforce bool) *wfRun {
 	r := &wfRun{t: t, workspace: t.TempDir(), temp: t.TempDir(), outcomes: map[string]string{}, outputs: map[string]map[string]string{}}
 	copyInto(t, repo, r.workspace, "go.mod", "go.sum", "cmd/contractcheck", "internal/contracts", "frontend/package-lock.json",
 		surface.SignersPath, surface.DefaultWorkflow)
+	// The workspace root IS the base checkout: the files the workflow's
+	// signature steps read from it (the signer list and the standing-policy
+	// signatures) are the base tree's.
+	for p, body := range base {
+		if p == surface.SignersPath || strings.HasPrefix(p, surface.StandingPoliciesDir+"/") {
+			write(t, filepath.Join(r.workspace, filepath.FromSlash(p)), body)
+		}
+	}
 	wfText, err := os.ReadFile(filepath.Join(r.workspace, surface.DefaultWorkflow))
 	if err != nil {
 		t.Fatal(err)
@@ -326,26 +334,49 @@ func TestGateWorkflowE2E(t *testing.T) {
 		{"guard on/binding row deleted", rowDeleted, true, true, []string{"PROBLEM proxy.widget.size: no behavioural binding row", "MSC_ENFORCE=true"}},
 		{"guard on/frontend deleted", noFrontend, true, true, []string{"PROBLEM frontend extract is empty"}},
 	}
-	// Standing policies (W-PR2b): a BASE policy authorizes a new secret env
-	// var with the guard on; the same policy added by the pull request
-	// itself authorizes nothing.
-	withPolicy := base.clone()
+	// Standing policies (W-PR2b): a BASE policy whose owner signature over
+	// its digest verifies in the workflow's own signature step (a real,
+	// throwaway key in the base signer list) authorizes a new secret env var
+	// with the guard on; the same policy added by the pull request itself
+	// authorizes nothing, and so does the policy merged while the guard was
+	// off without that signature (report-only laundering).
+	keys := t.TempDir()
+	ownerKey, ownerLine := newPolicySigner(t, keys, "owner")
+	signedBase := func(g gateTree) gateTree {
+		g = g.clone()
+		g[surface.SignersPath] = "# signers\n" + ownerLine
+		for p, body := range g {
+			if strings.HasPrefix(p, surface.StandingPoliciesDir+"/") && strings.HasSuffix(p, ".yaml") {
+				d := surface.StandingPolicyDigest([]byte(body))
+				g[surface.StandingPoliciesDir+"/"+d+".sig"] = signIn(t, ownerKey, surface.StandingPolicyNamespace, d)
+			}
+		}
+		return g
+	}
+	withSigners := signedBase(base)
+	withPolicy := withSigners.clone()
 	withPolicy[gatePolicyPath] = gatePolicySP1
+	unsignedPolicy := withPolicy.clone()
+	withPolicy = signedBase(withPolicy)
 	secretHead := withSecret(t, withPolicy, "GATE_DB_TOKEN")
 	// An expired base policy must not block an unrelated change.
-	expiredBase := base.clone()
+	expiredBase := withSigners.clone()
 	expiredBase[gatePolicyPath] = strings.Replace(gatePolicySP1, "expires: 2027-10-31", "expires: 2026-11-30", 1)
+	expiredBase = signedBase(expiredBase)
 	unrelated := expiredBase.clone().edit(t, "main.go", "// Command gate is", "// Command gate (edited) is")
 	for _, c := range []struct {
 		name      string
 		base      gateTree
+		enforce   bool
 		jobFails  bool
 		inSummary string
 		head      gateTree
 	}{
-		{"guard on/base policy authorizes a new secret", withPolicy, false, "POLICY SP-001 authorizes proxy.db.token (secret)", nil},
-		{"guard on/policy added by the pull request", base, true, "proxy.db.token: entering low-requirement class secret needs an owner approval", nil},
-		{"guard on/expired base policy, unrelated change", expiredBase, false, "NOTE standing policy " + gatePolicyPath + " (SP-001) authorizes nothing: expired", unrelated},
+		{"guard on/base policy authorizes a new secret", withPolicy, true, false, "POLICY SP-001 authorizes proxy.db.token (secret)", nil},
+		{"guard on/policy added by the pull request", withSigners, true, true, "proxy.db.token: entering low-requirement class secret needs an owner approval", nil},
+		{"guard on/expired base policy, unrelated change", expiredBase, true, false, "NOTE standing policy " + gatePolicyPath + " (SP-001) authorizes nothing: expired", unrelated},
+		{"guard off/unsigned policy merges (report only)", withSigners, false, false, "governance change to " + gatePolicyPath, unsignedPolicy},
+		{"guard on/policy merged unsigned has no authority", unsignedPolicy, true, true, "NOTE standing policy " + gatePolicyPath + " (SP-001) authorizes nothing: no owner signature over its digest", withSecret(t, unsignedPolicy, "GATE_DB_TOKEN")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("GIT_COMMITTER_DATE", gateBaseDate)
@@ -353,7 +384,7 @@ func TestGateWorkflowE2E(t *testing.T) {
 			if c.head != nil {
 				head = c.head
 			}
-			r := runWorkflow(t, c.base, head, true)
+			r := runWorkflow(t, c.base, head, c.enforce)
 			sum := r.summaryText()
 			if r.failed != c.jobFails {
 				t.Errorf("job failed = %v, want %v (outcomes %v)\n%s", r.failed, c.jobFails, r.outcomes, sum)

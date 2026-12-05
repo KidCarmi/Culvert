@@ -2,6 +2,8 @@ package surface
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -22,13 +24,20 @@ import (
 // low-requirement classification, so routine work does not wait on a
 // per-entry signature.
 //
-// Authority comes only from the BASE revision. The command reads the policy
-// files from the base commit's git objects, never from the pull request, so
-// a policy added or changed in a pull request authorizes nothing in that run.
-// Adding or changing one is a governance change (contracts/standing-policies
-// is in the governance surface): the existing base-key approval over the
-// governance digest of that transition is the "per-entry owner signature over
-// its own digest" of §16.2 rule 2. There is no other signature format.
+// Authority comes only from the BASE revision AND is intrinsic to the policy,
+// verified each time it is used. The command reads the policy files from the
+// base commit's git objects, never from the pull request, so a policy added
+// or changed in a pull request authorizes nothing in that run. A base policy
+// authorizes only when an owner signature over its own content digest
+// (StandingPolicyDigest, the file's exact bytes) verifies in THIS run against
+// the BASE allowed signers in StandingPolicyNamespace: the trusted workflow
+// runs verify-approvals.sh from the base checkout over the base checkout's
+// contracts/standing-policies/<digest>.sig and passes the verified digests to
+// the checker (-policy-signatures; required with -enforce). Merging a policy
+// is not authority: adding or changing one is also a governance change, but
+// while the gate is report-only (MSC_ENFORCE=false) nothing blocks that merge,
+// so a policy merged without its signature stays powerless after enforcement
+// is switched on.
 //
 // Owner-reviewable defaults (design §16.2, "Standing-policy defaults"):
 //   - a secret policy's scope is claim_template, not a pattern language: a
@@ -105,6 +114,35 @@ type PolicyInput struct {
 	BaseDate string
 	// BaseGoSum is each base product module directory's go.sum.
 	BaseGoSum map[string][]byte
+	// Signed holds the policy digests (StandingPolicyDigest) whose owner
+	// signatures the trusted workflow verified, in THIS run, against the BASE
+	// allowed signers in StandingPolicyNamespace (verify-approvals.sh over the
+	// base checkout's StandingPoliciesDir). nil means none were supplied, so
+	// no policy authorizes.
+	Signed map[string]bool
+}
+
+// StandingPolicyNamespace is the ssh-keygen -Y namespace a policy's owner
+// signature is made in: distinct from ApprovalNamespace, so no approval
+// signature can ever stand in for a policy signature or the reverse.
+const StandingPolicyNamespace = "culvert-standing-policy"
+
+// StandingPolicyDigest is the content digest a policy's owner signature signs:
+// the exact bytes of the policy file, domain-separated from every other digest
+// by its kind. Any byte change voids the signature.
+func StandingPolicyDigest(data []byte) string {
+	h := sha256.Sum256(data)
+	return digestOf(struct{ Kind, Content string }{"standing-policy", hex.EncodeToString(h[:])})
+}
+
+// policySignatureRe names a signature file in StandingPoliciesDir:
+// <digest>.sig, the file verify-approvals.sh reads.
+var policySignatureRe = regexp.MustCompile(`^[0-9a-f]{32}\.sig$`)
+
+// isPolicySignature reports a signature file directly in StandingPoliciesDir;
+// it is not a policy.
+func isPolicySignature(p string) bool {
+	return path.Dir(p) == StandingPoliciesDir && policySignatureRe.MatchString(path.Base(p))
 }
 
 // PolicyGrant is what a policy authorizes.
@@ -153,9 +191,15 @@ func LoadPolicies(in *PolicyInput, today string, components []string) (valid []*
 	if in == nil {
 		return nil, nil
 	}
+	files := make([]PolicyFile, 0, len(in.Files))
+	for _, f := range in.Files {
+		if !isPolicySignature(f.Path) {
+			files = append(files, f)
+		}
+	}
 	clk, problem := newPolicyClock(in.BaseDate, today)
 	if problem != "" {
-		for _, f := range in.Files {
+		for _, f := range files {
 			unusable = append(unusable, newUnusable(f.Path, nil, []string{problem}))
 		}
 		return nil, unusable
@@ -164,8 +208,11 @@ func LoadPolicies(in *PolicyInput, today string, components []string) (valid []*
 	var parsed []*StandingPolicy
 	paths := map[*StandingPolicy]string{}
 	var unreadable []string
-	for _, f := range in.Files {
+	for _, f := range files {
 		p, why := parsePolicy(f, clk, components)
+		if p != nil {
+			why = append(why, signatureProblem(f.Data, in.Signed)...)
+		}
 		// Every id a policy file asserts takes part in duplicate detection,
 		// BEFORE and independent of strict decoding or any other validity
 		// check (§16.2): a duplicate disables both twins even when one is
@@ -307,6 +354,22 @@ func newUnusable(file string, p *StandingPolicy, why []string) UnusablePolicy {
 		u.grant = p
 	}
 	return u
+}
+
+// signatureProblem: a base policy authorizes only when an owner signature over
+// its own content digest verified in this run (design §16.2 rule 2; W-PR2b
+// security hardening, gap 4). Merging is not authority: during report-only
+// (MSC_ENFORCE=false) nothing blocks a merge, so a policy that reached the base
+// without a signature must stay powerless after enforcement is switched on.
+func signatureProblem(data []byte, signed map[string]bool) []string {
+	d := StandingPolicyDigest(data)
+	switch {
+	case signed == nil:
+		return []string{"no verified standing-policy signatures were supplied, so no policy authorizes"}
+	case !signed[d]:
+		return []string{fmt.Sprintf("no owner signature over its digest %s verifies against the base signers (namespace %s)", d, StandingPolicyNamespace)}
+	}
+	return nil
 }
 
 func parsePolicy(f PolicyFile, clk policyClock, components []string) (p *StandingPolicy, why []string) {

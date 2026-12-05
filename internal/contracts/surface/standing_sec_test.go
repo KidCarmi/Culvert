@@ -1,7 +1,11 @@
 package surface
 
 import (
+	"context"
 	"math/rand/v2"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -28,10 +32,10 @@ func TestStandingPolicySec_MalformedTwinStillDisablesItsID(t *testing.T) {
 	}
 	for name, twin := range twins {
 		t.Run(name, func(t *testing.T) {
-			valid, unusable := LoadPolicies(&PolicyInput{Files: []PolicyFile{
+			valid, unusable := LoadPolicies(ownerSigned(&PolicyInput{Files: []PolicyFile{
 				{Path: "contracts/standing-policies/a.yaml", Mode: "100644", Data: []byte(unitPolicy)},
 				{Path: "contracts/standing-policies/b.yaml", Mode: "100644", Data: []byte(twin)},
-			}, BaseDate: "2026-12-01"}, "2026-12-01", []string{"proxy", "maint"})
+			}, BaseDate: "2026-12-01"}), "2026-12-01", []string{"proxy", "maint"})
 			if len(valid) != 0 {
 				t.Fatalf("a policy whose id a malformed twin also asserts still authorizes: %+v\n%v", valid[0], unusable)
 			}
@@ -56,10 +60,10 @@ func TestStandingPolicySec_MalformedTwinStillDisablesItsID(t *testing.T) {
 func TestStandingPolicySec_UnreadableIDDisablesEveryPolicy(t *testing.T) {
 	other := strings.Replace(unitPolicy, "id: SP-001", "id: SP-777", 1)
 	load := func(twin string) ([]*StandingPolicy, []UnusablePolicy) {
-		return LoadPolicies(&PolicyInput{Files: []PolicyFile{
+		return LoadPolicies(ownerSigned(&PolicyInput{Files: []PolicyFile{
 			{Path: "contracts/standing-policies/a.yaml", Mode: "100644", Data: []byte(unitPolicy)},
 			{Path: "contracts/standing-policies/b.yaml", Mode: "100644", Data: []byte(twin)},
-		}, BaseDate: "2026-12-01"}, "2026-12-01", []string{"proxy", "maint"})
+		}, BaseDate: "2026-12-01"}), "2026-12-01", []string{"proxy", "maint"})
 	}
 	for name, twin := range map[string]string{
 		"not YAML":           "id: SP-001\nauthorizes: [1, 2\n",
@@ -174,5 +178,106 @@ func TestStandingPolicySec_ClaimTemplateMatchesItsDocumentedSet(t *testing.T) {
 		if hits == 0 {
 			t.Errorf("template %q: no generated claim is in its set, so the comparison proves little", text)
 		}
+	}
+}
+
+// Gap 4, report-only laundering: a base policy authorizes only with a
+// verified owner signature over its own content digest, checked at use.
+func TestStandingPolicySec_AuthorityNeedsAVerifiedSignature(t *testing.T) {
+	file := PolicyFile{Path: "contracts/standing-policies/a.yaml", Mode: "100644", Data: []byte(unitPolicy)}
+	sig := PolicyFile{Path: "contracts/standing-policies/" + StandingPolicyDigest(file.Data) + ".sig", Mode: "100644", Data: []byte("-----BEGIN SSH SIGNATURE-----\n")}
+	load := func(signed map[string]bool, files ...PolicyFile) ([]*StandingPolicy, []UnusablePolicy) {
+		return LoadPolicies(&PolicyInput{Files: files, BaseDate: "2026-12-01", Signed: signed}, "2026-12-01", []string{"proxy"})
+	}
+	cases := map[string]struct {
+		signed map[string]bool
+		why    string
+	}{
+		"no signatures supplied":     {nil, "no verified standing-policy signatures were supplied"},
+		"none verified":              {map[string]bool{}, "no owner signature over its digest " + StandingPolicyDigest(file.Data)},
+		"another policy's signature": {map[string]bool{StandingPolicyDigest([]byte(unitPolicy + "\n")): true}, "no owner signature"},
+	}
+	for name, c := range cases {
+		t.Run("negative/"+name, func(t *testing.T) {
+			valid, unusable := load(c.signed, file, sig)
+			if len(valid) != 0 || len(unusable) != 1 || !strings.Contains(unusable[0].Message, c.why) {
+				t.Fatalf("valid %d, unusable %v; want one NOTE saying %q", len(valid), unusable, c.why)
+			}
+			if unusable[0].grant == nil {
+				t.Fatal("an unsigned policy's grant is not kept, so a classification it would cover cannot name it")
+			}
+		})
+	}
+	t.Run("positive/verified signature; the .sig file is not a policy", func(t *testing.T) {
+		valid, unusable := load(map[string]bool{StandingPolicyDigest(file.Data): true}, file, sig)
+		if len(valid) != 1 || len(unusable) != 0 {
+			t.Fatalf("valid %d, unusable %v", len(valid), unusable)
+		}
+	})
+	t.Run("any byte change voids the signature", func(t *testing.T) {
+		edited := file
+		edited.Data = []byte(strings.Replace(unitPolicy, "expires: 2027-11-01", "expires: 2027-10-31", 1))
+		if valid, _ := load(map[string]bool{StandingPolicyDigest(file.Data): true}, edited); len(valid) != 0 {
+			t.Fatal("a signature over the original bytes authorized an edited policy")
+		}
+	})
+	t.Run("domain separated from approval digests", func(t *testing.T) {
+		d := StandingPolicyDigest(file.Data)
+		if d == digestOf(struct{ Kind, Content string }{"capability", string(file.Data)}) || !digestRe32.MatchString(d) {
+			t.Fatalf("policy digest %q is not a domain-separated 32-hex digest", d)
+		}
+	})
+}
+
+var digestRe32 = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// The signature layer for policies: verify-approvals.sh in the
+// standing-policy namespace accepts only a BASE-listed key's signature made
+// in that namespace over the digest the file is named after; an approval
+// signature (the other namespace) never stands in for it, nor the reverse.
+func TestStandingPolicySec_SignatureNamespaceIsSeparate(t *testing.T) {
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		t.Skip("ssh-keygen is not installed: the signature layer cannot be exercised here")
+	}
+	keys := t.TempDir()
+	sshKeygen(t, "", "-q", "-t", "ed25519", "-N", "", "-C", "owner", "-f", filepath.Join(keys, "owner"))
+	sshKeygen(t, "", "-q", "-t", "ed25519", "-N", "", "-C", "attacker", "-f", filepath.Join(keys, "attacker"))
+	pub, err := os.ReadFile(filepath.Join(keys, "owner.pub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := strings.Fields(string(pub))
+	signers := filepath.Join(keys, "allowed_signers")
+	writeFile(t, signers, "owner@culvert namespaces=\""+ApprovalNamespace+","+StandingPolicyNamespace+"\" "+f[0]+" "+f[1]+"\n")
+	good := StandingPolicyDigest([]byte(unitPolicy))
+	asApproval := StandingPolicyDigest([]byte(unitPolicy + "# 2\n"))
+	byAttacker := StandingPolicyDigest([]byte(unitPolicy + "# 3\n"))
+	dir := t.TempDir()
+	sign := func(key, ns, digest string) {
+		msg := filepath.Join(dir, digest)
+		writeFile(t, msg, digest)
+		sshKeygen(t, "", "-q", "-Y", "sign", "-f", filepath.Join(keys, key), "-n", ns, msg)
+		if err := os.Remove(msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sign("owner", StandingPolicyNamespace, good)
+	sign("owner", ApprovalNamespace, asApproval)
+	sign("attacker", StandingPolicyNamespace, byAttacker)
+	verified := func(ns ...string) []string {
+		out, err := exec.CommandContext(context.Background(), "sh", append([]string{"verify-approvals.sh", signers, dir}, ns...)...).Output() // #nosec G204 -- fixed script, test-written arguments
+		if err != nil {
+			t.Fatalf("verify-approvals.sh %v: %v", ns, err)
+		}
+		return strings.Fields(string(out))
+	}
+	if got := verified(StandingPolicyNamespace); len(got) != 1 || got[0] != good {
+		t.Fatalf("policy namespace verified %v, want only %s", got, good)
+	}
+	if got := verified(); len(got) != 1 || got[0] != asApproval {
+		t.Fatalf("approval namespace verified %v, want only %s", got, asApproval)
+	}
+	if err := exec.CommandContext(context.Background(), "sh", "verify-approvals.sh", signers, dir, "culvert-anything").Run(); err == nil { // #nosec G204 -- as above
+		t.Fatal("an unknown namespace was accepted")
 	}
 }

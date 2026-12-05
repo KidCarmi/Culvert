@@ -3,9 +3,13 @@ package main
 import (
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
+
+	"github.com/KidCarmi/Culvert/internal/contracts/surface"
 )
 
 // The blocking-activation tests (ADR-0066 W-PR2) run `contractcheck surface`
@@ -222,6 +226,11 @@ func writeTree(t *testing.T, g gateTree, prev gateTree) {
 // gateCommit makes the current directory a repository whose HEAD is head
 // committed on top of base, and returns the frontend extract and the
 // verified-approvals files the workflow's earlier steps would have written.
+// The verified standing-policy signatures (policySignaturesFile, beside ap)
+// are what the workflow's policy-signature step would print for the BASE
+// tree: the digest of every base signature file holding the owner stand-in
+// (signPolicies). The command-level signature layer itself is exercised with
+// real keys by TestPolicySec_ReportOnlyThenEnforcementWithRealSignatures.
 func gateCommit(t *testing.T, base, head gateTree, approved ...string) (fe, ap string) {
 	t.Helper()
 	aux := t.TempDir()
@@ -237,14 +246,49 @@ func gateCommit(t *testing.T, base, head gateTree, approved ...string) (fe, ap s
 	ap = filepath.Join(aux, "approvals.txt")
 	write(t, fe, head[gateFrontendKey])
 	write(t, ap, strings.Join(approved, "\n"))
+	write(t, policySignaturesFile(ap), strings.Join(standInVerified(base), "\n"))
 	return fe, ap
+}
+
+// testOwnerPolicySig stands in for an owner signature file the workflow's
+// signature step verified (gate tests that are not about the signature
+// layer).
+const testOwnerPolicySig = "TEST STAND-IN: an owner signature the workflow verified\n"
+
+// signPolicies adds the owner stand-in signature of every policy file in g.
+func signPolicies(g gateTree) gateTree {
+	for p, body := range g {
+		if path.Dir(p) == surface.StandingPoliciesDir && (path.Ext(p) == ".yaml" || path.Ext(p) == ".yml") {
+			g[surface.StandingPoliciesDir+"/"+surface.StandingPolicyDigest([]byte(body))+".sig"] = testOwnerPolicySig
+		}
+	}
+	return g
+}
+
+// standInVerified lists the digests of g's stand-in signature files.
+func standInVerified(g gateTree) []string {
+	var out []string
+	for p, body := range g {
+		if d, ok := strings.CutSuffix(path.Base(p), ".sig"); ok && path.Dir(p) == surface.StandingPoliciesDir && body == testOwnerPolicySig {
+			out = append(out, d)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// policySignaturesFile is the verified standing-policy digests file beside
+// the verified-approvals file ap.
+func policySignaturesFile(ap string) string {
+	return filepath.Join(filepath.Dir(ap), "policy-signatures.txt")
 }
 
 // gateArgs are the surface arguments the trusted workflow passes. There is
 // deliberately no -bindings: the enforcing checker locates the binding table
 // itself, so neither the workflow nor a pull request names it.
 func gateArgs(fe, ap string) []string {
-	return []string{"-summary", "-enforce", "-base", "HEAD^", "-today", gateToday, "-frontend", fe, "-approvals", ap}
+	return []string{"-summary", "-enforce", "-base", "HEAD^", "-today", gateToday, "-frontend", fe, "-approvals", ap,
+		"-policy-signatures", policySignaturesFile(ap)}
 }
 
 // gateVerdict commits base, then head on top of it, and runs the surface

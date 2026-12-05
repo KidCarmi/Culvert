@@ -20,7 +20,7 @@ authorizes:
 
 func loadOne(t *testing.T, path, mode, body, baseDate string) (valid []*StandingPolicy, problems []string) {
 	t.Helper()
-	valid, unusable := LoadPolicies(&PolicyInput{Files: []PolicyFile{{Path: path, Mode: mode, Data: []byte(body)}}, BaseDate: baseDate}, baseDate, []string{"proxy", "maint"})
+	valid, unusable := LoadPolicies(ownerSigned(&PolicyInput{Files: []PolicyFile{{Path: path, Mode: mode, Data: []byte(body)}}, BaseDate: baseDate}), baseDate, []string{"proxy", "maint"})
 	for _, u := range unusable {
 		problems = append(problems, u.Message)
 	}
@@ -107,10 +107,10 @@ func TestStandingPolicy_DuplicateIDWithAnUnusableTwinAuthorizesNothing(t *testin
 	malformed := strings.Replace(unitPolicy, "class: secret", "class: break_glass", 1)
 	for name, twin := range map[string]string{"expired twin": expired, "invalid twin": malformed} {
 		t.Run(name, func(t *testing.T) {
-			valid, unusable := LoadPolicies(&PolicyInput{Files: []PolicyFile{
+			valid, unusable := LoadPolicies(ownerSigned(&PolicyInput{Files: []PolicyFile{
 				{Path: "contracts/standing-policies/a.yaml", Mode: "100644", Data: []byte(unitPolicy)},
 				{Path: "contracts/standing-policies/b.yaml", Mode: "100644", Data: []byte(twin)},
-			}, BaseDate: "2026-12-01"}, "2026-12-01", []string{"proxy", "maint"})
+			}, BaseDate: "2026-12-01"}), "2026-12-01", []string{"proxy", "maint"})
 			if len(valid) != 0 {
 				t.Fatalf("a policy whose id is shared with an unusable twin still authorizes (%d valid)", len(valid))
 			}
@@ -129,4 +129,15 @@ func TestStandingPolicy_DuplicateIDWithAnUnusableTwinAuthorizesNothing(t *testin
 	if valid, _ := loadOne(t, "contracts/standing-policies/a.yaml", "100644", unitPolicy, "2026-12-01"); len(valid) != 1 {
 		t.Fatal("control: the single valid policy is refused")
 	}
+}
+
+// ownerSigned marks every file of in as owner-signed, as the trusted
+// workflow's signature step would after verifying a signature over each one
+// (gap 4: a policy authorizes only with a verified signature).
+func ownerSigned(in *PolicyInput) *PolicyInput {
+	in.Signed = map[string]bool{}
+	for _, f := range in.Files {
+		in.Signed[StandingPolicyDigest(f.Data)] = true
+	}
+	return in
 }
