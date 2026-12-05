@@ -325,6 +325,22 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Audit entries lost at shutdown are now counted and reported (CHAOS-134).**
+  When a configured audit log cannot be opened at startup (a volume not yet
+  mounted, a wrong owner), the trail keeps the entries recorded in the meantime
+  and writes them as soon as the path becomes writable. If the proxy exited
+  before that happened, the shutdown hook discarded that backlog in silence:
+  up to 500 admin-action records were destroyed while the audit write-error
+  count on `/api/stats`, `/healthz` and `/metrics` stayed at 0 and nothing was
+  written to the log. The shutdown now charges every discarded entry to that
+  count — including the ones already evicted from the full backlog — and writes
+  one line naming how many were lost and which path they were waiting for,
+  while the log file is still open. A healthy shutdown is unchanged, and so is
+  the ordinary recovery, where the entries are written to the file rather than
+  lost. Note the entries are not recoverable; the gap is now visible, which it
+  previously was not. A node killed outright (`SIGKILL`, OOM) in that window
+  still runs no shutdown hook and so still reports nothing.
+
 - **A new priority tie can no longer be installed through a draft commit or a
   replace-mode config import (POL-006, owner decision C: strict priority
   validation).**

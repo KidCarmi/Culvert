@@ -43,6 +43,55 @@ id anywhere on `origin/main` (at `d491e00`), and of the open pull requests
 (`129`), #2119 (`128`) and #2075/#2015 (both `127`) hold 127–133. This sweep
 took 134 and will not move.
 
+The 2026-12-05 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-05.md) —
+CHAOS-134 (THE ONE EXIT THAT COUNTED NOTHING WAS THE ONE THAT MADE THE LOSS
+PERMANENT). `ST-8`/`CHAOS-24` gave this file its counter and its contract
+("count EVERY failure, log only the FIRST"), and a later round gave it a
+deferred open so a configured audit log that was unopenable at STARTUP no
+longer cost the entries recorded in between. That backlog documented one
+accounted outcome — "charged to WriteErrors WHEN THE FILE OPENS" — and the
+exit that never opens it, `Close()`, cleared `deferredPath`, `backlog` and
+`backlogDropped` in a single statement with no charge, no log line and no
+observer call. So a node that exited while its audit volume was still
+unopenable destroyed up to `MaxRing` (500) admin-action records AND the count
+of the ones already evicted, while `WriteErrors()` — the operator's count of
+entries missing from the durable trail, on `/api/stats`, `/healthz` and
+`/metrics` — read 0 and nothing anywhere recorded that a gap existed.
+**Measured through the REAL late shutdown registry: 4 entries audited with the
+deferred open armed, `WriteErrors` 0, no line.** The aggravating half is that
+the process ANNOUNCES the opposite at boot — `armAuditDeferredOpen` logs
+"entries recorded until it opens are kept and written to it first (up to the
+newest 500)" — and the restart that breaks that promise was, for most of this
+product's life, the ONLY documented recovery for the state. Shipped:
+`discardBacklogLocked` is the single way the state is cleared without being
+written and reports what it destroyed (still-waiting PLUS already-evicted);
+`chargeDiscardedBacklog` charges outside `mu` and emits ONE dedicated line that
+is deliberately NOT behind the `writeErrLogged` one-shot gate, because that gate
+exists for a disk that fails every write and would have silenced this one-off
+report entirely on any node that had already reported a failure — the defect
+with an extra step, and the mutation that proves it; the line is the only
+artifact that outlives the process, since the counter's surfaces stop being
+served at order 70 and this hook is 135, with the log closer at 140 so the line
+lands in a LIVE sink (pinned main-side, because the register already records
+the opposite mistake one hook away). It deliberately does NOT call the
+write-failure observer: that observer latches a state cleared only by an
+OBSERVED successful write, and a terminal discard has no recovery to observe,
+so latching it would pin a degraded state nothing clears and hand an alert to a
+new goroutine from inside the shutdown sequence — the unwritable sink is
+already reported for the whole window by the `audit_log_persistence` row, and
+what was missing was the MAGNITUDE. `countWriteErrorsN` is composed, not
+changed. **Left OPEN by attribution: the retention asymmetry (`AU-76`)** — a
+log that fails to open at STARTUP keeps its entries, while the same volume
+going read-only or full AFTER a successful open destroys every entry for the
+duration, because `Add` reaches `backlogLocked` only while `persist` is nil.
+Same mount, same operator fix, opposite outcome, and the runtime case is the
+commoner one; a faithful fix changes the durable path's ORDERING contract (a
+sink that failed once must queue and flush in order on recovery), which is an
+owner decision with a measurable admin-plane cost and does not belong in an
+accounting fix. Residual: a `SIGKILL` in the deferred window runs no hook, so
+it charges nothing — inherent to a RAM backlog.
+
 **2026-11-21 — `CHAOS-126` CLAIMED (placeholder, commit one). Domain: the
 OBSERVABILITY PLANE'S OWN LOSS ACCOUNTING — the OTLP SPAN BUFFER at a
 collector failure and at a restart. `SpanExporter.push` DRAINS the ring buffer

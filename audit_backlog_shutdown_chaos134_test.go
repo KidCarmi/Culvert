@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
+	"log"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/audit"
-	"github.com/KidCarmi/Culvert/internal/obs"
 )
 
 // CHAOS-134, main-side: the audit-log-close hook's discard report reaches a
@@ -30,8 +29,15 @@ import (
 // flush-phase post-mortem that is logged AFTER RunAll returns, into a sink the
 // last flush hook just closed.
 
-// orderedSink captures internal/obs lines and records, for each one, whether
-// the log closer had already run when it arrived.
+// orderedSink is the destination of the package logger for the duration of a
+// test. It records, for each line, whether the log closer had already run when
+// the line arrived — which is the ordering this gate exists to pin.
+//
+// It is installed by swapping `logger`, NOT by replacing the internal/obs sink:
+// TestMain wires obs into `logger` for the whole binary with a closure that
+// reads the variable at call time (ADR-0003 seam), so swapping the logger
+// captures obs-emitted lines without touching process-wide state another test
+// in the same binary depends on.
 type orderedSink struct {
 	mu     sync.Mutex
 	closed bool
@@ -39,11 +45,21 @@ type orderedSink struct {
 	afterC []bool
 }
 
-func (o *orderedSink) emit(line string) {
+// Write takes one already-formatted log record from the standard logger.
+func (o *orderedSink) Write(p []byte) (int, error) {
 	o.mu.Lock()
-	o.lines = append(o.lines, line)
+	o.lines = append(o.lines, string(p))
 	o.afterC = append(o.afterC, o.closed)
 	o.mu.Unlock()
+	return len(p), nil
+}
+
+// install points the package logger at this sink for the test's lifetime.
+func (o *orderedSink) install(t *testing.T) {
+	t.Helper()
+	orig := logger
+	logger = log.New(o, "", 0)
+	t.Cleanup(func() { logger = orig })
 }
 
 func (o *orderedSink) Close() error {
@@ -84,10 +100,7 @@ func TestChaos134_ShutdownDiscardReportReachesALiveLog(t *testing.T) {
 	t.Cleanup(restoreErrs)
 
 	sink := &orderedSink{}
-	obs.SetSink(sink.emit)
-	// obs.SetSink is a process global with no getter and ignores nil, so
-	// restore the package default rather than the previous sink.
-	t.Cleanup(func() { obs.SetSink(func(line string) { fmt.Fprintln(os.Stderr, line) }) })
+	sink.install(t)
 
 	// A configured path whose parent directory does not exist: exactly the
 	// not-yet-provisioned volume loadObservability tolerates at boot.
@@ -162,8 +175,7 @@ func TestChaos134_AnOrdinaryShutdownReportsNoDiscard(t *testing.T) {
 	t.Cleanup(restoreErrs)
 
 	sink := &orderedSink{}
-	obs.SetSink(sink.emit)
-	t.Cleanup(func() { obs.SetSink(func(line string) { fmt.Fprintln(os.Stderr, line) }) })
+	sink.install(t)
 
 	path := filepath.Join(t.TempDir(), "audit.jsonl")
 	if err := InitAuditLog(path); err != nil {
