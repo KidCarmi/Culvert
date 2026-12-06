@@ -175,6 +175,14 @@ func (s *ConfigStore) openLineage(reason string, strict bool) (ancestry.Lineage,
 		}
 		logger.Printf("ControlPlane: ancestry record write failed for %s (%v) — standalone, continuing", reason, err)
 	}
+	// ADR-0064 part D7a: a lineage replaced in place (an arming in place)
+	// takes its last commit with it, as a demotion would: once the held
+	// lineage changes, that commit is no longer on it, and a demotion before
+	// the next commit would preserve nothing. A later capture replaces this
+	// one; none is taken when no lineage was held (boot, promotion).
+	if c := s.preserveCaptureLocked(); c != nil {
+		s.preserve = c
+	}
 	s.ancestry, s.lineage, s.lineageStrict, s.following = next, l, strict, ancestry.Lineage{}
 	logger.Printf("ControlPlane: activation lineage %s opened (%s)", l, reason)
 	return l, nil

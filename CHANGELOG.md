@@ -9,6 +9,20 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **A leader arms the publication gate when its standby states a lineage it
+  does not know (ADR-0064 part D7b), state only.** A standby that preserved a
+  commit now states that commit's lineage, version and ancestry record on
+  every HA sync. If any lineage in it is unknown to the leader (the leader
+  never led or followed it), or the statement cannot be read, the leader
+  starts a new configuration lineage and arms the gate for it, both on disk,
+  and only then acknowledges. The standby stores the acknowledgement in
+  `ha_preserved_ack.json` and stops stating that commit; a new preservation
+  is stated again. A failed arming is not acknowledged and is retried on the
+  next sync; it never fails the sync. `GET /api/cluster/ha` shows whether
+  the preserved commit was acknowledged (`preserved_snapshot.acknowledged`).
+  This closes a legacy split brain healed by reconfiguring the other leader
+  as a standby, which nothing else armed.
+
 - **A demoted HA leader preserves its last commit (ADR-0064 part D7a), state
   only.** When a leader leaves the leader role and begins resynchronising from
   the new leader, it first writes `ha_preserved_snapshot.json` beside its

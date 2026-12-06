@@ -18,6 +18,7 @@ import (
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/mcp/cpdp"
 	"github.com/KidCarmi/Culvert/internal/pac"
+	"github.com/KidCarmi/Culvert/internal/preserved"
 	"github.com/KidCarmi/Culvert/internal/provenance"
 	"github.com/KidCarmi/Culvert/internal/session"
 	"github.com/KidCarmi/Culvert/internal/urlcat"
@@ -564,9 +565,12 @@ type ConfigStore struct {
 	// preserve is a led activation's last commit captured when this node left
 	// the leader role, written to the preserved-snapshot file before its first
 	// resync (ADR-0064 part D7a); nil when there is none pending. preservedView
-	// is what that file holds, for the status.
+	// is what that file holds, for the status. preservedAck is the leader's
+	// acknowledgement on disk (ADR-0064 part D7b): the tuple it names is not
+	// stated again on HASync.
 	preserve      *preserveCapture
 	preservedView preservedStatus
+	preservedAck  preserved.Ack
 	// commitDurable and durableThrough are the commit durability record
 	// (durability PR5a), written with the floor in the same atomic write:
 	// commitDurable says whether every registered configuration store's latest

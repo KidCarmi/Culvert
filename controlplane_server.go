@@ -921,6 +921,11 @@ type HAStateBundle struct {
 	// ring; an older standby ignores it, and a standby receiving none keeps
 	// its own ring.
 	ProvenanceKeysEncrypted string `json:"provenance_keys_encrypted,omitempty"`
+	// PreservedAck acknowledges the standby's preserved-snapshot statement
+	// once this leader has decided on it durably (ADR-0064 part D7b).
+	// Omitted when there is nothing to acknowledge; an older standby ignores
+	// it, and an older leader never sends it, so the standby keeps stating.
+	PreservedAck *haPreservedAck `json:"preserved_ack,omitempty"`
 }
 
 // fitRevocationsToBudget returns the highest-value prefix of entries whose
@@ -1100,6 +1105,9 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 		Token       string `json:"token"`
 		StandbyAddr string `json:"standby_addr"`
 		Role        string `json:"role"`
+		// ADR-0064 part D7b: the standby's preserved-snapshot statement,
+		// read apart so a malformed one never fails the request.
+		Preserved json.RawMessage `json:"preserved"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, fmt.Errorf("invalid request: %w", err)
@@ -1143,6 +1151,9 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 		return nil, cpLeaderRefusedStatus("HASync", "the standby sync could not be recorded durably ("+err.Error()+"); no bundle served")
 	}
 	globalHA.RecordStandbyAddrFrom(normalizeAdvertisedAddr(ctx, req.StandbyAddr), observedPeerIP(ctx))
+	// ADR-0064 part D7b: decided (and any arming written) before the bundle
+	// is built, so the bundle carries the lineage the arming opened.
+	preservedAck := answerPreservedStatement(req.Preserved)
 
 	// Build state bundle.
 	stateJSON, err := globalClusterStore.ExportState()
@@ -1205,6 +1216,7 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 		Ancestry:         ancestryRec,
 		// ADR-0064 part D3c-2b
 		ProvenanceKeysEncrypted: provenanceKeys,
+		PreservedAck:            preservedAck, // ADR-0064 part D7b
 	}
 
 	return marshalHABundleWithinFrame(bundle, maxHABundleWireBytes)

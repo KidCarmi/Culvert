@@ -30,7 +30,10 @@ import (
 	"github.com/KidCarmi/Culvert/internal/provenance"
 )
 
-const haPreservedFile = "ha_preserved_snapshot.json"
+const (
+	haPreservedFile    = "ha_preserved_snapshot.json"
+	haPreservedAckFile = "ha_preserved_ack.json"
+)
 
 // preservedWriteFile writes the preserved snapshot durably. Test seam.
 var preservedWriteFile = atomicWriteFile
@@ -38,6 +41,11 @@ var preservedWriteFile = atomicWriteFile
 // preservedPathFor is the preserved snapshot's path beside the ancestry record.
 func preservedPathFor(ancestryPath string) string {
 	return filepath.Join(filepath.Dir(ancestryPath), haPreservedFile)
+}
+
+// preservedAckPathFor is the leader's acknowledgement's path beside it.
+func preservedAckPathFor(ancestryPath string) string {
+	return filepath.Join(filepath.Dir(ancestryPath), haPreservedAckFile)
 }
 
 // preserveCapture is a led activation's last commit, copied at demotion.
@@ -56,6 +64,7 @@ type preservedStatus struct {
 	lineage ancestry.Lineage
 	version int64
 	tagged  bool
+	record  []byte // the ancestry record's stored form, stated on HASync
 	err     string
 }
 
@@ -92,7 +101,7 @@ func (s *ConfigStore) writePreservedLocked() {
 		return
 	}
 	s.preserve = nil
-	enc, err := encodePreserved(c)
+	enc, rec, err := encodePreserved(c)
 	if err == nil {
 		err = preservedWriteFile(preservedPathFor(s.ancestryPath), enc, 0o600)
 	}
@@ -101,28 +110,28 @@ func (s *ConfigStore) writePreservedLocked() {
 			"the preserved snapshot already on disk, if any, is kept", c.lineage, c.snap.Version, err)
 		return
 	}
-	s.preservedView = preservedStatus{present: true, lineage: c.lineage, version: c.snap.Version, tagged: c.tagged}
+	s.preservedView = preservedStatus{present: true, lineage: c.lineage, version: c.snap.Version, tagged: c.tagged, record: rec}
 	logger.Printf("HA: preserved the demoted leader's last commit (lineage %s, version %d)", c.lineage, c.snap.Version)
 }
 
 // encodePreserved is the stored form of c: its committed bytes, re-marshalled.
 // preserved.Encode refuses bytes that do not hash to the digest the commit
 // took, so only the committed bytes are ever kept.
-func encodePreserved(c *preserveCapture) ([]byte, error) {
+func encodePreserved(c *preserveCapture) (enc, rec []byte, err error) {
 	snap := c.snap
 	snap.Digest, snap.ProvenanceTag = "", "" // as committed: the digest covers the bytes without either
 	committed, err := json.Marshal(snap)
 	if err != nil {
-		return nil, fmt.Errorf("marshal: %w", err)
+		return nil, nil, fmt.Errorf("marshal: %w", err)
 	}
-	rec, err := ancestry.Encode(c.record)
-	if err != nil {
-		return nil, err
+	if rec, err = ancestry.Encode(c.record); err != nil {
+		return nil, nil, err
 	}
-	return preserved.Encode(preserved.Snapshot{
+	enc, err = preserved.Encode(preserved.Snapshot{
 		Lineage: c.lineage, Version: c.snap.Version, Digest: c.digest, Tag: c.tag, Tagged: c.tagged,
 		Record: rec, Bytes: committed,
 	})
+	return enc, rec, err
 }
 
 // loadPreservedLocked reads what the preserved-snapshot file holds, for the
@@ -130,6 +139,7 @@ func encodePreserved(c *preserveCapture) ([]byte, error) {
 // Caller holds s.mu.
 func (s *ConfigStore) loadPreservedLocked(path string) {
 	s.preserve, s.preservedView = nil, preservedStatus{}
+	s.preservedAck = loadPreservedAck(preservedAckPathFor(path))
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return
@@ -137,7 +147,7 @@ func (s *ConfigStore) loadPreservedLocked(path string) {
 	if err == nil {
 		var p preserved.Snapshot
 		if p, err = preserved.Decode(data); err == nil {
-			s.preservedView = preservedStatus{present: true, lineage: p.Lineage, version: p.Version, tagged: p.Tagged}
+			s.preservedView = preservedStatus{present: true, lineage: p.Lineage, version: p.Version, tagged: p.Tagged, record: p.Record}
 			return
 		}
 	}
@@ -149,6 +159,7 @@ func (s *ConfigStore) loadPreservedLocked(path string) {
 func (s *ConfigStore) preservedSnapshotStatus() map[string]any {
 	s.mu.RLock()
 	v := s.preservedView
+	acked := s.preservedAckedLocked()
 	s.mu.RUnlock()
 	switch {
 	case v.err != "":
@@ -156,5 +167,98 @@ func (s *ConfigStore) preservedSnapshotStatus() map[string]any {
 	case !v.present:
 		return map[string]any{"present": false}
 	}
-	return map[string]any{"present": true, "lineage": hex.EncodeToString(v.lineage[:]), "version": v.version, "tagged": v.tagged}
+	return map[string]any{"present": true, "lineage": hex.EncodeToString(v.lineage[:]), "version": v.version, "tagged": v.tagged,
+		"acknowledged": acked}
+}
+
+// ── ADR-0064 part D7b: the standby states its preserved lineage ─────────────
+//
+// A standby states its preserved snapshot's tuple and ancestry record on every
+// HASync poll until the leader acknowledges that tuple; the leader decides
+// (ha_standby_preserved.go), durably, before it acknowledges. The
+// acknowledgement is stored apart from the snapshot (ha_preserved_ack.json),
+// so the multi-megabyte snapshot is never rewritten for it, and it names the
+// tuple only: a new preservation is stated afresh.
+
+// haPreservedStatement is the HASync request's "preserved" member.
+type haPreservedStatement struct {
+	Lineage string          `json:"lineage"`
+	Version int64           `json:"version"`
+	Record  json.RawMessage `json:"record"`
+}
+
+// haPreservedAck is the bundle's "preserved_ack" member: the tuple the
+// leader decided on.
+type haPreservedAck struct {
+	Lineage string `json:"lineage"`
+	Version int64  `json:"version"`
+}
+
+// preservedAckWriteFile writes the acknowledgement durably. Test seam.
+var preservedAckWriteFile = atomicWriteFile
+
+// loadPreservedAck reads the stored acknowledgement; a missing or unreadable
+// one is none (the tuple is stated again: the safe direction).
+func loadPreservedAck(path string) preserved.Ack {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			logger.Printf("HA: preserved-snapshot acknowledgement %s unreadable (%v) — stating the snapshot again", path, err)
+		}
+		return preserved.Ack{}
+	}
+	a, err := preserved.DecodeAck(data)
+	if err != nil {
+		logger.Printf("HA: preserved-snapshot acknowledgement %s unreadable (%v) — stating the snapshot again", path, err)
+		return preserved.Ack{}
+	}
+	return a
+}
+
+// preservedAckedLocked reports whether the leader acknowledged the preserved
+// snapshot's tuple. Caller holds s.mu.
+func (s *ConfigStore) preservedAckedLocked() bool {
+	v := s.preservedView
+	return v.present && s.preservedAck == preserved.Ack{Lineage: v.lineage, Version: v.version}
+}
+
+// preservedStatement is what this standby states on HASync: its preserved
+// snapshot's tuple and record while present and not acknowledged, else nil.
+func (s *ConfigStore) preservedStatement() *haPreservedStatement {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	v := s.preservedView
+	if !v.present || s.preservedAckedLocked() {
+		return nil
+	}
+	return &haPreservedStatement{Lineage: v.lineage.String(), Version: v.version, Record: json.RawMessage(v.record)}
+}
+
+// notePreservedAck records the leader's acknowledgement when it names the
+// preserved snapshot's tuple; any other is ignored. Called only after the
+// bundle's epoch is verified. A write failure is logged and the tuple is
+// stated again on the next poll (the leader does not arm twice for it).
+func (s *ConfigStore) notePreservedAck(ack *haPreservedAck) {
+	if ack == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := s.preservedView
+	if !v.present || s.ancestryPath == "" || s.preservedAckedLocked() ||
+		ack.Lineage != v.lineage.String() || ack.Version != v.version {
+		return
+	}
+	a := preserved.Ack{Lineage: v.lineage, Version: v.version}
+	enc, err := preserved.EncodeAck(a)
+	if err == nil {
+		err = preservedAckWriteFile(preservedAckPathFor(s.ancestryPath), enc, 0o600)
+	}
+	if err != nil {
+		logger.Printf("HA: the leader's acknowledgement of the preserved snapshot (lineage %s, version %d) was not stored (%v) — "+
+			"stating it again", v.lineage, v.version, err)
+		return
+	}
+	s.preservedAck = a
+	logger.Printf("HA: the leader acknowledged the preserved snapshot (lineage %s, version %d)", v.lineage, v.version)
 }

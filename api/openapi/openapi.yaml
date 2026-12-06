@@ -1319,10 +1319,12 @@ components:
           description: >-
             Control Plane: the preserved snapshot (ADR-0064 part D7a), the last commit of a leadership this node
             left, kept with its own lineage, version, digest and provenance tag and the ancestry record as it
-            stood then. Written when a demoted leader begins its first resync; reconciliation reads it. State
-            only: nothing served depends on it yet.
+            stood then. Written when a demoted leader begins its first resync; reconciliation reads it. A
+            standby states its lineage and record on every HA sync until the leader acknowledges it (part D7b).
+            Nothing served depends on it yet.
           properties:
             present: { type: boolean, description: 'Whether a readable preserved snapshot is stored.' }
+            acknowledged: { type: boolean, description: 'Present only: whether a leader acknowledged this preserved commit''s lineage and version after deciding on it durably; until then the standby states it on every HA sync.' }
             lineage: { type: string, description: 'Present only: the lineage the preserved commit was made on.' }
             version: { type: integer, format: int64, description: 'Present only: the preserved commit''s own version (never relabelled).' }
             tagged: { type: boolean, description: 'Present only: whether the preserved commit carries a provenance tag.' }

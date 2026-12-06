@@ -446,13 +446,14 @@ const publishGateArmInPlace = "in place: "
 // armInPlace arms the gate for a leader that keeps running (ADR-0064 part D,
 // "the running leader arms in place"): a new lineage, durable, then the
 // arming for it, both before write authority returns. Later commits are on
-// the new lineage; the one it replaces is closed at its last commit.
-func armInPlace(reason string) error {
+// the new lineage; the one it replaces is closed at its last commit. It
+// returns the lineage it opened.
+func armInPlace(reason string) (ancestry.Lineage, error) {
 	l, err := globalConfigStore.openLineage("publication gate armed in place ("+reason+")", true)
 	if err != nil {
-		return err
+		return ancestry.Lineage{}, err
 	}
-	return livePublicationGate().arm(l, nil, publishGateArmInPlace+reason)
+	return l, livePublicationGate().arm(l, nil, publishGateArmInPlace+reason)
 }
 
 // recoveryArming is a lease recovery's decision from its grant's evidence
@@ -463,7 +464,7 @@ func armInPlace(reason string) error {
 func (h *HAState) recoveryArming(ev leaseGrantEvidence) bool {
 	g := livePublicationGate()
 	if reason := h.leaseArmReason(ev, globalConfigStore, g); reason != "" {
-		if err := armInPlace(reason); err != nil {
+		if _, err := armInPlace(reason); err != nil {
 			logger.Printf("HA: lease recovery not installing its grant — %v", err)
 			return false // the grant stays pending: a later round arms
 		}

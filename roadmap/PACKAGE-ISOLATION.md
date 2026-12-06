@@ -1552,12 +1552,19 @@ Not an extraction: a new HA-domain owner for ADR-0064 part D7a.
   the bytes its digest names. Standard library only (`bytes`,
   `crypto/sha256`, `encoding/hex`, `encoding/json`, `errors`, `fmt`, `io`); no
   file I/O, no clock, no package state, no `init`, no goroutine. Boundary test
-  with negative controls and a pinned exported surface.
+  with negative controls and a pinned exported surface. Part D7b adds the
+  leader's acknowledgement's stored form (`Ack`, `EncodeAck`, `DecodeAck`:
+  the tuple only, decoded with the same strictness), stored apart so the
+  snapshot is never rewritten for it.
 - **Stays main.** When a commit is captured (a node leaving the leader role,
   in `setTopologyLocked`, copies only under the HA lock), when it is written
   (`beginStandbyResync`, before the first resync mark), where
   (`ha_preserved_snapshot.json` beside the ancestry record), re-marshalling
   the committed bytes, loading, tag verification, status, and reconciliation.
+  Part D7b: the HASync statement and acknowledgement wire members, where the
+  acknowledgement is stored (`ha_preserved_ack.json`), and the leader's
+  decision (`ha_standby_preserved.go`: which lineages are known, arming in
+  place) stay main; they read the ancestry record and the publication gate.
 
 ### Publication-gate alert engine (NEW OWNER, 2026-12-05)
 

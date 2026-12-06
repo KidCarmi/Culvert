@@ -1325,15 +1325,7 @@ func (h *HAState) syncFromLeader(ctx context.Context, client *DataPlaneClient, t
 	// is a standby, which a restarting legacy leader needs before it resumes.
 	// promise / promise_refused (additive): this standby's answer to a
 	// revalidating leader's promise request (ADR-0064 part C).
-	poll := map[string]any{"token": token, "standby_addr": h.advertiseAddr(), "role": "standby", "term": h.Status().Term}
-	grant, refused := h.promiseForPoll()
-	if grant != nil {
-		poll["promise"] = grant
-	}
-	if refused != "" {
-		poll["promise_refused"] = refused // with a still-valid grant: why its renewal failed
-	}
-	reqBytes, _ := json.Marshal(poll)
+	reqBytes, _ := json.Marshal(h.haSyncPoll(token))
 	raw, err := client.call(ctx, methodHASync, json.RawMessage(reqBytes))
 	if err != nil {
 		logger.Printf("HA: HASync RPC error: %v", err)
@@ -1361,6 +1353,9 @@ func (h *HAState) syncFromLeader(ctx context.Context, client *DataPlaneClient, t
 	if !h.verifyBundleEpoch(bundle.Epoch) {
 		return false, haAnsweredReply
 	}
+	// ADR-0064 part D7b: the leader decided on the statement durably; only
+	// a bundle past the epoch fence is believed.
+	globalConfigStore.notePreservedAck(bundle.PreservedAck)
 	ok, skipped := h.applyBundleUnlessPromoting(&bundle, token)
 	if skipped {
 		return false, haAnsweredReply
@@ -1387,6 +1382,22 @@ func (h *HAState) syncFromLeader(ctx context.Context, client *DataPlaneClient, t
 		h.promote("planned handoff requested by leader")
 	}
 	return ok, haAnsweredReply
+}
+
+// haSyncPoll is the standby's HASync request.
+func (h *HAState) haSyncPoll(token string) map[string]any {
+	poll := map[string]any{"token": token, "standby_addr": h.advertiseAddr(), "role": "standby", "term": h.Status().Term}
+	grant, refused := h.promiseForPoll()
+	if grant != nil {
+		poll["promise"] = grant
+	}
+	if refused != "" {
+		poll["promise_refused"] = refused // with a still-valid grant: why its renewal failed
+	}
+	if st := globalConfigStore.preservedStatement(); st != nil {
+		poll["preserved"] = st // ADR-0064 part D7b: until the leader acknowledges it
+	}
+	return poll
 }
 
 // seedTermFromLeader raises this standby's epoch to the leader's term (never
