@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -22,20 +21,18 @@ import (
 // A legacy file written before the choice was durably recorded must keep
 // following the seed, mirroring TrustedProxyCIDRsSaved.
 func TestTrustForwardedHeaders_AdminDisableSurvivesYAMLSeedRestart(t *testing.T) {
-	origTrust := trustForwardedHeaders
-	adminSettingsMu.Lock()
-	origPath := adminSettingsPath
-	adminSettingsMu.Unlock()
-	t.Cleanup(func() {
-		trustForwardedHeaders = origTrust
-		adminSettingsMu.Lock()
-		adminSettingsPath = origPath
-		adminSettingsMu.Unlock()
-	})
+	// Every process global this test touches is restored: the overridden-
+	// surfaces snapshot SaveAdminSettings publishes; the upstream pool, key,
+	// boot-outcome latch, data dir and admin-settings path that
+	// applyAdminNetwork -> applyUpstreamV2 and SaveAdminSettings reach (upEnv);
+	// and the two UI-extras globals loadUIExtras overwrites.
+	withAdminSettingsDurableState(t)
+	upEnv(t)
+	origTrust, origSANs := trustForwardedHeaders, uiExtraSANs
+	t.Cleanup(func() { trustForwardedHeaders, uiExtraSANs = origTrust, origSANs })
 
-	path := filepath.Join(t.TempDir(), "admin_settings.json")
 	adminSettingsMu.Lock()
-	adminSettingsPath = path
+	path := adminSettingsPath // the per-test temp path upEnv installed
 	adminSettingsMu.Unlock()
 
 	// Boot 1: config.yaml carries trust_forwarded_headers: true.
