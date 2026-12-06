@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,7 +16,8 @@ import (
 )
 
 func TestPublishGate_ResumeArmReason(t *testing.T) {
-	own := func(note string) bool { return note == "mine" }
+	own := func(note string) bool { return note == "mine" || note == "undecided" }
+	pending := func(note string) bool { return note == "undecided" }
 	cases := []struct {
 		name string
 		prev halease.Previous
@@ -28,9 +30,11 @@ func TestPublishGate_ResumeArmReason(t *testing.T) {
 		{"own ID, no note (an older build)", halease.Previous{Found: true, Holder: "me"}, publishGateArmResumeUnknownLineage},
 		{"malformed", halease.Previous{Found: true, Malformed: true, Epoch: 7}, publishGateArmResumeMalformed},
 		{"unrecorded", halease.Previous{Unrecorded: true}, publishGateArmResumeUnrecorded},
+		{"own grant whose decision was never recorded", halease.Previous{Found: true, Holder: "me", Note: "undecided"}, publishGateArmResumeUndecided},
+		{"another holder's note matching a pending lineage", halease.Previous{Found: true, Holder: "other", Note: "undecided"}, publishGateArmResumeOtherHolder},
 	}
 	for _, c := range cases {
-		if got := resumeArmReason(c.prev, "me", own); got != c.want {
+		if got := resumeArmReason(c.prev, "me", own, pending); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -150,14 +154,25 @@ func TestPublishGate_LeaseGrantRecordsItsLineage(t *testing.T) {
 	}
 }
 
+// failWritesTo makes the gate's durable writes fail for files named base.
+func failWritesTo(t *testing.T, base string) {
+	t.Helper()
+	orig := publishGateWriteFile
+	t.Cleanup(func() { publishGateWriteFile = orig })
+	publishGateWriteFile = func(path string, data []byte, mode os.FileMode) error {
+		if filepath.Base(path) == base {
+			return errors.New("disk refused")
+		}
+		return orig(path, data, mode)
+	}
+}
+
 // A resume whose arming cannot be written does not take the leader role: the
 // node stays roleless (gated) and the attempt is retried.
 func TestPublishGate_LeaseResumeRefusedWhenTheGateCannotBeWritten(t *testing.T) {
 	f, _, _ := resumeFixture(t)
 	seedGrant(t, f, "cp-other", "")
-	orig := publishGateWriteFile
-	t.Cleanup(func() { publishGateWriteFile = orig })
-	publishGateWriteFile = func(string, []byte, os.FileMode) error { return errors.New("disk refused") }
+	failWritesTo(t, haPublishGateFile)
 
 	h := resumeLeader(t, f)
 	if h.IsLeader() || h.Status().Role != "" || h.CurrentEpoch() != 0 {
@@ -165,6 +180,157 @@ func TestPublishGate_LeaseResumeRefusedWhenTheGateCannotBeWritten(t *testing.T) 
 	}
 	if st, _ := livePublicationGate().snapshot(); st.Armed {
 		t.Fatal("armed in memory without the write")
+	}
+}
+
+// Codex P2 on #2262: the refused resume's grant already replaced the history
+// that named the other holder. Its retry, in the same process or after a
+// restart, finds only this node's own entry, and must still arm: the grant
+// was recorded as pending before it was made.
+func TestPublishGate_ARefusedResumesRetryStillArms(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		f, _, boot := resumeFixture(t)
+		seedGrant(t, f, "cp-other", "")
+		orig := publishGateWriteFile
+		publishGateWriteFile = func(path string, data []byte, mode os.FileMode) error {
+			if filepath.Base(path) == haPublishGateFile {
+				return errors.New("disk refused")
+			}
+			return orig(path, data, mode)
+		}
+		h := resumeLeader(t, f)
+		publishGateWriteFile = orig
+		h.Stop()
+		if h.IsLeader() {
+			t.Fatalf("restart=%v: the first resume was not refused", restart)
+		}
+		f.ExpireForTest()
+		want := boot
+		if restart {
+			// A new process: the gate and its pending record are read back from
+			// disk, and the boot activation opens a new lineage.
+			livePublicationGate().load(filepath.Join(dataDir, haPublishGateFile))
+			if err := globalConfigStore.activateLineage("boot", true); err != nil {
+				t.Fatal(err)
+			}
+			want = globalConfigStore.lineage
+		}
+		h2 := resumeLeader(t, f)
+		if !h2.IsLeader() || h2.CurrentEpoch() == 0 {
+			t.Fatalf("restart=%v: the retry did not resume", restart)
+		}
+		st := readGate(t, dataDir)
+		if !st.Armed || st.Lineage != want || st.Reason != publishGateArmResumeUndecided {
+			t.Fatalf("restart=%v: the retry did not arm: %+v", restart, st)
+		}
+		if livePublicationGate().pendingHolds(boot.String()) {
+			t.Fatalf("restart=%v: the pending record was not cleared once the arming was durable", restart)
+		}
+	}
+}
+
+// A pending record that cannot be written means nothing is acquired: the
+// history still names the other holder, and the node takes the unknown-fence
+// stance (a read-only leader, no epoch).
+func TestPublishGate_LeaseResumeAcquiresNothingWhenThePendingRecordCannotBeWritten(t *testing.T) {
+	f, _, _ := resumeFixture(t)
+	seedGrant(t, f, "cp-other", "theirs")
+	failWritesTo(t, haLeasePendingFile)
+
+	h := resumeLeader(t, f)
+	if h.CurrentEpoch() != 0 || h.WriteAllowed() {
+		t.Fatalf("took the fence without a pending record: epoch=%d", h.CurrentEpoch())
+	}
+	h.Stop()
+	_, _, prev, _ := f.AcquireNoting(context.Background(), "probe", "")
+	if prev.Holder != "cp-other" || prev.Note != "theirs" {
+		t.Fatalf("the history was replaced: %+v", prev)
+	}
+}
+
+// A lease recovery grant decides nothing yet, so it stays pending and the
+// next resume after it arms.
+func TestPublishGate_ARecoveryGrantStaysPending(t *testing.T) {
+	f, _, boot := resumeFixture(t)
+	h := &HAState{}
+	h.SetLeaseProvider(f, "cp-me")
+	t.Cleanup(h.Stop)
+	h.mu.Lock()
+	h.role = "leader"
+	h.mu.Unlock()
+	cpRecoveryRound(h)
+	if h.CurrentEpoch() == 0 {
+		t.Fatal("precondition: the recovery round did not take the fence")
+	}
+	h.Stop()
+	f.ExpireForTest()
+	livePublicationGate().load(filepath.Join(dataDir, haPublishGateFile))
+	if !livePublicationGate().pendingHolds(boot.String()) {
+		t.Fatal("the recovery grant is not recorded as pending on disk")
+	}
+	resumeLeader(t, f)
+	if st := readGate(t, dataDir); !st.Armed || st.Reason != publishGateArmResumeUndecided {
+		t.Fatalf("the resume after a recovery grant did not arm: %+v", st)
+	}
+}
+
+// A pending record that cannot be read counts every earlier grant of this
+// node as undecided.
+func TestPublishGate_AnUnreadablePendingRecordArms(t *testing.T) {
+	f, prior, _ := resumeFixture(t)
+	seedGrant(t, f, "cp-me", prior.String())
+	if err := os.WriteFile(filepath.Join(dataDir, haLeasePendingFile), []byte("{garbage"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	livePublicationGate().load(filepath.Join(dataDir, haPublishGateFile))
+	resumeLeader(t, f)
+	if st := readGate(t, dataDir); !st.Armed || st.Reason != publishGateArmResumeUndecided {
+		t.Fatalf("an unreadable pending record did not arm: %+v", st)
+	}
+}
+
+func TestPublishGate_PendingRecordStoredForm(t *testing.T) {
+	l := ancestry.Lineage{7}
+	data, err := encodeLeasePending(leasePending{lineages: []ancestry.Lineage{l}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := decodeLeasePending(data)
+	if err != nil || !p.holds(l.String()) || p.holds(ancestry.Lineage{8}.String()) {
+		t.Fatalf("round trip: %+v %v", p, err)
+	}
+	for _, bad := range []string{
+		`{"v":2}`,
+		`{"v":1,"pending":["zz"]}`,
+		`{"v":1,"pending":["` + ancestry.Lineage{}.String() + `"]}`,
+		`{"v":1,"extra":true}`,
+		`[]`,
+	} {
+		if _, err := decodeLeasePending([]byte(bad)); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+	if !(leasePending{overflow: true}).holds("anything") {
+		t.Fatal("an overflowed record does not hold every grant")
+	}
+}
+
+// The set is bounded: past the bound it stores overflow, which holds every
+// grant until a decision clears it.
+func TestPublishGate_PendingRecordOverflows(t *testing.T) {
+	promotionFixture(t)
+	g := livePublicationGate()
+	for i := 0; i <= haLeasePendingMax; i++ {
+		if err := g.notePending(ancestry.Lineage{byte(i + 1), 0xee}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !g.pendingHolds(ancestry.Lineage{0xff}.String()) {
+		t.Fatal("past the bound the record does not hold every grant")
+	}
+	g.resolvePending()
+	if g.pendingHolds(ancestry.Lineage{1, 0xee}.String()) {
+		t.Fatal("a decision did not clear the record")
 	}
 }
 

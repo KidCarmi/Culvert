@@ -384,6 +384,15 @@ func (h *HAState) acquireLeaseForResume() (granted bool, sawForeignHolder bool, 
 	if p == nil {
 		return true, false, halease.Previous{}
 	}
+	// ADR-0064 part D6c: the grant replaces the history it decides from, so
+	// the decision is recorded as pending first; unrecorded, nothing is
+	// acquired and the evidence stays in etcd. The unknown-fence stance
+	// follows (a read-only leader, recovery armed), as for an unreachable
+	// backend.
+	if err := livePublicationGate().notePending(globalConfigStore.heldLineage()); err != nil {
+		logger.Printf("HA: leadership resume not acquiring the fencing lease — %v", err)
+		return false, false, halease.Previous{}
+	}
 	unreachableWait, retryBackoff := h.resumeUnreachableTiming()
 	ghostDeadline := time.Now().Add(haResumeGhostWait)
 	unreachableDeadline := time.Now().Add(unreachableWait)

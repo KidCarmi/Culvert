@@ -44,6 +44,9 @@ type publicationGate struct {
 	// loadErr is why the stored state could not be read; it clears on the next
 	// successful write.
 	loadErr error
+	// pending: the lease grants whose arming decision is not durable yet
+	// (ha_publish_gate_pending.go).
+	pending leasePending
 }
 
 // livePublicationGate is the live store's gate.
@@ -64,6 +67,7 @@ func (g *publicationGate) load(path string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.path, g.state, g.loadErr = path, pubgate.State{}, nil
+	g.loadPendingLocked()
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return
@@ -114,6 +118,7 @@ const (
 	publishGateArmResumeUnknownLineage = "lease resume after a grant to a lineage this node does not know"
 	publishGateArmResumeMalformed      = "lease resume: the lease history is unreadable"
 	publishGateArmResumeUnrecorded     = "lease resume: the fencing backend does not record the lease history"
+	publishGateArmResumeUndecided      = "lease resume after an earlier grant whose arming decision was not recorded"
 )
 
 // arm arms the gate for activation l, durably before it returns: a state
@@ -351,7 +356,9 @@ func addPublicationGateState(out *dpClassStatus, g *publicationGate, t *dpClassT
 // resumeArmReason is why a lease-mode resume arms the gate, from what the lease
 // history key held before this node's grant (ADR-0064 part D6c); "" when it
 // does not arm. self is this node's candidate ID; own reports whether a
-// history note names an activation of this node.
+// history note names an activation of this node; pending, whether it names a
+// grant of this node whose own decision was never recorded (its evidence is
+// gone, so it arms).
 //
 // The ADR's rule is "arm iff the previous holder is another node, or its epoch
 // is not the one this node last committed under". The second half is decided
@@ -370,7 +377,7 @@ func addPublicationGateState(out *dpClassStatus, g *publicationGate, t *dpClassT
 //     node's by name, so the first resume after the upgrade arms once.
 //
 // No previous value (a fresh cluster) does not arm.
-func resumeArmReason(prev halease.Previous, self string, own func(note string) bool) string {
+func resumeArmReason(prev halease.Previous, self string, own, pending func(note string) bool) string {
 	switch {
 	case prev.Unrecorded:
 		return publishGateArmResumeUnrecorded
@@ -380,6 +387,8 @@ func resumeArmReason(prev halease.Previous, self string, own func(note string) b
 		return publishGateArmResumeMalformed
 	case prev.Holder != self:
 		return publishGateArmResumeOtherHolder
+	case pending(prev.Note):
+		return publishGateArmResumeUndecided
 	case !own(prev.Note):
 		return publishGateArmResumeUnknownLineage
 	}
@@ -394,13 +403,14 @@ func (h *HAState) armOnLeaseResume(prev halease.Previous) bool {
 	self := h.leaseCandidateID
 	h.mu.RUnlock()
 	store := globalConfigStore
-	reason := resumeArmReason(prev, self, store.ownsLineage)
-	if reason == "" {
-		return true
+	g := livePublicationGate()
+	reason := resumeArmReason(prev, self, store.ownsLineage, g.pendingHolds)
+	if reason != "" {
+		if err := g.arm(store.heldLineage(), nil, reason); err != nil {
+			logger.Printf("HA: leadership resume refused — %v", err)
+			return false // the grant stays pending: a retry arms
+		}
 	}
-	if err := livePublicationGate().arm(store.heldLineage(), nil, reason); err != nil {
-		logger.Printf("HA: leadership resume refused — %v", err)
-		return false
-	}
+	g.resolvePending()
 	return true
 }

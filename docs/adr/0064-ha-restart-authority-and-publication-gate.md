@@ -821,6 +821,17 @@ the node join that peer on a later attempt once it answers as leader.
 >   does not arm; a resume with none of these keeps the armed state it had. A gate that cannot be
 >   written refuses the resume (the node stays gated and the attempt is retried, like an unsaved
 >   config).
+>   *Pending decisions (Codex P2 on #2262):* a grant replaces the history it decides from in the same
+>   transaction, so a decision lost after it (the gate write refused, a crash, a lease recovery that
+>   decides nothing yet) would leave the next grant only this node's own entry. Before a resume's or a
+>   recovery's acquire, the lineage the grant will name is therefore recorded durably as pending
+>   (`ha_lease_pending.json` beside the gate; bounded, overflow holds every grant); a resume whose
+>   history names a pending lineage of this node arms ("an earlier grant whose arming decision was not
+>   recorded"), and the record clears only once a resume's decision is durable. A record that cannot be
+>   written means no acquire (the evidence stays in etcd): the resume takes the unknown-fence stance
+>   (read-only leader, recovery armed) and a recovery round is skipped. An unreadable record counts
+>   every earlier grant as pending. A promotion arms before its acquire and genesis starts unarmed, so
+>   neither records one.
 >   *Refinements (flagged for the owner):* (1) The "epoch this node last committed under" half of the
 >   rule is decided by the note instead of a stored epoch: a grant to this node ID is its own only when
 >   it names a lineage this node activated. That catches the cases the epoch did (a copy restored from
