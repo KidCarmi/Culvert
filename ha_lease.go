@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/alerts"
+	"github.com/KidCarmi/Culvert/internal/ancestry"
 	"github.com/KidCarmi/Culvert/internal/halease"
 )
 
@@ -89,7 +90,7 @@ func (h *HAState) SetLeaseTTL(d time.Duration) {
 // its own lock). Denied or transport-error returns false — the caller must
 // not take leadership.
 func (h *HAState) acquireLeaseForLeadership(reason string) bool {
-	granted, _, _, _ := h.acquireLeaseAttempt(reason)
+	granted, _, _, _ := h.acquireLeaseAttempt(reason, false)
 	return granted
 }
 
@@ -108,14 +109,32 @@ func (h *HAState) acquireLeaseForLeadership(reason string) bool {
 // ADR-0064 part D6c: every grant records the lineage this node holds as the
 // history key's note, and prev is what that key held before the grant (zero
 // on a denial, an error, legacy mode or a backend without the key).
-func (h *HAState) acquireLeaseAttempt(reason string) (granted bool, st halease.Status, prev halease.Previous, err error) {
+//
+// pending: the caller decides whether to arm from prev (a resume) or from
+// nothing yet (a lease recovery), so the grant is first recorded as pending
+// (ha_publish_gate_pending.go). The lineage is read ONCE and used for both
+// the pending record and the note: an activation opened in between (an admin
+// HA enable) must not leave the grant naming a lineage that is not pending
+// (Codex P2 on #2262). A record that cannot be written is returned as the
+// error, and nothing is acquired.
+func (h *HAState) acquireLeaseAttempt(reason string, pending bool) (granted bool, st halease.Status, prev halease.Previous, err error) {
 	h.mu.RLock()
 	p, id := h.lease, h.leaseCandidateID
 	h.mu.RUnlock()
 	if p == nil {
 		return true, halease.Status{}, halease.Previous{}, nil
 	}
-	note := leaseHistoryNote()
+	l := leaseHistoryLineage()
+	note := ""
+	if !l.IsZero() {
+		note = l.String()
+	}
+	if pending {
+		if err := livePublicationGate().notePending(l); err != nil {
+			logger.Printf("HA: fencing lease not acquired (%s) — %v", sanitizeLog(reason), err)
+			return false, halease.Status{}, halease.Previous{}, err
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), haLeaseOpTimeout)
 	defer cancel()
 	if ha, ok := p.(halease.HistoryAcquirer); ok {
@@ -152,16 +171,11 @@ func (h *HAState) acquireLeaseAttempt(reason string) (granted bool, st halease.S
 	return true, st, prev, nil
 }
 
-// leaseHistoryNote is the note a grant records: the lineage this node holds
-// (hex), or "" when it holds none. Every path to leadership opens its lineage
-// before it takes the lease (ADR-0064 part D3a), so a grant names the
+// leaseHistoryLineage is the lineage a grant names: the one this node holds
+// (zero when none; the note is then empty). Every path to leadership opens its
+// lineage before it takes the lease (ADR-0064 part D3a), so a grant names the
 // activation it is for. A seam for tests.
-var leaseHistoryNote = func() string {
-	if l := globalConfigStore.heldLineage(); !l.IsZero() {
-		return l.String()
-	}
-	return ""
-}
+var leaseHistoryLineage = func() ancestry.Lineage { return globalConfigStore.heldLineage() }
 
 // startLeaseKeepalive launches the renew loop (no-op in legacy mode or when
 // already running). Call after taking leadership with a granted lease.

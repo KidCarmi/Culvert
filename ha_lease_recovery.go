@@ -184,7 +184,7 @@ func (h *HAState) resumeAcquireRound() (resumeOutcome, halease.Status, halease.P
 	id := h.leaseCandidateID
 	h.mu.RUnlock()
 
-	granted, st, prev, err := h.acquireLeaseAttempt("leader resume")
+	granted, st, prev, err := h.acquireLeaseAttempt("leader resume", true)
 	switch {
 	case granted:
 		return resumeGranted, st, prev
@@ -319,15 +319,6 @@ func (h *HAState) leaseRecoveryAttempt(started time.Time, lastLog *time.Time, su
 		return true
 	}
 
-	// ADR-0064 part D6c: a recovery grant replaces the lease history and
-	// decides nothing from it yet (arming a running leader in place is a later
-	// step), so the grant stays pending and the next lease resume arms. Not
-	// recorded: no acquire this round, so the evidence stays in etcd.
-	if err := livePublicationGate().notePending(globalConfigStore.heldLineage()); err != nil {
-		logger.Printf("HA: lease recovery round skipped — %v", err)
-		return false
-	}
-
 	// ONE atomic Acquire, and the fence's own answer decides.
 	//
 	// This used to Read first and only then Acquire. The read was how this loop
@@ -338,7 +329,12 @@ func (h *HAState) leaseRecoveryAttempt(started time.Time, lastLog *time.Time, su
 	// read and the acquire). Detection is unchanged: Acquire cannot succeed
 	// while anyone else holds the lease, so a grant IS proof the fence was free,
 	// and a denial carries the holder that made it so.
-	granted, st, _, err := h.acquireLeaseAttempt("lease recovery")
+	// ADR-0064 part D6c: a recovery grant replaces the lease history and
+	// decides nothing from it yet (arming a running leader in place is a later
+	// step), so it is recorded as pending and the next lease resume arms. Not
+	// recorded: nothing is acquired this round (an error, retried), so the
+	// evidence stays in etcd.
+	granted, st, _, err := h.acquireLeaseAttempt("lease recovery", true)
 	switch {
 	case err != nil:
 		// The truth is unknown, so we take nothing. Note a failing backend

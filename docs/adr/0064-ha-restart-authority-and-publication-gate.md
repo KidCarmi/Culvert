@@ -831,7 +831,9 @@ the node join that peer on a later attempt once it answers as leader.
 >   written means no acquire (the evidence stays in etcd): the resume takes the unknown-fence stance
 >   (read-only leader, recovery armed) and a recovery round is skipped. An unreadable record counts
 >   every earlier grant as pending. A promotion arms before its acquire and genesis starts unarmed, so
->   neither records one.
+>   neither records one. The acquire reads the lineage once and uses it for both the pending record and
+>   the note, so an activation opened in between (an admin HA enable racing a delayed-bind resume) never
+>   leaves a grant naming a lineage that is not pending (Codex, second round).
 >   *Refinements (flagged for the owner):* (1) The "epoch this node last committed under" half of the
 >   rule is decided by the note instead of a stored epoch: a grant to this node ID is its own only when
 >   it names a lineage this node activated. That catches the cases the epoch did (a copy restored from

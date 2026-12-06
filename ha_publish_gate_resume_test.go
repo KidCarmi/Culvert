@@ -346,3 +346,25 @@ func TestPublishGate_LeaseResumeKeepsAnEarlierArming(t *testing.T) {
 		t.Fatalf("an earlier arming was not kept: %+v", st)
 	}
 }
+
+// Codex P2 on #2262: the pending record and the grant's note name the SAME
+// lineage, read once, even when another activation opens one in between (an
+// admin HA enable racing a delayed-bind resume).
+func TestPublishGate_ThePendingRecordAndTheNoteNameOneLineage(t *testing.T) {
+	f, _, _ := resumeFixture(t)
+	orig := leaseHistoryLineage
+	t.Cleanup(func() { leaseHistoryLineage = orig })
+	var n byte
+	leaseHistoryLineage = func() ancestry.Lineage { n++; return ancestry.Lineage{0xd6, 0xc, n} }
+	h := &HAState{}
+	h.SetLeaseProvider(f, "cp-me")
+	t.Cleanup(h.Stop)
+	if granted, _, _, err := h.acquireLeaseAttempt("test", true); !granted || err != nil {
+		t.Fatalf("acquire: %v %v", granted, err)
+	}
+	f.ExpireForTest()
+	_, _, prev, _ := f.AcquireNoting(context.Background(), "probe", "")
+	if n != 1 || !livePublicationGate().pendingHolds(prev.Note) {
+		t.Fatalf("the lineage was read %d times; noted %q is pending=%v", n, prev.Note, livePublicationGate().pendingHolds(prev.Note))
+	}
+}
