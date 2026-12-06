@@ -9,6 +9,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **An operator's leadership assertion on a restarted legacy HA leader arms
+  the publication gate (ADR-0064 part D6e), state only.** `POST
+  /api/cluster/ha/promote` on a revalidating node now arms the gate, on disk,
+  before the assertion's new term is saved, because an assertion is not
+  evidence that the standby did not lead meanwhile. If the gate cannot be
+  written the assertion records nothing and is refused. Resumes on the
+  standby's evidence arm nothing.
+
 - **A running leader that re-acquires its lapsed lease arms the publication
   gate in place when another node may have led meanwhile (ADR-0064 part D6d),
   state only.** Lease recovery now decides from the same lease history as a

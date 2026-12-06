@@ -119,6 +119,10 @@ const (
 	publishGateArmResumeMalformed      = "lease resume: the lease history is unreadable"
 	publishGateArmResumeUnrecorded     = "lease resume: the fencing backend does not record the lease history"
 	publishGateArmResumeUndecided      = "lease resume after an earlier grant whose arming decision was not recorded"
+	// A legacy resume on asserted authority (ADR-0064 part D6e): an
+	// operator asserted that the standby is gone, so no evidence says the
+	// standby did not lead meanwhile.
+	publishGateArmAsserted = "legacy resume on an operator's assertion"
 )
 
 // arm arms the gate for activation l, durably before it returns: a state
