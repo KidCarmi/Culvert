@@ -368,3 +368,31 @@ func TestPublishGate_ThePendingRecordAndTheNoteNameOneLineage(t *testing.T) {
 		t.Fatalf("the lineage was read %d times; noted %q is pending=%v", n, prev.Note, livePublicationGate().pendingHolds(prev.Note))
 	}
 }
+
+// Codex P2 (third round) on #2262: an admin HA enable that overlaps a resume
+// after another holder, between its arming and its exposure, is denied the
+// lease the resume holds; it must not disarm what the resume armed.
+func TestPublishGate_AFailedEnableDoesNotDisarmAResume(t *testing.T) {
+	f, _, boot := resumeFixture(t)
+	seedGrant(t, f, "cp-other", "")
+	h := &HAState{}
+	h.SetLeaseProvider(f, "cp-me")
+	t.Cleanup(h.Stop)
+	var enableErr error
+	orig := haBeforeResumeSaveHook
+	haBeforeResumeSaveHook = func() {
+		haBeforeResumeSaveHook = orig
+		_, enableErr = h.EnableAsLeader("10.0.0.5:50051", false)
+	}
+	t.Cleanup(func() { haBeforeResumeSaveHook = orig })
+	h.ResumeAsLeader(&haConfig{Enabled: true, Role: "leader", PeerAddr: "10.0.0.9:50051", Token: "tok"})
+	if enableErr == nil {
+		t.Fatal("precondition: the overlapping enable succeeded")
+	}
+	if !h.IsLeader() || h.CurrentEpoch() == 0 {
+		t.Fatal("precondition: the resume did not lead")
+	}
+	if st := readGate(t, dataDir); !st.Armed || st.Lineage != boot || st.Reason != publishGateArmResumeOtherHolder {
+		t.Fatalf("a failed enable disarmed the resume's arming: %+v", st)
+	}
+}

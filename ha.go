@@ -473,7 +473,6 @@ func (h *HAState) EnableAsLeader(peerAddr string, autoFailover bool) (string, er
 	if err := globalConfigStore.activateLineage("HA enable", true); err != nil {
 		return "", fmt.Errorf("HA enable refused: %w", err)
 	}
-	livePublicationGate().resetForGenesis() // ADR-0064 part D6b: genesis is not a promotion
 	// ADR-0005 S2: even HA genesis must hold the fence when a lease backend
 	// is configured — otherwise the first leader never acquires, never
 	// keepalives, and has no write authority. No-op in legacy mode.
@@ -525,6 +524,12 @@ func (h *HAState) EnableAsLeader(peerAddr string, autoFailover bool) (string, er
 		Term:         h.term,
 	})
 	h.mu.Unlock()
+	// ADR-0064 part D6b: genesis is not a promotion, so it starts unarmed —
+	// reset only once this enable has claimed the role. An enable that fails
+	// (its lease denied, a role taken meanwhile) must not disarm what a
+	// concurrent resume armed (Codex P2, third round on #2262). Until the
+	// reset the gate errs armed, the safe direction.
+	livePublicationGate().resetForGenesis()
 	h.startLeaseKeepalive()
 	h.republishTopology() // after the keepalive: renewal never waits on publication
 

@@ -833,7 +833,9 @@ the node join that peer on a later attempt once it answers as leader.
 >   every earlier grant as pending. A promotion arms before its acquire and genesis starts unarmed, so
 >   neither records one. The acquire reads the lineage once and uses it for both the pending record and
 >   the note, so an activation opened in between (an admin HA enable racing a delayed-bind resume) never
->   leaves a grant naming a lineage that is not pending (Codex, second round).
+>   leaves a grant naming a lineage that is not pending (Codex, second round). HA genesis resets the
+>   gate only once its enable has claimed the role: an enable that fails (its lease denied by a resume's
+>   grant) must not disarm what that resume armed (Codex, third round; D6b reset it before the lease).
 >   *Refinements (flagged for the owner):* (1) The "epoch this node last committed under" half of the
 >   rule is decided by the note instead of a stored epoch: a grant to this node ID is its own only when
 >   it names a lineage this node activated. That catches the cases the epoch did (a copy restored from
