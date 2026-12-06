@@ -922,7 +922,13 @@ the node join that peer on a later attempt once it answers as leader.
 >   arming opened; nothing is acknowledged. (5) A lineage replaced in place (this arming, and D6d's)
 >   takes its last commit with it as a pending preservation, as a demotion would: once the held lineage
 >   changes, that commit is no longer on it, and a demotion before the next commit would otherwise
->   preserve nothing (review finding). A commit on the new lineage replaces the capture.
+>   preserve nothing (review finding). A commit on the new lineage replaces the capture. (6) Until a
+>   lineage replaced in place has its first commit, `HASync` exports the lineage its published snapshot
+>   was committed on, that segment presented as open at exactly that version and the empty segment left
+>   out: the empty segment cannot be followed at the old version, so a standby would stay resyncing until
+>   an unrelated publish (review finding; D6d's arming had the same gap on main). The standby follows
+>   exactly what it applies; the first commit exports the new lineage. Republishing at the arming was
+>   rejected: it would push a version with unchanged content to every data plane to repair metadata.
 >   *Deferred:* the counter jump above the stated `last` lands with the serving rules (as for every
 >   arming), and the standby as the previous leader for reconciliation lands with `HAPeerSnapshot`.
 >   *Residual:* a standby that preserved nothing (a crashed leader, the D7a residual) states nothing,

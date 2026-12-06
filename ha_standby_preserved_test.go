@@ -289,9 +289,15 @@ func TestStandbyStatement_HASyncArmsBeforeItBuildsTheBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := globalConfigStore.heldLineage()
-	if l == boot || bundle.Lineage != l.String() {
-		t.Fatalf("bundle lineage %q, held %s (boot %s): not armed before the bundle was built", bundle.Lineage, l, boot)
+	if l == boot {
+		t.Fatal("not armed")
 	}
+	// Codex P2 (PR #2266): until its first commit the new lineage is empty, so
+	// the bundle names the lineage its config was committed on, followable.
+	if bundle.Lineage != boot.String() {
+		t.Fatalf("bundle lineage %q before the new lineage's first commit, want the committed one %s", bundle.Lineage, boot)
+	}
+	followable(t, bundle)
 	if bundle.PreservedAck == nil || *bundle.PreservedAck != (haPreservedAck{Lineage: other.String(), Version: 7}) {
 		t.Fatalf("bundle ack %+v", bundle.PreservedAck)
 	}
@@ -306,6 +312,37 @@ func TestStandbyStatement_HASyncArmsBeforeItBuildsTheBundle(t *testing.T) {
 	plain, _ := json.Marshal(map[string]any{"token": "d7b-token", "role": "standby"})
 	if raw, err = (&controlPlaneServer{}).HASync(context.Background(), plain); err != nil || strings.Contains(string(raw), "preserved_ack") {
 		t.Fatalf("a poll stating nothing: err %v, ack present %v", err, strings.Contains(string(raw), "preserved_ack"))
+	}
+
+	// The first commit on the new lineage exports it, followable. (The
+	// unreadable statement above armed again, so read the lineage now.)
+	if err := globalConfigStore.Update(ConfigSnapshot{}); err != nil {
+		t.Fatal(err)
+	}
+	l = globalConfigStore.heldLineage()
+	if raw, err = (&controlPlaneServer{}).HASync(context.Background(), plain); err != nil {
+		t.Fatal(err)
+	}
+	if bundle = (HAStateBundle{}); json.Unmarshal(raw, &bundle) != nil || bundle.Lineage != l.String() {
+		t.Fatalf("bundle lineage %q after the first commit, want %s", bundle.Lineage, l)
+	}
+	followable(t, bundle)
+}
+
+// followable asserts a standby can follow the bundle: its record caps the
+// bundle's lineage at the bundle's version.
+func followable(t *testing.T, b HAStateBundle) {
+	t.Helper()
+	l, rec, err := bundleAncestry(&b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ancestry.FollowLeader(rec, l, b.Version)
+	if err != nil {
+		t.Fatalf("the standby cannot follow the bundle (lineage %s, version %d): %v", l, b.Version, err)
+	}
+	if v := got.Lookup(l, b.Version); v != ancestry.Ancestor {
+		t.Fatalf("followed record classifies the applied version as %d", v)
 	}
 }
 
@@ -468,5 +505,30 @@ func TestStandbyStatement_ALineageReplacedInPlaceKeepsItsLastCommit(t *testing.T
 				t.Fatalf("preserved (%x, %d, present %v), want (%s, %d)", p.Lineage, p.Version, ok, wantL, wantV)
 			}
 		})
+	}
+}
+
+// The export before the first commit reopens the replaced segment only when
+// the published snapshot is exactly its last commit; anything else is
+// exported as held.
+func TestStandbyStatement_TheExportBeforeTheFirstCommitIsExact(t *testing.T) {
+	boot := statementLeader(t)
+	if _, err := globalConfigStore.openLineage("test: in place", true); err != nil {
+		t.Fatal(err)
+	}
+	s := globalConfigStore
+	s.mu.Lock()
+	l, rec, ok := s.beforeFirstCommitLocked()
+	s.mu.Unlock()
+	if !ok || l != boot || rec.Segments[len(rec.Segments)-1].Lineage != boot || rec.Segments[len(rec.Segments)-1].End != ancestry.Open {
+		t.Fatalf("export (%s, %+v, %v), want boot reopened", l, rec.Segments, ok)
+	}
+	s.mu.Lock()
+	s.snap.Version--
+	_, _, ok = s.beforeFirstCommitLocked()
+	s.snap.Version++
+	s.mu.Unlock()
+	if ok {
+		t.Fatal("reopened a segment the published snapshot does not end")
 	}
 }
