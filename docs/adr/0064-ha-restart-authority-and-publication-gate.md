@@ -868,9 +868,22 @@ the node join that peer on a later attempt once it answers as leader.
 >   cannot tell "it led and served" from "it booted as a standby"; arming on it would arm the leader on
 >   every standby restart. The ADR's trigger relies on the preserved snapshot, which lands with hold and
 >   reconciliation.
+> - D6e — a legacy resume on asserted authority: an operator's assertion on a revalidating node
+>   (`POST /api/cluster/ha/promote`, which is also how a revalidating node is promoted manually) arms
+>   the gate for the boot lineage (reason "legacy resume on an operator's assertion") **before** the
+>   assertion's new scope is saved. Once that scope is saved a later attempt resumes it by rule 1 with
+>   no assertion left, so arming at the resume itself would leave a crash between the save and the
+>   arming unarmed. A gate that cannot be written records nothing, exactly as a refused save: the
+>   assertion is spent, no new term, the standby record kept, and the request is refused, never
+>   reported as recorded. An arming whose save is then refused (an HA transition claimed the node, or
+>   the decision passed its deadline) stays armed: the safe direction, and it disarms by itself.
+>   *Refinement:* the ADR's wording ("a standby has synced and authority was asserted") is applied to
+>   every assertion, synced standby or not. An assertion is break-glass and rare, and a never-synced
+>   standby can still have been promoted by hand, so the narrower condition would save one arming at
+>   the price of a case to reason about. Proven resumes (rule 1, rule 2's promise) arm nothing.
 > - Next, in order:
->   a legacy resume on asserted authority; preservation, the standby-stated-lineage trigger, hold and
->   reconciliation; release with the serving rules and the counter jump; upgrade-order guards.
+>   preservation, the standby-stated-lineage trigger, hold and reconciliation; release with the serving
+>   rules and the counter jump; upgrade-order guards.
 >
 > **Refinements made in implementation** (each strictly safer; flagged for the owner):
 >

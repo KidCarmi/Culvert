@@ -548,11 +548,19 @@ func assertionOutcome(before uint64) legacyAssertionOutcome {
 // decision passed its deadline (haDecisionMaxAge after the probe) LOSES the
 // assertion: the node stays revalidating and the operator asserts again on a
 // fresh probe (fail closed).
+//
+// The publication gate is armed first, durably (ADR-0064 part D6e): the
+// assertion is not evidence that the standby did not lead, and once the scope
+// is saved a later attempt resumes it by rule 1 with no assertion left to
+// arm on. A gate that cannot be written records nothing, as a refused save.
 func persistAssertedScope(a *haLeadershipAttempt, cfg *haConfig) (*haConfig, bool) {
 	next := startAssertedScope(cfg)
-	err := commitLeadershipDecision(globalHA, a, haCommitPersist, "assertion: persist the new leadership scope", func() error {
-		return writeHAConfigLocked(next)
-	})
+	err := livePublicationGate().arm(globalConfigStore.heldLineage(), nil, publishGateArmAsserted)
+	if err == nil {
+		err = commitLeadershipDecision(globalHA, a, haCommitPersist, "assertion: persist the new leadership scope", func() error {
+			return writeHAConfigLocked(next)
+		})
+	}
 	legacyAuthority.mu.Lock()
 	legacyAuthority.operatorAssert = false
 	if err == nil {
