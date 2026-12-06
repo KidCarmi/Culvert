@@ -26,12 +26,19 @@ type cpSignallingLease struct {
 }
 
 func (l *cpSignallingLease) Acquire(ctx context.Context, id string) (bool, halease.Status, error) {
-	granted, st, err := l.Fake.Acquire(ctx, id)
+	granted, st, _, err := l.AcquireNoting(ctx, id, "")
+	return granted, st, err
+}
+
+// AcquireNoting is the entry point acquireLeaseAttempt uses (ADR-0064 part D6c):
+// it must signal too, or the embedded Fake's would bypass the wrapper.
+func (l *cpSignallingLease) AcquireNoting(ctx context.Context, id, note string) (bool, halease.Status, halease.Previous, error) {
+	granted, st, prev, err := l.Fake.AcquireNoting(ctx, id, note)
 	select {
 	case l.acquired <- struct{}{}:
 	default:
 	}
-	return granted, st, err
+	return granted, st, prev, err
 }
 
 func cpLeaderConfig(t *testing.T) *haConfig {

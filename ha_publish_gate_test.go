@@ -207,7 +207,7 @@ func TestPublishGate_GenesisStartsUnarmed(t *testing.T) {
 	g := freshPublicationGate(t)
 	dir := t.TempDir()
 	g.load(filepath.Join(dir, haPublishGateFile))
-	if err := g.arm(ancestry.Lineage{9}, nil); err != nil {
+	if err := g.arm(ancestry.Lineage{9}, nil, publishGateArmPromotion); err != nil {
 		t.Fatal(err)
 	}
 	tempHADir(t)
@@ -230,7 +230,7 @@ func TestPublishGate_GenesisStartsUnarmed(t *testing.T) {
 // A zero lineage (no ancestry persistence) arms nothing.
 func TestPublishGate_NoPersistenceArmsNothing(t *testing.T) {
 	g := freshPublicationGate(t)
-	if err := g.arm(ancestry.Lineage{}, nil); err != nil {
+	if err := g.arm(ancestry.Lineage{}, nil, publishGateArmPromotion); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := g.snapshot(); st.Armed {
@@ -249,7 +249,7 @@ func TestPublishGate_DisarmsWhenEveryEnrolledNodeIsTrustedSinceArming(t *testing
 	dir := t.TempDir()
 	g.load(filepath.Join(dir, haPublishGateFile))
 	l := ancestry.Lineage{0xd6, 0xb}
-	if err := g.arm(l, nil); err != nil {
+	if err := g.arm(l, nil, publishGateArmPromotion); err != nil {
 		t.Fatal(err)
 	}
 	st, _ := g.snapshot()
@@ -298,7 +298,7 @@ func TestPublishGate_NoEnrolledNodeDisarmsAndOnlyOnTheLeader(t *testing.T) {
 	g := freshPublicationGate(t)
 	gateEnrolled(t)
 	g.load(filepath.Join(t.TempDir(), haPublishGateFile))
-	if err := g.arm(ancestry.Lineage{0xd6, 0xc}, nil); err != nil {
+	if err := g.arm(ancestry.Lineage{0xd6, 0xc}, nil, publishGateArmPromotion); err != nil {
 		t.Fatal(err)
 	}
 	tab := &dpClassTable{entries: map[string]dpClassEntry{}}
@@ -321,7 +321,7 @@ func TestPublishGate_TheReportPathRunsTheDisarm(t *testing.T) {
 	gateLeader(t, true)
 	gateEnrolled(t)
 	g.load(filepath.Join(t.TempDir(), haPublishGateFile))
-	if err := g.arm(ancestry.Lineage{0xd6, 0xd}, nil); err != nil {
+	if err := g.arm(ancestry.Lineage{0xd6, 0xd}, nil, publishGateArmPromotion); err != nil {
 		t.Fatal(err)
 	}
 	globalPublicationGateAlerts.maybeEvaluate(&dpClassTable{entries: map[string]dpClassEntry{}}, time.Now())
@@ -349,7 +349,7 @@ func TestPublishGate_AnUnreadableStateIsReported(t *testing.T) {
 	if out.Armed || out.StateError == "" || len(out.Lines) == 0 || !strings.Contains(out.Lines[0], "could not be read") {
 		t.Fatalf("status %+v", out)
 	}
-	if err := g.arm(ancestry.Lineage{0xd6, 0xe}, nil); err != nil {
+	if err := g.arm(ancestry.Lineage{0xd6, 0xe}, nil, publishGateArmPromotion); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.snapshot(); err != nil {
@@ -390,7 +390,7 @@ func TestPublishGate_HAStatusCarriesTheArmedState(t *testing.T) {
 	gateEnrolled(t, "a")
 	g.load(filepath.Join(t.TempDir(), haPublishGateFile))
 	src := &pubgate.Source{Lineage: lineageOf(0x52), Cap: 77}
-	if err := g.arm(lineageOf(0x53), src); err != nil {
+	if err := g.arm(lineageOf(0x53), src, publishGateArmPromotion); err != nil {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()

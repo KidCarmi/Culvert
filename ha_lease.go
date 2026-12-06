@@ -89,7 +89,7 @@ func (h *HAState) SetLeaseTTL(d time.Duration) {
 // its own lock). Denied or transport-error returns false — the caller must
 // not take leadership.
 func (h *HAState) acquireLeaseForLeadership(reason string) bool {
-	granted, _, _ := h.acquireLeaseAttempt(reason)
+	granted, _, _, _ := h.acquireLeaseAttempt(reason)
 	return granted
 }
 
@@ -104,25 +104,38 @@ func (h *HAState) acquireLeaseForLeadership(reason string) bool {
 // transaction's own answer is both cheaper and race-free, so callers that care
 // about the holder take it from here. `granted && err == nil && st.Holder == ""`
 // is the etcd provider's holder-vanished-mid-txn case: retryable, not free.
-func (h *HAState) acquireLeaseAttempt(reason string) (granted bool, st halease.Status, err error) {
+//
+// ADR-0064 part D6c: every grant records the lineage this node holds as the
+// history key's note, and prev is what that key held before the grant (zero
+// on a denial, an error, legacy mode or a backend without the key).
+func (h *HAState) acquireLeaseAttempt(reason string) (granted bool, st halease.Status, prev halease.Previous, err error) {
 	h.mu.RLock()
 	p, id := h.lease, h.leaseCandidateID
 	h.mu.RUnlock()
 	if p == nil {
-		return true, halease.Status{}, nil
+		return true, halease.Status{}, halease.Previous{}, nil
 	}
+	note := leaseHistoryNote()
 	ctx, cancel := context.WithTimeout(context.Background(), haLeaseOpTimeout)
 	defer cancel()
-	granted, st, err = p.Acquire(ctx, id)
+	if ha, ok := p.(halease.HistoryAcquirer); ok {
+		granted, st, prev, err = ha.AcquireNoting(ctx, id, note)
+	} else {
+		granted, st, err = p.Acquire(ctx, id)
+	}
 	if err != nil {
 		logger.Printf("HA: fencing lease acquire failed (%s) — refusing leadership (fence state unknown): %v",
 			sanitizeLog(reason), err)
-		return false, halease.Status{}, err
+		return false, halease.Status{}, halease.Previous{}, err
 	}
 	if !granted {
 		logger.Printf("HA: fencing lease held by %q (epoch=%d) — refusing leadership (%s)",
 			sanitizeLog(st.Holder), st.Epoch, sanitizeLog(reason))
-		return false, st, nil
+		return false, st, halease.Previous{}, nil
+	}
+	if prev.Unrecorded {
+		logger.Printf("HA: the fencing backend refused the lease history key (%s) — granted without it; grant the etcd "+
+			"role the lease key's prefix so a resume can tell whether another node led meanwhile", sanitizeLog(reason))
 	}
 	// The grant is STAGED, not installed: nothing advertises its epoch (the
 	// heartbeat, issuance, /healthz) and it confers no write authority until
@@ -136,7 +149,18 @@ func (h *HAState) acquireLeaseAttempt(reason string) (granted bool, st halease.S
 	h.leaseValidFor = st.ValidFor
 	h.mu.Unlock()
 	logger.Printf("HA: fencing lease acquired (epoch=%d, valid_for=%s) — %s", st.Epoch, st.ValidFor, sanitizeLog(reason))
-	return true, st, nil
+	return true, st, prev, nil
+}
+
+// leaseHistoryNote is the note a grant records: the lineage this node holds
+// (hex), or "" when it holds none. Every path to leadership opens its lineage
+// before it takes the lease (ADR-0064 part D3a), so a grant names the
+// activation it is for. A seam for tests.
+var leaseHistoryNote = func() string {
+	if l := globalConfigStore.heldLineage(); !l.IsZero() {
+		return l.String()
+	}
+	return ""
 }
 
 // startLeaseKeepalive launches the renew loop (no-op in legacy mode or when

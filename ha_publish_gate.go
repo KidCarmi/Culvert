@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/ancestry"
+	"github.com/KidCarmi/Culvert/internal/halease"
 	"github.com/KidCarmi/Culvert/internal/pubgate"
 )
 
@@ -102,23 +103,31 @@ func (g *publicationGate) snapshot() (pubgate.State, error) {
 	return g.state, g.loadErr
 }
 
-// publishGateArmPromotion is the reason a promotion arms the gate.
-const publishGateArmPromotion = "promotion"
+// Why the gate is armed (pubgate.State.Reason).
+const (
+	publishGateArmPromotion = "promotion"
+	// A lease resume (ADR-0064 part D6c, "When the gate is armed"): the
+	// lease history key says another node was granted the lease after this
+	// one, or a grant by this node ID that this node does not know, or it
+	// cannot be read as either.
+	publishGateArmResumeOtherHolder    = "lease resume after another holder"
+	publishGateArmResumeUnknownLineage = "lease resume after a grant to a lineage this node does not know"
+	publishGateArmResumeMalformed      = "lease resume: the lease history is unreadable"
+	publishGateArmResumeUnrecorded     = "lease resume: the fencing backend does not record the lease history"
+)
 
-// arm arms the gate for the promotion that opened activation l, durably
-// before it returns: a state that cannot be written is an error and nothing
-// changes, so the promotion must not proceed (the rule for its lineage). The
-// later triggers (a lease resume after another holder, a legacy resume on
-// asserted authority, a standby stating an unknown lineage) add their reasons
-// here.
+// arm arms the gate for activation l, durably before it returns: a state
+// that cannot be written is an error and nothing changes, so the activation
+// must not proceed (the rule for its lineage). The later triggers (a legacy
+// resume on asserted authority, a standby stating an unknown lineage) add
+// their reasons above.
 //
 // A zero l (a store with no ancestry persistence, which records no lineage)
 // arms nothing.
-func (g *publicationGate) arm(l ancestry.Lineage, src *pubgate.Source) error {
+func (g *publicationGate) arm(l ancestry.Lineage, src *pubgate.Source, reason string) error {
 	if l.IsZero() {
 		return nil
 	}
-	reason := publishGateArmPromotion
 	st := pubgate.Arm(l, src, reason, time.Now())
 	g.mu.Lock()
 	if err := g.writeLocked(st); err != nil {
@@ -337,4 +346,61 @@ func addPublicationGateState(out *dpClassStatus, g *publicationGate, t *dpClassT
 		out.DisarmEnrolled, out.DisarmPending = enrolled, pending
 	}
 	out.Lines = append(publicationGateStatusLines(st, loadErr, enrolled, pending), out.Lines...)
+}
+
+// resumeArmReason is why a lease-mode resume arms the gate, from what the lease
+// history key held before this node's grant (ADR-0064 part D6c); "" when it
+// does not arm. self is this node's candidate ID; own reports whether a
+// history note names an activation of this node.
+//
+// The ADR's rule is "arm iff the previous holder is another node, or its epoch
+// is not the one this node last committed under". The second half is decided
+// here by the note instead of a stored epoch: a grant to this node ID is this
+// node's own only when it names a lineage this node activated. A grant this
+// node never committed under but whose lineage it holds (a grant taken, then a
+// crash before the commit) led nothing, so it does not arm; a grant naming a
+// lineage this node never opened (a copy restored from its backup, or the
+// copy this node was restored from) does. Strictly safer refinements:
+//
+//   - A history this node cannot read arms: the value is malformed, or the
+//     backend refused the history key (an etcd role granted the lease key
+//     alone), so nothing says no one else led. The gate disarms by itself
+//     once every enrolled node has reported trusted since the arming.
+//   - A grant recorded with no note (a build before this one) is not this
+//     node's by name, so the first resume after the upgrade arms once.
+//
+// No previous value (a fresh cluster) does not arm.
+func resumeArmReason(prev halease.Previous, self string, own func(note string) bool) string {
+	switch {
+	case prev.Unrecorded:
+		return publishGateArmResumeUnrecorded
+	case !prev.Found:
+		return ""
+	case prev.Malformed:
+		return publishGateArmResumeMalformed
+	case prev.Holder != self:
+		return publishGateArmResumeOtherHolder
+	case !own(prev.Note):
+		return publishGateArmResumeUnknownLineage
+	}
+	return ""
+}
+
+// armOnLeaseResume arms the gate for the lineage this node holds when a lease
+// resume's history says so, durably before the leader role is visible. False
+// means the gate could not be written and the resume must not proceed.
+func (h *HAState) armOnLeaseResume(prev halease.Previous) bool {
+	h.mu.RLock()
+	self := h.leaseCandidateID
+	h.mu.RUnlock()
+	store := globalConfigStore
+	reason := resumeArmReason(prev, self, store.ownsLineage)
+	if reason == "" {
+		return true
+	}
+	if err := livePublicationGate().arm(store.heldLineage(), nil, reason); err != nil {
+		logger.Printf("HA: leadership resume refused — %v", err)
+		return false
+	}
+	return true
 }

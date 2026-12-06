@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/alerts"
+	"github.com/KidCarmi/Culvert/internal/halease"
 )
 
 const (
@@ -373,12 +374,15 @@ func (h *HAState) startAsStandbyChecked(target, token string, autoFailover bool,
 // freshness gate refuses every auto-promotion and the cluster is permanently
 // leaderless. Giving leadership up on an unknown is the same mistake as taking
 // it on one, in the other direction.
-func (h *HAState) acquireLeaseForResume() (granted bool, sawForeignHolder bool) {
+//
+// prev is what the lease history key held before a grant (ADR-0064 part D6c):
+// the resume decides from it whether to arm the publication gate.
+func (h *HAState) acquireLeaseForResume() (granted bool, sawForeignHolder bool, prev halease.Previous) {
 	h.mu.RLock()
 	p := h.lease
 	h.mu.RUnlock()
 	if p == nil {
-		return true, false
+		return true, false, halease.Previous{}
 	}
 	unreachableWait, retryBackoff := h.resumeUnreachableTiming()
 	ghostDeadline := time.Now().Add(haResumeGhostWait)
@@ -387,29 +391,29 @@ func (h *HAState) acquireLeaseForResume() (granted bool, sawForeignHolder bool) 
 	for {
 		if h.shuttingDown() {
 			logger.Printf("HA: process shutdown began — abandoning the leadership-resume lease acquire")
-			return false, false
+			return false, false, halease.Previous{}
 		}
-		outcome, st := h.resumeAcquireRound()
+		outcome, st, prev := h.resumeAcquireRound()
 		switch outcome {
 		case resumeGranted:
-			return true, false
+			return true, false, prev
 		case resumeForeign:
-			return false, true // a live foreign holder — the fence has decided
+			return false, true, halease.Previous{} // a live foreign holder — the fence has decided
 		case resumeOwnGhost:
 			if time.Now().After(ghostDeadline) {
 				logger.Printf("HA: own ghost lease did not expire within %s — giving up the resume acquire", haResumeGhostWait)
-				return false, false
+				return false, false, halease.Previous{}
 			}
 			logger.Printf("HA: waiting out our own ghost lease from the previous process (valid_for=%s)", st.ValidFor)
 			if !h.sleepUnlessShutdown(ghostRetryWait(st.ValidFor)) {
-				return false, false // shutdown: the loop head logs and the resume aborts
+				return false, false, halease.Previous{} // shutdown: the loop head logs and the resume aborts
 			}
 		default: // resumeUnknown, resumeRaceRetryable
 			if time.Now().After(unreachableDeadline) {
 				logger.Printf("HA: fencing backend still unreachable after %s — taking the leader role "+
 					"READ-ONLY and continuing to retry in the background so the data plane is not "+
 					"held up by a control-plane fence (CHAOS-55)", unreachableWait)
-				return false, false
+				return false, false, halease.Previous{}
 			}
 			unreachable++
 			if unreachable == 1 {
@@ -417,7 +421,7 @@ func (h *HAState) acquireLeaseForResume() (granted bool, sawForeignHolder bool) 
 					"before falling back to a read-only leader role", unreachableWait)
 			}
 			if !h.sleepUnlessShutdown(retryBackoff) {
-				return false, false
+				return false, false, halease.Previous{}
 			}
 		}
 	}

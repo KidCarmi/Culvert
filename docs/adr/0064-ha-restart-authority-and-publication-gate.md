@@ -812,11 +812,36 @@ the node join that peer on a later attempt once it answers as leader.
 >   without a release, each of them keeps nodes with no remedy but a wipe (the D5a reasoning, which
 >   applies equally to the armed rules). What an unreadable stored gate means for serving is decided
 >   there too.
+> - D6c — the lease-resume trigger: every grant notes the lineage it is for (the lineage this node holds;
+>   every path to leadership opens it before taking the lease) in the D6a history key. A lease-mode boot
+>   resume that holds its grant arms the gate for its boot lineage, durably before the leader role is
+>   visible, when the history's previous value names another holder, or this node ID with a note that is
+>   not a lineage this node opened (an open or closed segment or tombstone of its record; never a capped,
+>   followed one), or is malformed, or the backend refused the key (`Unrecorded`). No previous value
+>   does not arm; a resume with none of these keeps the armed state it had. A gate that cannot be
+>   written refuses the resume (the node stays gated and the attempt is retried, like an unsaved
+>   config).
+>   *Refinements (flagged for the owner):* (1) The "epoch this node last committed under" half of the
+>   rule is decided by the note instead of a stored epoch: a grant to this node ID is its own only when
+>   it names a lineage this node activated. That catches the cases the epoch did (a copy restored from
+>   this node's backup, or the copy it was restored from, opens lineages the other never knew) without
+>   persisting an epoch nobody writes today; a grant this node took for its own lineage and never
+>   committed under led nothing, so it does not arm. (2) An unrecorded or malformed history arms:
+>   nothing then says no one else led, and the gate disarms by itself. The cost is one arming per resume
+>   on a deployment whose etcd role covers the exact lease key alone; the log names the fix (grant the
+>   prefix). (3) Grants by earlier builds carry no note, so the first resume after the upgrade arms once.
+>   *Sequencing:* the counter jump every arming makes lands with the serving rules, for promotions too
+>   (nothing on main jumps yet): it changes the numbers data planes are served, and only the serving
+>   rules depend on it. The background lease recovery of a running leader that finds another holder in
+>   the history arms **in place** (a new lineage while running), which is the standby-stated-lineage
+>   trigger's mechanism; both land together next.
+>   *Residual:* a node whose own grants are unrecorded (its role lacks the prefix) leaves no history, so
+>   another node that resumes after it sees only the grant before; that node arms itself on its own
+>   promotion, and the runbook requires the prefix for every node.
 > - Next, in order:
->   the remaining arming triggers (a lease resume after another holder, reading the D6a history key and
->   deciding what an unrecorded history means; a legacy resume on asserted authority; a standby that
->   states a lineage this node does not know); hold and reconciliation; release with the serving rules;
->   upgrade-order guards.
+>   in-place arming (the lease recovery of a running leader after another holder; a standby that states
+>   a lineage this node does not know); a legacy resume on asserted authority; hold and reconciliation;
+>   release with the serving rules and the counter jump; upgrade-order guards.
 >
 > **Refinements made in implementation** (each strictly safer; flagged for the owner):
 >
