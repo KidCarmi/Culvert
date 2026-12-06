@@ -117,42 +117,50 @@ func (h *HAState) acquireLeaseForLeadership(reason string) bool {
 // HA enable) must not leave the grant naming a lineage that is not pending
 // (Codex P2 on #2262). A record that cannot be written is returned as the
 // error, and nothing is acquired.
-func (h *HAState) acquireLeaseAttempt(reason string, pending bool) (granted bool, st halease.Status, prev halease.Previous, err error) {
+func (h *HAState) acquireLeaseAttempt(reason string, pending bool) (granted bool, st halease.Status, ev leaseGrantEvidence, err error) {
 	h.mu.RLock()
 	p, id := h.lease, h.leaseCandidateID
 	h.mu.RUnlock()
 	if p == nil {
-		return true, halease.Status{}, halease.Previous{}, nil
+		return true, halease.Status{}, leaseGrantEvidence{}, nil
 	}
 	l := leaseHistoryLineage()
 	note := ""
 	if !l.IsZero() {
 		note = l.String()
 	}
+	ev.note = note
 	if pending {
-		if err := livePublicationGate().notePending(l); err != nil {
+		g := livePublicationGate()
+		// Whether this grant's own lineage was already pending, from an
+		// earlier attempt that took a grant for it and decided nothing: read
+		// before this attempt records it. A running leader's grant names the
+		// lineage its previous grant named, so the record as it stands after
+		// this attempt cannot tell the two apart.
+		ev.wasPending = g.pendingHolds(note)
+		if err := g.notePending(l); err != nil {
 			logger.Printf("HA: fencing lease not acquired (%s) — %v", sanitizeLog(reason), err)
-			return false, halease.Status{}, halease.Previous{}, err
+			return false, halease.Status{}, leaseGrantEvidence{}, err
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), haLeaseOpTimeout)
 	defer cancel()
 	if ha, ok := p.(halease.HistoryAcquirer); ok {
-		granted, st, prev, err = ha.AcquireNoting(ctx, id, note)
+		granted, st, ev.prev, err = ha.AcquireNoting(ctx, id, note)
 	} else {
 		granted, st, err = p.Acquire(ctx, id)
 	}
 	if err != nil {
 		logger.Printf("HA: fencing lease acquire failed (%s) — refusing leadership (fence state unknown): %v",
 			sanitizeLog(reason), err)
-		return false, halease.Status{}, halease.Previous{}, err
+		return false, halease.Status{}, leaseGrantEvidence{}, err
 	}
 	if !granted {
 		logger.Printf("HA: fencing lease held by %q (epoch=%d) — refusing leadership (%s)",
 			sanitizeLog(st.Holder), st.Epoch, sanitizeLog(reason))
-		return false, st, halease.Previous{}, nil
+		return false, st, leaseGrantEvidence{}, nil
 	}
-	if prev.Unrecorded {
+	if ev.prev.Unrecorded {
 		logger.Printf("HA: the fencing backend refused the lease history key (%s) — granted without it; grant the etcd "+
 			"role the lease key's prefix so a resume can tell whether another node led meanwhile", sanitizeLog(reason))
 	}
@@ -168,7 +176,7 @@ func (h *HAState) acquireLeaseAttempt(reason string, pending bool) (granted bool
 	h.leaseValidFor = st.ValidFor
 	h.mu.Unlock()
 	logger.Printf("HA: fencing lease acquired (epoch=%d, valid_for=%s) — %s", st.Epoch, st.ValidFor, sanitizeLog(reason))
-	return true, st, prev, nil
+	return true, st, ev, nil
 }
 
 // leaseHistoryLineage is the lineage a grant names: the one this node holds

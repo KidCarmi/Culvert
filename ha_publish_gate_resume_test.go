@@ -248,29 +248,93 @@ func TestPublishGate_LeaseResumeAcquiresNothingWhenThePendingRecordCannotBeWritt
 	}
 }
 
-// A lease recovery grant decides nothing yet, so it stays pending and the
-// next resume after it arms.
-func TestPublishGate_ARecoveryGrantStaysPending(t *testing.T) {
-	f, _, boot := resumeFixture(t)
+// unfencedLeader is a running leader that lost its fence (lease recovery's
+// starting state), leading on the fixture's boot lineage.
+func unfencedLeader(t *testing.T, f *halease.Fake) *HAState {
+	t.Helper()
 	h := &HAState{}
 	h.SetLeaseProvider(f, "cp-me")
 	t.Cleanup(h.Stop)
 	h.mu.Lock()
 	h.role = "leader"
 	h.mu.Unlock()
-	cpRecoveryRound(h)
-	if h.CurrentEpoch() == 0 {
-		t.Fatal("precondition: the recovery round did not take the fence")
+	return h
+}
+
+// ADR-0064 part D6d: a lease recovery whose grant follows another holder arms
+// the running leader in place — a new lineage, the gate armed for it — before
+// its write authority returns, and clears the pending record.
+func TestPublishGate_ARecoveryAfterAnotherHolderArmsInPlace(t *testing.T) {
+	f, _, boot := resumeFixture(t)
+	seedGrant(t, f, "cp-me", boot.String())
+	seedGrant(t, f, "cp-other", ancestry.Lineage{0xbb}.String())
+	h := unfencedLeader(t, f)
+	if !cpRecoveryRound(h) || h.CurrentEpoch() == 0 || !h.WriteAllowed() {
+		t.Fatal("precondition: the recovery round did not restore write authority")
 	}
-	h.Stop()
+	l := globalConfigStore.heldLineage()
+	if l == boot || l.IsZero() {
+		t.Fatalf("no new lineage: held %s (boot %s)", l, boot)
+	}
+	st := readGate(t, dataDir)
+	if !st.Armed || st.Lineage != l || st.Reason != publishGateArmInPlace+publishGateArmResumeOtherHolder {
+		t.Fatalf("gate after the recovery: %+v (lineage %s)", st, l)
+	}
+	if rec := readAncestry(t, dataDir); rec.Segments[len(rec.Segments)-1].Lineage != l {
+		t.Fatalf("the new lineage is not durable: %+v", rec.Segments)
+	}
+	if livePublicationGate().pendingHolds(boot.String()) {
+		t.Fatal("the pending record was not cleared once the arming was durable")
+	}
+}
+
+// A recovery after its own grant, for the lineage it leads on, arms nothing:
+// that lineage being pending NOW (this attempt recorded it) is not evidence.
+func TestPublishGate_ARecoveryAfterItsOwnGrantDoesNotArm(t *testing.T) {
+	f, _, boot := resumeFixture(t)
+	seedGrant(t, f, "cp-me", boot.String())
+	h := unfencedLeader(t, f)
+	if !cpRecoveryRound(h) || !h.WriteAllowed() {
+		t.Fatal("precondition: the recovery round did not restore write authority")
+	}
+	if st, _ := livePublicationGate().snapshot(); st.Armed {
+		t.Fatalf("armed: %+v", st)
+	}
+	if globalConfigStore.heldLineage() != boot {
+		t.Fatal("a new lineage was opened with no arming")
+	}
+	if livePublicationGate().pendingHolds(boot.String()) {
+		t.Fatal("the pending record was not cleared")
+	}
+}
+
+// A recovery whose arming could not be written installs nothing; its grant
+// already replaced the other holder's entry, and the next round, which finds
+// only this node's own entry for the same lineage, still arms: that lineage
+// was pending BEFORE the round.
+func TestPublishGate_ARecoveryRetryAfterAFailedArmingStillArms(t *testing.T) {
+	f, _, boot := resumeFixture(t)
+	seedGrant(t, f, "cp-other", "")
+	h := unfencedLeader(t, f)
+	orig := publishGateWriteFile
+	publishGateWriteFile = func(path string, data []byte, mode os.FileMode) error {
+		if filepath.Base(path) == haPublishGateFile {
+			return errors.New("disk refused")
+		}
+		return orig(path, data, mode)
+	}
+	done := cpRecoveryRound(h)
+	publishGateWriteFile = orig
+	if done || h.CurrentEpoch() != 0 || h.WriteAllowed() {
+		t.Fatalf("installed a grant with no durable arming: done=%v epoch=%d", done, h.CurrentEpoch())
+	}
 	f.ExpireForTest()
-	livePublicationGate().load(filepath.Join(dataDir, haPublishGateFile))
-	if !livePublicationGate().pendingHolds(boot.String()) {
-		t.Fatal("the recovery grant is not recorded as pending on disk")
+	if !cpRecoveryRound(h) || !h.WriteAllowed() {
+		t.Fatal("the retry did not recover")
 	}
-	resumeLeader(t, f)
-	if st := readGate(t, dataDir); !st.Armed || st.Reason != publishGateArmResumeUndecided {
-		t.Fatalf("the resume after a recovery grant did not arm: %+v", st)
+	st := readGate(t, dataDir)
+	if !st.Armed || st.Reason != publishGateArmInPlace+publishGateArmResumeUndecided || st.Lineage == boot {
+		t.Fatalf("the retry did not arm in place: %+v", st)
 	}
 }
 

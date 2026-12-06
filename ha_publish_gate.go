@@ -398,17 +398,70 @@ func resumeArmReason(prev halease.Previous, self string, own, pending func(note 
 // armOnLeaseResume arms the gate for the lineage this node holds when a lease
 // resume's history says so, durably before the leader role is visible. False
 // means the gate could not be written and the resume must not proceed.
-func (h *HAState) armOnLeaseResume(prev halease.Previous) bool {
-	h.mu.RLock()
-	self := h.leaseCandidateID
-	h.mu.RUnlock()
-	store := globalConfigStore
-	g := livePublicationGate()
-	reason := resumeArmReason(prev, self, store.ownsLineage, g.pendingHolds)
+func (h *HAState) armOnLeaseResume(ev leaseGrantEvidence) bool {
+	store, g := globalConfigStore, livePublicationGate()
+	reason := h.leaseArmReason(ev, store, g)
 	if reason != "" {
 		if err := g.arm(store.heldLineage(), nil, reason); err != nil {
 			logger.Printf("HA: leadership resume refused — %v", err)
 			return false // the grant stays pending: a retry arms
+		}
+	}
+	g.resolvePending()
+	return true
+}
+
+// leaseGrantEvidence is what a lease grant learned about the history before it
+// (ADR-0064 part D6c/D6d): the previous value, the note this grant recorded,
+// and whether that note's lineage was already pending before this attempt.
+type leaseGrantEvidence struct {
+	prev       halease.Previous
+	note       string
+	wasPending bool
+}
+
+// leaseArmReason is why a lease grant arms the gate, from its evidence: the
+// resume rule (resumeArmReason), with "pending" read as the record stood
+// before this attempt for the lineage this grant names.
+func (h *HAState) leaseArmReason(ev leaseGrantEvidence, store *ConfigStore, g *publicationGate) string {
+	h.mu.RLock()
+	self := h.leaseCandidateID
+	h.mu.RUnlock()
+	pending := func(note string) bool {
+		if note != "" && note == ev.note {
+			return ev.wasPending
+		}
+		return g.pendingHolds(note)
+	}
+	return resumeArmReason(ev.prev, self, store.ownsLineage, pending)
+}
+
+// publishGateArmInPlace prefixes the reason of an arming made in place.
+const publishGateArmInPlace = "in place: "
+
+// armInPlace arms the gate for a leader that keeps running (ADR-0064 part D,
+// "the running leader arms in place"): a new lineage, durable, then the
+// arming for it, both before write authority returns. Later commits are on
+// the new lineage; the one it replaces is closed at its last commit.
+func armInPlace(reason string) error {
+	l, err := globalConfigStore.openLineage("publication gate armed in place ("+reason+")", true)
+	if err != nil {
+		return err
+	}
+	return livePublicationGate().arm(l, nil, publishGateArmInPlace+reason)
+}
+
+// recoveryArming is a lease recovery's decision from its grant's evidence
+// (ADR-0064 part D6d): a grant after another holder (the resume rule) arms in
+// place; either way the decision is durable before the pending record is
+// cleared. False: the arming could not be written, so the recovered grant
+// must not be installed.
+func (h *HAState) recoveryArming(ev leaseGrantEvidence) bool {
+	g := livePublicationGate()
+	if reason := h.leaseArmReason(ev, globalConfigStore, g); reason != "" {
+		if err := armInPlace(reason); err != nil {
+			logger.Printf("HA: lease recovery not installing its grant — %v", err)
+			return false // the grant stays pending: a later round arms
 		}
 	}
 	g.resolvePending()

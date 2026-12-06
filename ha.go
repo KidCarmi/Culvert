@@ -623,7 +623,7 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 	// The attempt this resume commits under (ha_leadership_commit.go): every
 	// commit point below re-checks it atomically with its effect.
 	a := resumeAttemptFor(guard, h.transitionGen.Load())
-	leaseGranted, foreignHolder, prev := h.acquireLeaseForResume()
+	leaseGranted, foreignHolder, ev := h.acquireLeaseForResume()
 	took := leaseGranted // whether this resume staged a grant it must install or abandon
 	// A grant taken by a resume that then aborts (revalidation failed,
 	// shutdown, or a live HA transition) is left unkept and expires after its
@@ -663,7 +663,7 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 		}
 		leaseGranted, epochRefused = resumeInstallOutcome(err)
 	}
-	if !h.armAndPersistResume(a, cfg, took, leaseGranted, prev) {
+	if !h.armAndPersistResume(a, cfg, took, leaseGranted, ev) {
 		return false
 	}
 	if hook := haAfterResumeSaveHook; hook != nil {
@@ -2007,8 +2007,8 @@ var haResumeExposedHook func()
 // the lease history says another node may have led since this one. Unwritten,
 // the resume is refused like an unsaved config: the node stays gated and the
 // attempt is retried. Then the resumed config is persisted.
-func (h *HAState) armAndPersistResume(a *haLeadershipAttempt, cfg *haConfig, took, leaseGranted bool, prev halease.Previous) bool {
-	if leaseGranted && !h.armOnLeaseResume(prev) {
+func (h *HAState) armAndPersistResume(a *haLeadershipAttempt, cfg *haConfig, took, leaseGranted bool, ev leaseGrantEvidence) bool {
+	if leaseGranted && !h.armOnLeaseResume(ev) {
 		h.clearLeaseGrant(took)
 		return false
 	}
