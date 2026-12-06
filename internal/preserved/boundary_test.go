@@ -119,11 +119,11 @@ func TestPreservedBoundary_NoAppImportsOrSharedState(t *testing.T) {
 		}
 		exported = append(exported, names...)
 	}
-	if checked < 2 {
-		t.Fatalf("inspected %d production files, want doc.go and preserved.go", checked)
+	if checked < 3 {
+		t.Fatalf("inspected %d production files, want doc.go, ack.go and preserved.go", checked)
 	}
 	sort.Strings(exported)
-	want := "Decode Encode Snapshot TagSize"
+	want := "Ack Decode DecodeAck Encode EncodeAck Snapshot TagSize"
 	if got := strings.Join(exported, " "); got != want {
 		t.Fatalf("exported surface changed:\n got %s\nwant %s", got, want)
 	}

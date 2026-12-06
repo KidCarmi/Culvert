@@ -868,6 +868,7 @@ the node join that peer on a later attempt once it answers as leader.
 >   cannot tell "it led and served" from "it booted as a standby"; arming on it would arm the leader on
 >   every standby restart. The ADR's trigger relies on the preserved snapshot, which lands with hold and
 >   reconciliation.
+>   (Landed as D7b below: the statement is the preserved snapshot's, never a boot commit.)
 > - D6e — a legacy resume on asserted authority: an operator's assertion on a revalidating node
 >   (`POST /api/cluster/ha/promote`, which is also how a revalidating node is promoted manually) arms
 >   the gate for the boot lineage (reason "legacy resume on an operator's assertion") **before** the
@@ -897,8 +898,34 @@ the node join that peer on a later attempt once it answers as leader.
 >   encoding.
 >   *Residual:* a leader that crashes, rather than demotes, preserves nothing of that activation (the
 >   ADR's "a node with nothing committed in this process preserves nothing new").
+> - D7b — the standby-stated-lineage trigger (R2-H4a): a standby states its preserved snapshot's
+>   lineage, version and ancestry record on every `HASync` poll (`preserved`) until the leader
+>   acknowledges that tuple (`preserved_ack` in the bundle). A leader holding a lineage checks every
+>   lineage the statement names (the preserved one, each segment and tombstone of its record) against
+>   its record's segments and tombstones, any end; if one is in neither, it arms **in place** (reason
+>   `in place: a standby states a lineage this node does not know`): a new lineage and the arming,
+>   both durable, before the bundle is built, so the bundle carries the new lineage. Only then is the
+>   tuple acknowledged. The standby believes an acknowledgement only past the epoch fence, and stores
+>   it apart from the snapshot (`ha_preserved_ack.json`, the tuple only), so a new preservation is
+>   stated again. An arming that cannot be written is logged and not acknowledged; the next poll
+>   decides again, and the sync is never failed (a standby counts a failed sync toward failover).
+>   *Refinements:* (1) The ADR arms on every statement of an unknown lineage; the acknowledgement stops
+>   a standby from re-stating a tuple already decided, which would otherwise arm the leader again on
+>   every poll. A standby that cannot store the acknowledgement states it again; the leader answers a
+>   statement it already armed for, while it still holds the lineage it opened for it, without arming
+>   again (in memory: one arming per preservation per activation at most). (2) A statement that cannot
+>   be read (not an object, a malformed lineage or record, a non-positive version) arms, as a malformed
+>   lease history does: nothing then says the standby did not lead. Its tuple is acknowledged only when
+>   it names one, so a statement without a valid tuple is decided again on each new activation. (3) A
+>   lineage this node compacted into its horizon is forgotten and reads as unknown, so it arms: the
+>   safe direction, once per preservation. (4) A demotion during the arming ends the lineage the
+>   arming opened; nothing is acknowledged.
+>   *Deferred:* the counter jump above the stated `last` lands with the serving rules (as for every
+>   arming), and the standby as the previous leader for reconciliation lands with `HAPeerSnapshot`.
+>   *Residual:* a standby that preserved nothing (a crashed leader, the D7a residual) states nothing,
+>   so the leader stays unarmed and nodes on its lineage present valid tags off the record:
+>   `unchanged`, alerted, never rolled back (the ADR's own row).
 > - Next, in order:
->   the standby-stated-lineage trigger (a standby states its preserved lineage on `HASync`) and
 >   `HAPeerSnapshot`; hold and reconciliation; release with the serving rules and the counter jump;
 >   upgrade-order guards.
 >

@@ -16,6 +16,9 @@
 //   - The record is carried as its stored form; the application decodes it.
 //   - The stored form is versioned and decoded strictly: unknown fields, an
 //     unknown version, trailing data or a malformed field are errors.
+//   - An Ack is a leader's acknowledgement of one snapshot's tuple (lineage,
+//     version), stored apart so the snapshot is never rewritten for it. It
+//     acknowledges that tuple only; the same rules apply to its stored form.
 //
 // # Boundary
 //

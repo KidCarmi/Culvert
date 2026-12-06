@@ -1310,8 +1310,12 @@
             "type": "boolean"
           },
           "preserved_snapshot": {
-            "description": "Control Plane: the preserved snapshot (ADR-0064 part D7a), the last commit of a leadership this node left, kept with its own lineage, version, digest and provenance tag and the ancestry record as it stood then. Written when a demoted leader begins its first resync; reconciliation reads it. State only: nothing served depends on it yet.",
+            "description": "Control Plane: the preserved snapshot (ADR-0064 part D7a), the last commit of a leadership this node left, kept with its own lineage, version, digest and provenance tag and the ancestry record as it stood then. Written when a demoted leader begins its first resync; reconciliation reads it. A standby states its lineage and record on every HA sync until the leader acknowledges it (part D7b). Nothing served depends on it yet.",
             "properties": {
+              "acknowledged": {
+                "description": "Present only: whether a leader acknowledged this preserved commit's lineage and version after deciding on it durably; until then the standby states it on every HA sync.",
+                "type": "boolean"
+              },
               "error": {
                 "description": "Why the stored preserved snapshot could not be read.",
                 "type": "string"
