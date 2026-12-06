@@ -848,15 +848,29 @@ the node join that peer on a later attempt once it answers as leader.
 >   *Sequencing:* the counter jump every arming makes lands with the serving rules, for promotions too
 >   (nothing on main jumps yet): it changes the numbers data planes are served, and only the serving
 >   rules depend on it. The background lease recovery of a running leader that finds another holder in
->   the history arms **in place** (a new lineage while running), which is the standby-stated-lineage
->   trigger's mechanism; both land together next.
+>   the history arms **in place** (D6d below).
 >   *Residual:* a node whose own grants are unrecorded (its role lacks the prefix) leaves no history, so
 >   another node that resumes after it sees only the grant before; that node arms itself on its own
 >   promotion, and the runbook requires the prefix for every node.
+> - D6d — in-place arming by lease recovery: a running leader whose fence lapsed re-acquires through the
+>   same single read and pending record as a resume, and decides from the same rule. When the history
+>   shows another holder, an unrecorded or malformed history, or a grant this node took for a lineage
+>   it never activated, it opens a **new lineage** (the old one is closed at its last commit) and arms
+>   the gate for it (reason prefixed `in place: `), both durable, before the recovered grant is
+>   installed and write authority returns; the pending record is then cleared. An arming that cannot
+>   be written abandons the grant unexposed (no epoch) and the round retries.
+>   *Refinement:* a running leader's grant names the same lineage its previous grant named, so "this
+>   lineage is pending" is read **before** the attempt records it (`wasPending`): only a pending record
+>   left by an earlier undecided attempt arms, not the one this attempt just wrote. Without that, every
+>   recovery after its own grant would arm.
+>   *Deferred:* the trigger "a standby states a lineage this node does not know" waits for
+>   preservation. A standby commits its boot publish on its own lineage, so on main that statement
+>   cannot tell "it led and served" from "it booted as a standby"; arming on it would arm the leader on
+>   every standby restart. The ADR's trigger relies on the preserved snapshot, which lands with hold and
+>   reconciliation.
 > - Next, in order:
->   in-place arming (the lease recovery of a running leader after another holder; a standby that states
->   a lineage this node does not know); a legacy resume on asserted authority; hold and reconciliation;
->   release with the serving rules and the counter jump; upgrade-order guards.
+>   a legacy resume on asserted authority; preservation, the standby-stated-lineage trigger, hold and
+>   reconciliation; release with the serving rules and the counter jump; upgrade-order guards.
 >
 > **Refinements made in implementation** (each strictly safer; flagged for the owner):
 >

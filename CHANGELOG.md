@@ -9,6 +9,15 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **A running leader that re-acquires its lapsed lease arms the publication
+  gate in place when another node may have led meanwhile (ADR-0064 part D6d),
+  state only.** Lease recovery now decides from the same lease history as a
+  restart: after another holder, an unreadable history, or a grant for a
+  lineage this node never opened, it starts a new configuration lineage and
+  arms the gate for it, both on disk, before write authority returns. If the
+  arming cannot be written the recovered lease is dropped and the recovery
+  retries. A recovery after this node's own grant arms nothing.
+
 - **A lease-mode leader restart arms the publication gate when another node
   may have led meanwhile (ADR-0064 part D6c), state only.** Every lease grant
   now records the lineage it is for in the etcd lease history key. A restarted
