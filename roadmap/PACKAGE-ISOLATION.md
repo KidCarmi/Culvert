@@ -1521,6 +1521,24 @@ boundary.
 - **Not done.** `fuzz-nightly.yml` entries for both targets are a workflow
   edit left to the owner.
 
+### Publication-gate state (NEW OWNER, 2026-12-05)
+
+Not an extraction: a new HA-domain owner for ADR-0064 part D6b.
+
+- **Owner.** `internal/pubgate` owns the gate's state (armed, the arming
+  lineage, time, reason, the promoted-from segment and its diagnostic window
+  `(cap, cap + Jump]`), the disarm accounting rule (an enrolled node counts
+  only with a trusted classification seen at or after the arming; none
+  enrolled, none pending) and the versioned stored form. Standard library only
+  (`encoding/hex`, `encoding/json`, `errors`, `fmt`, `time`); no package state,
+  no `init`, no goroutine, no clock (`time.Now`/`Since`/`Until` rejected).
+  Boundary test with negative controls and a pinned exported surface.
+- **Stays main.** Where it is stored (`ha_publish_gate.json` beside the
+  ancestry record), when it arms (every promotion) and disarms (automatic,
+  demotion, an incomplete promotion, genesis), that it is in effect only on the
+  HA leader, the enrolled set and the classification it reads, auditing and
+  status.
+
 ### Publication-gate alert engine (NEW OWNER, 2026-12-05)
 
 Not an extraction: a new HA-domain owner for ADR-0064 part D5b, created at

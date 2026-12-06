@@ -108,8 +108,11 @@ func (a *publicationGateAlerts) maybeEvaluate(t *dpClassTable, now time.Time) {
 	// The seams are read here, on the caller's goroutine: an evaluation that
 	// outlives its caller fires where it was started to.
 	fire, subscribed := publicationGateAlertFire, publicationGateSubscribed
+	// ADR-0064 part D6b: the disarm check rides the same rate limit.
+	gate, seams := livePublicationGate(), livePublishGateSeams()
 	go func() {
 		defer recoverGoroutine(crashComponentPublicationGateAlert)
 		a.evaluateWith(t, now, fire, subscribed)
+		gate.maybeDisarm(t, seams)
 	}()
 }

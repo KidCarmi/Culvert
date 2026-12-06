@@ -80,7 +80,8 @@ func (h *HAState) setTopologyLocked(role, peer, transition string) {
 		return
 	}
 	if role != "leader" {
-		globalConfigStore.endLineage() // ADR-0064 part D: no longer leading (s.mu never waits on h.mu)
+		globalConfigStore.endLineage()           // ADR-0064 part D: no longer leading (s.mu never waits on h.mu)
+		livePublicationGate().forgetOnDemotion() // part D6b: nor does the gate's lock
 	}
 	h.topologyRepublish = transition // the latest change wins: the republish derives from live state
 }

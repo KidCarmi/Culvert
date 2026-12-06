@@ -1322,11 +1322,24 @@
             "type": "string"
           },
           "publication_gate": {
-            "description": "Control Plane: what the data planes polling this node state about the configuration they hold, classified against this node's ancestry record and provenance keyring (ADR-0064 part D). In-memory, one entry per node; display only, it changes nothing that is served.",
+            "description": "Control Plane: what the data planes polling this node state about the configuration they hold, classified against this node's ancestry record and provenance keyring (ADR-0064 part D). In-memory, one entry per node; display only, it changes nothing that is served. Also the gate's armed state (ADR-0064 part D6b).",
             "properties": {
+              "arm_reason": {
+                "description": "Armed only: why it armed (promotion).",
+                "type": "string"
+              },
               "armed": {
-                "description": "Whether the publication gate is armed. Always false until arming is implemented.",
+                "description": "Whether the publication gate is armed: every promotion arms it, and it disarms once every enrolled data plane has reported a trusted version since the arming, or when this node stops leading. Only the HA leader reports true. State only: nothing served depends on it yet.",
                 "type": "boolean"
+              },
+              "armed_at": {
+                "description": "Armed only: when the gate armed.",
+                "format": "date-time",
+                "type": "string"
+              },
+              "armed_lineage": {
+                "description": "Armed only: the activation lineage that armed it.",
+                "type": "string"
               },
               "classes": {
                 "additionalProperties": {
@@ -1334,6 +1347,14 @@
                 },
                 "description": "Nodes per class: holds_nothing, trusted (an ancestor of this node's configuration), not_ancestry (a validly tagged version this node never received), contradiction (a valid tag above a version the record knows exactly), unknown (no lineage, no valid tag, or not decidable).",
                 "type": "object"
+              },
+              "disarm_enrolled": {
+                "description": "Armed only: enrolled, non-revoked data planes the automatic disarm waits for.",
+                "type": "integer"
+              },
+              "disarm_pending": {
+                "description": "Armed only: how many of them have not reported a trusted version since the arming.",
+                "type": "integer"
               },
               "lineage_less": {
                 "description": "Nodes that state no lineage (an older build, or a node holding an untagged snapshot).",
@@ -1376,6 +1397,27 @@
                 "description": "Reports from further nodes not recorded because the table is full.",
                 "format": "int64",
                 "type": "integer"
+              },
+              "promoted_from": {
+                "description": "Armed only, when the promotion followed a leader: the lineage it followed, the version it had applied (cap), and the top of the diagnostic window (cap, cap + 2^20].",
+                "properties": {
+                  "cap": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "lineage": {
+                    "type": "string"
+                  },
+                  "window_high": {
+                    "format": "int64",
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "state_error": {
+                "description": "Why the stored gate state could not be read (it is then read as unarmed).",
+                "type": "string"
               }
             },
             "type": "object"

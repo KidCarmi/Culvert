@@ -232,7 +232,17 @@ type dpClassNodeStatus struct {
 
 // dpClassStatus is the publication gate's report-classification status.
 type dpClassStatus struct {
-	Armed       bool                `json:"armed"`
+	Armed bool `json:"armed"`
+	// The gate's state (ADR-0064 part D6b); set only while armed, except
+	// StateError.
+	ArmedAt        string                 `json:"armed_at,omitempty"`
+	ArmReason      string                 `json:"arm_reason,omitempty"`
+	ArmedLineage   string                 `json:"armed_lineage,omitempty"`
+	PromotedFrom   *publicationGateSource `json:"promoted_from,omitempty"`
+	DisarmEnrolled int                    `json:"disarm_enrolled,omitempty"`
+	DisarmPending  int                    `json:"disarm_pending,omitempty"`
+	StateError     string                 `json:"state_error,omitempty"`
+
 	Classes     map[string]int      `json:"classes"`
 	LineageLess int                 `json:"lineage_less"`
 	Overflow    uint64              `json:"overflow,omitempty"`
@@ -301,6 +311,8 @@ func plural(n int, one, many string) string {
 // addPublicationGateStatus adds the gate's classification status to the HA
 // status reply. The gate is never armed before the arming step.
 func addPublicationGateStatus(resp map[string]any) {
-	resp["publication_gate"] = globalDPClassTable.status(enrolledUnderSerial)
+	st := globalDPClassTable.status(enrolledUnderSerial)
+	addPublicationGateState(&st, livePublicationGate(), globalDPClassTable)
+	resp["publication_gate"] = st
 	globalPublicationGateAlerts.maybeEvaluate(globalDPClassTable, time.Now())
 }

@@ -9,6 +9,17 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **The publication gate arms on promotion (ADR-0064 part D6b), state only.**
+  Every promotion arms the gate, durably in `ha_publish_gate.json` beside the
+  ancestry record, before it takes the lease; a gate that cannot be written
+  refuses the promotion, which stays retryable. The gate disarms automatically
+  once every enrolled data plane has reported a trusted version since the
+  arming, on demotion, and when a promotion does not complete; HA genesis
+  starts unarmed. Arming and disarming are audited (`ha.publication_gate.arm`,
+  `ha.publication_gate.disarm`). `GET /api/cluster/ha` shows the armed state,
+  the promoted-from segment and the disarm progress. Nothing served depends on
+  the gate yet: its serving rules land with the operator release.
+
 - **Alerts on data-plane provenance conditions (ADR-0064 part D5b).** Two new
   webhook events, with Alerts-panel checkboxes:
   - `publication_gate_not_ancestry`: data planes hold a validly tagged version

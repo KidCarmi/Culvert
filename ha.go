@@ -473,6 +473,7 @@ func (h *HAState) EnableAsLeader(peerAddr string, autoFailover bool) (string, er
 	if err := globalConfigStore.activateLineage("HA enable", true); err != nil {
 		return "", fmt.Errorf("HA enable refused: %w", err)
 	}
+	livePublicationGate().resetForGenesis() // ADR-0064 part D6b: genesis is not a promotion
 	// ADR-0005 S2: even HA genesis must hold the fence when a lease backend
 	// is configured — otherwise the first leader never acquires, never
 	// keepalives, and has no write authority. No-op in legacy mode.
@@ -1689,12 +1690,20 @@ func (h *HAState) openPromotionLineage(reason string) (ancestry.Lineage, bool) {
 		return ancestry.Lineage{}, false
 	}
 	haBundleApplyMu.Lock()
+	src := globalConfigStore.promotionSource() // read before the lineage resets what the record follows
 	l, err := globalConfigStore.openLineage("promotion", true)
 	haBundleApplyMu.Unlock()
+	if err == nil {
+		// ADR-0064 part D6b: every promotion arms the gate, durably before the
+		// lease and the epoch commit, so a refusal leaves a retryable standby.
+		if err = livePublicationGate().arm(l, src); err != nil {
+			globalConfigStore.endLineageIf(l)
+		}
+	}
 	if err != nil {
 		h.promoted.Store(false)
 		logger.Printf("HA: promote (%q): %q — staying as standby", sanitizeLog(reason), sanitizeLog(err.Error()))
-		return l, false
+		return ancestry.Lineage{}, false
 	}
 	return l, true
 }
@@ -1716,6 +1725,7 @@ func (h *HAState) promotionHasKeyring(reason string) bool {
 func (h *HAState) endLineageUnlessLeader(l ancestry.Lineage) {
 	if !h.IsLeader() {
 		globalConfigStore.endLineageIf(l)
+		livePublicationGate().undoArm(l) // and the gate it armed (ADR-0064 part D6b)
 	}
 }
 

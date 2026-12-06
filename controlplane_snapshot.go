@@ -558,6 +558,9 @@ type ConfigStore struct {
 	// write must not be skipped (beginStandbyResync). Cleared by any record
 	// write that lands.
 	resyncNotDurable bool
+	// gate is the publication gate's armed state (ADR-0064 part D6b), stored
+	// beside the ancestry record and loaded with it.
+	gate publicationGate
 	// commitDurable and durableThrough are the commit durability record
 	// (durability PR5a), written with the floor in the same atomic write:
 	// commitDurable says whether every registered configuration store's latest

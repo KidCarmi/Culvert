@@ -92,6 +92,7 @@ var haConfiguredForAncestry = haPersistedConfigured
 // below it reads unknown, never evidence). Caller holds s.mu.
 func (s *ConfigStore) loadAncestryLocked(path string, floor int64) {
 	s.ancestryPath = path
+	s.gate.load(publishGatePathFor(path)) // ADR-0064 part D6b: the gate lives beside the record
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		s.ancestry = ancestry.Record{}

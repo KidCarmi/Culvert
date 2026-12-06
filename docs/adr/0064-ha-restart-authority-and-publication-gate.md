@@ -794,9 +794,29 @@ the node join that peer on a later attempt once it answers as leader.
 >   before) refuses the two-key transaction; the acquire then falls back to the lease key alone and
 >   reports `Previous.Unrecorded`, so leadership never depends on the history key. What arming does with
 >   an unrecorded history is arming's decision.
+> - D6b — the gate's armed state (`internal/pubgate`, wiring in main): every promotion arms the gate,
+>   durably (`ha_publish_gate.json` beside the ancestry record) after its lineage opens and before the
+>   lease and the epoch commit; a gate that cannot be written refuses the promotion (a retryable standby,
+>   its lineage ended), like an unwritten lineage. The arming records the promotion's lineage, the
+>   promoted-from segment (the record's newest segment when capped: the followed leader at the version
+>   applied) and its window. A promotion that does not complete disarms what it armed; HA genesis starts
+>   unarmed; leaving the leader role disarms in memory (under the HA lock, writing nothing). The gate is
+>   in effect only on the HA leader, and a restart keeps the stored state. It disarms automatically,
+>   audited, once every enrolled, non-revoked node ID has been classified trusted since the arming (at
+>   once with none enrolled), checked on the alerts' evaluation tick. Arming and disarming are audited.
+>   An unreadable stored state is reported and read as unarmed. `GET /api/cluster/ha` carries the state
+>   and the disarm progress.
+>   *Refinement (sequencing):* this step is **state only**: nothing served depends on the gate. The
+>   armed serving rules (unknown and gap nodes answered `unchanged`, the hold), the unarmed rule, the fast
+>   path on the committed version and the armed-gate alerts land **with the release**, not before it:
+>   without a release, each of them keeps nodes with no remedy but a wipe (the D5a reasoning, which
+>   applies equally to the armed rules). What an unreadable stored gate means for serving is decided
+>   there too.
 > - Next, in order:
->   arming and disarm, with the unarmed rule, the fast path and the armed-gate alerts; hold and
->   reconciliation; release; upgrade-order guards.
+>   the remaining arming triggers (a lease resume after another holder, reading the D6a history key and
+>   deciding what an unrecorded history means; a legacy resume on asserted authority; a standby that
+>   states a lineage this node does not know); hold and reconciliation; release with the serving rules;
+>   upgrade-order guards.
 >
 > **Refinements made in implementation** (each strictly safer; flagged for the owner):
 >
