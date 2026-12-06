@@ -179,25 +179,25 @@ const (
 // then downgraded to `resumeRaceRetryable`, erasing the one observation that
 // says this node must not lead. Taking the transaction's own view removes the
 // window entirely and costs one RPC less.
-func (h *HAState) resumeAcquireRound() (resumeOutcome, halease.Status) {
+func (h *HAState) resumeAcquireRound() (resumeOutcome, halease.Status, halease.Previous) {
 	h.mu.RLock()
 	id := h.leaseCandidateID
 	h.mu.RUnlock()
 
-	granted, st, err := h.acquireLeaseAttempt("leader resume")
+	granted, st, prev, err := h.acquireLeaseAttempt("leader resume", true)
 	switch {
 	case granted:
-		return resumeGranted, st
+		return resumeGranted, st, prev
 	case err != nil:
-		return resumeUnknown, halease.Status{}
+		return resumeUnknown, halease.Status{}, halease.Previous{}
 	case st.Holder == id:
-		return resumeOwnGhost, st
+		return resumeOwnGhost, st, halease.Previous{}
 	case st.Holder != "":
-		return resumeForeign, st
+		return resumeForeign, st, halease.Previous{}
 	default:
 		// Denied, but the transaction saw no holder: the etcd provider's
 		// holder-vanished-between-evaluation-and-range branch. Retryable.
-		return resumeRaceRetryable, st
+		return resumeRaceRetryable, st, halease.Previous{}
 	}
 }
 
@@ -329,7 +329,12 @@ func (h *HAState) leaseRecoveryAttempt(started time.Time, lastLog *time.Time, su
 	// read and the acquire). Detection is unchanged: Acquire cannot succeed
 	// while anyone else holds the lease, so a grant IS proof the fence was free,
 	// and a denial carries the holder that made it so.
-	granted, st, err := h.acquireLeaseAttempt("lease recovery")
+	// ADR-0064 part D6c: a recovery grant replaces the lease history and
+	// decides nothing from it yet (arming a running leader in place is a later
+	// step), so it is recorded as pending and the next lease resume arms. Not
+	// recorded: nothing is acquired this round (an error, retried), so the
+	// evidence stays in etcd.
+	granted, st, _, err := h.acquireLeaseAttempt("lease recovery", true)
 	switch {
 	case err != nil:
 		// The truth is unknown, so we take nothing. Note a failing backend

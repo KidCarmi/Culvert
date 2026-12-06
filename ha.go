@@ -473,7 +473,6 @@ func (h *HAState) EnableAsLeader(peerAddr string, autoFailover bool) (string, er
 	if err := globalConfigStore.activateLineage("HA enable", true); err != nil {
 		return "", fmt.Errorf("HA enable refused: %w", err)
 	}
-	livePublicationGate().resetForGenesis() // ADR-0064 part D6b: genesis is not a promotion
 	// ADR-0005 S2: even HA genesis must hold the fence when a lease backend
 	// is configured — otherwise the first leader never acquires, never
 	// keepalives, and has no write authority. No-op in legacy mode.
@@ -525,6 +524,12 @@ func (h *HAState) EnableAsLeader(peerAddr string, autoFailover bool) (string, er
 		Term:         h.term,
 	})
 	h.mu.Unlock()
+	// ADR-0064 part D6b: genesis is not a promotion, so it starts unarmed —
+	// reset only once this enable has claimed the role. An enable that fails
+	// (its lease denied, a role taken meanwhile) must not disarm what a
+	// concurrent resume armed (Codex P2, third round on #2262). Until the
+	// reset the gate errs armed, the safe direction.
+	livePublicationGate().resetForGenesis()
 	h.startLeaseKeepalive()
 	h.republishTopology() // after the keepalive: renewal never waits on publication
 
@@ -618,7 +623,7 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 	// The attempt this resume commits under (ha_leadership_commit.go): every
 	// commit point below re-checks it atomically with its effect.
 	a := resumeAttemptFor(guard, h.transitionGen.Load())
-	leaseGranted, foreignHolder := h.acquireLeaseForResume()
+	leaseGranted, foreignHolder, prev := h.acquireLeaseForResume()
 	took := leaseGranted // whether this resume staged a grant it must install or abandon
 	// A grant taken by a resume that then aborts (revalidation failed,
 	// shutdown, or a live HA transition) is left unkept and expires after its
@@ -658,7 +663,7 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 		}
 		leaseGranted, epochRefused = resumeInstallOutcome(err)
 	}
-	if !h.persistResumeBeforeExposure(a, cfg, took) {
+	if !h.armAndPersistResume(a, cfg, took, leaseGranted, prev) {
 		return false
 	}
 	if hook := haAfterResumeSaveHook; hook != nil {
@@ -1696,7 +1701,7 @@ func (h *HAState) openPromotionLineage(reason string) (ancestry.Lineage, bool) {
 	if err == nil {
 		// ADR-0064 part D6b: every promotion arms the gate, durably before the
 		// lease and the epoch commit, so a refusal leaves a retryable standby.
-		if err = livePublicationGate().arm(l, src); err != nil {
+		if err = livePublicationGate().arm(l, src, publishGateArmPromotion); err != nil {
 			globalConfigStore.endLineageIf(l)
 		}
 	}
@@ -1997,6 +2002,19 @@ var haResumeExposedHook func()
 // config, and the resume's copy — the old token and peer — must not replace
 // it, or the next restart would restore them. A stale or failed save aborts
 // the resume and abandons its staged grant; the error is never ignored.
+// armAndPersistResume is the resume's last durable step before exposure.
+// ADR-0064 part D6c: a resume that holds its grant first arms the gate when
+// the lease history says another node may have led since this one. Unwritten,
+// the resume is refused like an unsaved config: the node stays gated and the
+// attempt is retried. Then the resumed config is persisted.
+func (h *HAState) armAndPersistResume(a *haLeadershipAttempt, cfg *haConfig, took, leaseGranted bool, prev halease.Previous) bool {
+	if leaseGranted && !h.armOnLeaseResume(prev) {
+		h.clearLeaseGrant(took)
+		return false
+	}
+	return h.persistResumeBeforeExposure(a, cfg, took)
+}
+
 func (h *HAState) persistResumeBeforeExposure(a *haLeadershipAttempt, cfg *haConfig, took bool) bool {
 	if hook := haBeforeResumeSaveHook; hook != nil {
 		hook()

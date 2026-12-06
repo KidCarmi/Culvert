@@ -9,6 +9,22 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **A lease-mode leader restart arms the publication gate when another node
+  may have led meanwhile (ADR-0064 part D6c), state only.** Every lease grant
+  now records the lineage it is for in the etcd lease history key. A restarted
+  leader arms the gate, before its leader role is visible, when that history
+  shows a grant to another node, or a grant to this node ID for a lineage it
+  never opened (a copy restored from backup), or cannot be read. An etcd role
+  granted only the exact lease key (so the history key is refused) arms on
+  every resume and logs the fix: grant the role the lease key's prefix. The
+  first resume after this upgrade arms once, because earlier grants carry no
+  lineage. A gate that cannot be written refuses the resume, which is retried.
+  Because a grant replaces the history it is judged by, each resume and lease
+  recovery first records its grant as pending (`ha_lease_pending.json`), so a
+  decision lost to a refused write, a crash or a recovery still arms on the
+  next resume; if that record cannot be written, nothing is acquired. The
+  arming disarms by itself as in D6b. Nothing served depends on it yet.
+
 - **The publication gate arms on promotion (ADR-0064 part D6b), state only.**
   Every promotion arms the gate, durably in `ha_publish_gate.json` beside the
   ancestry record, before it takes the lease; a gate that cannot be written

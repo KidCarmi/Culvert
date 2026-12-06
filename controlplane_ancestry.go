@@ -212,6 +212,39 @@ func openActivationLineage() error {
 	return globalConfigStore.activateLineage("control-plane activation", haConfiguredForAncestry())
 }
 
+// heldLineage is the lineage this node holds (zero when none).
+func (s *ConfigStore) heldLineage() ancestry.Lineage {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lineage
+}
+
+// ownsLineage reports whether text names an activation of this node: a
+// lineage in its record, as a segment or tombstone this node opened (open or
+// closed), never one it followed (capped). A record mid-resync owns nothing.
+func (s *ConfigStore) ownsLineage(text string) bool {
+	l, err := ancestry.ParseLineage(text)
+	if err != nil || l.IsZero() {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.ancestry.State != ancestry.Normal {
+		return false
+	}
+	for i := range s.ancestry.Segments {
+		if seg := &s.ancestry.Segments[i]; seg.Lineage == l {
+			return seg.End != ancestry.Capped
+		}
+	}
+	for i := range s.ancestry.Tombstones {
+		if ts := &s.ancestry.Tombstones[i]; ts.Lineage == l {
+			return ts.End != ancestry.Capped
+		}
+	}
+	return false
+}
+
 // holdsLineage reports whether this node holds an open lineage.
 func (s *ConfigStore) holdsLineage() bool {
 	s.mu.RLock()
