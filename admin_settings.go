@@ -142,6 +142,13 @@ type AdminSettings struct {
 	// Without it, clearing the trust set in the GUI would silently be undone by
 	// the YAML seed on restart (a security control failing toward MORE trust).
 	TrustedProxyCIDRsSaved bool `json:"trusted_proxy_cidrs_saved"`
+	// TrustForwardedHeadersSaved is the same sentinel for
+	// TrustForwardedHeaders: once saved, the persisted value is authoritative —
+	// including false, which turns OFF a config.yaml/CLI seed. Without it, an
+	// admin disabling forwarded-header trust was silently re-enabled by the
+	// seed on restart (a header-spoofing trust failing toward MORE trust).
+	// Sentinel-less legacy files keep following the seed.
+	TrustForwardedHeadersSaved bool `json:"trust_forwarded_headers_saved,omitempty"`
 
 	// Blocklist feeds (multi-feed). BlocklistFeedsSaved is a sentinel
 	// (mirroring YARASettingsSaved): when true the persisted feed list is
@@ -310,6 +317,7 @@ func snapshotOverriddenSurfaces(s AdminSettings) {
 	add(s.LogRetentionSaved, "log retention")
 	add(s.LogStoreEnabledSaved, "log-store enable")
 	add(s.TrustedProxyCIDRsSaved, "trusted-proxy CIDRs")
+	add(s.TrustForwardedHeadersSaved, "trust forwarded headers")
 	add(s.BlocklistFeedsSaved, "blocklist feeds")
 	add(s.UpstreamProxiesSaved, "upstream proxy pool")
 	add(s.YARASettingsSaved, "YARA engine settings")
@@ -718,7 +726,9 @@ func applyAdminNetwork(s *AdminSettings) {
 	if len(s.UISANs) > 0 {
 		uiExtraSANs = s.UISANs
 	}
-	if s.TrustForwardedHeaders {
+	if s.TrustForwardedHeadersSaved {
+		trustForwardedHeaders = s.TrustForwardedHeaders // authoritative, incl. false
+	} else if s.TrustForwardedHeaders {
 		trustForwardedHeaders = true
 	}
 	if s.TrustedProxyCIDRsSaved {
@@ -1058,6 +1068,8 @@ func saveAdminSettingsWithOverrides(ov adminSaveOverrides) error {
 		TrustedProxyCIDRsSaved: true, // once saved, the persisted list is authoritative (incl. empty)
 		LegacyLDAPRetired:      legacyLDAPRetired(),
 	}
+	// Once saved, the persisted trust_forwarded_headers is authoritative (incl. false).
+	s.TrustForwardedHeadersSaved = true
 
 	snapshotAdminEndpoints(&s)
 
