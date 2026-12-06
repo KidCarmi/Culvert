@@ -561,6 +561,12 @@ type ConfigStore struct {
 	// gate is the publication gate's armed state (ADR-0064 part D6b), stored
 	// beside the ancestry record and loaded with it.
 	gate publicationGate
+	// preserve is a led activation's last commit captured when this node left
+	// the leader role, written to the preserved-snapshot file before its first
+	// resync (ADR-0064 part D7a); nil when there is none pending. preservedView
+	// is what that file holds, for the status.
+	preserve      *preserveCapture
+	preservedView preservedStatus
 	// commitDurable and durableThrough are the commit durability record
 	// (durability PR5a), written with the floor in the same atomic write:
 	// commitDurable says whether every registered configuration store's latest

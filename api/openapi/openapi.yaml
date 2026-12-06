@@ -1314,6 +1314,19 @@ components:
                   lineage: { type: string }
                   seen: { type: string, format: date-time }
             lines: { type: array, items: { type: string }, description: 'Operator-facing summary lines for the conditions above.' }
+        preserved_snapshot:
+          type: object
+          description: >-
+            Control Plane: the preserved snapshot (ADR-0064 part D7a), the last commit of a leadership this node
+            left, kept with its own lineage, version, digest and provenance tag and the ancestry record as it
+            stood then. Written when a demoted leader begins its first resync; reconciliation reads it. State
+            only: nothing served depends on it yet.
+          properties:
+            present: { type: boolean, description: 'Whether a readable preserved snapshot is stored.' }
+            lineage: { type: string, description: 'Present only: the lineage the preserved commit was made on.' }
+            version: { type: integer, format: int64, description: 'Present only: the preserved commit''s own version (never relabelled).' }
+            tagged: { type: boolean, description: 'Present only: whether the preserved commit carries a provenance tag.' }
+            error: { type: string, description: 'Why the stored preserved snapshot could not be read.' }
     SupportStatus:
       type: object
       description: Supportability status (debug level, bundle state, retention).

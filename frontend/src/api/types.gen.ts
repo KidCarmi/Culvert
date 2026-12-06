@@ -5788,6 +5788,22 @@ export interface components {
             enabled: boolean;
             /** @description Whether this node holds HA leadership for leadership-dependent operations. */
             leadership_held?: boolean;
+            /** @description Control Plane: the preserved snapshot (ADR-0064 part D7a), the last commit of a leadership this node left, kept with its own lineage, version, digest and provenance tag and the ancestry record as it stood then. Written when a demoted leader begins its first resync; reconciliation reads it. State only: nothing served depends on it yet. */
+            preserved_snapshot?: {
+                /** @description Why the stored preserved snapshot could not be read. */
+                error?: string;
+                /** @description Present only: the lineage the preserved commit was made on. */
+                lineage?: string;
+                /** @description Whether a readable preserved snapshot is stored. */
+                present?: boolean;
+                /** @description Present only: whether the preserved commit carries a provenance tag. */
+                tagged?: boolean;
+                /**
+                 * Format: int64
+                 * @description Present only: the preserved commit's own version (never relabelled).
+                 */
+                version?: number;
+            };
             /** @description Standby only. Why this standby last refused its revalidating leader a promise (lease mode, promoted, term mismatch, cap reached, write failed). */
             promise_refused?: string;
             /** @description Standby only. Seconds left on this standby's promise not to promote, given to its revalidating leader (ADR-0064 part C); absent when it holds none. A manual promote is refused with 409 promise_pending meanwhile unless the request carries {"break_promise": true}. */

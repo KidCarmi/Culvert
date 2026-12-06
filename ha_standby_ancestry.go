@@ -108,6 +108,7 @@ func (s *ConfigStore) beginStandbyResync(leader ancestry.Lineage) error {
 	if s.ancestryPath == "" || !s.lineage.IsZero() {
 		return nil // not armed, or leading (a promotion began): the record is this node's own
 	}
+	s.writePreservedLocked() // part D7a: before anything of the led activation is replaced
 	if !leader.IsZero() && s.following == leader && s.ancestry.State == ancestry.Normal {
 		return nil
 	}
