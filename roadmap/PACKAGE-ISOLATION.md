@@ -1539,6 +1539,26 @@ Not an extraction: a new HA-domain owner for ADR-0064 part D6b.
   HA leader, the enrolled set and the classification it reads, auditing and
   status.
 
+### Preserved snapshot (NEW OWNER, 2026-12-06)
+
+Not an extraction: a new HA-domain owner for ADR-0064 part D7a.
+
+- **Owner.** `internal/preserved` owns a demoted leader's preserved snapshot's
+  stored form: the committed bytes, their own lineage, version, digest and
+  optional provenance tag, and the ancestry record's stored form at demotion.
+  Encode and a strict Decode (versioned; unknown fields, trailing data, a zero
+  lineage, a non-positive version or a malformed field rejected) both refuse
+  bytes that do not hash to their digest, so a preserved snapshot is always
+  the bytes its digest names. Standard library only (`bytes`,
+  `crypto/sha256`, `encoding/hex`, `encoding/json`, `errors`, `fmt`, `io`); no
+  file I/O, no clock, no package state, no `init`, no goroutine. Boundary test
+  with negative controls and a pinned exported surface.
+- **Stays main.** When a commit is captured (a node leaving the leader role,
+  in `setTopologyLocked`, copies only under the HA lock), when it is written
+  (`beginStandbyResync`, before the first resync mark), where
+  (`ha_preserved_snapshot.json` beside the ancestry record), re-marshalling
+  the committed bytes, loading, tag verification, status, and reconciliation.
+
 ### Publication-gate alert engine (NEW OWNER, 2026-12-05)
 
 Not an extraction: a new HA-domain owner for ADR-0064 part D5b, created at

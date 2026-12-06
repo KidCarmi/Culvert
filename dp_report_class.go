@@ -314,5 +314,6 @@ func addPublicationGateStatus(resp map[string]any) {
 	st := globalDPClassTable.status(enrolledUnderSerial)
 	addPublicationGateState(&st, livePublicationGate(), globalDPClassTable)
 	resp["publication_gate"] = st
+	resp["preserved_snapshot"] = globalConfigStore.preservedSnapshotStatus() // ADR-0064 part D7a
 	globalPublicationGateAlerts.maybeEvaluate(globalDPClassTable, time.Now())
 }

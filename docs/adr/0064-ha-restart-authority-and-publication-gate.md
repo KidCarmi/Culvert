@@ -881,9 +881,26 @@ the node join that peer on a later attempt once it answers as leader.
 >   every assertion, synced standby or not. An assertion is break-glass and rare, and a never-synced
 >   standby can still have been promoted by hand, so the narrower condition would save one arming at
 >   the price of a case to reason about. Proven resumes (rule 1, rule 2's promise) arm nothing.
+> - D7a — preservation (`internal/preserved`, wiring in main): a node leaving the leader role captures
+>   its last commit, when it is its own commit on the lineage it led (a non-zero digest, the committed
+>   snapshot on that lineage), with the record as it stood; the capture only copies, under the HA lock.
+>   The first resync then writes `ha_preserved_snapshot.json` **before** its resyncing mark: the
+>   committed bytes re-marshalled and kept only if they hash to the digest the commit took (checked,
+>   never recomputed), with the commit's own lineage, version and tag, so nothing is relabelled. A node
+>   that committed nothing on a lineage it led in this process (a standby's boot commit included)
+>   preserves nothing new and keeps the file it has. The write is best effort: a failure never holds
+>   the resync and keeps the earlier file, which reconciliation shows as stale rather than trusting it
+>   over a report. `GET /api/cluster/ha` shows the preserved tuple.
+>   *Refinement:* the bytes are re-marshalled at the write instead of being kept per commit. Keeping
+>   them would hold a second copy of every commit in memory for the rare demotion; the digest check
+>   turns any difference into "not preserved", the safe direction, and the golden test pins the
+>   encoding.
+>   *Residual:* a leader that crashes, rather than demotes, preserves nothing of that activation (the
+>   ADR's "a node with nothing committed in this process preserves nothing new").
 > - Next, in order:
->   preservation, the standby-stated-lineage trigger, hold and reconciliation; release with the serving
->   rules and the counter jump; upgrade-order guards.
+>   the standby-stated-lineage trigger (a standby states its preserved lineage on `HASync`) and
+>   `HAPeerSnapshot`; hold and reconciliation; release with the serving rules and the counter jump;
+>   upgrade-order guards.
 >
 > **Refinements made in implementation** (each strictly safer; flagged for the owner):
 >

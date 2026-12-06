@@ -9,6 +9,15 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **A demoted HA leader preserves its last commit (ADR-0064 part D7a), state
+  only.** When a leader leaves the leader role and begins resynchronising from
+  the new leader, it first writes `ha_preserved_snapshot.json` beside its
+  ancestry record: the exact committed bytes of its last commit, with their
+  own lineage, version, digest and provenance tag, and its ancestry record as
+  it stood. A node that never led in this process preserves nothing new. A
+  failed write never holds the resync. `GET /api/cluster/ha` shows the
+  preserved tuple (`preserved_snapshot`). Nothing served depends on it yet.
+
 - **An operator's leadership assertion on a restarted legacy HA leader arms
   the publication gate (ADR-0064 part D6e), state only.** `POST
   /api/cluster/ha/promote` on a revalidating node now arms the gate, on disk,

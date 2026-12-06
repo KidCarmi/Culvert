@@ -1309,6 +1309,33 @@
             "description": "Whether this node holds HA leadership for leadership-dependent operations.",
             "type": "boolean"
           },
+          "preserved_snapshot": {
+            "description": "Control Plane: the preserved snapshot (ADR-0064 part D7a), the last commit of a leadership this node left, kept with its own lineage, version, digest and provenance tag and the ancestry record as it stood then. Written when a demoted leader begins its first resync; reconciliation reads it. State only: nothing served depends on it yet.",
+            "properties": {
+              "error": {
+                "description": "Why the stored preserved snapshot could not be read.",
+                "type": "string"
+              },
+              "lineage": {
+                "description": "Present only: the lineage the preserved commit was made on.",
+                "type": "string"
+              },
+              "present": {
+                "description": "Whether a readable preserved snapshot is stored.",
+                "type": "boolean"
+              },
+              "tagged": {
+                "description": "Present only: whether the preserved commit carries a provenance tag.",
+                "type": "boolean"
+              },
+              "version": {
+                "description": "Present only: the preserved commit's own version (never relabelled).",
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
           "promise_refused": {
             "description": "Standby only. Why this standby last refused its revalidating leader a promise (lease mode, promoted, term mismatch, cap reached, write failed).",
             "type": "string"
