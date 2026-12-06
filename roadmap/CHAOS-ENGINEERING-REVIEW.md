@@ -8,6 +8,49 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-06 — `CHAOS-135` CLAIMED (placeholder, commit one). Domain: the
+ORDER IN WHICH A CONFIG ROLLBACK PUBLISHES THE TWO HALVES OF THE ACCESS
+POSTURE.** `applyConfigBackup` publishes the restored RULEBASE
+(`policyStore.ReplaceAll`, `configversion.go:644`), then performs the
+rulebase's DURABLE WRITE (`policyStore.Save()`, `configversion.go:645` →
+`policy.go:632` `SaveErr` → `saveTo`'s marshal + temp file + fsync + rename +
+parent-directory fsync), and only THEN publishes the restored DEFAULT ACTION
+(`applyRollbackDefaultAction`, `configversion.go:648`). The two halves are
+separately published state — an immutable rulebase revision under
+`policyStore.mu` and the process-wide packed atomic word
+`defaultPolicyActionState` (`proxy.go:33`) — and the enforcement path reads
+them independently and without either lock: `proxy.go:901` for HTTP/CONNECT
+and `defaultPolicyAllows()` (`socks5_policy.go:165`) for SOCKS5. Nothing in
+the data path takes `configRollbackMu` (`configversion.go:505`), which
+serializes rollbacks against each other only. So for the whole duration of a
+synchronous fsync-ed disk write, every request is evaluated against the
+RESTORED rules with the PRE-ROLLBACK default action. Rolling back from a
+permissive configuration (`default_action: allow`) to a hardened one
+(`deny`) therefore leaves a window in which traffic matching none of the
+restored rules is ALLOWED — the posture the operator just revoked, still in
+force, for as long as the volume takes to fsync. The window is invisible: a
+request admitted inside it is recorded as an ordinary `default-allow`
+(`proxy.go:903`) with nothing naming the rollback. The reverse direction
+(`deny` → `allow`) denies for the same window, which is the safe direction
+but is a customer-visible blip nobody has costed. The repository already
+knows these two values can be observed out of step — `policyContentKey`
+(`policy_learning_admin.go:235-247`) exists precisely because "the DEFAULT
+ACTION setter flips an atomic WITHOUT advancing the generation" — but it drew
+that conclusion for MEMO CORRECTNESS in the learning engine and never for
+ENFORCEMENT. Id claimed in this committed row before any code, per the
+convention below. **Deviation from the convention's claim-time test, stated
+plainly:** `origin/main` carries `CHAOS-126` as its highest id, so the
+amendment's `origin/main` grep would hand this sweep `127` — and `127` is
+already claimed TWICE on open PRs (#2015 `storeguard`, #2075 `geoip`), with
+`128`–`134` claimed on #2119, #2125, #2133, #2155, #2175, #2226 and #2261.
+That is the amendment's own failure mode (a placeholder reserves an id only
+against sweeps that branch after it MERGES) arriving at a rate of one per
+day, so this sweep takes the next id free of every claim visible anywhere —
+`origin/main` AND every open PR — rather than the next id free on
+`origin/main` alone. The pre-existing `127` double-claim is recorded here
+for whichever of #2015/#2075 renumbers itself first; this sweep took 135 and
+will not move.
+
 **2026-11-21 — `CHAOS-126` CLAIMED (placeholder, commit one). Domain: the
 OBSERVABILITY PLANE'S OWN LOSS ACCOUNTING — the OTLP SPAN BUFFER at a
 collector failure and at a restart. `SpanExporter.push` DRAINS the ring buffer
