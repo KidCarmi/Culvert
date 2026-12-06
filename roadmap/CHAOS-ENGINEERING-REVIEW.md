@@ -51,6 +51,93 @@ day, so this sweep takes the next id free of every claim visible anywhere —
 for whichever of #2015/#2075 renumbers itself first; this sweep took 135 and
 will not move.
 
+The 2026-12-06 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-06.md) —
+CHAOS-135 (TWO HALVES OF ONE POSTURE, PUBLISHED IN OPPOSITE ORDERS BY TWO
+PATHS). The access posture is two separately published values — an immutable
+rulebase revision under `policyStore.mu`, and the packed atomic word
+`defaultPolicyActionState` (`proxy.go:33`) — and the enforcement path reads
+them independently and under neither owner's lock (`proxy.go:901`;
+`defaultPolicyAllows`, `socks5_policy.go:165`), which is deliberate and is why
+the hot path costs two atomic loads instead of a lock. The consequence nobody
+had followed through is that ANY interval between the two publications is a
+window in which live traffic is judged by a MIX of the outgoing and incoming
+configurations, and the two bulk paths that move both halves at once **had
+opposite orders, each accidentally safe in exactly the direction the other was
+unsafe in**. A config-version rollback published the RULEBASE first and then
+its own fsynced write (`policyStore.Save()`) and only then the default action,
+so rolling back TO a hardened configuration spent a whole synchronous disk
+write still ALLOWING everything the restored rules did not name — the posture
+the operator had just revoked (measured on the production path: at the instant
+the restored rulebase reached disk the live default action was `"allow"`). A
+control-plane snapshot published the DEFAULT ACTION first, unconditionally, so
+a RELAXING push (`deny` → `allow`) spent the same window allowing exactly what
+the incoming rulebase was about to deny — on every data plane the push reached,
+which is every fleet policy push rather than an operator's occasional
+rollback. Both are silent: a request admitted inside either window is recorded
+as an ordinary `default-allow` and no counter, log field or metric anywhere
+says a transition was in flight. **The window is not a few instructions**: it
+contains the rulebase's marshal + temp file + fsync + rename + parent-directory
+fsync, and first a wait on `saveMu` behind any save already in flight —
+measured 1.53 ms at one rule and 7.26 ms (best of five; 10.17 ms mean) at two
+thousand on a fast container filesystem, with the fsync term unbounded on a
+loaded volume. **The repository already knew these two values can be observed
+out of step** — `policyContentKey`
+(`policy_learning_admin.go:235-247`) exists because "the DEFAULT ACTION setter
+flips an atomic WITHOUT advancing the generation", and an ABA-proof packed word
+was already paid for to make the observation reliable — but it drew that
+conclusion for MEMO CORRECTNESS in the learning engine and never carried it to
+ENFORCEMENT. **The fix is a property, not an order**, because neither fixed
+order is safe in both directions (rules-first fails open when hardening;
+default-first fails open when relaxing, since the incoming DENY rules are not
+live yet): the window must never be more permissive than either endpoint, so
+**DENY-WARD LEADS and ALLOW-WARD FOLLOWS**, applied at one shared chokepoint
+([policy_posture_publication.go](../policy_posture_publication.go)) that both
+call sites now go through so they cannot drift apart again. Every value that
+enforces deny is deny-ward, which inherits POL-007's fail-closed parsing for
+free: `""`, the legacy `"block"` and a capitalised `"Allow"` all lead. Eight
+gates, all driving the production apply functions, observed through
+`fileutil`'s synchronous write-success observer (restored to
+`noteStorageWriteSuccess`, not nil); four mutations — including each path's
+ORIGINAL production order — each caught, and asymmetrically, which is what
+shows the gates test the rule rather than the code as written. The round's own
+two snapshot gates were failed by
+`TestSnapshotApplyFixture_Wall_EveryApplyCallerBindsFreshOwners` until they
+called `bindFreshAdmissionOwners` (RISK-030: the apply mutates `ipf` and `rl`
+in place), which is recorded as evidence that boundary test works rather than
+quietly satisfied.
+
+**Posture change, stated plainly rather than buried:** a RELAXING rollback or
+push now DENIES for the width of one durable write where it previously allowed
+early. Those requests were being denied an instant earlier either way, so this
+is not a new refusal mode, but it is the direction the choice was made in and
+it is customer-visible. A gate
+(`TestCHAOS135_RollbackNotTouchingThePosture_NeverDenies`) pins that a rollback
+which does not change the default action costs no availability at all, so the
+fail-closed guarantee is not bought on every unrelated rollback.
+
+**Open, carried forward:** the RULEBASE half is still not atomic — in an
+allow-ward transition a host the INCOMING rulebase denies and the outgoing one
+does not mention is allowed for the window's width, because no ordering of two
+independent publications can deliver the intersection of two rulebases, and
+closing it needs ONE published view carrying both halves (a hot-path ownership
+change plus a memo-key rework, worth its own ADR rather than a chaos round);
+the SIGHUP reload path (`main.go:2001`) carries the same rules-first shape and
+CANNOT be reordered, because POL-005 requires a refused policy file to keep
+BOTH the running rules and the running default action
+(`policy_ruletype_gate.go:358-360`), so a deny-ward lead would have to be
+published before the information that decides whether to publish it exists —
+its window carries no fsync but does carry a whole-rulebase category-authority
+walk (`policy_category_health.go:163-182`); nothing anywhere can report that a
+request was DECIDED inside a transition, and the smallest honest instrument is
+a transition-scoped counter with RECENCY rather than a monotonic total — the
+same recency gap CHAOS-114/115 recorded for the scan sidecar; the remaining
+rollback surfaces (IP filter, rate limiter, scan and filter stores) are each
+their own publication with their own window and were not swept, and whether
+admission should LEAD or FOLLOW the posture is a separate question with a
+separate answer; and the measured widths are one container filesystem, which
+establishes milliseconds-not-microseconds and is not an appliance measurement.
+
 **2026-11-21 — `CHAOS-126` CLAIMED (placeholder, commit one). Domain: the
 OBSERVABILITY PLANE'S OWN LOSS ACCOUNTING — the OTLP SPAN BUFFER at a
 collector failure and at a restart. `SpanExporter.push` DRAINS the ring buffer

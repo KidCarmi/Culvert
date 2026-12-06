@@ -641,11 +641,23 @@ func applyConfigBackup(b *configBackup) error {
 	// top of this function has already refused a version holding a rule this
 	// build cannot enforce; nothing is skipped here (see storedRulesetError for
 	// why the write-time validator is not applied to stored data).
-	policyStore.ReplaceAll(b.PolicyRules)
-	policyStore.Save()
 	// Anything but exactly "allow" is deny (unchanged); a non-canonical stored
 	// value is now reported in the response and audit by the caller.
-	applyRollbackDefaultAction(b.DefaultAction)
+	//
+	// CHAOS-135: the rulebase and the default action are separately published
+	// state the data path reads without either owner's lock, so the interval
+	// between the two publications — which contains the rulebase's own fsynced
+	// write — is a window in which traffic is judged by a MIX of the two
+	// configurations. Published deny-ward-first through the shared chokepoint
+	// (policy_posture_publication.go) so the window is deny whenever either
+	// endpoint is. Rolling back TO a hardened configuration previously spent
+	// that window still allowing everything the restored rules did not name.
+	publishPostureDefaultAction(b.DefaultAction,
+		func(raw string) { applyRollbackDefaultAction(raw) },
+		func() {
+			policyStore.ReplaceAll(b.PolicyRules)
+			policyStore.Save()
+		})
 
 	// Rewrite rules: replace all, DURABLY through the AdminSettings owner
 	// (2D-C §24/§38 — the Blocker-E feed precedent): the restored set persists
