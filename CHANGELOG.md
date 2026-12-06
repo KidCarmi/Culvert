@@ -392,6 +392,37 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **The restrictive edge of a policy-posture change now leads it
+  (CHAOS-135).** A configuration rollback and a control-plane snapshot each
+  move two separately published values — the ordered rulebase and the default
+  action for traffic no rule matches — and the request path reads them
+  independently, so the interval between the two publications was a window in
+  which traffic was judged by a mix of the outgoing and incoming
+  configurations. That interval contains the rulebase's own durable write
+  (fsync), measured at 1.5 ms for one rule and 7-10 ms for two thousand on a
+  fast filesystem and unbounded on a loaded one.
+  - The two paths had opposite orders, each safe only in the direction the
+    other was unsafe in. A rollback published the rulebase first, so rolling
+    back TO a hardened configuration kept allowing everything the restored
+    rules did not name for the width of that write — the posture the operator
+    had just revoked. A snapshot published the default action first, so a push
+    that relaxed it allowed exactly what the incoming rules were about to
+    deny, on every data plane the push reached.
+  - Both paths now publish through one chokepoint that chooses the order by
+    direction: a deny-ward default action is published BEFORE the rulebase
+    swap and its write, an allow-ward one AFTER, so the window's posture is
+    deny whenever either side's is. Every value that enforces deny — including
+    an empty, legacy `block` or miscapitalised value — is treated as
+    deny-ward.
+  - **Operator-visible:** a rollback or push that RELAXES the default action
+    now denies unmatched traffic for the width of one durable write, where it
+    previously allowed it an instant early. A rollback that does not change
+    the default action is unaffected and costs no availability.
+  - The SIGHUP configuration reload keeps the earlier ordering: a refused
+    policy file must keep both the running rules and the running default
+    action (POL-005), so the default action's publication depends on the
+    outcome of the rule load and cannot precede it.
+
 - **A new priority tie can no longer be installed through a draft commit or a
   replace-mode config import (POL-006, owner decision C: strict priority
   validation).**
