@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/KidCarmi/Culvert/internal/authstate"
 )
 
 // relayBoundOIDCProvider is the smallest OIDCFlowProvider CaptiveLoginURL can
@@ -26,40 +28,8 @@ func relayBoundRequest(t *testing.T) *http.Request {
 	return r
 }
 
-func TestBoundLoginRelay(t *testing.T) {
-	pad := func(n int) string { return strings.Repeat("a", n) }
-	atLimit := "https://app.example/" + pad(maxLoginRelayBytes-len("https://app.example/"))
-	tests := []struct {
-		name  string
-		relay string
-		want  string
-	}{
-		{"empty", "", ""},
-		{"ordinary absolute URL is untouched", "https://app.example/protected?x=1", "https://app.example/protected?x=1"},
-		{"same-origin path is untouched", "/dashboard", "/dashboard"},
-		{"exactly at the limit is untouched", atLimit, atLimit},
-		{"one byte over degrades to the origin root", atLimit + "a", "https://app.example/"},
-		{"oversized http path", "http://app.example:8080/" + pad(1<<20), "http://app.example:8080/"},
-		{"oversized query with no path", "https://app.example?" + pad(1<<20), "https://app.example/"},
-		{"oversized fragment with no path", "https://app.example#" + pad(1<<20), "https://app.example/"},
-		{"oversized authority has no usable origin", "http://" + pad(1<<20) + "/x", ""},
-		{"oversized with empty authority", "http:///" + pad(1<<20), ""},
-		{"oversized same-origin path", "/" + pad(1<<20), ""},
-		{"oversized non-http scheme", "javascript://app.example/" + pad(1<<20), ""},
-		{"oversized opaque value", pad(1 << 20), ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := boundLoginRelay(tt.relay)
-			if got != tt.want {
-				t.Fatalf("boundLoginRelay(len=%d) = %q (len %d), want %q", len(tt.relay), clampForTest(got), len(got), tt.want)
-			}
-			if len(got) > maxLoginRelayBytes {
-				t.Fatalf("retained %d bytes, above the %d-byte bound", len(got), maxLoginRelayBytes)
-			}
-		})
-	}
-}
+// BoundRelay's own table test (TestBoundLoginRelay) lives beside the function
+// in internal/authstate/relay_test.go; the tests below pin the two call sites.
 
 func clampForTest(s string) string {
 	if len(s) > 80 {
@@ -101,7 +71,7 @@ func TestLoginRelay_OIDCStoreRetentionIsBounded(t *testing.T) {
 		}
 		retained += len(entry.relayURL)
 	}
-	if limit := n * maxLoginRelayBytes; retained > limit {
+	if limit := n * authstate.MaxRelayBytes; retained > limit {
 		t.Fatalf("store retains %d relay bytes for %d entries, above the %d bound", retained, n, limit)
 	}
 }
