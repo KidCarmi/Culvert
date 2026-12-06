@@ -439,3 +439,34 @@ func TestPreservedStatement_TheAcknowledgementIsReadPastTheEpochFence(t *testing
 		t.Fatal("syncFromLeader does not send haSyncPoll's request")
 	}
 }
+
+// Codex P2 (PR #2266): an arming in place replaces the held lineage, so its
+// last commit is captured then; a demotion before the next commit still
+// preserves it, and a commit on the new lineage replaces the capture.
+func TestStandbyStatement_ALineageReplacedInPlaceKeepsItsLastCommit(t *testing.T) {
+	for name, commitAfter := range map[string]bool{"demoted before the next commit": false, "a commit on the new lineage": true} {
+		t.Run(name, func(t *testing.T) {
+			boot := statementLeader(t)
+			v := globalConfigStore.snap.Version
+			if answerPreservedStatement(statement(t, ancestry.Lineage{0xbb}, 7, followerRecord(boot, 1, ancestry.Lineage{0xbb}, 7))) == nil {
+				t.Fatal("not acknowledged")
+			}
+			l2 := globalConfigStore.heldLineage()
+			wantL, wantV := boot, v
+			if commitAfter {
+				if err := globalConfigStore.Update(ConfigSnapshot{}); err != nil {
+					t.Fatal(err)
+				}
+				wantL, wantV = l2, globalConfigStore.snap.Version
+			}
+			globalConfigStore.endLedLineage()
+			if err := globalConfigStore.beginStandbyResync(ancestry.Lineage{0xee}); err != nil {
+				t.Fatal(err)
+			}
+			p, ok := readPreserved(t, dataDir)
+			if !ok || p.Lineage != wantL || p.Version != wantV {
+				t.Fatalf("preserved (%x, %d, present %v), want (%s, %d)", p.Lineage, p.Version, ok, wantL, wantV)
+			}
+		})
+	}
+}

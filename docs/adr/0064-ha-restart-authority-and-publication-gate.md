@@ -919,7 +919,10 @@ the node join that peer on a later attempt once it answers as leader.
 >   it names one, so a statement without a valid tuple is decided again on each new activation. (3) A
 >   lineage this node compacted into its horizon is forgotten and reads as unknown, so it arms: the
 >   safe direction, once per preservation. (4) A demotion during the arming ends the lineage the
->   arming opened; nothing is acknowledged.
+>   arming opened; nothing is acknowledged. (5) A lineage replaced in place (this arming, and D6d's)
+>   takes its last commit with it as a pending preservation, as a demotion would: once the held lineage
+>   changes, that commit is no longer on it, and a demotion before the next commit would otherwise
+>   preserve nothing (review finding). A commit on the new lineage replaces the capture.
 >   *Deferred:* the counter jump above the stated `last` lands with the serving rules (as for every
 >   arming), and the standby as the previous leader for reconciliation lands with `HAPeerSnapshot`.
 >   *Residual:* a standby that preserved nothing (a crashed leader, the D7a residual) states nothing,
