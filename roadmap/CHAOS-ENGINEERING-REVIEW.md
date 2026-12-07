@@ -8,6 +8,47 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-07 — `CHAOS-136` CLAIMED (placeholder, commit one). Domain: the
+SECOND SCAN ENGINE'S OWN DEGRADATION ACCOUNTING — the YARA regex engine at a
+rule that will not finish. The engine has exactly THREE ways to return a
+verdict it did not derive from the rule, and they are the three the
+`matchRegex` body enumerates: SATURATION (`internal/yara/yara.go:676`), a
+contained PANIC (`internal/yara/regexrunner.go:189`) and a TIMEOUT
+(`internal/yara/yara.go:707`). Two are counted cumulatively and published —
+`yara_saturation_skips` and `yara_match_panics`, both on the scan-status
+surface at `security_scan.go:374-375`. The third has NO COUNTER ANYWHERE, and
+it is the only one of the three driven by CONTENT rather than by capacity or by
+a bug, which makes it the one an attacker can aim. Its three consequences:
+(1) the only timeout signal is `yara_inflight`, a GAUGE that is given back the
+moment the runaway match returns, so an operator reading the surface after the
+episode sees a healthy zero — while the sibling DPI engine scanning the same
+response bodies DOES count its timeouts (`abandonedWorkers.Add(1)`,
+`internal/scanner/scanner.go:497`, published as `dpi_abandoned_workers`), so
+the two engines in one gateway disagree about whether this is worth counting;
+(2) `fireYARADegraded` has exactly two callers and both are the saturation path
+(`yara.go:685`, `yara.go:700`) — the timeout path fires NOTHING, so the posture
+spelled `fail_open_with_alert` lets unscanned content through and does not
+alert, the one word in its name that promises visibility being the one thing it
+does not do, and the DEFAULT `fail_closed` blocks real traffic just as
+silently; (3) `yaraTimeoutResult`'s `obs.Warnf` has NO RATE GATE while both its
+siblings in the same file hold one at 30 s each, whose written rationale —
+"matchRegex runs per string definition per scanned body, so an unbounded line
+here is a request-path amplifier in its own right … logsink BLOCKS a producer
+on a full queue" (`yara.go:613-618`, `internal/logsink/logsink.go:44`) —
+applies verbatim to the timeout and applies HARDER, because a timeout does not
+abort the scan: the runner is discarded, the next string starts a fresh one,
+and one body can emit one blocking line per regex string.** Id claimed in this
+committed row before any code was written, per the convention below and checked
+against `origin/main` rather than the working tree per the 2026-09-25
+amendment: `CHAOS-126` is the highest id anywhere on `origin/main` (at
+`5948f75`), and ids 127 through 135 are each held by an open, unmerged PR
+(#2015 and #2075 both on 127, #2119, #2125, #2133, #2155, #2175, #2226, #2261,
+#2271), so 136 is the lowest free id against main and against every open PR.
+This sweep took 136 and will not move. It NARROWS `CHAOS-25`, which built the
+panic guard and recorded a contained panic as leaving "the same epistemic state
+a timeout leaves" — it was right, and it gave its own state a counter and left
+the state it compared itself to without one.
+
 **2026-11-21 — `CHAOS-126` CLAIMED (placeholder, commit one). Domain: the
 OBSERVABILITY PLANE'S OWN LOSS ACCOUNTING — the OTLP SPAN BUFFER at a
 collector failure and at a restart. `SpanExporter.push` DRAINS the ring buffer
