@@ -608,6 +608,13 @@ func MatchPanics() int64 { return yaraMatchPanics.Load() }
 const (
 	yaraReasonSaturated   = "saturated"
 	yaraReasonApproaching = "approaching_saturation"
+	// yaraReasonTimeout is the CONTENT-driven class, and the only one of the
+	// three an attacker can aim: saturation reports capacity and a contained
+	// panic reports a bug, but a timeout reports a body that outran a rule.
+	// CHAOS-136 added it; before that the timeout path fired nothing at all,
+	// which made the posture spelled fail_open_with_alert allow unscanned
+	// content through in silence.
+	yaraReasonTimeout = "timeout"
 )
 
 // yaraDegradedLogInterval bounds each degraded log line. matchRegex runs per
@@ -623,17 +630,38 @@ var (
 	// carries the magnitude the rate-limited log no longer repeats, and is
 	// surfaced on the scan-status surface beside yara_match_panics.
 	yaraSaturationSkips atomic.Int64
-	// Saturation and approaching-saturation keep SEPARATE rate gates: they are
-	// different states pointing at different operator actions, and a shared
-	// gate would let the milder one swallow the more urgent (storage_health.go's
-	// "two failures must not share a rate gate" rule).
+	// yaraTimeouts counts matches that did not finish inside the per-string
+	// budget. CHAOS-136: this was the one degradation cause with no cumulative
+	// record at all. The only timeout signal was yaraInflight, a GAUGE handed
+	// back the moment the runaway match returns, so an operator reading the
+	// scan-status surface after the episode saw a healthy zero — while the DPI
+	// engine scanning the same response bodies counted its own timeouts all
+	// along (internal/scanner abandonedWorkers, published as
+	// dpi_abandoned_workers).
+	yaraTimeouts atomic.Int64
+	// Saturation, approaching-saturation and timeout keep SEPARATE rate gates:
+	// they are different states pointing at different operator actions, and a
+	// shared gate would let the milder one swallow the more urgent
+	// (storage_health.go's "two failures must not share a rate gate" rule).
 	lastYARASaturatedLog   atomic.Int64
 	lastYARAApproachingLog atomic.Int64
+	lastYARATimeoutLog     atomic.Int64
 )
 
 // SaturationSkips reports how many regex matches were skipped because the
 // in-flight cap was reached.
 func SaturationSkips() int64 { return yaraSaturationSkips.Load() }
+
+// Timeouts reports how many regex matches did not finish inside the per-string
+// budget. Like MatchPanics it is a CORRECTNESS signal, not only a liveness one:
+// every one of them is a verdict the on_timeout posture decided instead of the
+// rule — a block of content that was never shown to be bad under the default
+// fail_closed, or a pass of content that was never shown to be good under
+// fail_open_with_alert. It is cumulative for the life of the process and is
+// deliberately NOT reset by a rule reload, which resets only the yaraInflight
+// gauge (LoadDir): the reload changes what will be matched next, not the fact
+// that earlier verdicts came from the posture.
+func Timeouts() int64 { return yaraTimeouts.Load() }
 
 // yaraDegradedLogAllowed reports whether this degraded line may be emitted,
 // at most one per yaraDegradedLogInterval per gate.
@@ -701,12 +729,59 @@ func yaraDegradedCheck(inflight int64) {
 	}
 }
 
-// yaraTimeoutResult logs the timeout and returns the posture-controlled decision.
-// Posture is controlled by yaraOnTimeoutVar: fail_closed returns true (block),
-// fail_open_with_alert returns false (allow).
+// yaraTimeoutResult counts the timeout, reports it under a rate gate, and
+// returns the posture-controlled decision. Posture is controlled by
+// yaraOnTimeoutVar: fail_closed returns true (block), fail_open_with_alert
+// returns false (allow).
+//
+// CHAOS-136. This path used to do exactly one thing: emit an ungated log line.
+// It had no counter, so the magnitude survived nowhere; it fired no alert, so
+// the posture whose NAME is fail_open_with_alert let unscanned content through
+// in silence; and the line was unbounded on a sink documented to BLOCK its
+// producer (internal/logsink: "A full queue therefore BLOCKS the caller"),
+// which is the one amplifier the two sibling producers in this file each hold a
+// 30 s gate against.
+//
+// The amplification is not hypothetical and it is not one line per body. A
+// timeout does NOT abort the scan — the wedged worker is dropped, the next
+// regex string starts a fresh one — so the line repeats per STRING DEFINITION
+// per scanned body whenever the posture's verdict is the one that cannot
+// short-circuit the rule's condition. Measured on the production RuleSet.Match
+// path with every match overrunning its budget (10 regex strings, one body):
+//
+//	posture               condition      timeout log lines    alerts
+//	fail_closed           any of them            1               0
+//	fail_open_with_alert  any of them           10               0
+//	fail_closed           all of them           10               0
+//	fail_open_with_alert  all of them            1               0
+//
+// and linear in the string count on the amplifying diagonal — 20 strings gave
+// 20 lines, 50 gave 50. So for ANY rule set one of the two postures is the
+// amplifying one, and for the `any of them` shape that dominates the shipped
+// yara/sample_rules.yar it is fail_open_with_alert: the posture an operator
+// picks for AVAILABILITY is the one that puts a blocking log line on the
+// request path for every regex string in the rule set, and the one whose name
+// promises an alert it never sent.
+//
+// The log line and the alert share ONE gate, deliberately, and this is the only
+// divergence from the saturation producer beside it. That producer dispatches
+// per match, which costs a goroutine, a payload build and a round trip through
+// the process-wide dedup mutex each time, and lands a delivery in the
+// 500-entry retry queue where a scanner's own degradation evicts real
+// threat_detected alerts (register rows WK-12/RS-5). Reproducing that shape
+// here would have added a per-string goroutine storm to the very path whose
+// per-string amplification is the defect. Sharing the gate costs no delivered
+// alert, because yaraDegradedLogInterval (30 s) is exactly the alert store's
+// own event+Detail dedupTTL (internal/alerts/store.go: dedupTTL = 30 s): the
+// dispatches the gate removes are precisely the ones dedup would have
+// collapsed. The magnitude lives in the counter, which is lossless.
 func yaraTimeoutResult(timeout time.Duration, pattern string) bool {
-	obs.Warnf("YARA: regex timeout after %s on pattern %q (inflight: %d)",
-		timeout, obs.Sanitize(pattern), yaraInflight.Load())
+	total := yaraTimeouts.Add(1)
+	if yaraDegradedLogAllowed(&lastYARATimeoutLog) {
+		obs.Warnf("YARA: regex timeout after %s on pattern %q (inflight: %d); timeouts total %d",
+			timeout, obs.Sanitize(pattern), yaraInflight.Load(), total)
+		fireYARADegraded(yaraReasonTimeout)
+	}
 	return GetOnTimeout() != FailOpenWithAlert
 }
 

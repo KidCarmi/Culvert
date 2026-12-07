@@ -84,6 +84,45 @@ destroys an undelivered batch, and exporting `droppedSpans` to the scrape
 surface — OBS-2's remaining ask — would have published a counter that reads 0
 through a total outage.
 
+The 2026-12-07 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-07.md) —
+CHAOS-136 (THE DEGRADATION CAUSE THE SCANNER'S OWN HEALTH SURFACE COULD NOT
+SEE). `CHAOS-25` built the YARA per-match panic guard and recorded, correctly,
+that a contained panic "yields NO verdict about the content — the same
+epistemic state a timeout leaves". It gave its own state a counter and left the
+state it compared itself to without one. The engine has three ways to answer
+with something other than the rule's verdict — saturation, a contained panic, a
+timeout — and the timeout, the only CONTENT-driven one and so the only one a
+client can aim, had no counter anywhere, fired no alert even under the posture
+spelled `fail_open_with_alert`, and logged without the 30 s gate both its
+siblings hold, onto a sink documented to BLOCK its producer. The amplification
+was not one line per body: a timeout does not abort the scan, so the line
+repeats per STRING DEFINITION per body whenever the posture's verdict is the one
+that cannot short-circuit the rule's condition. Measured through
+`RuleSet.Match` with every match overrunning (10 regex strings, one body):
+`fail_closed`/`any of them` 1 line, **`fail_open_with_alert`/`any of them` 10**,
+`fail_closed`/`all of them` 10, `fail_open_with_alert`/`all of them` 1 — **0
+alerts in every row** — and linear on the amplifying diagonal (20 strings 20
+lines, 50 strings 50). So for ANY rule set one posture is the amplifying one,
+and for the `any of them` shape dominating the shipped `yara/sample_rules.yar`
+it is the AVAILABILITY posture. Shipped: a cumulative `yaraTimeouts` published
+as `yara_timeouts` on the scan-status map and as a GUI tile beside the
+match-panics tile whose tooltip already said "not a timeout"; a bounded
+`timeout` reason class on `yara_degraded`; and the line plus the dispatch behind
+ONE new gate — the only divergence from the saturation producer, because
+copying its per-match `go alerts.Fire` would have added a per-string goroutine
+storm to the very path whose per-string amplification is the defect, and the
+gate's 30 s is exactly the alert store's own `dedupTTL`, so it removes only
+dispatches dedup would have collapsed. Re-measured: 1 line in every row
+including 50 strings, 1 alert per episode, counter lossless at 1/10/10/1/20/50,
+posture verdicts unchanged. **Handed to the next round, recorded and NOT fixed:**
+`LoadDir`'s `yaraInflight.Store(0)` is unsynchronized with the abandoned
+workers still holding charges, so a reload landing between a charge and its
+release drives the gauge NEGATIVE and it STAYS there — measured `5` → `0` → **`-5`**
+through the real `LoadDir` — and `yaraSaturationCheck` compares `inflight <
+limit`, so a fail-closed cap is silently loosened by that many slots by an
+unrelated administrative action.
+
 The 2026-11-21/22 round is recorded in
 [the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-11-22.md) —
 CHAOS-126 (THE SINK THAT COUNTED ONLY THE LOSS IT COULD NOT REACH). `OBS-2`

@@ -144,6 +144,20 @@ func withDegradedHarness(t *testing.T, subscribed bool) *degradedRecorder {
 var boundedDegradedReasons = map[string]bool{
 	yaraReasonSaturated:   true,
 	yaraReasonApproaching: true,
+	yaraReasonTimeout:     true,
+}
+
+// saturationDegradedReasons is the subset the two SATURATION producers below
+// can emit. The gate in this file drives yaraDegradedCheck and
+// yaraSaturationCheck only, so its reachability control enumerates this rather
+// than the whole allowlist above: yaraReasonTimeout (CHAOS-136) comes from
+// yaraTimeoutResult, a third producer on a different trigger, and its own
+// reachability control is TestChaos136_TimeoutFiresTheDegradedAlert. Keeping
+// the two sets apart is also what keeps the distinct-key bound TIGHT — it stays
+// at the two classes these drivers can produce instead of loosening to three.
+var saturationDegradedReasons = map[string]bool{
+	yaraReasonSaturated:   true,
+	yaraReasonApproaching: true,
 }
 
 // TestYARADegraded_DetailIsBoundedAcrossEveryInflightValue is the primary
@@ -177,13 +191,13 @@ func TestYARADegraded_DetailIsBoundedAcrossEveryInflightValue(t *testing.T) {
 				"alert-store dedup key per request, so dedup cannot suppress a saturated engine", d)
 		}
 	}
-	if len(distinct) > len(boundedDegradedReasons) {
+	if len(distinct) > len(saturationDegradedReasons) {
 		t.Fatalf("%d distinct dedup keys across %d calls, want at most %d (the class count): %v",
-			len(distinct), 2*calls, len(boundedDegradedReasons), distinct)
+			len(distinct), 2*calls, len(saturationDegradedReasons), distinct)
 	}
 	// CONTROL: both classes must actually be reachable, or a "bounded" Detail
 	// could be bounded because one of the two states stopped alerting.
-	for reason := range boundedDegradedReasons {
+	for reason := range saturationDegradedReasons {
 		if distinct[reason] == 0 {
 			t.Errorf("no yara_degraded alert carried reason %q — that state stopped reporting", reason)
 		}
