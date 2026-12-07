@@ -577,12 +577,18 @@ func (b *Store) IsBlocked(host string) bool {
 	// The per-request hot path: one sharded read lock instead of the single
 	// process-wide one every proxied destination used to serialise on. The
 	// probe sequence below is unchanged, verdict for verdict. See hotread.go.
+	// An IP-literal entry names an address, and the proxy dials the address
+	// whatever its spelling, so the address's canonical spelling is probed as
+	// well as the one the client sent ("::ffff:192.0.2.7" for an entry
+	// "192.0.2.7", "[2001:db8:0::1]" for "2001:db8::1"). lit == host for every
+	// hostname and every already-canonical literal, which probes once as before.
+	lit := hostutil.CanonicalIPLiteral(host)
 	sh := b.mu.rlockHot()
 	defer sh.RUnlock()
-	if b.isExcepted(host) {
+	if b.isExcepted(host) || (lit != host && b.isExcepted(lit)) {
 		return false
 	}
-	listed := b.isListed(host)
+	listed := b.isListed(host) || (lit != host && b.isListed(lit))
 	if b.mode == "allow" {
 		return !listed
 	}
