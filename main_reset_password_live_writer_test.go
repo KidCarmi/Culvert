@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -72,7 +73,7 @@ func TestRunResetPasswordCommand_RefusesWhileAGatewayHoldsTheDataDir(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(after) != string(before) {
+	if !bytes.Equal(after, before) {
 		t.Fatal("a refused reset must leave the roster file untouched")
 	}
 }
