@@ -163,8 +163,9 @@ func withTimeoutHarness(t *testing.T, posture string, subscribed bool) *timeoutH
 	})
 
 	oldTimeout, oldSecs, oldAlert := GetOnTimeout(), GetTimeoutSecs(), GetAlertDegraded()
-	oldGate := lastYARATimeoutLog.Load()
+	oldGate, oldAlertGate := lastYARATimeoutLog.Load(), lastYARATimeoutAlert.Load()
 	lastYARATimeoutLog.Store(0)
+	lastYARATimeoutAlert.Store(0)
 
 	t.Cleanup(func() {
 		// Drain the abandoned workers before touching the seam they read.
@@ -183,6 +184,7 @@ func withTimeoutHarness(t *testing.T, posture string, subscribed bool) *timeoutH
 		SetTimeoutSecs(oldSecs)
 		SetAlertDegraded(oldAlert)
 		lastYARATimeoutLog.Store(oldGate)
+		lastYARATimeoutAlert.Store(oldAlertGate)
 	})
 
 	SetOnTimeout(posture)
@@ -325,6 +327,7 @@ func TestChaos136_TimeoutAlertDetailIsABoundedClass(t *testing.T) {
 	// pattern or the count would show up as distinct keys.
 	for i := 0; i < 5; i++ {
 		lastYARATimeoutLog.Store(0)
+		lastYARATimeoutAlert.Store(0)
 		y.Match(timeoutBody)
 	}
 
@@ -479,5 +482,55 @@ func TestChaos136_CounterSurvivesARuleReload(t *testing.T) {
 	}
 	if got := Timeouts(); got != after {
 		t.Errorf("yara_timeouts = %d after a rule reload, want %d — the reload changes what will be matched next, not what earlier verdicts were decided by", got, after)
+	}
+}
+
+// TestChaos136_AlertReachesAWebhookSubscribedMidEpisode is the regression gate
+// for the defect an independent review of this change found: the alert dispatch
+// must NOT share the log line's rate gate.
+//
+// The two arm on different events. yaraDegradedLogAllowed arms on the log
+// ATTEMPT, while fireYARADegraded returns early when no webhook is subscribed —
+// so under a shared gate the very first timeout of an episode arms the window
+// with a line that dispatched nothing, and an operator who then reacts to the
+// climbing counter by subscribing a webhook hears nothing until the window
+// expires. That is up to a full interval of content passing unscanned under
+// fail_open_with_alert, or of legitimate traffic blocked under fail_closed,
+// while the engine is alerting into a gate armed on nobody's behalf.
+//
+// Verified failing against the shared-gate shape this commit originally had:
+// the post-subscription scan produced no alert at all.
+func TestChaos136_AlertReachesAWebhookSubscribedMidEpisode(t *testing.T) {
+	// subscribed=false: the episode starts with no webhook configured, which is
+	// the default posture and the one that arms the log gate for free.
+	h := withTimeoutHarness(t, FailOpenWithAlert, false)
+	y := timeoutRuleSet(t, 5, "any of them")
+
+	before := Timeouts()
+	y.Match(timeoutBody)
+	if charged := Timeouts() - before; charged != 5 {
+		t.Fatalf("charged %d timeouts, want 5 — the episode did not start", charged)
+	}
+	if got := h.timeoutAlerts(); len(got) != 0 {
+		t.Fatalf("%d alerts with no subscriber, want 0", len(got))
+	}
+	if lines := h.timeoutLines(); len(lines) != 1 {
+		t.Fatalf("timeout lines = %d, want 1 — the LOG gate should have armed", len(lines))
+	}
+
+	// The operator sees yara_timeouts climbing and configures a webhook. The
+	// log gate is still armed; the alert gate must not be, because nothing was
+	// ever dispatched through it.
+	alerts.SetSubscriberProbe(func(event string) bool {
+		if event == "yara_degraded" {
+			h.probes.Add(1)
+		}
+		return true
+	})
+
+	y.Match(timeoutBody)
+
+	if got := h.waitForTimeoutAlert(); len(got) == 0 {
+		t.Error("no yara_degraded alert after a webhook was subscribed mid-episode — the dispatch gate was armed by a line that dispatched nothing, so the operator waits out a window they could not have known about")
 	}
 }

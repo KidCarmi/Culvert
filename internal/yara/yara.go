@@ -646,6 +646,10 @@ var (
 	lastYARASaturatedLog   atomic.Int64
 	lastYARAApproachingLog atomic.Int64
 	lastYARATimeoutLog     atomic.Int64
+	// lastYARATimeoutAlert gates the timeout DISPATCH, SEPARATELY from the log
+	// line above it, because the two arm on different events and sharing one
+	// gate between them loses alerts. See fireYARADegradedRateLimited.
+	lastYARATimeoutAlert atomic.Int64
 )
 
 // SaturationSkips reports how many regex matches were skipped because the
@@ -689,6 +693,49 @@ func yaraDegradedLogAllowed(last *atomic.Int64) bool {
 // silence a real alert.
 func fireYARADegraded(reason string) {
 	if !GetAlertDegraded() || !alerts.HasSubscriber("yara_degraded") {
+		return
+	}
+	go alerts.Fire("yara_degraded", alerts.Payload{
+		Source: "yara",
+		Detail: reason,
+	})
+}
+
+// fireYARADegradedRateLimited dispatches at most one yara_degraded alert per
+// gate interval for a producer whose trigger repeats on the request path.
+//
+// It differs from fireYARADegraded in WHERE the gate sits, and that placement is
+// the whole point. The subscription checks run FIRST, and the gate is consulted
+// only once a dispatch would really be made, so the gate is armed EXACTLY when
+// an alert is sent.
+//
+// Gating the caller's log line instead — one `if` around both the Warnf and the
+// fire — looks equivalent and is not, because the log attempt and the dispatch
+// are different events:
+//
+//   - yaraDegradedLogAllowed arms on the ATTEMPT (its CAS runs before the
+//     dispatch is even considered), while the alert store records its
+//     event+Detail dedup key only on an ADMITTED dispatch (internal/alerts).
+//   - fireYARADegraded returns early when alert_degraded is off or no webhook is
+//     subscribed. In exactly that state a shared gate is armed by a line that
+//     dispatched NOTHING.
+//
+// So an operator who sees the counter climbing and subscribes a webhook mid
+// episode would wait out the rest of a window that was armed while nobody was
+// listening — up to a full interval of unscanned content under
+// fail_open_with_alert, or blocked traffic under fail_closed, with no alert.
+// With the gate here, that window was never armed, and the next timeout
+// dispatches at once. (Reported by an independent review of the CHAOS-136
+// change, which also disproved the simpler "just let the alert store's dedup
+// collapse them": its key map is capped at maxDedupEntries and evicts, so dedup
+// alone can re-admit a key mid-episode, and an ungated dispatch would still pay
+// a goroutine and a dedup-mutex round trip per regex string per scanned body —
+// the per-string storm this producer exists to avoid.)
+func fireYARADegradedRateLimited(reason string, gate *atomic.Int64) {
+	if !GetAlertDegraded() || !alerts.HasSubscriber("yara_degraded") {
+		return
+	}
+	if !yaraDegradedLogAllowed(gate) {
 		return
 	}
 	go alerts.Fire("yara_degraded", alerts.Payload{
@@ -763,25 +810,27 @@ func yaraDegradedCheck(inflight int64) {
 // request path for every regex string in the rule set, and the one whose name
 // promises an alert it never sent.
 //
-// The log line and the alert share ONE gate, deliberately, and this is the only
-// divergence from the saturation producer beside it. That producer dispatches
-// per match, which costs a goroutine, a payload build and a round trip through
-// the process-wide dedup mutex each time, and lands a delivery in the
-// 500-entry retry queue where a scanner's own degradation evicts real
-// threat_detected alerts (register rows WK-12/RS-5). Reproducing that shape
-// here would have added a per-string goroutine storm to the very path whose
-// per-string amplification is the defect. Sharing the gate costs no delivered
-// alert, because yaraDegradedLogInterval (30 s) is exactly the alert store's
-// own event+Detail dedupTTL (internal/alerts/store.go: dedupTTL = 30 s): the
-// dispatches the gate removes are precisely the ones dedup would have
-// collapsed. The magnitude lives in the counter, which is lossless.
+// The line and the dispatch are each rate limited, on SEPARATE gates. The
+// dispatch's gate lives inside fireYARADegradedRateLimited, which arms it only
+// when an alert is actually sent; read that function's comment for why sharing
+// the line's gate loses alerts outright. The divergence from the saturation
+// producer beside it is that this one rate limits the dispatch at all: that
+// producer calls fireYARADegraded per match, paying a goroutine, a payload build
+// and a round trip through the process-wide dedup mutex each time, and
+// reproducing it here would have put a per-string goroutine storm on the very
+// path whose per-string amplification is the defect. (The alert store's own
+// event+Detail dedup does collapse the saturation producer's deliveries, so the
+// cost there is the dispatch attempt rather than queue pressure — the retry
+// queue and its eviction of real threat_detected alerts, register rows
+// WK-12/RS-5, is what an UNBOUNDED Detail would reach, which is why the class
+// below stays bounded.) The magnitude lives in the counter, which is lossless.
 func yaraTimeoutResult(timeout time.Duration, pattern string) bool {
 	total := yaraTimeouts.Add(1)
 	if yaraDegradedLogAllowed(&lastYARATimeoutLog) {
 		obs.Warnf("YARA: regex timeout after %s on pattern %q (inflight: %d); timeouts total %d",
 			timeout, obs.Sanitize(pattern), yaraInflight.Load(), total)
-		fireYARADegraded(yaraReasonTimeout)
 	}
+	fireYARADegradedRateLimited(yaraReasonTimeout, &lastYARATimeoutAlert)
 	return GetOnTimeout() != FailOpenWithAlert
 }
 

@@ -102,10 +102,13 @@ of the alerts its name promises.
 
 ### Shipped
 
-`yaraTimeoutResult` now charges a cumulative `yaraTimeouts` counter, reports
-under its **own** rate gate (the file's "two failures must not share a rate
+`yaraTimeoutResult` now charges a cumulative `yaraTimeouts` counter, reports the
+line under its **own** rate gate (the file's "two failures must not share a rate
 gate" rule), and fires the `yara_degraded` alert with a new bounded reason class
-`timeout`. The counter is published as `yara_timeouts` on the scan-status map
+`timeout` under a **second, separate** gate armed only when a dispatch is
+actually made — see §7.0, which records the
+independent review that found the first attempt sharing one gate between the
+line and the dispatch, and why that lost alerts. The counter is published as `yara_timeouts` on the scan-status map
 and as a **YARA rule timeouts** tile on the Security panel, beside the match-
 panics tile whose own tooltip already told operators "not a timeout — raising
 the timeout will not help" while offering them no timeout to look at.
@@ -258,7 +261,113 @@ introduces no new disclosure class on that boundary. The coarse `/healthz` and
 
 ---
 
-## 7. Suggested improvements beyond this change
+## 7. Independent review of this change, and what it changed
+
+Two independent reviewers were given disjoint questions over the candidate
+commit. One finding was accepted as a **defect in this round's own fix** and is
+corrected in the shipped change; one was accepted as a **real trade** and is
+recorded rather than reverted; one of the round's stated rationales was
+**factually wrong** and is corrected.
+
+### 7.0 ACCEPTED AND FIXED — the dispatch must not share the log line's gate
+
+The first attempt put the `fireYARADegraded` call *inside* the log line's rate
+gate, and justified it on the grounds that "the dispatches the gate removes are
+precisely the ones dedup would have collapsed", since the gate interval equals
+the alert store's `dedupTTL`. **That reasoning is wrong, and the review showed
+why: the gate and the dedup map arm on different events.**
+
+- `yaraDegradedLogAllowed` arms on the log **attempt** — its CAS runs before the
+  dispatch is even considered.
+- The alert store records its `event:detail` key only on an **admitted
+  dispatch**.
+- `fireYARADegraded` returns early when `alert_degraded` is off **or no webhook
+  is subscribed**.
+
+In that last state — the default posture — a shared gate is armed by a line that
+dispatched *nothing*. The reachable consequence is the operator workflow this
+round's own new tile invites: they watch `yara_timeouts` climb, subscribe a
+webhook at t+3 s, and under a shared gate hear nothing until t+30 s — a full
+interval of content passing unscanned under `fail_open_with_alert`, or of
+legitimate traffic blocked under `fail_closed`. The two sibling producers have
+no such delay, because both call `fireYARADegraded` **outside** their gate
+(`yara.go:713`, `yara.go:728`).
+
+The review's own first proposal — drop the gate and let dedup collapse the
+dispatches — was examined and rejected, for two reasons the review itself
+established: the dedup key map is capped (`maxDedupEntries`) and **evicts**, so
+dedup alone can re-admit a key mid-episode; and an ungated dispatch still pays a
+goroutine and a dedup-mutex round trip per regex string per scanned body, which
+is the per-string storm this producer exists to avoid.
+
+Shipped instead: `fireYARADegradedRateLimited`, which runs the subscription
+checks **first** and consults its own gate (`lastYARATimeoutAlert`) only once a
+dispatch would really be made. The gate is therefore armed **exactly when an
+alert is sent**, which both closes the divergence from dedup and keeps the
+dispatch bounded at one per interval. Pinned by
+`TestChaos136_AlertReachesAWebhookSubscribedMidEpisode`, **verified failing
+against the shared-gate shape** this round originally had.
+
+### 7.1 ACCEPTED AS A TRADE, NOT REVERTED — per-pattern attribution is thinner
+
+Before this round the timeout line was ungated, so **every** timeout named its
+own pattern. After it, one pattern name survives per 30 s window. The review's
+scenario: two different rules time out 2 s apart, the counter reaches 2, and the
+second pattern is recorded nowhere — not in the alert (whose `Detail` is a
+bounded class by design), not in any metric (`metrics.go` exports only
+`culvert_yara_blocked_total` for this engine), not in diagnostics
+(`diagnostics.go` reports posture, not slow rules) and not in
+`RuleSet.Warnings()`, which is compile-time only. The review sharpened this into
+an internal inconsistency worth stating plainly: **this round ships a GUI
+tooltip telling the operator to "fix that rule" and narrows the surface that
+names it.**
+
+It is kept, because the alternative is the defect: an ungated line here is
+O(regex strings × bodies) on a sink documented to block its producer, which is
+measured in §1 and is the availability half of the finding. The loss is bounded
+— a sustained episode names a pattern every 30 s, and a real runaway regex is
+normally one pattern — and the pathological case needs the episode to end inside
+a single window.
+
+The review's constructive alternative is recorded for the next round rather than
+taken here: the pattern key space is **operator**-controlled (bounded by the
+loaded rule set), not attacker-controlled, so a gate keyed per rule/string over
+a small bounded map would keep both the bound and the attribution. That is a
+different change with its own hot-path cost to measure, and §11.2 carries it.
+
+### 7.2 CORRECTED — the saturation producer's retry-queue cost was overstated
+
+This round's first draft said the saturation producer "lands a delivery in the
+500-entry retry queue" per match. The review disproved it: that producer's
+`Detail` is the bounded class `saturated`, so the alert store's dedup collapses
+its deliveries to roughly one per window. The real per-match cost there is the
+dispatch attempt — a goroutine, a payload build and the dedup-mutex round trip —
+not queue pressure. The retry queue and its eviction of real `threat_detected`
+alerts (register rows WK-12/RS-5) is what an **unbounded** `Detail` would reach,
+which is exactly why this round's new class stays bounded. The comment at the
+call site and the prose here are corrected; the design decision it supported is
+unchanged, because the goroutine-per-string cost was always the binding reason.
+
+### 7.3 Confirmed not defects
+
+The review checked and **disproved** three candidates, recorded so a later round
+does not re-litigate them:
+
+- **The first event after a long quiet period is reported.**
+  `yaraDegradedLogAllowed` admits on `prev == 0` and on `|now-prev| ≥ interval`;
+  a lost CAS can only lose to a concurrent caller that *did* report, so the
+  episode is never silent.
+- **No new amplifier.** On CPU, memory, goroutines, log volume, dispatch volume
+  and retry-queue pressure, the post-change path does strictly **less** per
+  timeout than the pre-change path: one atomic add plus a gate consultation,
+  against an unconditional blocking log line. The suppressed path does not even
+  CAS. No per-pattern or per-client state is retained, so there is no memory
+  growth, and the bounded `Detail` adds exactly one dedup key.
+- **No new disclosure class on the unauthenticated sidecar surface** (§6).
+
+---
+
+## 7.5 Suggested improvements beyond this change
 
 1. **The saturation producer still dispatches per match.** `yaraSaturationCheck`
    calls `fireYARADegraded` on every skipped match, which costs a goroutine, a
@@ -375,11 +484,14 @@ the production `RuleSet.Match` path:
 | `TestChaos136_HealthyScanChargesNothing` | **control:** no counter, no line, no probe on clean traffic |
 | `TestChaos136_TimeoutGateIsSeparateFromSaturation` | a saturation line in the window does not swallow the timeout line |
 | `TestChaos136_CounterSurvivesARuleReload` | the cumulative contract across `LoadDir` |
+| `TestChaos136_AlertReachesAWebhookSubscribedMidEpisode` | **the §7.0 regression:** a webhook subscribed mid-episode gets the next timeout's alert, because the dispatch gate is armed only by a dispatch |
 
 Every non-control gate was **verified failing against the pre-fix body** (the
 counter stayed 0, 10 strings gave 10 lines, 50 gave 50, and no posture produced
 an alert), and the four controls **pass against the pre-fix body**, which is
-what makes them controls rather than restatements of the fix.
+what makes them controls rather than restatements of the fix. The §7.0 gate was
+separately **verified failing against this round's own first attempt** — the
+shared-gate shape — where the post-subscription scan produced no alert at all.
 
 `internal/yara/yara_degraded_alert_test.go` gains `saturationDegradedReasons`:
 its reachability control drives the two saturation producers only, so it
@@ -403,16 +515,46 @@ goroutines alive past the parent is the behavior under test.
 
 1. **The negative in-flight gauge in §8 is unfixed**, and it loosens a
    fail-closed cap. Highest-value handover from this round.
-2. **The counter is engine-wide, not per rule.** An operator with a large rule
-   set still needs the gated line to identify the slow pattern, and the gate
-   means they may wait up to 30 s for one.
-3. **The 30 s collapse can hide a change in *which* pattern is timing out.**
-   If two rules are slow, the line names whichever tripped the gate. The counter
-   shows the total, not the mix. Per-rule attribution (§7.3) is the fix.
-4. **The saturation producer's per-match dispatch remains** (§7.1), so an
-   operator with a webhook configured still pays a goroutine per skipped match
-   on the request path. Pre-existing, not introduced here.
-5. **No alert-rate contract is asserted end-to-end.** The gates prove the
+2. **The counter is engine-wide, not per rule, and the gate thins attribution
+   further** (§7.1). An operator with a large rule set waits up to 30 s for a
+   pattern name, and if two rules are slow the line names whichever tripped the
+   gate while the counter shows only the total. A per-rule gate over a bounded,
+   operator-sized map is the recorded fix and the highest-value follow-up after
+   §8.
+3. **No per-request record of a YARA fail-open.** Under
+   `fail_open_with_alert`, `yaraTimeoutResult` returns `false`, which is
+   indistinguishable in the request log from a genuine clean verdict. This round
+   fixed the aggregate signal — an operator now knows the engine is timing out —
+   and left attribution at zero: nothing says *which* bodies reached *which*
+   clients with an undetermined verdict. Pre-existing, surfaced by the
+   independent review, and arguably the most security-relevant gap left in this
+   domain.
+4. **The new tile is a latch, not a health indicator.** The counter is
+   cumulative and the tile warns at 1, so one historical episode leaves the
+   Security panel coloured until restart. That is deliberate and consistent with
+   `yara_match_panics` beside it, but an operator reading the panel cannot tell
+   "timing out now" from "timed out once last Tuesday" without watching the
+   number move.
+5. **The alert does not say which way the engine failed.** `Detail` is the
+   bounded class `timeout` in both postures, so a webhook consumer cannot
+   distinguish "content was blocked" from "content passed unscanned" without
+   reading `yara_on_timeout` off the status surface. Keeping the Detail bounded
+   is the right call for the dedup key; carrying the posture in a separate
+   payload field would be the fix.
+6. **The saturation producer's per-match dispatch remains** (§7.5.1), so an
+   operator with a webhook configured still pays a goroutine and a dedup-mutex
+   round trip per skipped match on the request path. Pre-existing, not
+   introduced here, and now the only `yara_degraded` producer without a
+   dispatch gate.
+7. **The unauthenticated sidecar status surface is a tuning oracle** (§6). Not
+   introduced by this round — `dpi_abandoned_workers` is the same measurement
+   for the sibling engine and is already served there, alongside the posture and
+   the budget — but worth restating: if `-scan-svc-listen` is ever reachable
+   from client space, the whole `yara_*`/`dpi_*` family lets an attacker confirm
+   catastrophic backtracking in the operator's private rule set by polling a
+   counter. The listener's only defence is its documented "host/network-trusted"
+   deployment assumption.
+8. **No alert-rate contract is asserted end-to-end.** The gates prove the
    producer fires once per gate interval; they do not prove delivery behavior
    through the alert store's retry queue under a saturated webhook. That is the
    store's own contract and its own tests.
