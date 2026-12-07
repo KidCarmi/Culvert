@@ -9,6 +9,16 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **The health report says when `CULVERT_CA_PROVENANCE` was rejected.** A
+  value other than exactly `culvert-managed` or `imported` (for example
+  `culvert_managed` or `Culvert-Managed`) was logged once at boot and ignored,
+  leaving a record-less inspection CA unclassified and never renewed, while
+  the report kept telling the operator to set the variable they had already
+  set. A report-only `inspection_ca_provenance_unrecognised` WARN row now says
+  the value was ignored, names the accepted spelling a near miss most likely
+  meant, and never echoes the raw value. Classification and renewal are
+  unchanged.
+
 - **A leader arms the publication gate when its standby states a lineage it
   does not know (ADR-0064 part D7b), state only.** A standby that preserved a
   commit now states that commit's lineage, version and ancestry record on
