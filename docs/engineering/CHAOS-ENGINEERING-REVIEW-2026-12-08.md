@@ -341,6 +341,8 @@ know:
 | Owner package | `go test ./internal/yara/ -count=1 -shuffle=on` (×4) | pass |
 | Owner package, race | `go test ./internal/yara/ -count=1 -race` | pass |
 | Root, YARA-adjacent | `go test . -count=1 -run 'YARA\|Yara\|Chaos25\|Sec2EA2\|Tier3\|SecurityScan\|Scan_'` | pass |
+| **Whole root package** | `go test . -count=1` | **pass** (460 s) |
+| **Every internal owner** | `go test ./internal/... -count=1` | **pass** |
 | GUI parity | `go test . -count=1 -run 'GUIParity\|Parity\|StaticIndex'` | pass |
 | Product contracts | `go run ./cmd/contractcheck impact -base origin/main` | "No contract code paths are touched by this change." |
 | Guidance integrity | `python3 docs/agent-context/check.py` | pass |
