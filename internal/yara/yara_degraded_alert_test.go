@@ -144,6 +144,23 @@ func withDegradedHarness(t *testing.T, subscribed bool) *degradedRecorder {
 var boundedDegradedReasons = map[string]bool{
 	yaraReasonSaturated:   true,
 	yaraReasonApproaching: true,
+	yaraReasonTimeout:     true,
+}
+
+// saturationDegradedReasons is the subset the two SATURATION producers below
+// can emit. The gate in this file drives yaraDegradedCheck and
+// yaraSaturationCheck only, so its reachability control and its distinct-key
+// bound enumerate this rather than the whole allowlist above: yaraReasonTimeout
+// (CHAOS-136) comes from yaraTimeoutResult, a third producer on a different
+// trigger, and its own reachability control is
+// TestChaos136_TimeoutFiresTheDegradedAlert. Splitting the sets keeps the
+// distinct-key bound at the two classes these drivers can produce; stated
+// precisely, that leaves the bound NUMERICALLY UNCHANGED at 2 rather than
+// tightening it — what it prevents is the bound drifting to 3 with a class
+// these drivers cannot emit.
+var saturationDegradedReasons = map[string]bool{
+	yaraReasonSaturated:   true,
+	yaraReasonApproaching: true,
 }
 
 // TestYARADegraded_DetailIsBoundedAcrossEveryInflightValue is the primary
@@ -171,19 +188,35 @@ func TestYARADegraded_DetailIsBoundedAcrossEveryInflightValue(t *testing.T) {
 	}
 	distinct := map[string]int{}
 	for _, d := range got {
-		distinct[d]++
 		if !boundedDegradedReasons[d] {
 			t.Fatalf("yara_degraded Detail %q is not a bounded reason class — it becomes a distinct "+
 				"alert-store dedup key per request, so dedup cannot suppress a saturated engine", d)
 		}
+		// MEMBERSHIP is checked over the whole allowlist, above; the distinct-key
+		// COUNT below is checked only over the classes THIS test's drivers can
+		// produce. The difference matters because of the straggler hazard this
+		// file documents: the sink is process-global and `go alerts.Fire` loads
+		// it when it RUNS, so a timeout-class fire from a CHAOS-136 test can
+		// land in this recorder. The file's stated reason for letting positive
+		// assertions read the sink — "a straggler can only ever ADD an event
+		// that satisfies the same bounded-class predicate" — holds for
+		// membership and FAILS for a count that is sensitive to an added event
+		// of a DIFFERENT class. Without this filter the count reached 3 against
+		// a bound of 2 and Fatal'd; reproduced deterministically at
+		// GOMAXPROCS=1 with -shuffle=1796687102201716326, which matters because
+		// the deep gate runs `go test -count=2 -shuffle=on ./...`.
+		if !saturationDegradedReasons[d] {
+			continue
+		}
+		distinct[d]++
 	}
-	if len(distinct) > len(boundedDegradedReasons) {
+	if len(distinct) > len(saturationDegradedReasons) {
 		t.Fatalf("%d distinct dedup keys across %d calls, want at most %d (the class count): %v",
-			len(distinct), 2*calls, len(boundedDegradedReasons), distinct)
+			len(distinct), 2*calls, len(saturationDegradedReasons), distinct)
 	}
 	// CONTROL: both classes must actually be reachable, or a "bounded" Detail
 	// could be bounded because one of the two states stopped alerting.
-	for reason := range boundedDegradedReasons {
+	for reason := range saturationDegradedReasons {
 		if distinct[reason] == 0 {
 			t.Errorf("no yara_degraded alert carried reason %q — that state stopped reporting", reason)
 		}

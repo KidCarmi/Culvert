@@ -392,6 +392,40 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A YARA regex timeout is now counted, alerted and rate-limited like the
+  other two ways the scanner can decide without the rule (CHAOS-136).** The
+  engine has three ways to return a verdict it did not derive from the rule —
+  the in-flight cap, a contained match panic, and a per-string timeout — and
+  the first two were already counted on the scan-status surface as
+  `yara_saturation_skips` and `yara_match_panics`. The timeout, the only one
+  driven by the content being scanned rather than by capacity or by a bug, had
+  no cumulative counter at all: the sole signal was the `yara_inflight` gauge,
+  which is given back as soon as the runaway match returns, so an operator who
+  looked after the episode saw zero.
+  - A new `yara_timeouts` counter is published on `/api/security-scan/status`
+    and as a **YARA rule timeouts** tile on the Security panel. It is
+    cumulative for the life of the process and, like the other two counters, is
+    not reset by a rule reload.
+  - A timeout now fires the `yara_degraded` alert with the bounded reason class
+    `timeout`. Previously that alert had only the two saturation classes, so
+    `yara_on_timeout = fail_open_with_alert` let unscanned content through
+    without sending the alert its name promises, and the default `fail_closed`
+    blocked traffic just as silently.
+  - The timeout log line is now rate-limited to one per 30 s, on its own gate,
+    and carries the running total. A timeout does not abort the scan, so the
+    line previously repeated once per regex string per scanned body whenever
+    the posture's verdict could not short-circuit the rule's condition — 50
+    regex strings produced 50 synchronous lines per body on a log sink that
+    blocks its producer, adding latency to every proxied response precisely
+    while the engine was already degraded. The alert dispatch is rate-limited
+    too, on a *separate* gate that is armed only when an alert is actually
+    sent, so an operator who reacts to the counter by configuring a
+    `yara_degraded` webhook mid-episode receives the next timeout's alert
+    immediately rather than waiting out a window armed while nobody was
+    subscribed.
+  - Scan verdicts are unchanged: `fail_closed` still blocks and
+    `fail_open_with_alert` still allows.
+
 - **A new priority tie can no longer be installed through a draft commit or a
   replace-mode config import (POL-006, owner decision C: strict priority
   validation).**
