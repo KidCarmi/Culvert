@@ -368,13 +368,28 @@ to an added event of a different class** — and this round introduced exactly s
 a source, because `fireYARADegraded` dispatches with `go alerts.Fire` and
 `alerts.Fire` loads the sink inside that goroutine, so a `timeout`-class
 straggler from a CHAOS-136 test lands in that recorder and pushes the count to
-3 against a bound of 2. Reproduced deterministically at `GOMAXPROCS=1` with
-`-shuffle=1796687102201716326`, at roughly 5 in 40 runs of `-count=2
--shuffle=on` on one CPU and 0 in 60 at four. **This matters because the deep
-gate and the QA gate both run `go test -count=2 -shuffle=on ./...`**, so it
-would have landed on a required check on a loaded runner. Fixed by filtering to
-the two classes this test's own drivers can emit before counting, while the
-membership assertion keeps the full allowlist.
+3 against a bound of 2. **This matters because the deep gate and the QA gate both run `go test -count=2
+-shuffle=on ./...`**, so it would have landed on a required check on a loaded
+runner. Fixed by filtering to the two classes this test's own drivers can emit
+before counting, while the membership assertion keeps the full allowlist.
+
+**Evidence, stated with its limit.** The reviewer measured this at roughly 5 in
+40 runs of `-count=2 -shuffle=on` at `GOMAXPROCS=1`, 0 in 60 at four CPUs, and
+reported two seeds that failed deterministically for them. **Neither seed
+reproduces the failure in this environment, with or without the fix** — a
+shuffle seed fixes test ORDER, but the straggler itself is a goroutine race, so
+reproduction depends on CPU count and load rather than on the seed. An attempt
+to establish a pre-fix baseline here was abandoned, because it required leaving
+the fix reverted in the working tree and the measurement was not worth that
+risk. What IS verified here: 40 runs of the reviewer's exact condition
+(`GOMAXPROCS=1`, `-count=2 -shuffle=on`) pass post-fix, **0 failures in 40**;
+and the mechanism was confirmed by reading the code — `alerts.Fire` loads the
+process-global sink inside the dispatched goroutine, and the distinct-key count
+is arithmetically sensitive to a foreign class in a way the membership check is
+not. So the fix rests on the verified mechanism plus a clean post-fix run, not
+on a reproduced-then-fixed failure. The fix is sound regardless: filtering a
+count to the classes the test's own drivers can produce is correct whether or
+not the straggler ever arrives.
 
 The same reviewer corrected an over-claim in this round's first write-up: the
 distinct-key bound is **numerically unchanged at 2**, not tightened. What the
