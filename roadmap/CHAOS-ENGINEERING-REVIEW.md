@@ -48,6 +48,52 @@ claimed ANYWHERE is 136 and this sweep takes 137 and will not move. That ten
 consecutive rounds are merged into nothing is itself an operational observation
 and is recorded in the dated review rather than acted on here.
 
+The 2026-12-08 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-08.md) —
+CHAOS-137 (A RELOAD THAT WROTE A COUNTER IT DID NOT OWN). CHAOS-136 §8 swept
+this, reproduced it and handed it forward as "the highest-value handover from
+this round". `RuleSet.LoadDir`'s closing `yaraInflight.Store(0)` raced the
+`releaseCharge` decrements still owed by abandoned match workers, so a reload
+landing between a charge and its release left the gauge NEGATIVE by the number
+of outstanding charges and it STAYED there until the next reload. Measured
+through the real production path with three abandoned workers: **3 → 0 at the
+reload → −3, settled and persistent**. Three things followed: the gauge is the
+`inflight < limit` cap's ONLY backstop, so −3 admitted three concurrent
+abandoned matches past the operator's configured cap — a fail-closed security
+control loosened by an ordinary administrative action, since every WriteRule and
+DeleteRule ends in its own `LoadDir`; at the instant of the reload the reset also
+DISCARDED the live abandoned workers still burning CPU on the old rules, which
+are precisely the population the cap exists to bound, so the charges it forgave
+as "stale" were not stale; and `yaraDegradedCheck`'s 80%-of-cap lead warning was
+delayed by the same margin. **The asymmetry is one sentence:** the sibling
+engine's cap is a channel semaphore with its counter beside it as a GAUGE, and
+it zeroes that counter only in `resetInflightForTest` — YARA's counter is gauge
+AND bound at once, which is why the identical statement is a test helper on one
+engine and a security defect on the other. Shipped: the reload writes the gauge
+no more (it is self-balancing — every charge is given back exactly once by a CAS,
+including an abandoned worker's deferred release, and RE2 always terminates, so
+the reset defended against a leak that cannot happen); capacity decisions read
+through `inflightForDecision`, which clamps a negative to zero (the clamp can
+only TIGHTEN) and COUNTS the correction so no future writer can silently widen
+the cap again; `Inflight()` still reports the RAW value, because an operator
+surface must not launder a counter that has gone wrong; and the correction count
+is on the scan-status surface and the Security panel as
+`yara_inflight_underflows`, critical at ONE rather than warn-at-1/crit-at-10
+like its neighbours, because it is an invariant and not a capacity reading.
+Seven gates, including the negative control that an idle reload still ends at
+zero and the regression control that an honest gauge at the cap still refuses
+under both postures and still admits one below it; three mutations each caught by
+exactly one gate. Residual, carried forward: the clamp bounds the LOOSE
+direction only — a gauge drifting UPWARD would still narrow the cap toward a
+permanent refusal, and the argument that it cannot is from code rather than from
+a mechanism, because YARA's cap still has no semaphore the way
+`internal/scanner`'s does; the underflow count is monotonic and carries no
+recency (WK-5 / CHAOS-59 / 123 / 124 / 126 R4 again); and no alert fires for it.
+**Recorded, not acted on:** ten consecutive chaos rounds (127–136) are open and
+merged into nothing, which makes this register stale by ten rounds on
+`origin/main` and leaves the product holding the defects while the branches hold
+the fixes. See §12 of the dated review.
+
 **2026-11-21 — `CHAOS-126` CLAIMED (placeholder, commit one). Domain: the
 OBSERVABILITY PLANE'S OWN LOSS ACCOUNTING — the OTLP SPAN BUFFER at a
 collector failure and at a restart. `SpanExporter.push` DRAINS the ring buffer

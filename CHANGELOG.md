@@ -7,6 +7,25 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
+  `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
+  the live count of running matches, booked and given back one for one, so the
+  reset raced the releases still owed by abandoned matches and left the counter
+  **negative** by that many — permanently, until the next reload. The
+  saturation gate decides with `inflight < max_inflight` and that gauge is its
+  only backstop, so a negative counter admitted that many concurrent matches
+  **past the configured cap**, and the 80 %-of-cap warning was delayed by the
+  same margin. Every rule create and delete reloads, so editing one rule was
+  enough. The reload now writes the counter not at all: it is self-balancing,
+  because every match gives its slot back exactly once. Capacity decisions
+  additionally read it through a clamp that can only tighten and that **counts**
+  any correction, surfaced as `yara_inflight_underflows` on the scan status and
+  the Security panel (critical at one — the right value is zero). `yara_inflight`
+  itself still reports the raw number, so a counter that has gone wrong is
+  visible rather than laundered.
+
 ### Added
 
 - **A leader arms the publication gate when its standby states a lineage it
