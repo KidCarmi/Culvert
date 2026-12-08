@@ -417,7 +417,12 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     the posture's verdict could not short-circuit the rule's condition — 50
     regex strings produced 50 synchronous lines per body on a log sink that
     blocks its producer, adding latency to every proxied response precisely
-    while the engine was already degraded.
+    while the engine was already degraded. The alert dispatch is rate-limited
+    too, on a *separate* gate that is armed only when an alert is actually
+    sent, so an operator who reacts to the counter by configuring a
+    `yara_degraded` webhook mid-episode receives the next timeout's alert
+    immediately rather than waiting out a window armed while nobody was
+    subscribed.
   - Scan verdicts are unchanged: `fail_closed` still blocks and
     `fail_open_with_alert` still allows.
 

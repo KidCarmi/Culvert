@@ -131,8 +131,23 @@ func withTimeoutHarness(t *testing.T, posture string, subscribed bool) *timeoutH
 	h := &timeoutHarness{}
 
 	origFn := yaraMatchFn
-	// Long enough that the parent's timer always wins, short enough that the
-	// abandoned goroutines drain well inside the test.
+	// How the timeout branch is actually reached here, stated precisely because
+	// an earlier version of this comment got it wrong. SetTimeoutSecs(0) below
+	// means time.NewTimer(0) has already fired by the time matchRegex reaches
+	// its select, so the TIMER wins before the worker is scheduled; the worker
+	// then dequeues the buffered job, sees abandoned and returns WITHOUT
+	// calling this function. Measured: 0 entries across 200 jobs on an ordinary
+	// run. It is NOT true that every match overruns its budget — what overruns
+	// is the budget itself, which is the same production branch
+	// (regexrunner.go's `case <-r.timer.C`) and the same accounting, but not
+	// the same worker state.
+	//
+	// The sleep still matters, and is not dead code: under -race the worker
+	// sometimes dequeues before abandon() lands, and then it DOES run this and
+	// hold its charge. Measured 2-3 entries per 200 jobs under -race, which is
+	// exactly how the seam race below was found. The wedged-worker state a real
+	// ReDoS leaves is covered separately, on a real budget, by
+	// TestChaos136_WedgedWorkerHoldsItsChargeOnARealBudget.
 	yaraMatchFn = func(*regexp.Regexp, []byte) bool { time.Sleep(300 * time.Millisecond); return false }
 	// Every timeout here leaves a worker wedged in that sleep, still reading
 	// the yaraMatchFn seam, so the baseline below is what cleanup must wait
@@ -164,6 +179,17 @@ func withTimeoutHarness(t *testing.T, posture string, subscribed bool) *timeoutH
 
 	oldTimeout, oldSecs, oldAlert := GetOnTimeout(), GetTimeoutSecs(), GetAlertDegraded()
 	oldGate, oldAlertGate := lastYARATimeoutLog.Load(), lastYARATimeoutAlert.Load()
+	// The approaching-saturation producer is a process-global this harness would
+	// otherwise SPEND without restoring, and worse, its probes are
+	// indistinguishable from the timeout path's in a subscriber-consultation
+	// count. Pinning the cap far above the charge population keeps
+	// yaraDegradedCheck below its 80% threshold, which makes every probe in
+	// these tests attributable to the timeout dispatch AND removes the one slot
+	// of headroom the 50-string rows otherwise ran against the ambient cap of
+	// 50 — one leaked charge from an earlier test used to be enough to saturate
+	// the 50th check and fail the row.
+	oldMax, oldApproaching := GetMaxInflight(), lastYARAApproachingLog.Load()
+	SetMaxInflight(100000)
 	lastYARATimeoutLog.Store(0)
 	lastYARATimeoutAlert.Store(0)
 
@@ -185,6 +211,8 @@ func withTimeoutHarness(t *testing.T, posture string, subscribed bool) *timeoutH
 		SetAlertDegraded(oldAlert)
 		lastYARATimeoutLog.Store(oldGate)
 		lastYARATimeoutAlert.Store(oldAlertGate)
+		SetMaxInflight(oldMax)
+		lastYARAApproachingLog.Store(oldApproaching)
 	})
 
 	SetOnTimeout(posture)
@@ -331,6 +359,13 @@ func TestChaos136_TimeoutAlertDetailIsABoundedClass(t *testing.T) {
 		y.Match(timeoutBody)
 	}
 
+	// The dispatch is asynchronous, so a bare read here races it and the loop
+	// below would simply not run — the assertion would pass on an empty map,
+	// and would keep passing if the producer stopped firing entirely. Wait for
+	// at least one, then require it.
+	if got := h.waitForTimeoutAlert(); len(got) == 0 {
+		t.Fatal("no yara_degraded alert recorded — the bounded-class assertion below would be vacuous")
+	}
 	distinct := map[string]bool{}
 	h.amu.Lock()
 	for _, p := range h.events {
@@ -339,6 +374,9 @@ func TestChaos136_TimeoutAlertDetailIsABoundedClass(t *testing.T) {
 		}
 	}
 	h.amu.Unlock()
+	if len(distinct) == 0 {
+		t.Fatal("no yara_degraded details to check")
+	}
 	for d := range distinct {
 		if !boundedDegradedReasons[d] {
 			t.Errorf("yara_degraded Detail %q is not one of the bounded reason classes — the Detail is the dedup key", d)
@@ -388,7 +426,16 @@ func TestChaos136_PostureVerdictsAreUnchanged(t *testing.T) {
 	t.Run("fail_open_with_alert allows", func(t *testing.T) {
 		withTimeoutHarness(t, FailOpenWithAlert, true)
 		y := timeoutRuleSet(t, 3, "any of them")
-		if got := y.Match(timeoutBody); len(got) != 0 {
+		before := Timeouts()
+		got := y.Match(timeoutBody)
+		// PRECONDITION, not decoration: these rule strings cannot match
+		// anything, so "no rule fired" is ALSO the outcome when no timeout
+		// happened at all. Without this the assertion below passes on a
+		// healthy scan and proves nothing about the posture.
+		if charged := Timeouts() - before; charged != 3 {
+			t.Fatalf("charged %d timeouts, want 3 — the posture was never exercised", charged)
+		}
+		if len(got) != 0 {
 			t.Errorf("matched %v, want none — an operator who chose availability still gets availability", got)
 		}
 	})
@@ -476,9 +523,30 @@ func TestChaos136_CounterSurvivesARuleReload(t *testing.T) {
 		t.Fatalf("no timeout charged (%d → %d)", before, after)
 	}
 
+	// Drain the outstanding charges BEFORE reloading. LoadDir ends with an
+	// unconditional yaraInflight.Store(0) (yara.go), so a charge still held by
+	// an abandoned worker is later given back against a zeroed gauge and drives
+	// it NEGATIVE — measured at -1 from this very test. That is a real product
+	// defect, recorded as the handover in the dated review's "adjacent domain"
+	// section, and it must not be triggered from here: a gauge left at -1
+	// leaks into the rest of the package binary, defeats this harness's own
+	// drain guard (Inflight() > baseline is false at -1, so the guard can never
+	// fire), and can MASK the PR #1067 fail-closed regression gate, which
+	// depends on a leaked slot pushing inflight up to the cap.
+	deadline := time.Now().Add(5 * time.Second)
+	for Inflight() > 0 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if got := Inflight(); got != 0 {
+		t.Fatalf("inflight = %d before the reload, want 0 — reloading with a charge outstanding corrupts the gauge for every later test", got)
+	}
+
 	dir := t.TempDir()
 	if err := y.LoadDir(dir); err != nil {
 		t.Fatalf("LoadDir: %v", err)
+	}
+	if got := Inflight(); got != 0 {
+		t.Errorf("inflight = %d after the reload, want 0 — this test must not leave the gauge corrupted", got)
 	}
 	if got := Timeouts(); got != after {
 		t.Errorf("yara_timeouts = %d after a rule reload, want %d — the reload changes what will be matched next, not what earlier verdicts were decided by", got, after)
@@ -532,5 +600,84 @@ func TestChaos136_AlertReachesAWebhookSubscribedMidEpisode(t *testing.T) {
 
 	if got := h.waitForTimeoutAlert(); len(got) == 0 {
 		t.Error("no yara_degraded alert after a webhook was subscribed mid-episode — the dispatch gate was armed by a line that dispatched nothing, so the operator waits out a window they could not have known about")
+	}
+}
+
+// TestChaos136_WedgedWorkerHoldsItsChargeOnARealBudget covers the production
+// state the zero-budget harness above cannot reach, and which an independent
+// review correctly identified as the uncovered half of this failure mode.
+//
+// With a zero budget the timer wins before the worker is even scheduled, so the
+// match never runs and no goroutine is left burning CPU. A real ReDoS timeout
+// is the opposite: the match IS running, it cannot be interrupted, and the
+// worker keeps its in-flight charge until it finally returns — which is the
+// whole reason yaraInflight exists and the reason the cap is sized against it.
+//
+// This runs on a real one-second budget against a match that overruns it, and
+// pins the three properties that state: the timeout is counted, the charge is
+// still held while the match runs, and it is given back afterwards so a
+// repeatable fault cannot walk the gauge to the cap and resolve every later
+// scan by the saturation posture instead of by its rules.
+func TestChaos136_WedgedWorkerHoldsItsChargeOnARealBudget(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	origFn := yaraMatchFn
+	yaraMatchFn = func(*regexp.Regexp, []byte) bool {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		time.Sleep(2 * time.Second) // overruns the 1 s budget below
+		return false
+	}
+	oldSecs, oldPosture, oldMax := GetTimeoutSecs(), GetOnTimeout(), GetMaxInflight()
+	t.Cleanup(func() {
+		// Wait the wedged worker out before restoring the seam it reads.
+		deadline := time.Now().Add(10 * time.Second)
+		for Inflight() > 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		yaraMatchFn = origFn
+		SetTimeoutSecs(oldSecs)
+		SetOnTimeout(oldPosture)
+		SetMaxInflight(oldMax)
+	})
+	SetTimeoutSecs(1)
+	SetOnTimeout(FailClosed)
+	SetMaxInflight(100000) // keep the saturation producers out of this test
+
+	// One regex string, so exactly one worker is wedged.
+	y := timeoutRuleSet(t, 1, "any of them")
+
+	baseline := Inflight()
+	before := Timeouts()
+	start := time.Now()
+	got := y.Match(timeoutBody)
+	elapsed := time.Since(start)
+
+	select {
+	case <-entered:
+	default:
+		t.Fatal("the match never ran — this test exists to cover the case where it does")
+	}
+	if charged := Timeouts() - before; charged != 1 {
+		t.Errorf("charged %d timeouts, want 1", charged)
+	}
+	if elapsed < 900*time.Millisecond {
+		t.Errorf("Match returned in %s — it must wait out the real budget, not short-circuit", elapsed)
+	}
+	if len(got) != 1 {
+		t.Errorf("matched %v, want the rule to fire — fail_closed must block content it could not decide", got)
+	}
+	// The charge is still held: the match is uninterruptible and still running.
+	if held := Inflight() - baseline; held != 1 {
+		t.Errorf("inflight delta = %d while the match is still running, want 1 — the cap must count the goroutine it cannot stop", held)
+	}
+	// And it comes back, so a repeatable fault cannot walk the gauge to the cap.
+	deadline := time.Now().Add(10 * time.Second)
+	for Inflight() > baseline && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := Inflight(); got > baseline {
+		t.Errorf("inflight = %d after the match returned (baseline %d) — the abandoned worker leaked the saturation budget", got, baseline)
 	}
 }

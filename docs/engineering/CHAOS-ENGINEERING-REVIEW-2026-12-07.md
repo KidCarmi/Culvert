@@ -5,6 +5,11 @@ Reviewer: Culvert Chaos Engineer (automated round). Base revision `5948f75`
 [CHAOS-ENGINEERING-REVIEW.md](../../roadmap/CHAOS-ENGINEERING-REVIEW.md) stays
 the index; this is the dated record for the round it registers.
 
+The round was claimed and investigated on 2026-12-07 — the date this file
+carries and the date of the claim commit — and its independent review round
+(§7) ran into 2026-12-08. The CHAOS-125 and CHAOS-126 records note the same kind
+of split; the file is named for the claim, which is what the register indexes.
+
 Id claimed: **CHAOS-136**, in a committed placeholder row as commit one
 (`4dfea71`), before any code, and checked against `origin/main` rather than the
 working tree per the register's 2026-09-25 amendment. `CHAOS-126` is the highest
@@ -348,6 +353,85 @@ which is exactly why this round's new class stays bounded. The comment at the
 call site and the prose here are corrected; the design decision it supported is
 unchanged, because the goroutine-per-string cost was always the binding reason.
 
+### 7.4 ACCEPTED AND FIXED — six defects in this round's own TESTS
+
+The second reviewer took the test changes and found more than the code review
+did. All of it is fixed; none of it was cosmetic.
+
+**7.4a — a flaky MERGE GATE this round introduced.**
+`TestYARADegraded_DetailIsBoundedAcrossEveryInflightValue` counts DISTINCT
+dedup keys and bounds them at the class count. That file documents why its
+positive assertions may read the process-global alert sink: *"a straggler can
+only ever ADD an event that satisfies the same bounded-class predicate."* That
+reasoning holds for a MEMBERSHIP check and **fails for a COUNT that is sensitive
+to an added event of a different class** — and this round introduced exactly such
+a source, because `fireYARADegraded` dispatches with `go alerts.Fire` and
+`alerts.Fire` loads the sink inside that goroutine, so a `timeout`-class
+straggler from a CHAOS-136 test lands in that recorder and pushes the count to
+3 against a bound of 2. Reproduced deterministically at `GOMAXPROCS=1` with
+`-shuffle=1796687102201716326`, at roughly 5 in 40 runs of `-count=2
+-shuffle=on` on one CPU and 0 in 60 at four. **This matters because the deep
+gate and the QA gate both run `go test -count=2 -shuffle=on ./...`**, so it
+would have landed on a required check on a loaded runner. Fixed by filtering to
+the two classes this test's own drivers can emit before counting, while the
+membership assertion keeps the full allowlist.
+
+The same reviewer corrected an over-claim in this round's first write-up: the
+distinct-key bound is **numerically unchanged at 2**, not tightened. What the
+split prevents is the bound drifting to 3 with a class these drivers cannot
+produce. The text here and at the call site are corrected.
+
+**7.4b — this round's own reload test corrupted a global and could MASK a
+security gate.** `TestChaos136_CounterSurvivesARuleReload` reloaded rules while
+an abandoned worker still held an in-flight charge, so the §8 defect fired from
+inside the test suite and left `yaraInflight` at **-1** for the rest of the
+package binary. Three consequences, all measured: the harness's own drain guard
+became inert (`Inflight() > baseline` is false at -1, so it can never fire);
+`inflightBaseline()` in the sibling test file could never reach 0, costing a
+wasted second per caller; and most seriously, a gauge at -1 with a cap of 1
+**masks the PR #1067 fail-closed regression gate**, which depends on a leaked
+slot pushing in-flight up to the cap — demonstrated passing with the bug
+simulated present. Fixed by draining to zero before the reload and asserting the
+gauge is still zero after it, so this test can no longer trigger the very defect
+it sits next to.
+
+**7.4c — a vacuous assertion.**
+`TestChaos136_TimeoutAlertDetailIsABoundedClass` read the recorder with no wait
+while the dispatch is asynchronous, and had no non-empty assertion, so its loop
+could simply not run — it would have passed if the producer stopped firing
+entirely. Fixed with a poll and a required non-empty result.
+
+**7.4d — an assertion that passed trivially.**
+`TestChaos136_PostureVerdictsAreUnchanged/fail_open_with_alert allows` asserted
+that no rule fired, which is **also** the outcome when no timeout happens at
+all, because the generated strings cannot match anything. Fixed with a
+`Timeouts()` delta precondition, which its sibling already had.
+
+**7.4e — an unrestored global and a non-attributable control.** The 50-string
+rows pushed in-flight past 80% of the ambient cap of 50, which spent
+`lastYARAApproachingLog` without restoring it and made the
+subscriber-consultation count non-attributable: 11 probes measured, of which 10
+came from the approaching-saturation producer rather than the timeout dispatch.
+The same rows ran with **one slot** of headroom against that cap, so a single
+leaked charge from an earlier test would fail the row. All three are fixed by
+pinning the cap far above the charge population inside the harness and restoring
+it, which keeps the other producers out of these tests entirely.
+
+**7.4f — the harness documented the wrong mechanism, and left the real state
+uncovered.** The comment claimed a zero-second budget "makes every regex match
+overrun its budget". It does not: `time.NewTimer(0)` has already fired when
+`matchRegex` reaches its `select`, so the timer wins before the worker is
+scheduled and the worker returns without calling the match at all — measured **0
+entries across 200 jobs**. Independently verified here, and the picture is a
+little sharper than either side had it: under `-race` the worker sometimes
+dequeues before `abandon()` lands and the match **does** run — measured **2-3
+per 200 jobs** — which is precisely how the seam race in §10 surfaced. So the
+sleep is not dead code, but it is a minority schedule. The comment now states
+the real mechanism, and the production state the zero budget cannot reach — an
+uninterruptible match genuinely running, holding its charge, which is the
+resource-exhaustion half of this failure mode — is covered by a new test on a
+real one-second budget, `TestChaos136_WedgedWorkerHoldsItsChargeOnARealBudget`.
+
 ### 7.3 Confirmed not defects
 
 The review checked and **disproved** three candidates, recorded so a later round
@@ -485,6 +569,7 @@ the production `RuleSet.Match` path:
 | `TestChaos136_TimeoutGateIsSeparateFromSaturation` | a saturation line in the window does not swallow the timeout line |
 | `TestChaos136_CounterSurvivesARuleReload` | the cumulative contract across `LoadDir` |
 | `TestChaos136_AlertReachesAWebhookSubscribedMidEpisode` | **the §7.0 regression:** a webhook subscribed mid-episode gets the next timeout's alert, because the dispatch gate is armed only by a dispatch |
+| `TestChaos136_WedgedWorkerHoldsItsChargeOnARealBudget` | **the §7.4f gap:** on a real 1 s budget the match genuinely runs, `Match` waits the budget out, `fail_closed` blocks, the charge is still held while the match runs, and it is given back after — the resource-exhaustion half the zero-budget rows cannot reach |
 
 Every non-control gate was **verified failing against the pre-fix body** (the
 counter stayed 0, 10 strings gave 10 lines, 50 gave 50, and no posture produced
@@ -498,6 +583,13 @@ its reachability control drives the two saturation producers only, so it
 enumerates that subset while the membership assertion keeps using the full
 allowlist. This also **tightens** its distinct-key bound, which stays at two
 classes instead of loosening to three.
+
+Six further defects in these tests, found by the second reviewer and all fixed,
+are recorded in §7.4: a flaky merge gate this round introduced, a reload test
+that corrupted `yaraInflight` to -1 and could mask the PR #1067 regression gate,
+one vacuous assertion, one that passed trivially, an unrestored rate gate with a
+non-attributable control, and a harness comment that described a mechanism the
+code does not use.
 
 One harness note worth keeping: `-race` on a shuffled run (seed
 `1796685708265642639`) found a data race in the **test harness** — cleanup
