@@ -43,7 +43,8 @@ func policyPriorityTiesRow(ties []policyPriorityTie) OperatorContractCheck {
 		Message: fmt.Sprintf("%d policy rule(s) share a priority with another rule (%d shared priorit(ies)); rules that share a priority are evaluated in stored order: %s",
 			tiedRuleCount(ties), len(ties), describePolicyPriorityTies(ties, 5)),
 		OperatorAction: "Give each listed rule its own priority. A move cannot reorder rules that share a priority, and nothing is renumbered automatically. " +
-			"Either edit one rule of each group through the API (PUT /api/policy?priority=<shared priority> with an unused priority in the body; it edits the first rule stored at that priority), " +
-			"or export the configuration, give every rule a unique priority and import it in replace mode.",
+			"On the Policy panel click Edit on the first rule listed at a shared priority: the editor shows a Priority field and suggests a free priority that keeps the current evaluation order. " +
+			"Save it and repeat for each group; this row clears once every priority is unique. " +
+			"Automation: PUT /api/policy?priority=<shared priority> with an unused priority in the body edits the first rule stored at that priority.",
 	}
 }

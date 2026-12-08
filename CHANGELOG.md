@@ -9,6 +9,16 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Rules that share a priority can be fixed from the Policy panel.** When the
+  `policy_priority_ties` Diagnostics row warns, drag and move refuse the tied
+  rules, and the only remedy was a hand-written `PUT /api/policy?priority=`
+  call or an exported file edited and re-imported. Editing the first rule
+  listed at a shared priority now shows a Priority field and suggests a free
+  priority that keeps the current evaluation order; the other tied rules point
+  to it. The Edit button now opens the rule on its own row instead of the
+  first rule stored at that priority. The save uses the existing endpoint, its
+  version fence and its no-new-tie check; nothing is renumbered automatically.
+
 - **A leader arms the publication gate when its standby states a lineage it
   does not know (ADR-0064 part D7b), state only.** A standby that preserved a
   commit now states that commit's lineage, version and ancestry record on

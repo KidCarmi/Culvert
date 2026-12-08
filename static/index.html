@@ -3145,6 +3145,14 @@ Firefox (all platforms):
               <label class="form-label">Rule Name</label>
               <input type="text" class="input" style="width:100%" id="pol-name" placeholder="Descriptive name">
               <input type="hidden" id="pol-priority">
+              <!-- Shown only while editing a rule that shares its priority with
+                   another rule (policy_priority_ties): drag and move refuse a
+                   tied rule, so this field is the GUI path to resolve the tie. -->
+              <div id="pol-tie-row" style="display:none;margin-top:10px">
+                <label class="form-label" for="pol-tie-priority">Priority</label>
+                <input type="number" class="input" style="width:140px" id="pol-tie-priority" step="1">
+                <div id="pol-tie-hint" class="form-hint" style="font-size:.74rem;color:var(--warn);margin-top:4px"></div>
+              </div>
             </div>
             <div>
               <label class="form-label">Action</label>
@@ -5793,7 +5801,7 @@ document.addEventListener('click', e => {
     // ── Policy ──
     case 'submitPolicyRule':  submitPolicyRule(); break;
     case 'cancelPolicyEdit':  cancelPolicyEdit(); break;
-    case 'editPolicy':        editPolicy(+arg); break;
+    case 'editPolicy':        editPolicy(+arg, arg2); break;
     case 'deletePolicy':      deletePolicy(+arg); break;
     case 'togglePolActions':  e.stopPropagation(); togglePolActions(e, +arg); break;
     case 'movePolicy':        movePolicy(+arg, arg2); break;
@@ -11010,6 +11018,7 @@ async function clonePolicy(pri) {
   _polEditId = null; // a clone is a NEW rule, not an edit of the source
   _polEditVersion = _polVersion; // bind the clone to the version we cloned from
   document.getElementById('pol-priority').value  = '';
+  polRenderTieFix(null);
   document.getElementById('pol-name').value       = r.name + ' (copy)';
   document.getElementById('pol-action').value     = r.action;
   document.getElementById('pol-src-ip').value     = r.sourceIP || '';
@@ -13093,8 +13102,10 @@ function renderCountryChart(countries) {
 // Policy: Country & FileProfile support
 // ═══════════════════════════════════════════════════════════════════════════
 // Extend editPolicy to handle new fields
-async function editPolicy(priority) {
-  const r = polRules.find(x => x.priority === priority);
+async function editPolicy(priority, id) {
+  // Resolve by stable id first: rules that share a priority would otherwise
+  // all open the FIRST rule stored at that priority.
+  const r = (id && polRules.find(x => x.id === id)) || polRules.find(x => x.priority === priority);
   if (!r) return;
   // Loading a rule overwrites the whole form - same data loss the
   // cross-view guard protects against, so ask before clobbering edits.
@@ -13122,6 +13133,7 @@ async function editPolicy(priority) {
   document.getElementById('pol-log-traffic').checked = r.logTraffic !== false;
   document.getElementById('pol-comment').value = r.comment || '';
   polRenderProvenance(r);
+  polRenderTieFix(r);
   // Group chip picker
   clearGroupSelection();
   if (r.sourceGroup) selectGroup(r.sourceGroup);
@@ -13148,6 +13160,66 @@ async function editPolicy(priority) {
   polRenderSummary();
 }
 
+// ── Priority-tie resolution (policy_priority_ties diagnostics row) ──
+// Rules that share a priority evaluate in stored order, and drag/move refuse
+// them, so the editor exposes the priority for a tied rule. An id-addressed
+// edit always keeps the stored priority (UpdateByID), so a priority change is
+// saved through the documented ?priority= address, which resolves to the FIRST
+// rule stored at that priority: the field is therefore editable only on that
+// rule, and the save carries the version the rule was loaded at, so a changed
+// rulebase is refused instead of editing a different rule. The server still
+// refuses any new tie (POL-006).
+function polIsEditedRule(r) {
+  if (polEditPriority === null) return false;
+  return _polEditId ? r.id === _polEditId : r.priority === polEditPriority;
+}
+
+function polTieFixVisible() {
+  const row = document.getElementById('pol-tie-row');
+  const inp = document.getElementById('pol-tie-priority');
+  return polEditPriority !== null && !!row && row.style.display !== 'none' && !!inp && !inp.disabled;
+}
+
+function polTieFixPriority(fallback) {
+  if (!polTieFixVisible()) return fallback;
+  const raw = document.getElementById('pol-tie-priority').value.trim();
+  return raw === '' ? fallback : Number(raw);
+}
+
+// polTieFixAddress returns the PUT address for the current edit: ?priority=
+// only when the operator changed the priority of the first tied rule.
+function polTieFixAddress(rule) {
+  if (polTieFixVisible() && rule.priority !== polEditPriority) return 'priority=' + polEditPriority;
+  return _polEditId ? 'id=' + encodeURIComponent(_polEditId) : 'priority=' + polEditPriority;
+}
+
+function polRenderTieFix(r) {
+  const row = document.getElementById('pol-tie-row');
+  if (!row) return;
+  const tied = r ? polRules.filter(x => x.priority === r.priority) : [];
+  if (tied.length < 2) { row.style.display = 'none'; return; }
+  const p = r.priority;
+  const inp = document.getElementById('pol-tie-priority');
+  const hint = document.getElementById('pol-tie-hint');
+  const others = tied.filter(x => x !== r).map(x => '"' + x.name + '"').join(', ');
+  const lead = 'This rule shares priority ' + p + ' with ' + others +
+    '. Rules that share a priority are evaluated in the order the table lists them and cannot be dragged or moved. ';
+  inp.value = p;
+  row.style.display = '';
+  if (tied[0] !== r) {
+    inp.disabled = true;
+    hint.textContent = lead + 'Resolve the tie from the first rule listed at this priority: edit "' + tied[0].name + '" and give it an unused priority.';
+    return;
+  }
+  inp.disabled = false;
+  const prev = polRules.map(x => x.priority).filter(q => q < p).sort((a, b) => b - a)[0];
+  const lo = prev === undefined ? 1 : prev + 1;
+  const free = lo <= p - 1
+    ? (lo === p - 1 ? 'priority ' + lo : 'a priority from ' + lo + ' to ' + (p - 1)) + ' keeps the current evaluation order.'
+    : 'no priority is free just below ' + p + ', so an unused higher priority will evaluate this rule after ' + others + '.';
+  hint.textContent = lead + 'Give this rule an unused priority and save: ' + free;
+}
+
 function clearPolicyForm() {
   _polEditVersion = _polVersion; // a fresh new-rule form is bound to the current version
   _polEditId = null; // and carries no edit-id binding (new-rule mode)
@@ -13155,6 +13227,7 @@ function clearPolicyForm() {
     const el = document.getElementById(id); if (el) el.value = '';
   });
   document.getElementById('pol-priority').value = '';
+  polRenderTieFix(null);
   const pSel = document.getElementById('pol-src-provider');
   if (pSel) pSel.value = '';
   document.getElementById('pol-action').value        = 'Allow';
@@ -13214,7 +13287,7 @@ function fmtProvTime(iso) {
 function polReadForm() {
   const countryStr = document.getElementById('pol-dest-country').value.trim();
   return {
-    priority: polEditPriority !== null ? polEditPriority : nextAutoPriority(),
+    priority: polEditPriority !== null ? polTieFixPriority(polEditPriority) : nextAutoPriority(),
     name:   document.getElementById('pol-name').value.trim(),
     action: document.getElementById('pol-action').value,
     sourceIP:       document.getElementById('pol-src-ip').value.trim(),
@@ -13248,9 +13321,15 @@ function polValidateClient(rule) {
   // polRules carries BOTH stages (/api/policy returns the unified store), so
   // this also flags collisions with Stage-1 auth-rule names - matching the
   // server, which EqualFold-checks all rules.
-  else if (polRules.some(r => r.priority !== rule.priority &&
+  else if (polRules.some(r => !polIsEditedRule(r) && r.priority !== rule.priority &&
       r.name.toLowerCase() === rule.name.toLowerCase())) {
     errs.push(`A rule named "${rule.name}" already exists.`);
+  }
+  if (polTieFixVisible()) {
+    if (!Number.isInteger(rule.priority) || rule.priority < 1) errs.push('Priority must be a whole number of 1 or more.');
+    else if (rule.priority !== polEditPriority && polRules.some(r => r.priority === rule.priority)) {
+      errs.push(`Priority ${rule.priority} is already used by another rule - choose an unused priority.`);
+    }
   }
   if (rule.action === 'Redirect') {
     if (!rule.redirectURL) errs.push('Redirect action requires a redirect URL.');
@@ -13650,7 +13729,8 @@ async function submitPolicyRule() {
       // Address by stable ULID when the loaded rule has one (reorder-safe:
       // the edit lands on the rule we loaded even if priorities shifted);
       // fall back to priority for legacy rules without an id.
-      const addr = _polEditId ? 'id=' + encodeURIComponent(_polEditId) : 'priority=' + polEditPriority;
+      // polTieFixAddress: id unless the operator changed a tied rule's priority.
+      const addr = polTieFixAddress(rule);
       await api(polVForEdit('/api/policy?' + addr), {
         method: 'PUT',
         headers: {'Content-Type':'application/json'},
@@ -13917,7 +13997,7 @@ function renderPolicy() {
       <td>${actionBadge(r.action)}</td>
       <td data-hits title="${escHtml(polHitsTitle(r))}" style="text-align:right;font-family:var(--font-mono);font-weight:700;color:var(--accent2)">${fmt(r.hitCount || 0)}</td>
       <td style="text-align:right;white-space:nowrap;position:relative">
-        <button class="btn ghost sm" data-click="editPolicy" data-arg="${r.priority}" style="margin-right:4px">Edit</button>
+        <button class="btn ghost sm" data-click="editPolicy" data-arg="${r.priority}" data-arg2="${escHtml(r.id || '')}" style="margin-right:4px">Edit</button>
         <button class="btn ghost sm" data-click="togglePolActions" data-arg="${r.priority}" title="Actions">⋮</button>
         <div class="pol-actions-menu" id="pol-actions-${r.priority}" style="display:none;background:var(--surface2, #1a2235);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.25);z-index:9999;min-width:200px;padding:6px 0;font-size:.82rem">
           <div class="pol-act-item" data-click="movePolicy" data-arg="${r.priority}" data-arg2="first">Move to first</div>
