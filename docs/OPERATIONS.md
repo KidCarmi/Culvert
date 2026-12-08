@@ -517,21 +517,18 @@ linked above is the only supported reference.
 * `ca.bundle` — encrypted root CA (passphrase required to use)
 * `policy.json[.meta]` — policy ruleset and version
 * `blocklist.txt`, `category_groups.json`, `cdr_policies.json` — content
-  controls. `categories.json` (Layer-1 URL categories) defaults to a path
-  relative to the working directory (`/app` in the shipped image), **not**
-  `/data`. To make it survive a container recreate **and** be captured
-  by `--backup`, set `proxy.url_categories_file: /data/categories.json`
-  in `config.yaml` — that exact path, because `--backup` archives only
-  `<dataDir>/categories.json` and silently skips any other filename. The
-  shipped `docker-compose.yml` does not pass `-config`, so a mounted
-  `config.yaml` is ignored until you also uncomment its
-  `./config.yaml:/app/config.yaml:ro` volume and add
-  `"-config", "/app/config.yaml"` to the proxy `command`. On an existing
-  deployment, copy the live store across **first**
-  (`docker compose exec proxy cp /app/categories.json /data/categories.json`):
-  once the path changes, a missing `/data/categories.json` is re-seeded
-  with the built-in defaults, and recreating the container discards the
-  old `/app` copy, so customised categories would otherwise be lost.
+  controls. `categories.json` (Layer-1 URL categories) lives at
+  `<dataDir>/categories.json` unless `proxy.url_categories_file` names
+  another file; `--backup` archives only that data-dir path. Earlier
+  releases defaulted to a path relative to the working directory (`/app`
+  in the shipped image), which a container recreate discarded. At startup
+  a missing `<dataDir>/categories.json` is copied once from a legacy
+  `categories.json` in the working directory (the legacy file is left in
+  place). An upgrade from such a release runs in a NEW container, where the
+  old `/app` copy no longer exists, so copy the live store across **before**
+  upgrading
+  (`docker compose exec proxy cp /app/categories.json /data/categories.json`);
+  otherwise `/data/categories.json` is seeded with the built-in defaults.
 * `cluster.json`, `cluster-ca.crt/key` — cluster identity
 * `provenance-keyring.json` — the keys this control plane will tag its
   configuration commits with (ADR-0064 part D), beside `cluster-ca.key` and

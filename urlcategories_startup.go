@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,12 +17,19 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/catdb"
 	"github.com/KidCarmi/Culvert/internal/feedsync"
+	"github.com/KidCarmi/Culvert/internal/fileutil"
 )
 
 // loadURLCategories initialises the URL-categorisation stack and returns the
 // UT1 feed syncer (nil when the community feed is disabled) so the shim can
 // stash it on startupState.
 func loadURLCategories(cfg urlCategoriesStartupConfig, ctx context.Context) *FeedSyncer {
+	if migrated, err := migrateLegacyCategoryStore(cfg.CatPath, cfg.LegacyCatPath); err != nil {
+		logFatalf("Cannot migrate URL categories: %v", err)
+	} else if migrated {
+		logger.Printf("URLCat: migrated %s to %s (legacy file left in place, now frozen)",
+			cfg.LegacyCatPath, cfg.CatPath)
+	}
 	if err := catStore.Load(cfg.CatPath); err != nil {
 		logFatalf("Cannot load URL categories: %v", err)
 	}
@@ -77,6 +85,35 @@ func loadURLCategories(cfg urlCategoriesStartupConfig, ctx context.Context) *Fee
 		return nil
 	}
 	return loadCommunityFeedDB(cfg, ctx)
+}
+
+// migrateLegacyCategoryStore one-way copies the legacy CWD-relative category
+// store to path when path does not exist yet and legacy does, so a deployment
+// whose admin edits lived beside the binary keeps them when the default moves
+// under the data dir. The legacy file is left in place. It also creates path's
+// parent directory (best-effort, like the PAC slice): a missing directory
+// would otherwise make every later save fail. Returns whether it copied.
+func migrateLegacyCategoryStore(path, legacy string) (bool, error) {
+	if dir := filepath.Dir(path); dir != "." {
+		_ = os.MkdirAll(dir, 0o700) //nolint:errcheck // best-effort; the store's saves surface real failures
+	}
+	if legacy == "" || legacy == path {
+		return false, nil
+	}
+	if _, err := os.Stat(path); err == nil || !os.IsNotExist(err) {
+		return false, nil // the store exists (or cannot be probed): Load decides
+	}
+	data, err := os.ReadFile(legacy) // #nosec G304 -- fixed legacy default path, not request-derived
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read legacy %s: %w", legacy, err)
+	}
+	if err := fileutil.AtomicWrite(path, data, 0o600); err != nil && !errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		return false, fmt.Errorf("write %s: %w", path, err)
+	}
+	return true, nil
 }
 
 // loadCommunityFeedDB opens the Layer-2 community store and starts its syncer.
