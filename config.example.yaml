@@ -41,7 +41,7 @@ proxy:
   trusted_proxy_cidrs: []  # Reverse-proxy IPs/CIDRs whose X-Forwarded-For is trusted for the admin-UI client IP (login lockout, admin-API rate limit, admin-IP allowlist, audit). Empty = always use the direct peer (spoofing-safe). Set when the admin UI is fronted by an L7 proxy (RISK-019). MERGED with -trusted-proxy-cidrs (the CLI cannot remove an entry listed here); a list saved in the admin UI, even an empty one, replaces both at boot.
   geoip_db: "/app/GeoLite2-Country.mmdb"  # GeoIP database (db-ip.com CC BY 4.0)
   idp_profiles_file: "/data/idp_profiles.json" # JSON file persisting IdP profiles (OIDC/SAML SSO). Empty = in-memory only — profiles are LOST on restart. CLI -idp-profiles-file overrides.
-  url_categories_file: "" # JSON file for dynamic URL categories
+  url_categories_file: "" # JSON file for admin-managed URL categories. Empty = <data-dir>/categories.json (backed up)
   fileprofiles_file: ""   # JSON file for file extension profiles
 
   # SSL inspection bypass

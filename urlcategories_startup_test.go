@@ -14,8 +14,11 @@ import (
 func TestResolveURLCategories_Defaults(t *testing.T) {
 	dir := t.TempDir()
 	got := resolveURLCategoriesStartupConfig(&FileConfig{}, dir, "", "", "")
-	if got.CatPath != "categories.json" {
-		t.Errorf("CatPath = %q, want categories.json", got.CatPath)
+	if want := filepath.Join(dir, "categories.json"); got.CatPath != want {
+		t.Errorf("CatPath = %q, want %q", got.CatPath, want)
+	}
+	if got.LegacyCatPath != "categories.json" {
+		t.Errorf("LegacyCatPath = %q, want the CWD-relative pre-migration default", got.LegacyCatPath)
 	}
 	if want := filepath.Join(dir, "category_groups.json"); got.CategoryGroupsPath != want {
 		t.Errorf("CategoryGroupsPath = %q, want %q", got.CategoryGroupsPath, want)
