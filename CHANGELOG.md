@@ -392,6 +392,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Admin URL categories survive a container recreate and are backed up.**
+  With no `proxy.url_categories_file`, the Layer-1 URL category store
+  defaulted to a working-directory `categories.json` (`/app` in the shipped
+  image), so every upgrade that recreated the container discarded admin
+  category edits, and `--backup` never captured them. The default is now
+  `<dataDir>/categories.json`; a missing store is copied once from a legacy
+  working-directory file, which is left in place.
+
 - **A new priority tie can no longer be installed through a draft commit or a
   replace-mode config import (POL-006, owner decision C: strict priority
   validation).**
