@@ -7,7 +7,10 @@ import (
 	"go/token"
 	"io/fs"
 	"path"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/KidCarmi/Culvert/internal/contracts"
 )
@@ -51,6 +54,9 @@ func (tc *testChecker) check(t TestRef) string {
 	}
 	for _, d := range file.Decls {
 		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name.Name == t.Name && fd.Body != nil {
+			if why := notRunnableTest(file, fd); why != "" {
+				return why
+			}
 			if via := reachableSkip(tc.tree, path.Dir(path.Clean(t.File)), fd); via != "" {
 				return fmt.Sprintf("test %s can skip itself (%s)", t.Name, via)
 			}
@@ -58,6 +64,56 @@ func (tc *testChecker) check(t TestRef) string {
 		}
 	}
 	return fmt.Sprintf("test %s is not defined in %s", t.Name, t.File)
+}
+
+// notRunnableTest reports why go test would not run fd as a test, or "":
+// the name must be Test or TestXxx with Xxx not starting with a lower-case
+// letter, and the declaration exactly func TestXxx(t *testing.T): no type
+// parameters, one non-variadic parameter of type *testing.T (by the file's
+// own name for the "testing" import), no results. go test itself only
+// checks for *T or *x.T; a stricter rule fails closed.
+func notRunnableTest(file *ast.File, fd *ast.FuncDecl) string {
+	name := fd.Name.Name
+	rest, ok := strings.CutPrefix(name, "Test")
+	if r, _ := utf8.DecodeRuneInString(rest); !ok || (rest != "" && unicode.IsLower(r)) {
+		return fmt.Sprintf("%s is not a test function go test runs (want Test or TestXxx, Xxx not starting with a lower-case letter)", name)
+	}
+	ft := fd.Type
+	params := ft.Params.List
+	if ft.TypeParams.NumFields() != 0 || ft.Results.NumFields() != 0 || len(params) != 1 || len(params[0].Names) > 1 || !isTestingT(file, params[0].Type) {
+		return fmt.Sprintf("%s has the wrong signature: must be func %s(t *testing.T)", name, name)
+	}
+	return ""
+}
+
+// isTestingT reports whether e is *testing.T under the file's own name for
+// the "testing" import (bare *T when it is dot-imported).
+func isTestingT(file *ast.File, e ast.Expr) bool {
+	star, ok := e.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	switch x := star.X.(type) {
+	case *ast.SelectorExpr:
+		pkg, ok := x.X.(*ast.Ident)
+		return ok && pkg.Name != "_" && x.Sel.Name == "T" && importsTestingAs(file, pkg.Name)
+	case *ast.Ident:
+		return x.Name == "T" && importsTestingAs(file, ".")
+	}
+	return false
+}
+
+func importsTestingAs(file *ast.File, local string) bool {
+	for _, imp := range file.Imports {
+		name := "testing"
+		if imp.Name != nil {
+			name = imp.Name.Name
+		}
+		if p, err := strconv.Unquote(imp.Path.Value); err == nil && p == "testing" && name == local {
+			return true
+		}
+	}
+	return false
 }
 
 func (tc *testChecker) checkFrontendTest(t TestRef) string {
