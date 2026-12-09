@@ -1734,6 +1734,25 @@ func applySnapshotAdmission(snap ConfigSnapshot) {
 // the blocklist (IP filter, rate limiter + exemptions, external auth, default
 // action, policy rules, SSL bypass, URL categories, file profiles, rewrite, DPI,
 // connection limits). Shared by the full-snapshot path and the delta path.
+//
+// PEER AUTHORITY (CLU-010). Every owner-authority list of the snapshot (each
+// list captureOwnedLists sends through wireList / wireCategoryOverrides)
+// installs through its owner's ...FromPeer installer, here, in
+// applySnapshotClusterRuntime and in applySnapshotExtendedState: a non-nil
+// list IS the leader's authority, because the leader publishes only proven
+// lists and sends an unproven one as absent. The install therefore proves the
+// list whatever this node held: contents equal to its own unproven seed (a
+// seeded list the leader adopted) and an empty list over an empty, unproven
+// one (a list the leader cleared) alike, and the owner's persistence then
+// records the proof for a restart. The operator installers (Set, ReplaceAll)
+// prove only a change (R1) and must not be used here: an HA standby, or a data
+// plane, that first syncs after the leader cleared its last policy rule would
+// install policy_rules: [] unproven, publish it as absent once promoted, and a
+// data plane that missed the clear would keep enforcing its stale rules. An
+// owner's validation and backstops are unchanged: a list it refuses installs
+// and proves nothing. A nil (absent) list is left untouched.
+// TestClusterPeerAuthority_PromotedStandbyPublishesTheLeadersLists pins this
+// for every list.
 func applySnapshotTrafficExceptBlocklist(snap ConfigSnapshot) {
 	applySnapshotAdmission(snap)
 
@@ -1743,17 +1762,15 @@ func applySnapshotTrafficExceptBlocklist(snap ConfigSnapshot) {
 	// value is enforced as deny, warned and counted, never rejected.
 	applySnapshotDefaultAction(snap.DefaultAction)
 
-	// Policy rules.
+	// Policy rules. One durable commit (CLU-010); best-effort as before. The
+	// leader's authority (see PEER AUTHORITY above), proven even when empty
+	// over an empty, unproven rulebase; a refused ruleset proves nothing.
 	if snap.PolicyRules != nil {
-		// One durable commit (CLU-010); best-effort as before.
-		_ = policyStore.replaceAllDurably(snap.PolicyRules)
+		_ = policyStore.replaceAllFromPeerDurably(snap.PolicyRules)
 	}
 
-	// SSL bypass patterns. Every seedable list below installs through its
-	// owner's ...FromPeer installer: a non-nil list here IS the leader's
-	// authority (it publishes only proven lists), so it is proven even when
-	// it equals this node's own unproven seed (CLU-010 seeded-configuration
-	// adoption) — an HA standby must publish an adopted list once promoted.
+	// SSL bypass patterns: the leader's authority, proven even when it equals
+	// this node's own unproven seed (CLU-010 seeded-configuration adoption).
 	if snap.SSLBypassPatterns != nil {
 		if err := sslBypass.SetFromPeer(snap.SSLBypassPatterns); err != nil {
 			logger.Printf("DataPlane: SSL bypass patterns: %v", err)
@@ -1804,8 +1821,9 @@ func applySnapshotTrafficExceptBlocklist(snap ConfigSnapshot) {
 	// interleave with a node-local interactive mutation, and deliberately NOT
 	// written to the follower's admin_settings (the CP re-syncs on every
 	// version bump — same posture as the file-profile / feed-config slices).
+	// The leader's authority, proven even when empty over empty.
 	if snap.RewriteRules != nil {
-		publishRewriteRules(snap.RewriteRules)
+		publishRewriteRulesFromPeer(snap.RewriteRules)
 	}
 
 	// DPI patterns.
@@ -1878,10 +1896,13 @@ func applySnapshotClusterRuntime(snap ConfigSnapshot) {
 	// ratchet lastVersion, after which the CP answers every later poll
 	// "unchanged" — so this line is the only notice that the node is
 	// converged on paper while serving the previous exclusions.
+	//
+	// The leader's authority: SetFromPeer proves the exclusion list even
+	// when empty over an empty, unproven one.
 	if snap.PACExclusions != nil {
 		cur := pacStore.Get()
 		cur.Exclusions = snap.PACExclusions
-		if err := pacStore.Set(cur); err != nil {
+		if err := pacStore.SetFromPeer(cur); err != nil {
 			// sanitizeLog + %q per the CWE-117 rule in conventions.md: CodeQL
 			// traces a user-provided value into this sink (alert 420). The
 			// error carries the store path, and Store.Set now reaches its
@@ -1901,7 +1922,8 @@ func applySnapshotClusterRuntime(snap ConfigSnapshot) {
 	// the snapshot CHANGES is settled durably before the write
 	// (pacSettlePendingBeforeWrite); if that cannot be persisted the PAC
 	// profiles slice is deferred to the next sync (the rest of the snapshot
-	// still applies).
+	// still applies). SetFromPeer proves each list the snapshot carried (the
+	// leader's authority), and only those: the lists keep separate authority.
 	if snap.PACProfiles != nil || snap.PACPools != nil {
 		unlock := pacProfilesWriterLock()
 		before := pacProfiles.Get()
@@ -1914,7 +1936,7 @@ func applySnapshotClusterRuntime(snap ConfigSnapshot) {
 		}
 		if err := pacSettlePendingBeforeWrite(before, cur); err != nil {
 			logger.Printf("DataPlane: PAC profiles not applied this sync (deferred): %v", err)
-		} else if err := pacProfiles.Set(cur); err != nil {
+		} else if err := pacProfiles.SetFromPeer(cur, snap.PACProfiles != nil, snap.PACPools != nil); err != nil {
 			logger.Printf("DataPlane: PAC profiles: %v", err)
 		}
 		unlock()
@@ -1977,14 +1999,19 @@ func applySnapshotSessionSecret(snap ConfigSnapshot) {
 // everything the IdP-sync early return is allowed to abort (split from
 // applyConfigSnapshot for gocognit; order preserved verbatim).
 func applySnapshotExtendedState(snap ConfigSnapshot) {
+	// Every list below installs through its owner's peer installer: the
+	// leader's authority, proven even when empty over an empty, unproven list
+	// or equal to this node's own seed (PEER AUTHORITY,
+	// applySnapshotTrafficExceptBlocklist).
+
 	// Bandwidth / QoS policies.
 	if snap.BandwidthPolicies != nil && globalBandwidth != nil {
-		globalBandwidth.ReplaceAll(snap.BandwidthPolicies)
+		globalBandwidth.ReplaceAllFromPeer(snap.BandwidthPolicies)
 	}
 
 	// Category groups.
 	if snap.CategoryGroups != nil {
-		globalCategoryGroups.ReplaceAll(snap.CategoryGroups)
+		globalCategoryGroups.ReplaceAllFromPeer(snap.CategoryGroups)
 		// P3.4 caller-side persist (Bucket-4 fsync-safe Save
 		// hardened in PR #246).
 		globalCategoryGroups.Save()
@@ -1993,7 +2020,6 @@ func applySnapshotExtendedState(snap ConfigSnapshot) {
 	// Named decryption profiles (nil-skip; applied here alongside category groups —
 	// both are named objects the policy rules reference by name).
 	if snap.DecryptionProfiles != nil {
-		// The leader's authority, proven even when it equals the seed.
 		globalDecryptionProfiles.ReplaceAllFromPeer(snap.DecryptionProfiles)
 		globalDecryptionProfiles.Save()
 	}
@@ -2004,7 +2030,6 @@ func applySnapshotExtendedState(snap ConfigSnapshot) {
 	// ClearAll + per-extension Add loop produced N+1 fsynced writes
 	// per snapshot apply (cap 10_000 per maxSnapFileBlockExtensions).
 	if snap.FileBlockExtensions != nil {
-		// The leader's authority, proven even when it equals the seed.
 		fileBlocker.ReplaceAllFromPeer(snap.FileBlockExtensions)
 	}
 
@@ -2021,7 +2046,7 @@ func applySnapshotExtendedState(snap ConfigSnapshot) {
 
 	// Node groups.
 	if snap.NodeGroups != nil && globalNodeGroups != nil {
-		globalNodeGroups.ReplaceAll(snap.NodeGroups)
+		globalNodeGroups.ReplaceAllFromPeer(snap.NodeGroups)
 	}
 
 	reportDroppedStartupOrderSlices(snap)
@@ -2115,13 +2140,15 @@ func applySnapshotSaaSFeed(snap ConfigSnapshot) {
 	}
 
 	// Category overrides: nil ⇒ CP did not send them (older/rolled-back) ⇒ keep
-	// the DP's local copy; non-nil ⇒ authoritative replacement (empty ⇒ wipe).
-	// ReplaceAll re-validates + persists overrides.json; the snapshot was already
-	// validated, so this cannot reject.
+	// the DP's local copy; non-nil ⇒ authoritative replacement (empty ⇒ wipe),
+	// proven even when empty over an empty, unproven set (the leader's
+	// authority: PEER AUTHORITY, applySnapshotTrafficExceptBlocklist).
+	// ReplaceAllFromPeer re-validates; Save persists overrides.json; the
+	// snapshot was already validated, so this cannot reject.
 	overridesChanged := false
 	if snap.CategoryOverrides != nil {
 		beforeFP := saasFeedOverridesFingerprint(globalCategoryOverrides.Get())
-		if err := globalCategoryOverrides.ReplaceAll(*snap.CategoryOverrides); err != nil {
+		if err := globalCategoryOverrides.ReplaceAllFromPeer(*snap.CategoryOverrides); err != nil {
 			logger.Printf("DataPlane: category overrides apply rejected: %v", err)
 		} else {
 			if serr := globalCategoryOverrides.Save(); serr != nil {

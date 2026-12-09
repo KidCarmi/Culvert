@@ -142,7 +142,8 @@ type Store struct {
 	// its steps succeeded and changed the groups (timestamps aside), before
 	// it persists, while it holds the commit lock ListForPublish takes (the
 	// memory mutators never assert it themselves, so none can forget it);
-	// and by ReplaceAll only when the install changes the groups.
+	// by ReplaceAll only when the install changes the groups; and by
+	// ReplaceAllFromPeer always (a peer's list is the leader's authority).
 	// MutateDurable's rollback puts the previous value back. Only a change
 	// proves the set (CLU-010 R1): a step or install that changed nothing
 	// keeps whatever it had.
@@ -1087,7 +1088,22 @@ func (s *Store) MatchesCategoryKeyByID(id, catKey string) (matched, resolved boo
 // client's ifVersion comparison and its protected mutation — the two writer
 // classes observe exactly one serial order, and the fence generation cannot
 // alias across them.
-func (s *Store) ReplaceAll(groups []Group) {
+func (s *Store) ReplaceAll(groups []Group) { s.replaceAll(groups, false) }
+
+// ReplaceAllFromPeer is ReplaceAll for a group list received in a peer's
+// configuration snapshot. A non-nil list in a peer snapshot IS the leader's
+// authority: the leader publishes only a proven list and sends an unproven
+// one as absent. So this install asserts authority whatever the store held,
+// an empty list over an empty, unproven one or contents equal to the current
+// ones included; the caller's Save then writes it, so a promoted standby
+// publishes the leader's clear and a restart restores it. Only the
+// snapshot-apply path calls it; a local rollback or import keeps the "only a
+// change proves" rule (CLU-010 R1).
+func (s *Store) ReplaceAllFromPeer(groups []Group) { s.replaceAll(groups, true) }
+
+// replaceAll is ReplaceAll's body; peer asserts authority whatever the
+// contents.
+func (s *Store) replaceAll(groups []Group, peer bool) {
 	s.mutMu.Lock()
 	defer s.mutMu.Unlock()
 	built := make(map[string]*Group, len(groups))
@@ -1116,10 +1132,11 @@ func (s *Store) ReplaceAll(groups []Group) {
 	// Only a change proves the set (CLU-010 R1): an install of the groups the
 	// store already holds — an empty set over an empty one, a rollback or
 	// import of a version captured before any change — keeps the authority.
+	// A peer's set is authority as sent.
 	before := s.listLocked()
 	s.groups = built
 	s.order = order
-	if !s.emptyAuth.Load() && !sameGroupValues(before, s.listLocked()) {
+	if !s.emptyAuth.Load() && (peer || !sameGroupValues(before, s.listLocked())) {
 		s.emptyAuth.Store(true)
 	}
 	// Bulk install = a content change: advance the client-visible fence so any

@@ -228,13 +228,28 @@ func (s *Store) saveLockedErr() error {
 	return nil
 }
 
-// ReplaceAll atomically replaces all groups (used by config snapshot sync).
-// Only a change asserts empty authority (CLU-010 R1): an empty set installed
-// over an empty one keeps the authority the set had.
-func (s *Store) ReplaceAll(groups []Group) {
+// ReplaceAll atomically replaces all groups as a local bulk install. Only a
+// change asserts empty authority (CLU-010 R1): an empty set installed over an
+// empty one keeps the authority the set had. The cluster snapshot apply uses
+// ReplaceAllFromPeer.
+func (s *Store) ReplaceAll(groups []Group) { s.replaceAll(groups, false) }
+
+// ReplaceAllFromPeer is ReplaceAll for a group list received in a peer's
+// configuration snapshot. A non-nil list in a peer snapshot IS the leader's
+// authority: the leader publishes only a proven list and sends an unproven
+// one as absent. So this install asserts authority whatever the set held, an
+// empty list over an empty, unproven one included, and persists it, so a
+// promoted standby publishes the leader's clear and a restart restores it.
+// Only the snapshot-apply path calls it; a local rollback or import keeps the
+// "only a change proves" rule (CLU-010 R1).
+func (s *Store) ReplaceAllFromPeer(groups []Group) { s.replaceAll(groups, true) }
+
+// replaceAll is ReplaceAll's body; peer asserts authority whatever the
+// contents.
+func (s *Store) replaceAll(groups []Group, peer bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.groups) > 0 || len(groups) > 0 {
+	if peer || len(s.groups) > 0 || len(groups) > 0 {
 		s.emptyAuth.Store(true)
 	}
 	s.groups = make([]Group, len(groups))
