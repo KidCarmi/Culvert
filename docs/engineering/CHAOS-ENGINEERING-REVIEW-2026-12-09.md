@@ -87,7 +87,26 @@ reads:
 | `…/memory/process_api/01a25d11-…/claude-code-bash/memory.limit_in_bytes` (the process's OWN cgroup) | **`14338412544`** = 13.35 GiB — a real cap |
 | intermediate ancestors (`/process_api`, `/process_api/01a25d11-…`) | `9223372036854771712` (unlimited) |
 | `initMemoryBackstop` outcome on that node, before this round | `not_detected`; `debug.SetMemoryLimit` **not called**; diagnostics row **`ok`** |
-| after this round | `active`, soft limit **10939 MiB** (80% of 13.35 GiB), row `ok` **naming the cgroup file it read** |
+
+And after this round, driving the real `initMemoryBackstop` against this host's
+actual cgroup files (not a fixture):
+
+```
+probe: limit=14338412544 read=true candidates=5
+  source="/sys/fs/cgroup/memory/process_api/01a25d11-…/claude-code-bash/memory.limit_in_bytes"
+  candidates: /sys/fs/cgroup/memory.max                     (absent)
+              /sys/fs/cgroup/memory/memory.limit_in_bytes   (unlimited sentinel)
+              …/process_api/01a25d11-…/claude-code-bash/…   (14338412544)  ← chosen
+              …/process_api/01a25d11-…/…                    (unlimited)
+              …/process_api/…                               (unlimited)
+initMemoryBackstop: mode=active softMiB=10939 containerMiB=13674
+diagnostics row:    status=ok  "soft memory limit set to 10939 MiB (80% of the
+                    13674 MiB limit read from /sys/fs/cgroup/memory/…/memory.limit_in_bytes)"
+```
+
+The backstop engages where it previously did not, at 80% of the cap that
+actually binds this process, and the row names the file so the number is
+checkable.
 
 A node capped at 13.35 GiB concluded it was uncapped, installed no backstop,
 and reported that as a healthy posture.
