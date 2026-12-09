@@ -2552,7 +2552,7 @@ export interface paths {
         };
         /**
          * MCP health & durability
-         * @description Capability-isolated MCP health — Gateway/Management runtime and PR-8 durability state, distribution_state local_only, and Management access surface.
+         * @description Capability-isolated MCP health — Gateway/Management runtime and event-durability state, distribution_state local_only, and Management access surface.
          */
         get: operations["getMCPHealth"];
         put?: never;
