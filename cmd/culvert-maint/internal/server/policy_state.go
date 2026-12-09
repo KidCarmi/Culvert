@@ -42,10 +42,16 @@ type PolicyState struct {
 	invalidRevision uint64
 	// lastWrite is when this process last wrote the overlay (rate limit).
 	lastWrite time.Time
-	// now, beforeRename and onDirSync are test seams.
+	// unsynced is set while current was renamed into place but the directory
+	// fsync after the rename failed: the file is current, its durability is
+	// not confirmed. A retry of that write re-attempts the fsync; any later
+	// successful directory fsync covers it.
+	unsynced bool
+	// now, beforeRename and onDirSync are test seams. onDirSync sees every
+	// directory fsync first; a non-nil return is injected as its failure.
 	now          func() time.Time
 	beforeRename func()
-	onDirSync    func(dir string)
+	onDirSync    func(dir string) error
 }
 
 // NewPolicyState records what cfg's start did with the overlay.
@@ -133,10 +139,16 @@ func (p *PolicyState) pending() map[string]string {
 	return out
 }
 
+// errOverlayUnsynced marks a writeOverlay failure after the rename: the file
+// on disk is the new overlay, only the directory fsync failed.
+var errOverlayUnsynced = errors.New("policy: overlay renamed, directory fsync failed")
+
 // writeOverlay writes o to <state_dir>/policy/overlay.json: the agent's own
 // encoding, a temp file in the same directory, fsync, mode 0600, rename,
 // fsync of the directory. A crash leaves the old file or the new one, never
-// a torn one. Caller holds mu.
+// a torn one. An error wrapping errOverlayUnsynced means the rename happened
+// (o is the file now); any other error means the old file is untouched.
+// Caller holds mu.
 func (p *PolicyState) writeOverlay(o *config.Overlay) error {
 	data, err := config.EncodeOverlay(o)
 	if err != nil {
@@ -172,13 +184,31 @@ func (p *PolicyState) writeOverlay(o *config.Overlay) error {
 	if err := os.Rename(tmpName, path); err != nil { // #nosec G703 -- both names are under the agent's own state_dir
 		return fmt.Errorf("policy: rename: %w", err)
 	}
-	return p.syncDir(dir)
+	if err := p.syncDir(dir); err != nil {
+		return fmt.Errorf("%w: %w", errOverlayUnsynced, err)
+	}
+	return nil
+}
+
+// resync re-attempts the directory fsync of an overlay renamed into place
+// whose fsync failed, and clears unsynced when it succeeds. Caller holds mu.
+func (p *PolicyState) resync() error {
+	if !p.unsynced {
+		return nil
+	}
+	if err := p.syncDir(filepath.Dir(config.OverlayPath(p.cfg.StateDir))); err != nil {
+		return err
+	}
+	p.unsynced = false
+	return nil
 }
 
 // syncDir fsyncs dir, reporting it to the test seam first.
 func (p *PolicyState) syncDir(dir string) error {
 	if p.onDirSync != nil {
-		p.onDirSync(dir)
+		if err := p.onDirSync(dir); err != nil {
+			return fmt.Errorf("policy: fsync dir: %w", err)
+		}
 	}
 	return syncDir(dir)
 }

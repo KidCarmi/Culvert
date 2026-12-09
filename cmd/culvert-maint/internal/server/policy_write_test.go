@@ -505,7 +505,7 @@ func TestPolicyPut_NewerSchemaOverlay(t *testing.T) {
 func TestPolicyPut_FirstWritePersistsPolicyDirEntry(t *testing.T) {
 	r := newPolicyRig(t, "", "")
 	var synced []string
-	r.srv.policy.onDirSync = func(dir string) { synced = append(synced, dir) }
+	r.srv.policy.onDirSync = func(dir string) error { synced = append(synced, dir); return nil }
 	if code, resp := r.put(0, `{"runtime_health_interval":"5m"}`, "", testRequestID); code != http.StatusOK {
 		t.Fatalf("%d %v", code, resp)
 	}
@@ -550,5 +550,80 @@ func TestPolicyPut_InvalidOverlayRepairUsesAdvertisedRevision(t *testing.T) {
 	}
 	if rev, _ := resp["revision"].(float64); rev != 2 {
 		t.Errorf("repair revision = %v, want 2 (revisions never repeat)", resp["revision"])
+	}
+}
+
+// TestPolicyPut_DirSyncFailureAfterRenameAdvancesFence: once the rename has
+// replaced the overlay, the file on disk is the new revision even when the
+// directory fsync that follows fails. The write is still reported as failed
+// (its durability is unconfirmed), but the advertised revision and the fence
+// must follow the file: a write fenced on the old revision is a stale write
+// and must not overwrite the overlay (and reuse its revision), and a write
+// fenced on the new one is accepted. A retry of the same request is not
+// answered 200 until the directory fsync has succeeded.
+func TestPolicyPut_DirSyncFailureAfterRenameAdvancesFence(t *testing.T) {
+	r := newPolicyRig(t, "", "")
+	if code, resp := r.put(0, `{"runtime_health_interval":"5m"}`, "", newID(1)); code != http.StatusOK {
+		t.Fatalf("%d %v", code, resp)
+	}
+	r.advance(time.Minute)
+	policyDir := filepath.Dir(config.OverlayPath(r.state))
+	failSync := true
+	r.srv.policy.onDirSync = func(dir string) error {
+		if failSync && dir == policyDir { // the fsync after the rename
+			return errors.New("injected EIO")
+		}
+		return nil
+	}
+	code, resp := r.put(1, `{"runtime_health_interval":"1h"}`, "", newID(2))
+	if code != http.StatusInternalServerError || resp["error"] != "overlay_write_failed" || resp["revision"] != float64(2) {
+		t.Fatalf("dir fsync failure after the rename: HTTP %d %v, want 500 overlay_write_failed at revision 2", code, resp)
+	}
+	onDisk, reason := config.DecodeOverlay(r.overlayBytes())
+	if onDisk == nil || onDisk.Revision != 2 || onDisk.Keys[config.KeyRuntimeHealthInterval] != "1h" {
+		t.Fatalf("overlay on disk = %+v (%s), want the renamed revision 2", onDisk, reason)
+	}
+	p := r.policy()
+	if p.Overlay == nil || p.Overlay.Revision != 2 || p.Overlay.State != config.OverlayStatePending {
+		t.Fatalf("status overlay = %+v, want pending at revision 2 (the file on disk)", p.Overlay)
+	}
+	if s := p.setting(config.KeyRuntimeHealthInterval); s == nil || s.Pending != "1h0m0s" {
+		t.Fatalf("status pending runtime_health_interval = %+v, want 1h0m0s", s)
+	}
+	var failedFor2 bool
+	for _, e := range r.audits("policy.update") {
+		if e.OpID == newID(2) && e.Outcome == audit.OutcomeFailed && e.FailureReason == "overlay_dir_sync_failed" {
+			failedFor2 = true
+		}
+	}
+	if !failedFor2 {
+		t.Error("the unconfirmed write was not audited as failed with overlay_dir_sync_failed")
+	}
+
+	// A retry of the same request while the fsync still fails is not a 200.
+	if code, resp := r.put(1, `{"runtime_health_interval":"1h"}`, "", newID(2)); code != http.StatusInternalServerError || resp["revision"] != float64(2) {
+		t.Fatalf("retry while the fsync fails: HTTP %d %v, want 500 at revision 2", code, resp)
+	}
+	failSync = false
+	r.advance(time.Minute)
+
+	// A write fenced on the stale revision is refused and writes nothing.
+	written := r.overlayBytes()
+	code, resp = r.put(1, `{"runtime_health_interval":"15m"}`, "", newID(3))
+	if code != http.StatusConflict || resp["error"] != "revision_conflict" || resp["revision"] != float64(2) {
+		t.Fatalf("stale-revision write after the unconfirmed rename: HTTP %d %v, want 409 revision_conflict at 2", code, resp)
+	}
+	if !bytes.Equal(written, r.overlayBytes()) {
+		t.Fatalf("a stale-revision write overwrote the overlay:\n%s\nwas\n%s", r.overlayBytes(), written)
+	}
+
+	// The retry of the same request, once the fsync succeeds, is the 200.
+	if code, resp := r.put(1, `{"runtime_health_interval":"1h"}`, "", newID(2)); code != http.StatusOK || resp["revision"] != float64(2) || resp["deduped"] != true {
+		t.Fatalf("retry after the fsync recovered: HTTP %d %v, want 200 deduped at revision 2", code, resp)
+	}
+
+	// A write fenced on the new revision continues the sequence.
+	if code, resp := r.put(2, `{"runtime_health_interval":"15m"}`, "", newID(4)); code != http.StatusOK || resp["revision"] != float64(3) {
+		t.Fatalf("write fenced on the new revision: HTTP %d %v, want 200 at revision 3", code, resp)
 	}
 }
