@@ -84,6 +84,10 @@ var awMutators = map[string]func(t *testing.T, s *Store){
 		s.ReplaceAll([]Group{{Name: "aw", Categories: []string{"Gambling"}}})
 		awMust(t, s.SaveErr())
 	},
+	"ReplaceAllFromPeer": func(t *testing.T, s *Store) {
+		s.ReplaceAllFromPeer([]Group{{Name: "aw", Categories: []string{"Gambling"}}})
+		awMust(t, s.SaveErr())
+	},
 }
 
 var awNonMutators = map[string]string{
