@@ -46,6 +46,55 @@ before any code was written, per the convention below, and checked against
 `CHAOS-138` (checked across all 100 open PRs' titles and bodies). This sweep
 took 138 and will not move.
 
+The 2026-12-09 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-09.md) —
+CHAOS-138 (THE PROTECTION THAT READ THE WRONG CGROUP, AND THE ROW THAT CALLED
+ITS ABSENCE OK). `memory_backstop.go` exists to turn a 2 M-host config-apply
+spike into GC pressure instead of an OOM kill, and it is scrupulous about not
+over-claiming what a soft limit can reclaim. It read the cgroup MOUNT ROOT.
+Docker on a cgroup-v1 host does not virtualize the cgroup mount, and neither
+does Kubernetes: the container sees the full host hierarchy, the root reports
+the kernel's unlimited sentinel, and the real cap sits on the NESTED path named
+by `/proc/self/cgroup`. So the probe returned `(0,false)`,
+`debug.SetMemoryLimit` was NEVER CALLED, and `checkMemoryBackstop` rendered
+that as **`diagOK`** — "expected outside a memory-capped container" — on a
+capped node. Measured on a live cgroup-v1 container: the process's own cgroup
+carried `memory.limit_in_bytes = 14338412544` (13.35 GiB) while the root the
+code read carried `9223372036854771712`; backstop absent, row OK. **The
+inversion is one sentence:** the effective limit is the TIGHTEST limit on the
+path from this process's cgroup up to the root, because an ancestor's limit
+binds every descendant — and the code read the LOOSEST point of that path, the
+root, which on a non-namespaced host is the host itself. It looked correct
+because under a cgroup NAMESPACE (Docker's default on a cgroup-v2 host) the
+root IS this process's cgroup, so the probe is right in exactly the layout it
+was developed in. **And the detection was the one part of the file with no
+test** — the original suite says so in as many words ("the one code path of
+`initMemoryBackstop` that does not depend on reading real cgroup files") —
+because two hardcoded paths cannot be redirected from a test. Shipped: the
+probe resolves this process's own cgroup from `/proc/self/cgroup` (the v2
+`0::` line and any v1 line whose co-mounted controller list contains
+`memory`) and walks it up to the root, taking the MINIMUM finite limit, which
+is monotone — a new candidate can only tighten the answer; the mount-root files
+stay in the candidate set so the namespaced layout that already worked is
+pinned by a no-regression control; `memBackstopUndetermined` splits "no
+candidate file could be read, so the cap is UNKNOWN" (now `diagWarn` with
+`GOMEMLIMIT` as the action) from "the hierarchy was readable and carries no
+cap" (an honest `diagOK`), which is the collapse that let a capped node report
+healthy; every row and boot line naming a limit now names the cgroup FILE it
+came from, so the number is checkable with one `cat`; and `cgroupRoot` /
+`procSelfCgroup` are seams, with eleven tests of which three carry a
+differential oracle that reproduces the pre-fix root-only read, so a quiet
+revert fails on the oracle rather than on a constant. **Refused, with reasons in §8:** no
+background re-probe loop and no re-probe inside the diagnostics handler (the
+cap is still read once, so an in-place `docker update --memory` or Kubernetes
+pod resize leaves a stale soft limit — recorded as residual R1, because the fix
+is a new supervised worker to detect an operator action the operator already
+took, and that trade is an owner call); no metric (a startup constant would be
+a constant gauge, and it would pull in GUI/API parity for no new information);
+no alert (a posture is not an episode, and it would page every dev run); no new
+operator setting (`GOMEMLIMIT` already is the escape hatch); and the 128 MiB
+floor and 80% fraction are untouched, neither being implicated.
+
 **2026-11-21 — `CHAOS-126` CLAIMED (placeholder, commit one). Domain: the
 OBSERVABILITY PLANE'S OWN LOSS ACCOUNTING — the OTLP SPAN BUFFER at a
 collector failure and at a restart. `SpanExporter.push` DRAINS the ring buffer
