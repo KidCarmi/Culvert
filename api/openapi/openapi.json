@@ -1309,6 +1309,37 @@
             "description": "Whether this node holds HA leadership for leadership-dependent operations.",
             "type": "boolean"
           },
+          "preserved_snapshot": {
+            "description": "Control Plane: the preserved snapshot (ADR-0064 part D7a), the last commit of a leadership this node left, kept with its own lineage, version, digest and provenance tag and the ancestry record as it stood then. Written when a demoted leader begins its first resync; reconciliation reads it. A standby states its lineage and record on every HA sync until the leader acknowledges it (part D7b). Nothing served depends on it yet.",
+            "properties": {
+              "acknowledged": {
+                "description": "Present only: whether a leader acknowledged this preserved commit's lineage and version after deciding on it durably; until then the standby states it on every HA sync.",
+                "type": "boolean"
+              },
+              "error": {
+                "description": "Why the stored preserved snapshot could not be read.",
+                "type": "string"
+              },
+              "lineage": {
+                "description": "Present only: the lineage the preserved commit was made on.",
+                "type": "string"
+              },
+              "present": {
+                "description": "Whether a readable preserved snapshot is stored.",
+                "type": "boolean"
+              },
+              "tagged": {
+                "description": "Present only: whether the preserved commit carries a provenance tag.",
+                "type": "boolean"
+              },
+              "version": {
+                "description": "Present only: the preserved commit's own version (never relabelled).",
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
           "promise_refused": {
             "description": "Standby only. Why this standby last refused its revalidating leader a promise (lease mode, promoted, term mismatch, cap reached, write failed).",
             "type": "string"
@@ -1320,6 +1351,107 @@
           "promise_status": {
             "description": "Revalidating leader only. The state of the standby promise this node needs to resume (ADR-0064 part C): requested, granted (committing), or refused with the standby's reason.",
             "type": "string"
+          },
+          "publication_gate": {
+            "description": "Control Plane: what the data planes polling this node state about the configuration they hold, classified against this node's ancestry record and provenance keyring (ADR-0064 part D). In-memory, one entry per node; display only, it changes nothing that is served. Also the gate's armed state (ADR-0064 part D6b).",
+            "properties": {
+              "arm_reason": {
+                "description": "Armed only: why it armed (promotion).",
+                "type": "string"
+              },
+              "armed": {
+                "description": "Whether the publication gate is armed: every promotion arms it, and it disarms once every enrolled data plane has reported a trusted version since the arming, or when this node stops leading. Only the HA leader reports true. State only: nothing served depends on it yet.",
+                "type": "boolean"
+              },
+              "armed_at": {
+                "description": "Armed only: when the gate armed.",
+                "format": "date-time",
+                "type": "string"
+              },
+              "armed_lineage": {
+                "description": "Armed only: the activation lineage that armed it.",
+                "type": "string"
+              },
+              "classes": {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "description": "Nodes per class: holds_nothing, trusted (an ancestor of this node's configuration), not_ancestry (a validly tagged version this node never received), contradiction (a valid tag above a version the record knows exactly), unknown (no lineage, no valid tag, or not decidable).",
+                "type": "object"
+              },
+              "disarm_enrolled": {
+                "description": "Armed only: enrolled, non-revoked data planes the automatic disarm waits for.",
+                "type": "integer"
+              },
+              "disarm_pending": {
+                "description": "Armed only: how many of them have not reported a trusted version since the arming.",
+                "type": "integer"
+              },
+              "lineage_less": {
+                "description": "Nodes that state no lineage (an older build, or a node holding an untagged snapshot).",
+                "type": "integer"
+              },
+              "lines": {
+                "description": "Operator-facing summary lines for the conditions above.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "nodes": {
+                "description": "The nodes not classified trusted or holds_nothing, by node ID, at most 50.",
+                "items": {
+                  "properties": {
+                    "class": {
+                      "type": "string"
+                    },
+                    "lineage": {
+                      "type": "string"
+                    },
+                    "node_id": {
+                      "type": "string"
+                    },
+                    "seen": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "version": {
+                      "format": "int64",
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "overflow": {
+                "description": "Reports from further nodes not recorded because the table is full.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "promoted_from": {
+                "description": "Armed only, when the promotion followed a leader: the lineage it followed, the version it had applied (cap), and the top of the diagnostic window (cap, cap + 2^20].",
+                "properties": {
+                  "cap": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "lineage": {
+                    "type": "string"
+                  },
+                  "window_high": {
+                    "format": "int64",
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "state_error": {
+                "description": "Why the stored gate state could not be read (it is then read as unarmed).",
+                "type": "string"
+              }
+            },
+            "type": "object"
           },
           "publish_authorized": {
             "description": "Whether this node may distribute configuration and accept changes to it. False for a node that holds the leader role without the fencing lease (publish_hold_reason says so).",
