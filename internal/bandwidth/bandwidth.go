@@ -357,14 +357,29 @@ func (m *Manager) AllowBytes(policyName string, n int64) bool {
 	return tb.consume(n)
 }
 
-// ReplaceAll atomically replaces all policies (used for config sync from CP).
-// Only a change asserts empty authority (CLU-010 R1): an empty set installed
-// over an empty one keeps the authority the set had.
-func (m *Manager) ReplaceAll(policies []Policy) {
+// ReplaceAll atomically replaces all policies as a local bulk install. Only a
+// change asserts empty authority (CLU-010 R1): an empty set installed over an
+// empty one keeps the authority the set had. The cluster snapshot apply uses
+// ReplaceAllFromPeer.
+func (m *Manager) ReplaceAll(policies []Policy) { m.replaceAll(policies, false) }
+
+// ReplaceAllFromPeer is ReplaceAll for a policy list received in a peer's
+// configuration snapshot. A non-nil list in a peer snapshot IS the leader's
+// authority: the leader publishes only a proven list and sends an unproven
+// one as absent. So this install asserts authority whatever the set held, an
+// empty list over an empty, unproven one included, and persists it, so a
+// promoted standby publishes the leader's clear and a restart restores it.
+// Only the snapshot-apply path calls it; a local rollback or import keeps the
+// "only a change proves" rule (CLU-010 R1).
+func (m *Manager) ReplaceAllFromPeer(policies []Policy) { m.replaceAll(policies, true) }
+
+// replaceAll is ReplaceAll's body; peer asserts authority whatever the
+// contents.
+func (m *Manager) replaceAll(policies []Policy, peer bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if len(m.policies) > 0 || len(policies) > 0 {
+	if peer || len(m.policies) > 0 || len(policies) > 0 {
 		m.emptyAuth.Store(true)
 	}
 	m.policies = make([]Policy, len(policies))

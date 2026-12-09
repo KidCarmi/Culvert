@@ -466,6 +466,27 @@ func (ps *PolicyStore) replaceAllDurably(rules []PolicyRule) error {
 	return err
 }
 
+// replaceAllFromPeerDurably is replaceAllDurably for a rule list received in
+// a peer's configuration snapshot. A non-nil list in a peer snapshot IS the
+// leader's authority: the leader publishes only a proven rulebase and sends an
+// unproven one as absent. So this install asserts empty authority whatever the
+// store held, an empty list over an empty, unproven rulebase included, and the
+// SaveErr that follows writes it, so a restart restores the proof. Without
+// that, an HA standby that first synced after the leader cleared its last
+// rule would publish policy_rules as absent once promoted, and a data plane
+// that missed the clear would keep its stale rules (CLU-010). A ruleset this
+// build cannot enforce is still refused whole (replaceAll): nothing is
+// installed and nothing is asserted. Only the snapshot-apply path calls it; a
+// configuration rollback or import keeps "only a change proves" (R1).
+func (ps *PolicyStore) replaceAllFromPeerDurably(rules []PolicyRule) error {
+	proven := true
+	_, err := ps.applyDurably(func() int {
+		ps.replaceAll(rules, &proven)
+		return 1
+	})
+	return err
+}
+
 // listWithAuth is List plus the empty authority from the same read lock: the
 // pre-mutation pair a failed-persist rollback (restoreAfterFailedPersist)
 // reinstates together.
@@ -918,7 +939,9 @@ func (ps *PolicyStore) restoreAfterFailedPersist(rules []PolicyRule, emptyAuth b
 }
 
 // replaceAll is ReplaceAll; a non-nil emptyAuth replaces the authority bit the
-// replacement would otherwise assert.
+// replacement would otherwise assert (a failed-persist rollback restores the
+// previous bit, a peer install asserts it). A refused ruleset returns before
+// either, so it installs and asserts nothing.
 func (ps *PolicyStore) replaceAll(rules []PolicyRule, emptyAuth *bool) {
 	// A rule this build cannot enforce (unknown ruleType, or any shape
 	// policyRulePersistable refuses): refuse the whole replacement and keep the

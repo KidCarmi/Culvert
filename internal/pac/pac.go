@@ -177,7 +177,24 @@ func (s *Store) getLocked() Config {
 // API boundary (ValidateConfig). Tolerant of CONTENT is not tolerant of a
 // failed write — those callers rely on the commit ordering above, not on
 // inspecting the error.
-func (s *Store) Set(c Config) error {
+func (s *Store) Set(c Config) error { return s.set(c, false) }
+
+// SetFromPeer is Set for a configuration whose exclusion list was received in
+// a peer's configuration snapshot. A non-nil list in a peer snapshot IS the
+// leader's authority: the leader publishes only a proven list and sends an
+// unproven one as absent. So this commit asserts the exclusion list's
+// authority whatever the store held, an empty list over an empty, unproven
+// one included, and writes it as [] so a restart restores it; a promoted
+// standby then publishes the leader's clear. The persist-before-swap contract
+// is unchanged: a failed write commits nothing, the authority included. Only
+// the snapshot-apply path calls it, and only for a snapshot that carried the
+// exclusions; a local rollback, import or configuration save keeps the "only
+// a change proves" rule (CLU-010 R1).
+func (s *Store) SetFromPeer(c Config) error { return s.set(c, true) }
+
+// set is Set's body; peer asserts the exclusion list's authority whatever the
+// contents.
+func (s *Store) set(c Config, peer bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// The token is owned by the store, never by the caller: every committed
@@ -196,8 +213,9 @@ func (s *Store) Set(c Config) error {
 	stamp := nextModTime(s.modTime)
 	// Only a change to the exclusion list asserts its empty authority
 	// (CLU-010 R1): a host/port-only save, a merge import or a rollback that
-	// leaves an empty list empty keeps the authority it had.
-	auth := s.emptyAuth || len(s.cfg.Exclusions) > 0 || len(c.Exclusions) > 0
+	// leaves an empty list empty keeps the authority it had. A peer's list is
+	// authority as sent.
+	auth := peer || s.emptyAuth || len(s.cfg.Exclusions) > 0 || len(c.Exclusions) > 0
 	if s.path != "" {
 		data, err := json.MarshalIndent(onDiskConfig(c, auth), "", "  ")
 		if err != nil {

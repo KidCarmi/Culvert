@@ -315,8 +315,34 @@ func (s *ProfileStore) Set(cfg ProfilesConfig) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.setLocked(cfg, "", "")
+	return s.setLocked(cfg, "", "", listProof{})
 }
+
+// SetFromPeer is Set for a configuration whose profile list (profiles true)
+// and/or pool list (pools true) was received in a peer's configuration
+// snapshot. A non-nil list in a peer snapshot IS the leader's authority: the
+// leader publishes only proven lists and sends an unproven one as absent. So
+// this commit asserts the authority of each list the snapshot carried
+// whatever the store held, an empty list over an empty, unproven one
+// included, and writes it as [] so a restart restores it; a promoted standby
+// then publishes the leader's clear. A list the snapshot omitted keeps its own
+// authority (the two lists share a file, not a flag). The persist-before-swap
+// contract is unchanged: a failed write commits nothing, the authority
+// included. Only the snapshot-apply path calls it; a local rollback, import or
+// admin write keeps the "only a change proves" rule (CLU-010 R1).
+func (s *ProfileStore) SetFromPeer(cfg ProfilesConfig, profiles, pools bool) error {
+	if h := ProfileSetHook; h != nil {
+		h(cfg)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.setLocked(cfg, "", "", listProof{profiles: profiles, pools: pools})
+}
+
+// listProof names the lists a commit proves whatever their contents: those a
+// peer's configuration snapshot carried (SetFromPeer). The zero value proves
+// only by change (CLU-010 R1).
+type listProof struct{ profiles, pools bool }
 
 // ProfileWriteID returns the durable identity of the writer that last
 // changed profile id: the operationId of the lifecycle commit that installed
@@ -361,7 +387,7 @@ func (s *ProfileStore) SetIfGeneration(cfg ProfilesConfig, expected uint64) erro
 	if s.gen != expected {
 		return fmt.Errorf("%w (generation %d, candidate built at %d)", ErrProfilesChanged, s.gen, expected)
 	}
-	return s.setLocked(cfg, "", "")
+	return s.setLocked(cfg, "", "", listProof{})
 }
 
 // CommitIfGeneration is SetIfGeneration for a LIFECYCLE commit of profile
@@ -380,7 +406,7 @@ func (s *ProfileStore) CommitIfGeneration(cfg ProfilesConfig, expected uint64, p
 	if s.gen != expected {
 		return fmt.Errorf("%w (generation %d, candidate built at %d)", ErrProfilesChanged, s.gen, expected)
 	}
-	return s.setLocked(cfg, profileID, writeID)
+	return s.setLocked(cfg, profileID, writeID, listProof{})
 }
 
 // setLocked is the persist-before-swap commit (2F-B, C1): the durable write
@@ -391,13 +417,14 @@ func (s *ProfileStore) CommitIfGeneration(cfg ProfilesConfig, expected uint64, p
 // / commitWriteID name the lifecycle commit's target profile and its
 // operationId ("" for any other writer); the per-profile provenance is
 // derived by nextProvenance and written in the SAME atomic write.
-func (s *ProfileStore) setLocked(cfg ProfilesConfig, commitProfileID, commitWriteID string) error {
+func (s *ProfileStore) setLocked(cfg ProfilesConfig, commitProfileID, commitWriteID string, proof listProof) error {
 	next := copyProfilesConfig(cfg)
 	normalizeProfileRevisions(&next)
 	prov := nextProvenance(s.cfg, s.provenance, next, commitProfileID, commitWriteID)
-	// Only a change to a list asserts its empty authority (CLU-010 R1).
-	profilesAuth := s.profilesAuth || len(s.cfg.Profiles) > 0 || len(next.Profiles) > 0
-	poolsAuth := s.poolsAuth || len(s.cfg.Pools) > 0 || len(next.Pools) > 0
+	// Only a change to a list asserts its empty authority (CLU-010 R1); a
+	// list a peer's snapshot carried is authority as sent (proof).
+	profilesAuth := proof.profiles || s.profilesAuth || len(s.cfg.Profiles) > 0 || len(next.Profiles) > 0
+	poolsAuth := proof.pools || s.poolsAuth || len(s.cfg.Pools) > 0 || len(next.Pools) > 0
 	if s.path != "" {
 		onDisk := profilesFile{ProfilesConfig: onDiskProfiles(next, profilesAuth, poolsAuth), Provenance: prov}
 		data, err := json.MarshalIndent(onDisk, "", "  ")

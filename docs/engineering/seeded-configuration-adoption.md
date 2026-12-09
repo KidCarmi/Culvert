@@ -166,6 +166,27 @@ planes. A local rollback or import keeps the ordinary installers, where only
 a change proves (CLU-010 R1); an absent (`null`) field leaves the node's list
 untouched.
 
+The rule is not specific to seeds: every owner-authority list of the snapshot
+installs through a peer installer, because the same gap opens for a list that
+seeds nothing. An HA standby (or data plane) whose policy rulebase is empty
+and unproven, syncing after the leader cleared its last rule, installed
+`policy_rules: []` through the operator path, which proves only a change, so
+the empty-over-empty install stayed unproven; once promoted it published
+`policy_rules` as absent, and a data plane that missed the clear kept its
+stale rules. The non-seeded owners therefore have peer installers too:
+`PolicyStore.replaceAllFromPeerDurably`, `ReplaceAllFromPeer` for bandwidth
+policies, node groups, category groups and category overrides,
+`pac.Store.SetFromPeer` (exclusions) and `pac.ProfileStore.SetFromPeer`
+(only the profile and/or pool list the snapshot carried), and
+`Rewriter.SetRulesFromPeer` (`publishRewriteRulesFromPeer`). Each proves the
+list whatever the node held, keeps the owner's validation (a refused policy
+ruleset or override set installs and proves nothing) and persists the proof
+through the owner's ordinary save (the policy file is written as `[]`; rewrite
+rules reach admin settings at the promotion handover's save).
+`TestClusterPeerAuthority_PromotedStandbyPublishesTheLeadersLists` drives the
+promotion scenario for every owner-authority list and fails when a new list is
+added without a row.
+
 ### 4. Backward compatibility
 
 - No provenance file means no adoptions: binary seeds behave exactly as on

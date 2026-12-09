@@ -60,6 +60,10 @@ var awMutators = map[string]func(t *testing.T, s *Store){
 		_, err := s.ReplaceAllDurable(nil, awChanged, awRev)
 		awMust(t, err)
 	},
+	"ReplaceAllFromPeer": func(t *testing.T, s *Store) {
+		awMust(t, s.ReplaceAllFromPeer(awChanged))
+		awMust(t, s.Save()) // bulk installs are memory-only; callers save
+	},
 }
 
 var awNonMutators = map[string]string{

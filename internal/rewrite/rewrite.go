@@ -190,8 +190,9 @@ type Rewriter struct {
 
 	// emptyAuth: the current contents, EMPTY included, were installed in this
 	// process (EmptyAuthoritative). Set by publishLocked (which every mutator
-	// calls) whenever the set holds a rule, and by RestoreRules, which the
-	// owner restoring a saved admin_settings rule set calls. Only a change
+	// calls) whenever the set holds a rule, by RestoreRules, which the
+	// owner restoring a saved admin_settings rule set calls, and by
+	// SetRulesFromPeer, which the cluster snapshot apply calls. Only a change
 	// proves an empty set (CLU-010 R1): emptying a non-empty set keeps the
 	// true it already had, and an empty set installed over an empty one (a
 	// rollback, an import, an empty YAML seed) keeps whatever it had.
@@ -253,7 +254,22 @@ func (rw *Rewriter) SetRules(rules []Rule) (backfilled int) {
 // records it (admin_settings with its saved sentinel): that proves the set,
 // an EMPTY one included, so the empty authority is asserted whatever the
 // rewriter held before. Every other bulk install goes through SetRules.
-func (rw *Rewriter) RestoreRules(rules []Rule) (backfilled int) {
+func (rw *Rewriter) RestoreRules(rules []Rule) (backfilled int) { return rw.setProvenRules(rules) }
+
+// SetRulesFromPeer is SetRules for a rule list received in a peer's
+// configuration snapshot. A non-nil list in a peer snapshot IS the leader's
+// authority: the leader publishes only a proven list and sends an unproven
+// one as absent. So this install asserts the empty authority whatever the
+// rewriter held, an empty list over an empty, unproven one included; a
+// promoted standby then publishes the leader's clear (and its promotion
+// handover records the proven set in admin_settings). Only the snapshot-apply
+// path calls it; a local rollback, import or YAML seed keeps the "only a
+// change proves" rule (CLU-010 R1).
+func (rw *Rewriter) SetRulesFromPeer(rules []Rule) (backfilled int) { return rw.setProvenRules(rules) }
+
+// setProvenRules is the install of a rule set that proves itself whatever the
+// rewriter held (RestoreRules, SetRulesFromPeer).
+func (rw *Rewriter) setProvenRules(rules []Rule) (backfilled int) {
 	rw.mu.Lock()
 	defer rw.mu.Unlock()
 	backfilled = rw.setRulesLocked(rules)

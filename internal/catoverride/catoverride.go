@@ -342,10 +342,25 @@ func (s *Store) GetForPublish() (Overrides, bool) {
 // a legitimate value (clears every override) — the store-level counterpart to the
 // wire deletion-propagation the later CP→DP slice adds. Invalid input is rejected
 // and the current set is left untouched (all-or-nothing). Holds mutMu so a bulk
-// install (cluster apply / import / rollback) orders against the fenced durable
-// replacement; memory-only — the callers' separate Save() reacquires the domain
-// and publishes the current committed state.
-func (s *Store) ReplaceAll(o Overrides) error {
+// install (import / rollback; the cluster apply uses ReplaceAllFromPeer) orders
+// against the fenced durable replacement; memory-only — the callers' separate
+// Save() reacquires the domain and publishes the current committed state.
+func (s *Store) ReplaceAll(o Overrides) error { return s.replaceAll(o, false) }
+
+// ReplaceAllFromPeer is ReplaceAll for an override set received in a peer's
+// configuration snapshot. A non-nil set in a peer snapshot IS the leader's
+// authority: the leader publishes only a proven set and sends an unproven one
+// as absent. So this install asserts authority whatever the store held, an
+// empty set over an empty, unproven one or a set equal to the current one
+// included; the caller's Save then writes it, so a promoted standby publishes
+// the leader's clear and a restart restores it. An invalid set is refused
+// and changes nothing. Only the snapshot-apply path calls it; a local
+// rollback or import keeps the "only a change proves" rule (CLU-010 R1).
+func (s *Store) ReplaceAllFromPeer(o Overrides) error { return s.replaceAll(o, true) }
+
+// replaceAll is ReplaceAll's body; peer asserts authority whatever the
+// contents (through changesAuthority, the owner's one proving decision).
+func (s *Store) replaceAll(o Overrides, peer bool) error {
 	norm, err := Normalize(o)
 	if err != nil {
 		return err
@@ -353,7 +368,7 @@ func (s *Store) ReplaceAll(o Overrides) error {
 	s.mutMu.Lock()
 	defer s.mutMu.Unlock()
 	s.mu.Lock()
-	s.emptyAuth = changesAuthority(s.ov, norm, s.emptyAuth)
+	s.emptyAuth = changesAuthority(s.ov, norm, s.emptyAuth || peer)
 	s.ov = norm
 	s.gens.Mutated(s.path) // memory-only: ahead until the caller's Save lands
 	s.mu.Unlock()
@@ -364,8 +379,10 @@ func (s *Store) ReplaceAll(o Overrides) error {
 // only a change proves the set (CLU-010 R1). A set installed over an equal
 // one (an empty set over an empty one — a rollback or import of a set that
 // was never restored — or any identical replacement) changed nothing and
-// keeps auth; any other replacement asserts it. Both mutators (ReplaceAll,
-// ReplaceAllDurable) decide through here, the one place this owner proves.
+// keeps auth; any other replacement asserts it. Every mutator (ReplaceAll,
+// ReplaceAllDurable, and ReplaceAllFromPeer, which passes auth true because a
+// peer's set is the leader's authority) decides through here, the one place
+// this owner proves.
 func changesAuthority(prev, next Overrides, auth bool) bool {
 	return auth || !overridesEqual(prev, next)
 }
