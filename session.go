@@ -10,6 +10,7 @@ package main
 
 import (
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -219,8 +220,26 @@ func setSessionCookie(w http.ResponseWriter, r *http.Request, id *Identity) erro
 	return nil
 }
 
-// readSessionCookie extracts and validates the session cookie from the request.
-// Returns (nil, nil) when no session cookie is present (not an error).
+// errAdminSessionOnProxyPlane refuses an admin-console token presented under
+// the proxy cookie name. See readSessionCookie.
+var errAdminSessionOnProxyPlane = errors.New("session: admin-console token presented as a proxy session")
+
+// readSessionCookie extracts and validates the PROXY session cookie from the
+// request. Returns (nil, nil) when no session cookie is present (not an error).
+//
+// A token the admin plane minted is refused. Both cookies share one signing
+// key and one payload schema, and the caller chooses the cookie name, so the
+// name cannot separate them. classifyUISession already refuses a proxy token
+// under the admin cookie name (SEC-UISESS-1); this is the other direction.
+// Without it any console account, a read-only viewer included, authenticated
+// proxied traffic by copying its ps_ui_session value into ps_session, although
+// the roster gives such an account no proxy credential.
+//
+// The discriminator is the one the admin plane uses: setUISessionCookie is the
+// only minter that stamps uiSessionProvider, and the proxy-plane minter
+// (setSessionCookie) stamps an IdP profile id, which validateReservedIdPNaming
+// forbids from being "local". A cookie from before the provider field existed
+// carries "" and still reads.
 func readSessionCookie(r *http.Request) (*Session, error) {
 	c, err := r.Cookie(sessionCookieName)
 	if err == http.ErrNoCookie {
@@ -229,7 +248,14 @@ func readSessionCookie(r *http.Request) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return decodeSession(c.Value)
+	sess, err := decodeSession(c.Value)
+	if err != nil {
+		return nil, err
+	}
+	if sess.Provider == uiSessionProvider {
+		return nil, errAdminSessionOnProxyPlane
+	}
+	return sess, nil
 }
 
 // clearSessionCookie removes the session cookie.

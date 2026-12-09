@@ -569,6 +569,15 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Security
 
+- **An admin-console session cookie no longer authenticates proxied traffic.**
+  The console cookie (`ps_ui_session`) and the proxy session cookie
+  (`ps_session`) share one signing key and one payload, so a console token
+  copied into `ps_session` was accepted by the proxy as an authenticated
+  identity with source `local`. Any console account could do it, a read-only
+  viewer included, although such an account has no proxy credential. The
+  proxy now refuses a console-minted token; the console already refused the
+  opposite direction. Proxy sessions issued by OIDC or SAML are unaffected.
+
 - **A URL-category pattern written as a Unicode domain name, or with
   surrounding whitespace, now matches its destination.** Category patterns are
   stored as typed (the category API, config import and rollback, cluster
