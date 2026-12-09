@@ -562,11 +562,15 @@ func (s *ConfigStore) cpAddrRejectEpisodeOpen(ep uint64) bool {
 // initCluster, before the webhooks load) it queues, valid only while its
 // episode is still open; after the flush it fires at once.
 func (s *ConfigStore) pageCPAddrRejection(episode uint64, err error) {
+	remedy := "reduce the oversized collection to resume sync"
+	if r := refGraphRejectRemedy(err); r != "" {
+		remedy = r
+	}
 	payload := AlertPayload{
 		Event:  "config_snapshot_rejected",
 		Actor:  "culvert",
 		Source: "cluster",
-		Detail: "config publish rejected at commit: " + err.Error() + " — the cluster stays on the last valid config; reduce the oversized collection to resume sync",
+		Detail: "config publish rejected at commit: " + err.Error() + " — the cluster stays on the last valid config; " + remedy,
 	}
 	if !startupAlertsFlushed() {
 		deferStartupAlertWhile("config_snapshot_rejected", payload, func() bool { return s.cpAddrRejectEpisodeOpen(episode) })

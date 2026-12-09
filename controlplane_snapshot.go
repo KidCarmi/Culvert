@@ -1510,6 +1510,8 @@ func (s *ConfigStore) rejectPublish(kind publishKind, err error) error {
 	remedy := "reduce the oversized collection to resume sync"
 	if r := ancestryRejectRemedy(err); r != "" {
 		remedy = r // the snapshot is fine: say what is actually wrong
+	} else if r := refGraphRejectRemedy(err); r != "" {
+		remedy = r // not a size problem: a dangling reference
 	}
 	payload := AlertPayload{
 		Event:  "config_snapshot_rejected",
