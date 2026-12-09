@@ -392,6 +392,18 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A configuration publish refused for a dangling reference no longer tells
+  the operator to shrink a collection.** The cluster's reference check judges
+  category names against the node's current category authorities, so after a
+  feed generation or an override drops a category that a rule or category
+  group names, full publishes, address publishes and HA epoch commits are
+  refused. Their `config_snapshot_rejected` alerts carried the size gates'
+  advice ("reduce the oversized collection"); they now name the dangling
+  reference and say to fix or remove it, or restore what it names. Size
+  refusals keep their advice. The refusals themselves are unchanged; what
+  should happen on such drift is open (POL-902,
+  `roadmap/POL-902-CATEGORY-DRIFT-PROPOSAL.md`).
+
 - **A new priority tie can no longer be installed through a draft commit or a
   replace-mode config import (POL-006, owner decision C: strict priority
   validation).**
