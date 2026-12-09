@@ -1889,7 +1889,12 @@ func apiSessionSecret(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		shared := os.Getenv("CULVERT_SESSION_SECRET") != ""
-		jsonOK(w, map[string]any{"shared": shared, "persisted": sessionSecretPersisted()})
+		source, configRejected, fileUnusable := sessionKeyStatus()
+		jsonOK(w, map[string]any{
+			"shared": shared, "persisted": sessionSecretPersisted(),
+			"key_source": source, "config_secret_rejected": configRejected,
+			"persisted_key_unusable": fileUnusable,
+		})
 	case http.MethodPost:
 		if !requireRole(w, r, RoleAdmin) {
 			return

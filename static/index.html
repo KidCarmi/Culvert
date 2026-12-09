@@ -11248,10 +11248,22 @@ async function loadSessionSecret() {
     const el = document.getElementById('s-session-key-status');
     if (d.shared) {
       el.innerHTML = '<span style="color:var(--green)">Shared signing key from CULVERT_SESSION_SECRET is active (multi-node ready)</span>';
-    } else if (d.persisted) {
+    } else if (d.key_source === 'persisted' || (d.persisted && !d.key_source)) {
       el.innerHTML = '<span style="color:var(--green)">Signing key rotated from this console is persisted on this node (survives restart)</span>';
+    } else if (d.key_source === 'config') {
+      el.innerHTML = '<span style="color:var(--green)">Signing key from session_secret in config.yaml is active (survives restart)</span>';
+    } else if (d.key_source === 'random') {
+      el.innerHTML = '<span style="color:var(--orange)">A random signing key was generated at this start - every admin session is lost when Culvert restarts. Apply a key below to persist one on this node.</span>';
+    } else if (d.key_source === 'runtime') {
+      el.innerHTML = '<span style="color:var(--orange)">The active signing key was installed after start (received from the cluster leader, or a rotation here that failed to save) and is not in this node\'s key file.</span>';
     } else {
       el.innerHTML = '<span style="color:var(--orange)">No rotated key persisted - the key comes from session_secret in config.yaml, or is random per start (single-node only - sessions lost on restart)</span>';
+    }
+    if (!d.shared && d.key_source === 'random' && d.config_secret_rejected) {
+      el.innerHTML += '<br><span style="color:var(--red)">session_secret in config.yaml was rejected at startup (it must be at least 64 hex characters) and is not in use.</span>';
+    }
+    if (d.persisted_key_unusable) {
+      el.innerHTML += '<br><span style="color:var(--red)">The key file persisted on this node is corrupt or unreadable and was not used. Applying a key below replaces it.</span>';
     }
   } catch(_) {}
 }

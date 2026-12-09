@@ -4938,8 +4938,27 @@
       "SessionSecretStatus": {
         "additionalProperties": false,
         "properties": {
+          "config_secret_rejected": {
+            "description": "config.yaml sets session_secret but startup rejected it (not hex, or shorter than 32 bytes) and did not use it.",
+            "type": "boolean"
+          },
+          "key_source": {
+            "description": "Where the active signing key came from. env is CULVERT_SESSION_SECRET; persisted is this node's key file (a key rotated here or received from the HA leader); config is config.yaml session_secret; random was generated at this start, so admin sessions do not survive a restart; runtime was installed after start and is not in this node's key file (received from the cluster leader, or a rotation whose save failed). Never the key itself.",
+            "enum": [
+              "env",
+              "persisted",
+              "config",
+              "random",
+              "runtime"
+            ],
+            "type": "string"
+          },
           "persisted": {
             "description": "A key rotated through POST /api/session-secret is persisted on this node and is used at the next restart unless CULVERT_SESSION_SECRET is set.",
+            "type": "boolean"
+          },
+          "persisted_key_unusable": {
+            "description": "This node's persisted key file exists but is corrupt, unreadable, or was quarantined at startup; a new rotation replaces it.",
             "type": "boolean"
           },
           "shared": {
