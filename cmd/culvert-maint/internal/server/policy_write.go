@@ -24,6 +24,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"time"
 	"unicode"
 
 	"culvert-maint/internal/audit"
@@ -172,6 +173,12 @@ func (p *PolicyState) apply(req *policyWriteRequest, peer auth.PeerInfo, al *aud
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.current != nil && p.current.RequestID == req.RequestID {
+		// The write that produced the file. It is answered 200 only once its
+		// directory fsync has succeeded.
+		if err := p.resync(); err != nil {
+			log.Printf("culvert-maint: policy write (revision %d) is on disk but still not durable: %q", p.revision(), err.Error())
+			return nil, refuse(http.StatusInternalServerError, "overlay_write_failed", "revision", p.revision())
+		}
 		return p.response(true), nil
 	}
 	if ref := p.admit(req); ref != nil {
@@ -199,20 +206,36 @@ func (p *PolicyState) apply(req *policyWriteRequest, peer auth.PeerInfo, al *aud
 		return nil, refuse(http.StatusServiceUnavailable, "audit_unavailable")
 	}
 	if err := p.writeOverlay(next); err != nil {
-		ev.Outcome, ev.FailureReason, ev.TS = audit.OutcomeFailed, "overlay_write_failed", now
-		if al.Write(ev) != nil {
-			log.Printf("culvert-maint: WARN: could not audit the failed policy write; its intent entry is on file")
-		}
-		log.Printf("culvert-maint: policy write (revision %d) failed: %q", next.Revision, err.Error())
-		return nil, refuse(http.StatusInternalServerError, "overlay_write_failed")
+		return nil, p.writeFailed(ev, al, next, now, err)
 	}
-	p.current, p.invalid, p.lastWrite = next, "", now
+	p.current, p.invalid, p.lastWrite, p.unsynced = next, "", now, false
 	ev.Outcome = audit.OutcomeSucceeded
 	ev.TS = p.now().UTC()
 	if err := al.Write(ev); err != nil {
 		log.Printf("culvert-maint: WARN: could not audit the completion of a policy write; its intent entry is on file")
 	}
 	return p.response(false), nil
+}
+
+// writeFailed audits and answers a failed overlay write. A failure before the
+// rename left the previous overlay: nothing changes here. A failure of the
+// directory fsync after the rename left next as the file on disk, which the
+// next start applies, so the record, the advertised revision and the fence
+// follow it (a write fenced on the previous revision is stale and refused);
+// the write is still reported failed, with that revision, because its
+// durability is not confirmed. Caller holds mu.
+func (p *PolicyState) writeFailed(ev audit.Event, al *audit.Logger, next *config.Overlay, now time.Time, err error) *policyRefusal {
+	reason, kv := "overlay_write_failed", []any(nil)
+	if errors.Is(err, errOverlayUnsynced) {
+		p.current, p.invalid, p.lastWrite, p.unsynced = next, "", now, true
+		reason, kv = "overlay_dir_sync_failed", []any{"revision", next.Revision}
+	}
+	ev.Outcome, ev.FailureReason, ev.TS = audit.OutcomeFailed, reason, now
+	if al.Write(ev) != nil {
+		log.Printf("culvert-maint: WARN: could not audit the failed policy write; its intent entry is on file")
+	}
+	log.Printf("culvert-maint: policy write (revision %d) failed (%s): %q", next.Revision, reason, err.Error())
+	return refuse(http.StatusInternalServerError, "overlay_write_failed", kv...)
 }
 
 // admit applies the refusals that depend on state. Caller holds mu.

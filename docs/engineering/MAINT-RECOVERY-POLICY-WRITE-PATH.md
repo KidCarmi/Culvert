@@ -341,6 +341,14 @@ Deviations from the text above, each deliberate:
   `started` before the rename (the write-ahead entry; its failure means `503
   audit_unavailable` and nothing is written) and `succeeded` (or `failed`,
   `overlay_write_failed`) after it.
+- **Directory fsync failure after the rename**: the new overlay is already
+  the file the next start applies, so the agent's record, the advertised
+  revision and the revision fence move to it (a write fenced on the previous
+  revision is a `409 revision_conflict`), while the write is still answered
+  `500 overlay_write_failed` carrying the new `revision` and audited `failed`
+  with `overlay_dir_sync_failed`: its durability is not confirmed. A retry
+  with the same `request_id` re-attempts the fsync and is answered `200
+  deduped: true` only once it succeeds.
 - **Oversize** body: `413 body_too_large` rather than a generic `400`.
 - **Unset of a pinned key** is accepted (it only removes the overlay's stale
   value for a key the host pinned since); a `set` of a pinned key is refused.
