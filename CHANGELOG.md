@@ -392,6 +392,28 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **The memory backstop read the wrong cgroup, so on a whole class of hosts it
+  never engaged and said so as OK (CHAOS-138).** The GOMEMLIMIT soft limit that
+  turns a large configuration apply into GC pressure instead of an OOM kill
+  derived its cap from the cgroup MOUNT ROOT. Docker on a cgroup-v1 host and
+  Kubernetes do not virtualize that mount: the container sees the host
+  hierarchy, the root reports the kernel's "unlimited" sentinel, and the real
+  cap sits on the nested path named by `/proc/self/cgroup`. The limit was
+  therefore reported as absent, `debug.SetMemoryLimit` was never called, and
+  the Diagnostics `memory_backstop` row reported that posture as `ok`.
+  Measured on a live cgroup-v1 container: a real 13.35 GiB cap on the
+  process's own cgroup, an unlimited sentinel at the root the code read, no
+  backstop installed, row `ok`. The probe now resolves this process's own
+  cgroup and walks it up to the root, taking the TIGHTEST finite limit — which
+  is the effective one, because an ancestor's limit binds its descendants,
+  where the root is the loosest point of that path. The mount-root files stay
+  in the candidate set, so the cgroup-namespaced layout that already worked is
+  unchanged. A readable hierarchy with no cap stays an honest `ok`; a
+  hierarchy that could not be read at all is now a distinct `warn` naming
+  `GOMEMLIMIT` as the remedy, instead of sharing the `ok` arm with it. Every
+  row and boot line that reports a limit now names the cgroup file it was read
+  from, so the number can be checked with one `cat`.
+
 - **A configuration publish refused for a dangling reference no longer tells
   the operator to shrink a collection.** The cluster's reference check judges
   category names against the node's current category authorities, so after a
