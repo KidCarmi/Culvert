@@ -125,6 +125,19 @@ var configSurfaces = []configSurfaceRow{
 	{ID: "snapshot_epoch", Kind: kindMeta,
 		Note:     "ADR-0005 fencing epoch; DPs CAS-ratchet and reject stale-epoch snapshots",
 		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "Epoch", AppliesOnDP: true}}},
+	// ADR-0064 part D provenance: metadata about the commit, not operator
+	// values. Lineage is in the committed bytes; digest and tag are set on a
+	// served copy only. Not Sensitive: a digest and an HMAC tag reveal no
+	// key material, so an enrolling node receives them too.
+	{ID: "snapshot_lineage", Kind: kindMeta,
+		Note:     "ADR-0064 activation lineage that committed the snapshot (hex); part of the committed bytes",
+		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "Lineage"}}},
+	{ID: "snapshot_digest", Kind: kindMeta,
+		Note:     "ADR-0064 SHA-256 of the committed bytes (hex); served copies only, never in the committed bytes",
+		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "Digest"}}},
+	{ID: "snapshot_provenance_tag", Kind: kindMeta,
+		Note:     "ADR-0064 kid||HMAC(K, lineage, version, digest) (hex); served copies only; absent when untagged",
+		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "ProvenanceTag"}}},
 	// PR-10 signed MCP CP→DP snapshots — derived, independently-signed integrity
 	// artifacts (RC-5 snapshot-meta): consumed on the DP (applySnapshotMCP) but not
 	// applied as an operator config value, so kindMeta + AppliesOnDP like Epoch. NOT

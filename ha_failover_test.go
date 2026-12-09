@@ -194,7 +194,7 @@ func TestAcquireLeaseForResume_WaitsOutOwnGhost(t *testing.T) {
 
 	h := &HAState{}
 	h.SetLeaseProvider(f, "cp-me")
-	if granted, foreign := h.acquireLeaseForResume(); !granted || foreign {
+	if granted, foreign, _ := h.acquireLeaseForResume(); !granted || foreign {
 		t.Fatalf("resume must succeed once our own ghost lease expires (granted=%v foreign=%v)", granted, foreign)
 	}
 	// The acquire STAGES the grant; write authority comes with its install,
@@ -226,7 +226,7 @@ func TestAcquireLeaseForResume_OtherHolderDeniesImmediately(t *testing.T) {
 	h := &HAState{}
 	h.SetLeaseProvider(f, "cp-me")
 	start := time.Now()
-	granted, foreign := h.acquireLeaseForResume()
+	granted, foreign, _ := h.acquireLeaseForResume()
 	if granted {
 		t.Fatal("a lease held by ANOTHER node is a real denial — no ghost wait")
 	}
@@ -238,7 +238,7 @@ func TestAcquireLeaseForResume_OtherHolderDeniesImmediately(t *testing.T) {
 	}
 
 	// Legacy mode (nil provider): resume is always allowed.
-	if granted, _ := (&HAState{}).acquireLeaseForResume(); !granted {
+	if granted, _, _ := (&HAState{}).acquireLeaseForResume(); !granted {
 		t.Fatal("nil provider must allow resume (legacy mode)")
 	}
 }

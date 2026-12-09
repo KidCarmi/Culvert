@@ -92,6 +92,8 @@ var haConfiguredForAncestry = haPersistedConfigured
 // below it reads unknown, never evidence). Caller holds s.mu.
 func (s *ConfigStore) loadAncestryLocked(path string, floor int64) {
 	s.ancestryPath = path
+	s.gate.load(publishGatePathFor(path))         // ADR-0064 part D6b: the gate lives beside the record
+	s.loadPreservedLocked(preservedPathFor(path)) // part D7a: the preserved snapshot does too
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		s.ancestry = ancestry.Record{}
@@ -173,6 +175,14 @@ func (s *ConfigStore) openLineage(reason string, strict bool) (ancestry.Lineage,
 		}
 		logger.Printf("ControlPlane: ancestry record write failed for %s (%v) — standalone, continuing", reason, err)
 	}
+	// ADR-0064 part D7a: a lineage replaced in place (an arming in place)
+	// takes its last commit with it, as a demotion would: once the held
+	// lineage changes, that commit is no longer on it, and a demotion before
+	// the next commit would preserve nothing. A later capture replaces this
+	// one; none is taken when no lineage was held (boot, promotion).
+	if c := s.preserveCaptureLocked(); c != nil {
+		s.preserve = c
+	}
 	s.ancestry, s.lineage, s.lineageStrict, s.following = next, l, strict, ancestry.Lineage{}
 	logger.Printf("ControlPlane: activation lineage %s opened (%s)", l, reason)
 	return l, nil
@@ -209,6 +219,39 @@ func openActivationLineage() error {
 		return nil
 	}
 	return globalConfigStore.activateLineage("control-plane activation", haConfiguredForAncestry())
+}
+
+// heldLineage is the lineage this node holds (zero when none).
+func (s *ConfigStore) heldLineage() ancestry.Lineage {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lineage
+}
+
+// ownsLineage reports whether text names an activation of this node: a
+// lineage in its record, as a segment or tombstone this node opened (open or
+// closed), never one it followed (capped). A record mid-resync owns nothing.
+func (s *ConfigStore) ownsLineage(text string) bool {
+	l, err := ancestry.ParseLineage(text)
+	if err != nil || l.IsZero() {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.ancestry.State != ancestry.Normal {
+		return false
+	}
+	for i := range s.ancestry.Segments {
+		if seg := &s.ancestry.Segments[i]; seg.Lineage == l {
+			return seg.End != ancestry.Capped
+		}
+	}
+	for i := range s.ancestry.Tombstones {
+		if ts := &s.ancestry.Tombstones[i]; ts.Lineage == l {
+			return ts.End != ancestry.Capped
+		}
+	}
+	return false
 }
 
 // holdsLineage reports whether this node holds an open lineage.

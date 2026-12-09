@@ -897,7 +897,10 @@ capabilities:
     class: unclassified
     owner: platform
     claims:
+      - "surface:proxy:snapshot_digest"
       - "surface:proxy:snapshot_epoch"
+      - "surface:proxy:snapshot_lineage"
+      - "surface:proxy:snapshot_provenance_tag"
       - "surface:proxy:snapshot_updated_at"
       - "surface:proxy:snapshot_version"
   - id: baseline.proxy.persisted.ssl

@@ -28,8 +28,10 @@ import (
 	"io/fs"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/ancestry"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/provenance"
 	"github.com/KidCarmi/Culvert/internal/secret"
@@ -54,8 +56,32 @@ type provenanceKeyring struct {
 	mu        sync.Mutex
 	dir       string
 	ring      provenance.Ring
-	held      bool // ring was loaded or generated for dir
-	persisted bool // ring is the one stored in dir
+	held      bool       // ring was loaded or generated for dir
+	persisted bool       // ring is the one stored in dir
+	sealed    sealedRing // the ring sealed for the HA bundle (D3c-2b)
+	// verifier is an immutable copy of the held ring, published on every
+	// install, that tags are verified against without k.mu: the request path
+	// classifies data-plane reports (D5) and k.mu can be held across the
+	// ring's own disk I/O. Nil while no ring is held.
+	verifier atomic.Pointer[provenance.Ring]
+}
+
+// install makes ring the held ring for dir. Called with k.mu held. A sealed
+// copy of a different ring is dropped.
+func (k *provenanceKeyring) install(dir string, ring provenance.Ring, persisted bool) {
+	if !ringsMatch(k.ring, ring) {
+		k.sealed = sealedRing{}
+	}
+	k.dir, k.ring, k.held, k.persisted = dir, ring, true, persisted
+	k.verifier.Store(&provenance.Ring{Keys: append([]provenance.Key(nil), ring.Keys...)})
+}
+
+// verify reports whether tag is a valid provenance tag for (lineage, version,
+// digest) under the held ring. False when no ring is held: an unverifiable tag
+// is never evidence.
+func (k *provenanceKeyring) verify(tag []byte, lineage ancestry.Lineage, version int64, digest [provenance.DigestSize]byte) bool {
+	ring := k.verifier.Load()
+	return ring != nil && ring.Verify(tag, lineage, version, digest)
 }
 
 var globalProvenanceKeyring = &provenanceKeyring{}
@@ -101,7 +127,7 @@ func (k *provenanceKeyring) ensure(dir string, strict bool) error {
 		return k.refuse(strict, err)
 	}
 	if found {
-		k.dir, k.ring, k.held, k.persisted = dir, ring, true, true
+		k.install(dir, ring, true)
 		return nil
 	}
 	if same {
@@ -118,11 +144,11 @@ func (k *provenanceKeyring) ensure(dir string, strict bool) error {
 			return fmt.Errorf("%w: %w; an HA-configured node that cannot persist its keyring does not lead", errKeyringUnavailable, err)
 		}
 		logger.Printf("Provenance: keyring could not be persisted (%v); keeping it in memory only", err)
-		k.dir, k.ring, k.held, k.persisted = dir, ring, true, false
+		k.install(dir, ring, false)
 		return nil
 	}
 	logger.Printf("Provenance: persisted the provenance keyring")
-	k.dir, k.ring, k.held, k.persisted = dir, ring, true, true
+	k.install(dir, ring, true)
 	return nil
 }
 
@@ -267,4 +293,34 @@ func (k *provenanceKeyring) keyringDir() string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.dir
+}
+
+// signingKey is the held ring's signing key, or false when this node holds
+// no ring.
+func (k *provenanceKeyring) signingKey() (provenance.Key, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !k.held {
+		return provenance.Key{}, false
+	}
+	return k.ring.Signing()
+}
+
+// provenanceTagFor tags a commit of version on lineage with the given digest
+// under this node's signing key. A commit on no lineage, or on a node holding
+// no keyring, is untagged (false): it is still served, as unverifiable.
+func provenanceTagFor(lineage ancestry.Lineage, version int64, digest [provenance.DigestSize]byte) ([provenance.TagSize]byte, bool) {
+	if lineage.IsZero() {
+		return [provenance.TagSize]byte{}, false
+	}
+	key, ok := globalProvenanceKeyring.signingKey()
+	if !ok {
+		return [provenance.TagSize]byte{}, false
+	}
+	tag, err := provenance.Tag(key, lineage, version, digest)
+	if err != nil {
+		logger.Printf("Provenance: version %d committed untagged: %v", version, err)
+		return [provenance.TagSize]byte{}, false
+	}
+	return tag, true
 }

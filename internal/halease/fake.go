@@ -17,11 +17,29 @@ type Fake struct {
 	expiresAt time.Time
 	ttl       time.Duration
 	now       func() time.Time
+	// step is how far the epoch advances per grant. etcd's epoch is a
+	// cluster-wide revision, so consecutive grants are rarely one apart;
+	// SetRevisionStepForTest models those gaps.
+	step int64
+	// history is the history key (see Previous): written on every grant.
+	history    historyValue
+	historyRev int64 // epoch of the grant that wrote history; 0 = never written
 }
 
 // NewFake builds a Fake with the given lease TTL.
 func NewFake(ttl time.Duration) *Fake {
-	return &Fake{ttl: ttl, now: time.Now}
+	return &Fake{ttl: ttl, now: time.Now, step: 1}
+}
+
+// SetRevisionStepForTest makes each grant advance the epoch by step (> 0), as
+// etcd's revision advances with every other write between two grants.
+func (f *Fake) SetRevisionStepForTest(step int64) {
+	if step <= 0 {
+		panic("halease: revision step must be positive")
+	}
+	f.mu.Lock()
+	f.step = step
+	f.mu.Unlock()
 }
 
 // SetNowForTest injects a clock, returning the previous one (deterministic
@@ -47,17 +65,28 @@ func (f *Fake) heldLocked() bool {
 	return f.holder != "" && f.now().Before(f.expiresAt)
 }
 
-// Acquire implements Provider.
-func (f *Fake) Acquire(_ context.Context, candidateID string) (bool, Status, error) {
+// Acquire implements Provider: AcquireNoting with no note.
+func (f *Fake) Acquire(ctx context.Context, candidateID string) (bool, Status, error) {
+	granted, st, _, err := f.AcquireNoting(ctx, candidateID, "")
+	return granted, st, err
+}
+
+// AcquireNoting implements HistoryAcquirer.
+func (f *Fake) AcquireNoting(_ context.Context, candidateID, note string) (bool, Status, Previous, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.heldLocked() {
-		return false, f.statusLocked(), nil
+		return false, f.statusLocked(), Previous{}, nil
+	}
+	var prev Previous
+	if f.historyRev > 0 {
+		prev = Previous{Found: true, Holder: f.history.Holder, Note: f.history.Note, Epoch: f.historyRev}
 	}
 	f.holder = candidateID
-	f.epoch++
+	f.epoch += f.step
 	f.expiresAt = f.now().Add(f.ttl)
-	return true, f.statusLocked(), nil
+	f.history, f.historyRev = historyValue{Holder: candidateID, Note: note}, f.epoch
+	return true, f.statusLocked(), prev, nil
 }
 
 // Renew implements Provider.
