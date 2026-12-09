@@ -67,7 +67,7 @@ func TestResolveInspectionRulesConfig_FieldMapping(t *testing.T) {
 	fc.Proxy.ContentScanFile = "/etc/culvert/content_scan.json"
 	fc.Proxy.ContentScanPatterns = []string{"SECRET", `password=\w+`}
 
-	got := resolveInspectionRulesConfig(fc)
+	got := resolveInspectionRulesConfig(fc, "/data")
 
 	if got.SSLBypassFile != fc.Proxy.SSLBypassFile {
 		t.Errorf("SSLBypassFile mismapped: got %q, want %q", got.SSLBypassFile, fc.Proxy.SSLBypassFile)
@@ -84,10 +84,16 @@ func TestResolveInspectionRulesConfig_FieldMapping(t *testing.T) {
 }
 
 func TestResolveInspectionRulesConfig_EmptyFileConfig(t *testing.T) {
-	got := resolveInspectionRulesConfig(&FileConfig{})
+	// No data dir wired (direct construction): nothing is defaulted.
+	got := resolveInspectionRulesConfig(&FileConfig{}, "")
 	if got.SSLBypassFile != "" || got.ContentScanFile != "" ||
 		len(got.SSLBypassPatterns) != 0 || len(got.ContentScanPatterns) != 0 {
 		t.Errorf("empty FileConfig should yield zero-value inspectionRulesConfig, got %+v", got)
+	}
+	// With the data dir: both lists persist at the backup artifact paths.
+	got = resolveInspectionRulesConfig(&FileConfig{}, "/data")
+	if got.SSLBypassFile != "/data/ssl_bypass.json" || got.ContentScanFile != "/data/dpi_patterns.json" {
+		t.Errorf("empty FileConfig should default under the data dir, got %+v", got)
 	}
 }
 

@@ -1165,7 +1165,7 @@ func initFileBlocking(s *startupState) {
 // slice of FileConfig and hand it to the domain loader. Behaviour and fatal
 // semantics are unchanged — the loader returns errors, main fails fast.
 func initSSLBypassAndDPI(s *startupState) {
-	if err := loadInspectionRules(resolveInspectionRulesConfig(s.fc)); err != nil {
+	if err := loadInspectionRules(resolveInspectionRulesConfig(s.fc, dataDir)); err != nil {
 		logFatalf("inspection rules: %v", err)
 	}
 }

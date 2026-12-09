@@ -1,5 +1,7 @@
 package main
 
+import "path/filepath"
+
 // inspection_rules_config.go — resolved configuration for the inspection
 // rules pilot (PR3, Phase 1). Contains the shape and the resolver only.
 //
@@ -39,11 +41,30 @@ type inspectionRulesConfig struct {
 // raw FileConfig. Intentionally the ONLY startup-time reader of the four
 // fc.Proxy.{SSLBypass{File,Patterns},ContentScan{File,Patterns}} fields —
 // future schema changes land here.
-func resolveInspectionRulesConfig(fc *FileConfig) inspectionRulesConfig {
-	return inspectionRulesConfig{
+//
+// When the operator configured NEITHER a file NOR seed patterns for a list —
+// the shipped docker-compose.yml boot, which passes no -config and has no CLI
+// flag for either — the list persists under dataDirVal at the exact path the
+// backup artifact list archives (ssl_bypass.json / dpi_patterns.json), the
+// same fallback fileprofiles.json uses. Without it the admin API answered 200
+// for every edit (Save on an empty path is a silent no-op) and the next
+// container restart dropped the whole list. Config-seeded, file-less lists
+// keep their documented in-memory mode so a config.yaml edit still applies.
+func resolveInspectionRulesConfig(fc *FileConfig, dataDirVal string) inspectionRulesConfig {
+	cfg := inspectionRulesConfig{
 		SSLBypassFile:       fc.Proxy.SSLBypassFile,
 		SSLBypassPatterns:   fc.Proxy.SSLBypassPatterns,
 		ContentScanFile:     fc.Proxy.ContentScanFile,
 		ContentScanPatterns: fc.Proxy.ContentScanPatterns,
 	}
+	if dataDirVal == "" {
+		return cfg
+	}
+	if cfg.SSLBypassFile == "" && len(cfg.SSLBypassPatterns) == 0 {
+		cfg.SSLBypassFile = filepath.Join(dataDirVal, "ssl_bypass.json")
+	}
+	if cfg.ContentScanFile == "" && len(cfg.ContentScanPatterns) == 0 {
+		cfg.ContentScanFile = filepath.Join(dataDirVal, "dpi_patterns.json")
+	}
+	return cfg
 }
