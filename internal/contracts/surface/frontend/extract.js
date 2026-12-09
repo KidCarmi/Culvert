@@ -203,26 +203,114 @@ for (const sf of program.getSourceFiles()) {
   })(sf);
 }
 
-// Test declarations: test("title") / it("title"), and whether skippable.
+// Test declarations: test("title") / it("title"), and whether skippable. A
+// test is "runs" only when nothing around it can stop it: not its own
+// modifier or body, not an enclosing suite's modifier (describe.skip,
+// describe.todo, xdescribe, describe.skipIf(…), test.describe.fixme, …, at
+// any depth), not a skip call or skipping hook in any enclosing scope
+// (a group-level or file-level test.skip(cond)), and not a declaration made
+// under a condition, loop or unrecognised call. Unknown shapes fail closed.
+const TEST_ROOTS = new Set(["test", "it"]);
+const TEST_MODS = new Set(["", "skip", "fixme", "only", "todo"]);
+const SUITE_ROOTS = new Set(["describe", "xdescribe", "fdescribe", "suite"]);
+// Suite modifiers that can never stop a nested test; any other (skip, todo,
+// fixme, skipIf, runIf, each, …) can, or is not understood.
+const SUITE_RUN_MODS = new Set(["describe", "only", "concurrent", "sequential", "serial", "parallel", "shuffle"]);
+const SKIP_NAMES = new Set(["skip", "fixme"]);
+
+// chainOf reads a callee such as test.describe.skip or describe.skipIf(c)
+// as its root identifier and modifier names; null when the root is not an
+// identifier (an element access, a call result, …).
+function chainOf(e) {
+  const mods = [];
+  for (;;) {
+    if (ts.isPropertyAccessExpression(e)) {
+      mods.unshift(e.name.text);
+      e = e.expression;
+    } else if (ts.isCallExpression(e)) {
+      e = e.expression;
+    } else {
+      break;
+    }
+  }
+  return ts.isIdentifier(e) ? { root: e.text, mods } : null;
+}
+
+// testDecl returns the modifier of a test declaration, or null.
+function testDecl(n) {
+  if (!ts.isCallExpression(n) || !n.arguments[0] || !ts.isStringLiteralLike(n.arguments[0])) return null;
+  let callee = n.expression;
+  let mod = "";
+  if (ts.isPropertyAccessExpression(callee)) {
+    mod = callee.name.text;
+    callee = callee.expression;
+  }
+  return ts.isIdentifier(callee) && TEST_ROOTS.has(callee.text) && TEST_MODS.has(mod) ? mod : null;
+}
+
+// suiteDecl reports whether a call declares a suite and, if so, whether its
+// own modifiers can stop the tests in it.
+function suiteDecl(n) {
+  if (!ts.isCallExpression(n)) return null;
+  const c = chainOf(n.expression);
+  if (!c) return null;
+  const isSuite = SUITE_ROOTS.has(c.root) || (TEST_ROOTS.has(c.root) && c.mods[0] === "describe");
+  if (!isSuite) return null;
+  return { stops: c.root === "xdescribe" || c.mods.some((m) => !SUITE_RUN_MODS.has(m)) };
+}
+
+function isSkipCall(x) {
+  if (!ts.isCallExpression(x)) return false;
+  const e = x.expression;
+  return (ts.isPropertyAccessExpression(e) && SKIP_NAMES.has(e.name.text)) || (ts.isIdentifier(e) && SKIP_NAMES.has(e.text));
+}
+
 function hasSkipCall(x) {
-  if (ts.isCallExpression(x) && ts.isPropertyAccessExpression(x.expression) && ["skip", "fixme"].includes(x.expression.name.text)) return true;
+  if (isSkipCall(x)) return true;
   return ts.forEachChild(x, hasSkipCall) || false;
 }
+
+// scopeSkips reports a skip call in a scope (a file or a suite callback)
+// outside the tests and suites declared in it: a group-level test.skip(),
+// a skipping hook, or a helper that skips.
+function scopeSkips(scope) {
+  return (function visit(x) {
+    if (x !== scope && (testDecl(x) !== null || suiteDecl(x))) return false;
+    if (isSkipCall(x)) return true;
+    return ts.forEachChild(x, visit) || false;
+  })(scope);
+}
+
+const isFn = (x) => ts.isArrowFunction(x) || ts.isFunctionExpression(x);
+const TRANSPARENT = (x) => ts.isExpressionStatement(x) || ts.isBlock(x) || ts.isParenthesizedExpression(x);
+
+// enclosingStops walks from a test declaration to its file and reports
+// whether anything on the way can stop it.
+function enclosingStops(n) {
+  for (let p = n.parent; p; p = p.parent) {
+    if (ts.isSourceFile(p)) return scopeSkips(p);
+    if (TRANSPARENT(p)) continue;
+    if (isFn(p) && ts.isCallExpression(p.parent) && p.parent.arguments.includes(p)) {
+      const suite = suiteDecl(p.parent);
+      if (!suite || suite.stops || scopeSkips(p)) return true;
+      p = p.parent; // the suite call itself has been judged
+      continue;
+    }
+    return true; // a condition, loop, unrecognised call or function: not provably run
+  }
+  return true;
+}
+
+function isSkippable(n, mod) {
+  return ["skip", "fixme", "todo"].includes(mod) || n.arguments.slice(1).some(hasSkipCall) || enclosingStops(n);
+}
+
 for (const f of testFiles) {
   const sf = ts.createSourceFile(f, fs.readFileSync(f, "utf8"), ts.ScriptTarget.ES2022, true);
   (function visit(n) {
-    if (ts.isCallExpression(n)) {
-      let callee = n.expression;
-      let mod = "";
-      if (ts.isPropertyAccessExpression(callee)) {
-        mod = callee.name.text;
-        callee = callee.expression;
-      }
-      const titled = n.arguments[0] && ts.isStringLiteralLike(n.arguments[0]);
-      if (ts.isIdentifier(callee) && ["test", "it"].includes(callee.text) && titled && ["", "skip", "fixme", "only", "todo"].includes(mod)) {
-        const skippable = ["skip", "fixme", "todo"].includes(mod) || hasSkipCall(n);
-        rows.push(["test", path.relative(root, f), skippable ? "skippable" : "runs", n.arguments[0].text, ""]);
-      }
+    const mod = testDecl(n);
+    if (mod !== null) {
+      rows.push(["test", path.relative(root, f), isSkippable(n, mod) ? "skippable" : "runs", n.arguments[0].text, ""]);
     }
     ts.forEachChild(n, visit);
   })(sf);
