@@ -1433,7 +1433,13 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 		// DPI bypass hosts — applied before the single Save so both halves
 		// of the envelope persist atomically.
 		importScanBypassHosts(&b, replaceMode)
-		dpiScanner.Save()
+		if err := dpiScanner.Save(); err != nil {
+			// 2E-A durability truth: the patterns are live in memory (more
+			// scanning — the safe direction), but the answer must not claim
+			// a durable import that reverts on restart.
+			logger.Printf("ConfigImport: DPI patterns persist failed (enforced in memory, not on disk): %v", err)
+			warnings = append(warnings, "DPI patterns and bypass hosts applied in memory but not persisted; they revert on restart")
+		}
 	}
 
 	importFileBlockExtensions(b.FileBlockExtensions, replaceMode)

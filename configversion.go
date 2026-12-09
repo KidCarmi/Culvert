@@ -786,7 +786,9 @@ func applyScanStoresFromBackup(b *configBackup) {
 		if b.ContentScanBypassHosts != nil {
 			dpiScanner.SetBypassHosts(b.ContentScanBypassHosts)
 		}
-		dpiScanner.Save()
+		if err := dpiScanner.Save(); err != nil {
+			logger.Printf("ConfigRollback: DPI patterns persist failed (enforced in memory, not on disk): %v", err)
+		}
 	}
 }
 
