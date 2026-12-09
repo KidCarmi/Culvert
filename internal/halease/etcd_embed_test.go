@@ -214,7 +214,11 @@ func TestEtcd_History_RoleOnTheLeaseKeyAlone_Embedded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &Etcd{cli: cli, ttl: 2}
+	// The production default TTL (10s), not a short one: this test checks
+	// role permissions, never expiry (release revokes from the admin side).
+	// With a 2s lease, a race-instrumented runner under load can let the
+	// grant lapse between AcquireNoting and Renew, and the renew fails.
+	p := &Etcd{cli: cli, ttl: 10}
 	defer p.Close() //nolint:errcheck // test cleanup
 
 	// release ends p's grant from the admin side.
