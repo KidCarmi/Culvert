@@ -5157,6 +5157,7 @@ Firefox (all platforms):
         <div style="padding:16px">
           <div id="diag-summary" style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
             <span id="diag-verdict-badge" style="padding:4px 10px;border-radius:999px;font-size:.75rem;font-weight:700;background:var(--surface2);color:var(--muted)">-</span>
+            <span id="diag-counts" style="font-size:.8rem"></span>
             <span id="diag-generated-at" style="color:var(--muted);font-size:.75rem"></span>
           </div>
           <div id="diag-checks-list" style="display:grid;gap:8px"></div>
@@ -18781,7 +18782,27 @@ async function loadDiagnostics() {
     badge.style.color = v.fg;
     ts.textContent = r.generated_at ? `as of ${new Date(r.generated_at).toLocaleString()}` : '';
     const checks = Array.isArray(r.checks) ? r.checks : [];
-    list.innerHTML = checks.map(c => {
+    // Problems first. The report carries dozens of rows; in backend order a
+    // single WARN/FAIL row can sit far below the fold behind healthy ones, so
+    // the verdict says "WARN" while the cause is out of sight. Stable sort:
+    // rows of the same severity keep the backend's grouping. Display only —
+    // every row is still rendered and the verdict is the server's.
+    const rank = s => s === 'fail' ? 0 : s === 'warn' ? 1 : 2;
+    const sorted = checks.map((c, i) => ({c, i}))
+      .sort((a, b) => rank(a.c.status) - rank(b.c.status) || a.i - b.i)
+      .map(x => x.c);
+    const nFail = checks.filter(c => c.status === 'fail').length;
+    const nWarn = checks.filter(c => c.status === 'warn').length;
+    const nOK = checks.length - nFail - nWarn;
+    const counts = document.getElementById('diag-counts');
+    if (counts) {
+      const parts = [];
+      if (nFail) parts.push(`<strong style="color:${palette.fail.fg}">${nFail} failing</strong>`);
+      if (nWarn) parts.push(`<strong style="color:${palette.warn.fg}">${nWarn} need${nWarn === 1 ? 's' : ''} attention</strong>`);
+      parts.push(`<span style="color:var(--muted)">${nOK} healthy</span>`);
+      counts.innerHTML = parts.join(' &middot; ');
+    }
+    const renderRow = c => {
       const cv = palette[c.status] || palette.ok;
       const action = c.operator_action
         ? `<div style="margin-top:6px;font-size:.78rem;color:var(--muted)"><strong style="color:${cv.fg}">Action:</strong> ${escHtml(c.operator_action)}</div>`
@@ -18794,7 +18815,17 @@ async function loadDiagnostics() {
         <div style="margin-top:6px;font-size:.85rem">${escHtml(c.message)}</div>
         ${action}
       </div>`;
-    }).join('') || '<div style="color:var(--muted);font-size:.8rem">No checks reported.</div>';
+    };
+    const problems = sorted.slice(0, nFail + nWarn);
+    const healthy = sorted.slice(nFail + nWarn);
+    // With something to act on, fold the healthy rows away (still one click
+    // to expand) so the actionable rows are what the operator sees.
+    list.innerHTML = !checks.length
+      ? '<div style="color:var(--muted);font-size:.8rem">No checks reported.</div>'
+      : problems.length && healthy.length
+        ? problems.map(renderRow).join('') +
+          `<details id="diag-healthy"><summary style="cursor:pointer;color:var(--muted);font-size:.8rem;padding:4px 0">Show ${healthy.length} healthy check${healthy.length === 1 ? '' : 's'}</summary><div style="display:grid;gap:8px;margin-top:8px">${healthy.map(renderRow).join('')}</div></details>`
+        : sorted.map(renderRow).join('');
   } catch (e) {
     list.innerHTML = `<div style="color:#ef4444;font-size:.85rem">Failed to load diagnostics: ${escHtml(e.message || String(e))}</div>`;
   }
