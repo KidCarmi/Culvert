@@ -14,6 +14,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -28,9 +29,11 @@ import (
 	"culvert-maint/internal/auth"
 	"culvert-maint/internal/config"
 	"culvert-maint/internal/health"
+	"culvert-maint/internal/idem"
 	"culvert-maint/internal/journal"
 	"culvert-maint/internal/ops"
 	"culvert-maint/internal/runner"
+	"culvert-maint/internal/runtimehealth"
 	"culvert-maint/internal/server"
 	"culvert-maint/internal/status"
 )
@@ -121,12 +124,11 @@ func run(configPath string) error {
 		return fmt.Errorf("auth policy: %w", err)
 	}
 
-	if err := os.MkdirAll(cfg.StateDir, 0o750); err != nil { //nolint:gosec // documented mode
-		return fmt.Errorf("mkdir state_dir: %w", err)
+	instLock, err := prepareStateDir(cfg.StateDir, cfg.LogRetentionDays)
+	if err != nil {
+		return err
 	}
-	if err := os.MkdirAll(filepath.Join(cfg.StateDir, "operations"), 0o750); err != nil { //nolint:gosec // documented mode
-		return fmt.Errorf("mkdir operations: %w", err)
-	}
+	defer func() { _ = instLock.Release() }()
 
 	auditPath := filepath.Join(cfg.StateDir, "audit.jsonl")
 	al, err := audit.New(auditPath)
@@ -144,8 +146,9 @@ func run(configPath string) error {
 		idempTTL = cfg.OperationTimeout
 	}
 	mgr := ops.NewManagerWithTTL(nil, idempTTL)
+	initIdempotency(cfg.StateDir, mgr, idempTTL)
 
-	jnl, err := initJournal(cfg.StateDir, mgr, al, cfg.ProxyRepo)
+	jnl, diedIn, err := initJournal(cfg.StateDir, mgr, al, cfg.ProxyRepo)
 	if err != nil {
 		return err
 	}
@@ -159,15 +162,15 @@ func run(configPath string) error {
 	if err != nil {
 		return fmt.Errorf("status: %w", err)
 	}
-	stp.WithJournal(jnl)
+	stp.WithJournal(jnl).WithDiedInCommand(diedIn)
 
-	srv, err := newServer(cfg, pol, al, mgr, stp, r, auditPath, jnl)
+	srv, err := newServer(cfg, pol, al, mgr, stp, r, auditPath, jnl, instLock, openRuntimeHealth(cfg, stp))
 	if err != nil {
 		return fmt.Errorf("server: %w", err)
 	}
 	defer func() { _ = srv.Close() }()
 
-	armStartupReconcile(cfg, stp, srv)
+	armStartupReconcile(cfg, stp, srv, diedIn)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -182,6 +185,73 @@ func run(configPath string) error {
 	return nil
 }
 
+// initIdempotency opens the durable idempotency store (internal/idem) under
+// state_dir and hands it to the manager, so a keyed request that already
+// finished is answered from its record after a restart instead of running
+// again, and one that was interrupted is reported as outcome unknown.
+//
+// Unlike the journal this does NOT stop the agent when it fails. A store that
+// cannot be opened is replaced by one that refuses every keyed admission
+// (503 idempotency_store_unavailable): the agent still serves status, reads
+// and un-keyed requests, and never runs a keyed request it cannot record.
+// Opening runs no docker command.
+func initIdempotency(stateDir string, mgr *ops.Manager, ttl time.Duration) {
+	store, err := idem.Open(stateDir, idem.Options{TTL: ttl, Logf: log.Printf})
+	if err != nil {
+		log.Printf("culvert-maint: WARN: idempotency store could not be opened (%v) — "+
+			"requests that carry an idempotency_key are refused until this is fixed; other requests are served", err)
+		store = idem.Unavailable(err)
+	}
+	mgr.SetIdempotencyStore(store)
+}
+
+// prepareStateDir creates state_dir and its operations directory, then takes
+// the instance lock: one agent per state_dir, in every mode (ADR-0062, owner
+// decision 2). The lock is taken before anything under state_dir is read,
+// repaired or rewritten and before the socket is bound, so a second agent
+// stops here instead of admitting operations beside the first one or
+// replacing its socket. The server keeps the lock (the converge reconcile
+// reuses it) and releases it on Close; the kernel drops it if this process
+// dies. Holding the lock, it then sweeps expired op logs
+// (sweepOpLogsAtStartup) before anything else writes to state_dir.
+func prepareStateDir(stateDir string, retentionDays int) (*journal.ReconcileLock, error) {
+	if err := os.MkdirAll(stateDir, 0o750); err != nil { //nolint:gosec // documented mode
+		return nil, fmt.Errorf("mkdir state_dir: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Join(stateDir, "operations"), 0o750); err != nil { //nolint:gosec // documented mode
+		return nil, fmt.Errorf("mkdir operations: %w", err)
+	}
+	lock, err := lockInstance(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	sweepOpLogsAtStartup(stateDir, retentionDays)
+	return lock, nil
+}
+
+// errInstanceLocked is returned by lockInstance when another live process
+// holds the instance lock of the same state_dir.
+var errInstanceLocked = errors.New("another culvert-maint process holds the instance lock")
+
+// lockInstance takes the exclusive instance lock of stateDir
+// (<state_dir>/reconcile/.lock). It fails closed: a lock that is held, or
+// that cannot be taken at all, stops the agent.
+func lockInstance(stateDir string) (*journal.ReconcileLock, error) {
+	jnl, err := journal.New(stateDir)
+	if err != nil {
+		return nil, fmt.Errorf("journal: %w", err)
+	}
+	lock, err := jnl.LockReconcile()
+	switch {
+	case errors.Is(err, journal.ErrLockHeld):
+		return nil, fmt.Errorf("%w on state_dir %s (%s): refusing to start, so two agents never admit operations, "+
+			"rewrite the journal or replace each other's socket", errInstanceLocked, stateDir, filepath.Join(jnl.Dir(), ".lock"))
+	case err != nil:
+		return nil, fmt.Errorf("instance lock on state_dir %s: %w", stateDir, err)
+	}
+	return lock, nil
+}
+
 // initJournal opens the crash-recovery journal (RISK-022) and reports every op
 // that was in flight at the last stop. It reads the journal FAIL-CLOSED: a
 // corrupt record means we cannot tell whether a destructive op was interrupted,
@@ -194,43 +264,165 @@ func run(configPath string) error {
 //     is found;
 //   - counts the start in the record.
 //
-// It runs no docker command and removes no record. Docker is not consulted, so
+// A record whose operation did not die but ENDED (it carries a terminal outcome,
+// ADR-0062 slice 1) is finished instead: see startupRecord. That is the only
+// record startup removes, and only when the operation succeeded or proved its
+// end state safe, after its terminal audit entry is on file.
+//
+// It runs no docker command and removes no record of an interrupted operation. Docker is not consulted, so
 // an unreachable daemon cannot delay or fail startup, and a record stays — and
 // is reported again by every later start and by GET /v1/status — until a later
-// image change succeeds (server/journal_retire.go). Acting on a record at boot
+// image change succeeds or, for an interrupted restore, a later restore does
+// (server/journal_retire.go). The same holds for every journaled kind: an
+// interrupted restore.commit or data rollback is reported here exactly like an
+// interrupted upgrade, and its stack is not started. Acting on a record at boot
 // is the separate, opt-in reconcile (reconcile_on_startup = "converge",
 // server/startup_reconcile.go), which runs only after this report is complete.
-func initJournal(stateDir string, mgr *ops.Manager, al *audit.Logger, proxyRepo string) (*journal.Journal, error) {
-	jnl, err := journal.New(stateDir)
+//
+// diedIn is what this start, and only this start, may conclude about command
+// attribution (journal/intent.go): op id → the docker command the previous
+// agent process died inside. It lives in this process's memory and nowhere
+// else.
+func initJournal(stateDir string, mgr *ops.Manager, al *audit.Logger, proxyRepo string) (jnl *journal.Journal, diedIn map[string]string, err error) {
+	jnl, err = journal.New(stateDir)
 	if err != nil {
-		return nil, fmt.Errorf("journal: %w", err)
+		return nil, nil, fmt.Errorf("journal: %w", err)
 	}
 	recs, err := jnl.List()
 	if err != nil {
-		return nil, fmt.Errorf("journal: refusing to serve — %w", err)
+		return nil, nil, fmt.Errorf("journal: refusing to serve — %w", err)
+	}
+	// First, and before anything is audited, reported or counted: take every
+	// open command intent, durably.
+	diedIn, err = takeCommandIntents(jnl, al.Path(), recs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("journal: refusing to serve — %w", err)
 	}
 	now := time.Now().UTC()
 	orphans := make([]ops.InterruptedOp, 0, len(recs))
 	for i := range recs {
-		orphans = append(orphans, reportInterrupted(jnl, al, &recs[i], proxyRepo, now))
+		if o, report := startupRecord(jnl, al, &recs[i], proxyRepo, now); report {
+			orphans = append(orphans, o)
+		}
 	}
 	if n := mgr.MarkAllInterrupted(orphans); n > 0 {
-		log.Printf("culvert-maint: %d operation(s) interrupted by a prior stop — marked failed(agent_restart_interrupted); "+
+		log.Printf("culvert-maint: %d operation(s) left a journal record at a prior stop — marked failed (agent_restart_interrupted, "+
+			"or the operation's own reason when it ended with a state it could not prove safe); "+
 			"Docker was NOT changed. See GET /v1/status interrupted_operations.", n)
 	}
-	return jnl, nil
+	return jnl, diedIn, nil
 }
 
-// armStartupReconcile wires the opt-in startup reconcile (contract AGT-900).
-// With the default "off" it does nothing and startup changes nothing in Docker
+// takeCommandIntents removes every open command intent from the journal and
+// returns the ones that are evidence of a death inside the command.
+//
+// This is the one startup write that is NOT best-effort. "A start has looked"
+// has to be on disk before this start says anything: otherwise it would
+// report the interruption, an operator could react to the report (stop the
+// stack, say), and the next start would find the same intent and take it for
+// new. So a start that cannot remove an intent does not happen: nothing has
+// been audited, counted or reported yet, and the agent exits. systemd starts
+// it again; the first start that can write is the first start. With a state
+// directory that cannot be written the agent could have run no operation
+// anyway, only reported.
+//
+// All intents are taken before the first is acted on in any way, so a refusal
+// leaves no audit entry behind for some other record.
+//
+// An intent is not evidence of a death when the operation is known to have
+// ENDED: its record carries a terminal outcome, or the audit log holds its
+// terminal entry (which is written only after every stage returned). The
+// intent is then one whose close could not be written; it is removed like any
+// other and attributed to nothing.
+func takeCommandIntents(jnl *journal.Journal, auditPath string, recs []journal.Record) (map[string]string, error) {
+	diedIn := map[string]string{}
+	// A record a newer agent wrote cannot be rewritten by this build. Refuse
+	// before taking anything, so that no other record has had its intent
+	// removed by a start that then does not serve.
+	for i := range recs {
+		if recs[i].Intent != nil && recs[i].FromNewerAgent() {
+			return nil, fmt.Errorf("op %s holds an open command intent (%q): the agent was killed inside a docker compose command, and the journal record was written by a newer agent version that this version may not change; start that version (or a later one) again: %w",
+				recs[i].OpID, recs[i].Intent.Command, journal.ErrNewerSchema)
+		}
+	}
+	for i := range recs {
+		rec := &recs[i]
+		if rec.Intent == nil {
+			continue
+		}
+		ended := operationEnded(auditPath, rec)
+		command, attributed, _ := rec.TakeIntent()
+		if ended {
+			attributed, rec.Cut.Attributed = false, false
+		}
+		if werr := jnl.Write(*rec); werr != nil {
+			// command is content of a file; quoted, never interpreted. Records
+			// before this one have already had their intent removed: their
+			// attribution is lost with this start (a recovery, never a wrong one).
+			return nil, fmt.Errorf("op %s holds an open command intent (%q): the agent was killed inside a docker compose command, and that cannot be recorded in its journal record (is %s writable, and is there space?): %w",
+				rec.OpID, command, jnl.Dir(), werr)
+		}
+		if attributed {
+			diedIn[rec.OpID] = command
+		}
+	}
+	// Every intent has been taken: the fence that kept older agent versions
+	// from starting on one can go.
+	jnl.ReleaseIntentFence()
+	return diedIn, nil
+}
+
+// operationEnded reports whether rec's operation reached its end in the
+// process that ran it. It does not change rec. When the audit log cannot be
+// read the answer is "ended": attributing nothing is the safe side.
+func operationEnded(auditPath string, rec *journal.Record) bool {
+	if rec.TerminalOutcome != "" {
+		return true
+	}
+	if _, err := audit.FindTerminal(auditPath, rec.OpID, rec.Kind); err != nil {
+		return true
+	}
+	probe := *rec
+	server.AdoptAuditedTerminal(auditPath, &probe)
+	return probe.TerminalOutcome != ""
+}
+
+// startupRecord is the per-record startup work. A record whose operation ENDED
+// (ADR-0062 slice 1: it carries a terminal outcome, written before the
+// operation's terminal audit entry) is finished: its terminal entry is written
+// if the audit log lacks it, then it is removed when the operation succeeded or
+// proved its end state safe, and otherwise kept and reported with the
+// operation's real failure reason — never with a second, interrupted, entry.
+// Every other record is an interrupted operation (reportInterrupted). report
+// is false for a record that is not to be marked as a failed operation.
+//
+// Docker is not consulted on either path. Removing an ended operation's
+// record here is the end of that operation's own terminal sequence, not a
+// reconcile: its audit entry is on file first (AGT-004 amendment).
+func startupRecord(jnl *journal.Journal, al *audit.Logger, rec *journal.Record, proxyRepo string, now time.Time) (ops.InterruptedOp, bool) {
+	server.AdoptAuditedTerminal(al.Path(), rec)
+	if rec.TerminalOutcome != "" {
+		if o, report, handled := server.SettleTerminalAtStartup(jnl, al, rec, proxyRepo, maxInterruptedSeen); handled {
+			return o, report
+		}
+	}
+	return reportInterrupted(jnl, al, rec, proxyRepo, now), true
+}
+
+// armStartupReconcile wires the startup reconcile (contract AGT-900; the
+// default since the ADR-0062 closure). With the explicit "off" it does nothing and startup changes nothing in Docker
 // (AGT-004). With "converge", initJournal has already marked and audited every
 // interrupted op; the reconcile is a separate op that takes the instance lock
 // and the maintenance lock here and starts its work once Serve has bound the
 // socket.
-func armStartupReconcile(cfg *config.Config, stp *status.Provider, srv *server.Server) {
+//
+// diedIn is what this start concluded about command attribution; only the
+// reconcile acts on it (status shows its own copy).
+func armStartupReconcile(cfg *config.Config, stp *status.Provider, srv *server.Server, diedIn map[string]string) {
 	if cfg.ReconcileOnStartup != config.ReconcileConverge {
 		return
 	}
+	srv.SetCommandAttribution(diedIn)
 	rt := server.NewReconcileTracker()
 	stp.WithReconcile(rt)
 	srv.PrepareStartupReconcile(rt)
@@ -246,10 +438,10 @@ const maxInterruptedSeen = 1_000_000
 // state_dir must not stop the agent from coming up and saying, in memory, what
 // it found.
 //
-// Ordering: the audit entry is written before the record that remembers it. A
-// crash between the two repeats the entry at the next start; the other order
-// could lose it. So the audit trail carries the interruption at least once,
-// and exactly once unless the agent dies inside that window.
+// Ordering: the audit entry is written before the record that remembers it; the
+// other order could lose it. A crash between the two used to repeat the entry
+// at the next start. Since ADR-0062 slice 1 the next start first looks the
+// entry up (server.AdoptAuditedTerminal) and does not write it twice.
 func reportInterrupted(jnl *journal.Journal, al *audit.Logger, rec *journal.Record, proxyRepo string, now time.Time) ops.InterruptedOp {
 	if rec.InterruptedAt == nil {
 		rec.InterruptedAt = &now
@@ -294,17 +486,20 @@ func reportInterrupted(jnl *journal.Journal, al *audit.Logger, rec *journal.Reco
 // newServer wires the agent HTTP server from its already-constructed
 // dependencies. Extracted from run() to keep that function within the funlen
 // budget; no behavior change.
-func newServer(cfg *config.Config, pol *auth.Policy, al *audit.Logger, mgr *ops.Manager, stp server.StatusProvider, r *runner.Runner, auditPath string, jnl *journal.Journal) (*server.Server, error) {
+func newServer(cfg *config.Config, pol *auth.Policy, al *audit.Logger, mgr *ops.Manager, stp server.StatusProvider, r *runner.Runner, auditPath string, jnl *journal.Journal, lock *journal.ReconcileLock, rh runtimeEvidence) (*server.Server, error) {
 	return server.New(server.Options{
-		Cfg:       cfg,
-		Auth:      pol,
-		Audit:     al,
-		Ops:       mgr,
-		Status:    stp,
-		StateDir:  cfg.StateDir,
-		AuditPath: auditPath,
-		Journal:   jnl,
-		Runner:    r,
+		RuntimeHealth:   rh.store,
+		RuntimeRecovery: rh.recovery,
+		InstanceLock:    lock,
+		Cfg:             cfg,
+		Auth:            pol,
+		Audit:           al,
+		Ops:             mgr,
+		Status:          stp,
+		StateDir:        cfg.StateDir,
+		AuditPath:       auditPath,
+		Journal:         jnl,
+		Runner:          r,
 		HealthProbeFactory: func() health.Probe {
 			return health.Probe{
 				BaseURL:    cfg.HealthBaseURL,
@@ -316,22 +511,70 @@ func newServer(cfg *config.Config, pol *auth.Policy, al *audit.Logger, mgr *ops.
 	})
 }
 
+// runtimeEvidence is the runtime health store and, when runtime_recovery is
+// on, the recovery's tracker (both nil when off).
+type runtimeEvidence struct {
+	store    *runtimehealth.Store
+	recovery *server.RuntimeRecoveryTracker
+}
+
+// openRuntimeHealth opens the runtime health evidence store when
+// runtime_health_interval is on (ADR-0062 slice 5) and has the status report
+// it. Like the idempotency store, a store that cannot be opened does not stop
+// the agent: the observer then does not run, and status says nothing about
+// runtime health, exactly as when it is off. Without the store there is no
+// runtime recovery either (slice 6): its trigger and its evidence are there.
+func openRuntimeHealth(cfg *config.Config, stp *status.Provider) runtimeEvidence {
+	if cfg.RuntimeHealthInterval <= 0 {
+		return runtimeEvidence{}
+	}
+	st, err := runtimehealth.Open(cfg.StateDir)
+	if err != nil {
+		log.Printf("culvert-maint: WARN: the runtime health store could not be opened, so the observer does not run: %q", err.Error())
+		return runtimeEvidence{}
+	}
+	stp.WithRuntimeHealth(st, cfg.RuntimeHealthInterval)
+	log.Printf("culvert-maint: runtime health observer on, every %s", cfg.RuntimeHealthInterval)
+	ev := runtimeEvidence{store: st}
+	if cfg.RuntimeRecovery == config.RecoveryRestoreLastGated {
+		ev.recovery = server.NewRuntimeRecoveryTracker()
+		stp.WithRuntimeRecovery(ev.recovery, string(cfg.RuntimeRecovery))
+		log.Printf("culvert-maint: runtime recovery on (%s)", cfg.RuntimeRecovery)
+	}
+	return ev
+}
+
 // opLogRetentionInterval is how often the per-op transcript sweep runs after the
 // startup sweep. A day is ample for a retention measured in days; the sweep is
 // cheap (one readdir + stat per file).
 const opLogRetentionInterval = 24 * time.Hour
 
-// startOpLogRetention runs an immediate LogRetentionDays sweep of the per-op
-// transcripts, then a periodic one until ctx is cancelled. retentionDays <= 0
-// disables it (defensive; config validation already enforces > 0).
+// sweepOpLogsAtStartup runs the immediate LogRetentionDays sweep of the per-op
+// transcripts. run calls it right after taking the instance lock, before the
+// audit log, the idempotency store and the journal are opened: a start that
+// one of those refuses (a full disk is the usual cause) has then still freed
+// its own expired logs, and the next restart can succeed. No op can be in
+// flight yet (the lock is held, nothing is admitted), so there is no live-op
+// guard. retentionDays <= 0 disables it (defensive; config validation already
+// enforces > 0).
+func sweepOpLogsAtStartup(stateDir string, retentionDays int) {
+	if retentionDays <= 0 {
+		return
+	}
+	maxAge := time.Duration(retentionDays) * 24 * time.Hour
+	if removed := ops.SweepOpLogs(stateDir, maxAge, time.Now(), nil); removed > 0 {
+		log.Printf("culvert-maint: op-log retention swept %d file(s) older than %d day(s)", removed, retentionDays)
+	}
+}
+
+// startOpLogRetention runs the periodic LogRetentionDays sweep until ctx is
+// cancelled (the startup sweep is sweepOpLogsAtStartup). retentionDays <= 0
+// disables it.
 func startOpLogRetention(ctx context.Context, stateDir string, retentionDays int, isRunning func(opID string) bool) {
 	if retentionDays <= 0 {
 		return
 	}
 	maxAge := time.Duration(retentionDays) * 24 * time.Hour
-	if removed := ops.SweepOpLogs(stateDir, maxAge, time.Now(), isRunning); removed > 0 {
-		log.Printf("culvert-maint: op-log retention swept %d file(s) older than %d day(s)", removed, retentionDays)
-	}
 	go func() {
 		t := time.NewTicker(opLogRetentionInterval)
 		defer t.Stop()

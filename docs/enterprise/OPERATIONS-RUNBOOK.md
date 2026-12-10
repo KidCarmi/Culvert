@@ -171,11 +171,15 @@ Interfaces referenced:
 - **First:** if it's a *lockout* (not lost password) → `docker compose restart proxy` **[HOST]** clears in-memory locks; or wait the 15-min cooldown; a trusted-IP admin bypasses the account-wide tier.
 - **Password reset [HOST]:**
   ```bash
+  docker compose stop proxy
   docker compose run --rm proxy --reset-password admin:NewStr0ngPass
-  # or against a running container:
-  docker exec culvert ./culvert --reset-password admin:NewStr0ngPass --ui-users-file /data/ui_users.json
+  docker compose start proxy
   ```
-- **Expected:** `Password reset for "admin" (role=admin).` Log in with the new password.
+- **The proxy must be stopped.** With a gateway running on the same `/data`, the command refuses
+  (`another Culvert process is already using this data directory`) and changes nothing: the running process
+  keeps the roster in memory, so it would keep accepting the old password and overwrite the reset on its next
+  roster write. `docker exec` into the running container is therefore not a reset path.
+- **Expected:** `Password reset for "admin" (role=admin).` Start the proxy, then log in with the new password.
 - **Second factor:** this break-glass **removes** the account's TOTP enrollment — an operator who has lost the
   authenticator as well as the password must be able to get back in. When the account was enrolled the command
   additionally prints `WARNING: TOTP two-factor enrollment for "admin" was removed … now single-factor`.
