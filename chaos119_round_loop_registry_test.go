@@ -76,6 +76,7 @@ var chaos119KnownRoundLoops = []chaos119RoundLoop{
 	{file: "dp_enrollment.go", fn: "dpCertRenewalLoop", guard: "runGuarded(", detached: true},
 	{file: "events.go", fn: "run", guard: "runGuarded(", detached: true},
 	{file: "idp_metadata_health.go", fn: "runIdPMetadataDegradationWatchdog", guard: "runGuarded(", detached: true},
+	{file: "maint_agent_runtime_alerts.go", fn: "startMaintAgentRuntimeAlerts", guard: "runGuarded(", detached: true},
 	{file: "logstore.go", fn: "startLogStoreRetention", guard: "runGuarded(", detached: false,
 		why: "the loop is inline in the go func() this function detaches"},
 	{file: "mcp_health_plane.go", fn: "startMCPHealthAlertPoller", guard: "runGuarded(", detached: false,

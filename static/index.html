@@ -370,6 +370,7 @@ select.input { appearance: none; background-image: url("data:image/svg+xml,%3Csv
 }
 .toast.success { border-left: 3px solid var(--green); }
 .toast.error   { border-left: 3px solid var(--red); }
+.toast.warning { border-left: 3px solid var(--orange); }
 @keyframes slideIn { from { opacity:0; transform: translateX(20px); } }
 /* ─── Empty state ────────────────────────────────────────────────────────── */
 .empty-state {
@@ -1637,6 +1638,10 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
               <div style="font-size:.7rem;color:var(--muted);margin-bottom:2px" title="A YARA regex match panicked (an internal crash, not a slow match) and was contained instead of taking down the scan. The verdict was decided by the configured on-timeout posture (block/allow), not by the rule itself. Non-zero points at a bug in a specific rule's regex, not a timeout — raising the timeout will not help.">YARA match panics</div>
               <div id="sec-yara-match-panics" style="font-weight:600;font-size:.85rem">0</div>
             </div>
+            <div style="background:var(--surface2);border-radius:8px;padding:10px">
+              <div style="font-size:.7rem;color:var(--muted);margin-bottom:2px" title="In-flight capacity decisions that had to correct a NEGATIVE 'YARA in flight' gauge. This must stay at zero: the gauge is the only backstop on the in-flight cap, so a negative value is concurrency allowed past the cap you configured. Non-zero means something wrote the counter without owning a match — a bug to report, not a tuning knob. The decision itself already fails safe (the negative is read as zero).">YARA in-flight underflows</div>
+              <div id="sec-yara-inflight-underflows" style="font-weight:600;font-size:.85rem">0</div>
+            </div>
           </div>
           <div id="sec-yara-warnings" style="display:none;background:rgba(234,179,8,.1);border-left:3px solid var(--yellow);padding:8px 12px;border-radius:6px;margin-bottom:14px;font-size:.78rem;color:var(--yellow)"></div>
 
@@ -2823,7 +2828,7 @@ Firefox (all platforms):
           </div>
           <p class="hint">
             Scoped <strong>auth rules are evaluated first and always enforce</strong> - this setting applies <strong>only to traffic that no rule matches</strong>.<br>
-            <strong>Require authentication</strong> - unmatched traffic must authenticate (407 / SSO), unless no auth backend is configured.<br>
+            <strong>Require authentication</strong> - unmatched traffic must authenticate (407 / SSO), unless no auth backend is configured. Proxy users authenticate through an LDAP or OIDC identity provider; admin-console accounts never authenticate proxy traffic.<br>
             <strong>Open unmatched traffic</strong> - unmatched traffic is admitted without credentials (authSource <code style="font-size:.75rem;background:var(--surface2);padding:1px 5px;border-radius:3px">unauth</code>). This is <strong>not Allow</strong>: Stage-2 policy still decides access and <strong>default-deny still applies</strong>.
           </p>
           <div id="s-default-auth-enforce-warn" style="display:none;margin-top:6px;padding:8px 12px;border-radius:6px;font-size:.78rem;background:rgba(251,191,36,.1);border:1px solid rgba(251,191,36,.3);color:#fbbf24">
@@ -2848,9 +2853,11 @@ Firefox (all platforms):
             </select>
             <button class="btn" data-click="saveSyslog">Save</button>
             <button class="btn ghost sm" data-click="disableSyslog">Disable</button>
+            <button class="btn ghost sm" data-click="testSyslog" title="Send one test event to the saved collector and report whether it arrived">Send test event</button>
           </div>
           <div id="s-syslog-status" style="display:none;margin-top:8px;font-size:.8rem"></div>
           <div id="s-syslog-drops" style="display:none;margin-top:4px;font-size:.8rem"></div>
+          <div id="s-syslog-test" role="status" aria-live="polite" style="display:none;margin-top:4px;font-size:.8rem"></div>
         </div>
       </div>
 
@@ -4729,6 +4736,8 @@ Firefox (all platforms):
       <div class="panel" style="margin-top:16px;display:none" id="cluster-ha-panel">
         <div class="panel-header"><span class="panel-title">High Availability</span></div>
         <div style="padding:20px">
+          <div class="banner warn" id="ha-authority-banner" role="alert" style="display:none;margin-bottom:16px;align-items:flex-start"></div>
+          <div class="banner warn" id="ha-gate-banner" style="display:none;margin-bottom:16px;align-items:flex-start"></div>
           <div id="ha-disabled-section">
             <p style="color:var(--muted);font-size:.85rem;margin-bottom:16px">
               Enable Active/Passive HA to run a standby Control Plane that automatically takes over
@@ -4769,6 +4778,7 @@ Firefox (all platforms):
                  actively self-healing or permanently stuck until an operator acts -
                  those two states look identical unless called out explicitly. -->
             <p id="ha-lease-recovery-banner" style="display:none;font-size:.8rem;margin:0 0 16px 0;padding:8px 12px;border-radius:6px"></p>
+            <div class="banner warn" id="ha-promote-warning" role="alert" style="display:none;margin-bottom:16px;align-items:flex-start"></div>
             <p id="ha-sync-note" style="display:none;color:var(--muted);font-size:.7rem;margin:0 0 16px 0">
               This standby polls the leader every ~5s. The <strong>Sync to Leader</strong> tile shows the current consecutive-failure streak - it resets to 0 on every successful sync. At the configured threshold this standby stops waiting and either self-promotes (automatic failover / fencing lease) or, if automatic failover is off, stays read-only until an operator promotes it manually. Watching this tile climb is your early warning before that happens.
             </p>
@@ -5153,6 +5163,7 @@ Firefox (all platforms):
         <div style="padding:16px">
           <div id="diag-summary" style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
             <span id="diag-verdict-badge" style="padding:4px 10px;border-radius:999px;font-size:.75rem;font-weight:700;background:var(--surface2);color:var(--muted)">-</span>
+            <span id="diag-counts" style="font-size:.8rem"></span>
             <span id="diag-generated-at" style="color:var(--muted);font-size:.75rem"></span>
           </div>
           <div id="diag-checks-list" style="display:grid;gap:8px"></div>
@@ -5648,6 +5659,7 @@ document.addEventListener('click', e => {
     case 'toggleBlocklistMode': toggleBlocklistMode(); break;
     case 'addHost':           addHost(); break;
     case 'blDismissAddNotice': document.getElementById('bl-add-notice').style.display = 'none'; break;
+    case 'haDismissPromoteWarning': document.getElementById('ha-promote-warning').style.display = 'none'; break;
     case 'setBlSource':       setBlSource(arg); break;
     case 'bulkDeleteBL':      bulkDeleteBL(); break;
     case 'blLoadMore':        blLoadMore(); break;
@@ -5752,6 +5764,7 @@ document.addEventListener('click', e => {
     case 'saveNetworkTLS':    saveNetworkTLS(); break;
     case 'saveSyslog':        saveSyslog(); break;
     case 'disableSyslog':     disableSyslog(); break;
+    case 'testSyslog':        testSyslog(); break;
     case 'saveMetricsToken':  saveMetricsToken(); break;
     case 'clearMetricsToken': clearMetricsToken(); break;
     case 'saveOTLP':          saveOTLP(); break;
@@ -5898,6 +5911,8 @@ document.addEventListener('click', e => {
     case 'loadGovernance':    loadGovernance(); break;
     case 'enableControlPlane': enableControlPlane(); break;
     case 'enableHA':          enableHA(); break;
+    case 'promoteHA':         promoteHA(); break;
+    case 'assertHALeadership': assertHALeadership(); break;
     case 'copyHADeployCmd':   copyHADeployCmd(); break;
     case 'loadClusterCA':     loadClusterCA(); break;
     case 'loadClusterConvergence': loadClusterConvergence(true); break;
@@ -8295,6 +8310,12 @@ function renderImportPreview(data) {
     settings.forEach(s => { html += `<li>${escHtml(s.setting)}: <span style="color:var(--fg)">${escHtml(s.value)}</span></li>`; });
     html += `</ul>`;
   }
+  const warnings = data.warnings || [];
+  if (warnings.length > 0) {
+    html += `<p style="margin-top:10px;font-weight:600;color:var(--warn)">Not applied</p><ul style="margin:4px 0 0 18px;color:var(--warn)">`;
+    warnings.forEach(w => { html += `<li>${escHtml(w)}</li>`; });
+    html += `</ul>`;
+  }
   html += `</div>`;
   el.innerHTML = html;
   el.style.display = 'block';
@@ -8368,6 +8389,26 @@ async function importConfig(input) {
       }
       previewEl.style.display = 'none';
       // Refresh relevant views.
+      fetchBlocklist(); loadBlocklistMode(); fetchPolicy(); loadSecurity();
+    } else if (data.status === 'imported_not_durable') {
+      // Not "Import failed": the running configuration HAS changed. Saying
+      // it failed would send the admin away believing the old rules are live.
+      statusEl.style.cssText = 'display:block;color:var(--red)';
+      // Independent failures can fire on the same import; one must not hide
+      // another (a skipped rule is not restored by fixing storage and saving).
+      let html = '✗ Imported into the running configuration, but the policy rules could NOT be saved to disk and will be lost on restart. Fix the data directory (see Diagnostics → storage path), then save the policy again.';
+      if (data.retry_safe === false) {
+        html += ' Do not simply re-import this file in merge mode: alert webhooks would be added a second time.';
+      }
+      if (data.cluster_publish_rejected) {
+        html += ` Additionally, the cluster did NOT receive it (over cap): ${escHtml(data.cluster_publish_rejected)}.`;
+      }
+      if (data.warnings && data.warnings.length) {
+        html += ` Additionally, ${data.warnings.length} item(s) were skipped:<ul style="margin:4px 0 0 18px;padding:0">` +
+          data.warnings.map(w => `<li>${escHtml(w)}</li>`).join('') + '</ul>';
+      }
+      statusEl.innerHTML = html;
+      previewEl.style.display = 'none';
       fetchBlocklist(); loadBlocklistMode(); fetchPolicy(); loadSecurity();
     } else {
       statusEl.style.cssText = 'display:block;color:var(--red)';
@@ -8505,6 +8546,11 @@ async function rollbackConfigVersion(version) {
       body: JSON.stringify({version})
     });
     toast(`Rolled back to v${version} successfully.`, 'ok');
+    // A rollback still applies with warnings (e.g. a stored default action
+    // that is not "allow"/"deny" is applied as deny) — never hide them.
+    if (data && Array.isArray(data.warnings) && data.warnings.length) {
+      toast(`Rollback to v${version} warnings: ${data.warnings.join('; ')}`, 'error');
+    }
     loadConfigVersions();
     fetchBlocklist(); loadBlocklistMode(); fetchPolicy(); loadSecurity();
   } catch (err) {
@@ -9992,6 +10038,9 @@ async function loadSecScanStatus() {
     setMetric('sec-clam-saturated', s.stat_clam_saturated, 1, 10);
     setMetric('sec-scan-inflight', s.scan_inflight, 4, 16);
     setMetric('sec-yara-match-panics', s.yara_match_panics, 1, 10);
+    // CHAOS-137: an invariant, not a capacity reading — the in-flight gauge is
+    // the cap's only backstop, so any correction at all is critical, not a warning.
+    setMetric('sec-yara-inflight-underflows', s.yara_inflight_underflows, 1, 1);
     setMetric('sec-scan-late-discard', s.stat_scan_late_discard, 1, 10);
     setMetric('sec-decompress-bombs', s.stat_decompress_bombs, 1, 10);
   } catch(e) { console.error(e); }
@@ -11209,9 +11258,11 @@ async function loadSessionSecret() {
     const d = await api('/api/session-secret');
     const el = document.getElementById('s-session-key-status');
     if (d.shared) {
-      el.innerHTML = '<span style="color:var(--green)">Shared signing key is active (multi-node ready)</span>';
+      el.innerHTML = '<span style="color:var(--green)">Shared signing key from CULVERT_SESSION_SECRET is active (multi-node ready)</span>';
+    } else if (d.persisted) {
+      el.innerHTML = '<span style="color:var(--green)">Signing key rotated from this console is persisted on this node (survives restart)</span>';
     } else {
-      el.innerHTML = '<span style="color:var(--orange)">Using random key (single-node only - sessions lost on restart)</span>';
+      el.innerHTML = '<span style="color:var(--orange)">No rotated key persisted - the key comes from session_secret in config.yaml, or is random per start (single-node only - sessions lost on restart)</span>';
     }
   } catch(_) {}
 }
@@ -11230,12 +11281,16 @@ async function saveSessionSecret() {
   });
   if (!ok) return;
   try {
-    await api('/api/session-secret', {
+    const res = await api('/api/session-secret', {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({secret: secret})
     });
     document.getElementById('s-session-key').value = '';
-    toast('Session signing key updated', 'success');
+    if (res && res.overridden_by_env) {
+      toast('Session signing key rotated for now, but CULVERT_SESSION_SECRET is set and will override it at the next restart. Change the environment variable to make the rotation stick.', 'warning');
+    } else {
+      toast('Session signing key updated', 'success');
+    }
     loadSessionSecret();
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
@@ -11396,6 +11451,54 @@ async function saveSyslog() {
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
 
+// testSyslog fires POST /api/syslog/test, the active probe every syslog_feed
+// Diagnostics row and the syslog_feed_down alert send the operator to. The
+// server decides the outcome from the drain goroutine's acknowledgement of
+// THIS line; the GUI only renders it and never upgrades it: `sent` (UDP) and
+// `unknown` (probe window elapsed) are NOT confirmations and are shown as such.
+// A probe that tests the SAVED collector, so an unsaved address in the form is
+// called out rather than silently ignored.
+const SYSLOG_TEST_STYLE = {
+  delivered:  ['✓ ', 'var(--green)'],
+  sent:       ['ⓘ ', 'var(--muted)'],
+  unknown:    ['⚠ ', 'var(--warn,#b8860b)'],
+  superseded: ['⚠ ', 'var(--warn,#b8860b)'],
+  dropped:    ['✗ ', 'var(--red)'],
+};
+function renderSyslogTest(text, color) {
+  const el = document.getElementById('s-syslog-test');
+  el.style.display = '';
+  el.textContent = text;
+  el.style.color = color;
+}
+async function testSyslog() {
+  renderSyslogTest('Sending test event…', 'var(--muted)');
+  let res;
+  try {
+    res = await api('/api/syslog/test', {method: 'POST'});
+  } catch(e) {
+    const msg = String(e.message || '').trim();
+    renderSyslogTest(/not configured/.test(msg)
+      ? '✗ No collector is saved - enter an address and Save before testing.'
+      : '✗ Test could not run: ' + msg, 'var(--red)');
+    return;
+  }
+  const [mark, color] = SYSLOG_TEST_STYLE[res.outcome] || ['⚠ ', 'var(--warn,#b8860b)'];
+  let text = mark + 'Test event ' + (res.outcome || 'outcome unknown') + ': ' + (res.message || '');
+  try {
+    const cur = await api('/api/syslog');
+    const typed = document.getElementById('s-syslog-addr').value.trim();
+    if (typed && cur.addr && typed !== cur.addr) {
+      text += ' (tested the saved collector ' + cur.addr + ', not the unsaved address in the form)';
+    }
+    // The probe may have been the delivery that ends a failure episode;
+    // refresh the rows from the one authoritative read.
+    renderSyslogTarget(cur);
+    renderSyslogDrops(cur.drops, cur.panics);
+  } catch(_) { /* keep the existing rows */ }
+  renderSyslogTest(text, color);
+}
+
 async function disableSyslog() {
   const el = document.getElementById('s-syslog-status');
   try {
@@ -11410,6 +11513,7 @@ async function disableSyslog() {
     el.style.color = 'var(--muted)';
     // Forwarding is off now - clear any prior drop warning.
     hideSyslogDrops();
+    document.getElementById('s-syslog-test').style.display = 'none';
     toast('Syslog disabled', 'success');
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
@@ -12662,9 +12766,9 @@ function toast(msg, type='success') {
   const el = document.createElement('div');
   el.className = 'toast ' + type;
   // msg often carries server-provided error text - always escape (CWE-79).
-  el.innerHTML = (type === 'success' ? '✓' : '✗') + ' ' + escHtml(msg);
+  el.innerHTML = (type === 'success' ? '✓' : type === 'warning' ? '⚠' : '✗') + ' ' + escHtml(msg);
   document.getElementById('toasts').appendChild(el);
-  setTimeout(() => el.remove(), 3000);
+  setTimeout(() => el.remove(), type === 'warning' ? 10000 : 3000);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -16578,6 +16682,41 @@ function renderMaintAgentStatus(data) {
   if (data.last_operation_kind) {
     rows.push(['Last operation', escHtml(String(data.last_operation_kind)) + (data.last_operation_state ? ' (' + escHtml(String(data.last_operation_state)) + ')' : '')]);
   }
+  // ADR-0062 slice 5: the agent's runtime health observer (absent when its
+  // runtime_health_interval is off).
+  const rh = data.runtime_health;
+  if (rh && rh.state) {
+    const color = rh.state === 'gated' ? 'var(--green)' : (rh.state === 'unhealthy' ? 'var(--red)' : 'var(--orange, var(--red))');
+    let txt = '<span style="color:' + color + ';font-weight:600">' + escHtml(String(rh.state)) + '</span>';
+    if (rh.reason) txt += ' (' + escHtml(String(rh.reason)) + ')';
+    if (rh.observed_at) txt += ' - observed ' + escHtml(String(rh.observed_at));
+    if (rh.error) txt += ' - ' + escHtml(String(rh.error));
+    rows.push(['Runtime health', txt]);
+    if (rh.last_good) {
+      rows.push(['Last known good', escHtml(String(rh.last_good.ref || rh.last_good.image_id || '')) +
+        (rh.last_good.passed_at ? ' (passed ' + escHtml(String(rh.last_good.passed_at)) + ')' : '')]);
+    } else if (rh.last_good_error) {
+      rows.push(['Last known good', escHtml(String(rh.last_good_error))]);
+    }
+  }
+  // ADR-0062 slice 6: the agent's runtime recovery (absent when its
+  // runtime_recovery is off).
+  const rr = data.runtime_recovery;
+  if (rr && rr.policy) {
+    let txt = escHtml(String(rr.policy));
+    if (rr.running) txt += ' - <span style="color:var(--orange, var(--red));font-weight:600">recovering now</span>';
+    else txt += ' - ' + escHtml(String(rr.not_ready_streak)) + ' of ' + escHtml(String(rr.threshold)) + ' failed checks in a row';
+    rows.push(['Runtime recovery', txt]);
+    const last = rr.last;
+    if (last && last.outcome) {
+      const lc = last.outcome === 'recovered' ? 'var(--green)' : (last.outcome === 'failed' ? 'var(--red)' : 'var(--orange, var(--red))');
+      let lt = '<span style="color:' + lc + ';font-weight:600">' + escHtml(String(last.outcome)) + '</span>';
+      if (last.reason) lt += ' (' + escHtml(String(last.reason)) + ')';
+      if (last.at) lt += ' - ' + escHtml(String(last.at));
+      if (last.op_id) lt += ' - op ' + escHtml(String(last.op_id));
+      rows.push(['Last recovery', lt]);
+    }
+  }
   let warning = '';
   if (data.privilege_warning) {
     warning = '<p class="hint" style="color:var(--red);font-weight:600">' + escHtml(String(data.privilege_warning)) + '</p>';
@@ -18702,7 +18841,27 @@ async function loadDiagnostics() {
     badge.style.color = v.fg;
     ts.textContent = r.generated_at ? `as of ${new Date(r.generated_at).toLocaleString()}` : '';
     const checks = Array.isArray(r.checks) ? r.checks : [];
-    list.innerHTML = checks.map(c => {
+    // Problems first. The report carries dozens of rows; in backend order a
+    // single WARN/FAIL row can sit far below the fold behind healthy ones, so
+    // the verdict says "WARN" while the cause is out of sight. Stable sort:
+    // rows of the same severity keep the backend's grouping. Display only —
+    // every row is still rendered and the verdict is the server's.
+    const rank = s => s === 'fail' ? 0 : s === 'warn' ? 1 : 2;
+    const sorted = checks.map((c, i) => ({c, i}))
+      .sort((a, b) => rank(a.c.status) - rank(b.c.status) || a.i - b.i)
+      .map(x => x.c);
+    const nFail = checks.filter(c => c.status === 'fail').length;
+    const nWarn = checks.filter(c => c.status === 'warn').length;
+    const nOK = checks.length - nFail - nWarn;
+    const counts = document.getElementById('diag-counts');
+    if (counts) {
+      const parts = [];
+      if (nFail) parts.push(`<strong style="color:${palette.fail.fg}">${nFail} failing</strong>`);
+      if (nWarn) parts.push(`<strong style="color:${palette.warn.fg}">${nWarn} need${nWarn === 1 ? 's' : ''} attention</strong>`);
+      parts.push(`<span style="color:var(--muted)">${nOK} healthy</span>`);
+      counts.innerHTML = parts.join(' &middot; ');
+    }
+    const renderRow = c => {
       const cv = palette[c.status] || palette.ok;
       const action = c.operator_action
         ? `<div style="margin-top:6px;font-size:.78rem;color:var(--muted)"><strong style="color:${cv.fg}">Action:</strong> ${escHtml(c.operator_action)}</div>`
@@ -18715,7 +18874,17 @@ async function loadDiagnostics() {
         <div style="margin-top:6px;font-size:.85rem">${escHtml(c.message)}</div>
         ${action}
       </div>`;
-    }).join('') || '<div style="color:var(--muted);font-size:.8rem">No checks reported.</div>';
+    };
+    const problems = sorted.slice(0, nFail + nWarn);
+    const healthy = sorted.slice(nFail + nWarn);
+    // With something to act on, fold the healthy rows away (still one click
+    // to expand) so the actionable rows are what the operator sees.
+    list.innerHTML = !checks.length
+      ? '<div style="color:var(--muted);font-size:.8rem">No checks reported.</div>'
+      : problems.length && healthy.length
+        ? problems.map(renderRow).join('') +
+          `<details id="diag-healthy"><summary style="cursor:pointer;color:var(--muted);font-size:.8rem;padding:4px 0">Show ${healthy.length} healthy check${healthy.length === 1 ? '' : 's'}</summary><div style="display:grid;gap:8px;margin-top:8px">${healthy.map(renderRow).join('')}</div></details>`
+        : sorted.map(renderRow).join('');
   } catch (e) {
     list.innerHTML = `<div style="color:#ef4444;font-size:.85rem">Failed to load diagnostics: ${escHtml(e.message || String(e))}</div>`;
   }
@@ -19498,12 +19667,78 @@ async function promoteHA() {
     const r = await api('/api/cluster/ha/promote', { method: 'POST' });
     if (!r) return;
     toast('This Control Plane is now the leader', 'success');
+    // The server states what this standby was promoted on when it had not
+    // synced the old leader's configuration (never, or not recently).
+    // It stays on screen until dismissed (a 3-second toast is too short for it).
+    haShowPromoteWarning(r.warning);
     loadCluster();
   } catch(e) {
+    // A standby that promised its revalidating leader not to promote answers
+    // 409 promise_pending with the remaining time; the override is API-only
+    // (ADR-0064 part C: a one-click split brain must not be the easy path).
     toast('Promote failed: ' + e.message, 'error');
   } finally {
     btn.disabled = false; btn.textContent = 'Promote this Control Plane to Leader';
   }
+}
+
+// assertHALeadership - ADR-0064 part C: the recovery action of a revalidating
+// node. Same endpoint and the same Tier-3 ceremony as a manual promotion. The
+// server asks the standby once more first: if it answers as leader the request
+// is refused with 409 naming it, and this node joins it instead.
+async function assertHALeadership() {
+  const ok = await confirmDanger({
+    title: 'Assert leadership on this Control Plane',
+    msg: 'Only do this if the standby is permanently gone. This node could not establish that it still leads after its restart. The standby is asked once more: if it answers as leader, the request is refused and this node joins it; if it answers at all (starting, refusing), the request is refused and you can retry once it has settled.',
+    impact: 'If the standby promoted and is merely unreachable from here, the cluster ends up with TWO leaders and diverging state (split-brain). This node then leads a new term; the former standby is still asked on every restart and joined if it leads.',
+    rollback: 'If the standby returns as a leader, demote one of the two and let it resync from the other.',
+    confirmWord: 'ASSERT',
+    okLabel: 'Assert leadership',
+  });
+  if (!ok) return;
+  const btn = document.getElementById('ha-assert-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Asserting…'; }
+  try {
+    const r = await api('/api/cluster/ha/promote', { method: 'POST' });
+    if (!r) return;
+    toast('This Control Plane leads again', 'success');
+    await loadCluster();
+    if (r.asserted === false) haShowPromoteWarning(r.message, 'Assertion not applied.');
+    else haShowPromoteWarning(r.warning, 'Leadership asserted without evidence.');
+  } catch(e) {
+    toast('Assertion refused: ' + e.message, 'error');
+    loadCluster();
+  }
+}
+
+// haRenderAuthority - ADR-0064 part C: this node cannot show it leads (a
+// restarted leader without a fencing lease). Configuration changes are refused
+// meanwhile; say why and what to do. Server text is escaped (CWE-79).
+function haRenderAuthority(r) {
+  const box = document.getElementById('ha-authority-banner');
+  let html = '';
+  if (r.authority === 'revalidating') {
+    html = '<div style="flex:1;min-width:0"><strong>Leadership not established after restart.</strong> '
+      + escHtml(String(r.authority_reason || '')) + '<br>' + escHtml(String(r.authority_action || ''))
+      + (r.promise_status ? '<br>Standby promise: ' + escHtml(String(r.promise_status)) : '')
+      + '<div style="margin-top:10px"><button class="btn warn" id="ha-assert-btn" data-click="assertHALeadership">'
+      + 'Assert leadership (the standby is permanently gone)</button></div></div>';
+  }
+  box.innerHTML = html;
+  box.style.display = html ? '' : 'none';
+}
+
+// haShowPromoteWarning - the promotion succeeded on a standby that had not
+// synced the old leader's configuration. Shown until dismissed; the same text
+// is in the audit entry. Server text is escaped (CWE-79).
+function haShowPromoteWarning(warning, title) {
+  const box = document.getElementById('ha-promote-warning');
+  if (!warning) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  box.innerHTML = '<div style="flex:1;min-width:0"><strong>' + escHtml(title || 'Promoted on unsynchronized state.') + '</strong> '
+    + escHtml(String(warning))
+    + (title ? '' : ' Review the policy, blocklist and default action on this node before data planes rely on it.') + '</div>'
+    + '<button class="btn ghost sm" data-click="haDismissPromoteWarning">Dismiss</button>';
+  box.style.display = '';
 }
 
 async function loadHA(isCP) {
@@ -19513,8 +19748,18 @@ async function loadHA(isCP) {
   try {
     const r = await api('/api/cluster/ha');
     if (!r) return;
+    haRenderAuthority(r);
     const disabledSec = document.getElementById('ha-disabled-section');
     const enabledSec = document.getElementById('ha-enabled-section');
+    if (r.authority === 'revalidating') {
+      // A revalidating node holds no HA role, so "enabled" is false - but HA
+      // IS configured. Offering the fresh-enable form here would mint a new
+      // HA token and orphan the standby; the recovery action is the assert
+      // button in the authority banner.
+      disabledSec.style.display = 'none';
+      enabledSec.style.display = 'none';
+      return;
+    }
     if (r.enabled) {
       disabledSec.style.display = 'none';
       enabledSec.style.display = '';
@@ -19577,8 +19822,14 @@ async function loadHA(isCP) {
         // escHtml on the interpolated fields: they come from another cluster
         // node's status payload - never render peer-supplied data unescaped.
         const lastOk = r.last_sync_ok ? `<br><span style="font-size:.65rem;color:var(--muted)">last ok ${escHtml(timeAgo(new Date(r.last_sync_ok)))}</span>` : '';
+        // Not failover-ready: an automatic promotion would be refused because
+        // this standby holds no fresh copy of the leader's configuration.
+        const blocked = r.auto_promote_blocked ? `<br><span style="font-size:.65rem;color:#ef4444">auto-failover blocked: ${escHtml(String(r.auto_promote_blocked))}</span>` : '';
+        // Leader reachable but its bundles are not being applied: the failure
+        // streak stays at 0 by design, so this is the only sign of the stall.
+        const refused = r.sync_refused ? `<br><span style="font-size:.65rem;color:#ef4444">leader answers, ${escHtml(String(r.sync_refused))} bundle(s) not applied - replication stalled</span>` : '';
         document.getElementById('ha-sync-val').innerHTML =
-          `<span style="color:${syncColor}">${escHtml(String(failCount))}/${escHtml(String(r.sync_max_fail))} failed</span>${lastOk}`;
+          `<span style="color:${syncColor}">${escHtml(String(failCount))}/${escHtml(String(r.sync_max_fail))} failed</span>${lastOk}${refused}${blocked}`;
       } else {
         syncCard.style.display = 'none';
         syncNote.style.display = 'none';
@@ -19607,6 +19858,17 @@ async function loadHA(isCP) {
       } else {
         haCmd.textContent = '';
       }
+      // ADR-0064 part D: what polling data planes state about the
+      // configuration they hold, classified against this node's record.
+      // Display only; textContent per line (the lines are server text).
+      const gateBanner = document.getElementById('ha-gate-banner');
+      const gateLines = (r.publication_gate && Array.isArray(r.publication_gate.lines)) ? r.publication_gate.lines : [];
+      gateBanner.replaceChildren(...gateLines.map(line => {
+        const div = document.createElement('div');
+        div.textContent = String(line);
+        return div;
+      }));
+      gateBanner.style.display = gateLines.length > 0 ? '' : 'none';
       // Recent role transitions (M5) - newest first, from the bounded ring.
       const fevWrap = document.getElementById('ha-failover-events');
       const fevBody = document.getElementById('ha-failover-tbody');
@@ -20048,6 +20310,11 @@ function resetBlockPage() {
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="release_catalog_stale"> Release catalog stale</label>
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="release_catalog_refresh_failing"> Release catalog refresh failing</label>
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="release_catalog_recovered"> Release catalog recovered</label>
+        <!-- ADR-0062 slices 5-6: the maintenance agent's runtime health and
+             runtime recovery. The poller reads the agent only while one of
+             these is subscribed, so an event missing here never fires. -->
+        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_runtime_unhealthy" title="Fires once when the maintenance agent reports the running proxy image unhealthy or stale; again only after it has been healthy (or another image) in between."> Proxy runtime unhealthy (agent)</label>
+        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="maint_agent_runtime_recovery" title="Fires when the maintenance agent's runtime recovery restores the previous image or fails to, and once per distinct reason when it refuses to act."> Runtime recovery attempt (agent)</label>
         <!-- Adaptive decryption-exclusion alerts: the store filters on exact event
              names (or "*"), so these must be listed here for GUI-managed webhooks
              to subscribe (same class as the release-catalog events above). -->
@@ -20204,6 +20471,16 @@ function resetBlockPage() {
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="ha_lease_reacquired"> HA fencing lease re-acquired (write authority restored)</label>
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="ha_resume_unfenced"> HA node read-only and not recovering (operator action required)</label>
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="ha_manual_failover_required"> HA manual failover required (leader unreachable, auto-failover off)</label>
+        <!-- ADR-0064 part D: what polling data planes state about the configuration
+             they hold. not_ancestry: a node holds a validly tagged version this
+             control plane never received (unreplicated commits of a previous
+             leader, or a split brain). contradiction: a valid tag above a version
+             the ancestry record knows exactly (restore from backup, memory revert,
+             key compromise). Paged once on entering; recovered only after ten
+             clear minutes. -->
+        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="publication_gate_not_ancestry"> Data planes hold configuration this control plane never received</label>
+        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="publication_gate_contradiction"> A data plane's provenance tag contradicts the ancestry record</label>
+        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="publication_gate_recovered"> Data-plane provenance condition cleared (ten minutes)</label>
       </div>
     </div>
     <div class="form-group">
