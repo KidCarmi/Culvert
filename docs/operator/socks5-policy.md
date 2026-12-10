@@ -2,14 +2,13 @@
 
 The SOCKS5 listener is off unless you set `proxy.socks5_port` (or
 `-socks5-port`). When it is on, this page explains which controls apply to a
-SOCKS5 connection and how to make it follow the same access policy as HTTP and
-CONNECT. The owner has decided SOCKS5 belongs inside the managed boundary
-(contract SWG-901, still `open` until `enforce` becomes the default).
+SOCKS5 connection. SOCKS5 follows the same access policy as HTTP and CONNECT by
+default: the owner placed it inside the managed boundary (contract SWG-901,
+`enforced`).
 
 ## What always applies
 
-In every mode, a SOCKS5 CONNECT passes these checks, in this order, before any
-access policy:
+A SOCKS5 CONNECT passes these checks, in this order, before any access policy:
 
 1. Startup posture gate, per-IP connection limit, IP filter, rate limit.
 2. Authentication. If any account or credential provider exists (an
@@ -69,36 +68,41 @@ established and has no account and no provider. SOCKS5 has no `Exempt` rules,
 so nothing on SOCKS5 is admitted without credentials once the posture is
 established.
 
-## Choosing the policy mode
+## Access policy always applies
 
-`proxy.socks5_policy_mode` in `config.yaml`, read at startup only:
+SOCKS5 is always decided by access policy (rules, categories, groups, geo,
+schedules, default action), with the table below. There is no mode to choose
+and no setting that turns enforcement off for the listener (contract SWG-901).
 
-| Value | Access policy (rules, categories, groups, geo, schedules, default action) |
+`proxy.socks5_policy_mode` is **retired**. It selected between `legacy` (policy
+skipped), `shadow` (policy evaluated and recorded, never enforced) and
+`enforce`. Both non-enforcing values are gone:
+
+| Value in `config.yaml` | Result |
 |---|---|
-| absent, `""` or `legacy` | Default. Not evaluated. No policy metrics or log lines. |
-| `shadow` | Evaluated and recorded, **never enforced**: the connection is accepted or refused exactly as in `legacy`. Use it to see what `enforce` would do. |
-| `enforce` | The verdict decides the connection (table below). |
-| anything else | Rejected at startup. |
+| absent or `""` | Starts. SOCKS5 enforces policy. |
+| `enforce` | Starts, and logs that the key is retired and has no effect. Remove it. |
+| `shadow` | **Refused at startup**, naming the key. |
+| `legacy` | **Refused at startup**, naming the key. |
+| anything else | Refused at startup. |
 
-There is no admin UI or API switch for this setting (a recorded GUI-parity
-deferral: like `socks5_port`, it is startup-only). Restart to change it.
-
-**This setting is transitional.** The end state is SOCKS5 always enforcing
-access policy, with no mode to choose. The removal plan, in order:
-
-1. The SOCKS5 parity checks — the policy, threat-feed and identity differential
-   tests against the HTTP/CONNECT engines, with their negative controls — and an
-   end-to-end SOCKS5 verification pass on the main branch.
-2. `enforce` becomes the default.
-3. A later release deletes `legacy`, and then the setting itself once `shadow`
-   is no longer needed.
-
-Do not build automation that depends on `legacy`.
+Upgrade note: a `config.yaml` that sets `socks5_policy_mode: shadow` or
+`legacy` stops startup. Remove the key; SOCKS5 then enforces policy, as it
+already did for every node that never set it. Before upgrading a node that ran
+`shadow`, check the last `culvert_socks5_policy_decisions_total{mode="shadow"}`
+values and `POLICY_WOULD_BLOCK` lines: every `would_block` there becomes a
+refusal. Add rules first (see [Preparing for enforcement](#preparing-for-enforcement)).
 
 Downgrade note: configuration loading rejects unknown keys and values (contract
 CFG-002). A release without this key refuses to start with it present, and a
 release without `enforce` refuses that value. Remove the key before
 downgrading.
+
+Previewing a candidate rulebase before it takes effect is a policy-engine
+concern, not a SOCKS5 one: use the Policy Tester and draft review (commit
+mode) for the rules you are about to activate. A protocol-independent
+candidate-policy simulation is proposed separately
+(`roadmap/CANDIDATE-POLICY-SIMULATION-PROPOSAL.md`).
 
 ## Enforce
 
@@ -141,52 +145,40 @@ SOCKS5 POLICY_BLOCK 192.0.2.10 -> "casino.example" {mode=enforce reason=rule rul
 SOCKS5 POLICY_DEFAULT_DENY 192.0.2.10 -> "unlisted.example" {mode=enforce reason=default identity= auth_source=unauth action_taken=deny}
 ```
 
-## Shadow
-
-Shadow evaluates with the same evaluator and the same resolved identity as
-enforce, but charges nothing: rule hit counters, "last hit" and the request log
-are unchanged by it, and no connection is refused because of it.
-
-Shadow predicts `inspection_unsupported` from the rule and the SSL bypass list
-only. It does not read a fail-open profile's learned exclusions (reading them
-would change their counters), so for such hosts it can report a refusal that
-enforce would not make.
-
-Log (sampled: at most one line per second; the counter is the exact total):
-
-```
-SOCKS5 POLICY_WOULD_BLOCK 192.0.2.10 -> "casino.example" {mode=shadow reason=rule rule="block-gambling" rule_id="…" action="Drop" identity=alice auth_source=local action_taken=none}
-SOCKS5 POLICY_WOULD_BLOCK 192.0.2.10 -> "unlisted.example" {mode=shadow reason=default default_action=deny identity= auth_source=unauth action_taken=none}
-```
-
 ## Metrics
 
-Present in `shadow` and `enforce`, absent in `legacy`:
+Present on a node with the SOCKS5 listener configured, absent otherwise:
 
 - `culvert_socks5_policy_decisions_total{mode,verdict,reason}` — `mode` is
-  `shadow` or `enforce`; `verdict` is `allow`, or `would_block` (shadow) /
-  `block` (enforce); `reason` is `rule`, `default` or `inspection_unsupported`.
+  always `enforce` (kept so existing dashboards and alerts keep matching);
+  `verdict` is `allow` or `block`; `reason` is `rule`, `default` or
+  `inspection_unsupported`.
 - `culvert_socks5_requests_total{atyp="ipv4"|"ipv6"|"domain"}`, the address type
   the client sent. Clients that resolve DNS themselves send `ipv4`/`ipv6`. FQDN
   and category rules can't match those requests (the same as a CONNECT to an IP
   literal); source, identity, group, geo and schedule conditions still apply.
 
-## Moving to enforce
+## Preparing for enforcement
 
-1. Run `shadow` and watch `culvert_socks5_policy_decisions_total` and the
-   `POLICY_WOULD_BLOCK` lines.
-2. Expect `would_block` with `reason=default` for traffic no rule allows when the
+Before turning the SOCKS5 listener on, or before upgrading a node that ran the
+retired `shadow` value:
+
+1. Expect a refusal with `reason=default` for traffic no rule allows when the
    default action is deny, and `reason=inspection_unsupported` for destinations
-   your Allow rules inspect. Add rules (for example an Allow + Bypass rule for the
-   SOCKS5 clients that need those destinations) until the remaining refusals are
-   ones you want.
-3. Switch to `enforce` and restart.
+   your Allow rules inspect.
+2. Check the rules SOCKS5 clients will meet with the Policy Tester (protocol
+   CONNECT: SOCKS5 is decided exactly as CONNECT is), for each client identity
+   or source you expect. Add rules (for example an Allow + Bypass rule for the
+   SOCKS5 clients that need inspected destinations) until the remaining
+   refusals are ones you want.
+3. After enabling, watch `culvert_socks5_policy_decisions_total` and the
+   request log's `POLICY_*` entries for SOCKS5.
 
 ## What changed from earlier releases
 
 These changes are intentional. They apply whenever the SOCKS5 listener is on.
 
-| Before | Now | Modes |
+| Before | Now | Applies |
 |---|---|---|
 | A domain on the threat feed was served. | Refused with `0x02` and `THREAT_BLOCKED`, after the blocklist and before plugins. | all |
 | The admin-console username and password authenticated SOCKS5, and were the only local SOCKS5 credential. | Never accepted. A gateway with only admin-console accounts refuses every SOCKS5 client. | all |
@@ -194,9 +186,10 @@ These changes are intentional. They apply whenever the SOCKS5 listener is on.
 | An OIDC token sent as the SOCKS5 password was checked by a legacy OIDC provider. | Refused (`provider_not_supported_for_socks5`). | all |
 | A gateway with an enabled identity-provider profile but no local account offered SOCKS5 without authentication. | Username/password is required. | all |
 | SOCKS5 request-log entries had no user. | Entries after authentication carry the identity and `auth_source` (`unauth` without credentials); `AUTH_FAIL` carries the refusal reason. | all |
-| Access policy was never evaluated. | Evaluated in `shadow` (recorded only) and `enforce` (decides). | shadow, enforce |
-| — | An Allow rule that requires TLS inspection refuses the connection (`inspection_unsupported`). | enforce |
-| `socks5_policy_mode: enforce` stopped startup. | Accepted. | — |
+| Access policy was never evaluated (the old default, `legacy`). | Always decided by policy; `legacy` is refused at startup. | all |
+| `socks5_policy_mode: shadow` evaluated and recorded policy without enforcing it. | Retired: refused at startup. The `POLICY_WOULD_BLOCK` line and the `mode="shadow"` metric series are gone. | all |
+| — | An Allow rule that requires TLS inspection refuses the connection (`inspection_unsupported`). | all |
+| `socks5_policy_mode: enforce` stopped startup. | Accepted, with no effect (the key is retired). | — |
 
 Unchanged: the listener stays off unless configured; the SSRF guard, admission
 (IP filter, rate limit, connection limit), the startup posture gate, the

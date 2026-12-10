@@ -15,8 +15,8 @@ import (
 // SWG-901 stage 3 — SOCKS5 threat-feed parity (proposal decision D7).
 //
 // What these tests pin, and why each is here:
-//   - a feed-listed domain is refused on SOCKS5 in EVERY policy mode (legacy,
-//     shadow, enforce) with 0x02 and the CONNECT request-log taxonomy
+//   - a feed-listed domain is refused on SOCKS5 with 0x02 and the CONNECT
+//     request-log taxonomy
 //     (THREAT_BLOCKED, source threatfeed, the feed reason), while a clean
 //     destination still connects (negative control);
 //   - order: blocklist before the feed, the feed before Stage-2 policy (an
@@ -44,38 +44,28 @@ var threatDomains = map[string]string{
 	"localhost":         "test-feed", // so a listed destination is reachable if the gate fails
 }
 
-// TestSOCKS5ThreatFeed_RefusedInEveryMode: the listed domain is refused before
-// any dial in every mode, and the clean destination still connects.
-func TestSOCKS5ThreatFeed_RefusedInEveryMode(t *testing.T) {
-	for _, mode := range []socks5PolicyMode{socks5PolicyLegacy, socks5PolicyShadow, socks5PolicyEnforce} {
-		t.Run(modeName(mode), func(t *testing.T) {
-			env := newEnforceEnv(t, mode, nil, "allow")
-			withDomainThreatFeed(t, threatDomains)
-			blocked0 := atomic.LoadInt64(&statBlocked)
-			got := socks5Try(t, env.addr, socks5ATYPDomain, "localhost", env.port)
-			assertEnforceReply(t, got, 0x02)
-			e := socks5Entry(t, "localhost", "THREAT_BLOCKED")
-			if e.RuleMatched != "threatfeed" || !strings.Contains(e.ActionTaken, "test-feed") || e.AuthSource != socks5UnauthSource {
-				t.Errorf("entry source/reason/auth = %q/%q/%q, want threatfeed / threat intelligence (test-feed) / unauth", e.RuleMatched, e.ActionTaken, e.AuthSource)
-			}
-			if atomic.LoadInt64(&statBlocked) <= blocked0 {
-				t.Error("a threat-feed refusal must count as blocked")
-			}
-			waitForLogContaining(t, env.logs, "SOCKS5 THREAT_BLOCKED")
-			// Negative control: an unlisted destination on the same listener
-			// connects (127.0.0.1 is the same echo server by address).
-			clean := socks5Try(t, env.addr, socks5ATYPIPv4, "127.0.0.1", env.port)
-			assertEnforceReply(t, clean, 0x00)
-			assertTunnelEchoes(t, clean.conn)
-		})
+// TestSOCKS5ThreatFeed_Refused: the listed domain is refused before any dial,
+// and the clean destination still connects. (It ran once per policy mode while
+// SOCKS5 had several; there is now one.)
+func TestSOCKS5ThreatFeed_Refused(t *testing.T) {
+	env := newEnforceEnv(t, nil, "allow")
+	withDomainThreatFeed(t, threatDomains)
+	blocked0 := atomic.LoadInt64(&statBlocked)
+	got := socks5Try(t, env.addr, socks5ATYPDomain, "localhost", env.port)
+	assertEnforceReply(t, got, 0x02)
+	e := socks5Entry(t, "localhost", "THREAT_BLOCKED")
+	if e.RuleMatched != "threatfeed" || !strings.Contains(e.ActionTaken, "test-feed") || e.AuthSource != socks5UnauthSource {
+		t.Errorf("entry source/reason/auth = %q/%q/%q, want threatfeed / threat intelligence (test-feed) / unauth", e.RuleMatched, e.ActionTaken, e.AuthSource)
 	}
-}
-
-func modeName(m socks5PolicyMode) string {
-	if m == socks5PolicyLegacy {
-		return "legacy"
+	if atomic.LoadInt64(&statBlocked) <= blocked0 {
+		t.Error("a threat-feed refusal must count as blocked")
 	}
-	return socks5ModeLabel(m)
+	waitForLogContaining(t, env.logs, "SOCKS5 THREAT_BLOCKED")
+	// Negative control: an unlisted destination on the same listener
+	// connects (127.0.0.1 is the same echo server by address).
+	clean := socks5Try(t, env.addr, socks5ATYPIPv4, "127.0.0.1", env.port)
+	assertEnforceReply(t, clean, 0x00)
+	assertTunnelEchoes(t, clean.conn)
 }
 
 // TestSOCKS5ThreatFeed_Order: a destination on both the blocklist and the feed
@@ -84,7 +74,7 @@ func modeName(m socks5PolicyMode) string {
 // (the feed runs before Stage-2 policy).
 func TestSOCKS5ThreatFeed_Order(t *testing.T) {
 	const ruleName = "tf-allow-listed"
-	env := newEnforceEnv(t, socks5PolicyEnforce, []PolicyRule{{Priority: 1, Name: ruleName, DestFQDN: "*", Action: ActionAllow}}, "deny")
+	env := newEnforceEnv(t, []PolicyRule{{Priority: 1, Name: ruleName, DestFQDN: "*", Action: ActionAllow}}, "deny")
 	withDomainThreatFeed(t, threatDomains)
 	bl.Add("evil-feed.example")
 	got := socks5Try(t, env.addr, socks5ATYPDomain, "evil-feed.example", env.port)

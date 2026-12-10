@@ -239,6 +239,9 @@ func buildOperatorContract() OperatorContract {
 	// SSL inspection CA near expiry that Culvert will not renew (imported or
 	// unclassified provenance). Contributes nothing for a managed CA.
 	checks = append(checks, checkInspectionCARenewal()...)
+	// CULVERT_CA_PROVENANCE set to a value startup rejected while the loaded
+	// bundle is unclassified. Contributes nothing otherwise.
+	checks = append(checks, checkCAProvenanceEnv()...)
 	// Log disk guard: emergency minimal logging or pressure-forced early deletion.
 	// Contributes nothing until the guard has intervened.
 	checks = append(checks, checkLogDiskProtection()...)
@@ -2015,7 +2018,7 @@ func checkSyslogFeed() OperatorContractCheck {
 			Code:           "syslog_feed",
 			Status:         diagFail,
 			Message:        "configured but failed to connect — remote syslog/SIEM forwarding is silently down, events are not reaching the collector" + lost,
-			OperatorAction: "Verify the collector host/port and network path. A collector that was unreachable at startup is retried automatically and forwarding starts on its own once it accepts a connection — no re-save or restart is needed for that. If the address itself is wrong, re-save the syslog target (POST /api/syslog); use POST /api/syslog/test to confirm connectivity. Events lost while the collector was unreachable are not replayed.",
+			OperatorAction: "Verify the collector host/port and network path. A collector that was unreachable at startup is retried automatically and forwarding starts on its own once it accepts a connection — no re-save or restart is needed for that. If the address itself is wrong, re-save the syslog target (POST /api/syslog); use the Send test event button (Settings → Syslog / SIEM Forwarding; POST /api/syslog/test for automation) to confirm connectivity. Events lost while the collector was unreachable are not replayed.",
 		}
 	}
 	// CHAOS-81: everything above decides on state fixed at INIT time, and was

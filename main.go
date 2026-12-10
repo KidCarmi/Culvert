@@ -314,6 +314,13 @@ func runStartupSequence(s *startupState) *http.Server {
 
 	// ── Phase 2: configuration stores, then cross-store reconciliation ──────
 	enterStartupStoresPhase()
+	// Configuration-store generation tracking (config_store_generations.go)
+	// arms FIRST: background writers start inside this phase (the threat
+	// feed syncer in initScanning, the blocklist feeds in
+	// initBackgroundServices), and a change they make before arming would
+	// go uncounted. A store load is not a mutation, so arming before the
+	// loads records nothing spurious.
+	armConfigStoreGenerations()
 	initConnAndRateLimit(s)
 	initBlocklist(s)
 	initRootCA(s)
@@ -640,6 +647,11 @@ func runResetPasswordCommand(s *startupState) error {
 	if len(parts) != 2 || parts[0] == "" || len(parts[1]) < 8 {
 		return fmt.Errorf("usage: --reset-password username:newpassword (min 8 chars)")
 	}
+	release, err := takeResetPasswordWriterLock(dataDir)
+	if err != nil {
+		return err
+	}
+	defer release()
 	usersPath := *s.uiUsersFile
 	if usersPath == "" {
 		usersPath = filepath.Join(dataDir, "ui_users.json")
@@ -1311,7 +1323,7 @@ func initSOCKS5(s *startupState) {
 	// disclosure reads the installed mode, so it runs after: logging and
 	// diagnostics only, a no-op when SOCKS5 is disabled.
 	installSOCKS5PolicyMode(s.fc.Proxy.SOCKS5PolicyMode, s.socks5PortVal > 0)
-	logSOCKS5LegacyPolicyPosture(s.socks5PortVal)
+	noteSOCKS5PolicyListener(s.socks5PortVal)
 	if s.socks5PortVal > 0 {
 		// CHAOS-102: arm the pre-posture gate BEFORE the bind. startSOCKS5
 		// blocks until the first bind(2) resolves and the accept loop is
@@ -1798,7 +1810,7 @@ func initClusterCA(clusterDBPath string) {
 func initClusterCAIn(dir, legacyDir string) {
 	chosen, legacy := chooseClusterCADir(dir, legacyDir)
 	if legacy {
-		logger.Printf("ClusterCA: no CA in %q; loading the existing CA from legacy directory %q (stop the process and move its cluster-ca.* files to %q to adopt the new location)",
+		logger.Printf("ClusterCA: no CA in %q; loading the existing CA from legacy directory %q (stop the process and move its cluster-ca.* and "+provenanceKeyringFile+" files to %q to adopt the new location)",
 			sanitizeLog(dir), sanitizeLog(chosen), sanitizeLog(dir))
 	}
 	if err := globalClusterCA.InitOrLoad(chosen); err != nil {
@@ -1879,6 +1891,18 @@ func activateControlPlane(grpcAddr, certFile, keyFile, caFile, clusterDBPath str
 	// rebind attempt — a write every 30 s for the length of an outage, to
 	// re-derive state that has not changed.
 	globalConfigStore.armVersionPersistence(filepath.Join(dataDir, cpConfigVersionFile))
+	// ADR-0064 part D3c-2a: the provenance keyring exists before the first
+	// commit, stored beside the cluster CA. On an HA-configured node a keyring
+	// that cannot be loaded or persisted means this node does not lead.
+	if err := ensureActivationKeyring(clusterDBPath); err != nil {
+		return err
+	}
+	// ADR-0064 part D: this activation's lineage is durable before its first
+	// commit (the initial publish below). On an HA-configured node a lineage
+	// that cannot be written means this node does not become a control plane.
+	if err := openActivationLineage(); err != nil {
+		return err
+	}
 	// CHAOS-71: from here on the CP address list is owned by its source, so a
 	// full publish captured before a delayed bind can never overwrite the list
 	// the activation publishes (ConfigStore.Update).

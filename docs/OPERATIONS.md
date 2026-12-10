@@ -278,7 +278,20 @@ for example, `policy_loaded` is **informational** in `/ready`
   store while the file keeps its older content. The startup log names the
   cause. Fix the file and restart to keep that content; saving the setting
   instead replaces the file with what the node enforces now, and the older
-  content is lost. The row never
+  content is lost. It also lists the blocklist files, the threat feed
+  database and the policy, category group, decryption profile, URL category,
+  category override, SSL bypass, DPI, session secret and `cluster.json` files
+  while a change made in memory has not been written yet (no since-time:
+  nothing has failed). Node heartbeats, status and GeoIP labels in
+  `cluster.json`, and session keys that are memory-only by design
+  (environment override, a data plane's received key), never list a file. That is normally a save
+  still in progress and clears when it lands; a file that stays listed had
+  its save fail or never run, so save that setting again. A rejected or
+  unsaved admin change that the store rolled back is not listed: memory is
+  the file again. Two cases stay listed until the next save of that
+  setting: decryption profiles loaded at startup with IDs to assign and an
+  entry skipped (the store withholds the save so the skipped entry is not
+  erased), and policy rules a failed save rolled back. The row never
   changes `/ready`. A failed or unsynced file adds nothing to the
   diagnostics verdict, because `storage_path` is already warning; a
   rollback's `admin_settings.json` entry can be what holds the verdict at
@@ -314,8 +327,9 @@ for example, `policy_loaded` is **informational** in `/ready`
   carry the two facts the rows above rest on. `config_stores_durable`
   (boolean, present once the store files are registered at startup) says
   whether a configuration commit made now would be recorded durable: false
-  for as long as `config_store_durability` lists a file or an admin settings
-  save is outstanding. `config_restart_trust` (`verified`, `unverified` or
+  for as long as `config_store_durability` lists a file, an admin settings
+  save is outstanding, or a blocklist or threat feed change has not been
+  written yet. `config_restart_trust` (`verified`, `unverified` or
   `no_record`, Control Plane only) is the verdict of the
   `config_restart_trust` row. `/healthz` is unauthenticated, so it carries
   these states only; the viewer-gated `GET /api/cluster/ha` adds
@@ -356,6 +370,19 @@ for example, `policy_loaded` is **informational** in `/ready`
   `standby_bundle_durable`. A failed write does not fail the sync; while
   `standby_bundle_durable` is false a restart replays the older
   `standby_bundle_version`. The file is not in configuration backups.
+* **Promotion handover (`admin_settings.json`).** A standby being promoted
+  (automatically, manually or by a planned handoff) saves its
+  `admin_settings.json` once, after it wins the lease and before the Control
+  Plane activates and publishes. The configuration it adopted from the old
+  leader (default action, IP filter, rate limit, rewrite rules, base URL,
+  OTLP and the other admin settings) thereby becomes its own, so a restart as
+  leader keeps enforcing and publishing it. This is the only point at which a
+  standby writes that file: syncing a bundle never does. A promotion waits
+  for a bundle apply already in progress, so it never saves half a bundle,
+  and once it begins the standby applies no further bundle. A failed save never
+  refuses the promotion. It is logged, `admin_settings.json` stays on the
+  configuration durability ledger, and `config_stores_durable` is false (leader
+  commits are recorded not durable) until a later admin-settings save lands.
 
 ---
 
@@ -506,7 +533,33 @@ linked above is the only supported reference.
   with the built-in defaults, and recreating the container discards the
   old `/app` copy, so customised categories would otherwise be lost.
 * `cluster.json`, `cluster-ca.crt/key` — cluster identity
+* `provenance-keyring.json` — the keys this control plane will tag its
+  configuration commits with (ADR-0064 part D), beside `cluster-ca.key` and
+  stored like it (encrypted under the same KEK when
+  `CULVERT_CLUSTER_CA_ENCRYPT` is set). Generated at the first control-plane
+  activation that finds none; archived by `--backup` and restored with the
+  trust root. An unreadable or undecryptable file is never replaced: on an
+  HA-configured node the node does not become a control plane until it is
+  fixed or restored (deleting it generates a new ring, which makes tags
+  issued under the old one unverifiable). When moving a legacy cluster CA
+  directory, move this file with the `cluster-ca.*` files. Restoring an
+  archive taken before the keyring existed keeps the live one. An HA standby
+  adds the leader's keys to its own keyring at every sync (sealed in transit
+  with the HA token). If its own keyring is unreadable it is never
+  overwritten: the standby keeps syncing policy and revocations, logs
+  `the leader's provenance keyring was not merged`, and cannot be promoted
+  until the KEK is fixed or the file restored.
 * `config_versions/v{N}.json` — automatic config snapshots (50 kept)
+* `ha_ancestry.json` — which configuration versions this node's
+  configuration descends from (ADR-0064 part D): on a Control Plane, those
+  each activation of this node issued; on an HA standby, the leader's record
+  as of the last bundle it applied durably (resyncing, trusting nothing,
+  while an apply is in flight or the leader runs an older build). Not archived by
+  `--backup`, like the version floor `cp_config_version.json`: a restored
+  copy would claim history this node no longer holds. A corrupt or unreadable
+  file is replaced at the next activation by one that trusts nothing
+  below the version floor. On an HA-configured node a write failure refuses
+  the commit (and the activation), so fix the storage, not the file.
 * `ui_users.json` — admin accounts (bcrypt hashes)
 * `audit.jsonl`, `requests.jsonl` — audit and request logs
 * `.culvert-writer.lock` — the single-writer lock (zero bytes; see below).

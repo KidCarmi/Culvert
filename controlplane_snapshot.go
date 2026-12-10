@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,10 +13,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/ancestry"
 	"github.com/KidCarmi/Culvert/internal/catoverride"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/mcp/cpdp"
 	"github.com/KidCarmi/Culvert/internal/pac"
+	"github.com/KidCarmi/Culvert/internal/preserved"
+	"github.com/KidCarmi/Culvert/internal/provenance"
 	"github.com/KidCarmi/Culvert/internal/session"
 	"github.com/KidCarmi/Culvert/internal/urlcat"
 )
@@ -36,7 +40,18 @@ type ConfigSnapshot struct {
 	// Epoch is the issuing CP's fencing epoch (ADR-0005 S3; 0 = legacy).
 	// DPs reject snapshots below their last-seen epoch and ratchet forward
 	// otherwise, so a fenced-out zombie CP cannot roll a DP's config back.
-	Epoch                 int64    `json:"epoch,omitempty"`
+	Epoch int64 `json:"epoch,omitempty"`
+	// Lineage is the activation lineage that committed this snapshot (hex;
+	// ADR-0064 part D). It is part of the committed bytes. Empty when the
+	// commit was on no lineage (no control-plane persistence).
+	Lineage string `json:"lineage,omitempty"`
+	// Digest and ProvenanceTag are set only on a SERVED copy (hex): the
+	// digest of the committed bytes and kid||HMAC(K, lineage, version,
+	// digest). The committed bytes carry neither — that is what the digest
+	// is over — and a snapshot that is not this node's own commit, or was
+	// committed without a keyring, carries no tag.
+	Digest                string   `json:"digest,omitempty"`
+	ProvenanceTag         string   `json:"provenance_tag,omitempty"`
 	BlockedHosts          []string `json:"blocked_hosts"`
 	IPFilterMode          string   `json:"ip_filter_mode"`
 	IPList                []string `json:"ip_list"`
@@ -405,6 +420,42 @@ func configSnapshotSliceCaps(snap ConfigSnapshot) []snapshotSliceCap {
 // within bounds. Callers must reject the whole snapshot on error — the
 // goal is to prevent partial application of an attacker-shaped payload.
 func validateConfigSnapshot(snap ConfigSnapshot) error {
+	if err := validateSnapshotStructure(snap); err != nil {
+		return err
+	}
+	// Object-reference graph (§18): deterministic both-sides-carried checks —
+	// PolicyRules↔CategoryGroups, PolicyRules↔DecryptionProfiles, and the
+	// category-name edges (group members + direct DestCategory) against the
+	// carried taxonomy plus the applying node's live view/UT1 layers. A
+	// dangling reference rejects the WHOLE snapshot: the fleet keeps its last
+	// valid config instead of installing a rulebase whose DENY/DROP rules
+	// silently stop matching.
+	if err := validateSnapshotRefGraph(snap); err != nil {
+		return fmt.Errorf("config snapshot reference graph invalid: %w", err)
+	}
+	return validateSnapshotIdentities(snap)
+}
+
+// validateRestampedSnapshot is every validateConfigSnapshot gate except the
+// object-reference graph, for the content-unchanged epoch restamp
+// (validatePublishCandidate, publishEpoch). The graph is the one gate whose
+// verdict on UNCHANGED content moves with this node's category authorities
+// (signed view, community DB, overrides): the restamped content passed it
+// when it was committed, and a later feed generation that drops a class one
+// of its rules names (POL-902 drift) must not refuse the commit every fenced
+// HA transition makes before it advertises its epoch. Owner decision 4 of
+// roadmap/POL-902-CATEGORY-DRIFT-PROPOSAL.md. Every other gate judges the
+// content itself and still runs.
+func validateRestampedSnapshot(snap ConfigSnapshot) error {
+	if err := validateSnapshotStructure(snap); err != nil {
+		return err
+	}
+	return validateSnapshotIdentities(snap)
+}
+
+// validateSnapshotStructure is validateConfigSnapshot's size, taxonomy and
+// feed-configuration gates.
+func validateSnapshotStructure(snap ConfigSnapshot) error {
 	for _, c := range configSnapshotSliceCaps(snap) {
 		if c.Size > c.Cap {
 			return fmt.Errorf("config snapshot %s=%d exceeds cap %d", c.Name, c.Size, c.Cap)
@@ -474,16 +525,12 @@ func validateConfigSnapshot(snap ConfigSnapshot) error {
 	if err := urlcat.ValidateEntries(snap.URLCategories); err != nil {
 		return fmt.Errorf("config snapshot url_categories invalid: %w", err)
 	}
-	// Object-reference graph (§18): deterministic both-sides-carried checks —
-	// PolicyRules↔CategoryGroups, PolicyRules↔DecryptionProfiles, and the
-	// category-name edges (group members + direct DestCategory) against the
-	// carried taxonomy plus the applying node's live view/UT1 layers. A
-	// dangling reference rejects the WHOLE snapshot: the fleet keeps its last
-	// valid config instead of installing a rulebase whose DENY/DROP rules
-	// silently stop matching.
-	if err := validateSnapshotRefGraph(snap); err != nil {
-		return fmt.Errorf("config snapshot reference graph invalid: %w", err)
-	}
+	return nil
+}
+
+// validateSnapshotIdentities is validateConfigSnapshot's identity and
+// ruleset gates, judged after the reference graph.
+func validateSnapshotIdentities(snap ConfigSnapshot) error {
 	// Rewrite stable-identity uniqueness (2D-C §22/§39): duplicate stable IDs
 	// in the synced rule set reject the ENTIRE snapshot — the DP must never
 	// silently re-identify one of two claimants of a CP identity.
@@ -510,10 +557,52 @@ type ConfigStore struct {
 	mu      sync.RWMutex
 	snap    ConfigSnapshot
 	version int64
+	// digest is SHA-256 over the committed snapshot's exact marshalled bytes
+	// (ADR-0064 part D, "Provenance tag"), computed once per commit from the
+	// bytes the size gate measured. Zero while s.snap is not this node's own
+	// commit (nothing committed yet, or a replicated leader snapshot seeded
+	// in): a digest is only ever taken over committed bytes, never over a
+	// re-encode.
+	digest [provenance.DigestSize]byte
+	// tag is the commit's provenance tag over (lineage, version, digest),
+	// valid while tagged; computed with digest, cleared with it.
+	tag    [provenance.TagSize]byte
+	tagged bool
 	// versionPath, when non-empty, is the durable floor file for version
 	// (CHAOS-01). Armed by armVersionPersistence at CP activation; empty in
 	// DP-only processes and in tests that build a bare ConfigStore.
 	versionPath string
+	// ancestry is the ancestry record (ADR-0064 part D), written to
+	// ancestryPath before each commit is visible; lineage is this
+	// activation's (zero until activateLineage). Armed with versionPath.
+	ancestry     ancestry.Record
+	ancestryPath string
+	lineage      ancestry.Lineage
+	// lineageStrict: the lineage was opened strict (an HA-configured node,
+	// HA genesis or a promotion); every commit on it refuses when it cannot
+	// be recorded, whatever ha_config.json says yet.
+	lineageStrict bool
+	// following is the leader lineage a standby's record follows (written
+	// after a durable apply); zero while resyncing, leading or never synced.
+	following ancestry.Lineage
+	// resyncNotDurable: the record in memory is resyncing but the write that
+	// should have put it on disk failed (settleStandbyBootAncestry), so the
+	// file may still trust what memory does not. The next bundle's resyncing
+	// write must not be skipped (beginStandbyResync). Cleared by any record
+	// write that lands.
+	resyncNotDurable bool
+	// gate is the publication gate's armed state (ADR-0064 part D6b), stored
+	// beside the ancestry record and loaded with it.
+	gate publicationGate
+	// preserve is a led activation's last commit captured when this node left
+	// the leader role, written to the preserved-snapshot file before its first
+	// resync (ADR-0064 part D7a); nil when there is none pending. preservedView
+	// is what that file holds, for the status. preservedAck is the leader's
+	// acknowledgement on disk (ADR-0064 part D7b): the tuple it names is not
+	// stated again on HASync.
+	preserve      *preserveCapture
+	preservedView preservedStatus
+	preservedAck  preserved.Ack
 	// commitDurable and durableThrough are the commit durability record
 	// (durability PR5a), written with the floor in the same atomic write:
 	// commitDurable says whether every registered configuration store's latest
@@ -672,6 +761,9 @@ func (s *ConfigStore) armVersionPersistence(path string) {
 	if rv := replicatedLeaderConfigVersion.Load(); rv > seed {
 		seed = rv
 	}
+	// The ancestry record's highest known version is a trusted operand too.
+	s.loadAncestryLocked(ancestryPathFor(filepath.Dir(path)), seed)
+	seed = max(seed, s.ancestry.MaxLast())
 	if seed > s.version {
 		s.version = seed
 	}
@@ -892,10 +984,19 @@ func (s *ConfigStore) setCPAddressSource(build func() []string) {
 // A promote's FIRST publish is a full one and stays gated
 // (preflightFirstPublish). Any other kind takes every gate: the exemption is
 // listed, never inferred.
-func validatePublishCandidate(kind publishKind, cand ConfigSnapshot) error {
+//
+// The epoch restamp is also exempt from the object-reference graph
+// (validateRestampedSnapshot, POL-902 owner decision 4): the graph judges
+// category names against this node's CURRENT authorities, so after a feed
+// generation drops a class a committed rule names, it refused the unchanged
+// content and commitGrant abandoned the grant — category drift blocked HA
+// promotion. An address-only candidate still takes the graph.
+func validatePublishCandidate(kind publishKind, cand ConfigSnapshot) ([]byte, error) {
 	switch kind {
-	case publishAddresses, publishEpoch:
-		return validateSnapshotWireForPublish(cand)
+	case publishEpoch:
+		return validateSnapshotWireForPublish(cand, validateRestampedSnapshot)
+	case publishAddresses:
+		return validateSnapshotWireForPublish(cand, validateConfigSnapshot)
 	default:
 		return validateSnapshotForPublish(cand)
 	}
@@ -903,7 +1004,7 @@ func validatePublishCandidate(kind publishKind, cand ConfigSnapshot) error {
 
 // validateSnapshotForPublish runs every commit-time gate a FULL publish passes
 // (Update). Returns the RAW error; the caller routes it through rejectPublish.
-func validateSnapshotForPublish(snap ConfigSnapshot) error {
+func validateSnapshotForPublish(snap ConfigSnapshot) ([]byte, error) {
 	// Gate 0 — rewrite management-identity degradation: while the latch is
 	// set, CurrentConfigSnapshot has captured KNOWN-ephemeral rewrite
 	// StableIDs that must not be distributed to the fleet as authoritative
@@ -912,34 +1013,40 @@ func validateSnapshotForPublish(snap ConfigSnapshot) error {
 	// alerted, LastPublishError; the fleet stays on the last valid snapshot —
 	// rather than silently omitting or re-minting the rewrite slice.
 	if d := rewriteIdentityDegraded(); d != nil {
-		return fmt.Errorf("rewrite management identity degraded (%s): refusing to publish ephemeral rewrite StableIDs as authoritative fleet identity", d.reason)
+		return nil, fmt.Errorf("rewrite management identity degraded (%s): refusing to publish ephemeral rewrite StableIDs as authoritative fleet identity", d.reason)
 	}
-	return validateSnapshotWireForPublish(snap)
+	return validateSnapshotWireForPublish(snap, validateConfigSnapshot)
 }
 
 // validateSnapshotWireForPublish is the size gates every publish kind passes:
-// an address-only candidate can still grow the snapshot past the frame.
-func validateSnapshotWireForPublish(snap ConfigSnapshot) error {
-	// Gate 1 — entry counts (fast pre-check).
-	if err := validateConfigSnapshot(snap); err != nil {
-		return err
+// an address-only candidate can still grow the snapshot past the frame. It
+// returns the marshalled bytes it measured: for a candidate already stamped
+// with its version and time, those are the committed bytes. content is Gate 1:
+// validateConfigSnapshot, or validateRestampedSnapshot for an epoch restamp.
+func validateSnapshotWireForPublish(snap ConfigSnapshot, content func(ConfigSnapshot) error) ([]byte, error) {
+	// Gate 1 — entry counts (fast pre-check) and the content gates.
+	if err := content(snap); err != nil {
+		return nil, err
 	}
 	// Gate 2 — marshaled BYTE budget. Counts can pass while long strings push
 	// the snapshot past the frame; measuring the real wire size here stops a
 	// byte-oversized config from committing and then failing every DP fetch.
 	b, err := json.Marshal(snap)
 	if err != nil {
-		return fmt.Errorf("config snapshot marshal failed: %w", err)
+		return nil, fmt.Errorf("config snapshot marshal failed: %w", err)
 	}
 	if len(b) > snapshotWireBudget {
-		return fmt.Errorf("config snapshot wire size=%d bytes exceeds budget %d (too large to sync in one CP↔DP frame)", len(b), snapshotWireBudget)
+		return nil, fmt.Errorf("config snapshot wire size=%d bytes exceeds budget %d (too large to sync in one CP↔DP frame)", len(b), snapshotWireBudget)
 	}
-	return nil
+	return b, nil
 }
 
 // configCommit carries what afterCommit needs from a commit made under s.mu.
 type configCommit struct {
-	base, target       int64
+	base, target int64
+	// baseLineage is the lineage of the committed snapshot at base, or ""
+	// when base (the counter) is not that snapshot's version.
+	baseLineage        string
 	epoch              int64
 	oldHosts, newHosts []string
 	subs               []chan struct{}
@@ -951,20 +1058,23 @@ type configCommit struct {
 // rejection latch of its OWN kind: an address-only commit carries none of a
 // rejected full publish's policy, so the fleet is still frozen on it (Codex
 // review of #1556).
-func (s *ConfigStore) commitLocked(kind publishKind, snap ConfigSnapshot) configCommit {
+//
+// snap arrives stamped with version and its commit time (commitPublish), so
+// that digest is over the exact bytes this commit installs.
+func (s *ConfigStore) commitLocked(kind publishKind, snap ConfigSnapshot, version int64, proof commitProof) configCommit {
 	// Capture the pre-publish blocklist + version for the delta ring. oldHosts
 	// still references the outgoing snapshot's slice (safe — s.snap is replaced,
 	// not mutated in place).
 	c := configCommit{oldHosts: s.snap.BlockedHosts, base: s.version}
-	// Strictly above everything this store has served or been seeded with: the
-	// counter and the committed snapshot's own version (a replicated leader
-	// snapshot is folded in by seedReplicatedSnapshot; the max is the backstop).
-	s.version = max(s.version, s.snap.Version) + 1
-	snap.Version = s.version
-	snap.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	if s.snap.Version == s.version {
+		c.baseLineage = s.snap.Lineage
+	}
+	// version comes from nextVersionLocked, already in the ancestry record,
+	// and equals the version snap was stamped and digested with.
+	s.version = version
 	c.newHosts = snap.BlockedHosts
 	c.target, c.epoch = s.version, snap.Epoch
-	s.snap = snap
+	s.snap, s.digest, s.tag, s.tagged = snap, proof.digest, proof.tag, proof.tagged
 	s.published = true
 	s.clearPublishErrLocked(kind)
 	s.noteCommitDurabilityLocked()
@@ -1005,6 +1115,10 @@ type committedView struct {
 	version   int64
 	published bool
 	ownerGen  uint64 // the ownership generation (cpAddrOwnerGen) at this read
+	// lineage is the activation lineage at this read: the candidate is
+	// stamped with it, so a lineage opened or ended before the commit is a
+	// changed base (the attempt rebuilds and is stamped again).
+	lineage ancestry.Lineage
 }
 
 // publishPlan is the per-kind part of a publish; commitPublish is the rest.
@@ -1049,7 +1163,7 @@ func (s *ConfigStore) commitPublish(p publishPlan) (committed bool, err error) {
 	for attempt := 0; attempt < cpAddrMergeAttempts; attempt++ {
 		s.mu.RLock()
 		own := s.cpAddrOwnerLocked()
-		cur := committedView{snap: s.snap, version: s.version, published: s.published, ownerGen: own.gen}
+		cur := committedView{snap: s.snap, version: s.version, published: s.published, ownerGen: own.gen, lineage: s.lineage}
 		s.mu.RUnlock()
 
 		epoch := publishFenceEpoch()
@@ -1074,9 +1188,14 @@ func (s *ConfigStore) commitPublish(p publishPlan) (committed bool, err error) {
 			return false, nil
 		}
 		cand.Epoch = epoch
-		if verr := validatePublishCandidate(p.kind, cand); verr != nil {
+		cand, digest, verr := stampAndDigest(p.kind, cand, cur)
+		if verr != nil {
 			return false, s.rejectPublish(p.kind, verr)
 		}
+		// Tagged outside the store lock (the keyring has its own); valid for
+		// the commit because the commit re-checks the lineage and the version.
+		proof := commitProof{digest: digest}
+		proof.tag, proof.tagged = provenanceTagFor(cur.lineage, cand.Version, digest)
 		if p.beforeCommit != nil {
 			p.beforeCommit()
 		}
@@ -1086,7 +1205,22 @@ func (s *ConfigStore) commitPublish(p publishPlan) (committed bool, err error) {
 			s.mu.Unlock()
 			continue // stale base or stale stamp: rebuild, revalidate
 		}
-		c := s.commitLocked(p.kind, cand)
+		next, err := s.nextVersionLocked()
+		if err == nil && next != cand.Version {
+			// Unreachable while committedIsLocked holds (the version is a
+			// function of the base it checks); kept so a future change to
+			// either cannot commit bytes digested under another version.
+			s.mu.Unlock()
+			continue
+		}
+		if err == nil {
+			err = s.recordCommitLocked(next)
+		}
+		if err != nil {
+			s.mu.Unlock()
+			return false, s.rejectPublish(p.kind, err)
+		}
+		c := s.commitLocked(p.kind, cand, next, proof)
 		recordPublishedSnapshotSizes(cand) // under the commit lock: the record matches the last commit
 		s.mu.Unlock()
 		s.afterCommit(c)
@@ -1096,13 +1230,78 @@ func (s *ConfigStore) commitPublish(p publishPlan) (committed bool, err error) {
 	return false, s.rejectPublish(p.kind, p.exhausted)
 }
 
+// commitProof is what a commit attests about its bytes: their digest and,
+// when this node held a keyring and a lineage, the provenance tag.
+type commitProof struct {
+	digest [provenance.DigestSize]byte
+	tag    [provenance.TagSize]byte
+	tagged bool
+}
+
+// servedSnapshot is the committed snapshot as served: a copy carrying the
+// commit's digest and tag (hex), read with it under one lock. A snapshot that
+// is not this node's own commit carries neither, whatever it was given.
+func (s *ConfigStore) servedSnapshot() ConfigSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	snap := s.snap
+	snap.Digest, snap.ProvenanceTag = "", ""
+	if s.digest != ([provenance.DigestSize]byte{}) {
+		snap.Digest = hex.EncodeToString(s.digest[:])
+		if s.tagged {
+			snap.ProvenanceTag = hex.EncodeToString(s.tag[:])
+		}
+	}
+	return snap
+}
+
+// committedDigest is the published snapshot with its digest, read together;
+// a zero digest when the snapshot is not this node's own commit.
+func (s *ConfigStore) committedDigest() (snap ConfigSnapshot, digest [provenance.DigestSize]byte) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.snap, s.digest
+}
+
+// stampAndDigest stamps cand with the version its commit will take and the
+// commit time BEFORE the size gate marshals it: the bytes the gate measures
+// are then the committed bytes, and their digest is taken once, here, with no
+// second marshal (outside the lock: a full marshal must not stall pollers).
+// The version is a function of the base alone (nextVersionLocked), and
+// commitPublish commits only on that same base.
+func stampAndDigest(kind publishKind, cand ConfigSnapshot, base committedView) (ConfigSnapshot, [provenance.DigestSize]byte, error) {
+	v, err := versionPlus(max(base.version, base.snap.Version))
+	if err != nil {
+		return cand, [provenance.DigestSize]byte{}, err
+	}
+	cand.Version, cand.UpdatedAt = v, time.Now().UTC().Format(time.RFC3339)
+	cand.Lineage, cand.Digest, cand.ProvenanceTag = "", "", ""
+	if !base.lineage.IsZero() {
+		cand.Lineage = base.lineage.String()
+	}
+	committedBytes, err := validatePublishCandidate(kind, cand)
+	if err != nil {
+		return cand, [provenance.DigestSize]byte{}, err
+	}
+	return cand, provenance.Digest(committedBytes), nil
+}
+
+// nextVersionLocked is the version the next commit takes: strictly above
+// everything this store has served or been seeded with, the counter and the
+// committed snapshot's own version (a replicated leader snapshot is folded in
+// by seedReplicatedSnapshot; the max is the backstop). Caller holds s.mu.
+func (s *ConfigStore) nextVersionLocked() (int64, error) {
+	return versionPlus(max(s.version, s.snap.Version))
+}
+
 // committedIsLocked reports whether the committed state is still exactly the
 // base an attempt built from. Caller holds s.mu. Any address-list ownership
 // change (the generation) is a changed base too: the attempt rebuilds, and an
 // attempt bound to the previous owner then stops (publishOwnerChanged).
 func (s *ConfigStore) committedIsLocked(base committedView) bool {
 	return s.version == base.version && s.snap.Version == base.snap.Version &&
-		s.published == base.published && s.cpAddrOwnerGen == base.ownerGen
+		s.published == base.published && s.cpAddrOwnerGen == base.ownerGen &&
+		s.lineage == base.lineage
 }
 
 // clearPublishErrLocked clears the rejection latch of one kind. Caller holds
@@ -1140,7 +1339,10 @@ func (s *ConfigStore) afterCommit(c configCommit) {
 // one failed commit can never stall every later delta behind it.
 func (s *ConfigStore) recordCommitDelta(c configCommit) {
 	d := blocklistDelta{Version: c.target, Base: c.base, Epoch: c.epoch, Resync: true}
-	defer func() { s.deltaRing.complete(d) }()
+	defer func() {
+		d.BaseLineage = c.baseLineage
+		s.deltaRing.complete(d)
+	}()
 	if hook := afterCommitBeforeDelta; hook != nil {
 		hook(c.target)
 	}
@@ -1272,9 +1474,16 @@ func (s *ConfigStore) RestampFenceEpoch() error {
 // uses it before its activation starts the Control Plane listener
 // (commitGrant): an activation whose first publish would be rejected must be
 // refused before that listener exists, not after.
+//
+// It measures snap stamped as a commit would be, with the widest possible
+// version: the commit gate measures the stamped candidate (stampAndDigest),
+// and a preflight that measured fewer bytes could pass a snapshot whose first
+// commit is then refused after the listener exists.
 func preflightFirstPublish(snap ConfigSnapshot) error {
 	snap.Epoch = publishFenceEpoch()
-	return validatePublishCandidate(publishFull, snap) // the activation's first publish is a full one (Update)
+	snap.Version, snap.UpdatedAt = math.MaxInt64, time.Now().UTC().Format(time.RFC3339)
+	_, err := validatePublishCandidate(publishFull, snap) // the activation's first publish is a full one (Update)
+	return err
 }
 
 // keepEpochStampIfCommitted reports whether the committed snapshot already
@@ -1323,11 +1532,17 @@ func (s *ConfigStore) rejectPublish(kind publishKind, err error) error {
 		// the HA transition that needed it (commitGrant).
 		return err
 	}
+	remedy := "reduce the oversized collection to resume sync"
+	if r := ancestryRejectRemedy(err); r != "" {
+		remedy = r // the snapshot is fine: say what is actually wrong
+	} else if r := refGraphRejectRemedy(err); r != "" {
+		remedy = r // not a size problem: a dangling reference
+	}
 	payload := AlertPayload{
 		Event:  "config_snapshot_rejected",
 		Actor:  "culvert",
 		Source: "cluster",
-		Detail: "config publish rejected at commit: " + err.Error() + " — the cluster stays on the last valid config; reduce the oversized collection to resume sync",
+		Detail: "config publish rejected at commit: " + err.Error() + " — the cluster stays on the last valid config; " + remedy,
 	}
 	fireAlert("config_snapshot_rejected", payload)
 	return err
@@ -1478,7 +1693,9 @@ var errPublishWithoutLeadership = fmt.Errorf("config publish refused: this node 
 // by ServableConfig/published and, with HA on, by the leader gate.
 func (s *ConfigStore) seedReplicatedSnapshot(snap ConfigSnapshot) {
 	s.mu.Lock()
-	s.snap = snap
+	// Not this node's commit: the leader's committed bytes are not here, and
+	// a re-encode is never digested.
+	s.snap, s.digest, s.tagged = snap, [provenance.DigestSize]byte{}, false
 	if snap.Version > s.version {
 		s.version = snap.Version
 	}
@@ -1508,17 +1725,33 @@ func (s *ConfigStore) Version() int64 {
 	return s.version
 }
 
-// committedVersionEpoch returns the committed version and the fencing epoch
-// the committed snapshot is stamped with (0 before the first publish), read
-// together under one lock: the epoch a reply describing that version must
-// carry (GetConfigDelta).
-func (s *ConfigStore) committedVersionEpoch() (version, epoch int64) {
+// committedVersionEpochLineage returns the committed version, the fencing
+// epoch the committed snapshot is stamped with (0 before the first publish)
+// and its lineage (hex, "" when none), read together under one lock: what a
+// reply describing that version must carry (GetConfigDelta).
+func (s *ConfigStore) committedVersionEpochLineage() (version, epoch int64, lineage string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.published {
-		epoch = s.snap.Epoch
+		epoch, lineage = s.snap.Epoch, s.snap.Lineage
 	}
-	return s.version, epoch
+	return s.version, epoch, lineage
+}
+
+// committedSnapshotVersionLineage is the committed snapshot's own version and
+// lineage (never the counter), read together: the unchanged reply's
+// diagnostics.
+func (s *ConfigStore) committedSnapshotVersionLineage() (version int64, lineage string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.snap.Version, s.snap.Lineage
+}
+
+// lookupAncestry classifies (l, v) against this node's ancestry record (D5).
+func (s *ConfigStore) lookupAncestry(l ancestry.Lineage, v int64) ancestry.Verdict {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.ancestry.Lookup(l, v)
 }
 
 // Subscribe returns a channel that receives a signal on every config update.

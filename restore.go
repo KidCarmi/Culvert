@@ -163,12 +163,42 @@ func parseRestoreMode(s string) (restoreMode, error) {
 	return 0, fmt.Errorf("unknown mode %q (must be: full, trust-root-only, state-only)", s)
 }
 
+// validateArchivedKeyring checks an archived provenance keyring by the rule
+// load applies. A plaintext one must decode and hold a key; an encrypted one
+// is checked at the next start (this validator has no KEK), as the CA key is.
+func validateArchivedKeyring(files map[string][]byte) error {
+	body, ok := files[provenanceKeyringTarPath]
+	if !ok || isEncryptedKeyFile(body) {
+		return nil
+	}
+	if _, err := decodeStoredProvenanceKeyring(body); err != nil {
+		return fmt.Errorf("restore: provenance keyring: %w", err)
+	}
+	return nil
+}
+
+// keepLiveKeyring reports whether the live provenance keyring is kept because
+// the archive carries none (one taken before the keyring existed, or before
+// its first activation). Restoring such an archive must not delete the ring:
+// the next activation would generate a new one, and every tag issued under
+// the old ring would turn unverifiable. A ring is the node's own key, never
+// bound to the CA, so keeping it beside a restored CA is safe.
+func keepLiveKeyring(tarballPath string, files map[string][]byte) bool {
+	if tarballPath != provenanceKeyringTarPath {
+		return false
+	}
+	_, archived := files[tarballPath]
+	return !archived
+}
+
 // fromTarball returns true iff the artifact at tarballPath would be
 // taken from the tarball under this mode. The complement is preserved
 // from current /data.
 func (m restoreMode) fromTarball(tarballPath string) bool {
 	isCABundle := tarballPath == "data/ca.bundle"
-	isClusterCAPair := tarballPath == "data/cluster-ca.crt" || tarballPath == "data/cluster-ca.key"
+	// The provenance keyring is trust root: it is restored with the CA.
+	isClusterCAPair := tarballPath == "data/cluster-ca.crt" || tarballPath == "data/cluster-ca.key" ||
+		tarballPath == provenanceKeyringTarPath
 	switch m {
 	case modeFull:
 		return true
@@ -592,6 +622,10 @@ func validateTier1Artifacts(files map[string][]byte, passphrase string, summary 
 		}
 	case hasCert != hasKey:
 		return fmt.Errorf("restore: cluster CA partial pair in tarball (cert=%v key=%v)", hasCert, hasKey)
+	}
+
+	if err := validateArchivedKeyring(files); err != nil {
+		return err
 	}
 
 	if body, ok := files["data/ca.bundle"]; ok {
@@ -1274,7 +1308,7 @@ func stageArtifacts(stagingDir, dataDir string, files map[string][]byte, manifes
 			return relErr
 		}
 		tarballPath := "data/" + filepath.ToSlash(rel)
-		if mode.fromTarball(tarballPath) && !isNodeLocalKeyArtifactPath(tarballPath) {
+		if mode.fromTarball(tarballPath) && !isNodeLocalKeyArtifactPath(tarballPath) && !keepLiveKeyring(tarballPath, files) {
 			// Tarball-source — pass 1 handled it (or it's a tarball
 			// path that simply isn't in current /data). Node-local key
 			// files are the exception in EVERY mode (2F-D, C12): they are

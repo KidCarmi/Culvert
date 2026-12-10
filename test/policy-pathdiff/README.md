@@ -191,7 +191,7 @@ the step that would make it binding, and is the owner's decision.
 `policy_pathdiff_socks5_test.go`, suites `SOCKS5` and `SOCKS5Controls`, baseline
 `baseline-socks5.json`. It has its own fingerprint, so it changes nothing in the five-path baseline.
 
-With `proxy.socks5_policy_mode: enforce`, a SOCKS5 CONNECT is decided by the same
+A SOCKS5 CONNECT is always decided by the same
 `PolicyStore.Evaluate`, which charges the hit counters this harness already reads. Every generated
 request is sent once more over a real SOCKS5 listener and compared with `connect` and, on the
 `plain` and `publish` strata, with the reference.

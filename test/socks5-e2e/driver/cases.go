@@ -19,18 +19,18 @@ import (
 type modeName = string
 
 const (
+	// modeEnforce is the only mode: SOCKS5 always enforces, and Culvert runs
+	// with proxy.socks5_policy_mode absent (the key is retired).
 	modeEnforce modeName = "enforce"
-	modeShadow  modeName = "shadow"
-	modeLegacy  modeName = "legacy"
+	// modeRetired labels the E0 rows, which only ever start the binary with a
+	// retired value to prove it refuses it (retiredValueRefusalCheck).
+	modeRetired modeName = "retired"
 )
 
 // logWant is a request-log expectation. Empty fields are not checked except
 // where noted; a field set to "<empty>" must be empty.
 type logWant struct {
 	method, host, status, rule, action, identity, authSource string
-	// forbidStatusPrefix: no entry for this method+host written by the probe
-	// may carry a status with this prefix (shadow/legacy: "POLICY_").
-	forbidStatusPrefix string
 }
 
 const mustBeEmpty = "<empty>"
@@ -57,12 +57,11 @@ type relation int
 const (
 	relParity          relation = iota // same normalised verdict on both protocols
 	relInspectContract                 // SOCKS5 refuses what CONNECT inspects; neither tunnels it uninspected
-	relModeDifference                  // shadow/legacy: SOCKS5 is not policy-enforced, CONNECT is (expected gap)
 	relDocumentedHTTP                  // a recorded difference, not parity (admin-console credential)
 )
 
 func (r relation) String() string {
-	return [...]string{"same verdict", "inspect contract", "mode difference (expected)", "documented HTTP behaviour"}[r]
+	return [...]string{"same verdict", "inspect contract", "documented HTTP behaviour"}[r]
 }
 
 type tcase struct {
@@ -84,7 +83,7 @@ func echoTarget(host string) func(*upstreams) target {
 
 // policyCase is a destination decided by an access rule (or the default).
 // enforceObs/status/action describe the enforce verdict; httpObs the CONNECT
-// verdict (the same in every mode — CONNECT always enforces).
+// verdict.
 type policySpec struct {
 	id, title     string
 	user          *cred
@@ -127,18 +126,6 @@ func policyCase(s policySpec) tcase {
 	if s.rule != "" {
 		hits[ruleHitsKey(s.rule)] = 1
 	}
-	noHits := map[string]float64{}
-	if s.rule != "" {
-		noHits[ruleHitsKey(s.rule)] = 0
-	}
-	shadowVerdict := "allow"
-	if s.verdict == "block" {
-		shadowVerdict = "would_block"
-	}
-	passObs := obsTunnel
-	if s.tls {
-		passObs = obsUninspectedTLS // legacy/shadow: the documented gap enforce closes
-	}
 	ruleField := s.rule
 	if ruleField == "" {
 		ruleField = mustBeEmpty
@@ -154,20 +141,7 @@ func policyCase(s policySpec) tcase {
 			identity: s.identity, authSource: idpProfileID},
 		deltas: merge(map[string]float64{decisionsKey(modeEnforce, s.verdict, s.reason): 1}, hits),
 	}
-	shadow := probeWant{
-		obs: passObs,
-		log: &logWant{method: "SOCKS5", status: "OK", rule: mustBeEmpty, identity: s.identity, authSource: idpProfileID,
-			forbidStatusPrefix: "POLICY_"},
-		deltas: merge(map[string]float64{decisionsKey(modeShadow, shadowVerdict, s.reason): 1}, noHits),
-	}
-	legacy := probeWant{
-		obs: passObs,
-		log: &logWant{method: "SOCKS5", status: "OK", rule: mustBeEmpty, identity: s.identity, authSource: idpProfileID,
-			forbidStatusPrefix: "POLICY_"},
-		deltas: noHits,
-		absent: []string{"culvert_socks5_policy_decisions_total", "culvert_socks5_requests_total"},
-	}
-	tc.socks[modeEnforce], tc.socks[modeShadow], tc.socks[modeLegacy] = enforce, shadow, legacy
+	tc.socks[modeEnforce] = enforce
 
 	httpAction := s.httpAction
 	if httpAction == "" {
@@ -178,21 +152,12 @@ func policyCase(s policySpec) tcase {
 		log: &logWant{method: "CONNECT", status: s.httpStatus, rule: ruleField, action: httpAction,
 			identity: s.identity, authSource: idpProfileID},
 	}
-	for _, m := range []modeName{modeEnforce, modeShadow, modeLegacy} {
-		tc.http[m] = httpWant
-	}
+	tc.http[modeEnforce] = httpWant
 	switch {
 	case s.reason == "inspection_unsupported":
 		tc.rel[modeEnforce] = relInspectContract
 	default:
 		tc.rel[modeEnforce] = relParity
-	}
-	for _, m := range []modeName{modeShadow, modeLegacy} {
-		if verdictOf(s.httpObs) == "ALLOW" {
-			tc.rel[m] = relParity
-		} else {
-			tc.rel[m] = relModeDifference
-		}
 	}
 	return tc
 }
@@ -209,11 +174,11 @@ func merge(a, b map[string]float64) map[string]float64 {
 }
 
 func allModes(w probeWant) map[modeName]probeWant {
-	return map[modeName]probeWant{modeEnforce: w, modeShadow: w, modeLegacy: w}
+	return map[modeName]probeWant{modeEnforce: w}
 }
 
 func allRel(r relation) map[modeName]relation {
-	return map[modeName]relation{modeEnforce: r, modeShadow: r, modeLegacy: r}
+	return map[modeName]relation{modeEnforce: r}
 }
 
 func buildCases() []tcase {
@@ -255,7 +220,7 @@ func buildCases() []tcase {
 	// P1 is the first authenticated probe of each Culvert process: the
 	// directory must have seen alice's real bind.
 	p1 := cases[0].socks
-	for _, m := range []modeName{modeEnforce, modeShadow, modeLegacy} {
+	for _, m := range []modeName{modeEnforce} {
 		w := p1[m]
 		w.ldap = &ldapWant{desc: "directory saw a successful bind as " + aliceDN, sinceStart: true,
 			match: func(e ldapEvent) bool {
@@ -263,15 +228,15 @@ func buildCases() []tcase {
 			}}
 		p1[m] = w
 	}
-	// IPv4 literal: the ATYP counter moves (shadow/enforce).
+	// IPv4 literal: the ATYP counter moves.
 	p11 := cases[len(cases)-1].socks
-	for _, m := range []modeName{modeEnforce, modeShadow} {
+	for _, m := range []modeName{modeEnforce} {
 		w := p11[m]
 		w.deltas = merge(w.deltas, map[string]float64{`culvert_socks5_requests_total{atyp="ipv4"}`: 1})
 		p11[m] = w
 	}
 
-	// ── Threat feed: refused in EVERY mode, before policy ───────────────────
+	// ── Threat feed: refused before policy ──────────────────────────────────
 	threat := tcase{
 		id: "T1", title: "Feed-listed domain (with an Allow rule for it)",
 		socksOpts: socksOpts{cred: credAlice}, httpCred: credAlice, target: echoTarget(hostThreat),
@@ -385,17 +350,13 @@ func (rn *runner) runCase(tc tcase) {
 		if sv != "REFUSE" || hv != "INSPECT" {
 			r.fail("want SOCKS5 REFUSE (inspection_unsupported) and CONNECT INSPECT, got %s / %s", sv, hv)
 		}
-	case relModeDifference:
-		if sv != "ALLOW" || hv == "ALLOW" {
-			r.fail("want SOCKS5 ALLOW (policy not enforced in %s) and CONNECT not ALLOW, got %s / %s", mode, sv, hv)
-		}
 	case relDocumentedHTTP:
 		if sv != "AUTH_REFUSED" || hv != "ALLOW" {
 			r.fail("recorded behaviour changed: want SOCKS5 AUTH_REFUSED, CONNECT ALLOW; got %s / %s", sv, hv)
 		}
 		r.Expected += ": " + tc.extraNotes
 	}
-	if sRow.Observed == obsUninspectedTLS && mode == modeEnforce {
+	if sRow.Observed == obsUninspectedTLS {
 		r.fail("SOCKS5 tunnelled an inspection-requiring destination UNINSPECTED")
 	}
 	rn.finish(&r)
@@ -463,9 +424,6 @@ func evidenceSummary(w probeWant, t target) string {
 		}
 		if lw.authSource != "" {
 			s += " src=" + lw.authSource
-		}
-		if lw.forbidStatusPrefix != "" {
-			s += ", no " + lw.forbidStatusPrefix + "* entry"
 		}
 		parts = append(parts, s)
 	}
@@ -536,13 +494,6 @@ func (rn *runner) checkLog(r *row, lw *logWant, t target, off int64) {
 	field("actionTaken", lw.action, e.ActionTaken)
 	field("identity", lw.identity, e.Identity)
 	field("auth_source", lw.authSource, e.AuthSource)
-	if lw.forbidStatusPrefix != "" {
-		for _, x := range all {
-			if x.Method == lw.method && x.Host == wantHost && strings.HasPrefix(x.Status, lw.forbidStatusPrefix) {
-				r.fail("request log: unexpected %s entry in %s mode: %s", x.Status, r.Mode, x)
-			}
-		}
-	}
 }
 
 func checkMetrics(r *row, w probeWant, before, after metrics) {

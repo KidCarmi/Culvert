@@ -54,9 +54,9 @@ fails the run if Culvert syncs the public feeds.
 ## How to run
 
 ```
-test/socks5-e2e/run.sh                      # checkout, modes enforce,shadow,legacy
+test/socks5-e2e/run.sh                      # checkout: enforce (the only mode; key absent) plus the retired-value refusal rows
 test/socks5-e2e/run.sh --negative-control   # + every mutant in mutants/ (each must be CAUGHT)
-test/socks5-e2e/run.sh --modes enforce --work /tmp/s5   # one mode, chosen work dir
+test/socks5-e2e/run.sh --work /tmp/s5       # chosen work dir
 ```
 
 Exit codes:
@@ -67,7 +67,7 @@ Exit codes:
 | 1 | A row failed, or a mutant survived. |
 | 2 | Harness or setup error. Nothing was judged. |
 
-The work directory keeps the following for each mode:
+The work directory keeps the following for the run:
 
 - `results-*.md` and `results-*.json`;
 - the generated `config.yaml`, `policy.json`, `idp_profiles.json` and `threatfeed.json`;
@@ -104,10 +104,11 @@ A third row then compares the normalised verdicts across the two protocols.
 | Authentication | A1–A4, plus identity on every P row | Culvert's IdP-registry **LDAP profile** points at a real LDAP server process: [gldap](https://github.com/jimlambrt/gldap) v0.1.14, an independent LDAPv3 implementation. Culvert performs a service bind, a search and a user bind for every credential. The directory's event log shows each bind (A1, P1) and search (A2). |
 | Admin-console credential | A2, C2 | The YAML `auth.user/pass` local account is refused over SOCKS5 (`AUTH_FAIL invalid_credentials`) and, since AUTH-005 (#2048), by HTTP proxy Basic too (407): parity. |
 | No NO-AUTH when auth is required | A4 | A client that offers only `0x00` gets `0xFF`. CONNECT without credentials gets 407. |
-| Threat feed | T1, C4 | Culvert loads a feed database that lists `malware.e2e.test`, through `security_scan.threat_feed_db`. An Allow rule for that host exists and must lose. The feed refuses in **every mode**, before policy: the decisions counters do not move and the Allow rule's hit counter does not move. CONNECT gets 403 `THREAT_BLOCKED`. The clean domain connects (P1, C1, C3). |
-| Policy enforcement | P1–P4, P6–P11 | Allow, Drop (RST), Block_Page (`0x02`), Redirect (`0x02`; CONNECT 302), default deny when rules exist, group+authSource and identity rules (full LDAP DNs), and an IPv4-literal ATYP. In enforce, `rule_hits` and `decisions{enforce,…}` move by exactly one. In shadow, `decisions{shadow,would_block,…}` moves, `rule_hits` stays at 0, the connection is served and no `POLICY_*` log entry is written. In legacy, the decisions family is absent. |
+| Threat feed | T1, C4 | Culvert loads a feed database that lists `malware.e2e.test`, through `security_scan.threat_feed_db`. An Allow rule for that host exists and must lose. The feed refuses before policy: the decisions counters do not move and the Allow rule's hit counter does not move. CONNECT gets 403 `THREAT_BLOCKED`. The clean domain connects (P1, C1, C3). |
+| Policy enforcement | P1–P4, P6–P11 | Allow, Drop (RST), Block_Page (`0x02`), Redirect (`0x02`; CONNECT 302), default deny when rules exist, group+authSource and identity rules (full LDAP DNs), and an IPv4-literal ATYP. `rule_hits` and `decisions{enforce,…}` move by exactly one. Culvert runs with `socks5_policy_mode` absent, so these rows also prove enforcement needs no setting. |
 | Inspect refusal | P5 | Allow + SSL Inspect. SOCKS5 enforce gets `0x02` and `POLICY_BLOCK inspection_unsupported`. The same CONNECT is **really inspected**: the driver fetches Culvert's root CA from the admin API and verifies that the leaf the client receives chains to that CA, not to the upstream's own test CA, and that the HTTPS body came from the upstream. Any enforce run where SOCKS5 shows the client the upstream's own certificate fails. |
-| HTTP parity | the "SOCKS5 vs CONNECT" rows | The normalised verdicts must be equal: ALLOW, DROP, REFUSE or AUTH_REFUSED. There are three recorded exceptions:<br>• the inspect contract: SOCKS5 REFUSE against CONNECT INSPECT;<br>• the expected shadow/legacy gap: SOCKS5 is not enforced. (A2 was a third exception until AUTH-005.) |
+| HTTP parity | the "SOCKS5 vs CONNECT" rows | The normalised verdicts must be equal: ALLOW, DROP, REFUSE or AUTH_REFUSED. There is one recorded exception:<br>• the inspect contract: SOCKS5 REFUSE against CONNECT INSPECT. (The shadow gap, where SOCKS5 was not enforced, went with the mode; A2 was an exception until AUTH-005.) |
+| Retired values | E0a, E0b | The real binary is started with `socks5_policy_mode: legacy` (E0a) and `shadow` (E0b) in an otherwise valid config and must exit non-zero naming the retirement, never serve. |
 | Real clients | C1–C4 | The raw clients assert exact bytes. On top of that, `golang.org/x/net/proxy` and `curl --socks5-hostname` must work end to end, and must be refused where expected. |
 
 ## What is simplified compared with production, and why
@@ -155,8 +156,10 @@ against the mutant binary. A mutant counts as CAUGHT only if the suite exits 1.
 | `a-skip-threat-feed` | SOCKS5 skips the threat-feed check. |
 | `b-inspect-tunnels-uninspected` | An Allow that requires inspection is tunnelled uninspected over SOCKS5. |
 | `c-admin-credential-on-socks5` | Proxy credentials fall back to the local admin-console account on both listeners (pre-AUTH-005). |
-| `d-skip-enforce` | `enforce` evaluates nothing. |
+| `d-skip-enforce` | SOCKS5 Stage-2 policy evaluates nothing. |
 | `e-drop-identity` | Enforce evaluates without the resolved identity and groups. |
+| `f-shadow-accepted` | The retired `shadow` value is accepted (startup succeeds) instead of refused. |
+| `g-legacy-accepted` | The retired `legacy` value is accepted (startup succeeds) instead of refused. |
 
 ## What remains uncovered
 
@@ -170,13 +173,34 @@ against the mutant binary. A mutant counts as CAUGHT only if the suite exits 1.
 - Category, geo and schedule conditions.
 - IP filter, rate limit and the connection limit.
 - The startup posture gate.
-- The shadow log sampling lines (`POLICY_WOULD_BLOCK`).
 - An Allow rule with "log traffic" turned off.
 - `TUNNEL_CLOSED` byte accounting.
 - LDAPS/StartTLS, directory outages (the CHAOS-47 cooldown), and the LDAP result cache.
 - Cluster, HA and container packaging.
 
 ## Recorded results
+
+### 2026-12-05 (shadow retired)
+
+Run against the SWG-901 shadow retirement:
+
+- Command: `run.sh --negative-control`, which exited **0**.
+- Result: **56/56 rows PASS**, **7/7 mutants CAUGHT**
+  ([results/2026-12-05-shadow-retired.md](results/2026-12-05-shadow-retired.md)).
+- Changed from the earlier 2026-12-05 run: the shadow mode's rows are gone (109 → 56 rows: one
+  mode, plus E0a/E0b proving the binary refuses `legacy` and `shadow`); mutant
+  `f-default-unenforced` became `f-shadow-accepted`, caught.
+
+### 2026-12-05 (enforce becomes the default, legacy retired)
+
+Run against the SWG-901 default flip:
+
+- Command: `run.sh --negative-control`, which exited **0**.
+- Result: **109/109 rows PASS**, **7/7 mutants CAUGHT**
+  ([results/2026-12-05.md](results/2026-12-05.md)).
+- Changed from 2026-11-29: enforce runs with the key absent; the legacy mode's rows are gone
+  (162 → 109 rows: two modes instead of three, plus the E0 row proving the binary refuses
+  `legacy`); two mutants were added (f, g), both caught.
 
 ### 2026-11-29 (integrated candidate)
 

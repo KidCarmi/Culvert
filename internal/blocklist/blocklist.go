@@ -24,10 +24,12 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/hostutil"
 	"github.com/KidCarmi/Culvert/internal/obs"
+	"github.com/KidCarmi/Culvert/internal/storegen"
 )
 
 // New returns an empty Store with initialized maps and the default "block"
@@ -81,6 +83,45 @@ type Store struct {
 	// and from the enforcement maps, so a DP with its own manual blocks still
 	// converges to the exact fingerprint the CP advertises. See delta.go.
 	syncedFP [32]byte
+
+	// gens tracks, per tracked file (the main list and the .manual
+	// sidecar), whether memory changed after that file's last landed write
+	// (internal/storegen). Injected by the application; nil tracks nothing.
+	// Read and written under mu.
+	gens *storegen.Tracker
+
+	// saveMu serializes SaveErr (main file and .sources) and manualSaveMu
+	// saveManualErr, each from the generation capture through the rename.
+	// Without them two saves of one file (a feed merge and an admin edit)
+	// could rename the older snapshot last: the file would then lack the
+	// newer change while the tracker recorded it landed. Lock order:
+	// saveMu / manualSaveMu, then mu.
+	saveMu       sync.Mutex
+	manualSaveMu sync.Mutex
+}
+
+// SetGenerations injects the write-generation tracker.
+func (b *Store) SetGenerations(t *storegen.Tracker) {
+	b.mu.Lock()
+	b.gens = t
+	b.mu.Unlock()
+}
+
+// markMainLocked records a change to what the main list file holds (the
+// enforcement maps and the feed attribution SaveErr writes beside it).
+// Caller holds mu for writing.
+func (b *Store) markMainLocked() {
+	if b.path != "" {
+		b.gens.Mutated(b.path)
+	}
+}
+
+// markManualLocked records a change to the .manual sidecar's set. Caller
+// holds mu for writing.
+func (b *Store) markManualLocked() {
+	if b.path != "" {
+		b.gens.Mutated(b.path + ".manual")
+	}
 }
 
 // Mode returns the current list mode: "block" (default) or "allow".
@@ -277,6 +318,8 @@ func (b *Store) SaveErr() error {
 	if b.path == "" {
 		return nil
 	}
+	b.saveMu.Lock()
+	defer b.saveMu.Unlock()
 	b.mu.RLock()
 	var buf strings.Builder
 	for h := range b.exact {
@@ -306,6 +349,8 @@ func (b *Store) SaveErr() error {
 		sources[h] = src
 	}
 	path := b.path
+	gen := b.gens.Capture(path)
+	gens := b.gens
 	b.mu.RUnlock()
 	// CL-1 / Bucket-4 durability hardening: atomicWriteFile gives
 	// unique tmp + chmod + fsync(file) + rename + best-effort
@@ -319,6 +364,11 @@ func (b *Store) SaveErr() error {
 		if err := fileutil.AtomicWrite(path+".sources", data, 0o600); err != nil {
 			errs = append(errs, fmt.Errorf("blocklist sources sidecar: %w", err))
 		}
+	}
+	// The main file's generation also covers feed attribution, which only
+	// .sources holds: the change is saved when BOTH writes landed.
+	if len(errs) == 0 {
+		gens.Saved(path, gen)
 	}
 	return errors.Join(errs...)
 }
@@ -549,6 +599,7 @@ func (b *Store) Add(host string) {
 	} else {
 		b.exact[host] = true
 	}
+	b.markMainLocked()
 	b.mu.Unlock()
 }
 
@@ -605,6 +656,7 @@ func (b *Store) ReplaceFeedEntries(hosts []string) {
 	}
 	b.exact = newExact
 	b.wildcards = newWildcards
+	b.markMainLocked()
 	b.mu.Unlock()
 }
 
@@ -633,6 +685,8 @@ func (b *Store) AddManual(host string) {
 		b.exact[host] = true
 	}
 	b.manual[host] = true
+	b.markMainLocked()
+	b.markManualLocked()
 	b.mu.Unlock()
 	b.saveManual()
 	b.Save()
@@ -706,6 +760,10 @@ func (b *Store) AddManualBulkErr(hosts []string) (int, error) {
 			added++
 		}
 	}
+	if dirty {
+		b.markMainLocked()
+		b.markManualLocked()
+	}
 	b.mu.Unlock()
 	if !dirty {
 		return added, nil
@@ -720,15 +778,19 @@ func (b *Store) saveManualErr() error {
 	if b.path == "" {
 		return nil
 	}
+	b.manualSaveMu.Lock()
+	defer b.manualSaveMu.Unlock()
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	var sb strings.Builder
 	for h := range b.manual {
 		fmt.Fprintln(&sb, h)
 	}
+	gen := b.gens.Capture(b.path + ".manual")
 	if err := fileutil.AtomicWrite(b.path+".manual", []byte(sb.String()), 0o600); err != nil {
 		return fmt.Errorf("blocklist manual sidecar: %w", err)
 	}
+	b.gens.Saved(b.path+".manual", gen)
 	return nil
 }
 
@@ -749,6 +811,8 @@ func (b *Store) RemoveErr(host string) error {
 	}
 	delete(b.manual, host)
 	delete(b.feedSrc, host)
+	b.markMainLocked()
+	b.markManualLocked()
 	b.mu.Unlock()
 	return b.saveManualErr()
 }
@@ -830,6 +894,8 @@ func (b *Store) ClearAll() {
 	b.wildcards = map[string]bool{}
 	b.manual = map[string]bool{}
 	b.feedSrc = map[string]string{}
+	b.markMainLocked()
+	b.markManualLocked()
 	b.mu.Unlock()
 }
 
@@ -860,6 +926,9 @@ func (b *Store) RemoveByFeedSourceErr(feedURL string) (int, error) {
 			removed++
 		}
 		delete(b.feedSrc, h)
+	}
+	if removed > 0 {
+		b.markMainLocked()
 	}
 	b.mu.Unlock()
 	if removed == 0 {
@@ -927,6 +996,7 @@ func (b *Store) RestoreFeedSources(snap map[string]string) {
 		}
 		if _, exists := b.feedSrc[h]; !exists {
 			b.feedSrc[h] = src
+			b.markMainLocked()
 		}
 	}
 }
@@ -962,6 +1032,9 @@ func (b *Store) RemoveUnattributedFeedEntriesErr() (int, error) {
 		}
 		delete(b.wildcards, suffix)
 		removed++
+	}
+	if removed > 0 {
+		b.markMainLocked()
 	}
 	b.mu.Unlock()
 	if removed == 0 {
@@ -1161,6 +1234,9 @@ func (b *Store) mergeApply(entries []string, source string) (added int, attribut
 				attributed = true
 			}
 		}
+	}
+	if added > 0 || attributed {
+		b.markMainLocked()
 	}
 	return added, attributed
 }

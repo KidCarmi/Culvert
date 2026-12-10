@@ -1638,6 +1638,10 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
               <div style="font-size:.7rem;color:var(--muted);margin-bottom:2px" title="A YARA regex match panicked (an internal crash, not a slow match) and was contained instead of taking down the scan. The verdict was decided by the configured on-timeout posture (block/allow), not by the rule itself. Non-zero points at a bug in a specific rule's regex, not a timeout — raising the timeout will not help.">YARA match panics</div>
               <div id="sec-yara-match-panics" style="font-weight:600;font-size:.85rem">0</div>
             </div>
+            <div style="background:var(--surface2);border-radius:8px;padding:10px">
+              <div style="font-size:.7rem;color:var(--muted);margin-bottom:2px" title="In-flight capacity decisions that had to correct a NEGATIVE 'YARA in flight' gauge. This must stay at zero: the gauge is the only backstop on the in-flight cap, so a negative value is concurrency allowed past the cap you configured. Non-zero means something wrote the counter without owning a match — a bug to report, not a tuning knob. The decision itself already fails safe (the negative is read as zero).">YARA in-flight underflows</div>
+              <div id="sec-yara-inflight-underflows" style="font-weight:600;font-size:.85rem">0</div>
+            </div>
           </div>
           <div id="sec-yara-warnings" style="display:none;background:rgba(234,179,8,.1);border-left:3px solid var(--yellow);padding:8px 12px;border-radius:6px;margin-bottom:14px;font-size:.78rem;color:var(--yellow)"></div>
 
@@ -2849,9 +2853,11 @@ Firefox (all platforms):
             </select>
             <button class="btn" data-click="saveSyslog">Save</button>
             <button class="btn ghost sm" data-click="disableSyslog">Disable</button>
+            <button class="btn ghost sm" data-click="testSyslog" title="Send one test event to the saved collector and report whether it arrived">Send test event</button>
           </div>
           <div id="s-syslog-status" style="display:none;margin-top:8px;font-size:.8rem"></div>
           <div id="s-syslog-drops" style="display:none;margin-top:4px;font-size:.8rem"></div>
+          <div id="s-syslog-test" role="status" aria-live="polite" style="display:none;margin-top:4px;font-size:.8rem"></div>
         </div>
       </div>
 
@@ -4731,6 +4737,7 @@ Firefox (all platforms):
         <div class="panel-header"><span class="panel-title">High Availability</span></div>
         <div style="padding:20px">
           <div class="banner warn" id="ha-authority-banner" role="alert" style="display:none;margin-bottom:16px;align-items:flex-start"></div>
+          <div class="banner warn" id="ha-gate-banner" style="display:none;margin-bottom:16px;align-items:flex-start"></div>
           <div id="ha-disabled-section">
             <p style="color:var(--muted);font-size:.85rem;margin-bottom:16px">
               Enable Active/Passive HA to run a standby Control Plane that automatically takes over
@@ -5156,6 +5163,7 @@ Firefox (all platforms):
         <div style="padding:16px">
           <div id="diag-summary" style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
             <span id="diag-verdict-badge" style="padding:4px 10px;border-radius:999px;font-size:.75rem;font-weight:700;background:var(--surface2);color:var(--muted)">-</span>
+            <span id="diag-counts" style="font-size:.8rem"></span>
             <span id="diag-generated-at" style="color:var(--muted);font-size:.75rem"></span>
           </div>
           <div id="diag-checks-list" style="display:grid;gap:8px"></div>
@@ -5756,6 +5764,7 @@ document.addEventListener('click', e => {
     case 'saveNetworkTLS':    saveNetworkTLS(); break;
     case 'saveSyslog':        saveSyslog(); break;
     case 'disableSyslog':     disableSyslog(); break;
+    case 'testSyslog':        testSyslog(); break;
     case 'saveMetricsToken':  saveMetricsToken(); break;
     case 'clearMetricsToken': clearMetricsToken(); break;
     case 'saveOTLP':          saveOTLP(); break;
@@ -10029,6 +10038,9 @@ async function loadSecScanStatus() {
     setMetric('sec-clam-saturated', s.stat_clam_saturated, 1, 10);
     setMetric('sec-scan-inflight', s.scan_inflight, 4, 16);
     setMetric('sec-yara-match-panics', s.yara_match_panics, 1, 10);
+    // CHAOS-137: an invariant, not a capacity reading — the in-flight gauge is
+    // the cap's only backstop, so any correction at all is critical, not a warning.
+    setMetric('sec-yara-inflight-underflows', s.yara_inflight_underflows, 1, 1);
     setMetric('sec-scan-late-discard', s.stat_scan_late_discard, 1, 10);
     setMetric('sec-decompress-bombs', s.stat_decompress_bombs, 1, 10);
   } catch(e) { console.error(e); }
@@ -11439,6 +11451,54 @@ async function saveSyslog() {
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
 
+// testSyslog fires POST /api/syslog/test, the active probe every syslog_feed
+// Diagnostics row and the syslog_feed_down alert send the operator to. The
+// server decides the outcome from the drain goroutine's acknowledgement of
+// THIS line; the GUI only renders it and never upgrades it: `sent` (UDP) and
+// `unknown` (probe window elapsed) are NOT confirmations and are shown as such.
+// A probe that tests the SAVED collector, so an unsaved address in the form is
+// called out rather than silently ignored.
+const SYSLOG_TEST_STYLE = {
+  delivered:  ['✓ ', 'var(--green)'],
+  sent:       ['ⓘ ', 'var(--muted)'],
+  unknown:    ['⚠ ', 'var(--warn,#b8860b)'],
+  superseded: ['⚠ ', 'var(--warn,#b8860b)'],
+  dropped:    ['✗ ', 'var(--red)'],
+};
+function renderSyslogTest(text, color) {
+  const el = document.getElementById('s-syslog-test');
+  el.style.display = '';
+  el.textContent = text;
+  el.style.color = color;
+}
+async function testSyslog() {
+  renderSyslogTest('Sending test event…', 'var(--muted)');
+  let res;
+  try {
+    res = await api('/api/syslog/test', {method: 'POST'});
+  } catch(e) {
+    const msg = String(e.message || '').trim();
+    renderSyslogTest(/not configured/.test(msg)
+      ? '✗ No collector is saved - enter an address and Save before testing.'
+      : '✗ Test could not run: ' + msg, 'var(--red)');
+    return;
+  }
+  const [mark, color] = SYSLOG_TEST_STYLE[res.outcome] || ['⚠ ', 'var(--warn,#b8860b)'];
+  let text = mark + 'Test event ' + (res.outcome || 'outcome unknown') + ': ' + (res.message || '');
+  try {
+    const cur = await api('/api/syslog');
+    const typed = document.getElementById('s-syslog-addr').value.trim();
+    if (typed && cur.addr && typed !== cur.addr) {
+      text += ' (tested the saved collector ' + cur.addr + ', not the unsaved address in the form)';
+    }
+    // The probe may have been the delivery that ends a failure episode;
+    // refresh the rows from the one authoritative read.
+    renderSyslogTarget(cur);
+    renderSyslogDrops(cur.drops, cur.panics);
+  } catch(_) { /* keep the existing rows */ }
+  renderSyslogTest(text, color);
+}
+
 async function disableSyslog() {
   const el = document.getElementById('s-syslog-status');
   try {
@@ -11453,6 +11513,7 @@ async function disableSyslog() {
     el.style.color = 'var(--muted)';
     // Forwarding is off now - clear any prior drop warning.
     hideSyslogDrops();
+    document.getElementById('s-syslog-test').style.display = 'none';
     toast('Syslog disabled', 'success');
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
@@ -18780,7 +18841,27 @@ async function loadDiagnostics() {
     badge.style.color = v.fg;
     ts.textContent = r.generated_at ? `as of ${new Date(r.generated_at).toLocaleString()}` : '';
     const checks = Array.isArray(r.checks) ? r.checks : [];
-    list.innerHTML = checks.map(c => {
+    // Problems first. The report carries dozens of rows; in backend order a
+    // single WARN/FAIL row can sit far below the fold behind healthy ones, so
+    // the verdict says "WARN" while the cause is out of sight. Stable sort:
+    // rows of the same severity keep the backend's grouping. Display only —
+    // every row is still rendered and the verdict is the server's.
+    const rank = s => s === 'fail' ? 0 : s === 'warn' ? 1 : 2;
+    const sorted = checks.map((c, i) => ({c, i}))
+      .sort((a, b) => rank(a.c.status) - rank(b.c.status) || a.i - b.i)
+      .map(x => x.c);
+    const nFail = checks.filter(c => c.status === 'fail').length;
+    const nWarn = checks.filter(c => c.status === 'warn').length;
+    const nOK = checks.length - nFail - nWarn;
+    const counts = document.getElementById('diag-counts');
+    if (counts) {
+      const parts = [];
+      if (nFail) parts.push(`<strong style="color:${palette.fail.fg}">${nFail} failing</strong>`);
+      if (nWarn) parts.push(`<strong style="color:${palette.warn.fg}">${nWarn} need${nWarn === 1 ? 's' : ''} attention</strong>`);
+      parts.push(`<span style="color:var(--muted)">${nOK} healthy</span>`);
+      counts.innerHTML = parts.join(' &middot; ');
+    }
+    const renderRow = c => {
       const cv = palette[c.status] || palette.ok;
       const action = c.operator_action
         ? `<div style="margin-top:6px;font-size:.78rem;color:var(--muted)"><strong style="color:${cv.fg}">Action:</strong> ${escHtml(c.operator_action)}</div>`
@@ -18793,7 +18874,17 @@ async function loadDiagnostics() {
         <div style="margin-top:6px;font-size:.85rem">${escHtml(c.message)}</div>
         ${action}
       </div>`;
-    }).join('') || '<div style="color:var(--muted);font-size:.8rem">No checks reported.</div>';
+    };
+    const problems = sorted.slice(0, nFail + nWarn);
+    const healthy = sorted.slice(nFail + nWarn);
+    // With something to act on, fold the healthy rows away (still one click
+    // to expand) so the actionable rows are what the operator sees.
+    list.innerHTML = !checks.length
+      ? '<div style="color:var(--muted);font-size:.8rem">No checks reported.</div>'
+      : problems.length && healthy.length
+        ? problems.map(renderRow).join('') +
+          `<details id="diag-healthy"><summary style="cursor:pointer;color:var(--muted);font-size:.8rem;padding:4px 0">Show ${healthy.length} healthy check${healthy.length === 1 ? '' : 's'}</summary><div style="display:grid;gap:8px;margin-top:8px">${healthy.map(renderRow).join('')}</div></details>`
+        : sorted.map(renderRow).join('');
   } catch (e) {
     list.innerHTML = `<div style="color:#ef4444;font-size:.85rem">Failed to load diagnostics: ${escHtml(e.message || String(e))}</div>`;
   }
@@ -19767,6 +19858,17 @@ async function loadHA(isCP) {
       } else {
         haCmd.textContent = '';
       }
+      // ADR-0064 part D: what polling data planes state about the
+      // configuration they hold, classified against this node's record.
+      // Display only; textContent per line (the lines are server text).
+      const gateBanner = document.getElementById('ha-gate-banner');
+      const gateLines = (r.publication_gate && Array.isArray(r.publication_gate.lines)) ? r.publication_gate.lines : [];
+      gateBanner.replaceChildren(...gateLines.map(line => {
+        const div = document.createElement('div');
+        div.textContent = String(line);
+        return div;
+      }));
+      gateBanner.style.display = gateLines.length > 0 ? '' : 'none';
       // Recent role transitions (M5) - newest first, from the bounded ring.
       const fevWrap = document.getElementById('ha-failover-events');
       const fevBody = document.getElementById('ha-failover-tbody');
@@ -20369,6 +20471,16 @@ function resetBlockPage() {
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="ha_lease_reacquired"> HA fencing lease re-acquired (write authority restored)</label>
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="ha_resume_unfenced"> HA node read-only and not recovering (operator action required)</label>
         <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="ha_manual_failover_required"> HA manual failover required (leader unreachable, auto-failover off)</label>
+        <!-- ADR-0064 part D: what polling data planes state about the configuration
+             they hold. not_ancestry: a node holds a validly tagged version this
+             control plane never received (unreplicated commits of a previous
+             leader, or a split brain). contradiction: a valid tag above a version
+             the ancestry record knows exactly (restore from backup, memory revert,
+             key compromise). Paged once on entering; recovered only after ten
+             clear minutes. -->
+        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="publication_gate_not_ancestry"> Data planes hold configuration this control plane never received</label>
+        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="publication_gate_contradiction"> A data plane's provenance tag contradicts the ancestry record</label>
+        <label style="display:flex;align-items:center;gap:5px;font-size:.84rem"><input type="checkbox" class="wh-event" value="publication_gate_recovered"> Data-plane provenance condition cleared (ten minutes)</label>
       </div>
     </div>
     <div class="form-group">
