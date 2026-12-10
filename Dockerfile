@@ -25,7 +25,7 @@
 # default, stated here so it cannot be lost) forbids the go command from
 # downloading or switching to another toolchain, and the RUN below refuses to
 # build with any compiler other than the one go.mod names.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 ENV GOTOOLCHAIN=local
 
 WORKDIR /app
@@ -95,7 +95,7 @@ RUN want="$(sed -n 's/^toolchain //p' go.mod)" && go version culvert && \
 # no `toolchain` line on purpose (the installer's offline build fallback must
 # not be sent to download one), so the assertion reads the ROOT go.mod, copied
 # here under a separate name.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS maintbuilder
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS maintbuilder
 ENV GOTOOLCHAIN=local
 
 WORKDIR /src
@@ -143,7 +143,7 @@ RUN apk add --no-cache wget && \
 #       (see deploy/seccomp.json)
 #   • Drop all Linux capabilities: --cap-drop=ALL
 #   • No new privileges: --security-opt no-new-privileges
-FROM alpine:3.24
+FROM alpine:3.24 AS runtime
 
 # /data and /backup are pre-created + chowned to proxy so that a FRESH named
 # volume mounted over them (proxy-data:/data, culvert-backups:/backup) inherits
@@ -199,8 +199,12 @@ VOLUME ["/data"]
 
 EXPOSE 8080 9090
 
-# Liveness probe: /health (always 200 if process is alive)
-# Readiness probe: /ready (200 when all subsystems operational, 503 otherwise)
+# Liveness probe: /health (always 200 while the process is alive). This
+# HEALTHCHECK is liveness only: Docker's "healthy" never reflects readiness.
+# Readiness probe: /ready answers 503 only when a CRITICAL row fails; degraded
+# and advisory rows are reported in the body, each with its class, and still
+# answer 200 (/ready?strict=1 answers 503 on any failing row). See
+# docs/OPERATIONS.md, "/ready checks map".
 # Kubernetes: use /health for livenessProbe, /ready for readinessProbe
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s \
   CMD ["/bin/sh", "-c", "wget -qO- http://localhost:8080/health || exit 1"]

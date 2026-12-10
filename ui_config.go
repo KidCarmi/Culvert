@@ -20,7 +20,6 @@ import (
 	"github.com/KidCarmi/Culvert/internal/pac"
 	"github.com/KidCarmi/Culvert/internal/reqlog"
 	"github.com/KidCarmi/Culvert/internal/secscan"
-	"github.com/KidCarmi/Culvert/internal/session"
 	"github.com/KidCarmi/Culvert/internal/urlcat"
 )
 
@@ -1049,8 +1048,8 @@ func buildImportSettingsPreview(b *configBackup) []importPreviewSetting {
 	setting := func(name, value string) {
 		settings = append(settings, importPreviewSetting{Setting: name, Value: value})
 	}
-	if b.DefaultAction == "allow" || b.DefaultAction == "deny" {
-		setting("Default Policy Action", b.DefaultAction)
+	if action, ok := parseDefaultAction(b.DefaultAction); ok {
+		setting("Default Policy Action", action)
 	}
 	if b.BlocklistMode == "allow" || b.BlocklistMode == "block" {
 		setting("Blocklist Mode", b.BlocklistMode)
@@ -1121,7 +1120,10 @@ func writeImportPreview(w http.ResponseWriter, r *http.Request, b *configBackup,
 	}
 	// The per-rule warnings the commit would return (same function): rules a
 	// merge would skip, and rules this node could not verify.
-	setImportWarnings(resp, pol.warnings)
+	// Plus the default-action warning the commit would return (POL-007):
+	// a non-canonical value is reported, not applied. A fresh slice, so
+	// pol.warnings is never appended to in place.
+	setImportWarnings(resp, append(append([]string(nil), pol.warnings...), importDefaultActionWarnings(b.DefaultAction)...))
 	if planned != nil && planned.Plan != nil {
 		// 2F-D (C9): the complete upstream plan + the deterministic digest a
 		// commit may echo (?importDigest=) to be refused if the document moved.
@@ -1357,9 +1359,9 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	// from here on, and a swallowed failure answered "ok" while the policy file
 	// still held the previous rules — a restart then reverted the import.
 	policyPersistErr := persistImportedPolicy()
-	if b.DefaultAction == "allow" || b.DefaultAction == "deny" {
-		setDefaultPolicyAction(b.DefaultAction)
-	}
+	// Exact "allow"/"deny" applies; anything else keeps the current action
+	// (unchanged) and is reported instead of ignored silently (POL-007).
+	warnings = append(warnings, applyImportDefaultAction(b.DefaultAction)...)
 
 	// Rewrite rules (2D-C stable-identity trust semantics, §22/§37):
 	//   - replace: the incoming set installs wholesale; valid unique stable IDs
@@ -1887,9 +1889,13 @@ func apiSessionSecret(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		shared := os.Getenv("CULVERT_SESSION_SECRET") != ""
-		jsonOK(w, map[string]any{"shared": shared})
+		jsonOK(w, map[string]any{"shared": shared, "persisted": sessionSecretPersisted()})
 	case http.MethodPost:
 		if !requireRole(w, r, RoleAdmin) {
+			return
+		}
+		if msg := sessionSecretRotationRefusal(); msg != "" {
+			http.Error(w, msg, http.StatusConflict)
 			return
 		}
 		var body struct {
@@ -1909,11 +1915,27 @@ func apiSessionSecret(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Synchronized setter — rotation happens while concurrent requests
-		// compute session MACs (internal/session owns the lock).
-		session.SetSigningKey(key)
-		auditEvent(r, "settings.session_secret", "rotated", "shared session key updated via GUI")
+		// compute session MACs (internal/session owns the lock). The key is
+		// then persisted to its own node-local 0600 file so a restart does
+		// not bring back the key rotated away from (session_secret_persist.go).
+		// Credential path: no config version, before or after this change.
+		detail := "shared session key updated via GUI"
+		envOverride := os.Getenv("CULVERT_SESSION_SECRET") != ""
+		if envOverride {
+			detail += "; CULVERT_SESSION_SECRET is set and overrides it at the next restart"
+		}
+		if err := rotateSessionSecret(key); err != nil {
+			// 2E-A durability truth: the new key is live (existing sessions
+			// are already invalidated) but the 200 must not claim a rotation
+			// that a restart would revert.
+			logger.Printf("Session: rotated session secret persist error: %q", sanitizeLog(err.Error()))
+			auditEvent(r, "settings.session_secret.unpersisted", "rotated in memory; persist failed", detail)
+			http.Error(w, "session secret applied in memory but failed to persist", http.StatusInternalServerError)
+			return
+		}
+		auditEvent(r, "settings.session_secret", "rotated", detail)
 		adminSettingsSave()
-		jsonOK(w, map[string]any{"ok": true})
+		jsonOK(w, map[string]any{"ok": true, "overridden_by_env": envOverride})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -1943,8 +1965,10 @@ func apiSessionTimeout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		SetSessionTTL(time.Duration(body.Hours) * time.Hour)
+		if !saveAdminSettingsForDoor(w, r, "settings.session_timeout", fmt.Sprintf("%dh", body.Hours), "session timeout") {
+			return
+		}
 		auditEvent(r, "settings.session_timeout", fmt.Sprintf("%dh", body.Hours), "")
-		adminSettingsSave()
 		jsonOK(w, map[string]any{"ok": true, "hours": body.Hours})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -2445,9 +2469,11 @@ func apiNetworkSettings(w http.ResponseWriter, r *http.Request) {
 		safeTrustFwd := strings.ReplaceAll(fmt.Sprintf("%v", body.TrustForwardedHeaders), "\n", "")
 		logger.Printf("UI: network settings updated (base_url=%q, ui_sans=%v, trust_fwd=%s)",
 			sanitizeLog(body.BaseURL), safeSANs, safeTrustFwd)
+		if !saveAdminSettingsForDoor(w, r, "settings.network", "updated", "network settings") {
+			return
+		}
 		auditEvent(r, "settings.network", "updated", fmt.Sprintf("base_url=%s trust_fwd=%s sans=%v",
 			strings.ReplaceAll(body.BaseURL, "\n", ""), safeTrustFwd, safeSANs))
-		adminSettingsSave()
 		// Intentionally NOT calling saveConfigVersion: these operational
 		// settings are not in the rollback capture/apply surface.
 		// Automatic rollback would be genuinely dangerous in ways the
@@ -2557,8 +2583,11 @@ func apiConnLimit(w http.ResponseWriter, r *http.Request) {
 		} else if body.MaxPerIP > 0 {
 			connLimiter.Enable(body.MaxPerIP)
 		}
-		auditEvent(r, "connlimit.update", fmt.Sprintf("enabled=%v max=%d", connLimiter.Enabled(), connLimiter.MaxPerIP()), "")
-		adminSettingsSave()
+		limit := fmt.Sprintf("enabled=%v max=%d", connLimiter.Enabled(), connLimiter.MaxPerIP())
+		if !saveAdminSettingsForDoor(w, r, "connlimit.update", limit, "connection limit") {
+			return
+		}
+		auditEvent(r, "connlimit.update", limit, "")
 		jsonOK(w, map[string]any{"ok": true, "enabled": connLimiter.Enabled(), "maxPerIP": connLimiter.MaxPerIP()})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -2671,8 +2700,10 @@ func apiOTLPConfig(w http.ResponseWriter, r *http.Request) {
 		if body.Endpoint == "" {
 			globalOTLP.Stop()
 			globalOTLPTraces.Stop()
+			if !saveAdminSettingsForDoor(w, r, "settings.otlp", "disabled", "OTLP export setting") {
+				return
+			}
 			auditEvent(r, "settings.otlp", "disabled", "")
-			adminSettingsSave()
 			jsonOK(w, map[string]any{"ok": true, "enabled": false})
 			return
 		}
@@ -2689,8 +2720,10 @@ func apiOTLPConfig(w http.ResponseWriter, r *http.Request) {
 		headers := resolveOTLPHeaders(body.AuthHeaderName, body.AuthHeaderValue)
 		globalOTLP.Configure(body.Endpoint, headers)
 		globalOTLPTraces.Configure(body.Endpoint, headers)
+		if !saveAdminSettingsForDoor(w, r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export setting") {
+			return
+		}
 		auditEvent(r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export enabled (metrics + traces)")
-		adminSettingsSave()
 		jsonOK(w, map[string]any{"ok": true, "enabled": true, "endpoint": body.Endpoint})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

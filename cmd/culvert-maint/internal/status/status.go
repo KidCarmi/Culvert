@@ -46,8 +46,8 @@ type Provider struct {
 	// journal is the crash-recovery journal. Optional: nil reports no
 	// interrupted operations (tests, and builds that do not journal).
 	journal *journal.Journal
-	// reconcile is the opt-in startup reconcile's tracker. nil (the default,
-	// reconcile_on_startup = "off") adds nothing to the status.
+	// reconcile is the startup reconcile's tracker. nil
+	// (reconcile_on_startup = "off") adds nothing to the status.
 	reconcile *server.ReconcileTracker
 	// diedIn: op id → docker command the previous agent process died inside,
 	// as this agent start found it (WithDiedInCommand). Read-only after wiring.

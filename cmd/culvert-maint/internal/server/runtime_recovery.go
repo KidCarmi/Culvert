@@ -248,7 +248,7 @@ func (s *Server) recoverUnderLock(ctx context.Context, opID string, trig runtime
 	c.out = ReconcileRecord{OpID: rec.OpID, Kind: reportKind(rec.Kind)}
 	s.readReconcileFacts(ctx, &rec, &c.in, true)
 	if reconcileNeedsProbe(c.in) {
-		c.in.Probe = s.probeReadiness(ctx)
+		c.in.Probe = s.probeReadiness(ctx, c)
 	}
 	v := reconcileDecisionV2(c.in)
 	c.out.Decision, c.out.Reason = v.Action.String(), v.Reason

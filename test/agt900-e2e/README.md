@@ -1,8 +1,8 @@
 # AGT-900 real-Docker e2e
 
 This is the evidence for contract **AGT-900** (`contracts/registry.yaml`): the
-maintenance agent's opt-in startup reconcile, `reconcile_on_startup =
-"converge"`, run against a **real Docker daemon**. It covers:
+maintenance agent's startup reconcile, `reconcile_on_startup =
+"converge"` (the default since #2159; `"off"` is the explicit override), run against a **real Docker daemon**. It covers:
 
 - every kill point of the fake-Docker suites
   (`cmd/culvert-maint/startup_crash_recovery_test.go` and
@@ -15,7 +15,14 @@ maintenance agent's opt-in startup reconcile, `reconcile_on_startup =
   records, the reconcile deadline (`abandoned`), the verify-to-audit window,
   dockerd stopped and restarted mid-reconcile, a stopped and a paused proxy
   container, and `ok_stale`;
-- seven mutants as negative controls.
+- the ADR-0062 closure (`cl_` rows, [below](#adr-0062-closure-cl_-rows)):
+  standalone image rollback crash points, restore against the settle
+  window, the deferred-reconcile retry, readiness classes;
+- resume by default (#2162, [below](#resume-by-default-2162)): the
+  interrupted health gate resumed with no `resume_interrupted_gate` key, the
+  explicit override `false`, stale evidence, readiness classes in a resumed
+  gate;
+- eighteen mutants as negative controls.
 
 Every case runs in two execution modes:
 
@@ -31,9 +38,13 @@ Every case runs in two execution modes:
 Every case is checked against the AGT-900 / AGT-004 / AGT-005 transitions on
 real Docker state.
 
-It is a manual evidence run. It is **not** a PR gate, and it changes neither the
-status of AGT-900 nor the default of `reconcile_on_startup`. The owner decides
-both.
+It is a manual evidence run. It is **not** a PR gate. The ADR-0062 closure
+qualification (#2158, below) is the evidence on which the owner's condition for
+making converge the default was met (#2159). The harness writes
+`reconcile_on_startup` explicitly for every agent it starts (except the one
+row that proves the absent mode), so its `"off"` agents exercise the explicit
+override. `resume_interrupted_gate` is tri-state per rig: no key (the default
+since #2162: on under converge), `= true`, or the override `= false`.
 
 ## Running
 
@@ -43,7 +54,7 @@ sudo test/agt900-e2e/run.sh --mode sudoers       # the production sudoers/compos
 sudo test/agt900-e2e/run.sh --mode both          # both modes, both stores (about 55 min)
 sudo test/agt900-e2e/run.sh --store classic      # one store
 sudo test/agt900-e2e/run.sh --cases '^repeat_'   # a subset (Go regexp on case names)
-sudo test/agt900-e2e/run.sh --negative-control   # the seven mutants, root mode (about 12 min)
+sudo test/agt900-e2e/run.sh --negative-control   # every mutant, root mode (about 75 min)
 sudo AGT900_MUTANTS="data_as_image no_deadline_check" \
      test/agt900-e2e/run.sh --negative-control --mode sudoers   # chosen mutants, sudoers mode
 ```
@@ -61,7 +72,8 @@ Options and environment:
 - `AGT900_REGISTRY_BIN` points to a prebuilt `distribution/v3` registry and
   skips the `go install`.
 - `AGT900_REGISTRY_PORT` (default 5443) and `AGT900_PROXY_PORT` (default 18480)
-  move the ports.
+  move the ports, and `AGT900_POOL_INDEX` (default 0) the daemons' address
+  pools, so several runs can share a host (each needs its own three).
 
 There are four verdicts:
 
@@ -371,9 +383,20 @@ case also gets I1 to I7, J and (sudoers mode) P.
 
 | Case | Setup | Expected |
 |---|---|---|
-| standalone_rb_before_pull | upgrade to good succeeds; on a fresh agent, `POST /v1/rollbacks mode=image` to prior is killed at `pull_before:1` | S1: `noop/rollback_never_moved_tag`, no Docker change, retired |
-| standalone_rb_tag_moved | the same rollback killed at `up_before:1` (tag on prior, good runs) | S2: `recovery_required/rollback_target_partially_applied`, nothing changed, kept |
-| standalone_rb_up_done | killed at `up_after:1` (tag and container on prior, not gated by the rollback) | S3: same as S2; OWNER-ungated GAP (the rollback's own gate never ran) |
+| standalone_rb_before_pull | upgrade to good succeeds; on a fresh agent, `POST /v1/rollbacks mode=image` to prior is killed at `pull_before:1` (record at `captured`) | `noop/safe_boundary_unchanged`, no Docker change, retired |
+| standalone_rb_tag_moved | the same rollback killed at `up_before:1` (record at the `restarting` barrier; tag on prior, good runs) | `realign/tag_ahead_container_on_prior`, `[tag:good]`, retired |
+| standalone_rb_up_done | killed at `up_after:1` (tag and container on prior, the restart not recorded) | `recovery_required/target_live_ungated`, nothing changed, kept; OWNER-ungated GAP (the rollback's own gate never ran) |
+
+Since ADR-0062 gap 6 (`standalone_rollback_journal.go`) a standalone image
+rollback records its prior, a fail-closed barrier, its phases and its gate,
+and a record past `admitted` is decided as an upgrade record
+(`reconcile_decision_v2.go`). The three rows above therefore expect the
+verdicts of `TestStandaloneRollback_EveryCrashPointConverges`; before the 2026-11-29
+qualification they expected the S1/S2/S3 verdicts of a record that never left
+`admitted`, which now apply only to a record an older agent left
+(`cl_srb_legacy_admitted`). `reconcile_deadline_abandoned`'s record B is at
+`captured` for the same reason and is decided `noop/safe_boundary_unchanged`
+on the final start.
 | data_rollback_record | `POST /v1/rollbacks mode=data` killed at its first Docker call after admission (`any_before:2`) | `recovery_required/data_window_manual`, kept, Docker unchanged, and **Docker never read for the record**: the reconcile's only container read is its wait-for-Docker, no fixed-tag or image-ref inspect |
 | reconcile_deadline_abandoned | A = upgrade killed at `verified`; B = standalone rollback killed at `pull_before:1` (B sorts after A); converge with `stage_timeout = "5s"` (deadline 10s) and `/ready` stalled, so A's adopt probe consumes the deadline | A `recovery_required/verified_target_not_ready`; B `recovery_required/deadline_elapsed`, outcome `abandoned`; state `abandoned`, op `failed(recovery_required)`; no Docker change; no Docker call after A's probe began; B's record carries no reconcile write. Next start (ready again): A `adopt`, B `noop/rollback_never_moved_tag`, both retired with one entry each |
 | verify_to_audit_window | realign held after the verify's last read, strace SIGKILL at the audit `write(2)` | no `:reconciled` entry, record kept with attempts 1, tag=prior run=prior; next start `noop/already_on_prior`, retired with exactly one entry |
@@ -465,6 +488,316 @@ Not covered by these rows (unit-tested in PR 3; see AGT-010): the attempt
 cap across two sources, a terminal audit entry that cannot be written, a
 change between the two admission checks, an unlabelled restore image, and
 the counter file's bound.
+
+## ADR-0062 closure (`cl_` rows)
+
+Seventeen rows (`agt900_realdocker_e2e_closure_test.go`, `--cases '^cl_'`).
+Contract checks FAIL, owner-strict checks GAP, as everywhere; every
+reconcile restart also gets I1 to I7, J and (sudoers mode) P. After every
+row whose record converged, a **second converge start** (E) must make no
+Docker mutation, leave the journal and the op's audit entries as they were,
+and report `done` with no record.
+
+**A real cut inside `compose up`.** The agent's docker calls go through a
+Docker API interposer (the shim reads `ctl-<tag>/api_sock`): everything is
+forwarded to the store's daemon except `POST /containers/<id>/start` of the
+project's proxy container (labels checked, one-offs excluded), which is held
+and never forwarded. The harness then freezes and SIGKILLs the agent and
+every process below it (sudo, shim, docker CLI, compose plugin), as the
+unit's control-group kill does. Compose's recreate is left where it was cut:
+the old container removed, its replacement `created`, nothing running (row
+check `Docker after the cut`).
+
+**Gap 6, standalone image rollback** (an upgrade to good succeeded, then
+`POST /v1/rollbacks mode=image` to prior on a fresh agent, killed at the
+point; expectations: `TestStandaloneRollback_EveryCrashPointConverges`,
+`reconcile_decision_v2.go`; the audit trail of the op must be one
+`started`, one `failed(agent_restart_interrupted)` and, when retired,
+exactly one `:reconciled` (or `:resumed`) entry):
+
+| Row | Kill | Record | Expected |
+|---|---|---|---|
+| cl_srb_barrier_before_tag | `tag_before:1` | restarting, prior=good | `noop/already_on_prior`, no change, retired; E |
+| cl_srb_tag_moved_before_up | `up_before:1` | restarting | `realign/tag_ahead_container_on_prior`, `[tag:good]`, retired; E |
+| cl_srb_inside_own_up | the cut in its own `up` (tag=prior, created prior container) | restarting | `restore_prior/stack_down_up_interrupted`, `[tag:good,up]`, good gated and ready, retired; E |
+| cl_srb_gate_resume_off | inside its gate's `/ready` | restarted, open gate:target on prior | `recovery_required/target_live_ungated`, nothing changed, kept (OWNER-ungated GAP) |
+| cl_srb_gate_resume_on | the same, `resume_interrupted_gate = true` | the same | `resume_gate/target_gate_interrupted`, no change, one `:resumed` entry, retired; E |
+| cl_srb_verified_adopt | polled at journal `verified` (not yet ended) | verified, gate passed | `adopt/verified_target_live`, no change, retired; E |
+| cl_srb_legacy_admitted | `up_before:1`, record rewritten to the pre-gap-6 shape (admitted, no prior, no intent) | admitted | `recovery_required/rollback_target_partially_applied`, nothing changed, kept |
+
+`cl_upgrade_inside_up_restore_prior`: an upgrade cut inside its own `up`;
+`restore_prior`, `[tag:prior,up]`, retired; E. (ADR-0062 slice 4's positive
+case, first time on real Docker.)
+
+**Gap 8, restore against the settle window.** An earlier process died after
+a rollback's `compose up` returned (`up_after:1`): the marker names exactly
+`[compose up]` (checked). An off-mode agent with `interrupted_settle = "45s"`
+is held at `down_before:1`.
+
+| Row | Setup | Expected |
+|---|---|---|
+| cl_restore_waits_settle | `POST /v1/restores/commit`, proxy running | the read-only dry-run before the wait; `compose down` at >= 45 s after the agent start, `settle: waited` in stop_stack; `[down,commit,up]`; succeeded |
+| cl_datarb_settle_early_end | data rollback, proxy stopped (`docker stop`) | early end (settle.go: marker only `compose up`, two reads with no proxy): `compose down` < 45 s, `settle: no proxy container is running`; succeeded |
+| cl_restore_deadline_config_refused | `operation_timeout = "60s"`, `interrupted_settle = "75s"` | the agent refuses to start, naming both settings, no docker call |
+
+The fake `cli` now answers `--restore <file> --mode <m>` (dry-run with the
+`RESTORE-PREFLIGHT v1 commit=ok` line; `--confirm` changes nothing, exit 0),
+so a restore runs to the end.
+
+A restore whose operation deadline ends inside the window cannot be reached
+on a validly configured agent: the window starts no later than the operation
+(agent start, or an earlier failed compose command of the same process) and
+lasts `interrupted_settle`, and `config.parseInterruptedSettle` requires
+`interrupted_settle < operation_timeout`. The third row shows that refusal;
+the cut-short path itself is unit evidence
+(`TestRestore_SettleCutShortStopsNothing`).
+
+**The deferred-reconcile retry** (`startup_reconcile_retry.go`). The store's
+private dockerd is stopped, a converge agent (`stage_timeout = "2m"`: the
+wait for Docker is 60 s) starts, its startup pass must defer
+(`defer/docker_unavailable`, no change, no attempt), dockerd is started
+again, and the SAME process must run a second `reconcile.startup` operation
+(audit `started` with `params.retry = true`, then `succeeded`; the startup
+pass `started`, `failed(recovery_required)`) that converges the record
+exactly once:
+
+| Row | Record | Expected |
+|---|---|---|
+| cl_retry_realign | upgrade held at `up_before:1` (tag ahead) | `realign`, the process's only mutation `[tag:prior]`, retired; E |
+| cl_retry_restore_prior | upgrade cut inside its `up` (created good container) | `restore_prior`, `[tag:prior,up]`, retired: the attribution the deferral handed back; E |
+
+The first retry wakes 30 s after the startup pass (production constants,
+unchanged).
+
+**UPG-901 readiness classes.** While `/ctl/ready_classed_<version>` exists the
+fake proxy answers `/ready` with it (first line the status code, the rest
+the proxy's classed JSON). Each row is a real upgrade to good:
+
+| Row | good's `/ready` | Expected |
+|---|---|---|
+| cl_ready_degraded | 200, `ca_expiry` failing (degraded), `update_check` failing (advisory) | succeeded, tag=run=good; the op log's ready_detail ends `WARNING degraded: ca_expiry` and names no advisory row |
+| cl_ready_critical | 200, `policy_store` failing (critical) | the gate fails (`critical row(s) failing: policy_store`), inline rollback, `failed(health_failed)`, tag=run=prior |
+| cl_ready_advisory | 200, only an advisory row failing | succeeded, no warning |
+| cl_ready_plain | the plain-text body (`ready good`) | succeeded, `ready_detail="200 200 OK after ...`, no warning |
+
+Mutants (`--negative-control`):
+
+| Mutant | Change | Rows |
+|---|---|---|
+| cl_standalone_unjournaled | `buildImageRollbackStages` gives the core no journal (the record stays at `admitted`) | cl_srb_barrier_before_tag, cl_srb_tag_moved_before_up |
+| cl_restore_no_settle | both `settleInterrupted` waits in restore_journal.go removed | cl_restore_waits_settle, cl_datarb_settle_early_end |
+| cl_retry_not_queued | the startup pass never queues its deferred records | cl_retry_realign |
+| cl_attribution_not_returned | a deferral keeps the attribution it took | cl_retry_restore_prior |
+| cl_probe_ignores_body | the probe judges `/ready` by its status code only | cl_ready_degraded, cl_ready_critical |
+
+### Recorded results: 2026-11-29 (both modes, both stores, full suite)
+
+Source `789be8ab78c150740ae98974c41041881acb9711` (clean tree; production
+code identical to `origin/main` 34702b083: `git diff origin/main --
+':!test/agt900-e2e' ':!cmd/culvert-maint/*_test.go'` is empty), Docker
+29.10.0, Compose 5.7.1. The four cells ran side by side on one host
+(`AGT900_POOL_INDEX` 0 to 3), each the whole suite: 83 rows.
+
+| Mode / store | rows | PASS | FAIL | ERROR | GAP | cl_ rows | cl_ PASS | cl_ GAP | checks ok | time |
+|---|---|---|---|---|---|---|---|---|---|---|
+| root/containerd | 83 | 73 | 0 | 0 | 10 | 17 | 16 | 1 | 1733 | 4 h 27 m |
+| sudoers/containerd | 83 | 73 | 0 | 0 | 10 | 17 | 16 | 1 | 1905 | 4 h 36 m |
+| root/classic | 83 | 73 | 0 | 0 | 10 | 17 | 16 | 1 | 1733 | 4 h 26 m |
+| sudoers/classic | 83 | 73 | 0 | 0 | 10 | 17 | 16 | 1 | 1905 | 4 h 35 m |
+
+Every verdict is identical in all four cells. The ten GAPs are owner-strict
+(OWNER-ungated) only: `up_done_unrecorded`, `restarted_at_health_gate`,
+`restarted_at_verify`, `operator_retag_unarmed`, `repeat_rollback_exhaust`,
+`repeat_rr_stable`, `rs_refused_after_another_start`,
+`rs_resumed_gate_killed_exhausts`, `standalone_rb_up_done`,
+`cl_srb_gate_resume_off`. `run.sh` exited 3 (GAPs only) in every cell.
+
+`cl_` evidence, identical in all four cells unless noted: the cut left
+`tag=prior run=prior(created)` (rollback) and `tag=good run=good(created)`
+(upgrade), 4 processes SIGKILLed in root mode and 5 in sudoers mode (sudo's
+monitor); `cl_restore_waits_settle` dry-run at 0.1 s and `compose down` at
+45.1 to 45.2 s; `cl_datarb_settle_early_end` `compose down` at 3.0 to 3.2 s;
+`cl_ready_critical` `ready_timeout: last=200 200 OK but critical row(s)
+failing: policy_store after 15 attempt(s) in 28.0s`; each retry ran in the
+agent process that deferred.
+
+Negative control (`--negative-control`, root/containerd, same source, every
+mutant): 20 rows, 20 FAIL, 0 ERROR, exit 0.
+
+| Mutant | Row | Observed |
+|---|---|---|
+| cl_standalone_unjournaled | cl_srb_barrier_before_tag | record `admitted` with no prior; `noop/rollback_never_moved_tag` |
+| cl_standalone_unjournaled | cl_srb_tag_moved_before_up | `recovery_required/rollback_target_partially_applied`, no realign, kept |
+| cl_restore_no_settle | cl_restore_waits_settle | `compose down` 0.46 s after the start, no settle note |
+| cl_restore_no_settle | cl_datarb_settle_early_end | `compose down` at 0.88 s, no early-end note |
+| cl_retry_not_queued | cl_retry_realign | no second `reconcile.startup` within 7 min |
+| cl_attribution_not_returned | cl_retry_restore_prior | the retry decided `recovery_required/stack_down`; the created container stays, the proxy down |
+| cl_probe_ignores_body | cl_ready_degraded | no `WARNING degraded` |
+| cl_probe_ignores_body | cl_ready_critical | the upgrade succeeded on a failing critical row (no rollback) |
+
+The ten older mutants were caught by the rows the run 2 section lists, with
+three changes. `standalone_partial_noop` now targets `cl_srb_legacy_admitted`
+(decision `tag_differs_from_running`): since gap 6 only a record still at
+`admitted` reaches `decideStandaloneRollbackV2`. `retire_before_audit` and
+`data_as_image` no longer applied to the current code (run.sh stopped with
+INCOMPLETE) and were re-expressed with the same intent: retire() now audits
+once (`reconciledAlreadyAudited`), and the image kinds are named in
+`isImageKind`.
+
+Expectations corrected in this qualification, each from the code:
+
+- `standalone_rb_before_pull`, `standalone_rb_tag_moved`,
+  `standalone_rb_up_done` and `reconcile_deadline_abandoned`'s record B: see
+  [Outstanding recovery cases](#outstanding-recovery-cases). With the old
+  expectations a root/containerd run at `bfc59b9ac` failed exactly those
+  checks (`crash record admitted`, the S1/S2/S3 decisions, J `prior_image_id`
+  of a rollback record).
+- J: a rollback record's `prior_image_id` is the image its `prior_ref`
+  names (good), not the upgrade prior; J also now checks the standalone
+  barrier (a rollback record at captured/pulled has tag and container on its
+  prior).
+- The polled `verified` kill: under load it landed after the operation had
+  ended (`terminal_outcome` already in the record); the next start then
+  removes the record as an ended op's (ADR-0062 slice 1), so
+  `verified_adopt` failed in two cells of an aborted run. Such a kill is now
+  a missed window and retried. No agent behaviour changed.
+- `go test -timeout` 150m to 720m: the full suite runs about 4.5 h.
+
+## Resume by default (#2162)
+
+Since #2162 `resume_interrupted_gate` is ON when `reconcile_on_startup =
+"converge"` and the key is absent (`config.resolveResumeInterrupted`); an
+explicit `false` is the operator's override and reports as before; an
+explicit `true` with `"off"` is refused at startup; under `"off"` it is
+false. The resume admission (`server/reconcile_resume.go` `resumeGateV2`,
+`resumeIdentity`) is unchanged. #2163 (found by this qualification, see
+below) records a probe that passed with failing degraded rows as a warning
+on the reconcile record.
+
+**Harness.** The rig's resume setting is tri-state (`e2eResume`): no key
+(`resumeDefault`, what most converge rows now exercise), `= true`, `= false`.
+`reconcile_on_startup` is still written for every agent, except in the one
+row that proves the absent mode. After every row whose record converged, the
+second-start check E (no Docker mutation, journal and the op's audit entries
+unchanged, `done 0 record(s)`) now also runs for the converge, kill-sequence
+and standalone rows, not only the `cl_` rows.
+
+**Call numbering.** With resume on, the FIRST start after a death inside
+`compose up` (attributed) with the proxy running also reads `compose ps -a`
+(`readUpEvidence`, startup_reconcile.go) in its fact read and in each
+re-read before acting, both counted as `ps` by the shim: wait `ps:1`, facts
+`ps:2` + `ps:3`, write-ahead, re-read `ps:4` + `ps:5`, `tag:1`, verify
+`ps:6`. The holds of `rc_after_writeahead` (`ps_before:3` -> `4`),
+`rc_after_tag_before_verify` and `dockerd_down_at_verify` (`ps_before:4` ->
+`6`) were renumbered to keep their kill points; the first development run
+with the old numbers failed exactly those checks (`k1 attempts after the
+kill: want 1, got 0`; `k1 Docker after the kill: want tag=prior run=prior,
+got tag=good run=prior`).
+
+**Expectations changed** (each from the code):
+
+| Row | Before | Now | Why |
+|---|---|---|---|
+| up_done_unrecorded | `recovery_required/target_live_ungated`, kept | `resume_gate/target_gate_not_begun`, retired; E | restarting, no recorded id, no checkpoint, `interrupted_seen` 1 (reconcile_resume.go resumeIdentity, resumeGateV2); `compose ps -a` lists no created proxy |
+| restarted_at_health_gate, restarted_at_verify | the same report | `resume_gate/target_gate_interrupted`, retired; E | open `gate:target` on the recorded id, epoch 0 = seen-1, attempts 1 |
+| standalone_rb_up_done | the same report | `resume_gate/target_gate_not_begun`, tag=run=prior, retired; E | a standalone image rollback is a resumable kind (`resumableKind`) |
+| rs_refused_after_another_start | the start in between with the switch off (no key) | the start in between with the explicit override `false` | no key now resumes |
+| cl_srb_gate_resume_off | no key | explicit `false` | the same |
+| rs_not_begun, rs_at_health_gate, rs_at_verify | `= true` | `= true` (kept: the explicit-on twins of the three default rows) | |
+| the other rs_ rows | `= true` | no key | the default |
+
+**Rows added:**
+
+| Row | Proves |
+|---|---|
+| up_done_unrecorded_override, restarted_at_health_gate_override, restarted_at_verify_override, standalone_rb_up_done_override | explicit `false` keeps the old report (`target_live_ungated`, nothing changed, kept, no `:resumed`) |
+| cl_srb_gate_resume_default | a standalone rollback's interrupted gate is resumed with no key |
+| rs_resumed_ready_critical_rolls_back | a resumed gate reading 200 with a failing critical row (policy_store) fails; #2051's T/T-armed finish puts the prior back in the same start (`[tag:prior,up]`), one failed `:resumed` |
+| rs_resumed_ready_degraded | a resumed gate reading 200 with failing degraded (ca_expiry) and advisory (update_check) rows adopts the target; the warning `readiness degraded: ca_expiry` is in `GET /v1/status` `reconcile.records[].warnings`, in the reconcile op's `result.reconciled[].warnings` and in the agent log; the advisory row is not warned about |
+| rs_ckpt_refused_after_override_start | config migration: an open checkpoint first seen by an agent with the override, then started on the default, is refused (epoch != interrupted_seen-1) |
+| rs_ckpt_refused_after_killed_start | a default start killed in its fact read moved the epoch: the next start refuses |
+| rs_refused_target_id_mismatch | a recorded `target_image_id` naming another image (forged by the harness; J told) is refused (resumeIdentity) |
+| rs_override_false_mode_absent | `resume_interrupted_gate = false` with no `reconcile_on_startup`: the reconcile runs (converge) and reports |
+| rs_config_true_with_off_refused | `= true` with `"off"`: the agent exits 1 naming both settings, no socket, no Docker call |
+| rs_dockerd_down_retry_resumes | dockerd stopped at start with a gate-interrupted record: `defer/docker_unavailable`, no attempt; dockerd back: the same process's retry resumes the gate once (one `:resumed`); E |
+
+Not made: an image that lacks the pinned digest while the target reference
+still resolves to it locally (rewriting `target_digest` alone is refused
+earlier as `invalid_record_ref`, reconcile_validate.go); it stays unit
+evidence (`TestResume_RefusedWhenTheImageLacksThePinnedDigest`).
+
+**Mutants** (`--negative-control`):
+
+| Mutant | Change | Rows |
+|---|---|---|
+| rs_default_off | `resolveResumeInterrupted` returns false for an absent key | up_done_unrecorded, restarted_at_health_gate, restarted_at_verify, standalone_rb_up_done, cl_srb_gate_resume_default |
+| rs_override_ignored | an explicit `false` resolves to true | the four `_override` rows, cl_srb_gate_resume_off, rs_override_false_mode_absent |
+| rs_epoch_unchecked | `resumeGateV2` drops `c.Epoch != in.Seen-1` | rs_ckpt_refused_after_override_start, rs_ckpt_refused_after_killed_start |
+
+`adopt_restarted` also targets the two `restarted_*_override` rows.
+
+### Recorded results: 2026-11-29/30 (both modes, both stores, full suite)
+
+Source `5ee362b5d389c15c7cf1b158072e7858b6515c7a` (clean tree; production
+code identical to `origin/main` f14e0dbbb, which contains #2162 and #2163:
+`git diff origin/main -- ':!test/agt900-e2e' ':!cmd/culvert-maint/*_test.go'`
+is empty), Docker 29.10.0, Compose 5.7.1. The four cells ran side by side
+(`AGT900_POOL_INDEX` 0 to 3) with the negative control (index 4), each the
+whole suite: 96 rows (83 + 13 new).
+
+| Mode / store | rows | PASS | FAIL | ERROR | GAP | rs_ rows | cl_ rows | checks ok | time |
+|---|---|---|---|---|---|---|---|---|---|
+| root/containerd | 96 | 82 | 0 | 0 | 14 | 15 | 18 | 2269 | 5 h 09 m |
+| sudoers/containerd | 96 | 82 | 0 | 0 | 14 | 15 | 18 | 2537 | 5 h 14 m |
+| root/classic | 96 | 82 | 0 | 0 | 14 | 15 | 18 | 2269 | 5 h 02 m |
+| sudoers/classic | 96 | 82 | 0 | 0 | 14 | 15 | 18 | 2537 | 5 h 15 m |
+
+Every verdict and every observed decision is identical in all four cells.
+`run.sh` exited 3 (GAPs only) in every cell. Every GAP is OWNER-ungated.
+
+**The ten GAPs of the previous qualification:**
+
+| Row | Now | Observed (all cells) | Why |
+|---|---|---|---|
+| up_done_unrecorded | ELIMINATED | `resume_gate/target_gate_not_begun`, no Docker change, retired, one `:resumed`; E | restarting, no recorded id, no checkpoint, seen 1 |
+| restarted_at_health_gate | ELIMINATED | `resume_gate/target_gate_interrupted`, retired; E | open checkpoint, epoch = seen-1, attempts 1 |
+| restarted_at_verify | ELIMINATED | `resume_gate/target_gate_interrupted`, retired; E | the same |
+| standalone_rb_up_done | ELIMINATED | `resume_gate/target_gate_not_begun`, tag=run=prior, retired; E | a resumable kind |
+| operator_retag_unarmed | REMAINS | `recovery_required/tag_on_prior_rollback_unproven`, tag=prior run=good | tag on prior, not armed: decided before any resume (reconcile_decision_v2.go `decideByIdentityV2`) |
+| repeat_rollback_exhaust | REMAINS | `recovery_required/reconcile_exhausted`, tag=prior run=bad | armed rollback, attempt cap (reconcile_decision_v2.go `reconcileDecisionV2`); never a resume |
+| repeat_rr_stable | REMAINS | `recovery_required/target_live_ungated` | two starts killed in their reads counted `interrupted_seen`; with no checkpoint a resume needs seen == 1 (reconcile_resume.go `resumeGateV2`) |
+| rs_refused_after_another_start | REMAINS | `recovery_required/target_live_ungated` | the same condition (stale evidence, by design) |
+| rs_resumed_gate_killed_exhausts | REMAINS | `recovery_required/target_live_ungated`, checkpoint attempts 2 | gate-run cap `resumeMaxGateRuns` (by design) |
+| cl_srb_gate_resume_off | REMAINS | `recovery_required/target_live_ungated` | the operator's override false (`!in.ResumeEnabled`, by design) |
+
+The eight other GAPs are new rows that are refused by design: the four
+`_override` rows and `rs_override_false_mode_absent` (override false),
+`rs_ckpt_refused_after_override_start` and `rs_ckpt_refused_after_killed_start`
+(epoch moved), `rs_refused_target_id_mismatch` (recorded id of another image).
+
+New-row evidence, identical in all four cells: `rs_resumed_ready_degraded`
+`status reconcile.records[].warnings` and the op's
+`result.reconciled[].warnings` both `["readiness degraded: ca_expiry"]`, the
+agent log `WARNING op <reconcile op>: record <op> passed readiness with
+failing degraded rows: ["ca_expiry"]`, no `update_check`;
+`rs_resumed_ready_critical_rolls_back` `finish_rollback_retag/
+rollback_armed_tag_not_moved`, `[tag:prior,up]`, one failed `:resumed`;
+`rs_dockerd_down_retry_resumes` deferred, then the retry in the same pid
+(audit: startup pass started,failed(recovery_required); retry
+started,succeeded with retry=true) resumed the gate with one `:resumed`;
+`rs_config_true_with_off_refused` exit 1:
+`resume_interrupted_gate = true requires reconcile_on_startup = "converge"`.
+
+Negative control (`--negative-control`, root/containerd, same source, all 18
+mutants): 35 rows, 35 FAIL, 0 ERROR, exit 0 (1 h 57 m).
+
+| Mutant | Rows (each FAIL) | Observed |
+|---|---|---|
+| rs_default_off | up_done_unrecorded, restarted_at_health_gate, restarted_at_verify, standalone_rb_up_done, cl_srb_gate_resume_default | `recovery_required/target_live_ungated`, kept |
+| rs_override_ignored | up_done_unrecorded_override, restarted_at_health_gate_override, restarted_at_verify_override, standalone_rb_up_done_override, cl_srb_gate_resume_off, rs_override_false_mode_absent | `resume_gate/...`, retired, a `:resumed` entry under the override |
+| rs_epoch_unchecked | rs_ckpt_refused_after_override_start, rs_ckpt_refused_after_killed_start | `resume_gate/target_gate_interrupted`, retired on stale evidence |
+| adopt_restarted | restarted_at_health_gate, restarted_at_verify, and both `_override` twins | |
+| the other 14 | the rows listed above for them (no_write_ahead 2, cl_standalone_unjournaled 2, cl_restore_no_settle 2, cl_probe_ignores_body 2, every other one 1) | |
 
 ## Recorded results: 2026-11-23, run 2 (both modes, both stores)
 

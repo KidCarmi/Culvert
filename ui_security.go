@@ -314,18 +314,27 @@ func apiSecurity(w http.ResponseWriter, r *http.Request) {
 		if body.RateLimitExemptDel != "" {
 			rl.RemoveExemption(body.RateLimitExemptDel)
 		}
-		logMode := strings.ReplaceAll(strings.ReplaceAll(ipf.Mode(), "\n", "_"), "\r", "_")
-		logRPM := strings.ReplaceAll(fmt.Sprintf("%d", rl.Limit()), "\n", "_")
-		logger.Printf("UI: security config updated (ipMode=%q rateRPM=%s)", logMode, logRPM)
-		auditEvent(r, "security.update", "ip_filter+rate_limit",
-			fmt.Sprintf("mode=%s rpm=%d", ipf.Mode(), rl.Limit()))
-		adminSettingsSave()
-		saveConfigVersion(sessionAdmin(r), "security.update")
-		jsonOK(w, map[string]any{"ok": true})
+		finishSecurityUpdate(w, r)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// finishSecurityUpdate persists, audits and versions a security update
+// apiSecurity has already applied. A failed admin_settings.json write takes
+// the 2E-A response: the change stays live, 500, no normal audit, no version.
+func finishSecurityUpdate(w http.ResponseWriter, r *http.Request) {
+	logMode := strings.ReplaceAll(strings.ReplaceAll(ipf.Mode(), "\n", "_"), "\r", "_")
+	logRPM := strings.ReplaceAll(fmt.Sprintf("%d", rl.Limit()), "\n", "_")
+	logger.Printf("UI: security config updated (ipMode=%q rateRPM=%s)", logMode, logRPM)
+	if !saveAdminSettingsForDoor(w, r, "security.update", "ip_filter+rate_limit", "security configuration") {
+		return
+	}
+	auditEvent(r, "security.update", "ip_filter+rate_limit",
+		fmt.Sprintf("mode=%s rpm=%d", ipf.Mode(), rl.Limit()))
+	saveConfigVersion(sessionAdmin(r), "security.update")
+	jsonOK(w, map[string]any{"ok": true})
 }
 
 // GET/POST /api/settings
@@ -625,13 +634,18 @@ func apiFileblock(w http.ResponseWriter, r *http.Request) {
 			body.Extensions = append(body.Extensions, body.Extension)
 		}
 		added := 0
+		var perrs []error
 		for _, ext := range body.Extensions {
 			ext = strings.TrimSpace(ext)
 			if ext != "" {
-				fileBlocker.Add(ext)
+				perrs = append(perrs, fileBlocker.AddErr(ext))
 				logger.Printf("UI: file block extension added %q", sanitizeLog(ext))
 				added++
 			}
+		}
+		if perr := errors.Join(perrs...); perr != nil {
+			respondUnpersisted(w, r, "fileblock.add", fmt.Sprintf("%d extension(s)", added), "file block extension(s)", perr)
+			return
 		}
 		auditEvent(r, "fileblock.add", fmt.Sprintf("%d extension(s)", added), "")
 		saveConfigVersion(sessionAdmin(r), "fileblock.add")
@@ -646,8 +660,12 @@ func apiFileblock(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "missing ext param", http.StatusBadRequest)
 			return
 		}
-		fileBlocker.Remove(ext)
+		perr := fileBlocker.RemoveErr(ext)
 		logger.Printf("UI: file block extension removed %q", sanitizeLog(ext))
+		if perr != nil {
+			respondUnpersisted(w, r, "fileblock.remove", ext, "file block extension removal", perr)
+			return
+		}
 		auditEvent(r, "fileblock.remove", ext, "")
 		saveConfigVersion(sessionAdmin(r), "fileblock.remove")
 		w.WriteHeader(http.StatusNoContent)

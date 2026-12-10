@@ -63,7 +63,8 @@ var (
 // means "no": the caller reports target_live_ungated exactly as before. Every
 // condition is a reason the agent may vouch for an image it has not gated:
 //
-//   - the owner switched it on (resume_interrupted_gate, converge only);
+//   - it is on (resume_interrupted_gate: the default under converge; false is
+//     the operator's override);
 //   - an upgrade at `restarted` or `restarting`, with the image identified on
 //     fresh facts (resumeIdentity): container, tag and the validated
 //     TargetRef on one id whose RepoDigests list the pinned digest, the check
@@ -83,7 +84,7 @@ var (
 //
 // rollback_armed never gets here (decideByIdentityV2 decides it first).
 func resumeGateV2(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
-	if !in.ResumeEnabled || in.Kind != ops.KindUpgradeApply || in.Mode != "" || in.RollbackArmed ||
+	if !in.ResumeEnabled || !resumableKind(in.Kind, in.Mode) || in.RollbackArmed ||
 		(in.UpInterrupted && in.UpEvidence != upEvidenceAbsent) {
 		return reconcileVerdictV2{}, false
 	}
@@ -107,6 +108,13 @@ func resumeGateV2(in *reconcileInputsV2, ids v2ids) (reconcileVerdictV2, bool) {
 		return reconcileVerdictV2{}, false
 	}
 	return verdictResumeInterrupted, true
+}
+
+// resumableKind: an upgrade, or a standalone image rollback, which gates its
+// target inside the same checkpoint (ADR-0062 gap 6). A failed resumed gate of
+// either goes back to the image that ran before the operation.
+func resumableKind(kind, mode string) bool {
+	return (kind == ops.KindUpgradeApply && mode == "") || (kind == ops.KindRollbackCreate && mode == "image")
 }
 
 // resumeIdentity is the image a resumed gate may vouch for, from fresh facts:
@@ -167,7 +175,7 @@ func (s *Server) resumeGate(ctx context.Context, c *reconcileCase, v reconcileVe
 		c.out.Reason = "docker_changed_before_gate"
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	}
-	if s.probeReadiness(ctx) != probeReady {
+	if s.probeReadiness(ctx, c) != probeReady {
 		return s.resumeFailed(ctx, c, "unhealthy")
 	}
 	if !s.stillDecides(ctx, c, v) {

@@ -317,13 +317,20 @@ type Server struct {
 	listener net.Listener
 	httpSrv  *http.Server
 
-	// Opt-in startup reconcile (startup_reconcile.go). All nil unless
+	// Startup reconcile (startup_reconcile.go). All nil unless
 	// PrepareStartupReconcile ran (reconcile_on_startup = "converge").
 	// startupWork is started by Serve once the listener is bound;
 	// reconcileLock is the instance flock, held until Close.
 	reconcileTracker *ReconcileTracker
 	reconcileLock    *journal.ReconcileLock
 	startupWork      func()
+	// reconcileRetry carries the records a startup reconcile deferred for
+	// docker_unavailable to the retry worker (startup_reconcile_retry.go). nil
+	// unless the converge reconcile was prepared; the waits are fields so tests
+	// can shorten them.
+	reconcileRetry      chan []string
+	reconcileRetryFirst time.Duration
+	reconcileRetryMax   time.Duration
 
 	// observer is the runtime health observer's state (runtime_observer.go).
 	observer runtimeObserver
@@ -498,6 +505,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	defer stopObserver()
 	s.startRuntimeObserver(obsCtx)
 	s.startRuntimeRecovery(obsCtx)
+	s.startReconcileRetry(obsCtx)
 
 	// Shutdown on ctx done. The shutdown grace timer must be detached
 	// from ctx (which is already cancelled when this fires), so we
