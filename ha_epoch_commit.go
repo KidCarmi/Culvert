@@ -313,6 +313,10 @@ func (h *HAState) noteEpochRefusedLocked(transition string, e int64, err error) 
 	h.epochRefused = true
 	h.epochRefusedEpisode++
 	episode := h.epochRefusedEpisode
+	remedy := "reduce the oversized collection"
+	if r := refGraphRejectRemedy(err); r != "" {
+		remedy = r
+	}
 	return &haDeferredPage{
 		event: "config_snapshot_rejected",
 		payload: AlertPayload{
@@ -320,7 +324,7 @@ func (h *HAState) noteEpochRefusedLocked(transition string, e int64, err error) 
 			Actor:  "culvert",
 			Source: "ha",
 			Detail: fmt.Sprintf("HA %s refused: the config snapshot could not be committed with fencing epoch %d (%v) — "+
-				"the epoch is not advertised and this node has no write authority; reduce the oversized collection", transition, e, err),
+				"the epoch is not advertised and this node has no write authority; %s", transition, e, err, remedy),
 		},
 		stillValid: func() bool { return h.epochRefusedEpisodeOpen(episode) },
 	}

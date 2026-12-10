@@ -20,7 +20,6 @@ import (
 	"github.com/KidCarmi/Culvert/internal/pac"
 	"github.com/KidCarmi/Culvert/internal/reqlog"
 	"github.com/KidCarmi/Culvert/internal/secscan"
-	"github.com/KidCarmi/Culvert/internal/session"
 	"github.com/KidCarmi/Culvert/internal/urlcat"
 )
 
@@ -945,7 +944,7 @@ func importSectionEffect(replaceMode bool, incoming, current int) string {
 // (replace clears then loads; merge appends/upserts) but mutates nothing —
 // every count is read from the live store, every incoming count from the
 // parsed backup.
-func buildImportPreview(b *configBackup, replaceMode bool, planned *upstreamImportPlanned) ([]importPreviewSection, []importPreviewSetting) {
+func buildImportPreview(b *configBackup, pol importPolicyPreview, replaceMode bool, planned *upstreamImportPlanned) ([]importPreviewSection, []importPreviewSetting) {
 	var sections []importPreviewSection
 	add := func(name string, incoming, current int, note string) {
 		if incoming == 0 {
@@ -984,9 +983,10 @@ func buildImportPreview(b *configBackup, replaceMode bool, planned *upstreamImpo
 	if replaceMode || len(b.PolicyRules) == 0 {
 		add("Policy Rules", len(b.PolicyRules), polCur, "")
 	} else {
-		updates, adds := policyStore.countImportUpserts(b.PolicyRules)
-		addFixed("Policy Rules", len(b.PolicyRules), polCur,
-			fmt.Sprintf("upsert %d: %d update, %d add", len(b.PolicyRules), updates, adds),
+		// The split comes from running the merge itself against a scratch copy
+		// of the policy (previewImportPolicy), so it counts what the apply will
+		// do, skips included.
+		addFixed("Policy Rules", len(b.PolicyRules), polCur, pol.effect,
 			"merge upserts by ID then name — duplicates no longer accumulate")
 	}
 	add("Blocklist", len(b.Blocklist), bl.Count(), "")
@@ -1048,8 +1048,8 @@ func buildImportSettingsPreview(b *configBackup) []importPreviewSetting {
 	setting := func(name, value string) {
 		settings = append(settings, importPreviewSetting{Setting: name, Value: value})
 	}
-	if b.DefaultAction == "allow" || b.DefaultAction == "deny" {
-		setting("Default Policy Action", b.DefaultAction)
+	if action, ok := parseDefaultAction(b.DefaultAction); ok {
+		setting("Default Policy Action", action)
 	}
 	if b.BlocklistMode == "allow" || b.BlocklistMode == "block" {
 		setting("Blocklist Mode", b.BlocklistMode)
@@ -1103,8 +1103,9 @@ func buildImportSettingsPreview(b *configBackup) []importPreviewSetting {
 // per-section change summary and the scalar settings that would be applied. It
 // mutates nothing (the audit-ring append mirrors the also-read-only
 // config.export path and satisfies the route's AuditExpected metadata).
-func writeImportPreview(w http.ResponseWriter, r *http.Request, b *configBackup, replaceMode bool, planned *upstreamImportPlanned) {
-	sections, settings := buildImportPreview(b, replaceMode, planned)
+func writeImportPreview(w http.ResponseWriter, r *http.Request, b *configBackup, checks importRuleChecks, replaceMode bool, planned *upstreamImportPlanned) {
+	pol := previewImportPolicy(b, checks, replaceMode) // once: effect and warnings from one simulation
+	sections, settings := buildImportPreview(b, pol, replaceMode, planned)
 	mode := "merge"
 	if replaceMode {
 		mode = "replace"
@@ -1117,6 +1118,12 @@ func writeImportPreview(w http.ResponseWriter, r *http.Request, b *configBackup,
 		"sections":   sections,
 		"settings":   settings,
 	}
+	// The per-rule warnings the commit would return (same function): rules a
+	// merge would skip, and rules this node could not verify.
+	// Plus the default-action warning the commit would return (POL-007):
+	// a non-canonical value is reported, not applied. A fresh slice, so
+	// pol.warnings is never appended to in place.
+	setImportWarnings(resp, append(append([]string(nil), pol.warnings...), importDefaultActionWarnings(b.DefaultAction)...))
 	if planned != nil && planned.Plan != nil {
 		// 2F-D (C9): the complete upstream plan + the deterministic digest a
 		// commit may echo (?importDigest=) to be refused if the document moved.
@@ -1132,9 +1139,11 @@ func writeImportPreview(w http.ResponseWriter, r *http.Request, b *configBackup,
 // stable ULID first (idempotent re-import), then a one-time name fallback for
 // pre-ID / hand-authored backups, else create fresh — so a re-import does not
 // accumulate duplicates (POLICY-ARCHITECTURE-FUTURE §1). Returns one warning
-// string per rule that failed validation and was skipped, so the caller can
-// surface them to the admin instead of leaving them only in the process log.
-func importPolicyRules(b *configBackup, replaceMode bool) []string {
+// string per merge-mode rule that failed validation and was skipped, so the
+// caller can surface them to the admin instead of leaving them only in the
+// process log. Both modes validate with the same per-rule core
+// (policy_ruleset_ingress.go).
+func importPolicyRules(b *configBackup, checks importRuleChecks, replaceMode bool) []string {
 	// Object-reference IDs are re-derived from the submitted NAMES, exactly like
 	// the interactive write path (stampObjectRefIDs): enforcement is
 	// ID-authoritative (failOpenScopeForRule, MatchesCategoryByID), so a backup
@@ -1144,6 +1153,10 @@ func importPolicyRules(b *configBackup, replaceMode bool) []string {
 	// profiles sections import before this (leaf-first), so names resolve
 	// against the just-imported objects; an unknown name leaves the ID empty
 	// (name fallback, same as interactive).
+	// Replace mode: the set was validated whole at the door, before any section
+	// applied (importIngressRefusal), by the same per-rule core the merge path
+	// and the policy API use. What is left to report is what could not be
+	// verified on this node.
 	if replaceMode && len(b.PolicyRules) > 0 {
 		rules := make([]PolicyRule, len(b.PolicyRules))
 		copy(rules, b.PolicyRules)
@@ -1151,42 +1164,25 @@ func importPolicyRules(b *configBackup, replaceMode bool) []string {
 			stampObjectRefIDs(&rules[i])
 		}
 		policyStore.ReplaceAll(rules)
-		return nil
+		warnings, _ := validateIngressRuleset(b.PolicyRules, checks)
+		return logImportRuleWarnings(warnings)
 	}
-	var warnings []string
-	// Index-based range: PolicyRule is a large struct (CLAUDE.md rangeValCopy).
-	for i := range b.PolicyRules {
-		rule := b.PolicyRules[i]
-		stampObjectRefIDs(&rule)
-		existing := policyStore.matchForImport(rule)
-		editPriority := -1
-		if existing != nil {
-			// UpdateByID keeps the live rule's position and DISCARDS the payload
-			// priority — so validate against the priority it will actually apply,
-			// not the backup's. Otherwise a re-import after the rulebase was
-			// reordered (payload priority now owned by a different live rule)
-			// would spuriously fail the priority-uniqueness check and silently
-			// drop the content update, defeating idempotency.
-			rule.Priority = existing.Priority
-			editPriority = existing.Priority
-		}
-		if err := validatePolicyRule(rule, policyStore.List(), editPriority); err != nil {
-			reason := strings.ReplaceAll(err.Error(), "\n", "")
-			logger.Printf("ConfigImport: skipping rule %q: %s", sanitizeLog(rule.Name), reason)
-			warnings = append(warnings, fmt.Sprintf("policy rule %q skipped: %s", rule.Name, reason))
-			continue
-		}
-		if existing == nil {
-			policyStore.Add(rule)
-			continue
-		}
-		rule.ID = existing.ID // carry identity for the name-match upsert path
-		if !policyStore.UpdateByID(existing.ID, rule) {
-			// The matched rule vanished between match and update (concurrent
-			// delete / import of the same rule). Don't silently drop the
-			// incoming content — add it fresh rather than lose it.
-			policyStore.Add(rule)
-		}
+	return logImportRuleWarnings(mergeImportedRules(policyStore, b.PolicyRules, checks).warnings)
+}
+
+// setImportWarnings adds the warnings key to an import answer when there is
+// something to report.
+func setImportWarnings(resp map[string]any, warnings []string) {
+	if len(warnings) > 0 {
+		resp["warnings"] = warnings
+	}
+}
+
+// logImportRuleWarnings writes each per-rule import warning to the process log
+// (they are already sanitized and bounded) and returns them for the response.
+func logImportRuleWarnings(warnings []string) []string {
+	for _, w := range warnings {
+		logger.Printf("ConfigImport: %s", sanitizeLog(w))
 	}
 	return warnings
 }
@@ -1202,19 +1198,18 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	if !requireRole(w, r, RoleAdmin) {
 		return
 	}
-	var b configBackup
-	if err := decodeJSON(r, &b); err != nil {
-		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	if b.Version < 1 || b.Version > configBackupVersion {
-		http.Error(w, "unsupported backup version", http.StatusBadRequest)
+	var (
+		b          configBackup
+		ruleChecks importRuleChecks // per-rule verdicts, computed once at the door
+	)
+	if refusal := decodeImportBackup(r, &b, &ruleChecks); refusal != "" {
+		http.Error(w, refusal, http.StatusBadRequest)
 		return
 	}
 
 	// Import mode: "replace" clears existing state before importing;
 	// "merge" (default) appends to existing state.
-	replaceMode := r.URL.Query().Get("mode") == "replace"
+	replaceMode := importReplaceRequested(r)
 
 	// Dry-run/preview: compute what the import WOULD change and return the
 	// summary WITHOUT touching any store. Read-only — no audit, no config
@@ -1232,7 +1227,7 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if importDryRunRequested(r) {
-		writeImportPreview(w, r, &b, replaceMode, upstreamPlanned)
+		writeImportPreview(w, r, &b, ruleChecks, replaceMode, upstreamPlanned)
 		return
 	}
 
@@ -1354,14 +1349,19 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	importCategoryOverrides(&b, replaceMode)
 
 	// Policy rules — replace or upsert-by-identity (extracted to keep the
-	// handler under the nestif complexity threshold). Rules that failed
-	// validation are skipped (not aborted whole); collect why, so "ok:true"
-	// never hides a silently-dropped rule from the admin (see warnings below).
-	warnings := importPolicyRules(&b, replaceMode)
-	policyStore.Save()
-	if b.DefaultAction == "allow" || b.DefaultAction == "deny" {
-		setDefaultPolicyAction(b.DefaultAction)
-	}
+	// handler under the nestif complexity threshold). A replace-mode set was
+	// validated whole at the door (decodeImportBackup) and cannot get here
+	// with an invalid rule. In merge mode a rule that fails validation is
+	// skipped (not aborted whole); collect why, so "ok:true" never hides a
+	// silently-dropped rule from the admin (see warnings below).
+	warnings := importPolicyRules(&b, ruleChecks, replaceMode)
+	// The durable write is checked, not assumed: the imported rules are live
+	// from here on, and a swallowed failure answered "ok" while the policy file
+	// still held the previous rules — a restart then reverted the import.
+	policyPersistErr := persistImportedPolicy()
+	// Exact "allow"/"deny" applies; anything else keeps the current action
+	// (unchanged) and is reported instead of ignored silently (POL-007).
+	warnings = append(warnings, applyImportDefaultAction(b.DefaultAction)...)
 
 	// Rewrite rules (2D-C stable-identity trust semantics, §22/§37):
 	//   - replace: the incoming set installs wholesale; valid unique stable IDs
@@ -1550,7 +1550,7 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	if replaceMode {
 		importMode = "replace"
 	}
-	auditEvent(r, "config.import", importMode, fmt.Sprintf("from config exported %s", b.ExportedAt))
+	auditEvent(r, "config.import", importMode, importAuditDetail(b.ExportedAt, policyPersistErr))
 	saveConfigVersion(sessionAdmin(r), "config.import")
 	// Snapshot the admin-settings layer (rate limit, IP filter, rewrite
 	// rules, block page, conn limit, upstream pool, …) so the imported state
@@ -1583,7 +1583,67 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	if pacProfilesNotApplied != "" {
 		resp["pac_profiles_not_applied"] = pacProfilesNotApplied
 	}
+	writeImportResult(w, resp, policyPersistErr)
+}
+
+// writeImportResult answers a completed import: 200 with resp, or the
+// not-durable 500 when the imported policy rules could not be written to disk.
+func writeImportResult(w http.ResponseWriter, resp map[string]any, policyPersistErr error) {
+	if policyPersistErr != nil {
+		writeImportPolicyNotDurable(w, resp)
+		return
+	}
 	jsonOK(w, resp)
+}
+
+// persistImportedPolicy writes the imported running policy to disk and reports
+// only a write that did NOT land. A replaced-but-parent-not-synced result
+// (fileutil.ErrReplacedNotSynced) means the policy file already carries the
+// imported rules, so it is logged and treated as persisted, as every other
+// policy writer does; answering "not persisted" for it would be untrue in the
+// other direction.
+func persistImportedPolicy() error {
+	err := persistRunningPolicy()
+	if errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		logWarnf("Config import: policy rules written but parent-dir sync failed: %v", err)
+		return nil
+	}
+	return err
+}
+
+// importAuditDetail is the config.import audit detail. When the imported
+// policy could not be written to disk it says so: the audit entry is the
+// durable record an operator reads after the fact.
+func importAuditDetail(exportedAt string, policyPersistErr error) string {
+	detail := fmt.Sprintf("from config exported %s", exportedAt)
+	if policyPersistErr != nil {
+		detail += " — policy rules applied in memory but NOT DURABLE (policy file write failed)"
+	}
+	return detail
+}
+
+// writeImportPolicyNotDurable answers an import whose policy rules are live
+// but were not written to the policy file. 500, as a rollback in the same
+// state answers (rolled_back_not_durable): the operation did not fully
+// succeed. The body says the running configuration HAS changed, so the fix is
+// the storage followed by a re-save, not a retry believed to start from the
+// old state. The write error itself goes to the log only; it can carry a
+// filesystem path.
+func writeImportPolicyNotDurable(w http.ResponseWriter, resp map[string]any) {
+	logger.Printf("Config import applied in memory but FAILED to persist the policy rules — see the config.import audit entry and the storage_path row of /api/diagnostics")
+	resp["ok"] = false
+	resp["status"] = "imported_not_durable"
+	resp["applied"] = true
+	resp["policy_persisted"] = false
+	resp["error"] = "import applied to the running configuration but the policy rules could not be written to disk; they will be lost on restart"
+	// Machine-readable recovery: the import must not be read as "nothing
+	// happened, send it again". A replace-mode re-import is idempotent; a
+	// merge-mode re-import is not (alert webhooks are appended again).
+	resp["retry_safe"] = resp["mode"] == "replace"
+	resp["recovery"] = "fix the data directory, then save the policy again (any policy edit, or re-import in replace mode); do not re-import in merge mode, which appends alert webhooks a second time"
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusInternalServerError)
+	json.NewEncoder(w).Encode(resp) //nolint:errcheck // best-effort HTTP response write; client disconnects are not actionable
 }
 
 // importAlertWebhooksRejected is apiConfigImport's alert-webhook
@@ -1829,9 +1889,13 @@ func apiSessionSecret(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		shared := os.Getenv("CULVERT_SESSION_SECRET") != ""
-		jsonOK(w, map[string]any{"shared": shared})
+		jsonOK(w, map[string]any{"shared": shared, "persisted": sessionSecretPersisted()})
 	case http.MethodPost:
 		if !requireRole(w, r, RoleAdmin) {
+			return
+		}
+		if msg := sessionSecretRotationRefusal(); msg != "" {
+			http.Error(w, msg, http.StatusConflict)
 			return
 		}
 		var body struct {
@@ -1851,11 +1915,27 @@ func apiSessionSecret(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Synchronized setter — rotation happens while concurrent requests
-		// compute session MACs (internal/session owns the lock).
-		session.SetSigningKey(key)
-		auditEvent(r, "settings.session_secret", "rotated", "shared session key updated via GUI")
+		// compute session MACs (internal/session owns the lock). The key is
+		// then persisted to its own node-local 0600 file so a restart does
+		// not bring back the key rotated away from (session_secret_persist.go).
+		// Credential path: no config version, before or after this change.
+		detail := "shared session key updated via GUI"
+		envOverride := os.Getenv("CULVERT_SESSION_SECRET") != ""
+		if envOverride {
+			detail += "; CULVERT_SESSION_SECRET is set and overrides it at the next restart"
+		}
+		if err := rotateSessionSecret(key); err != nil {
+			// 2E-A durability truth: the new key is live (existing sessions
+			// are already invalidated) but the 200 must not claim a rotation
+			// that a restart would revert.
+			logger.Printf("Session: rotated session secret persist error: %q", sanitizeLog(err.Error()))
+			auditEvent(r, "settings.session_secret.unpersisted", "rotated in memory; persist failed", detail)
+			http.Error(w, "session secret applied in memory but failed to persist", http.StatusInternalServerError)
+			return
+		}
+		auditEvent(r, "settings.session_secret", "rotated", detail)
 		adminSettingsSave()
-		jsonOK(w, map[string]any{"ok": true})
+		jsonOK(w, map[string]any{"ok": true, "overridden_by_env": envOverride})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -1885,8 +1965,10 @@ func apiSessionTimeout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		SetSessionTTL(time.Duration(body.Hours) * time.Hour)
+		if !saveAdminSettingsForDoor(w, r, "settings.session_timeout", fmt.Sprintf("%dh", body.Hours), "session timeout") {
+			return
+		}
 		auditEvent(r, "settings.session_timeout", fmt.Sprintf("%dh", body.Hours), "")
-		adminSettingsSave()
 		jsonOK(w, map[string]any{"ok": true, "hours": body.Hours})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -2387,9 +2469,11 @@ func apiNetworkSettings(w http.ResponseWriter, r *http.Request) {
 		safeTrustFwd := strings.ReplaceAll(fmt.Sprintf("%v", body.TrustForwardedHeaders), "\n", "")
 		logger.Printf("UI: network settings updated (base_url=%q, ui_sans=%v, trust_fwd=%s)",
 			sanitizeLog(body.BaseURL), safeSANs, safeTrustFwd)
+		if !saveAdminSettingsForDoor(w, r, "settings.network", "updated", "network settings") {
+			return
+		}
 		auditEvent(r, "settings.network", "updated", fmt.Sprintf("base_url=%s trust_fwd=%s sans=%v",
 			strings.ReplaceAll(body.BaseURL, "\n", ""), safeTrustFwd, safeSANs))
-		adminSettingsSave()
 		// Intentionally NOT calling saveConfigVersion: these operational
 		// settings are not in the rollback capture/apply surface.
 		// Automatic rollback would be genuinely dangerous in ways the
@@ -2499,8 +2583,11 @@ func apiConnLimit(w http.ResponseWriter, r *http.Request) {
 		} else if body.MaxPerIP > 0 {
 			connLimiter.Enable(body.MaxPerIP)
 		}
-		auditEvent(r, "connlimit.update", fmt.Sprintf("enabled=%v max=%d", connLimiter.Enabled(), connLimiter.MaxPerIP()), "")
-		adminSettingsSave()
+		limit := fmt.Sprintf("enabled=%v max=%d", connLimiter.Enabled(), connLimiter.MaxPerIP())
+		if !saveAdminSettingsForDoor(w, r, "connlimit.update", limit, "connection limit") {
+			return
+		}
+		auditEvent(r, "connlimit.update", limit, "")
 		jsonOK(w, map[string]any{"ok": true, "enabled": connLimiter.Enabled(), "maxPerIP": connLimiter.MaxPerIP()})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -2613,8 +2700,10 @@ func apiOTLPConfig(w http.ResponseWriter, r *http.Request) {
 		if body.Endpoint == "" {
 			globalOTLP.Stop()
 			globalOTLPTraces.Stop()
+			if !saveAdminSettingsForDoor(w, r, "settings.otlp", "disabled", "OTLP export setting") {
+				return
+			}
 			auditEvent(r, "settings.otlp", "disabled", "")
-			adminSettingsSave()
 			jsonOK(w, map[string]any{"ok": true, "enabled": false})
 			return
 		}
@@ -2631,8 +2720,10 @@ func apiOTLPConfig(w http.ResponseWriter, r *http.Request) {
 		headers := resolveOTLPHeaders(body.AuthHeaderName, body.AuthHeaderValue)
 		globalOTLP.Configure(body.Endpoint, headers)
 		globalOTLPTraces.Configure(body.Endpoint, headers)
+		if !saveAdminSettingsForDoor(w, r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export setting") {
+			return
+		}
 		auditEvent(r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export enabled (metrics + traces)")
-		adminSettingsSave()
 		jsonOK(w, map[string]any{"ok": true, "enabled": true, "endpoint": body.Endpoint})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

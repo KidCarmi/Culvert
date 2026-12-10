@@ -138,7 +138,7 @@ func (s *Server) handleUpgradeApply(w http.ResponseWriter, r *http.Request, peer
 	// acc/racc are shared between the stage closures and the result
 	// computer; acc.actor/opID feed the upgrades.apply:rollback audit.
 	acc := &upgradeApplyAccumulator{actor: peer.String()}
-	racc := &rollbackAccumulator{}
+	racc := &rollbackAccumulator{evidence: &acc.evidence}
 
 	op, deduped, herr := s.startAsyncOp(r, peer, ops.KindUpgradeApply, req.IdempotencyKey, params,
 		func() ([]ops.FlowStage, *opError) {
@@ -154,11 +154,12 @@ func (s *Server) handleUpgradeApply(w http.ResponseWriter, r *http.Request, peer
 		},
 		withOpIDHook(func(id string) { acc.opID = id }),
 		withResultFn(func(state ops.State, _ ops.FailureReason) map[string]interface{} {
-			return s.upgradeApplyResult(acc, racc, state)
+			return s.upgradeApplyResult(acc, state)
 		}),
 		// An already-current apply succeeds without re-pinning the tag or
 		// probing health, so it establishes nothing.
 		withRetiresInterrupted(func() bool { return !acc.alreadyCurrent }),
+		withEndStateSafe(applyEndStateSafe(acc)),
 	)
 	if herr != nil {
 		writeJSON(w, herr.Status, herr.Body)
@@ -182,6 +183,9 @@ type upgradeApplyAccumulator struct {
 	runningAfterID      string
 	runningAfterDigests []string
 	healthSummary       string
+	// evidence is the latest capture of the running proxy image and whether a `compose up`
+	// ran after it; the final running image is reported from it (running_evidence.go).
+	evidence runningEvidence
 
 	// Inline auto-rollback state (#375). Set/read across stages + the
 	// result computer; acc.opID/actor feed the rollback audit sub-action.
@@ -191,11 +195,28 @@ type upgradeApplyAccumulator struct {
 	priorCaptureReason       string // "" if priorRef valid, else no_prior_digest / ambiguous_prior_digest
 	upgradeFailedPostRestart bool   // set by restart(on error)/health_gate/verify — the running image is now new/indeterminate, so rollback may fire
 	restartLeftPrior         bool   // restart's `up` failed and a post-failure capture proved the container still runs the prior image (never recreated)
+	barrierWritten           bool   // the PhaseRestarting write-ahead barrier is durable: from here the fixed tag may move (terminal_record.go)
 	rollbackAttempted        bool
 	rollbackRestarted        bool // rollback_restart succeeded (new image is the prior one)
 	rollbackSucceeded        bool
 	rollbackFailed           bool   // a rollback stage errored
 	rollbackSkipReason       string // post-restart skip: disabled / no_prior_digest / ambiguous_prior_digest
+
+	// recordKind / recordMode name the journal record this accumulator advances,
+	// for the two writes that may have to re-create a vanished record (the
+	// write-ahead barrier and the rollback arm). Empty: an upgrade. A standalone
+	// image rollback journals through the same accumulator (ADR-0062 gap 6,
+	// standalone_rollback_journal.go).
+	recordKind string
+	recordMode string
+}
+
+// recordKindMode is the kind and mode of the record acc advances.
+func (acc *upgradeApplyAccumulator) recordKindMode() (kind, mode string) {
+	if acc.recordKind == "" {
+		return ops.KindUpgradeApply, ""
+	}
+	return acc.recordKind, acc.recordMode
 }
 
 // buildUpgradeApplyStages constructs the destructive apply flow.
@@ -216,6 +237,14 @@ func (s *Server) buildUpgradeApplyStages(acc *upgradeApplyAccumulator, racc *rol
 			Name:          "capture_before",
 			FailureReason: ops.ReasonCommandError,
 			Run: func(ctx context.Context) ([]byte, []byte, error) {
+				// Look only at a Docker nothing outstanding can still change
+				// (settle.go). Everything this operation concludes from the
+				// capture — the rollback target, and "already current", which
+				// skips the restart and the health gate altogether — would
+				// otherwise be read off a container that may be on its way out.
+				if _, serr := s.settleInterrupted(ctx); serr != nil {
+					return nil, nil, serr
+				}
 				ri, err := s.opts.Runner.CaptureRunningProxyImage(ctx)
 				if err != nil {
 					acc.priorCaptureReason = "no_prior_digest"
@@ -223,6 +252,7 @@ func (s *Server) buildUpgradeApplyStages(acc *upgradeApplyAccumulator, racc *rol
 					s.advanceJournalPhaseBestEffort(acc, journal.PhaseCaptured)
 					return []byte("capture_before: no running proxy captured (" + errString(err) + ")"), nil, nil
 				}
+				acc.evidence.noteCapture(ri)
 				acc.priorImageID = ri.RunningImageID
 				acc.priorDigests = bareDigests(ri.RepoDigests)
 				s.deriveRollbackTarget(acc, ri.RepoDigests)
@@ -336,22 +366,7 @@ func (s *Server) buildUpgradeApplyStages(acc *upgradeApplyAccumulator, racc *rol
 			// health_failed AND inline rollback is triggered.
 			Name:          "health_gate",
 			FailureReason: ops.ReasonHealthFailed,
-			Run: skipIfCurrent(acc, "health_gate", func(ctx context.Context) ([]byte, []byte, error) {
-				hr, herr := s.opts.HealthProbeFactory().Run(ctx)
-				if herr != nil {
-					acc.upgradeFailedPostRestart = true
-					return nil, nil, herr
-				}
-				acc.healthSummary = fmt.Sprintf("ready=%v ready_detail=%q health=%v health_detail=%q duration=%s",
-					hr.ReadyOK, hr.ReadyDetail, hr.HealthOK, hr.HealthDetail, hr.TotalDuration)
-				if hr.Failed() {
-					// Post-restart failure: the new image is running but
-					// unhealthy → this is what triggers inline rollback.
-					acc.upgradeFailedPostRestart = true
-					return []byte(acc.healthSummary), nil, errors.New(hr.ReadyDetail)
-				}
-				return []byte(acc.healthSummary), nil, nil
-			}),
+			Run:           skipIfCurrent(acc, "health_gate", s.targetHealthGate(acc)),
 		},
 		{
 			// Post-restart verification (the #351 output-side guarantee):
@@ -374,14 +389,16 @@ func (s *Server) buildUpgradeApplyStages(acc *upgradeApplyAccumulator, racc *rol
 		Name:            "report",
 		ContinueOnError: true,
 		FailureReason:   ops.ReasonCommandError,
-		Run: func(_ context.Context) ([]byte, []byte, error) {
+		Run: func(ctx context.Context) ([]byte, []byte, error) {
+			note := s.captureFinalEvidence(ctx, acc)
+			fr := s.finalRunningFrom(&acc.evidence)
 			summary := fmt.Sprintf(
-				"upgrade_apply requested_ref=%q pinned_ref=%q already_current=%v pre_backup=%v target_digests=%s prior_digests=%s running_after=%s health=[%s] | rollback attempted=%v succeeded=%v target=%s final_running=%s",
+				"upgrade_apply requested_ref=%q pinned_ref=%q already_current=%v pre_backup=%v target_digests=%s prior_digests=%s running_after=%s health=[%s] | rollback attempted=%v succeeded=%v target=%s final_running=%s final_running_state=%s final_running_image_id=%s%s",
 				requestedRef, acc.pinnedRef, acc.alreadyCurrent, preBackup,
 				joinDigests(acc.targetDigests), joinDigests(acc.priorDigests),
 				joinDigests(acc.runningAfterDigests), acc.healthSummary,
 				acc.rollbackAttempted, acc.rollbackSucceeded, acc.rollbackTargetDigest(),
-				joinDigests(acc.finalRunningDigests(racc)),
+				orDash(fr.digest), fr.state, orDash(fr.imageID), note,
 			)
 			return []byte(summary), nil, nil
 		},
@@ -402,6 +419,41 @@ func skipIfCurrent(acc *upgradeApplyAccumulator, label string, run stageRun) sta
 	}
 }
 
+// targetHealthGate is the apply `health_gate` stage body: the production probe
+// of the target the restart just started, inside a gate:target checkpoint
+// (ADR-0062 slice 3b). The checkpoint is written FAIL-CLOSED before the probe:
+// if it cannot be, the gate counts as failed (checkpoint_unwritable) and the
+// inline rollback runs, which can only lead to the conservative branch. A
+// failure's result is written before this stage returns, so before any
+// rollback stage moves anything, and never blocks it.
+func (s *Server) targetHealthGate(acc *upgradeApplyAccumulator) stageRun {
+	return func(ctx context.Context) ([]byte, []byte, error) {
+		if err := s.beginTargetGate(acc); err != nil {
+			acc.upgradeFailedPostRestart = true
+			return []byte("health_gate: the gate could not be recorded as begun; treating it as failed (the target may be healthy)"), nil,
+				&ops.ReasonError{Reason: ops.ReasonCheckpointUnwritable, Err: fmt.Errorf("health gate checkpoint write failed: %w", err)}
+		}
+		hr, herr := s.opts.HealthProbeFactory().Run(ctx)
+		if herr != nil {
+			acc.upgradeFailedPostRestart = true
+			s.endGateBestEffort(acc.opID, journal.StepGateTarget, gateFailed("probe_error"))
+			return nil, nil, herr
+		}
+		acc.healthSummary = fmt.Sprintf("ready=%v ready_detail=%q health=%v health_detail=%q duration=%s",
+			hr.ReadyOK, hr.ReadyDetail, hr.HealthOK, hr.HealthDetail, hr.TotalDuration)
+		if hr.Failed() {
+			// Post-restart failure: the new image is running but
+			// unhealthy → this is what triggers inline rollback.
+			acc.upgradeFailedPostRestart = true
+			s.endGateBestEffort(acc.opID, journal.StepGateTarget, gateFailed("unhealthy"))
+			return []byte(acc.healthSummary), nil, errors.New(hr.ReadyDetail)
+		}
+		// The gate is not over: verify is its second half. Its result is
+		// written there.
+		return []byte(acc.healthSummary), nil, nil
+	}
+}
+
 // verifyRunningImage re-captures the running proxy image after the restart
 // and HARD-verifies that its RepoDigest includes the pinned digest. The
 // pin is always concrete (resolve_target turns a tag into a digest), so
@@ -411,20 +463,27 @@ func (s *Server) verifyRunningImage(acc *upgradeApplyAccumulator) stageRun {
 		ri, err := s.opts.Runner.CaptureRunningProxyImage(ctx)
 		if err != nil {
 			acc.upgradeFailedPostRestart = true
+			s.endGateBestEffort(acc.opID, journal.StepGateTarget, gateFailed("verify_capture"))
 			return []byte("verify: post-restart capture failed"), nil,
 				fmt.Errorf("post-restart capture failed: %w", err)
 		}
-		acc.runningAfterID = ri.RunningImageID
+		acc.evidence.noteCapture(ri) // valid evidence even when it contradicts the pin
 		acc.runningAfterDigests = bareDigests(ri.RepoDigests)
 		if acc.pinnedDigest != "" && !containsString(acc.runningAfterDigests, acc.pinnedDigest) {
 			acc.upgradeFailedPostRestart = true
+			s.endGateBestEffort(acc.opID, journal.StepGateTarget, gateFailed("digest_mismatch"))
 			return []byte(fmt.Sprintf("verify: running digests=%s do NOT include pinned %s",
 					joinDigests(acc.runningAfterDigests), acc.pinnedDigest)), nil,
 				fmt.Errorf("post-restart running image does not match pinned digest %s", acc.pinnedDigest)
 		}
+		// Only a digest-verified capture names the target (F1): a later journal
+		// write must never fold in the id of an image that failed this check.
+		acc.runningAfterID = ri.RunningImageID
 		// Health + verify passed; success is imminent (the op still has the
 		// report stage, and terminal removal will retire the record).
+		s.endGateBestEffort(acc.opID, journal.StepGateTarget, journal.CheckpointPassed)
 		s.advanceJournalPhaseBestEffort(acc, journal.PhaseVerified)
+		s.noteInstalledBestEffort(acc)
 		return []byte(fmt.Sprintf("verify: running_image_id=%s running_digests=%s",
 			ri.RunningImageID, joinDigests(acc.runningAfterDigests))), nil, nil
 	}

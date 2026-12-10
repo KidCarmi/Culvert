@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -34,6 +35,7 @@ import (
 	"culvert-maint/internal/journal"
 	"culvert-maint/internal/ops"
 	"culvert-maint/internal/runner"
+	"culvert-maint/internal/runtimehealth"
 )
 
 // Version is the agent version string. Overridable at link time:
@@ -74,19 +76,68 @@ type Status struct {
 	LastOperationState        string                 `json:"last_operation_state,omitempty"`
 	Extra                     map[string]interface{} `json:"extra,omitempty"`
 
-	// InterruptedOperations lists the image-changing operations a previous
-	// agent process left unfinished, read from the crash-recovery journal on
-	// every request — so the list outlives the in-memory operation record and
-	// any number of restarts, and empties only when a later image change
-	// succeeds. Absent when there are none.
+	// InterruptedOperations lists the journaled operations (upgrades, rollbacks,
+	// restores) a previous agent process left unfinished, read from the
+	// crash-recovery journal on every request — so the list outlives the
+	// in-memory operation record and any number of restarts. An entry leaves it
+	// only when a later image change succeeds or, for an interrupted restore,
+	// when a later restore does (journal_retire.go). Absent when there are none.
 	InterruptedOperations []InterruptedOperation `json:"interrupted_operations,omitempty"`
 	// InterruptedOperationsError is set when the journal could not be read for
 	// this request. The list is then unknown, not empty.
 	InterruptedOperationsError string `json:"interrupted_operations_error,omitempty"`
-	// PinnedTag is what the fixed proxy tag resolves to now. Reported only
-	// while InterruptedOperations is non-empty: that is when the tag and the
-	// running container can have been left apart.
+	// PinnedTag is what the fixed proxy tag resolves to now, and whether the
+	// running container is on that image. Always reported: an interrupted
+	// operation is not the only way the two come apart (see
+	// status.addPinnedTag).
 	PinnedTag *PinnedTagStatus `json:"pinned_tag,omitempty"`
+
+	// RecoveryRequired and Reconcile are set only when reconcile_on_startup =
+	// "converge" (absent otherwise, so the "off" payload is unchanged).
+	// RecoveryRequired is true when the startup reconcile left a record that
+	// needs an operator; Reconcile is what the reconcile did, per record.
+	RecoveryRequired *bool            `json:"recovery_required,omitempty"`
+	Reconcile        *ReconcileStatus `json:"reconcile,omitempty"`
+
+	// RuntimeHealth is what the runtime health observer last saw (ADR-0062
+	// slice 5). Set only when runtime_health_interval is on.
+	RuntimeHealth *RuntimeHealthStatus `json:"runtime_health,omitempty"`
+
+	// RuntimeRecovery is the runtime recovery's state (ADR-0062 slice 6).
+	// Set only when runtime_recovery is on.
+	RuntimeRecovery *RuntimeRecoveryStatus `json:"runtime_recovery,omitempty"`
+}
+
+// RuntimeHealthStatus reports the runtime health evidence. State is one of
+// gated, ungated, unhealthy, unknown or stale (runtimehealth.Classify): the
+// latest sample as it relates to the image running now. Like RunningImage it
+// carries image ids and digests only, never a container id.
+type RuntimeHealthStatus struct {
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+	// ObservedAt and ImageID describe the latest kept sample; absent when
+	// there is none.
+	ObservedAt *time.Time `json:"observed_at,omitempty"`
+	ImageID    string     `json:"image_id,omitempty"`
+	Detail     string     `json:"detail,omitempty"`
+	// IntervalSeconds is the configured sampling interval.
+	IntervalSeconds int64 `json:"interval_seconds"`
+	// Error says why the evidence could not be read: State is then unknown.
+	Error string `json:"error,omitempty"`
+	// LastGood is the last image the production gate passed with its
+	// container and image unchanged across the probe. Absent when there is
+	// none. No unhealthy, unknown or stale observation removes it.
+	LastGood      *RuntimeLastGood `json:"last_good,omitempty"`
+	LastGoodError string           `json:"last_good_error,omitempty"`
+}
+
+// RuntimeLastGood is the last-known-good image.
+type RuntimeLastGood struct {
+	ImageID  string    `json:"image_id"`
+	Ref      string    `json:"ref"`
+	Digest   string    `json:"digest"`
+	PassedAt time.Time `json:"passed_at"`
+	Gate     string    `json:"gate"`
 }
 
 // PinnedTagStatus is the live state of the fixed proxy tag
@@ -163,6 +214,11 @@ type Options struct {
 	// When set, journaled ops (upgrades.apply / rollbacks.create) record their
 	// admission and have their record retired at terminal time.
 	Journal *journal.Journal
+	// InstanceLock is the state_dir instance lock main took before anything
+	// else (ADR-0062). The server owns it from New on and releases it on
+	// Close; the startup reconcile reuses it instead of locking again. Nil in
+	// tests that do not exercise it: the reconcile then takes the lock itself.
+	InstanceLock *journal.ReconcileLock
 
 	// Runner is the command runner used by D1.6b handlers. May be
 	// nil only in unit tests that exercise non-D1.6b paths; the
@@ -172,6 +228,15 @@ type Options struct {
 	// HealthProbeFactory builds a fresh health.Probe per restore
 	// operation. May be nil in tests that don't exercise restore.
 	HealthProbeFactory func() health.Probe
+
+	// RuntimeHealth is the runtime health evidence store (ADR-0062 slice 5).
+	// The observer runs only when it is set, HealthProbeFactory and Runner
+	// are set, and Cfg.RuntimeHealthInterval is positive.
+	RuntimeHealth *runtimehealth.Store
+	// RuntimeRecovery is the runtime recovery's state (ADR-0062 slice 6). The
+	// recovery runs only when it is set, runtime_recovery is on and the
+	// observer runs; the status provider reads the same tracker.
+	RuntimeRecovery *RuntimeRecoveryTracker
 }
 
 // DefaultOpDrainTimeout is the shutdown drain window for in-flight orchestrator
@@ -190,6 +255,53 @@ const DefaultMaxConcurrentReadOnlyOps = 8
 type Server struct {
 	opts Options
 
+	// startedAt is when this agent process's server was built. The settle
+	// window is counted from it (settle.go).
+	startedAt time.Time
+	// mutationCutAt is the last time a compose up/down of this process ended
+	// in an error; the settle window restarts from it (settle.go).
+	mutationCutAt atomic.Pointer[time.Time]
+	// mutations is the durable marker of a compose up/down in flight;
+	// startHazard is whether the previous agent process may have left one
+	// unfinished; startSettled is set once Docker showed that it is over
+	// (settle.go, mutation.go). settlePoll is how often Docker is asked.
+	mutations *journal.MutationLog
+	// attribution: op id → the docker command the previous agent process
+	// died inside, as THIS start found it (main.go takeCommandIntents), until
+	// the startup reconcile takes it. Guarded by attributionMu.
+	attributionMu sync.Mutex
+	attribution   map[string]string
+
+	// failGen / clearedGen: whether a command intent's close could not be
+	// written and is being retried (Server.staleIntents in mutation.go).
+	// intentRetryEvery is the retry period (0: default).
+	failGen            atomic.Uint64
+	clearedGen         atomic.Uint64
+	sweepMu            sync.Mutex // one sweep at a time
+	intentRetryRunning atomic.Bool
+	intentRetryEvery   time.Duration
+	intentRetryStop    chan struct{}
+	intentRetryMu      sync.Mutex    // guards intentRetryDone and the start/stop decision
+	intentRetryDone    chan struct{} // closed when the loop last started has ended
+	intentRetryOnce    sync.Once
+	// intentRetryExitHook, when set (tests only), runs as the retry loop ends,
+	// between its last check and marking itself stopped.
+	intentRetryExitHook func()
+	// intentSweepClearHook, when set (tests only), runs in a sweep that closed
+	// everything, just before it publishes that.
+	intentSweepClearHook func()
+
+	startHazard  bool
+	startOnlyUp  bool // a readable marker was found and names only `compose up`
+	startSettled atomic.Bool
+	settlePoll   time.Duration
+	// startMarkerLive: the marker found at start named a compose command and
+	// this process has not cleared it yet (the `up` retry's trigger).
+	startMarkerLive atomic.Bool
+	// everCut: a compose up/down of this process ended in an error. From then
+	// on this process never removes the marker (mutation.go).
+	everCut atomic.Bool
+
 	// opWG tracks in-flight orchestrator goroutines so shutdown can drain them
 	// (T2.4) instead of abandoning a state-changing op mid-flight.
 	opWG           sync.WaitGroup
@@ -204,6 +316,24 @@ type Server struct {
 	mu       sync.Mutex
 	listener net.Listener
 	httpSrv  *http.Server
+
+	// Startup reconcile (startup_reconcile.go). All nil unless
+	// PrepareStartupReconcile ran (reconcile_on_startup = "converge").
+	// startupWork is started by Serve once the listener is bound;
+	// reconcileLock is the instance flock, held until Close.
+	reconcileTracker *ReconcileTracker
+	reconcileLock    *journal.ReconcileLock
+	startupWork      func()
+	// reconcileRetry carries the records a startup reconcile deferred for
+	// docker_unavailable to the retry worker (startup_reconcile_retry.go). nil
+	// unless the converge reconcile was prepared; the waits are fields so tests
+	// can shorten them.
+	reconcileRetry      chan []string
+	reconcileRetryFirst time.Duration
+	reconcileRetryMax   time.Duration
+
+	// observer is the runtime health observer's state (runtime_observer.go).
+	observer runtimeObserver
 }
 
 // New constructs a Server. Returns an error if any required option is
@@ -238,7 +368,22 @@ func New(opts Options) (*Server, error) {
 	if maxRO <= 0 {
 		maxRO = DefaultMaxConcurrentReadOnlyOps
 	}
-	return &Server{opts: opts, opDrainTimeout: drain, opSem: make(chan struct{}, maxRO)}, nil
+	// A state directory that cannot be written must not stop the agent from
+	// coming up (same rule as the journal's interrupted marks in main). The
+	// log is usable either way: the start counts as hazardous and compose
+	// up/down are refused for as long as their marker cannot be written.
+	mutations, atOpen, err := journal.OpenMutationLog(opts.StateDir)
+	if err != nil {
+		log.Printf("culvert-maint: WARN: the mutation marker could not be set up; treating this start as following an unfinished compose command, and compose up/down will be refused until the state directory is writable")
+	}
+	srv := &Server{
+		intentRetryStop: make(chan struct{}),
+		opts:            opts, startedAt: time.Now(), opDrainTimeout: drain, opSem: make(chan struct{}, maxRO),
+		mutations: mutations, startHazard: atOpen.Pending, startOnlyUp: atOpen.OnlyUp, settlePoll: defaultSettlePoll,
+		reconcileLock: opts.InstanceLock,
+	}
+	srv.startMarkerLive.Store(atOpen.NamesCommand)
+	return srv, nil
 }
 
 // acquireReadOnlySlot reserves an execution slot for a read-only op without
@@ -346,7 +491,21 @@ func (s *Server) Serve(ctx context.Context) error {
 	s.mu.Lock()
 	s.listener = ln
 	s.httpSrv = httpSrv
+	work := s.startupWork
+	s.startupWork = nil
 	s.mu.Unlock()
+	if work != nil {
+		// The socket is bound, so the API answers while the startup work runs;
+		// goOp makes it part of the shutdown drain like any op.
+		s.goOp(work)
+	}
+	// The runtime health observer stops before the drain on either exit path
+	// below, so the drain never waits on it.
+	obsCtx, stopObserver := context.WithCancel(ctx)
+	defer stopObserver()
+	s.startRuntimeObserver(obsCtx)
+	s.startRuntimeRecovery(obsCtx)
+	s.startReconcileRetry(obsCtx)
 
 	// Shutdown on ctx done. The shutdown grace timer must be detached
 	// from ctx (which is already cancelled when this fires), so we
@@ -365,6 +524,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}()
 
 	drain := func() {
+		stopObserver()
 		if !s.drainOps() {
 			log.Printf("culvert-maint: shutdown drain deadline (%s) elapsed with ops still running; leaving for restart recovery", s.opDrainTimeout)
 		}
@@ -394,6 +554,23 @@ func (s *Server) Serve(ctx context.Context) error {
 // Close stops the server and removes the socket file. Safe to call
 // multiple times.
 func (s *Server) Close() error {
+	// Stop the intent retry loop and make one last attempt to say "that
+	// command returned" before the process goes.
+	s.intentRetryMu.Lock()
+	s.intentRetryOnce.Do(func() {
+		if s.intentRetryStop != nil {
+			close(s.intentRetryStop)
+		}
+	})
+	done := s.intentRetryDone
+	s.intentRetryMu.Unlock()
+	// Wait for a loop that was started: nothing of it may touch the journal
+	// after this function has released the instance lock. No new loop can
+	// start once the stop channel is closed.
+	if done != nil {
+		<-done
+	}
+	s.sweepStaleIntents()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.httpSrv != nil {
@@ -405,6 +582,10 @@ func (s *Server) Close() error {
 		s.listener = nil
 	}
 	_ = os.Remove(s.opts.Cfg.SocketPath)
+	if s.reconcileLock != nil {
+		_ = s.reconcileLock.Release()
+		s.reconcileLock = nil
+	}
 	return nil
 }
 
@@ -535,7 +716,9 @@ func (s *Server) handleOperationGet(w http.ResponseWriter, _ *http.Request, opID
 		http.Error(w, "{\"error\":\"invalid_op_id\"}", http.StatusBadRequest)
 		return
 	}
-	op := s.opts.Ops.Get(opID)
+	// GetRecorded also answers for a keyed op known only to the durable
+	// idempotency store (admitted by an earlier agent process).
+	op := s.opts.Ops.GetRecorded(opID)
 	if op == nil {
 		http.Error(w, "{\"error\":\"op_not_found\"}", http.StatusNotFound)
 		return

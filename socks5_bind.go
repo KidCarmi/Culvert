@@ -92,7 +92,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"sync"
 	"time"
@@ -152,7 +151,11 @@ const (
 // byte-identical is what lets this change add a lifecycle without touching the
 // semantics those gates pin.
 type socks5Supervisor struct {
-	port int
+	// bindHost is the validated IP literal the listener binds, or "" for every
+	// interface: the historical ":port" bind, byte-identical when unset.
+	// Startup-only (-socks5-bind / proxy.socks5_bind).
+	bindHost string
+	port     int
 
 	// stopping is closed by Stop BEFORE anything else, so a backoff sleep is
 	// interruptible and a bind that is in flight is not adopted. stopOnce keeps
@@ -194,8 +197,9 @@ type socks5Supervisor struct {
 // applied one step later, when it moved this call ahead of the accept loop so a
 // listener failing on its first Accept was reported against a configured
 // service.
-func startSOCKS5(port int) *socks5Supervisor {
+func startSOCKS5(bindHost string, port int) *socks5Supervisor {
 	s := &socks5Supervisor{
+		bindHost:     bindHost,
 		port:         port,
 		stopping:     make(chan struct{}),
 		done:         make(chan struct{}),
@@ -313,6 +317,21 @@ func (s *socks5Supervisor) release(srv *socks5Server) {
 // objection to recovering at the top of a worker goroutine. Reporting the
 // listener DOWN — fail row, alert, gauge at zero — is the loudest state this
 // subsystem can produce, so recovering is safe in the direction that matters.
+// announceBound logs that the listener is bound and accepting: the recovery line
+// after bind failures, or the startup line naming where it listens. Split from
+// run (funlen) without changing a byte of either line.
+func (s *socks5Supervisor) announceBound(recovered bool, suppressed int64, addr string) {
+	switch {
+	case recovered:
+		logger.Printf("SOCKS5: listener on port %d bound and accepting again (%d suppressed bind-failure log line(s))",
+			s.port, suppressed)
+	case s.bindHost == "":
+		logger.Printf("SOCKS5: socks5://localhost:%d", s.port)
+	default:
+		logger.Printf("SOCKS5: socks5://%s (bound to this address only)", addr)
+	}
+}
+
 func (s *socks5Supervisor) run() {
 	defer close(s.done)
 	// Runs AFTER the recover below (defers are LIFO), so startSOCKS5 is
@@ -325,7 +344,8 @@ func (s *socks5Supervisor) run() {
 		}
 	}()
 
-	addr := fmt.Sprintf(":%d", s.port)
+	// ":port" (every interface) when bindHost is empty, exactly as before.
+	addr := socks5ListenAddr(s.bindHost, s.port)
 
 	// The backoff is deliberately NEVER reset inside the loop, exactly as
 	// serveAdminUIWithRetry does it. Resetting it on every successful bind
@@ -410,12 +430,7 @@ func (s *socks5Supervisor) run() {
 		// UI's equivalent announced a listener that did not exist yet (§33);
 		// keeping the announcement strictly downstream of the evidence is the
 		// rule, not the accident of where it happened to sit.
-		if recovered {
-			logger.Printf("SOCKS5: listener on port %d bound and accepting again (%d suppressed bind-failure log line(s))",
-				s.port, suppressed)
-		} else {
-			logger.Printf("SOCKS5: socks5://localhost:%d", s.port)
-		}
+		s.announceBound(recovered, suppressed, addr)
 		<-srv.done
 		s.release(srv)
 
