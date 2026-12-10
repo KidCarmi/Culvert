@@ -49,7 +49,8 @@ import (
 // the settings writer domain, so a bulk publish can never interleave with an
 // interactive mutation's read→persist→publish critical section. Runtime-only
 // — the caller owns persistence semantics (CP snapshot: CP-authoritative,
-// deliberately not written to the follower's admin_settings; startup: YAML
+// deliberately not written to the follower's admin_settings, which a promoted
+// standby writes once at promotion (ha_promotion_handover.go); startup: YAML
 // seed, durable at the first ordinary save). The Rewriter's legacy-backfill
 // count is not surfaced here: every caller publishes a canonical set.
 func publishRewriteRules(rules []RewriteRule) {

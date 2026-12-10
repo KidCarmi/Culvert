@@ -63,43 +63,65 @@ func apiBandwidthPolicies(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleAdmin) {
 			return
 		}
-		var p BandwidthPolicy
-		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
-			http.Error(w, "invalid JSON", http.StatusBadRequest)
-			return
-		}
-		added, err := globalBandwidth.Add(p)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		auditEvent(r, "bandwidth.create",
-			sanitizeLog(added.Name),
-			fmt.Sprintf("priority=%s rate=%s",
-				strings.ReplaceAll(fmt.Sprintf("%d", added.Priority), "\n", ""),
-				humanRate(added.MaxBytesPerSec)))
-		jsonOK(w, BandwidthPolicyInfo{
-			Policy:    added,
-			HumanRate: humanRate(added.MaxBytesPerSec),
-		})
+		createBandwidthPolicyAPI(w, r)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleAdmin) {
 			return
 		}
-		name := r.URL.Query().Get("name")
-		if name == "" {
-			http.Error(w, "name parameter is required", http.StatusBadRequest)
-			return
-		}
-		if !globalBandwidth.Delete(name) {
-			http.Error(w, "policy not found", http.StatusNotFound)
-			return
-		}
-		auditEvent(r, "bandwidth.delete", sanitizeLog(name), "deleted")
-		jsonOK(w, map[string]any{"ok": true})
+		deleteBandwidthPolicyAPI(w, r)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// createBandwidthPolicyAPI is the POST door (the caller has checked the role).
+// A validation refusal changed nothing (400); a failed save left the policy
+// live in memory (2E-A, respondUnpersisted).
+func createBandwidthPolicyAPI(w http.ResponseWriter, r *http.Request) {
+	var p BandwidthPolicy
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	added, perr, err := globalBandwidth.AddErr(p)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if perr != nil {
+		respondUnpersisted(w, r, "bandwidth.create", sanitizeLog(added.Name), "bandwidth policy", perr)
+		return
+	}
+	auditEvent(r, "bandwidth.create",
+		sanitizeLog(added.Name),
+		fmt.Sprintf("priority=%s rate=%s",
+			strings.ReplaceAll(fmt.Sprintf("%d", added.Priority), "\n", ""),
+			humanRate(added.MaxBytesPerSec)))
+	jsonOK(w, BandwidthPolicyInfo{
+		Policy:    added,
+		HumanRate: humanRate(added.MaxBytesPerSec),
+	})
+}
+
+// deleteBandwidthPolicyAPI is the DELETE door (the caller has checked the
+// role). A failed save left the policy removed in memory (2E-A).
+func deleteBandwidthPolicyAPI(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	if name == "" {
+		http.Error(w, "name parameter is required", http.StatusBadRequest)
+		return
+	}
+	found, perr := globalBandwidth.DeleteErr(name)
+	if !found {
+		http.Error(w, "policy not found", http.StatusNotFound)
+		return
+	}
+	if perr != nil {
+		respondUnpersisted(w, r, "bandwidth.delete", sanitizeLog(name), "bandwidth policy deletion", perr)
+		return
+	}
+	auditEvent(r, "bandwidth.delete", sanitizeLog(name), "deleted")
+	jsonOK(w, map[string]any{"ok": true})
 }

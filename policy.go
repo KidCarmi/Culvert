@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -12,8 +13,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/hostutil"
 	"github.com/KidCarmi/Culvert/internal/sslbypass"
+	"github.com/KidCarmi/Culvert/internal/storegen"
 	"github.com/KidCarmi/Culvert/internal/urlcat"
 )
 
@@ -303,6 +306,10 @@ type PolicyStore struct {
 	path      string
 	version   int64  // incremented on every mutation
 	updatedAt string // RFC3339 timestamp of last mutation
+	// gens tracks whether the rules changed after the file's last landed
+	// write (internal/storegen; policy_store_generations.go). Injected for
+	// the running store only; nil tracks nothing. Read and written under mu.
+	gens *storegen.Tracker
 	// adoptUnsaved is set when Load adopted a path whose file did not exist
 	// and the immediate write of the current in-memory rules FAILED: the path
 	// is configured but nothing is on disk, so Persisted() must keep reporting
@@ -379,6 +386,7 @@ func (ps *PolicyStore) Persisted() bool {
 
 // bumpVersion must be called under ps.mu.Lock().
 func (ps *PolicyStore) bumpVersion() {
+	ps.gens.Mutated(ps.path) // every rule mutation bumps the version
 	ps.version++
 	ps.updatedAt = time.Now().UTC().Format(time.RFC3339)
 }
@@ -442,6 +450,7 @@ func warnInertSourceIP(r *PolicyRule) {
 // loadMeta() and saveMeta() all read it from a different goroutine
 // (concurrent HTTP handlers) than the one running a SIGHUP reload.
 func (ps *PolicyStore) Load(path string) error {
+	base := ps.loadBaseline(path) // before the read: a hot reload races saves
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -467,6 +476,7 @@ func (ps *PolicyStore) Load(path string) error {
 			ps.mu.Lock()
 			ps.path = path
 			ps.adoptUnsaved.Store(true)
+			ps.gens.Mutated(path) // the current rules are on no disk until the save below lands
 			ps.mu.Unlock()
 			if saveErr := ps.SaveErr(); saveErr != nil {
 				logWarnf("Policy: adopted %s but could not persist current rules yet: %v", sanitizeLog(path), saveErr)
@@ -508,6 +518,7 @@ func (ps *PolicyStore) Load(path string) error {
 	ps.sortLocked()
 	// A successfully parsed, existing file is durable by definition.
 	ps.adoptUnsaved.Store(false)
+	ps.markLoadedLocked(base, migrated == 0)
 	ps.mu.Unlock()
 	// Restore persisted version from sidecar .meta file.
 	ps.loadMeta()
@@ -648,6 +659,7 @@ func (ps *PolicyStore) saveTo(path string) error {
 		snapshot[i].LastHit = "" // computed display field — never persist it into the rules file
 	}
 	meta := policyMeta{Version: ps.version, UpdatedAt: ps.updatedAt}
+	gens, gen := ps.gens, ps.gens.Capture(path)
 	ps.mu.RUnlock()
 
 	data, err := json.MarshalIndent(snapshot, "", "  ")
@@ -658,8 +670,12 @@ func (ps *PolicyStore) saveTo(path string) error {
 	// Skip saveMeta on failure so the .meta sidecar can't record a newer
 	// version/timestamp than the rules actually on disk.
 	if err := atomicWriteFile(path, data, 0o600); err != nil {
+		if errors.Is(err, fileutil.ErrReplacedNotSynced) {
+			gens.Saved(path, gen) // the content landed (an unsynced directory is the ledger's)
+		}
 		return fmt.Errorf("write policy rules: %w", err)
 	}
+	gens.Saved(path, gen)
 	ps.mu.Lock()
 	if ps.path == path {
 		ps.adoptUnsaved.Store(false)
@@ -932,7 +948,9 @@ func (ps *PolicyStore) availablePriorityLocked(requested int) int {
 	return maxPriority + 1
 }
 
-// Update replaces the rule with the given priority. Returns false if not found.
+// Update replaces the rule with the given priority (the first one in stored
+// order if several share it). A body priority <= 0 keeps the stored priority.
+// Returns false if not found.
 func (ps *PolicyStore) Update(priority int, r PolicyRule) bool {
 	// Auto-enable FileFiltering when a profile is selected (defense-in-depth).
 	if r.FileProfile != "" && r.FileProfile != FileProfileNone {
@@ -947,6 +965,13 @@ func (ps *PolicyStore) Update(priority int, r PolicyRule) bool {
 		// Identity belongs to the stored rule, never to an update body. Older
 		// clients omit it and newer/malicious callers must not rewrite it.
 		r.ID = rule.ID
+		// A body with no usable priority (absent, 0 or negative) keeps the
+		// stored one, as UpdateByID always does. Storing it verbatim made a
+		// second rule share that slot (POL-006): every rule without a
+		// priority would collide at 0.
+		if r.Priority <= 0 {
+			r.Priority = rule.Priority
+		}
 		r.counters = rule.counters
 		next := append([]*PolicyRule(nil), ps.rules...)
 		next[i] = &r
@@ -1425,11 +1450,13 @@ func (ps *PolicyStore) sortLocked() {
 	// Nothing on the hot path WRITES through these pointers — accounting goes to
 	// the separately allocated counters cell — so sharing cache lines between
 	// adjacent definitions cannot introduce false sharing.
+	//
+	// Rules that share a priority keep their STORED order (POL-001 amended;
+	// policy_tie_order.go): a stable sort, byte-for-byte the previous
+	// sort.Slice result for every sorted input and for n <= 12.
 	next := make([]*PolicyRule, len(ps.rules))
 	copy(next, ps.rules)
-	sort.Slice(next, func(i, j int) bool {
-		return next[i].Priority < next[j].Priority
-	})
+	orderPolicyRulesForPublication(next)
 	backing := make([]PolicyRule, len(next))
 	for i, rule := range next {
 		copyPolicyRuleForPublication(&backing[i], rule)
@@ -1796,30 +1823,7 @@ func evalAccessRules(rules []*PolicyRule, rows []policyScanRow, in *accessEvalIn
 // groups is the list of IdP group/role memberships for the authenticated user.
 // Returns nil when no rule matches (caller should default to Deny — Zero Trust).
 func (ps *PolicyStore) Evaluate(clientIP, identity, authSource, host string, groups []string) *PolicyMatch {
-	// Snapshot the slice header under RLock, then release BEFORE the scan: the
-	// scan can block (category lookups hit the community DB, a BadgerDB read
-	// txn per domain label), so the lock must NOT be held across it — otherwise
-	// a config-plane List()/Save() (exclusive Lock) waiting on a blocked scan
-	// would stall all policy evaluation. The geo half no longer blocks at all
-	// (CHAOS-60: geo.LookupCached is cache-only and warms off-path), but the
-	// release stays load-bearing for the category half.
-	rules := ps.evaluationSnapshot()
-
-	// Enforcement path: the canonical core with the wall clock and no trace (the
-	// nil-trace branch is allocation-free). Normalize the destination host ONCE
-	// for the whole scan (each rule reuses its precomputed normFQDN; the core
-	// parses the client IP once for the precomputed srcIPNet), keeping the ~2
-	// host + ~4 CIDR per-rule allocations the hot path previously incurred
-	// eliminated. in stays on this frame — evalAccessRules never retains it.
-	in := accessEvalInput{
-		clientIP:   clientIP,
-		identity:   identity,
-		authSource: authSource,
-		host:       host,
-		normHost:   normalizeHost(host),
-		groups:     groups,
-	}
-	rule := evalAccessRules(rules, scanIndexFor(&ps.scanIndex, rules), &in, time.Now, nil)
+	rule := ps.matchAccessRule(clientIP, identity, authSource, host, groups)
 	if rule == nil {
 		return nil
 	}
@@ -1844,6 +1848,44 @@ func (ps *PolicyStore) Evaluate(clientIP, identity, authSource, host string, gro
 	copyPolicyRuleForMatch(&match.ruleSnapshot, rule)
 	match.Rule = &match.ruleSnapshot
 	return match
+}
+
+// matchAccessRule is the NON-ACCOUNTING half of Evaluate: the published
+// snapshot, its scan index and the canonical core, returning the first matching
+// published rule (nil = no match) without touching any counter. Evaluate is
+// this plus hit accounting and PolicyMatch construction, so a caller that must
+// observe a verdict without charging it (ADR-0026 §4; it served the retired
+// SOCKS5 shadow mode, and is the seam a candidate-policy simulation would use
+// on a candidate PolicyStore) gets the SAME snapshot, index and matcher the
+// CONNECT path does, not a second walk.
+//
+// The returned pointer is a PUBLISHED definition: callers read it and must not
+// mutate it or its counters.
+func (ps *PolicyStore) matchAccessRule(clientIP, identity, authSource, host string, groups []string) *PolicyRule {
+	// Snapshot the slice header under RLock, then release BEFORE the scan: the
+	// scan can block (category lookups hit the community DB, a BadgerDB read
+	// txn per domain label), so the lock must NOT be held across it — otherwise
+	// a config-plane List()/Save() (exclusive Lock) waiting on a blocked scan
+	// would stall all policy evaluation. The geo half no longer blocks at all
+	// (CHAOS-60: geo.LookupCached is cache-only and warms off-path), but the
+	// release stays load-bearing for the category half.
+	rules := ps.evaluationSnapshot()
+
+	// Enforcement path: the canonical core with the wall clock and no trace (the
+	// nil-trace branch is allocation-free). Normalize the destination host ONCE
+	// for the whole scan (each rule reuses its precomputed normFQDN; the core
+	// parses the client IP once for the precomputed srcIPNet), keeping the ~2
+	// host + ~4 CIDR per-rule allocations the hot path previously incurred
+	// eliminated. in stays on this frame — evalAccessRules never retains it.
+	in := accessEvalInput{
+		clientIP:   clientIP,
+		identity:   identity,
+		authSource: authSource,
+		host:       host,
+		normHost:   normalizeHost(host),
+		groups:     groups,
+	}
+	return evalAccessRules(rules, scanIndexFor(&ps.scanIndex, rules), &in, time.Now, nil)
 }
 
 // matchedCondScratch is the stack scratch buildMatchedConditions renders into.

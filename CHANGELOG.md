@@ -7,6 +7,384 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
+  `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
+  the live count of running matches, booked and given back one for one, so the
+  reset raced the releases still owed by abandoned matches and left the counter
+  **negative** by that many — permanently, until the next reload. The
+  saturation gate decides with `inflight < max_inflight` and that gauge is its
+  only backstop, so a negative counter admitted that many concurrent matches
+  **past the configured cap**, and the 80 %-of-cap warning was delayed by the
+  same margin. Every rule create and delete reloads, so editing one rule was
+  enough. The reload now writes the counter not at all: it is self-balancing,
+  because every match gives its slot back exactly once. Capacity decisions
+  additionally read it through a clamp that can only tighten and that **counts**
+  any correction, surfaced as `yara_inflight_underflows` on the scan status and
+  the Security panel (critical at one — the right value is zero). `yara_inflight`
+  itself still reports the raw number, so a counter that has gone wrong is
+  visible rather than laundered.
+
+### Added
+
+- **The health report says when `CULVERT_CA_PROVENANCE` was rejected.** A
+  value other than exactly `culvert-managed` or `imported` (for example
+  `culvert_managed` or `Culvert-Managed`) was logged once at boot and ignored,
+  leaving a record-less inspection CA unclassified and never renewed, while
+  the report kept telling the operator to set the variable they had already
+  set. A report-only `inspection_ca_provenance_unrecognised` WARN row now says
+  the value was ignored, names the accepted spelling a near miss most likely
+  meant, and never echoes the raw value. Classification and renewal are
+  unchanged.
+
+- **A leader arms the publication gate when its standby states a lineage it
+  does not know (ADR-0064 part D7b), state only.** A standby that preserved a
+  commit now states that commit's lineage, version and ancestry record on
+  every HA sync. If any lineage in it is unknown to the leader (the leader
+  never led or followed it), or the statement cannot be read, the leader
+  starts a new configuration lineage and arms the gate for it, both on disk,
+  and only then acknowledges. The standby stores the acknowledgement in
+  `ha_preserved_ack.json` and stops stating that commit; a new preservation
+  is stated again. A failed arming is not acknowledged and is retried on the
+  next sync; it never fails the sync. `GET /api/cluster/ha` shows whether
+  the preserved commit was acknowledged (`preserved_snapshot.acknowledged`).
+  This closes a legacy split brain healed by reconfiguring the other leader
+  as a standby, which nothing else armed.
+
+- **A demoted HA leader preserves its last commit (ADR-0064 part D7a), state
+  only.** When a leader leaves the leader role and begins resynchronising from
+  the new leader, it first writes `ha_preserved_snapshot.json` beside its
+  ancestry record: the exact committed bytes of its last commit, with their
+  own lineage, version, digest and provenance tag, and its ancestry record as
+  it stood. A node that never led in this process preserves nothing new. A
+  failed write never holds the resync. `GET /api/cluster/ha` shows the
+  preserved tuple (`preserved_snapshot`). Nothing served depends on it yet.
+
+- **An operator's leadership assertion on a restarted legacy HA leader arms
+  the publication gate (ADR-0064 part D6e), state only.** `POST
+  /api/cluster/ha/promote` on a revalidating node now arms the gate, on disk,
+  before the assertion's new term is saved, because an assertion is not
+  evidence that the standby did not lead meanwhile. If the gate cannot be
+  written the assertion records nothing and is refused. Resumes on the
+  standby's evidence arm nothing.
+
+- **A running leader that re-acquires its lapsed lease arms the publication
+  gate in place when another node may have led meanwhile (ADR-0064 part D6d),
+  state only.** Lease recovery now decides from the same lease history as a
+  restart: after another holder, an unreadable history, or a grant for a
+  lineage this node never opened, it starts a new configuration lineage and
+  arms the gate for it, both on disk, before write authority returns. If the
+  arming cannot be written the recovered lease is dropped and the recovery
+  retries. A recovery after this node's own grant arms nothing.
+
+- **A lease-mode leader restart arms the publication gate when another node
+  may have led meanwhile (ADR-0064 part D6c), state only.** Every lease grant
+  now records the lineage it is for in the etcd lease history key. A restarted
+  leader arms the gate, before its leader role is visible, when that history
+  shows a grant to another node, or a grant to this node ID for a lineage it
+  never opened (a copy restored from backup), or cannot be read. An etcd role
+  granted only the exact lease key (so the history key is refused) arms on
+  every resume and logs the fix: grant the role the lease key's prefix. The
+  first resume after this upgrade arms once, because earlier grants carry no
+  lineage. A gate that cannot be written refuses the resume, which is retried.
+  Because a grant replaces the history it is judged by, each resume and lease
+  recovery first records its grant as pending (`ha_lease_pending.json`), so a
+  decision lost to a refused write, a crash or a recovery still arms on the
+  next resume; if that record cannot be written, nothing is acquired. The
+  arming disarms by itself as in D6b. Nothing served depends on it yet.
+
+- **The publication gate arms on promotion (ADR-0064 part D6b), state only.**
+  Every promotion arms the gate, durably in `ha_publish_gate.json` beside the
+  ancestry record, before it takes the lease; a gate that cannot be written
+  refuses the promotion, which stays retryable. The gate disarms automatically
+  once every enrolled data plane has reported a trusted version since the
+  arming, on demotion, and when a promotion does not complete; HA genesis
+  starts unarmed. Arming and disarming are audited (`ha.publication_gate.arm`,
+  `ha.publication_gate.disarm`). `GET /api/cluster/ha` shows the armed state,
+  the promoted-from segment and the disarm progress. Nothing served depends on
+  the gate yet: its serving rules land with the operator release.
+
+- **Alerts on data-plane provenance conditions (ADR-0064 part D5b).** Two new
+  webhook events, with Alerts-panel checkboxes:
+  - `publication_gate_not_ancestry`: data planes hold a validly tagged version
+    this control plane never received (unreplicated commits of a previous
+    leader, or a split brain).
+  - `publication_gate_contradiction`: a data plane's tag contradicts the
+    ancestry record (restore from backup, memory revert, or key compromise).
+
+  Each pages once on entering, with the node count. `publication_gate_recovered`
+  fires only after ten clear minutes, and a flapping condition never re-pages.
+  Only nodes that reported within five minutes count. A page is spent only when
+  an enabled webhook subscribes to its event, so subscribing during an episode
+  still pages. Evaluation runs at most every 15 seconds, off the poll path.
+
+- **The fencing lease records every grant (ADR-0064 part D6a).** Each
+  acquire also writes `/culvert/ha/leader-history`, in the same etcd
+  transaction as the lease key. That key holds the holder and a caller note,
+  and is bound to no lease, so it survives a lapse. The acquire returns the
+  previous grant's holder, note and epoch (`halease.HistoryAcquirer`). Nothing
+  reads it yet; arming will. If etcd enforces role-based access, grant the
+  prefix `/culvert/ha/leader` (see `docs/operator/ha-lease-failover.md`). A role
+  granted only the exact lease key, which was enough before, still elects a
+  leader: the acquire falls back to the lease key alone and reports the history
+  unrecorded. The test fake can now model revision gaps.
+
+- **The control plane classifies what each data plane says it holds
+  (ADR-0064 part D5a).** Every `GetConfig`, `GetConfigDelta` and heartbeat
+  report is classified against this node's ancestry record and provenance
+  keyring: holds nothing, trusted, not ancestry (a validly tagged version this
+  node never received), contradiction, or unknown. One in-memory entry per
+  node (bounded at 4096, with an overflow count), pruned when the node is
+  removed, re-enrolled or revoked. `GET /api/cluster/ha` reports it as
+  `publication_gate` (counts, the lineage-less aggregate, up to 50 non-trusted
+  nodes, operator lines), and the HA panel shows the lines. Display only:
+  nothing served changes. Under `--cluster-insecure` a caller without a
+  certificate is accounted to the node ID it states, or its address, and is
+  never authenticated.
+
+- **Data planes now report the provenance of the configuration they hold
+  (ADR-0064 part D4b).** A data plane keeps the lineage, digest and tag of the
+  last snapshot or delta it applied, including across a restart, and states
+  them on its config polls and heartbeats. Applying an untagged snapshot
+  clears them. A delta is now offered only from a base with the lineage the
+  node states, so the same version from another lineage gets a full resync.
+  Older nodes and control planes ignore the new fields.
+- **Config snapshots now carry their provenance (ADR-0064 part D4a).** Each
+  snapshot a control plane commits records the activation lineage that
+  committed it, and every copy served to a data plane (full, delta and the
+  bootstrap path) carries the digest of the committed bytes and a provenance
+  tag over lineage, version and digest. A commit made without a keyring is
+  served untagged. The "unchanged" replies now report the committed version
+  and lineage. All fields are additive: older data planes ignore them, and
+  nothing yet acts on a tag.
+- **HA standbys now receive the leader's provenance keyring (ADR-0064
+  part D, step 3c-2b; nothing uses it yet).** The HA bundle carries the
+  keyring encrypted with the HA token, bound to its own field, so it cannot
+  be opened under another token or as another field. The leader re-encrypts
+  it only when the keyring changes. The standby adds the leader's keys to
+  its own and saves the result next to its cluster CA before applying
+  anything else from the bundle. If the keyring cannot be opened or saved,
+  or the standby's own keyring is unreadable (it is never overwritten), the
+  standby logs it, still applies the bundle's policy and revocations, and
+  retries every 15 minutes or when the leader's keyring changes. It cannot
+  be promoted while its own keyring is unreadable. A leader on an older
+  build sends no keyring, and the standby keeps its own.
+
+- **Control planes now hold a provenance keyring (ADR-0064 part D, step
+  3c-2a; nothing uses it yet).** Each control-plane activation loads
+  `provenance-keyring.json` from the cluster CA directory, or generates it
+  on the first activation of this build. It is stored like the cluster CA
+  key: encrypted under the same KEK when `CULVERT_CLUSTER_CA_ENCRYPT` is
+  set, with the same migration of a plaintext file. A keyring that cannot be
+  read or decrypted is never replaced. On an HA-configured node, a keyring
+  that cannot be loaded or saved stops the node from becoming a control
+  plane (and is held HA-gated), and HA enable or a promotion is refused
+  before taking the fencing lease; a standalone node logs it and
+  continues. `--backup` archives the keyring with the CA, and a trust-root
+  restore restores it; an archive without one keeps the live keyring.
+
+- **Each configuration commit now records a digest of the exact bytes it
+  committed (ADR-0064 part D, step 3c-1; no behavior change).** The commit
+  is stamped with its version and time before the existing size check
+  measures it, and SHA-256 over those bytes is kept beside the published
+  snapshot for the publication gate. No extra marshal is made. The HA
+  first-publish preflight now measures the snapshot as it will be
+  committed (with its version and time), so it refuses a snapshot whose
+  first commit would exceed the size budget, instead of passing it.
+
+- **An HA standby now records whose configuration history it holds
+  (ADR-0064 part D, step 3b).**
+  - The leader's HA bundle carries its lineage and ancestry record (both
+    omitted by older builds, which newer standbys accept).
+  - Before applying a bundle from a leader it does not already follow, a
+    standby writes `ha_ancestry.json` as resyncing (trusting nothing); if
+    that write fails the bundle is not applied and the next poll retries.
+    After the apply is durable in every store and in the standby bundle
+    file, the record follows the leader's, capped at the version just
+    applied. A leader on an older build leaves the standby's record
+    resyncing, and so does a restart whose bundle replay did not restore
+    what the record followed.
+  - Nothing decides by the record yet; the publication gate will.
+
+- **The control plane now records which configuration versions it issued,
+  per activation (ADR-0064 part D, step 3a).**
+  - Every control-plane activation, HA promotion and HA enable opens a new
+    lineage, and every configuration commit while leading is written to
+    `ha_ancestry.json` (beside the version floor) before data planes can
+    see it. A node that stops leading stops recording on that lineage.
+    Nothing decides by the record yet; the publication gate will.
+  - On an HA-configured node, a lineage or commit that cannot be written is
+    refused: a promotion stays standby; a boot activation does not start
+    the Control Plane and holds the node HA-gated (leader-gated requests and
+    distributed configuration changes refused, `/healthz` 503) until it is
+    restarted with working storage; the commit is rejected, and its
+    `config_snapshot_rejected` page names the record, not the snapshot size;
+    HA enable fails. A standalone node logs the failure and continues.
+  - The version counter refuses a commit at the top of its range instead of
+    wrapping.
+
+- **Foundations of the HA publication safety gate (ADR-0064 part D, steps 1
+  and 2; no behavior change).**
+  - `internal/ancestry`: the record of which configuration versions, per
+    control-plane activation, are ancestors of what a node holds. The gate
+    decides by it (an allowlist) instead of by version numbers.
+  - `internal/provenance`: the tag that proves a control plane really
+    committed a version, so a data plane's report can never make it act on
+    a version that was not issued.
+  - Neither is wired yet. ADR-0064 now carries part D's design (revision 3,
+    from draft PR #2146) and the implementation status.
+
+- **A configuration commit is no longer recorded durable while a session
+  secret or cluster enrollment change is still unwritten (durability
+  workstream, generation race part 3b).**
+  - The session secret and `cluster.json` now count their changes, and
+    `config_store_durability` names them while memory is ahead. Every
+    configuration store on the durability ledger is now tracked.
+  - Node heartbeats and connected/disconnected status are not counted: they
+    change every few seconds, are not configuration, and would keep
+    `cluster.json` listed almost permanently.
+  - A session key that lives only in memory by design (the boot key, an
+    environment override, a data plane's received key before any rotation is
+    persisted) is not counted either: there is nothing to write.
+- **A configuration commit is no longer recorded durable while an SSL bypass
+  or DPI change is still unwritten (durability workstream, generation race
+  part 3a).**
+  - The SSL bypass list and the DPI patterns and bypass hosts now count
+    their changes like the other stores, and `config_store_durability` names
+    their files while memory is ahead.
+  - Saves of the SSL bypass list now run one at a time. Before, two saves
+    could overlap and the older snapshot could be renamed last, silently
+    dropping the newer change from disk.
+  - A reload that races a save of these files is not recorded durable.
+  - The session secret and `cluster.json` follow.
+- **A configuration commit is no longer recorded durable while a policy,
+  category group, decryption profile, URL category or category override
+  change is still unwritten (durability workstream, generation race part
+  2).**
+  - These five stores now count their changes the way the blocklist and
+    threat feed do, and `config_store_durability` names their files while
+    memory is ahead.
+  - They change memory first and roll back when the save fails or the change
+    is refused. A rollback of a store whose memory matched its file before
+    the change is not reported; one over an unsaved change still is. Loading
+    a file is not a change; a load that assigns IDs or migrates values is,
+    until its save lands.
+  - Policy rules rolled back after a failed save stay listed until the next
+    policy save (the failed save is already reported).
+- **A configuration commit is no longer recorded durable while a blocklist or
+  threat feed change is still unwritten (durability workstream, generation
+  race part 1).**
+  - Before, a commit that captured a store's new memory while that store's
+    save was still running was recorded durable, and stayed so if the save
+    then failed: the durability ledger learns a save's outcome only when it
+    ends.
+  - The blocklist (main file and `.manual` sidecar) and the threat feed
+    database now count each change to their memory and the change their last
+    landed write held (`internal/storegen`). While memory is ahead of the
+    file, `config_stores_durable` is false, the commit record's
+    `stores_durable` is false, and `config_store_durability` names the file.
+  - Every configuration store the ledger tracks now declares how this window
+    is closed for it; the remaining stores (SSL bypass, DPI, session secret,
+    `cluster.json`) are named pending and follow.
+  - Saves of one blocklist file, and of the threat feed database, now run
+    one at a time. Before, a feed merge and an admin edit could save at
+    once and the older snapshot could be renamed last, silently dropping
+    the newer change from disk.
+- **A promoted standby makes the configuration it adopted durable
+  (durability workstream PR8).**
+  - Before, a node promoted from standby enforced and published the leader's
+    memory-only settings (default action, IP filter, rate limit, rewrite
+    rules, base URL, OTLP) but never wrote them, so a restart as leader came
+    back on its own pre-promotion settings and published those fleet-wide.
+  - `promote()` now saves `admin_settings.json` once, after the lease grant
+    and before the Control Plane activation's first publish. Every promotion
+    path is covered, including a demoted ex-leader re-promoting.
+  - A promotion waits for a bundle apply already in progress, and the sync
+    loop applies no bundle once a promotion has begun, so the handover and
+    the activation's first publish never see a half-applied bundle.
+  - A failed save never refuses the promotion: it is logged, and the
+    durability ledger keeps leader commits recorded not durable until a
+    later save lands. Syncing a bundle still never writes the file.
+- **An HA standby persists the leader bundle it applied and replays it at
+  boot (durability workstream PR7).**
+  - Before, a restarted standby rebuilt its memory-only slices (default
+    action, IP filter, rate limit, rewrite rules, base URL, OTLP) from its
+    own boot settings, not from the bundle it had been serving.
+  - The bundle's config is one atomic file,
+    `ha_standby_config_snapshot.json`, written once per leader generation
+    and replayed in `startHAStandby` before the standby syncs. One file means
+    one generation: a restart never mixes slices from different versions.
+  - A replay does not mark the node synced, so automatic promotion still
+    needs a fresh sync. A file at or below the node's own committed version,
+    a corrupt file and an unknown format stamp are not replayed. A failed
+    write is reported and does not fail the sync.
+  - The file never holds the session signing key; `.session_secret` remains
+    its only at-rest copy, so a replay cannot roll back a key rotation.
+  - `GET /api/cluster/ha` gains `standby_bundle_replay`,
+    `standby_bundle_replay_reason`, `standby_bundle_version` and
+    `standby_bundle_durable`; the OpenAPI contract and generated frontend
+    types are updated.
+  - Data planes and standalone nodes never write the file. A promoted node
+    still restarts as leader on its own settings until PR8.
+- **`GET /api/cluster/convergence` shows each data plane's configuration
+  durability (durability workstream PR6).**
+  - New per-node fields: `last_good_version` (the snapshot version a restart
+    would re-apply), `stores_durable` (the node's store files are registered
+    and their last writes landed) and `durability_reported` (false for an
+    older build, whose values are unknown).
+  - They travel in the data-plane heartbeat as additive `omitempty` fields
+    behind a capability bit, so mixed-version clusters keep working.
+    `converged` is unchanged. The OpenAPI contract and the generated
+    frontend types are updated.
+  - A failed DPI pattern write during a snapshot apply is now logged; it was
+    silently ignored. The patterns stay enforced and the ledger marks the
+    file.
+- **`/healthz` and `GET /api/cluster/ha` report configuration durability
+  (durability workstream PR5b-3).**
+  - `config_stores_durable`: whether a config commit made now would be
+    recorded durable, by the same predicate the commit record uses.
+  - `config_restart_trust`: the startup verdict on the commit record
+    (`verified`, `unverified`, `no_record`; Control Plane only).
+  - The viewer-gated HA status also carries `config_restart_trust_reason`
+    and `config_restart_durable_through`; the unauthenticated `/healthz`
+    carries the states only. Neither field changes a status code or
+    `status`. Additive response fields; the OpenAPI contract and the
+    generated frontend types are updated.
+- **Each config commit records whether it was durable, and a restarted
+  Control Plane reports it (`config_restart_trust`, durability workstream
+  PR5a).**
+  - Every commit writes `stores_durable` and `durable_through` into
+    `cp_config_version.json`, in the same atomic write as the version floor,
+    so the version and its durability claim cannot disagree and no extra
+    fsync is taken.
+  - At startup the record is read back. A new `warn` diagnostics row,
+    `config_restart_trust`, appears when it does not show the last committed
+    configuration as durable. The row is report-only: no commit is refused
+    and `/ready` does not change. Like any `warn` row it holds the
+    diagnostics verdict at `warn` until the next restart after a durable
+    commit; the verdict gates nothing.
+  - Compatibility: older builds read only `version` and ignore the new
+    fields. A record written by an older build reads as unverified.
+
+- **Diagnostics now name each configuration store file whose latest save did
+  not land (`config_store_durability`, durability workstream PR2).** The
+  `storage_path` row reports the data volume as a whole and recovers as soon
+  as ANY later write succeeds — typically the config version the same change
+  records — so a store whose own save failed (blocklist, SSL bypass, admin
+  settings and the rest) was invisible by the time anyone looked. A new
+  per-file ledger tracks the configuration-store files registered at startup
+  (every store the cluster snapshot captures, plus `admin_settings.json` and
+  `cluster.json`): a failed write names the file, and only a later
+  successful write to the SAME file clears it. A write whose content landed
+  but whose directory sync failed is listed separately ("may not survive a
+  crash"); a filesystem without directory sync counts as clean. The new row is
+  `warn`, absent while every file is current, lists base names only, and is
+  report-only: no save path, HTTP response, readiness verdict (`/ready`) or
+  diagnostics verdict changes. A store whose save is durable-or-nothing
+  (policy rules, PAC, IdP profiles) is also listed after a failed save, until
+  its next successful save, even though its memory was rolled back.
+
 ### Changed
 
 - **The maintenance agent now finishes an upgrade's interrupted health check
@@ -42,6 +420,145 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   closure (both privilege modes, both image stores, negative controls).
 
 ### Fixed
+
+- **Category drift no longer blocks an HA promotion (POL-902, owner decision 4).**
+  - Every fenced HA transition first commits the committed configuration,
+    unchanged, with only its new fencing epoch.
+  - That commit re-checked category references against the node's current
+    categories. If a feed update had since dropped a category one of the rules
+    names, the commit was refused, the grant was abandoned and the node stayed
+    standby on every attempt.
+  - The epoch-only commit now skips that one check. Every other check still
+    runs, and a full or address publish still checks references.
+
+- **A configuration publish refused for a dangling reference no longer tells
+  the operator to shrink a collection.** The cluster's reference check judges
+  category names against the node's current category authorities, so after a
+  feed generation or an override drops a category that a rule or category
+  group names, full publishes, address publishes and HA epoch commits are
+  refused. Their `config_snapshot_rejected` alerts carried the size gates'
+  advice ("reduce the oversized collection"); they now name the dangling
+  reference and say to fix or remove it, or restore what it names. Size
+  refusals keep their advice. The refusals themselves are unchanged; what
+  should happen on such drift is open (POL-902,
+  `roadmap/POL-902-CATEGORY-DRIFT-PROPOSAL.md`).
+
+- **A new priority tie can no longer be installed through a draft commit or a
+  replace-mode config import (POL-006, owner decision C: strict priority
+  validation).**
+  - The draft commit checked each rule against the rulebase excluding its
+    own priority, so it never saw a second rule at the same priority; a
+    replace import missed two rules at priority 0 or below, such as two
+    unnumbered rules, which it installed as a tie at 0.
+  - Both now refuse a new shared priority (400, naming both rules; a refused
+    commit keeps the draft and a refused import changes nothing). A tie
+    already in the running policy for the same rules does not block a draft
+    commit. Nothing is renumbered.
+  - Merge import and the policy API still give an unnumbered rule a free
+    priority. Upgrade note: a replace import of a hand-written backup with
+    two unnumbered rules is now refused; number them.
+
+- **A config commit is no longer recorded durable while a store file that
+  could not be loaded at startup still holds older content (durability
+  workstream PR5b-2).**
+  - Several stores keep running when their file exists but cannot be
+    loaded: bandwidth, node groups, file blocking and file-type profiles,
+    decryption profiles (also when invalid entries were skipped), category overrides and groups, the threat-feed
+    database, the blocklist `.manual` sidecar, `cluster.json`, IdP profiles
+    dropped as invalid, and state files that could not be moved aside. They
+    start with defaults or partial content, so the first commit after boot
+    captured memory that a restart would not reload, yet was recorded
+    durable because no write had failed.
+  - Each such file is now carried by `config_store_durability` until a save
+    of it lands, and commits are recorded not durable
+    (`stores_durable=false`) for that span. A missing file is not affected.
+    Nothing is refused and no load or save behaviour changes; an unreadable
+    decryption-profile file is now reported as a load error instead of being
+    treated as a first run (the store still starts empty).
+  - Known and unchanged: saving such a store replaces its file with what
+    memory holds, so its older content is lost unless the file is fixed and
+    the node restarted first.
+- **A config commit is no longer recorded durable while an admin settings
+  save is still running, and a rollback's unsaved settings are reported
+  (durability workstream PR5b).**
+  - Many admin settings doors save `admin_settings.json` in the background,
+    so a publish could commit before that save finished and record the commit
+    as durable even when the save then failed. Each save now counts as
+    outstanding from the moment it is requested. A publish waits up to 2
+    seconds for the saves requested before it, and a commit made while one is
+    still outstanding is recorded not durable (`stores_durable=false`).
+  - A configuration rollback restores the default action, IP filter and rate
+    limit without saving them (CHAOS-46, unchanged). The
+    `config_store_durability` row now lists `admin_settings.json` until the
+    next admin settings save, and the rollback's commit is recorded not
+    durable, so `config_restart_trust` reports it after a restart. No request
+    is refused, and `/ready` does not change.
+
+- **SSL-bypass and file-block-extension changes whose save fails no longer
+  report success (durability workstream PR3b).**
+  - The add and remove doors for both lists answered 200/204 and recorded a
+    config version even when the save never landed. A restart then silently
+    reverted the change.
+  - On a failed write they now take the same response as the blocklist doors
+    (PR3a):
+    - the change stays applied in memory;
+    - the reply is a 500 "… applied in memory but failed to persist";
+    - the audit action is `<action>.unpersisted`;
+    - no config version is recorded.
+  - Enforcement does not change: an SSL-bypass pattern whose save failed is
+    live until restart, exactly as it was before this change. Only the reply
+    stops claiming it is durable.
+  - A healthy save responds exactly as before.
+
+- **Bandwidth-policy and node-group changes whose save fails no longer report
+  success (durability workstream PR3c).**
+  - The create and delete doors for both stores answered 200 even when the
+    save never landed. A restart then silently reverted the change.
+  - On a failed write they now take the same response as the blocklist,
+    SSL-bypass and file-block doors (PR3a, PR3b):
+    - the change stays applied in memory;
+    - the reply is a 500 "… applied in memory but failed to persist";
+    - the audit action is `<action>.unpersisted`.
+  - These doors never recorded a config version, and still do not.
+  - A validation refusal is still a 400 that changes nothing, and a healthy
+    save responds exactly as before.
+
+- **Admin-settings changes whose save fails no longer report success
+  (durability workstream PR4).**
+  - The default-action, security (IP filter and rate limit), connection-limit,
+    network, OTLP and session-timeout doors saved `admin_settings.json` on a
+    detached goroutine and answered 200 before the write finished, even when
+    it failed. A restart then silently reverted the change. The default-action
+    and security doors also recorded a config version over it.
+  - They now wait for the save. On a failed write they take the same response
+    as the blocklist and other store doors (PR3):
+    - the change stays applied in memory;
+    - the reply is a 500 "… applied in memory but failed to persist";
+    - the audit action is `<action>.unpersisted`;
+    - no config version is recorded.
+  - The request now includes the settings write (it carries the IP filter
+    list). Other admin-settings writers keep the detached save for now.
+  - A healthy save responds exactly as before.
+
+- **Blocklist changes whose save fails no longer report success (durability
+  workstream PR3a).** Eight blocklist doors used to return 200/204 even when
+  the save failed: add, remove, bulk remove, mode, the unattributed cleanup,
+  exception add and remove, and feed delete with `purge=entries`. Most also
+  recorded a config version over a file that never landed, so a restart
+  silently reverted the change.
+  - On a failed write they now answer the same way the DPI and
+    threat-allowlist doors already do:
+    - The change stays applied in memory, so enforcement is unchanged.
+    - The response is a 500 "… applied in memory but failed to persist".
+    - The audit action is `<action>.unpersisted`.
+    - No config version is recorded.
+  - A lost `.sources` attribution sidecar counts as a failure. Without it, a
+    restart turns feed entries into unattributed ones, which the cleanup door
+    would then purge.
+  - A healthy save responds exactly as before.
+  - The legacy admin panel already shows a failed response's message, so it
+    needs no change. The OpenAPI spec documents the new 500 on each affected
+    operation.
 
 - **A resumed health check or startup reconcile that passed with a failing
   degraded readiness row no longer drops the warning (contract `UPG-901`).**
@@ -102,6 +619,142 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   docs/operator/release-management-agent.md.
 
 ### Security
+
+- **A URL-category pattern written as a Unicode domain name, or with
+  surrounding whitespace, now matches its destination.** Category patterns are
+  stored as typed (the category API, config import and rollback, cluster
+  apply and the legacy SaaS merge keep them verbatim), and the category store
+  indexed them lower-cased only while every request host is IDNA-normalised.
+  So a pattern such as `bücher.example`, or ` blocked.example ` pasted from a
+  list, matched no traffic in any spelling, and a Block or Drop rule over that
+  category enforced nothing (fail-open), on both the category and the
+  category-group path. For built-in categories the signed-feed view already
+  matched those patterns, so the decision also changed with whether the view
+  was armed. The store now indexes every pattern in the request's canonical
+  form (`hostutil.NormalizeHost` of the trimmed pattern), the form the view
+  uses; stored patterns, the persisted file, the cluster wire form and the
+  category fingerprint are unchanged. Patterns that do not IDNA-encode are
+  indexed as before, and a blank pattern names no host.
+
+- **A legacy HA leader no longer resumes leadership on its saved role alone
+  (ADR-0064 part C).** Without a fencing lease, a leader that restarted read
+  `role: leader` from `ha_config.json` and led again — also when its standby
+  had promoted while it was down. It now resumes only on evidence: no standby
+  ever synced from it; its standby **promises** not to promote for 60 seconds
+  (granted on the standby's own poll, persisted by the standby before it is
+  sent, authenticated with the HA token both ways), and the node commits
+  within 45 seconds of asking, measured on its own clock; or an operator
+  asserts it with the promote endpoint (audited, with a warning).
+  If the configured peer answers as leader of any term, the node joins it as
+  standby by itself. That the peer cannot be reached is never evidence.
+  **Operator-visible effect:** until authority is established the node holds
+  no HA role: `GET /api/cluster/ha` shows `authority: revalidating`, `/healthz`
+  is 503, leader-gated cluster RPCs and CA issuance are refused, and changes to
+  distributed configuration are refused — the admin API answers 503
+  `ha_write_hold` (identity-provider profile mutations included; reads, logins
+  and the HA endpoints are not) and a SIGHUP reload skips them. The same hold
+  applies while `ha_config.json` cannot be read. The hold is
+  per route: settings that belong to the node itself (upstream proxies, log
+  level, syslog, metrics token, admin-UI allowlist, alert webhooks, OCSP,
+  YARA, scanner settings, certificates, CDR instances, release dispatch)
+  stay writable. The proxy
+  keeps serving its last configuration. While a legacy standby holds such a
+  promise it does not promote — automatically or on a manual promote, which
+  answers 409 `promise_pending` with the remaining time unless the request
+  carries `{"break_promise": true}` (audited; use it only when the leader is
+  known to be down) — and does not page for a manual failover; when a promise
+  ends without a sync the standby needs three fresh failed rounds. An
+  auto-failover standby promises for at most 5 minutes per episode. The HA
+  status shows `promise_status` on the leader and `promise_remaining_s` /
+  `promise_refused` on the standby. The leader accepts a promise from the
+  standby on record, from its advertised IP or from the IP its syncs were
+  observed from (`standby_observed_ip`, for a multi-homed or NATed standby);
+  an ignored promise is shown with the reason. A standby whose observed IP was
+  never recorded (an address recorded by an older build) or that changed is
+  still ignored until it syncs again. The break of a promise is audited
+  (`cluster.ha-promise-break`) when it happens, also if the promotion then
+  fails. **Upgrade the standby first:** an older
+  standby never promises, so a new legacy leader beside it waits for the
+  standby's own failover (then joins it) or for an operator. An operator's assertion still asks the
+  peer first, on the scaled sync deadline: if it answers as leader the
+  request is refused (409) and the node joins it; if it answers without
+  leading (starting, refusing, slow) the request is refused (409) with a
+  retry message. Otherwise it starts a new term two above the old one (never
+  the standby's promotion term) with no standby on record, so later restarts
+  resume without an operator, and keeps the former standby as an address to
+  ask, so a wrong assertion heals by joining that peer once it answers as
+  leader.
+  It fails closed: it never resumes by itself on time alone, and a standby's
+  poll is never evidence by itself. The distributed-configuration hold is armed at boot, before the Control
+  Plane listener (and, after a failed first bind, the admin API) can take a
+  request. Every step that commits a leadership decision (exposing the
+  leader role, adopting a peer and entering standby, persisting a scope or
+  config) re-checks it atomically with its effect: an HA transition since the
+  attempt began refuses it, and a decision past its deadline is not applied
+  (the node stays revalidating), so a resume that stalls while the standby
+  promotes never leads beside it, and a probe in flight across a fresh
+  **Enable HA** no longer turns the newly enabled leader back into a standby.
+  **Enable HA** is refused (409) on a node that already holds an HA role, and
+  a standby's config save no longer overwrites a transition that overtook it.
+  The probe's deadline is sized from this node's own published snapshot
+  (15 s to 300 s). A peer that rejects this cluster's HA token is not gone
+  for a restart either; the refusal names the safe exit (redeploy this node as
+  a standby of the node that leads; take HA off only once that node no longer
+  serves the fleet). Legacy mode still cannot guarantee a single
+  leader; the fencing lease is the supported way to get exclusive leadership.
+  The HA panel offers the assertion while revalidating and hides the
+  fresh-enable form. An assertion whose new term was saved but whose resume
+  failed is audited as recorded (409 "promote incomplete"), since the next
+  check resumes leadership under it without a further assertion. A SIGHUP reload during the hold skips only the
+  distributed settings and still applies node-local ones. A publish refused
+  because the node does not lead no longer raises the "config snapshot
+  rejected — reduce the oversized collection" alert. This revalidation does not apply
+  in lease mode, where the lease decides.
+- **A control plane that holds the leader role without the fencing lease no
+  longer serves configuration.** A restarted leader that the lease refused,
+  with no standby to rejoin, kept the leader role read-only but still answered
+  config polls and standby syncs from the snapshot it held. The lease is the
+  authority: such a node now answers `GetConfig`, `GetConfigDelta` and `HASync`
+  with `Unavailable` (`CULVERT_PUBLISH_NOT_AUTHORIZED`), publishes nothing and
+  refuses configuration changes (503 `ha_write_hold`; a SIGHUP reload skips the distributed settings).
+  Data planes keep their last applied configuration, as on any failed poll. A
+  data plane that has never received a configuration cannot get its first one
+  from such a node. A legacy standby counts that answer as a live leader for
+  at most half the freshness window.
+- **The record that a standby has synced is durable before the first bundle
+  leaves, and stays.** `standby_synced` is written to `ha_config.json` before
+  the leader answers its first `HASync`, serialized so that an overlapping
+  second sync waits for it, independent of the standby-address record, and
+  scoped to the leadership (HA token and term) it was recorded under. Every
+  writer of `ha_config.json` is now serialized and carries a role-transition
+  generation; a resume persists what it loaded before the leader role is
+  visible. Previously a resume's last save could overwrite the record made by
+  the first sync it served. A leader that cannot write the record answers
+  `Unavailable` marked `CULVERT_LEADER_REFUSED`, which a standby counts as an
+  answer from a live leader (as it does a rejected HA token) instead of as an
+  unreachable one: a disk fault on a healthy leader no longer promotes its
+  standby.
+
+- **SOCKS5 now checks the threat-intelligence feed, and no longer accepts the
+  admin-console credential (SWG-901).** A SOCKS5 CONNECT to a domain on the
+  threat feed was served; it is now refused, in every policy mode. SOCKS5
+  username/password authentication had its own check, which accepted the admin
+  account's console password and ignored directory users in an LDAP profile.
+  It now uses the shared proxy credential resolver, restricted to providers that
+  can check a username and password directly (LDAP), and never the admin
+  account. See "Changed (breaking)" below for every behaviour difference.
+
+- **A plain-HTTP WebSocket upgrade no longer forwards the client's proxy
+  credential to the origin.** `handleWebSocket` serialised the client request
+  to the origin without the hop-by-hop strip the plain-HTTP and SSL-inspect
+  paths apply, so `Proxy-Authorization` — the local/LDAP password or OIDC
+  token the client presented to Culvert — reached whatever origin the request
+  named, in cleartext, whenever the request carried `Upgrade: websocket` and
+  `Connection: Upgrade` (whether or not the origin upgraded). The path now
+  strips hop-by-hop headers and restores only the `Connection: Upgrade` /
+  `Upgrade` pair. Operators whose users authenticate with Basic proxy
+  credentials and use `ws://` destinations should consider those credentials
+  exposed to those origins.
 
 - **A session secret rotated from the admin GUI now survives a restart.**
   `POST /api/session-secret` installed the new key in memory and returned 200,
@@ -166,6 +819,32 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     not persisted while the older `.session_secret` stays on disk; upgrading
     again would bring back that older key. Delete `.session_secret` before
     upgrading again, or rotate again right after the upgrade.
+
+- **A category-group Deny rule now blocks a host whose category lists it with
+  a trailing dot.** A category host entered as `example.com.` (the same name
+  as `example.com`) made the host a member of the category but classified it
+  as no category, and a `destCategoryGroup` rule decides from the
+  classification first, so a group Deny rule forwarded traffic that the
+  equivalent `destCategory` rule blocked — over plain HTTP, CONNECT and every
+  other path through the policy engine. The category index now uses one key
+  for membership and classification. The URL lookup API (`/api/urlcat/lookup`)
+  and request-log category of such a host now report the category instead of
+  none. The change applies to every category-group rule, not only Deny: a
+  group **Allow** (or any other action) rule placed above other rules now also
+  matches such a host, as the equivalent `destCategory` rule always did.
+  Operators who entered category hosts with a trailing dot should review the
+  category-group rules that cover them.
+
+- **SOCKS5 now applies the blocklist and plugins to IPv6 destinations, and
+  IPv6 SOCKS5 connections can succeed.** An IPv6 destination (ATYP 0x04)
+  reached the blocklist and plugin checks in brackets (`[2001:db8::1]`), so a
+  blocklist entry `2001:db8::1` never matched it, while HTTP CONNECT to the
+  same address was refused. The dial target was also bracketed twice
+  (`[[2001:db8::1]]:443`), so every IPv6 SOCKS5 CONNECT failed at resolution:
+  that accidental failure kept the blocklist miss from forwarding traffic, and
+  recorded it as a private-destination refusal. Both now use the bare
+  address, as CONNECT does. Clients that relied on IPv6 SOCKS5 failing should
+  note that it now connects when policy allows it.
 
 - **A restarting control plane no longer hands data planes an empty
   configuration, and a restarting data plane no longer loses the control
@@ -1202,7 +1881,244 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   not validate, so a persisted name keeps dispatching rather than being dropped
   on load; the escaped sink is what makes that safe. CWE-79, OWASP A03.
 
+### Changed (breaking)
+
+- **The SOCKS5 `shadow` mode and `proxy.socks5_policy_mode` are retired
+  (contract SWG-901, owner decision of 2026-12-05).** SOCKS5 always enforces
+  the active access policy; no configuration value turns that off.
+  - `socks5_policy_mode: shadow` (evaluate and record, never refuse) stops
+    startup naming the key, as `legacy` already did, and so does any value
+    other than `enforce`. Remove the key. Before upgrading a node that ran
+    `shadow`, review its `would_block` evidence: each one becomes a refusal.
+  - `socks5_policy_mode: enforce` still loads, has no effect, and is logged
+    as retired.
+  - Gone with the mode: the `SOCKS5 POLICY_WOULD_BLOCK` log line and the
+    `culvert_socks5_policy_decisions_total{mode="shadow"}` and
+    `verdict="would_block"` series. The enforce series keep their labels
+    (`mode="enforce"`), so existing dashboards and alerts still match. The
+    `socks5_policy_enforcement` diagnostics row is always `ok`.
+  - Previewing a candidate rulebase is proposed as a protocol-independent
+    policy-engine capability (`roadmap/CANDIDATE-POLICY-SIMULATION-PROPOSAL.md`),
+    not a per-listener switch.
+- **SOCKS5 is policy-enforced by default, and the `legacy` mode is retired
+  (contract SWG-901, owner decision 4).**
+  - A node with the SOCKS5 listener and no `proxy.socks5_policy_mode` now
+    decides every SOCKS5 CONNECT with the same rules and default action as
+    HTTP and CONNECT. It used to skip access policy. With rules present and
+    none matching, the default action now denies SOCKS5 too. An Allow rule
+    that requires TLS inspection refuses the connection, because SOCKS5
+    cannot inspect.
+  - `socks5_policy_mode: legacy` stops startup with a message naming the
+    replacement. Remove the key, or set `shadow` to preview verdicts first.
+  - The startup `WARNING` about unenforced SOCKS5 is gone with the posture
+    it described. The `socks5_policy_enforcement` diagnostics row is `ok` by
+    default, `warn` in `shadow`. The SOCKS5 policy metrics appear only on a
+    node with the listener configured, so other nodes are unchanged.
+  - Unchanged: the listener is off unless configured, and the threat feed
+    and the LDAP-only credential check apply in every mode.
+
+- **Proxy authentication, once established, never switches itself off (owner
+  decision "Durable Authentication Posture", 2026-11-23; contract AUTH-006).**
+  Each node now keeps a durable marker, `<data dir>/proxy_auth_posture.json`,
+  set the first time a proxy identity provider becomes usable — an LDAP, OIDC
+  or SAML profile enabled under **Identity Providers** (admin API/GUI, or a
+  Control Plane snapshot on a Data Plane node), or a legacy `ldap`/`oidc` block
+  loaded at startup. From then on, a node whose providers are all deleted,
+  disabled or fail to load refuses every request that requires authentication
+  (HTTP `407`; SOCKS5 never offers `NO-AUTH` and refuses username/password with
+  reason `auth_established_no_provider`) instead of admitting it as `unauth`.
+  Only an `Exempt` authentication rule or the `Exempt` default admits traffic
+  without credentials, exactly as on a node whose provider is still configured.
+  The marker survives restarts, configuration-version rollback (it is not on the
+  rollback surface and creates no configuration version), config import, later
+  Control Plane snapshots without providers, and backup restore (backups
+  include it and a restore merges it: it can set it, never clear it). There is
+  no API to clear it. A corrupt or unreadable marker is treated as established.
+  In a cluster the Control Plane also sends its posture to Data Plane nodes
+  (`ConfigSnapshot.proxy_auth_established`, merge-only): a Data Plane node that
+  enrols after the last provider was removed is established on its first
+  snapshot, and one that cannot record it rejects the snapshot.
+  What each installation sees:
+  - **Never had a proxy identity provider:** unchanged.
+  - **A provider is configured and loads:** unchanged.
+  - **Upgrading a node that stores identity provider profiles but none loads
+    or all are disabled**, or that has a legacy `ldap` block: the first start of
+    this release finds that evidence and marks the node established, so
+    authentication-required traffic that was being admitted as `unauth` is now
+    refused. Before upgrading, restore a working provider, or add scoped
+    `Exempt` rules (or the `Exempt` default) for traffic that must stay
+    credential-free.
+  New Diagnostics row `proxy_auth_posture` (since/by; `fail` while established
+  with no usable provider or with an unreadable marker), audit action
+  `auth.proxy_posture.established`, and an `auth_exempt_kill_switch` state for
+  an established node with no provider. Activating a provider now fails (`500`;
+  a snapshot is rejected) if the marker cannot be written first. See
+  [`docs/operator/proxy-authentication-posture.md`](docs/operator/proxy-authentication-posture.md).
+
+- **Admin-console credentials no longer authenticate HTTP proxy traffic (owner
+  Decision 2, 2026-11-23).** Management and data-plane identities are now
+  distinct on every listener. The admin account the setup wizard creates, every
+  account in the admin roster (`ui_users.json`) and the `-user`/`-pass`
+  (`auth.user`/`auth.pass`) pair sign in to the admin UI and API only; a
+  `Proxy-Authorization: Basic` credential is verified only by a proxy identity
+  provider — an enabled LDAP or OIDC profile under **Identity Providers**, or a
+  legacy `ldap`/`oidc` block in `config.yaml` — through the same shared resolver
+  SOCKS5 uses. There is no fallback to the admin account in any configuration:
+  not when no proxy provider is configured, and not when a configured provider
+  rejects the credential. What each installation sees:
+  - **Admin accounts only, `Require authentication` (the wizard's default):**
+    every proxy request that requires authentication is refused with a `407`
+    that nothing on the node can satisfy, and the admin pair is refused like
+    any other credential (`AUTH_FAIL`); SOCKS5 already behaved this way. The admin UI,
+    session login, RBAC and the `--reset-password` break-glass are unchanged.
+  - **LDAP or OIDC configured:** unchanged for directory users and OIDC tokens.
+    An admin who presented the console password instead of a directory/OIDC
+    credential is now refused.
+  - **No accounts and no provider:** unchanged (requests continue to Stage-2
+    policy as `unauth`).
+  - **Explicitly configured unauthenticated access** — an `Exempt`
+    authentication rule or the `Exempt` global default ("open mode") — is
+    unchanged for requests without credentials. A request that presents a
+    credential is still never exempted, so the admin pair now gets a `407`
+    there too.
+
+  **What operators must do:** before upgrading a node whose clients
+  authenticate to the proxy with the admin account, configure an LDAP or OIDC
+  identity provider and move those clients to directory/OIDC credentials (or
+  cover them with a scoped `Exempt` rule if they must stay credential-free).
+  Dedicated local proxy users, managed separately from admin accounts, are a
+  planned follow-up (`roadmap/LOCAL-PROXY-USERS.md`). The Diagnostics row
+  `auth_exempt_kill_switch` gains an admin-only-installation state, and
+  `auth_cr_no_credential_provider` now fires on a node whose only accounts are
+  admin-console accounts. The credential-verification governor (CHAOS-57,
+  `credential_verification`, `culvert_auth_verify_*`) is unchanged but is idle:
+  no proxy request reaches a local bcrypt comparison any more.
+
+These SOCKS5 changes are intentional (SWG-901, owner direction 2026-11-23). They
+apply whenever the SOCKS5 listener is enabled (`proxy.socks5_port` /
+`-socks5-port`), in every `proxy.socks5_policy_mode` unless stated. The full list
+with migration notes is in `docs/operator/socks5-policy.md` ("What changed").
+
+- **Threat feed blocks SOCKS5.** A destination domain on the threat feed is
+  refused with SOCKS5 reply `0x02` and a `THREAT_BLOCKED` request-log entry,
+  checked after the blocklist and before plugins, as for CONNECT. Previously it
+  was served.
+- **The admin-console credential no longer authenticates SOCKS5.** There is no
+  fallback to it in any configuration. A gateway whose only accounts are
+  admin-console accounts still requires SOCKS5 username/password, and now
+  refuses every SOCKS5 client (reason `provider_not_supported_for_socks5`). An
+  admin who is also a directory user signs in with the directory password.
+- **SOCKS5 credentials are checked by directory (LDAP) providers only.** SOCKS5
+  username/password goes through the shared proxy credential resolver: enabled
+  LDAP profiles in the identity-provider registry, in profile order, then a
+  legacy LDAP provider. OIDC (whose proxy credential is a bearer token and whose
+  login is interactive) and SAML identities are refused with reason
+  `provider_not_supported_for_socks5`; a wrong directory password is
+  `invalid_credentials`. Both appear in the `AUTH_FAIL` request-log entry's
+  action and in the new `culvert_socks5_auth_failures_total{reason}` counter.
+  Previously directory users in a registry LDAP profile could not authenticate.
+- **SOCKS5 requires username/password when an identity-provider profile is
+  enabled**, even with no local account. Previously a registry-only gateway
+  offered SOCKS5 without authentication.
+- **SOCKS5 request-log entries carry the user.** Entries after authentication
+  (`OK`, `BLOCKED`, `THREAT_BLOCKED`, `INVALID_HOST`, `SHUTTING_DOWN`,
+  `TUNNEL_CLOSED`, and the policy statuses) record the identity and
+  `auth_source` (`unauth` for a client without credentials).
+- **In `enforce`, an Allow rule that requires TLS inspection refuses the SOCKS5
+  connection** (`inspection_unsupported`) instead of tunnelling it uninspected.
+- **`proxy.socks5_policy_mode` accepts `enforce`.** It was rejected at startup.
+  The setting and the `legacy` default are transitional: once verification is
+  complete, `enforce` becomes the default and `legacy` is removed.
+
 ### Added
+
+- **A stored default policy action that is not exactly `allow` or `deny` is
+  now reported instead of silently enforced as deny (owner decision D,
+  `POL-007`).** Enforcement is unchanged everywhere: such a value is still
+  denied (fail-closed) and is never reinterpreted as allow. What changes is
+  that it is visible. An `admin_settings.json` value such as `Allow`, `ALLOW`,
+  `block` or ` allow` logs `AdminSettings: default_action "…" is not "allow"
+  or "deny"; enforcing deny (fail-closed)…`, raises
+  `culvert_default_action_noncanonical{source="admin_settings"}` and a
+  `default_action_stored_value` warn row on `/api/diagnostics`, and is written
+  back verbatim on unrelated settings saves (previously the next save silently
+  rewrote it to `deny`) until an operator sets Policy → Default action
+  explicitly. A config-version rollback whose stored value is not canonical
+  (including `""` from older versions and the legacy `block`) still applies
+  deny, and now says `default_action applied as deny (stored "…")` in the real
+  response's `warnings` and in the `config.rollback` audit detail (the dry-run
+  `valid` verdict is unchanged). A config import with such a value still keeps
+  the current action, and now returns `defaultAction "…" ignored: must be
+  "allow" or "deny"` in `warnings` on both the preview and the commit. A DP
+  applying a CP snapshot with such a value still enforces deny and applies the
+  rest of the snapshot, and now logs once and counts it
+  (`culvert_default_action_noncanonical_applied_total{source}`). YAML
+  `default_action` validation is unchanged (already strict). The registry's
+  stale `CULVERT_DEFAULT_ACTION` entry under `POL-002` was removed (no code
+  reads it). `POL-900` (boot-only derivation) is untouched.
+
+- **SOCKS5 access policy: `shadow` and `enforce` modes (SWG-901).** A new
+  startup-only key, `proxy.socks5_policy_mode`, puts SOCKS5 CONNECTs through the
+  Stage-2 access policy CONNECT uses: the same evaluator, rulebase and default
+  action, with the SOCKS5 user's identity, groups and authentication source.
+  `shadow` records the verdict without acting on it and charges no rule hit
+  counters or request-log entries. `enforce` acts on it: Allow connects; Drop
+  resets the connection without a reply; Block_Page, Redirect, an unrecognised
+  action and the default deny answer SOCKS5 reply `0x02` ("not allowed by
+  ruleset"); rule hit counters and request-log entries are charged as for
+  CONNECT. SOCKS5 has no TLS inspection, so in `enforce` an Allow rule that
+  requires inspection is refused (`inspection_unsupported`) rather than tunnelled
+  uninspected, unless the host is on the SSL bypass list or a fail-open
+  decryption profile has learned to exclude it — the same exceptions CONNECT
+  has. Both modes expose `culvert_socks5_policy_decisions_total{mode,verdict,reason}`
+  and `culvert_socks5_requests_total{atyp}`; shadow also logs a sampled
+  `SOCKS5 POLICY_WOULD_BLOCK` line and enforce one `SOCKS5 POLICY_*` line per
+  refusal. The default, `legacy` (or the key absent), still evaluates no access
+  policy; making `enforce` the default is a separate, later change. Unknown
+  values are rejected at startup; older releases reject the key, so remove it
+  before downgrading. See `docs/operator/socks5-policy.md`.
+
+- **SOCKS5 policy shadow mode (SWG-901 stage 2).** A new startup-only key,
+  `proxy.socks5_policy_mode: shadow`, evaluates each SOCKS5 CONNECT that passes
+  the existing gates against Stage-2 policy, using the same evaluator, rulebase
+  and default action as CONNECT. It records the verdict without acting on it,
+  through `culvert_socks5_policy_decisions_total{mode,verdict,reason}`,
+  `culvert_socks5_requests_total{atyp}` and a sampled `SOCKS5 POLICY_WOULD_BLOCK`
+  log line. A SOCKS5 connection is accepted or refused exactly as before in every
+  mode. Shadow evaluation charges no rule hit counters and writes no request-log
+  entry. SOCKS5 has no identity resolution yet, so it evaluates every client as
+  `unauth`, and identity or group rules can't match in shadow mode. The default,
+  `legacy` (or the key absent), is unchanged: no evaluation, no new series, no
+  new log lines. `enforce` and unknown values are rejected at startup. Older
+  releases reject the unknown key, so remove it before downgrading. See
+  `docs/operator/socks5-policy-shadow.md`.
+
+- **The SOCKS5 listener can be bound to one IP address (`-socks5-bind` /
+  `proxy.socks5_bind`).** It has always bound every interface (`:<port>`), with
+  no option to keep it off external interfaces other than a host firewall. An
+  operator can now set an IP literal (for example `127.0.0.1`, or a management
+  interface's address). Opt-in and startup-only: unset keeps the
+  every-interface bind byte for byte, so existing installations are unchanged.
+  Hostnames are refused at startup, naming the key, so the bound interface
+  never depends on DNS; the flag is validated on the resolved value because it
+  bypasses the config.yaml check. No admin API/UI setting, like the port
+  (`TestSOCKS5Bind_ExplicitLoopbackBindsLoopbackOnly`,
+  `TestSOCKS5BindAddress_Validation`, `TestFileConfig_SOCKS5BindValidatedAtLoad`).
+
+- **The legacy SOCKS5 policy posture is now disclosed (SWG-901, stage 1).**
+  The optional SOCKS5 listener has never called the policy engine: no policy
+  rules, no default action, no threat-feed check, no Stage-1 authentication
+  rules or IdP registry, and no inspection. Nothing said so - the README listed
+  only "CONNECT only", the enterprise prerequisites table gave its auth as
+  "Policy", and the deployment guide's copy-paste examples enable
+  `-socks5-port 1080`. A node with the listener configured now logs one
+  startup `WARNING` and shows a report-only `socks5_policy_enforcement` WARN
+  row on `/api/diagnostics`; the README "Limitations & Known Gaps", the
+  enterprise guides, the deployment guide and the SOCKS5 operator page state
+  what SOCKS5 does and does not enforce. Visibility only: SOCKS5 traffic
+  handling is unchanged, nothing appears on a node without SOCKS5, and
+  `/ready` (default and `?strict=1`) is unchanged - it is unauthenticated, so
+  it carries no posture row (`TestSOCKS5LegacyPolicyPosture_*`).
 
 - **Adding to the blocklist now reports what the gateway actually stored
   (Product Experience).** The admin UI's "Added N host(s)" / "Imported N hosts"
@@ -1353,6 +2269,23 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   touch a lock owned by another plane.
 
 ### Fixed
+
+- **A WebSocket upgrade to an origin that never answers no longer holds a
+  proxy goroutine and two sockets indefinitely.** On the plain-HTTP WebSocket
+  path the proxy dialled the origin, forwarded the upgrade request and waited
+  for the response on a connection with no deadline and no link to the client.
+  An origin that accepted the connection and stayed silent kept the handler,
+  the origin socket, the client socket and the client's per-IP
+  connection-limiter slot for as long as it kept TCP up — including after the
+  client had disconnected. Measured through the real listener: 500 upgrades to
+  a silent origin, each client disconnecting at once, left 470 goroutines and
+  940 descriptors held 40 s later; now 0 and 0. The exchange is bounded by the
+  30 s plain-HTTP origin budget (`upstreamRequestTimeout`) until the origin
+  answers `101`, and is released immediately when the client disconnects. An
+  established WebSocket tunnel is unaffected and keeps its own idle timeout.
+  **Behaviour change:** a response to an upgrade request the origin *declined*
+  (any status other than `101`) is now subject to the same 30 s whole-exchange
+  limit as every other plain-HTTP response; it previously had none.
 
 - **The maintenance agent no longer runs a keyed request a second time after it
   restarts.** The `idempotency_key` cache lived only in process memory. After a
@@ -2553,6 +3486,52 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   `io.CopyBuffer` actually does.
 
 ### Changed
+
+- **Policy rules that share a priority now evaluate in stored order
+  (POL-001 amended).** Publication sorted with an unstable `sort.Slice`: it
+  left every already-sorted rulebase and every rulebase of 12 rules or fewer
+  untouched, but on a larger unsorted rulebase with ties (a policy file, a
+  config-version rollback, a CP snapshot, a gap add or a priority edit) it
+  could silently swap the evaluation order of tied rules nobody edited — so a
+  Drop stored before an Allow for the same host at the same priority could
+  lose to the Allow. Ties now keep the order of the policy file, snapshot or
+  backup; nothing is renumbered. The gauge `culvert_policy_priority_ties`
+  (rules sharing a priority) and the `policy_priority_ties` diagnostics row
+  report ties. `PUT /api/policy?priority=` (and the auth-rule equivalent) with
+  no body priority, 0 or a negative one now keeps the rule's current priority
+  instead of storing that value, which created ties at 0. Refusing new ties at
+  the draft commit and at a replace import at priority 0 is not part of this
+  change.
+
+- **A policy rule can no longer be written with `destCategory` "any", "ANY" or
+  any other case of `Any` except the exact wildcard (POL-008).** Only exact
+  `"Any"` and an empty value mean any destination; category matching folds
+  case, so `"any"` was a reference to a category of that name and matched
+  nothing unless one existed — a Drop rule written that way silently dropped
+  nothing. `POST`/`PUT /api/policy` (both `?priority=` and `?id=`),
+  `POST`/`PUT /api/authpolicy` and policy-learning acceptance now answer 400 `destCategory "any" is not a
+  category; use "Any" (exact) or omit destCategory for any destination`, and
+  creating a URL category whose name is `Any` in any case (`POST /api/urlcat`,
+  and the upserting legacy `PUT`) answers 400. The check is part of the shared rule-ingress validation
+  (POL-006), so a config import refuses such a rule like the API does: a
+  replace-mode import is refused whole with a 400 naming the rule, and a
+  merge-mode import skips it and lists it in `warnings`. A draft commit whose added or
+  re-pointed rule references a category or category group that disappeared
+  since it was staged (for example a feed generation dropped the class) is
+  refused with the structured 400 `{error, referenceType, name, rule}`, and
+  nothing is activated. **Stored rules are untouched:** a policy file, draft,
+  config-version rollback or cluster snapshot carrying `"any"` or a dangling reference loads
+  and enforces exactly as before, and an existing category named `Any` stays
+  editable and deletable. `"any"` is never rewritten to `"Any"` — that would
+  turn a Drop that matches nothing into drop-all. Such rules are now reported
+  instead: one log line per rule once the category authorities have loaded
+  (and after each feed/override transition and SIGHUP reload), the gauge
+  `culvert_policy_rules_unresolved_refs{type="category"|"category_group"}`,
+  and the `policy_category_resolution` row on `/api/diagnostics`, all of
+  which clear without a restart once the reference resolves. What to do
+  about references that drift after they were written, and whether the data
+  plane should judge them against the control plane's set, is recorded as
+  the open question POL-902.
 
 - **A panicking feed round in `internal/feedsched` now reaches the crash plane,
   and the cold-start predicate can no longer kill the process.** The scheduler's

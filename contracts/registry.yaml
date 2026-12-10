@@ -30,6 +30,30 @@ protected:
   - .github/workflows/product-contracts.yml
 
 amended:
+  - id: SWG-901
+    reason: "Owner decision of 2026-12-05: retire the SOCKS5 shadow mode and its transitional setting; SOCKS5 must always enforce the active access policy and no listener-wide policy bypass may remain. Candidate-policy preview is kept as an architectural direction for a shared, protocol-independent capability (separate proposal), not a per-listener switch. The invariant drops its shadow exception and now says SOCKS5 is always decided by Stage-2 policy and that proxy.socks5_policy_mode is retired: shadow, legacy and any unknown value stop startup naming the key; enforce, the only behaviour and the value earlier documentation told operators to write, still loads, has no effect and is logged as retired, so such configs keep starting. The permitted shadow transition is removed and the forbidden transition now covers every configured value. Tests: added TestSOCKS5PolicyMode_ShadowRetiredAtLoad and TestSOCKS5Policy_NoListenerWideBypass (both written first and failing on the previous main, which served a destination policy refuses with the key set to shadow); TestSOCKS5ThreatFeed_RefusedInEveryMode is renamed TestSOCKS5ThreatFeed_Refused because there is one mode, with the same assertions; registered tests edited on purpose: TestSOCKS5Enforce_VerdictEqualsCONNECTVerdict no longer also runs the removed shadow evaluator over its corpus, TestSOCKS5PolicyMode_ConfigKey now pins the retired-key handling, TestSOCKS5PolicyMode_DefaultEnforces no longer installs a mode, and the enforce tests call newEnforceEnv without a mode argument. Unchanged: the culvert_socks5_policy_decisions_total series identity (mode=\"enforce\", now constant), the socks5_policy_enforcement diagnostics row (always OK), inspection refused rather than downgraded, the threat feed and the password-only credential resolver. owner_approved stays false: the owner approved the behaviour, not this wording."
+  - id: SWG-901
+    reason: "Owner direction of 2026-11-23 (decision 4 correction): after differential and e2e verification pass, move to secure enforcement defaults and retire legacy. Both conditions hold on main: the parity harness (socks5_parity_test.go: policy, threat-feed and identity differentials with negative controls) and the real-network suite (test/socks5-e2e: every row PASS, every mutant caught; rerun for this change with enforce exercised as the default and two new mutants). An absent or empty proxy.socks5_policy_mode now selects enforce; \"legacy\" (no Stage-2 evaluation) is retired and refused at load naming its replacement, so a config that still asks for it stops startup instead of being served with a posture it did not choose; shadow stays as an explicit preview. The mode's zero value is now enforce, and an invalid value resolves to enforce, so an unset or mis-parsed state fails closed. The status moves from open to enforced: the open question (when enforce becomes the default and legacy goes) is answered. The invariant now says SOCKS5 is decided by Stage-2 policy unless shadow is set; one forbidden transition (serving a destination unevaluated because the key is absent) and two tests are added (TestSOCKS5PolicyMode_DefaultEnforces, TestSOCKS5PolicyMode_ConfigKey). One registered test is edited on purpose: TestSOCKS5ThreatFeed_RefusedInEveryMode no longer lists legacy, which no longer exists; it still runs shadow and enforce. The policy metric families and the socks5_policy_enforcement diagnostics row appear only on a node with the listener configured, so an ordinary appliance's /metrics, diagnostics and startup log are unchanged. Unchanged: the listener stays off unless configured, inspection is refused rather than downgraded, the threat feed and the password-only credential resolver apply in every mode. owner_approved stays false: the owner approved the behaviour, not this wording."
+  - id: POL-006
+    reason: "Owner decision C (2026-11-23: deterministic ordering and strict priority validation), the door-level half of #2037 that POL-001's store-level amendment deferred because POL-006 requires it in the shared uniqueness check. validateRuleUniqueness identifies the rule it judges by its priority and skips a priority <= 0 (the single-rule API and merge import assign one through Add), so the two doors that install a rule set with its priorities as written could create a tie: a draft commit (tie-blind at every priority) and a replace-mode import (at priority 0 or below, e.g. two unnumbered rules, which ReplaceAll installs both at 0). The shared uniqueness check gains its set half, validateVerbatimPriorities (ui_helpers.go), used by both: a NEW shared priority is refused, naming both rules; a tie whose two rules hold that priority unchanged from running (same ID, same priority) does not block a draft commit, so a legacy rulebase does not strand drafts. A replace import passes no running set: every tie in it is new. A positive tie at replace import keeps the message the per-rule check gave it. Nothing is renumbered; merge import, the single-rule API, load, rollback and CP sync are unchanged. The invariant gains that sentence, one forbidden transition is added and the compatibility text names the newly refused case. One registered test is edited on purpose: TestRulesetIngress_ReplaceImportStillAcceptsAValidRuleset installed two unnumbered rules, which the policy API accepts only because Add numbers them, and which replace import installed as a tie at 0; its second unnumbered rule now has priority 3 (one unnumbered rule stays, still valid), and its comment says why. Mutants: removing the draft-commit call, removing the import call, treating no tie as inherited, accepting a tie when one side is inherited, and skipping priorities <= 0 each fail the new tests. owner_approved stays false: the owner approved the behaviour, not this wording."
+  - id: POL-002
+    reason: >-
+      Removed the stale CULVERT_DEFAULT_ACTION entry from configs: no code reads
+      that environment variable (the default action comes from YAML
+      default_action, admin_settings.json, the admin API, config import,
+      config-version rollback and the CP snapshot only), so the entry described
+      a configuration surface that does not exist. Invariant, code paths and
+      tests are unchanged; whether such a variable should exist is a separate
+      decision. Made with owner decision D (non-canonical default actions are
+      enforced as deny and reported, recorded as POL-007). POL-900's open
+      question (boot-only derivation, and how a derived allow persists) is
+      deliberately not resolved by this change.
+  - id: CLU-004
+    reason: "ADR-0064 part C (owner decision of 2026-11-28), widening in the same direction, no registered test edited. In legacy mode a sync round counts as answered — and so not toward the leader-unreachable threshold — not only when a bundle came back and was not applied, but also when the leader rejects the HA token (PermissionDenied), answers the marked live-leader refusal CULVERT_LEADER_REFUSED (it could not record the standby sync durably; not bounded), reports CULVERT_PUBLISH_NOT_AUTHORIZED, or reports CULVERT_NODE_STARTING; the last two for at most half the freshness window of one run, after which such rounds count again so neither a leader hung in start-up nor one that keeps refusing can block failover. Starting and holding answers never refresh the last-successful-sync time. The refusal alert has its own fire-once latch. The eligibility predicate itself is unchanged. Rule-2 standby promise (owner decision of round 7, ADR-0064 part C): while a legacy standby holds a valid promise given to its revalidating leader, it does not promote — automatic failover is blocked (promote() itself refuses, for every caller), a manual promote is refused with 409 promise_pending unless the operator passes the audited break_promise override — and the manual-failover page is suppressed; when the promise ends without a sync the failure streak restarts at 0 (the starting-grace clock is not reset). An auto-failover standby's promised time per episode is capped at the starting grace, so the worst case of a dead leader grows by at most one promise duration. The earlier CULVERT_LEADER_PROVING grace restart is removed. Tests added in ha_legacy_authority_test.go, ha_legacy_refused_bundle_test.go, ha_restart_authority_fixes_test.go and ha_promise_test.go (TestPromise_WhilePromisedTheStandbyNeitherPromotesNorPages, TestPromise_AnEndedPromiseRestartsTheFailureCount, TestPromise_AGrantAndAManualPromoteNeverBothWin, TestPromise_TheEpisodeCapAppliesOnlyWithAutomaticFailover). Not owner-approved wording."
+  - id: POL-001
+    reason: "Integrated 2026-11-29 on current main (store-level part of #2037; the door-level refusal of NEW ties is deferred because POL-006 requires it in the shared uniqueness check). Owner decision C (policy semantics): rules with EQUAL priority now evaluate in stored order (policy file, config-version snapshot, backup or CP snapshot order). Publication used sort.Slice, which is the identity on every sorted input and stable for n <= 12, so steady-state rulebases keep exactly the order they had; only an unsorted input with ties at n >= 13 (gap add, priority edit or move on a tied rulebase, or the first load of a hand-edited unsorted file) used to get an unchosen pdqsort permutation. Proven by a differential test against the old comparator. Existing rules are never renumbered; culvert_policy_priority_ties and the policy_priority_ties diagnostics row report ties. There is no upgrade-time order warning: pre-customer, there is no installed base to migrate (owner, 2026-11-23)."
+  - id: SWG-901
+    reason: "Narrowed from 'SOCKS5 traffic is subject to the same policy evaluation as HTTP and CONNECT' to the enforce mode that now implements it (SWG-901 stage 3/enforce; design record roadmap/SWG-901-SOCKS5-ALIGNMENT-PROPOSAL.md §6.5), and widened to the threat feed (D7) and the shared credential resolver (D8) on its password-only channel with no admin-console fallback (owner direction 2026-11-23). Owner Decision 4 placed SOCKS5 inside the managed boundary; the default mode stays legacy until the owner decides otherwise, so the entry stays open with that question. Inspect refuses per the owner direction of 2026-11-23, which supersedes D5."
   - id: AGT-900
     reason: "Owner direction of 2026-11-29 (ADR-0062 closure accepted): resume_interrupted_gate becomes on by default under converge, so the agent completes an authorized upgrade's interrupted health gate whenever the existing evidence establishes that doing so is safe; the explicit false is kept as the override and an explicit true with off is still refused. Absent, it is true with converge and false with off (an off agent runs no reconcile). Only the default changes: every admission condition of a resume (fresh image identity with the pinned digest, the recorded id at restarted, no armed rollback, Compose shown finished after a death inside up, the epoch and two-gate-run cap), the journal semantics and the never-replay boundary are unchanged, and no refusal condition is relaxed. The invariant and the resume transition say 'on (the default under converge)' instead of '= true'. Registered tests edited: TestConvergeRecovery_EveryKillPoint now expects the three kill points between the target's start and its gate (up_done_unrecorded, restarted_at_health_gate, restarted_at_verify) to resume and retire with one :resumed entry and no Docker change, and checks no :reconciled entry is written for them; its previous expectation is now TestConvergeRecovery_ResumeOffOverrideReports (registered: every kill point with the override false, those three reported exactly as before). TestLoad_ResumeInterruptedGate pins absent, explicit and off. A mutant restoring the old default fails all three kill points. owner_approved stays false: the owner approved the behaviour, not this wording."
   - id: AGT-900
@@ -146,10 +170,11 @@ contracts:
     area: policy
     status: enforced
     owner_approved: false
-    invariant: "Enabled access rules are evaluated in priority order and the first match decides; no match returns no decision."
-    authority: "Policy engine (policy.go)."
+    invariant: "Enabled access rules are evaluated in priority order, rules with equal priority in stored order, and the first match decides; no match returns no decision."
+    authority: "Policy engine (policy.go, policy_tie_order.go)."
     code:
       - "policy.go"
+      - "policy_tie_order.go"
     configs: []
     transitions:
       permitted:
@@ -157,11 +182,20 @@ contracts:
       forbidden:
         - "a later rule overriding an earlier match"
         - "a disabled rule deciding a request"
+        - "a publication reordering rules that share a priority"
+        - "renumbering stored priorities without an explicit operator action"
     tests:
       - {file: "policy_test.go", name: TestPolicyStore_Evaluate_FirstMatch}
       - {file: "policy_flow_e2e_test.go", name: TestPolicyFlow_PriorityFirstMatchWins}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_StableSortMatchesLegacyWhereItMustAgree}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_UntouchedTiesKeepOrderAcrossWriters}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_LoadUnsortedTiedFileKeepsStoredOrder}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_ReplaceAllAndSnapshotKeepTieOrder}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_EvaluateUnchangedForSortedInputs}
+      - {file: "policy_tie_order_test.go", name: TestPolicyTieOrder_TiedDropStoredFirstDecides}
+      - {file: "policy_tie_api_test.go", name: TestPolicyTies_PutByPriorityWithoutBodyPriorityKeepsStoredSlot}
     validation: integration
-    compatibility: "Every stored rulebase depends on this order; changing it changes the meaning of existing customer policies."
+    compatibility: "Every stored rulebase depends on this order; changing it changes the meaning of existing customer policies. Ties already stored keep the order they have in the file, snapshot or backup; a tied rulebase that drifted under the old sort keeps its persisted (drifted) order."
 
   - id: POL-002
     area: policy
@@ -174,7 +208,6 @@ contracts:
       - "proxy.go"
     configs:
       - "default_action"
-      - "CULVERT_DEFAULT_ACTION"
     transitions:
       permitted:
         - "explicit allow or deny chosen by the operator"
@@ -308,7 +341,7 @@ contracts:
     area: policy
     status: enforced
     owner_approved: false
-    invariant: "Every door through which an operator submits policy rules runs the one shared per-rule check (checkRuleIngress) and the shared uniqueness check; no door has a rule of its own. A rule that is invalid, or that the node cannot enforce as written (a schedule timezone it cannot load), is refused at all of them: a replace-mode config import holding one is refused whole before any section applies, with the running and persisted policy unchanged, and a merge-mode import skips and reports it, leaving any existing rule of the same identity untouched. A finding may be installed with a warning only when its enforcement is fail-closed at the point of use; today that is one finding, a Redirect host whose DNS lookup failed or was not made in time (the serve path re-checks it and answers 403): the single-rule API refuses it, an import installs it with a per-rule warning. An address literal is classified without DNS and never reaches that class. An import whose request is cancelled applies nothing. Recorded exceptions: the live SSO provider-reference check runs at the auth-policy API only (registry drift must not drop stored rules), and a draft commit re-validates its candidate without the source-literal check, because the candidate holds rules inherited from the running policy."
+    invariant: "Every door through which an operator submits policy rules runs the one shared per-rule check (checkRuleIngress) and the shared uniqueness check; no door has a rule of its own. A rule that is invalid, or that the node cannot enforce as written (a schedule timezone it cannot load), is refused at all of them: a replace-mode config import holding one is refused whole before any section applies, with the running and persisted policy unchanged, and a merge-mode import skips and reports it, leaving any existing rule of the same identity untouched. A finding may be installed with a warning only when its enforcement is fail-closed at the point of use; today that is one finding, a Redirect host whose DNS lookup failed or was not made in time (the serve path re-checks it and answers 403): the single-rule API refuses it, an import installs it with a per-rule warning. An address literal is classified without DNS and never reaches that class. An import whose request is cancelled applies nothing. Recorded exceptions: the live SSO provider-reference check runs at the auth-policy API only (registry drift must not drop stored rules), and a draft commit re-validates its candidate without the source-literal check, because the candidate holds rules inherited from the running policy. The two doors that install a rule set with its priorities as written, a replace-mode import and a draft commit, refuse a NEW shared priority at any value, 0 and negative included, through the set half of the shared uniqueness check; a tie whose rules both hold that priority unchanged from running does not block a draft commit."
     authority: "Policy rule ingress validation (policy_ruleset_ingress.go, ui_helpers.go)."
     code:
       - "policy_ruleset_ingress.go"
@@ -322,6 +355,7 @@ contracts:
       forbidden:
         - "a validation rule that exists at one operator-facing door only, other than the recorded exceptions"
         - "a replace-mode import installing a rule that is invalid"
+        - "a replace-mode import or a draft commit installing a priority tie that running did not already hold for the same rules, or renumbering a rule to avoid one"
         - "applying any section of an import whose rule set was refused, or auditing or versioning it"
         - "refusing an import because the importing node's resolver could not answer for a Redirect host"
         - "installing, at an operator door, a rule whose schedule timezone the node cannot load, or overwriting a working rule with one"
@@ -351,8 +385,83 @@ contracts:
       - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_MergePreviewAgreesWithApplyAndWarningsAreBounded}
       - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_UnsupportedVersionIsReportedBeforeRuleValidation}
       - {file: "policy_ruleset_ingress_unverifiable_test.go", name: TestRulesetIngress_ExportOfAnAPIBuiltPolicyReimports}
+      - {file: "policy_tie_ingress_test.go", name: TestValidateVerbatimPriorities}
+      - {file: "policy_tie_ingress_test.go", name: TestPolicyTies_DraftCommitRefusesNewTieButKeepsInheritedOne}
+      - {file: "policy_tie_ingress_test.go", name: TestPolicyTies_ReplaceImportRefusesTieAtAnyPriority}
+      - {file: "policy_tie_ingress_test.go", name: TestPolicyTies_MergeImportStillAssignsFreePriorities}
     validation: integration
-    compatibility: "A replace-mode import that used to succeed can be refused, including a backup this system exported while its policy held a rule from a policy file, a snapshot, a restored version or an older release that the API refuses: an inert sourceIP, duplicate names or priorities, an unnamed rule, a missing, case-folded or unknown action, a Redirect with an empty, non-http or private target, a schedule timezone the node cannot load. The 400 names the rule and the reason. A backup of a valid policy restores on a node without DNS, with warnings; on a node without a timezone database its scheduled rules are refused until tzdata is installed. Stored policy, rollback and cluster sync are unaffected. Evaluation of an empty action is unchanged (POL-901)."
+    compatibility: "A replace-mode import that used to succeed can be refused, including a backup this system exported while its policy held a rule from a policy file, a snapshot, a restored version or an older release that the API refuses: an inert sourceIP, duplicate names or priorities (including two rules at priority 0 or below, such as two unnumbered rules, which the policy API numbers but a replace import would install as a tie), an unnamed rule, a missing, case-folded or unknown action, a Redirect with an empty, non-http or private target, a schedule timezone the node cannot load. The 400 names the rule and the reason. A backup of a valid policy restores on a node without DNS, with warnings; on a node without a timezone database its scheduled rules are refused until tzdata is installed. A draft commit that would create a new priority tie is refused with the draft kept; a tie already in running does not block it. Stored policy, rollback and cluster sync are unaffected. Evaluation of an empty action is unchanged (POL-901)."
+
+  - id: POL-007
+    area: policy
+    status: enforced
+    owner_approved: false
+    invariant: "A stored default action that is not exactly allow or deny is enforced as deny and reported, never reinterpreted as allow: admin settings warn (log, metric, diagnostics) and keep the stored value until an explicit set, rollback reports it in its response and audit, import ignores it with a warning, and a cluster snapshot carrying it is applied with a warning, not rejected."
+    authority: "Default-action ingestion (default_action_noncanonical.go) over setDefaultPolicyAction (proxy.go); owner decision D."
+    code:
+      - "default_action_noncanonical.go"
+      - "admin_settings.go"
+      - "configversion.go"
+      - "ui_config.go"
+      - "controlplane_snapshot.go"
+      - "proxy.go"
+    configs:
+      - "default_action"
+    transitions:
+      permitted:
+        - "an explicit allow or deny set by the operator replacing a non-canonical stored value"
+      forbidden:
+        - "a non-canonical stored value enforced as allow"
+        - "a non-canonical stored value enforced without a warning"
+        - "an unrelated admin-settings save rewriting a non-canonical stored value"
+        - "a cluster snapshot rejected only because its default action is non-canonical"
+    tests:
+      - {file: "default_action_noncanonical_test.go", name: TestSetDefaultPolicyAction_SemanticsUnchanged}
+      - {file: "default_action_noncanonical_test.go", name: TestAdminSettingsDefaultAction_NoncanonicalDeniesWarnsAndRaisesGauge}
+      - {file: "default_action_noncanonical_test.go", name: TestAdminSettingsDefaultAction_UnrelatedSaveKeepsRawValue}
+      - {file: "default_action_noncanonical_test.go", name: TestRollback_NoncanonicalDefaultActionWarnsInRealResponseAndAudit}
+      - {file: "default_action_noncanonical_test.go", name: TestImport_NoncanonicalDefaultActionIgnoredWithWarning}
+      - {file: "default_action_noncanonical_test.go", name: TestSnapshotApply_NoncanonicalDefaultActionDeniesWarnsAndCounts}
+      - {file: "default_action_noncanonical_test.go", name: TestAdminSettingsDefaultAction_DPLastGoodReplayRetiresRawValue}
+      - {file: "default_action_noncanonical_test.go", name: TestImport_DefaultActionWarningIsAppendedToRuleWarnings}
+    validation: integration
+    compatibility: "A hand-edited admin_settings.json, version file, backup or newer CP snapshot may carry such a value; all of them already failed closed, and reading Allow as allow would flip those deployments to allow-all."
+
+  - id: POL-008
+    area: policy
+    status: enforced
+    owner_approved: false
+    invariant: "A new or modified rule whose destCategory or destCategoryGroup no current category authority resolves is refused, and so is a destCategory that spells the reserved wildcard in any case other than exact \"Any\"; exact \"Any\" and empty are the only wildcards. Stored rules are never refused or rewritten: they load and enforce as before and are reported as unresolved."
+    authority: "Rule write doors (ui_helpers.go checkRuleIngress, shared by every operator-facing door per POL-006, policy_ref_validation.go validateRuleObjectRefs) and draft commit (policy_draft.go commitActivate); stored-rule reporting in policy_category_health.go."
+    code:
+      - "ui_helpers.go"
+      - "ui_authpolicy.go"
+      - "policy_ref_validation.go"
+      - "policy_draft.go"
+      - "policy_category_health.go"
+    configs: []
+    transitions:
+      permitted:
+        - "exact \"Any\" or an empty destCategory meaning any destination"
+        - "a stored rule with an unresolved reference loading unchanged and being reported"
+        - "an existing category whose name case-folds to \"Any\" staying loadable, editable and deletable"
+      forbidden:
+        - "accepting a new or modified rule whose destCategory is \"any\", \"ANY\" or another non-exact case of \"Any\""
+        - "a config import (replace or merge) installing a rule whose destCategory is a non-exact case of \"Any\""
+        - "canonicalizing a stored destCategory variant of \"any\" to the wildcard \"Any\""
+        - "a draft commit activating an added or re-pointed rule whose reference no longer resolves"
+        - "creating a new category whose name case-folds to \"Any\""
+    tests:
+      - {file: "policy_category_validation_test.go", name: TestPOL008_ReservedAnyVariantRefusedOnEveryRuleDoor}
+      - {file: "policy_category_validation_test.go", name: TestPOL008_ReservedCategoryNameRefusedAtCreation}
+      - {file: "policy_category_validation_test.go", name: TestPOL008_PreexistingAnyCategoryKeepsTodaysBehaviour}
+      - {file: "policy_category_validation_test.go", name: TestPOL008_StoredAnyNeverBecomesTheWildcard}
+      - {file: "policy_category_validation_test.go", name: TestPOL008_StoredDanglingRuleReportedAfterCategoriesLoad}
+      - {file: "policy_category_validation_test.go", name: TestPOL008_ViewTransitionReportsDriftedRule}
+      - {file: "policy_category_validation_test.go", name: TestPOL008_DraftCommitRefusedAfterReferencedClassDisappears}
+      - {file: "policy_category_validation_test.go", name: TestPOL008_ImportDoorsRefuseReservedAnyVariant}
+    validation: integration
+    compatibility: "Customer-visible: API clients that sent destCategory \"any\"/\"ANY\" now get 400 (the value never meant any destination; it matched only a category of that name). Creating a category named Any in any case is refused. A draft commit whose added or changed rule references a category that disappeared since staging is refused 400. Stored rules, policy files, backups and cluster snapshots load unchanged; a rule written as \"any\" keeps matching exactly what it matched before."
 
   - id: AUTH-001
     area: authn-authz
@@ -431,6 +540,74 @@ contracts:
       - {file: "auth_logout_revocation_test.go", name: TestSECREVOKE1_GenuineLogoutStillRevokes}
     validation: integration
     compatibility: "Revocations are persisted and synchronised to HA peers."
+
+  - id: AUTH-005
+    area: authn-authz
+    status: enforced
+    owner_approved: false
+    invariant: "An admin-console credential never authenticates proxy traffic, over HTTP proxy Basic or SOCKS5, and when proxy authentication is required but no proxy provider can verify a presented credential the request is refused, never admitted unauthenticated."
+    authority: "Shared in-band proxy credential resolver (proxy_credential.go), Stage-1 gate (proxy.go resolveRequestAuth), credential-capable predicate (diagnostics.go hasCredentialCapableProvider). Owner Decision 2, 2026-11-23."
+    code:
+      - "proxy_credential.go"
+    configs: []
+    transitions:
+      permitted:
+        - "adding a dedicated proxy-user provider behind the shared resolver"
+      forbidden:
+        - "the admin pair or a roster account resolving as a proxy identity on any channel"
+        - "falling back to the admin account after a proxy provider rejects a credential"
+        - "a removed or disabled proxy provider turning a gateway with accounts into unauthenticated access"
+    tests:
+      - {file: "proxy_auth_no_admin_test.go", name: TestProxyCredential_AdminPairNeverResolves}
+      - {file: "proxy_auth_no_admin_test.go", name: TestProxyAuthNoAdmin_AdminOnlyRefusesEveryCredential}
+      - {file: "proxy_auth_no_admin_test.go", name: TestProxyAuthNoAdmin_MissingProviderFailsClosed}
+      - {file: "proxy_credential_parity_test.go", name: TestProxyCredentialParity_HTTPAndSOCKS5}
+    validation: integration
+    compatibility: "Breaking for deployments whose clients used the admin account for proxy authentication: they need an LDAP or OIDC provider (CHANGELOG, Changed (breaking)). Explicit Exempt access is unchanged."
+
+  - id: AUTH-006
+    area: authn-authz
+    status: enforced
+    owner_approved: false
+    invariant: "Once proxy authentication has been established on a node it cannot disappear silently: after the first proxy identity provider activation, a node with no usable provider refuses traffic that requires authentication (HTTP 407; SOCKS5 offers only USER/PASS and refuses it) instead of admitting it unauthenticated, across restarts, configuration-version rollback, config import, backup restore and control-plane snapshots. Only an explicit Exempt authentication rule or the Exempt default admits traffic without credentials."
+    authority: "Owner decision 'Durable Authentication Posture', 2026-11-23 (ADR-0063). Durable monotonic ratchet internal/authposture; activation hooks, migration and Diagnostics in proxy_auth_posture.go; Stage-1 term requiredWithoutVerifier (proxy.go resolveRequestAuth) and socks5AuthRequired (socks5_auth.go); restore merge (restore.go stageProxyAuthPosture); merge-only CP->DP field ConfigSnapshot.ProxyAuthEstablished (controlplane_snapshot.go CurrentConfigSnapshot, syncSnapshotIdPProfiles)."
+    code:
+      - "internal/authposture/*.go"
+      - "proxy_auth_posture.go"
+    configs: []
+    transitions:
+      permitted:
+        - "a fresh node (no provider ever activated, no migration evidence) keeping Stage 1 inert and SOCKS5 NO-AUTH"
+        - "establishing the posture through any proxy identity provider activation, migration evidence or a restored archive"
+        - "an operator admitting credential-free traffic with an Exempt rule or the Exempt default"
+      forbidden:
+        - "clearing or lowering the posture through any API, configuration write, rollback, import, restore or control-plane snapshot"
+        - "deleting, disabling or failing to load the last provider turning an established node into unauthenticated access"
+        - "provider disappearance creating an implicit Exempt decision"
+        - "reporting a provider activation successful before the posture marker is durable on a path that can refuse it"
+        - "a corrupt or unreadable marker reading as not established"
+        - "a data-plane node applying an established control plane's snapshot staying fresh, or a snapshot with the posture false or absent lowering an established node"
+    tests:
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_FreshInstallUnchanged}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_ActivationPathsEstablish}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_ActivationRefusedWhenMarkerCannotBeWritten}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_ConfiguredProviderFailsToLoad}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_RemovalThenRestartStillRefuses}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_ConfigImportAndRollbackNeverClear}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_ClusterSnapshotsNeverClear}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_ExplicitExemptUnchanged}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_MarkerFailClosedAndMigration}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_BackupRestoreSetsNeverClears}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_ConcurrentActivationAndRequests}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_GateReadAllocFree}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_ControlPlanePostureReachesFreshDP}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_SnapshotPostureFalseOrAbsentNeverLowers}
+      - {file: "proxy_auth_posture_test.go", name: TestProxyAuthPosture_SnapshotPostureWriteFailureRejects}
+      - {file: "internal/authposture/ratchet_test.go", name: TestRatchet_NeverLowers}
+      - {file: "internal/authposture/ratchet_test.go", name: TestEstablish_WriteAhead}
+      - {file: "internal/authposture/ratchet_test.go", name: TestMergeForRestore}
+    validation: integration
+    compatibility: "Breaking at upgrade for a node that stores identity provider profiles (or a legacy ldap block) but has no usable provider: it is established by migration and refuses authentication-required traffic it used to admit as unauth (CHANGELOG, Changed (breaking)). Explicit Exempt access is unchanged; fresh installations are unchanged."
 
   - id: TLS-001
     area: tls-inspection
@@ -1112,6 +1289,145 @@ contracts:
     validation: integration
     compatibility: "A legacy HA pair with --ha-auto-failover whose standby has not synced (never, not since its last restart, or not within 10 minutes) no longer fails over by itself; the operator promotes it manually. The evidence of a successful sync is held in memory only, so it does not survive a standby restart. Lease-mode decisions are unchanged except one: a leader that was demoted (self-fence, or a foreign lease holder observed) and re-entered standby no longer auto-promotes until it has applied one bundle from its new leader; before, it could within 10 minutes of the sync it made before it led."
 
+  - id: CLU-008
+    area: cluster-sync
+    status: enforced
+    owner_approved: false
+    invariant: "Without a fencing lease, a control plane whose persisted HA role is leader resumes leadership after a restart only on evidence of exclusive authority: no standby ever synced from it, its recorded standby grants a promise not to promote (persisted by the standby before it is sent, authenticated with the HA token in both directions, scoped to the term of the last bundle it applied) and the resume commits before the bound the leader measures on its own monotonic clock from issuing the request (S + D − M; no timestamp crosses the wire; a poll alone is never evidence and the node never resumes by itself on time alone), or an operator asserts it while the peer does not answer as leader. A peer that answers as leader of any term makes it join that peer as standby automatically, also against an operator's assertion, which is then refused naming the peer. A peer that answers without a leader reply (any answer a standby classifies as a live leader, or a deadline or frame limit on an established connection) is not gone: an assertion is then refused. A successful assertion starts a new leadership scope (the standby records are cleared, the former standby address is kept only as a probe target that never counts as a synced standby, and the term moves to one the standby cannot have promoted to), is consumed by the attempt that reads it, and is saved only if no HA transition overtook the attempt, so later restarts resume without an operator until a standby syncs again, and join the former standby if it is found leading. Every step that commits a leadership decision (persisting a scope or config, exposing the leader role, adopting a peer and its token, entering standby) re-checks it atomically with its effect under the attempt's starting role-transition generation: an HA transition or role claim since the attempt began refuses it, and a decision past its deadline is not applied (the node stays revalidating), never applied late; so a resume never replaces the persisted config of an HA transition that overtook it and never exposes the role after a stall during which the standby promoted, also when this node restarted during the revalidation. A peer that rejects this cluster's HA token is not gone, for a restart as for an assertion; the exit offered is redeploying this node as a standby, and taking HA off only once that peer no longer serves the fleet. Legacy mode cannot guarantee a single leader; the fencing lease is the supported way to get exclusive leadership. That a standby has synced is recorded durably before the first bundle is answered, within the leadership (HA token and term) it was recorded under, and no later writer of the HA config clears it there; a leader that cannot record it answers a marked refusal that a standby counts as an answer, not as an unreachable leader. Peer unreachability is never evidence. Until authority is established the node holds no HA role: leader-gated RPCs, CA issuance and admin changes to distributed configuration (per route: ConfigSnapshot or HA-bundle state) are refused with the reason, /healthz is 503, and the proxy, admin reads, diagnostics and node-local settings keep working. The distributed-configuration hold of a persisted legacy leader is armed at boot, before the Control Plane listener binds, and the same hold applies while the persisted HA config cannot be read (it cannot tell whether this node still leads), including the probe that follows a read recovering a legacy leader config. With a fencing lease, a node that holds the leader role without the lease distributes no configuration at all: GetConfig, GetConfigDelta and HASync answer Unavailable CULVERT_PUBLISH_NOT_AUTHORIZED, and it publishes nothing."
+    authority: "Legacy restart revalidation (ha_legacy_authority.go) over the persisted-intent gate (ha_intent.go) and the admin write gate (ha_write_gate.go)."
+    code:
+      - "ha_legacy_authority.go"
+      - "ha_write_gate.go"
+      - "ha_write_classes.go"
+      - "ha_leadership_commit.go"
+      - "ha_promise.go"
+      - "ha_promise_standby.go"
+      - "ha_authority.go"
+    configs:
+      - "ha-auto-failover"
+    transitions:
+      permitted:
+        - "an operator asserting leadership on a revalidating node through the promote endpoint when the peer does not answer as leader, audited with a warning"
+        - "applying the node-local part of a SIGHUP reload during the write hold"
+        - "resuming at once in lease mode, where the lease is the authority"
+      forbidden:
+        - "resuming legacy leadership because the peer could not be reached"
+        - "taking another restarting leader's probe for a standby's poll"
+        - "resuming leadership on an operator's assertion while the peer answers as leader"
+        - "resuming leadership on an operator's assertion while the peer answers from its control-plane listener without leading"
+        - "holding a node-local admin setting during the revalidation, or any admin write on an HA standby"
+        - "letting a revalidating leader's starting answer restrain a standby's failover beyond the starting grace, except under a promise the standby persisted (capped per episode when it fails over automatically)"
+        - "applying an operator's assertion, or any decision, on a probe of the peer that a grant interrupted"
+        - "breaking a standby's promise without auditing the break, or auditing a break when no promise was held"
+        - "committing a leadership decision after an HA transition since its attempt began, or after its deadline"
+        - "resuming legacy leadership on a standby poll that carries no valid promise from the recorded standby, or after the promise's bound"
+        - "a standby granting a promise it has not persisted, or granting while promoted, promoting or in lease mode"
+        - "a standby promoting (automatically, manually or on a planned handoff) while it holds a valid promise, except by the audited break_promise override"
+        - "accepting a distributed-configuration admin change from a persisted legacy leader before its authority decision has resolved, including during a delayed first bind"
+        - "accepting a distributed-configuration admin change while the persisted HA config cannot be read, or while a read that recovered a legacy leader config probes the peer"
+        - "replacing a held HA role with a fresh HA enable"
+        - "resuming on a grant issued to an earlier incarnation of this leader"
+        - "paging a rejected-snapshot alert for a publish refused for want of leadership"
+        - "serving a configuration snapshot or a replication bundle from a leader role that does not hold the fencing lease"
+        - "refusing reads, authentication, diagnostics or the HA recovery endpoints while revalidating"
+    tests:
+      - {file: "ha_write_hold_unreadable_test.go", name: TestWriteHold_UnreadableThenRecoveredLegacyLeaderIsHeldThroughTheProbe}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_NoStandbyEverSyncedResumesAtOnce}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_SilentPeerFailsClosed}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_StandbyPollEstablishesAuthorityAndIsAnswered}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_PeerLeadsLaterTermJoinsAsStandby}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_PeerLeadsAnyTermJoinsAsStandby}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_SyncedStandbyWithoutAnAddressStillBlocksTheShortcut}
+      - {file: "ha_legacy_authority_test.go", name: TestHASync_RecordsTheStandbySyncDurablyBeforeAnswering}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_SlowResumeNeverCostsTheStandbyAFailedRound}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestReview2_LeaderThatCannotRecordTheSyncIsNotTakenForDead}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestReview2_FailedAddressSaveNeverRefusesHASync}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_OperatorAssertsLeadership}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_LeaseModeIsNotSubjectToIt}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyStandby_StartingLeaderIsAnAnsweredRound}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyStandby_StartingGraceExpiresAndTheLateLeaderJoinsAsStandby}
+      - {file: "ha_legacy_authority_test.go", name: TestLegacyStandby_HoldingLeaderIsAliveOnlyForTheGrace}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestReview4_NoBundleLeavesBeforeTheSyncRecordIsDurable}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestSyncRecord_ResumeDoesNotOverwriteIt}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestSyncRecord_StaleWriterKeepsItAndOtherScopesDoNotInheritIt}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestHAConfigWriters_AStaleWriteIsDroppedAfterARoleTransition}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestReview_AGrantPastItsBoundIsNotEvidence}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestReview2_IdPProfileMutationsObeyTheWriteHold}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestReview3_IdPReadsAreNotRefusedDuringAHold}
+      - {file: "ha_restart_authority_round2_test.go", name: TestSighupReload_HoldGatesOnlyTheDistributedPart}
+      - {file: "ha_restart_authority_round2_test.go", name: TestAssertion_ProbesThePeerAndNeverOverridesALeadingOne}
+      - {file: "ha_restart_authority_round2_test.go", name: TestAssertion_StartsANewScopeSoLaterRestartsResumeByThemselves}
+      - {file: "ha_restart_authority_round2_test.go", name: TestResume_ClaimedByATransitionNeverPersistsItsStaleConfig}
+      - {file: "ha_restart_authority_round2_test.go", name: TestPublishWithoutLeadership_DoesNotPageARejectedSnapshot}
+      - {file: "ha_restart_authority_round2_test.go", name: TestStandby_AdminWritesAreNotHeld}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertionProbe_AStartingPeerIsNotGone}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertionProbe_ARefusingPeerIsNotGone}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertionProbe_ASlowLeadingPeerIsJoined}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertionProbe_APeerThatOutlastsTheDeadlineOnALiveConnectionIsNotGone}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertionProbe_ADownPeerLetsTheAssertionApply}
+      - {file: "ha_restart_authority_round3_test.go", name: TestHASync_ARevalidationProbeIsAnsweredWithTheTermAlone}
+      - {file: "ha_restart_authority_round3_test.go", name: TestLegacyRestart_HoldRefusesOnlyDistributedRoutes}
+      - {file: "ha_restart_authority_round3_test.go", name: TestHAWriteClasses_EveryCandidateRouteIsClassified}
+      - {file: "ha_restart_authority_round3_test.go", name: TestHAWriteClasses_TheTableMatchesConfigSnapshotAndTheHABundle}
+      - {file: "ha_restart_authority_round3_test.go", name: TestHAWriteClasses_NodeLocalHandlersDoNotPublish}
+      - {file: "ha_restart_authority_round3_test.go", name: TestLegacyRestart_PollsCoalesceOntoAHungResume}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertion_TheFormerPeerThatLeadsIsJoinedOnTheNextRestart}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertion_TheFormerPeerThatPollsAsStandbyIsRecorded}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertion_TheTermIsDistinctFromThePeersPromotionTerm}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertion_AFreshEnableDuringTheProbeIsNotOverwritten}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertion_IsSpentOnceItsScopeIsSaved}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertion_ReportsWhenAPollResumedTheNodeFirst}
+      - {file: "ha_restart_authority_round3_test.go", name: TestAssertion_TheRefusalNamesThePeerWhenTheNodeCouldNotJoin}
+      - {file: "ha_restart_authority_round4_test.go", name: TestCommit_AStalledResumeSaveNeverExposesTheRoleAfterTheStandbyPromoted}
+      - {file: "ha_restart_authority_round4_test.go", name: TestCommit_AResumeInsideTheBoundCompletes}
+      - {file: "ha_restart_authority_round4_test.go", name: TestCommit_AStallAfterTheSaveIsCaughtAtExposure}
+      - {file: "ha_restart_authority_round5_test.go", name: TestCommit_AnEnableAfterAJoinIsRefused}
+      - {file: "ha_restart_authority_round5_test.go", name: TestCommit_TheStandbySaveIsGenerationGuarded}
+      - {file: "ha_restart_authority_round5_test.go", name: TestLeaseRecovery_AForeignHolderSeenWhileStoppingDoesNotPage}
+      - {file: "ha_restart_authority_round5_test.go", name: TestLegacyBoot_TheWriteHoldIsArmedBeforeTheFirstBind}
+      - {file: "ha_restart_authority_round5_test.go", name: TestLegacyRestart_AJoinDuringStopIsDecided}
+      - {file: "ha_promise_test.go", name: TestPromise_TheStandbyPersistsBeforeItGrants}
+      - {file: "ha_promise_test.go", name: TestPromise_AnUnauthenticatedRequestIsRefused}
+      - {file: "ha_promise_test.go", name: TestPromise_AGrantAndAManualPromoteNeverBothWin}
+      - {file: "ha_promise_test.go", name: TestPromise_BreakPromisePromotesAndIsAudited}
+      - {file: "ha_promise_test.go", name: TestPromise_WhilePromisedTheStandbyNeitherPromotesNorPages}
+      - {file: "ha_promise_test.go", name: TestPromise_AnEndedPromiseRestartsTheFailureCount}
+      - {file: "ha_promise_test.go", name: TestPromise_ARestartedStandbyHonoursThePromiseOnDisk}
+      - {file: "ha_promise_test.go", name: TestPromise_TheEpisodeCapAppliesOnlyWithAutomaticFailover}
+      - {file: "ha_promise_test.go", name: TestPromise_ScopeIsTheLastAppliedTerm}
+      - {file: "ha_promise_final_test.go", name: TestPromise_E2E_AHostnameStandbyResumesItsLeader}
+      - {file: "ha_promise_final_test.go", name: TestPromise_E2E_AMultiHomedStandbyResumesItsLeader}
+      - {file: "ha_promise_final_test.go", name: TestPromise_E2E_TheIPLiteralBranch}
+      - {file: "ha_promise_final_test.go", name: TestPromise_ABreakIsAuditedEvenWhenThePromotionThenFails}
+      - {file: "ha_promise_final_test.go", name: TestPromise_BreakPromiseWithNoPromiseHeldIsNotAuditedAsABreak}
+      - {file: "ha_promise_final_test.go", name: TestPromise_TheStandbysHAStatusShowsItsPromise}
+      - {file: "ha_promise_final_test.go", name: TestPromise_AFailedRenewalSendsTheGrantWithItsReason}
+      - {file: "ha_promise_final_test.go", name: TestPromise_TheLeaderShowsAGrantWithItsRenewalRefusal}
+      - {file: "ha_promise_final_test.go", name: TestPromise_AFailedWriteDoesNotStartTheEpisode}
+      - {file: "ha_promise_final_test.go", name: TestPromise_TheBoundIsExclusive}
+      - {file: "ha_promise_final_test.go", name: TestPromise_ACancelledProbeIsInconclusive}
+      - {file: "ha_promise_final_test.go", name: TestPromise_AGrantAlreadyHeldSkipsTheProbe}
+      - {file: "ha_promise_final_test.go", name: TestAssertion_AnInterruptedProbeAppliesNothing}
+      - {file: "ha_promise_test.go", name: TestPromise_ALeaseModeStandbyRefuses}
+      - {file: "ha_promise_test.go", name: TestPromise_AnAppliedSyncEndsTheEpisode}
+      - {file: "ha_promise_test.go", name: TestPromise_AnOlderLeaderGetsTheStandbysOldBehaviour}
+      - {file: "ha_promise_test.go", name: TestPromise_AGrantInAnAbandonedPollStillRestrains}
+      - {file: "ha_promise_test.go", name: TestPromise_TheLeaderAcceptsAGrantOnlyFromTheRecordedStandby}
+      - {file: "ha_promise_test.go", name: TestPromise_TheLeaderIgnoresAForgedOrStaleGrant}
+      - {file: "ha_promise_test.go", name: TestPromise_ANewIncarnationNeedsItsOwnGrant}
+      - {file: "ha_promise_test.go", name: TestPromise_ARefusalIsShownOnTheLeader}
+      - {file: "ha_promise_test.go", name: TestPromise_AGrantCancelsARunningProbe}
+      - {file: "ha_restart_authority_round4_test.go", name: TestCommit_AFreshEnableDuringTheProbeIsNotUndoneByAJoin}
+      - {file: "ha_restart_authority_round4_test.go", name: TestCommit_EveryCommitPointGoesThroughTheHelper}
+      - {file: "ha_restart_authority_round4_test.go", name: TestAssertionProbe_APeerSlowerThanFifteenSecondsIsJoinedOnALargeConfig}
+      - {file: "ha_restart_authority_round4_test.go", name: TestLegacyRestart_AFormerPeerUnderAnotherTokenIsNotGone}
+      - {file: "ha_restart_authority_round4_test.go", name: TestAssertion_ReportsTheProbeOfItsOwnAttempt}
+      - {file: "ha_restart_authority_round4_test.go", name: TestAssertion_WarningCarriesTheSessionKeyNote}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestScenario_SimultaneousRestartOfTwoPersistedLeadersFailsClosed}
+      - {file: "ha_restart_authority_fixes_test.go", name: TestStaleLeader_DeniedLeaseResumeDistributesNothing}
+    validation: integration
+    compatibility: "A legacy HA leader that restarts while its standby is down or partitioned no longer leads until the standby promises not to promote (automatic, on its next poll), the standby promotes and the node joins it (automatic), or an operator promotes it; a standby of an older build never promises, so upgrade the standby first; it never resumes by itself on time alone. Enabling HA on a node that already holds an HA role is refused with 409. An older standby build is recognised by its poll. In lease mode a leader role without the lease no longer serves configuration; a data plane that has never received one cannot get its first from such a node."
+
   - id: REC-001
     area: failure-recovery
     status: enforced
@@ -1165,14 +1481,41 @@ contracts:
 
   - id: SWG-901
     area: swg-enforcement
-    status: open
+    status: enforced
     owner_approved: false
-    invariant: "SOCKS5 traffic is subject to the same policy evaluation as HTTP and CONNECT."
-    authority: "SOCKS5 listener (socks5.go)."
+    invariant: "A SOCKS5 CONNECT is always decided by the same Stage-2 evaluator, rulebase and default action as HTTP and CONNECT, for the principal the shared proxy credential resolver produced (\"unauth\" without credentials); no configuration value bypasses it. A verdict SOCKS5 cannot honour, including an Allow rule that requires TLS inspection, is refused, never tunnelled uninspected. SOCKS5 applies the threat-intelligence feed in the CONNECT pre-dispatch order, and SOCKS5 USER/PASS is verified only by password-verifying (directory) providers through the shared resolver: never by an interactive or token provider, and never by, or by falling back to, an admin-console credential. proxy.socks5_policy_mode is retired: shadow, legacy and any unknown value are refused at load; enforce has no effect."
+    authority: "SOCKS5 listener (socks5.go), its authentication (socks5_auth.go) and its Stage-2 hook (socks5_policy.go, socks5_policy_enforce.go); evaluator in policy.go; credential resolution in proxy_credential.go, shared with HTTP proxy Basic."
     code:
       - "socks5.go"
-    question: "UNDEFINED: SOCKS5 applies admission, auth, blocklist and SSRF checks but never calls the policy engine. Is SOCKS5 inside the managed policy boundary, or an explicitly unmanaged interface?"
-    compatibility: "Undecided; see question."
+      - "socks5_policy.go"
+      - "socks5_policy_enforce.go"
+      - "socks5_auth.go"
+      - "proxy_credential.go"
+    transitions:
+      permitted:
+        - "an Allow verdict proceeds to the SSRF guard and dial"
+      forbidden:
+        - "serving a SOCKS5 destination without enforcing its Stage-2 verdict, whatever proxy.socks5_policy_mode is set to"
+        - "starting with proxy.socks5_policy_mode set to shadow, legacy or any value other than enforce"
+        - "serving a destination the CONNECT dispatcher would refuse for the same principal"
+        - "tunnelling uninspected a destination CONNECT would inspect"
+        - "serving a threat-feed-listed destination"
+        - "authenticating a SOCKS5 client with an admin-console credential, or with an OIDC/SAML provider"
+    tests:
+      - {file: "socks5_policy_enforce_test.go", name: TestSOCKS5Enforce_ActionTable}
+      - {file: "socks5_parity_test.go", name: TestSOCKS5Enforce_VerdictEqualsCONNECTVerdict}
+      - {file: "socks5_parity_test.go", name: TestSOCKS5Enforce_DifferentialCatchesBypassAndIdentityLoss}
+      - {file: "socks5_threatfeed_test.go", name: TestSOCKS5ThreatFeed_Refused}
+      - {file: "socks5_parity_test.go", name: TestSOCKS5ThreatFeed_VerdictEqualsCONNECT}
+      - {file: "socks5_parity_test.go", name: TestSOCKS5Identity_SharedResolverEqualsHTTPBasic}
+      - {file: "socks5_identity_test.go", name: TestSOCKS5Auth_AdminCredentialNeverAuthenticates}
+      - {file: "socks5_identity_test.go", name: TestSOCKS5Auth_ProviderClasses}
+      - {file: "socks5_policy_test.go", name: TestSOCKS5PolicyMode_DefaultEnforces}
+      - {file: "socks5_policy_test.go", name: TestSOCKS5PolicyMode_ConfigKey}
+      - {file: "socks5_shadow_retired_test.go", name: TestSOCKS5PolicyMode_ShadowRetiredAtLoad}
+      - {file: "socks5_shadow_retired_test.go", name: TestSOCKS5Policy_NoListenerWideBypass}
+    validation: integration
+    compatibility: "Intentional breaking changes (pre-customer, owner direction 2026-11-23; CHANGELOG 'Changed (breaking)'): in every mode the threat feed refuses listed domains, and SOCKS5 credentials are checked only by LDAP providers, never the admin-console account, so a gateway with only admin-console accounts refuses every SOCKS5 client. Enforce is the default: a node with the SOCKS5 listener that never set the key now refuses connections the former legacy default served (default deny when rules exist, identity/group rules, Inspect rules). A config that sets socks5_policy_mode: legacy or shadow stops startup (owner decisions 2026-11-23 and 2026-12-05); remove the key. enforce still loads and is logged as retired. The shadow preview's evidence is gone with it: the POLICY_WOULD_BLOCK log line and the mode=\"shadow\" / verdict=\"would_block\" metric series; the enforce series are unchanged. Releases without the key or the enforce value refuse to start with it."
 
   - id: POL-900
     area: policy
@@ -1195,6 +1538,25 @@ contracts:
     code:
       - "authpolicy.go"
     question: "UNDEFINED: a rule with an empty action currently installs and resolves to allow. Require an explicit action?"
+    compatibility: "Undecided; see question."
+
+  - id: POL-902
+    area: policy
+    status: open
+    owner_approved: false
+    invariant: "A stored rule whose category or category-group reference stops resolving after it was written is handled by a decided policy, and the data plane judges category references against the same resolvable set as the control plane."
+    authority: "Category authorities (catStore, signed SaaS feed view and overrides, community DB) and the bulk reference gates (bulk_ref_validation.go, controlplane_snapshot.go)."
+    code:
+      - "policy_category_health.go"
+      - "bulk_ref_validation.go"
+      - "controlplane_snapshot.go"
+    tests:
+      - {file: "policy_category_drift_characterization_test.go", name: TestPOL902_DriftedRuleMatchesNothing}
+      - {file: "policy_category_drift_characterization_test.go", name: TestPOL902_GroupMemberDriftIsUnreportedButRefusesBulkDoors}
+      - {file: "policy_category_drift_characterization_test.go", name: TestPOL902_DriftDoesNotRefuseTheEpochRestamp}
+      - {file: "ha_promote_after_category_drift_test.go", name: TestPOL902_FencedPromotionSurvivesCategoryDrift}
+      - {file: "policy_category_drift_characterization_test.go", name: TestPOL902_DataPlaneJudgesAgainstItsOwnAuthorities}
+    question: "UNDEFINED: (1) Drift: a feed generation, SaaS override, view arm/disarm or a missing community DB can leave a stored rule's category unresolved after it was written; today it is kept and reported (log, culvert_policy_rules_unresolved_refs, policy_category_resolution row) but matches no traffic, which is fail-open for a Drop rule, and every bulk door (import, rollback, cluster publish) then refuses the whole candidate carrying it, which can freeze a fleet on its last snapshot. Keep report-only, or act (alert, block publish earlier, fail closed)? (2) Closure: the DP validates a snapshot against its own view and community DB (postApplyCategoryClosure), so a CP rule keyed on a community category may be rejected by a DP without that DB (inferred, not reproduced). Should the DP judge against the CP's resolvable set? That needs a wire field. Reproduced 2026-12-05 by the characterization tests (they pin today's behaviour, not a decision): a drifted rule matches nothing (a Drop rule fails open); a group that lost a member is NOT reported yet refuses every bulk door; the content-unchanged epoch restamp of a fenced HA transition re-validated against current authorities and was refused after drift, so drift could block an HA promotion (owner decision 4, 2026-12-05: the restamp is exempt from the reference graph; a full publish still takes it); a DP on another view generation refuses a snapshot the CP accepted (question 2 reproduced). Options and a recommendation: roadmap/POL-902-CATEGORY-DRIFT-PROPOSAL.md."
     compatibility: "Undecided; see question."
 
   - id: TLS-900

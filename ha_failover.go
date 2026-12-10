@@ -23,6 +23,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -249,6 +250,11 @@ func (h *HAState) manualPromoteSyncWarning() string {
 		return ""
 	}
 	if lastSync.IsZero() {
+		if st := haStandbyBundleStatusNow(); st.Replay == "replayed" {
+			return fmt.Sprintf("this standby has not completed a state sync from the leader since it restarted: it was "+
+				"promoted on bundle v%d, the last bundle it applied before the restart, replayed from disk, and now "+
+				"publishes that to every data plane. %s", st.ReplayVersion, manualPromoteSessionKeyWarning)
+		}
 		return "this standby never completed a state sync from the leader: it was promoted on its own local " +
 			"configuration, which may be empty, and now publishes that to every data plane. " + manualPromoteSessionKeyWarning
 	}
@@ -288,36 +294,47 @@ func manualPromoteOutcome(status HAStatus, syncWarning string) (resp map[string]
 
 // enterStandbyResync re-enters standby mode against the S0-recorded
 // ex-standby after a demotion (self-fence or unfenced resume). Returns
-// false when the failback target or the resync material is missing — the
-// caller stays in the S2 passive stance. onPromote is a NO-OP: a demoted
+// errNoStandbyTarget when the failback target or the resync material is
+// missing — the caller stays in the S2 passive stance — and
+// errStandbyStopping when a stop is in progress. onPromote is a NO-OP: a demoted
 // leader's CP gRPC server never stopped, and S3's role-gated issuance
 // keeps writes fenced while it stands by.
-func (h *HAState) enterStandbyResync(reason string) bool {
+func (h *HAState) enterStandbyResync(reason string) error {
 	h.mu.RLock()
 	target := h.standbyAddr
 	token := h.token
 	rc := h.resync
 	autoFailover := h.autoFailover
 	h.mu.RUnlock()
+	return h.startAsStandbyChecked(target, token, autoFailover, rc, reason, nil)
+}
 
+// errNoStandbyTarget: there is no recorded peer address, or no resync
+// material, to enter standby against.
+var errNoStandbyTarget = errors.New("no recorded peer address or resync material to enter standby against")
+
+// startAsStandbyChecked enters standby against target with token. precheck,
+// when non-nil, runs under h.mu immediately before the role changes and can
+// refuse the transition (the leadership commit rule); the peer's address and
+// token are adopted in that same critical section, never before it.
+func (h *HAState) startAsStandbyChecked(target, token string, autoFailover bool, rc haResyncContext, reason string, precheck func() error) error {
 	if target == "" {
 		logger.Printf("HA: no recorded standby address — cannot resync after %s (staying passive; ADR-0005 S0)", sanitizeLog(reason))
-		return false
+		return errNoStandbyTarget
 	}
 	if !rc.set {
 		logger.Printf("HA: no resync material recorded — cannot resync after %s (staying passive)", sanitizeLog(reason))
-		return false
+		return errNoStandbyTarget
 	}
 	ctx := rc.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	logger.Printf("HA: re-entering standby against recorded ex-standby %s (%s)", sanitizeLog(target), sanitizeLog(reason))
-	h.StartAsStandby(ctx, target, token,
+	return h.startAsStandby(ctx, target, token,
 		rc.grpcAddr, rc.certFile, rc.keyFile, rc.caFile, autoFailover,
 		func() error { return nil }, // CP gRPC server already running
-	)
-	return true
+		nil, precheck)
 }
 
 // acquireLeaseForResume is acquireLeaseForLeadership plus RETRY handling for
@@ -356,12 +373,15 @@ func (h *HAState) enterStandbyResync(reason string) bool {
 // freshness gate refuses every auto-promotion and the cluster is permanently
 // leaderless. Giving leadership up on an unknown is the same mistake as taking
 // it on one, in the other direction.
-func (h *HAState) acquireLeaseForResume() (granted bool, sawForeignHolder bool) {
+//
+// ev is what the lease history key held before a grant (ADR-0064 part D6c):
+// the resume decides from it whether to arm the publication gate.
+func (h *HAState) acquireLeaseForResume() (granted bool, sawForeignHolder bool, ev leaseGrantEvidence) {
 	h.mu.RLock()
 	p := h.lease
 	h.mu.RUnlock()
 	if p == nil {
-		return true, false
+		return true, false, leaseGrantEvidence{}
 	}
 	unreachableWait, retryBackoff := h.resumeUnreachableTiming()
 	ghostDeadline := time.Now().Add(haResumeGhostWait)
@@ -370,29 +390,29 @@ func (h *HAState) acquireLeaseForResume() (granted bool, sawForeignHolder bool) 
 	for {
 		if h.shuttingDown() {
 			logger.Printf("HA: process shutdown began — abandoning the leadership-resume lease acquire")
-			return false, false
+			return false, false, leaseGrantEvidence{}
 		}
-		outcome, st := h.resumeAcquireRound()
+		outcome, st, ev := h.resumeAcquireRound()
 		switch outcome {
 		case resumeGranted:
-			return true, false
+			return true, false, ev
 		case resumeForeign:
-			return false, true // a live foreign holder — the fence has decided
+			return false, true, leaseGrantEvidence{} // a live foreign holder — the fence has decided
 		case resumeOwnGhost:
 			if time.Now().After(ghostDeadline) {
 				logger.Printf("HA: own ghost lease did not expire within %s — giving up the resume acquire", haResumeGhostWait)
-				return false, false
+				return false, false, leaseGrantEvidence{}
 			}
 			logger.Printf("HA: waiting out our own ghost lease from the previous process (valid_for=%s)", st.ValidFor)
 			if !h.sleepUnlessShutdown(ghostRetryWait(st.ValidFor)) {
-				return false, false // shutdown: the loop head logs and the resume aborts
+				return false, false, leaseGrantEvidence{} // shutdown: the loop head logs and the resume aborts
 			}
 		default: // resumeUnknown, resumeRaceRetryable
 			if time.Now().After(unreachableDeadline) {
 				logger.Printf("HA: fencing backend still unreachable after %s — taking the leader role "+
 					"READ-ONLY and continuing to retry in the background so the data plane is not "+
 					"held up by a control-plane fence (CHAOS-55)", unreachableWait)
-				return false, false
+				return false, false, leaseGrantEvidence{}
 			}
 			unreachable++
 			if unreachable == 1 {
@@ -400,7 +420,7 @@ func (h *HAState) acquireLeaseForResume() (granted bool, sawForeignHolder bool) 
 					"before falling back to a read-only leader role", unreachableWait)
 			}
 			if !h.sleepUnlessShutdown(retryBackoff) {
-				return false, false
+				return false, false, leaseGrantEvidence{}
 			}
 		}
 	}

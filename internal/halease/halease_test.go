@@ -170,7 +170,7 @@ func TestEtcd_Conformance(t *testing.T) {
 	cleanupLeaderKey(t, p)
 	t.Cleanup(func() { cleanupLeaderKey(t, p) })
 
-	testConformance(t, p, func(t *testing.T) {
+	expire := func(t *testing.T) {
 		// Wait out the real TTL (plus etcd's grant rounding) so the key
 		// vanishes server-side.
 		deadline := time.Now().Add(10 * time.Second)
@@ -182,7 +182,11 @@ func TestEtcd_Conformance(t *testing.T) {
 			time.Sleep(250 * time.Millisecond)
 		}
 		t.Fatal("lease did not expire within 10s")
-	})
+	}
+	testConformance(t, p, expire)
+	expire(t)
+	cleanupLeaderKey(t, p)
+	testHistory(t, p, expire)
 }
 
 // cleanupLeaderKey removes the leader key between runs (test hygiene only —
@@ -191,5 +195,8 @@ func cleanupLeaderKey(t *testing.T, p *Etcd) {
 	t.Helper()
 	if _, err := p.cli.Delete(context.Background(), leaderKey); err != nil {
 		t.Fatalf("cleanup leader key: %v", err)
+	}
+	if _, err := p.cli.Delete(context.Background(), historyKey); err != nil {
+		t.Fatalf("cleanup history key: %v", err)
 	}
 }
