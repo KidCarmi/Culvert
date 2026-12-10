@@ -123,9 +123,43 @@ func (y *RuleSet) LoadDir(dir string) error {
 	y.warnings = warnings
 	y.mu.Unlock()
 
-	// Reset in-flight counter so stale timeouts from previous rules don't
-	// suppress matching after a reload (P8).
-	yaraInflight.Store(0)
+	// CHAOS-137: a reload does NOT write yaraInflight. It used to end with a
+	// blind `yaraInflight.Store(0)`, commented "Reset in-flight counter so stale
+	// timeouts from previous rules don't suppress matching after a reload (P8)".
+	// That reset was unsound in both directions and it defended against a leak
+	// that cannot happen.
+	//
+	// The gauge is not a high-water mark that needs clearing; it is the live
+	// count of booked charges. Every charge is given back exactly once —
+	// releaseCharge's CAS makes it whichever side gets there first, and an
+	// abandoned worker's deferred releaseCharge guarantees the release even
+	// though its match outlived the scan (regexrunner.go). Go's regexp is RE2
+	// and always terminates, so "eventually" is bounded. The counter is
+	// therefore self-balancing and returns to zero on its own.
+	//
+	// What the reset did instead:
+	//
+	//  1. It raced the releases it was pre-empting. A reload landing between a
+	//     charge and its release left the gauge NEGATIVE by the number of
+	//     outstanding charges, and it STAYED there until the next reload.
+	//     yaraSaturationCheck decides with `inflight < limit` and this gauge is
+	//     that cap's only backstop, so a gauge at -N admitted N concurrent
+	//     abandoned matches beyond the operator's configured cap: a fail-closed
+	//     control loosened by an unrelated administrative action. Not a rare
+	//     race either — every admin WriteRule and DeleteRule ends in its own
+	//     LoadDir (ui_security.go), so editing one rule was enough.
+	//  2. At the instant of the reload it discarded the live abandoned workers
+	//     still burning CPU on the OLD rules, which are precisely the
+	//     population the cap exists to bound. The "stale" charges it set out to
+	//     forgive were not stale; a charge exists only while a match is still
+	//     running.
+	//
+	// The sibling engine is the control: internal/scanner keeps the same
+	// counter for the same purpose and zeroes it only in resetInflightForTest.
+	// Its cap is a channel semaphore with the counter beside it as a gauge, so
+	// corrupting the gauge there could not widen the bound; here the counter is
+	// gauge and bound at once, which is why the same statement is a test helper
+	// on one engine and a security defect on the other.
 
 	obs.Printf("YARA: %d rule(s) loaded from %d file(s) in %s (%d warnings)",
 		len(loaded), len(files), dir, len(warnings))
@@ -667,6 +701,43 @@ func fireYARADegraded(reason string) {
 		Source: "yara",
 		Detail: reason,
 	})
+}
+
+// yaraInflightUnderflows counts capacity decisions that had to correct a
+// negative gauge. It should stay at zero forever: the counter is self-balancing
+// (see charge/releaseCharge) and CHAOS-137 removed the one statement that could
+// drive it below zero. A non-zero value means some code is writing yaraInflight
+// without owning a charge, and it is a SECURITY signal rather than a curiosity,
+// because a negative gauge is headroom past the operator's cap.
+var yaraInflightUnderflows atomic.Int64
+
+// InflightUnderflows reports how many capacity decisions were made against a
+// negative in-flight gauge (clamped to zero at the decision). Surfaced on the
+// scan-status surface beside yara_match_panics.
+func InflightUnderflows() int64 { return yaraInflightUnderflows.Load() }
+
+// inflightForDecision reads the gauge for a CAPACITY decision. It never returns
+// a negative value, and it counts any underflow it had to correct.
+//
+// This is defence in depth for the cap, not a substitute for the accounting
+// being right: the clamp can only ever TIGHTEN (a negative gauge is extra
+// headroom), it costs one comparison on a path that already does an atomic
+// load, and it means no future writer of this counter can silently widen a
+// fail-closed security control the way CHAOS-137's reload reset did. The
+// correction is counted rather than swallowed, so the bug it conceals is
+// reportable instead of invisible — the failure class the guard exists to
+// remove, not to relocate.
+//
+// Inflight() deliberately still reports the RAW value: the operator surface
+// must not launder a counter that has gone wrong, and the underflow count is
+// what explains it.
+func inflightForDecision() int64 {
+	n := yaraInflight.Load()
+	if n < 0 {
+		yaraInflightUnderflows.Add(1)
+		return 0
+	}
+	return n
 }
 
 // yaraSaturationCheck returns (saturated, result). When saturated is true, the

@@ -22,15 +22,29 @@
 // The probe is intentionally simple — no exponential backoff, no
 // connection pooling, no caching. Each HTTP request is a fresh
 // http.Client.Do.
+//
+// Readiness classes (contract UPG-901). The proxy's /ready body names each
+// row's class: critical, degraded or advisory. The default verdict is 503
+// exactly when a critical row fails, and that verdict gates every caller of
+// this probe (upgrade, image rollback, restore health check, startup
+// reconcile, runtime health). A 2xx whose body nevertheless lists a failing
+// critical row is not ready: the probe does not trust a contradicting answer.
+// Failing degraded rows, and failing rows with no class (a proxy image older
+// than the classes), are returned as Degraded and named in ReadyDetail, so the
+// operation completes with the warning recorded wherever ReadyDetail goes.
+// Failing advisory rows are only listed in Advisory. A body that is not the
+// readiness JSON is judged by its status code alone, as before.
 package health
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -51,6 +65,12 @@ type Result struct {
 	// TotalDuration is the wall-clock spent by the entire probe
 	// (both /ready polling and the /health one-shot).
 	TotalDuration time.Duration
+	// Degraded names the failing degraded rows (and failing rows the body
+	// gives no class) of the /ready answer that passed: the operation
+	// completes, with this as its warning. Sorted; nil when none.
+	Degraded []string
+	// Advisory names the failing advisory rows of that answer. Sorted.
+	Advisory []string
 }
 
 // Failed reports whether the probe should be treated as a failure for
@@ -139,10 +159,22 @@ func (p Probe) Run(ctx context.Context) (*Result, error) {
 	readyURL := joinURL(p.BaseURL, p.ReadyPath)
 	for {
 		attempts++
-		ok, detail := probeOnce(ctx, client, readyURL, p.RequestTimeout)
+		ok, detail, body := probeReadyOnce(ctx, client, readyURL, p.RequestTimeout)
+		var rows readinessRows
+		if ok {
+			rows = classifyRows(body)
+			if len(rows.critical) > 0 {
+				ok = false
+				detail = fmt.Sprintf("%s but critical row(s) failing: %s", detail, strings.Join(rows.critical, ","))
+			}
+		}
 		if ok {
 			res.ReadyOK = true
+			res.Degraded, res.Advisory = rows.degraded, rows.advisory
 			res.ReadyDetail = fmt.Sprintf("%s after %d attempt(s) in %s", detail, attempts, time.Since(start).Truncate(time.Millisecond))
+			if len(rows.degraded) > 0 {
+				res.ReadyDetail += "; WARNING degraded: " + strings.Join(rows.degraded, ",")
+			}
 			break
 		}
 		// Budget exhausted? Stop.
@@ -168,6 +200,84 @@ func (p Probe) Run(ctx context.Context) (*Result, error) {
 	res.HealthDetail = hDetail
 	res.TotalDuration = time.Since(start)
 	return res, nil
+}
+
+// readyBodyLimit bounds what is read of a /ready body. The proxy's report is a
+// few kilobytes; anything longer is not read past this, and a truncated body
+// is not the readiness JSON (judged by status code alone).
+const readyBodyLimit = 64 << 10
+
+// readinessRows are the failing rows of one /ready answer, by class.
+type readinessRows struct {
+	critical, degraded, advisory []string
+}
+
+// classifyRows reads the failing rows of a /ready body by the class the proxy
+// gave them. A body that is not the readiness JSON yields nothing.
+func classifyRows(body []byte) readinessRows {
+	var rep struct {
+		Checks map[string]struct {
+			Status string `json:"status"`
+			Class  string `json:"class"`
+		} `json:"checks"`
+	}
+	var out readinessRows
+	if json.Unmarshal(body, &rep) != nil {
+		return out
+	}
+	for name, c := range rep.Checks {
+		if c.Status != "fail" {
+			continue
+		}
+		name = boundRowName(name)
+		switch c.Class {
+		case "critical":
+			out.critical = append(out.critical, name)
+		case "advisory":
+			out.advisory = append(out.advisory, name)
+		default: // degraded, or no class (a proxy before UPG-901): a warning
+			out.degraded = append(out.degraded, name)
+		}
+	}
+	sort.Strings(out.critical)
+	sort.Strings(out.degraded)
+	sort.Strings(out.advisory)
+	return out
+}
+
+// boundRowName keeps a row name from the proxy short and printable: it is
+// content from the network and lands in operation logs.
+func boundRowName(s string) string {
+	const maxRowName = 64
+	b := make([]byte, 0, len(s))
+	for i := 0; i < len(s) && len(b) < maxRowName; i++ {
+		c := s[i]
+		if c == '_' || c == '-' || c == '.' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			b = append(b, c)
+		} else {
+			b = append(b, '?')
+		}
+	}
+	return string(b)
+}
+
+// probeReadyOnce is probeOnce for /ready: it also returns the body (bounded).
+func probeReadyOnce(ctx context.Context, client *http.Client, target string, perReqTimeout time.Duration) (ok bool, detail string, body []byte) {
+	reqCtx, cancel := context.WithTimeout(ctx, perReqTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, http.NoBody)
+	if err != nil {
+		return false, fmt.Sprintf("build_request: %v", err), nil
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, fmt.Sprintf("transport: %v", err), nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ = io.ReadAll(io.LimitReader(resp.Body, readyBodyLimit))
+	_, _ = io.Copy(io.Discard, resp.Body)
+	ok = resp.StatusCode >= 200 && resp.StatusCode < 300
+	return ok, fmt.Sprintf("%d %s", resp.StatusCode, resp.Status), body
 }
 
 // probeOnce performs a single GET. Returns (ok=true, "200 OK") on

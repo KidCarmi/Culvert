@@ -35,6 +35,7 @@ import (
 	"culvert-maint/internal/journal"
 	"culvert-maint/internal/ops"
 	"culvert-maint/internal/runner"
+	"culvert-maint/internal/runtimehealth"
 )
 
 // Version is the agent version string. Overridable at link time:
@@ -97,6 +98,46 @@ type Status struct {
 	// needs an operator; Reconcile is what the reconcile did, per record.
 	RecoveryRequired *bool            `json:"recovery_required,omitempty"`
 	Reconcile        *ReconcileStatus `json:"reconcile,omitempty"`
+
+	// RuntimeHealth is what the runtime health observer last saw (ADR-0062
+	// slice 5). Set only when runtime_health_interval is on.
+	RuntimeHealth *RuntimeHealthStatus `json:"runtime_health,omitempty"`
+
+	// RuntimeRecovery is the runtime recovery's state (ADR-0062 slice 6).
+	// Set only when runtime_recovery is on.
+	RuntimeRecovery *RuntimeRecoveryStatus `json:"runtime_recovery,omitempty"`
+}
+
+// RuntimeHealthStatus reports the runtime health evidence. State is one of
+// gated, ungated, unhealthy, unknown or stale (runtimehealth.Classify): the
+// latest sample as it relates to the image running now. Like RunningImage it
+// carries image ids and digests only, never a container id.
+type RuntimeHealthStatus struct {
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+	// ObservedAt and ImageID describe the latest kept sample; absent when
+	// there is none.
+	ObservedAt *time.Time `json:"observed_at,omitempty"`
+	ImageID    string     `json:"image_id,omitempty"`
+	Detail     string     `json:"detail,omitempty"`
+	// IntervalSeconds is the configured sampling interval.
+	IntervalSeconds int64 `json:"interval_seconds"`
+	// Error says why the evidence could not be read: State is then unknown.
+	Error string `json:"error,omitempty"`
+	// LastGood is the last image the production gate passed with its
+	// container and image unchanged across the probe. Absent when there is
+	// none. No unhealthy, unknown or stale observation removes it.
+	LastGood      *RuntimeLastGood `json:"last_good,omitempty"`
+	LastGoodError string           `json:"last_good_error,omitempty"`
+}
+
+// RuntimeLastGood is the last-known-good image.
+type RuntimeLastGood struct {
+	ImageID  string    `json:"image_id"`
+	Ref      string    `json:"ref"`
+	Digest   string    `json:"digest"`
+	PassedAt time.Time `json:"passed_at"`
+	Gate     string    `json:"gate"`
 }
 
 // PinnedTagStatus is the live state of the fixed proxy tag
@@ -187,6 +228,15 @@ type Options struct {
 	// HealthProbeFactory builds a fresh health.Probe per restore
 	// operation. May be nil in tests that don't exercise restore.
 	HealthProbeFactory func() health.Probe
+
+	// RuntimeHealth is the runtime health evidence store (ADR-0062 slice 5).
+	// The observer runs only when it is set, HealthProbeFactory and Runner
+	// are set, and Cfg.RuntimeHealthInterval is positive.
+	RuntimeHealth *runtimehealth.Store
+	// RuntimeRecovery is the runtime recovery's state (ADR-0062 slice 6). The
+	// recovery runs only when it is set, runtime_recovery is on and the
+	// observer runs; the status provider reads the same tracker.
+	RuntimeRecovery *RuntimeRecoveryTracker
 }
 
 // DefaultOpDrainTimeout is the shutdown drain window for in-flight orchestrator
@@ -267,13 +317,23 @@ type Server struct {
 	listener net.Listener
 	httpSrv  *http.Server
 
-	// Opt-in startup reconcile (startup_reconcile.go). All nil unless
+	// Startup reconcile (startup_reconcile.go). All nil unless
 	// PrepareStartupReconcile ran (reconcile_on_startup = "converge").
 	// startupWork is started by Serve once the listener is bound;
 	// reconcileLock is the instance flock, held until Close.
 	reconcileTracker *ReconcileTracker
 	reconcileLock    *journal.ReconcileLock
 	startupWork      func()
+	// reconcileRetry carries the records a startup reconcile deferred for
+	// docker_unavailable to the retry worker (startup_reconcile_retry.go). nil
+	// unless the converge reconcile was prepared; the waits are fields so tests
+	// can shorten them.
+	reconcileRetry      chan []string
+	reconcileRetryFirst time.Duration
+	reconcileRetryMax   time.Duration
+
+	// observer is the runtime health observer's state (runtime_observer.go).
+	observer runtimeObserver
 }
 
 // New constructs a Server. Returns an error if any required option is
@@ -439,6 +499,13 @@ func (s *Server) Serve(ctx context.Context) error {
 		// goOp makes it part of the shutdown drain like any op.
 		s.goOp(work)
 	}
+	// The runtime health observer stops before the drain on either exit path
+	// below, so the drain never waits on it.
+	obsCtx, stopObserver := context.WithCancel(ctx)
+	defer stopObserver()
+	s.startRuntimeObserver(obsCtx)
+	s.startRuntimeRecovery(obsCtx)
+	s.startReconcileRetry(obsCtx)
 
 	// Shutdown on ctx done. The shutdown grace timer must be detached
 	// from ctx (which is already cancelled when this fires), so we
@@ -457,6 +524,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}()
 
 	drain := func() {
+		stopObserver()
 		if !s.drainOps() {
 			log.Printf("culvert-maint: shutdown drain deadline (%s) elapsed with ops still running; leaving for restart recovery", s.opDrainTimeout)
 		}

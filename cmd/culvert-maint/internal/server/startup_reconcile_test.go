@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -48,6 +49,10 @@ type reconWorld struct {
 	down        bool   // Docker does not answer: every command fails
 	onUp        func() // called while `up` runs (outside the lock)
 	onDown      func() // called while `down` runs (outside the lock)
+	// wrongDigest, when set, is an image id whose `image inspect` reports a
+	// digest it does not carry (models a running image that is not the pinned
+	// target although its id matches the record).
+	wrongDigest string
 	// upNoop: this many `up` calls exit 0 having only tidied up, as Compose
 	// does after a recreate interrupted between its stop and its delete.
 	upNoop int
@@ -65,6 +70,17 @@ type reconWorld struct {
 	// service, what a `compose run` without --rm whose start failed leaves;
 	// `compose down` does not remove it.
 	oneOffRun bool
+	// priorEpochLabels: the prior image (cfgOld) carries data-epoch labels
+	// 1..priorEpochMax (slice 6a); priorEpochMax 0 means 1.
+	priorEpochLabels bool
+	priorEpochMax    int
+	// targetEpochLabels: cfgNew carries labels 1..1 too (a recovery whose
+	// restore image is cfgNew).
+	targetEpochLabels bool
+	// dataEpoch: what `cli --print-data-epoch` reports (0: the command fails,
+	// as on an image that predates it or an install without its sudoers line).
+	dataEpoch  int
+	epochReads int
 }
 
 func (w *reconWorld) idFor(ref string) string {
@@ -86,6 +102,48 @@ func digestOf(id string) string {
 		return digOld
 	}
 	return digNew
+}
+
+// reportedDigest is the digest `image inspect` reports for id: its own, or
+// imgOther for the wrongDigest image. Called with w.mu held.
+func (w *reconWorld) reportedDigest(id string) string {
+	if w.wrongDigest != "" && id == w.wrongDigest {
+		return imgOther
+	}
+	return digestOf(id)
+}
+
+// answerDataEpoch answers `culvert --print-data-epoch` (slice 6a); a zero
+// dataEpoch is a read that fails. Called with w.mu held.
+func (w *reconWorld) answerDataEpoch(cmd *exec.Cmd) {
+	w.epochReads++
+	if w.dataEpoch == 0 {
+		w.failed[cmd] = true
+		return
+	}
+	_, _ = fmt.Fprintf(cmd.Stdout, `{"schema":1,"epoch":%d,"marker_present":%v,"build_min":1,"build_max":%d}`+"\n",
+		w.dataEpoch, w.dataEpoch > 1, w.dataEpoch)
+}
+
+// answerImageInspect answers `docker image inspect ref`; the prior image
+// carries data-epoch labels [1, priorEpochMax or 1] when priorEpochLabels is
+// set. Called with w.mu held.
+func (w *reconWorld) answerImageInspect(cmd *exec.Cmd, ref string) {
+	id := w.idFor(ref)
+	if id == "" {
+		w.failed[cmd] = true
+		return
+	}
+	labels := `null`
+	if (w.priorEpochLabels && id == cfgOld) || (w.targetEpochLabels && id == cfgNew) {
+		hi := w.priorEpochMax
+		if hi == 0 {
+			hi = 1
+		}
+		labels = fmt.Sprintf(`{"io.culvert.data-epoch.min":"1","io.culvert.data-epoch.max":"%d"}`, hi)
+	}
+	_, _ = cmd.Stdout.Write([]byte(`[{"Id":"sha256:` + id + `","RepoDigests":["` + repo + `@sha256:` + w.reportedDigest(id) +
+		`"],"Config":{"Labels":` + labels + `}}]`))
 }
 
 func (w *reconWorld) start(cmd *exec.Cmd) error {
@@ -135,6 +193,8 @@ func (w *reconWorld) start(cmd *exec.Cmd) error {
 		return nil
 	}
 	switch {
+	case has("--print-data-epoch"):
+		w.answerDataEpoch(cmd)
 	case has("ps") && has("-a"):
 		w.answerPSAll(cmd)
 	case has("ps"):
@@ -144,12 +204,7 @@ func (w *reconWorld) start(cmd *exec.Cmd) error {
 	case has("{{json .Image}}"):
 		_, _ = cmd.Stdout.Write([]byte(`"sha256:` + w.running + `"`))
 	case has("image") && has("inspect"):
-		id := w.idFor(args[len(args)-1])
-		if id == "" {
-			w.failed[cmd] = true
-			return nil
-		}
-		_, _ = cmd.Stdout.Write([]byte(`[{"Id":"sha256:` + id + `","RepoDigests":["` + repo + `@sha256:` + digestOf(id) + `"]}]`))
+		w.answerImageInspect(cmd, args[len(args)-1])
 	case has("tag"):
 		w.mutating = append(w.mutating, "tag:"+w.idFor(args[len(args)-2]))
 		w.tagRefs = append(w.tagRefs, args[len(args)-2])
@@ -214,8 +269,9 @@ type reconRig struct {
 	al    *audit.Logger
 	world *reconWorld
 	rt    *ReconcileTracker
-	opts  Options      // to build the next agent process's server (restart)
-	ready *atomic.Bool // what /ready answers
+	opts  Options       // to build the next agent process's server (restart)
+	ready *atomic.Bool  // what /ready answers
+	body  *atomic.Value // the /ready body while ready (string; empty: none)
 }
 
 // restart models the next agent start on the same state_dir, audit log and
@@ -260,12 +316,15 @@ func newReconRig(t *testing.T, ready bool) *reconRig {
 	rn.SetExecHooksForTest(w.start, w.wait)
 	rdy := &atomic.Bool{}
 	rdy.Store(ready)
+	body := &atomic.Value{}
+	body.Store("")
 	hs := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
 		if !rdy.Load() {
 			rw.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		rw.WriteHeader(http.StatusOK)
+		_, _ = rw.Write([]byte(body.Load().(string)))
 	}))
 	t.Cleanup(hs.Close)
 	hu, _ := url.Parse(hs.URL)
@@ -283,7 +342,7 @@ func newReconRig(t *testing.T, ready bool) *reconRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = srv.Close(); _ = al.Close() })
-	return &reconRig{srv: srv, jnl: jnl, mgr: mgr, al: al, world: w, rt: NewReconcileTracker(), opts: opts, ready: rdy}
+	return &reconRig{srv: srv, jnl: jnl, mgr: mgr, al: al, world: w, rt: NewReconcileTracker(), opts: opts, ready: rdy, body: body}
 }
 
 // seed writes an interrupted upgrade record from cfgOld (digOld) to cfgNew (digNew).

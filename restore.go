@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/authposture"
 	"github.com/KidCarmi/Culvert/internal/ca"
 	"github.com/KidCarmi/Culvert/internal/upstream/backupstrip"
 )
@@ -161,12 +163,42 @@ func parseRestoreMode(s string) (restoreMode, error) {
 	return 0, fmt.Errorf("unknown mode %q (must be: full, trust-root-only, state-only)", s)
 }
 
+// validateArchivedKeyring checks an archived provenance keyring by the rule
+// load applies. A plaintext one must decode and hold a key; an encrypted one
+// is checked at the next start (this validator has no KEK), as the CA key is.
+func validateArchivedKeyring(files map[string][]byte) error {
+	body, ok := files[provenanceKeyringTarPath]
+	if !ok || isEncryptedKeyFile(body) {
+		return nil
+	}
+	if _, err := decodeStoredProvenanceKeyring(body); err != nil {
+		return fmt.Errorf("restore: provenance keyring: %w", err)
+	}
+	return nil
+}
+
+// keepLiveKeyring reports whether the live provenance keyring is kept because
+// the archive carries none (one taken before the keyring existed, or before
+// its first activation). Restoring such an archive must not delete the ring:
+// the next activation would generate a new one, and every tag issued under
+// the old ring would turn unverifiable. A ring is the node's own key, never
+// bound to the CA, so keeping it beside a restored CA is safe.
+func keepLiveKeyring(tarballPath string, files map[string][]byte) bool {
+	if tarballPath != provenanceKeyringTarPath {
+		return false
+	}
+	_, archived := files[tarballPath]
+	return !archived
+}
+
 // fromTarball returns true iff the artifact at tarballPath would be
 // taken from the tarball under this mode. The complement is preserved
 // from current /data.
 func (m restoreMode) fromTarball(tarballPath string) bool {
 	isCABundle := tarballPath == "data/ca.bundle"
-	isClusterCAPair := tarballPath == "data/cluster-ca.crt" || tarballPath == "data/cluster-ca.key"
+	// The provenance keyring is trust root: it is restored with the CA.
+	isClusterCAPair := tarballPath == "data/cluster-ca.crt" || tarballPath == "data/cluster-ca.key" ||
+		tarballPath == provenanceKeyringTarPath
 	switch m {
 	case modeFull:
 		return true
@@ -590,6 +622,10 @@ func validateTier1Artifacts(files map[string][]byte, passphrase string, summary 
 		}
 	case hasCert != hasKey:
 		return fmt.Errorf("restore: cluster CA partial pair in tarball (cert=%v key=%v)", hasCert, hasKey)
+	}
+
+	if err := validateArchivedKeyring(files); err != nil {
+		return err
 	}
 
 	if body, ok := files["data/ca.bundle"]; ok {
@@ -1202,11 +1238,18 @@ func stageArtifacts(stagingDir, dataDir string, files map[string][]byte, manifes
 
 	written := map[string]bool{}
 
+	// The proxy-authentication posture marker is merged, never copied
+	// (ADR-0063): a restore may set it, never clear it, in every mode.
+	if err := stageProxyAuthPosture(stagingDir, dataDir, files, mode); err != nil {
+		return err
+	}
+	written[proxyAuthPostureTarPath] = true
+
 	// Pass 1 — tarball-sourced artifacts. Mode comes from the manifest
 	// so the restored file mirrors what the operator backed up (e.g.
 	// 0o644 for version.txt vs 0o600 for everything else).
 	for path, body := range files {
-		if path == "manifest.json" {
+		if path == "manifest.json" || path == proxyAuthPostureTarPath {
 			continue
 		}
 		if !mode.fromTarball(path) {
@@ -1265,7 +1308,7 @@ func stageArtifacts(stagingDir, dataDir string, files map[string][]byte, manifes
 			return relErr
 		}
 		tarballPath := "data/" + filepath.ToSlash(rel)
-		if mode.fromTarball(tarballPath) && !isNodeLocalKeyArtifactPath(tarballPath) {
+		if mode.fromTarball(tarballPath) && !isNodeLocalKeyArtifactPath(tarballPath) && !keepLiveKeyring(tarballPath, files) {
 			// Tarball-source — pass 1 handled it (or it's a tarball
 			// path that simply isn't in current /data). Node-local key
 			// files are the exception in EVERY mode (2F-D, C12): they are
@@ -1306,6 +1349,41 @@ func stageArtifacts(stagingDir, dataDir string, files map[string][]byte, manifes
 	})
 	if walkErr != nil {
 		return fmt.Errorf("stage from current: %w", walkErr)
+	}
+	return nil
+}
+
+// stageProxyAuthPosture writes the monotonic merge of the current node's
+// proxy-authentication posture marker and the archive's into the staging
+// directory (ADR-0063, internal/authposture MergeForRestore). Whichever side
+// is established, or corrupt (treated as established), wins, the current node
+// first. When neither is, NO marker is staged — not even a fresh record — so
+// the restored node re-derives its posture at the next start from the data it
+// now holds (proxy_auth_posture.go, MIGRATION). An unreadable current marker
+// aborts the restore rather than being dropped. Under trust-root-only the
+// archive's marker is not a restore source; the current one is still kept.
+// Both passes of stageArtifacts skip the marker (written is pre-set).
+func stageProxyAuthPosture(stagingDir, dataDir string, files map[string][]byte, mode restoreMode) error {
+	current, err := os.ReadFile(filepath.Join(dataDir, proxyAuthPostureFileName)) // #nosec G304 -- fixed file name under the operator's data directory (offline restore)
+	if errors.Is(err, os.ErrNotExist) {
+		current = nil
+	} else if err != nil {
+		return fmt.Errorf("stage proxy auth posture: read current marker: %w", err)
+	}
+	var incoming []byte
+	if mode.fromTarball(proxyAuthPostureTarPath) {
+		incoming = files[proxyAuthPostureTarPath]
+	}
+	out, keep := authposture.MergeForRestore(current, incoming)
+	if !keep {
+		return nil
+	}
+	target := filepath.Join(stagingDir, proxyAuthPostureFileName)
+	if err := guardWithinDir(stagingDir, target); err != nil {
+		return fmt.Errorf("stage proxy auth posture: %w", err)
+	}
+	if err := atomicWriteFile(target, out, 0o600); err != nil {
+		return fmt.Errorf("stage proxy auth posture: %w", err)
 	}
 	return nil
 }

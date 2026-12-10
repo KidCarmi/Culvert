@@ -154,8 +154,16 @@ func (e *rulesetIngressError) Unwrap() error { return e.Err }
 // warnings name the ones this node could not verify.
 func validateIngressRuleset(rules []PolicyRule, verdicts importRuleChecks) (warnings []string, err error) {
 	checks := verdicts.forRules(rules)
+	// ReplaceAll keeps every priority as written, so a tie at any priority,
+	// 0 and negative included, is refused here (POL-006). The per-rule check
+	// below already names a tie at an explicit positive priority, at the same
+	// index, so its message is unchanged there.
+	tieAt, tieErr := validateVerbatimPriorities(rules, nil)
 	for i := range rules {
 		err := validateRuleUniqueness(rules[i], rules[:i], -1)
+		if err == nil && i == tieAt {
+			err = tieErr
+		}
 		if err == nil {
 			err = checks[i].err
 		}

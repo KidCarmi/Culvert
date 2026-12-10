@@ -201,6 +201,12 @@ func plaintextKeyBackupCandidates() []plaintextKeyBackupCandidate {
 		}
 	}
 
+	if dir := globalProvenanceKeyring.keyringDir(); dir != "" {
+		if p, err := safeCAPath(dir, provenanceKeyringFile+".plaintext.bak"); err == nil {
+			out = append(out, plaintextKeyBackupCandidate{keyAtRestObjProvenanceKeyring, p})
+		}
+	}
+
 	if c := activeDPClient.Load(); c != nil && c.keyFile != "" {
 		out = append(out, plaintextKeyBackupCandidate{keyAtRestObjDPNode, c.keyFile + ".plaintext.bak"})
 	}
