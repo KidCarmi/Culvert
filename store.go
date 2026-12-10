@@ -22,6 +22,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/KidCarmi/Culvert/internal/audit"
+	"github.com/KidCarmi/Culvert/internal/authposture"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/identcache"
 	"github.com/KidCarmi/Culvert/internal/reqlog"
@@ -356,7 +357,7 @@ type AuthLogFields struct {
 	// X-User-Identity transport entirely; identity travels as typed values).
 	// Empty on rows with no auth context (pre-auth blocks like
 	// IP_BLOCKED/RATE_LIMITED, AUTH_FAIL where no backend authenticated the
-	// credentials, and SOCKS5's boolean auth) — empty means "unattributed",
+	// credentials) — empty means "unattributed",
 	// never "unauthenticated" (that is "unauth").
 	// Maps to LogEntry.AuthSource (omitempty ⇒ wire byte-identical when empty).
 	AuthSource string
@@ -1129,6 +1130,17 @@ type Config struct {
 	// over the local bcrypt credentials for Verify calls.
 	provider AuthProvider
 
+	// authPosture is the durable proxy-authentication posture ratchet (owner
+	// decision "Durable Authentication Posture", 2026-11-23; ADR-0063,
+	// proxy_auth_posture.go). Once a proxy identity provider has been
+	// activated it stays established, so a node that loses its last provider
+	// refuses authentication-required traffic instead of admitting it
+	// unauthenticated. Not guarded by mu: the ratchet is its own lock-free
+	// owner. Held behind an atomic pointer (nil = not established, in memory
+	// only; created on first use by proxyAuthPosture) so the hot-path read is
+	// two atomic loads and a test can swap in a fresh ratchet race-free.
+	authPosture atomic.Pointer[authposture.Ratchet]
+
 	// defaultAuthOutcome is the SINGLE authoritative global Stage-1 default,
 	// applied only on no-match (see AUTH-POLICY-DEFAULTAUTHOUTCOME-SPEC.md).
 	// OutcomeExempt == open unmatched traffic; OutcomeDefault == auth required
@@ -1374,10 +1386,13 @@ func (c *Config) verifyAuthFrom(snapshot authBackendSnapshot, client, user, pass
 		// No local credential and no provider. With no accounts at all this is
 		// the historical "auth disabled" sentinel. With admitted roster accounts
 		// AuthEnabled is true (SEC-AUTHENABLED-1): authentication is required,
-		// but nothing here can verify a credential, because the local data-plane
-		// credential is the admin pair alone. Fail CLOSED: answering true would
-		// turn "USERPASS required" into "any USERPASS accepted". The operator
-		// restores an admin with the --reset-password break-glass.
+		// but nothing here can verify a credential, because the only local
+		// credential is the admin pair. Fail CLOSED: answering true would turn
+		// "USERPASS required" into "any USERPASS accepted". The operator
+		// restores an admin with the --reset-password break-glass. (No proxy
+		// data-plane path reaches this local arm any more — owner Decision 2,
+		// proxy_credential.go legacyCredentialFor — but the fail-closed answer
+		// stays for every remaining caller.)
 		return !snapshot.hasRoster
 	}
 
@@ -1459,6 +1474,17 @@ func (c *Config) IdentityCacheEvictions() uint64 {
 // callers that know their peer MUST use this: the plain VerifyAuth passes the
 // empty key, which is valid but puts every such caller in one shared fairness
 // bucket where they can only throttle each other.
+//
+// No data-plane caller remains (SWG-901 stage 3): SOCKS5, its last caller,
+// now resolves credentials through resolvePresentedCredential. Neither proxy
+// channel reaches the local admin pair any more (owner Decision 2,
+// 2026-11-23): resolvePresentedCredential hands verifyAuthFrom only snapshots
+// whose provider is set, so the bcrypt arm below the provider branch — the
+// work CHAOS-57 governs — is not reachable from proxy traffic. This bool form
+// is kept as the CHAOS-57 governor's direct test entry point, and the
+// governor's contract (cache first, username-independent admission, refusal
+// is a deny, slot held across both branches) is unchanged for it; do not add a
+// new data-plane caller — use resolvePresentedCredential.
 func (c *Config) VerifyAuthFrom(client, user, pass string) bool {
 	return c.verifyAuthFrom(c.snapshotAuthBackend(), client, user, pass)
 }
@@ -1466,15 +1492,12 @@ func (c *Config) VerifyAuthFrom(client, user, pass string) bool {
 // resolveAuthIdentity preserves the legacy Config authentication selection but
 // returns a provider-derived identity when the configured backend supports it.
 // Non-identity providers and local bcrypt retain the historical caller username
-// and "local" source semantics.
+// and "local" source semantics. It still consults the local pair when no
+// provider is configured, so it is NOT a proxy credential path: proxy traffic
+// resolves through resolvePresentedCredential (proxy_credential.go), which
+// never hands this family a provider-less snapshot.
 func (c *Config) resolveAuthIdentity(user, pass string) (*Identity, bool) {
 	return c.resolveAuthIdentityWithSnapshot(c.snapshotAuthBackend(), user, pass)
-}
-
-// resolveAuthIdentityFrom is resolveAuthIdentity carrying the caller's
-// client-fairness key through to the CHAOS-57 verification governor.
-func (c *Config) resolveAuthIdentityFrom(client, user, pass string) (*Identity, bool) {
-	return c.resolveAuthIdentityFromSnapshot(c.snapshotAuthBackend(), client, user, pass)
 }
 
 func (c *Config) resolveAuthIdentityWithSnapshot(snapshot authBackendSnapshot, user, pass string) (*Identity, bool) {
@@ -2853,7 +2876,7 @@ func recordTunnelBytes(bytesSent, bytesRecv int64) {
 // double-count statTotal/topHosts. Byte counters are handled separately by
 // recordTunnelBytes so they are not tied to the log gate.
 // ruleID is the matched rule's stable ULID (rename-safe decision attribution,
-// §1) — empty when no policy rule is attributed (e.g. raw SOCKS5).
+// §1) — empty when no policy rule is attributed (e.g. a SOCKS5 tunnel outside enforce mode).
 func persistTunnelClose(ip, method, host, identity, ruleMatched, ruleID string, bytesSent, bytesRecv int64, start time.Time, sslAction string) {
 	persistTunnelCloseReason(ip, method, host, identity, ruleMatched, ruleID, bytesSent, bytesRecv, start, sslAction, "")
 }
@@ -2869,14 +2892,14 @@ func persistTunnelCloseReason(ip, method, host, identity, ruleMatched, ruleID st
 // persistTunnelCloseDec is persistTunnelCloseReason plus an optional ADR-0011
 // decryption-observability block on the feed entry. nil ⇒ no dec block (byte-identical).
 // authSource is the F5 categorical attribution from the resolved auth context
-// (ProxyIdentity.AuthSource); empty on paths with no auth context (SOCKS5).
+// (ProxyIdentity.AuthSource); empty on paths with no auth context.
 func persistTunnelCloseDec(ip, method, host, identity, ruleMatched, ruleID string, bytesSent, bytesRecv int64, start time.Time, sslAction, actionTaken string, dec *DecryptionBlock, authSource string) {
 	persistLogEntry(ip, method, host, "TUNNEL_CLOSED", ruleMatched, actionTaken, identity,
 		bytesSent, bytesRecv, time.Since(start).Milliseconds(), sslAction, "", AuthLogFields{RuleID: ruleID, Dec: dec, AuthSource: authSource})
 }
 
 // recordTunnelClose accounts a raw tunnel's bytes AND writes its feed entry
-// unconditionally. Used by the always-logged paths (SOCKS5) and tests.
+// unconditionally. Used by tests; SOCKS5 tunnels close through recordTunnelCloseGated.
 func recordTunnelClose(ip, method, host, identity, ruleMatched, ruleID string, bytesSent, bytesRecv int64, start time.Time, sslAction string) {
 	recordTunnelBytes(bytesSent, bytesRecv)
 	persistTunnelClose(ip, method, host, identity, ruleMatched, ruleID, bytesSent, bytesRecv, start, sslAction)

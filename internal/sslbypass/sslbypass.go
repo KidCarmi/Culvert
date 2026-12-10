@@ -13,6 +13,7 @@ package sslbypass
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -21,7 +22,17 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/hostutil"
+	"github.com/KidCarmi/Culvert/internal/storegen"
 )
+
+// writeFile is the persistence primitive, swappable ONLY for fault injection
+// and ordering in package-internal tests. Production is always
+// fileutil.AtomicWrite.
+var writeFile = fileutil.AtomicWrite
+
+// readFile is Load's read, swappable ONLY in package-internal tests (to run a
+// racing change inside a reload's read).
+var readFile = os.ReadFile
 
 // pattern holds one compiled bypass entry.
 // Glob patterns (e.g. "*.co.il") use hostutil.MatchFQDN semantics.
@@ -43,6 +54,16 @@ type Matcher struct {
 	raw      []string  // raw strings for persistence and API listing
 	compiled []pattern // pre-compiled for fast matching
 	path     string    // optional JSON file path for persistence
+
+	// gens tracks whether the patterns changed after the file's last landed
+	// write (internal/storegen; generations.go). Injected by the application;
+	// nil tracks nothing. Read and written under mu.
+	gens *storegen.Tracker
+
+	// saveMu serializes SaveErr's snapshot and write, so saves land in
+	// snapshot order. Before, two saves could overlap and the older snapshot
+	// be renamed last, silently dropping the newer change from disk.
+	saveMu sync.Mutex
 }
 
 func compilePattern(p string) (pattern, error) {
@@ -66,27 +87,45 @@ func compilePattern(p string) (pattern, error) {
 
 // Set atomically replaces all bypass patterns.
 func (m *Matcher) Set(patterns []string) error {
+	compiled, err := compileAll(patterns)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.installLocked(patterns, compiled)
+	m.gens.Mutated(m.path)
+	m.mu.Unlock()
+	return nil
+}
+
+// compileAll compiles every pattern, or returns the first error.
+func compileAll(patterns []string) ([]pattern, error) {
 	compiled := make([]pattern, 0, len(patterns))
 	for _, p := range patterns {
 		bp, err := compilePattern(p)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		compiled = append(compiled, bp)
 	}
-	m.mu.Lock()
+	return compiled, nil
+}
+
+// installLocked replaces the live patterns. Caller holds mu for writing.
+func (m *Matcher) installLocked(patterns []string, compiled []pattern) {
 	m.raw = append([]string(nil), patterns...)
 	m.compiled = compiled
-	m.mu.Unlock()
-	return nil
 }
 
 // Load reads bypass patterns from a JSON file (array of strings).
 // A missing file is treated as an empty list (not an error).
 // Sets the persistence path so subsequent Save() calls write to this file.
 func (m *Matcher) Load(path string) error {
+	m.mu.Lock()
 	m.path = path
-	data, err := os.ReadFile(path) // #nosec G304 -- operator-configured path
+	m.mu.Unlock()
+	base := m.loadBaseline()    // before the read: a reload may race a save
+	data, err := readFile(path) // #nosec G304 -- operator-configured path
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -97,29 +136,53 @@ func (m *Matcher) Load(path string) error {
 	if err := json.Unmarshal(data, &patterns); err != nil {
 		return err
 	}
-	return m.Set(patterns)
+	compiled, err := compileAll(patterns)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.installLocked(patterns, compiled)
+	m.markLoadedLocked(base)
+	m.mu.Unlock()
+	return nil
 }
 
 // Save atomically persists the current patterns to the configured JSON file.
 // A temporary file + rename ensures a crash mid-write never corrupts the list.
-func (m *Matcher) Save() {
-	if m.path == "" {
-		return
-	}
+// Best-effort wrapper over SaveErr for the apply, rollback and seed paths.
+func (m *Matcher) Save() { _ = m.SaveErr() }
+
+// SaveErr is Save reporting whether the write landed. Callers that must not
+// claim a durable change (the operator door) report the error.
+func (m *Matcher) SaveErr() error {
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
 	m.mu.RLock()
+	path := m.path
 	raw := make([]string, len(m.raw))
 	copy(raw, m.raw)
+	gens, gen := m.gens, m.gens.Capture(path)
 	m.mu.RUnlock()
+	if path == "" {
+		return nil
+	}
 
 	data, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
-		return
+		return fmt.Errorf("ssl bypass: encode: %w", err)
 	}
 	// Bucket-4 durability hardening: fileutil.AtomicWrite gives unique
 	// tmp + chmod + fsync(file) + rename + best-effort fsync(parent
 	// dir) — replaces the previous os.WriteFile+os.Rename which was
 	// atomic-via-rename but NOT fsynced.
-	_ = fileutil.AtomicWrite(m.path, data, 0o600)
+	werr := writeFile(path, data, 0o600)
+	if werr == nil || errors.Is(werr, fileutil.ErrReplacedNotSynced) {
+		gens.Saved(path, gen) // the content landed (an unsynced directory is the ledger's)
+	}
+	if werr != nil {
+		return fmt.Errorf("ssl bypass: %w", werr)
+	}
+	return nil
 }
 
 // Add appends a single pattern. No-ops if the pattern is already present.
@@ -137,6 +200,7 @@ func (m *Matcher) Add(p string) error {
 	}
 	m.raw = append(m.raw, p)
 	m.compiled = append(m.compiled, bp)
+	m.gens.Mutated(m.path)
 	return nil
 }
 
@@ -148,6 +212,7 @@ func (m *Matcher) Remove(p string) bool {
 		if existing == p {
 			m.raw = append(m.raw[:i], m.raw[i+1:]...)
 			m.compiled = append(m.compiled[:i], m.compiled[i+1:]...)
+			m.gens.Mutated(m.path)
 			return true
 		}
 	}

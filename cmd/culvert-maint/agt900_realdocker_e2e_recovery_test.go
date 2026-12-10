@@ -78,19 +78,27 @@ func e2eRecoveryCases(t *testing.T, e *e2eEnv) []e2eNamedCase {
 	return []e2eNamedCase{
 		// Killed before the rollback's pull: safe phase, Docker on the prior.
 		{"standalone_rb_before_pull", func() {
-			e.caseStandalone(t, "standalone_rb_before_pull", "pull_before:1", "captured",
+			e.caseStandalone(t, "standalone_rb_before_pull", "pull_before:1", "captured", resumeDefault,
 				standaloneX(xp("noop", "safe_boundary_unchanged", []string{}, "good", "good", true, "done", "")))
 		}},
 		// Killed after the rollback's retag, before its `up`: realigned to the
 		// image that ran before the rollback.
 		{"standalone_rb_tag_moved", func() {
-			e.caseStandalone(t, "standalone_rb_tag_moved", "up_before:1", "restarting",
+			e.caseStandalone(t, "standalone_rb_tag_moved", "up_before:1", "restarting", resumeDefault,
 				standaloneX(xp("realign", "tag_ahead_container_on_prior", []string{"tag:good"}, "good", "good", true, "done", "")))
 		}},
 		// Killed after the rollback's `up` returned, before the agent saw it:
-		// the target runs ungated (the restart was never recorded): reported.
+		// the target runs ungated (the restart was never recorded). #2162:
+		// resume_interrupted_gate is on by default, so the gate that never
+		// began is run now (a standalone image rollback is a resumable kind,
+		// reconcile_resume.go resumableKind) and the target adopted; with the
+		// override false it is reported, as before.
 		{"standalone_rb_up_done", func() {
-			e.caseStandalone(t, "standalone_rb_up_done", "up_after:1", "restarting",
+			e.caseStandalone(t, "standalone_rb_up_done", "up_after:1", "restarting", resumeDefault,
+				standaloneX(xp("resume_gate", "target_gate_not_begun", []string{}, "prior", "prior", true, "done", "")))
+		}},
+		{"standalone_rb_up_done_override", func() {
+			e.caseStandalone(t, "standalone_rb_up_done_override", "up_after:1", "restarting", resumeOff,
 				standaloneX(rrKeep("target_live_ungated", "prior", "prior")))
 		}},
 		{"data_rollback_record", func() { e.caseDataRecord(t, "data_rollback_record") }},
@@ -103,7 +111,8 @@ func e2eRecoveryCases(t *testing.T, e *e2eEnv) []e2eNamedCase {
 			e.caseDockerdMidReconcile(t, "dockerd_down_at_action", "tag_before:1", false, tagFailed, &xRealign)
 		}},
 		{"dockerd_down_at_verify", func() {
-			e.caseDockerdMidReconcile(t, "dockerd_down_at_verify", "ps_before:4", false, verifyFailed, &xOnPrior)
+			// #2162: the verify is ps:6 in a start that reads `ps -a` (see e2eKillSeqs)
+			e.caseDockerdMidReconcile(t, "dockerd_down_at_verify", "ps_before:6", false, verifyFailed, &xOnPrior)
 		}},
 		{"container_stopped", func() { e.caseContainerNotRunning(t, "container_stopped", "stop", stopped) }},
 		{"container_paused", func() { e.caseContainerNotRunning(t, "container_paused", "pause", paused) }},
@@ -114,7 +123,7 @@ func e2eRecoveryCases(t *testing.T, e *e2eEnv) []e2eNamedCase {
 // caseStandalone: a successful upgrade to good, then a standalone image
 // rollback (POST /v1/rollbacks mode=image) to prior on a fresh agent process,
 // SIGKILLed at point; then a converge restart.
-func (e *e2eEnv) caseStandalone(t *testing.T, name, point, wantPhase string, x e2eExpect) {
+func (e *e2eEnv) caseStandalone(t *testing.T, name, point, wantPhase string, resume e2eResume, x e2eExpect) {
 	res := &e2eResult{name: name, expected: "standalone rollback to prior killed at " + point + "; restart: " + x.String()}
 	defer e.record(t, res)
 	if err := e.reset(); err != nil {
@@ -123,6 +132,7 @@ func (e *e2eEnv) caseStandalone(t *testing.T, name, point, wantPhase string, x e
 	}
 	r := newE2ERig(t, e, name)
 	r.res = res
+	r.resume = resume
 	p := r.start("converge", "2m")
 	up, err := r.apply(p, "good")
 	if err != nil {
@@ -148,6 +158,9 @@ func (e *e2eEnv) caseStandalone(t *testing.T, name, point, wantPhase string, x e
 	o := r.restartConverge(opID, "2m")
 	r.assertConvergeObs(res, opID, x, &o)
 	r.killProc(r.a)
+	if x.retired && o.retired && o.err == nil {
+		r.assertQuietRestart(res, opID) // E: a second converge start changes nothing
+	}
 }
 
 // caseDataRecord: a data rollback (restore of a backup) SIGKILLed at its first

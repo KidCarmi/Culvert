@@ -172,7 +172,7 @@ printf 'FROM scratch\nCOPY app /app\nCOPY app /usr/bin/clamdscan\nENTRYPOINT ["/
 # A mutant is applied to a COPY of cmd/culvert-maint; the checked-out source is
 # never touched. Each mutant names the cases that must catch it.
 declare -A MUTANT_CASES=(
-  [adopt_restarted]='^(restarted_at_health_gate|restarted_at_verify)$'
+  [adopt_restarted]='^(restarted_at_health_gate|restarted_at_verify|restarted_at_health_gate_override|restarted_at_verify_override)$'
   [no_write_ahead]='^(rc_after_writeahead|repeat_tag_ahead_exhaust)$'
   [retire_before_audit]='^(audit_write_fails_keeps_record)$'
   # for the outstanding recovery cases
@@ -192,8 +192,12 @@ declare -A MUTANT_CASES=(
   [cl_retry_not_queued]='^(cl_retry_realign)$'
   [cl_attribution_not_returned]='^(cl_retry_restore_prior)$'
   [cl_probe_ignores_body]='^(cl_ready_degraded|cl_ready_critical)$'
+  # #2162: resume_interrupted_gate on by default under converge
+  [rs_default_off]='^(up_done_unrecorded|restarted_at_health_gate|restarted_at_verify|standalone_rb_up_done|cl_srb_gate_resume_default)$'
+  [rs_override_ignored]='^(up_done_unrecorded_override|restarted_at_health_gate_override|restarted_at_verify_override|standalone_rb_up_done_override|cl_srb_gate_resume_off|rs_override_false_mode_absent)$'
+  [rs_epoch_unchecked]='^(rs_ckpt_refused_after_override_start|rs_ckpt_refused_after_killed_start)$'
 )
-MUTANTS_ALL="adopt_restarted no_write_ahead retire_before_audit standalone_partial_noop data_as_image no_deadline_check no_running_check rr_compat_always_ok rr_installed_any_image rr_no_trigger cl_standalone_unjournaled cl_restore_no_settle cl_retry_not_queued cl_attribution_not_returned cl_probe_ignores_body"
+MUTANTS_ALL="adopt_restarted no_write_ahead retire_before_audit standalone_partial_noop data_as_image no_deadline_check no_running_check rr_compat_always_ok rr_installed_any_image rr_no_trigger cl_standalone_unjournaled cl_restore_no_settle cl_retry_not_queued cl_attribution_not_returned cl_probe_ignores_body rs_default_off rs_override_ignored rs_epoch_unchecked"
 apply_mutant() { # name dir
   local srv="$2/internal/server" f
   case "$1" in
@@ -247,6 +251,15 @@ PY
     cl_probe_ignores_body) # the health probe judges /ready by its status code only (UPG-901 removed)
       f="$2/internal/health/health.go"
       sed -i 's/^\t\t\trows = classifyRows(body)$/\t\t\trows = readinessRows{}; _ = body \/\/ NEGATIVE CONTROL: the body is ignored/' "$f" ;;
+    rs_default_off) # an absent resume_interrupted_gate resolves to false under converge (the default before #2162)
+      f="$2/internal/config/config.go"
+      sed -i 's/^\t\treturn mode == ReconcileConverge, nil$/\t\treturn false, nil \/\/ NEGATIVE CONTROL: absent is off/' "$f" ;;
+    rs_override_ignored) # an explicit resume_interrupted_gate = false is treated as true
+      f="$2/internal/config/config.go"
+      sed -i 's/^\treturn \*v, nil$/\treturn true, nil \/\/ NEGATIVE CONTROL: explicit false treated as true/' "$f" ;;
+    rs_epoch_unchecked) # resume admission no longer requires checkpoint epoch == interrupted_seen-1
+      f="$srv/reconcile_resume.go"
+      sed -i 's/^\t\tc\.Epoch != in\.Seen-1, c\.Attempts < 1, c\.Attempts >= resumeMaxGateRuns:$/\t\tc.Attempts < 1, c.Attempts >= resumeMaxGateRuns: \/\/ NEGATIVE CONTROL: epoch not checked/' "$f" ;;
     adopt_restarted)
       f="$srv/reconcile_decision_v2.go"
       sed -i 's/^\tcase in\.Phase != journal\.PhaseVerified:$/\tcase in.Phase != journal.PhaseVerified \&\& in.Phase != journal.PhaseRestarted: \/\/ NEGATIVE CONTROL: adopts an ungated target/' "$f" ;;

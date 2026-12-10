@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/server/v3/embed"
 )
 
@@ -121,4 +122,134 @@ func countLeases(t *testing.T, p *Etcd) int {
 		t.Fatalf("list leases: %v", err)
 	}
 	return len(resp.Leases)
+}
+
+// The history suite against a real etcd: the previous epoch is the history
+// put's mod revision, which equals the earlier grant's create revision.
+func TestEtcd_History_Embedded(t *testing.T) {
+	if testing.Short() {
+		t.Skip("embedded etcd leg skipped in -short mode")
+	}
+	clientURL := startEmbeddedEtcd(t)
+	p, err := NewEtcd(Config{Endpoints: []string{"http://" + clientURL}, TTL: 2 * time.Second})
+	if err != nil {
+		t.Fatalf("NewEtcd: %v", err)
+	}
+	defer p.Close() //nolint:errcheck // test cleanup
+	testHistory(t, p, func(t *testing.T) {
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			st, err := p.Read(context.Background())
+			if err == nil && st.Holder == "" {
+				return
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		t.Fatal("lease did not expire within 15s")
+	})
+
+	// A history value this package did not write is reported malformed,
+	// with the epoch of the write that stored it.
+	ctx := context.Background()
+	put, err := p.cli.Put(ctx, historyKey, "junk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		granted, _, prev, err := p.AcquireNoting(ctx, "cp-z", "l")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if granted {
+			if want := (Previous{Found: true, Epoch: put.Header.Revision, Malformed: true}); prev != want {
+				t.Fatalf("previous = %+v, want %+v", prev, want)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("lease did not lapse")
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// An etcd role granted the lease key alone was enough before the history key
+// existed. Such a deployment must keep electing a leader: the acquire falls
+// back to the lease key alone and reports the history unrecorded. Once the
+// role covers the prefix, grants are recorded again.
+func TestEtcd_History_RoleOnTheLeaseKeyAlone_Embedded(t *testing.T) {
+	if testing.Short() {
+		t.Skip("embedded etcd leg skipped in -short mode")
+	}
+	ctx := context.Background()
+	clientURL := startEmbeddedEtcd(t)
+	endpoints := []string{"http://" + clientURL}
+	admin, err := clientv3.New(clientv3.Config{Endpoints: endpoints, DialTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close() //nolint:errcheck // test cleanup
+	must := func(_ any, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(admin.RoleAdd(ctx, "root"))
+	must(admin.UserAdd(ctx, "root", "root-pw"))
+	must(admin.UserGrantRole(ctx, "root", "root"))
+	must(admin.RoleAdd(ctx, "culvert"))
+	must(admin.RoleGrantPermission(ctx, "culvert", leaderKey, "", clientv3.PermissionType(clientv3.PermReadWrite)))
+	must(admin.UserAdd(ctx, "culvert", "culvert-pw"))
+	must(admin.UserGrantRole(ctx, "culvert", "culvert"))
+	must(admin.AuthEnable(ctx))
+
+	root, err := clientv3.New(clientv3.Config{Endpoints: endpoints, DialTimeout: 5 * time.Second, Username: "root", Password: "root-pw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close() //nolint:errcheck // test cleanup
+	cli, err := clientv3.New(clientv3.Config{Endpoints: endpoints, DialTimeout: 5 * time.Second, Username: "culvert", Password: "culvert-pw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Etcd{cli: cli, ttl: 2}
+	defer p.Close() //nolint:errcheck // test cleanup
+
+	// release ends p's grant from the admin side.
+	release := func() {
+		t.Helper()
+		p.mu.Lock()
+		id := p.leaseID
+		p.mu.Unlock()
+		must(root.Revoke(ctx, id))
+	}
+
+	granted, st, prev, err := p.AcquireNoting(ctx, "cp-a", "l1")
+	if err != nil || !granted || st.Holder != "cp-a" {
+		t.Fatalf("a role on the lease key alone lost leadership: granted %v %+v err %v", granted, st, err)
+	}
+	if prev != (Previous{Unrecorded: true}) {
+		t.Fatalf("previous = %+v, want unrecorded", prev)
+	}
+	if ok, _, err := p.Renew(ctx, "cp-a", st.Epoch); err != nil || !ok {
+		t.Fatalf("the fallback grant does not renew: %v %v", ok, err)
+	}
+	if r, err := root.Get(ctx, historyKey); err != nil || r.Count != 0 {
+		t.Fatalf("the fallback wrote the history key (or the read failed: %v)", err)
+	}
+
+	// The role now covers the prefix: grants are recorded.
+	must(root.RoleGrantPermission(ctx, "culvert", leaderKey, clientv3.GetPrefixRangeEnd(leaderKey), clientv3.PermissionType(clientv3.PermReadWrite)))
+	release()
+	granted, st, prev, err = p.AcquireNoting(ctx, "cp-b", "l2")
+	if err != nil || !granted || prev != (Previous{}) {
+		t.Fatalf("first recorded grant: granted %v prev %+v err %v", granted, prev, err)
+	}
+	release()
+	granted, _, prev, err = p.AcquireNoting(ctx, "cp-c", "l3")
+	if err != nil || !granted || prev != (Previous{Found: true, Holder: "cp-b", Note: "l2", Epoch: st.Epoch}) {
+		t.Fatalf("second recorded grant: granted %v prev %+v err %v", granted, prev, err)
+	}
 }
