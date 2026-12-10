@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -126,5 +127,105 @@ func TestRetire_UnreadableJournalRetiresNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(jnl.Dir(), staleOpULID+".json")); err != nil {
 		t.Errorf("stale record gone: %v", err)
+	}
+}
+
+// Codex review on #2039: a startup reconcile that left a record needing
+// recovery must stop reporting recovery_required once a later successful
+// image change retired that record, and must keep reporting it otherwise. The
+// nested reconcile record stays as history.
+func TestRetire_ResolvesStartupRecoveryRequired(t *testing.T) {
+	const otherOp = "01HZZZZZZZZZZZZZZZZZZZZZZW"
+	seedTracker := func(srv *Server) {
+		tr := NewReconcileTracker()
+		tr.put(ReconcileRecord{OpID: staleOpULID, Kind: "upgrade", Decision: "recovery_required",
+			Reason: "target_live_ungated", Outcome: OutcomeRecoveryRequired})
+		srv.reconcileTracker = tr
+	}
+
+	t.Run("retired record clears the flag", func(t *testing.T) {
+		srv, jnl := newJournalTestServer(t)
+		srv.opts.Cfg.ProxyRepo = repo
+		seedStaleRecord(t, jnl)
+		seedTracker(srv)
+		if !srv.reconcileTracker.RecoveryRequired() {
+			t.Fatal("premise: startup left recovery_required")
+		}
+		if got := srv.retireSupersededRecords(testOpULID, "uid=0"); len(got) != 1 {
+			t.Fatalf("retired %v", got)
+		}
+		if srv.reconcileTracker.RecoveryRequired() {
+			t.Error("recovery_required still reported after the record was retired")
+		}
+		r, ok := srv.reconcileTracker.RecordFor(staleOpULID)
+		if !ok || r.Outcome != OutcomeRecoveryRequired || r.SupersededBy != testOpULID {
+			t.Errorf("startup history lost or unattributed: %+v ok=%v", r, ok)
+		}
+	})
+
+	t.Run("failed retirement keeps the flag", func(t *testing.T) {
+		srv, jnl := newJournalTestServer(t)
+		seedStaleRecord(t, jnl)
+		seedTracker(srv)
+		if err := os.WriteFile(filepath.Join(jnl.Dir(), "01HZZZZZZZZZZZZZZZZZZZZZZX.json"), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		srv.retireSupersededRecords(testOpULID, "uid=0")
+		if !srv.reconcileTracker.RecoveryRequired() {
+			t.Error("recovery_required cleared although nothing was retired")
+		}
+	})
+
+	t.Run("a different record keeps the flag", func(t *testing.T) {
+		srv, _ := newJournalTestServer(t)
+		seedTracker(srv)
+		srv.reconcileTracker.markSuperseded(otherOp, testOpULID)
+		if !srv.reconcileTracker.RecoveryRequired() {
+			t.Error("superseding an unrelated op cleared recovery_required")
+		}
+	})
+}
+
+// TestRetire_AuditFailureKeepsRecord: a record is removed only after its
+// supersession audit entry has been written (AGT-005, "the removal is audited
+// first"). With the audit log refusing writes, nothing is retired, the record
+// on disk is unchanged, and no entry names the pair.
+//
+// This is the later-success counterpart of
+// TestStartupReconcile_AuditFailureKeepsRecord. Without it, swapping the
+// audit write and the journal removal in retireSupersededRecords passes every
+// other test and the lifecycle conformance run: they observe the state after
+// both calls succeeded, where the two orders are indistinguishable.
+func TestRetire_AuditFailureKeepsRecord(t *testing.T) {
+	srv, jnl := newJournalTestServer(t)
+	srv.opts.Cfg.ProxyRepo = repo
+	seedStaleRecord(t, jnl)
+
+	before, found, err := jnl.Read(staleOpULID)
+	if err != nil || !found {
+		t.Fatalf("fixture: stale record not readable: found=%v err=%v", found, err)
+	}
+	if err := srv.opts.Audit.Close(); err != nil { // every later audit write fails
+		t.Fatalf("fixture: close audit log: %v", err)
+	}
+
+	if got := srv.retireSupersededRecords(testOpULID, "uid=0"); len(got) != 0 {
+		t.Errorf("retired %v although the audit entry could not be written", got)
+	}
+	after, found, err := jnl.Read(staleOpULID)
+	if err != nil || !found {
+		t.Fatalf("record removed although the audit entry could not be written: found=%v err=%v", found, err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("kept record changed:\nbefore %+v\nafter  %+v", before, after)
+	}
+	events, err := audit.Recent(srv.opts.AuditPath, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range events {
+		if events[i].OpID == staleOpULID && events[i].Params["superseded_by"] == testOpULID {
+			t.Errorf("a closed audit log recorded the supersession: %+v", events[i])
+		}
 	}
 }

@@ -224,7 +224,9 @@ func (c *scanCtx) matchRegex(re *regexp.Regexp, data []byte, timeout time.Durati
 	// the cap governs concurrent regex work, and this is the point where this
 	// scan is about to add some. Checking it once per scan instead would let a
 	// scan that started before the engine saturated keep matching afterwards.
-	inflight := yaraInflight.Load()
+	// CHAOS-137: read through inflightForDecision, so a gauge that has somehow
+	// gone negative can never hand this scan headroom past the operator's cap.
+	inflight := inflightForDecision()
 	if saturated, result := yaraSaturationCheck(inflight); saturated {
 		return result
 	}

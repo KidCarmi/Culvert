@@ -40,7 +40,7 @@ docker compose up -d          # a working proxy + admin UI, no config required
 | **Proxy** | HTTP/HTTPS forward proxy, full CONNECT tunneling, SOCKS5 (RFC 1928/1929, CONNECT), WebSocket relay, PAC auto-config, upstream proxy chaining |
 | **TLS inspection** | Opt-in MITM with on-the-fly ECDSA P-256 leaf certs, per-host bypass, bounded leaf cache (10k entries / 1h TTL) |
 | **Policy** | Priority-ordered, first-match rules across 8 condition types; default-deny (Zero Trust); Allow / Drop / Block Page / Redirect actions; per-rule TLS inspect-or-bypass |
-| **Identity** | Local (bcrypt), OIDC (Auth-Code + PKCE), SAML 2.0, LDAP/AD; multi-IdP with email-domain routing; TOTP 2FA; admin RBAC (admin/operator/viewer) |
+| **Identity** | Proxy users: OIDC (Auth-Code + PKCE, token introspection), SAML 2.0, LDAP/AD; multi-IdP with email-domain routing. Admin console: local (bcrypt) accounts, TOTP 2FA, admin RBAC (admin/operator/viewer). Admin-console accounts never authenticate proxy traffic |
 | **Content security** | ClamAV antivirus, pure-Go YARA engine, URLhaus + OpenPhish threat feeds, regex DPI on decrypted responses, file-type blocking, domain blocklists, UT1 URL categories, [CDR](docs/operator/cdr-content-disarm-reconstruction.md) (Content Disarm & Reconstruction via the Sluice sidecar) |
 | **Observability** | Prometheus metrics, live SSE dashboard, structured JSON logs, syslog forwarding (RFC 3164/5424), signed webhook alerts, tamper-evident audit trail |
 | **Distributed** | gRPC Control Plane / Data Plane with mTLS, config-snapshot sync, node groups, per-group bandwidth/QoS, config versioning, rolling upgrades, optional etcd fencing lease for HA |
@@ -90,7 +90,7 @@ No configuration is required - the setup wizard creates your first admin account
 | Endpoint | URL | Notes |
 |---|---|---|
 | HTTP/HTTPS proxy | `http://localhost:8080` | Point your browser / PAC here |
-| SOCKS5 proxy | `socks5://localhost:1080` | Disabled by default (`socks5_port: 0`); enable in config |
+| SOCKS5 proxy | `socks5://localhost:1080` | Disabled by default (`socks5_port: 0`); enable in config. Access policy applies, as for HTTP ([details](docs/operator/socks5-policy.md)) |
 | PAC file | `http://localhost:8080/proxy.pac` | Browser auto-config |
 | Admin UI | `https://localhost:9090` | Accept the self-signed cert on first visit |
 | Health (liveness) | `http://localhost:8080/health` | `{"status":"ok", ...}` |
@@ -106,7 +106,7 @@ curl -x http://localhost:8080 https://example.com
 
 ### First-run checklist
 
-1. **Setup wizard** - open `https://<host>:9090`, accept the cert, create the first admin. Required before any other API call.
+1. **Setup wizard** - open `https://<host>:9090`, accept the cert, create the first admin. Required before any other API call. The admin account signs in to the admin UI/API only; it does **not** authenticate proxy traffic. To authenticate proxy users, configure an LDAP or OIDC provider under **Objects → Identity Providers** (see the [deployment guide](docs/deployment-guide.md)).
 2. **Verify readiness** - `curl http://<host>:8080/ready` should return `200`; see [`docs/OPERATIONS.md`](docs/OPERATIONS.md) for the full checks map.
 3. **Review Diagnostics** - Admin UI → **Infrastructure → Diagnostics** surfaces the operator contract (storage, policy load, root CA, session key, cluster TLS posture, release-management and config-version health). Resolve any `fail` rows before taking traffic.
 4. **Enforce Zero Trust** - a fresh install with **no policy rules** starts in passthrough so you can't lock yourself out. Set `default_action: deny` (or add rules) to enforce default-deny from boot. See [Policy Model](#policy-model).
@@ -208,7 +208,7 @@ Less common flags (the full list is `culvert -h`). Unless noted, a non-empty / n
 | `CULVERT_CA_PASSPHRASE` | CA private-key encryption passphrase (**required** for TLS inspection) |
 | `CULVERT_CA_PROVENANCE` | Classifies an inspection-CA bundle that carries no provenance record (every bundle written before the record existed): `culvert-managed` (Culvert generated the root, so Culvert may renew it) or `imported` (your PKI issued it; never renewed automatically). Startup-only, and deliberately not an admin-API/UI setting: it asserts who owns a trust anchor. An unrecognised or unset value leaves the CA unclassified, which fails toward *not* renewing. See [root-ca-expiry](docs/operator/root-ca-expiry.md) §5. |
 | `CULVERT_LOG_PASSPHRASE` | Encryption-at-rest passphrase for the persistent log store. Falls back to `CULVERT_CA_PASSPHRASE` if unset; empty (both unset) = encryption off. |
-| `CULVERT_SESSION_SECRET` | Hex-encoded session-cookie HMAC key (≥ 64 hex chars). Set the same value on every node behind a load balancer so sessions are valid cluster-wide; takes priority over `session_secret` in the config file. A random per-start key is used only when neither this nor a valid `session_secret` is set. An invalid value here aborts startup. |
+| `CULVERT_SESSION_SECRET` | Hex-encoded session-cookie HMAC key (≥ 64 hex chars). Set the same value on every node behind a load balancer so sessions are valid cluster-wide; takes priority over a key rotated from the admin GUI (persisted node-locally in `<dataDir>/.session_secret`, 0600, never exported or backed up) and over `session_secret` in the config file. The order is env > GUI rotation > `session_secret` > random. A persisted rotation file that is unreadable or corrupt never falls back to `session_secret`: the node uses a random key and reports `state_file_session_secret`, and keeps doing so on later starts until a rotation (or a key received from the leader) replaces it and deletes the `.session_secret.corrupt.*` copy. HA standbys and data planes keep the file on the leader's key; a GUI rotation there is refused (409). An invalid value here aborts startup. |
 | `CULVERT_C2_ENFORCE` | Admin-API RBAC enforcement mode. Default `enforce` (fail-closed); set `false`/`0`/`no`/`off` for shadow (log-only). Read once at startup. |
 | `CULVERT_AUTHBYPASS_DISABLE` | Authentication kill switch. `1`/`true`/`yes`/`on` forces every Auth Policy `Exempt` rule and the Open default to require authentication; it never disables authentication. Read once at startup, per node. See [`docs/operator/authentication-kill-switch.md`](docs/operator/authentication-kill-switch.md). |
 | `CULVERT_RELEASE_PROXY_REPO` | Bare image repository allowed for release dispatch (default `ghcr.io/kidcarmi/culvert`; no tag/digest). |
@@ -375,7 +375,7 @@ Stated plainly, because a security product should be honest about its edges:
 - **Revocation:** OCSP only - **CRL checking is not implemented**. OCSP fails open when a certificate publishes no responder. More significantly, the OCSP callbacks are wired to the upstream **parent-proxy** TLS handshake only (the `upstream.proxies` YAML block or the admin UI's Upstream panel) - the SSL-inspected **origin** certificate, the one your MITM policy is deciding to trust on the client's behalf, is **not currently OCSP-checked at all**. This is a deliberate, owner-tracked scope decision, not an oversight - attaching the same fail-closed check to every inspected handshake would make egress depend on reaching an external responder, which is unacceptable on networks where outbound port 80 is blocked by policy. See [`docs/operator/ocsp-revocation-checking.md`](docs/operator/ocsp-revocation-checking.md#6-why-inspected-https-is-not-covered-yet) for the coverage matrix and rationale.
 - **Fresh-install posture:** with zero rules and no `default_action`, the proxy starts in passthrough (allow), not deny. Enforce Zero Trust explicitly.
 - **Post-quantum:** key exchange is quantum-resistant (inherited from the Go standard library); certificate signing remains classical ECDSA P-256.
-- **SOCKS5:** CONNECT only - UDP ASSOCIATE is rejected.
+- **SOCKS5:** CONNECT only - UDP ASSOCIATE is rejected. Stage-2 access policy (rules, categories, groups, geo, schedules, default action) applies to SOCKS5 as it does to CONNECT, always: no setting turns it off (the retired `socks5_policy_mode` values `legacy` and `shadow` stop startup). SOCKS5 has no TLS inspection, so an Allow rule that requires inspection is refused. SOCKS5 username/password is verified by LDAP providers only - never by admin-console accounts, and not by OIDC or SAML. HTTP proxy authentication never accepts admin-console accounts either. See [`docs/operator/socks5-policy.md`](docs/operator/socks5-policy.md).
 - **License gate:** blocks GPL/AGPL/LGPL; CPAL is not currently enforced by the license check.
 - **Sizing figures** in the deployment tables are engineering estimates, not published benchmarks - validate against your own workload before capacity planning.
 

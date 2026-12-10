@@ -65,6 +65,9 @@ var dataDir = "/data"
 // no methods — purely a mechanical scope-crossing device introduced by
 // PR2's main() extraction.
 type startupState struct {
+	// clusterActivation is the late half of cluster start-up, produced by
+	// initClusterIdentity and run once by activateClusterRoles.
+	clusterActivation *clusterActivation
 	// ── CLI flag pointers (all set in parseFlags) ─────────────────────────
 	configPath               *string
 	proxyPort                *int
@@ -82,6 +85,7 @@ type startupState struct {
 	rateLimitRPMCanonicalSet bool // true iff -rate-limit-rpm was explicitly passed
 	ipMode                   *string
 	socks5Port               *int
+	socks5Bind               *string
 	metricsTok               *string
 	cpGRPCAddr               *string
 	cpGRPCCert               *string
@@ -149,6 +153,7 @@ type startupState struct {
 	cleanupKeepLast          *int
 	listBackups              *bool
 	listBackupsDir           *string
+	printDataEpoch           *bool
 	cdrEnabledFlag           *bool
 	cdrEndpointFlag          *string
 	cdrFailModeFlag          *string
@@ -163,7 +168,8 @@ type startupState struct {
 	fc             *FileConfig
 	pPort          int
 	uPort          int
-	socks5PortVal  int // resolved in loadFileConfigAndFlags; reused by initSOCKS5 and validatePortCollisions
+	socks5PortVal  int    // resolved in loadFileConfigAndFlags; reused by initSOCKS5 and validatePortCollisions
+	socks5BindVal  string // resolved + validated in loadFileConfigAndFlags; "" = all interfaces (the historical default)
 	lPath          string
 	blPath         string
 	lMaxMB         int
@@ -185,26 +191,17 @@ type startupState struct {
 	socks5Srv       *socks5Supervisor // P1.5 / S4.SOCKS5: listener-close shutdown handle (CHAOS-66: the supervisor owns bind→serve→rebind)
 }
 
-// main is the composition root: a flat, ordered sequence of startup slices.
-//
-// The funlen finding here (56 statements > 50) PREDATES this change and is
-// untouched by it — main's body is byte-identical to the base branch. CI's
-// diff-scoped lint surfaced it only because an unrelated two-line edit to
-// startupState above sits inside the same diff hunk as this declaration.
-//
-// It is suppressed rather than split because the startup ORDER is load-bearing
-// throughout this file — dataDir before the flag set, the one-shots before the
-// restore check, reconcileObjectRefNames after every store it reads,
-// startAdminUI after the init block — so extracting the sequence would hide the
-// one thing this file exists to make readable. Splitting main deserves its own
-// change (DEBT-003 already split this file once), not a SOCKS5 fix.
-//
-//nolint:funlen // single-pass boot orchestration; splitting hides the startup order
+// main is the composition root: process-level preconditions (argv, data dir,
+// single-writer lock, file config, logger, lifecycle context), then the ONE
+// ordered start-up sequence (runStartupSequence), then serving until shutdown.
 func main() {
 	// Positional subcommand: `culvert bootstrap-resolve ...` fetches + verifies the
 	// signed release catalog and emits the fresh-install decision, then exits. It
 	// must run BEFORE the global flag set is defined (it is not a flag).
 	maybeRunBootstrapResolve(os.Args)
+	// Positional subcommand: `culvert policy-check <file>...` lists every rule
+	// this version would refuse (the POL-005 upgrade preflight), then exits.
+	maybeRunPolicyPreflight(os.Args)
 
 	// PR-C1: the persisted-state root (default /data) is resolved ONCE from
 	// CULVERT_DATA_DIR before the flag set and before any one-shot command,
@@ -246,12 +243,20 @@ func main() {
 		fmt.Fprintf(os.Stderr, "FATAL: %v\n", err)
 		os.Exit(1)
 	}
+	// An in-place restore that did not commit is undone here, before anything
+	// reads the data directory and only while this process holds the
+	// single-writer lock taken just above (restore_inplace.go).
+	if err := recoverInPlaceRestoreAtBoot(dataDir, dataDirWriterLockHandle != nil); err != nil {
+		fmt.Fprintf(os.Stderr, "FATAL: %v\n", err)
+		os.Exit(1)
+	}
 	setInsecureFlag(s)
 	runEnrollmentMode(s)
 	loadFileConfigAndFlags(s)
 	initUIExtras(s)
 	initLogger(s)
 	logDataDirWriterLockNotice() // CHAOS-103: an undetermined single-writer lock, now loggable
+	checkDataEpochAtBoot()       // ADR-0062 slice 6a: before any store loads; never lowers the marker
 	if dataDirOverridden() {
 		logger.Printf("DataDir: persisted-state root set by %s: %s", dataDirEnv, dataDir)
 	}
@@ -259,7 +264,41 @@ func main() {
 	initLifecycleContext(s)
 	defer appLifecycleCancel() // kept in main() for panic safety; initLifecycleContext only creates the context.
 
+	proxySrv := runStartupSequence(s)
+	quit, _ := installSignalHandlers(s)
+	runProxyUntilShutdown(s, proxySrv, quit)
+}
+
+// runStartupSequence is the ONE ordered start-up sequence: every init slice,
+// in the order the process depends on, from the first store to the last
+// listener. main() calls it and nothing else does; the real-binary start-up
+// tests (startup_sequence_binary_test.go) therefore exercise exactly this
+// order, and startup_sequence_order_test.go pins its phases structurally:
+//
+//	Phase 1  node services and cluster IDENTITY (who this node is, what it trusts)
+//	Phase 2  every configuration store, loaded and bound to its file, then the
+//	         cross-store reconciliations
+//	Phase 3  role ACTIVATION (control-plane publish+bind+HA resume, standby
+//	         join, data-plane last-good replay + polling)
+//	Phase 4  traffic gates and listeners
+//
+// The order is load-bearing throughout, which is why this is a flat list of
+// statements rather than a table: the reader sees the sequence the process
+// runs. Returns the started proxy server for the serve loop.
+//
+//nolint:funlen // single-pass boot orchestration; splitting hides the startup order
+func runStartupSequence(s *startupState) *http.Server {
+	// ── Phase 1: node services and cluster identity ─────────────────────────
+	// From here until markNodeReady the node is LIVE and NOT READY
+	// (node_lifecycle.go): a control plane's early listener, bound by
+	// initClusterIdentity, answers every peer "starting".
+	enterStartupIdentityPhase()
 	initAuth(s)
+	// Durable Authentication Posture (ADR-0063): open the marker BEFORE any
+	// path that can activate a proxy identity provider (registry load, legacy
+	// providers, cluster snapshots); the missing-marker migration completes in
+	// loadPersistentAdminState once every source of evidence is loaded.
+	initProxyAuthPosture(proxyAuthPosturePath())
 	initSession(s)
 	initObservability(s)
 	initLogStore(s)
@@ -268,7 +307,20 @@ func main() {
 	initPAC(s)
 	initLegacyAuthProviders(s)
 	initMetricsToken(s)
-	initCluster(s)
+	// Cluster IDENTITY only (cluster_startup.go): node identity, cluster DB,
+	// cluster CA, HA lease arming, a data plane's role claim. The role does
+	// not start acting until activateClusterRoles, after the stores below.
+	initClusterIdentity(s)
+
+	// ── Phase 2: configuration stores, then cross-store reconciliation ──────
+	enterStartupStoresPhase()
+	// Configuration-store generation tracking (config_store_generations.go)
+	// arms FIRST: background writers start inside this phase (the threat
+	// feed syncer in initScanning, the blocklist feeds in
+	// initBackgroundServices), and a change they make before arming would
+	// go uncounted. A store load is not a mutation, so arming before the
+	// loads records nothing spurious.
+	armConfigStoreGenerations()
 	initConnAndRateLimit(s)
 	initBlocklist(s)
 	initRootCA(s)
@@ -286,6 +338,12 @@ func main() {
 	// no write, no version movement — on a clean boot. Runs long before any
 	// listener starts (startUI / startProxy come after the init block).
 	reconcileObjectRefNames()
+	// POL-008: report stored rules whose category / category-group reference
+	// no category authority resolves. Here, not in PolicyStore.Load: the
+	// authorities (catStore, groups, effective view, community DB) load in
+	// initURLCategories, AFTER initPolicy — judging at Load would report every
+	// category reference as dangling. Read-only; enforcement is unchanged.
+	armUnresolvedCategoryRefReporting()
 	initSSLBypassAndDPI(s)
 	initH2InspectServer() // PR3d: eager-build the shared graceful-shutdown H2 server
 	initRewriteAndDefaultAction(s)
@@ -302,18 +360,46 @@ func main() {
 	initMCPRollout(s)      // PR-11: disabled-by-default rollout composition (Gateway/Management isolated)
 	initMCPDistribution(s) // PR-12: disabled-by-default DP applier composition (after rollout state is restored)
 	loadReleaseManagement(resolveReleaseStartupConfig())
+	// Every configuration store is bound to its file: register those files
+	// with the config durability ledger (storage_ledger_targets.go) before
+	// the activation, whose standby/data-plane replay writes them.
+	registerConfigLedgerTargets()
+
+	// ── Phase 3: role activation ────────────────────────────────────────────
+	// Every store CurrentConfigSnapshot captures, and every store a snapshot
+	// apply writes into, is loaded and bound to its file above. Only now does
+	// a control plane publish + bind + resume HA leadership, a standby join
+	// its leader, and a data plane replay its last-good snapshot and start
+	// polling. Nothing may be added between here and the stores that loads or
+	// reconciles configuration (TestStartupSequence_* enforce both directions).
+	enterStartupActivationPhase()
+	activateClusterRoles(s)
+	// A data plane's last-good replay replaced the rulebase, and a replaced
+	// rule starts with fresh, zeroed counter cells: put the persisted hit
+	// history back before anything can save or serve them.
+	restoreHitCountsAfterActivation()
 	// 2F-B (C1): complete the post-commit effects of any PAC publish/rollback
 	// that was proven committed but not fully recorded when the previous
 	// process stopped (config version, cluster publication, success audit,
-	// terminal record). Position is load-bearing: every store the config
-	// version captures is loaded above; the loader itself (initPAC) only
-	// settled the node-local half.
+	// terminal record). It runs AFTER the activation — where it ran before
+	// the activation moved behind the stores — because one of those effects is
+	// a cluster publication, and nothing publishes before the role is active
+	// (publishCurrentConfigSnapshot). Every store the config version captures
+	// is loaded above; the loader itself (initPAC) only settled the
+	// node-local half.
 	pacReconcileAllLifecycles()
-	startAdminUI(s)
+	// Stores loaded, role active, reconciliation complete: the node is READY.
+	markNodeReady()
 
-	proxySrv := buildAndStartProxyServer(s)
-	quit, _ := installSignalHandlers(s)
-	runProxyUntilShutdown(s, proxySrv, quit)
+	// ── Phase 4: traffic gates and listeners ────────────────────────────────
+	// After the activation, so neither SOCKS5 nor the proxy serves before a
+	// data plane's last-good replay: the SOCKS5 pre-posture gate (its socket
+	// has been bound since initSOCKS5), the admin UI, then the proxy listener.
+	// Known exception: the MCP runtime listener (initMCPRuntime, off by
+	// default) binds in phase 2 and enforces its own durable local state.
+	openTrafficGates()
+	startAdminUI(s)
+	return buildAndStartProxyServer(s)
 }
 
 // parseFlags reads every CLI flag into the shared startup state.
@@ -333,6 +419,7 @@ func parseFlags(s *startupState) {
 	s.rateLimitRPMCanonical = flag.Int("rate-limit-rpm", 0, "Max requests/min per IP (0=off); canonical flag, matches rate_limit_rpm on every other surface")
 	s.ipMode = flag.String("ip-filter-mode", "", "IP filter mode: allow|block (empty=off)")
 	s.socks5Port = flag.Int("socks5-port", 0, "SOCKS5 proxy port (0=disabled)")
+	s.socks5Bind = flag.String("socks5-bind", "", "IP address to bind the SOCKS5 listener to, e.g. 127.0.0.1 (empty=all interfaces; hostnames rejected)")
 	s.metricsTok = flag.String("metrics-token", "", "Bearer token for /metrics (empty=open)")
 	s.cpGRPCAddr = flag.String("cp-grpc-addr", "", "ControlPlane gRPC listen addr e.g. :50051 (empty=off)")
 	s.cpGRPCCert = flag.String("cp-grpc-cert", "", "ControlPlane gRPC TLS cert (mTLS)")
@@ -401,6 +488,7 @@ func parseFlags(s *startupState) {
 	s.cleanupKeepLast = flag.Int("keep-last", 0, "Cleanup filter: always keep the N newest .bak directories; .staging is unaffected (D1.3c)")
 	s.listBackups = flag.Bool("list-backups", false, "List backup archives in --backup-dir (default /backup) as a JSON array on stdout and exit (D1.6b)")
 	s.listBackupsDir = flag.String("backup-dir", "/backup", "Directory scanned by --list-backups; must be an absolute path (D1.6b)")
+	s.printDataEpoch = flag.Bool("print-data-epoch", false, "Print the data directory's data epoch and this build's readable range as JSON and exit (ADR-0062 slice 6a)")
 	// CDR / Sluice integration (Phase 1: single-instance client with TOFU pinning).
 	s.cdrEnabledFlag = flag.Bool("cdr-enabled", false, "Enable Sluice CDR integration (strip macros/JS/OLE from downloads)")
 	s.cdrEndpointFlag = flag.String("cdr-endpoint", "", "Sluice gRPC endpoint (e.g. sluice:8443)")
@@ -430,6 +518,18 @@ func parseFlags(s *startupState) {
 	})
 }
 
+// refuseOneShotOnUnfinishedRestore stops a one-shot that reads or rewrites the
+// data directory while an in-place restore is unfinished: it would archive or
+// rewrite content that is neither the previous state nor the restored one, and
+// exit 0. The restore, leftover and backup-listing one-shots are not routed
+// through here; they are how that state is inspected and resolved.
+func refuseOneShotOnUnfinishedRestore(what string) {
+	if err := refuseOnUnfinishedInPlaceRestore(dataDir, what); err != nil {
+		fmt.Fprintf(os.Stderr, "FATAL: %v\n", err)
+		os.Exit(1)
+	}
+}
+
 // handleOneShotCommands handles one-shot CLI commands that exit before starting the proxy.
 //
 // distinct os.Exit semantics and its own error reporting. Splitting per
@@ -440,6 +540,7 @@ func parseFlags(s *startupState) {
 func handleOneShotCommands(s *startupState) {
 	// ── One-shot: recovery support bundle (M1) — headless, no server ──────
 	if *s.supportBundleOut != "" {
+		refuseOneShotOnUnfinishedRestore("support bundle")
 		if err := runSupportBundleCommand(*s.supportBundleOut); err != nil {
 			fmt.Fprintf(os.Stderr, "Support bundle error: %v\n", err)
 			os.Exit(1)
@@ -448,6 +549,7 @@ func handleOneShotCommands(s *startupState) {
 	}
 	// ── One-shot: backup/export (D1.3a unencrypted; D1.4 encrypted) ───────
 	if *s.backupOut != "" {
+		refuseOneShotOnUnfinishedRestore("backup")
 		if err := runBackupCommand(s); err != nil {
 			fmt.Fprintf(os.Stderr, "Backup error: %v\n", err)
 			os.Exit(1)
@@ -456,6 +558,7 @@ func handleOneShotCommands(s *startupState) {
 	}
 	// ── One-shot: prepare-downgrade (2F-D, C10) — dry-run unless --confirm <word> ──
 	if *s.prepareDowngrade {
+		refuseOneShotOnUnfinishedRestore("prepare-downgrade")
 		if err := runPrepareDowngradeCommand(s, os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "Prepare-downgrade error: %v\n", err)
 			os.Exit(1)
@@ -508,6 +611,15 @@ func handleOneShotCommands(s *startupState) {
 		}
 		os.Exit(0)
 	}
+	// ── One-shot: data epoch (ADR-0062 slice 6a) — read-only ───────────────
+	if *s.printDataEpoch {
+		refuseOneShotOnUnfinishedRestore("data epoch")
+		if err := runPrintDataEpoch(os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "Data epoch error: %v\n", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	// ── One-shot: cleanup restore leftovers (D1.3c) ────────────────────────
 	if *s.cleanupLeftovers {
 		if err := runCleanupCommand(s); err != nil {
@@ -535,6 +647,11 @@ func runResetPasswordCommand(s *startupState) error {
 	if len(parts) != 2 || parts[0] == "" || len(parts[1]) < 8 {
 		return fmt.Errorf("usage: --reset-password username:newpassword (min 8 chars)")
 	}
+	release, err := takeResetPasswordWriterLock(dataDir)
+	if err != nil {
+		return err
+	}
+	defer release()
 	usersPath := *s.uiUsersFile
 	if usersPath == "" {
 		usersPath = filepath.Join(dataDir, "ui_users.json")
@@ -693,6 +810,11 @@ func loadFileConfigAndFlags(s *startupState) {
 	if err := validatePortCollisions(s.pPort, s.uPort, s.socks5PortVal); err != nil {
 		log.Fatalf("Invalid port configuration: %v", err)
 	}
+	// The SOCKS5 bind address is validated on the RESOLVED value for the same
+	// reason: config.yaml's proxy.socks5_bind is checked at load time, but the
+	// -socks5-bind flag bypasses that gate. This runs before setupLogger, so it
+	// exits through log.Fatalf like the port checks above.
+	s.socks5BindVal = mustResolveSOCKS5Bind(s.socks5Bind, s.fc.Proxy.SOCKS5Bind)
 	s.lPath = firstStr(*s.logFilePath, s.fc.Proxy.LogFile)
 	s.blPath = firstStr(*s.blockFile, s.fc.Proxy.Blocklist)
 	s.lMaxMB = firstNonZero(*s.logMaxMB, s.fc.Proxy.LogMaxMB, 50)
@@ -875,13 +997,13 @@ func initMetricsToken(s *startupState) {
 	loadMetricsToken(resolveMetricsTokenStartupConfig(s.fc, *s.metricsTok))
 }
 
-// initCluster starts Control Plane / Data Plane gRPC and HA failover.
-// initCluster resolves the cluster slice config and hands it to the loader
-// (cluster_startup*.go), which owns the CP/HA-standby/HA-resume boot flow
-// (ADR-0004) and the 3-priority Data-Plane wiring. The fresh-enrollment
-// result is a runtime input passed alongside the resolved config.
-func initCluster(s *startupState) {
-	loadCluster(
+// initClusterIdentity resolves the cluster slice config and runs the EARLY
+// half of cluster start-up (cluster_startup.go loadClusterIdentity): identity,
+// cluster DB, cluster CA, lease arming, and a data plane's role claim. The
+// late half is kept on the startup state for activateClusterRoles. The
+// fresh-enrollment result is a runtime input passed alongside the config.
+func initClusterIdentity(s *startupState) {
+	s.clusterActivation = loadClusterIdentity(
 		resolveClusterStartupConfig(s.fc, clusterCLIFlags{
 			ClusterDB:       *s.clusterDB,
 			CPGRPCAddr:      *s.cpGRPCAddr,
@@ -905,6 +1027,49 @@ func initCluster(s *startupState) {
 		appLifecycleCtx,
 		s.enrolledConfig,
 	)
+}
+
+// activateClusterRoles runs the LATE half of cluster start-up: the role starts
+// acting (cluster_startup.go). Position in runStartupSequence is the contract:
+// after every store loader and reconciliation, before every traffic gate.
+func activateClusterRoles(s *startupState) {
+	s.clusterActivation.activate()
+}
+
+// restoreHitCountsAfterActivation re-applies the persisted per-rule hit
+// history after the cluster role has activated.
+//
+// initPersistentAdminState restores it once, into the rules the policy file
+// loaded (loadHitCounters → RestoreHitCounts). On a data plane the activation
+// then replays the last-good snapshot through PolicyStore.ReplaceAll, which
+// gives EVERY rule — changed or not — new counter cells at zero. Before the
+// activation moved behind the store loaders the replay ran first and the one
+// restore came after it; with nothing restoring after the replay, the next
+// periodic or shutdown save would write the zeros and the history would be
+// gone for good.
+//
+// RestoreHitCounts is idempotent by construction (each cell records the
+// baseline it has already received), so on a node whose activation replaced
+// nothing — a control plane, a standalone gateway, a data plane with no
+// last-good snapshot — this adds nothing: counts are not doubled. No traffic
+// has flowed yet (the gates open after markNodeReady), so no live hit exists
+// to lose. It reads the in-memory baseline loadHitCounters kept, not the
+// file, so a save that raced in between cannot have damaged it.
+func restoreHitCountsAfterActivation() {
+	RestoreHitCounts()
+}
+
+// openTrafficGates releases the gates that hold a bound listener closed until
+// the node's enforcement state is complete. Today that is the SOCKS5
+// pre-posture gate (CHAOS-102, socks5_posture_gate.go): initSOCKS5 arms it
+// before binding, the admission posture is restored by
+// initPersistentAdminState, and — the reason the release lives here rather
+// than there — a data plane's last-good snapshot is replayed by
+// activateClusterRoles. A no-op on a node with no SOCKS5 listener.
+// Unconditional: every failure mode of the steps above is surfaced by its own
+// log line, alert and readiness row, and none of them leaves the gate closed.
+func openTrafficGates() {
+	releaseSOCKS5PostureGate()
 }
 
 // initConnAndRateLimit configures per-IP connection limits, IP filter, and
@@ -948,7 +1113,7 @@ func initPolicy(s *startupState) {
 	polPath := firstStr(*s.policyFile, s.fc.Proxy.PolicyFile)
 	if polPath != "" {
 		if err := policyStore.Load(polPath); err != nil {
-			logFatalf("Cannot load policy file: %v", err)
+			logFatalf("%s", startupPolicyFileError(err, polPath))
 		}
 		logger.Printf("Policy: %d rule(s) loaded from %s", len(policyStore.List()), polPath)
 	} else {
@@ -1015,14 +1180,10 @@ func initSSLBypassAndDPI(s *startupState) {
 // the CONFIGURED policy-rule count so the loader can derive the zero-
 // trust-vs-passthrough default when fc.DefaultAction is unset.
 //
-// SEC-POLICYDROP-1: the count is policyStore.ConfiguredRuleCount() — installed
-// rules PLUS the rules Load refused — not len(policyStore.List()). A policy
-// file whose every rule the fail-closed load gate refuses installs nothing, and
-// an installed count of zero would tell the loader "no policy configured",
-// selecting passthrough Allow and newly admitting the unmatched traffic the
-// nonempty-rule Deny default had refused. Ordering matters here: initPolicy
-// (and therefore policyStore.Load) runs earlier in the init block, so the
-// refusal count is already final by the time this shim reads it.
+// The count is policyStore.ConfiguredRuleCount(). initPolicy (and therefore
+// policyStore.Load) runs earlier in the init block; a policy file holding a
+// rule this build cannot enforce has already stopped startup there (POL-005),
+// so a count of zero here means a genuinely empty or absent policy.
 func initRewriteAndDefaultAction(s *startupState) {
 	cfg := resolveRewriteDefaultActionStartupConfig(s.fc)
 	loadRewriteAndDefaultAction(cfg, policyStore.ConfiguredRuleCount())
@@ -1155,6 +1316,14 @@ func initSOCKS5(s *startupState) {
 	// checked there for collisions against pPort/uPort) — reused here rather
 	// than recomputed so the bound port is guaranteed to be the same value
 	// that was validated.
+	//
+	// SWG-901: the Stage-2 policy mode is installed BEFORE the bind, so
+	// the first served connection already sees it. Startup-only by design
+	// (recorded GUI-parity deferral, socks5_policy.go). The posture
+	// disclosure reads the installed mode, so it runs after: logging and
+	// diagnostics only, a no-op when SOCKS5 is disabled.
+	installSOCKS5PolicyMode(s.fc.Proxy.SOCKS5PolicyMode, s.socks5PortVal > 0)
+	noteSOCKS5PolicyListener(s.socks5PortVal)
 	if s.socks5PortVal > 0 {
 		// CHAOS-102: arm the pre-posture gate BEFORE the bind. startSOCKS5
 		// blocks until the first bind(2) resolves and the accept loop is
@@ -1164,7 +1333,7 @@ func initSOCKS5(s *startupState) {
 		// guarantees there is no moment in which the socket exists and the gate
 		// does not. Released in loadPersistentAdminState.
 		armSOCKS5PostureGate()
-		s.socks5Srv = startSOCKS5(s.socks5PortVal)
+		s.socks5Srv = startSOCKS5(s.socks5BindVal, s.socks5PortVal)
 	}
 }
 
@@ -1310,10 +1479,18 @@ func installSignalHandlers(s *startupState) (quit, sighup chan os.Signal) {
 		}
 		reloaded.logDeprecatedRateLimitKey()
 		applyHotReload(reloaded)
-		logger.Println("Config reloaded successfully")
+		logger.Println("Config reload finished")
 	})
 	go reloader.run(appLifecycleCtx)
 	return quit, sighup
+}
+
+// awaitShutdownSignal blocks until SIGINT/SIGTERM arrives and marks the process
+// as shutting down before it returns, so nothing can run between "the signal
+// was accepted" and "/ready stopped saying ready" (see shutdownStarted).
+func awaitShutdownSignal(quit <-chan os.Signal) {
+	<-quit
+	shutdownStarted.Store(true)
 }
 
 // runProxyUntilShutdown starts the proxy goroutine, blocks on quit, then
@@ -1335,7 +1512,7 @@ func runProxyUntilShutdown(s *startupState, proxySrv *http.Server, quit chan os.
 		}
 	}()
 
-	<-quit
+	awaitShutdownSignal(quit)
 	logger.Println("Shutting down gracefully…")
 
 	// CHAOS-56: arm the escalation path BEFORE the sequence starts. Until
@@ -1633,7 +1810,7 @@ func initClusterCA(clusterDBPath string) {
 func initClusterCAIn(dir, legacyDir string) {
 	chosen, legacy := chooseClusterCADir(dir, legacyDir)
 	if legacy {
-		logger.Printf("ClusterCA: no CA in %q; loading the existing CA from legacy directory %q (stop the process and move its cluster-ca.* files to %q to adopt the new location)",
+		logger.Printf("ClusterCA: no CA in %q; loading the existing CA from legacy directory %q (stop the process and move its cluster-ca.* and "+provenanceKeyringFile+" files to %q to adopt the new location)",
 			sanitizeLog(dir), sanitizeLog(chosen), sanitizeLog(dir))
 	}
 	if err := globalClusterCA.InitOrLoad(chosen); err != nil {
@@ -1714,6 +1891,18 @@ func activateControlPlane(grpcAddr, certFile, keyFile, caFile, clusterDBPath str
 	// rebind attempt — a write every 30 s for the length of an outage, to
 	// re-derive state that has not changed.
 	globalConfigStore.armVersionPersistence(filepath.Join(dataDir, cpConfigVersionFile))
+	// ADR-0064 part D3c-2a: the provenance keyring exists before the first
+	// commit, stored beside the cluster CA. On an HA-configured node a keyring
+	// that cannot be loaded or persisted means this node does not lead.
+	if err := ensureActivationKeyring(clusterDBPath); err != nil {
+		return err
+	}
+	// ADR-0064 part D: this activation's lineage is durable before its first
+	// commit (the initial publish below). On an HA-configured node a lineage
+	// that cannot be written means this node does not become a control plane.
+	if err := openActivationLineage(); err != nil {
+		return err
+	}
 	// CHAOS-71: from here on the CP address list is owned by its source, so a
 	// full publish captured before a delayed bind can never overwrite the list
 	// the activation publishes (ConfigStore.Update).
@@ -1721,7 +1910,7 @@ func activateControlPlane(grpcAddr, certFile, keyFile, caFile, clusterDBPath str
 	// Initial publish. A commit-time rejection (startup config already over a
 	// cluster-sync cap) is logged + alerted + surfaced via LastPublishError;
 	// the CP still serves locally, so boot continues.
-	_ = globalConfigStore.Update(CurrentConfigSnapshot())
+	_ = publishCurrentConfigSnapshot()
 	initClusterCA(clusterDBPath)
 
 	cfg := cpListenerConfig{addr: grpcAddr, certFile: certFile, keyFile: keyFile, caFile: caFile}
@@ -1774,6 +1963,28 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 // FileConfig. It only touches settings that can be changed without restarting
 // listeners (blocklist, policy, rewrite rules, rate limit, default action, etc.).
 func applyHotReload(fc *FileConfig) {
+	// ADR-0064: the DISTRIBUTED part of a reload obeys the same hold as an
+	// admin write (a node that cannot show it leads, a leader role without the
+	// lease). The node-local part — this node's own upstream proxy pool — is
+	// an independent service and still applies (the admin gate draws the same
+	// line per route: ha_write_classes.go).
+	if reason, held := haWriteHold(); held {
+		logger.Printf("Reload: distributed configuration (blocklist, policy, default action, rate limit, IP filter, "+
+			"rewrite rules) NOT reloaded: %q; node-local settings are applied. Send SIGHUP again once the hold is cleared",
+			sanitizeLog(reason))
+		applyHotReloadNodeLocal(fc)
+		return
+	}
+	policyReloaded := applyHotReloadDistributed(fc)
+	applyHotReloadNodeLocal(fc)
+	// Last: a reloaded policy file is a change to the running rulebase and
+	// reaches the fleet now, with everything else this reload applied.
+	publishAfterPolicyFileReload(fc.Proxy.PolicyFile, policyReloaded)
+}
+
+// applyHotReloadDistributed applies the settings a leader distributes, and
+// reports whether the policy file was reloaded.
+func applyHotReloadDistributed(fc *FileConfig) (policyReloaded bool) {
 	// Blocklist
 	if fc.Proxy.Blocklist != "" {
 		if err := bl.Load(fc.Proxy.Blocklist); err != nil {
@@ -1784,16 +1995,14 @@ func applyHotReload(fc *FileConfig) {
 	}
 
 	// Policy rules
-	if fc.Proxy.PolicyFile != "" {
-		if err := policyStore.Load(fc.Proxy.PolicyFile); err != nil {
-			logger.Printf("Reload: policy error: %v", err)
-		} else {
-			logger.Printf("Reload: policy %d rules", len(policyStore.List()))
-		}
-	}
+	policyReloaded = hotReloadPolicyFile(fc.Proxy.PolicyFile)
+	// Either may have rebound its store to another file: the durability
+	// ledger follows (storage_ledger_targets.go).
+	refreshConfigLedgerTargets()
 
-	// Default action
-	if fc.DefaultAction != "" {
+	// Default action. Skipped when the policy file was refused: see
+	// hotReloadPolicyFile (POL-005).
+	if fc.DefaultAction != "" && policyReloaded {
 		setDefaultPolicyAction(fc.DefaultAction)
 		logger.Printf("Reload: default action %s", fc.DefaultAction)
 	}
@@ -1828,7 +2037,12 @@ func applyHotReload(fc *FileConfig) {
 		publishRewriteRules(fc.Rewrite)
 		logger.Printf("Reload: rewrite %d rules", len(fc.Rewrite))
 	}
+	return policyReloaded
+}
 
+// applyHotReloadNodeLocal applies the settings that belong to this node alone
+// and are never distributed.
+func applyHotReloadNodeLocal(fc *FileConfig) {
 	// Upstream proxy pool. Gated on a non-empty YAML list so a reload with no
 	// upstream section does not wipe GUI-configured proxies; resolution is
 	// shared with the startup slice (resolveUpstreamPoolStartupConfig).

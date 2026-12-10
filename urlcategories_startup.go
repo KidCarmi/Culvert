@@ -29,9 +29,9 @@ func loadURLCategories(cfg urlCategoriesStartupConfig, ctx context.Context) *Fee
 
 	seedUT1CategoryNames()
 
-	if err := globalCategoryGroups.Load(cfg.CategoryGroupsPath); err != nil {
-		logger.Printf("CategoryGroups: load error: %v", err)
-	}
+	// Fatal when an enabled policy rule depends on a group that could not be
+	// loaded (categorygroups_startup_guard.go); a warning otherwise.
+	loadCategoryGroupsAtStartup(cfg.CategoryGroupsPath)
 
 	// Named decryption profiles (referenced per rule; loaded alongside category
 	// groups). Non-fatal — an unreadable/corrupt store leaves the set empty and
@@ -39,9 +39,11 @@ func loadURLCategories(cfg urlCategoriesStartupConfig, ctx context.Context) *Fee
 	// First run (no file yet) seeds the non-auto-bound recommended-h2 on-ramp.
 	_, statErr := os.Stat(cfg.DecryptionProfilesPath)
 	dpFirstRun := os.IsNotExist(statErr)
-	if err := globalDecryptionProfiles.Load(cfg.DecryptionProfilesPath); err != nil {
-		logger.Printf("DecryptionProfiles: load error: %v", err)
+	dpErr := globalDecryptionProfiles.Load(cfg.DecryptionProfilesPath)
+	if dpErr != nil {
+		logger.Printf("DecryptionProfiles: load error: %v", dpErr)
 	}
+	noteDecryptionProfilesLoad(cfg.DecryptionProfilesPath, dpErr, globalDecryptionProfiles.SkippedAtLoad())
 	if dpFirstRun && cfg.DecryptionProfilesPath != "" {
 		seedDefaultDecryptionProfiles()
 	}
@@ -55,6 +57,7 @@ func loadURLCategories(cfg urlCategoriesStartupConfig, ctx context.Context) *Fee
 			logger.Printf("CategoryOverrides: cannot create store dir: %v", err)
 		} else if err := globalCategoryOverrides.Load(cfg.CategoryOverridesPath); err != nil {
 			logger.Printf("CategoryOverrides: load error: %v", err)
+			noteStoreLoadFailed(cfg.CategoryOverridesPath, err)
 		}
 	}
 
