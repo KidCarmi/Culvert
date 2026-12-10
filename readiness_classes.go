@@ -10,7 +10,7 @@ import "strings"
 //	critical  The node is not fit to serve. A failing critical row makes the
 //	          default /ready verdict not_ready (503), so a load balancer holds
 //	          traffic off and every maintenance gate (upgrade, image rollback,
-//	          restore health check, startup recovery, runtime health) fails.
+//	          restore health check, startup reconcile, runtime health) fails.
 //	degraded  The node serves its traffic but a subsystem is impaired. The
 //	          default verdict stays ready (200); a maintenance step completes
 //	          and records the row as a warning; /ready?strict=1 fails on it.
