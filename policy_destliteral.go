@@ -1,9 +1,6 @@
 package main
 
-import (
-	"net/netip"
-	"strings"
-)
+import "github.com/KidCarmi/Culvert/internal/hostutil"
 
 // canonicalDestLiteral returns the one spelling the policy engine compares an
 // IP-literal destination by, and returns every other host unchanged.
@@ -19,26 +16,7 @@ import (
 // hostCatScratch.fqdnHost), so the operator's spelling does not matter either.
 // It is NOT applied to the host the category and country checks receive.
 //
-// The canonical form is the bare netip text with a 4-in-6 address unmapped:
-// exactly the shape the common "[v6]:port" and dotted-quad paths already hand
-// the matchers, so no downstream consumer sees a new shape.
-//
-// Only a host containing ':' can be re-spelled: netip accepts exactly one
-// IPv4 text form, and normalizeHost already folds case and the trailing dot.
-// That makes the hostname path one byte scan and no allocation. A ZONED
-// address is link-scoped and is left as it is, the same decision
-// sourceLiteralPrefix makes on the source side.
-func canonicalDestLiteral(host string) string {
-	if strings.IndexByte(host, ':') < 0 {
-		return host
-	}
-	bare := strings.TrimSuffix(host, ".") // normalizeHost drops it too
-	if len(bare) >= 2 && bare[0] == '[' && bare[len(bare)-1] == ']' {
-		bare = bare[1 : len(bare)-1]
-	}
-	addr, err := netip.ParseAddr(bare)
-	if err != nil || addr.Zone() != "" {
-		return host
-	}
-	return addr.Unmap().String()
-}
+// The canonical form itself is owned by hostutil.CanonicalIPLiteral, which the
+// blocklist's lookup shares, so the two gates cannot disagree about which
+// spellings are one address.
+func canonicalDestLiteral(host string) string { return hostutil.CanonicalIPLiteral(host) }
