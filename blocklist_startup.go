@@ -64,4 +64,7 @@ func tryLoadBlocklistFile(path string) {
 	default:
 		logFatalf("Cannot load blocklist: %v", err)
 	}
+	// An unreadable .manual sidecar leaves no manual marks in memory while the
+	// file still holds them.
+	noteStoreLoadFailed(path+".manual", bl.ManualLoadErr())
 }

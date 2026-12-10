@@ -85,6 +85,7 @@ func loadRootCA(cfg rootCAStartupConfig, ctx context.Context) {
 // the load so the startup load and every later recovery re-load agree.
 func initInspectionCAWithProvenance(cfg rootCAStartupConfig) {
 	legacy, ok := ca.ParseProvenance(cfg.LegacyProvenance)
+	noteCAProvenanceEnv(cfg.LegacyProvenance, ok)
 	if !ok && cfg.LegacyProvenance != "" {
 		logger.Printf("Warning: %s=%q is not recognised (want culvert-managed or imported) — ignored", caProvenanceEnv, sanitizeLog(cfg.LegacyProvenance))
 	}
