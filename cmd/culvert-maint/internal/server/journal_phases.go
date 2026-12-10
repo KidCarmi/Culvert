@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"culvert-maint/internal/journal"
-	"culvert-maint/internal/ops"
 )
 
 // foldIdentifiers copies the target / prior identifiers acc knows by this point
@@ -113,8 +112,9 @@ func (s *Server) writeBarrier(acc *upgradeApplyAccumulator) error {
 	// is approximate (the original is lost); the reconciler keys on phase +
 	// digests, not on StartedAt.
 	now := time.Now().UTC()
+	kind, mode := acc.recordKindMode()
 	rec := journal.Record{
-		OpID: acc.opID, Kind: ops.KindUpgradeApply, Phase: journal.PhaseRestarting,
+		OpID: acc.opID, Kind: kind, Mode: mode, Phase: journal.PhaseRestarting,
 		Actor: acc.actor, StartedAt: now, UpdatedAt: now,
 	}
 	foldIdentifiers(&rec, acc)
@@ -139,8 +139,9 @@ func (s *Server) armRollbackInJournal(acc *upgradeApplyAccumulator) error {
 	}
 	now := time.Now().UTC()
 	if !found {
+		kind, mode := acc.recordKindMode()
 		rec = &journal.Record{
-			OpID: acc.opID, Kind: ops.KindUpgradeApply, Phase: journal.PhaseRestarting,
+			OpID: acc.opID, Kind: kind, Mode: mode, Phase: journal.PhaseRestarting,
 			Actor: acc.actor, StartedAt: now,
 		}
 		foldIdentifiers(rec, acc)

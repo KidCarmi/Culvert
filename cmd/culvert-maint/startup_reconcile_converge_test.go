@@ -37,8 +37,21 @@ func (r *crashRig) converge(stageTimeout string) {
 	if stageTimeout != "" {
 		cfg = strings.Replace(cfg, `stage_timeout = "1m"`, `stage_timeout = "`+stageTimeout+`"`, 1)
 	}
-	cfg += "reconcile_on_startup = \"converge\"\n"
+	cfg = strings.Replace(cfg, `reconcile_on_startup = "off"`, `reconcile_on_startup = "converge"`, 1)
 	if err := os.WriteFile(r.cfgPath, []byte(cfg), 0o600); err != nil { // #nosec G703 -- test-owned temp dir
+		r.t.Fatal(err)
+	}
+}
+
+// resumeOff sets the operator's override resume_interrupted_gate = false
+// (ADR-0062 slice 7; the default under converge is on). Call after converge.
+func (r *crashRig) resumeOff() {
+	r.t.Helper()
+	raw, err := os.ReadFile(r.cfgPath)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(r.cfgPath, append(raw, []byte("resume_interrupted_gate = false\n")...), 0o600); err != nil { // #nosec G703 -- test-owned temp dir
 		r.t.Fatal(err)
 	}
 }
@@ -81,8 +94,9 @@ func (r *crashRig) waitReconcile() reconcileView {
 	return v
 }
 
-// reconciledAudits counts `<kind>:reconciled` audit entries for opID.
-func (r *crashRig) reconciledAudits(opID string) int {
+// retireAudits counts `<kind><suffix>` entries by the reconcile for opID: a
+// retirement is `:reconciled`, or `:resumed` after a resumed gate.
+func (r *crashRig) retireAudits(opID, suffix string) int {
 	r.t.Helper()
 	var av struct {
 		Events []struct {
@@ -94,7 +108,7 @@ func (r *crashRig) reconciledAudits(opID string) int {
 	r.get("/v1/audit?limit=1000", &av)
 	n := 0
 	for _, e := range av.Events {
-		if e.OpID == opID && strings.HasSuffix(e.Kind, ":reconciled") && e.Actor == "agent:reconcile" {
+		if e.OpID == opID && strings.HasSuffix(e.Kind, suffix) && e.Actor == "agent:reconcile" {
 			n++
 		}
 	}
@@ -112,11 +126,23 @@ type convergeCase struct {
 
 // convergeExpect extends killPoints() (unchanged) with the converge outcome.
 var convergeExpect = map[string]convergeCase{
-	"admitted_at_capture":      {nil, true, "safe_boundary_unchanged", imgA, imgA, false},
-	"captured_at_resolve":      {nil, true, "safe_boundary_unchanged", imgA, imgA, false},
-	"resolved_at_pull":         {nil, true, "safe_boundary_unchanged", imgA, imgA, false},
-	"barrier_before_tag":       {nil, true, "already_on_prior", imgA, imgA, false},
-	"tag_moved_before_up":      {[]string{"tag:" + refA}, true, "tag_ahead_container_on_prior", imgA, imgA, false},
+	"admitted_at_capture": {nil, true, "safe_boundary_unchanged", imgA, imgA, false},
+	"captured_at_resolve": {nil, true, "safe_boundary_unchanged", imgA, imgA, false},
+	"resolved_at_pull":    {nil, true, "safe_boundary_unchanged", imgA, imgA, false},
+	"barrier_before_tag":  {nil, true, "already_on_prior", imgA, imgA, false},
+	"tag_moved_before_up": {[]string{"tag:" + refA}, true, "tag_ahead_container_on_prior", imgA, imgA, false},
+	// resume_interrupted_gate is on by default under converge: the gate the
+	// dead agent never finished is run now and the verified target adopted,
+	// with no Docker change. With the override false these are reported
+	// (convergeExpectResumeOff).
+	"up_done_unrecorded":       {nil, true, "target_gate_not_begun", imgB, imgB, false},
+	"restarted_at_health_gate": {nil, true, "target_gate_interrupted", imgB, imgB, false},
+	"restarted_at_verify":      {nil, true, "target_gate_interrupted", imgB, imgB, false},
+}
+
+// convergeExpectResumeOff: the kill points whose outcome the override
+// resume_interrupted_gate = false changes. The target is reported, not gated.
+var convergeExpectResumeOff = map[string]convergeCase{
 	"up_done_unrecorded":       {nil, false, "target_live_ungated", imgB, imgB, true},
 	"restarted_at_health_gate": {nil, false, "target_live_ungated", imgB, imgB, true},
 	"restarted_at_verify":      {nil, false, "target_live_ungated", imgB, imgB, true},
@@ -177,8 +203,17 @@ func assertConverge(t *testing.T, r *crashRig, opID string, tc convergeCase) {
 		t.Errorf("status.recovery_required = %v, want %v", v.RecoveryRequired, tc.reconcileOpFailed)
 	}
 	// Retirement is audited first; a kept record is listed with its outcome.
-	if n := r.reconciledAudits(opID); tc.retired && n != 1 {
-		t.Errorf("%d `:reconciled` audit entries for a retired record, want 1", n)
+	// A resumed gate retires with exactly one `:resumed` entry and none
+	// `:reconciled`; any other retirement with exactly one `:reconciled`.
+	want, other := ":reconciled", ":resumed"
+	if strings.HasPrefix(tc.reason, "target_gate_") {
+		want, other = other, want
+	}
+	if n := r.retireAudits(opID, want); tc.retired && n != 1 {
+		t.Errorf("%d `%s` audit entries for a retired record, want 1", n, want)
+	}
+	if n := r.retireAudits(opID, other); n != 0 {
+		t.Errorf("%d `%s` audit entries, want 0", n, other)
 	}
 	if !tc.retired && (len(v.Interrupted) != 1 || v.Interrupted[0].ReconcileOutcome != "recovery_required" || v.Interrupted[0].DockerReconciled) {
 		t.Errorf("kept record in status = %+v, want reconcile_outcome recovery_required, docker_reconciled false", v.Interrupted)
@@ -203,6 +238,53 @@ func TestConvergeRecovery_EveryKillPoint(t *testing.T) {
 			assertConverge(t, r, opID, tc)
 		})
 	}
+}
+
+// TestConvergeRecovery_ResumeOffOverrideReports (AGT-900; owner direction
+// of 2026-11-29): with the explicit override resume_interrupted_gate = false,
+// every kill point that resumes by default is reported instead, exactly as
+// before the default changed, and every other kill point is unaffected.
+func TestConvergeRecovery_ResumeOffOverrideReports(t *testing.T) {
+	for _, kp := range killPoints() {
+		tc, ok := convergeExpectResumeOff[kp.name]
+		if !ok {
+			tc = convergeExpect[kp.name]
+		}
+		t.Run(kp.name, func(t *testing.T) {
+			r := newCrashRig(t)
+			r.start()
+			opID := r.crashAt(kp.point)
+			r.converge("")
+			r.resumeOff()
+			r.clearCalls()
+			r.start()
+			assertConverge(t, r, opID, tc)
+		})
+	}
+}
+
+// TestConvergeRecovery_IsTheDefault (AGT-900; owner direction of 2026-11-28):
+// an agent whose config does not name reconcile_on_startup runs the converge
+// reconcile. A tag ahead of a container still on the prior image is realigned
+// and the record retired, exactly as with an explicit "converge".
+func TestConvergeRecovery_IsTheDefault(t *testing.T) {
+	r := newCrashRig(t)
+	r.start()
+	opID := r.crashAt("up_before:1")
+	raw, err := os.ReadFile(r.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := strings.Replace(string(raw), "reconcile_on_startup = \"off\"\n", "", 1)
+	if strings.Contains(cfg, "reconcile_on_startup") {
+		t.Fatal("the rig's config still names reconcile_on_startup: the test proves nothing")
+	}
+	if err := os.WriteFile(r.cfgPath, []byte(cfg), 0o600); err != nil { // #nosec G703 -- test-owned temp dir
+		t.Fatal(err)
+	}
+	r.clearCalls()
+	r.start()
+	assertConverge(t, r, opID, convergeExpect["tag_moved_before_up"])
 }
 
 // TestConvergeRecovery_VerifiedPhaseAdopts: A10. A record at `verified` with
@@ -433,8 +515,9 @@ func TestConvergeRecovery_CorruptRecordStillRefusesToServe(t *testing.T) {
 	}
 }
 
-// TestOffMode_StatusAndStateUnchanged: with the default "off" the status
-// payload carries no reconcile keys and no instance lock file is created.
+// TestOffMode_StatusAndStateUnchanged: with reconcile_on_startup = "off" (the
+// explicit override; the crash rig sets it) the status payload carries no
+// reconcile keys, and the instance lock is still held.
 func TestOffMode_StatusAndStateUnchanged(t *testing.T) {
 	r := newCrashRig(t)
 	r.start()

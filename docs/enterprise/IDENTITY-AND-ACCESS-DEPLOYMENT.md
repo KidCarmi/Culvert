@@ -12,6 +12,7 @@ How to deploy authentication, authorization, and administrator recovery — and 
 
 - Admin login → `VerifyUIUser` (local bcrypt) only; admin cookie `ps_ui_session` (`ui_auth.go:65,114`).
 - IdP callbacks → proxy cookie `ps_session` (`session.go:119`); they never issue an admin session.
+- The separation holds in the other direction too (owner Decision 2, 2026-11-23): **local admin accounts never authenticate proxy traffic** — not over HTTP `Proxy-Authorization`, not over SOCKS5 USER/PASS, and not as a fallback when no proxy IdP is configured. Proxy credentials resolve only through the shared resolver `resolvePresentedCredential` (`proxy_credential.go`). A node with admin accounts but no proxy IdP refuses every proxy request that requires authentication (fail closed); explicitly configured `Exempt` access is unaffected. Dedicated local proxy users are a planned follow-up (`roadmap/LOCAL-PROXY-USERS.md`).
 
 Consequences:
 - **An IdP outage does not lock admins out of the admin UI** (fail-safe for that scenario).
@@ -53,13 +54,13 @@ Proxy authorization is the policy engine (see [POLICY-ROLLOUT-GUIDE.md](POLICY-R
 **There is no in-band (GUI/API/network) administrator recovery.** The only supported recovery from a lost sole-admin password is the host CLI one-shot:
 
 ```bash
-# On the host, with the stack up or down:
+# On the host — the proxy must be STOPPED for the reset:
+docker compose stop proxy
 docker compose run --rm proxy --reset-password admin:NewStr0ngPass
-#   or, against a running container:
-docker exec culvert ./culvert --reset-password admin:NewStr0ngPass --ui-users-file /data/ui_users.json
+docker compose start proxy
 ```
 
-This rewrites `ui_users.json` and exits (`main.go:381-404`). It requires host/container shell access — exactly what a no-SSH model forbids.
+This rewrites `ui_users.json` and exits (`runResetPasswordCommand`, `main.go`). It requires host/container shell access — exactly what a no-SSH model forbids. It refuses while a gateway is running on the same data directory: the running process keeps the roster in memory, so it would go on accepting the old password and overwrite the reset on its next roster write.
 
 **There is no:** default/emergency credential, email/SMS reset, in-band reset endpoint, or IdP-based admin recovery.
 

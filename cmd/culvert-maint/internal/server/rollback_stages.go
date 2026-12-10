@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 
+	"culvert-maint/internal/journal"
 	"culvert-maint/internal/ops"
 )
 
@@ -34,6 +35,11 @@ type rollbackAccumulator struct {
 	// caller can report the final running image from evidence (inline rollback inside
 	// upgrades.apply). The standalone rollback handler leaves it nil: unchanged behaviour.
 	evidence *runningEvidence
+	// journal, when non-nil, is the standalone rollback's own record (ADR-0062 gap 6,
+	// standalone_rollback_journal.go): the core then writes its barrier, phases and gate
+	// checkpoint. The inline rollback inside upgrades.apply leaves it nil: that upgrade's
+	// record is already past its barrier and records the rollback itself (armed).
+	journal *upgradeApplyAccumulator
 }
 
 // tagAndUp runs the P1.4 retag-then-restart pair: `docker tag <ref>
@@ -158,6 +164,9 @@ func (s *Server) imageRollbackStages(targetRefFn func() string, acc *rollbackAcc
 			FailureReason: ops.ReasonCommandError,
 			Run: func(ctx context.Context) ([]byte, []byte, error) {
 				res, rerr := s.opts.Runner.ComposePullDigest(ctx, targetRefFn())
+				if rerr == nil {
+					s.journalPulled(acc.journal)
+				}
 				if res == nil {
 					return nil, nil, rerr
 				}
@@ -171,20 +180,32 @@ func (s *Server) imageRollbackStages(targetRefFn func() string, acc *rollbackAcc
 			Name:          "rollback_restart",
 			FailureReason: ops.ReasonCommandError,
 			Run: func(ctx context.Context) ([]byte, []byte, error) {
-				return s.tagAndUp(ctx, targetRefFn(), nil, acc.evidence)
+				if err := s.journalBarrier(acc.journal); err != nil {
+					return nil, nil, err
+				}
+				out, errOut, uerr := s.tagAndUp(ctx, targetRefFn(), nil, acc.evidence)
+				if uerr == nil {
+					s.journalRestarted(ctx, acc.journal)
+				}
+				return out, errOut, uerr
 			},
 		},
 		{
 			Name:          "rollback_health",
 			FailureReason: ops.ReasonHealthFailed,
 			Run: func(ctx context.Context) ([]byte, []byte, error) {
+				if err := s.journalGateBegin(acc.journal); err != nil {
+					return []byte("rollback_health: the gate could not be recorded as begun; treating it as failed"), nil, err
+				}
 				hr, herr := s.opts.HealthProbeFactory().Run(ctx)
 				if herr != nil {
+					s.journalGateEnd(acc.journal, gateFailed("probe_error"), "")
 					return nil, nil, herr
 				}
 				acc.healthSummary = fmt.Sprintf("ready=%v ready_detail=%q health=%v health_detail=%q duration=%s",
 					hr.ReadyOK, hr.ReadyDetail, hr.HealthOK, hr.HealthDetail, hr.TotalDuration)
 				if hr.Failed() {
+					s.journalGateEnd(acc.journal, gateFailed("unhealthy"), "")
 					return []byte(acc.healthSummary), nil, errors.New(hr.ReadyDetail)
 				}
 				return []byte(acc.healthSummary), nil, nil
@@ -198,16 +219,19 @@ func (s *Server) imageRollbackStages(targetRefFn func() string, acc *rollbackAcc
 				acc.targetDigest = targetDigest
 				ri, err := s.opts.Runner.CaptureRunningProxyImage(ctx)
 				if err != nil {
+					s.journalGateEnd(acc.journal, gateFailed("verify_capture"), "")
 					return []byte("verify: post-rollback capture failed"), nil,
 						fmt.Errorf("post-rollback capture failed: %w", err)
 				}
 				acc.evidence.noteCapture(ri) // valid evidence even when it contradicts the target
 				acc.runningAfterDigests = bareDigests(ri.RepoDigests)
 				if targetDigest != "" && !containsString(acc.runningAfterDigests, targetDigest) {
+					s.journalGateEnd(acc.journal, gateFailed("digest_mismatch"), "")
 					return []byte(fmt.Sprintf("verify: running digests=%s do NOT include target %s",
 							joinDigests(acc.runningAfterDigests), targetDigest)), nil,
 						fmt.Errorf("post-rollback running image does not match target digest %s", targetDigest)
 				}
+				s.journalGateEnd(acc.journal, journal.CheckpointPassed, ri.RunningImageID)
 				return []byte("verify: running_digests=" + joinDigests(acc.runningAfterDigests)), nil, nil
 			},
 		},

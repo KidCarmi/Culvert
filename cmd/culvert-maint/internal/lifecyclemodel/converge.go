@@ -109,7 +109,20 @@ type ReconcileV2Inputs struct {
 	TargetLocal      string // what the record's TargetRef resolves to locally
 	PriorLocal       string // what the record's PriorRef resolves to locally
 	Probe            string
+	// Kind is "" for an upgrade record, KindRuntimeRecover for a runtime.recover one,
+	// KindStandaloneRollback for a rollbacks.create mode=image one; Compat is a
+	// runtime.recover record's data-compatibility verdict ("" otherwise).
+	Kind   string
+	Compat string
 }
+
+// KindRuntimeRecover is the model's name for a runtime.recover record (slice 6).
+const KindRuntimeRecover = "runtime.recover"
+
+// KindStandaloneRollback is the model's name for a rollbacks.create mode=image record.
+// Past admission it records what an upgrade records (ADR-0062 gap 6) and is decided as
+// one; at admission it is the record an agent before gap 6 left, with no barrier.
+const KindStandaloneRollback = "rollbacks.create:image"
 
 // ReconcileV2InputsForState is what the real startup reconcile reads for s: the record the
 // model expects at s, plus Docker truth. The probe is not run (the caller decides).
@@ -118,6 +131,9 @@ func ReconcileV2InputsForState(s State, attempts int) ReconcileV2Inputs {
 	in := ReconcileV2Inputs{Phase: s.JR, Attempts: attempts, RefValid: r.PriorRef || r.TargetRef,
 		TargetRefPresent: r.TargetRef, PriorRefPresent: r.PriorRef, TargetID: r.TargetID, PriorID: r.PriorID,
 		Armed: r.Armed, TagID: s.Tag}
+	if s.RT {
+		in.Kind, in.Compat = KindRuntimeRecover, s.Compat
+	}
 	if s.Running != imgNone {
 		in.RunningID = s.Running
 	}
@@ -136,9 +152,61 @@ func ReconcileV2Spec(i ReconcileV2Inputs) (action, reason string) {
 	if i.Attempts >= rcMaxTries {
 		return v2RR, "reconcile_exhausted"
 	}
+	if i.Kind == KindRuntimeRecover {
+		return v2RuntimeRecover(i)
+	}
+	if i.Kind == KindStandaloneRollback && i.Phase == "admitted" {
+		return v2LegacyStandalone(i)
+	}
 	if isSafePhase(i.Phase) {
 		return v2SafePhase(i)
 	}
+	return v2Danger(i)
+}
+
+// v2RuntimeRecover: a runtime.recover record is only ever written armed at restarted;
+// it is then decided as an armed upgrade record in the danger window, and every verdict
+// that tags or starts the prior needs proven compatibility (slice 6, PR 2).
+func v2RuntimeRecover(i ReconcileV2Inputs) (action, reason string) {
+	switch {
+	case !i.Armed:
+		return v2RR, "runtime_recover_not_armed"
+	case i.Phase != "restarted":
+		return v2RR, "runtime_recover_unexpected_phase"
+	}
+	a, r := v2Danger(i)
+	if (a == v2Realign || a == v2Finish || a == v2FinishRetag) && i.Compat != compatModelOK {
+		if i.Compat == compatModelIncompatible {
+			return v2RR, "restore_incompatible"
+		}
+		return v2RR, "restore_compatibility_unknown"
+	}
+	return a, r
+}
+
+// v2LegacyStandalone: a standalone image rollback at admission names only its target and
+// proves nothing about how far it got, so only "the tag never moved" is accepted
+// (decideStandaloneRollbackV2).
+func v2LegacyStandalone(i ReconcileV2Inputs) (action, reason string) {
+	t := ""
+	if i.RefValid && i.TargetRefPresent {
+		t = i.TargetLocal
+	}
+	switch {
+	case !i.RefValid:
+		return v2RR, "invalid_record_ref"
+	case i.RunningID == "":
+		return v2RR, "stack_down"
+	case t != "" && (i.TagID == t || i.RunningID == t):
+		return v2RR, "rollback_target_partially_applied"
+	case i.TagID != i.RunningID:
+		return v2RR, "tag_differs_from_running"
+	}
+	return v2Noop, "rollback_never_moved_tag"
+}
+
+// v2Danger is the decision for a record in the danger window (decideDangerPhaseV2).
+func v2Danger(i ReconcileV2Inputs) (action, reason string) {
 	if !i.RefValid {
 		return v2RR, "invalid_record_ref"
 	}
