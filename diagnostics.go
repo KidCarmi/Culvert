@@ -191,6 +191,7 @@ func buildOperatorContract() OperatorContract {
 		accessCIDRAdmin,
 		checkOIDCBaseURLPosture(),
 		checkDefaultAuthOpen(),
+		checkProxyAuthPosture(),
 		checkYARAEnginePosture(),
 		checkScanDecompressRatioPosture(),
 		checkConfigSourcePrecedence(),
@@ -208,6 +209,9 @@ func buildOperatorContract() OperatorContract {
 		checkRequestHistory(),
 		checkBandwidthQoSEnforcement(),
 		checkFileProfileResolution(),
+		checkPolicyPriorityTies(),
+		checkDefaultActionStoredValue(),
+		checkPolicyCategoryResolution(),
 		checkSOCKS5Listener(),
 		checkAdminUIListener(),
 		checkCPGRPCListener(),
@@ -235,6 +239,9 @@ func buildOperatorContract() OperatorContract {
 	// SSL inspection CA near expiry that Culvert will not renew (imported or
 	// unclassified provenance). Contributes nothing for a managed CA.
 	checks = append(checks, checkInspectionCARenewal()...)
+	// CULVERT_CA_PROVENANCE set to a value startup rejected while the loaded
+	// bundle is unclassified. Contributes nothing otherwise.
+	checks = append(checks, checkCAProvenanceEnv()...)
 	// Log disk guard: emergency minimal logging or pressure-forced early deletion.
 	// Contributes nothing until the guard has intervened.
 	checks = append(checks, checkLogDiskProtection()...)
@@ -248,6 +255,9 @@ func buildOperatorContract() OperatorContract {
 	// Break-glass admin-route metadata gate in shadow (CULVERT_C2_ENFORCE=false).
 	// Contributes nothing in the default enforce mode.
 	checks = append(checks, checkAdminRouteEnforcement()...)
+	// SOCKS5 listener configured in legacy mode: policy is not enforced on SOCKS5
+	// traffic (SWG-901). Report-only; contributes nothing when SOCKS5 is off.
+	checks = append(checks, checkSOCKS5PolicyEnforcement()...)
 	// CDR fail-open passthroughs (engine error under fail_mode open) in the last 24h.
 	// Contributes nothing unless a fail-open passthrough actually happened.
 	checks = append(checks, checkCDRFailOpenPassthrough()...)
@@ -260,9 +270,9 @@ func buildOperatorContract() OperatorContract {
 	// CHAOS-05/07 state-file quarantine, authenticated + path-free. Contributes
 	// nothing when every state file on this node loaded cleanly.
 	checks = append(checks, checkStateFileIntegrity()...)
-	// Rules the last policy load rejected fail-closed. Contributes nothing when
-	// every rule in the file was accepted.
-	checks = append(checks, checkPolicyRulesDroppedOnLoad(policyStore)...)
+	checks = append(checks, checkPolicyRulesUnknownAction(policyStore)...)
+	checks = append(checks, checkPolicyRulesetRefused(policyStore)...)
+	checks = append(checks, checkCategoryGroupsLoadFailed()...)
 	// Enabled destination-country rules while no GeoIP database is loaded: such
 	// rules can never match. Contributes nothing when a database is loaded or no
 	// enabled rule uses a country condition.
@@ -309,6 +319,11 @@ func buildOperatorContract() OperatorContract {
 	// Configuration changes applied without a rollback point (version capture
 	// refused or failed). Contributes nothing when the latest capture succeeded.
 	checks = append(checks, checkConfigVersionCapture()...)
+	// Configuration-store files whose latest write did not land (or landed
+	// unsynced), per file — survives the process-wide storage_path recovery.
+	// Contributes nothing while every registered store file is current.
+	checks = append(checks, checkConfigStoreDurability()...)
+	checks = append(checks, checkConfigRestartTrust()...)
 	// OTLP export enabled but its latest push was not delivered. Contributes
 	// nothing when export is off or the latest attempt succeeded.
 	checks = append(checks, checkOTLPExport()...)
@@ -538,33 +553,42 @@ func checkPolicyLoaded() OperatorContractCheck {
 	}
 }
 
-// checkPolicyRulesDroppedOnLoad surfaces rules that Load rejected fail-closed
-// (invalid auth rule, or a source-scoped access rule the evaluator cannot
-// honour). Before this row the only signal was a boot log line, while
-// policy_loaded still read "policy ruleset loaded": an operator saw an
-// all-green policy that silently lacked rules they had written. Report-only;
-// contributes nothing when nothing was dropped. Load retains only a bounded
-// set of names (policyLoadDropped), so a large hand-edited file cannot bloat
-// the report.
-func checkPolicyRulesDroppedOnLoad(ps *PolicyStore) []OperatorContractCheck {
-	d := ps.loadDropped.Load()
-	if d == nil || d.total == 0 {
+// checkPolicyRulesUnknownAction surfaces access rules the running policy RETAINS
+// with an action this build does not dispatch (POL-004). Such a rule matches and
+// blocks. The log line written when it was loaded is level-gated and scrolls
+// away; this row is computed from the live rulebase each time, so it stays for
+// as long as the rule does and clears when the rule is edited or removed. Names
+// are bounded so a large imported rulebase cannot bloat the report.
+func checkPolicyRulesUnknownAction(ps *PolicyStore) []OperatorContractCheck {
+	const maxListed = 10
+	var listed []string
+	total := 0
+	rules := ps.List()
+	for i := range rules {
+		if ruleTypeOf(&rules[i]) != ruleTypeAccess {
+			continue
+		}
+		if _, known := canonicalPolicyAction(rules[i].Action); known {
+			continue
+		}
+		total++
+		if len(listed) < maxListed {
+			listed = append(listed, fmt.Sprintf("%q (action %q)", sanitizeLog(rules[i].Name), sanitizeLog(string(rules[i].Action))))
+		}
+	}
+	if total == 0 {
 		return nil
 	}
-	listed := make([]string, len(d.names))
-	for i, n := range d.names {
-		listed[i] = fmt.Sprintf("%q", n)
-	}
 	more := ""
-	if d.total > len(d.names) {
-		more = fmt.Sprintf(" and %d more", d.total-len(d.names))
+	if total > len(listed) {
+		more = fmt.Sprintf(" and %d more", total-len(listed))
 	}
 	return []OperatorContractCheck{{
-		Code:   "policy_rules_dropped_on_load",
+		Code:   "policy_rules_unknown_action",
 		Status: diagWarn,
-		Message: fmt.Sprintf("%d rule(s) in the policy file were rejected at load and are NOT enforced: %s%s",
-			d.total, strings.Join(listed, ", "), more),
-		OperatorAction: "Recreate the intended rules under Policy (the editor validates them). The rejected entries are re-reported at every load while they remain in the policy file; the next policy change rewrites the file without them, and this row clears at the next load.",
+		Message: fmt.Sprintf("%d rule(s) carry an action this version does not recognise; they are kept and BLOCK the traffic they match: %s%s",
+			total, strings.Join(listed, ", "), more),
+		OperatorAction: "These rules usually come from a newer release (a control-plane snapshot, a restored backup or a policy file). Upgrade this node to the version that wrote them, or edit each rule under Policy and choose a supported action. Deleting a rule removes the restriction it expressed.",
 	}}
 }
 
@@ -1994,7 +2018,7 @@ func checkSyslogFeed() OperatorContractCheck {
 			Code:           "syslog_feed",
 			Status:         diagFail,
 			Message:        "configured but failed to connect — remote syslog/SIEM forwarding is silently down, events are not reaching the collector" + lost,
-			OperatorAction: "Verify the collector host/port and network path. A collector that was unreachable at startup is retried automatically and forwarding starts on its own once it accepts a connection — no re-save or restart is needed for that. If the address itself is wrong, re-save the syslog target (POST /api/syslog); use POST /api/syslog/test to confirm connectivity. Events lost while the collector was unreachable are not replayed.",
+			OperatorAction: "Verify the collector host/port and network path. A collector that was unreachable at startup is retried automatically and forwarding starts on its own once it accepts a connection — no re-save or restart is needed for that. If the address itself is wrong, re-save the syslog target (POST /api/syslog); use the Send test event button (Settings → Syslog / SIEM Forwarding; POST /api/syslog/test for automation) to confirm connectivity. Events lost while the collector was unreachable are not replayed.",
 		}
 	}
 	// CHAOS-81: everything above decides on state fixed at INIT time, and was
@@ -2777,7 +2801,7 @@ func authCredentialRequiredDiagnostics(rules []PolicyRule, hasCredProvider bool)
 			Code:           "auth_cr_no_credential_provider",
 			Status:         diagFail,
 			Message:        "CredentialRequired rules exist but no credential-capable validator is configured — covered requests would be challenged (407) indefinitely: " + strings.Join(names, ", "),
-			OperatorAction: "Configure a local account, a legacy auth provider, or an OIDC IdP (SAML alone cannot validate presented credentials), or remove the CredentialRequired rules.",
+			OperatorAction: "Configure a proxy identity provider — an LDAP or OIDC IdP profile, or a legacy LDAP/OIDC provider — or remove the CredentialRequired rules. Admin-console accounts do not authenticate proxy traffic, and SAML alone cannot validate presented credentials.",
 		})
 	}
 	return checks
@@ -2818,16 +2842,24 @@ func authDefaultExemptMigrationDiagnostics(rules []PolicyRule, defaultExempt boo
 	}}
 }
 
-// hasCredentialCapableProvider reports whether any validator that can verify a
-// PRESENTED in-band credential is configured: a local bcrypt account, the legacy
-// auth provider, or an enabled OIDC IdP profile. SAML profiles are excluded —
-// SAMLProvider.Verify always returns false (interactive browser SSO only), so a
-// SAML-only deployment cannot satisfy a CredentialRequired rule.
+// hasCredentialCapableProvider reports whether any PROXY validator that can
+// verify a PRESENTED in-band credential is configured: the legacy auth provider
+// (LDAP or OIDC) or an enabled credential-capable IdP profile (OIDC or LDAP).
+// SAML profiles are excluded — SAMLProvider.Verify always returns false
+// (interactive browser SSO only), so a SAML-only deployment cannot satisfy a
+// CredentialRequired rule.
+//
+// The local admin-console account is NOT a term (owner Decision 2,
+// 2026-11-23): management and data-plane identities are distinct, and the
+// shared resolver never consults it (proxy_credential.go legacyCredentialFor).
+// Counting it here would arm arm 2 of resolveRequestAuth for a credential
+// nothing on the data plane can accept. A gateway whose only accounts are
+// admin-console accounts is instead the requiredWithoutVerifier state there:
+// authentication is required (cfg.AuthEnabled) and nothing can verify a
+// presented credential, so it is refused — never waved through.
 func hasCredentialCapableProvider() bool {
-	if cfg != nil {
-		if cfg.GetUser() != "" || cfg.ProviderEnabled() {
-			return true
-		}
+	if cfg != nil && cfg.ProviderEnabled() {
+		return true
 	}
 	// HasEnabledCredentialProvider reads the profiles in place (OIDC or LDAP —
 	// the CREDENTIAL-capable types, ADR-0027). This probe runs on EVERY

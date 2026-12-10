@@ -32,6 +32,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -73,14 +74,63 @@ compose)
   shift 3
   case "$1" in
   ps)
-    blk ps
-    if [ -f "$S/running" ]; then
-      printf '{"Service":"proxy","State":"running","ID":"c0ffee000001"}\n'
+    if [ "$2" = "-a" ]; then
+      # Every state (restore_prior's evidence). Its own counter, so the ps:N
+      # points of the other tests do not move. psa_denied: an install whose
+      # sudoers file predates the rule.
+      blk psa
+      if [ -f "$S/psa_denied" ]; then
+        echo "sudo: a password is required" >&2; exit 1
+      fi
+      if [ -f "$S/running" ]; then
+        printf '{"Service":"proxy","State":"running","ID":"c0ffee000001"}\n'
+      fi
+      if [ -f "$S/leftover" ]; then
+        printf '{"Service":"proxy","State":"created","ID":"c0ffee000002","Labels":"com.docker.compose.oneoff=False,com.docker.compose.service=proxy"}\n'
+      fi
+    else
+      blk ps
+      if [ -f "$S/running" ]; then
+        printf '{"Service":"proxy","State":"running","ID":"c0ffee000001"}\n'
+      fi
     fi ;;
   up)
+    # leftover: the "created" container real Compose has made by the time a
+    # recreate can be cut; it lasts until this 'up' finishes (measured on real
+    # Docker at every kill point that leaves no proxy running).
+    : > "$S/leftover"
     blk up_before
-    cp "$S/pinned" "$S/running.tmp" && mv "$S/running.tmp" "$S/running"
+    # up_cleanup_only: real Compose, after a recreate interrupted between its stop and
+    # its delete, spends one pass tidying up and exits 0 with nothing started. The file
+    # holds how many such passes are left. Inert unless a test writes it.
+    c=$(cat "$S/up_cleanup_only" 2>/dev/null || echo 0)
+    if [ "$c" -gt 0 ]; then
+      echo $((c-1)) > "$S/up_cleanup_only"; rm -f "$S/running"
+    else
+      cp "$S/pinned" "$S/running.tmp" && mv "$S/running.tmp" "$S/running"
+    fi
+    rm -f "$S/leftover"
     blk up_after ;;
+  down)
+    # The restore flow's stop. Inert for every test that never restores.
+    blk down_before
+    rm -f "$S/running" "$S/leftover"
+    blk down_after ;;
+  --profile)
+    # The cli service: a restore dry-run (the preflight) or a restore commit.
+    # The commit replaces the model's data directory content marker.
+    case " $* " in
+    *" --confirm "*)
+      blk commit_before
+      echo restored > "$S/data.tmp" && mv "$S/data.tmp" "$S/data"
+      blk commit_after ;;
+    *" --restore "*)
+      blk dryrun ;;
+    *)
+      # Any other cli run (backup, cleanup): only a stop point; the model
+      # keeps no state for it.
+      blk cli_run ;;
+    esac ;;
   esac ;;
 inspect)
   printf '"sha256:%s"\n' "$(cat "$S/running")" ;;
@@ -161,6 +211,7 @@ type crashRig struct {
 
 	healthMu   sync.Mutex
 	healthHang bool
+	healthDown bool // the proxy answers 503: every health gate fails
 	healthHit  chan struct{}
 }
 
@@ -207,7 +258,7 @@ func newCrashRig(t *testing.T) *crashRig {
 
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		r.healthMu.Lock()
-		hang := r.healthHang
+		hang, down := r.healthHang, r.healthDown
 		r.healthMu.Unlock()
 		if hang {
 			select {
@@ -215,6 +266,10 @@ func newCrashRig(t *testing.T) *crashRig {
 			default:
 			}
 			time.Sleep(4 * time.Second) // longer than the probe's per-request timeout
+		}
+		if down {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -228,10 +283,12 @@ privilege_mode = "docker_group_lab"
 health_base_url = %q
 operation_timeout = "2m"
 stage_timeout = "1m"
+interrupted_settle = "0s"
 allowed_backup_dir = "/backup"
 image_allowlist = '^registry\.test/agentb/proxy(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'
 proxy_repo = %q
 allow_peers = [%q]
+reconcile_on_startup = "off"
 `, filepath.Join(dir, "compose"), r.sock, r.state, hs.URL, crashRepo, strconv.Itoa(os.Geteuid()))
 	if err := os.WriteFile(r.cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
@@ -475,10 +532,20 @@ func (r *crashRig) waitJournal(want ...string) []string {
 }
 
 // journalFiles lists the op ids with a live journal record.
+// intentFenceFile stands in the journal while an operation is inside a docker
+// compose command and, if the agent dies there, until an agent of this version
+// has started (journal/intent.go). It is not an operation record.
+const intentFenceFile = "00000000000000000000000001.json"
+
+// journalFiles lists the OPERATION records in the journal (not the intent
+// fence; TestCommandIntent_DiedInsideUp asserts when that is and is not there).
 func (r *crashRig) journalFiles() []string {
 	ents, _ := os.ReadDir(filepath.Join(r.state, "reconcile"))
 	var out []string
 	for _, e := range ents {
+		if e.Name() == intentFenceFile {
+			continue
+		}
 		if strings.HasSuffix(e.Name(), ".json") {
 			out = append(out, strings.TrimSuffix(e.Name(), ".json"))
 		}
@@ -982,9 +1049,11 @@ func TestCrashRecovery_PulledAndVerifiedPhases(t *testing.T) {
 	}
 }
 
-// TestCrashRecovery_InterruptedImageRollback: an image rollback records no
-// phase beyond admission although it moves the tag, so its report must not
-// claim Docker is unchanged.
+// TestCrashRecovery_InterruptedImageRollback: an image rollback killed between
+// its tag move and its `up`. Since ADR-0062 gap 6 its record proves how far it
+// got: the write-ahead barrier (restarting) and the prior, so the report
+// identifies the running container as the image that ran before the rollback.
+// It still must not claim Docker is unchanged: the tag moved.
 func TestCrashRecovery_InterruptedImageRollback(t *testing.T) {
 	r := newCrashRig(t)
 	r.put("running", imgB)
@@ -1017,11 +1086,14 @@ func TestCrashRecovery_InterruptedImageRollback(t *testing.T) {
 		t.Fatalf("status.interrupted_operations = %+v", st.Interrupted)
 	}
 	got := st.Interrupted[0]
-	if got.Kind != "rollbacks.create" || got.JournalPhase != "admitted" || got.DockerState != "indeterminate" {
-		t.Errorf("entry = %+v, want rollbacks.create at admitted reported indeterminate", got)
+	if got.Kind != "rollbacks.create" || got.JournalPhase != "restarting" || got.DockerState != "indeterminate" {
+		t.Errorf("entry = %+v, want rollbacks.create at restarting reported indeterminate", got)
 	}
-	if got.TargetRef != refA || got.RunningImage != "other" {
-		t.Errorf("target_ref = %q running_image = %q, want the rollback target and \"other\"", got.TargetRef, got.RunningImage)
+	if got.TargetRef != refA || got.RunningImage != "prior" {
+		t.Errorf("target_ref = %q running_image = %q, want the rollback target and \"prior\"", got.TargetRef, got.RunningImage)
+	}
+	if !strings.Contains(got.OperatorAction, "submit the same image rollback again") || strings.Contains(got.OperatorAction, "submit the upgrade again") {
+		t.Errorf("operator_action names the wrong operation: %q", got.OperatorAction)
 	}
 	if st.PinnedTag == nil || st.PinnedTag.MatchesRunning == nil || *st.PinnedTag.MatchesRunning {
 		t.Errorf("pinned_tag must report the mismatch: %+v", st.PinnedTag)
@@ -1057,4 +1129,46 @@ func TestCrashRecovery_FailedRecoveryKeepsTheRecord(t *testing.T) {
 	if len(st.Interrupted) != 1 || st.Interrupted[0].OpID != oldOp {
 		t.Errorf("status must keep listing the interrupted op: %+v", st.Interrupted)
 	}
+}
+
+// setSettle rewrites interrupted_settle in the rig's config. The rig runs with
+// the wait off (0s) so that the crash tests measure what they are about; a
+// test of the wait itself turns it on before the agent is (re)started.
+func (r *crashRig) setSettle(d string) {
+	r.t.Helper()
+	b, err := os.ReadFile(r.cfgPath)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	line := regexp.MustCompile(`interrupted_settle = "[^"]*"`)
+	if !line.Match(b) {
+		r.t.Fatal("rig config has no interrupted_settle line to rewrite")
+	}
+	out := line.ReplaceAll(b, []byte(`interrupted_settle = "`+d+`"`))
+	if err := os.WriteFile(r.cfgPath, out, 0o600); err != nil { // #nosec G703 -- the rig's own config under t.TempDir
+		r.t.Fatal(err)
+	}
+}
+
+// pastFirstUse takes the rig's state directory past its first use: the agent
+// runs once with a short window, a rollback to the image already running
+// completes its `compose up` after that window and thereby clears the
+// first-use marker, and the agent is stopped with nothing in flight. The
+// settle setting is left at d.
+func (r *crashRig) pastFirstUse(d string) {
+	r.t.Helper()
+	r.setSettle("1s")
+	r.start()
+	if done := r.waitOp(r.rollbackToA()); done.State != "succeeded" {
+		r.t.Fatalf("pastFirstUse: rollback = %s(%s)", done.State, done.FailureReason)
+	}
+	r.kill()
+	r.clearCalls()
+	// The model numbers its calls for the kill points ("up_before:1"); start
+	// the test proper from zero.
+	counts, _ := filepath.Glob(filepath.Join(r.model, "count.*"))
+	for _, c := range counts {
+		_ = os.Remove(c)
+	}
+	r.setSettle(d)
 }

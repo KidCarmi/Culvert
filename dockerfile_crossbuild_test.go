@@ -243,11 +243,11 @@ func TestDockerfileCrossBuild_RejectsHostArchMutations(t *testing.T) {
 	// than restated: this wall is about the PLATFORM, not the version.
 	builderFrom := dockerfileFromLine(t, src, "builder")
 	maintFrom := dockerfileFromLine(t, src, "maintbuilder")
+	runtimeFrom := dockerfileFromLine(t, src, "runtime")
 	const (
-		maintEnv    = "CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -buildvcs=false \\\n      -ldflags=\"-s -w -X culvert-maint"
-		maintArgs   = "ARG VERSION=\nARG TARGETOS\nARG TARGETARCH\nRUN VER="
-		proxyEnv    = "CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -buildvcs=false -ldflags=\"-s -w -X main.version"
-		runtimeFrom = "FROM alpine:3.24\n"
+		maintEnv  = "CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -buildvcs=false \\\n      -ldflags=\"-s -w -X culvert-maint"
+		maintArgs = "ARG VERSION=\nARG TARGETOS\nARG TARGETARCH\nRUN VER="
+		proxyEnv  = "CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -buildvcs=false -ldflags=\"-s -w -X main.version"
 	)
 
 	mutations := []struct {
@@ -271,7 +271,8 @@ func TestDockerfileCrossBuild_RejectsHostArchMutations(t *testing.T) {
 			strings.Replace(proxyEnv, "GOOS=${TARGETOS}", "GOOS=linux", 1)},
 		{"agent cgo re-enabled", maintEnv,
 			strings.Replace(maintEnv, "CGO_ENABLED=0", "CGO_ENABLED=1", 1)},
-		{"final stage moved to the build platform", runtimeFrom, "FROM --platform=$BUILDPLATFORM alpine:3.24\n"},
+		{"final stage moved to the build platform", runtimeFrom,
+			strings.Replace(runtimeFrom, "FROM ", "FROM --platform=$BUILDPLATFORM ", 1)},
 		{"agent build moved out of view (vacuous wall)", maintEnv,
 			strings.Replace(maintEnv, "go build", "./build.sh", 1)},
 	}

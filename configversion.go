@@ -279,8 +279,11 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// F7: Pre-flight validation — check snapshot before applying.
-	warnings := validateConfigBackup(&target)
+	// F7: Pre-flight validation — check snapshot before applying. The
+	// default-action note (a non-canonical stored value, "" and "block"
+	// included, is applied as deny) rides in the dry-run AND the real
+	// response; valid stays the pre-flight verdict.
+	warnings, valid := rollbackWarnings(&target, req.DryRun)
 
 	if req.DryRun {
 		// While the rewrite management-identity degradation is latched, the
@@ -307,7 +310,7 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 			"version":  req.Version,
 			"warnings": warnings,
 			"changes":  changes,
-			"valid":    len(warnings) == 0,
+			"valid":    valid,
 		})
 		return
 	}
@@ -341,7 +344,8 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 	// carrying duplicate stable rewrite identities is corrupt — refuse the
 	// WHOLE rollback before any slice applies rather than silently
 	// re-identifying one of the claimants.
-	if err := validateRewriteStableIDs(target.RewriteRules); err != nil {
+	// Also POL-005: no rule type this build has no stage for (rollbackTargetRefusal).
+	if err := rollbackTargetRefusal(&target); err != nil {
 		http.Error(w, "rollback refused: "+sanitizeLog(err.Error()), http.StatusBadRequest)
 		return
 	}
@@ -372,7 +376,9 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 		// back to what" is incomplete without "and it did not persist".
 		auditDetail += " — NOT DURABLE: " + sanitizeLog(persistErr.Error())
 	}
-	auditEvent(r, "config.rollback", "system", auditDetail)
+	// A non-canonical stored default_action ("", "block", "Allow", …) is
+	// named in the audit detail: it was applied as deny.
+	auditEvent(r, "config.rollback", "system", auditDetail+rollbackDefaultActionAuditSuffix(target.DefaultAction))
 
 	saveConfigVersion(actor, fmt.Sprintf("config.rollback v%d", req.Version))
 
@@ -384,7 +390,7 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 		// Still published on a persistence failure: the DP fleet must converge
 		// on the config this node is actually ENFORCING, and the DP snapshot is
 		// a separate durability path from the local store files.
-		_ = globalConfigStore.Update(CurrentConfigSnapshot())
+		_ = publishCurrentConfigSnapshot()
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -479,16 +485,7 @@ func validateConfigBackup(b *configBackup) []string {
 		warnings = append(warnings, fmt.Sprintf("invalid default action %q", b.DefaultAction))
 	}
 
-	// Validate each policy rule.
-	var invalidRules int
-	for i := range b.PolicyRules {
-		if err := validatePolicyRule(b.PolicyRules[i], nil, -1); err != nil {
-			invalidRules++
-		}
-	}
-	if invalidRules > 0 {
-		warnings = append(warnings, fmt.Sprintf("%d of %d policy rules are invalid (will be skipped)", invalidRules, len(b.PolicyRules)))
-	}
+	warnings = append(warnings, backupPolicyRuleWarnings(b.PolicyRules)...)
 
 	// Check IP filter mode is valid.
 	if b.IPFilterMode != "" && b.IPFilterMode != "allow" && b.IPFilterMode != "block" {
@@ -540,7 +537,23 @@ func restoreBlocklistFromBackup(b *configBackup) {
 // the failures are collected from the fileutil durable-write observer via a
 // scoped collector rather than from return values (see storage_health.go for
 // the scope's time-window semantics).
+// backupPolicyRuleWarnings is the policy-rule part of the rollback preview. A
+// version holding a rule this build cannot enforce, or one that fails
+// stored-data validation, cannot be restored at all (POL-005,
+// storedRulesetError): the restore no longer skips a rule and applies the rest.
+func backupPolicyRuleWarnings(rules []PolicyRule) []string {
+	if err := storedRulesetError(rules); err != nil {
+		return []string{"this version cannot be restored: " + err.Error()}
+	}
+	return nil
+}
+
 func applyConfigBackup(b *configBackup) error {
+	// A stored version holding a rule type this build has no stage for is
+	// refused whole, before anything is restored (policy_ruletype_gate.go).
+	if err := policyRulesetError(b.PolicyRules); err != nil {
+		return fmt.Errorf("rollback refused: %w", err)
+	}
 	// Blocker B (exclusive side): a rollback both REMOVES shared objects and
 	// INSTALLS references wholesale, so it must not interleave with either
 	// side of the reference-integrity gate. Acquired OUTERMOST, before
@@ -624,17 +637,15 @@ func applyConfigBackup(b *configBackup) error {
 		}
 	}
 
-	// Policy rules: bulk replace.
-	var validRules []PolicyRule
-	for i := range b.PolicyRules {
-		if err := validatePolicyRule(b.PolicyRules[i], nil, -1); err != nil {
-			continue
-		}
-		validRules = append(validRules, b.PolicyRules[i])
-	}
-	policyStore.ReplaceAll(validRules)
+	// Policy rules: bulk replace, EVERY stored rule, as stored. The gate at the
+	// top of this function has already refused a version holding a rule this
+	// build cannot enforce; nothing is skipped here (see storedRulesetError for
+	// why the write-time validator is not applied to stored data).
+	policyStore.ReplaceAll(b.PolicyRules)
 	policyStore.Save()
-	setDefaultPolicyAction(b.DefaultAction)
+	// Anything but exactly "allow" is deny (unchanged); a non-canonical stored
+	// value is now reported in the response and audit by the caller.
+	applyRollbackDefaultAction(b.DefaultAction)
 
 	// Rewrite rules: replace all, DURABLY through the AdminSettings owner
 	// (2D-C §24/§38 — the Blocker-E feed precedent): the restored set persists
@@ -670,6 +681,15 @@ func applyConfigBackup(b *configBackup) error {
 	if b.RateLimitExempt != nil {
 		rl.ReplaceExemptions(b.RateLimitExempt)
 	}
+
+	// CHAOS-46, durability PR5b: the surfaces in rollbackRuntimeOnlySurfaces
+	// are now in memory but not in admin_settings.json. Marked AFTER the last
+	// of them and after the rewrite slice's admin-settings save, so whatever
+	// that save captured, the file is behind memory from here until the next
+	// admin-settings save lands. The rollback's own publish is therefore
+	// recorded not durable, as the durability plan decided; this does not
+	// resolve CHAOS-46 (nothing new is written).
+	markConfigLedgerRuntimeOnly(currentAdminSettingsPath())
 
 	pacErr := applyPACFromBackup(b)
 

@@ -226,8 +226,8 @@ It is pure of mutation/logging/locks, but its matchers are not pure of
 
 **Store/state side (not part of a pure core).** `PolicyStore` (policy.go:265) owns
 `mu`, published rules, `verified` memo, `scanIndex`, per-rule `counters`, version
-meta, and persistence (`Load/Save/saveTo/saveMeta`, `DroppedOnLoad` fail-closed
-load gate). Plus `policy_draft.go` (1,204 lines), `policy_mutation.go`,
+meta, and persistence (`Load/Save/saveTo/saveMeta`; the whole-ruleset refusal
+gate lives in `policy_ruletype_gate.go`, POL-005). Plus `policy_draft.go` (1,204 lines), `policy_mutation.go`,
 `policy_learning_*`, `policy_refs.go`, `policy_ref_validation.go`. Total
 `policy*.go` production ≈ 6.3k lines; 29 root production files reference
 `policyStore`; 194 root test files mention `PolicyStore`/`PolicyRule`, 59 are
@@ -1475,3 +1475,185 @@ an anchor neither touches):
   one remaining small state machine whose extraction is blocked by a test
   seam and not by surface. After it: one strict decoder for the three F3
   records, then IM-014 mapping.
+
+### Proxy-authentication posture ratchet (NEW OWNER, 2026-11-23)
+
+Not an extraction: a new authentication-domain owner created by a product
+decision (owner decision "Durable Authentication Posture", contract AUTH-006,
+[ADR-0063](../docs/adr/0063-proxy-auth-posture-ratchet.md)). Recorded here
+because it adds a boundary.
+
+- **Owner.** `internal/authposture` owns the monotonic "proxy authentication
+  established" flag and its marker file format, read/write ordering
+  (write-ahead `Establish`, `EstablishFailClosed`), corrupt/unreadable
+  classification (fail closed) and the restore merge. Standard library only;
+  the durable writer is injected. Boundary test with negative controls
+  (no root/sibling imports, no package state, no `init`, no goroutine).
+- **Stays main.** The instance (`cfg.authPosture`, so it resets with the rest
+  of the per-test auth state), the file path under `dataDir`, every
+  activation hook (`IdPRegistry.Upsert`/`ReplaceAll`/`Load`, IdP recovery,
+  legacy providers), the startup migration and its evidence sources, the
+  Stage-1/SOCKS5 enforcement terms, the restore staging call, Diagnostics,
+  audit and logging (`proxy_auth_posture.go`).
+- **CP→DP.** Main also owns the merge-only `ConfigSnapshot.ProxyAuthEstablished`
+  capture and apply (registry row `proxy_auth_established`).
+- **Not done.** No reset endpoint (Exempt policy is the only authorized
+  unauthenticated access).
+
+### Configuration-store generations (NEW OWNER, 2026-12-04)
+
+Not an extraction: a new durability-domain owner created by an owner
+decision (durability workstream, "close the race the ledger cannot see").
+Recorded here because it adds a boundary.
+
+- **Owner.** `internal/storegen` owns the per-file mutation and saved
+  generations (`Tracker`: `Mutated`, `Capture`, `Saved`, `Retain`, `Ahead`,
+  `AnyAhead`, `IsAhead`). Standard library only (`sync`, `sort`, `path/filepath`); no
+  package state, no `init`, no goroutine; a nil `*Tracker` is a no-op.
+  Boundary test with negative controls.
+- **Store side.** `internal/blocklist`, `internal/threatfeed`,
+  `internal/catgroup`, `internal/decryptprofile`, `internal/urlcat` and
+  `internal/catoverride`, `internal/sslbypass` and `internal/scanner` take
+  an injected tracker (`SetGenerations`), mark
+  under their write lock and record `Saved` only after `AtomicWrite` lands.
+  The four memory-first stores also record a `Load` of the file as saved
+  and, after a rollback, record saved again only when memory equalled the
+  file before the mutation (`Tracker.IsAhead`, read under the store's
+  mutation lock). They import `storegen` only for the type. The running
+  `PolicyStore` (main) does the same through `bumpVersion` and `saveTo`
+  (`policy_store_generations.go`). Stores whose `Load` can run while a save
+  is in flight (policy hot reload, SSL bypass, DPI) record a load as saved
+  only when nothing awaited a save at the read and nothing changed since.
+- **Stays main.** The instance (`configStoreGens`, armed as the first
+  step of `runStartupSequence`'s store phase, before any store loads or feed
+  writer starts), the injector map,
+  the per-target coverage classification (`configLedgerTarget.gen`), the
+  durability predicate (`configStoresDurableNow`), the `Retain` call on each
+  ledger registration and the `config_store_durability` row
+  (`config_store_generations.go`).
+- **Main-owned files.** The session secret (`session_secret_generations.go`)
+  and `cluster.json` (`cluster_store_generations.go`) are tracked in main,
+  where their writers live; heartbeat liveness and memory-only session keys
+  are deliberately not marked.
+- **Done.** Every ledger target is `genTracked`: the memory-first stores in
+  G2, the SSL bypass list and DPI scanner in G3a, the session secret and
+  `cluster.json` in G3b.
+
+### HA ancestry record (NEW OWNER, 2026-12-05)
+
+Not an extraction: a new HA-domain owner created by an owner decision
+(ADR-0064 part D, design revision 3: the publication safety gate is an
+allowlist). Recorded here because it adds a boundary.
+
+- **Owner.** `internal/ancestry` owns the ancestry record: per lineage, the
+  range of versions that are ancestors of the content a node holds, with
+  open, closed and capped ends; tombstones and a horizon that bound it;
+  `Lookup` (the verdict a reported `(lineage, version)` gets); the record's
+  only transitions (`Activate`, `Commit`, `FollowLeader`); retention with
+  pins (`Compact`); and the strict stored form (`Encode`, `Decode`,
+  and `ParseLineage` for a lineage ID received on the wire).
+  Standard-library encoding only; no package state (no sentinel error
+  value), no `init`, no goroutine, no I/O, clock or randomness. Boundary test
+  with negative controls; property test over 4200 activations; fuzz target
+  `FuzzDecode`.
+- **Stays main.** The lineage IDs and when an activation happens, the record
+  file and its durable writes, the resync protocol around a bundle apply,
+  the version counter, and every decision built on a verdict (the gate's
+  classification, arming, hold and release). Lineages, the record file and
+  the resync protocol are wired (steps 3a and 3b); the decisions come with
+  the next part D steps.
+- **Not done.** `fuzz-nightly.yml` is a hand-maintained matrix; adding
+  `{ target: FuzzDecode, pkg: "./internal/ancestry" }` is a workflow edit
+  left to the owner, as for IM-001.
+
+### Configuration provenance tag (NEW OWNER, 2026-12-05)
+
+Not an extraction: a new HA-domain owner created by the same owner decision
+(ADR-0064 part D, design revision 3). Recorded here because it adds a
+boundary.
+
+- **Owner.** `internal/provenance` owns the digest over committed bytes,
+  the provenance tag (`kid || HMAC-SHA-256(K, context || lineage || version
+  || digest)`), its verification against every ring key with the tag's ID,
+  key IDs and collision-free generation (`NewKey`, randomness injected), the
+  bounded union of rings (`Merge`, order-independent so peers agree), and
+  the ring's stored form. Standard-library crypto and encoding only; no
+  package state, no `init`, no goroutine, no randomness or clock of its own.
+  Boundary test with negative controls; golden tag cross-checked against an
+  independent implementation; fuzz targets `FuzzDecode` and `FuzzVerify`.
+- **Stays main.** Where the ring is stored (beside the cluster CA key) and
+  how it is sealed for HA replication, when keys are generated and rotated,
+  computing the digest at commit, and every decision built on a
+  verification. The digest at commit is wired (step 3c-1: `Digest` over the
+  bytes the commit's size gate marshals), and so is the ring's storage
+  (step 3c-2a: `provenance_keyring.go` stores the `Encode` form beside the
+  cluster CA key, under its at-rest rules) and its sealed replication
+  (step 3c-2b: `provenance_keyring_replication.go` seals the stored form
+  for the HA bundle and the standby unites rings with `Merge`); tags and
+  verification are not yet.
+- **Not done.** `fuzz-nightly.yml` entries for both targets are a workflow
+  edit left to the owner.
+
+### Publication-gate state (NEW OWNER, 2026-12-05)
+
+Not an extraction: a new HA-domain owner for ADR-0064 part D6b.
+
+- **Owner.** `internal/pubgate` owns the gate's state (armed, the arming
+  lineage, time, reason, the promoted-from segment and its diagnostic window
+  `(cap, cap + Jump]`), the disarm accounting rule (an enrolled node counts
+  only with a trusted classification seen at or after the arming; none
+  enrolled, none pending) and the versioned stored form. Standard library only
+  (`encoding/hex`, `encoding/json`, `errors`, `fmt`, `time`); no package state,
+  no `init`, no goroutine, no clock (`time.Now`/`Since`/`Until` rejected).
+  Boundary test with negative controls and a pinned exported surface.
+- **Stays main.** Where it is stored (`ha_publish_gate.json` beside the
+  ancestry record), when it arms (every promotion) and disarms (automatic,
+  demotion, an incomplete promotion, genesis), that it is in effect only on the
+  HA leader, the enrolled set and the classification it reads, auditing and
+  status.
+
+### Preserved snapshot (NEW OWNER, 2026-12-06)
+
+Not an extraction: a new HA-domain owner for ADR-0064 part D7a.
+
+- **Owner.** `internal/preserved` owns a demoted leader's preserved snapshot's
+  stored form: the committed bytes, their own lineage, version, digest and
+  optional provenance tag, and the ancestry record's stored form at demotion.
+  Encode and a strict Decode (versioned; unknown fields, trailing data, a zero
+  lineage, a non-positive version or a malformed field rejected) both refuse
+  bytes that do not hash to their digest, so a preserved snapshot is always
+  the bytes its digest names. Standard library only (`bytes`,
+  `crypto/sha256`, `encoding/hex`, `encoding/json`, `errors`, `fmt`, `io`); no
+  file I/O, no clock, no package state, no `init`, no goroutine. Boundary test
+  with negative controls and a pinned exported surface. Part D7b adds the
+  leader's acknowledgement's stored form (`Ack`, `EncodeAck`, `DecodeAck`:
+  the tuple only, decoded with the same strictness), stored apart so the
+  snapshot is never rewritten for it.
+- **Stays main.** When a commit is captured (a node leaving the leader role,
+  in `setTopologyLocked`, copies only under the HA lock), when it is written
+  (`beginStandbyResync`, before the first resync mark), where
+  (`ha_preserved_snapshot.json` beside the ancestry record), re-marshalling
+  the committed bytes, loading, tag verification, status, and reconciliation.
+  Part D7b: the HASync statement and acknowledgement wire members, where the
+  acknowledgement is stored (`ha_preserved_ack.json`), and the leader's
+  decision (`ha_standby_preserved.go`: which lineages are known, arming in
+  place) stay main; they read the ancestry record and the publication gate.
+
+### Publication-gate alert engine (NEW OWNER, 2026-12-05)
+
+Not an extraction: a new HA-domain owner for ADR-0064 part D5b, created at
+review so the alert state machine and its white-box tests do not live in
+package main.
+
+- **Owner.** `internal/gatealert` owns the hysteresis (one page on entering a
+  condition, recovery only after `ClearFor` clear, no re-page while it
+  flaps), the delivered-only latch (a page is spent only when the injected
+  `subscribed` reports a subscriber), the event names and the alert text.
+  Standard library only (`strconv`, `sync`, `time`); no package state, no
+  `init`, no goroutine, no clock of its own (`time.Now`/`Since`/`Until`
+  rejected). Boundary test with negative controls and a pinned exported
+  surface.
+- **Stays main.** The report table and freshness window that produce the
+  counts, when evaluations run (report path and status read, rate limited,
+  on a guarded goroutine), the subscription index (`alerts.HasSubscriber`)
+  and dispatch (`deferStartupAlert`), and the Alerts-panel checkboxes.
