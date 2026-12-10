@@ -42,7 +42,7 @@ func composeLastAssignment(envContent, key string) (string, bool) {
 	return val, ok
 }
 
-func runSetupAtRestEncryptionNonInteractive(t *testing.T, dir string, fresh bool) (string, int) {
+func runSetupAtRestEncryptionNonInteractive(t *testing.T, dir string, fresh bool) (output string, exitCode int) {
 	t.Helper()
 	setupFn := extractShellFunctionBraceAware(t, "scripts/install.sh", "setup_at_rest_encryption")
 	envPutFn := installEnvPutFunctions(t)
@@ -76,58 +76,60 @@ unset CULVERT_LOG_PASSPHRASE CULVERT_CA_PASSPHRASE
 	return string(out), code
 }
 
+const spacedOperatorPass = "operator-log-passphrase-1234"
+
+// checkSpacedPassphraseKept runs the non-interactive encryption step against a
+// .env holding line and asserts compose still resolves the operator's
+// passphrase afterwards (and, on a fresh deployment, that the CA key reuses it).
+func checkSpacedPassphraseKept(t *testing.T, line string, fresh bool) {
+	t.Helper()
+	dir := t.TempDir()
+	envFile := filepath.Join(dir, ".env")
+	body := "CULVERT_INSTALL_CHANNEL=stable\n" + line + "\n"
+	if err := os.WriteFile(envFile, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := composeLastAssignment(body, "CULVERT_LOG_PASSPHRASE"); !ok || got != spacedOperatorPass {
+		t.Fatalf("test oracle broken: compose would resolve %q from %q", got, body)
+	}
+
+	out, code := runSetupAtRestEncryptionNonInteractive(t, dir, fresh)
+	if code != 0 {
+		t.Fatalf("setup_at_rest_encryption failed (exit %d):\n%s", code, out)
+	}
+	after, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := composeLastAssignment(string(after), "CULVERT_LOG_PASSPHRASE"); got != spacedOperatorPass {
+		t.Fatalf("re-run replaced the operator's CULVERT_LOG_PASSPHRASE: compose now resolves %q, want %q\n.env after:\n%s",
+			got, spacedOperatorPass, after)
+	}
+	if !fresh {
+		return
+	}
+	// Fresh deployment: the CA key must be encrypted with the same
+	// passphrase, not left unencrypted with a warning.
+	if got, _ := composeLastAssignment(string(after), "CULVERT_CA_PASSPHRASE"); got != spacedOperatorPass {
+		t.Fatalf("CULVERT_CA_PASSPHRASE resolves %q, want the operator's log passphrase %q\noutput:\n%s\n.env after:\n%s",
+			got, spacedOperatorPass, out, after)
+	}
+}
+
 func TestInstallScript_SetupAtRestEncryption_KeepsComposeValidSpacedPassphrase(t *testing.T) {
-	const operatorPass = "operator-log-passphrase-1234"
 	lines := []struct {
 		name string
 		line string
 	}{
 		// Negative control: the canonical form was already left alone.
-		{"canonical", "CULVERT_LOG_PASSPHRASE=" + operatorPass},
-		{"blanks around =", "CULVERT_LOG_PASSPHRASE = " + operatorPass},
-		{"blank before =", "CULVERT_LOG_PASSPHRASE =" + operatorPass},
-		{"export with blanks", "export CULVERT_LOG_PASSPHRASE = " + operatorPass},
-		{"yaml-style colon", "CULVERT_LOG_PASSPHRASE: " + operatorPass},
+		{"canonical", "CULVERT_LOG_PASSPHRASE=" + spacedOperatorPass},
+		{"blanks around =", "CULVERT_LOG_PASSPHRASE = " + spacedOperatorPass},
+		{"blank before =", "CULVERT_LOG_PASSPHRASE =" + spacedOperatorPass},
+		{"export with blanks", "export CULVERT_LOG_PASSPHRASE = " + spacedOperatorPass},
+		{"yaml-style colon", "CULVERT_LOG_PASSPHRASE: " + spacedOperatorPass},
 	}
-	for _, fresh := range []bool{false, true} {
-		for _, tc := range lines {
-			name := "existing/" + tc.name
-			if fresh {
-				name = "fresh/" + tc.name
-			}
-			t.Run(name, func(t *testing.T) {
-				dir := t.TempDir()
-				envFile := filepath.Join(dir, ".env")
-				body := "CULVERT_INSTALL_CHANNEL=stable\n" + tc.line + "\n"
-				if err := os.WriteFile(envFile, []byte(body), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if got, ok := composeLastAssignment(body, "CULVERT_LOG_PASSPHRASE"); !ok || got != operatorPass {
-					t.Fatalf("test oracle broken: compose would resolve %q from %q", got, body)
-				}
-
-				out, code := runSetupAtRestEncryptionNonInteractive(t, dir, fresh)
-				if code != 0 {
-					t.Fatalf("setup_at_rest_encryption failed (exit %d):\n%s", code, out)
-				}
-				after, err := os.ReadFile(envFile)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got, _ := composeLastAssignment(string(after), "CULVERT_LOG_PASSPHRASE"); got != operatorPass {
-					t.Fatalf("re-run replaced the operator's CULVERT_LOG_PASSPHRASE: compose now resolves %q, want %q\n.env after:\n%s",
-						got, operatorPass, after)
-				}
-				if !fresh {
-					return
-				}
-				// Fresh deployment: the CA key must be encrypted with the
-				// same passphrase, not left unencrypted with a warning.
-				if got, _ := composeLastAssignment(string(after), "CULVERT_CA_PASSPHRASE"); got != operatorPass {
-					t.Fatalf("CULVERT_CA_PASSPHRASE resolves %q, want the operator's log passphrase %q\noutput:\n%s\n.env after:\n%s",
-						got, operatorPass, out, after)
-				}
-			})
-		}
+	for _, tc := range lines {
+		t.Run("existing/"+tc.name, func(t *testing.T) { checkSpacedPassphraseKept(t, tc.line, false) })
+		t.Run("fresh/"+tc.name, func(t *testing.T) { checkSpacedPassphraseKept(t, tc.line, true) })
 	}
 }
