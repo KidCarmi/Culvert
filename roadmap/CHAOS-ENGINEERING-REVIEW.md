@@ -8,6 +8,44 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-10 — `CHAOS-139` CLAIMED (placeholder, commit one). Domain: the
+UNAUTHENTICATED FIRST-RUN BOOTSTRAP WINDOW, asked the one question CHAOS-103 did
+not: what happens when the durable anchor cannot be READ at all.
+`bootstrapWindowOpen` grants unauthenticated `RoleAdmin` to every admin API
+(`ui_middleware.go:273`) while `cfg.IsConfigured()` is false AND
+`durableSetupComplete()` says the roster records no completed setup
+(`setup_bootstrap_window.go:62`). CHAOS-103 added that durable second anchor to
+close the second-process route. But the anchor has only TWO answers where it
+needs THREE: `durableSetupComplete` is documented as "False whenever that cannot
+be established — no configured path, an absent, unreadable or corrupt file"
+(`setup_bootstrap_window.go:72-74`), so "I could not find out" is returned as
+"no setup has happened", which is the PERMISSIVE answer. A roster that cannot be
+read or parsed therefore REOPENS the unauthenticated admin control plane on a
+gateway that has been configured for a year. `loadAuth` logs the load failure
+and boots on (`auth_startup.go:49-51`), so nothing stops it. Three states reach
+it, each in the SIMULATE list: a CORRUPT roster (power loss on a volume that
+cannot fsync, a truncated restore, a hand-edit) — which CHAOS-05 quarantines,
+leaving the path absent and the real accounts in a `.corrupt.*` sibling; an
+UNREADABLE roster (EACCES after an image upgrade changes the container UID, EIO,
+or the roster path resolving to a directory — the "bind-mount source resolved to
+the wrong file type" case the product itself names at `main.go:674-688`); and a
+corrupt roster whose quarantine RENAME failed, which leaves the bad file in
+place. The product already holds the correct doctrine for this exact file and
+refuses to act on this exact unproven absence: `--reset-password` proceeds "ONLY
+when Lstat itself affirmatively proves usersPath is gone (os.IsNotExist). Any
+other Lstat outcome ... is not proof of absence, so it must abort too"
+(`main.go:683-688`) — and `internal/writerlock` carries the three-verdict model
+(Acquired / Held / UNDETERMINED) that is missing here, with
+`datadir_writer_lock.go`'s rule that only a POSITIVELY identified signal may
+decide. One path refuses to overwrite a roster it cannot rule out; the other
+hands unauthenticated RoleAdmin to anyone on the strength of the same
+unprovable absence. Id claimed in this committed row before any code was
+written, per the convention below and checked against `origin/main` rather than
+the working tree per the 2026-09-25 amendment: `CHAOS-137` is the highest id
+anywhere on `origin/main` (at `f08d88e`, which now carries CHAOS-137 as merged
+PR #2286), and `CHAOS-138` is held by OPEN PR #2292, so the highest claimed
+ANYWHERE is 138 and this sweep takes 139 and will not move.
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind
