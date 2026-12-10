@@ -2849,9 +2849,11 @@ Firefox (all platforms):
             </select>
             <button class="btn" data-click="saveSyslog">Save</button>
             <button class="btn ghost sm" data-click="disableSyslog">Disable</button>
+            <button class="btn ghost sm" data-click="testSyslog" title="Send one test event to the saved collector and report whether it arrived">Send test event</button>
           </div>
           <div id="s-syslog-status" style="display:none;margin-top:8px;font-size:.8rem"></div>
           <div id="s-syslog-drops" style="display:none;margin-top:4px;font-size:.8rem"></div>
+          <div id="s-syslog-test" role="status" aria-live="polite" style="display:none;margin-top:4px;font-size:.8rem"></div>
         </div>
       </div>
 
@@ -5758,6 +5760,7 @@ document.addEventListener('click', e => {
     case 'saveNetworkTLS':    saveNetworkTLS(); break;
     case 'saveSyslog':        saveSyslog(); break;
     case 'disableSyslog':     disableSyslog(); break;
+    case 'testSyslog':        testSyslog(); break;
     case 'saveMetricsToken':  saveMetricsToken(); break;
     case 'clearMetricsToken': clearMetricsToken(); break;
     case 'saveOTLP':          saveOTLP(); break;
@@ -11441,6 +11444,54 @@ async function saveSyslog() {
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
 
+// testSyslog fires POST /api/syslog/test, the active probe every syslog_feed
+// Diagnostics row and the syslog_feed_down alert send the operator to. The
+// server decides the outcome from the drain goroutine's acknowledgement of
+// THIS line; the GUI only renders it and never upgrades it: `sent` (UDP) and
+// `unknown` (probe window elapsed) are NOT confirmations and are shown as such.
+// A probe that tests the SAVED collector, so an unsaved address in the form is
+// called out rather than silently ignored.
+const SYSLOG_TEST_STYLE = {
+  delivered:  ['✓ ', 'var(--green)'],
+  sent:       ['ⓘ ', 'var(--muted)'],
+  unknown:    ['⚠ ', 'var(--warn,#b8860b)'],
+  superseded: ['⚠ ', 'var(--warn,#b8860b)'],
+  dropped:    ['✗ ', 'var(--red)'],
+};
+function renderSyslogTest(text, color) {
+  const el = document.getElementById('s-syslog-test');
+  el.style.display = '';
+  el.textContent = text;
+  el.style.color = color;
+}
+async function testSyslog() {
+  renderSyslogTest('Sending test event…', 'var(--muted)');
+  let res;
+  try {
+    res = await api('/api/syslog/test', {method: 'POST'});
+  } catch(e) {
+    const msg = String(e.message || '').trim();
+    renderSyslogTest(/not configured/.test(msg)
+      ? '✗ No collector is saved - enter an address and Save before testing.'
+      : '✗ Test could not run: ' + msg, 'var(--red)');
+    return;
+  }
+  const [mark, color] = SYSLOG_TEST_STYLE[res.outcome] || ['⚠ ', 'var(--warn,#b8860b)'];
+  let text = mark + 'Test event ' + (res.outcome || 'outcome unknown') + ': ' + (res.message || '');
+  try {
+    const cur = await api('/api/syslog');
+    const typed = document.getElementById('s-syslog-addr').value.trim();
+    if (typed && cur.addr && typed !== cur.addr) {
+      text += ' (tested the saved collector ' + cur.addr + ', not the unsaved address in the form)';
+    }
+    // The probe may have been the delivery that ends a failure episode;
+    // refresh the rows from the one authoritative read.
+    renderSyslogTarget(cur);
+    renderSyslogDrops(cur.drops, cur.panics);
+  } catch(_) { /* keep the existing rows */ }
+  renderSyslogTest(text, color);
+}
+
 async function disableSyslog() {
   const el = document.getElementById('s-syslog-status');
   try {
@@ -11455,6 +11506,7 @@ async function disableSyslog() {
     el.style.color = 'var(--muted)';
     // Forwarding is off now - clear any prior drop warning.
     hideSyslogDrops();
+    document.getElementById('s-syslog-test').style.display = 'none';
     toast('Syslog disabled', 'success');
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
