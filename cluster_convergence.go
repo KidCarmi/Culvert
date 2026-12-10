@@ -34,6 +34,13 @@ type nodeConvergence struct {
 	FPMismatch     bool   `json:"fp_mismatch"` // at the CP version but a different fingerprint (drift)
 	Reporting      bool   `json:"reporting"`   // node sent T3 telemetry (old DPs omit it)
 	Uptime         string `json:"uptime,omitempty"`
+	// Durability (PR6), reported by the node in its heartbeat. Informational:
+	// they do not change Converged, which stays "applied the CP's version".
+	// DurabilityReported is false for a build that predates the fields, so a
+	// false StoresDurable is only meaningful when it is true.
+	DurabilityReported bool  `json:"durability_reported"`
+	LastGoodVersion    int64 `json:"last_good_version"`
+	StoresDurable      bool  `json:"stores_durable"`
 }
 
 // fleetConvergence is the CP-side aggregate.
@@ -76,6 +83,10 @@ func computeFleetConvergence() fleetConvergence {
 			FPMismatch:     fpMismatch,
 			Reporting:      reporting,
 			Uptime:         m.Uptime,
+
+			DurabilityReported: m.ConfigDurabilityReported,
+			LastGoodVersion:    m.LastGoodVersion,
+			StoresDurable:      m.StoresDurable,
 		}
 		fc.Nodes = append(fc.Nodes, nc)
 		if converged {

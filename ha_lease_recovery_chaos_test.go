@@ -829,12 +829,19 @@ type expireOnDenyProvider struct {
 }
 
 func (e *expireOnDenyProvider) Acquire(ctx context.Context, id string) (bool, halease.Status, error) {
-	granted, st, err := e.Fake.Acquire(ctx, id)
+	granted, st, _, err := e.AcquireNoting(ctx, id, "")
+	return granted, st, err
+}
+
+// AcquireNoting is the entry point acquireLeaseAttempt uses (ADR-0064 part D6c):
+// it must expire too, or the embedded Fake's would bypass the wrapper.
+func (e *expireOnDenyProvider) AcquireNoting(ctx context.Context, id, note string) (bool, halease.Status, halease.Previous, error) {
+	granted, st, prev, err := e.Fake.AcquireNoting(ctx, id, note)
 	if !granted && err == nil && st.Holder != "" {
 		e.denied.Store(true)
 		e.ExpireForTest() // the holder vanishes right after the transaction
 	}
-	return granted, st, err
+	return granted, st, prev, err
 }
 
 // ── The poll ceiling is a correctness bound, not a tuning knob ──────────────
