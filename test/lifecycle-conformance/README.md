@@ -78,7 +78,9 @@ or observed behaviour differs from what was last reviewed".
 |---|---|
 | The agent's own Go logic behaves as the model says on every modelled path | Yes — executed against the real code |
 | Docker behaves as the fake exec layer assumes | **No** — an assumption; validate against real Docker (`test/e2e/maint-agent`) |
-| Startup crash recovery works end to end | **No** — the model's agent-restart step is not executed |
+| Startup crash recovery works end to end | **No** — the model's agent-restart steps are not executed against the real code |
+| The converge decision (V2) the model uses is the real one | Yes — at every crash point under both image stores, and on its whole bounded symbolic space (`TestModelConformance_ReconcileDecision`) |
+| The converge execution (write-ahead, recheck before each tag/`up`, gate, verify, audit once, retire) is right | **Only as modelled** — the model checks the properties below; the real executor is covered by the Go tests (`startup_reconcile*_test.go`), not replayed from the model |
 | The agent's reports stay true when the in-flight docker command outlives the agent | **Measured on the process-level Docker model only**; findings pinned as `open` (below) |
 | Standalone/data rollback, migration, timeouts, concurrency are correct | **No** — not modelled |
 | The properties are Culvert's contract | **No** — every property is `proposed` or `open`; none is owner-approved |
@@ -137,6 +139,31 @@ stores' observations are pinned in `observed.json`; containerd lines carry the
   which real Docker did not exhibit. The other 8 are real residue: `up` failed
   without recreating and the prior image has no allow-listed registry
   reference (4), or the stack was down before the upgrade (4).
+- **Converge (AGT-900, owner decision 1 of 2026-11-23).** After a crash the
+  model has two restarts: `restart_agent` (the default "off": report only, T4)
+  and `restart_converge` (`converge.go`): decide with the V2 table, count the
+  attempt durably, run the verdict's steps with a recheck before each `docker
+  tag`/`compose up`, gate after `up`, verify, audit once, retire; every step can
+  be killed (`rc_crash`) and restarted. The journal's `rollback_armed` marker is
+  modelled (`armed=` in every crash line; the conformance suite compares it and
+  the V2 verdict with the real code). R1-R14 state the converge guarantees,
+  including R13: an armed rollback killed before its own tag move (container
+  and tag on the target, real-Docker e2e finding 2) can be finished. S7, T2 and
+  T3 were scoped to the apply flow when converge was added: unscoped they read
+  PASS -> FAIL on converge-only traces (adopting a verified target and retiring
+  its record; the converge retag; the converge `up`), which are R-properties.
+  Each R property has a negative control (`converge_test.go`).
+- **O3 (open, AGT-900)**: converge leaves the tag ahead where it cannot act on
+  proof: the prior image has no allow-listed registry reference, or the stack
+  was down (reported `recovery_required`).
+- **O4 (open, now holds)**: no converge retirement of an armed record without
+  a prior that answers ready, including a realign (retag only, no restart, no
+  gate). It failed when first added: an armed realign retired without a probe
+  (reachable only through the injected `ok_stale` outcome, which real Docker
+  did not exhibit). Under owner decision 1 ("a fresh health gate" before an
+  armed rollback counts as finished) the armed realign now ends with a fresh
+  probe (`rc_probe`; `stepProbe` in the code), and O4 went FAIL -> PASS. It
+  stays `open` until the owner approves it.
 - **Reported running image: resolved (contract AGT-006).** The agent used to
   infer `final_running_digest`, and 48 of 172 apply vectors (84 across both
   image stores) reported an image that was not running. It now reports only an
@@ -315,6 +342,54 @@ admin UI; during those 5 s `/ready` answers 200 on `main` and 503 with the
 change, and `/health` answers 200 in both. (Go's `Shutdown` closes such a
 connection at once when it is more than 5 s old, which is why the probe keeps
 the request fresh and rejects a trial whose shutdown was not held.)
+
+The same measurement on an image under Docker is
+`orphan-probe/image-sigterm-timeline.py <image> <not-ready|observe>`: it runs
+the image as the compose file does, holds two admin-UI requests, stops the
+container and fails if `/ready` answers 200 after the signal (`observe` only
+reports, for an image without the change). The workflow
+`.github/workflows/lifecycle-orphan-probe.yml` runs it on the release images it
+builds, next to the probe.
+
+`ORPHAN_PROBE_PAST_FIRST_USE=1` starts every trial from a state directory as an
+agent leaves it after its first completed operation. Without it each trial is a
+first start, which always waits the whole settle window, so neither "no marker,
+no wait" nor the early end of the wait (ADR-0061, mutation marker) is exercised:
+a run without it shows only that the agent is no worse. With it, on Docker
+29.10.0 / Compose v5.7.1, real proxy binaries, all 14 kill points, settle 20 s /
+stop grace 15 s: 40 trials, 0 violations, 0 invalid; the follow-up operation
+took 3.5–5.2 s where the proxy was down at the restart (20–22 s without the
+marker) and about 20 s, unchanged, where a proxy container was still running.
+
+**Control-plane shutdown (`ORPHAN_PROBE_CP=1`).** Run as a control plane
+(`-cp-grpc-addr`), the proxy keeps its listener open while its gRPC server
+drains: 9.0 s from SIGTERM to exit with one control-plane connection held,
+against 5 s with an admin-UI request and 0.06 s idle (measured on `main`;
+`/ready` is 503 from t+0.07 s for all of it, `/health` 200). With this variable
+the slices that hold the shutdown open use such a connection (`cphold`), so an
+image whose `/ready` still says 200 while it drains says so for about 9 s, well
+past the unit's 5 s restart delay. `image-sigterm-timeline.py` takes
+`TIMELINE_CP=1` for the same hold on an image.
+
+*A correction to the held slices.* Until this change the rig measured how long
+the old container survived inline, so in every `uihold` trial the follow-up
+operation started only after the old proxy had gone. Those trials (all the
+real-binary and release-image runs above) tested recovery from each kill point
+and the timings, not an operation admitted during the pending stop; the
+stand-in `slow` slices did. The drain is now watched in the background and each
+held trial prints `drain=` and `follow_at=`. With that, on Docker 29.10.0 /
+Compose v5.7.1, real proxy binaries, the prior one from before #2058, kill
+point 9, a rollback started 6.2 s after the kill with the old proxy draining
+for 9.0 s:
+
+| Agent | Result |
+|---|---|
+| settle wait off (`interrupted_settle = "0s"`) | success reported after 1.2 s, then the proxy exits: **violation** (late mutation, silent divergence) |
+| as shipped | waits until Docker shows no proxy container, then recovers (9.8 s); serving the prior image at rest |
+
+The workflow runs the first row as a job that passes only if the probe reports
+that violation (`Sensitivity`), so every run shows on its own runner that the
+probe would see the defect.
 
 Two things these runs show that are not safety failures and are not fixed here:
 - After a crash between Compose's stop and delete, the first

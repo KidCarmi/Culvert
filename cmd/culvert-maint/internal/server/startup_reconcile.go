@@ -1,6 +1,6 @@
-// Opt-in startup reconcile (reconcile_on_startup = "converge"; contract AGT-900,
-// owner decision 1). With the default "off" nothing in this file runs and
-// startup reports and changes nothing (AGT-004).
+// Startup reconcile (reconcile_on_startup = "converge", the default since the
+// ADR-0062 closure; contract AGT-900). With the explicit override "off"
+// nothing in this file runs and startup reports and changes nothing (AGT-004).
 //
 // Ordering, so the report-only guarantees survive every outcome:
 //  1. main's initJournal runs unchanged: every record's op is marked
@@ -16,12 +16,17 @@
 // Per record: validate refs; read Docker (container, fixed tag, local ids of
 // the validated refs); decide with the pure reconcileDecisionV2; for an action
 // that changes Docker, persist the attempt FAIL-CLOSED first (no durable
-// write, no action), re-read Docker and act only if the decision is unchanged
-// (TOCTOU), act through the existing runner/sudoers commands only (tag to the
-// validated PriorRef; `compose up` only to finish an armed rollback whose tag
-// is already on the prior image; never pull, never down, never a tag to the
-// target), then verify by image id. Audit, THEN retire the record, and only
-// after verified convergence. A recovery_required or deferred record is kept.
+// write, no action), then run the verdict's steps (reconcilePlan): before EACH
+// step that changes Docker, re-read Docker and go on only if the decision on
+// the fresh facts is exactly that step's expected verdict (TOCTOU; after this
+// reconcile's own retag that is the T/P-armed finish_rollback, anything else
+// stops it). Act through the existing runner/sudoers commands only (tag to the
+// validated PriorRef; `compose up` only to finish an armed rollback once the
+// tag is on the validated prior image, then a fresh health gate; an armed
+// record realigned by retag alone is retired only on a fresh probe; never pull,
+// never down, never a tag to the target), then verify by image id. Audit, THEN
+// retire the record, and only after verified convergence. A recovery_required
+// or deferred record is kept.
 package server
 
 import (
@@ -29,7 +34,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -91,6 +98,15 @@ type ReconcileRecord struct {
 	DockerReconciled bool     `json:"docker_reconciled"`
 	RunningImage     string   `json:"running_image,omitempty"`
 	PinnedTag        string   `json:"pinned_tag,omitempty"`
+	// SupersededBy names the later operation that retired this record (a
+	// successful, health-gated image change; journal_retire.go). The startup
+	// outcome above stays as history; a superseded record no longer counts
+	// toward the top-level recovery_required.
+	SupersededBy string `json:"superseded_by,omitempty"`
+	// Warnings: what a readiness probe of this record passed with but is not
+	// healthy (contract UPG-901: failing degraded rows complete the step and
+	// are recorded as a warning). Absent when there was none.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // ReconcileTracker holds the reconcile status shared with GET /v1/status.
@@ -117,17 +133,37 @@ func (t *ReconcileTracker) Snapshot() ReconcileStatus {
 	return out
 }
 
-// RecoveryRequired reports whether a record was left needing an operator.
+// RecoveryRequired reports whether a record is still left needing an
+// operator. A record a later operation retired (markSuperseded) no longer
+// counts: only positive evidence of retirement clears it, so an unreadable
+// record or a failed retirement keeps the flag set.
 func (t *ReconcileTracker) RecoveryRequired() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for i := range t.st.Records {
+		if t.st.Records[i].SupersededBy != "" {
+			continue
+		}
 		switch t.st.Records[i].Outcome {
 		case OutcomeRecoveryRequired, OutcomeAbandoned, OutcomeConvergedNotRetired:
 			return true
 		}
 	}
 	return false
+}
+
+// markSuperseded records that byOpID retired opID's journal record after the
+// retirement was audited and the record removed. No-op for an op the startup
+// reconcile did not report.
+func (t *ReconcileTracker) markSuperseded(opID, byOpID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := range t.st.Records {
+		if t.st.Records[i].OpID == opID {
+			t.st.Records[i].SupersededBy = byOpID
+			return
+		}
+	}
 }
 
 // RecordFor returns the reconcile result for a source op, if any.
@@ -174,6 +210,33 @@ func (t *ReconcileTracker) finish(state string, at time.Time) {
 	t.mu.Unlock()
 }
 
+// holdInstanceLock makes sure this process holds the state_dir instance lock
+// before the reconcile reads a record. main takes it before anything else and
+// hands it over (Options.InstanceLock), so in production this only confirms
+// it; a server built without it (tests) takes it here, as before ADR-0062.
+func (s *Server) holdInstanceLock(t *ReconcileTracker) bool {
+	s.mu.Lock()
+	held := s.reconcileLock != nil
+	s.mu.Unlock()
+	if held {
+		return true
+	}
+	lock, err := s.opts.Journal.LockReconcile()
+	if err != nil {
+		state := ReconcileLockUnavailable
+		if errors.Is(err, journal.ErrLockHeld) {
+			state = ReconcileSkippedInstance
+		}
+		t.setState(state)
+		log.Printf("culvert-maint: startup reconcile not run (%s); interrupted operations are reported only", state)
+		return false
+	}
+	s.mu.Lock()
+	s.reconcileLock = lock
+	s.mu.Unlock()
+	return true
+}
+
 // PrepareStartupReconcile arms the converge reconcile. Call it after New and
 // before Serve, and only when reconcile_on_startup = "converge". It never
 // fails startup: anything that prevents a safe reconcile is reported in the
@@ -183,19 +246,13 @@ func (s *Server) PrepareStartupReconcile(t *ReconcileTracker) {
 		return
 	}
 	s.reconcileTracker = t
-	lock, err := s.opts.Journal.LockReconcile()
-	if err != nil {
-		state := ReconcileLockUnavailable
-		if errors.Is(err, journal.ErrLockHeld) {
-			state = ReconcileSkippedInstance
-		}
-		t.setState(state)
-		log.Printf("culvert-maint: startup reconcile not run (%s); interrupted operations are reported only", state)
+	if !s.holdInstanceLock(t) {
 		return
 	}
-	s.mu.Lock()
-	s.reconcileLock = lock
-	s.mu.Unlock()
+	if s.reconcileRetry == nil {
+		s.reconcileRetry = make(chan []string, 1)
+		s.reconcileRetryFirst, s.reconcileRetryMax = reconcileRetryFirst, reconcileRetryMax
+	}
 
 	recs, err := s.opts.Journal.List()
 	if err != nil {
@@ -259,6 +316,9 @@ func (s *Server) runStartupReconcile(opID string, recs []journal.Record) {
 			opID, r.OpID, r.Decision, r.Reason, r.Outcome, r.Actions)
 	}
 	s.finishStartupReconcile(opID, results, false)
+	// A record Docker could not be read for is decided again once it answers
+	// (startup_reconcile_retry.go).
+	s.queueReconcileRetry(deferredForDocker(results))
 }
 
 // finishStartupReconcile ends the reconcile.startup op: succeeded only when
@@ -299,11 +359,19 @@ func reconcileRecordMap(r *ReconcileRecord) map[string]interface{} {
 	for _, a := range r.Actions {
 		actions = append(actions, a)
 	}
-	return map[string]interface{}{
+	m := map[string]interface{}{
 		"source_op_id": r.OpID, "kind": r.Kind, "decision": r.Decision, "reason": r.Reason,
 		"outcome": r.Outcome, "actions": actions, "docker_reconciled": r.DockerReconciled,
 		"running_image": r.RunningImage, "pinned_tag": r.PinnedTag,
 	}
+	if len(r.Warnings) > 0 {
+		ws := make([]interface{}, 0, len(r.Warnings))
+		for _, w := range r.Warnings {
+			ws = append(ws, w)
+		}
+		m["warnings"] = ws
+	}
+	return m
 }
 
 // waitDockerReadable retries a read-only `compose ps` until Docker answers,
@@ -339,6 +407,29 @@ type reconcileCase struct {
 	rec  *journal.Record
 	in   reconcileInputsV2
 	out  ReconcileRecord
+	// ownUpReturned: this reconcile's own `compose up` has returned. From
+	// then on what Docker shows is this process's doing (Compose's tidy-only
+	// pass removes the "created" leftover), so rechecks keep the up evidence
+	// read before it instead of reading it again.
+	ownUpReturned bool
+	// auditSuffix names this record's audit entry ("" = ":reconciled"); a
+	// resumed gate is audited as ":resumed" (reconcile_resume.go).
+	auditSuffix string
+	// resumeID: the image id a resume_gate verdict gates (resumeIdentity).
+	resumeID string
+	// actor is the audit actor of the per-record entry ("" = the reconcile);
+	// a runtime recovery runs the same plan as itself (runtime_recovery.go).
+	actor string
+	// deferRemoval: retire audits but does not remove the record; the runtime
+	// recovery removes its own record after its terminal audit entry.
+	deferRemoval bool
+}
+
+func (c *reconcileCase) auditKind() string {
+	if c.auditSuffix != "" {
+		return reportKind(c.rec.Kind) + c.auditSuffix
+	}
+	return reportKind(c.rec.Kind) + ":reconciled"
 }
 
 // reconcileOne decides and (maybe) acts on one record, and returns its result.
@@ -350,28 +441,58 @@ func (s *Server) reconcileOne(ctx context.Context, opID, recID string, dockerRea
 		return ReconcileRecord{OpID: recID, Kind: "unknown", Decision: actV2RecoveryRequired.String(),
 			Reason: "journal_unreadable", Outcome: OutcomeRecoveryRequired}
 	}
-	c := &reconcileCase{opID: opID, rec: rec, in: s.reconcileInputsFor(rec)}
-	c.out = ReconcileRecord{OpID: rec.OpID, Kind: reportKind(rec.Kind)}
-	// Decide only on a Docker that no request of the previous agent process
-	// can still change: dockerd may be stopping the old proxy container for
-	// it, and until that is over a container that is "running the prior image"
-	// is not evidence of anything (settle.go). If the wait cannot be completed,
-	// the record is kept.
-	if _, serr := s.settleInterrupted(ctx); serr != nil {
-		c.out.Decision, c.out.Reason = actV2RecoveryRequired.String(), "settle_wait_cut_short"
-		return s.keepRecord(c, OutcomeRecoveryRequired)
+	if rec.FromNewerAgent() {
+		// ADR-0062: a record a newer agent wrote may carry facts this build
+		// cannot read (and the journal refuses to rewrite or remove it). It is
+		// reported and never acted on, before any Docker read.
+		return ReconcileRecord{OpID: rec.OpID, Kind: reportKind(rec.Kind), Decision: actV2RecoveryRequired.String(),
+			Reason: "record_from_newer_agent", Outcome: OutcomeRecoveryRequired}
 	}
+	if rec.TerminalOutcome != "" && rec.TerminalSafe {
+		// The operation ended with its end state proven safe; only its terminal
+		// audit entry or its removal was cut, and startup retries both. There
+		// is nothing for the reconcile to decide (Codex review on #2102).
+		return ReconcileRecord{OpID: rec.OpID, Kind: reportKind(rec.Kind), Decision: actV2Defer.String(),
+			Reason: "terminal_cleanup_pending", Outcome: OutcomeDeferred}
+	}
+	c := &reconcileCase{opID: opID, rec: rec, in: s.reconcileInputsFor(rec)}
+	// The attribution is taken here, once (ADR-0062 slice 4, obligation 1):
+	// whatever this record decides, it is not offered again in this process,
+	// except after a deferral, which decided nothing and acted on nothing: it
+	// is handed back for the retry (startup_reconcile_retry.go).
+	attributed := s.takeCommandAttribution(rec.OpID)
+	c.in.UpInterrupted = attributed == journal.MutationComposeUp
+	c.out = ReconcileRecord{OpID: rec.OpID, Kind: reportKind(rec.Kind)}
+	// Docker was tested and does not answer: there is nothing to observe, so
+	// there is nothing to wait for either. The settle wait exists to make
+	// what is READ from Docker trustworthy; spending the reconcile's budget on
+	// it here turned a transient "Docker is down" into recovery_required
+	// (settle_wait_cut_short) on real Docker. The decision is taken with
+	// DockerReadable=false: an image record is deferred (docker_unavailable),
+	// kept untouched, and decided again at the next start, which waits out its
+	// own window; a data or unknown record gets its usual report. Nothing is
+	// read, changed or retired on this path.
 	if dockerReady {
-		s.readReconcileFacts(ctx, rec, &c.in)
+		// Decide only on a Docker that no request of the previous agent process
+		// can still change: dockerd may be stopping the old proxy container for
+		// it, and until that is over a container that is "running the prior
+		// image" is not evidence of anything (settle.go). If the wait cannot be
+		// completed, the record is kept.
+		if _, serr := s.settleInterrupted(ctx); serr != nil {
+			c.out.Decision, c.out.Reason = actV2RecoveryRequired.String(), "settle_wait_cut_short"
+			return s.keepRecord(c, OutcomeRecoveryRequired)
+		}
+		s.readReconcileFacts(ctx, rec, &c.in, true)
 	}
 	if reconcileNeedsProbe(c.in) {
-		c.in.Probe = s.probeReadiness(ctx)
+		c.in.Probe = s.probeReadiness(ctx, c)
 	}
 	v := reconcileDecisionV2(c.in)
 	c.out.Decision, c.out.Reason = v.Action.String(), v.Reason
 	c.out.RunningImage, c.out.PinnedTag = classOf(&c.in, c.in.RunningImageID), classOf(&c.in, c.in.TagImageID)
 	switch v.Action {
 	case actV2Defer:
+		s.returnCommandAttribution(rec.OpID, attributed)
 		return s.keepRecord(c, OutcomeDeferred)
 	case actV2RecoveryRequired:
 		return s.keepRecord(c, OutcomeRecoveryRequired)
@@ -382,6 +503,8 @@ func (s *Server) reconcileOne(ctx context.Context, opID, recID string, dockerRea
 			return s.keepRecord(c, OutcomeRecoveryRequired)
 		}
 		return s.retireIfServing(ctx, c)
+	case actV2ResumeGate:
+		return s.resumeGate(ctx, c, v)
 	}
 	return s.act(ctx, c, v)
 }
@@ -401,16 +524,34 @@ func (s *Server) reconcileInputsFor(rec *journal.Record) reconcileInputsV2 {
 		TargetDigest: rec.TargetDigest, TargetImageID: reportImageID(rec.TargetImageID),
 		PriorImageID: reportImageID(rec.PriorImageID), RollbackArmed: rec.RollbackArmed,
 		Attempts: attempts, MaxAttempts: maxReconcileAttempts,
+		ResumeEnabled: s.opts.Cfg.ResumeInterruptedGate, Seen: rec.InterruptedSeen,
+		Ck: ckFactsOf(rec.Checkpoint), ResumeAudited: s.resumeAudited(rec),
 	}
+}
+
+// resumeAudited reports whether this op already has a succeeded `:resumed`
+// entry. Read only where it can matter (resume on, an upgrade at restarted).
+// An unreadable log answers false: the gate is then resumed again rather than
+// a retirement assumed.
+func (s *Server) resumeAudited(rec *journal.Record) bool {
+	if !s.opts.Cfg.ResumeInterruptedGate || s.opts.Audit == nil || (rec.Phase != journal.PhaseRestarted && rec.Phase != journal.PhaseRestarting) {
+		return false
+	}
+	found, err := audit.HasSucceeded(s.opts.Audit.Path(), rec.OpID, reportKind(rec.Kind)+":resumed")
+	return err == nil && found
 }
 
 // readReconcileFacts fills the Docker half of in. A record's references reach
 // Docker only after validateReconcileRefs accepted them; a data or unknown
-// record is decided without reading Docker at all.
-func (s *Server) readReconcileFacts(ctx context.Context, rec *journal.Record, in *reconcileInputsV2) {
-	imageKind := (in.Kind == ops.KindUpgradeApply && in.Mode == "") || (in.Kind == ops.KindRollbackCreate && in.Mode == "image")
+// record is decided without reading Docker at all. readEvidence: read
+// UpEvidence afresh (otherwise the value in in is kept; see
+// reconcileCase.ownUpReturned).
+func (s *Server) readReconcileFacts(ctx context.Context, rec *journal.Record, in *reconcileInputsV2, readEvidence bool) {
 	in.DockerReadable = false
-	if !imageKind {
+	// Compatibility is evidence of this read only: a recheck never inherits
+	// an earlier verdict (the zero value, unknown, refuses every restore).
+	in.Compat, in.CompatReason = compatUnknown, ""
+	if !isImageKind(in.Kind, in.Mode) {
 		return
 	}
 	pc, err := s.opts.Runner.ReadProxyContainer(ctx)
@@ -426,6 +567,17 @@ func (s *Server) readReconcileFacts(ctx context.Context, rec *journal.Record, in
 	if pc.Present {
 		in.RunningImageID, in.ContainerRunning, in.RunningDigests = pc.ImageID, pc.Running, pc.RepoDigests
 	}
+	if readEvidence {
+		in.UpEvidence = s.readUpEvidence(ctx, in, pc.Present)
+	}
+	s.readRecordImages(ctx, rec, in)
+}
+
+// readRecordImages fills the local image ids of the record's validated
+// references and, for a runtime.recover record, the restore target's
+// compatibility with the data. Nothing is read for a record whose references
+// failed validation.
+func (s *Server) readRecordImages(ctx context.Context, rec *journal.Record, in *reconcileInputsV2) {
 	in.TargetLocalID, in.PriorLocalID = "", ""
 	if !in.RefValid {
 		return
@@ -440,16 +592,70 @@ func (s *Server) readReconcileFacts(ctx context.Context, rec *journal.Record, in
 			in.PriorLocalID = id
 		}
 	}
+	if in.Kind == ops.KindRuntimeRecover {
+		s.readRestoreCompat(ctx, rec.PriorRef, in)
+	}
 }
 
-// probeReadiness runs the configured health probe once. Only ReadyOK counts.
-func (s *Server) probeReadiness(ctx context.Context) probeState {
+// readRestoreCompat fills in.Compat for a runtime.recover record: the restore
+// target's data-epoch labels against the data epoch (slice 6a). Called only
+// after validateReconcileRefs accepted the record, so PriorRef is repo-bound.
+// Anything that cannot be read is unknown, never compatible.
+func (s *Server) readRestoreCompat(ctx context.Context, priorRef string, in *reconcileInputsV2) {
+	in.Compat, in.CompatReason = compatUnknown, compatReasonLabelsUnreadable
+	if priorRef == "" {
+		return
+	}
+	rng, rerr := s.opts.Runner.ImageDataEpochRange(ctx, priorRef)
+	de, derr := s.opts.Runner.ReadDataEpoch(ctx)
+	in.Compat, in.CompatReason = dataCompat(rng, rerr, de, derr)
+}
+
+// readUpEvidence reads the Docker-side evidence of a death inside `compose up`
+// (reconcileInputsV2.UpEvidence), only where it can decide anything: an
+// upgrade this start attributed to such a death, with no proxy container
+// listed (restore_prior), or, with resume_interrupted_gate, with the proxy
+// container running (resume_gate needs Compose to have finished: no
+// never-started container left). Everywhere else it is not read, so an
+// install whose sudoers file predates the read issues it only when it would
+// otherwise restore or resume.
+func (s *Server) readUpEvidence(ctx context.Context, in *reconcileInputsV2, proxyListed bool) upEvidence {
+	if !in.UpInterrupted || !resumableKind(in.Kind, in.Mode) || in.Phase == journal.PhaseAdmitted {
+		return upEvidenceNotRead
+	}
+	if proxyListed && (!in.ResumeEnabled || !in.ContainerRunning) {
+		return upEvidenceNotRead
+	}
+	left, err := s.opts.Runner.ProxyCreatedLeftover(ctx)
+	switch {
+	case err != nil:
+		log.Printf("culvert-maint: WARN: the restore evidence could not be read (compose ps -a), so nothing is restored: %q", err.Error())
+		return upEvidenceUnreadable
+	case left:
+		return upEvidencePresent
+	}
+	return upEvidenceAbsent
+}
+
+// probeReadiness runs the configured health probe once for c's record. Only
+// ReadyOK counts toward the decision. A probe that passed with failing
+// degraded rows (UPG-901) records them as a warning on c's record, which the
+// reconcile's operation result and GET /v1/status carry, and logs it.
+func (s *Server) probeReadiness(ctx context.Context, c *reconcileCase) probeState {
 	if s.opts.HealthProbeFactory == nil {
 		return probeNotRun
 	}
 	hr, err := s.opts.HealthProbeFactory().Run(ctx)
 	if err != nil || hr == nil || !hr.ReadyOK {
 		return probeNotReady
+	}
+	if len(hr.Degraded) > 0 && c != nil {
+		w := "readiness degraded: " + strings.Join(hr.Degraded, ",")
+		if !slices.Contains(c.out.Warnings, w) {
+			c.out.Warnings = append(c.out.Warnings, w)
+		}
+		log.Printf("culvert-maint: WARNING op %s: record %s passed readiness with failing degraded rows: %q",
+			c.opID, c.out.OpID, hr.Degraded)
 	}
 	return probeReady
 }
@@ -458,12 +664,15 @@ func (s *Server) probeReadiness(ctx context.Context) probeState {
 // (the probe result of the first read is kept).
 func (s *Server) stillDecides(ctx context.Context, c *reconcileCase, v reconcileVerdictV2) bool {
 	again := c.in
-	s.readReconcileFacts(ctx, c.rec, &again)
+	s.readReconcileFacts(ctx, c.rec, &again, !c.ownUpReturned)
 	return reconcileDecisionV2(again) == v
 }
 
-// act performs realign or finish_rollback: write-ahead, TOCTOU re-read, the
-// action, then verification by image id.
+// act performs an acting verdict (realign, finish_rollback,
+// finish_rollback_retag): the write-ahead attempt, then the steps of
+// reconcilePlan, each step that changes Docker preceded by a fresh read that
+// must still decide that step's expected verdict (TOCTOU), then verification
+// by image id.
 func (s *Server) act(ctx context.Context, c *reconcileCase, v reconcileVerdictV2) ReconcileRecord {
 	now := time.Now().UTC()
 	c.rec.ReconcileAttempts = c.in.Attempts + 1
@@ -473,14 +682,22 @@ func (s *Server) act(ctx context.Context, c *reconcileCase, v reconcileVerdictV2
 		c.out.Reason = "journal_write_failed"
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	}
-	if !s.stillDecides(ctx, c, v) {
-		c.out.Reason = "docker_changed_before_action"
-		return s.keepRecord(c, OutcomeRecoveryRequired)
-	}
-	if err := s.performAction(ctx, c, v); err != nil {
-		c.out.Reason = err.Error()
-		_ = s.auditReconciled(c, audit.OutcomeFailed) // best-effort: the record is kept either way
-		return s.keepRecord(c, OutcomeRecoveryRequired)
+	for i, st := range reconcilePlan(v) {
+		if st.op.mutates() && !s.stillDecides(ctx, c, st.expect) {
+			if i == 0 {
+				// Nothing was changed yet: no audit entry, like any report-only verdict.
+				c.out.Reason = "docker_changed_before_action"
+				return s.keepRecord(c, OutcomeRecoveryRequired)
+			}
+			c.out.Reason = "docker_changed_before_" + st.op.String()
+			_ = s.auditReconciled(c, audit.OutcomeFailed) // best-effort: the record is kept either way
+			return s.keepRecord(c, OutcomeRecoveryRequired)
+		}
+		if err := s.performStep(ctx, c, st.op, st.expect); err != nil {
+			c.out.Reason = err.Error()
+			_ = s.auditReconciled(c, audit.OutcomeFailed) // best-effort: the record is kept either way
+			return s.keepRecord(c, OutcomeRecoveryRequired)
+		}
 	}
 	if !s.verifiedOnPrior(ctx, c) {
 		c.out.Reason = "post_verify_failed"
@@ -509,7 +726,7 @@ func (s *Server) retireIfServing(ctx context.Context, c *reconcileCase) Reconcil
 		c.out.Reason = "settle_not_established"
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	}
-	if s.probeReadiness(ctx) != probeReady {
+	if s.probeReadiness(ctx, c) != probeReady {
 		c.out.DockerReconciled = false
 		c.out.Reason = "not_ready_at_retirement"
 		return s.keepRecord(c, OutcomeRecoveryRequired)
@@ -523,55 +740,146 @@ type errReconcileStep string
 
 func (e errReconcileStep) Error() string { return string(e) }
 
-// performAction runs the Docker change for v. Only existing runner methods are
-// used: the tag goes to the record's validated PriorRef, and `compose up` runs
-// only for finish_rollback, whose decision required the tag to be on the prior
-// image already.
-func (s *Server) performAction(ctx context.Context, c *reconcileCase, v reconcileVerdictV2) error {
-	switch v.Action {
-	case actV2Realign:
+// performStep runs one step of reconcilePlan. Only existing runner methods are
+// used, and this is the only place the reconcile tags or restarts: the tag
+// always goes to the record's validated PriorRef (never any other reference),
+// and `compose up` runs only after act's recheck decided finish_rollback, which
+// requires the tag to be on the validated prior image already.
+func (s *Server) performStep(ctx context.Context, c *reconcileCase, op reconcileStepOp, expect reconcileVerdictV2) error {
+	switch op {
+	case stepTagPrior:
 		c.out.Actions = append(c.out.Actions, "tag:prior")
 		if _, err := s.opts.Runner.ComposeTagPinned(ctx, c.rec.PriorRef); err != nil {
 			return errReconcileStep("tag_failed")
 		}
 		return nil
-	case actV2FinishRollback:
+	case stepUp:
 		c.out.Actions = append(c.out.Actions, "up")
-		if _, err := s.opts.Runner.ComposeUp(ctx); err != nil {
-			s.noteMutationCut()
+		// Under the record's operation: if the agent dies in this `up`, the next
+		// start finds the intent in this record (ADR-0062 slice 3) and may try
+		// once more; the attempt cap ends it there.
+		_, err := s.composeUp(ops.WithOpID(ctx, c.rec.OpID))
+		c.ownUpReturned = true
+		if err != nil {
 			return errReconcileStep("up_failed")
 		}
-		if s.probeReadiness(ctx) != probeReady {
+		return nil
+	case stepUpAgain:
+		return s.upAgainStep(ctx, c, expect)
+	case stepGate:
+		// A fresh gate of what this reconcile's `up` started. A failure stops
+		// here: no second `up`, the record is kept.
+		if s.probeReadiness(ctx, c) != probeReady {
 			return errReconcileStep("prior_not_ready")
 		}
 		return nil
+	case stepProbe:
+		return s.probeStep(ctx, c)
 	}
 	return errReconcileStep("unexpected_action")
 }
 
-// verifiedOnPrior re-reads Docker after a realign or finish_rollback: the
-// container and the fixed tag must both be the recorded prior image.
+// upAgainStep is stepUpAgain. A proxy container that runs means the `up`
+// before it did its work: nothing to do (the gate and the verification by
+// image id that follow decide). Otherwise the decision on fresh facts must
+// still be expect, and `up` runs once more, under the record's operation.
+// Docker that cannot be read is not assumed to be anything: the step stops.
+func (s *Server) upAgainStep(ctx context.Context, c *reconcileCase, expect reconcileVerdictV2) error {
+	pc, err := s.opts.Runner.ReadProxyContainer(ctx)
+	if err != nil {
+		return errReconcileStep("docker_unreadable_before_up_again")
+	}
+	if pc.Running {
+		return nil
+	}
+	if !s.stillDecides(ctx, c, expect) {
+		return errReconcileStep("docker_changed_before_up_again")
+	}
+	c.out.Actions = append(c.out.Actions, "up")
+	if _, err := s.composeUp(ops.WithOpID(ctx, c.rec.OpID)); err != nil {
+		return errReconcileStep("up_failed")
+	}
+	return nil
+}
+
+// probeStep is stepProbe: a fresh read and, where reconcileNeedsProbe asks for
+// it, a fresh readiness probe; the decision must be verdictArmedPriorReady. A
+// prior that is not ready (or could not be probed) keeps the record with that
+// decision's reason; anything else means Docker changed under the reconcile.
+func (s *Server) probeStep(ctx context.Context, c *reconcileCase) error {
+	now := c.in
+	s.readReconcileFacts(ctx, c.rec, &now, false)
+	now.Probe = probeNotRun
+	if reconcileNeedsProbe(now) {
+		now.Probe = s.probeReadiness(ctx, c)
+	}
+	v := reconcileDecisionV2(now)
+	switch {
+	case v == verdictArmedPriorReady:
+		return nil
+	case v.Action == actV2RecoveryRequired && (v.Reason == "armed_rollback_prior_not_ready" || v.Reason == "readiness_not_probed"):
+		return errReconcileStep(v.Reason)
+	}
+	return errReconcileStep("docker_changed_before_retire")
+}
+
+// verifiedOnPrior re-reads Docker after an acting verdict: the container, the
+// fixed tag and the local image of the validated PriorRef must all be the
+// recorded prior image.
 func (s *Server) verifiedOnPrior(ctx context.Context, c *reconcileCase) bool {
 	after := c.in
-	s.readReconcileFacts(ctx, c.rec, &after)
+	s.readReconcileFacts(ctx, c.rec, &after, false)
 	p := normID(after.PriorImageID)
 	c.out.RunningImage, c.out.PinnedTag = classOf(&after, after.RunningImageID), classOf(&after, after.TagImageID)
 	return after.DockerReadable && after.ContainerRunning && p != "" &&
-		normID(after.RunningImageID) == p && normID(after.TagImageID) == p
+		normID(after.RunningImageID) == p && normID(after.TagImageID) == p && normID(after.PriorLocalID) == p
 }
 
 // retire audits the converged record and only then removes it. A failed audit
 // or removal keeps the record (and says so).
+//
+// Exactly-once audit: the ":reconciled" entry is fsynced BEFORE the record is
+// removed, so a crash between the two leaves an audited record that the next
+// start retires again. retire therefore first looks for this op's succeeded
+// ":reconciled" entry and writes one only if none exists. If the log cannot be
+// read it writes anyway: a duplicate entry is acceptable, a retirement with no
+// entry is not (AGT-005).
 func (s *Server) retire(c *reconcileCase) ReconcileRecord {
 	c.out.Outcome = OutcomeConverged
-	if err := s.auditReconciled(c, audit.OutcomeSucceeded); err != nil {
+	// A kept record of an operation that ended: its own terminal entry first
+	// (normally already done by initJournal), or it is not retired.
+	if c.rec.TerminalOutcome != "" && ensureTerminalAudited(s.opts.Audit, c.rec, s.opts.Cfg.ProxyRepo) != nil {
 		return s.keepRecord(c, OutcomeConvergedNotRetired)
+	}
+	if !s.reconciledAlreadyAudited(c) {
+		if err := s.auditReconciled(c, audit.OutcomeSucceeded); err != nil {
+			return s.keepRecord(c, OutcomeConvergedNotRetired)
+		}
+	}
+	if c.deferRemoval {
+		return c.out
 	}
 	if err := s.opts.Journal.Remove(c.rec.OpID); err != nil {
 		return s.keepRecord(c, OutcomeConvergedNotRetired)
 	}
 
 	return c.out
+}
+
+// reconciledAlreadyAudited reports whether a previous start already wrote this
+// record's succeeded ":reconciled" entry and was killed before removing the
+// record. Any doubt (no logger path, unreadable log) answers false, so the
+// entry is written.
+func (s *Server) reconciledAlreadyAudited(c *reconcileCase) bool {
+	if s.opts.Audit == nil || c.rec == nil {
+		return false
+	}
+	found, err := audit.HasSucceeded(s.opts.Audit.Path(), c.rec.OpID, c.auditKind())
+	if err != nil {
+		log.Printf("culvert-maint: WARN: could not check the audit log for a prior retirement of %s; writing the entry: %v", c.rec.OpID, err)
+		return false
+	}
+	return found
 }
 
 // keepRecord writes the outcome into the kept record (best-effort: the
@@ -595,8 +903,12 @@ func (s *Server) auditReconciled(c *reconcileCase, outcome audit.Outcome) error 
 	for _, a := range c.out.Actions {
 		actions = append(actions, a)
 	}
+	actor := c.actor
+	if actor == "" {
+		actor = AuditActorReconcile
+	}
 	ev := audit.Event{
-		Actor: AuditActorReconcile, OpID: c.rec.OpID, Kind: reportKind(c.rec.Kind) + ":reconciled",
+		Actor: actor, OpID: c.rec.OpID, Kind: c.auditKind(),
 		Params: map[string]interface{}{
 			"reconcile_op_id": c.opID, "decision": c.out.Decision, "reason": c.out.Reason,
 			"actions": actions, "running_image": c.out.RunningImage, "pinned_tag": c.out.PinnedTag,

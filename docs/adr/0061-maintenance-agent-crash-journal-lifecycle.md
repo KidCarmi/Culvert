@@ -175,6 +175,14 @@ re-pins it.
    decided. "converge" may only retag to the recorded prior image while the
    container provably runs it, finish an inline rollback whose durable
    `rollback_armed` marker is set and whose tag is already on the prior image,
+   finish such an armed rollback that was killed before its own `docker tag`
+   (container and tag still on the target: retag to the validated prior
+   reference, then the same `compose up`, fresh gate and verify by id; Docker
+   is re-read immediately before each mutation and any change the reconcile's
+   own steps do not explain stops it; owner decision 1, 2026-11-23, after the
+   real-Docker e2e found this state left the failed image running), retire an
+   armed record found on the prior image, or realigned by retag alone, only on
+   a fresh ready probe,
    or adopt (no Docker change) a target recorded at `verified` that runs under
    the tag and answers ready; every other state is `recovery_required` and
    changes nothing, and an unreadable Docker defers. There is no `reup` and no
@@ -259,9 +267,95 @@ The bound is counted from the process start, not from a journal record, on
 purpose. A stop can be left by something that records nothing (a restore's
 `compose down`), records another class (a data rollback), or belongs to a
 startup reconcile killed in mid-flight; and a record's `interrupted_at` is
-written best-effort. The cost is that the first upgrade or rollback within the
-window after any agent start waits for the rest of it. The wait is not a new
-stage and adds no docker call.
+written best-effort. The wait is not a new stage.
+
+**When the window applies, and when it ends early (mutation marker).** Waiting
+after every start made the ordinary restart (package upgrade, reboot) cost a
+full window on its first operation, and kept the proxy down for a full window
+in exactly the cases where it was already down. Two refinements, both built so
+that every doubt falls on the waiting side:
+
+- *Record before effect.* Before the agent runs `compose up` or `compose
+  down` it writes a durable marker (`<state_dir>/mutation/pending.json`,
+  fsynced) that names the command and every command begun since the marker was
+  last removed. If the marker cannot be written the command is not run. A
+  success removes the marker only if, **when the command started**, nothing
+  earlier could still be pending:
+  - no compose command of this process has ever ended in an error. After an
+    error exit the marker stays (a docker CLI that was sent SIGTERM exits with
+    an ordinary error status after it has asked dockerd to stop the proxy), and
+    the process never removes a marker again: a CLI cut through `sudo` can
+    outlive any window and send its stop later, and only the next agent start,
+    whose unit kills the control group, ends that;
+  - whatever the previous process left is over: it left nothing, or Docker
+    showed so (below), or a window has passed since this start. A success
+    inside that window proves nothing about what opened it: a restore whose
+    `compose down` was cut goes straight on to `compose up`, which finds the
+    proxy still `running`, changes nothing and exits 0.
+
+  So at start, no marker means: every compose up/down any earlier process ran
+  returned success with nothing before it in doubt. There is nothing for
+  dockerd to be finishing and no window. A window applies when a marker is
+  found or cannot be read, and whenever the journal holds a record that no
+  running operation owns, or cannot be read. The first start that keeps markers
+  writes an "unknown" marker at once (their absence until then proves nothing),
+  so that doubt, too, lasts across restarts until a command clears it. "Past
+  first use" is a sentinel file written only after that marker is durable: a
+  first start that dies or fails half-way is a first use again.
+  `interrupted_settle = "0s"` turns the wait off, not this bookkeeping. All
+  server call sites go through one wrapper
+  (`TestMutation_OnlyTheWrappersRunComposeUpDown`). Both rules above come from
+  two rounds of independent adversarial review (2026-11-23).
+- *Advance when completion is established.* Only when the marker found at
+  start was readable and names nothing but `compose up`. While it waits, the
+  agent reads `compose ps`. When two consecutive reads, one poll apart, list no
+  proxy container, the stop that `up` requested on the proxy is over and the
+  wait ends; whatever `up` starts next is not a container a stale request
+  named. (An `up` can also be replacing a container of another service whose
+  configuration changed; the `up` that follows the wait replaces that same
+  container, so a stop still pending on it removes nothing the new `up`
+  keeps.) If a proxy container is running (it may be the one being stopped:
+  Docker reports `running` until the process is gone), Docker cannot be read,
+  or the output is not understood completely, the whole window is waited out.
+  A marker that names a `compose down`, or names nothing readable, is never
+  ended early: `down` stops every service of the project, and "no proxy
+  container" says nothing about a stop still pending on another one.
+
+Costs accepted: a marker left by a cut command, or by a success inside a
+window, stays until a later compose command succeeds with nothing in doubt;
+until then every agent start opens a window, and the next upgrade or rollback
+reads the proxy container once more after its `up`.
+
+Not covered, and unchanged by the marker: inside one live agent process the
+wait after a compose command that ended in an error is one window. If that
+command's CLI survived behind `sudo` (a stage timeout that could not kill it)
+and sends its stop later than that, an operation of the same process can
+already have reported success. The marker rule above only makes sure the NEXT
+process waits. And a `stop_grace_period` longer than `interrupted_settle`
+defeats the window and, with it, the time after which a marker may be cleared.
+The agent does not read the compose file, so it cannot refuse such a
+configuration; the two SHIPPED defaults are pinned against each other by
+`TestInterruptedSettleDefault_OutlastsTheShippedStopGrace`, and an operator who
+raises one must raise the other.
+
+Not covered by the marker: an agent **downgraded** to a version that writes no
+markers and upgraded again. The marker directory then exists, and a restore's
+`compose down` cut under the older version leaves neither marker nor record.
+After such a round trip, remove `<state_dir>/mutation` before starting the
+newer agent; it then treats the start as a first use and waits. A state
+directory that cannot be written now also stops `compose up` / `compose down`
+from being run at all (including a restore's best-effort `start_stack`), as it
+already stops an upgrade at its journal barrier. It does not stop the agent
+from starting: the agent comes up, treats the start as hazardous, and refuses
+those two commands until a marker can be written. A non-zero
+`interrupted_settle` is also the time after which a marker may be cleared, so
+a lab value far below the proxy's stop grace weakens both.
+
+The early end applies only to what a previous process left: its docker commands
+are dead before the next start (the unit's control-group kill), so only single
+requests are left in dockerd. It does not apply inside the window of a command
+of the running process that ended in an error, below: killed through `sudo`,
+that CLI may still be alive and send further requests.
 
 The window restarts inside one process whenever a `compose up` or `compose
 down` it ran ends in an error: the command may have been killed (stage timeout,
@@ -282,3 +376,135 @@ point succeeds. Matching container and tag identities alone are not
 convergence. If the wait cannot be completed or the probe fails, the record is
 kept and the outcome is `recovery_required` (`settle_wait_cut_short`,
 `settle_not_established`, `not_ready_at_retirement`).
+
+The wait applies only when Docker answered the reconcile's readability test.
+When Docker is down there is nothing to observe and so nothing to wait for:
+an image record is deferred (`defer` / `docker_unavailable`) at once, with no
+Docker read, no change, no attempt counted and the record kept, and is decided
+again at the next start, which waits out its own window. Waiting first spent
+the reconcile's deadline and reported a Docker that was merely down as
+`recovery_required` (`settle_wait_cut_short`); found by the real-Docker E2E.
+A deadline that is already over before a record is reached is still
+`deadline_elapsed`, never a deferral.
+
+## Addendum (2026-11-24): an interrupted restore is reported too
+
+Everything above was written for the two operations that move the image tag.
+A third kind stops the proxy and was not journaled at all: `restore.commit`
+(`POST /v1/restores/commit`). Its stages are `preflight_restore` (read-only,
+stack up) → `stop_stack` (`compose down`) → `run_cli_restore_commit` →
+`start_stack` (`compose up -d`) → `health_check`. Measured on real Docker, four
+trials of four, and again after the in-place restore of the previous change:
+with the agent killed between those stages, the restarted agent answered `404`
+for the operation, listed nothing under `interrupted_operations`, the audit log
+ended at `started`, and the proxy stayed down. `compose_stack_up: false` was the
+only true signal. `rollbacks` with `mode=data` runs the same stages and was
+journaled, but only at `admitted`, so its report could not say how far it got.
+
+**Decision.** The same lifecycle, extended, and still report-only:
+
+- `restore.commit` is a journaled kind. Its admission record is written
+  fail-closed before it runs and removed at terminal, like an upgrade's.
+- Both restore-class kinds record progress in ONE new optional key,
+  `restore_stage`, beside `phase` (which stays `admitted`). It is written
+  ahead: `admitted`, `preflight`, `stopping`, `committing`, then `committed` or
+  `commit_failed`, then — only after a recorded commit — `starting`, `started`.
+  `stopping` and `committing` are fail-closed barriers: no durable record, no
+  `compose down`, no commit command. The rest are best-effort breadcrumbs whose
+  loss leaves an EARLIER stage, which claims less.
+- The report (`server.InterruptedOperation`) gains, for these records only:
+  `restore_stage`, `stack_touched`, `data_changed` (`no` / `yes` / `unknown`),
+  `previous_state` (`in_place` / `kept_in_backup_dir` /
+  `recoverable_at_next_proxy_start_or_manual` / `unknown`), and `restart_safe`,
+  a sentence. `operator_action` is worded per stage. The table is in
+  `internal/server/interrupted_restore.go` and in the operator guide.
+- `docker_state` stays `data_indeterminate` for every restore-class record,
+  `restore.commit` included. `docker_state` is the image axis; that class
+  already means "no image tag was involved, look at the data", which is as true
+  of a restore as of a data rollback. A sibling class would be a value existing
+  consumers do not know, and `unchanged` for an early stage would change what a
+  data-rollback record has always reported. The precise answer is in the new
+  fields.
+- Startup changes nothing for such a record, in either reconcile mode. With
+  `reconcile_on_startup = "converge"` the verdict is `recovery_required` with
+  the reason `restore_window_manual` (a data rollback keeps
+  `data_window_manual`), decided before Docker is read. No `compose up`.
+- Retirement gets a second, narrower rule (AGT-005, amended): a later
+  `restore.commit` or `rollbacks mode=data` that succeeds — its commit returned
+  success and its health check passed — retires the interrupted records of the
+  restore-class kinds ONLY, audit entry first, through the same
+  `<kind>:interrupted_superseded` mechanism. It never retires an upgrade or
+  image-rollback record: a restore re-pins nothing. The existing rule is
+  untouched, so a successful upgrade or image rollback still retires every
+  other record, a restore's included.
+
+**What the journal can and cannot vouch for.** The agent cannot read the data
+volume. `data_changed` is therefore `no` only before the commit command was
+started and `yes` only after it returned success. In between it is `unknown`,
+and that includes `commit_failed`: on the shipped topology the command puts the
+previous content back itself, but the agent sees the same error when the stage
+timeout killed the docker client (the restore's container keeps running and may
+still commit) and when putting the content back failed (the intent record is
+left for the next proxy start). The same reasoning covers the agent's own
+death: the commit runs in a container that outlives it. `restart_safe` for
+those stages says what the proxy does on the shipped topology — it undoes an
+unfinished in-place restore before reading the directory, or refuses to start —
+and that with an older proxy image or a data directory that is not a mount
+point the manual recovery of
+`docs/operator/docker-compose-backup-restore.md` § 8b applies. It does not claim
+to know which deployment it is on.
+
+**A commit that cannot be recorded.** If the commit command returns success and
+`committed` cannot be written, the data has changed and nothing can prevent it.
+The operation fails rather than report plain success, with
+`failure_reason: command_error`, a stage output that says the data directory
+was replaced, and `result.restore_committed: true`; the stack is still started
+and health-checked. `cli_error`, the stage's ordinary reason, was rejected for
+this case because it has always meant "the restore command refused or failed"
+and invites a retry over data that was replaced. `health_failed` was rejected
+because the proxy may be healthy. The orchestrator gained `ops.ReasonError` so
+that one stage can name the reason for one particular error.
+
+**Compatibility.**
+
+- Journal: one optional key, `restore_stage`, and one more value of `kind`.
+  No phase was added.
+  - This agent, older record: a data-rollback record without the key reads as
+    `restore_stage: unrecorded`, `data_changed: unknown`, with the operator
+    action it always had.
+  - Older agent, new record: it loads (an unknown key is ignored and `kind` was
+    never checked on read; the phase is still `admitted`, so it does NOT refuse
+    to serve). It reports a `restore.commit` record as an interrupted operation
+    of kind `unknown` with `docker_state: indeterminate` and the image-change
+    advice, which is wrong for a restore; it drops `restore_stage` when it
+    rewrites the record at its start; and any successful upgrade or image
+    rollback on it retires the record. A `rollbacks mode=data` record is
+    reported by it exactly as before. After a downgrade and re-upgrade the
+    record therefore comes back as `unrecorded`.
+  - A stage value this build does not know (from a newer agent) is not a
+    corrupt record: it reads as `unknown` and reports as `unrecorded`.
+- API: additive only. The fields above on restore-class entries;
+  `result.restore_committed` on `restore.commit`; `superseded_interrupted_ops`
+  may now appear on a successful restore or data rollback; the reconcile reason
+  `restore_window_manual`. Upgrade and image-rollback entries are byte-for-byte
+  what they were.
+- Behaviour: a `restore.commit` now fails at admission (`journal_write_failed`)
+  when the journal cannot be written, as upgrades do, and both restore kinds
+  stop before `compose down` or before the commit when their barrier cannot be
+  written. An interrupted `restore.commit` is now reported at every start until
+  retired; before, it was never reported.
+
+**Left to the owner: acting on an interrupted restore at startup.** Not
+implemented. The stack an interrupted restore stopped stays down until an
+operator acts. Whether `reconcile_on_startup = "converge"` may start it is a
+separate decision with its own evidence requirements (which stages, a health
+gate, the settle window, the fixed tag against the image that was running),
+recorded with the implementation change and not taken here.
+
+**Proof.** `startup_restore_crash_test.go` (real binary, SIGKILL at eight
+boundaries of `restore.commit` and three of a data rollback, two restarts each,
+retirement by a later restore, an interrupted upgrade that a restore must not
+retire, and a negative control); `internal/server/restore_journal_test.go`,
+`interrupted_restore_test.go`, `journal_retire_restore_test.go`,
+`startup_reconcile_restore_test.go`; `internal/journal/journal_restore_stage_test.go`;
+`internal/status/status_restore_test.go`.

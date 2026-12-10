@@ -18,9 +18,14 @@ type healthReport struct {
 	ClamAV        string `json:"clamav" redact:"internal"`
 	CAExpiresDays int    `json:"ca_expires_days" redact:"internal"`
 	SSLInspection string `json:"ssl_inspection" redact:"internal"`
-	ClusterCA     string `json:"cluster_ca" redact:"internal"`
-	SOCKS5        string `json:"socks5" redact:"internal"`
-	AdminUI       string `json:"admin_ui" redact:"internal"`
+	// Startup is the start-up lifecycle phase (node_lifecycle.go): "ready" on
+	// a serving node. Liveness does not depend on it — this endpoint answers
+	// "ok" from the moment it is reachable — it says where the node is.
+	// Omitted for a process the start-up sequence does not drive.
+	Startup   string `json:"startup,omitempty" redact:"public"`
+	ClusterCA string `json:"cluster_ca" redact:"internal"`
+	SOCKS5    string `json:"socks5" redact:"internal"`
+	AdminUI   string `json:"admin_ui" redact:"internal"`
 	// CPGRPC is the Control Plane gRPC listener's posture (CHAOS-71), omitted
 	// entirely on a node that is not a Control Plane: an always-present field
 	// would make every standalone proxy and every Data Plane in the fleet look
@@ -87,6 +92,7 @@ func computeHealth() healthReport {
 		Status:        "ok",
 		Uptime:        uptime(),
 		Version:       version,
+		Startup:       startupHealthFieldValue(),
 		ClamAV:        clamStatus,
 		CAExpiresDays: caExpiresDays,
 		SSLInspection: sslInspection,
@@ -218,6 +224,9 @@ func handleHealth(w http.ResponseWriter, _ *http.Request) {
 type readinessCheck struct {
 	Status string `json:"status" redact:"public"` // "ok" or "fail"
 	Detail string `json:"detail,omitempty" redact:"public"`
+	// Class is the row's operational class: critical, degraded or advisory
+	// (readiness_classes.go, contract UPG-901). Set for every row.
+	Class string `json:"class" redact:"public"`
 }
 
 // readinessReport is the /readyz snapshot, also collected into
@@ -375,15 +384,15 @@ func appendClusterCAReadinessCheck(checks map[string]*readinessCheck) {
 }
 
 // computeReadiness builds the readiness snapshot and the HTTP status code (200
-// when all gating checks pass, 503 otherwise). Shared by handleReady and the
-// readiness support collector. The verdict returned here is the DEFAULT
-// (non-strict) one — the report-only rows (ca, policy_loaded, state_file_*,
-// cp_poll, node_cert) never gate it; the opt-in strict verdict (CHAOS-09,
-// /ready?strict=1) is layered on top by handleReady via strictVerdictFails,
-// since it depends on the incoming request and the collector has none.
+// unless a critical row fails, 503 otherwise). Shared by handleReady and the
+// readiness support collector. Every row carries its class
+// (readiness_classes.go): only a failing CRITICAL row gates the default
+// verdict; degraded and advisory rows are reported and never gate it. The
+// opt-in strict verdict (CHAOS-09, /ready?strict=1) is layered on top by
+// handleReady via strictVerdictFails, since it depends on the incoming request
+// and the collector has none.
 func computeReadiness() (report readinessReport, code int) {
 	checks := map[string]*readinessCheck{}
-	allOK := true
 
 	// 1. CA — see appendCAReadinessCheck. Report-only: never gates.
 	appendCAReadinessCheck(checks)
@@ -427,7 +436,6 @@ func computeReadiness() (report readinessReport, code int) {
 				Status: "fail",
 				Detail: "ClamAV unreachable — see Security Scanning status in the admin UI",
 			}
-			allOK = false
 		}
 	}
 
@@ -458,8 +466,20 @@ func computeReadiness() (report readinessReport, code int) {
 		checks["session_secret"] = &readinessCheck{Status: "ok"}
 	} else {
 		checks["session_secret"] = &readinessCheck{Status: "fail", Detail: "uninitialised"}
-		allOK = false
 	}
+
+	// 6b. Shutdown. Gating, and present only once shutdown has begun, so the
+	// report of a serving node is unchanged. A process that has accepted
+	// SIGTERM keeps answering on this port until the proxy-server hook closes
+	// the listener; it must not call itself ready meanwhile (see
+	// shutdownStarted).
+	if shutdownStarted.Load() {
+		checks["shutdown"] = &readinessCheck{Status: "fail", Detail: "shutting down"}
+	}
+
+	// 6c. Start-up lifecycle (node_lifecycle.go). Gating: a node that has not
+	// finished starting is live but NOT ready, whatever is already bound.
+	appendStartupReadinessCheck(checks)
 
 	// 7. ConfigSnapshot validator. The pure validateConfigSnapshot function must
 	// accept the empty baseline (its identity contract). If it ever rejects, the
@@ -468,7 +488,6 @@ func computeReadiness() (report readinessReport, code int) {
 		checks["config_snapshot_validator"] = &readinessCheck{Status: "ok"}
 	} else {
 		checks["config_snapshot_validator"] = &readinessCheck{Status: "fail", Detail: "validator rejected empty baseline"}
-		allOK = false
 	}
 
 	// 8+9. Quarantined state files (CHAOS-05/07) and DP dependency health
@@ -521,18 +540,18 @@ func computeReadiness() (report readinessReport, code int) {
 	appendSaaSFeedHealthCheck(checks)
 
 	status, code := "ready", http.StatusOK
-	if !allOK {
+	if !classifyReadiness(checks) {
 		status, code = "not_ready", http.StatusServiceUnavailable
 	}
 	return readinessReport{Status: status, Uptime: uptime(), Version: version, Checks: checks}, code
 }
 
-// handleReady is a readiness probe — returns 200 only when all configured
-// subsystems are operational. Use for Kubernetes readinessProbe / startup gate.
-// Unlike /health (liveness), this returns 503 when dependencies are degraded.
-// Supports the opt-in strict verdict (CHAOS-09): /ready?strict=1 treats every
-// failing row — including the report-only ones — as gating (see
-// strictVerdictFails).
+// handleReady is the readiness probe. The default verdict is 503 when a
+// CRITICAL row fails and 200 otherwise: degraded and advisory rows are
+// reported, each with its class, and do not gate it (readiness_classes.go).
+// Use it for a Kubernetes readinessProbe or a startup gate; /health is
+// liveness only. The opt-in strict verdict (CHAOS-09): /ready?strict=1 treats
+// every failing row, of any class, as gating (see strictVerdictFails).
 func handleReady(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	report, code := computeReadiness()
@@ -548,8 +567,8 @@ func handleReady(w http.ResponseWriter, r *http.Request) {
 
 // strictVerdictFails implements the opt-in strict readiness verdict
 // (CHAOS-09): /ready?strict=1 (or strict=true) treats EVERY failing row as
-// gating, including the report-only rows (ca, cluster_ca, policy_loaded,
-// state_file_*, cp_poll, node_cert) that never gate the default verdict. The default
+// gating, the degraded and advisory rows included (readiness_classes.go),
+// which never gate the default verdict. The default
 // posture is deliberately unchanged: gating on CP-poll failure by default
 // would let a CP outage eject the entire DP fleet from the load balancer at
 // once. A load balancer that SHOULD eject dependency-degraded nodes points
