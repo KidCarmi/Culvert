@@ -37,8 +37,7 @@ Rule identity is a stricter outcome than allow or deny.
 Requests that vary the client address call the real handler with `RemoteAddr` set, after parsing
 the same wire bytes with `net/http`'s own reader. All others use the socket.
 
-SOCKS5 is not compared. On `main` it does not call the policy engine, and contract SWG-901 marks
-that as undecided, so a difference there would be a known open question, not a finding.
+SOCKS5 is compared by its own suite with its own baseline; see "SOCKS5 observer" below.
 
 ## How a difference is read
 
@@ -187,9 +186,38 @@ the step that would make it binding, and is the owner's decision.
 - Auth (Stage-1) rules are not generated. The identity provider is a test double.
 - The reviewer is a model, standing in for an engineer.
 
-## Next domain
+## SOCKS5 observer (SWG-901 enforce)
 
-**SOCKS5 against the shared evaluator**, once `#2041` (shadow evaluation) merges. It is the one
-entry path with its own destination handling (`ATYP` address types instead of an authority
-string), the contract is still open (SWG-901), and adding a sixth observer here is small. The
-zoned-IPv6 lead should be closed first, on a runner with IPv6.
+`policy_pathdiff_socks5_test.go`, suites `SOCKS5` and `SOCKS5Controls`, baseline
+`baseline-socks5.json`. It has its own fingerprint, so it changes nothing in the five-path baseline.
+
+A SOCKS5 CONNECT is always decided by the same
+`PolicyStore.Evaluate`, which charges the hit counters this harness already reads. Every generated
+request is sent once more over a real SOCKS5 listener and compared with `connect` and, on the
+`plain` and `publish` strata, with the reference.
+
+- **Input mapping.** The SOCKS5 destination is what a URL-parsing client sends for the authority
+  (deviation 4, applied to SOCKS5): the delivered host, an IP literal as ATYP 0x01/0x04, anything
+  else as a DOMAIN. A hand-built DOMAIN carrying URL syntax is a separate safety question, pinned
+  by `TestSOCKS5RawDomainSpelling_NeverReachesABlockedDestination` (untagged).
+- **Answers.** The rule whose counter moved; `-` when an enforce decision was counted and no rule
+  matched; `refused:sN` when a gate before policy answered N. The reply byte alone cannot tell a
+  policy deny from a pre-policy refusal (both 0x02), so the decision counter decides.
+- **Not comparable, counted:** `na:identity` (OIDC-token principals; RFC 1929 carries a password
+  and SWG-901 refuses token providers on SOCKS5 by design), `na:client` (needs a socket from the
+  chosen address), `na:unparsable`, `na:unencodable` (over 255 bytes).
+- **Asserted 0:** `socks5-decision-split` (both decide, different rules), `socks5-oracle-mismatch`,
+  `socks5-anomaly`. **Baselined:** `socks5-refuses-decided`, `socks5-decides-refused`.
+
+Result on the integrated candidate, `heldout-1`: 25,000 requests, 18,054 decided by both CONNECT and
+SOCKS5, **0 asserted findings and 0 refusal asymmetries**. Controls: identical runs agree; asking
+SOCKS5 about the parent domain raises the asserted findings from 0 to 584 (`control` seed). Cost:
+about 28 s on top of the five-path campaign.
+
+The first draft of this observer sent the raw authority as the DOMAIN and reported 29 decision
+splits (`query`, `slash`, `userinfo`). They were the observer's mapping, not a product defect: no
+client sends `example.com/x` as a SOCKS5 DOMAIN, and the raw spellings never reach the destination.
+Kept here so the next reader does not re-report them.
+
+Limits: no identity strata (an LDAP USER/PASS identity double would add them); one held-out seed;
+no IPv6 loopback on the recording host.

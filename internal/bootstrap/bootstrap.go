@@ -209,8 +209,12 @@ services:
     environment:
       - TZ=UTC
       - "ENROLL_URL={{.EnrollURL}}"
-    command: >
-      sh -c '
+    # The image's ENTRYPOINT is exec-form ["./culvert"] and Docker APPENDS
+    # command to it, so the shell must live in entrypoint. Otherwise the argv
+    # is "./culvert sh -c ...", which the binary refuses (CHAOS-121/122).
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
         ARGS="-port 8080
           -ca-path /data/ca.bundle
           -blocklist /data/blocklist.txt
@@ -223,13 +227,10 @@ services:
           -cat-feed-db /data/catfeeddb
           -fileprofiles-file /data/fileprofiles.json
           -idp-profiles-file /data/idp_profiles.json"
-
         if [ -n "$$ENROLL_URL" ]; then
           ARGS="$$ARGS --enroll $$ENROLL_URL"
         fi
-
         exec ./culvert $$ARGS
-      '
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8080/health"]
       interval: 30s

@@ -29,6 +29,7 @@ import (
 	"culvert-maint/internal/journal"
 	"culvert-maint/internal/ops"
 	"culvert-maint/internal/runner"
+	"culvert-maint/internal/runtimehealth"
 	"culvert-maint/internal/server"
 )
 
@@ -45,15 +46,102 @@ type Provider struct {
 	// journal is the crash-recovery journal. Optional: nil reports no
 	// interrupted operations (tests, and builds that do not journal).
 	journal *journal.Journal
-	// reconcile is the opt-in startup reconcile's tracker. nil (the default,
-	// reconcile_on_startup = "off") adds nothing to the status.
+	// reconcile is the startup reconcile's tracker. nil
+	// (reconcile_on_startup = "off") adds nothing to the status.
 	reconcile *server.ReconcileTracker
+	// diedIn: op id → docker command the previous agent process died inside,
+	// as this agent start found it (WithDiedInCommand). Read-only after wiring.
+	diedIn map[string]string
+	// health is the runtime health evidence (ADR-0062 slice 5), and
+	// healthEvery its sampling interval. nil (runtime_health_interval off)
+	// adds nothing to the status.
+	health      *runtimehealth.Store
+	healthEvery time.Duration
+	// recovery is the runtime recovery's tracker and recoveryPolicy its
+	// policy (ADR-0062 slice 6). nil (runtime_recovery off) adds nothing.
+	recovery       *server.RuntimeRecoveryTracker
+	recoveryPolicy string
+	// now overrides time.Now (tests).
+	now func() time.Time
+}
+
+// WithRuntimeHealth makes the provider report the runtime health evidence
+// (Status.RuntimeHealth). Only wired when runtime_health_interval is on.
+// Returns p.
+func (p *Provider) WithRuntimeHealth(st *runtimehealth.Store, every time.Duration) *Provider {
+	p.health, p.healthEvery = st, every
+	return p
+}
+
+// WithRuntimeRecovery makes the provider report the runtime recovery
+// (Status.RuntimeRecovery). Only wired when runtime_recovery is on. Returns p.
+func (p *Provider) WithRuntimeRecovery(t *server.RuntimeRecoveryTracker, policy string) *Provider {
+	p.recovery, p.recoveryPolicy = t, policy
+	return p
+}
+
+// addRuntimeRecovery fills Status.RuntimeRecovery from the tracker (memory
+// only, no Docker and no file).
+func (p *Provider) addRuntimeRecovery(st *server.Status) {
+	if p.recovery == nil {
+		return
+	}
+	rr := p.recovery.Snapshot(p.recoveryPolicy)
+	st.RuntimeRecovery = &rr
+}
+
+// runtimeHealthStaleAfter: a sample older than this many intervals describes
+// the past, not the present.
+const runtimeHealthStaleAfter = 3
+
+// addRuntimeHealth fills Status.RuntimeHealth from the evidence files. It
+// reads files only, no Docker: the running image is the one composeSnapshot
+// already captured (absent when the stack is down or the capture failed).
+func (p *Provider) addRuntimeHealth(st *server.Status) {
+	if p.health == nil {
+		return
+	}
+	now := time.Now().UTC()
+	if p.now != nil {
+		now = p.now()
+	}
+	rh := &server.RuntimeHealthStatus{IntervalSeconds: int64(p.healthEvery / time.Second)}
+	running := ""
+	if st.RunningImage != nil {
+		running = st.RunningImage.ImageID
+	}
+	smp, err := p.health.ReadLatest()
+	if err != nil {
+		rh.State, rh.Reason, rh.Error = runtimehealth.StateUnknown, "evidence_unreadable", "the runtime health evidence could not be read"
+	} else {
+		rh.State, rh.Reason = runtimehealth.Classify(smp, running, now, runtimeHealthStaleAfter*p.healthEvery)
+		if smp != nil {
+			at := smp.ObservedAt
+			rh.ObservedAt, rh.ImageID, rh.Detail = &at, smp.ImageID, smp.Detail
+		}
+	}
+	lg, lerr := p.health.ReadLastGood()
+	switch {
+	case lerr != nil:
+		rh.LastGoodError = "the last-known-good record could not be read"
+	case lg != nil:
+		rh.LastGood = &server.RuntimeLastGood{ImageID: lg.ImageID, Ref: lg.Ref, Digest: lg.Digest, PassedAt: lg.PassedAt, Gate: lg.Gate}
+	}
+	st.RuntimeHealth = rh
 }
 
 // WithJournal makes the provider report the operations a previous agent
 // process left unfinished (Status.InterruptedOperations). Returns p.
 func (p *Provider) WithJournal(j *journal.Journal) *Provider {
 	p.journal = j
+	return p
+}
+
+// WithDiedInCommand gives the provider what THIS agent start concluded about
+// command attribution (op id → command; journal/intent.go). It is held in
+// memory only and never written: a restarted agent knows nothing of it.
+func (p *Provider) WithDiedInCommand(m map[string]string) *Provider {
+	p.diedIn = m
 	return p
 }
 
@@ -74,12 +162,18 @@ func (p *Provider) addReconcile(st *server.Status) {
 	snap := p.reconcile.Snapshot()
 	st.Reconcile = &snap
 	rr := p.reconcile.RecoveryRequired()
-	st.RecoveryRequired = &rr
 	for i := range st.InterruptedOperations {
 		if r, ok := p.reconcile.RecordFor(st.InterruptedOperations[i].OpID); ok {
 			st.InterruptedOperations[i].SetReconcile(r)
+		} else if st.InterruptedOperations[i].TerminalOutcome != "" {
+			// A failed operation of this process kept its record because it
+			// could not prove the state it left safe (ADR-0062 slice 1, owner
+			// decision): an operator must act, or a later success retire it.
+			// The startup reconcile has not seen it, so it decides nothing here.
+			rr = true
 		}
 	}
+	st.RecoveryRequired = &rr
 }
 
 // New constructs a Provider.
@@ -102,6 +196,8 @@ func (p *Provider) Snapshot(ctx context.Context) (server.Status, error) {
 	p.addInterrupted(&st)
 	p.addPinnedTag(ctx, &st)
 	p.addReconcile(&st)
+	p.addRuntimeHealth(&st)
+	p.addRuntimeRecovery(&st)
 	return st, nil
 }
 
@@ -122,13 +218,27 @@ func (p *Provider) addInterrupted(st *server.Status) {
 	}
 	for i := range recs {
 		rec := &recs[i]
+		// A record whose operation ended with its end state proven safe is
+		// kept only because its terminal audit entry or its removal did not
+		// complete; startup finishes both. It is not a recovery situation and
+		// is not reported as one (Codex review on #2102).
+		if rec.TerminalOutcome != "" && rec.TerminalSafe {
+			continue
+		}
 		// A record whose operation THIS process knows — running, or terminal
 		// with its record about to be removed — is not an interruption. Only
 		// an operation startup marked, or one no longer in memory at all, is.
-		if op := p.mgr.Get(rec.OpID); op != nil && op.FailureReason != string(ops.ReasonAgentRestartInterrupted) {
+		// Except: a record that carries a terminal outcome was KEPT by its
+		// operation, which ended failed without proving the state it left safe
+		// (ADR-0062 slice 1). It is listed as soon as the operation is
+		// terminal, in this process as after a restart (where startup marks it
+		// with its real reason, not agent_restart_interrupted).
+		if op := p.mgr.Get(rec.OpID); op != nil && op.FailureReason != string(ops.ReasonAgentRestartInterrupted) &&
+			(!op.State.IsTerminal() || rec.TerminalOutcome == "") {
 			continue
 		}
 		d := server.DescribeInterrupted(rec, p.cfg.ProxyRepo)
+		d.DiedInCommand = p.diedIn[rec.OpID]
 		if st.RunningImage != nil {
 			d.SetRunningImage(server.ClassifyRunning(rec, p.cfg.ProxyRepo, true, st.RunningImage.ImageID, st.RunningImage.RepoDigests))
 		} else {

@@ -193,3 +193,44 @@ func logDataDirWriterLockNotice() {
 	logger.Printf("%s", dataDirWriterLockNotice)
 	dataDirWriterLockNotice = ""
 }
+
+// takeResetPasswordWriterLock is the --reset-password break-glass's view of the
+// same lock. A live holder is a running gateway on this data directory, and a
+// reset written under it is not a reset: that process keeps the roster in
+// memory, so it goes on refusing the new password, and its next roster write
+// (any user edit, any login-state persist) rewrites ui_users.json from memory
+// and silently reverts the reset. So a live holder refuses, with the order the
+// operator must follow, and the file is left untouched.
+//
+// Everything else keeps the break-glass available, as before: an absent root
+// cannot be held by anyone and is NOT created here (that would erase an
+// interrupted restore's evidence — see checkDataDirSingleWriter), an
+// undetermined lock proceeds, and CULVERT_ALLOW_MULTIPLE_WRITERS=1 overrides a
+// lock the storage reports wrongly, exactly as it does at boot. When the lock is
+// taken it is held across the write, so a gateway starting mid-reset refuses to
+// boot instead of loading a half-finished roster. The release is never nil.
+func takeResetPasswordWriterLock(dir string) (release func(), err error) {
+	noop := func() {}
+	if dir == "" {
+		return noop, nil
+	}
+	if _, statErr := os.Lstat(dir); os.IsNotExist(statErr) {
+		return noop, nil
+	}
+	got := writerlock.Take(dir)
+	switch got.Verdict {
+	case writerlock.Acquired:
+		return func() { _ = got.Lock.Close() }, nil
+	case writerlock.Held:
+		if allowMultipleWriters() {
+			return noop, nil
+		}
+		return noop, fmt.Errorf("refusing to reset password: %w (%s). The running gateway would keep accepting the old "+
+			"password and overwrite this reset on its next roster write. Stop it first (docker compose stop proxy), "+
+			"run --reset-password, then start it again (docker compose start proxy). Set %s=1 only if this lock is "+
+			"reported wrongly by your storage",
+			errDataDirWriterHeld, got.Path, allowMultipleWritersEnv)
+	default:
+		return noop, nil
+	}
+}
