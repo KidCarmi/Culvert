@@ -109,12 +109,15 @@ type Config struct {
 
 	// ReconcileOnStartup selects what the agent does with an interrupted
 	// image change it finds in the crash journal at startup (contract
-	// AGT-900, owner decision 1). Default ReconcileOff: report only and
-	// change nothing in Docker (AGT-004). ReconcileConverge: additionally
+	// AGT-900). Default ReconcileConverge (owner direction of 2026-11-28,
+	// after the combined real-Docker qualification of ADR-0062's closure):
 	// run the conservative converge reconcile (server/startup_reconcile.go),
-	// which only retags to the recorded prior image, finishes a rollback the
-	// journal proves was armed, or adopts an upgrade the journal proves was
-	// verified; everything else is reported as recovery_required.
+	// which changes Docker only where the journal and Docker together prove
+	// what is safe (bring back the recorded prior image, finish an armed
+	// rollback, adopt a verified target), defers while Docker cannot be read,
+	// and reports everything else as recovery_required. ReconcileOff, set
+	// explicitly, is the operator's override: report only and change nothing
+	// in Docker (AGT-004).
 	//
 	// GUI-parity deferral (recorded, like other startup-only/host-trust keys):
 	// this is a host-local, startup-only safety switch in the agent's root-owned
@@ -123,22 +126,59 @@ type Config struct {
 	ReconcileOnStartup ReconcileMode
 
 	// ResumeInterruptedGate lets the converge reconcile resume an interrupted
-	// health gate of an upgrade's target (ADR-0062 slice 7, owner decision 4):
-	// the agent died while gating, or before gating, the target it had just
-	// started. Default false, accepted only with ReconcileConverge: converge
-	// users are qualified without it, and turning it on for them silently
-	// would change what their appliance does after a crash. Same GUI-parity
+	// health gate of an upgrade's target (ADR-0062 slice 7): the agent died
+	// while gating, or before gating, the target it had just started. Default
+	// true with ReconcileConverge (owner direction of 2026-11-29: complete a
+	// previously authorized operation whenever the existing evidence
+	// establishes that doing so is safe), false with ReconcileOff. An explicit
+	// false is the operator's override and keeps such a record reported; an
+	// explicit true with ReconcileOff is refused. The evidence a resume needs
+	// (server/reconcile_resume.go) is unchanged by the default. Same GUI-parity
 	// deferral as ReconcileOnStartup.
 	ResumeInterruptedGate bool
+
+	// RuntimeHealthInterval is how often the runtime health observer samples
+	// the running proxy (ADR-0062 slice 5): it reads the container and the
+	// fixed tag, runs the production health probe, reads them again, and
+	// records what it saw under <state_dir>/health. It never begins an
+	// operation and never changes Docker. Zero (the default) turns it off:
+	// it is new, unqualified traffic to Docker and to the proxy, and turning
+	// it on for every install with an agent upgrade would change what an
+	// appliance does without anyone asking. Same GUI-parity deferral as
+	// ReconcileOnStartup; its result is surfaced read-only in GET /v1/status
+	// `runtime_health` (absent when off).
+	RuntimeHealthInterval time.Duration
+
+	// RuntimeRecovery lets the agent put back the image an upgrade it
+	// installed replaced, when that upgrade's image keeps failing its health
+	// check at runtime (ADR-0062 slice 6; owner decision 2026-11-28: only
+	// images this agent installed). Default RecoveryOff. RecoveryRestoreLastGated
+	// is accepted only with RuntimeHealthInterval on: the observer's samples
+	// are its only trigger and gated.json its only source of a restore image.
+	// Same GUI-parity deferral as ReconcileOnStartup; its state is surfaced
+	// read-only in GET /v1/status `runtime_recovery` (absent when off).
+	RuntimeRecovery RecoveryMode
 }
+
+// RecoveryMode is the closed set of runtime_recovery values.
+type RecoveryMode string
+
+const (
+	// RecoveryOff never acts at runtime (the default).
+	RecoveryOff RecoveryMode = "off"
+	// RecoveryRestoreLastGated restores, under every admission condition of
+	// ADR-0062 slice 6, the gated image an install of this agent replaced.
+	RecoveryRestoreLastGated RecoveryMode = "restore_last_gated"
+)
 
 // ReconcileMode is the closed set of reconcile_on_startup values.
 type ReconcileMode string
 
 const (
-	// ReconcileOff reports interrupted operations and changes nothing (default).
+	// ReconcileOff reports interrupted operations and changes nothing. It is
+	// the explicit operator override; it is no longer the default.
 	ReconcileOff ReconcileMode = "off"
-	// ReconcileConverge runs the opt-in converge reconcile at startup.
+	// ReconcileConverge runs the converge reconcile at startup (the default).
 	ReconcileConverge ReconcileMode = "converge"
 )
 
@@ -184,7 +224,9 @@ type rawConfig struct {
 	ProxyRepo           string   `toml:"proxy_repo"`
 	AllowPeers          []string `toml:"allow_peers"`
 	ReconcileOnStartup  string   `toml:"reconcile_on_startup"`
-	ResumeInterrupted   bool     `toml:"resume_interrupted_gate"`
+	ResumeInterrupted   *bool    `toml:"resume_interrupted_gate"` // nil: the mode's default
+	RuntimeHealth       string   `toml:"runtime_health_interval"`
+	RuntimeRecovery     string   `toml:"runtime_recovery"`
 }
 
 const (
@@ -500,25 +542,90 @@ func validate(raw *rawConfig) (*Config, error) {
 		return nil, err
 	}
 	cfg.ReconcileOnStartup = mode
-	if raw.ResumeInterrupted && mode != ReconcileConverge {
-		// A safety switch that is silently ignored misleads whoever set it.
-		return nil, fmt.Errorf(`resume_interrupted_gate = true requires reconcile_on_startup = %q`, ReconcileConverge)
+	if cfg.ResumeInterruptedGate, err = resolveResumeInterrupted(raw.ResumeInterrupted, mode); err != nil {
+		return nil, err
 	}
-	cfg.ResumeInterruptedGate = raw.ResumeInterrupted
+
+	if cfg.RuntimeHealthInterval, err = parseRuntimeHealthInterval(raw.RuntimeHealth); err != nil {
+		return nil, err
+	}
+	if cfg.RuntimeRecovery, err = parseRuntimeRecovery(raw.RuntimeRecovery, cfg.RuntimeHealthInterval); err != nil {
+		return nil, err
+	}
 
 	return cfg, nil
 }
 
+// parseRuntimeRecovery reads runtime_recovery. Absent or empty is off; any
+// other value outside the closed set fails Load, and so does a recovery
+// without the observer that triggers it (a switch silently ignored misleads
+// whoever set it).
+func parseRuntimeRecovery(raw string, healthEvery time.Duration) (RecoveryMode, error) {
+	switch RecoveryMode(raw) {
+	case "", RecoveryOff:
+		return RecoveryOff, nil
+	case RecoveryRestoreLastGated:
+		if healthEvery <= 0 {
+			return "", fmt.Errorf(`config: runtime_recovery = %q requires runtime_health_interval on`, RecoveryRestoreLastGated)
+		}
+		return RecoveryRestoreLastGated, nil
+	}
+	return "", fmt.Errorf("config: runtime_recovery must be %q or %q, got %q", RecoveryOff, RecoveryRestoreLastGated, raw)
+}
+
+// Bounds of runtime_health_interval when it is on. The lower bound keeps a
+// sample (two Docker reads, a probe of up to its 30s budget, two more reads)
+// well inside one interval; the upper one keeps "stale" meaningful.
+const (
+	minRuntimeHealthInterval = time.Minute
+	maxRuntimeHealthInterval = 24 * time.Hour
+)
+
+// parseRuntimeHealthInterval reads runtime_health_interval. Absent, empty or
+// zero is off.
+func parseRuntimeHealthInterval(raw string) (time.Duration, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("config: runtime_health_interval is malformed: %w", err)
+	}
+	switch {
+	case d == 0:
+		return 0, nil
+	case d < minRuntimeHealthInterval || d > maxRuntimeHealthInterval:
+		return 0, fmt.Errorf("config: runtime_health_interval must be 0 (off) or between %s and %s, got %s", minRuntimeHealthInterval, maxRuntimeHealthInterval, d)
+	}
+	return d, nil
+}
+
+// resolveResumeInterrupted maps resume_interrupted_gate onto its value for
+// mode. Absent: true with converge, false with off (an off agent runs no
+// reconcile, so there is nothing to resume). An explicit value wins, except
+// that an explicit true with off is refused: a safety switch that is silently
+// ignored misleads whoever set it.
+func resolveResumeInterrupted(v *bool, mode ReconcileMode) (bool, error) {
+	if v == nil {
+		return mode == ReconcileConverge, nil
+	}
+	if *v && mode != ReconcileConverge {
+		return false, fmt.Errorf(`resume_interrupted_gate = true requires reconcile_on_startup = %q`, ReconcileConverge)
+	}
+	return *v, nil
+}
+
 // validateReconcileMode maps reconcile_on_startup onto the closed set. Absent
-// or empty is "off"; any other value — including a mode this build does not
+// or empty is "converge" (the default); "off" is kept as the explicit
+// override; any other value — including a mode this build does not
 // implement, such as an adopt-anything variant — fails Load, so a typo can
 // never silently leave the operator on a different behaviour than intended.
 func validateReconcileMode(v string) (ReconcileMode, error) {
 	switch ReconcileMode(v) {
-	case "", ReconcileOff:
-		return ReconcileOff, nil
-	case ReconcileConverge:
+	case "", ReconcileConverge:
 		return ReconcileConverge, nil
+	case ReconcileOff:
+		return ReconcileOff, nil
 	default:
 		return "", fmt.Errorf("config: reconcile_on_startup must be %q or %q, got %q", ReconcileOff, ReconcileConverge, v)
 	}

@@ -122,9 +122,13 @@ A revocation entry was dropped because its key was longer than any cookie this
 appliance could issue, or because a per-node cap was reached.
 
 1. Treat the affected admin sessions as potentially still live. The reliable
-   way to invalidate every session at once is to change the session secret
-   (`CULVERT_SESSION_SECRET` / `session_secret` / `/api/session-secret`), which
-   makes every existing cookie fail its signature check.
+   way to invalidate every session at once is to rotate the session secret,
+   which makes every existing cookie fail its signature check. Rotate it in
+   the admin GUI (`/api/session-secret`) on the control plane or HA leader,
+   or, if the node sets `CULVERT_SESSION_SECRET`, change the environment
+   variable on every node. Do not edit `session_secret` in `config.yaml` once
+   a GUI rotation exists: the persisted rotation wins over it.
+   See [Session secret at rest](#session-secret-at-rest) below.
 2. Check whether one cluster peer is pushing malformed revocation state — a
    node running an older build, or one whose revocations file was hand-edited
    or restored from elsewhere.
@@ -153,3 +157,36 @@ and `capacity` reasons above, and check the on-disk revocations file if
   is deleted) is neither persisted nor gossiped — register row AU-19. The
   backstop is the admin-UI middleware's roster check for local provider
   sessions.
+
+## Session secret at rest
+
+- **Where it lives.** A rotation through `/api/session-secret` is written to
+  `<dataDir>/.session_secret` (0600, atomic) and survives a restart. Start-up
+  order: `CULVERT_SESSION_SECRET` > the persisted rotation > `session_secret`
+  in `config.yaml` > a random key. A file readable by group or other is used
+  but logged as a warning: `chmod 600` it and rotate.
+- **Rotate on the leader.** An HA standby or a managed data plane refuses a
+  local rotation (409). They keep the file on the key they receive: a standby
+  always persists the leader's key, and a node that already has the file
+  rewrites it. With `CULVERT_SESSION_SECRET` set on a node, received keys are
+  kept in memory only and never written.
+- **Failed write.** A 500 "applied in memory but failed to persist" means the
+  new key is live but a restart would revert it. Fix the data volume and
+  rotate again.
+- **Corrupt or unreadable file.** The node starts on a random key, never on
+  `session_secret`, and reports `state_file_session_secret`. A corrupt file is
+  moved to `.session_secret.corrupt.<ns>`, and every later start stays on a
+  random key until a rotation (or a key received from the leader) writes a
+  valid file. That write deletes the quarantined copy and clears the row. If
+  the deletion fails, remove `.session_secret.corrupt.*` by hand.
+- **A node that was down during a rotation.** It boots on its own older
+  persisted key (or its YAML or a random key) until its first sync from the
+  leader. After it rejoins, confirm it has synced (HA status `last_sync_ok`,
+  or a data plane's applied config version) before relying on it. A
+  **manual promotion of an unsynced node** distributes that older key to the
+  fleet; the promotion warning says so. Rotate the session secret right after
+  such a promotion.
+- **Disaster-recovery restore onto a fresh node.** Backups never carry
+  `.session_secret`, so the restored node starts on the `session_secret` from
+  the restored `config.yaml` (or a random key). That YAML key may be one you
+  rotated away from: rotate the session secret right after the restore.

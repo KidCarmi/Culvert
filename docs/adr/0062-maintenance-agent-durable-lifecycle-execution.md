@@ -3,10 +3,16 @@
 - Status: **Accepted** as the architectural direction, 2026-11-24 (owner
   decisions recorded below). Each slice still lands as its own production
   PR with tests, and a separate real-Docker qualification PR.
+  **Closed 2026-11-29**: all eight gaps are closed with code and executable
+  evidence, and converge is the default; see [Closure](#closure-2026-11-29)
+  for the traceability, the qualification and the remaining limitations.
+  **2026-11-30**: `resume_interrupted_gate` is on by default under converge
+  (#2162), qualified on real Docker in all four cells (#2176); the workstream
+  is closed.
 - Numbering: ADR-0061 is the highest file on main at 03241de8f. No open
   branch was found adding 0062; renumber if one has since.
 - Builds on: [ADR-0061](0061-maintenance-agent-crash-journal-lifecycle.md)
-  (crash journal, settle window), contract `AGT-900` (open), `AGT-004/005`,
+  (crash journal, settle window), contract `AGT-900` (open at the time; enforced at closure), `AGT-004/005`,
   PR #2051 (converge plan executor), PR #2093 (`restore_prior`), #2091
   (restore journal), #2088 (durable idempotency), #2076 (mutation marker).
 - Supersedes: the "runtime watchdog" proposal discussed for the
@@ -195,6 +201,24 @@ gaps and make the #2051 executor the single path every recovery takes.
     `passed` only withholds a resumption that is not needed.
 - Standalone image rollback records its prior (ref, image id) at capture
   and a barrier phase before its tag move, reusing `writeBarrier`.
+  *Not built with slice 3; built as gap 6 (2026-11-28):* the rollback
+  journals through the upgrade's own accumulator and writers
+  (`standalone_rollback_journal.go`): prior and target at `captured`,
+  `pulled`, the fail-closed barrier before `docker tag`, `restarted` with
+  the digest-verified target id, a gate:target checkpoint begun fail-closed,
+  `verified`. The shared rollback core journals only when given the
+  standalone record, so apply's inline rollback is unchanged. A record past
+  `admitted` is decided exactly as an upgrade record (realign, restore the
+  prior after a death inside its own `up`, resume its gate, adopt at
+  `verified`); one still at `admitted` keeps the old rule (only "the tag
+  never moved"), because an older agent wrote nothing else and no barrier
+  (property RV20, four mutants). The capture now waits out the settle
+  window first, as an upgrade's does. Evidence: the crash points of the
+  real flow (`TestStandaloneRollback_EveryCrashPointConverges`), the
+  lifecycle model's new kind (580,608 -> 725,760 inputs, no property
+  moved). Unchanged on purpose: no inline rollback of a rollback, no tag
+  realign after a failed `up`, no `installed.json` (AGT-009), and runtime
+  recovery's provenance stays "a kept upgrade record" (AGT-010).
 - The inline rollback's gate failure becomes durable in `checkpoint`
   before `rollback_pull` (today it is only an audit line until the
   best-effort arm), under the rule above.
@@ -223,6 +247,15 @@ gaps and make the #2051 executor the single path every recovery takes.
      (on freshness, mode, readability) lets a later start act on stale
      evidence. The cost, stated: a first start that defers forfeits a
      restore the evidence would have allowed; the record is then reported.
+     *Refined at ADR closure (2026-11-29):* within the same process the
+     deferred record is now decided again once Docker answers
+     (`startup_reconcile_retry.go`), and the deferral hands the in-memory
+     attribution back for that one retry. The durable consume above is
+     unchanged, so nothing crosses a restart; the attribution still drives
+     at most one decision that can act; and the retry restores only on the
+     same fresh Docker evidence a start needs (stack down, the `created`
+     container, tag on the prior or the target), which an operator's
+     `compose down` or hand `up` in between removes.
      Unlike the intent, the consume is NOT best-effort: if it cannot be
      written, the open intent stays on disk and the next start cannot tell
      itself from the first, so a start that reported in between (and an
@@ -325,7 +358,8 @@ gaps and make the #2051 executor the single path every recovery takes.
   record then decides; (2) the attribution is one input among the Docker
   facts and only turns a `stack_down` report into `restore_prior` or a more
   specific report (property RV18); (3) the verdict is reached only through
-  the upgrade branch, never for a restore-class or standalone record; (4)
+  the upgrade branch, never for a restore-class record or a standalone
+  record still at `admitted` (gap 6 lets one past admission take it); (4)
   stated residual: a state directory restored from such a backup, with the
   stack down and the tag still on that operation's prior or target, is
   restored to that operation's recorded prior image, gated and verified; (5)
@@ -333,6 +367,8 @@ gaps and make the #2051 executor the single path every recovery takes.
   operation, so a restore that dies in its own `up` is attributable once
   more; the attempt cap (2) ends it. A start that defers (Docker unreadable)
   has taken the attribution: the record is then reported, not restored.
+  *Refined at closure:* the deferral gives it back and the in-process retry
+  decides the record once Docker answers (see obligation 2 above).
 - **Docker's evidence (`restore_prior`, slice 4, after review B1).** The
   attribution cannot tell a death inside `compose up` from a `compose up`
   that returned while the state directory could not record it (disk full,
@@ -393,6 +429,32 @@ gaps and make the #2051 executor the single path every recovery takes.
   `up_done_unrecorded`: an image that has not passed the gate is reported
   as `ungated`, and a late gate that passes makes it `gated`.
 
+- Implementation (2026-11-27, agent half; contract AGT-007):
+  - Off by default (`runtime_health_interval`, `1m`–`24h`): it is new
+    Docker and proxy traffic on every install, and an agent upgrade should
+    not start it unasked. Qualified on real Docker in its own PR before any
+    default changes.
+  - Identity is container id, its image id, running state and the fixed
+    tag's image id; the lock and the settle window are checked again after
+    the probe, so an operation that began during it discards the sample.
+  - `ungated` and `stale` are derived when status is read (the running
+    image from the status capture; three intervals without a reading); the
+    files hold only `gated`, `unhealthy` and `unknown`.
+  - An image is last-known-good only with a reference that passes the same
+    repo-bound exact-digest check and allowlist as an upgrade target. A
+    gated image without one is reported `gated`
+    (`gate_passed_no_validated_ref`) and recorded nowhere else.
+  - Status never carries the container id, as for `running_image`.
+  - The main app's `/api/maintenance-agent` passes `runtime_health` through
+    (closed state set; anything else is shown as unknown; strings bounded)
+    and the legacy Support panel shows it (2026-11-27).
+  - Latched alerts (2026-11-28): `maint_agent_runtime_unhealthy`, one page
+    per unhealthy or stale episode, from a main-app poller
+    (`maint_agent_runtime_alerts.go`) that reads the agent only while a
+    webhook subscribes, at the agent's own interval. The data-compatibility
+    evidence arrived with slice 6a (image labels and the data epoch), not in
+    `last_good.json`.
+
 **Slice 6 — policy-driven runtime recovery (default off).**
 - A runtime finding becomes a **synthetic record** in the same journal
   (kind `runtime.recover`, schema 2), written fail-closed before anything
@@ -420,6 +482,143 @@ gaps and make the #2051 executor the single path every recovery takes.
 - AGT-900 extension, recorded explicitly: "converge may restore the last
   image this agent gated, at runtime, when policy allows" — new contract
   text, its own tests, model property and real-Docker cases.
+- **Scope (owner decision 2026-11-28): only images this agent installed.**
+  The agent acts only when it put the unhealthy image there itself: a later
+  failure of an upgrade (or image rollback) that passed, or an interrupted
+  upgrade whose target is now unhealthy. It restores the image that was gated
+  before that change. A hand retag or a hand `compose up` is reported, never
+  acted on: a manual change is evidence of state, not authorization.
+- **Design (2026-11-28), in four PRs, each production change separate from
+  its real-Docker qualification:**
+  1. *Provenance and gated history (data only).* When an upgrade or image
+     rollback this agent ran passes its gate and verify, it writes
+     `<state_dir>/health/installed.json`: the op id, the image it installed
+     (id, validated ref, digest) and the image it replaced (id, ref). The
+     observer keeps the last two distinct gated images in
+     `<state_dir>/health/gated.json` (newest first); `last_good.json` is
+     unchanged. Both are best-effort and nothing acts on them yet; a file that
+     is absent or unreadable means "no provenance" and blocks every action.
+  2. *Decision (pure) and lifecycle model.* A new journal kind
+     `runtime.recover` (schema 2, so an agent before slice 2 is fenced off).
+     Its record names the restore target as the prior (`PriorRef`,
+     `PriorDigest`, `PriorImageID`), the unhealthy image as the target, and
+     is written with `RollbackArmed` set before anything moves. The decision
+     for it is the armed-rollback branch the startup reconcile already runs
+     (`finish_rollback_retag`: tag the prior, `up`, gate, verify by id,
+     audit-first retire), entered only when every condition below holds on
+     fresh facts. The lifecycle model and its properties gain the kind before
+     the executor relies on it.
+     *As built:* `decideRuntimeRecoverV2` reports a record that is not armed
+     (`runtime_recover_not_armed`) or not at `restarted`
+     (`runtime_recover_unexpected_phase`); otherwise it takes the upgrade's
+     danger-window decision and refuses every verdict that tags or starts the
+     prior unless `dataCompat` is compatible (`restore_incompatible`,
+     `restore_compatibility_unknown`). Compatibility is read with the Docker
+     facts, so every pre-change recheck reads it again, the one before `up`
+     included. Model properties RT1–RT4 (no move without proven
+     compatibility; a compatible healthy restore completes, also after a
+     crash; a retired recovery leaves the restore image running, tagged and
+     ready; the recovery is its own operation), each with a mutant it kills.
+     Contract: AGT-900 amendment.
+  3. *Executor, trigger, policy and status.* `runtime_recovery = "off"`
+     (default) or `"restore_last_gated"`, startup-only, valid only with
+     `runtime_health_interval` on. A separate loop (the observer stays
+     non-mutating, AGT-007) acts after **3 consecutive kept `not_ready`
+     samples** of the same running container and image (in memory; a
+     restart starts the count again). It begins the operation under the
+     maintenance lock (operators get 409), writes the record fail-closed, and
+     runs the plan through the startup executor's steps. Status reports it.
+     *As built:* the observer hands each sample it kept to a counter and
+     does nothing else; the worker (`runtime_recovery.go`) checks admission
+     once without the lock, so a steady refusal costs no operation and no
+     audit entry, then begins `runtime.recover` and checks it again under
+     the lock. The attempt counter is
+     `<state_dir>/health/recover_attempts.json`, one count per (source op, X)
+     for every source still in force (installed.json's, or a record still in
+     the journal), written before the record: the cap of 2 outlives a
+     retired record, a new install of the same image starts from zero, and
+     two sources that authorize opposite directions (B replaced A; a kept
+     record of A replacing B) cannot alternate the images past it. A single
+     slot let them alternate forever (Codex review on #2140, reproduced by
+     `TestRuntimeRecovery_NoPingPongBetweenTwoSources`). R's reference is
+     its `gated.json` entry's, validated again (repo-bound exact digest,
+     allowlist) and required local as R. The plan is the startup reconcile's
+     `act`: the decision on fresh facts must be `finish_rollback_retag`.
+     Audit: `runtime.recover` started and succeeded/failed (actor
+     `agent:runtime-recovery`) around the plan's own
+     `runtime.recover:reconciled` entry. The plan does not remove the
+     record: the operation ends with the orchestrator's crash-safe terminal
+     sequence (stamp the outcome on the record, write the terminal entry,
+     then remove it after a success or keep it marked audited after a
+     failure), so a kill at any point is finished at the next start (Codex
+     review on #2140). Status: `runtime_recovery` (policy,
+     threshold, streak, running, last attempt). Contract AGT-010 (open until
+     PR 4; enforced and owner-approved 2026-11-28, the trigger kept at 3
+     consecutive not_ready samples and runtime recovery still off by
+     default); AGT-001 and AGT-009 amended. The main application's
+     `/api/maintenance-agent` passes `runtime_recovery` through (closed
+     policy and outcome sets, anything else shown as unknown; strings
+     bounded) and the legacy Support panel shows it (2026-11-28). Alerts:
+     `maint_agent_runtime_recovery`, every recovered or failed attempt, and
+     a refusal once per (reason, image); consumed only when delivered, and a
+     recent attempt is paged on first sight because a recovery restarts the
+     main app that would page it (same poller as slice 5's alert).
+  4. *Real-Docker qualification* in all four cells, with negative controls.
+     *As qualified (2026-11-28):* six rows (`test/agt900-e2e`, `^rr_`) pass
+     in root and sudoers mode on the containerd and classic stores (24/24 on
+     `529ee4f`): a restore with exactly `tag:prior,up`; a refusal, with
+     nothing begun, of a restore the data epoch forbids and of an image an
+     operator moved by hand; a failed restore kept and audited with one
+     `up`; a kill between the retag and the `up` finished by the next start;
+     and nothing at all with the policy off. Every `compose run` the agent
+     issued was the read-only data-epoch read, through the shipped `cli`
+     service and sudoers rule in sudoers mode. Three mutants (compatibility
+     never checked, provenance never checked, no trigger) are each caught by
+     their row.
+- **Admission: checked once, on fresh facts, before the record is written.**
+  - The policy is on, the lock is free and the settle window is over.
+  - The container runs, and container and fixed tag are on the same image X.
+  - X is the image `installed.json` names, or the target of a kept interrupted
+    upgrade record of this agent.
+  - The restore target R is the image that change replaced (`installed.json`
+    `replaced_*`, or the record's prior). R is in `gated.json`. X may be the
+    newest gated entry: an upgrade A→B that passed, was gated, and later fails
+    restores A, which is the main case this slice exists for.
+  - R's reference passes the repo-bound exact-digest check and the image
+    allowlist, and R is local.
+  - `dataCompat` (slice 6a) is compatible for R's labels and the data epoch.
+  - Fewer than 2 runtime recoveries were begun for X (write-ahead counter).
+  - Anything else is reported (`recovery_required/<reason>`), never acted on.
+    A stack that is down, an unknown or no-container sample, or no provenance
+    is reported only.
+- **Each step then expects the state its predecessor leaves, as
+  `reconcilePlan` already does.** Before the retag: tag and container on X.
+  Before `up`: the tag on R and the container still on X (the state the
+  retag leaves, decided as `verdictFinishRollback`). After `up`: a fresh gate
+  of R, then container, tag and R's local image verified by id. The
+  compatibility check is repeated before `up`, the step that starts R on the
+  data. A state no step of this recovery explains stops it with nothing more
+  changed.
+- **After a crash** the record is an armed image-change record: with
+  `reconcile_on_startup = "converge"` the startup reconcile decides it with
+  the same branch, which already decides the post-retag state (tag on R,
+  container on X) as `finish_rollback`, and with the same compatibility
+  check before `up`; with `"off"` it is reported (AGT-004). A runtime recovery retires only its own record; a kept
+  interrupted-upgrade record stays until an existing rule retires it.
+- **Audit:** `runtime.recover:started` before the first mutation and
+  `runtime.recover:succeeded|failed` at the end, audit before retire, as
+  every other recovery.
+
+- **Slice 6a (owner decision 2026-11-28): the compatibility contract comes
+  first.** Culvert had no data-schema marker and no image label, so nothing
+  could prove an earlier image reads the data. The owner chose to add the
+  contract before slice 6 (contract UPG-003, docs/engineering/data-epoch.md):
+  a data epoch marker under `/data` that only rises (absent = epoch 1), image
+  labels `io.culvert.data-epoch.min/max`, and a read-only
+  `culvert --print-data-epoch` the agent runs through the `cli` service. An
+  image without the labels is never put back. Every build so far is epoch 1,
+  so nothing is written yet; raising the epoch carries backup and restore
+  obligations that a tripwire test enforces.
 
 **Slice 7 — forward resumption of an interrupted health gate
 (approved as its own, independently qualified slice).**
@@ -469,6 +668,10 @@ gaps and make the #2051 executor the single path every recovery takes.
     without resumption; turning it on for them silently would change what
     their appliance does after a crash. It is independently qualified, as
     owner decision 4 asks.
+    *Amended 2026-11-30 (#2162, owner direction):* absent, the switch now
+    follows the mode, `true` with converge and `false` with off; an explicit
+    `false` is the operator's override; an explicit `true` with off is still
+    refused. The admission rules below are unchanged by the default.
   - **Epoch, precisely.** The start counts `interrupted_seen` before the
     reconcile decides. "No start but this one has seen the record since the
     gate began" is therefore `checkpoint.epoch == interrupted_seen - 1`; for a
@@ -567,7 +770,14 @@ gaps and make the #2051 executor the single path every recovery takes.
   reconcile). **Owner decision**: this changes startup behaviour for a
   misconfiguration that is otherwise silent.
 - Restore and data rollback wait out the settle window before `compose
-  down`, like apply and rollback.
+  down`, like apply and rollback. *As built (gap 8):* `restoreStopStack`
+  waits before its write-ahead, so an operation cut short has stopped
+  nothing and its record still says `preflight`; `restoreStartStack` waits
+  too, which matters only after a `compose down` of the same operation
+  ended in an error (the window restarts from that cut). The read-only
+  preflight runs before the wait. Data rollback reuses the same stages.
+  Tests: `restore_settle_test.go` (both kinds; each failed before the
+  change).
 - The documented operator workflows that bypass the agent stay supported;
   the runbook states which are safe only with no outstanding record, and
   status says when one is outstanding.
@@ -619,3 +829,108 @@ gaps and make the #2051 executor the single path every recovery takes.
 slice 2 → slice 1 and the instance lock → slice 3 → slice 4 (after #2051
 merges; #2093's `restore_prior` moves onto it) → slice 7 → slice 5 →
 slice 6.
+
+## Closure (2026-11-29)
+
+Status of every gap this ADR ranked, against main at bcad643 (#2159). "Closed" means
+the guarantee is in code, a registered unit or conformance test fails without
+it, and a real-Docker row on both privilege modes and both image stores shows
+it. A slice that shipped is not, by itself, a closed gap.
+
+| Gap | Status | Implementation (PR) | Executable evidence |
+|---|---|---|---|
+| 1. A failed terminal erased intent while Docker was in doubt | Closed | slice 1: `server/terminal_record.go`, `ops/terminal.go` (#2102) | `TestEndState_*` (`terminal_record_test.go`, every operation class), `TestInitJournal_KeptFailedRecord_ReportedWithItsReasonAuditedOnce`; real Docker: the kept-record rows of `test/agt900-e2e` (#2114, #2158) |
+| 2. Remove came before the terminal audit | Closed | slice 1 (#2102): `terminal_outcome` written first, audit, then remove; a start finishes a cut sequence | `TestTerminalCrash_KillAfterAuditBeforeSettle_NoDuplicate`, `TestInitJournal_KillAfterTerminalAudit_NoSecondEntry`, `TestInitJournal_EndedSucceededRecord_AuditedThenRemoved`; negative control `retire_before_audit` (#2158, re-expressed for the current `retire()`) |
+| 3. No health-gate checkpoint | Closed | slice 3b gate checkpoints (#2110, rules #2108); slice 7 forward resumption (#2118, #2120) | `TestGateCheckpoint_*`, `TestResume_*`; real Docker #2114 (checkpoints), #2121 (resumed gates), `cl_srb_gate_resume_on/off` (#2158) |
+| 4. Two recovery executors | Closed | slice 4: `restore_prior` as a plan on #2051's executor (#2109), command attribution (#2103) | `TestStartupReconcile_RestoreRechecksDockerBeforeItsUp` and the `restore_prior` suite; real Docker `cl_upgrade_inside_up_restore_prior`, `cl_srb_inside_own_up` (first real cuts inside `compose up`, #2158) |
+| 5. No schema version; downgrade dropped evidence | Closed | slice 2: schema version, lossless rewrite, fence (#2099) | `TestRewrite_KeepsKeysThisBuildDoesNotKnow`, `TestNewerSchema_IsNeverRewrittenOrRemoved`, `TestFence_GuardsFencedRecordsAgainstOlderAgents` |
+| 6. Standalone image rollback recorded only admission | Closed | `server/standalone_rollback_journal.go` on the existing barrier/checkpoint infrastructure (#2154) | `TestStandaloneRollback_EveryCrashPointConverges` (8 crash points), `TestStandaloneRollback_BarrierUnwritableMovesNothing`, decision property RV20 in `TestReconcileDecisionV2_ExhaustiveProperties`, lifecycle model `KindStandaloneRollback` with its regenerated baseline; real Docker `cl_srb_*` (7 rows) and mutant `cl_standalone_unjournaled` (#2158) |
+| 7. Coordination was per process | Closed in the agent; residual outside it | instance flock in every mode (#2100) | `TestConvergeRecovery_SecondInstanceRefusesToStart`, `TestOffMode_StatusAndStateUnchanged`. Residual (by design, "Not doing"): raw `docker`/`compose`, an installer or a reboot cannot be locked out; they are detected after the fact (`pinned_tag.matches_running`, `recovery_required`) |
+| 8. Restore and data rollback skipped the settle wait | Closed | `restoreStopStack`/`restoreStartStack` settle (#2151) | `restore_settle_test.go` (4 tests); real Docker `cl_restore_waits_settle`, `cl_datarb_settle_early_end`, mutant `cl_restore_no_settle` (#2158) |
+
+Work the owner directed at closure (2026-11-28), beyond the eight gaps:
+
+| Item | Status | Implementation (PR) | Executable evidence |
+|---|---|---|---|
+| Defer and retry temporary infrastructure failures | Done | in-process retry of `docker_unavailable` deferrals; the attribution is handed back after a deferral (#2157) | `TestReconcileRetry_*` (6 tests); real Docker `cl_retry_realign`, `cl_retry_restore_prior` with dockerd stopped at startup; mutants `cl_retry_not_queued`, `cl_attribution_not_returned` (#2158) |
+| UPG-901: readiness classes instead of a blind lenient→strict switch | Done | `readiness_classes.go` (proxy), `internal/health` (agent) (#2156) | `TestReadiness_*`, `TestHandleReady_RowsCarryTheirClass`, `TestProbe_ReadinessClasses`; real Docker `cl_ready_degraded/critical/advisory/plain`, mutant `cl_probe_ignores_body` (#2158) |
+| Converge becomes the default, explicit override kept | Done | `config.validateReconcileMode` (#2159) | `TestLoad_ReconcileOnStartup`, `TestConvergeRecovery_IsTheDefault` (fails when the old default is restored); AGT-900 now `enforced` |
+| Resume an interrupted gate by default, explicit `false` kept (2026-11-29 direction) | Done | `config.resolveResumeInterrupted` (#2162); admission in `server/reconcile_resume.go` unchanged | `TestLoad_ResumeInterruptedGate` (absent/explicit/off; true with off refused), `convergeExpect` (three kill points now resume), `TestConvergeRecovery_ResumeOffOverrideReports`; real Docker #2176 (below); AGT-900 amended |
+| A resumed gate that passes with failing degraded rows records a warning (UPG-901; found by the #2176 qualification) | Done | `ReconcileRecord.Warnings`, `probeReadiness` (#2163) | `TestResume_DegradedReadinessIsRecordedAsAWarning` (fails with the recording removed); real Docker `rs_resumed_ready_degraded` |
+
+**Combined real-Docker qualification (#2158, SHA 789be8ab, production code
+identical to main 34702b0).** root/containerd, sudoers/containerd,
+root/classic, sudoers/classic: 83 rows each, 73 PASS, 0 FAIL, 0 ERROR, 10 GAP.
+Every GAP is the owner-strict "ungated image left running" check (see
+limitation 1). Negative control: 15 of 15 mutants caught (20 of 20 rows
+FAIL). After every converged `cl_` row a second start changes nothing in
+Docker, the journal or the audit trail (no duplicate mutations). Crash
+boundaries include real SIGKILLs of the agent's process tree inside its own
+`compose up`, held at the Docker API.
+
+**Resume-by-default qualification (#2176, SHA 5ee362b5, production code
+identical to main f14e0db, which carries #2162 and #2163).** All four cells:
+96 rows each (83 + 13 new), 82 PASS, 0 FAIL, 0 ERROR, 14 GAP, every per-row
+verdict identical across cells; every GAP is the owner-strict "no ungated
+image left running" check. Negative control: 18 of 18 mutants caught (35 of 35
+rows FAIL), including `rs_default_off` (default not applied), `rs_override_ignored`
+(explicit `false` ignored) and `rs_epoch_unchecked` (stale checkpoint resumed).
+The second-start no-change check now follows every converged row. Covered:
+repeated interruption (`rs_resumed_gate_killed_exhausts`,
+`rs_not_begun_killed_then_resumed`), stale evidence (`rs_ckpt_refused_*`,
+`rs_refused_after_another_start`, `rs_refused_target_id_mismatch`), a failing
+critical row on a resumed gate (`rs_resumed_ready_critical_rolls_back`: the
+prior image is restored in the same start), a passing resumed gate with and
+without degraded rows, dockerd down at start then the in-process retry
+resuming once (`rs_dockerd_down_retry_resumes`), and configuration migration
+(a record first reported under the override is refused after the key is
+removed, because the epoch moved; `false` with the mode absent reports; `true`
+with off refuses to start). The systemd orphan probe passed all 16 jobs on
+main 90ce22c (run 46289314622). An image lacking the pinned digest cannot be
+produced by the harness (a rewritten `target_digest` is refused earlier as
+`invalid_record_ref`); `TestResume_RefusedWhenTheImageLacksThePinnedDigest`
+covers it.
+
+Disposition of the ten GAPs of #2158:
+
+| Row | Now | Why |
+|---|---|---|
+| `up_done_unrecorded`, `restarted_at_health_gate`, `restarted_at_verify`, `standalone_rb_up_done` | Eliminated: `resume_gate`, retired once, one `:resumed` audit, second start clean | the evidence admits a resume |
+| `operator_retag_unarmed` | Safety boundary | tag on prior with no armed rollback is decided before any resume (`tag_on_prior_rollback_unproven`) |
+| `repeat_rollback_exhaust` | Safety boundary | armed rollback attempt cap; a resume never applies to an armed record |
+| `repeat_rr_stable`, `rs_refused_after_another_start` | Safety boundary | another start saw the record with no checkpoint (`interrupted_seen != 1`): the evidence is stale |
+| `rs_resumed_gate_killed_exhausts` | Safety boundary | gate-run cap (`resumeMaxGateRuns`) |
+| `cl_srb_gate_resume_off` | Operator override | explicit `false` |
+
+The eight new GAP rows are refusals by design: the four `_override` rows and
+`rs_override_false_mode_absent` (explicit `false`), the two
+`rs_ckpt_refused_*` rows (epoch moved) and `rs_refused_target_id_mismatch`
+(the recorded id names another image). No refusal condition was relaxed.
+
+**Remaining limitations (each deliberate and documented):**
+
+1. *Resolved 2026-11-30:* `resume_interrupted_gate` is on by default under
+   converge (#2162, #2176). What still reports `recovery_required` after a
+   death between starting a target and finishing its gate is exactly the
+   safety boundaries in the table above, plus an explicit `false`.
+   Compatibility: an existing `config.toml` with the key set loads and
+   behaves as before; one with `reconcile_on_startup = "off"` runs no
+   reconcile; only a converge install without the key changes behaviour
+   (release note and operator guide say to set `false` to keep reporting).
+2. `runtime_recovery` stays `off` by default (AGT-010, owner decision).
+3. Raw Docker, installers and reboots bypass the agent (gap 7 residual).
+4. `restore_prior` needs the shipped sudoers rule for `compose ps -a` and a
+   Compose whose `ps --format json` carries labels (verified v5.7.1);
+   without either it reports instead of restoring.
+5. A standalone rollback record written by an agent before #2154 (still at
+   `admitted`) is only reported.
+6. "A restore whose deadline ends inside the settle window" is covered by a
+   unit test only: a valid configuration cannot reach it
+   (`interrupted_settle < operation_timeout`).
+7. Against a proxy image older than the readiness classes, a failing row of
+   a `200` answer is a warning, not a gate failure.
+8. Downgrade across slice 2 with outstanding records is unsupported; an
+   agent older than `reconcile_on_startup` refuses the key and runs `off`.
+9. The qualification uses a fake proxy image and private dockerd instances;
+   systemd kill semantics are measured separately by the orphan probe
+   (`test/lifecycle-conformance/orphan-probe`).

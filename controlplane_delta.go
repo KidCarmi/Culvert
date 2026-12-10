@@ -77,7 +77,12 @@ type blocklistDelta struct {
 	FP      string   `json:"fp"`     // synced fingerprint of the blocklist AT Version
 	Epoch   int64    `json:"epoch"`  // issuing CP's fencing epoch at publish time
 	Resync  bool     `json:"resync"` // true ⇒ delta too large; DP must full-resync to reach Version
-	bytes   int      // retained payload size (added+removed), for the byte budget
+	// BaseLineage is the lineage of the committed snapshot at Base (ADR-0064
+	// part D4b), or "" when Base is not a committed snapshot's version (the
+	// counter ran ahead of it) or that snapshot carried none. A request that
+	// states a lineage is offered a chain only from an entry whose base it is.
+	BaseLineage string `json:"base_lineage,omitempty"`
+	bytes       int    // retained payload size (added+removed), for the byte budget
 }
 
 // blocklistDeltaRing is a bounded, contiguous ring of per-version blocklist
@@ -359,30 +364,37 @@ func applyBlocklistDeltaSnapshot(remainder ConfigSnapshot, chain []blocklistDelt
 var gcDeltaRemainderCache deltaRemainderCache
 
 type deltaRemainderCache struct {
-	mu       sync.Mutex
+	mu sync.Mutex
+	// store: see configMarshalCache — a version identifies a snapshot only
+	// within one ConfigStore.
+	store    *ConfigStore
 	version  int64
 	caFP     string
 	enrolled bool
-	bytes    json.RawMessage
+	// digest and tag: the served tuple the remainder carries (also a key).
+	digest, tag string
+	bytes       json.RawMessage
 }
 
 // serve returns the marshaled remainder for (version, caFP, enrolled), marshaling
 // (and caching) once per change. The enrolled variant dominates (a DP polls delta
 // only after it holds a version, i.e. post-enrollment); the rare unenrolled
 // bootstrap variant occasionally recomputes. Lock order is cache→store.
-func (c *deltaRemainderCache) serve(version int64, caFP string, enrolled bool) (json.RawMessage, error) {
+func (c *deltaRemainderCache) serve(version int64, caFP string, enrolled bool) (rem json.RawMessage, digest, tag string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.bytes != nil && c.version == version && c.caFP == caFP && c.enrolled == enrolled {
-		return c.bytes, nil
-	}
-	snap := globalConfigStore.Get()
+	store := globalConfigStore
+	snap := store.servedSnapshot()
 	if snap.Version != version {
 		// A publish landed between the caller reading `cur`/building the chain and
 		// this fetch. Refuse rather than cache a remainder from snap.Version under
 		// the requested `version` (which would pair a version-N chain with a
 		// version-N+1 remainder). The caller degrades to a resync.
-		return nil, errRemainderVersionMoved
+		return nil, "", "", errRemainderVersionMoved
+	}
+	if c.bytes != nil && c.store == store && c.version == version && c.caFP == caFP && c.enrolled == enrolled &&
+		c.digest == snap.Digest && c.tag == snap.ProvenanceTag {
+		return c.bytes, c.digest, c.tag, nil
 	}
 	snap.BlockedHosts = nil // the blocklist rides as the delta chain
 	if caFP != "" {
@@ -393,16 +405,39 @@ func (c *deltaRemainderCache) serve(version int64, caFP string, enrolled bool) (
 	}
 	b, err := json.Marshal(snap)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "marshal remainder: %v", err)
+		return nil, "", "", status.Errorf(codes.Internal, "marshal remainder: %v", err)
 	}
-	c.version, c.caFP, c.enrolled, c.bytes = version, caFP, enrolled, b
-	return b, nil
+	c.store, c.version, c.caFP, c.enrolled, c.bytes = store, version, caFP, enrolled, b
+	c.digest, c.tag = snap.Digest, snap.ProvenanceTag
+	return b, c.digest, c.tag, nil
 }
 
 func (c *deltaRemainderCache) reset() {
 	c.mu.Lock()
-	c.version, c.caFP, c.enrolled, c.bytes = 0, "", false, nil
+	c.store, c.version, c.caFP, c.enrolled, c.bytes = nil, 0, "", false, nil
+	c.digest, c.tag = "", ""
 	c.mu.Unlock()
+}
+
+// deltaChainFor is the ring chain from the request's base to cur, or false
+// when the request must resync: a gap or resync marker, a ring lagging the
+// store version (the record-after-unlock window, or a non-contiguous publish),
+// or a base under another lineage than the one the request states.
+func deltaChainFor(dreq getConfigDeltaRequest, cur int64) ([]blocklistDelta, bool) {
+	chain, latest, ok := globalConfigStore.deltaRing.chain(dreq.KnownVersion)
+	return chain, ok && latest == cur && deltaBaseMatches(chain, dreq.KnownLineage)
+}
+
+// deltaBaseMatches binds a chain's base on the lineage a request states
+// (ADR-0064 part D4b): the same version under another lineage is other
+// content, so it gets a resync, never a chain. A request that states none
+// (an older data plane, or one holding an untagged snapshot) binds on the
+// version alone, as before.
+func deltaBaseMatches(chain []blocklistDelta, knownLineage string) bool {
+	if knownLineage == "" {
+		return true
+	}
+	return len(chain) > 0 && chain[0].BaseLineage == knownLineage
 }
 
 // chainPayloadBytes approximates the wire size of a delta chain's host slices.
@@ -434,6 +469,7 @@ func (s *controlPlaneServer) GetConfigDelta(ctx context.Context, req json.RawMes
 	}
 	var dreq getConfigDeltaRequest
 	_ = json.Unmarshal(req, &dreq) // tolerate empty/garbage → KnownVersion 0 → resync
+	noteDataPlaneReport(ctx, "", dpReport{Version: dreq.KnownVersion, knownProvenance: dreq.knownProvenance})
 
 	enrolled := callerIsEnrolledNode(ctx)
 	if !enrolled {
@@ -448,7 +484,7 @@ func (s *controlPlaneServer) GetConfigDelta(ctx context.Context, req json.RawMes
 	// version committed with a new grant's epoch with the old one before the
 	// new one is exposed, and a Data Plane would apply it without ratcheting.
 	// The stamp already carries the role-less floor (configEpochLocked).
-	cur, epoch := globalConfigStore.committedVersionEpoch()
+	cur, epoch, lineage := globalConfigStore.committedVersionEpochLineage()
 	if dreq.KnownVersion == cur {
 		// Idle-drift detection: if the DP reports a fingerprint for the current
 		// version that disagrees with ours, it has drifted (e.g. a half-applied
@@ -457,28 +493,28 @@ func (s *controlPlaneServer) GetConfigDelta(ctx context.Context, req json.RawMes
 		if dreq.KnownFP != "" {
 			if fp, ok := globalConfigStore.deltaRing.newestFP(cur); ok && fp != dreq.KnownFP {
 				statConfigDeltaResync.Add(1)
-				return json.Marshal(getConfigDeltaReply{Mode: "resync", TargetVersion: cur, Epoch: epoch})
+				return json.Marshal(getConfigDeltaReply{Mode: "resync", TargetVersion: cur, Epoch: epoch, TargetLineage: lineage})
 			}
 		}
 		statConfigDeltaUnchanged.Add(1)
-		return json.Marshal(getConfigDeltaReply{Mode: "unchanged", TargetVersion: cur, Epoch: epoch})
+		return json.Marshal(getConfigDeltaReply{Mode: "unchanged", TargetVersion: cur, Epoch: epoch, TargetLineage: lineage})
 	}
 
-	chain, latest, ok := globalConfigStore.deltaRing.chain(dreq.KnownVersion)
-	if !ok || latest != cur {
-		// Gap, resync marker, or the ring lags the store version (the brief
-		// record-after-unlock window, or a non-contiguous publish). Full resync.
+	chain, ok := deltaChainFor(dreq, cur)
+	if !ok {
+		// Gap, resync marker, a lagging ring, or another lineage's base
+		// (deltaChainFor). Full resync.
 		statConfigDeltaResync.Add(1)
-		return json.Marshal(getConfigDeltaReply{Mode: "resync", TargetVersion: cur, Epoch: epoch})
+		return json.Marshal(getConfigDeltaReply{Mode: "resync", TargetVersion: cur, Epoch: epoch, TargetLineage: lineage})
 	}
 
 	caFP := globalClusterCA.CACertFingerprint()
-	remainder, err := gcDeltaRemainderCache.serve(cur, caFP, enrolled)
+	remainder, targetDigest, targetTag, err := gcDeltaRemainderCache.serve(cur, caFP, enrolled)
 	if errors.Is(err, errRemainderVersionMoved) {
 		// A publish raced this handler; the chain (version cur) and the current
 		// snapshot no longer agree. Resync rather than ship a mismatched hybrid.
 		statConfigDeltaResync.Add(1)
-		return json.Marshal(getConfigDeltaReply{Mode: "resync", TargetVersion: cur, Epoch: epoch})
+		return json.Marshal(getConfigDeltaReply{Mode: "resync", TargetVersion: cur, Epoch: epoch, TargetLineage: lineage})
 	}
 	if err != nil {
 		return nil, err
@@ -491,7 +527,7 @@ func (s *controlPlaneServer) GetConfigDelta(ctx context.Context, req json.RawMes
 	if chainPayloadBytes(chain)+len(remainder) > maxSnapshotWireBytes {
 		statConfigDeltaFrameSkips.Add(1)
 		statConfigDeltaResync.Add(1)
-		return json.Marshal(getConfigDeltaReply{Mode: "resync", TargetVersion: cur, Epoch: epoch})
+		return json.Marshal(getConfigDeltaReply{Mode: "resync", TargetVersion: cur, Epoch: epoch, TargetLineage: lineage})
 	}
 	targetFP := ""
 	if n := len(chain); n > 0 {
@@ -505,6 +541,9 @@ func (s *controlPlaneServer) GetConfigDelta(ctx context.Context, req json.RawMes
 		Epoch:         epoch,
 		Deltas:        chain,
 		TargetFP:      targetFP,
+		TargetLineage: lineage,
+		TargetDigest:  targetDigest,
+		TargetTag:     targetTag,
 		Remainder:     remainder,
 	})
 }

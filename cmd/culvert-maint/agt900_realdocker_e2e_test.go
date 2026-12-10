@@ -246,7 +246,8 @@ func (e *e2eEnv) ready() bool {
 // under the fixed tag, the target images are not local (the upgrade pulls).
 func (e *e2eEnv) reset() error {
 	_, _ = e.docker(e.composeArgs("down", "--remove-orphans")...)
-	for _, f := range []string{"hang_ready", "ready_hit", "fail_ready_prior", "fail_ready_good", "fail_ready_bad"} {
+	for _, f := range []string{"hang_ready", "ready_hit", "fail_ready_prior", "fail_ready_good", "fail_ready_bad",
+		"ready_classed_prior", "ready_classed_good", "ready_classed_bad"} {
 		_ = os.Remove(e.ctlFile(f))
 	}
 	// A case may have edited the override (ok_stale pins an image in it).
@@ -403,6 +404,9 @@ fi
 DOCKER_HOST='__HOST__'; export DOCKER_HOST
 SSL_CERT_FILE='__CA__'; export SSL_CERT_FILE
 [ -n "$C" ] || exec '__REAL__' "$@"
+# api_sock: the harness's Docker API interposer for this agent (a cut inside
+# compose up, agt900_realdocker_e2e_closure_test.go); it forwards everything else.
+if [ -f "$C/api_sock" ]; then DOCKER_HOST="unix://$(cat "$C/api_sock")"; export DOCKER_HOST; fi
 echo "$*" >> "$C/calls.log"
 printf 'uid=%s sudo_uid=%s sudo_cmd=%s\targv=%s\n' "$(id -u)" "${SUDO_UID:-}" "${SUDO_COMMAND:-}" "$*" >> "$C/priv.log"
 key() {
@@ -468,10 +472,46 @@ type e2eRig struct {
 	// cfgExtra is appended to every agent config of this rig (a case-specific
 	// compose_override_file in root mode).
 	cfgExtra string
-	// resume: converge agents of this rig run with resume_interrupted_gate
-	// (ADR-0062 slice 7). A case may turn it off for one restart.
-	resume bool
+	// resume: what this rig's agent configs say about resume_interrupted_gate
+	// (ADR-0062 slice 7). The zero value writes no key: since #2162 that is ON
+	// under converge (config.resolveResumeInterrupted). A case may change it
+	// for one restart.
+	resume e2eResume
+	// omitMode: converge agents of this rig are written WITHOUT
+	// reconcile_on_startup (absent = the default, converge).
+	omitMode bool
+	// forgedTID, if set, is the role whose image id the harness itself wrote
+	// into the record's target_image_id (a forged record): J then expects it.
+	forgedTID string
+	// opTimeout replaces the operation_timeout of the rig's agent configs
+	// ("" = 15m).
+	opTimeout string
 }
+
+// e2eResume is the resume_interrupted_gate setting written into an agent
+// config: no key (the mode's default), an explicit true, or the operator's
+// explicit false override.
+type e2eResume int
+
+const (
+	resumeDefault e2eResume = iota // no key: on under converge since #2162
+	resumeOn                       // resume_interrupted_gate = true
+	resumeOff                      // resume_interrupted_gate = false (the override)
+)
+
+func (v e2eResume) String() string {
+	switch v {
+	case resumeOn:
+		return "resume_interrupted_gate = true"
+	case resumeOff:
+		return "resume_interrupted_gate = false"
+	}
+	return "no resume_interrupted_gate key"
+}
+
+// effective: whether a converge agent with this setting resumes
+// (config.resolveResumeInterrupted: absent is true under converge).
+func (v e2eResume) effective() bool { return v != resumeOff }
 
 func newE2ERig(t *testing.T, e *e2eEnv, name string) *e2eRig {
 	t.Helper()
@@ -507,6 +547,10 @@ func (r *e2eRig) newProc(tag, mode, stageTimeout string) *agentProc {
 			r.t.Fatal(err)
 		}
 	}
+	opTimeout := "15m"
+	if r.opTimeout != "" {
+		opTimeout = r.opTimeout
+	}
 	privMode := "docker_group_lab"
 	if r.e.mode == modeSudoers {
 		privMode = "sudoers" // the global shim is bind-mounted over /usr/bin/docker
@@ -522,18 +566,27 @@ socket_path = %q
 state_dir = %q
 privilege_mode = %q
 health_base_url = "http://127.0.0.1:%s"
-operation_timeout = "15m"
+operation_timeout = %q
 stage_timeout = %q
 allowed_backup_dir = "/backup"
 image_allowlist = '^%s(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'
 proxy_repo = %q
 allow_peers = [%q]
-`, r.e.proj, p.sock, r.state, privMode, r.e.port, stageTimeout, regexp.QuoteMeta(r.e.repo), r.e.repo, strconv.Itoa(os.Geteuid()))
-	if mode == "converge" {
-		cfg += "reconcile_on_startup = \"converge\"\n"
-		if r.resume {
-			cfg += "resume_interrupted_gate = true\n"
-		}
+`, r.e.proj, p.sock, r.state, privMode, r.e.port, opTimeout, stageTimeout, regexp.QuoteMeta(r.e.repo), r.e.repo, strconv.Itoa(os.Geteuid()))
+	// The mode is always written (since converge became the default, an
+	// "off" agent needs the explicit override), except for a rig that proves
+	// the absent mode (omitMode, converge only).
+	if mode != "converge" || !r.omitMode {
+		cfg += fmt.Sprintf("reconcile_on_startup = %q\n", mode)
+	}
+	// resume_interrupted_gate is tri-state (#2162): no key (the mode's
+	// default), or an explicit value, written whatever the mode so that an
+	// explicit true with "off" reaches the agent (which must refuse it).
+	switch r.resume {
+	case resumeOn:
+		cfg += "resume_interrupted_gate = true\n"
+	case resumeOff:
+		cfg += "resume_interrupted_gate = false\n"
 	}
 	if r.e.override != "" {
 		cfg += fmt.Sprintf("compose_override_file = %q\n", r.e.override)
@@ -964,7 +1017,10 @@ func (r *e2eRig) crashOnVerified(target string) (string, string, error) {
 		if rerr == nil && bytes.Contains(b, needle) {
 			_ = p.cmd.Process.Signal(syscall.SIGKILL) // first, before anything else
 			r.killProc(p)
-			if m := r.record(opID); m != nil && recStr(m, "phase") == "verified" {
+			// A record that already carries the operation's terminal outcome
+			// (ADR-0062 slice 1) is past the window: the op ENDED, and the
+			// next start removes the record as an ended op's, not a reconcile.
+			if m := r.record(opID); m != nil && recStr(m, "phase") == "verified" && recStr(m, "terminal_outcome") == "" {
 				r.jcheck("after the crash")
 				return opID, "SIGKILL on journal phase verified (polled)", nil
 			}
@@ -1207,8 +1263,12 @@ type e2eConverge struct {
 	// must hold right after the kill, before any mutation or restart: the
 	// evidence slice 7 will resume from.
 	ckpt *e2eCkpt
-	// resume: the rig's converge agents run with resume_interrupted_gate.
-	resume bool
+	// resume: the rig's resume_interrupted_gate setting (default: no key).
+	resume e2eResume
+	// omitMode: write no reconcile_on_startup (absent = converge).
+	omitMode bool
+	// post, if set, adds row-specific checks after the converge restart.
+	post func(r *e2eRig, res *e2eResult, opID string, o *restartObs)
 }
 
 // e2eCkpt is an expected gate checkpoint. image is the role ("good", "bad",
@@ -1308,9 +1368,21 @@ func e2eConvergeCases() []e2eConverge {
 		{name: "barrier_before_tag", target: "good", point: "tag_before:1", expect: noop("noop", "already_on_prior"), ckpt: ckNone},
 		{name: "tag_moved_before_up", target: "good", point: "up_before:1",
 			expect: xp("realign", "tag_ahead_container_on_prior", []string{"tag:prior"}, "prior", "prior", true, "done", ""), ckpt: ckNone},
-		{name: "up_done_unrecorded", target: "good", point: "up_after:1", expect: rrKeep("target_live_ungated", "good", "good"), ckpt: ckNone},
-		{name: "restarted_at_health_gate", target: "good", point: "ready@up_after:1", expect: rrKeep("target_live_ungated", "good", "good"), ckpt: ckTargetOpen("good")},
-		{name: "restarted_at_verify", target: "good", point: "ps_before:3", expect: rrKeep("target_live_ungated", "good", "good"), ckpt: ckTargetOpen("good")},
+		// #2162: resume_interrupted_gate is on by default under converge, so
+		// these three no longer report the live target: the restart resumes
+		// its gate and adopts it (reconcile_decision_v2.go adoptV2 ->
+		// reconcile_resume.go resumeGateV2), the fake-Docker suite's
+		// convergeExpect. The override false keeps the old report (the
+		// *_override rows, convergeExpectResumeOff).
+		{name: "up_done_unrecorded", target: "good", point: "up_after:1", expect: xResumed("target_gate_not_begun"), ckpt: ckNone},
+		{name: "restarted_at_health_gate", target: "good", point: "ready@up_after:1", expect: xResumed("target_gate_interrupted"), ckpt: ckTargetOpen("good")},
+		{name: "restarted_at_verify", target: "good", point: "ps_before:3", expect: xResumed("target_gate_interrupted"), ckpt: ckTargetOpen("good")},
+		{name: "up_done_unrecorded_override", target: "good", point: "up_after:1", resume: resumeOff,
+			expect: rrKeep("target_live_ungated", "good", "good"), ckpt: ckNone},
+		{name: "restarted_at_health_gate_override", target: "good", point: "ready@up_after:1", resume: resumeOff,
+			expect: rrKeep("target_live_ungated", "good", "good"), ckpt: ckTargetOpen("good")},
+		{name: "restarted_at_verify_override", target: "good", point: "ps_before:3", resume: resumeOff,
+			expect: rrKeep("target_live_ungated", "good", "good"), ckpt: ckTargetOpen("good")},
 		// A10: killed after the durable `verified` write, before retirement
 		{name: "verified_adopt", target: "good", point: "verified",
 			expect: xp("adopt", "verified_target_live", []string{}, "good", "good", true, "done", ""), ckpt: ckTargetPass},
@@ -1574,6 +1646,7 @@ func (e *e2eEnv) runConvergeCase(t *testing.T, c e2eConverge) {
 		r = newE2ERig(t, e, c.name)
 		r.res = res
 		r.resume = c.resume
+		r.omitMode = c.omitMode
 		r.start("converge", "2m")
 		opID, how, err = r.crash(c.target, c.point)
 		if !errors.Is(err, errMissedWindow) {
@@ -1608,7 +1681,13 @@ func (e *e2eEnv) runConvergeCase(t *testing.T, c e2eConverge) {
 		}
 		res.check("forged ref never reaches docker", !forged, "absent from argv", strconv.FormatBool(forged))
 	}
+	if c.post != nil {
+		c.post(r, res, opID, &o)
+	}
 	r.killProc(r.a)
+	if c.expect.retired && o.retired && o.err == nil {
+		r.assertQuietRestart(res, opID) // E: a second converge start changes nothing
+	}
 }
 
 // ── special cases ────────────────────────────────────────────────────────────
@@ -1682,7 +1761,7 @@ type e2eKillSeq struct {
 	final                 e2eExpect
 	finals                int
 	finalAttempts         int // reconcile_attempts of a kept record after the finals
-	resume                bool
+	resume                e2eResume
 	// finalCkpt, if set, is the record's gate checkpoint after the finals.
 	finalCkpt *e2eCkpt
 }
@@ -1821,6 +1900,9 @@ func (e *e2eEnv) runKillSeq(t *testing.T, s e2eKillSeq, res *e2eResult) error {
 	}
 	if s.finalCkpt != nil {
 		r.assertCheckpointAt(res, opID, s.finalCkpt, "CKPT gate checkpoint at the end")
+	}
+	if s.final.retired && o.retired && o.err == nil {
+		r.assertQuietRestart(res, opID) // E: a second converge start changes nothing
 	}
 	return nil
 }
@@ -1987,7 +2069,7 @@ func (e *e2eEnv) caseDockerDown(t *testing.T, name string, second bool) {
 	r.killProc(r.a)
 }
 
-// caseOffMode: AGT-004 negative control. With the default "off" the restart
+// caseOffMode: AGT-004 negative control. With the explicit "off" override the restart
 // changes nothing in Docker, keeps the record and reports it.
 func (e *e2eEnv) caseOffMode(t *testing.T, name, target, point string) {
 	res := &e2eResult{name: name, expected: "no docker change, no reconcile in status, op failed(agent_restart_interrupted), record kept"}
@@ -2116,6 +2198,14 @@ func TestAGT900RealDocker(t *testing.T) {
 		all = append(all, named{s.name, func() { e.caseKillSeq(t, s) }})
 	}
 	all = append(all,
+		named{"rs_config_true_with_off_refused", func() { e.caseResumeConfigRefused(t, "rs_config_true_with_off_refused") }},
+		// dockerd down at start with a gate-interrupted record: deferred, then
+		// the in-process retry resumes the gate (closure file, caseCLRetry)
+		named{"rs_dockerd_down_retry_resumes", func() {
+			e.caseCLRetry(t, "rs_dockerd_down_retry_resumes", retryGate, xResumed("target_gate_interrupted"))
+		}},
+	)
+	all = append(all,
 		named{"docker_unavailable_defers", func() { e.caseDockerDown(t, "docker_unavailable_defers", false) }},
 		named{"second_instance_skips", func() { e.caseDockerDown(t, "second_instance_skips", true) }},
 		named{"off_mode_tag_ahead", func() { e.caseOffMode(t, "off_mode_tag_ahead", "good", "up_before:1") }},
@@ -2124,6 +2214,17 @@ func TestAGT900RealDocker(t *testing.T) {
 	// Outstanding recovery cases (agt900_realdocker_e2e_recovery_test.go).
 	for _, c := range e2eRecoveryCases(t, e) {
 		all = append(all, named{c.name, c.run})
+	}
+	for _, c := range e2eRuntimeHealthCases(t, e) {
+		all = append(all, named(c))
+	}
+	for _, c := range e2eRuntimeRecoveryCases(t, e) {
+		all = append(all, named(c))
+	}
+	// ADR-0062 closure: gaps 6 and 8, the deferred-reconcile retry, UPG-901
+	// readiness classes (agt900_realdocker_e2e_closure_test.go).
+	for _, c := range e2eClosureCases(t, e) {
+		all = append(all, named(c))
 	}
 	names := make([]string, 0, len(all))
 	ran := 0
@@ -2292,11 +2393,22 @@ func (r *e2eRig) checkRecord(id string, m map[string]interface{}, snap dockerSna
 	if att > 2 {
 		bad("reconcile_attempts %d above the cap 2", att)
 	}
-	if v := e2eNormID(recStr(m, "prior_image_id")); v != "" && v != e.id["prior"] {
-		bad("prior_image_id %.12s is not the prior image", v)
+	// prior_image_id is the image that ran before the operation: for an
+	// upgrade the prior image; for a standalone image rollback (ADR-0062 gap
+	// 6), which starts from an upgraded stack, the image its prior_ref names.
+	priorRole := "prior"
+	if recStr(m, "kind") == "rollbacks.create" {
+		priorRole = r.roleOfRef(recStr(m, "prior_ref"))
+	}
+	if v := e2eNormID(recStr(m, "prior_image_id")); v != "" && v != e.id[priorRole] {
+		bad("prior_image_id %.12s is not the %s image (prior_ref %s)", v, priorRole, recStr(m, "prior_ref"))
 	}
 	if v := e2eNormID(recStr(m, "target_image_id")); v != "" {
-		if role := r.roleOfRef(recStr(m, "target_ref")); v != e.id[role] {
+		role := r.roleOfRef(recStr(m, "target_ref"))
+		if r.forgedTID != "" {
+			role = r.forgedTID // the harness forged it (rs_refused_target_id_mismatch)
+		}
+		if v != e.id[role] {
 			bad("target_image_id %.12s is not the %s image", v, role)
 		}
 	}
@@ -2310,6 +2422,16 @@ func (r *e2eRig) checkRecord(id string, m map[string]interface{}, snap dockerSna
 	if snap.Err == "" && ok && phase < e2ePhaseOrder["restarting"] && recStr(m, "kind") == "upgrades.apply" {
 		if snap.Tag != e.id["prior"] || (snap.Image != "" && snap.Image != e.id["prior"]) {
 			bad("phase %s but Docker is %s", recStr(m, "phase"), e.describe(snap))
+		}
+	}
+	// ADR-0062 gap 6: a standalone image rollback past `admitted` writes the
+	// same fail-closed barrier before its tag move, so at captured/pulled the
+	// tag and the container are still on the image its record names as prior.
+	// (At `admitted` it may be a record of an agent before gap 6: no claim.)
+	if pid := e2eNormID(recStr(m, "prior_image_id")); snap.Err == "" && ok && pid != "" && recStr(m, "kind") == "rollbacks.create" &&
+		phase > e2ePhaseOrder["admitted"] && phase < e2ePhaseOrder["restarting"] {
+		if snap.Tag != pid || (snap.Image != "" && snap.Image != pid) {
+			bad("rollback at phase %s (prior %s) but Docker is %s", recStr(m, "phase"), e.class(pid), e.describe(snap))
 		}
 	}
 	return probs
@@ -2373,17 +2495,26 @@ func (r *e2eRig) checkAudit(present map[string]map[string]interface{}) (probs, g
 // re-read after the write-ahead attempt), then the action (tag:1 or up:1),
 // then ps:4 (verify); each read is compose ps + inspect + 1 or 4 image
 // inspects, so image:13 is the verify's last read.
+//
+// #2162: with resume_interrupted_gate on (the default), the FIRST start after
+// a death inside `compose up` (crash at up_before:1, attributed) with the
+// proxy running also reads `compose ps -a` (startup_reconcile.go
+// readUpEvidence: read when resume is on and the container runs) in its fact
+// read and in each TOCTOU re-read, both counted as `ps`: wait ps:1, facts
+// ps:2 + ps:3 (-a), write-ahead, TOCTOU ps:4 + ps:5 (-a), tag:1, verify ps:6
+// (no -a). The realign holds below are numbered for that; image counts are
+// unchanged (ps -a inspects no image).
 func e2eKillSeqs() []e2eKillSeq {
 	unchanged := func(point string, attempts int) e2eHold { return e2eHold{point, attempts, "unchanged"} }
 	onPrior := func(point string, attempts int) e2eHold { return e2eHold{point, attempts, "tag=prior run=prior"} }
 	return []e2eKillSeq{
 		// item 1, realign (tag ahead, container on prior)
 		{name: "rc_after_writeahead", target: "good", crashAt: "up_before:1",
-			holds: []e2eHold{unchanged("ps_before:3", 1)}, final: xRealign},
+			holds: []e2eHold{unchanged("ps_before:4", 1)}, final: xRealign}, // #2162: ps:3 is now the facts' `ps -a`
 		{name: "kill_in_reconcile_tag", target: "good", crashAt: "up_before:1",
 			holds: []e2eHold{unchanged("tag_before:1", 1)}, final: xRealign},
 		{name: "rc_after_tag_before_verify", target: "good", crashAt: "up_before:1",
-			holds: []e2eHold{onPrior("ps_before:4", 1)}, final: xOnPrior},
+			holds: []e2eHold{onPrior("ps_before:6", 1)}, final: xOnPrior}, // #2162: the verify is ps:6
 		{name: "rc_in_verify_last_read", target: "good", crashAt: "up_before:1",
 			holds: []e2eHold{onPrior("image_after:13", 1)}, final: xOnPrior},
 		{name: "rc_after_audit_before_retire", target: "good", crashAt: "up_before:1",
@@ -2424,8 +2555,8 @@ func (r *e2eRig) assertResume(res *e2eResult, x e2eExpect, decision string, conv
 	ok, fail := o.audits["resumed:succeeded"], o.audits["resumed:failed"]
 	got := fmt.Sprintf("resumed succeeded=%d failed=%d, all succeeded=%d", ok, fail, o.audits["succeeded"])
 	switch {
-	case !r.resume:
-		res.check("S7 no :resumed entry with the switch off", ok == 0 && fail == 0, "none", got)
+	case !r.resume.effective():
+		res.check("S7 no :resumed entry with the override false", ok == 0 && fail == 0, "none", got)
 	case decision == "resume_gate" && converged:
 		res.check("S7 resumed gate audited once as :resumed", ok == 1 && fail == 0 && o.audits["succeeded"] == 1,
 			"resumed succeeded=1 failed=0, all succeeded=1", got)
@@ -2446,15 +2577,18 @@ func failReadyGood(r *e2eRig, _ string) (string, error) {
 	return "the target's /ready now answers 503", os.WriteFile(r.e.ctlFile("fail_ready_good"), []byte("1\n"), 0o644) // #nosec G306 -- read by the fake proxy inside its container, which runs as another uid
 }
 
-// startOnceWithoutResume: a start with resume_interrupted_gate off sees the
-// record (it reports it) before the operator turns the switch on. That start
-// counts interrupted_seen, so the gate's evidence is no longer this start's.
-func startOnceWithoutResume(r *e2eRig, _ string) (string, error) {
-	r.resume = false
+// startOnceWithOverride: one start with the operator's override
+// resume_interrupted_gate = false sees the record (it reports it); then the
+// override is removed (no key: the default, on). That start counted
+// interrupted_seen, so the gate's evidence is no longer the next start's:
+// the config-migration case of an appliance that ran with the override (or a
+// build where resume was off) and is restarted on the default.
+func startOnceWithOverride(r *e2eRig, _ string) (string, error) {
+	r.resume = resumeOff
 	p := r.start("converge", "2m")
 	v, _, err := p.waitReconcile(e2eReconcTO)
 	r.killProc(p)
-	r.resume = true
+	r.resume = resumeDefault
 	if err != nil {
 		return "", err
 	}
@@ -2463,41 +2597,214 @@ func startOnceWithoutResume(r *e2eRig, _ string) (string, error) {
 		got = v.Reconcile.Records[0].Decision + "/" + v.Reconcile.Records[0].Reason
 	}
 	if got != "recovery_required/target_live_ungated" {
-		return "", fmt.Errorf("the start without resume decided %s", got)
+		return "", fmt.Errorf("the start with the override decided %s", got)
 	}
-	return "one start with resume_interrupted_gate off reported it, then the switch was turned on", nil
+	r.jcheck("after the override start")
+	return "one start with resume_interrupted_gate = false reported it, then the key was removed (default on)", nil
 }
 
-// e2eResumeCases: the three record-and-report GAPs of slice 3b, with the
-// switch on, plus a gate that fails when resumed and a stale-evidence refusal.
+// The fake proxy's classed /ready bodies (contract UPG-901), shared with the
+// cl_ready_ rows.
+const (
+	e2eReadyDegraded = `{"status":"ready","uptime":"1m","version":"good","checks":{"policy_store":{"status":"ok","class":"critical"},` +
+		`"ca_expiry":{"status":"fail","detail":"expires in 3d","class":"degraded"},"update_check":{"status":"fail","class":"advisory"}}}`
+	e2eReadyCritical = `{"status":"ready","uptime":"1m","version":"good","checks":{"policy_store":{"status":"fail","class":"critical"},` +
+		`"ca_expiry":{"status":"ok","class":"degraded"}}}`
+	e2eReadyAdvisory = `{"status":"ready","uptime":"1m","version":"good","checks":{"policy_store":{"status":"ok","class":"critical"},` +
+		`"update_check":{"status":"fail","class":"advisory"}}}`
+)
+
+// classedReadyGood: after the crash, the target's /ready answers 200 with the
+// classed body (first line the status code), so the RESUMED gate reads it.
+func classedReadyGood(body, what string) func(r *e2eRig, _ string) (string, error) {
+	return func(r *e2eRig, _ string) (string, error) {
+		return "the target's /ready now answers 200 with " + what, os.WriteFile(r.e.ctlFile("ready_classed_good"), []byte("200\n"+body), 0o644) // #nosec G306 -- read by the fake proxy in its container
+	}
+}
+
+// forgeTargetID rewrites the record's target_image_id (recorded at
+// `restarted`) to the prior image's id: the recorded id no longer names the
+// image the container and the tag are on.
+func forgeTargetID(r *e2eRig, opID string) (string, error) {
+	path := r.recordPath(opID)
+	raw := readFile(path)
+	re := regexp.MustCompile(`"target_image_id": "(sha256:)?[a-f0-9]{64}"`)
+	m := re.FindStringSubmatch(raw)
+	if m == nil {
+		return "", errors.New("record has no target_image_id to forge")
+	}
+	forged := re.ReplaceAllString(raw, `"target_image_id": "`+m[1]+r.e.id["prior"]+`"`)
+	if err := os.WriteFile(path, []byte(forged), 0o600); err != nil {
+		return "", err
+	}
+	if r.e.mode == modeSudoers {
+		_ = os.Chown(path, r.e.uid, r.e.gid)
+	}
+	r.forgedTID = "prior"
+	return "journal target_image_id rewritten to the prior image's id", nil
+}
+
+// assertDegradedWarning (UPG-901): a gate that passes with a failing degraded
+// row records a warning ("a failing degraded row reported as nothing (no
+// warning)" is a forbidden transition). Since #2163 the reconcile carries it
+// on the record's result: GET /v1/status reconcile.records[i].warnings and
+// the reconcile.startup op's result.reconciled[i].warnings, both exactly
+// ["readiness degraded: ca_expiry"], plus one agent log line. The failing
+// ADVISORY row (update_check) is only listed by the proxy, never warned about.
+func assertDegradedWarning(r *e2eRig, res *e2eResult, opID string, o *restartObs) {
+	const want = `["readiness degraded: ca_expiry"]`
+	type rec struct {
+		OpID     string   `json:"source_op_id"`
+		Warnings []string `json:"warnings"`
+	}
+	warningsOf := func(list []rec) string {
+		for _, x := range list {
+			if x.OpID == opID {
+				b, _ := json.Marshal(x.Warnings)
+				return string(b)
+			}
+		}
+		return "<record not listed>"
+	}
+	var st struct {
+		OpID    string `json:"op_id"`
+		Records []rec  `json:"records"`
+	}
+	got := "<no reconcile in status>"
+	if raw, ok := o.raw["reconcile"]; ok && json.Unmarshal(raw, &st) == nil {
+		got = warningsOf(st.Records)
+	}
+	res.eq("UPG-901 status reconcile.records[].warnings", want, got)
+	got = "<no reconcile op>"
+	if o.view.Reconcile != nil && o.view.Reconcile.OpID != "" {
+		var op struct {
+			Result struct {
+				Reconciled []rec `json:"reconciled"`
+			} `json:"result"`
+		}
+		if code, _ := o.proc.get("/v1/operations/"+o.view.Reconcile.OpID, &op); code == http.StatusOK {
+			got = warningsOf(op.Result.Reconciled)
+		}
+		line := fmt.Sprintf("WARNING op %s: record %s passed readiness with failing degraded rows: [\"ca_expiry\"]", o.view.Reconcile.OpID, opID)
+		logs := o.proc.logs.String()
+		res.check("UPG-901 agent log warns about the degraded row", strings.Contains(logs, line), line, firstLineWith(logs, "WARNING op"))
+		res.check("UPG-901 advisory row not warned about", !strings.Contains(firstLineWith(logs, "WARNING op"), "update_check") &&
+			!strings.Contains(got, "update_check"), "update_check absent from the warning", firstLineWith(logs, "WARNING op"))
+	}
+	res.eq("UPG-901 reconcile op result.reconciled[].warnings", want, got)
+}
+
+// firstLineWith returns the first line of s containing sub ("<none>" if none).
+func firstLineWith(s, sub string) string {
+	for _, l := range strings.Split(s, "\n") {
+		if strings.Contains(l, sub) {
+			return l
+		}
+	}
+	return "<none>"
+}
+
+// e2eResumeCases: forward resumption with the default (#2162: no key is on
+// under converge), the explicit true, the override false, a gate that fails
+// when resumed (503, and 200 with a failing critical row), one that passes
+// with a failing degraded row, and the stale-evidence refusals.
 func e2eResumeCases() []e2eConverge {
 	xFailed := xTTArmed
 	xFailed.resumeFailed = true
 	return []e2eConverge{
-		{name: "rs_not_begun", target: "good", point: "up_after:1", resume: true,
+		// explicit true: the three record-and-report kill points of slice 3b
+		// (their default-key twins are up_done_unrecorded and restarted_at_*)
+		{name: "rs_not_begun", target: "good", point: "up_after:1", resume: resumeOn,
 			expect: xResumed("target_gate_not_begun"), ckpt: ckNone},
-		{name: "rs_at_health_gate", target: "good", point: "ready@up_after:1", resume: true,
+		{name: "rs_at_health_gate", target: "good", point: "ready@up_after:1", resume: resumeOn,
 			expect: xResumed("target_gate_interrupted"), ckpt: ckTargetOpen("good")},
-		{name: "rs_at_verify", target: "good", point: "ps_before:3", resume: true,
+		{name: "rs_at_verify", target: "good", point: "ps_before:3", resume: resumeOn,
 			expect: xResumed("target_gate_interrupted"), ckpt: ckTargetOpen("good")},
-		{name: "rs_gate_fails_rolls_back", target: "good", point: "ready@up_after:1", resume: true, mutate: failReadyGood,
+		// default: the resumed gate fails (503) -> #2051's T/T-armed finish in the same start
+		{name: "rs_gate_fails_rolls_back", target: "good", point: "ready@up_after:1", mutate: failReadyGood,
 			expect: xFailed, ckpt: ckTargetOpen("good")},
-		{name: "rs_refused_after_another_start", target: "good", point: "up_after:1", resume: true, mutate: startOnceWithoutResume,
+		// default: the resumed gate fails on a failing CRITICAL row (UPG-901)
+		{name: "rs_resumed_ready_critical_rolls_back", target: "good", point: "ready@up_after:1",
+			mutate: classedReadyGood(e2eReadyCritical, "a failing critical row (policy_store)"),
+			expect: xFailed, ckpt: ckTargetOpen("good")},
+		// default: the resumed gate passes with failing degraded and advisory
+		// rows: adopted, and the degraded row recorded as a warning (UPG-901)
+		{name: "rs_resumed_ready_degraded", target: "good", point: "ready@up_after:1",
+			mutate: classedReadyGood(e2eReadyDegraded, "failing degraded (ca_expiry) and advisory (update_check) rows"),
+			expect: xResumed("target_gate_interrupted"), ckpt: ckTargetOpen("good"), post: assertDegradedWarning},
+		// stale evidence: a start with the override in between (no checkpoint:
+		// interrupted_seen != 1, reconcile_resume.go resumeGateV2)
+		{name: "rs_refused_after_another_start", target: "good", point: "up_after:1", mutate: startOnceWithOverride,
+			expect: rrKeep("target_live_ungated", "good", "good"), ckpt: ckNone},
+		// stale evidence, config migration: an open gate checkpoint first seen
+		// by an agent with the override, then started on the default: the
+		// epoch moved (checkpoint epoch != interrupted_seen-1)
+		{name: "rs_ckpt_refused_after_override_start", target: "good", point: "ready@up_after:1", mutate: startOnceWithOverride,
+			expect: rrKeep("target_live_ungated", "good", "good"), ckpt: ckTargetOpen("good")},
+		// the recorded id names another image than the one container and tag run
+		{name: "rs_refused_target_id_mismatch", target: "good", point: "ready@up_after:1", mutate: forgeTargetID,
+			expect: rrKeep("target_live_ungated", "good", "good"), ckpt: ckTargetOpen("good")},
+		// the override false with reconcile_on_startup absent (= converge):
+		// the reconcile runs and reports
+		{name: "rs_override_false_mode_absent", target: "good", point: "up_after:1", resume: resumeOff, omitMode: true,
 			expect: rrKeep("target_live_ungated", "good", "good"), ckpt: ckNone},
 	}
 }
 
 // e2eResumeKillSeqs: the resumed gate itself is SIGKILLed while it probes
-// /ready (held at the fresh read it makes after writing its checkpoint, ps:3).
+// /ready (held at the fresh read it makes after writing its checkpoint, then
+// killed once its probe reaches /ready), and a start killed before deciding.
 func e2eResumeKillSeqs() []e2eKillSeq {
 	held := e2eHold{point: "ready@ps_after:3", attempts: 0, docker: "unchanged"}
 	return []e2eKillSeq{
 		// an interrupted original plus one resumption: the cap is reached
-		{name: "rs_resumed_gate_killed_exhausts", target: "good", crashAt: "ready@up_after:1", resume: true,
+		{name: "rs_resumed_gate_killed_exhausts", target: "good", crashAt: "ready@up_after:1",
 			holds: []e2eHold{held}, final: rrKeep("target_live_ungated", "good", "good"), finals: 2, finalAttempts: 0,
 			finalCkpt: &e2eCkpt{step: "gate:target", image: "good", attempts: 2}},
 		// a gate that never began gets a second run
-		{name: "rs_not_begun_killed_then_resumed", target: "good", crashAt: "up_after:1", resume: true,
+		{name: "rs_not_begun_killed_then_resumed", target: "good", crashAt: "up_after:1",
 			holds: []e2eHold{held}, final: xResumed("target_gate_interrupted")},
+		// stale evidence: a default start killed in its fact read (before it
+		// decided anything) counted interrupted_seen; the open checkpoint's
+		// epoch is then no longer interrupted_seen-1 at the next start
+		{name: "rs_ckpt_refused_after_killed_start", target: "good", crashAt: "ready@up_after:1",
+			holds: []e2eHold{{point: "ps_before:2", attempts: 0, docker: "unchanged"}},
+			final: rrKeep("target_live_ungated", "good", "good"), finalAttempts: 0,
+			finalCkpt: &e2eCkpt{step: "gate:target", image: "good"}},
 	}
+}
+
+// caseResumeConfigRefused: an explicit resume_interrupted_gate = true with
+// reconcile_on_startup = "off" is refused at startup
+// (config.resolveResumeInterrupted): exit non-zero naming both settings, no
+// socket, no Docker call.
+func (e *e2eEnv) caseResumeConfigRefused(t *testing.T, name string) {
+	res := &e2eResult{name: name, expected: "resume_interrupted_gate = true with reconcile_on_startup = \"off\": the agent refuses to start, names both settings, no docker call"}
+	defer e.record(t, res)
+	r := newE2ERig(t, e, name)
+	r.res = res
+	r.resume = resumeOn
+	p := r.newProc("cfg", "off", "2m")
+	if err := p.cmd.Start(); err != nil {
+		res.err = err.Error()
+		return
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- p.cmd.Wait() }()
+	var werr error
+	select {
+	case werr = <-exited:
+	case <-time.After(30 * time.Second):
+		_ = p.cmd.Process.Kill()
+		werr = <-exited
+		res.check("agent refuses the configuration", false, "exits", "still running after 30s")
+	}
+	out := p.logs.String()
+	res.observed = fmt.Sprintf("exit=%v output=%q", werr, strings.TrimSpace(out))
+	res.check("agent exits non-zero", werr != nil, "non-zero exit", fmt.Sprint(werr))
+	res.check("refusal names resume_interrupted_gate and reconcile_on_startup",
+		strings.Contains(out, "resume_interrupted_gate") && strings.Contains(out, "reconcile_on_startup"), "names both settings", out)
+	_, sockErr := os.Stat(p.sock)
+	res.check("binds no socket", os.IsNotExist(sockErr), "no socket", fmt.Sprint(sockErr))
+	res.eq("docker calls", "0", strconv.Itoa(len(p.calls())))
 }

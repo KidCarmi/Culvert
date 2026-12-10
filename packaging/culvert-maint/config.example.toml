@@ -80,7 +80,8 @@ stage_timeout = "5m"
 
 # How long after the agent starts (or after a compose up/down of its own ended
 # in an error) an upgrade or rollback waits before it moves the tag and
-# recreates the proxy. If the previous agent process died in the
+# recreates the proxy, and a restore or data rollback waits before it stops
+# the stack. If the previous agent process died in the
 # middle of an operation, dockerd is still finishing the last request it sent;
 # for a container stop that takes as long as the proxy takes to exit. The wait
 # applies only when the previous process may have left a compose up/down
@@ -126,8 +127,7 @@ proxy_repo = "ghcr.io/kidcarmi/culvert"
 
 # What startup does with an image change a previous agent process left
 # unfinished (contract AGT-900). Startup-only; there is no API to change it.
-#   "off"      (default) report it in GET /v1/status and change nothing.
-#   "converge" also, while holding the maintenance lock: move the fixed tag
+#   "converge" (default) report it in GET /v1/status and also, while holding the maintenance lock: move the fixed tag
 #              back to the recorded previous image when the container still
 #              runs it; finish a rollback the journal proves was armed; or
 #              accept an upgrade the journal proves passed its health gate and
@@ -140,25 +140,27 @@ proxy_repo = "ghcr.io/kidcarmi/culvert"
 #              so is an action that fails its check, with what it changed left
 #              in place. It never pulls, never runs `down`, and never starts an
 #              image that has not passed the health gate (the target is never
-#              started here). If Docker cannot be read it defers.
+#              started here). If Docker cannot be read it defers, and
+#              decides again in the same process once Docker answers.
 #              A `compose down` run by hand after that crash removes the
 #              never-started container, so it is not undone. Left as the crash
 #              left it, the stack is restored. The restore needs the sudoers
 #              rule for `compose ps -a` shipped with this version; without it
 #              nothing is restored and the entry is reported.
+#   "off"      the operator's override: report it in GET /v1/status and change
+#              nothing in Docker (contract AGT-004).
+# Until the ADR-0062 closure the default was "off"; an install that never set
+# this key now runs "converge". Set "off" here to keep the old behaviour.
 # An agent older than this setting refuses to start with it present: remove
-# it before downgrading.
-#reconcile_on_startup = "off"
+# it before downgrading (such an agent runs "off").
+#reconcile_on_startup = "converge"
 
 # Resume an upgrade's interrupted health gate (contract AGT-900, ADR-0062
 # slice 7). Startup-only; there is no API to change it. Accepted only with
-# reconcile_on_startup = "converge"; with any other mode the agent refuses to
-# start.
-#   false (default) an upgrade whose agent died while health-checking the new
-#         image, or after starting it and before checking it, is reported
-#         (recovery_required, target_live_ungated) and the new image keeps
-#         serving unchecked until you act.
-#   true  the next start runs that health check itself, once: only when
+# reconcile_on_startup = "converge" (set or by default); true with "off" makes
+# the agent refuse to start.
+#   true  (default with converge) the next start runs that health check
+#         itself, once: only when
 #         container, tag and the pinned upgrade reference are on one image
 #         that carries the pinned digest (and, if the restart recorded the
 #         new image's id, it is that one), no rollback was armed, and no
@@ -172,6 +174,56 @@ proxy_repo = "ghcr.io/kidcarmi/culvert"
 #         upgrades.apply:resumed). Failed: the rollback is recorded and run
 #         in the same start, as for an armed rollback. The upgrade itself
 #         stays failed (agent_restart_interrupted); it is not replayed.
+#         Anything else (an image without the pinned digest, an id the
+#         restart did not record, an armed rollback, another start in
+#         between, a second interruption of a resumed check) is reported.
+#   false the operator's override: such an upgrade is reported
+#         (recovery_required, target_live_ungated) and the new image keeps
+#         serving unchecked until you act.
+# Until this release the default was false; an install that never set this
+# key now resumes such a check. With reconcile_on_startup = "off" it is false.
 # An agent older than this setting refuses to start with it present: remove
 # it before downgrading.
-#resume_interrupted_gate = false
+#resume_interrupted_gate = true
+
+# Watch the running proxy and record its health (ADR-0062 slice 5, contract
+# AGT-007). Startup-only; there is no API to change it. "0s" or absent (the
+# default) is off; otherwise between "1m" and "24h".
+# Every interval, unless an operation holds the maintenance lock or the
+# interrupted_settle window is open, the agent reads the proxy container and
+# culvert/proxy:pinned (the same read-only commands status uses), runs the
+# health check (/ready, as every upgrade does), and reads both again. If
+# anything changed in between, the reading is dropped. It never starts an
+# operation, never changes Docker, and writes only <state_dir>/health:
+#   latest.json     the last reading: gated, unhealthy or unknown;
+#   last_good.json  the last image that passed the check with nothing changing
+#                   around it, and that has a <proxy_repo>@sha256 reference
+#                   the image_allowlist admits. A failed or unreadable check
+#                   never removes it.
+# GET /v1/status then reports runtime_health: gated, ungated (the running
+# image has not passed the check yet), unhealthy, unknown, or stale (no
+# reading for 3 intervals), plus last_good.
+# An agent older than this setting refuses to start with it present: remove
+# it before downgrading.
+#runtime_health_interval = "0s"
+
+# Runtime recovery (ADR-0062 slice 6). "off" (the default) or
+# "restore_last_gated"; needs runtime_health_interval on. When the image an
+# upgrade of this agent installed fails the health check 3 readings in a row
+# (same container, same image), the agent puts back the image that upgrade
+# replaced, as its own operation (runtime.recover, holding the maintenance
+# lock: other operations get 409 meanwhile). It acts only when all of these
+# hold, read fresh: the fixed tag is on the running image; this agent
+# installed that image (installed.json, or a kept upgrade record of its own);
+# the image it replaced passed the check before (gated.json), is local, has a
+# <proxy_repo>@sha256 reference the image_allowlist admits, and declares a
+# data-epoch range that includes the data's (an unlabelled image is never
+# restored); and fewer than 2 recoveries were begun for that install. It then
+# retags, recreates, health-checks and verifies by image id, exactly as the
+# startup reconcile finishes an interrupted rollback, and a crash in between
+# is finished by the next start with reconcile_on_startup = "converge".
+# Anything else is reported in GET /v1/status runtime_recovery and changes
+# nothing. A hand retag or a hand `compose up` is never acted on.
+# An agent older than this setting refuses to start with it present: remove
+# it before downgrading.
+#runtime_recovery = "off"

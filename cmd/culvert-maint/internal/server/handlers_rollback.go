@@ -104,10 +104,14 @@ func (s *Server) rollbackImage(w http.ResponseWriter, r *http.Request, peer auth
 		"compose_override_configured": s.opts.Cfg.ComposeOverrideFile != "",
 	}
 	targetRef := req.ImageRef
+	// The rollback's journal identity: prior, target, barrier, phases and gate
+	// checkpoint, as an upgrade records them (ADR-0062 gap 6).
+	j := newStandaloneRollbackJournal(targetRef, peer.String())
 
 	op, deduped, herr := s.startAsyncOp(r, peer, ops.KindRollbackCreate, req.IdempotencyKey, params, func() ([]ops.FlowStage, *opError) {
-		return s.buildImageRollbackStages(targetRef), nil
-	}, withRetiresInterrupted(func() bool { return true }), withEndStateSafe(imageRollbackEndStateSafe))
+		return s.buildImageRollbackStages(targetRef, j), nil
+	}, withOpIDHook(func(id string) { j.opID = id }),
+		withRetiresInterrupted(func() bool { return true }), withEndStateSafe(imageRollbackEndStateSafe))
 	if herr != nil {
 		writeJSON(w, herr.Status, herr.Body)
 		return
@@ -119,9 +123,13 @@ func (s *Server) rollbackImage(w http.ResponseWriter, r *http.Request, peer auth
 // flow, pinned to targetRef (a strict repo@sha256:<digest>): a
 // capture_before + the SHARED imageRollbackStages core (pull → restart →
 // health → verify) + a report. The core is shared verbatim with apply's
-// inline auto-rollback so the two cannot drift (#375 §8).
-func (s *Server) buildImageRollbackStages(targetRef string) []ops.FlowStage {
-	acc := &rollbackAccumulator{}
+// inline auto-rollback so the two cannot drift (#375 §8). j is the rollback's
+// journal identity (standalone_rollback_journal.go); nil journals nothing.
+func (s *Server) buildImageRollbackStages(targetRef string, j *upgradeApplyAccumulator) []ops.FlowStage {
+	acc := &rollbackAccumulator{journal: j}
+	if j == nil {
+		j = newStandaloneRollbackJournal(targetRef, "") // capture only; never written (no op id)
+	}
 
 	stages := []ops.FlowStage{
 		{
@@ -129,14 +137,7 @@ func (s *Server) buildImageRollbackStages(targetRef string) []ops.FlowStage {
 			// failure (stack down) is not fatal — the target is fixed.
 			Name:          "capture_before",
 			FailureReason: ops.ReasonCommandError,
-			Run: func(ctx context.Context) ([]byte, []byte, error) {
-				ri, err := s.opts.Runner.CaptureRunningProxyImage(ctx)
-				if err != nil {
-					return []byte("capture_before: no running proxy captured (" + errString(err) + ")"), nil, nil
-				}
-				acc.priorDigests = bareDigests(ri.RepoDigests)
-				return []byte("capture_before: prior_digests=" + joinDigests(acc.priorDigests)), nil, nil
-			},
+			Run:           s.standaloneCapture(j, acc),
 		},
 	}
 	stages = append(stages, s.imageRollbackStages(func() string { return targetRef }, acc)...)

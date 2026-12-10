@@ -8,7 +8,9 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -456,5 +458,53 @@ func TestResume_OffDoesNotReadTheComposeListingWithTheStackUp(t *testing.T) {
 	}
 	if r.world.psAllCount != 0 {
 		t.Errorf("`compose ps -a` read %d times with resume off, want 0", r.world.psAllCount)
+	}
+}
+
+// TestResume_DegradedReadinessIsRecordedAsAWarning (contract UPG-901): a
+// resumed gate whose /ready answers 200 with a failing degraded row passes,
+// and the degraded row is recorded as a warning on the record, in GET
+// /v1/status and in the reconcile operation's result. A failing advisory row
+// is not a warning, and a clean body records none.
+func TestResume_DegradedReadinessIsRecordedAsAWarning(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       []string
+	}{
+		{"degraded", `{"status":"ready","checks":{"ca_expiry":{"status":"fail","class":"degraded"},` +
+			`"update_check":{"status":"fail","class":"advisory"},"session_secret":{"status":"ok","class":"critical"}}}`,
+			[]string{"readiness degraded: ca_expiry"}},
+		{"advisory only", `{"status":"ready","checks":{"update_check":{"status":"fail","class":"advisory"}}}`, nil},
+		{"clean", `{"status":"ready","checks":{"session_secret":{"status":"ok","class":"critical"}}}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReconRig(t, true)
+			r.enableResume()
+			r.body.Store(tc.body)
+			seedUngatedTT(t, r, 1, openTargetGate(1, 0))
+			got := r.run(t)
+			if got.Decision != "resume_gate" || got.Outcome != OutcomeConverged {
+				t.Fatalf("result = %+v, want resume_gate converged: a degraded row does not fail the gate", got)
+			}
+			if !reflect.DeepEqual(got.Warnings, tc.want) {
+				t.Errorf("record warnings = %q, want %q", got.Warnings, tc.want)
+			}
+			op := r.mgr.Get(r.rt.Snapshot().OpID)
+			if op == nil {
+				t.Fatal("no reconcile operation")
+			}
+			list, _ := op.Result["reconciled"].([]interface{})
+			if len(list) != 1 {
+				t.Fatalf("operation result reconciled = %v, want one record", op.Result["reconciled"])
+			}
+			m, _ := list[0].(map[string]interface{})
+			ws, has := m["warnings"]
+			switch {
+			case tc.want == nil && has:
+				t.Errorf("operation result carries warnings %v, want none", ws)
+			case tc.want != nil && fmt.Sprint(ws) != fmt.Sprint(tc.want):
+				t.Errorf("operation result warnings = %v, want %v", ws, tc.want)
+			}
+		})
 	}
 }
