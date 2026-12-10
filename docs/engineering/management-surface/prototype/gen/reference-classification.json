@@ -1,0 +1,266 @@
+{
+ "owners": [
+  "maintenance-agent",
+  "control-plane",
+  "security",
+  "platform"
+ ],
+ "baseline_owner": "platform",
+ "tools": [
+  {
+   "path": "github.com/KidCarmi/Culvert/cmd/apibundle",
+   "reason": "CI/release tool: regenerates the OpenAPI bundle; never shipped in the appliance"
+  },
+  {
+   "path": "github.com/KidCarmi/Culvert/cmd/catalogfetch",
+   "reason": "release tooling: fetches the release catalog at build time"
+  },
+  {
+   "path": "github.com/KidCarmi/Culvert/cmd/cireport",
+   "reason": "CI reporting tool"
+  },
+  {
+   "path": "github.com/KidCarmi/Culvert/cmd/contractcheck",
+   "reason": "the product-contracts gate itself"
+  },
+  {
+   "path": "github.com/KidCarmi/Culvert/cmd/mcp-observe-acceptance",
+   "reason": "acceptance harness for MCP observe; test infrastructure"
+  },
+  {
+   "path": "github.com/KidCarmi/Culvert/cmd/rootshard",
+   "reason": "CI test-sharding tool"
+  }
+ ],
+ "capabilities": [
+  {
+   "id": "maint.recovery.resume_interrupted_gate",
+   "class": "customer_managed",
+   "owner": "maintenance-agent",
+   "claims": [
+    "file:maint:toml:resume_interrupted_gate"
+   ],
+   "doc": "packaging/culvert-maint/config.example.toml"
+  },
+  {
+   "id": "maint.recovery.reconcile_on_startup",
+   "class": "customer_managed",
+   "owner": "maintenance-agent",
+   "claims": [
+    "file:maint:toml:reconcile_on_startup"
+   ]
+  },
+  {
+   "id": "maint.recovery.runtime_recovery",
+   "class": "customer_managed",
+   "owner": "maintenance-agent",
+   "claims": [
+    "file:maint:toml:runtime_recovery",
+    "file:maint:toml:runtime_health_interval"
+   ],
+   "surfaces": {
+    "effective_state": "proxy:GET /api/maintenance-agent"
+   }
+  },
+  {
+   "id": "maint.host.privilege_mode",
+   "class": "bootstrap",
+   "owner": "maintenance-agent",
+   "claims": [
+    "file:maint:toml:privilege_mode"
+   ],
+   "surfaces": {
+    "effective_state": "proxy:GET /api/maintenance-agent"
+   },
+   "doc": "packaging/culvert-maint/config.example.toml"
+  },
+  {
+   "id": "maint.host.trust_boundary",
+   "class": "bootstrap",
+   "owner": "maintenance-agent",
+   "claims": [
+    "file:maint:toml:allow_peers[]",
+    "file:maint:toml:socket_path",
+    "file:maint:toml:state_dir",
+    "file:maint:toml:compose_file",
+    "file:maint:toml:compose_override_file",
+    "file:maint:toml:compose_project_dir",
+    "file:maint:toml:proxy_repo",
+    "file:maint:toml:image_allowlist",
+    "file:maint:toml:allowed_backup_dir",
+    "file:maint:toml:health_base_url",
+    "file:maint:toml:health_path",
+    "file:maint:toml:ready_path",
+    "file:maint:toml:interrupted_settle",
+    "flag:maint:default:-config"
+   ],
+   "doc": "packaging/culvert-maint/config.example.toml"
+  },
+  {
+   "id": "maint.action.rollback",
+   "class": "operational_action",
+   "owner": "maintenance-agent",
+   "claims": [
+    "route:maint:POST /v1/rollbacks"
+   ]
+  },
+  {
+   "id": "maint.action.backup",
+   "class": "operational_action",
+   "owner": "maintenance-agent",
+   "claims": [
+    "route:maint:POST /v1/backups",
+    "route:maint:GET /v1/backups"
+   ],
+   "surfaces": {
+    "api_write": "proxy:POST /api/backups",
+    "api_read": "proxy:GET /api/backups"
+   },
+   "tests": {
+    "rbac": {
+     "file": "backups_api_test.go",
+     "name": "TestAPIBackupsCreate_RequiresAdmin"
+    }
+   }
+  },
+  {
+   "id": "proxy.secret.session_secret",
+   "class": "secret",
+   "owner": "security",
+   "claims": [
+    "env:proxy:CULVERT_SESSION_SECRET"
+   ],
+   "doc": "docs/OPERATIONS.md"
+  },
+  {
+   "id": "proxy.secret.kek",
+   "class": "secret",
+   "owner": "security",
+   "claims": [
+    "env:proxy:CULVERT_KEK",
+    "env:proxy:dynamic@secret.kek"
+   ],
+   "doc": "docs/OPERATIONS.md"
+  },
+  {
+   "id": "proxy.breakglass.authbypass_disable",
+   "class": "break_glass",
+   "owner": "security",
+   "claims": [
+    "env:proxy:CULVERT_AUTHBYPASS_DISABLE"
+   ],
+   "rationale": "Host-level kill switch that disables authentication-bypass rules when the admin plane itself is untrusted; must not be writable from the admin API it protects against.",
+   "doc": "docs/operator/authentication-kill-switch.md"
+  },
+  {
+   "id": "maint.secret.backup_passphrase_ref",
+   "class": "secret",
+   "owner": "maintenance-agent",
+   "claims": [
+    "env:maint:dynamic@server.readPassphraseFromEnv"
+   ],
+   "doc": "docs/operator/release-management-agent.md"
+  }
+ ],
+ "debt": [
+  {
+   "capability": "maint.recovery.resume_interrupted_gate",
+   "root_cause": "RC1-agent-policy-no-management-plane",
+   "missing": [
+    "api_read",
+    "api_write",
+    "gui",
+    "effective_state",
+    "tests.applies",
+    "tests.rbac",
+    "tests.audit",
+    "tests.persists",
+    "tests.invalid",
+    "tests.gui"
+   ]
+  },
+  {
+   "capability": "maint.recovery.reconcile_on_startup",
+   "root_cause": "RC1-agent-policy-no-management-plane",
+   "missing": [
+    "api_read",
+    "api_write",
+    "gui",
+    "effective_state",
+    "tests.applies",
+    "tests.rbac",
+    "tests.audit",
+    "tests.persists",
+    "tests.invalid",
+    "tests.gui"
+   ]
+  },
+  {
+   "capability": "maint.recovery.runtime_recovery",
+   "root_cause": "RC1-agent-policy-no-management-plane",
+   "missing": [
+    "api_read",
+    "api_write",
+    "gui",
+    "tests.applies",
+    "tests.rbac",
+    "tests.audit",
+    "tests.persists",
+    "tests.invalid",
+    "tests.gui"
+   ]
+  },
+  {
+   "capability": "maint.host.trust_boundary",
+   "root_cause": "RC2-effective-config-not-surfaced",
+   "missing": [
+    "effective_state"
+   ]
+  },
+  {
+   "capability": "maint.action.rollback",
+   "root_cause": "RC3-agent-actions-not-proxied",
+   "missing": [
+    "api_write",
+    "tests.rbac",
+    "tests.audit"
+   ]
+  },
+  {
+   "capability": "maint.action.backup",
+   "root_cause": "RC5-contract-tests-unregistered",
+   "missing": [
+    "tests.audit"
+   ]
+  },
+  {
+   "capability": "proxy.secret.session_secret",
+   "root_cause": "RC5-contract-tests-unregistered",
+   "missing": [
+    "tests.redacted"
+   ]
+  },
+  {
+   "capability": "proxy.secret.kek",
+   "root_cause": "RC5-contract-tests-unregistered",
+   "missing": [
+    "tests.redacted"
+   ]
+  },
+  {
+   "capability": "proxy.breakglass.authbypass_disable",
+   "root_cause": "RC2-effective-config-not-surfaced",
+   "missing": [
+    "effective_state",
+    "tests.surfaced"
+   ]
+  },
+  {
+   "capability": "maint.secret.backup_passphrase_ref",
+   "root_cause": "RC1-agent-policy-no-management-plane",
+   "missing": [
+    "tests.redacted"
+   ]
+  }
+ ]
+}

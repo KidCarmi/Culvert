@@ -13,7 +13,7 @@ func trackedCategories(t *testing.T) (*Store, *storegen.Tracker, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "url_categories.json")
 	s := New(nil)
-	if err := s.Load(path); err != nil { // seeds the defaults and saves them
+	if err := s.Load(path); err != nil { // seeds the defaults (never written: CLU-010)
 		t.Fatal(err)
 	}
 	tr := storegen.New()
@@ -111,7 +111,11 @@ func TestGenerations_RollbackOverAnUnsavedChangeStaysAhead(t *testing.T) {
 	}
 }
 
-// Loading a file is not a change; seeding defaults is, until their save lands.
+// Loading a file is not a change, and neither is seeding the defaults for a
+// missing one: the seed is not authority, so it is never written (CLU-010),
+// and every start rebuilds the same seed from the missing file, so memory is
+// not ahead of it. (Before CLU-010 the seed was saved, and stayed ahead until
+// that save landed.)
 func TestGenerations_LoadIsNotAChange(t *testing.T) {
 	s, tr, path := trackedCategories(t)
 	if err := s.Load(path); err != nil {
@@ -121,11 +125,18 @@ func TestGenerations_LoadIsNotAChange(t *testing.T) {
 		t.Fatal("a load marked the file ahead")
 	}
 	fresh := filepath.Join(t.TempDir(), "url_categories.json")
-	probeWrites(t, tr, fresh, errors.New("gen-probe: disk full"))
+	seen := probeWrites(t, tr, fresh, errors.New("gen-probe: disk full"))
 	if err := s.Load(fresh); err != nil {
 		t.Fatal(err)
 	}
-	if !tr.IsAhead(fresh) {
-		t.Fatal("seeded defaults whose save failed are not ahead")
+	if len(*seen) != 0 {
+		t.Fatalf("seeding the defaults wrote the file %d time(s): an unproven taxonomy is never persisted", len(*seen))
+	}
+	if tr.IsAhead(fresh) {
+		t.Fatal("seeded defaults marked ahead: a restart rebuilds the same seed, so no commit is undurable on its account")
+	}
+	// The first real change proves the taxonomy and must reach the file.
+	if err := s.CreateDurable(nil, "gen-first-change", nil); !errors.Is(err, ErrPersist) {
+		t.Fatalf("err = %v, want ErrPersist (the first change is written, and this write fails)", err)
 	}
 }

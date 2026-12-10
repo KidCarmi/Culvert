@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,6 +44,17 @@ type ContentScanner struct {
 	set      atomic.Pointer[patternSet]
 	path     string // optional JSON file path for persistence
 	maxBytes int64  // max bytes buffered per response (default 1 MiB)
+	// emptyAuth: the current contents, EMPTY included, came from a parsed
+	// file or a mutation in this process (EmptyAuthoritative). A start-up
+	// seed from the node's configuration (Seed) is not authority, and an
+	// explicit adoption (AdoptSeed) asserts it.
+	emptyAuth atomic.Bool
+
+	// rev counts pattern changes (every install that changed the list, a
+	// seed and a load included), under mu. AdoptSeed rolls its authority back
+	// after a failed save only when nothing changed the list since it
+	// asserted it: a change in between proved the list on its own.
+	rev uint64
 
 	// writeFile overrides Save's durable-publication step (nil ⇒
 	// fileutil.AtomicWrite). Test-only seam so the publication boundary can be
@@ -146,9 +158,15 @@ func (s *ContentScanner) SetPath(path string) {
 
 // dpiContentFile is the on-disk JSON envelope supporting both legacy
 // (array-of-patterns) and new ({patterns, bypass_hosts}) formats.
+//
+// Patterns is a pointer so the file keeps the list's provenance (CLU-010): an
+// explicit [] is a parsed empty list, while a null or absent list restored
+// nothing. The patterns share this file with the bypass hosts, so a
+// bypass-host save must not write never-restored patterns as a parsed empty
+// list that the next restart would publish to data planes as a clear.
 type dpiContentFile struct {
-	Patterns    []string `json:"patterns"`
-	BypassHosts []string `json:"bypass_hosts,omitempty"`
+	Patterns    *[]string `json:"patterns,omitempty"`
+	BypassHosts []string  `json:"bypass_hosts,omitempty"`
 }
 
 // Enabled returns true when at least one pattern is loaded.
@@ -158,16 +176,104 @@ func (s *ContentScanner) Enabled() bool {
 
 // Set atomically replaces the full pattern list.  Returns an error if any
 // pattern fails to compile; on error the existing patterns are unchanged.
-func (s *ContentScanner) Set(patterns []string) error {
+// Only a change asserts authority (CLU-010 R1): a list installed over an
+// identical one (an empty list over an empty one, or the configuration seed
+// over itself) keeps the authority the list had.
+func (s *ContentScanner) Set(patterns []string) error { return s.setPatterns(patterns, false) }
+
+// SetFromPeer is Set for a list received in a peer's configuration snapshot.
+// A non-nil list in a peer's configuration snapshot (the cluster leader's,
+// or an HA peer's) IS the leader's authority: the leader publishes only
+// proven lists and sends an unproven one as absent. So this install asserts
+// authority even when the contents equal this node's own unproven seed — an
+// HA standby holding the same seed as a list the leader adopted must, once
+// promoted, publish it. Only the snapshot-apply path calls it; a local
+// rollback or import keeps the "only a change proves" rule (CLU-010 R1).
+func (s *ContentScanner) SetFromPeer(patterns []string) error { return s.setPatterns(patterns, true) }
+
+// setPatterns is Set's body; peer asserts authority whatever the contents.
+func (s *ContentScanner) setPatterns(patterns []string, peer bool) error {
 	compiled, err := compilePatterns(patterns)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
+	if peer || !slices.Equal(s.patterns().raw, patterns) {
+		s.emptyAuth.Store(true)
+		s.rev++
+	}
 	s.set.Store(&patternSet{raw: append([]string(nil), patterns...), compiled: compiled})
 	s.gens.Mutated(s.path)
 	s.mu.Unlock()
 	return nil
+}
+
+// Seed installs patterns as the start-up seed from this node's own
+// configuration (CLU-010, owner decision: YAML-seeded configuration is not
+// fleet authority). It replaces the list the caller found empty — no file, or
+// a file with no patterns, which the configuration has always replaced at
+// start-up — and leaves it unproven: Save leaves it out of the file (R2) and
+// a control plane captures it as absent, until an operator changes or
+// explicitly adopts it (AdoptSeed). Every start seeds the same list from the
+// same configuration, so a scanner that was not ahead of its file stays not
+// ahead (the generation ledger).
+func (s *ContentScanner) Seed(patterns []string) error {
+	compiled, err := compilePatterns(patterns)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clean := !s.gens.IsAhead(s.path)
+	s.set.Store(&patternSet{raw: append([]string(nil), patterns...), compiled: compiled})
+	s.emptyAuth.Store(false)
+	s.rev++
+	s.gens.Mutated(s.path)
+	if clean {
+		s.gens.Saved(s.path, s.gens.Capture(s.path))
+	}
+	return nil
+}
+
+// AdoptSeed makes the current, unproven pattern list authority as it stands
+// (CLU-010 seeded-configuration adoption) and persists it through the
+// ordinary save. check runs under the scanner's lock with the current
+// patterns; its error refuses the adoption unchanged (the caller's content
+// fence). It reports false, with no error, when the list is already
+// authority (nothing to adopt). A failed save takes the authority back,
+// unless the list changed in the meantime (that change proved it), and
+// returns the save's error; ErrReplacedNotSynced landed the content and is
+// success. With no file configured the adoption holds in memory.
+func (s *ContentScanner) AdoptSeed(check func(current []string) error) (bool, error) {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	s.mu.Lock()
+	if s.emptyAuth.Load() {
+		s.mu.Unlock()
+		return false, nil
+	}
+	if err := check(append([]string(nil), s.patterns().raw...)); err != nil {
+		s.mu.Unlock()
+		return false, err
+	}
+	clean := !s.gens.IsAhead(s.path)
+	s.emptyAuth.Store(true)
+	rev := s.rev
+	s.gens.Mutated(s.path) // the file is behind memory until the save lands
+	s.mu.Unlock()
+	err := s.saveLocked()
+	if err == nil || errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		return true, nil
+	}
+	s.mu.Lock()
+	if s.rev == rev {
+		s.emptyAuth.Store(false)
+		if clean {
+			s.gens.Saved(s.path, s.gens.Capture(s.path))
+		}
+	}
+	s.mu.Unlock()
+	return false, err
 }
 
 // compilePatterns compiles every pattern, or returns the first error.
@@ -186,6 +292,13 @@ func compilePatterns(patterns []string) ([]*regexp.Regexp, error) {
 // Load reads a JSON array of regex strings (legacy format) or a dpiContentFile
 // envelope ({patterns, bypass_hosts}) from path. If the file does not exist,
 // Load succeeds (empty scanner — no patterns active).
+//
+// A null or absent pattern list restored nothing, so the empty result is not
+// authoritative (CLU-010): earlier builds wrote null both for a clear and for
+// patterns that were never restored, and the two cannot be told apart.
+// Failing toward "unproven" keeps data planes' DPI patterns; the next
+// deliberate pattern change proves the list again. An explicit list read
+// from the file proves it, empty included, whatever it held before.
 func (s *ContentScanner) Load(path string) error {
 	s.mu.Lock()
 	s.path = path
@@ -203,12 +316,18 @@ func (s *ContentScanner) Load(path string) error {
 	if err != nil {
 		return err
 	}
-	compiled, err := compilePatterns(patterns)
+	var raw []string
+	if patterns != nil {
+		raw = *patterns
+	}
+	compiled, err := compilePatterns(raw)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	s.set.Store(&patternSet{raw: append([]string(nil), patterns...), compiled: compiled})
+	s.set.Store(&patternSet{raw: append([]string(nil), raw...), compiled: compiled})
+	s.emptyAuth.Store(patterns != nil)
+	s.rev++
 	if hasBypass {
 		s.bypassHosts = normalizeBypassHosts(bypass)
 	}
@@ -219,8 +338,9 @@ func (s *ContentScanner) Load(path string) error {
 
 // decodeContentFile parses the envelope ({patterns, bypass_hosts}) or the
 // legacy array. hasBypass is true for the envelope, whose bypass list
-// replaces the live one; the legacy array leaves it untouched.
-func decodeContentFile(data []byte) (patterns, bypass []string, hasBypass bool, err error) {
+// replaces the live one; the legacy array leaves it untouched. patterns is
+// nil when the file holds a null or absent list (see Load).
+func decodeContentFile(data []byte) (patterns *[]string, bypass []string, hasBypass bool, err error) {
 	trimmed := strings.TrimLeft(string(data), " \t\r\n")
 	if strings.HasPrefix(trimmed, "{") {
 		var env dpiContentFile
@@ -238,8 +358,9 @@ func decodeContentFile(data []byte) (patterns, bypass []string, hasBypass bool, 
 // Save persists the current pattern list and bypass host list to the
 // configured file path. Uses an atomic write (tmp + rename) so a crash never
 // leaves a partial file. No-op if no path is configured. Writes the envelope
-// format when bypass hosts are present, otherwise the legacy array format so
-// existing tooling keeps working. Tier 3.4.
+// format when bypass hosts are present or the patterns are an unproven empty
+// list, otherwise the legacy array format so existing tooling keeps working.
+// Tier 3.4.
 //
 // Returns the write error (2E-A durability truth): the admin handlers must
 // not report a durable configuration change that never reached disk. Callers
@@ -253,6 +374,11 @@ func decodeContentFile(data []byte) (patterns, bypass []string, hasBypass bool, 
 func (s *ContentScanner) Save() error {
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
+	return s.saveLocked()
+}
+
+// saveLocked is Save's body. Caller holds saveMu (never mu).
+func (s *ContentScanner) saveLocked() error {
 	s.mu.RLock()
 	// Loaded inside the RLock purely to keep the persisted (patterns, bypassHosts)
 	// pair as close to a single instant as it was before the snapshot change.
@@ -263,15 +389,25 @@ func (s *ContentScanner) Save() error {
 	for h := range s.bypassHosts {
 		bypass = append(bypass, h)
 	}
+	// An unproven pattern list (empty, or only the configuration seed) is
+	// left out of the file (CLU-010): this save may be for the bypass hosts
+	// alone, and writing the never-restored or seeded patterns would make the
+	// next restart read them as a parsed, authoritative list. A proven list,
+	// empty included, is written explicitly.
+	var patterns *[]string
+	if s.emptyAuth.Load() {
+		p := append([]string{}, raw...)
+		patterns = &p
+	}
 	var data []byte
-	if len(bypass) > 0 {
+	if len(bypass) > 0 || patterns == nil {
 		env := dpiContentFile{
-			Patterns:    append([]string(nil), raw...),
+			Patterns:    patterns,
 			BypassHosts: bypass,
 		}
 		data, _ = json.MarshalIndent(env, "", "  ")
 	} else {
-		data, _ = json.MarshalIndent(raw, "", "  ")
+		data, _ = json.MarshalIndent(*patterns, "", "  ")
 	}
 	write := s.writeFile
 	gens, gen := s.gens, s.gens.Capture(path)
@@ -367,6 +503,8 @@ func (s *ContentScanner) Add(pattern string) error {
 		raw:      append(append([]string(nil), cur.raw...), pattern),
 		compiled: append(append([]*regexp.Regexp(nil), cur.compiled...), re),
 	})
+	s.emptyAuth.Store(true)
+	s.rev++
 	s.gens.Mutated(s.path)
 	s.mu.Unlock()
 	return nil
@@ -391,11 +529,20 @@ func (s *ContentScanner) Remove(pattern string) bool {
 		next.raw = append(append(next.raw, cur.raw[:i]...), cur.raw[i+1:]...)
 		next.compiled = append(append(next.compiled, cur.compiled[:i]...), cur.compiled[i+1:]...)
 		s.set.Store(next)
+		s.emptyAuth.Store(true)
+		s.rev++
 		s.gens.Mutated(s.path)
 		return true
 	}
 	return false
 }
+
+// EmptyAuthoritative reports whether an EMPTY pattern list is a real state
+// rather than a failed or missing restore: true once Load parsed an existing file, or once any
+// mutation has changed the contents in this process. A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (s *ContentScanner) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
 
 // List returns a snapshot of all raw pattern strings.
 func (s *ContentScanner) List() []string {
@@ -403,6 +550,34 @@ func (s *ContentScanner) List() []string {
 	out := make([]string, len(raw))
 	copy(out, raw)
 	return out
+}
+
+// ListForPublish returns List and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+// The pattern view is published lock-free for the scan hot path, but every
+// view store happens under s.mu together with the authority, so the read
+// lock here pairs them.
+//
+// It also observes only COMPLETED adoptions: it takes saveMu, which AdoptSeed
+// holds across assert → save → rollback, so a capture can never publish a
+// seed as authority whose save then fails and is taken back (the fleet would
+// keep a snapshot the rollback cannot retract). A capture may therefore wait
+// behind a concurrent Save of this scanner. Lock order saveMu → mu, as
+// AdoptSeed and Save. Never call it while holding saveMu.
+func (s *ContentScanner) ListForPublish() ([]string, bool) {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	raw := s.patterns().raw
+	out := make([]string, len(raw))
+	copy(out, raw)
+	return out, s.emptyAuth.Load()
 }
 
 // dpiRegexTimeout limits how long a single DPI regex match may run.

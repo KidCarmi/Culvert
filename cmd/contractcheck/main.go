@@ -9,6 +9,20 @@
 //	    amended/retired record. Recorded contract changes and edits to
 //	    protected paths are listed, not refused: the gate is fully automated.
 //
+//	contractcheck surface [-base <rev>] [-frontend fe.tsv] [-bindings file.go]
+//	                      [-approvals digests.txt] [-openapi spec] [-today date]
+//	                      [-manifest path] [-inventory out.tsv] [-enforce]
+//	    Evaluate the Management Surface Contract (ADR-0066) on the working
+//	    tree: discover every management declaration point of the product
+//	    binaries and check contracts/management-surface.yaml against it and
+//	    against the manifest at <rev>. Report only unless -enforce is given.
+//
+//	contractcheck skips [-manifest path] [-registry path] events.json...
+//	    Read `go test -json` output and exit 1 when a test the manifest
+//	    registers (with -registry, also one the registry names), or any of its
+//	    subtests, reported skip (design §13.8). Fails closed on malformed or
+//	    empty evidence.
+//
 // Run from the repository root. See docs/engineering/PRODUCT-CONTRACTS.md.
 package main
 
@@ -28,7 +42,7 @@ const registryPath = "contracts/registry.yaml"
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: contractcheck validate | impact -base <rev> [...]")
+		fmt.Fprintln(os.Stderr, "usage: contractcheck validate | impact -base <rev> | surface [flags] | skips [flags] events.json...")
 		os.Exit(2)
 	}
 	var err error
@@ -37,6 +51,10 @@ func main() {
 		err = runValidate()
 	case "impact":
 		err = runImpact(os.Args[2:])
+	case "surface":
+		err = runSurface(os.Args[2:], os.Stdout)
+	case "skips":
+		err = runSkips(os.Args[2:], os.Stdout)
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
@@ -144,7 +162,7 @@ func loadBase(rev string) (*contracts.Registry, error) {
 //     ("dir/z\303\251.go"), which no longer matches its protected glob. NUL
 //     separation prints every path verbatim, spaces included.
 func changedFiles(rev string) ([]string, error) {
-	out, err := exec.CommandContext(context.Background(), "git", "diff", "--name-only", "--no-renames", "-z", rev, "--").Output() // #nosec G204 -- fixed binary; rev is the CI-resolved base
+	out, err := exec.CommandContext(context.Background(), "git", "diff", "--name-only", "--no-renames", "-z", rev, "--").Output() // #nosec G204 G702 -- fixed binary, no shell; rev is the CI-resolved base (surface refuses an option-shaped rev)
 	if err != nil {
 		return nil, fmt.Errorf("git diff %s: %w", rev, err)
 	}

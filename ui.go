@@ -120,7 +120,7 @@ func newAdminUIHandler() http.Handler { //nolint:funlen // route registration; e
 	registerReleaseRoutes(mux)          // release_api.go    —  5 routes (P1.6d-0, no GUI)
 	registerSupportRoutes(mux)          // ui_support.go     —  2 routes (M1 Slice 1)
 	registerBackupsRoutes(mux)          // backups_api.go    —  1 route  (backup-archive visibility)
-	registerMaintAgentStatusRoutes(mux) // maint_agent_status_api.go — 1 route (maintenance-agent health visibility)
+	registerMaintAgentStatusRoutes(mux) // maint_agent_status_api.go — 2 routes (maintenance-agent health visibility + recovery-policy write)
 	registerDiagnoseRoutes(mux)         // diagnose.go       —  1 route  (M3 diagnose verbs)
 	registerMCPRoutes(mux)              // ui_mcp.go         — 14 routes (PR-9 MCP admin API)
 	registerPolicyLearningRoutes(mux)   // ui_policy_learning.go — 6 routes (ADR-0025 M5A)
@@ -132,9 +132,18 @@ func newAdminUIHandler() http.Handler { //nolint:funlen // route registration; e
 	ensureFrontendV2(os.Getenv(frontendV2EnvVar))
 	registerFrontendV2Routes(mux) // ui_frontend_v2.go — 3 routes (FE-1B, default-off)
 
-	// ADMIN-plane panic backstop (outermost). The admin chain never hijacks, so a
-	// clean 500 is valid when nothing was committed; trackedRW preserves
-	// ResponseController + SSE Flusher. Registers no route (C1/D0 unaffected).
+	return uiMiddlewareChain(mux)
+}
+
+// uiMiddlewareChain wraps the admin mux in the admin plane's middleware, in
+// order. It is the single definition of that chain: the end-to-end fixture and
+// the management-surface harness (MGT-001) wrap the wired mux with it, so a
+// test can never exercise a stack that production no longer runs.
+//
+// ADMIN-plane panic backstop (outermost). The admin chain never hijacks, so a
+// clean 500 is valid when nothing was committed; trackedRW preserves
+// ResponseController + SSE Flusher. Registers no route (C1/D0 unaffected).
+func uiMiddlewareChain(mux http.Handler) http.Handler {
 	return withAdminPanicRecovery(uiIPGuardMiddleware(securityMiddleware(uiAuthMiddleware(haWriteGateMiddleware(uiMetadataEnforcement(mux))))))
 }
 

@@ -22,7 +22,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -112,6 +114,23 @@ type Store struct {
 	// runtime persistence entry goes through mutMu first; saveLocked never
 	// reacquires mutMu.
 	saveMu sync.Mutex
+
+	// emptyAuth: the current set, an EMPTY one included, came from an
+	// existing file that parsed or a committed replacement in this process. A
+	// missing, unreadable, corrupt, invalid or schema-newer file restored
+	// nothing and leaves it false (EmptyAuthoritative). Guarded by mu.
+	emptyAuth bool
+}
+
+// EmptyAuthoritative reports whether an EMPTY override set is proven
+// (CLU-010): true once an existing file parsed, or a full-set replacement
+// (ReplaceAllDurable, ReplaceAll) committed in this process. A control plane
+// publishes an empty set as a clear only when this is true; an unproven empty
+// set is published as absent, so data planes keep their own copy.
+func (s *Store) EmptyAuthoritative() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.emptyAuth
 }
 
 // New builds an empty store.
@@ -165,6 +184,7 @@ func (s *Store) Load(path string) error {
 
 	s.mu.Lock()
 	s.ov = norm
+	s.emptyAuth = true
 	s.markLoadedLocked() // memory is the file
 	s.mu.Unlock()
 	return nil
@@ -215,9 +235,14 @@ func (s *Store) saveLocked() error {
 	s.mu.RLock()
 	path := s.path
 	env := fileEnvelope{SchemaVersion: SchemaVersion, Overrides: cloneOverrides(s.ov)}
+	unproven := overridesEmpty(s.ov) && !s.emptyAuth
 	gens, gen := s.gens, s.gens.Capture(path)
 	s.mu.RUnlock()
-	if path == "" {
+	// An unproven empty set is never written (CLU-010 R2): the file would
+	// parse as an existing empty set and the next restart would publish
+	// category_overrides: {} to every data plane. The file stays as it was.
+	if path == "" || unproven {
+		gens.Saved(path, gen) // skipped: memory is what a restart rebuilds from the file as it stands (generations.go)
 		return nil
 	}
 	data, err := json.MarshalIndent(env, "", "  ")
@@ -264,8 +289,9 @@ func (s *Store) ReplaceAllDurable(expectedRev *string, next Overrides, revOf fun
 	}
 	clean := !s.aheadNow() // memory equals the file before the replacement (mutMu held)
 	s.mu.Lock()
-	prev := s.ov
+	prev, prevAuth := s.ov, s.emptyAuth
 	s.ov = norm
+	s.emptyAuth = changesAuthority(prev, norm, prevAuth)
 	s.gens.Mutated(s.path)
 	s.mu.Unlock()
 	if werr := s.saveLocked(); werr != nil {
@@ -274,6 +300,7 @@ func (s *Store) ReplaceAllDurable(expectedRev *string, next Overrides, revOf fun
 		}
 		s.mu.Lock()
 		s.ov = prev
+		s.emptyAuth = prevAuth
 		s.mu.Unlock()
 		s.markRevertedIf(clean)
 		return Overrides{}, fmt.Errorf("%w: %w", ErrPersist, werr)
@@ -288,14 +315,52 @@ func (s *Store) Get() Overrides {
 	return cloneOverrides(s.ov)
 }
 
+// GetForPublish returns Get and the empty authority read under ONE lock
+// (CLU-010): the control plane's capture decides whether an empty override
+// set is a clear from the authority of exactly the set it publishes. Every
+// write of the authority happens under mu in the critical section that
+// writes the set it describes (a durable replacement's rollback restores
+// both together); reading them with separate calls would let a failed
+// replacement interleave and publish an empty set for a change that was
+// rolled back.
+//
+// It also observes only COMPLETED durable mutations: it takes mutMu, which
+// ReplaceAllDurable holds across apply → persist → rollback, so a
+// capture can never publish a mutation whose write then fails and is rolled
+// back (a phantom entry, or the wipe of the last one, that nothing would
+// republish). Lock order mutMu → mu, as every writer. Never call it while
+// holding mutMu.
+func (s *Store) GetForPublish() (Overrides, bool) {
+	s.mutMu.Lock()
+	defer s.mutMu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneOverrides(s.ov), s.emptyAuth
+}
+
 // ReplaceAll validates then wholesale-replaces the override set. An empty set is
 // a legitimate value (clears every override) — the store-level counterpart to the
 // wire deletion-propagation the later CP→DP slice adds. Invalid input is rejected
 // and the current set is left untouched (all-or-nothing). Holds mutMu so a bulk
-// install (cluster apply / import / rollback) orders against the fenced durable
-// replacement; memory-only — the callers' separate Save() reacquires the domain
-// and publishes the current committed state.
-func (s *Store) ReplaceAll(o Overrides) error {
+// install (import / rollback; the cluster apply uses ReplaceAllFromPeer) orders
+// against the fenced durable replacement; memory-only — the callers' separate
+// Save() reacquires the domain and publishes the current committed state.
+func (s *Store) ReplaceAll(o Overrides) error { return s.replaceAll(o, false) }
+
+// ReplaceAllFromPeer is ReplaceAll for an override set received in a peer's
+// configuration snapshot. A non-nil set in a peer snapshot IS the leader's
+// authority: the leader publishes only a proven set and sends an unproven one
+// as absent. So this install asserts authority whatever the store held, an
+// empty set over an empty, unproven one or a set equal to the current one
+// included; the caller's Save then writes it, so a promoted standby publishes
+// the leader's clear and a restart restores it. An invalid set is refused
+// and changes nothing. Only the snapshot-apply path calls it; a local
+// rollback or import keeps the "only a change proves" rule (CLU-010 R1).
+func (s *Store) ReplaceAllFromPeer(o Overrides) error { return s.replaceAll(o, true) }
+
+// replaceAll is ReplaceAll's body; peer asserts authority whatever the
+// contents (through changesAuthority, the owner's one proving decision).
+func (s *Store) replaceAll(o Overrides, peer bool) error {
 	norm, err := Normalize(o)
 	if err != nil {
 		return err
@@ -303,10 +368,36 @@ func (s *Store) ReplaceAll(o Overrides) error {
 	s.mutMu.Lock()
 	defer s.mutMu.Unlock()
 	s.mu.Lock()
+	s.emptyAuth = changesAuthority(s.ov, norm, s.emptyAuth || peer)
 	s.ov = norm
 	s.gens.Mutated(s.path) // memory-only: ahead until the caller's Save lands
 	s.mu.Unlock()
 	return nil
+}
+
+// changesAuthority is the empty authority after prev is replaced by next:
+// only a change proves the set (CLU-010 R1). A set installed over an equal
+// one (an empty set over an empty one — a rollback or import of a set that
+// was never restored — or any identical replacement) changed nothing and
+// keeps auth; any other replacement asserts it. Every mutator (ReplaceAll,
+// ReplaceAllDurable, and ReplaceAllFromPeer, which passes auth true because a
+// peer's set is the leader's authority) decides through here, the one place
+// this owner proves.
+func changesAuthority(prev, next Overrides, auth bool) bool {
+	return auth || !overridesEqual(prev, next)
+}
+
+// overridesEqual reports whether a and b hold the same overrides (nil and
+// empty alike). Tombstones compare in order: a reordered list counts as a
+// change, which only ever errs toward proving an operator's write.
+func overridesEqual(a, b Overrides) bool {
+	return maps.Equal(a.Added, b.Added) && maps.Equal(a.Recategorized, b.Recategorized) &&
+		slices.Equal(a.Tombstones, b.Tombstones)
+}
+
+// overridesEmpty reports whether o holds no override of any kind.
+func overridesEmpty(o Overrides) bool {
+	return len(o.Added) == 0 && len(o.Recategorized) == 0 && len(o.Tombstones) == 0
 }
 
 // cloneOverrides deep-copies an Overrides value.

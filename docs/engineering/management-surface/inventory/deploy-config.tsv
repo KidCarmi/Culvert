@@ -1,0 +1,64 @@
+setting	file:line	consumed_by	category_guess	managed_how	notes
+ENV GOTOOLCHAIN=local (builder + maintbuilder)	Dockerfile:29; Dockerfile:99	go build in image build	build invariant	file edit	Builder image pinned golang:1.27.4-alpine@sha256 (Dockerfile:28,98) matching go.mod toolchain.
+ldflags -X main.version/-X main.buildCommit	Dockerfile:61	culvert binary	build invariant	none	No -X main.bakedReleaseTrustKeysJSON / main.bakedTACTrustKeysJSON anywhere in Dockerfile or .github workflows => both baked trust sets are empty in repo-built images.
+USER proxy (non-root)	Dockerfile:160	runtime image	deployment-only	none	/data and /backup chown proxy (Dockerfile:150).
+VOLUME /data	Dockerfile:198	runtime image	deployment-only	none	CULVERT_DATA_DIR default.
+EXPOSE 8080 9090	Dockerfile:200	runtime image	deployment-only	none	-
+HEALTHCHECK wget /health (liveness only)	Dockerfile:209-210	docker	deployment-only	none	-
+ENTRYPOINT ["./culvert"] + argv guard	Dockerfile:222	runtime image	deployment-only	none	CHAOS-122 refuses non-flag argv.
+CMD default flags (no -ui-users-file, -blocklist, -request-log, -idp-profiles-file, -fileprofiles-file, -cat-feed-db, -clamav-addr; -yara-rules-dir /app/yara)	Dockerfile:230-237	culvert when run as plain image (docker run / k8s)	deployment-only	file edit (override CMD)	Admin roster in-memory only (auth_startup.go:92-95) => setup window logic has no durable file (setup_bootstrap_window.go:76-80). Compose uses /data/yara vs image /app/yara.
+proxy image culvert/proxy:pinned (local-only tag)	docker-compose.yml:66; docker-compose.yml:244	compose proxy + cli	deployment-only	installer (seed) / maint agent retag	No ${CULVERT_PROXY_IMAGE} by design (P1.4).
+proxy ports 8080, 9090 published on all interfaces	docker-compose.yml:99-100	compose	deployment-only	file edit	Admin UI on 0.0.0.0:9090.
+stop_grace_period: 60s	docker-compose.yml:87; docker-compose.ha.yml:126,251	compose	internal invariant	none	Pinned by TestChaos56/TestChaos121.
+depends_on clamav service_healthy	docker-compose.yml:95-97; docker-compose.ha.yml:69-71,215-217	compose	internal invariant	none	ClamAV unavailability is fail-open for scanning.
+proxy environment passthrough (CA/LOG passphrase, SESSION_SECRET, RELEASE_*)	docker-compose.yml:112-148	culvert	secret / deployment-only	installer writes .env (scripts/install.sh setup_at_rest_encryption)	CULVERT_RELEASE_REFRESH_INTERVAL, KEK & *_ENCRYPT, C2_ENFORCE, AUTHBYPASS_DISABLE, DATA_DIR, TAC_*, MCP_* not passed through: need compose edit.
+Comment: CULVERT_RELEASE_CATALOG_URL "unset => no fetch; installer never bakes a default URL"	docker-compose.yml:137-141	operator reading compose	docs drift	none	Contradicted by release_wiring.go:197-201,233 (default origin fetched).
+Comment: SIGSTORE "Unset => baked defaults (scheme dormant in OSS)"	docker-compose.yml:143-146	operator reading compose	docs drift	none	Contradicted by release_catalog_sigstore.go:43-52 (ACTIVE by default).
+proxy command flag list	docker-compose.yml:149-171	culvert	deployment-only	file edit	Full persistence set incl. -request-log, -ui-users-file.
+etcd witness (profile ha) plaintext 0.0.0.0:2379, not published	docker-compose.yml:194-206	ha lease	deployment-only	file edit	Labelled LAB-only.
+cli service (profile cli), command ["-h"], CULVERT_CA_PASSPHRASE passthrough	docker-compose.yml:244-269	one-shot backup/restore	deployment-only	none	CULVERT_BACKUP_PASSPHRASE passed with -e per invocation.
+HA proxy build: . (source deploy), entrypoint sh -c	docker-compose.ha.yml:59,115	culvert HA/DP	deployment-only	file edit	Release Management does not reach HA nodes (header L10-14).
+HA ports 8080,1080,9090,50051 published	docker-compose.ha.yml:73-76	culvert CP	deployment-only	file edit	-
+HA command lacks -request-log	docker-compose.ha.yml:129-145	culvert CP	deployment-only	file edit	Documented in docs/operator/audit-and-request-log-persistence.md:30.
+HA_TOKEN -> CULVERT_HA_TOKEN env (not argv)	docker-compose.ha.yml:86-89,155-172	culvert standby	secret	GUI generates; operator exports	-
+DP --enroll $ENROLL_URL on argv	docker-compose.ha.yml:268-269	culvert DP	secret (single-use token)	GUI generates; operator exports	Inconsistent with HA_TOKEN argv rationale.
+DP has no -ui-users-file / -ui-port flag (ui defaults to 9090, not published)	docker-compose.ha.yml:255-266	culvert DP	deployment-only	none	UI listener reachable on compose network only.
+maint-agent override: /run/culvert-maint mounted ro, group_add CULVERT_MAINT_GID, CULVERT_MAINT_AGENT_URL	docker-compose.maint-agent.yml:35,40-41,45	culvert -> culvert-maint	deployment-only	installer (scripts/install.sh agent wiring) or file edit	Never mounts docker.sock.
+monitoring: prometheus 0.0.0.0:9091, scrapes proxy:8080/metrics	docker-compose.monitoring.yml:11-12; deploy/prometheus.yml:6-9	prometheus	deployment-only	file edit	No bearer/metrics token configured in scrape config.
+monitoring: grafana 0.0.0.0:3000, GF_SECURITY_ADMIN_PASSWORD default changeme	docker-compose.monitoring.yml:22,28	grafana	secret	env (GF_ADMIN_PASSWORD) or none	Weak default credential on a published port.
+CI smoke compose: -ui-no-tls, no persistence	docker-compose.ci.yml:20-24	CI only	internal/test-only	none	-
+systemd: User/Group=culvert-maint	packaging/systemd/culvert-maint.service:51-52	culvert-maint	deployment-only	installer	-
+systemd: ExecStart --config /etc/culvert-maint/config.toml	packaging/systemd/culvert-maint.service:56	culvert-maint	deployment-only	installer	No Environment=/EnvironmentFile= => agent has no CULVERT_BACKUP_PASSPHRASE unless a drop-in is added.
+systemd: KillMode=control-group (crash fence)	packaging/systemd/culvert-maint.service:79	culvert-maint crash recovery	internal invariant	none	ADR-0061 load-bearing.
+systemd: NoNewPrivileges=no; ProtectSystem=strict; ProtectHome; PrivateTmp; ProtectProc=invisible; no seccomp/capability clamp	packaging/systemd/culvert-maint.service:86,105-110	culvert-maint	deployment-only (security trade-off)	none	Required for setuid sudo in privilege_mode=sudoers.
+systemd: RuntimeDirectory=culvert-maint 0755, Preserve=yes; ReadWritePaths=/var/lib/culvert-maint; LimitNOFILE=4096; TasksMax=64	packaging/systemd/culvert-maint.service:116,128,138	culvert-maint	deployment-only	none	-
+sudoers: Defaults!CULVERT_MAINT_PASSPHRASE_CMNDS env_keep += CULVERT_BACKUP_PASSPHRASE	packaging/sudoers/culvert-maint:129-130	sudo -> compose-cli	secret	installer renders	Command-scoped env_keep.
+sudoers: NOPASSWD docker compose -f {compose_path} ps/ps -a/run cli --list-backups/--print-data-epoch/down/up -d/[-f override] up -d	packaging/sudoers/culvert-maint:133,140,144,151,187-189	culvert-maint runner	deployment-only (privilege boundary)	installer renders {compose_path}/{compose_override_path}; visudo -c	Parity test cmd/culvert-maint/internal/runner/parity_test.go.
+sudoers: NOPASSWD /usr/bin/docker image inspect * ; manifest inspect --verbose *	packaging/sudoers/culvert-maint:195-196	culvert-maint upgrade check	deployment-only	installer	Sole trailing *; agent validates image_allowlist first.
+sudoers: NOPASSWD /usr/local/libexec/culvert-maint/compose-cli	packaging/sudoers/culvert-maint:176	culvert-maint	deployment-only (argument boundary)	installer renders compose path + proxy_repo into wrapper	-
+compose-cli wrapper: unsets/forwards CULVERT_BACKUP_PASSPHRASE per subcommand	packaging/culvert-maint/compose-cli	sudo child	secret	installer	8 references to the var.
+config.toml compose_project_dir (required)	packaging/culvert-maint/config.example.toml:16; cmd/culvert-maint/internal/config/config.go:320	culvert-maint	deployment-only	installer / file edit (sudoedit)	Example /srv/culvert.
+config.toml allow_peers	packaging/culvert-maint/config.example.toml:29; config.go:225	culvert-maint auth	deployment-only (security)	file edit; installer	Example ["culvert-cp"]; compose override doc says add proxy container UID.
+config.toml compose_file / compose_override_file	packaging/culvert-maint/config.example.toml:35; config.go:233,340	culvert-maint	deployment-only	installer	-
+config.toml socket_path	packaging/culvert-maint/config.example.toml:51; config.go:234	culvert-maint	deployment-only	file edit	default /run/culvert-maint/culvert-maint.sock.
+config.toml state_dir	packaging/culvert-maint/config.example.toml:54; config.go:235	culvert-maint	deployment-only	file edit	/var/lib/culvert-maint.
+config.toml privilege_mode sudoers|docker_group_lab	packaging/culvert-maint/config.example.toml:66; config.go:236; cmd/culvert-maint/main.go:114-116	culvert-maint	deployment-only (security)	file edit	docker_group_lab logs WARN root-equivalent.
+config.toml health_base_url/health_path/ready_path	packaging/culvert-maint/config.example.toml:70-72; config.go:237-239	culvert-maint	deployment-only	file edit	http://127.0.0.1:8080, /health, /ready.
+config.toml operation_timeout/stage_timeout/interrupted_settle	packaging/culvert-maint/config.example.toml:76,79; config.go:240-244	culvert-maint	customer-tunable	file edit	30m / 5m / 75s.
+config.toml log_retention_days	packaging/culvert-maint/config.example.toml:99; config.go:245	culvert-maint	customer-tunable	file edit	30.
+config.toml allowed_backup_dir	packaging/culvert-maint/config.example.toml:111; config.go:246	culvert-maint	deployment-only	file edit	/backup.
+config.toml image_allowlist / proxy_repo	packaging/culvert-maint/config.example.toml:118,126; config.go:247-248	culvert-maint upgrade	deployment-only (security)	file edit; installer renders proxy_repo into compose-cli	-
+config.toml reconcile_on_startup / resume_interrupted_gate / runtime_health_interval / runtime_recovery	config.go:226-229; config.example.toml:156-229	culvert-maint lifecycle	customer-tunable (startup-only)	file edit	Documented in example; "no API to change it".
+culvert-maint flag --config	cmd/culvert-maint/main.go:43	culvert-maint	deployment-only	systemd unit	Only flags: --config, --version.
+scripts/install.sh: INSTALL_DIR default /srv/culvert	scripts/install.sh:130	installer	deployment-only	env CULVERT_DIR	-
+scripts/install.sh: encryption prompt [1 auto/2 own/3 skip]	scripts/install.sh:2078-2099	.env CULVERT_LOG_PASSPHRASE (+CA on fresh)	secret	installer prompt (non-interactive => auto-generate)	Choice 3 leaves CA key plaintext; passphrase charset/12-char floor (L1800-1817).
+scripts/install.sh: carry_forward_prior_secrets (.env copy, symlink refusal)	scripts/install.sh:500-540	.env	secret	installer	-
+scripts/install.sh: signed catalog bootstrap-resolve; pinned SAN regex; cosign image	scripts/install.sh:586-621,856-870	installer trust	deployment-only (trust)	env overrides (see env_vars.tsv)	-
+scripts/install.sh: break-glass CULVERT_INSTALL_ALLOW_TAG_DISCOVERY / BOOTSTRAP_SKIP_VERIFY / MAINT_TRUST_UNVERIFIED_IMAGE	scripts/install.sh:856,1162,2873	installer	break-glass	env	Warn to terminal only; no persisted marker found.
+scripts/install.sh: proxy env detection warning	scripts/install.sh:241-245	installer	deployment-only	none	Docker daemon proxy not configured by installer.
+packaging/culvert-maint/install.sh: seeds culvert/proxy:pinned from CULVERT_PROXY_SEED_REF or ${PROXY_REPO}:latest	packaging/culvert-maint/install.sh:576-596	maint installer	deployment-only (trust)	env	Unsigned mutable :latest when run standalone on a host without the pinned tag.
+packaging/culvert-maint/install.sh: cosign identity derived from CULVERT_MAINT_GITHUB_REPO; overrides CERT_IDENTITY/CERT_OIDC_ISSUER	packaging/culvert-maint/install.sh:320,328,338-340,377,424	maint installer	trust	env	-
+deploy/terraform (R2 bucket, GitHub env/ruleset)	deploy/terraform/*.tf; terraform.tfvars.example	release platform (owner-applied)	vendor infra, not product	manual terraform apply	Never auto-applied by CI.
+deploy/grafana provisioning	deploy/grafana/dashboards, datasources	grafana	deployment-only	file	-
+tac-infra/, tac-platform/	tac-infra/README.md; tac-platform/README.md	none (pointer stubs)	n/a	n/a	Extracted to separate repos; ship no product config.
+scripts/install-runner.sh	scripts/install-runner.sh	GitHub self-hosted runner	CI infra	env / file edit	Default GITHUB_REPO=Claude-Test (stale).

@@ -59,6 +59,18 @@ func publishRewriteRules(rules []RewriteRule) {
 	rewriter.SetRules(rules)
 }
 
+// publishRewriteRulesFromPeer is publishRewriteRules for the CP snapshot
+// apply: a non-nil rule list in a peer's snapshot is the leader's authority,
+// so the install proves it whatever the rewriter held, an empty list over an
+// empty, unproven one included (Rewriter.SetRulesFromPeer, CLU-010). The
+// startup/YAML seeds keep publishRewriteRules and its "only a change proves"
+// rule.
+func publishRewriteRulesFromPeer(rules []RewriteRule) {
+	adminSettingsMu.Lock()
+	defer adminSettingsMu.Unlock()
+	rewriter.SetRulesFromPeer(rules)
+}
+
 // installRewriteRulesDurable installs a whole target rule set durable-or-
 // nothing through the AdminSettings owner: persist the target first, publish
 // to the Rewriter only after the write landed. Used by config import and

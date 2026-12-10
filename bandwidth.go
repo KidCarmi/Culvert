@@ -99,10 +99,11 @@ func createBandwidthPolicyAPI(w http.ResponseWriter, r *http.Request) {
 		fmt.Sprintf("priority=%s rate=%s",
 			strings.ReplaceAll(fmt.Sprintf("%d", added.Priority), "\n", ""),
 			humanRate(added.MaxBytesPerSec)))
-	jsonOK(w, BandwidthPolicyInfo{
+	pubErr := publishClusterSettingChange("bandwidth.create")
+	writeClusterSettingResult(w, BandwidthPolicyInfo{
 		Policy:    added,
 		HumanRate: humanRate(added.MaxBytesPerSec),
-	})
+	}, pubErr)
 }
 
 // deleteBandwidthPolicyAPI is the DELETE door (the caller has checked the
@@ -123,5 +124,6 @@ func deleteBandwidthPolicyAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auditEvent(r, "bandwidth.delete", sanitizeLog(name), "deleted")
-	jsonOK(w, map[string]any{"ok": true})
+	pubErr := publishClusterSettingChange("bandwidth.delete")
+	writeClusterSettingResult(w, map[string]any{"ok": true}, pubErr)
 }

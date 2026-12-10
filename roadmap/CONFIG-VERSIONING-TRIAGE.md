@@ -243,6 +243,12 @@ All entries are P6.4 CL-8.
 
 `ha.go:422` uses `auditAdd` directly (system actor pattern, not `auditEvent`). HA enable / promote / demote events are operational topology, NOT config rollback candidates. **Out of surface, (C-topology).**
 
+### 4.12 Maintenance-agent recovery policy (`maint_agent_policy_write.go`)
+
+| Handler | Mutation | Persists | audit | saveCV | In surface? | Suitability |
+|---|---|---|---|---|---|---|
+| `apiMaintAgentPolicy` (PUT `/api/maintenance-agent/policy`) | the agent's recovery-policy overlay (four keys, qualified values), applied at the agent's next start | the AGENT's `<state_dir>/policy/overlay.json`, written by the agent (ADR-0066 W-D3 milestone 2) | YES (main app, every attempt; the agent audits again before writing) | **NO, by design** | NO | (C) Agent host state, not Culvert configuration: a main-app rollback can neither capture nor rewrite another process's file. Recorded exclusion `maint_agent_recovery_policy` (`config_surfaces.go`); regression `maint_agent_policy_no_versioning_test.go`. |
+
 ---
 
 ## 5. Category groups (per the brief)

@@ -197,23 +197,41 @@ func (g *publicationGate) forgetOnDemotion() {
 	g.mu.Unlock()
 }
 
-// publicationGateLeader reports whether this node is the HA leader, the only
-// role in which the gate is in effect; a test seam.
-var publicationGateLeader = func() bool {
-	h := haTopologySource()
-	return h != nil && h.IsLeader()
-}
+// publicationGateLeader (whether this node is the HA leader, the only role in
+// which the gate is in effect) and enrolledNodeIDs (the enrolled, non-revoked
+// node IDs) are test seams: nil in production, where livePublishGateSeams
+// derives both from the HA source and cluster store it resolves.
+var (
+	publicationGateLeader func() bool
+	enrolledNodeIDs       func() []string
+)
 
 // publishGateSeams are the live inputs a disarm check reads: whether this node leads
-// and the enrolled set. Read on the caller's goroutine, so a check that
+// and the enrolled set. Resolved on the caller's goroutine, so a check that
 // outlives its caller reads what it was started with.
 type publishGateSeams struct {
 	leader   func() bool
 	enrolled func() []string
 }
 
+// livePublishGateSeams resolves globalHA (through haTopologySource) and
+// globalClusterStore HERE, on the caller's goroutine, and closes over the
+// objects, which lock for themselves: a check run later on another goroutine
+// (maybeEvaluate's) never re-reads the globals. Capturing the functions alone
+// is not enough, because a function that reads a global reads it when called.
 func livePublishGateSeams() publishGateSeams {
-	return publishGateSeams{leader: publicationGateLeader, enrolled: enrolledNodeIDs}
+	h, cs := haTopologySource(), globalClusterStore
+	s := publishGateSeams{
+		leader:   func() bool { return h != nil && h.IsLeader() },
+		enrolled: func() []string { return enrolledNodeIDsOf(cs) },
+	}
+	if publicationGateLeader != nil {
+		s.leader = publicationGateLeader
+	}
+	if enrolledNodeIDs != nil {
+		s.enrolled = enrolledNodeIDs
+	}
+	return s
 }
 
 // effective is the state in effect: the stored state on the HA leader, unarmed
@@ -226,12 +244,12 @@ func (g *publicationGate) effective(leader func() bool) (pubgate.State, error) {
 	return st, err
 }
 
-// enrolledNodeIDs lists the enrolled, non-revoked node IDs; a test seam.
-var enrolledNodeIDs = func() []string {
-	nodes := globalClusterStore.ListNodes()
+// enrolledNodeIDsOf lists cs's enrolled, non-revoked node IDs.
+func enrolledNodeIDsOf(cs *ClusterStore) []string {
+	nodes := cs.ListNodes()
 	ids := make([]string, 0, len(nodes))
 	for i := range nodes {
-		if nodes[i].Status == "revoked" || globalClusterStore.IsRevoked(nodes[i].CertSerial) {
+		if nodes[i].Status == "revoked" || cs.IsRevoked(nodes[i].CertSerial) {
 			continue
 		}
 		ids = append(ids, nodes[i].NodeID)

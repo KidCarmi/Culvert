@@ -408,6 +408,20 @@ jobs:
             -lane-dir race-lane -universe-dir race-universe -commit "$GITHUB_SHA" \
             -out-dir race-verdict | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Registered tests did not skip (management surface contract, execution evidence)
+        # ADR-0066 design §13.8. The static gate proves a registered test
+        # cannot reach a Skip through its own package; a skip reached through
+        # another package's helper only shows when it runs. This reads the
+        # test2json events the shards and the lane already recorded (it runs
+        # no test) and fails when a test contracts/management-surface.yaml
+        # registers, or ANY of its subtests, reported skip: a parent whose
+        # child skipped still reports PASS. Malformed, empty or missing
+        # evidence fails closed. Reached only when the verdict passed.
+        run: |
+          set -euo pipefail
+          go run ./cmd/contractcheck skips -manifest contracts/management-surface.yaml \
+            race-shards/shard-*/chunk-*.json race-lane/lane.json | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Every producer must have succeeded
         # The verdict judges the evidence; this judges the jobs. A cancelled or
         # timed-out producer that somehow left usable-looking evidence still

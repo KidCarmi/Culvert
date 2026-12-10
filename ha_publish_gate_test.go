@@ -376,7 +376,7 @@ func TestPublishGate_TheEnrolledSetLeavesOutRevokedNodes(t *testing.T) {
 	globalClusterStore.mu.Lock()
 	globalClusterStore.st.Nodes["node-status-revoked"].Status = "revoked"
 	globalClusterStore.mu.Unlock()
-	if got := enrolledNodeIDs(); len(got) != 1 || got[0] != "node-live" {
+	if got := livePublishGateSeams().enrolled(); len(got) != 1 || got[0] != "node-live" {
 		t.Fatalf("enrolled %v, want only node-live", got)
 	}
 }
@@ -449,5 +449,31 @@ func TestPublishGate_PromotionSource(t *testing.T) {
 				t.Fatalf("source %+v, want %+v", got, c.want)
 			}
 		})
+	}
+}
+
+// The inputs a disarm check reads are resolved when the check starts, on the
+// caller's goroutine: maybeEvaluate's goroutine outlives its caller, so a
+// global swapped after the start (a later test's swapGlobalHA, a replaced
+// cluster store) must not reach it. Re-reading the globals there was the data
+// race a sharded -race run caught (TestAPIClusterHA_ExposesFailoverEvents's
+// evaluation against TestLegacyAutoFailover_*'s swapGlobalHA).
+func TestLivePublishGateSeams_ResolvedOnTheCallersGoroutine(t *testing.T) {
+	t.Cleanup(swapGlobalHA(t))
+	globalHA.role = "leader"
+	origStore := globalClusterStore
+	t.Cleanup(func() { globalClusterStore = origStore })
+	globalClusterStore = newTestClusterStore(t)
+
+	seams := livePublishGateSeams()
+
+	globalHA = &HAState{role: "standby"}
+	globalClusterStore = nil // a re-read would dereference nil
+
+	if !seams.leader() {
+		t.Fatal("the leader check re-read globalHA after it started; it must use the HA source it was started with")
+	}
+	if ids := seams.enrolled(); len(ids) != 0 {
+		t.Fatalf("enrolled = %v, want the (empty) store the check was started with", ids)
 	}
 }

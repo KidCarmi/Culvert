@@ -1,0 +1,367 @@
+package surface
+
+import (
+	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"golang.org/x/tools/go/packages"
+)
+
+// Product is one shipped binary: the module it lives in and its main package.
+type Product struct {
+	Component string `yaml:"component"`  // short name used in declaration ids
+	ModuleDir string `yaml:"module_dir"` // module root, relative to the repository
+	Main      string `yaml:"main"`       // import path of the product's package main
+}
+
+// DefaultDecoders maps each config-file decoder package to the struct tag its
+// keys are read from. Any call to a Decode*/Unmarshal* function or method of
+// these packages is a config-file declaration site.
+var DefaultDecoders = map[string]string{
+	"github.com/goccy/go-yaml":   "yaml",
+	"github.com/BurntSushi/toml": "toml",
+	"gopkg.in/yaml.v2":           "yaml",
+	"gopkg.in/yaml.v3":           "yaml",
+	"go.yaml.in/yaml/v2":         "yaml",
+	"go.yaml.in/yaml/v3":         "yaml",
+	"go.yaml.in/yaml/v4":         "yaml",
+	"sigs.k8s.io/yaml":           "json", // converts YAML to JSON and decodes with json tags
+}
+
+// Options configures discovery.
+type Options struct {
+	// Decoders replaces DefaultDecoders when non-nil (tests map a local stub
+	// package so fixtures need no module download).
+	Decoders map[string]string
+	// Env is the environment `go list` runs with; nil inherits the process
+	// environment. GOOS=linux, GOARCH=amd64, CGO_ENABLED=0, GOWORK=off and
+	// GOENV=off are always appended: the shipped build, no C toolchain is
+	// ever invoked on the analysed sources, and nothing in the tree redirects
+	// module resolution.
+	Env []string
+}
+
+// Inventory is the result of discovery.
+type Inventory struct {
+	Decls []Decl
+	// Issues are reasons discovery is incomplete (load or type errors, a
+	// registry table it cannot read). Any issue fails the contract.
+	Issues []string
+}
+
+type discoverer struct {
+	repo     string
+	fset     *token.FileSet
+	decoders map[string]string
+	decls    []Decl
+	issues   []string
+	// sinks maps each env-reading function (or function-typed variable or
+	// parameter) to the indices of the parameters that name the variable.
+	sinks map[types.Object]map[int]bool
+	// analyzed holds the packages whose bodies discovery reads. A value passed
+	// into a function OUTSIDE this set (os.Expand(s, os.Getenv)) is never
+	// followed, so it counts as an alias (ASTRA round 3).
+	analyzed map[string]bool
+}
+
+// Discover finds every declaration point of the given products in the
+// repository at repo. It never builds or runs the analysed code.
+func Discover(repo string, products []Product, opts Options) (*Inventory, error) {
+	abs, err := filepath.Abs(repo)
+	if err != nil {
+		return nil, fmt.Errorf("surface: resolve repository: %w", err)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = resolved
+	}
+	d := &discoverer{
+		repo:     abs,
+		fset:     token.NewFileSet(),
+		decoders: opts.Decoders,
+		sinks:    map[types.Object]map[int]bool{},
+		analyzed: map[string]bool{},
+	}
+	if d.decoders == nil {
+		d.decoders = DefaultDecoders
+	}
+	env := opts.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	// GOWORK=off and GOENV=off: a go.work or go env file in the analysed
+	// tree cannot redirect what is loaded (ASTRA round 7).
+	env = append(append([]string{}, env...), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0", "GOWORK=off", "GOENV=off")
+	for _, p := range products {
+		if err := d.product(p, env); err != nil {
+			return nil, err
+		}
+	}
+	sort.Strings(d.issues)
+	return &Inventory{Decls: dedupe(d.decls), Issues: uniqSorted(d.issues)}, nil
+}
+
+func (d *discoverer) product(p Product, env []string) error {
+	cfg := &packages.Config{
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedSyntax |
+			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
+		Dir:       filepath.Join(d.repo, p.ModuleDir),
+		Fset:      d.fset,
+		Env:       env,
+		ParseFile: d.parseFile,
+	}
+	loaded, err := packages.Load(cfg, "./...")
+	if err != nil {
+		return fmt.Errorf("surface: load %s: %w", p.ModuleDir, err)
+	}
+	for _, lp := range loaded {
+		for _, e := range lp.Errors {
+			d.issues = append(d.issues, fmt.Sprintf("load error in %s: %v", lp.PkgPath, e))
+		}
+	}
+	reach, external := d.reachable(loaded, p.Main)
+	if len(reach) == 0 {
+		return fmt.Errorf("surface: product main %q not found in %s", p.Main, p.ModuleDir)
+	}
+	for mod, v := range external {
+		d.add(Decl{Kind: KindModule, Component: p.Component, Key: mod, Pos: filepath.ToSlash(filepath.Join(p.ModuleDir, "go.mod")), Detail: v})
+	}
+	for _, rp := range reach {
+		d.analyzed[rp.PkgPath] = true
+	}
+	d.findSinks(reach)
+	d.checkRegistriesReadOnly(p.Component, reach)
+	for _, lp := range reach {
+		d.scan(p.Component, lp)
+	}
+	// Every package main in the module must be a declared product or tool.
+	for _, lp := range loaded {
+		if lp.Name == "main" {
+			d.add(Decl{Kind: KindMain, Component: p.Component, Key: lp.PkgPath, Pos: d.relDir(lp.GoFiles)})
+		}
+	}
+	return nil
+}
+
+func (d *discoverer) add(x Decl) { d.decls = append(d.decls, x) }
+
+func (d *discoverer) issue(format string, a ...any) {
+	d.issues = append(d.issues, fmt.Sprintf(format, a...))
+}
+
+func (d *discoverer) relDir(files []string) string {
+	if len(files) == 0 {
+		return "?"
+	}
+	r, err := filepath.Rel(d.repo, filepath.Dir(files[0]))
+	if err != nil {
+		return "?"
+	}
+	return filepath.ToSlash(r)
+}
+
+func (d *discoverer) pos(p token.Pos) string {
+	pp := d.fset.Position(p)
+	r, err := filepath.Rel(d.repo, pp.Filename)
+	if err != nil {
+		r = pp.Filename
+	}
+	return filepath.ToSlash(r) + ":" + strconv.Itoa(pp.Line)
+}
+
+// inCheckout reports whether any source file of p lies inside the repository.
+func (d *discoverer) inCheckout(p *packages.Package) bool {
+	for _, f := range append(append([]string{}, p.GoFiles...), p.CompiledGoFiles...) {
+		if d.insideRepo(f) {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *discoverer) insideRepo(file string) bool {
+	rel, err := filepath.Rel(d.repo, file)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// parseFile parses like go/packages does, but replaces the function bodies of
+// files OUTSIDE the checkout (the standard library, the module cache) with a
+// terminating panic(0). Discovery never analyses those bodies (an external
+// module is a declaration, design §6.1), and importers only need their
+// declarations, so type-checking them is wasted work: this keeps a fixture
+// that imports net/http, and the real tree, fast. Files inside the checkout
+// are parsed unchanged.
+func (d *discoverer) parseFile(fset *token.FileSet, filename string, src []byte) (*ast.File, error) {
+	if d.insideRepo(filename) {
+		return parser.ParseFile(fset, filename, src, parser.AllErrors|parser.ParseComments|parser.SkipObjectResolution)
+	}
+	f, err := parser.ParseFile(fset, filename, src, parser.SkipObjectResolution)
+	if f == nil {
+		return nil, err
+	}
+	for _, decl := range f.Decls {
+		if fd, ok := decl.(*ast.FuncDecl); ok && fd.Body != nil {
+			at := fd.Body.Lbrace
+			fd.Body.List = []ast.Stmt{&ast.ExprStmt{X: &ast.CallExpr{
+				Fun: &ast.Ident{NamePos: at, Name: "panic"}, Lparen: at, Rparen: at,
+				Args: []ast.Expr{&ast.BasicLit{ValuePos: at, Kind: token.INT, Value: "0"}},
+			}}}
+		}
+	}
+	return f, err
+}
+
+// reachable returns the packages discovery must ANALYSE: every package
+// transitively imported by main whose source lives inside the checkout,
+// whatever module it belongs to. Scoping by module path let a pull request
+// move a reader into a local module (`replace example.com/knobs => ./knobs`)
+// and out of the inspection boundary (ASTRA round 4). Packages from OUTSIDE
+// the checkout (the module cache, or a replace pointing outside the
+// repository) execute in the product but are not analysed: they are returned
+// as modules, each a declaration the manifest must claim.
+func (d *discoverer) reachable(loaded []*packages.Package, main string) (analysed []*packages.Package, external map[string]string) {
+	var root *packages.Package
+	for _, p := range loaded {
+		if p.PkgPath == main {
+			root = p
+		}
+	}
+	if root == nil || root.Module == nil {
+		return nil, nil
+	}
+	seen := map[string]*packages.Package{}
+	external = map[string]string{}
+	var walk func(*packages.Package)
+	walk = func(p *packages.Package) {
+		if seen[p.PkgPath] != nil || p.Module == nil { // visited, or standard library
+			return
+		}
+		if !d.inCheckout(p) {
+			external[p.Module.Path] = moduleDetail(p.Module)
+			return
+		}
+		seen[p.PkgPath] = p
+		for _, imp := range p.Imports {
+			walk(imp)
+		}
+	}
+	walk(root)
+	analysed = make([]*packages.Package, 0, len(seen))
+	for _, p := range seen {
+		analysed = append(analysed, p)
+	}
+	sort.Slice(analysed, func(i, j int) bool { return analysed[i].PkgPath < analysed[j].PkgPath })
+	return analysed, external
+}
+
+func moduleDetail(m *packages.Module) string {
+	if m.Replace != nil {
+		v := "replace " + m.Replace.Path
+		if m.Replace.Version != "" {
+			v += " " + m.Replace.Version
+		}
+		return v
+	}
+	return m.Version
+}
+
+// callee returns the static callee of call (function or method), or nil.
+func callee(info *types.Info, call *ast.CallExpr) types.Object {
+	switch f := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		return info.Uses[f]
+	case *ast.SelectorExpr:
+		if sel := info.Selections[f]; sel != nil {
+			return sel.Obj()
+		}
+		return info.Uses[f.Sel]
+	case *ast.IndexExpr: // explicit instantiation f[T](...)
+		return calleeIdent(info, f.X)
+	case *ast.IndexListExpr:
+		return calleeIdent(info, f.X)
+	}
+	return nil
+}
+
+func calleeIdent(info *types.Info, e ast.Expr) types.Object {
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		return info.Uses[x]
+	case *ast.SelectorExpr:
+		return info.Uses[x.Sel]
+	}
+	return nil
+}
+
+// objKey is a stable name for a function or method: "pkg.Name" or
+// "pkg.(Recv).Name".
+func objKey(o types.Object) string {
+	if o == nil || o.Pkg() == nil {
+		return ""
+	}
+	if recv := receiverName(o); recv != "" {
+		return o.Pkg().Path() + ".(" + recv + ")." + o.Name()
+	}
+	return o.Pkg().Path() + "." + o.Name()
+}
+
+// receiverName returns the named receiver type of a method, or "".
+func receiverName(o types.Object) string {
+	fn, ok := o.(*types.Func)
+	if !ok {
+		return ""
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	if !ok || sig.Recv() == nil {
+		return ""
+	}
+	t := sig.Recv().Type()
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	if n, ok := types.Unalias(t).(*types.Named); ok {
+		return n.Obj().Name()
+	}
+	return ""
+}
+
+func constString(info *types.Info, e ast.Expr) (string, bool) {
+	tv, ok := info.Types[e]
+	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+		return "", false
+	}
+	return constant.StringVal(tv.Value), true
+}
+
+// paramIndex maps each named parameter object of a function to its index.
+func paramIndex(info *types.Info, ft *ast.FuncType) map[types.Object]int {
+	m := map[types.Object]int{}
+	i := 0
+	for _, fl := range ft.Params.List {
+		if len(fl.Names) == 0 {
+			i++
+			continue
+		}
+		for _, n := range fl.Names {
+			m[info.Defs[n]] = i
+			i++
+		}
+	}
+	return m
+}
+
+// enclosingName names a declaration site: "pkg.Func" or "pkg.<pkg-var>".
+func enclosingName(pkgName string, fd *ast.FuncDecl) string {
+	if fd == nil {
+		return pkgName + ".<pkg-var>"
+	}
+	return pkgName + "." + fd.Name.Name
+}

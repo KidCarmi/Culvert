@@ -758,6 +758,12 @@ var uiRoutes = []uiRouteMetadata{
 			{Method: "POST", MinRole: RoleAdmin, Mutating: true, AuditExpected: true},
 			{Method: "DELETE", MinRole: RoleAdmin, Mutating: true, AuditExpected: true},
 		}},
+	{Path: "/api/cluster/seeded-lists", Handler: "apiSeededLists", Domain: "cluster", Public: false,
+		Methods: []uiRouteMethod{{Method: "GET", MinRole: RoleViewer}}},
+	{Path: "/api/cluster/seeded-lists/adopt", Handler: "apiSeededListAdopt", Domain: "cluster", Public: false,
+		Methods: []uiRouteMethod{
+			{Method: "POST", MinRole: RoleAdmin, Mutating: true, AuditExpected: true},
+		}},
 	{Path: "/api/cluster/bootstrap/", Handler: "apiBootstrapRouter", Domain: "cluster", Public: true,
 		Methods: []uiRouteMethod{{Method: MethodAny, MinRole: RolePublic, Note: "on uiAuthMiddleware's public allowlist; its own single-use, time-limited enrollment token is the auth (bootstrap.go)"}}},
 
@@ -844,6 +850,14 @@ var uiRoutes = []uiRouteMetadata{
 	{Path: "/api/maintenance-agent", Handler: "apiMaintAgentStatus", Domain: "support", Public: false,
 		Methods: []uiRouteMethod{{Method: "GET", MinRole: RoleViewer,
 			Note: "read-only agent version/privilege-posture/compose-stack health via the CP-local maintenance agent"}}},
+	// Maintenance-agent recovery-policy write path (owner decision D3,
+	// milestone 2): the four recovery policy keys, qualified values only,
+	// into the agent's overlay for its next start. Not configuration
+	// versioned (agent host state; config_surfaces.go
+	// maint_agent_recovery_policy).
+	{Path: "/api/maintenance-agent/policy", Handler: "apiMaintAgentPolicy", Domain: "support", Public: false,
+		Methods: []uiRouteMethod{{Method: "PUT", MinRole: RoleAdmin, Mutating: true, AuditExpected: true,
+			Note: "change the maintenance agent's recovery policy (four keys, qualified values) for its next start via the CP-local agent's PUT /v1/policy; confirmation required"}}},
 
 	// Supportability framework (M1) — redacted csb/1 diagnostic bundles.
 	{Path: "/api/support/status", Handler: "apiSupportStatus", Domain: "support", Public: false,

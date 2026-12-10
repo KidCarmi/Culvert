@@ -101,24 +101,6 @@ func policyRulesFingerprint(rules []PolicyRule) string {
 	return string(b)
 }
 
-// runningPolicyGeneration is the running store's generation, for
-// publishIfRunningPolicyChangedSince.
-func runningPolicyGeneration() int64 {
-	v, _ := policyStore.policyVersion()
-	return v
-}
-
-// publishIfRunningPolicyChangedSince publishes when the running rulebase moved
-// past before. For doors whose effect on the running rules is conditional: an
-// object rename cascades onto the rules that reference the object, and a
-// rename nothing references changes no rule.
-func publishIfRunningPolicyChangedSince(before int64, door string) error {
-	if runningPolicyGeneration() == before {
-		return nil
-	}
-	return publishRunningPolicyChange(door)
-}
-
 // publishAfterPolicyFileReload publishes at the END of a configuration reload
 // that re-read the policy file, so the snapshot carries the whole reloaded
 // state. Nothing is published when no policy file is configured (path "") or

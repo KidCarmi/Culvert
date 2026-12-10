@@ -99,7 +99,7 @@ func newRunner(cfg *config.Config) (*runner.Runner, error) {
 }
 
 func run(configPath string) error {
-	cfg, err := config.Load(configPath)
+	cfg, err := loadConfig(configPath)
 	if err != nil {
 		return err
 	}
@@ -130,8 +130,7 @@ func run(configPath string) error {
 	}
 	defer func() { _ = instLock.Release() }()
 
-	auditPath := filepath.Join(cfg.StateDir, "audit.jsonl")
-	al, err := audit.New(auditPath)
+	al, auditPath, err := openAuditLog(cfg)
 	if err != nil {
 		return err
 	}

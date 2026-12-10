@@ -5,8 +5,8 @@
 Authoritative source: `api/route-classification.yaml` (enforced by the route-coverage gate).
 This file is generated and drift-checked; the totals below are counted from the manifest, not asserted by hand.
 
-- **Total method-entries:** 374
-- **Documented:** 362
+- **Total method-entries:** 377
+- **Documented:** 365
 - **Exempt:** 12 (all `intentionally-undocumented` non-REST surfaces)
 
 ## Intentionally-undocumented (non-REST) surfaces
@@ -32,7 +32,7 @@ This file is generated and drift-checked; the totals below are counted from the 
 |---|---|---|
 | auth | 21 | 15 |
 | cdr | 14 | 14 |
-| cluster | 36 | 35 |
+| cluster | 38 | 37 |
 | dashboard | 13 | 12 |
 | governance | 1 | 1 |
 | mcp | 37 | 37 |
@@ -44,4 +44,4 @@ This file is generated and drift-checked; the totals below are counted from the 
 | settings | 31 | 31 |
 | setup | 2 | 2 |
 | static | 4 | 0 |
-| support | 44 | 44 |
+| support | 45 | 45 |
