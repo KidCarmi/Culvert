@@ -647,6 +647,11 @@ func runResetPasswordCommand(s *startupState) error {
 	if len(parts) != 2 || parts[0] == "" || len(parts[1]) < 8 {
 		return fmt.Errorf("usage: --reset-password username:newpassword (min 8 chars)")
 	}
+	release, err := takeResetPasswordWriterLock(dataDir)
+	if err != nil {
+		return err
+	}
+	defer release()
 	usersPath := *s.uiUsersFile
 	if usersPath == "" {
 		usersPath = filepath.Join(dataDir, "ui_users.json")
