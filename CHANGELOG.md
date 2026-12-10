@@ -28,6 +28,18 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Diagnostics now warns when CDR has recently skipped oversize documents
+  (Product Experience).** A document larger than the per-file cap
+  (`cdr.max_file_size_mb`, at most 50 MB, or the Sluice profile's lower
+  limit) skips CDR and continues unsanitized under either `fail_mode`; DPI
+  and antivirus still run after it. That is not a fail-mode event, so the
+  `cdr` and `cdr_fail_open_recent` rows stayed quiet and no request-log row
+  was written: the only signals were `culvert_cdr_oversize_skipped_total` on
+  `/metrics` and a log line. A new report-only `cdr_oversize_skipped_recent`
+  WARN row gives the count since startup, the effective cap and how long ago
+  the latest skip happened (monotonic clock), and clears 24h after the last
+  one. No row while CDR is off or before any skip; no cap or outcome changes.
+
 - **The health report says when `CULVERT_CA_PROVENANCE` was rejected.** A
   value other than exactly `culvert-managed` or `imported` (for example
   `culvert_managed` or `Culvert-Managed`) was logged once at boot and ignored,
