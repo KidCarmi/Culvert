@@ -503,6 +503,44 @@ func apiAuthLockouts(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// errPasswordChangeStale reports that, inside the roster transaction, the
+// current password no longer authenticated the account: it was deleted, or its
+// password was replaced, after the request's first check.
+var errPasswordChangeStale = errors.New("account changed during password change")
+
+// changeOwnPasswordDurably is apiAuthChangePassword's roster write. It
+// re-verifies the current password INSIDE the roster transaction. The handler's
+// own check runs before it, so an admin's delete or password reset of this
+// account that committed in between used to be overwritten by a request
+// authorized against the roster as it stood before: a deleted account came
+// back, a reset password was replaced. Every roster mutation commits under this
+// transaction, so here the proof and the write are one decision. Only a change
+// that is about to succeed pays the second bcrypt; the handler's early check
+// still refuses a wrong password without taking the roster lock.
+func changeOwnPasswordDurably(username, currentPass, newPass string, role UIRole) error {
+	return cfg.mutateRosterDurably(func() error {
+		if _, ok := cfg.VerifyUIUser(username, currentPass); !ok {
+			return errPasswordChangeStale
+		}
+		return cfg.ChangeUIUserPassword(username, newPass, role)
+	})
+}
+
+// refusePasswordChange answers a self-service password change that did not
+// commit, when the cause is one it owns: a stale authorization (the documented
+// 403 — at commit time the supplied current password is not this account's
+// password) or an unpersisted roster (refuseRosterChange). It reports false for
+// anything else, which the caller answers itself.
+func refusePasswordChange(w http.ResponseWriter, r *http.Request, username string, err error) bool {
+	if errors.Is(err, errPasswordChangeStale) {
+		auditEvent(r, "auth.password_change.fail", boundAuditIdentity(username),
+			"self-service password change refused: account deleted or password changed during the request")
+		http.Error(w, "current password is incorrect", http.StatusForbidden)
+		return true
+	}
+	return refuseRosterChange(w, r, "auth.password_change", username, err)
+}
+
 // POST /api/auth/change-password — self-service password change for any authenticated user.
 // Body: {"current_password": "...", "new_password": "..."}
 // Verifies the current password before accepting the change.
@@ -591,10 +629,8 @@ func apiAuthChangePassword(w http.ResponseWriter, r *http.Request) {
 	//
 	// Self-service: keep the account's role (and any persisted raw role) —
 	// a password change is not a role assignment (SEC-RBAC-ROLE-1).
-	if err := cfg.mutateRosterDurably(func() error {
-		return cfg.ChangeUIUserPassword(username, body.NewPass, role)
-	}); !rosterChangeCommitted(err) {
-		if refuseRosterChange(w, r, "auth.password_change", username, err) {
+	if err := changeOwnPasswordDurably(username, body.CurrentPass, body.NewPass, role); !rosterChangeCommitted(err) {
+		if refusePasswordChange(w, r, username, err) {
 			return
 		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
