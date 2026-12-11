@@ -124,6 +124,25 @@ Watch progress in **Secure Upload → Queue** or:
   gateway session (a fresh blob is a fresh session), so a stale hash never lingers.
 - The queue is bounded; completed/rejected records are retained up to a cap and
   then aged out oldest-first.
+- **An internal fault in one attempt** is contained to that bundle's entry and
+  charged like any transient failure: `last_error` names it, `attempts`
+  advances, the backoff applies, and the entry reaches `deferred` at the cap
+  rather than being retried indefinitely. It is also counted
+  (`culvert_support_upload_attempt_panics_total`) and recorded as a crash record
+  under the `support_upload` component. The right value for that counter is
+  zero — a non-zero reading is a Culvert bug worth reporting, not an
+  environmental condition to tune.
+
+### What the gateway is not allowed to decide
+
+The session-init response proposes a chunk size for the transfer. Culvert treats
+it as a proposal: it is capped at 64 MiB, and never exceeds the bundle's own
+size, because that number governs this node's read buffer. A proposal past the
+cap is clamped — the transfer still completes — and the correction is counted as
+`culvert_support_upload_gateway_chunk_clamped_total` with a log line naming the
+advertised size and the bundle. This counter should also read zero; a non-zero
+reading means the configured origin is answering with something no TAC gateway
+should send, which is worth investigating before trusting the delivery path.
 
 ---
 
@@ -178,3 +197,9 @@ admin); delivery/rejection/deferral are audited as `support.bundle.upload{,_reje
   offline.
 - **Entry `rejected`** — the gateway declined it; `last_error` carries a redacted
   reason (entitlement/format/hash). Resolve, then re-consent.
+- **`last_error` says "upload attempt panicked"** — an internal fault, contained
+  to that entry (§4). The entry walks the normal retry ladder to `deferred`;
+  collect a support bundle and report it. Offline export is unaffected.
+- **`culvert_support_upload_gateway_chunk_clamped_total` is non-zero** — the
+  configured origin advertised a chunk size past Culvert's 64 MiB cap (§4). The
+  transfer is unaffected; verify the origin is the intended TAC gateway.

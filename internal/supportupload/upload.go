@@ -33,6 +33,25 @@ import (
 const (
 	// defaultChunkSize is used when the gateway's init response does not pin one.
 	defaultChunkSize = 4 << 20 // 4 MiB
+	// MaxChunkSize is the largest read buffer this client will allocate,
+	// however large a chunk size the gateway asks for.
+	//
+	// The gateway's :init response is the ONLY place a remote party picks a
+	// number that sizes memory on the appliance, and this package already
+	// treats that party as untrusted everywhere else: the origin must be
+	// https and public, every dial and every redirect hop is SSRF-guarded,
+	// each response body is read under maxRespBytes, the returned session id
+	// is path-escaped, the returned offset must advance, and the returned
+	// receipt hash is re-compared against the bytes we sent. The chunk size
+	// was the one value taken as given, and it is the one that allocates.
+	//
+	// It is CLAMPED rather than refused because it sizes our own reads only —
+	// the gateway accepts a PUT at any offset, which is why the resume path in
+	// package main picks its own size — so a transfer under a corrected size
+	// still completes, and a gateway that is merely misconfigured costs an
+	// operator nothing. 64 MiB is well above the 4 MiB default and well below
+	// any value that would pressure a gateway appliance's heap.
+	MaxChunkSize = 64 << 20
 	// maxRespBytes bounds every response body read (all responses are tiny JSON).
 	maxRespBytes = 64 << 10
 	// defaultTimeout bounds each individual request (not the whole transfer).
@@ -156,7 +175,40 @@ func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
+// BoundChunkSize returns the read-buffer length to allocate for a transfer of
+// size bytes against a gateway that advertised gatewayChunk, and reports whether
+// that advertised value had to be corrected down from past MaxChunkSize.
+//
+// It is exported because the bound has to hold AT THE ALLOCATION and there are
+// two allocation sites: this package's Upload, and package main's resume-aware
+// transferSealed, which drives Init/Status/PutChunk/Complete directly and so
+// never passes through Upload. A ceiling applied inside Init would leave the
+// second site unprotected, and clamping silently inside Init would also hide the
+// correction from the only layer that can count it.
+//
+// clamped reports a gateway anomaly, so it is true ONLY for a value past the
+// ceiling. Sizing the buffer down to a small bundle is right-sizing and says
+// nothing about the gateway, so it is not reported — and it is applied second,
+// which is why an absurd advertised size is still reported for a tiny bundle.
+func BoundChunkSize(gatewayChunk, size int64) (n int64, clamped bool) {
+	n = gatewayChunk
+	if n <= 0 {
+		n = defaultChunkSize
+	}
+	if n > MaxChunkSize {
+		n, clamped = MaxChunkSize, true
+	}
+	if size > 0 && n > size {
+		n = size
+	}
+	return n, clamped
+}
+
 // Init opens an upload session and returns its id + the gateway-chosen chunk size.
+// The size is the gateway's own number, floored at defaultChunkSize when it is
+// non-positive; it is NOT capped here. The cap belongs at the allocation
+// (BoundChunkSize), so a caller sees what the gateway actually said and can
+// report a correction instead of inheriting one silently.
 func (c *Client) Init(ctx context.Context, m Meta) (uploadID string, chunkSize int64, err error) {
 	var resp struct {
 		UploadID  string `json:"upload_id"`
@@ -236,9 +288,10 @@ func (c *Client) Upload(ctx context.Context, m Meta, ra io.ReaderAt, size int64)
 	if err != nil {
 		offset = 0 // a fresh session has nothing to resume; status is best-effort here
 	}
-	buf := make([]byte, chunkSize)
+	bufLen, _ := BoundChunkSize(chunkSize, size)
+	buf := make([]byte, bufLen)
 	for offset < size {
-		n := chunkSize
+		n := bufLen
 		if rem := size - offset; rem < n {
 			n = rem
 		}
