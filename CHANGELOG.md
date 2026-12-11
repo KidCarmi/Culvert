@@ -9,6 +9,31 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **The TAC upload gateway no longer sizes this node's allocation, and a faulting
+  upload attempt no longer repeats forever (CHAOS-140).** The secure-upload client
+  treats the gateway as untrusted everywhere — https-only origin, SSRF guard on the
+  dial and on every redirect hop, a 64 KiB cap on every response body, the session
+  id path-escaped, the received offset advance-checked, the receipt hash
+  re-compared against the bytes sent. One field escaped that treatment and it was
+  the one that allocates: the `chunk_size` in the gateway's session-init response
+  reached a single buffer allocation with a floor at zero and no ceiling. A
+  12-byte bundle against an advertised 1 GiB allocated 1 GiB; an absurd value
+  raised a `makeslice` panic, and a value the host could not satisfy would have
+  been a fatal out-of-memory throw that no crash guard can recover — the whole
+  gateway, not just the upload. The operator-configured CDR chunk size was
+  already validated to 16–3072 KiB; this one now is too. The bound holds at the
+  allocation in both transfer paths: a value past a 64 MiB ceiling is clamped and
+  the correction is **counted**, and the buffer is never larger than the bundle.
+  Clamping rather than refusing keeps a misconfigured gateway from costing an
+  operator a delivery, because the size governs only this node's own reads.
+  Separately, a panic inside one upload attempt used to unwind before the queue
+  entry was saved, so the attempt was never charged: the entry stayed `queued`
+  with `attempts=0`, stayed due, and faulted again every 30 s for the life of the
+  process, never reaching the retry cap. A faulting attempt is now contained to
+  its own entry and charged like any transient failure — attempts, backoff, then
+  `deferred` with the cause recorded — and the crash record is still written. New
+  on `/metrics`: `culvert_support_upload_gateway_chunk_clamped_total` and
+  `culvert_support_upload_attempt_panics_total`, both of which should read zero.
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
   the live count of running matches, booked and given back one for one, so the

@@ -49,6 +49,74 @@ load-bearing half of that check finds `CHAOS-138` (#2292) and `CHAOS-139` (#2297
 held by open, unmerged pull requests, so the highest claimed ANYWHERE is 139 and
 this sweep takes 140 and will not move.
 
+The 2026-12-11 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-11.md) —
+CHAOS-140 (THE ONE GATEWAY FIELD NOBODY BOUNDED WAS THE ONE THAT ALLOCATES). The
+support-upload client treats the TAC gateway as untrusted in every respect its
+own package comment claims: https-only origin, `ssrf.SafeDialContext` on the
+post-resolution dial, `ssrf.PrivateHost` plus an https check on every redirect
+hop, a 64 KiB cap on every response body, `url.PathEscape` on the returned
+session id, an advance check on the returned offset, and the returned receipt
+hash re-compared against the bytes sent — TWICE, in the engine and again in the
+wire layer. One field escaped all of it, and it was the one that sizes memory:
+`chunk_size` from the `:init` response reached `make([]byte, n)` with a floor at
+`<= 0` and NO CEILING, at BOTH allocation sites (`support_upload_wire.go:341` on
+the production resume-aware path, `internal/supportupload/upload.go:239` in the
+engine's own `Upload`). **The asymmetry is internal to this tree and one line
+wide:** the CDR chunk size, which an OPERATOR configures, is validated to
+16–3072 KiB at `config.go:744`; the one a REMOTE PEER chooses was not validated
+at all. Measured through the production path with a 12-byte bundle and the
+cumulative `TotalAlloc` delta (chosen over any residency measure because a large
+`make` takes fresh zeroed pages that may never be faulted in, so RSS can read
+small while the allocator has been asked for a gigabyte): 8 → 160 bytes,
+1 MiB → 1,048,720, **1 GiB → 1,073,741,968**, and `1<<62` →
+`runtime error: makeslice: len out of range` out of `transferSealed`. The
+reachable worst case is worse than the panic: the runtime's answer to an
+allocation it cannot satisfy is a FATAL `out of memory` throw, which no crash
+guard in this tree can recover, so one `:init` response could take the proxy, the
+control plane and the admin API down with the support upload. **SECOND LIMB, same
+attempt:** that panic unwinds through `drainUploadEntry` and out of
+`finishUploadDrain` BEFORE `saveUploadQueueEntry`, so the attempt's outcome is
+never written — measured over three consecutive guarded ticks, all three
+identical: `state="queued" attempts=0 nextRetryAt=0`, still due. `Attempts` never
+advances, so `maxUploadAttempts` can never trip and the entry can never reach
+`deferred`: an unbacked-off fault loop for the life of the process whose only
+trace is one crash record per tick — while the worker's own comment claims "A
+fault in one entry costs one tick". Shipped: the bound holds AT THE ALLOCATION,
+in both sites, through `supportupload.BoundChunkSize`, which clamps a value past
+a 64 MiB ceiling, COUNTS that correction, and additionally never sizes the buffer
+past the bundle; clamping rather than refusing is right because the size governs
+only our own reads (the gateway accepts a PUT at any offset), so a misconfigured
+gateway costs an operator no delivery; `Init` still returns the gateway's RAW
+number, because the layer that can report a correction must be able to see one;
+and the fault is contained AT THE ATTEMPT, where it becomes an ordinary transient
+failure the existing ladder already charges — attempts, backoff, `deferred` at
+the cap, the cause on the entry — with the crash record still written under the
+same component name. Right-sizing a small bundle is deliberately NOT counted, so
+the counter means "a gateway said something no gateway should say" rather than
+"a bundle was small". NOT the same finding as `CHAOS-128` (#2119, open), which
+reached the same unbounded ladder from a persist write that FAILS: its
+hold-in-RAM repair cannot help an attempt that produces no outcome to hold, and
+this round's containment cannot help a failing write. Both touch
+`finishUploadDrain`, so whichever merges second needs a trivial rebase. Two new
+counters on `/metrics`
+(`culvert_support_upload_gateway_chunk_clamped_total`,
+`culvert_support_upload_attempt_panics_total`), both documented as invariant
+violations whose right value is zero; twelve gates, eight mutations, all caught.
+**Highest-value handover, confirmed first-hand rather than taken from a worker
+summary:** `internal/blocklist/blocklist.go:259-269` reads the `.mode` sidecar as
+`if err == nil { … }` WITH NO `else`, so any read error — EACCES after a remount,
+EIO, the path replaced by a directory, a partial restore — leaves the mode at its
+`"block"` default and silently converts an ALLOWLIST deployment into a permissive
+blocklist, admitting every unlisted destination at the `preDispatchBlocked` gate.
+The unrecognized-VALUE case logs; the unreadable-FILE case logs nothing, and the
+sidecar is the only boot-time source of the mode. The sibling engine is the
+control and argues the case explicitly: `internal/admission/engine.go:301-307`
+stores a corrupt IP-filter mode verbatim and fails closed in `Allowed()` because
+coercing it to `"block"` "would silently convert a corrupted allowlist deployment
+into a permissive blocklist". One engine wrote the reasoning down; its sibling
+does the thing it warns against.
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind
