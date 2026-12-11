@@ -8,6 +8,47 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-11 — `CHAOS-140` CLAIMED (placeholder, commit one). Domain: WHAT THE TAC
+UPLOAD GATEWAY IS ALLOWED TO MAKE THIS NODE ALLOCATE, and what happens to the
+retry ladder when that allocation fails. The support-upload client treats the
+gateway as UNTRUSTED by construction — https-only origin, `ssrf.SafeDialContext`
+on the dial, `ssrf.PrivateHost` on every redirect hop, a 64 KiB cap on every
+response body, `url.PathEscape` on the returned session id, an advance check on
+the returned offset, and a re-verification of the returned receipt hash
+(`internal/supportupload/upload.go`, `support_upload_wire.go:341-360`). ONE field
+in the gateway's `:init` response escapes that treatment, and it is the one that
+sizes memory: `chunk_size` reaches `make([]byte, chunkSize)`
+(`support_upload_wire.go:341`, and again at `internal/supportupload/upload.go:239`
+in the engine's own `Upload`) with a floor at `cs <= 0` and NO CEILING
+(`internal/supportupload/upload.go:160-180`). The asymmetry is internal to this
+tree: the CDR chunk size, which an OPERATOR configures, is validated to 16–3072
+KiB at `config.go:744`; the one a REMOTE PEER chooses is unvalidated. Measured
+through the production path with a 12-byte bundle, `chunk_size` is the allocation:
+1 GiB advertised → 1,073,741,968 bytes allocated; `1<<62` advertised →
+`runtime error: makeslice: len out of range` out of `transferSealed`. SECOND LIMB,
+same attempt: that panic unwinds through `drainUploadEntry` BEFORE
+`finishUploadDrain` reaches `saveUploadQueueEntry` (`support_upload_worker.go:79-81`),
+so the on-disk entry keeps `state=queued attempts=0 next_retry_at=0` and is DUE
+AGAIN on the next 30 s tick — measured over three consecutive guarded ticks, all
+three identical. `Attempts` never advances, so `maxUploadAttempts`
+(`support_upload_queue.go:46`) can never trip and the entry can never reach
+`deferred`: an unbacked-off panic loop for the life of the process, whose only
+trace is one crash record per tick, and the worker's own comment claims the
+opposite ("A fault in one entry costs one tick", `support_upload_worker.go:52-54`).
+NOT the same finding as `CHAOS-128` (#2119, open): that round reached the same
+UNBOUNDED LADDER from a different cause — a persist write that FAILS — and its
+hold-in-RAM repair cannot help here, because a panicked attempt produces no
+outcome to hold. This round is cut from `origin/main` and carries none of #2119's
+behaviour, per the root guide's rule against mixing an unmerged branch's behaviour
+into main; both touch `finishUploadDrain`, so whichever merges second needs a
+trivial rebase. Id claimed in this committed row before any code was written, per
+the convention below and checked against `origin/main` rather than the working
+tree per the 2026-09-25 amendment: `CHAOS-137` is the highest id on `origin/main`
+(at `f08d88e`), and the open-PR sweep that the 2026-12-08 round made the
+load-bearing half of that check finds `CHAOS-138` (#2292) and `CHAOS-139` (#2297)
+held by open, unmerged pull requests, so the highest claimed ANYWHERE is 139 and
+this sweep takes 140 and will not move.
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind
