@@ -274,7 +274,15 @@ Recorded here as a residual rather than left implicit.
    advance but not for exceeding `size`, which is harmless now because the loop
    exits on `offset < size` — and would stop being harmless if any future code
    indexed with it.
-6. **CHAOS-128 (#2119) is the other half of limb 2 and is still open.** It
+6. **A zero-length sealed blob still allocates the bounded chunk.**
+   `BoundChunkSize` treats `size <= 0` as "size unknown, do not right-size",
+   which is what the engine's `Upload` needs, so a 0-byte sealed bundle
+   (truncated file) against an absurd advertised chunk size allocates the 64 MiB
+   ceiling for a loop that then does not run. The cost is a transient allocation
+   on a path that is already two anomalies deep, and narrowing the helper's
+   contract for one caller would cost more than it buys; recorded rather than
+   fixed.
+7. **CHAOS-128 (#2119) is the other half of limb 2 and is still open.** It
    reached the same unbounded ladder from a *persist write that fails*, and its
    hold-in-RAM repair cannot help a panicked attempt, which produces no outcome
    to hold. Conversely this round's containment does not fix a failing write.
