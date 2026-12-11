@@ -1474,16 +1474,19 @@ func installSignalHandlers(s *startupState) (quit, sighup chan os.Signal) {
 	reloader := newSighupReloader(sighup, func() {
 		if *s.configPath == "" {
 			logger.Println("SIGHUP received but no -config path set; ignoring")
+			recordConfigFileReload(configReloadNoConfigPath)
 			return
 		}
 		logger.Printf("SIGHUP received — reloading config from %s", *s.configPath)
 		reloaded, err := loadFileConfig(*s.configPath)
 		if err != nil {
 			logger.Printf("Config reload error: %v — keeping current config", err)
+			recordConfigFileReload(classifyConfigFileReloadErr(err))
 			return
 		}
 		reloaded.logDeprecatedRateLimitKey()
 		applyHotReload(reloaded)
+		recordConfigFileReload(configReloadApplied)
 		logger.Println("Config reload finished")
 	})
 	go reloader.run(appLifecycleCtx)
