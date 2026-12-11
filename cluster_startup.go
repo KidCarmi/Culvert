@@ -82,13 +82,14 @@ func resolveClusterDBPathOnDisk(cfg clusterStartupConfig) string {
 	if clusterStatePresent(cfg.ClusterDBPath) || !clusterStatePresent(cfg.LegacyClusterDB) {
 		return cfg.ClusterDBPath
 	}
-	logger.Printf("ClusterDB: no cluster state at %q; keeping the existing state at legacy path %q (stop the process and move cluster.json, cluster-ca.*, %s and %s beside %q to adopt the data-dir location)",
-		sanitizeLog(cfg.ClusterDBPath), sanitizeLog(cfg.LegacyClusterDB), haConfigFile, provenanceKeyringFile, sanitizeLog(cfg.ClusterDBPath))
+	logger.Printf("ClusterDB: no cluster state at %q; keeping the existing state at legacy path %q (stop the process and move cluster.json, cluster-ca.*, %s, %s and %s beside %q to adopt the data-dir location)",
+		sanitizeLog(cfg.ClusterDBPath), sanitizeLog(cfg.LegacyClusterDB), haConfigFile, haPromiseFile, provenanceKeyringFile, sanitizeLog(cfg.ClusterDBPath))
 	return cfg.LegacyClusterDB
 }
 
 // clusterStatePresent reports whether the state file at dbPath, or any file
-// stored beside it (cluster CA pair, HA config, provenance keyring), exists.
+// stored beside it (cluster CA pair, HA config, a standby's durable HA
+// promise, provenance keyring), exists.
 func clusterStatePresent(dbPath string) bool {
 	dir := filepath.Dir(dbPath)
 	for _, p := range []string{
@@ -96,6 +97,7 @@ func clusterStatePresent(dbPath string) bool {
 		filepath.Join(dir, "cluster-ca.crt"),
 		filepath.Join(dir, "cluster-ca.key"),
 		filepath.Join(dir, haConfigFile),
+		filepath.Join(dir, haPromiseFile),
 		filepath.Join(dir, provenanceKeyringFile),
 	} {
 		if _, err := os.Stat(p); err == nil || !os.IsNotExist(err) {

@@ -53,7 +53,7 @@ func TestClusterStateDB_DefaultIsOnTheDataDirBackupSurface(t *testing.T) {
 // the data dir on its own would generate a NEW cluster CA, and every enrolled
 // Data Plane would lose mTLS trust in the control plane.
 func TestClusterStateDB_ExistingCWDStateIsKept(t *testing.T) {
-	for _, name := range []string{"cluster.json", "cluster-ca.crt", "cluster-ca.key", haConfigFile, provenanceKeyringFile} {
+	for _, name := range []string{"cluster.json", "cluster-ca.crt", "cluster-ca.key", haConfigFile, haPromiseFile, provenanceKeyringFile} {
 		t.Run(name, func(t *testing.T) {
 			data := t.TempDir()
 			t.Chdir(t.TempDir())
