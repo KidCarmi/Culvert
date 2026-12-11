@@ -54,6 +54,14 @@ func loadAuth(auth authStartupConfig) {
 	} else {
 		warnRosterNotDurable()
 	}
+	// CHAOS-139: establish the durable setup anchor once, now, rather than on
+	// the first admin request. bootstrapWindowOpen is the only path that seals
+	// an undetermined anchor, and its production callers are all on the admin
+	// plane, so without this a node booted on an unreadable roster reported
+	// culvert_setup_window_sealed 0 on /metrics and no diagnostics row until
+	// someone visited the UI. The call is read-only apart from the seal's own
+	// latched log line, and the seal is close-only, so it cannot open anything.
+	_ = bootstrapWindowOpen()
 	warnOversizeConfiguredUsernames()
 }
 

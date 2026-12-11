@@ -8,6 +8,135 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-10 — `CHAOS-139` CLAIMED (placeholder, commit one). Domain: the
+UNAUTHENTICATED FIRST-RUN BOOTSTRAP WINDOW, asked the one question CHAOS-103 did
+not: what happens when the durable anchor cannot be READ at all.
+`bootstrapWindowOpen` grants unauthenticated `RoleAdmin` to every admin API
+(`ui_middleware.go:273`) while `cfg.IsConfigured()` is false AND
+`durableSetupComplete()` says the roster records no completed setup
+(`setup_bootstrap_window.go:62`). CHAOS-103 added that durable second anchor to
+close the second-process route. But the anchor has only TWO answers where it
+needs THREE: `durableSetupComplete` is documented as "False whenever that cannot
+be established — no configured path, an absent, unreadable or corrupt file"
+(`setup_bootstrap_window.go:72-74`), so "I could not find out" is returned as
+"no setup has happened", which is the PERMISSIVE answer. A roster that cannot be
+read or parsed therefore REOPENS the unauthenticated admin control plane on a
+gateway that has been configured for a year. `loadAuth` logs the load failure
+and boots on (`auth_startup.go:49-51`), so nothing stops it. Three states reach
+it, each in the SIMULATE list: a CORRUPT roster (power loss on a volume that
+cannot fsync, a truncated restore, a hand-edit) — which CHAOS-05 quarantines,
+leaving the path absent and the real accounts in a `.corrupt.*` sibling; an
+UNREADABLE roster (EACCES after an image upgrade changes the container UID, EIO,
+or the roster path resolving to a directory — the "bind-mount source resolved to
+the wrong file type" case the product itself names at `main.go:674-688`); and a
+corrupt roster whose quarantine RENAME failed, which leaves the bad file in
+place. The product already holds the correct doctrine for this exact file and
+refuses to act on this exact unproven absence: `--reset-password` proceeds "ONLY
+when Lstat itself affirmatively proves usersPath is gone (os.IsNotExist). Any
+other Lstat outcome ... is not proof of absence, so it must abort too"
+(`main.go:683-688`) — and `internal/writerlock` carries the three-verdict model
+(Acquired / Held / UNDETERMINED) that is missing here, with
+`datadir_writer_lock.go`'s rule that only a POSITIVELY identified signal may
+decide. One path refuses to overwrite a roster it cannot rule out; the other
+hands unauthenticated RoleAdmin to anyone on the strength of the same
+unprovable absence. Id claimed in this committed row before any code was
+written, per the convention below and checked against `origin/main` rather than
+the working tree per the 2026-09-25 amendment: `CHAOS-137` is the highest id
+anywhere on `origin/main` (at `f08d88e`, which now carries CHAOS-137 as merged
+PR #2286), and `CHAOS-138` is held by OPEN PR #2292, so the highest claimed
+ANYWHERE is 138 and this sweep takes 139 and will not move.
+
+The 2026-12-10 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-10.md) —
+CHAOS-139 (THE WIZARD THAT REOPENED ITSELF). CHAOS-103 gave the unauthenticated
+first-run window a DURABLE second anchor and closed the second-process route.
+This round asked what that anchor answers when it cannot READ the roster at all,
+and found it had two answers where it needs three: `durableSetupComplete`
+returned false "whenever that cannot be established — no configured path, an
+absent, UNREADABLE OR CORRUPT file", collapsing *proven not set up* and *could
+not find out* into the same PERMISSIVE answer. So a roster this node could not
+read or parse reopened the unauthenticated admin control plane on a gateway
+configured a year ago, with `loadAuth` logging the load failure and booting on.
+Measured through the real gates on a build of main, in all three reachable
+states — the roster path resolved to a DIRECTORY (EISDIR, the bind-mount cause
+`main.go` names), the JSON TRUNCATED in place, and the file absent beside the
+`.corrupt.*` sibling CHAOS-05's quarantine left holding the real accounts:
+**`bootstrapWindowOpen` true in all three, an unauthenticated `GET /api/policy`
+granted `role=admin` in all three, and an unauthenticated `POST
+/api/setup/complete` answered 200 `{"ok":true}` in two** — creating the caller's
+admin account, in the quarantined case beside the operator's real roster and in
+the failed-quarantine case OVER the only copy of it. The exposure is the shipped
+deployment: `docker-compose.yml` publishes the admin UI on all interfaces, sets
+`-ui-users-file`, and sets no `-user`, no IdP and no `-ui-allow-ip`, so every
+other `IsConfigured` term is false exactly when the GUI wizard is the credential
+store — and `needsSetup` is public, so the state is discoverable by polling.
+**What makes it a defect rather than a trade-off is that the product already
+held the doctrine, for this same file:** `--reset-password` proceeds "ONLY when
+Lstat itself affirmatively proves usersPath is gone ... Any other Lstat outcome
+is not proof of absence, so it must abort too", because overwriting an intact
+roster destroys every account and TOTP enrollment — and `internal/writerlock`
+carries the three-verdict model (Acquired / Held / UNDETERMINED) with
+`datadir_writer_lock.go`'s rule that only a POSITIVELY identified signal may
+decide. One path refuses to overwrite a roster it cannot rule out; the other
+handed unauthenticated RoleAdmin to whoever asked first on the same unprovable
+absence. Shipped: the anchor answers with a `setupAnchor` and the window opens
+on `anchorNoSetup` ALONE; an undetermined anchor is SEALED for the life of the
+process (close-only, like `durableSetupAnchorSeen`, so repairing the file
+mid-incident cannot reopen the window before a restart); `rosterBytesConfigure`
+is kept unchanged in meaning as the `anchorSetupComplete` arm, so CHAOS-103's
+differential oracle against the real loader still holds; and because a sealed
+window is a hard lockout, it is named to the operator as a `fail` diagnostics
+row carrying the cause class and the `--reset-password` remedy (path-free, the
+row is viewer-visible) plus `culvert_setup_window_sealed` and a
+`{reason}`-labelled gauge. Fourteen gates, including a negative control for
+EVERY legitimate first-run shape — absent roster, `{"users":[]}`, the legacy
+bare array, no roster path — and the CHAOS-103 regression control that a durable
+roster still closes the window by PROOF rather than by sealing. Five mutations,
+with M2/M4/M5 isolating to exactly one anchor case each. **One PRE-EXISTING gate
+is deliberately reversed, and was read rather than overridden:**
+`TestSetupAnchor_NegativeControls` (SEC-SETUPANCHOR-1) listed "corrupt roster"
+among the states that MUST keep the window open, for the stated reason
+"CHAOS-05 quarantines and keeps going; the wizard stays open" — a description of
+the behaviour of the day, and the ONE entry in that list contradicting the
+doctrine the same file and `store.go` both state ("a roster with no usable admin
+is a LOCKOUT to be repaired with the --reset-password break-glass, never a
+reason to grant authority to callers who hold none"). SEC-SETUPANCHOR-1 applied
+that to a CLAMPED role; this round applies it to a roster that cannot be read at
+all, which is a strictly weaker premise. The row was MOVED, not deleted, into
+`TestSetupAnchor_CorruptRosterNowSealsTheWindow` in the same file, asserting the
+opposite authorization outcome with the argument beside it — and keeping that
+case's other two assertions unchanged, because neither `IsConfigured` nor
+`rosterBytesConfigure` changed meaning. The other four cases in that list are
+untouched and still pass, which is the scoping evidence: of five pinned states,
+exactly the one granting unauthenticated admin on unprovable evidence moved. **The round's own
+negative controls caught a defect in its first fix:** the evidence term also
+consulted `stateCorruptionByKind`, which is keyed by KIND and not by path, so it
+answered "some roster in this process was corrupt" and sealed three legitimate
+first-run shapes; it was also redundant, since a quarantine that SUCCEEDED
+leaves the path-scoped sibling and one that FAILED leaves the damaged bytes at
+the path, so the term was removed rather than scoped. Residual, carried
+forward: an unset `-ui-users-file` still gates on `IsConfigured` alone
+(unchanged on purpose — `warnRosterNotDurable` already warns about that
+deployment); deleting the reconciled sibling while the path is absent still
+looks like a fresh install, and the fix for that is a POSITIVE marker of a
+non-fresh install from the other durable surfaces on the volume (config-version
+series, audit log, data epoch, inspection CA), none of which is consulted; and
+no alert fires on the new gauge. **Also swept this round, in four parallel
+bounded investigations, and handed forward rather than fixed** (§11 of the dated
+review, with provenance marked per item): the session REVOCATION LIST is pruned
+by a pure WALL-CLOCK test (`revocationLive` is `now.Unix() <= exp.Unix()`,
+`internal/session/revocation_expiry.go:69`) and `sweepLocked` DELETES on it —
+verified at source — so a forward clock jump destroys live revocations in
+memory, on disk and in the gossip export, silently and irreversibly; that is
+the same CLASS as this round (an unprovable or mis-measured input resolved
+permissively) by a different MECHANISM, and it is the recommended next id.
+Alongside it: `MaxConnsPerHost: 0` on the shared upstream transport (verified at
+source) with no process-wide admission bound on the data plane; several
+`ErrReplacedNotSynced` callers leaving the FILE ahead of MEMORY so an
+unacknowledged change activates at the next restart; and `sseRevalidateEvery`
+counting delivered payloads rather than time. There is also NO clock-skew, NTP
+or rollback detection anywhere in the authentication plane.
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind

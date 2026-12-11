@@ -26,9 +26,11 @@ func withRosterOnDisk(t *testing.T, body string) string {
 	orig := cfg
 	cfg = c
 	resetDurableSetupAnchorForTest()
+	resetSetupWindowSealForTest() // CHAOS-139: the seal is process-wide and close-only
 	t.Cleanup(func() {
 		cfg = orig
 		resetDurableSetupAnchorForTest()
+		resetSetupWindowSealForTest()
 	})
 	return path
 }
