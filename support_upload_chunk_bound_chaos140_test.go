@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"runtime"
@@ -33,7 +34,7 @@ type chunkGateway struct {
 	initCalls int
 }
 
-func (g *chunkGateway) Init(_ context.Context, _ supportupload.Meta) (string, int64, error) {
+func (g *chunkGateway) Init(_ context.Context, _ supportupload.Meta) (uploadID string, chunkSize int64, err error) {
 	g.initCalls++
 	return "sess-140", g.advertise, nil
 }
@@ -99,7 +100,7 @@ func TestCHAOS140_GatewayChunkSizeDoesNotSizeOurAllocation(t *testing.T) {
 		t.Fatalf("a %d-byte bundle allocated %d bytes against an advertised chunk_size of %d; want under %d",
 			len(payload), delta, advertised, ceiling)
 	}
-	if string(g.received) != string(payload) {
+	if !bytes.Equal(g.received, payload) {
 		t.Fatalf("gateway assembled %q, want %q", g.received, payload)
 	}
 	if got := supportUploadChunkClamped.Load(); got != 1 {
@@ -150,7 +151,7 @@ func TestCHAOS140_OrdinaryChunkSizeIsNeitherClampedNorChanged(t *testing.T) {
 	if rec == nil || id != "sess-140" {
 		t.Fatalf("receipt=%v id=%q", rec, id)
 	}
-	if string(g.received) != string(payload) {
+	if !bytes.Equal(g.received, payload) {
 		t.Fatalf("gateway assembled %q, want %q", g.received, payload)
 	}
 	wantLens := []int{8, 8, 8, 8, 8, 3}
