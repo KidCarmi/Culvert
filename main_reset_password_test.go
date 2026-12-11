@@ -176,3 +176,56 @@ func TestRunResetPasswordCommand_LstatItselfFailingIsNotProofOfAbsence(t *testin
 		t.Fatal("runResetPasswordCommand created a roster file despite the unresolved Lstat failure")
 	}
 }
+
+// TestRunResetPasswordCommand_AbsentRosterWithNilLogger pins the break-glass in
+// the states it exists to repair. One-shots run before initLogger, so the
+// package logger is nil here in production, and loadUIUsersFile logs on both
+// its missing-file path and its residual-quarantine path. Before the nil guard
+// in runResetPasswordCommand, --reset-password panicked whenever the roster was
+// absent or a .corrupt.* sibling sat beside it.
+func TestRunResetPasswordCommand_AbsentRosterWithNilLogger(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		sibling bool
+	}{
+		{"absent roster", false},
+		{"absent roster with quarantined sibling", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			restoreGlobalRosterPath(t)
+			prevLogger := logger
+			logger = nil
+			t.Cleanup(func() { logger = prevLogger })
+
+			dir := t.TempDir()
+			path := filepath.Join(dir, "ui_users.json")
+			if tc.sibling {
+				if err := os.WriteFile(path+".corrupt.1", []byte(`{"users":[{"use`), 0o600); err != nil {
+					t.Fatalf("seed quarantined sibling: %v", err)
+				}
+			}
+
+			creds := "owner:BrandNewPass1"
+			uiUsersFile := path
+			s := &startupState{resetPwUser: &creds, uiUsersFile: &uiUsersFile}
+			if err := runResetPasswordCommand(s); err != nil {
+				t.Fatalf("runResetPasswordCommand: %v", err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("roster was not written: %v", err)
+			}
+			var env uiUsersFileEnvelope
+			if err := json.Unmarshal(data, &env); err != nil {
+				t.Fatalf("roster does not parse: %v", err)
+			}
+			found := false
+			for _, u := range env.Users {
+				found = found || u.Username == "owner"
+			}
+			if !found {
+				t.Fatalf("roster has no account named owner: %s", data)
+			}
+		})
+	}
+}
