@@ -338,3 +338,30 @@ func TestSealedSetupWindow_ReachesTheOperator(t *testing.T) {
 		})
 	}
 }
+
+// TestLoadAuth_EstablishesTheSealAtBoot pins that the seal is decided when
+// startup loads the roster, not on the first admin request. The seal's only
+// writer is bootstrapWindowOpen, whose production callers are all on the admin
+// plane, so without the call in loadAuth a node booted on a broken anchor
+// reported culvert_setup_window_sealed 0 and no diagnostics row until someone
+// opened the admin UI. Nothing below calls bootstrapWindowOpen.
+func TestLoadAuth_EstablishesTheSealAtBoot(t *testing.T) {
+	for _, tc := range brokenAnchors() {
+		t.Run(tc.name, func(t *testing.T) {
+			ensureAuthStartupTestLogger(t)
+			path := withRosterOnDisk(t, "")
+			tc.seed(t, path)
+
+			loadAuth(authStartupConfig{UIUsersFile: path})
+
+			if _, sealed := setupWindowSealed(); !sealed {
+				t.Fatal("loadAuth returned on a broken anchor without sealing the first-run window; the metric and diagnostics row stay silent until an admin request")
+			}
+			var m strings.Builder
+			writeSetupWindowMetrics(&m)
+			if !strings.Contains(m.String(), "\nculvert_setup_window_sealed 1\n") {
+				t.Fatalf("culvert_setup_window_sealed not 1 straight after loadAuth:\n%s", m.String())
+			}
+		})
+	}
+}

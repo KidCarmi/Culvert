@@ -35,7 +35,8 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   the process. Because a held-closed window means nobody can sign in, it is
   reported as a failing `setup_window_sealed` diagnostics row naming the cause
   and the `--reset-password` break-glass, and as the
-  `culvert_setup_window_sealed` and `culvert_setup_window_seal_reason` metrics.
+  `culvert_setup_window_sealed` and `culvert_setup_window_seal_reason` metrics,
+  both established at startup rather than on the first admin request.
   **Operator-visible change:** a node whose admin roster cannot be read is now
   unadministrable from the network until the roster is restored (or
   `--reset-password` is used) and the node restarts, where it was previously
