@@ -79,8 +79,6 @@ func drainDueUploads(ctx context.Context, upload uploadFunc) {
 	}
 }
 
-// finishUploadDrain runs one attempt, persists the result, and — on a terminal
-// state — records the outcome and removes the on-disk sealed blob.
 // drainUploadEntryGuarded is drainUploadEntry with the fault boundary this
 // worker's contract already promises above: per ENTRY, not per tick.
 //
@@ -116,6 +114,8 @@ func drainUploadEntryGuarded(ctx context.Context, e uploadQueueEntry, upload upl
 	return drainUploadEntry(ctx, e, contained, now)
 }
 
+// finishUploadDrain runs one attempt, persists the result, and — on a terminal
+// state — records the outcome and removes the on-disk sealed blob.
 func finishUploadDrain(ctx context.Context, e uploadQueueEntry, upload uploadFunc) {
 	updated := drainUploadEntryGuarded(ctx, e, upload, time.Now())
 	if err := saveUploadQueueEntry(updated); err != nil {
