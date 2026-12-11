@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"path/filepath"
+	"strings"
+)
 
 // cluster_startup_config.go — resolved config for the cluster slice (Control
 // Plane / Data Plane gRPC + the HA boot flow). Pure DTO + a single
@@ -38,8 +41,15 @@ type clusterCLIFlags struct {
 // clusterStartupConfig carries the resolved cluster init inputs.
 type clusterStartupConfig struct {
 	// ClusterDBPath is the cluster state persistence file
-	// (CLI > config > "cluster.json").
+	// (CLI > config > <dataDir>/cluster.json). Its directory also holds the
+	// cluster CA pair, ha_config.json and the provenance keyring.
 	ClusterDBPath string
+	// LegacyClusterDB is the pre-data-dir default ("cluster.json",
+	// relative to the working directory), set only when neither the flag nor
+	// the config named a path. The loader keeps it when an install already
+	// holds cluster state there (resolveClusterDBPathOnDisk), so an upgrade
+	// never generates a new cluster CA under enrolled Data Planes.
+	LegacyClusterDB string
 
 	// CP gRPC listen address + mTLS material (CLI wins per field).
 	CPAddr, CPCert, CPKey, CPCA string
@@ -78,9 +88,18 @@ func (c clusterStartupConfig) cpMode() bool {
 
 // resolveClusterStartupConfig is the single startup-time reader of fc.Cluster
 // for this slice. Pure and deterministic; safe on a zero-value *FileConfig.
-func resolveClusterStartupConfig(fc *FileConfig, flags clusterCLIFlags) clusterStartupConfig {
+//
+// The default state path is under dataDirVal: a working-directory default
+// put the cluster state, the cluster CA key and ha_config.json in the
+// image's WORKDIR, outside the /data volume and every backup.
+func resolveClusterStartupConfig(fc *FileConfig, dataDirVal string, flags clusterCLIFlags) clusterStartupConfig {
+	dbPath, legacy := firstStr(flags.ClusterDB, fc.Cluster.StateDB), ""
+	if dbPath == "" {
+		dbPath, legacy = filepath.Join(dataDirVal, "cluster.json"), legacyClusterDBPath
+	}
 	return clusterStartupConfig{
-		ClusterDBPath:   firstStr(flags.ClusterDB, fc.Cluster.StateDB, "cluster.json"),
+		ClusterDBPath:   dbPath,
+		LegacyClusterDB: legacy,
 		CPAddr:          firstStr(flags.CPGRPCAddr, fc.Cluster.GRPCAddr),
 		CPCert:          firstStr(flags.CPGRPCCert, fc.Cluster.CertFile),
 		CPKey:           firstStr(flags.CPGRPCKey, fc.Cluster.KeyFile),

@@ -167,7 +167,7 @@ type FileConfig struct {
 		CertFile string `yaml:"cert_file"` // TLS cert for gRPC mTLS (optional)
 		KeyFile  string `yaml:"key_file"`  // TLS key for gRPC mTLS (optional)
 		CAFile   string `yaml:"ca_file"`   // CA cert for client validation (optional)
-		StateDB  string `yaml:"state_db"`  // Path to cluster.json (default: "cluster.json")
+		StateDB  string `yaml:"state_db"`  // Path to cluster.json (default: <dataDir>/cluster.json)
 		// HA is configured at runtime from the admin GUI (Enable HA button) or
 		// via --ha-join/--ha-token flags on the standby. No shared filesystem needed —
 		// state is replicated over the existing mTLS gRPC channel.
