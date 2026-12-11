@@ -404,18 +404,24 @@ Unconfirmed leads, in the order I would check them:
 
 | Check | Command | Result |
 |---|---|---|
-| Targeted gates, main | `go test . -run CHAOS140 -count=1 -v` | 9/9 pass |
-| Targeted gates, engine | `go test ./internal/supportupload/ -run CHAOS140 -count=1 -v` | 3/3 pass (9 subtests) |
+| Targeted gates, main | `go test . -run CHAOS140 -count=1 -v` | **9/9 pass** |
+| Targeted gates, engine | `go test ./internal/supportupload/ -run CHAOS140 -count=1 -v` | **3/3 pass** (9 subtests) |
 | Mutations | see §11 | **8/8 caught**, each by the gate(s) named there and by nothing unrelated; the tree was restored and re-verified clean after the matrix |
-| Owner package | `go test ./internal/supportupload/ -count=1 -shuffle=on` | pass |
+| Owner package, shuffled | `go test ./internal/supportupload/ -count=1 -shuffle=on` | pass |
 | Owner package, race | `go test ./internal/supportupload/ -count=1 -race` | pass |
-| Root, support-adjacent | `go test . -count=1 -run 'Upload\|Support\|Chaos128\|CrashGuard\|Chaos105\|Chaos119'` | pass |
-| **Whole root package** | `go test . -count=1` | pass |
-| **Every internal owner** | `go test ./internal/... -count=1` | pass |
-| Product contracts | `go run ./cmd/contractcheck impact -base origin/main` | recorded below |
+| Vet | `go vet ./internal/supportupload/ .` | clean |
+| **Whole root package** | `go test . -count=1` | **pass — `ok 522.842s`** |
+| **Every internal owner** | `go test ./internal/... -count=1` | **pass — 139 packages, exit 0** |
+| Product contracts | `go run ./cmd/contractcheck impact -base origin/main` | "No contract code paths are touched by this change." |
 | Guidance integrity | `python3 docs/agent-context/check.py` | pass |
-| Lint, gate's own command | `golangci-lint run --timeout=10m --new-from-rev origin/main` | recorded below |
-| Lint, full tree vs base | same measurement on this tree and on `origin/main` | recorded below |
+| Lint, gate's own command | `golangci-lint run --timeout=20m --new-from-rev origin/main` (v2.15.0, built with the `go.mod` toolchain `go1.27.4`) | **0 issues** |
+| Lint, full tree vs base | `golangci-lint run --timeout=25m . ./internal/supportupload/...`, measured on this tree and on a worktree at `origin/main` (`f08d88e`) | **identical: 160 findings on each**, every per-linter count equal (`cyclop` 20/20, `funlen` 6/6, `gocognit` 21/21, `gocritic` 38/38, `gosec` 14/14, `noctx` 17/17, `nestif` 9/9, `staticcheck` 14/14, `errcheck` 6/6, `unparam` 8/8, `bodyclose` 3/3, `dupl` 2/2, `unconvert` 2/2), and **no finding on either tree names `transferSealed`, `drainUploadEntryGuarded`, `BoundChunkSize` or any file this round touched** |
+
+The gate's own command reported three `gocritic` findings in the new gate file on
+the first pass (`stringXbytes` twice, `unnamedResult` once); they are fixed and the
+0-issue result above is the re-run. The whole-root-package result was measured with
+the production code exactly as it stands, before that test-file-only fix; the
+CHAOS-140 gates were re-run after it.
 
 The full-tree lint comparison is run as well as `--new-from-rev` because
 `cyclop`, `funlen` and `gocognit` attribute to a function's declaration line, so
