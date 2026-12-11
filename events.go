@@ -392,6 +392,7 @@ func liveFeedWritePrometheus(w *strings.Builder) {
 	// same rule as culvert_proxy_oversize_host_rejected_total above, and the
 	// inverse of the armed-only gauges elsewhere in this file.
 	writeSessionRevokeMetrics(w)
+	writeSetupWindowMetrics(w)
 	fmt.Fprintf(w, "\n# HELP culvert_session_revocations_tracked Session revocation entries currently held. Bounded by real logins inside one session TTL; a value tracking request rate rather than login rate means something is inserting entries that are not sessions\n")
 	fmt.Fprintf(w, "# TYPE culvert_session_revocations_tracked gauge\nculvert_session_revocations_tracked %d\n", sessionRevoked.Tracked())
 	fmt.Fprintf(w, "\n# HELP culvert_cluster_revocation_drops_total Revocation entries the Control Plane refused to retain from a Data Plane node (over-long key, or past the per-node cap). Non-zero means a session an operator revoked may still authenticate on other nodes\n")

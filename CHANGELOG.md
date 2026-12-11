@@ -9,6 +9,38 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **An unreadable admin roster no longer reopens the unauthenticated first-run
+  setup window (CHAOS-139).** The first-run window grants unauthenticated
+  administrator access to every admin API, and it closes when the durable admin
+  roster records a completed setup. That check had two answers where it needs
+  three: it reported "no setup has completed" both when it had **established**
+  that and when it simply **could not find out** — and the second is the
+  permissive answer. So a roster the node could not read or parse reopened the
+  unauthenticated admin control plane on a gateway that had been configured for
+  a year, while startup logged the load failure and carried on. Three ordinary
+  storage faults reached it: the roster file unreadable (wrong ownership after
+  an image upgrade changes the container user, an I/O error, or the roster path
+  resolving to a directory because a bind-mount source did not exist), the file
+  truncated by a power loss on a volume that could not sync, and the file
+  quarantined by a prior corrupt load — which leaves the real accounts in a
+  `.corrupt.*` sibling beside an absent path. Measured in all three states, an
+  unauthenticated request was granted the administrator role, and in two of them
+  an unauthenticated `POST /api/setup/complete` succeeded and created an
+  account — in one case over the only surviving copy of the roster, password
+  hashes, roles and TOTP enrollments. The window now opens only on a
+  **positively established** fresh install: an affirmatively absent roster with
+  no quarantine beside it, or a well-formed roster that records no account (a
+  genuine first run, and a rolled-back setup, both of which stay retryable).
+  Anything the node cannot establish holds the window **closed** for the life of
+  the process. Because a held-closed window means nobody can sign in, it is
+  reported as a failing `setup_window_sealed` diagnostics row naming the cause
+  and the `--reset-password` break-glass, and as the
+  `culvert_setup_window_sealed` and `culvert_setup_window_seal_reason` metrics.
+  **Operator-visible change:** a node whose admin roster cannot be read is now
+  unadministrable from the network until the roster is restored (or
+  `--reset-password` is used) and the node restarts, where it was previously
+  administrable by anyone who connected.
+
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
   the live count of running matches, booked and given back one for one, so the
