@@ -508,22 +508,16 @@ func apiAuthLockouts(w http.ResponseWriter, r *http.Request) {
 // password was replaced, after the request's first check.
 var errPasswordChangeStale = errors.New("account changed during password change")
 
-// changeOwnPasswordDurably is apiAuthChangePassword's roster write. It
-// re-verifies the current password INSIDE the roster transaction. The handler's
-// own check runs before it, so an admin's delete or password reset of this
-// account that committed in between used to be overwritten by a request
-// authorized against the roster as it stood before: a deleted account came
-// back, a reset password was replaced. Every roster mutation commits under this
-// transaction, so here the proof and the write are one decision. Only a change
-// that is about to succeed pays the second bcrypt; the handler's early check
-// still refuses a wrong password without taking the roster lock.
-func changeOwnPasswordDurably(username, currentPass, newPass string, role UIRole) error {
-	return cfg.mutateRosterDurably(func() error {
-		if _, ok := cfg.VerifyUIUser(username, currentPass); !ok {
-			return errPasswordChangeStale
+// selfServiceRole is the role apiAuthChangePassword hands ChangeUIUserPassword
+// as its fallback: the account's roster role, or RoleAdmin for the legacy
+// single user, which has no roster entry.
+func selfServiceRole(username string) UIRole {
+	for _, u := range cfg.ListUIUsers() {
+		if u.Username == username && u.Role != "" {
+			return u.Role
 		}
-		return cfg.ChangeUIUserPassword(username, newPass, role)
-	})
+	}
+	return RoleAdmin // legacy single-user fallback
 }
 
 // refusePasswordChange answers a self-service password change that did not
@@ -611,17 +605,7 @@ func apiAuthChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Preserve existing role when changing password.
-	users := cfg.ListUIUsers()
-	var role UIRole
-	for _, u := range users {
-		if u.Username == username {
-			role = u.Role
-			break
-		}
-	}
-	if role == "" {
-		role = RoleAdmin // legacy single-user fallback
-	}
+	role := selfServiceRole(username)
 	// CHAOS-70: durable-or-refused. A password change is the documented
 	// remediation for a leaked admin credential; a 200 over a failed write
 	// leaves the OLD password authenticating after the next restart while the
@@ -629,7 +613,24 @@ func apiAuthChangePassword(w http.ResponseWriter, r *http.Request) {
 	//
 	// Self-service: keep the account's role (and any persisted raw role) —
 	// a password change is not a role assignment (SEC-RBAC-ROLE-1).
-	if err := changeOwnPasswordDurably(username, body.CurrentPass, body.NewPass, role); !rosterChangeCommitted(err) {
+	//
+	// The current password is verified AGAIN inside the roster transaction.
+	// The check above ran before it, so an admin's delete or password reset
+	// of this account that committed in between used to be overwritten by a
+	// request authorized against the roster as it stood before: a deleted
+	// account came back, a reset password was replaced. Every roster mutation
+	// commits under this transaction, so here the proof and the write are one
+	// decision. Only a change that is about to succeed pays the second
+	// bcrypt; the early check still refuses a wrong password without taking
+	// the roster lock. It stays in this function because
+	// TestSECBASIC1_VerifyUIUserHasNoOtherRequestPathCaller names it as the
+	// only re-authentication caller of cfg.VerifyUIUser.
+	if err := cfg.mutateRosterDurably(func() error {
+		if _, ok := cfg.VerifyUIUser(username, body.CurrentPass); !ok {
+			return errPasswordChangeStale
+		}
+		return cfg.ChangeUIUserPassword(username, body.NewPass, role)
+	}); !rosterChangeCommitted(err) {
 		if refusePasswordChange(w, r, username, err) {
 			return
 		}
