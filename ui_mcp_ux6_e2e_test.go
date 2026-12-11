@@ -19,7 +19,7 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/mcp/evidenceview"
 	"github.com/KidCarmi/Culvert/internal/mcp/rollout"
-	"github.com/playwright-community/playwright-go"
+	"github.com/mxschmitt/playwright-go"
 )
 
 const ux6AsOf = int64(1722690000000000000)

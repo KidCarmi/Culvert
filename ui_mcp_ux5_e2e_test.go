@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/playwright-community/playwright-go"
+	"github.com/mxschmitt/playwright-go"
 )
 
 // ── PR-UX-5 fixtures (real response shapes) ──

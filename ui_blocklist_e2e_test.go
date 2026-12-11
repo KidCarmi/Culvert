@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/playwright-community/playwright-go"
+	"github.com/mxschmitt/playwright-go"
 )
 
 func TestUIE2E_BlocklistCrossPlane(t *testing.T) {

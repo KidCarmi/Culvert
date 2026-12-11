@@ -106,7 +106,7 @@ zero-runtime-dependency, Go-first contract.
 
 ### Dependency footprint (test-only)
 
-`go.mod` gains `playwright-community/playwright-go` + 3 small indirect deps
+`go.mod` gains `mxschmitt/playwright-go` + 3 small indirect deps
 (`golang-set/v2`, `go-jose/v3`, `go-stack`). All are compiled **only** under
 `-tags uie2e`, so they never enter the default `go test ./...` gate or the
 shipped binary. `go mod tidy` retains them (it evaluates custom build tags).
@@ -150,7 +150,7 @@ The repo is deliberately **`package main`, single binary, zero runtime deps**,
 with **no `package.json` anywhere**. A Node `@playwright/test` toolchain would
 cut against that hard.
 
-[`github.com/playwright-community/playwright-go`](https://github.com/playwright-community/playwright-go)
+[`github.com/mxschmitt/playwright-go`](https://github.com/mxschmitt/playwright-go)
 drives the **same Chromium** over CDP but lives inside `go test`.
 
 | Criterion | playwright-go (**recommended**) | Node @playwright/test |
