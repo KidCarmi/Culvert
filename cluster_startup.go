@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -62,6 +63,50 @@ type clusterActivation struct {
 	dp dpWiring
 }
 
+// legacyClusterDBPath is the cluster state default before it moved under the
+// data directory: relative to the process working directory.
+const legacyClusterDBPath = "cluster.json"
+
+// resolveClusterDBPathOnDisk returns the cluster state path this boot uses.
+// It is cfg.ClusterDBPath unless that is the data-dir default, nothing of
+// the cluster state is there yet, and the legacy working-directory location
+// already holds some of it: then the legacy path is kept, so the existing
+// cluster CA, enrolled nodes and HA configuration are loaded in place rather
+// than replaced. Nothing is copied or moved. Any stat error other than
+// not-exist counts as present (fail closed toward the data dir when it is in
+// doubt there, and toward the legacy state when that is in doubt).
+func resolveClusterDBPathOnDisk(cfg clusterStartupConfig) string {
+	if cfg.LegacyClusterDB == "" || filepath.Clean(cfg.ClusterDBPath) == filepath.Clean(cfg.LegacyClusterDB) {
+		return cfg.ClusterDBPath
+	}
+	if clusterStatePresent(cfg.ClusterDBPath) || !clusterStatePresent(cfg.LegacyClusterDB) {
+		return cfg.ClusterDBPath
+	}
+	logger.Printf("ClusterDB: no cluster state at %q; keeping the existing state at legacy path %q (stop the process and move cluster.json, cluster-ca.*, %s, %s and %s beside %q to adopt the data-dir location)",
+		sanitizeLog(cfg.ClusterDBPath), sanitizeLog(cfg.LegacyClusterDB), haConfigFile, haPromiseFile, provenanceKeyringFile, sanitizeLog(cfg.ClusterDBPath))
+	return cfg.LegacyClusterDB
+}
+
+// clusterStatePresent reports whether the state file at dbPath, or any file
+// stored beside it (cluster CA pair, HA config, a standby's durable HA
+// promise, provenance keyring), exists.
+func clusterStatePresent(dbPath string) bool {
+	dir := filepath.Dir(dbPath)
+	for _, p := range []string{
+		dbPath,
+		filepath.Join(dir, "cluster-ca.crt"),
+		filepath.Join(dir, "cluster-ca.key"),
+		filepath.Join(dir, haConfigFile),
+		filepath.Join(dir, haPromiseFile),
+		filepath.Join(dir, provenanceKeyringFile),
+	} {
+		if _, err := os.Stat(p); err == nil || !os.IsNotExist(err) {
+			return true
+		}
+	}
+	return false
+}
+
 // loadClusterIdentity is the EARLY half (see above). enrolled is the
 // fresh-enrollment result from THIS run (nil when no enrollment happened) —
 // a runtime input, deliberately not part of the resolved config.
@@ -71,6 +116,7 @@ func loadClusterIdentity(cfg clusterStartupConfig, ctx context.Context, enrolled
 	initStandaloneClusterRole(host)
 
 	// Cluster state persistence.
+	cfg.ClusterDBPath = resolveClusterDBPathOnDisk(cfg)
 	clusterDBPathGlobal = cfg.ClusterDBPath
 	if err := globalClusterStore.Load(cfg.ClusterDBPath); err != nil {
 		logger.Printf("ClusterDB: load error: %v — starting fresh", err)

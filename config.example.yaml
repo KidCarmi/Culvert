@@ -253,7 +253,7 @@ cluster:
   cert_file: ""       # TLS cert for gRPC mTLS (optional)
   key_file: ""        # TLS key for gRPC mTLS (optional)
   ca_file: ""         # CA cert for client validation (optional)
-  state_db: ""        # Path to cluster.json (default: "cluster.json")
+  state_db: ""        # Path to cluster.json (default: <data dir>/cluster.json; also holds the cluster CA and ha_config.json)
   # HA leader/standby pairing is configured at runtime from the admin GUI
   # (Enable HA) or via --ha-join plus the join token on the standby.
   #
