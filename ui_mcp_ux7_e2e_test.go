@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/playwright-community/playwright-go"
+	"github.com/mxschmitt/playwright-go"
 )
 
 // Real ServerView / ToolView shapes (fixtured for row rendering).

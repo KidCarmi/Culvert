@@ -18,7 +18,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/playwright-community/playwright-go"
+	"github.com/mxschmitt/playwright-go"
 )
 
 func TestUIE2E_LoginFlow(t *testing.T) {
