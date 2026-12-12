@@ -23,7 +23,7 @@ remains.
 | Recovery policy visibility and write path (W-D3, AGT-020) | COMPLETE in code | Manifest debt for `maint.recovery.*` is stale (§7) |
 | Hosted Product Contracts gate | **BLOCKED (owner)** | Every `pull_request_target` run since 2026-12-04 is `startup_failure` |
 | Release from `main` | **BLOCKED (owner merge)** | Security Release Gate fails on `f08d88e`; #2299 fixes it and is green |
-| RC3, RC4, RC6, RC7 remediation | OPEN | No failing-first test yet |
+| RC3, RC4, RC6, RC7 remediation | PARTIAL (unmerged branches) | RC3 failing-first + fix in draft #2309 (precedence decision open); RC7 failing-first + fix in #2307; RC4, RC6 no failing-first test yet |
 
 **Critical path to a blocking gate:** O1 → O2 → O3 → O4 → a green hosted run → O6 → O7 (§2). Engineering work
 continues in parallel (§9).
@@ -271,11 +271,11 @@ patterns. The exact-artifact check now fails that mutation.
 |---|---|---|
 | RC1 agent policy without a management plane | COMPLETE for `resume_interrupted_gate`, `reconcile_on_startup`, `runtime_recovery` (visible, writable, audited); `compose_override_file` is tracked debt; the `recovery_required` acknowledge path is still missing (RC8) | AGT-020; `CULVERT_BACKUP_PASSPHRASE` absence from the agent unit: not verified |
 | RC2 mutations that do not reach the fleet | COMPLETE for every §3 handler | `TestClusterSettingPublish_EveryDoorPublishes`; the auth-exempt kill switch is deliberately node-local (`_NodeLocalSettingsDoNotPublish`) |
-| RC3 restore applies only truthy values | OPEN | `admin_settings.go:445` (IP filter only when the mode is non-empty), `:451` (rate limit only when `> 0`), others at `:457,542,573,577,741-751`; OCSP not persisted. Next: failing-first restart tests |
+| RC3 restore applies only truthy values | FIX ON BRANCH (#2309, draft) | `admin_settings.go:445` (IP filter only when the mode is non-empty), `:451` (rate limit only when `> 0`), others at `:457,542,573,577,741-751`; OCSP not persisted. Failing-first restart tests and per-setting `*Saved` sentinels on #2309; syslog and OCSP not covered |
 | RC4 accepted-but-ignored input, GUI/API drift | OPEN | `ipList` decoded and unread (`ui_security.go:263`); legacy "Off" posts `""`; legacy tab calls missing `/api/requests`. Also new: an SSL-bypass/DPI list seeded from `config.yaml` with no file still answers 200 to edits it keeps in memory only (documented in-memory mode, #2291). And `config.example.yaml:48,56` points `ssl_bypass_file`/`dpi_file` at `/data/ssl-bypass.json` and `/data/content-scan.json`, which are not backup artifacts (`backup.go` archives `ssl_bypass.json`/`dpi_patterns.json`), so an operator who follows the example loses both lists on backup/restore |
 | RC5 deferrals in prose only | Tracked as `unclassified` baseline | 87 capabilities / 436 claims |
 | RC6 direct paths | OPEN | SIGHUP reload has no audit or version (`main.go` `applyHotReload`); installer trust overrides are undiscoverable |
-| RC7 secrets / security-weakening state | PARTIAL | Crawler proves non-disclosure for 2 secrets. The redaction scrubber's `credential_assignment` (`internal/redaction/scrubber.go:112`) matches none of `CULVERT_KEK=`, `*_PASSPHRASE=`, `*_HA_TOKEN=`; reachability not yet shown |
+| RC7 secrets / security-weakening state | PARTIAL | Crawler proves non-disclosure for 2 secrets. The redaction scrubber's `credential_assignment` (`internal/redaction/scrubber.go:112`) matches none of `CULVERT_KEK=`, `*_PASSPHRASE=`, `*_HA_TOKEN=` on main. #2307 (unmerged) shows reachability through the MCP inspection env-pair path, widens the pattern, and adds a diagnostics warning when the root CA key is plaintext at rest |
 | RC8 agent operations not proxied | OPEN | Rollback, restores, cleanups, upgrade check and agent audit are not relayed |
 
 | Discovery channel (§16.7) | Implemented |
