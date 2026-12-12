@@ -295,6 +295,11 @@ In priority order:
 6. **§16.6 protections:** the `owner_accessor` check and the assertion-fingerprint base comparison.
 7. **§16.7:** print the supported-channel list in every report; then the legacy-GUI and installer extractors.
 
+Outside ADR-0066, found while verifying it: the leaked IdP metadata watchdog goroutine in the root test package (§10,
+full race run). It fails long `-race` runs non-deterministically. Fix it in its own change: the test bounds the
+watchdog's lifecycle context and cancels it in `t.Cleanup`, with a failing-first reproduction that does not depend on
+the ticker interval.
+
 ## 10. Evidence log
 
 | Date | SHA | What | Result |
@@ -307,3 +312,5 @@ In priority order:
 | 2026-12-12 | this change's head | `contractcheck validate` / `impact -base origin/main`; `go test -race ./internal/contracts/...` | 63 sound / 0 weakened, MGT-001 amendment recorded / ok |
 | 2026-12-12 | `f08d88e` export | `contractcheck surface -enforce -base HEAD` with the real frontend extract | sound, 0 problems |
 | 2026-12-12 | `791389b` (#2299) | hosted CI | 51 pass, 0 fail |
+| 2026-12-12 | this change's head | pinned `golangci-lint` v2.15.0, full tree, root package | 160 findings, none in a file this change touches (all pre-existing) |
+| 2026-12-12 | this change's head | `go test -race -count=1 -shuffle=on .` (full root package, 35 min) | **FAIL**, 9 data races, none involving this change. One pre-existing cause: `TestLoadUIAccessPolicy_MergesCLIAndFileAllowList` calls `loadUIAccessPolicy`, which starts `runIdPMetadataDegradationWatchdog` on `context.Background()` (`ui_access_policy_startup.go:116`, `lifecycle.go:9`). That goroutine outlives the test; minutes later its round reads `idpRegistry` through `idpAnyProfileDark` while later tests swap it. Out of ADR-0066 scope; tracked in §9 |
