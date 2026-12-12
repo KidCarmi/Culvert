@@ -25,6 +25,11 @@ package main
 //	                                  the owner persists outside the data
 //	                                  dir's backup artifacts; the restart
 //	                                  keeps it, only the artifact check fails)
+//	stale-datapath      → datapath   (Traffic rows: the proxy request path
+//	                                  reads a copy of the owner holding the
+//	                                  seed only, while the owner itself, and
+//	                                  so every owner-accessor phase, holds
+//	                                  every accepted value; design §16.6)
 //
 // The faults sit at the test side (mgmtFault.around and the session's taps):
 // no production file carries a hook, and this file is compiled by `go test`
@@ -33,51 +38,80 @@ package main
 // of an ASTRA review finding against the harness.
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
 
-// mgmtSelfTestCase is one injected defect and the phases it must fail.
+// mgmtSelfTestCase is one injected defect, the phases it must fail and the
+// phases it must leave green (a defect only the named phase can see).
 type mgmtSelfTestCase struct {
 	fault  mgmtFault
 	phases []string
+	quiet  []string
 }
 
 // mgmtSelfTestCases lists the faults a row is subjected to.
 func mgmtSelfTestCases(b *binding) []mgmtSelfTestCase {
 	cases := []mgmtSelfTestCase{
-		{mgmtFaultDropApply, []string{mgmtPhaseApplies}},
-		{mgmtFaultDropPersist, []string{mgmtPhasePersists}},
-		{mgmtFaultDropAudit, []string{mgmtPhaseAudit}},
-		{mgmtFaultAuditOnRefusal, []string{mgmtPhaseRBAC, mgmtPhaseInvalid}},
-		{mgmtFaultSkipHandlerRBAC, []string{mgmtPhaseRBAC}},
-		{mgmtFaultDestructiveRefusal, []string{mgmtPhaseRBAC, mgmtPhaseInvalid}},
-		{mgmtFaultEphemeralRestart, []string{mgmtPhaseRestarts}},
+		{mgmtFaultDropApply, []string{mgmtPhaseApplies}, nil},
+		{mgmtFaultDropPersist, []string{mgmtPhasePersists}, nil},
+		{mgmtFaultDropAudit, []string{mgmtPhaseAudit}, nil},
+		{mgmtFaultAuditOnRefusal, []string{mgmtPhaseRBAC, mgmtPhaseInvalid}, nil},
+		{mgmtFaultSkipHandlerRBAC, []string{mgmtPhaseRBAC}, nil},
+		{mgmtFaultDestructiveRefusal, []string{mgmtPhaseRBAC, mgmtPhaseInvalid}, nil},
+		{mgmtFaultEphemeralRestart, []string{mgmtPhaseRestarts}, nil},
 	}
 	if b.Write == mgmtWriteAdds {
 		// Persisting only the latest value is correct for a replacing write.
-		cases = append(cases, mgmtSelfTestCase{mgmtFaultPersistLatestOnly, []string{mgmtPhasePersists}})
+		cases = append(cases, mgmtSelfTestCase{mgmtFaultPersistLatestOnly, []string{mgmtPhasePersists}, nil})
 	}
 	if b.Writer != RoleAdmin {
 		// Requiring admin is the declared contract of an admin-written row.
-		cases = append(cases, mgmtSelfTestCase{mgmtFaultHandlerAboveWriter, []string{mgmtPhaseApplies}})
+		cases = append(cases, mgmtSelfTestCase{mgmtFaultHandlerAboveWriter, []string{mgmtPhaseApplies}, nil})
 	}
 	if b.Engine.Relocate != nil {
-		cases = append(cases, mgmtSelfTestCase{mgmtFaultStateOutsideBackup, []string{mgmtPhaseRestarts}})
+		cases = append(cases, mgmtSelfTestCase{mgmtFaultStateOutsideBackup, []string{mgmtPhaseRestarts}, nil})
 	}
 	if b.Engine.Synced {
 		cases = append(cases,
-			mgmtSelfTestCase{mgmtFaultDropPublish, []string{mgmtPhaseConverges}},
-			mgmtSelfTestCase{mgmtFaultDropPublishFirst, []string{mgmtPhaseConverges}},
+			mgmtSelfTestCase{mgmtFaultDropPublish, []string{mgmtPhaseConverges}, nil},
+			mgmtSelfTestCase{mgmtFaultDropPublishFirst, []string{mgmtPhaseConverges}, nil},
 		)
 	}
+	if b.Traffic {
+		// Every owner-accessor phase stays green: only a request through
+		// the proxy can see a proxy that reads a stale owner.
+		cases = append(cases, mgmtSelfTestCase{mgmtFaultStaleDataPath, []string{mgmtPhaseDataPath},
+			[]string{mgmtPhaseRBAC, mgmtPhaseInvalid, mgmtPhaseApplies, mgmtPhasePersists, mgmtPhaseAudit}})
+	}
 	return cases
+}
+
+// check requires rec, the run with c's fault, to fail every phase c names
+// and to run every phase c must leave green with no failure.
+func (c *mgmtSelfTestCase) check(t *testing.T, b *binding, rec *mgmtRecord) {
+	t.Helper()
+	for _, phase := range c.phases {
+		if len(rec.failures[phase]) == 0 {
+			t.Errorf("%s: the harness stayed green in phase %s with the %s fault: it cannot detect that defect", b.Capability, phase, c.fault)
+			continue
+		}
+		for _, f := range rec.failures[phase] {
+			t.Logf("caught (%s): %s", phase, f)
+		}
+	}
+	for _, phase := range c.quiet {
+		if rec.counts[phase] == 0 || len(rec.failures[phase]) > 0 {
+			t.Errorf("%s: phase %s must run and stay green with the %s fault (%d assertions, failures %q): the fault is not the defect it names", b.Capability, phase, c.fault, rec.counts[phase], rec.failures[phase])
+		}
+	}
 }
 
 func TestManagementSurfaceHarness_SelfTest(t *testing.T) {
 	s := newMgmtSession(t)
 	bs := mgmtBindings()
-	synced := 0
+	synced, traffic := 0, 0
 	for i := range bs {
 		b := &bs[i]
 		if b.Secret {
@@ -86,6 +120,9 @@ func TestManagementSurfaceHarness_SelfTest(t *testing.T) {
 		if b.Engine.Synced {
 			synced++
 		}
+		if b.Traffic {
+			traffic++
+		}
 		// Control: with no fault the same run is sound, so a failure below
 		// is caused by the fault, not by the fixture.
 		t.Run(b.Capability+"/no-fault", func(t *testing.T) {
@@ -93,21 +130,54 @@ func TestManagementSurfaceHarness_SelfTest(t *testing.T) {
 		})
 		for _, c := range mgmtSelfTestCases(b) {
 			t.Run(b.Capability+"/"+string(c.fault), func(t *testing.T) {
-				rec := runMgmtHarness(t, s, b, c.fault)
-				for _, phase := range c.phases {
-					if len(rec.failures[phase]) == 0 {
-						t.Errorf("%s: the harness stayed green in phase %s with the %s fault: it cannot detect that defect", b.Capability, phase, c.fault)
-						continue
-					}
-					for _, f := range rec.failures[phase] {
-						t.Logf("caught (%s): %s", phase, f)
-					}
-				}
+				c.check(t, b, runMgmtHarness(t, s, b, c.fault))
 			})
 		}
 	}
 	if synced == 0 {
 		t.Fatal("no cluster-synced row is bound: the publish faults (and the data-plane convergence proof) would never run")
+	}
+	if traffic == 0 {
+		t.Fatal("no Traffic row is bound: the data-path probe (and the stale-datapath fault) would never run")
+	}
+}
+
+// TestManagementSurfaceHarness_TrafficRequiresProbe: a row that declares it
+// changes traffic handling cannot run without a probe through the real proxy,
+// so leaving the engine's Probe out fails the run instead of silently
+// dropping the datapath phase; and the phase is required of every Traffic
+// row, so a probe that executes no assertion fails as vacuous.
+func TestManagementSurfaceHarness_TrafficRequiresProbe(t *testing.T) {
+	bs := mgmtBindings()
+	checked := 0
+	for i := range bs {
+		b := bs[i]
+		if !b.Traffic {
+			continue
+		}
+		checked++
+		if msg := mgmtTrafficProblem(&b); msg != "" {
+			t.Errorf("bound row: %s", msg)
+		}
+		if !slices.Contains(b.requiredPhases(), mgmtPhaseDataPath) {
+			t.Errorf("%s: Traffic row does not require the %s phase", b.Capability, mgmtPhaseDataPath)
+		}
+		b.Engine.Probe = nil
+		if mgmtTrafficProblem(&b) == "" {
+			t.Errorf("%s: a Traffic row without a Probe was accepted", b.Capability)
+		}
+		rec := newMgmtRecord()
+		for _, p := range b.requiredPhases() {
+			if p != mgmtPhaseDataPath {
+				rec.counts[p] = 1
+			}
+		}
+		if got := rec.unsound(&b); len(got) != 1 || !strings.Contains(got[0], "phase "+mgmtPhaseDataPath+" executed no assertion") {
+			t.Errorf("%s: a Traffic row whose datapath phase executed no assertion is judged %q, want exactly the vacuous datapath phase", b.Capability, got)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no Traffic row is bound: this check would be vacuous")
 	}
 }
 

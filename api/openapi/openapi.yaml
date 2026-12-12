@@ -2290,7 +2290,7 @@ components:
       required: [action]
       additionalProperties: false
       properties:
-        action: { type: string, enum: [allow, deny] }
+        action: { type: string, enum: [allow, deny], x-culvert-capability: proxy.policy.default_action }
     SetLogLevel:
       type: object
       required: [level]
@@ -2302,8 +2302,8 @@ components:
       description: Provide a single pattern or a list.
       additionalProperties: false
       properties:
-        pattern: { type: string }
-        patterns: { type: array, items: { type: string } }
+        pattern: { type: string, x-culvert-capability: proxy.security.ssl_bypass }
+        patterns: { type: array, items: { type: string }, x-culvert-capability: proxy.security.ssl_bypass }
     SetSessionTimeout:
       type: object
       required: [hours]

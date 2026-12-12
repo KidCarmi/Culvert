@@ -38,6 +38,11 @@ package main
 //	          snapshot was published and, served by the real control-plane
 //	          GetConfig and applied by the real data-plane fetchAndApply onto
 //	          a fresh owner, enforces what the CP enforces
+//	datapath  (rows that change traffic handling, design §16.6) a request
+//	          driven through main's production proxy handler does NOT enforce
+//	          each Valid value before its accepted write and DOES after it;
+//	          the restarts and converges phases probe the proxy the same way
+//	          (mgmt_surface_datapath_test.go)
 //
 // A capability whose required phase executed zero assertions fails. Faults for
 // the self-test (mgmt_surface_selftest_test.go) wrap the accepted admin write
@@ -88,6 +93,7 @@ const (
 	mgmtPhaseRestarts  = "restarts"
 	mgmtPhaseAudit     = "audit"
 	mgmtPhaseConverges = "converges"
+	mgmtPhaseDataPath  = "datapath"
 )
 
 // mgmtEngine binds a row to the capability's owner. Effective and Reload read
@@ -155,6 +161,17 @@ type mgmtEngine struct {
 	Relocate func(fc *FileConfig, dir string) bool
 	// Synced marks a capability carried by the cluster ConfigSnapshot.
 	Synced bool
+	// Probe drives a request through main's production proxy handler (p)
+	// and returns what the proxy enforced for probe v (v itself when v is in
+	// force), read off the wire and the request log, never off the owner.
+	// Required when the binding declares Traffic (mgmtTrafficProblem).
+	Probe func(t *testing.T, p *mgmtProxy, v string) string
+	// Diverge puts a freshly installed owner in a state that does not
+	// enforce v, for an owner with no empty state (a two-valued action):
+	// without it the convergence proof would be vacuous whenever the data
+	// plane's fresh owner already held the written value. nil when the
+	// owner's fresh state is empty.
+	Diverge func(v string)
 }
 
 // ── Session: the real admin stack with one login per role ──────────────────
@@ -170,6 +187,9 @@ type mgmtSession struct {
 	// when disarmed), and armedRow the binding under test.
 	armed    atomic.Value
 	armedRow atomic.Pointer[binding]
+	// proxy is the run's real proxy request path (Traffic rows; nil
+	// otherwise).
+	proxy *mgmtProxy
 }
 
 // newMgmtSession starts the full admin middleware chain over the wired mux
@@ -339,6 +359,11 @@ func (s *mgmtSession) isolate(t *testing.T) {
 	t.Cleanup(audit.SwapRingForTest())
 	withFreshAPILimiter(t)
 	withC2Mode(t, c2ModeEnforce) // the production default; the rbac phase also probes shadow
+	// The rules (snapshotPolicyStoreForTest, above) and the default action
+	// are restored together: rows write the default action, and the
+	// data-path probes install their own rules.
+	action := defaultPolicyAction()
+	t.Cleanup(func() { setDefaultPolicyAction(action) })
 }
 
 // ── Faults (self-test only) ────────────────────────────────────────────────
@@ -367,6 +392,10 @@ const (
 	// check can fail, which also proves Boot reads the deployment's
 	// configuration through the production resolver.
 	mgmtFaultStateOutsideBackup mgmtFault = "state-outside-backup"
+	// Design §16.6, last row: the proxy request path reads a stale copy of
+	// the owner (the seed only) while the owner itself holds every accepted
+	// value, as a proxy that stopped consulting the live owner would.
+	mgmtFaultStaleDataPath mgmtFault = "stale-datapath"
 )
 
 // around runs the i-th accepted admin write with the fault's effect removed:
@@ -381,14 +410,14 @@ const (
 //
 // audit-on-refusal, skip-handler-rbac, destructive-refusal and
 // handler-above-writer act through the session's taps (armed for the whole
-// run), and ephemeral-restart and state-outside-backup in mgmtRestartPhase,
-// not here.
+// run), ephemeral-restart and state-outside-backup in mgmtRestartPhase, and
+// stale-datapath in the data-path probe (mgmtSession.dataPath), not here.
 func (f mgmtFault) around(t *testing.T, b *binding, i int, stateFiles []string, write func()) {
 	t.Helper()
 	switch f {
 	case mgmtNoFault, mgmtFaultAuditOnRefusal, mgmtFaultSkipHandlerRBAC,
 		mgmtFaultDestructiveRefusal, mgmtFaultHandlerAboveWriter, mgmtFaultEphemeralRestart,
-		mgmtFaultStateOutsideBackup:
+		mgmtFaultStateOutsideBackup, mgmtFaultStaleDataPath:
 		write()
 	case mgmtFaultPersistLatestOnly:
 		write()
@@ -452,6 +481,9 @@ func (b *binding) requiredPhases() []string {
 	if b.Engine.Synced {
 		p = append(p, mgmtPhaseConverges)
 	}
+	if b.Traffic {
+		p = append(p, mgmtPhaseDataPath)
+	}
 	return p
 }
 
@@ -460,14 +492,24 @@ func (b *binding) requiredPhases() []string {
 func (r *mgmtRecord) requireSound(t *testing.T, b *binding) {
 	t.Helper()
 	t.Logf("%s: executed assertions per phase: %v", b.Capability, r.counts)
+	for _, p := range r.unsound(b) {
+		t.Error(p)
+	}
+}
+
+// unsound lists every recorded failure and every required phase of b that
+// executed no assertion.
+func (r *mgmtRecord) unsound(b *binding) []string {
+	var out []string
 	for _, p := range b.requiredPhases() {
 		if r.counts[p] == 0 {
-			t.Errorf("%s: phase %s executed no assertion: the proof would be vacuous", b.Capability, p)
+			out = append(out, fmt.Sprintf("%s: phase %s executed no assertion: the proof would be vacuous", b.Capability, p))
 		}
 		for _, f := range r.failures[p] {
-			t.Errorf("%s [%s]: %s", b.Capability, p, f)
+			out = append(out, fmt.Sprintf("%s [%s]: %s", b.Capability, p, f))
 		}
 	}
+	return out
 }
 
 // ── The harness ────────────────────────────────────────────────────────────
@@ -483,7 +525,20 @@ func runMgmtHarness(t *testing.T, s *mgmtSession, b *binding, fault mgmtFault) *
 	if b.Write != mgmtWriteAdds && b.Write != mgmtWriteReplaces {
 		t.Fatalf("%s: binding declares no write semantics (Write %q)", b.Capability, b.Write)
 	}
+	if msg := mgmtTrafficProblem(b); msg != "" {
+		t.Fatal(msg)
+	}
 	s.isolate(t)
+	if b.Engine.Synced {
+		// A cluster-synced capability is written on the control plane: the
+		// doors that publish through publishClusterSettingChange publish
+		// only from it (policyPublishesFromThisNode).
+		setClusterRoleForTest(t, "control-plane")
+	}
+	s.proxy = nil
+	if b.Traffic {
+		s.proxy = newMgmtProxy(t)
+	}
 	dir := t.TempDir()
 	files := mgmtInstallSeeded(t, b, dir)
 	if err := publishCurrentConfigSnapshot(); err != nil {
@@ -500,12 +555,14 @@ func runMgmtHarness(t *testing.T, s *mgmtSession, b *binding, fault mgmtFault) *
 	files = mgmtInstallSeeded(t, b, dir)
 	for i := range b.Valid {
 		published := globalConfigStore.Version()
+		mgmtProbeBefore(t, s, b, b.Valid[i], rec)
 		mgmtValidWrite(t, s, b, files, i, fault, rec)
+		mgmtProbeEnforced(t, s, b, mgmtPhaseDataPath, fmt.Sprintf("after the accepted write of %q", b.Valid[i]), b.writtenInForce(i), rec)
 		if b.Engine.Synced {
 			// After EVERY accepted write, not once at the end: a later
 			// publish would carry an earlier unpublished value and hide
 			// a fleet left stale (ASTRA: drop-publish-first).
-			mgmtConvergePhase(t, s, b, mgmtPhaseConverges, b.Valid[:i+1], published, rec)
+			mgmtConvergePhase(t, s, b, mgmtPhaseConverges, b.writtenInForce(i), published, rec)
 		}
 	}
 	mgmtRestartPhase(t, s, b, fault, rec)
@@ -528,6 +585,15 @@ func mgmtInstallSeeded(t *testing.T, b *binding, dir string) []string {
 		t.Fatalf("%s: seeded owner holds %q, want %q", b.Capability, got, want)
 	}
 	return files
+}
+
+// writtenInForce are the Valid values the owner enforces after the i-th
+// accepted write: every value written so far, or the latest one alone.
+func (b *binding) writtenInForce(i int) []string {
+	if b.Write == mgmtWriteReplaces {
+		return b.Valid[i : i+1]
+	}
+	return b.Valid[:i+1]
 }
 
 // mgmtSorted returns a sorted copy of values.
@@ -785,6 +851,7 @@ func mgmtRestartPhase(t *testing.T, s *mgmtSession, b *binding, fault mgmtFault,
 		eff := b.Engine.Effective(v)
 		rec.check(mgmtPhaseRestarts, eff == v, "after a restart of the default deployment the data path enforces %q for accepted %q", eff, v)
 	}
+	mgmtProbeEnforced(t, s, b, mgmtPhaseRestarts, "after a restart of the default deployment", accepted, rec)
 	if b.Engine.Synced {
 		// A restarted control plane publishes what it loaded (start-up's
 		// first publish), and the restored list must reach data planes as
@@ -833,6 +900,9 @@ func mgmtConvergePhase(t *testing.T, s *mgmtSession, b *binding, phase string, w
 	rec.check(phase, cpVersion > publishedBefore, "accepted write %q published no new snapshot (version %d before and after)", last, cpVersion)
 	defer b.Engine.Hold()()
 	b.Engine.Install(t, t.TempDir()) // the data plane's owner starts empty
+	if b.Engine.Diverge != nil {
+		b.Engine.Diverge(last) // an owner with no empty state starts elsewhere
+	}
 	rec.check(phase, b.Engine.Fingerprint() != cpFP, "the data plane's fresh owner already matches the control plane (vacuous)")
 	// The snapshot apply mutates ipf and rl IN PLACE (RISK-030): bind fresh
 	// admission owners at the apply site so the restore never hands the next
@@ -847,6 +917,7 @@ func mgmtConvergePhase(t *testing.T, s *mgmtSession, b *binding, phase string, w
 		rec.check(phase, got == v, "after the write of %q the data plane does not enforce %q (enforces %q)", last, v, got)
 	}
 	rec.check(phase, b.Engine.Fingerprint() == cpFP, "data plane state %q != control plane state %q", b.Engine.Fingerprint(), cpFP)
+	mgmtProbeEnforced(t, s, b, phase, fmt.Sprintf("on the data plane, after the write of %q", last), written, rec)
 }
 
 // ── State files ────────────────────────────────────────────────────────────
@@ -949,16 +1020,8 @@ func mgmtDPIPatternsEngine() mgmtEngine {
 			}
 			return fresh.List()
 		},
-		Wipe: func() { _ = dpiScanner.Set(nil) },
-		Boot: func(t *testing.T, s *startupState) {
-			t.Helper()
-			// The values the globals start with in a fresh process
-			// (scanner.go, policy.go); the shim loads both lists.
-			dpi, bypass := dpiScanner, sslBypass
-			dpiScanner, sslBypass = scanner.New(1<<20), &SSLBypassMatcher{}
-			t.Cleanup(func() { dpiScanner, sslBypass = dpi, bypass })
-			initSSLBypassAndDPI(s)
-		},
+		Wipe:      func() { _ = dpiScanner.Set(nil) },
+		Boot:      mgmtBootInspectionRules,
 		Durable:   func() []string { return mgmtNonEmpty(dpiScanner.Path()) },
 		Artifacts: []string{"dpi_patterns.json"},
 		Relocate: func(fc *FileConfig, dir string) bool {
@@ -977,7 +1040,19 @@ func mgmtDPIPatternsEngine() mgmtEngine {
 			}
 		},
 		Synced: true,
+		Probe:  mgmtDPIProbe,
 	}
+}
+
+// mgmtBootInspectionRules boots the inspection-rules slice (the DPI and
+// SSL-bypass lists) the way a fresh process does: both owners start as the
+// globals' initial values (scanner.go, policy.go) and main's shim loads both.
+func mgmtBootInspectionRules(t *testing.T, s *startupState) {
+	t.Helper()
+	dpi, bypass := dpiScanner, sslBypass
+	dpiScanner, sslBypass = scanner.New(1<<20), &SSLBypassMatcher{}
+	t.Cleanup(func() { dpiScanner, sslBypass = dpi, bypass })
+	initSSLBypassAndDPI(s)
 }
 
 // ── Engine: default PAC proxy endpoint (internal/pac) ──────────────────────

@@ -38,6 +38,12 @@ type binding struct {
 	// Direct marks a capability a host path (file reload, SIGHUP) can also
 	// set; no bound capability has one yet.
 	Direct bool
+	// Traffic marks a capability that changes traffic handling (design
+	// §16.6, last row): its engine must bind a Probe through the real proxy
+	// handler, and the harness requires the datapath phase. Read by the gate
+	// like Direct, and like Direct it may not be switched off against the
+	// base without an approved amended record.
+	Traffic bool
 	// Secret marks a row that seeds the non-disclosure crawler; SeedSecret
 	// writes the crawler's canary into every place the capability's claims
 	// hold the secret (mgmt_surface_crawler_test.go).
@@ -74,9 +80,39 @@ func mgmtBindings() []binding {
 			Path:       "/api/dpi",
 			Valid:      []string{"mgt001-dpi-alpha", "mgt001-dpi-bravo"},
 			Invalid:    []string{"(mgt001-unclosed", "mgt001-[z-a]", "mgt001-a{2,1}"},
+			Traffic:    true, // blocks inspected response content
 			Writer:     RoleOperator,
 			Write:      mgmtWriteAdds,
 			Engine:     mgmtDPIPatternsEngine(),
+		},
+		{
+			// advanced_admin, cluster-synced: the other half of #2291. The
+			// Valid values are a glob and a regex naming loopback probe
+			// hosts, so a CONNECT to them is dialable (datapath).
+			Capability: "proxy.security.ssl_bypass",
+			Method:     http.MethodPost,
+			Path:       "/api/ssl-bypass",
+			Valid:      []string{"127.0.0.2", `~^127\.0\.0\.3$`},
+			Invalid:    []string{"~(mgt001-unclosed", "~mgt001-[z-a]", "~mgt001-a{2,1}"},
+			Traffic:    true, // decides whether a CONNECT is intercepted
+			Writer:     RoleOperator,
+			Write:      mgmtWriteAdds,
+			Engine:     mgmtSSLBypassEngine(),
+		},
+		{
+			// advanced_admin, cluster-synced: the policy default action
+			// (allow or deny for a request no rule matches). Only the exact
+			// canonical words are accepted; the legacy "block", a case
+			// variant and surrounding whitespace are refused.
+			Capability: "proxy.policy.default_action",
+			Method:     http.MethodPost,
+			Path:       "/api/default-action",
+			Valid:      []string{"allow", "deny"},
+			Invalid:    []string{"block", "Allow", " deny"},
+			Traffic:    true, // decides every request no rule matches
+			Writer:     RoleOperator,
+			Write:      mgmtWriteReplaces,
+			Engine:     mgmtDefaultActionEngine(),
 		},
 		{
 			// advanced_admin, node-local (not on the cluster snapshot).

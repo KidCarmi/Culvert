@@ -238,6 +238,26 @@ Not proven by any row: GUI wiring beyond the DPI frontend test, concurrency, dir
 everywhere), API/YAML validation parity, and configured-vs-effective divergence. Bound: 1 of 4 customer_managed, 1 of
 1 advanced_admin, 2 of 3 secrets.
 
+**Unmerged, on branch `claude/adr0066-mgt001-datapath` (stacked on #2306), not main.** That branch adds the §16.6
+last-row **datapath** phase: a row marked `Traffic` must declare a `Probe` that sends a real request through the
+production proxy handler (`buildAndStartProxyServer`) before each write, after it, after the restart and on the
+converged data plane. A `Traffic` row without a `Probe` fails the harness
+(`TestManagementSurfaceHarness_TrafficRequiresProbe`). The self-test fault `stale-datapath` leaves the owner
+holding the value while the proxy reads a stale copy. Only `datapath` may fail for it. Production mutations (DPI
+stage disabled, bypass matcher unwired, default action read from an unwired word) fail only the probe lines. The
+base harness passes the DPI mutation. Rows on that branch:
+
+| Row | Class | Phases | Self-test faults |
+|---|---|---|---|
+| `proxy.security.dpi_patterns` | as above, plus `Traffic` (MITM'd GET, 403 `DPI_BLOCKED`) | as above + **datapath** | 13 |
+| `proxy.security.ssl_bypass` | advanced_admin (proposed), cluster-synced, `Traffic` (CONNECT: origin certificate vs proxy CA) | rbac, invalid, applies, persists, restarts, audit, converges, datapath | 13 |
+| `proxy.policy.default_action` | advanced_admin (proposed), cluster-synced, `Traffic` (no-match GET: `default-allow` vs `POLICY_DEFAULT_DENY`) | rbac, invalid, applies, persists, restarts, audit, converges, datapath | 10 |
+
+On that branch: Bound: 1 of 4 customer_managed, 3 of 3 advanced_admin. The two new classifications are
+advanced_admin, not customer_managed, because neither has a React GUI binding with a test. The surface gate reports
+them `sound` without an owner signature. Static enforcement that `Traffic` cannot be switched off is a separate
+commit to `internal/contracts/surface/bindings.go`, and the gate holds that commit until an owner approval exists.
+
 **Why MGT-001 did not catch #2291, and the generic fix.** The `persists` phase reloaded the owner from a state file
 **the test chose** (`Install` at `mgmt_surface_harness_test.go`). It proved that an owner with a file keeps a write,
 never that the product gives the owner a file. On the shipped deployment (no `-config` in `docker-compose.yml` or in
@@ -299,8 +319,9 @@ In priority order:
    limit, then the other truthy restores). The model fix is the existing saved-sentinel pattern (`TrustedProxyCIDRsSaved`).
 2. **Backup coverage of operator-chosen files:** `config.example.yaml`'s SSL-bypass/DPI paths are not archived (§8
    RC4). Fix the example and decide, failing first, whether backup must follow a configured path.
-3. **MGT-001 rows** for SSL bypass (new customer_managed capability; the other half of #2291) and one RC2 setting
-   (default action), each with restarts and converges.
+3. **MGT-001 rows** for SSL bypass and one RC2 setting (default action), each with restarts, converges and a
+   data-path probe: done on unmerged branch `claude/adr0066-mgt001-datapath` (as advanced_admin). Still to do:
+   promote them to customer_managed with a GUI binding and test.
 4. **RC7:** show reachability of the scrubber gap (support bundle content), then fix it with a failing test.
 5. **Stale W-D3 debt:** shrink `maint.recovery.*` debt to what is really missing (the GUI is legacy, so `gui`
    stays until the legacy extractor exists).

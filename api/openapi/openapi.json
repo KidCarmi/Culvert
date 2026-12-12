@@ -175,13 +175,15 @@
         "description": "Provide a single pattern or a list.",
         "properties": {
           "pattern": {
-            "type": "string"
+            "type": "string",
+            "x-culvert-capability": "proxy.security.ssl_bypass"
           },
           "patterns": {
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": "array",
+            "x-culvert-capability": "proxy.security.ssl_bypass"
           }
         },
         "type": "object"
@@ -5796,7 +5798,8 @@
               "allow",
               "deny"
             ],
-            "type": "string"
+            "type": "string",
+            "x-culvert-capability": "proxy.policy.default_action"
           }
         },
         "required": [

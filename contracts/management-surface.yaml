@@ -193,6 +193,43 @@ capabilities:
       persists: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
       invalid: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
     rationale: "Node-local legacy PAC endpoint (host:port of the default profile), not on the cluster snapshot. Classified advanced_admin while its GUI control carries no data-capability binding; binding it moves it to customer_managed."
+  # MGT-001 data-path rows (design §16.6): both change traffic handling, so
+  # their binding rows declare Traffic and the harness also drives a request
+  # through the real proxy handler before and after each write, after a
+  # restart and after a data-plane apply. PROPOSAL: reclassifying these claims
+  # out of the unclassified baseline is the owner's decision.
+  - id: proxy.security.ssl_bypass
+    class: advanced_admin
+    owner: security
+    claims:
+      - "surface:proxy:ssl_bypass"
+    surfaces:
+      api_read: "proxy:GET /api/ssl-bypass"
+      api_write: "proxy:POST /api/ssl-bypass"
+      effective_state: "proxy:GET /api/ssl-bypass"
+    tests:
+      applies: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      rbac: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      audit: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      persists: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      invalid: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+    rationale: "Operator SSL-bypass pattern list (glob or ~regex hosts never intercepted), cluster-synced, persisted to ssl_bypass.json under the data dir (#2291). Classified advanced_admin because its only GUI control is the legacy static/index.html panel, which discovery cannot extract (no data-capability binding); a React control with a binding and a GUI test moves it to customer_managed. The YAML seed keys (proxy.ssl_bypass_file, proxy.ssl_bypass_patterns[]) stay in the baseline: claiming them is a direct path the harness does not prove yet (Direct)."
+  - id: proxy.policy.default_action
+    class: advanced_admin
+    owner: security
+    claims:
+      - "surface:proxy:default_action"
+    surfaces:
+      api_read: "proxy:GET /api/default-action"
+      api_write: "proxy:POST /api/default-action"
+      effective_state: "proxy:GET /api/default-action"
+    tests:
+      applies: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      rbac: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      audit: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      persists: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      invalid: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+    rationale: "The policy default action for a request no rule matches (allow or deny; security posture, errata: an empty configured value derives allow with zero rules and deny with rules at boot), cluster-synced, persisted in admin_settings.json. Classified advanced_admin while its React control (DefaultActionControl) carries no data-capability binding and no GUI test; adding both moves it to customer_managed. The YAML seed (file:proxy:yaml:default_action) stays in the baseline: claiming it is a direct path (config file, SIGHUP reload) the harness does not prove yet (Direct)."
   - id: baseline.maint.env
     class: unclassified
     owner: platform
@@ -771,7 +808,6 @@ capabilities:
     class: unclassified
     owner: platform
     claims:
-      - "surface:proxy:default_action"
       - "surface:proxy:default_auth_outcome"
   - id: baseline.proxy.persisted.exported
     class: unclassified
@@ -903,11 +939,6 @@ capabilities:
       - "surface:proxy:snapshot_provenance_tag"
       - "surface:proxy:snapshot_updated_at"
       - "surface:proxy:snapshot_version"
-  - id: baseline.proxy.persisted.ssl
-    class: unclassified
-    owner: platform
-    claims:
-      - "surface:proxy:ssl_bypass"
   - id: baseline.proxy.persisted.support
     class: unclassified
     owner: platform
