@@ -1882,7 +1882,39 @@ func (c *Config) DeleteUIUser(username string) error {
 		}
 	}
 	delete(c.uiUsers, username)
+	// The legacy single-user pair (c.user/c.passHash) is written by SetAuth
+	// beside the roster entry — first-time setup goes through it — and
+	// VerifyUIUser falls back to it for any name absent from the roster,
+	// granting RoleAdmin. Deleting only the roster entry therefore left the
+	// deleted account's old password authenticating as admin (HTTP Basic on
+	// the admin API) until the next restart. Re-point the pair at a remaining
+	// admin, as LoadUIUsersFile does at boot, or clear it.
+	if c.user != "" && username == c.user {
+		c.repointLegacyPairLocked()
+	}
 	return nil
+}
+
+// repointLegacyPairLocked re-derives the legacy single-user pair from the
+// roster after its account was removed: the lexically first remaining admin,
+// or nothing. Invalidates cached and in-flight local-auth verdicts. The caller
+// holds c.mu for writing.
+func (c *Config) repointLegacyPairLocked() {
+	c.user = ""
+	c.passHash = nil
+	names := make([]string, 0, len(c.uiUsers))
+	for name, u := range c.uiUsers {
+		if u.role == RoleAdmin {
+			names = append(names, name)
+		}
+	}
+	if len(names) > 0 {
+		sort.Strings(names)
+		c.user = names[0]
+		c.passHash = append([]byte(nil), c.uiUsers[names[0]].passHash...)
+	}
+	c.authRevision++
+	c.cache.clear()
 }
 
 // hasLocalAdministrator reports whether at least one LOCAL account can sign in
