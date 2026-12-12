@@ -1,6 +1,7 @@
 package surface
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"strconv"
@@ -126,6 +127,7 @@ func (ds *defSites) reaching(name string, pos token.Pos) (defSite, bool) {
 // their reaching assignment, constants as their values.
 type keyer struct {
 	b     *fpBuilder
+	fd    *ast.FuncDecl
 	ds    *defSites
 	n     *normalizer
 	alpha map[string]string
@@ -135,14 +137,17 @@ type keyer struct {
 	maxDepth int
 }
 
-func (b *fpBuilder) keyer(_ *ast.FuncDecl, ds *defSites) *keyer {
-	k := &keyer{b: b, ds: ds, alpha: map[string]string{}, maxDepth: maxDefDepth}
+func (b *fpBuilder) keyer(fd *ast.FuncDecl, ds *defSites) *keyer {
+	k := &keyer{b: b, fd: fd, ds: ds, alpha: map[string]string{}, maxDepth: maxDefDepth}
 	k.n = &normalizer{ident: k.ident}
 	return k
 }
 
 func (k *keyer) ident(id *ast.Ident) string {
 	name := id.Name
+	if v, ok := k.b.subst[name]; ok {
+		return v // a phase parameter bound by this specialisation
+	}
 	if !k.ds.locals[name] || name == "_" {
 		if v := k.b.hs.consts[name]; v != "" {
 			return v
@@ -244,48 +249,60 @@ func (k *keyer) funcLit(stack []ast.Node, i int) string {
 }
 
 // exits renders the statements before child in list that can leave the
-// block: return, break, continue, goto, and an if whose block does.
+// block without failing (review finding 2: found recursively, so a return
+// nested in a switch, select, loop or block, and a skip, runtime.Goexit,
+// os.Exit or recover anywhere in the statement, are guards too). A
+// t.Fatal, t.FailNow or panic is not one: it fails the test.
 func (k *keyer) exits(list []ast.Stmt, child ast.Node) []string {
 	var out []string
 	for _, s := range list {
 		if ast.Node(s) == child {
 			break
 		}
+		why := k.leaves(s)
+		if why == "" {
+			continue
+		}
 		switch x := s.(type) {
 		case *ast.ReturnStmt, *ast.BranchStmt:
 			out = append(out, "after "+k.n.stmt(s))
 		case *ast.IfStmt:
-			if leaves(x.Body) || leavesElse(x.Else) {
-				out = append(out, "after leaving if "+k.cond(x.Init, x.Cond))
-			}
+			out = append(out, "after leaving if "+k.cond(x.Init, x.Cond))
+		default:
+			out = append(out, fmt.Sprintf("after leaving %s (%s)", stmtKind(s), why))
 		}
 	}
 	return out
 }
 
-func leaves(b *ast.BlockStmt) bool {
-	if b == nil {
-		return false
+// leaves reports why statement s can leave the statement list it is in
+// without failing, or "".
+func (k *keyer) leaves(s ast.Stmt) string {
+	if k.fd == nil || k.fd.Body == nil {
+		return ""
 	}
-	for _, s := range b.List {
-		switch x := s.(type) {
-		case *ast.ReturnStmt:
-			return true
-		case *ast.BranchStmt:
-			if x.Tok != token.FALLTHROUGH {
-				return true
-			}
-		}
-	}
-	return false
+	e := k.b.newEffectScan(k.fd, map[string]bool{})
+	e.run(s)
+	return e.exit
 }
 
-func leavesElse(s ast.Stmt) bool {
-	switch x := s.(type) {
+// stmtKind names a statement's kind for a guard.
+func stmtKind(s ast.Stmt) string {
+	switch s.(type) {
+	case *ast.SwitchStmt:
+		return "switch"
+	case *ast.TypeSwitchStmt:
+		return "type switch"
+	case *ast.SelectStmt:
+		return "select"
+	case *ast.ForStmt, *ast.RangeStmt:
+		return "loop"
 	case *ast.BlockStmt:
-		return leaves(x)
-	case *ast.IfStmt:
-		return leaves(x.Body) || leavesElse(x.Else)
+		return "block"
+	case *ast.LabeledStmt:
+		return "labeled statement"
+	case *ast.DeferStmt:
+		return "defer"
 	}
-	return false
+	return "statement"
 }

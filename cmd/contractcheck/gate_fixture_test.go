@@ -158,6 +158,8 @@ const gateBindingsHead = `package main
 import (
 	"strconv"
 	"testing"
+
+	"example.com/gate/internal/widget"
 )
 
 const mgmtPhaseApplies = "applies"
@@ -166,6 +168,9 @@ type mgmtEngine struct {
 	Effective   func(v string) string
 	State       func() []string
 	Fingerprint func() string
+	Reload      func(t *testing.T, files []string, v string) string
+	ReloadState func(t *testing.T, files []string) []string
+	Audited     func(e map[string]string, v string) bool
 }
 
 type binding struct {
@@ -195,6 +200,9 @@ func widgetEngine() mgmtEngine {
 		Effective:   func(string) string { return strconv.Itoa(widgetOwner.Size()) },
 		State:       func() []string { return []string{strconv.Itoa(widgetOwner.Size())} },
 		Fingerprint: func() string { return strconv.Itoa(widgetOwner.Size()) },
+		Reload:      func(*testing.T, []string, string) string { return strconv.Itoa(widget.New().Size()) },
+		ReloadState: func(*testing.T, []string) []string { fresh := widget.New(); return []string{strconv.Itoa(fresh.Size())} },
+		Audited:     func(e map[string]string, v string) bool { return e["detail"] == v },
 	}
 }
 
@@ -208,9 +216,6 @@ const gateBindingsTail = `	}
 func TestManagementSurfaceConformance(t *testing.T) {
 	rec := &mgmtRecord{}
 	for _, b := range mgmtBindings() {
-		if b.Engine.Effective == nil {
-			continue
-		}
 		for _, v := range b.Valid {
 			rec.check(mgmtPhaseApplies, b.Engine.Effective(v) != "", "%s: %s not in force", b.Capability, v)
 		}
@@ -246,6 +251,33 @@ const gateFrontend = "binding\tsrc/Widget.tsx:3\t\tproxy.widget.size\t\n" +
 	"api\tsrc/api/widget.ts:4\tPOST\t/api/widget\tapiRequest\n" +
 	"test\tsrc/widget.test.tsx\truns\twidget control posts\t\n"
 
+// gateRegistry is the fixture's product-contract registry: MGT-001
+// registers the harness tests, the roots the harness fingerprint is reached
+// from.
+const gateRegistry = `version: 1
+protected: []
+contracts:
+  - id: MGT-001
+    area: management-surface
+    status: enforced
+    owner_approved: false
+    invariant: "The gate fixture's management-surface harness proves its bound capability."
+    authority: "ADR-0066 gate fixture."
+    code:
+      - "mgmt_surface_bindings_test.go"
+    configs: []
+    transitions:
+      permitted: []
+      forbidden: []
+    tests:
+      - {file: "mgmt_surface_bindings_test.go", name: TestManagementSurfaceConformance}
+      - {file: "mgmt_surface_bindings_test.go", name: TestSecretNonDisclosureCrawler}
+    validation: integration
+    compatibility: "Fixture only."
+amended: []
+retired: []
+`
+
 // gateBase is the sound miniature product.
 func gateBase() gateTree {
 	return gateTree{
@@ -257,6 +289,7 @@ func gateBase() gateTree {
 		"contracts/approvals/allowed_signers": "# signers\n",
 		gateManifest:                          gateManifestHead + gateCapWidget + gateCapInternal + gateCapBaseline + gateManifestTail,
 		gateFrontendKey:                       gateFrontend,
+		"contracts/registry.yaml":             gateRegistry,
 	}
 }
 

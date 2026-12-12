@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"fmt"
 	"go/ast"
+	"go/build"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
+	"io"
 	"strings"
 )
 
@@ -34,13 +37,19 @@ import (
 //     variables (test-local state), every other product identifier, every
 //     other package (a fresh scanner.New, os, net/http, ...) and any value
 //     of a non-builtin type constructed locally (composite literal, var,
-//     new, make, conversion) are refused. Nothing outside the accessor is
-//     assigned, and no goroutine is started.
+//     new, make, conversion) are refused. Only plain locals are assigned
+//     (an element, field or pointer target can be owner memory or alias a
+//     result), no address of a local is taken, no call is deferred, no
+//     function literal or function value is called, no in-place or
+//     writing standard-library function (stdMutators, stdWriters, copy,
+//     clear, delete) is used, and no goroutine is started (review finding
+//     6, A1 to A22).
 //  3. Returns. Every result the accessor returns is owner-derived: a read or
 //     call rooted at an owner variable, a local all of whose assignments are
 //     owner-derived or constant, or a pure helper, builtin or standard
 //     library call whose arguments are all owner-derived or constant (at
-//     least one owner-derived). The probe parameter, a probe-dependent value
+//     least one owner-derived); a pure helper only when its own results
+//     all derive from its parameters (A15). The probe parameter, a probe-dependent value
 //     and a constant cannot be returned, except the zero values "", 0,
 //     false and nil.
 //
@@ -64,12 +73,16 @@ import (
 //   - semantics through reflection, unsafe, interfaces or method values held
 //     in variables, which no syntactic rule follows;
 //   - a NEW row's first owner_accessor: declaring one is not signed. It must
-//     still name an existing module-internal-typed product variable.
+//     still name an existing module-internal-typed product variable,
+//     declared in a product file every build compiles (no build constraint,
+//     no GOOS or GOARCH file-name element) and not declared by the harness
+//     (review finding 8).
 //
-// The other engine fields (Install, Reload, ReloadState, Shadow, Hold, Wipe,
-// Persist and any added later) build, swap or fault owners by design and are
-// not accessors; the fingerprint (harness_fingerprint.go) protects the code
-// that calls them.
+// Reload, ReloadState and Audited are held to the reader rule
+// (harness_reader.go). The other engine fields (Install, Shadow, Hold, Wipe,
+// Persist and any added later) build, swap or fault owners by design; the
+// statement trace (harness_compare.go) fingerprints every engine
+// constructor's body, theirs included.
 
 // accessorFields are the engine fields that read the live owner's effective
 // state. A row's engine must define each of them.
@@ -118,12 +131,35 @@ func CheckAccessors(head *Manifest, bindings []byte, h *HarnessInput) []string {
 	byID := head.capabilityByID()
 	for _, id := range ids {
 		c := byID[id]
+		problems = append(problems, secretFlag(c, rows[id])...)
 		if c == nil || !isManaged(c.Class) {
 			continue // unknown or unbound class: CheckBindings reports it
 		}
 		problems = append(problems, checkRowAccessors(hs, owners, c, rows[id])...)
 	}
 	return uniqSorted(problems)
+}
+
+// secretFlag refuses a row marked Secret whose capability the manifest
+// does not class secret: the conformance test skips a Secret row (secrets
+// are crawled, not written), so a managed row marked Secret would prove
+// nothing. The flag must be a literal.
+func secretFlag(c *Capability, row *ast.CompositeLit) []string {
+	if c == nil {
+		return nil // CheckBindings reports an unknown capability
+	}
+	v, set := keyed(row)["Secret"]
+	if !set {
+		return nil
+	}
+	id, isIdent := v.(*ast.Ident)
+	switch {
+	case !isIdent || id.Name != "true" && id.Name != "false":
+		return []string{fmt.Sprintf("%s: binding row Secret is %s, not the literal true or false: the conformance test's skip cannot be checked", c.ID, exprText(v))}
+	case id.Name == "true" && c.Class != ClassSecret:
+		return []string{fmt.Sprintf("%s: binding row is marked Secret but the manifest classes it %s: the conformance test would skip it", c.ID, c.Class)}
+	}
+	return nil
 }
 
 func checkRowAccessors(hs *harnessSrc, owners *ownerIndex, c *Capability, row *ast.CompositeLit) []string {
@@ -133,6 +169,10 @@ func checkRowAccessors(hs *harnessSrc, owners *ownerIndex, c *Capability, row *a
 	var p []string
 	declared := map[string]bool{}
 	for _, name := range c.OwnerAccessor {
+		if hs.declares(name) {
+			p = append(p, fmt.Sprintf("%s: owner_accessor %s is also declared by the harness: the accessors would read the harness stand-in wherever the product declaration is not built", c.ID, name))
+			continue
+		}
 		if why := owners.check(name); why != "" {
 			p = append(p, fmt.Sprintf("%s: owner_accessor %s %s", c.ID, name, why))
 			continue
@@ -158,7 +198,7 @@ func checkRowAccessors(hs *harnessSrc, owners *ownerIndex, c *Capability, row *a
 		a.field(e)
 		p = append(p, a.problems...)
 	}
-	return p
+	return append(p, checkReaders(hs, ctor, consts, c.ID, fields)...)
 }
 
 // accessorScan checks one accessor (or pure helper) body.
@@ -175,6 +215,16 @@ type accessorScan struct {
 	// pure memoizes pure-helper verdicts across the scan (shared with
 	// nested scans).
 	pure map[*ast.FuncDecl]bool
+	// reader is the engine reader field being scanned under the reader rule
+	// (harness_reader.go): "" for an accessor or a pure helper.
+	reader string
+	// roots are the names a value is derived from in place of the owner
+	// (a reader's fresh owner or audit entry; a helper's parameters), and
+	// neutral the parameters a reader may combine with them (its probe).
+	roots, neutral map[string]bool
+	// derives memoizes whether a harness helper's results derive from its
+	// parameters (shared with nested scans).
+	derives map[*ast.FuncDecl]bool
 }
 
 func (a *accessorScan) bad(format string, args ...any) {
@@ -214,6 +264,9 @@ func (a *accessorScan) function(ft *ast.FuncType, body *ast.BlockStmt) {
 	a.walk(body)
 	if a.helper != "" {
 		return
+	}
+	if a.reader == "Audited" {
+		a.roots, a.neutral = auditRoots(ft)
 	}
 	t := newTaint(a, ft, body)
 	t.checkReturns()
@@ -288,6 +341,11 @@ func (a *accessorScan) walk(n ast.Node) {
 		case *ast.FuncLit:
 			a.walk(x.Body) // its parameter types are given, not constructed
 			return false
+		case *ast.UnaryExpr:
+			if _, lit := unparenExpr(x.X).(*ast.CompositeLit); x.Op == token.AND && !lit {
+				a.bad("takes the address of %s: a write through the pointer is not followed", exprText(x.X))
+			}
+			return true
 		case *ast.CompositeLit:
 			a.requireBuiltinType(x.Type, "constructs a composite literal of type")
 			for _, el := range x.Elts {
@@ -321,6 +379,9 @@ func (a *accessorScan) stmt(n ast.Node) bool {
 	case *ast.GoStmt:
 		a.bad("starts a goroutine")
 		return false
+	case *ast.DeferStmt:
+		a.bad("defers a call: a deferred function can rewrite a result after the return the rule reads")
+		return true
 	case *ast.BranchStmt:
 		return false // its label is not a read
 	case *ast.LabeledStmt:
@@ -329,15 +390,15 @@ func (a *accessorScan) stmt(n ast.Node) bool {
 	case *ast.AssignStmt:
 		if x.Tok != token.DEFINE {
 			for _, l := range x.Lhs {
-				a.requireLocalRoot(l)
+				a.requireLocal(l)
 			}
 		}
 	case *ast.IncDecStmt:
-		a.requireLocalRoot(x.X)
+		a.requireLocal(x.X)
 	case *ast.RangeStmt:
 		if x.Tok == token.ASSIGN {
-			a.requireLocalRoot(x.Key)
-			a.requireLocalRoot(x.Value)
+			a.requireLocal(x.Key)
+			a.requireLocal(x.Value)
 		}
 	case *ast.ValueSpec:
 		a.requireBuiltinType(x.Type, "declares a variable of type")
@@ -353,6 +414,17 @@ func (a *accessorScan) stmt(n ast.Node) bool {
 }
 
 func (a *accessorScan) call(x *ast.CallExpr) bool {
+	switch f := unparenExpr(x.Fun).(type) {
+	case *ast.FuncLit:
+		a.bad("calls a function literal: its result is not followed")
+	case *ast.Ident:
+		switch {
+		case a.locals[f.Name]:
+			a.bad("calls the function value %s: its result is not followed", f.Name)
+		case f.Name == "copy" || f.Name == "clear" || f.Name == "delete":
+			a.bad("calls %s, which writes its argument in place (owner memory is not the accessor's)", f.Name)
+		}
+	}
 	if id, ok := x.Fun.(*ast.Ident); ok && (id.Name == "new" || id.Name == "make") && !a.locals[id.Name] && len(x.Args) > 0 {
 		a.requireBuiltinType(x.Args[0], "allocates a value of type")
 		for _, arg := range x.Args[1:] {
@@ -371,13 +443,19 @@ func (a *accessorScan) call(x *ast.CallExpr) bool {
 	return true
 }
 
-// requireLocalRoot refuses an assignment to anything but a local.
-func (a *accessorScan) requireLocalRoot(e ast.Expr) {
+// requireLocal refuses an assignment to anything but a plain local: an
+// element, field or pointer target can be owner memory or alias the result.
+func (a *accessorScan) requireLocal(e ast.Expr) {
 	if e == nil {
 		return
 	}
-	if id := rootIdent(e); id != nil && !a.locals[id.Name] {
+	_, plain := unparenExpr(e).(*ast.Ident)
+	switch id := rootIdent(e); {
+	case id != nil && !a.locals[id.Name]:
 		a.bad("assigns to %s, which is not local to the accessor", exprText(e))
+	case plain:
+	default:
+		a.bad("assigns to %s: an accessor may assign only plain locals (an element, field or pointer target can be owner memory)", exprText(e))
 	}
 }
 
@@ -385,7 +463,7 @@ func (a *accessorScan) requireLocalRoot(e ast.Expr) {
 // not built from builtin types only (a fresh owner, a harness or product
 // type, a type of another package).
 func (a *accessorScan) requireBuiltinType(t ast.Expr, what string) {
-	if t != nil && !builtinOnlyType(t, a.locals) {
+	if t != nil && !builtinOnlyType(t, a.locals) && !a.freshType(t) {
 		a.bad("%s %s: an accessor may build only values of builtin types (a fresh owner or a harness type would be test-local state)", what, exprText(t))
 	}
 }
@@ -435,15 +513,23 @@ func wrappedTypeExpr(t ast.Expr) ast.Expr {
 // selector checks pkg.Name and x.field/x.method.
 func (a *accessorScan) selector(x *ast.SelectorExpr) {
 	if id, ok := x.X.(*ast.Ident); ok && !a.locals[id.Name] {
-		if path, isPkg := imports(a.file)[id.Name]; isPkg {
-			if !pureStdlib[path] {
-				a.bad("uses %s.%s: package %s is neither a pure standard-library package nor read through the declared owner %s",
-					id.Name, x.Sel.Name, path, ownerList(a.owners))
-			}
+		if pkgPath, isPkg := imports(a.file)[id.Name]; isPkg {
+			a.packageUse(id.Name, pkgPath, x.Sel.Name)
 			return
 		}
 	}
 	a.walk(x.X)
+}
+
+// packageUse checks a use of name from the package imported as local.
+func (a *accessorScan) packageUse(local, pkgPath, name string) {
+	if stdMutators[pkgPath+"."+name] || stdWriters[pkgPath+"."+name] {
+		a.bad("uses %s.%s, which writes through its arguments", local, name)
+	}
+	if !pureStdlib[pkgPath] && !a.readerPackage(pkgPath) {
+		a.bad("uses %s.%s: package %s is neither a pure standard-library package nor read through the declared owner %s",
+			local, name, pkgPath, ownerList(a.owners))
+	}
 }
 
 func isConstName(hs *harnessSrc, name string) bool {
@@ -560,7 +646,14 @@ func (o *ownerIndex) candidates(name string) []*ast.File {
 
 // check returns why name is not an acceptable owner, or "".
 func (o *ownerIndex) check(name string) string {
+	constrained := ""
 	for _, f := range o.candidates(name) {
+		if fn := o.fset.Position(f.Package).Filename; !builtEverywhere(fn, o.files[fn]) {
+			if fileDeclaresVar(f, name) {
+				constrained = fn
+			}
+			continue
+		}
 		for _, d := range f.Decls {
 			if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name.Name == name {
 				return "is a function, not a package-level variable: name the variable the data path reads"
@@ -570,14 +663,50 @@ func (o *ownerIndex) check(name string) string {
 				continue
 			}
 			if spec, i := findVar(gd, name); spec != nil {
-				if path := o.varOrigin(f, spec, i); strings.Contains(path, "/internal/") {
+				if origin := o.varOrigin(f, spec, i); strings.Contains(origin, "/internal/") {
 					return ""
 				}
 				return "is not owned by a data-path package: its declaration neither types nor initialises it from a module-internal package (internal/...)"
 			}
 		}
 	}
+	if constrained != "" {
+		return "is declared only in " + constrained + ", which has a build constraint: a build without it would compile the accessors against whatever else declares the name"
+	}
 	return "is not a package-level variable of the product's root package (non-test files)"
+}
+
+func fileDeclaresVar(f *ast.File, name string) bool {
+	for _, d := range f.Decls {
+		if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.VAR {
+			if spec, _ := findVar(gd, name); spec != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// builtEverywhere reports whether a product file is compiled in every
+// build (review finding 8): no //go:build or +build line, and go/build
+// matches its name for two unrelated GOOS/GOARCH pairs (no _GOOS or
+// _GOARCH file-name element). An owner declared only under a constraint
+// can be swapped for a stand-in declared under the complementary one.
+func builtEverywhere(name string, src []byte) bool {
+	for _, c := range headerComments(src) {
+		if constraint.IsGoBuild(c) || constraint.IsPlusBuild(c) {
+			return false
+		}
+	}
+	for _, target := range [][2]string{{"linux", "amd64"}, {"windows", "arm64"}} {
+		ctx := build.Default
+		ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled = target[0], target[1], false
+		ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
+		if ok, err := ctx.MatchFile(".", name[strings.LastIndex(name, "/")+1:]); err != nil || !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func findVar(gd *ast.GenDecl, name string) (spec *ast.ValueSpec, index int) {

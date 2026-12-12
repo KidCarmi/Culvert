@@ -11,9 +11,16 @@ import (
 // comment-insensitive string. Binary expressions are fully parenthesised and
 // parentheses in the source are dropped, so the rendering is the expression's
 // structure, not its layout. ident, when set, renders each identifier (the
-// fingerprint renames locals and resolves constants through it).
+// fingerprint renames locals and resolves constants through it); call, lit
+// and fn, when set, may render a call, a composite literal or a function
+// literal themselves (the statement trace drops message and phase-parameter
+// arguments, splits phase lists and fingerprints function literal bodies as
+// statements of their own).
 type normalizer struct {
 	ident func(*ast.Ident) string
+	call  func(*ast.CallExpr) (string, bool)
+	lit   func(*ast.CompositeLit) (string, bool)
+	fn    func(*ast.FuncLit) (string, bool)
 }
 
 func (n *normalizer) id(x *ast.Ident) string {
@@ -62,6 +69,9 @@ func (n *normalizer) expr(e ast.Expr) string {
 // compound renders calls, index and slice expressions, literals and type
 // assertions.
 func (n *normalizer) compound(e ast.Expr) (string, bool) {
+	if s, ok := n.hook(e); ok {
+		return s, true
+	}
 	switch x := e.(type) {
 	case *ast.CallExpr:
 		dots := ""
@@ -91,6 +101,25 @@ func (n *normalizer) compound(e ast.Expr) (string, bool) {
 		// (with a function-literal guard), not through the enclosing
 		// expression.
 		return "func" + n.fieldTypes(x.Type.Params) + "{…}", true
+	}
+	return "", false
+}
+
+// hook lets a set call, lit or fn hook render its node.
+func (n *normalizer) hook(e ast.Expr) (string, bool) {
+	switch x := e.(type) {
+	case *ast.CallExpr:
+		if n.call != nil {
+			return n.call(x)
+		}
+	case *ast.CompositeLit:
+		if n.lit != nil {
+			return n.lit(x)
+		}
+	case *ast.FuncLit:
+		if n.fn != nil {
+			return n.fn(x)
+		}
 	}
 	return "", false
 }

@@ -284,17 +284,18 @@ type legacyCapability struct {
 
 func compareReal(t *testing.T, h *HarnessInput, approved ...string) []string {
 	t.Helper()
-	return append(CheckHarness(h.Head), CompareHarness(h, set(approved))...)
+	return append(CheckHarness(h), CompareHarness(h, set(approved))...)
 }
 
 // Positive control: the real harness has a sound, non-vacuous fingerprint,
 // and comparing it with itself reports nothing.
 func TestEvidence_Fingerprint_RealHarnessIsSound(t *testing.T) {
 	h := realHarness(t)
-	atoms, problems := harnessFingerprint(h.Head)
-	if len(problems) != 0 {
+	if problems := CheckHarness(h); len(problems) != 0 {
 		t.Fatalf("the real harness breaks an absolute rule: %v", problems)
 	}
+	_, head := harnessPrints(h)
+	atoms := head.atoms
 	phases := map[string]bool{}
 	for _, a := range atoms {
 		if rest, ok := strings.CutPrefix(a, "site ["); ok {
@@ -310,10 +311,23 @@ func TestEvidence_Fingerprint_RealHarnessIsSound(t *testing.T) {
 			t.Errorf("no assertion site fingerprinted in phase %q (phases %v): the comparison would be vacuous there", p, phases)
 		}
 	}
-	for _, want := range []string{"helper mgmtRecord.check ", "helper mgmtRecord.requireSound ", "helper binding.requiredPhases ",
-		"row " + dpiCapability + " Engine.Synced=true", "elt []mgmtSelfTestCase: {\"drop-apply\", []string{\"applies\"}}"} {
+	for _, want := range []string{"row " + dpiCapability + " Engine.Synced=true", "elt []mgmtSelfTestCase: {\"drop-apply\", []string{\"applies\"}}"} {
 		if !hasProblem(atoms, want) {
 			t.Errorf("fingerprint lacks %q", want)
+		}
+	}
+	// Every function the registered tests reach has a statement trace,
+	// the registered tests themselves and the checked-path helpers
+	// included (review findings 1, 3 and 5).
+	traced := map[string]bool{}
+	for _, tr := range head.traces {
+		traced[tr.name] = len(tr.items) > 0
+	}
+	for _, want := range []string{"TestManagementSurfaceConformance", "TestSecretNonDisclosureCrawler", "TestManagementSurfaceHarness_SelfTest",
+		"mgmtRecord.check", "mgmtRecord.requireSound", "binding.requiredPhases", "mgmtState.equal", "mgmtValidationRefusal",
+		"binding.expectedState", "mgmtValidWrite", "mgmtFault.around", "mgmtDPIPatternsEngine", "mgmtSelfTestCases"} {
+		if !traced[want] {
+			t.Errorf("no statement trace for %s (traced: %v)", want, sortedMapKeys(traced))
 		}
 	}
 	if ps := compareReal(t, h); len(ps) != 0 {
@@ -441,9 +455,8 @@ func TestEvidence_Fingerprint_ShrinkNeedsAnApprovedRecord(t *testing.T) {
 	if !hasProblem(ps, "its new MGT-001 record is not approved: an owner signature is needed over digest") {
 		t.Fatalf("an unsigned record excused the shrink: %v", ps)
 	}
-	base, _ := harnessFingerprint(h.Base)
-	head, _ := harnessFingerprint(h.Head)
-	d := HarnessRecordDigest(rec, base, head)
+	base, head := harnessPrints(h)
+	d := HarnessRecordDigest(rec, base.lines(), head.lines())
 	if ps := compareReal(t, h, d); len(ps) != 0 {
 		t.Fatalf("an approved record did not excuse its shrink: %v", ps)
 	}
@@ -456,8 +469,8 @@ func TestEvidence_Fingerprint_ShrinkNeedsAnApprovedRecord(t *testing.T) {
 	h = realHarness(t)
 	mutate(t, h, harnessFile, "\trec.check(mgmtPhaseConverges, lastConfigSnapshotApplyOK(), \"the data plane's snapshot apply was rejected\")\n", "")
 	h.RegistryHead, h.RegistryBase = []byte(withRecord), []byte(withRecord)
-	head, _ = harnessFingerprint(h.Head)
-	if ps := compareReal(t, h, HarnessRecordDigest(rec, base, head)); !hasProblem(ps, "no new amended/retired MGT-001 record") {
+	base, head = harnessPrints(h)
+	if ps := compareReal(t, h, HarnessRecordDigest(rec, base.lines(), head.lines())); !hasProblem(ps, "no new amended/retired MGT-001 record") {
 		t.Fatalf("a base record excused a new shrink: %v", ps)
 	}
 	// A record for another contract excuses nothing.
@@ -473,15 +486,16 @@ func TestEvidence_Fingerprint_VacuousHarnessFails(t *testing.T) {
 	if ps := CheckHarness(nil); !hasProblem(ps, "no harness files") {
 		t.Fatalf("an absent harness passed: %v", ps)
 	}
+	reg := realHarness(t).RegistryHead
 	only := map[string][]byte{"mgmt_surface_x_test.go": []byte("package main\n\nfunc TestManagementSurfaceConformance(t *testing.T) {}\n")}
-	ps := CheckHarness(only)
+	ps := CheckHarness(&HarnessInput{Head: only, RegistryHead: reg})
 	for _, want := range []string{"declares 0 requireSound methods", "does not call requireSound", "no assertion site in any phase"} {
 		if !hasProblem(ps, want) {
 			t.Errorf("%q not reported for a harness without assertions: %v", want, ps)
 		}
 	}
 	bad := map[string][]byte{"mgmt_surface_x_test.go": []byte("package main\n\nfunc (")}
-	if ps := CheckHarness(bad); !hasProblem(ps, "does not parse") {
+	if ps := CheckHarness(&HarnessInput{Head: bad, RegistryHead: reg}); !hasProblem(ps, "does not parse") {
 		t.Fatalf("an unparsable harness passed: %v", ps)
 	}
 }

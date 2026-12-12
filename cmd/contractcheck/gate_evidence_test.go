@@ -11,12 +11,12 @@ import (
 // declared data-path owner, and a pull request that removes or rewrites
 // harness evidence needs an owner-approved MGT-001 record.
 
-const gateEmptyRegistry = "version: 1\nprotected: []\ncontracts: []\namended: []\nretired: []\n"
-
-// withRegistry adds the product-contract registry the shrink rule reads.
+// withRegistry sets the product-contract registry the shrink rule reads
+// (gateBase already carries it; the explicit call keeps each test's
+// dependency on it visible).
 func withRegistry(g gateTree) gateTree {
 	g = g.clone()
-	g["contracts/registry.yaml"] = gateEmptyRegistry
+	g["contracts/registry.yaml"] = gateRegistry
 	return g
 }
 
@@ -50,11 +50,24 @@ func TestGateEvidence_AccessorMustReadTheDeclaredOwner(t *testing.T) {
 		out, err := gateVerdict(t, gateBase(), head)
 		mustFail(t, out, err, "owner_accessor changed or removed")
 	})
-	t.Run("positive/accessor renamed locally", func(t *testing.T) {
+	t.Run("positive/accessor parameter renamed", func(t *testing.T) {
+		head := gateBase().clone().edit(t, gateBindings, gateWidgetEffective,
+			`Effective:   func(probe string) string { return strconv.Itoa(widgetOwner.Size()) },`)
+		out, err := gateVerdict(t, gateBase(), head)
+		mustPass(t, out, err)
+	})
+	// Every statement of the engine constructor is fingerprinted (an owner
+	// write added to an accessor is not something the accessor rule sees),
+	// so even an equivalent restatement of an accessor is a rewrite that
+	// needs a record; the accessor rule itself still accepts it.
+	t.Run("negative/accessor restated through a local", func(t *testing.T) {
 		head := gateBase().clone().edit(t, gateBindings, gateWidgetEffective,
 			`Effective:   func(probe string) string { n := widgetOwner.Size(); return strconv.Itoa(n) },`)
 		out, err := gateVerdict(t, gateBase(), head)
-		mustPass(t, out, err)
+		mustFail(t, out, err, "MGT-001 harness evidence removed or rewritten: func widgetEngine", "no new amended/retired MGT-001 record")
+		if strings.Contains(out, "Engine.Effective") {
+			t.Fatalf("the accessor rule refused an owner-derived accessor: %s", out)
+		}
 	})
 }
 

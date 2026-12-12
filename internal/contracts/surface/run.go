@@ -253,7 +253,7 @@ func (r *Report) harness(in RunInput, head, base *Manifest) {
 		bindings = in.Bindings.Head
 	}
 	r.Problems = append(r.Problems, CheckAccessors(head, bindings, h)...)
-	r.Problems = append(r.Problems, CheckHarness(h.Head)...)
+	r.Problems = append(r.Problems, CheckHarness(h)...)
 	switch {
 	case base == nil:
 	case len(h.Base) == 0:

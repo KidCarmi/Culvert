@@ -1,14 +1,9 @@
 package surface
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"go/ast"
-	"go/scanner"
-	"go/token"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/KidCarmi/Culvert/internal/contracts"
@@ -100,38 +95,78 @@ type fpBuilder struct {
 	evidence      map[*ast.FuncDecl]bool
 	phasedEv      map[*ast.FuncDecl]bool // evidence that reaches a phased record-method site
 	engines       map[*ast.FuncDecl]bool // engine constructors (plumbing, see harnessFingerprint)
-	phases        map[string]bool        // constants passed as a record method's first argument
+	phases        map[string]bool        // constants passed in a phase position (harness_spec.go)
 	phased        int                    // site atoms with a resolved phase
 	atoms         []string
 	problems      []string
+	// roots are MGT-001's registered tests; rootSet their declarations.
+	roots   []rootRef
+	rootSet map[*ast.FuncDecl]bool
+	// baseConsts are the base harness's constant names (nil at the base):
+	// a case-list constant the base lacks is a new fault (harness_trace.go).
+	baseConsts map[string]bool
+	// phaseParams are the phase parameters of each function, by position;
+	// specs every reachable specialisation, subst the one being rendered.
+	phaseParams map[*ast.FuncDecl]map[int]string
+	specs       []*fnSpec
+	subst       map[string]string
+	// fnEffect and fnExit summarise every harness function
+	// (harness_effect.go).
+	fnEffect, fnExit map[*ast.FuncDecl]bool
 }
 
-// harnessFingerprint returns the sorted atoms of a harness file set and the
-// absolute-rule problems.
-func harnessFingerprint(files map[string][]byte) (atoms, problems []string) {
+// harnessPrint is one revision's harness fingerprint: the evidence atoms,
+// the statement traces and the absolute-rule problems.
+type harnessPrint struct {
+	fb       *fpBuilder
+	atoms    []string
+	traces   []*fnTrace
+	problems []string
+}
+
+// lines is the fingerprint as the record digest binds it.
+func (p *harnessPrint) lines() []string {
+	return append(append([]string{}, p.atoms...), traceLines(p.traces)...)
+}
+
+// harnessFingerprint computes the fingerprint of a harness file set reached
+// from roots (MGT-001's registered tests). baseConsts is nil at the base and
+// the base's constant names at the head; strict reports roots the harness
+// does not declare.
+func harnessFingerprint(files map[string][]byte, roots []rootRef, baseConsts map[string]bool, strict bool) *harnessPrint {
 	hs, problems := parseHarness(files)
-	if len(hs.files) == 0 {
-		return nil, append(problems, "no harness files ("+HarnessGlob+"): the behavioural evidence of "+HarnessContract+" is gone")
-	}
 	b := &fpBuilder{hs: hs, recordMethods: map[string]bool{}, helpers: map[*ast.FuncDecl]bool{},
 		reach: map[*ast.FuncDecl]bool{}, evidence: map[*ast.FuncDecl]bool{}, phasedEv: map[*ast.FuncDecl]bool{},
-		engines: map[*ast.FuncDecl]bool{}, phases: map[string]bool{}}
+		engines: map[*ast.FuncDecl]bool{}, phases: map[string]bool{}, roots: roots, rootSet: map[*ast.FuncDecl]bool{},
+		baseConsts: baseConsts, phaseParams: map[*ast.FuncDecl]map[int]string{},
+		fnEffect: map[*ast.FuncDecl]bool{}, fnExit: map[*ast.FuncDecl]bool{}}
+	if len(hs.files) == 0 {
+		return &harnessPrint{fb: b, problems: append(problems, "no harness files ("+HarnessGlob+"): the behavioural evidence of "+HarnessContract+" is gone")}
+	}
 	b.findEngines()
 	b.findRecord()
 	b.closeHelpers()
-	b.reachable()
+	rootDecls := b.rootDecls(strict)
+	b.reachable(rootDecls)
+	b.findPhaseParams()
 	b.findPhases()
+	b.findSpecs(rootDecls)
 	b.findEvidence()
-	for _, fd := range b.sortedReach() {
-		if !b.helpers[fd] && !b.engines[fd] {
-			b.declAtoms(fd)
+	b.summarize()
+	for _, sp := range b.specs {
+		if !b.helpers[sp.fd] && !b.engines[sp.fd] {
+			b.subst = sp.subst
+			b.declAtoms(sp.fd)
 		}
 	}
-	b.helperAtoms()
+	b.subst = nil
 	b.rowAtoms()
 	b.absolute()
+	if strict {
+		b.rules(rootDecls)
+	}
 	sort.Strings(b.atoms)
-	return b.atoms, append(problems, b.problems...)
+	return &harnessPrint{fb: b, atoms: b.atoms, traces: b.traces(), problems: append(problems, b.problems...)}
 }
 
 func recvName(fd *ast.FuncDecl) string {
@@ -222,13 +257,8 @@ func (b *fpBuilder) closeHelpers() {
 	}
 }
 
-func (b *fpBuilder) reachable() {
-	var queue []*ast.FuncDecl
-	for name, fd := range b.hs.funcs {
-		if strings.HasPrefix(name, "Test") {
-			queue = append(queue, fd)
-		}
-	}
+func (b *fpBuilder) reachable(roots []*ast.FuncDecl) {
+	queue := append([]*ast.FuncDecl{}, roots...)
 	for len(queue) > 0 {
 		fd := queue[0]
 		queue = queue[1:]
@@ -374,13 +404,7 @@ func (b *fpBuilder) declAtoms(fd *ast.FuncDecl) {
 func (b *fpBuilder) callAtom(fd *ast.FuncDecl, ds *defSites, call *ast.CallExpr, stack []ast.Node) {
 	k := b.keyer(fd, ds)
 	if sel, ok := b.recordCall(fd, call); ok {
-		phase := "-"
-		if len(call.Args) > 0 {
-			if id, isID := call.Args[0].(*ast.Ident); isID && b.phases[id.Name] {
-				phase, _ = strconv.Unquote(b.hs.consts[id.Name])
-				b.phased++
-			}
-		}
+		phase := b.sitePhase(call)
 		args := call.Args[:min(len(call.Args), b.checkedArgs(sel.Sel.Name))]
 		b.add(k, "site ["+phase+"] "+k.n.expr(sel.X)+"."+sel.Sel.Name+"("+k.n.list(args)+")", stack)
 		return
@@ -395,13 +419,52 @@ func (b *fpBuilder) callAtom(fd *ast.FuncDecl, ds *defSites, call *ast.CallExpr,
 	name, evidence, phased := b.callee(fd, call.Fun)
 	switch {
 	case phased:
-		// Its arguments carry the record and the values it checks.
-		b.add(k, "call "+k.n.expr(call.Fun)+"("+k.n.list(call.Args)+")", stack)
+		// Its arguments carry the record and the values it checks; a phase
+		// argument selects the specialisation, whose own atoms carry it.
+		b.add(k, "call "+k.n.expr(call.Fun)+"("+k.n.list(b.nonPhaseArgs(fd, call))+")", stack)
 	case evidence:
 		// It holds only failures: where it runs matters, not its arguments.
 		k.maxDepth = 1
 		b.add(k, "call "+name, stack)
 	}
+}
+
+// sitePhase is the phase an assertion site names: its first argument, a
+// phase parameter bound in this specialisation or a phase constant ("-"
+// when it names none).
+func (b *fpBuilder) sitePhase(call *ast.CallExpr) string {
+	if len(call.Args) == 0 {
+		return "-"
+	}
+	id, isID := call.Args[0].(*ast.Ident)
+	if !isID {
+		return "-"
+	}
+	if v, bound := b.subst[id.Name]; bound {
+		b.phased++
+		return unquote(v)
+	}
+	if b.phases[id.Name] {
+		b.phased++
+		return unquote(b.hs.consts[id.Name])
+	}
+	return "-"
+}
+
+// nonPhaseArgs are a call's arguments outside its callee's phase
+// parameters.
+func (b *fpBuilder) nonPhaseArgs(fd *ast.FuncDecl, call *ast.CallExpr) []ast.Expr {
+	pp := b.phaseParams[b.calleeDecl(fd, call.Fun)]
+	if len(pp) == 0 {
+		return call.Args
+	}
+	var out []ast.Expr
+	for i, a := range call.Args {
+		if _, phase := pp[i]; !phase {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // callee resolves a call's function to a harness evidence function.
@@ -495,42 +558,6 @@ func (b *fpBuilder) add(k *keyer, head string, stack []ast.Node) {
 	b.atoms = append(b.atoms, head+" | "+strings.Join(guards, " ; ")+" | "+strings.Join(k.defs, " ; "))
 }
 
-func (b *fpBuilder) helperAtoms() {
-	for fd := range b.helpers {
-		name := fd.Name.Name
-		if r := recvName(fd); r != "" {
-			name = r + "." + name
-		}
-		b.atoms = append(b.atoms, "helper "+name+" "+b.tokenHash(fd))
-	}
-}
-
-// tokenHash digests a declaration's token stream: comments and layout
-// (including automatic semicolons) are ignored.
-func (b *fpBuilder) tokenHash(fd *ast.FuncDecl) string {
-	f := b.hs.fileOf[fd]
-	src := b.hs.src[f]
-	start, end := b.hs.fset.Position(fd.Pos()).Offset, b.hs.fset.Position(fd.End()).Offset
-	body := src[start:end]
-	var s scanner.Scanner
-	s.Init(token.NewFileSet().AddFile("", -1, len(body)), body, nil, 0)
-	h := sha256.New()
-	for {
-		_, tok, lit := s.Scan()
-		if tok == token.EOF {
-			break
-		}
-		if tok == token.SEMICOLON {
-			continue
-		}
-		if lit == "" {
-			lit = tok.String()
-		}
-		h.Write([]byte(lit + "\x00"))
-	}
-	return hex.EncodeToString(h.Sum(nil)[:16])
-}
-
 // rowAtoms records each binding row's scalar fields outside the probe
 // vectors and its engine's true flags.
 func (b *fpBuilder) rowAtoms() {
@@ -579,10 +606,18 @@ func (b *fpBuilder) absolute() {
 	}
 }
 
-// CheckHarness applies the absolute fingerprint rules to the head harness.
-func CheckHarness(head map[string][]byte) []string {
-	_, problems := harnessFingerprint(head)
-	return uniqSorted(problems)
+// CheckHarness applies the absolute fingerprint rules to the head harness,
+// reached from the head registry's MGT-001 tests.
+func CheckHarness(h *HarnessInput) []string {
+	if h == nil {
+		h = &HarnessInput{}
+	}
+	roots, problem := registeredRoots(h.RegistryHead)
+	p := harnessFingerprint(h.Head, roots, nil, true)
+	if problem != "" {
+		p.problems = append(p.problems, problem)
+	}
+	return uniqSorted(p.problems)
 }
 
 // HarnessRecordDigest is the content digest an owner signs to let one MGT-001
@@ -597,27 +632,42 @@ func HarnessRecordDigest(r contracts.Record, base, head []string) string {
 	}{"harness-record", r.ID, r.Reason, base, head})
 }
 
+// harnessPrints computes the base and head fingerprints the comparison
+// uses: the base reached from the union of both registries' MGT-001 tests,
+// the head from its own.
+func harnessPrints(h *HarnessInput) (base, head *harnessPrint) {
+	headRoots, _ := registeredRoots(h.RegistryHead)
+	baseRoots, _ := registeredRoots(h.RegistryBase)
+	base = harnessFingerprint(h.Base, unionRoots(baseRoots, headRoots), nil, false)
+	head = harnessFingerprint(h.Head, headRoots, constNames(base.fb.hs), false)
+	return base, head
+}
+
 // CompareHarness compares the head harness fingerprint with the base: every
-// base atom must remain, unless a new MGT-001 record in the registry is
-// approved over HarnessRecordDigest.
+// base atom must remain, and every base statement trace must be kept with
+// only free additions (harness_compare.go), unless a new MGT-001 record in
+// the registry is approved over HarnessRecordDigest.
 func CompareHarness(h *HarnessInput, approved map[string]bool) []string {
-	baseAtoms, _ := harnessFingerprint(h.Base)
-	headAtoms, _ := harnessFingerprint(h.Head)
-	removed := shrink(baseAtoms, headAtoms)
+	base, head := harnessPrints(h)
+	var removed []string
+	for _, r := range shrink(base.atoms, head.atoms) {
+		removed = append(removed, HarnessContract+" harness evidence removed or rewritten: "+r)
+	}
+	removed = append(removed, renderTraceProblems(compareTraces(base, head))...)
 	if len(removed) == 0 {
 		return nil
 	}
-	note, excused := harnessRecords(h, baseAtoms, headAtoms, approved)
+	note, excused := harnessRecords(h, base.lines(), head.lines(), approved)
 	if excused {
 		return nil
 	}
 	var p []string
 	for i, r := range removed {
 		if i == maxReported {
-			p = append(p, fmt.Sprintf("%s harness evidence: %d more removed or rewritten atom(s) (%s)", HarnessContract, len(removed)-maxReported, note))
+			p = append(p, fmt.Sprintf("%s harness evidence: %d more removed, rewritten or refused change(s) (%s)", HarnessContract, len(removed)-maxReported, note))
 			break
 		}
-		p = append(p, fmt.Sprintf("%s harness evidence removed or rewritten: %s (%s)", HarnessContract, r, note))
+		p = append(p, fmt.Sprintf("%s (%s)", r, note))
 	}
 	return p
 }
