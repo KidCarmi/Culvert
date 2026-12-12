@@ -21,6 +21,10 @@ package main
 //	                                  demands admin, refusing the declared writer)
 //	ephemeral-restart   → restarts   (the default deployment's restart finds
 //	                                  none of the accepted state: #2291)
+//	state-outside-backup → restarts  (rows with an operator-chosen state file:
+//	                                  the owner persists outside the data
+//	                                  dir's backup artifacts; the restart
+//	                                  keeps it, only the artifact check fails)
 //
 // The faults sit at the test side (mgmtFault.around and the session's taps):
 // no production file carries a hook, and this file is compiled by `go test`
@@ -57,6 +61,9 @@ func mgmtSelfTestCases(b *binding) []mgmtSelfTestCase {
 	if b.Writer != RoleAdmin {
 		// Requiring admin is the declared contract of an admin-written row.
 		cases = append(cases, mgmtSelfTestCase{mgmtFaultHandlerAboveWriter, []string{mgmtPhaseApplies}})
+	}
+	if b.Engine.Relocate != nil {
+		cases = append(cases, mgmtSelfTestCase{mgmtFaultStateOutsideBackup, []string{mgmtPhaseRestarts}})
 	}
 	if b.Engine.Synced {
 		cases = append(cases,

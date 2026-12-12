@@ -144,6 +144,15 @@ type mgmtEngine struct {
 	// Durable returns the state files of the owner currently installed, or
 	// none when it holds its state in memory only.
 	Durable func() []string
+	// Artifacts are the capability's OWN backup artifacts, as data-dir-relative
+	// file names: a default boot must persist to exactly these (a state file
+	// that is some other owner's artifact, e.g. the DPI list written to
+	// ssl_bypass.json, would load as the wrong owner's state at the next boot).
+	Artifacts []string
+	// Relocate points fc at an operator-chosen state file under dir and
+	// reports whether the slice has such a setting (self-test fault
+	// state-outside-backup; nil when it has none).
+	Relocate func(fc *FileConfig, dir string) bool
 	// Synced marks a capability carried by the cluster ConfigSnapshot.
 	Synced bool
 }
@@ -353,6 +362,11 @@ const (
 	// #2291: the restart of the restarts phase boots on an empty data dir,
 	// as if the owner's state lived outside the persistent volume.
 	mgmtFaultEphemeralRestart mgmtFault = "ephemeral-restart"
+	// The deployment's configuration points the owner at a file outside the
+	// data dir's backup artifacts: the restart keeps it, so only the artifact
+	// check can fail, which also proves Boot reads the deployment's
+	// configuration through the production resolver.
+	mgmtFaultStateOutsideBackup mgmtFault = "state-outside-backup"
 )
 
 // around runs the i-th accepted admin write with the fault's effect removed:
@@ -367,12 +381,14 @@ const (
 //
 // audit-on-refusal, skip-handler-rbac, destructive-refusal and
 // handler-above-writer act through the session's taps (armed for the whole
-// run), and ephemeral-restart in mgmtRestartPhase, not here.
+// run), and ephemeral-restart and state-outside-backup in mgmtRestartPhase,
+// not here.
 func (f mgmtFault) around(t *testing.T, b *binding, i int, stateFiles []string, write func()) {
 	t.Helper()
 	switch f {
 	case mgmtNoFault, mgmtFaultAuditOnRefusal, mgmtFaultSkipHandlerRBAC,
-		mgmtFaultDestructiveRefusal, mgmtFaultHandlerAboveWriter, mgmtFaultEphemeralRestart:
+		mgmtFaultDestructiveRefusal, mgmtFaultHandlerAboveWriter, mgmtFaultEphemeralRestart,
+		mgmtFaultStateOutsideBackup:
 		write()
 	case mgmtFaultPersistLatestOnly:
 		write()
@@ -489,7 +505,7 @@ func runMgmtHarness(t *testing.T, s *mgmtSession, b *binding, fault mgmtFault) *
 			// After EVERY accepted write, not once at the end: a later
 			// publish would carry an earlier unpublished value and hide
 			// a fleet left stale (ASTRA: drop-publish-first).
-			mgmtConvergePhase(t, s, b, b.Valid[:i+1], published, rec)
+			mgmtConvergePhase(t, s, b, mgmtPhaseConverges, b.Valid[:i+1], published, rec)
 		}
 	}
 	mgmtRestartPhase(t, s, b, fault, rec)
@@ -724,41 +740,60 @@ func (b *binding) bootExpectedState() []string {
 // exactly what was accepted.
 func mgmtRestartPhase(t *testing.T, s *mgmtSession, b *binding, fault mgmtFault, rec *mgmtRecord) {
 	t.Helper()
-	if b.Engine.Boot == nil || b.Engine.Durable == nil {
-		t.Fatalf("%s: the engine declares no production Boot/Durable: the restarts phase cannot run", b.Capability)
+	if b.Engine.Boot == nil || b.Engine.Durable == nil || len(b.Engine.Artifacts) == 0 {
+		t.Fatalf("%s: the engine declares no production Boot/Durable/Artifacts: the restarts phase cannot run", b.Capability)
 	}
+	// Nothing but the data dir may carry state: not even the working
+	// directory (the PAC slice reads a CWD-relative legacy file).
+	t.Chdir(t.TempDir())
 	prev := dataDir
 	t.Cleanup(func() { dataDir = prev })
 	dataDir = t.TempDir()
-	b.Engine.Boot(t, mgmtDefaultDeployment())
-	durable := b.Engine.Durable()
-	rec.check(mgmtPhaseRestarts, len(durable) > 0,
-		"a default boot leaves the owner with no state file: every accepted write lives in memory and is lost at the next restart")
-	artifacts := map[string]bool{}
+	deployment := mgmtDefaultDeployment()
+	if fault == mgmtFaultStateOutsideBackup && !b.Engine.Relocate(deployment.fc, t.TempDir()) {
+		t.Fatalf("%s: state-outside-backup needs a slice with an operator-chosen state file", b.Capability)
+	}
+	b.Engine.Boot(t, deployment)
+	want := make([]string, 0, len(b.Engine.Artifacts))
+	backed := map[string]bool{}
 	for _, a := range defaultBackupArtifacts(dataDir) {
-		artifacts[a.SrcPath] = true
+		backed[a.SrcPath] = true
 	}
-	for _, p := range durable {
-		rec.check(mgmtPhaseRestarts, artifacts[p],
-			"a default boot persists to %q, which is not a backup artifact of the data dir %q", p, dataDir)
+	for _, name := range b.Engine.Artifacts {
+		p := filepath.Join(dataDir, name)
+		rec.check(mgmtPhaseRestarts, backed[p], "%s is declared as the capability's artifact but is not a backup artifact of the data dir", name)
+		want = append(want, p)
 	}
+	durable := mgmtSorted(b.Engine.Durable())
+	rec.check(mgmtPhaseRestarts, slices.Equal(durable, mgmtSorted(want)),
+		"a default boot persists to %q, want exactly the capability's backup artifacts %q (none: every accepted write lives in memory and is lost at the next restart)", durable, mgmtSorted(want))
 	for _, v := range b.Valid {
 		code, resp := s.do(t, b.Writer, b.Method, b.Path, b.Engine.Body(t, s, v))
 		rec.check(mgmtPhaseRestarts, code/100 == 2, "valid %q as %s on a default boot: got %d (%s)", v, b.Writer, code, bytes.TrimSpace(resp))
 	}
-	want := b.bootExpectedState()
+	accepted := b.bootExpectedState()
 	live := mgmtSorted(b.Engine.State())
-	rec.check(mgmtPhaseRestarts, slices.Equal(live, want), "on a default boot the live owner holds %q, want %q", live, want)
+	rec.check(mgmtPhaseRestarts, slices.Equal(live, accepted), "on a default boot the live owner holds %q, want %q", live, accepted)
 	if fault == mgmtFaultEphemeralRestart {
 		dataDir = t.TempDir()
 	}
-	b.Engine.Boot(t, mgmtDefaultDeployment())
+	b.Engine.Boot(t, deployment)
 	got := mgmtSorted(b.Engine.State())
-	rec.check(mgmtPhaseRestarts, slices.Equal(got, want),
-		"after a restart of the default deployment the owner holds %q, want %q (accepted before the restart)", got, want)
-	for _, v := range want {
+	rec.check(mgmtPhaseRestarts, slices.Equal(got, accepted),
+		"after a restart of the default deployment the owner holds %q, want %q (accepted before the restart)", got, accepted)
+	for _, v := range accepted {
 		eff := b.Engine.Effective(v)
 		rec.check(mgmtPhaseRestarts, eff == v, "after a restart of the default deployment the data path enforces %q for accepted %q", eff, v)
+	}
+	if b.Engine.Synced {
+		// A restarted control plane publishes what it loaded (start-up's
+		// first publish), and the restored list must reach data planes as
+		// authority (CLU-010: a parsed file proves it), not as absent.
+		published := globalConfigStore.Version()
+		if err := publishCurrentConfigSnapshot(); err != nil {
+			t.Fatalf("%s: publish after the restart: %v", b.Capability, err)
+		}
+		mgmtConvergePhase(t, s, b, mgmtPhaseRestarts, accepted, published, rec)
 	}
 }
 
@@ -790,28 +825,28 @@ func mgmtAuditPhase(b *binding, v string, rec *mgmtRecord) {
 // fresh owner instance (the data plane's own store), enforces every written
 // value and exactly what the control plane enforces. The control plane's
 // owner is put back afterwards, so the next write lands on it.
-func mgmtConvergePhase(t *testing.T, s *mgmtSession, b *binding, written []string, publishedBefore int64, rec *mgmtRecord) {
+func mgmtConvergePhase(t *testing.T, s *mgmtSession, b *binding, phase string, written []string, publishedBefore int64, rec *mgmtRecord) {
 	t.Helper()
 	cpFP := b.Engine.Fingerprint()
 	cpVersion := globalConfigStore.Version()
 	last := written[len(written)-1]
-	rec.check(mgmtPhaseConverges, cpVersion > publishedBefore, "accepted write %q published no new snapshot (version %d before and after)", last, cpVersion)
+	rec.check(phase, cpVersion > publishedBefore, "accepted write %q published no new snapshot (version %d before and after)", last, cpVersion)
 	defer b.Engine.Hold()()
 	b.Engine.Install(t, t.TempDir()) // the data plane's owner starts empty
-	rec.check(mgmtPhaseConverges, b.Engine.Fingerprint() != cpFP, "the data plane's fresh owner already matches the control plane (vacuous)")
+	rec.check(phase, b.Engine.Fingerprint() != cpFP, "the data plane's fresh owner already matches the control plane (vacuous)")
 	// The snapshot apply mutates ipf and rl IN PLACE (RISK-030): bind fresh
 	// admission owners at the apply site so the restore never hands the next
 	// test a mutated filter or limiter (TestSnapshotApplyFixture_Wall_*).
 	bindFreshAdmissionOwners(t)
 	dp := &DataPlaneClient{nodeID: mgmtDPNodeID, callForTest: s.cpCall}
 	dp.fetchAndApply(t.Context())
-	rec.check(mgmtPhaseConverges, dp.lastVersion.Load() == cpVersion, "data plane applied version %d, control plane committed %d", dp.lastVersion.Load(), cpVersion)
-	rec.check(mgmtPhaseConverges, lastConfigSnapshotApplyOK(), "the data plane's snapshot apply was rejected")
+	rec.check(phase, dp.lastVersion.Load() == cpVersion, "data plane applied version %d, control plane committed %d", dp.lastVersion.Load(), cpVersion)
+	rec.check(phase, lastConfigSnapshotApplyOK(), "the data plane's snapshot apply was rejected")
 	for _, v := range written {
 		got := b.Engine.Effective(v)
-		rec.check(mgmtPhaseConverges, got == v, "after the write of %q the data plane does not enforce %q (enforces %q)", last, v, got)
+		rec.check(phase, got == v, "after the write of %q the data plane does not enforce %q (enforces %q)", last, v, got)
 	}
-	rec.check(mgmtPhaseConverges, b.Engine.Fingerprint() == cpFP, "data plane state %q != control plane state %q", b.Engine.Fingerprint(), cpFP)
+	rec.check(phase, b.Engine.Fingerprint() == cpFP, "data plane state %q != control plane state %q", b.Engine.Fingerprint(), cpFP)
 }
 
 // ── State files ────────────────────────────────────────────────────────────
@@ -924,7 +959,12 @@ func mgmtDPIPatternsEngine() mgmtEngine {
 			t.Cleanup(func() { dpiScanner, sslBypass = dpi, bypass })
 			initSSLBypassAndDPI(s)
 		},
-		Durable: func() []string { return mgmtNonEmpty(dpiScanner.Path()) },
+		Durable:   func() []string { return mgmtNonEmpty(dpiScanner.Path()) },
+		Artifacts: []string{"dpi_patterns.json"},
+		Relocate: func(fc *FileConfig, dir string) bool {
+			fc.Proxy.ContentScanFile = filepath.Join(dir, "content_scan.json")
+			return true
+		},
 		Persist: func(t *testing.T, files []string, values []string) {
 			t.Helper()
 			fresh := scanner.New(1 << 20)
@@ -1061,7 +1101,8 @@ func mgmtPACEndpointEngine() mgmtEngine {
 			})
 			initPAC(s)
 		},
-		Durable: func() []string { return mgmtNonEmpty(pacStore.Path()) },
+		Durable:   func() []string { return mgmtNonEmpty(pacStore.Path()) },
+		Artifacts: []string{"pac_config.json"},
 		Wipe: func() {
 			st := pacStore.Snapshot()
 			pacStore.Restore(pac.State{Path: st.Path, DefaultPort: st.DefaultPort, ModTime: st.ModTime})
