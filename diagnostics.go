@@ -2437,8 +2437,9 @@ func checkConfigSourcePrecedence() OperatorContractCheck {
 			Code:   "config_source_precedence",
 			Status: diagOK,
 			Message: "No admin settings saved yet — log retention, log-store enable, trusted-proxy CIDRs, " +
-				"blocklist feeds, upstream proxy pool, YARA engine settings, decryption auto-exclusion tunables, " +
-				"and support-bundle retention are all sourced from config.yaml/CLI flags.",
+				"rate limit, IP filter, connection limit, network settings, admin-UI IP allow-list, OTLP export, " +
+				"metrics token, blocklist feeds, upstream proxy pool, YARA engine settings, decryption " +
+				"auto-exclusion tunables, and support-bundle retention are all sourced from config.yaml/CLI flags.",
 		}
 	}
 	// Per-sentinel, not all-or-nothing: an admin_settings.json written by an

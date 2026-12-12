@@ -9,6 +9,29 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **An admin's off, zero or empty value now survives a restart (ADR-0066 RC3).**
+  `admin_settings.json` restored the rate limit, IP filter, connection limit,
+  forwarded-header trust, base URL, UI SANs, admin-UI IP allow-list, OTLP
+  endpoint and `/metrics` token only when the saved value was non-zero or
+  non-empty. A rate limit set to 0, an IP-filter entry removed, a filter turned
+  off by rollback, a connection limit disabled, forwarded-header trust turned
+  off, an allow-list restriction removed, OTLP export disabled or a metrics
+  token cleared came back from `config.yaml` or a flag at the next start. Every
+  settings save now also writes a per-surface `*_saved` marker
+  (`rate_limit_saved`, `ip_filter_saved`, `conn_limit_saved`,
+  `network_settings_saved`, `ui_allow_ips_saved`, `otlp_saved`,
+  `metrics_token_saved`), and a file that carries it restores the saved value,
+  off included; the saved IP-filter list replaces the YAML list instead of being
+  added to it. As with the existing `trusted_proxy_cidrs_saved`, after the first
+  save `config.yaml` edits to these settings no longer take effect on restart,
+  including a change away from 0 or empty; the `config_source_precedence`
+  diagnostics row now names them. A file written by an earlier build has no
+  marker and restores exactly as before until the next save. The syslog target
+  is unchanged: its save records only a connected collector, so an empty value
+  cannot distinguish a disable from a collector that was down. A negative rate
+  limit or an enabled connection limit without a cap in a hand-edited file is
+  ignored, keeping the start-up value.
+
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
   the live count of running matches, booked and given back one for one, so the

@@ -571,6 +571,33 @@ var configSurfaces = []configSurfaceRow{
 		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "UpstreamProxiesSaved"}}},
 	{ID: "trusted_proxy_cidrs_saved", Kind: kindSentinel, AdminDurable: true,
 		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "TrustedProxyCIDRsSaved"}}},
+	// ADR-0066 RC3: the TrustedProxyCIDRsSaved pattern generalised. Stamped by
+	// every save; once set, the gated values (an off, zero or empty value
+	// included) are authoritative on load over the YAML/flag seed. A file
+	// without the sentinel keeps the historical truthy-only restore. Node-local
+	// persistence detail like every sentinel: never exported, rolled back or
+	// sent CP→DP.
+	{ID: "rate_limit_saved", Kind: kindSentinel, AdminDurable: true,
+		Note:     "RC3: gates rate_limit_rpm (a saved 0 turns the limiter off over a YAML/flag limit)",
+		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "RateLimitSaved"}}},
+	{ID: "ip_filter_saved", Kind: kindSentinel, AdminDurable: true,
+		Note:     "RC3: gates ip_filter_mode + ip_list — the saved mode and list replace the YAML seed in one publish (a saved \"\" mode is off)",
+		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "IPFilterSaved"}}},
+	{ID: "conn_limit_saved", Kind: kindSentinel, AdminDurable: true,
+		Note:     "RC3: gates conn_limit_enabled + conn_limit_max_per_ip (a saved disable wins over YAML max_conns_per_ip)",
+		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "ConnLimitSaved"}}},
+	{ID: "network_settings_saved", Kind: kindSentinel, AdminDurable: true,
+		Note:     "RC3: gates base_url, ui_sans and trust_forwarded_headers (empty URL/SANs and trust off win over YAML/flags)",
+		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "NetworkSettingsSaved"}}},
+	{ID: "ui_allow_ips_saved", Kind: kindSentinel, AdminDurable: true,
+		Note:     "RC3: gates ui_allow_ips (a saved empty list removes a YAML/flag restriction)",
+		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "UIAllowIPsSaved"}}},
+	{ID: "otlp_saved", Kind: kindSentinel, AdminDurable: true,
+		Note:     "RC3: gates otlp_endpoint + otlp_headers (a saved empty endpoint stops YAML/flag-configured export)",
+		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "OTLPSaved"}}},
+	{ID: "metrics_token_saved", Kind: kindSentinel, AdminDurable: true,
+		Note:     "RC3: gates metrics_token (a token the admin cleared stays cleared over a YAML/flag token)",
+		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "MetricsTokenSaved"}}},
 	{ID: "rewrite_rules_saved", Kind: kindSentinel, AdminDurable: true,
 		Note:     "2D-C: saved-authoritative rewrite list (incl. explicit empty — deleting the last rule survives restart); sentinel-less legacy files keep the len>0 YAML-seed gate. CLU-010 R2: stamped only for a proven rule set, whose list is written explicitly ([] when empty); a sentinel with an absent/null list (an earlier build's every-save stamp) restores without proving the empty set",
 		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "RewriteRulesSaved"}}},

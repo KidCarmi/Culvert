@@ -193,6 +193,18 @@ capabilities:
       persists: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
       invalid: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
     rationale: "Node-local legacy PAC endpoint (host:port of the default profile), not on the cluster snapshot. Classified advanced_admin while its GUI control carries no data-capability binding; binding it moves it to customer_managed."
+  - id: proxy.persisted.rc3_saved_sentinels
+    class: internal_invariant
+    owner: platform
+    claims:
+      - "surface:proxy:rate_limit_saved"
+      - "surface:proxy:ip_filter_saved"
+      - "surface:proxy:conn_limit_saved"
+      - "surface:proxy:network_settings_saved"
+      - "surface:proxy:ui_allow_ips_saved"
+      - "surface:proxy:otlp_saved"
+      - "surface:proxy:metrics_token_saved"
+    rationale: "ADR-0066 RC3 saved-sentinels in admin_settings.json, the TrustedProxyCIDRsSaved pattern generalised. They are not settings: no request sets them, every admin-settings save stamps them, and the load reads them to make the persisted value (an off, zero or empty value included) authoritative over the YAML/flag seed; a file without them keeps the earlier truthy-only restore. Node-local persistence markers, never exported, rolled back or sent to data planes; the config_source_precedence diagnostics row names the surfaces they pin. The settings they gate keep their own capabilities."
   - id: baseline.maint.env
     class: unclassified
     owner: platform
