@@ -109,7 +109,17 @@ var valuePatterns = []struct {
 	// quotes on BOTH sides of the separator catch JSON/.env/YAML quoted forms
 	// (password="…", {"api_key":"…"}). Bare 'pwd' is intentionally dropped (it
 	// collided with PWD/OLDPWD env vars); passwd/password still match.
-	{"credential_assignment", `(?i)(password|passwd|secret|client_secret|api[_-]?key|access[_-]?token|auth[_-]?token|account_?key|shared_?access_?key)["']?(\s*[=:]\s*)["']?([^\s;,'"\[]+)`, 3},
+	//
+	// passphrase, kek and the upper-case env-pair suffix _TOKEN (ADR-0066 RC7):
+	// CULVERT_{CA,LOG,BACKUP}_PASSPHRASE, CULVERT_KEK, CULVERT_MCP_LIVE_CREDENTIAL_KEK
+	// and CULVERT_HA_TOKEN / HA_TOKEN wrap or unlock key material, and the MCP
+	// Gateway DLP sees them as free text (a shell command, an .env file read).
+	// Like every keyword here they must be followed directly by the separator,
+	// so CULVERT_CA_PASSPHRASE_FILE=, passphrase_ref:, "KEK source: env" and
+	// HA_TOKEN_FILE= are kept. _TOKEN is case-sensitive ((?-i:…)) so the env
+	// shape matches while camelCase/lower-case token words (nextPageToken,
+	// max_tokens, a bare token=) keep today's precision-first behaviour.
+	{"credential_assignment", `(?i)(password|passwd|passphrase|secret|client_secret|api[_-]?key|access[_-]?token|auth[_-]?token|account_?key|shared_?access_?key|kek|(?-i:_TOKEN))["']?(\s*[=:]\s*)["']?([^\s;,'"\[]+)`, 3},
 }
 
 // defaultScrubber is the process-wide compiled scrubber (patterns are constant).

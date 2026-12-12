@@ -188,6 +188,14 @@ type Manager struct {
 	// a leaf validates for clients trusting either. Cleared when it expires.
 	secondaryCACert *x509.Certificate
 	secondaryExpiry time.Time // when to stop using the secondary CA
+
+	// plaintextAtRest reports that the bundle this Manager last read from or
+	// wrote to disk holds the CA private key as plain PEM: SaveCA with no
+	// passphrase, or LoadCA of a bundle without the encrypted-envelope header
+	// (with or without a passphrase). Set only after the file operation
+	// succeeded; never set for an in-memory CA. A posture fact for operator
+	// diagnostics (ADR-0066 RC7); it carries no key material.
+	plaintextAtRest atomic.Bool
 }
 
 // New returns a ready-to-use Manager with an empty leaf cache.
@@ -331,6 +339,7 @@ func (cm *Manager) SaveCA(path, passphrase string) error {
 	if err := fileutil.AtomicWrite(cleanPath, data, 0o600); err != nil {
 		return fmt.Errorf("CA write: %w", err)
 	}
+	cm.plaintextAtRest.Store(passphrase == "")
 	return nil
 }
 
@@ -343,7 +352,8 @@ func (cm *Manager) LoadCA(path, passphrase string) error {
 	}
 
 	var plaintext []byte
-	if passphrase == "" || len(data) < 5 || [4]byte(data[:4]) != caMagic {
+	plainOnDisk := passphrase == "" || len(data) < 5 || [4]byte(data[:4]) != caMagic
+	if plainOnDisk {
 		// Plain PEM (no magic header) or empty passphrase.
 		// D1.1h: surface the surprising case where a passphrase is set
 		// but the file lacks the magic header (a plain-PEM bundle written
@@ -358,8 +368,18 @@ func (cm *Manager) LoadCA(path, passphrase string) error {
 			return fmt.Errorf("CA decrypt: %w", err)
 		}
 	}
-	return cm.ImportBundle(plaintext)
+	if err := cm.ImportBundle(plaintext); err != nil {
+		return err
+	}
+	cm.plaintextAtRest.Store(plainOnDisk)
+	return nil
 }
+
+// PersistedPlaintext reports whether the CA bundle on disk, as this Manager
+// last read or wrote it, stores the private key unencrypted. False for an
+// in-memory CA that was never persisted. It reports posture only, never key
+// material.
+func (cm *Manager) PersistedPlaintext() bool { return cm.plaintextAtRest.Load() }
 
 // exportBundle encodes the current CA cert and key as PEM blocks.
 func (cm *Manager) exportBundle() (caBundle, error) {
