@@ -1542,6 +1542,52 @@ Separate branch and PR, sequenced so the proof comes first:
 | Harness proves nothing at all | **Harness self-test:** for each bound capability, a fault-injection seam (build-tagged test hook in the handler's commit path) drops the apply, the persist, the audit or the publish in turn. The harness must fail for each fault. Run in the race lane |
 | Data-path effect | Where a capability changes traffic handling (default action, blocklist, IP filter), the binding includes a data-path probe: a request through the real proxy handler before and after |
 
+**Implemented (2026-12-12): the accessor check and the fingerprint base comparison.** The table above is the plan as decided and is unchanged. This note records what was built. The cluster-synced read-back (snapshot publish and data-plane apply) was already built as the harness's `converges` phase. It is unchanged here and is now covered by the fingerprint.
+
+- *Accessor check* (`internal/contracts/surface/harness_accessor.go`, `harness_taint.go`). Every managed capability with a binding row must declare `owner_accessor` in the manifest. This is a list of package-level variables of the product root whose type or initialiser comes from a module-internal package; `dpi_patterns: [dpiScanner]`, `default_proxy_endpoint: [pacArtifactCache, pacStore]`. The row's engine must have the shape `Engine: ctor()`, where `ctor` has no parameters and returns a `mgmtEngine{...}` literal. Its `Effective`, `State` and `Fingerprint` must be function literals, top-level harness functions, or owner method values. Inside them, a non-local identifier may only be:
+  - a declared owner;
+  - a constant or a builtin;
+  - a pure standard-library package;
+  - a pure harness helper, which may not read an owner.
+
+  Each returned value must be owner-derived; only a zero value is excepted. Any other shape is refused, so the check fails closed.
+
+  The check proves that the accessors read the declared owner and nothing else. It cannot prove:
+  - that the declared owner is the one the data path enforces with. Changing `owner_accessor` once it is in the base is a manifest weakening (`base.go`) that needs an owner-approved record, and the self-test's drop-apply fault covers the rest;
+  - that an owner method is a pure read;
+  - anything done through reflection, `unsafe`, interfaces or method values held in variables;
+  - a new row's first `owner_accessor`. Declaring one is not signed, but it must still name an existing internal-typed product variable.
+
+- *Fingerprint* (`harness_fingerprint.go`, `harness_keyer.go`, `harness_norm.go`). The fingerprint is a multiset of atoms computed from the `mgmt_surface_*_test.go` files:
+  - each assertion-record call site, with its phase, its checked arguments, its local definitions (followed up to three levels) and every guard or earlier leaving statement;
+  - each testing failure;
+  - each call of or reference to an evidence function;
+  - phase-naming literals, such as the self-test fault table and `requiredPhases`;
+  - the token hash of each assertion helper and of what it reaches;
+  - binding-row scalars and true engine flags.
+
+  Every base atom must remain in the head, as many times as in the base; additions are free. A shrink needs a new MGT-001 record (`amended` or `retired`) in `contracts/registry.yaml`, detected with the `impact` gate's `contracts.NewRecords`. This goes further than "needs an amended record": the record must also be approved by an owner signature over `HarnessRecordDigest`, which covers the record and both fingerprints. §16.2/D2 requires an owner signature for every weakening, and an unsigned registry record is authored by the same pull request.
+
+  At head, regardless of the base:
+  - there is exactly one `requireSound`;
+  - each assertion-helper name is declared once;
+  - `TestManagementSurfaceConformance` calls `requireSound`;
+  - at least one phased site exists.
+
+  Granularity:
+  - Formatting, message text, local renames, function order and moving functions between harness files do not count as changes.
+  - Editing a helper body, renaming a top-level helper, or moving a site under a different guard does count, and needs a record.
+
+  The fingerprint cannot see:
+  - control flow it does not model: panic, `os.Exit`, goroutines, or a loop over a list emptied elsewhere;
+  - a value neutralised inside a non-helper callee;
+  - product code;
+  - files outside the glob. An assertion moved there has left the fingerprint, so it is reported.
+
+  The behavioural self-test and the race lane's skip refusal remain the backstop.
+
+- *Rollout.* Both checks run where `-bindings` resolves (always when enforcing). The base checker parses the manifest with unknown fields refused, so while `MSC_ENFORCE` is false the base build of this change reports the head manifest's new `owner_accessor` key as a parse problem. Once merged, the field is known. A capability or engine field added later can join `accessorFields`. A phase or engine flag added later is picked up generically.
+
 ### 16.7 Coverage roadmap and explicitly bounded channels (requirement 3)
 
 | Channel | Status | Plan / bound |

@@ -162,6 +162,7 @@ capabilities:
   - id: proxy.security.dpi_patterns
     class: customer_managed
     owner: security
+    owner_accessor: [dpiScanner]
     claims:
       - "surface:proxy:content_scan_patterns"
     surfaces:
@@ -179,6 +180,7 @@ capabilities:
   - id: proxy.pac.default_proxy_endpoint
     class: advanced_admin
     owner: platform
+    owner_accessor: [pacArtifactCache, pacStore]
     claims:
       - "surface:proxy:pac_proxy_host"
       - "surface:proxy:pac_proxy_port"

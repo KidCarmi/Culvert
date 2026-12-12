@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -151,6 +152,9 @@ func surfaceInput(f *surfaceFlags) (*surface.RunInput, func(), error) {
 		if in.Bindings, err = bindingsInput(f); err != nil {
 			return nil, noop, err
 		}
+		if in.Harness, err = harnessInput(f.base); err != nil {
+			return nil, noop, err
+		}
 	}
 	if f.frontend == "" {
 		return in, noop, nil
@@ -193,6 +197,38 @@ func bindingsInput(f *surfaceFlags) (*surface.BindingsInput, error) {
 		}
 	}
 	return b, nil
+}
+
+// harnessInput reads the behavioural harness (surface.HarnessGlob at the
+// repository root) and the registry from the working tree and, when base is
+// set, from the base revision's git objects. The harness is read with the
+// binding table, at its fixed pattern, so neither the workflow nor a pull
+// request chooses it.
+func harnessInput(base string) (*surface.HarnessInput, error) {
+	h, err := surface.ReadHarnessTree(".")
+	if err != nil {
+		return nil, err
+	}
+	if base == "" {
+		return h, nil
+	}
+	view, err := newGitBase(base)
+	if err != nil {
+		return nil, err
+	}
+	h.Base = map[string][]byte{}
+	for name, e := range view.entries {
+		if ok, _ := path.Match(surface.HarnessGlob, name); !ok || (e.Mode != "100644" && e.Mode != "100755") {
+			continue
+		}
+		if h.Base[name], err = view.ReadFile(name); err != nil {
+			return nil, err
+		}
+	}
+	if h.RegistryBase, err = showAtRev(base, surface.RegistryPath); err != nil {
+		return nil, err
+	}
+	return h, nil
 }
 
 // readOptional returns a file's content, or nil when it does not exist.

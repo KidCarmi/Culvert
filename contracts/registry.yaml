@@ -2188,6 +2188,8 @@ contracts:
         - "a cluster-synced write that does not itself publish a snapshot a data plane converges to (a later publish carrying it does not count)"
         - "removing a binding row or a probe value, or a harness phase that executes no assertion"
         - "an admin read surface, diagnose verb, support bundle or audit entry that carries a bound secret's value in any encoding"
+        - "a bound engine's Effective, State or Fingerprint accessor that returns anything but a value read through the capability's declared owner_accessor (a probe constant, the probe itself, test-local state, other product state or a locally built owner)"
+        - "removing or rewriting a harness assertion site, its checked arguments or guards, an assertion helper or a phase-naming fault or phase table without a new MGT-001 record that an owner signature over its harness digest approves"
     tests:
       - {file: "mgmt_surface_bindings_test.go", name: TestManagementSurfaceConformance}
       - {file: "mgmt_surface_bindings_test.go", name: TestSecretNonDisclosureCrawler}

@@ -303,20 +303,12 @@ func Assess(base, head *Registry, tree fs.FS, changed []string) Impact {
 	for i := range head.Contracts {
 		headByID[head.Contracts[i].ID] = &head.Contracts[i]
 	}
-	// Records already in the base were written for earlier changes. Only one this change ADDS (a new id+reason pair) explains it, so
-	// kept history neither excuses a new weakening nor blocks a later one.
-	inBase := map[Record]bool{}
-	for _, rec := range append(append([]Record{}, base.Amended...), base.Retired...) {
-		inBase[rec] = true
-	}
 	// newReasons maps a contract ID to the reasons of the records this change
 	// adds for it. The reason is printed with the change, so the summary says
 	// why a weakening was accepted, not only what changed.
 	newReasons := map[string][]string{}
-	for _, rec := range append(append([]Record{}, head.Amended...), head.Retired...) {
-		if !inBase[rec] {
-			newReasons[rec.ID] = append(newReasons[rec.ID], strings.TrimSpace(rec.Reason))
-		}
+	for _, rec := range NewRecords(base, head) {
+		newReasons[rec.ID] = append(newReasons[rec.ID], strings.TrimSpace(rec.Reason))
 	}
 	for i := range base.Contracts {
 		b := &base.Contracts[i]
@@ -340,6 +332,28 @@ func Assess(base, head *Registry, tree fs.FS, changed []string) Impact {
 	sort.Strings(im.Weakened)
 	sort.Strings(im.Recorded)
 	return im
+}
+
+// NewRecords returns the amended and retired records head ADDS relative to
+// base (a new id+reason pair), in head order. Records already in the base
+// were written for earlier changes, so kept history neither excuses a new
+// weakening nor blocks a later one. A nil base adds every head record. The
+// Management Surface Contract reuses it for MGT-001's harness fingerprint
+// (internal/contracts/surface, harness_fingerprint.go).
+func NewRecords(base, head *Registry) []Record {
+	inBase := map[Record]bool{}
+	if base != nil {
+		for _, rec := range append(append([]Record{}, base.Amended...), base.Retired...) {
+			inBase[rec] = true
+		}
+	}
+	var out []Record
+	for _, rec := range append(append([]Record{}, head.Amended...), head.Retired...) {
+		if !inBase[rec] {
+			out = append(out, rec)
+		}
+	}
+	return out
 }
 
 // governanceEdits lists changes to the gate itself: the protected list and the

@@ -30,6 +30,10 @@ type RunInput struct {
 	Frontend io.Reader
 	// Bindings is the binding table; nil when not checked.
 	Bindings *BindingsInput
+	// Harness is the behavioural harness's source (design §16.6): its
+	// effective-state accessors and assertion fingerprint; nil when not
+	// checked.
+	Harness *HarnessInput
 	// Approved lists approval digests whose signatures the trusted workflow
 	// verified against the BASE allowed signers.
 	Approved []string
@@ -148,6 +152,7 @@ func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 		r.Problems = append(r.Problems, CheckFrontend(fe, head, inv.Decls, gui)...)
 	}
 	r.bindings(in, head, base)
+	r.harness(in, head, base)
 	r.openAPI(in, head)
 	if base != nil && in.Governance != nil {
 		r.Problems = append(r.Problems, checkGovernance(in.Repo, in.Governance, base, head, set(in.Approved))...)
@@ -230,6 +235,31 @@ func (r *Report) bindings(in RunInput, head, base *Manifest) {
 	r.Problems = append(r.Problems, CheckBindings(head, in.Bindings.Name, in.Bindings.Head)...)
 	if base != nil && in.Bindings.Base != nil {
 		r.Problems = append(r.Problems, CompareBindingVectors(in.Bindings.Base, in.Bindings.Head, newRecords(base, head, set(in.Approved), in.Bindings).excused)...)
+	}
+}
+
+// harness applies the behavioural evidence protection of design §16.6: the
+// owner_accessor rule on every bound engine, the absolute harness rules, and
+// the fingerprint comparison with the base.
+func (r *Report) harness(in RunInput, head, base *Manifest) {
+	h := in.Harness
+	if h == nil {
+		r.missing(in, "no harness sources supplied: the effective-state accessors (owner_accessor) and the harness assertion fingerprint were not checked")
+		return
+	}
+	r.Problems = append(r.Problems, h.Problems...)
+	var bindings []byte
+	if in.Bindings != nil {
+		bindings = in.Bindings.Head
+	}
+	r.Problems = append(r.Problems, CheckAccessors(head, bindings, h)...)
+	r.Problems = append(r.Problems, CheckHarness(h.Head)...)
+	switch {
+	case base == nil:
+	case len(h.Base) == 0:
+		r.Notes = append(r.Notes, "the base revision has no behavioural harness ("+HarnessGlob+"): its assertion fingerprint was not compared")
+	default:
+		r.Problems = append(r.Problems, CompareHarness(h, set(in.Approved))...)
 	}
 }
 

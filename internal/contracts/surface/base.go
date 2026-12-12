@@ -2,6 +2,7 @@ package surface
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -61,7 +62,26 @@ func weakenings(b, h *Capability, tests *testChecker) []string {
 	for _, c := range missingFrom(b.Claims, h.Claims) {
 		why = append(why, "claim "+c+" moved off this capability")
 	}
-	return why
+	return append(why, ownerAccessorChange(b, h)...)
+}
+
+// ownerAccessorChange: once the base names a capability's data-path owner,
+// any change to it (a different, an added or a removed variable) is a
+// weakening. The harness's effective-state accessors are checked against
+// the HEAD list, so a pull request that points the list at another variable
+// must carry an owner-approved record (design §16.6). Declaring it where the
+// base had none adds a requirement and is free.
+func ownerAccessorChange(b, h *Capability) []string {
+	if len(b.OwnerAccessor) == 0 {
+		return nil
+	}
+	bs, hs := append([]string{}, b.OwnerAccessor...), append([]string{}, h.OwnerAccessor...)
+	sort.Strings(bs)
+	sort.Strings(hs)
+	if strings.Join(bs, "\x00") == strings.Join(hs, "\x00") {
+		return nil
+	}
+	return []string{fmt.Sprintf("owner_accessor changed or removed (%q -> %q)", b.OwnerAccessor, h.OwnerAccessor)}
 }
 
 func baselineGrowth(base, head *Manifest) []string {

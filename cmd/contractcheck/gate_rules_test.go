@@ -16,6 +16,7 @@ import (
 const gateCapColor = `  - id: proxy.widget.color
     class: customer_managed
     owner: platform
+    owner_accessor: [widgetOwner]
     claims:
       - "surface:proxy:widget_color"
     surfaces:
@@ -41,7 +42,7 @@ const gateCapColorBare = `  - id: proxy.widget.color
       - "surface:proxy:widget_color"
 `
 
-const gateBindingRowColor = `		{Capability: "proxy.widget.color", Path: "/api/color", Valid: []string{"1", "2"}, Invalid: []string{"-1"}},
+const gateBindingRowColor = `		{Capability: "proxy.widget.color", Path: "/api/color", Valid: []string{"1", "2"}, Invalid: []string{"-1"}, Engine: widgetEngine()},
 `
 
 // withColorSetting adds the new setting's declaration to the product.
