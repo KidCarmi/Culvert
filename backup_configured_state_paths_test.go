@@ -143,16 +143,16 @@ func backupRestoreInspectionRoundTrip(t *testing.T, cfgFor func(dir string) *Fil
 // The shipped example configuration: what an operator who copies it runs. Its
 // SSL-bypass and DPI lists must come back from a backup.
 func TestBackupRestore_ShippedExampleConfigKeepsInspectionLists(t *testing.T) {
-	const bypass, dpi = "*.bkp-example.test", "BKP-EXAMPLE-[0-9]+"
+	const noInspectHost, dpiSig = "*.bkp-example.test", "BKP-EXAMPLE-[0-9]+"
 	ex := loadShippedExampleConfig(t)
 	gotBypass, gotDPI := backupRestoreInspectionRoundTrip(t, func(dir string) *FileConfig {
 		return exampleInspectionConfigOn(ex, dir)
-	}, bypass, dpi)
-	if !slices.Contains(gotBypass, bypass) {
-		t.Errorf("restored node on the shipped config.example.yaml lost the SSL bypass list: holds %q, want %q (ssl_bypass_file is not a backup artifact)", gotBypass, bypass)
+	}, noInspectHost, dpiSig)
+	if !slices.Contains(gotBypass, noInspectHost) {
+		t.Errorf("restored node on the shipped config.example.yaml lost the SSL bypass list: holds %q, want %q (ssl_bypass_file is not a backup artifact)", gotBypass, noInspectHost)
 	}
-	if !slices.Contains(gotDPI, dpi) {
-		t.Errorf("restored node on the shipped config.example.yaml lost the DPI pattern list: holds %q, want %q (dpi_file is not a backup artifact)", gotDPI, dpi)
+	if !slices.Contains(gotDPI, dpiSig) {
+		t.Errorf("restored node on the shipped config.example.yaml lost the DPI pattern list: holds %q, want %q (dpi_file is not a backup artifact)", gotDPI, dpiSig)
 	}
 }
 
@@ -160,9 +160,9 @@ func TestBackupRestore_ShippedExampleConfigKeepsInspectionLists(t *testing.T) {
 // at the archived names, so the same round trip keeps them. Proves the round
 // trip itself carries state, so a loss above is the configuration's.
 func TestBackupRestore_DefaultDeploymentKeepsInspectionLists(t *testing.T) {
-	const bypass, dpi = "*.bkp-default.test", "BKP-DEFAULT-[0-9]+"
-	gotBypass, gotDPI := backupRestoreInspectionRoundTrip(t, func(string) *FileConfig { return &FileConfig{} }, bypass, dpi)
-	if !slices.Contains(gotBypass, bypass) || !slices.Contains(gotDPI, dpi) {
+	const noInspectHost, dpiSig = "*.bkp-default.test", "BKP-DEFAULT-[0-9]+"
+	gotBypass, gotDPI := backupRestoreInspectionRoundTrip(t, func(string) *FileConfig { return &FileConfig{} }, noInspectHost, dpiSig)
+	if !slices.Contains(gotBypass, noInspectHost) || !slices.Contains(gotDPI, dpiSig) {
 		t.Fatalf("default deployment lost state across backup/restore: bypass %q, dpi %q", gotBypass, gotDPI)
 	}
 }
@@ -173,7 +173,7 @@ func TestBackupRestore_DefaultDeploymentKeepsInspectionLists(t *testing.T) {
 // only its fixed names and restore writes nowhere else; the operator-contract
 // row state_file_outside_backup is what tells such an operator.
 func TestBackupRestore_ConfiguredPathOutsideArtifactsLosesListAndIsReported(t *testing.T) {
-	const bypass, dpi = "*.bkp-outside.test", "BKP-OUTSIDE-[0-9]+"
+	const noInspectHost, dpiSig = "*.bkp-outside.test", "BKP-OUTSIDE-[0-9]+"
 	cfgFor := func(dir string) *FileConfig {
 		fc := &FileConfig{}
 		fc.Proxy.SSLBypassFile = filepath.Join(dir, "ssl-bypass.json")
@@ -194,8 +194,8 @@ func TestBackupRestore_ConfiguredPathOutsideArtifactsLosesListAndIsReported(t *t
 		}
 	}
 
-	gotBypass, gotDPI := backupRestoreInspectionRoundTrip(t, cfgFor, bypass, dpi)
-	if slices.Contains(gotBypass, bypass) || slices.Contains(gotDPI, dpi) {
+	gotBypass, gotDPI := backupRestoreInspectionRoundTrip(t, cfgFor, noInspectHost, dpiSig)
+	if slices.Contains(gotBypass, noInspectHost) || slices.Contains(gotDPI, dpiSig) {
 		t.Fatalf("a configured path outside the backup artifacts survived backup/restore (bypass %q, dpi %q): the round trip no longer distinguishes archived from unarchived state", gotBypass, gotDPI)
 	}
 }
