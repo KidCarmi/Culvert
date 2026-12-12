@@ -121,6 +121,26 @@ func TestASTRA3_ProbeVectorsAreContract(t *testing.T) {
 	}
 }
 
+// Design §16.6, last row: a row that declares it changes traffic handling
+// (Traffic) makes the harness probe the real proxy; switching it off would
+// silently drop that proof, so it is held against the base like Direct.
+func TestBindingTrafficIsContract(t *testing.T) {
+	base := []byte("package b\nfunc mgmtBindings() []binding { return []binding{{Capability: \"x.action\", Valid: []any{1, 2}, Invalid: []any{0}, Traffic: true}} }\n")
+	off := []byte("package b\nfunc mgmtBindings() []binding { return []binding{{Capability: \"x.action\", Valid: []any{1, 2}, Invalid: []any{0}}} }\n")
+	if ps := CompareBindingVectors(base, off, nil); !hasProblem(ps, "x.action: Traffic switched off") {
+		t.Fatalf("Traffic switched off without a record was accepted: %v", ps)
+	}
+	if ps := CompareBindingVectors(base, off, map[string]bool{"x.action": true}); len(ps) != 0 {
+		t.Fatalf("an approved amended record should allow it: %v", ps)
+	}
+	if ps := CompareBindingVectors(off, base, nil); len(ps) != 0 {
+		t.Fatalf("switching Traffic on was refused: %v", ps)
+	}
+	if rows := parseRows(base); !rows["x.action"].Traffic || parseRows(off)["x.action"].Traffic {
+		t.Fatalf("the row read for an approval digest does not carry Traffic: %+v / %+v", rows, parseRows(off))
+	}
+}
+
 // TestASTRA3_StdEnvAccessorsArePinned computes the exported standard-library
 // functions in which a CALLER-supplied value decides which environment
 // variable is read (the same parameter-forwarding fixed point discovery uses,
