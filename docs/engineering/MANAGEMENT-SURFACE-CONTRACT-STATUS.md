@@ -122,9 +122,21 @@ CLU-010:    #2187 → #2192 → #2216 → #2243                  ├→ #2238 (m
 W-D3:       #2116, #2183 → #2244                           ┘
 Open:       #2299 (release gate)          ── O1
             #2291 (SSL-bypass/DPI default-boot persistence)
-            this change (MGT-001 restarts phase; contains #2291's commit unchanged)
+            #2306 (MGT-001 restarts phase; contains #2291's commit unchanged)
+Merge order: #2299 → #2291 → #2306 (then rebase #2306 on main: the cherry-pick drops out; revalidate the exact SHA)
 Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2188, #2189, #2190, #2193, #2201, #2253)
 ```
+
+### Workstreams in flight (evidence on these branches is NOT evidence on main)
+
+| Workstream | Branch | Base | Scope | State |
+|---|---|---|---|---|
+| MGT-001 restarts phase | `claude/busy-clarke-4zq51h` (#2306) | main + #2291 | Tests, docs, #2291 carried | PR open; waits for #2291 |
+| Leaked IdP watchdog in the root test package | `claude/adr0066-idp-watchdog-leak` | main | Test infrastructure (§10 race run) | In progress |
+| RC3 saved sentinels | `claude/adr0066-rc3-saved-sentinels` | main | Runtime fix, failing-first | In progress |
+| Data-path probes + SSL-bypass and default-action rows | `claude/adr0066-mgt001-datapath` | #2306 | Tests; classification is a proposal for the owner to sign | In progress |
+| §16.6 owner-accessor and assertion-fingerprint checks | `claude/adr0066-evidence-protection` | main | Checker (governed) | In progress |
+| RC7 redaction reachability | `claude/adr0066-rc7-redaction` | main | Reachability first, then fix | In progress |
 
 #2182, #2187, #2116 and #2183 merged directly. The other chain PRs show "closed, not merged" because their commits
 landed through #2238. Do not reopen or re-merge them.
@@ -314,3 +326,57 @@ the ticker interval.
 | 2026-12-12 | `791389b` (#2299) | hosted CI | 51 pass, 0 fail |
 | 2026-12-12 | this change's head | pinned `golangci-lint` v2.15.0, full tree, root package | 160 findings, none in a file this change touches (all pre-existing) |
 | 2026-12-12 | this change's head | `go test -race -count=1 -shuffle=on .` (full root package, 35 min) | **FAIL**, 9 data races, none involving this change. One pre-existing cause: `TestLoadUIAccessPolicy_MergesCLIAndFileAllowList` calls `loadUIAccessPolicy`, which starts `runIdPMetadataDegradationWatchdog` on `context.Background()` (`ui_access_policy_startup.go:116`, `lifecycle.go:9`). That goroutine outlives the test; minutes later its round reads `idpRegistry` through `idpAnyProfileDark` while later tests swap it. Out of ADR-0066 scope; tracked in §9 |
+
+## 11. Management-debt remediation program
+
+**Inventory on `main` (`f08d88e`):** 101 capabilities. 87 are `unclassified`, holding 436 claims:
+
+| Claim kind | Count |
+|---|---|
+| `file:proxy` (YAML) | 149 |
+| `surface:proxy` (persisted store fields) | 110 |
+| `flag:proxy` | 100 |
+| `env:proxy` | 30 |
+| `module:proxy` | 24 |
+| `route:maint` | 11 |
+| `route:proxy` | 4 |
+| other | 8 |
+
+There are 8 debt entries with 37 missing items, and no exemptions.
+
+**Rules for the program:**
+- A claim moves out of `unclassified` only with evidence for its class: an owner, surfaces, and tests where the class
+  requires them. Classifying to raise a coverage number is not allowed.
+- Every classification is a governed manifest change: once a signer exists, the owner signs it (§2 O3/O4). Engineering
+  prepares each batch as a proposal with its evidence. It never self-authorizes.
+- Internal invariants stay internal. Snapshot lineage, schema versions and similar fields are classified
+  `internal_invariant` or `readonly_state`, never given a GUI to reach parity.
+- Priority order:
+  1. traffic-security effect
+  2. a secret
+  3. restart, backup and fleet behavior
+  4. operator convenience
+
+**Tiers** (`surface:proxy:` claims named without their prefix; YAML, flag and env twins move with their capability):
+
+| Tier | Claims | Why first | Required evidence | Status |
+|---|---|---|---|---|
+| T0 traffic security | `default_action`, `default_auth_outcome`, `policy_rules`, `ip_filter_mode`, `ip_list`, `blocklist*`, `threat_*`, `ssl_bypass`, `decryption_profiles`, `decryption_redact_hosts`, `content_scan_bypass_hosts`, `file_block_extensions`, `file_profiles`, `url_categories`, `category_*`, `rewrite_rules`, `upstream_proxies*` | A wrong value silently changes what traffic is allowed, inspected or redirected | MGT-001 row with all phases including `restarts`, a data-path probe (§16.6), convergence when cluster-synced | `ssl_bypass` and `default_action` in progress (§4); the rest OPEN |
+| T0 admin-plane access | `trust_forwarded_headers`, `trusted_proxy_cidrs*`, `ui_allow_ips`, `ui_sans`, `auth_enabled`, `idp_profiles`, `rate_limit_*`, `conn_limit_*` | Controls who reaches and authenticates to the admin plane, and the limiter | Same as above, plus RC3 explicit-off semantics | RC3 in progress; rows OPEN |
+| T1 secrets | `session_hmac`, `metrics_token`, `otlp_headers`, `traffic_pseudonym_key*`, the `CULVERT_*_PASSPHRASE` env (SP-001) and the other key env vars | Disclosure risk | `secret` class + crawler row + redaction (RC7) | RC7 in progress; SP-001 awaits O5 |
+| T1 scanning | `yara_*`, `scan_decompress_ratio_limit`, `saas_feed_*` | Fail-open or fail-closed posture under load | Row + data-path probe where it gates traffic | OPEN |
+| T2 operations | `log_*`, `syslog_*`, `otlp_endpoint`, `alert_webhooks`, `support_retention_*`, `base_url`, `pac_*`, `node_groups`, `cp_addresses`, `bandwidth_policies`, `block_page_html`, `autoexclude_*`, `policy_learning_*` | Correctness and convenience; some touch egress (SSRF-guarded) | Row; egress values reuse the SSRF tests | OPEN |
+| T3 internal | `snapshot_*`, `exported_at`, `backup_format_version`, `admin_settings_schema`, `saas_store_schema_version`, `legacy_ldap_retired`, `proxy_auth_established`, `require_commit`, `traffic_key_rotation_*`, `ca_fingerprint`, `policy_version` | Not operator settings | `internal_invariant`/`readonly_state` with a rationale; a read-only surface only where support needs one | OPEN (cheap batch, needs the owner's signature) |
+| Flags, YAML, env | 100 flags, 149 YAML keys, 30 env vars | Mostly twins of the rows above | Folded into their capability, or a recorded `bootstrap` decision (startup-only, trust boundary) | Follows T0–T3 |
+| Modules | 24 + 2 | Dependency surface | `dependency` class via standing policy SP-002 (O5) | Awaits O5 |
+
+**Discovery channels still to bring into scope (§16.7)**, in order of deployment-integrity risk:
+1. Compose, Dockerfile, systemd: `CMD` flags must be claimed flags. #2291 showed deployment defaults decide
+   persistence.
+2. Installers: trust overrides, RC6.
+3. JSON persisted-store decode sites.
+4. Build variants.
+5. Legacy GUI extractor.
+
+A channel's newly visible declarations are recorded as an inventory expansion, counted separately from debt created by
+new code, so the ratchet stays honest.
