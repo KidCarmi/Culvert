@@ -1,6 +1,8 @@
 # Management Surface Contract: product-wide management integrity
 
 Status: **accepted with conditions** (owner decisions of 2026-11-30, §16).
+Current implementation status, blockers and owner actions:
+[MANAGEMENT-SURFACE-CONTRACT-STATUS.md](MANAGEMENT-SURFACE-CONTRACT-STATUS.md).
 Architecture record for [ADR-0066](../adr/0066-management-surface-contract.md). No production behavior,
 customer-facing control, CI gate or registry entry changes in this change. The
 prototype and the proposed manifest live under
