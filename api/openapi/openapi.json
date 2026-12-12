@@ -6585,6 +6585,10 @@
             "description": "Key id of the active recipient (omitted on error).",
             "type": "string"
           },
+          "active_key_unresolved": {
+            "description": "The CULVERT_TAC_ACTIVE_KEY_ID value, present only when keys are trusted but that value names none of them (no key is active, so upload is refused).",
+            "type": "string"
+          },
           "alg": {
             "description": "Expected key algorithm.",
             "type": "string"
