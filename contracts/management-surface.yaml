@@ -40,17 +40,46 @@ tools:
   - path: "github.com/KidCarmi/Culvert/cmd/rootshard"
     reason: "CI test-sharding tool"
 capabilities:
+  # The three maint.recovery.* settings (ADR-0066 W-D3, contract AGT-020).
+  # Read: GET /api/maintenance-agent relays the agent's policy block (per key
+  # configured, effective, source and the pending next-start value). Write:
+  # PUT /api/maintenance-agent/policy (admin, confirmed, audited) relays to the
+  # agent's PUT /v1/policy, which writes the overlay its NEXT start applies; a
+  # write changes nothing in the running agent. A test is registered for a
+  # property only where it exercises that property for this capability's own
+  # key(s); RBAC is route-level (requireRole and the uiRoutes gate run before
+  # the body is read), so one test covers all three.
   - id: maint.recovery.resume_interrupted_gate
     class: customer_managed
     owner: maintenance-agent
     claims:
       - "file:maint:toml:resume_interrupted_gate"
     doc: "packaging/culvert-maint/config.example.toml"
+    surfaces:
+      api_read: "proxy:GET /api/maintenance-agent"
+      api_write: "proxy:PUT /api/maintenance-agent/policy"
+      effective_state: "proxy:GET /api/maintenance-agent"
+    tests:
+      rbac: {file: "maint_agent_policy_write_test.go", name: "TestMaintAgentPolicyPut_RBACThroughTheMiddleware"}
+      # Case "resume true with off": 422, no overlay, no agent audit entry.
+      invalid: {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: "TestPolicyPut_Refusals"}
   - id: maint.recovery.reconcile_on_startup
     class: customer_managed
     owner: maintenance-agent
     claims:
       - "file:maint:toml:reconcile_on_startup"
+    surfaces:
+      api_read: "proxy:GET /api/maintenance-agent"
+      api_write: "proxy:PUT /api/maintenance-agent/policy"
+      effective_state: "proxy:GET /api/maintenance-agent"
+    tests:
+      rbac: {file: "maint_agent_policy_write_test.go", name: "TestMaintAgentPolicyPut_RBACThroughTheMiddleware"}
+      # Sets reconcile_on_startup = off: one console audit entry, before
+      # converge, after off, correlated to the agent by request_id.
+      audit: {file: "maint_agent_policy_write_test.go", name: "TestMaintAgentPolicyPut_ForwardsAuditsAndAlerts"}
+      # Case "resume true with off" (reconcile_on_startup = off): 422, no
+      # overlay, no agent audit entry.
+      invalid: {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: "TestPolicyPut_Refusals"}
   - id: maint.recovery.runtime_recovery
     class: customer_managed
     owner: maintenance-agent
@@ -58,7 +87,17 @@ capabilities:
       - "file:maint:toml:runtime_recovery"
       - "file:maint:toml:runtime_health_interval"
     surfaces:
+      api_read: "proxy:GET /api/maintenance-agent"
+      api_write: "proxy:PUT /api/maintenance-agent/policy"
       effective_state: "proxy:GET /api/maintenance-agent"
+    tests:
+      rbac: {file: "maint_agent_policy_write_test.go", name: "TestMaintAgentPolicyPut_RBACThroughTheMiddleware"}
+      # Writes both keys: agent audit entries started then succeeded, actor
+      # the verified peer uid, the claimed human actor marked unverified.
+      audit: {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: "TestPolicyPut_WritesOverlayAndChangesNothingNow"}
+      # Cases "unqualified recovery", "interval outside the menu", "recovery
+      # without the observer": refused, no overlay, no agent audit entry.
+      invalid: {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: "TestPolicyPut_Refusals"}
   - id: maint.host.privilege_mode
     class: bootstrap
     owner: maintenance-agent
@@ -120,6 +159,9 @@ capabilities:
       api_read: "proxy:GET /api/backups"
     tests:
       rbac: {file: "backups_api_test.go", name: "TestAPIBackupsCreate_RequiresAdmin"}
+      # A triggered backup leaves a backup.trigger entry with the caller as
+      # actor and the server-generated filename as object (content-matched).
+      audit: {file: "backups_api_test.go", name: "TestAPIBackupsCreate_Success"}
   - id: proxy.secret.session_secret
     class: secret
     owner: security
@@ -147,6 +189,10 @@ capabilities:
       - "env:proxy:CULVERT_AUTHBYPASS_DISABLE"
     rationale: "Host-level kill switch that disables authentication-bypass rules when the admin plane itself is untrusted; must not be writable from the admin API it protects against."
     doc: "docs/operator/authentication-kill-switch.md"
+    # GET (viewer) reports envDisabled, the read-once value of this env var,
+    # beside the runtime layer; its PUT flips only the runtime layer.
+    surfaces:
+      effective_state: "proxy:GET /api/authpolicy/killswitch"
   - id: maint.secret.backup_passphrase_ref
     class: secret
     owner: maintenance-agent
@@ -978,27 +1024,52 @@ capabilities:
       - "surface:proxy:yara_settings_saved"
       - "surface:proxy:yara_timeout_secs"
 debt:
+  # maint.recovery.* (W-D3): the read, write and effective-state surfaces and
+  # the tests registered on each capability above exist since AGT-020. What
+  # is still missing, per item:
+  # - gui, tests.gui: the editor is the legacy Support panel (static/index.html
+  #   renderMaintAgentPolicyEditor / submitMaintAgentPolicy). The frontend
+  #   extract reads only frontend/src (React), so no data-capability binding
+  #   can be seen (design §16.7); TestMaintAgentPolicyGUI_EditForAdminsOnly
+  #   inspects the page source, it does not drive the control.
+  # - tests.applies: needs an MGT-001 binding row (the gate requires one once
+  #   it is not debt). The harness proves an immediate effect in-process; this
+  #   write applies only at the agent's next start, which the agent module's
+  #   restart tests prove (TestPolicyOverlay_*ActsOnTheNextStart) outside the
+  #   harness.
+  # - tests.persists: the restart proofs run the real binary through
+  #   newCrashRig, which skips under -short and off Linux, so the gate refuses
+  #   them as evidence:
+  #     TestPolicyOverlay_ReconcileActsOnTheNextStart (resume_interrupted_gate)
+  #     TestPolicyOverlay_ObserverAndRecoveryActOnTheNextStart (both keys of
+  #     runtime_recovery)
+  #   No test that cannot skip writes these keys and reads them back after a
+  #   restart, and no test at all does so for reconcile_on_startup.
+  # - tests.audit (resume_interrupted_gate): no test asserts an audit entry
+  #   for a write of this key.
   - capability: maint.recovery.resume_interrupted_gate
     root_cause: RC1-agent-policy-no-management-plane
-    missing: ["api_read", "api_write", "gui", "effective_state", "tests.applies", "tests.rbac", "tests.audit", "tests.persists", "tests.invalid", "tests.gui"]
+    missing: ["gui", "tests.applies", "tests.audit", "tests.persists", "tests.gui"]
   - capability: maint.recovery.reconcile_on_startup
     root_cause: RC1-agent-policy-no-management-plane
-    missing: ["api_read", "api_write", "gui", "effective_state", "tests.applies", "tests.rbac", "tests.audit", "tests.persists", "tests.invalid", "tests.gui"]
+    missing: ["gui", "tests.applies", "tests.persists", "tests.gui"]
   - capability: maint.recovery.runtime_recovery
     root_cause: RC1-agent-policy-no-management-plane
-    missing: ["api_read", "api_write", "gui", "tests.applies", "tests.rbac", "tests.audit", "tests.persists", "tests.invalid", "tests.gui"]
+    missing: ["gui", "tests.applies", "tests.persists", "tests.gui"]
+  # Kept: no proxy route reports the host-trust keys (only policy_lock, in the
+  # policy block); W-D3 deliberately keeps them off the recovery-policy view.
   - capability: maint.host.trust_boundary
     root_cause: RC2-effective-config-not-surfaced
     missing: ["effective_state"]
+  # Kept: no proxy route relays the agent's POST /v1/rollbacks.
   - capability: maint.action.rollback
     root_cause: RC3-agent-actions-not-proxied
     missing: ["api_write", "tests.rbac", "tests.audit"]
-  - capability: maint.action.backup
-    root_cause: RC5-contract-tests-unregistered
-    missing: ["tests.audit"]
+  # Kept: the env layer is read once (sync.Once); no test sets
+  # CULVERT_AUTHBYPASS_DISABLE and sees envDisabled reported on a route.
   - capability: proxy.breakglass.authbypass_disable
     root_cause: RC2-effective-config-not-surfaced
-    missing: ["effective_state", "tests.surfaced"]
+    missing: ["tests.surfaced"]
   # Kept: the passphrase is resolved inside the culvert-maint process (its own
   # module, cmd/culvert-maint) from an env name the request carries; no proxy
   # admin route reads it, so the proxy-side crawler cannot seed or observe it.
