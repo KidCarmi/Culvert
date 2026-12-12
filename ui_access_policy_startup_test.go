@@ -3,6 +3,7 @@ package main
 // ui_access_policy_startup_test.go — PR3 expansion Batch 2 coverage.
 
 import (
+	"context"
 	"log"
 	"net"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 var uiAccessPolicyLoggerMu sync.Mutex
@@ -50,6 +52,38 @@ func resetUIAccessPolicyGlobals(t *testing.T) {
 		idpRegistry.path = origPath
 		idpRegistry.profiles = origProfiles
 		idpRegistry.mu.Unlock()
+	})
+	// Registered AFTER the restore above so it runs FIRST (cleanups are
+	// LIFO): the watchdog is stopped and joined before idpRegistry is
+	// written back.
+	withIdPWatchdogLifecycle(t)
+}
+
+// withIdPWatchdogLifecycle bounds the goroutines loadUIAccessPolicy starts to
+// the calling test. loadUIAccessPolicy parents the IdP metadata degradation
+// watchdog (and the recovery loop, when a profile is dark) on
+// resolveLifecycleCtx(), which is context.Background() in the test binary
+// because nothing there runs initLifecycleContext. Unbounded, the watchdog
+// outlived its test and its first round, idpMetadataWatchdogInterval later,
+// read idpRegistry and the idpAnyProfileDark seam while an unrelated test
+// swapped them: a DATA RACE blamed on whichever test was running then.
+//
+// It installs a cancellable appLifecycleCtx for the test and, on cleanup,
+// cancels it and waits (bounded) until the watchdog count is back to what it
+// was before, then restores the previous context. Production is unchanged: it
+// starts the watchdog once, after initLifecycleContext.
+func withIdPWatchdogLifecycle(t *testing.T) {
+	t.Helper()
+	before := countIdPMetadataWatchdogGoroutines()
+	origCtx := appLifecycleCtx
+	ctx, cancel := context.WithCancel(context.Background())
+	appLifecycleCtx = ctx
+	t.Cleanup(func() {
+		cancel()
+		if n := waitIdPMetadataWatchdogsAtMost(before, 5*time.Second); n > before {
+			t.Errorf("IdP metadata degradation watchdog did not exit after its lifecycle context was cancelled: %d running, %d before the test", n, before)
+		}
+		appLifecycleCtx = origCtx
 	})
 }
 
