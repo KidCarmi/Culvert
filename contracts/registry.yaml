@@ -2211,7 +2211,7 @@ contracts:
         - "removing a binding row or a probe value, or a harness phase that executes no assertion"
         - "an accepted write that the shipped default deployment (no configuration file) keeps only in memory, or persists anywhere but the capability's own backup artifacts of the data dir, so a container restart or a backup/restore loses it or loads it as another owner's state"
         - "an accepted write to a capability that changes traffic handling that a request through the production proxy handler does not enforce (before a restart, after it, or on the data plane), while the owner's accessor reports it in force"
-        - "a row that declares Traffic without a Probe, or switching a row's Traffic off (refused by TestManagementSurfaceHarness_TrafficRequiresProbe while the row's engine binds a Probe; the surface gate's base comparison of Traffic is a separate checker change held for an owner approval)"
+        - "a row that declares Traffic without a Probe, or switching a row's Traffic off (refused by the surface gate against the base without an approved amended record, and by TestManagementSurfaceHarness_TrafficRequiresProbe while the row's engine binds a Probe)"
         - "an admin read surface, diagnose verb, support bundle or audit entry that carries a bound secret's value in any encoding"
     tests:
       - {file: "mgmt_surface_bindings_test.go", name: TestManagementSurfaceConformance}
