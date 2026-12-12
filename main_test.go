@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -53,9 +54,25 @@ func TestMain(m *testing.M) {
 		// material and HA configuration into the source tree.
 		clusterDBPathGlobal = filepath.Join(td, "cluster.json")
 		initConfigVersioning()
-		code := m.Run()
+		code := guardLeakedTestGoroutines(m.Run())
 		os.RemoveAll(td)
 		os.Exit(code)
 	}
-	os.Exit(m.Run())
+	os.Exit(guardLeakedTestGoroutines(m.Run()))
+}
+
+// guardLeakedTestGoroutines fails the package run when a test left behind a
+// background loop that later tests are known to race with. A leaked IdP
+// metadata degradation watchdog stays silent for idpMetadataWatchdogInterval
+// and then races whatever test is running, so only a run long enough (and
+// ordered unluckily enough) reported it, against an innocent test. This check
+// is deterministic and names the cause. See idp_metadata_watchdog_leak_test.go.
+func guardLeakedTestGoroutines(code int) int {
+	if err := checkNoLeakedIdPMetadataWatchdog(); err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	return code
 }
