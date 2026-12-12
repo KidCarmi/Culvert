@@ -239,15 +239,17 @@ func TestShippedExampleConfig_ManagedStatePathsAreBackupArtifacts(t *testing.T) 
 }
 
 // The shipped deployments' command lines: every admin-managed state file the
-// image CMD and docker-compose.yml point a flag at is a backup artifact of
+// image CMD, docker-compose.yml and docker-compose.ha.yml point a flag at is a backup artifact of
 // /data, so the default deployments never raise state_file_outside_backup.
 func TestShippedDeployments_StateFlagsAreBackupArtifacts(t *testing.T) {
 	backed := map[string]bool{}
 	for _, a := range defaultBackupArtifacts(shippedDataDir) {
 		backed[a.SrcPath] = true
 	}
-	flagPair := regexp.MustCompile(`"-(policy|blocklist|fileprofiles-file|ui-users-file|idp-profiles-file|ca-path)",\s*"([^"]+)"`)
-	for _, file := range []string{"Dockerfile", "docker-compose.yml"} {
+	// Exec-form ("-policy", "/data/policy.json") and shell-form
+	// (-policy /data/policy.json) command lines; the value must be absolute.
+	flagPair := regexp.MustCompile(`-(policy|blocklist|fileprofiles-file|ui-users-file|idp-profiles-file|ca-path|cluster-db)"?,?\s+"?(/[^"\s]+)`)
+	for _, file := range []string{"Dockerfile", "docker-compose.yml", "docker-compose.ha.yml"} {
 		body, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatalf("read %s: %v", file, err)
