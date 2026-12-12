@@ -9,6 +9,21 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **The shipped `config.example.yaml` no longer loses the SSL-bypass and DPI
+  lists on restore (ADR-0066).** It pointed `ssl_bypass_file` and `dpi_file`
+  at `/data/ssl-bypass.json` and `/data/content-scan.json`; `--backup`
+  archives only `ssl_bypass.json` and `dpi_patterns.json`, so an operator who
+  copied the example had both lists answered 200, audited and versioned, and
+  then silently absent from every backup. The example now uses the archived
+  names, `/data/categories.json` for `url_categories_file` (as §4 of
+  `docs/OPERATIONS.md` already required) and `/data/cluster.json` for
+  `cluster.state_db`, whose empty default put `cluster.json` and the cluster
+  CA pair created beside it in the working directory (`/app` in the image),
+  outside the volume and outside every backup. A configuration copied from the old
+  example keeps working unchanged; the new `state_file_outside_backup`
+  diagnostics row (warn, report-only) names each admin-managed store whose
+  file no backup contains, with the move that fixes it.
+
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
   the live count of running matches, booked and given back one for one, so the

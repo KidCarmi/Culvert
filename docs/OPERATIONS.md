@@ -224,6 +224,19 @@ for example, `policy_loaded` is **informational** in `/ready`
   the profile IDs and stable issue codes, never the warning text. It reads the
   in-memory state behind the PAC File page's degraded badge and clears when the
   profile next serves cleanly (not on elapsed time, not on edit).
+* **`state_file_outside_backup`.** `warn` row, present only while an
+  admin-managed store persists to a file that `--backup` does not archive:
+  the SSL-bypass list, the DPI patterns, the policy rules, the file profiles,
+  the blocklist, or an operator-configured URL categories file. `--backup`
+  archives fixed names inside the data directory only (`ssl_bypass.json`,
+  `dpi_patterns.json`, `policy.json`, `fileprofiles.json`, `blocklist.txt`,
+  `categories.json`, ...) and a restore writes nowhere else, so such a store
+  comes back empty or at its defaults after a restore although every edit was
+  accepted. The row names the setting and the file's base name, never the
+  directory. To clear it, copy the file to its archived name in the data
+  directory, point the setting there and restart. Report-only: it refuses no
+  configuration. The built-in `categories.json` default (relative to the
+  working directory) is the documented gap in §4 and is not reported.
 * **`pac_legacy_config_newer`.** `warn` row, present only when startup found a
   legacy `pac_config.json` newer than the active PAC store (the signature of
   edits made by a downgraded build, which the current build ignores). It
@@ -523,6 +536,13 @@ linked above is the only supported reference.
   by `--backup`, set `proxy.url_categories_file: /data/categories.json`
   in `config.yaml` — that exact path, because `--backup` archives only
   `<dataDir>/categories.json` and silently skips any other filename. The
+  same holds for every other store `--backup` archives: `ssl_bypass_file`
+  must be `/data/ssl_bypass.json` and `dpi_file` `/data/dpi_patterns.json`
+  (or left unset on a deployment without `-config`, which uses exactly those
+  names), and a control plane's `cluster.state_db` must be
+  `/data/cluster.json` (the cluster CA is created beside it);
+  `config.example.yaml` ships these values, and the
+  `state_file_outside_backup` diagnostics row names any store that does not. The
   shipped `docker-compose.yml` does not pass `-config`, so a mounted
   `config.yaml` is ignored until you also uncomment its
   `./config.yaml:/app/config.yaml:ro` volume and add

@@ -50,13 +50,20 @@ type urlCategoriesStartupConfig struct {
 	FeedSyncInterval time.Duration
 }
 
+// urlCategoriesDefaultPath is the Layer-1 categories file used when
+// proxy.url_categories_file is unset: relative to the working directory, so
+// NOT under the data directory and not a backup artifact (docs/OPERATIONS.md
+// §4; the state_file_outside_backup diagnostics row exempts only this exact
+// default, see diagnostics_state_backup_coverage.go).
+const urlCategoriesDefaultPath = "categories.json"
+
 // resolveURLCategoriesStartupConfig is the single startup-time reader of the
 // URL-categorisation config surface. Pure and deterministic; safe on a
 // zero-value *FileConfig.
 func resolveURLCategoriesStartupConfig(fc *FileConfig, dataDirVal, catFeedDB, catFeedURL, catSyncIntvl string) urlCategoriesStartupConfig {
 	catPath := fc.Proxy.URLCategoriesFile
 	if catPath == "" {
-		catPath = "categories.json"
+		catPath = urlCategoriesDefaultPath
 	}
 	syncD := 24 * time.Hour
 	if catSyncIntvl != "" {

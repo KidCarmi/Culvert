@@ -323,6 +323,10 @@ func buildOperatorContract() OperatorContract {
 	// unsynced), per file — survives the process-wide storage_path recovery.
 	// Contributes nothing while every registered store file is current.
 	checks = append(checks, checkConfigStoreDurability()...)
+	// Admin-managed state files configured outside the backup artifacts: a
+	// restore loses them (ADR-0066). Contributes nothing when every listed
+	// store persists to its archived name in the data directory.
+	checks = append(checks, checkStateFilesOutsideBackup()...)
 	checks = append(checks, checkConfigRestartTrust()...)
 	// OTLP export enabled but its latest push was not delivered. Contributes
 	// nothing when export is off or the latest attempt succeeded.
