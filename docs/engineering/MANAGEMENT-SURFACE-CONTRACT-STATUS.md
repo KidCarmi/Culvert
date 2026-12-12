@@ -1,0 +1,382 @@
+# ADR-0066 Management Surface Contract: implementation status
+
+The single authoritative status record for [ADR-0066](../adr/0066-management-surface-contract.md).
+The design and its rationale stay in [MANAGEMENT-SURFACE-CONTRACT.md](MANAGEMENT-SURFACE-CONTRACT.md)
+(cited below as §N). This file records what is **true on the tree and in hosted CI**, with evidence, and what
+remains.
+
+- **As of:** 2026-12-12, `main` at `f08d88eff468ea88301310d790a309d66d61133d` (merge of #2238).
+- **Maintain it:** every ADR-0066 pull request updates the affected rows in the same change. Statuses:
+  COMPLETE, PARTIAL, OPEN, BLOCKED, SUPERSEDED.
+- **Evidence rule:** a status counts only executable evidence: a test name, `file:line`, or a hosted run on an
+  exact SHA. A closed PR, a document, a manifest row or a green static checker alone is not completion.
+
+## 1. Where things stand
+
+| Area | Status | One line |
+|---|---|---|
+| Checker, manifest, baseline (W-PR1) | COMPLETE | `contractcheck surface -enforce -base HEAD` with the real frontend extract: sound, 0 problems, 1106 declarations |
+| Real-product harness MGT-001 (W-PR3) | COMPLETE for its scope | 2 write rows, 2 secret rows, real CP→DP convergence, 11 self-test faults |
+| Enforcing step behind `MSC_ENFORCE` (W-PR2) | PARTIAL | Built and shipped `"false"`. **Never ran in hosted CI** (§3) |
+| Standing policies (W-PR2b) | PARTIAL | Mechanism complete; no signer key, no policy |
+| Fleet consistency, RC2 / CLU-010 (W-RC2) | COMPLETE for the §3 handler list | 112 registered tests |
+| Recovery policy visibility and write path (W-D3, AGT-020) | COMPLETE in code | Manifest debt for `maint.recovery.*` is stale (§7) |
+| Hosted Product Contracts gate | **BLOCKED (owner)** | Every `pull_request_target` run since 2026-12-04 is `startup_failure` |
+| Release from `main` | **BLOCKED (owner merge)** | Security Release Gate fails on `f08d88e`; #2299 fixes it and is green |
+| RC3, RC4, RC6, RC7 remediation | OPEN | No failing-first test yet |
+
+**Critical path to a blocking gate:** O1 → O2 → O3 → O4 → a green hosted run → O6 → O7 (§2). Engineering work
+continues in parallel (§9).
+
+## 2. Owner action package (owner-exclusive, in order)
+
+Each item needs the repository owner's authority: the `main` ruleset "Culvert main — human merge only", repository
+Actions settings, or the owner's private signing key. No agent may perform any of them, and no agent may hold or use
+the key.
+
+| # | Action | Why only the owner | Evidence |
+|---|---|---|---|
+| O1 | Review and merge #2299 (head `791389b`) | `main` merges are owner-only (ruleset `update` rule) | Hosted CI on `791389b`: 51 pass, 0 fail. The 2 "cancelled" API checks belong to a superseded duplicate run (`48768897276`); the same jobs passed in `48768916307`. The Security Release Gate passed on the PR. Codex: no findings |
+| O2 | Allow `pull_request_target` for **one** workflow (below) | Repository Actions policy | Run page annotation: "GitHub restricts `pull_request_target` on public repositories by default. To allow the event trigger, configure an Actions policy." Last success 2026-12-01; first failure 2026-12-04 |
+| O3 | Signer bootstrap PR, owner-authored (below) | Trust on first use: the checker reports it as `SIGNER BOOTSTRAP` (`internal/contracts/surface/governance.go:244-250`) | `contracts/approvals/allowed_signers` holds comments only |
+| O4 | One signing round: the standing-policy digests, plus the governance digest of the PR that adds the `.sig` files | Owner key | §5 |
+| O5 | Confirm one green hosted Product Contracts run whose surface verdict is `sound` | Observation (any PR after O2) | §6 |
+| O6 | Merge the `MSC_ENFORCE: "true"` change, signing its governance digest | The workflow is governed: after O3, editing it needs a base-key signature | Prepared diff in §6 |
+| O7 | Make "Gate · product contracts" a required status check | Ruleset settings | `main` has no required checks today (rules: deletion, non_fast_forward, update) |
+| O8 | Optional: confirm the wording of CLU-010, MGT-001 and AGT-020 (`owner_approved`) | Wording ratification | All three are `owner_approved: false` |
+
+### O2: the Actions event policy (narrowest allowance)
+
+GitHub documents the event rule as the set of events it *permits*. A rule that names only `pull_request_target`
+could therefore block other events in its target. Scope it to the one workflow, and observe it before enforcing:
+
+1. Repository **Settings → Actions → Policies → New policy**.
+2. Enforcement: **Evaluate** first.
+3. Target: workflow path `.github/workflows/product-contracts.yml` only.
+4. Restrict events: allow `pull_request_target`.
+5. Open **Policy insights** and confirm that no other workflow's `push`, `pull_request` or `schedule` run is flagged.
+   Then switch enforcement to **Active**.
+
+**Do not** switch the workflow to `pull_request` or `workflow_run` to avoid this step. Under `pull_request` a PR runs
+its own copy of the workflow, so it could edit the gate that judges it. Under `workflow_run` the gate needs
+`statuses: write`. `PRODUCT-CONTRACTS.md` §8 (added by #2299) records the same reasoning. Fork PRs fail closed under
+`actions/checkout` v7; do not add `allow-unsafe-pr-checkout`.
+
+### O3: signer bootstrap
+
+On a machine no agent environment can reach, preferably with a hardware-backed key:
+
+```bash
+ssh-keygen -t ed25519-sk -C "owner@culvert" -f ~/.ssh/culvert_owner_signing
+```
+
+(`-t ed25519` works when no security key is available.) Then, in a PR the owner authors **and** merges, append exactly
+one line to `contracts/approvals/allowed_signers`, holding the **public** key:
+
+```text
+owner@culvert namespaces="culvert-mgmt-approval,culvert-standing-policy" ssh-ed25519-sk AAAA... owner@culvert
+```
+
+The same PR may add the two standing-policy files of §5, unsigned. An unsigned policy authorizes nothing; its digest
+then appears as a `NOTE` in every run. While `MSC_ENFORCE` is `"false"`, the bootstrap `PROBLEM` does not block the
+merge. Every later signer change, rotation included, needs a signature by a key that is already in the base list.
+
+### O4: how to sign and verify
+
+The checker prints the digest it needs: in the job summary, or locally with
+`go run ./cmd/contractcheck surface -base origin/main`.
+
+```bash
+printf %s "$DIGEST" | ssh-keygen -Y sign -n culvert-mgmt-approval -f ~/.ssh/culvert_owner_signing > "contracts/approvals/$DIGEST.sig"
+```
+
+```bash
+printf %s "$POLICY_DIGEST" | ssh-keygen -Y sign -n culvert-standing-policy -f ~/.ssh/culvert_owner_signing > "contracts/standing-policies/$POLICY_DIGEST.sig"
+```
+
+```bash
+sh internal/contracts/surface/verify-approvals.sh contracts/approvals/allowed_signers contracts/approvals
+```
+
+```bash
+sh internal/contracts/surface/verify-approvals.sh contracts/approvals/allowed_signers contracts/standing-policies culvert-standing-policy
+```
+
+Each verify command prints every digest whose signature verifies against the listed key. A digest binds one
+transition from one base, so after a rebase the PR must be signed again.
+
+## 3. Hosted CI and release health
+
+| Item | State on 2026-12-12 | Evidence |
+|---|---|---|
+| Product Contracts (`impact` and `surface`) | **No hosted verdict since 2026-12-04**: every run is `startup_failure`, zero jobs | Workflow 418765055; latest run `48902299397` on `11db0bc`; cause quoted in O2 |
+| Security Release Gate on `main` | FAIL on `f08d88e`: `CVE · trivy (source)` | Run `48650572162`. Auto-Tag Release and Release · Promote correctly refuse the SHA (run `48650572950`) |
+| #2299 (fixes the gate at the source) | Green at `791389b`; awaiting O1 | §2 O1. Also: `x/net` 0.65, `goxmldsig` 1.6.1 (reachable via SAML), toolchain `go1.27.5` (6 reachable stdlib advisories), `go-jose/v3` removed |
+| Registered-test skip evidence (`contractcheck skips`) | Wired and green on #2238's head `317aecd` | `qa-race-shards.yml` `race-verdict`; `TestQARaceShards_RegisteredTestsNeverSkip` |
+
+## 4. PR dependency map
+
+```text
+ADR-0066:   #2182 → #2184 → #2203 → #2222 → #2235 → #2245 ┐
+CLU-010:    #2187 → #2192 → #2216 → #2243                  ├→ #2238 (merged 2026-12-10, f08d88e)
+W-D3:       #2116, #2183 → #2244                           ┘
+Open:       #2299 (release gate)          ── O1
+            #2291 (SSL-bypass/DPI default-boot persistence)
+            #2306 (MGT-001 restarts phase; contains #2291's commit unchanged)
+Merge order: #2299 → #2291 → #2306 (then rebase #2306 on main: the cherry-pick drops out; revalidate the exact SHA)
+Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2188, #2189, #2190, #2193, #2201, #2253)
+```
+
+### Workstreams in flight (evidence on these branches is NOT evidence on main)
+
+| Workstream | Branch | Base | Scope | State |
+|---|---|---|---|---|
+| MGT-001 restarts phase | `claude/busy-clarke-4zq51h` (#2306) | main + #2291 | Tests, docs, #2291 carried | PR open; waits for #2291 |
+| Leaked IdP watchdog in the root test package | `claude/adr0066-idp-watchdog-leak` | main | Test infrastructure (§10 race run) | In progress |
+| RC3 saved sentinels | `claude/adr0066-rc3-saved-sentinels` | main | Runtime fix, failing-first | In progress |
+| Data-path probes + SSL-bypass and default-action rows | `claude/adr0066-mgt001-datapath` | #2306 | Tests; classification is a proposal for the owner to sign | In progress |
+| §16.6 owner-accessor and assertion-fingerprint checks | `claude/adr0066-evidence-protection` | main | Checker (governed) | In progress |
+| RC7 redaction reachability | `claude/adr0066-rc7-redaction` | main | Reachability first, then fix | In progress |
+
+#2182, #2187, #2116 and #2183 merged directly. The other chain PRs show "closed, not merged" because their commits
+landed through #2238. Do not reopen or re-merge them.
+
+## 5. Owner decisions and requirements
+
+| Item | Status | Evidence | Remaining | Owner? |
+|---|---|---|---|---|
+| D1 nine classes | COMPLETE | `internal/contracts/surface/classes.go`; `cmd/contractcheck/gate_rules_test.go`, `negative_controls_test.go` | — | No |
+| D2 signed authorization, standing policies | PARTIAL (inoperative) | `approval.go`, `governance*.go`, `standing*.go`; `TestASTRA5_*`, `TestASTRA6_*`, `TestStandingPolicySec_*`, `TestPolicySec_*` | No key (O3), no policy (O4) | **Yes** |
+| D3 visibility now, write path as target | COMPLETE in code | `maint_agent_policy.go`, `maint_agent_policy_write.go`; `TestAPIMaintAgentStatus_RelaysPolicy`, AGT-020 (25 tests), `TestMaintAgentAlerts_RecoveryRequired*` | Manifest debt not shrunk; no MGT-001 row (§7) | No |
+| D4 customer-managed recovery decisions; nothing unqualified exposed | COMPLETE | Manifest `maint.recovery.*` (customer_managed); closed sets at `maint_agent_policy_write.go:63-64`; `TestMaintAgentPolicyPut_ClosedSetsBeforeTheAgent` | `policy_lock` entered `bootstrap` before the manifest existed; signing it after O3 is optional hygiene, not a gate requirement | Optional |
+| D5 RC2 workstream, failing tests first | COMPLETE for the §3 list | CLU-010 (112 tests) incl. `TestClusterSettingPublish_EveryDoorPublishes`, `_DurableAcrossRestartAndCrash`, `_ParallelEditsConverge`, `_DataPlaneConvergesInOrder` | — | No |
+| Req 1 activation criteria | PARTIAL | §6 | Hosted green run, O6 | **Yes** |
+| Req 2 trusted analyzer env | COMPLETE (residual) | `TestASTRA7_TrustedGoInvocationsAreHardened`, `TestGateBypass_EditsTheWorkflow`, `_EditsTheChecker` | Module downloads are not isolated in a no-network job; `GOPROXY` is `file://<base cache>,https://proxy.golang.org` (§16.4 says proxy.golang.org only) | No |
+| Req 3 coverage roadmap | PARTIAL | §8 | Five channels not discovered; the report does not print the supported-channel list §16.7 promises | No |
+| Req 4 evidence protection | PARTIAL | `requireSound` vacuity check; `CompareBindingVectors` (`bindings.go`); `TestManagementSurfaceHarness_SelfTest` | **Not built:** the `owner_accessor` static check; the base comparison of the harness's assertion fingerprint; a data-path probe through the real proxy handler | No |
+| Req 5 escalation matrix | COMPLETE in code | `gate_rules_test.go`, `gate_enforce_test.go`, `gate_policy*_test.go` | Signature rows cannot be satisfied until O3 | Yes (O3) |
+| Req 6 coordination (ADR-0062/0063/0064/0067) | COMPLETE | W-RC2 uses `publishCurrentConfigSnapshot`; W-D3 extends `agentStatusDoc` | Keep W-D3 follow-ups off ADR-0063 recovery evidence and ADR-0067 ack/retry | No |
+| Req 7 ASTRA regressions | COMPLETE rounds 1–8 | 18 prototype regressions ported (`astra_round1..4_test.go`); rounds 5–7 in surface and `cmd/contractcheck` | No ASTRA round recorded for the CLU-010 or W-D3 chains | No |
+
+### Standing-policy candidates (for O3/O4)
+
+Both were parsed by the checker's own `LoadPolicies` and claim-template matcher on this tree. Negative controls were
+refused with the reasons shown.
+
+```yaml
+# contracts/standing-policies/sp-001-passphrase-secrets.yaml
+id: SP-001
+issued: 2026-12-12
+expires: 2027-12-12
+authorizes:
+  class: secret
+  claim_template: 'env:proxy:CULVERT_*_PASSPHRASE'
+  requires: [doc, tests.redacted]
+```
+
+```yaml
+# contracts/standing-policies/sp-002-go-foundation-modules.yaml
+id: SP-002
+issued: 2026-12-12
+expires: 2027-12-12
+authorizes:
+  class: dependency
+  modules: [golang.org/x/crypto, golang.org/x/net, golang.org/x/sys, golang.org/x/text, google.golang.org/grpc, google.golang.org/protobuf]
+  requires: [doc]
+```
+
+| Control | Result |
+|---|---|
+| SP-001 on the manifest's claims | Matches exactly `CULVERT_BACKUP_PASSPHRASE`, `CULVERT_CA_PASSPHRASE`, `CULVERT_LOG_PASSPHRASE` (all unclassified today) |
+| SP-001 negative probes | No match: `CULVERT_KEK`, `CULVERT_TAC_TRUST_KEYS` (public keys), `CULVERT_DP_NODE_KEY_ENCRYPT` (a toggle), `CULVERT_HA_TOKEN`, `CULVERT_PASSPHRASE`, `CULVERT__PASSPHRASE`, `CULVERT_X_PASSPHRASE_OLD`, the `maint` component, the `flag` kind, lowercase, `/` |
+| SP-001 positive probe | Matches a future `CULVERT_NEW_THING_PASSPHRASE`. It still needs `doc` and a registered, running `tests.redacted`, so it is only usable once a crawler row seeds it |
+| SP-002 | All six modules are in the base `go.sum`. A version not in the base `go.sum`, or a `replace`, is never covered |
+| `env:proxy:CULVERT_*` | Refused: too broad |
+| `expires` 13 months after `issued` | Refused: more than 12 months |
+| `class: break_glass` | Refused: never pre-authorizable |
+
+Why these two: they cover real unclassified declarations (3 secrets and 6 of the 26 modules), so baseline reduction
+can proceed without a signature per entry. Neither can authorize a weakening, an exemption, a class change, debt
+growth or any change to the gate.
+
+## 6. Activation readiness (§16.3)
+
+| Criterion | Met? | Evidence |
+|---|---|---|
+| Real-product binding per managed class | Yes | `proxy.security.dpi_patterns` (customer_managed), `proxy.pac.default_proxy_endpoint` (advanced_admin) |
+| Real data-plane convergence | Yes | `converges` phase: real `GetConfig` + `fetchAndApply`; `drop-publish` faults |
+| Harness self-test green | Yes | Hosted `Race · verdict` on `317aecd`; locally on this change's head (§10) |
+| Registered tests cannot skip | Yes (MGT-001 scope) | `contractcheck skips` in `race-verdict`; `-registry contracts/registry.yaml` not wired yet (§13.8) |
+| Secret non-disclosure | Yes for 2 of 3 secrets | `TestSecretNonDisclosureCrawler`; `maint.secret.backup_passphrase_ref` keeps debt |
+| Trusted workflow executes | **No** | O2 |
+| Positive and negative controls | Yes | `gate_rules_test.go` (one negative and one positive fixture per rule); `TestGateWorkflowE2E` (§10) |
+| Green hosted run, then guard flip | **No** | O5, O6 |
+
+**The activation change, prepared but not to be opened before O5.** One line in
+`.github/workflows/product-contracts.yml`:
+
+```diff
+-      MSC_ENFORCE: "false"
++      MSC_ENFORCE: "true"
+```
+
+The governance digest that PR's run prints must be signed by the owner (O6). Afterwards every `PROBLEM` fails the
+job, including a new unclassified declaration and any governance change without a base-key signature.
+
+**Exact-SHA activation receipt:** to be filled for the SHA the owner activates on. Record the hosted run ID, the
+surface verdict line, the `MSC_ENFORCE` value and the MGT-001 race verdict.
+
+## 7. Behavioral coverage (MGT-001)
+
+| Row | Class | Phases | Self-test faults |
+|---|---|---|---|
+| `proxy.security.dpi_patterns` | customer_managed, cluster-synced | rbac (C2 enforcing and shadow), invalid, applies, persists, **restarts** (incl. post-restart convergence), audit, converges | 12 |
+| `proxy.pac.default_proxy_endpoint` | advanced_admin, node-local | rbac, invalid, applies, persists, **restarts**, audit | 7 |
+| `proxy.secret.session_secret`, `proxy.secret.kek` | secret | crawler: every `uiRoutes` GET, diagnose verbs, support bundle, audit; six encodings | five mutants (§13.9, not in-tree) |
+
+Not proven by any row: GUI wiring beyond the DPI frontend test, concurrency, direct paths (`Direct` is false
+everywhere), API/YAML validation parity, and configured-vs-effective divergence. Bound: 1 of 4 customer_managed, 1 of
+1 advanced_admin, 2 of 3 secrets.
+
+**Why MGT-001 did not catch #2291, and the generic fix.** The `persists` phase reloaded the owner from a state file
+**the test chose** (`Install` at `mgmt_surface_harness_test.go`). It proved that an owner with a file keeps a write,
+never that the product gives the owner a file. On the shipped deployment (no `-config` in `docker-compose.yml` or in
+the image `CMD`), `resolveInspectionRulesConfig` gave the DPI and SSL-bypass lists no file. Every edit was answered
+200, audited and versioned, and lost at the next restart. The harness file name (`content_scan.json`) was not even the
+backup artifact name (`dpi_patterns.json`).
+
+The new required **restarts** phase does four things:
+- boots each owner through main's production startup shim (`initSSLBypassAndDPI`, `initPAC`) on that deployment;
+- requires its state files to be exactly the capability's **own** backup artifacts of the data dir;
+- writes through the admin API;
+- restarts with only the data dir carried over (and an empty working directory), and requires the same state, enforced;
+- for a cluster-synced row, publishes as start-up does and requires a real data-plane apply to enforce it.
+
+Failing first on `f08d88e`: `dpi_patterns` fails `restarts` (no state file; `[]` after the restart), while
+`default_proxy_endpoint` passes. With #2291 both pass. The self-test fault `ephemeral-restart` must fail the phase
+for every row. `state-outside-backup` must fail it for rows with an operator-chosen file. That proves `Boot` reads the
+deployment's configuration through the production resolver. `TestManagementSurfaceHarness_DefaultDeploymentPremise`
+pins "no `-config`" to the image `CMD` and `docker-compose.yml`. It does not pin `docker-compose.ha.yml`,
+`entrypoint:` strings or `CULVERT_DATA_DIR`.
+
+An independent adversarial review found that the first version only checked *membership* in the backup list.
+Pointing the DPI default at `ssl_bypass.json` passed it, which in production loads DPI regexes as SSL-bypass
+patterns. The exact-artifact check now fails that mutation.
+
+## 8. Findings RC1–RC8 and discovery channels
+
+| Finding | Status | Evidence / next step |
+|---|---|---|
+| RC1 agent policy without a management plane | COMPLETE for `resume_interrupted_gate`, `reconcile_on_startup`, `runtime_recovery` (visible, writable, audited); `compose_override_file` is tracked debt; the `recovery_required` acknowledge path is still missing (RC8) | AGT-020; `CULVERT_BACKUP_PASSPHRASE` absence from the agent unit: not verified |
+| RC2 mutations that do not reach the fleet | COMPLETE for every §3 handler | `TestClusterSettingPublish_EveryDoorPublishes`; the auth-exempt kill switch is deliberately node-local (`_NodeLocalSettingsDoNotPublish`) |
+| RC3 restore applies only truthy values | OPEN | `admin_settings.go:445` (IP filter only when the mode is non-empty), `:451` (rate limit only when `> 0`), others at `:457,542,573,577,741-751`; OCSP not persisted. Next: failing-first restart tests |
+| RC4 accepted-but-ignored input, GUI/API drift | OPEN | `ipList` decoded and unread (`ui_security.go:263`); legacy "Off" posts `""`; legacy tab calls missing `/api/requests`. Also new: an SSL-bypass/DPI list seeded from `config.yaml` with no file still answers 200 to edits it keeps in memory only (documented in-memory mode, #2291). And `config.example.yaml:48,56` points `ssl_bypass_file`/`dpi_file` at `/data/ssl-bypass.json` and `/data/content-scan.json`, which are not backup artifacts (`backup.go` archives `ssl_bypass.json`/`dpi_patterns.json`), so an operator who follows the example loses both lists on backup/restore |
+| RC5 deferrals in prose only | Tracked as `unclassified` baseline | 87 capabilities / 436 claims |
+| RC6 direct paths | OPEN | SIGHUP reload has no audit or version (`main.go` `applyHotReload`); installer trust overrides are undiscoverable |
+| RC7 secrets / security-weakening state | PARTIAL | Crawler proves non-disclosure for 2 secrets. The redaction scrubber's `credential_assignment` (`internal/redaction/scrubber.go:112`) matches none of `CULVERT_KEK=`, `*_PASSPHRASE=`, `*_HA_TOKEN=`; reachability not yet shown |
+| RC8 agent operations not proxied | OPEN | Rollback, restores, cleanups, upgrade check and agent audit are not relayed |
+
+| Discovery channel (§16.7) | Implemented |
+|---|---|
+| Go env, flags, YAML/TOML, routes, registries, modules | Yes |
+| React GUI (TypeScript compiler) | Yes |
+| Build variants (all GOOS/GOARCH, tags) | No: linux/amd64, default tags only (`discover.go`) |
+| JSON config as `file:json:` | No: `configSurfaces` rows only |
+| Installers (`mvdan.cc/sh`) | No |
+| Compose, systemd, Dockerfile | No |
+| Legacy GUI (`static/index.html`) | No: `extract.js` reads `frontend/src` only; the W-D3 GUI is legacy |
+| External module internals | No (declared only) |
+| Report lists supported channels on every run | No |
+
+## 9. Remaining debt and next engineering actions (no owner needed)
+
+Manifest: 101 capabilities (customer_managed 4, advanced_admin 1, bootstrap 2, operational_action 3, secret 3,
+break_glass 1, dependency 0, unclassified 87). There are 8 debt entries with 37 missing items, and 436 unclassified
+baseline claims.
+
+In priority order:
+1. **RC3, failing first:** an admin "off/zero/empty" that a restart must keep over YAML/flag values (IP filter, rate
+   limit, then the other truthy restores). The model fix is the existing saved-sentinel pattern (`TrustedProxyCIDRsSaved`).
+2. **Backup coverage of operator-chosen files:** `config.example.yaml`'s SSL-bypass/DPI paths are not archived (§8
+   RC4). Fix the example and decide, failing first, whether backup must follow a configured path.
+3. **MGT-001 rows** for SSL bypass (new customer_managed capability; the other half of #2291) and one RC2 setting
+   (default action), each with restarts and converges.
+4. **RC7:** show reachability of the scrubber gap (support bundle content), then fix it with a failing test.
+5. **Stale W-D3 debt:** shrink `maint.recovery.*` debt to what is really missing (the GUI is legacy, so `gui`
+   stays until the legacy extractor exists).
+6. **§16.6 protections:** the `owner_accessor` check and the assertion-fingerprint base comparison.
+7. **§16.7:** print the supported-channel list in every report; then the legacy-GUI and installer extractors.
+
+Outside ADR-0066, found while verifying it: the leaked IdP metadata watchdog goroutine in the root test package (§10,
+full race run). It fails long `-race` runs non-deterministically. Fix it in its own change: the test bounds the
+watchdog's lifecycle context and cancels it in `t.Cleanup`, with a failing-first reproduction that does not depend on
+the ticker interval.
+
+## 10. Evidence log
+
+| Date | SHA | What | Result |
+|---|---|---|---|
+| 2026-12-12 | `f08d88e` | `go test -run 'TestManagementSurfaceConformance\|…DefaultDeploymentPremise' .` with the restarts phase | dpi_patterns **FAIL** (restarts: no state file; `[]` after restart); pac PASS; premise PASS |
+| 2026-12-12 | this change's head | `go test -race` MGT-001 (conformance, self-test, crawler, premise), `TestInspectionRules_*`, `TestResolveInspectionRulesConfig*`, `TestStartupSliceContract*`, `TestBackup_*` | PASS; `ephemeral-restart` and `state-outside-backup` caught |
+| 2026-12-12 | this change's head, mutated | DPI default pointed at `ssl_bypass.json` | restarts **FAIL** (not its own artifact); reverted |
+| 2026-12-12 | this change's head | `CULVERT_MSC_WORKFLOW_E2E=1 go test -run TestGateWorkflowE2E ./cmd/contractcheck` | PASS, 10 cases (guard on and off: positive, binding row deleted, frontend deleted, standing-policy authority) |
+| 2026-12-12 | this change's head | pinned `golangci-lint` v2.15.0, `--new-from-rev origin/main` | 0 issues |
+| 2026-12-12 | this change's head | `contractcheck validate` / `impact -base origin/main`; `go test -race ./internal/contracts/...` | 63 sound / 0 weakened, MGT-001 amendment recorded / ok |
+| 2026-12-12 | `f08d88e` export | `contractcheck surface -enforce -base HEAD` with the real frontend extract | sound, 0 problems |
+| 2026-12-12 | `791389b` (#2299) | hosted CI | 51 pass, 0 fail |
+| 2026-12-12 | this change's head | pinned `golangci-lint` v2.15.0, full tree, root package | 160 findings, none in a file this change touches (all pre-existing) |
+| 2026-12-12 | this change's head | `go test -race -count=1 -shuffle=on .` (full root package, 35 min) | **FAIL**, 9 data races, none involving this change. One pre-existing cause: `TestLoadUIAccessPolicy_MergesCLIAndFileAllowList` calls `loadUIAccessPolicy`, which starts `runIdPMetadataDegradationWatchdog` on `context.Background()` (`ui_access_policy_startup.go:116`, `lifecycle.go:9`). That goroutine outlives the test; minutes later its round reads `idpRegistry` through `idpAnyProfileDark` while later tests swap it. Out of ADR-0066 scope; tracked in §9 |
+
+## 11. Management-debt remediation program
+
+**Inventory on `main` (`f08d88e`):** 101 capabilities. 87 are `unclassified`, holding 436 claims:
+
+| Claim kind | Count |
+|---|---|
+| `file:proxy` (YAML) | 149 |
+| `surface:proxy` (persisted store fields) | 110 |
+| `flag:proxy` | 100 |
+| `env:proxy` | 30 |
+| `module:proxy` | 24 |
+| `route:maint` | 11 |
+| `route:proxy` | 4 |
+| other | 8 |
+
+There are 8 debt entries with 37 missing items, and no exemptions.
+
+**Rules for the program:**
+- A claim moves out of `unclassified` only with evidence for its class: an owner, surfaces, and tests where the class
+  requires them. Classifying to raise a coverage number is not allowed.
+- Every classification is a governed manifest change: once a signer exists, the owner signs it (§2 O3/O4). Engineering
+  prepares each batch as a proposal with its evidence. It never self-authorizes.
+- Internal invariants stay internal. Snapshot lineage, schema versions and similar fields are classified
+  `internal_invariant` or `readonly_state`, never given a GUI to reach parity.
+- Priority order:
+  1. traffic-security effect
+  2. a secret
+  3. restart, backup and fleet behavior
+  4. operator convenience
+
+**Tiers** (`surface:proxy:` claims named without their prefix; YAML, flag and env twins move with their capability):
+
+| Tier | Claims | Why first | Required evidence | Status |
+|---|---|---|---|---|
+| T0 traffic security | `default_action`, `default_auth_outcome`, `policy_rules`, `ip_filter_mode`, `ip_list`, `blocklist*`, `threat_*`, `ssl_bypass`, `decryption_profiles`, `decryption_redact_hosts`, `content_scan_bypass_hosts`, `file_block_extensions`, `file_profiles`, `url_categories`, `category_*`, `rewrite_rules`, `upstream_proxies*` | A wrong value silently changes what traffic is allowed, inspected or redirected | MGT-001 row with all phases including `restarts`, a data-path probe (§16.6), convergence when cluster-synced | `ssl_bypass` and `default_action` in progress (§4); the rest OPEN |
+| T0 admin-plane access | `trust_forwarded_headers`, `trusted_proxy_cidrs*`, `ui_allow_ips`, `ui_sans`, `auth_enabled`, `idp_profiles`, `rate_limit_*`, `conn_limit_*` | Controls who reaches and authenticates to the admin plane, and the limiter | Same as above, plus RC3 explicit-off semantics | RC3 in progress; rows OPEN |
+| T1 secrets | `session_hmac`, `metrics_token`, `otlp_headers`, `traffic_pseudonym_key*`, the `CULVERT_*_PASSPHRASE` env (SP-001) and the other key env vars | Disclosure risk | `secret` class + crawler row + redaction (RC7) | RC7 in progress; SP-001 awaits O5 |
+| T1 scanning | `yara_*`, `scan_decompress_ratio_limit`, `saas_feed_*` | Fail-open or fail-closed posture under load | Row + data-path probe where it gates traffic | OPEN |
+| T2 operations | `log_*`, `syslog_*`, `otlp_endpoint`, `alert_webhooks`, `support_retention_*`, `base_url`, `pac_*`, `node_groups`, `cp_addresses`, `bandwidth_policies`, `block_page_html`, `autoexclude_*`, `policy_learning_*` | Correctness and convenience; some touch egress (SSRF-guarded) | Row; egress values reuse the SSRF tests | OPEN |
+| T3 internal | `snapshot_*`, `exported_at`, `backup_format_version`, `admin_settings_schema`, `saas_store_schema_version`, `legacy_ldap_retired`, `proxy_auth_established`, `require_commit`, `traffic_key_rotation_*`, `ca_fingerprint`, `policy_version` | Not operator settings | `internal_invariant`/`readonly_state` with a rationale; a read-only surface only where support needs one | OPEN (cheap batch, needs the owner's signature) |
+| Flags, YAML, env | 100 flags, 149 YAML keys, 30 env vars | Mostly twins of the rows above | Folded into their capability, or a recorded `bootstrap` decision (startup-only, trust boundary) | Follows T0–T3 |
+| Modules | 24 + 2 | Dependency surface | `dependency` class via standing policy SP-002 (O5) | Awaits O5 |
+
+**Discovery channels still to bring into scope (§16.7)**, in order of deployment-integrity risk:
+1. Compose, Dockerfile, systemd: `CMD` flags must be claimed flags. #2291 showed deployment defaults decide
+   persistence.
+2. Installers: trust overrides, RC6.
+3. JSON persisted-store decode sites.
+4. Build variants.
+5. Legacy GUI extractor.
+
+A channel's newly visible declarations are recorded as an inventory expansion, counted separately from debt created by
+new code, so the ratchet stays honest.
