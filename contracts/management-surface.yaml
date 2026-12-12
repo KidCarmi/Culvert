@@ -61,8 +61,14 @@ capabilities:
       effective_state: "proxy:GET /api/maintenance-agent"
     tests:
       rbac: {file: "maint_agent_policy_write_test.go", name: "TestMaintAgentPolicyPut_RBACThroughTheMiddleware"}
-      # Case "resume true with off": 422, no overlay, no agent audit entry.
-      invalid: {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: "TestPolicyPut_Refusals"}
+      # A write of this key by an admin signed in through the middleware: one
+      # console audit entry, actor the session identity, before true, after
+      # false. Agent side: TestPolicyPut_AuditsAResumeWrite (verified uid).
+      audit: {file: "maint_agent_policy_write_test.go", name: "TestMaintAgentPolicyPut_ResumeWriteAuditedToTheAdmin"}
+      # This key alone with a value outside its set ("yes", "", "True", a
+      # JSON boolean): 400, no overlay, no agent audit entry. The cross-key
+      # case "resume true with off" is in TestPolicyPut_Refusals.
+      invalid: {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: "TestPolicyPut_RefusesEachKeysOwnInvalidValues"}
   - id: maint.recovery.reconcile_on_startup
     class: customer_managed
     owner: maintenance-agent
@@ -74,12 +80,14 @@ capabilities:
       effective_state: "proxy:GET /api/maintenance-agent"
     tests:
       rbac: {file: "maint_agent_policy_write_test.go", name: "TestMaintAgentPolicyPut_RBACThroughTheMiddleware"}
-      # Sets reconcile_on_startup = off: one console audit entry, before
-      # converge, after off, correlated to the agent by request_id.
+      # Sets reconcile_on_startup = off: one console audit entry, actor the
+      # client, before converge, after off, correlated to the agent by
+      # request_id.
       audit: {file: "maint_agent_policy_write_test.go", name: "TestMaintAgentPolicyPut_ForwardsAuditsAndAlerts"}
-      # Case "resume true with off" (reconcile_on_startup = off): 422, no
-      # overlay, no agent audit entry.
-      invalid: {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: "TestPolicyPut_Refusals"}
+      # This key alone with a value outside its set ("adopt", "", "Converge",
+      # a number): 400, no overlay, no agent audit entry. The cross-key case
+      # "resume true with off" is in TestPolicyPut_Refusals.
+      invalid: {file: "cmd/culvert-maint/internal/server/policy_write_test.go", name: "TestPolicyPut_RefusesEachKeysOwnInvalidValues"}
   - id: maint.recovery.runtime_recovery
     class: customer_managed
     owner: maintenance-agent
@@ -1045,11 +1053,9 @@ debt:
   #     runtime_recovery)
   #   No test that cannot skip writes these keys and reads them back after a
   #   restart, and no test at all does so for reconcile_on_startup.
-  # - tests.audit (resume_interrupted_gate): no test asserts an audit entry
-  #   for a write of this key.
   - capability: maint.recovery.resume_interrupted_gate
     root_cause: RC1-agent-policy-no-management-plane
-    missing: ["gui", "tests.applies", "tests.audit", "tests.persists", "tests.gui"]
+    missing: ["gui", "tests.applies", "tests.persists", "tests.gui"]
   - capability: maint.recovery.reconcile_on_startup
     root_cause: RC1-agent-policy-no-management-plane
     missing: ["gui", "tests.applies", "tests.persists", "tests.gui"]
