@@ -24,7 +24,7 @@ const rc7CAPass = "rc7-ca-phrase" //nolint:gosec // G101 -- test fixture, not a 
 func rc7RootCARow(t *testing.T) OperatorContractCheck {
 	t.Helper()
 	w := httptest.NewRecorder()
-	apiDiagnostics(w, viewerCtx(httptest.NewRequest(http.MethodGet, "/api/diagnostics", http.NoBody)))
+	apiDiagnostics(w, viewerCtx(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/diagnostics", http.NoBody)))
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET /api/diagnostics = %d: %s", w.Code, w.Body.String())
 	}
