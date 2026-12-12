@@ -131,12 +131,14 @@ Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2
 
 | Workstream | Branch | Base | Scope | State |
 |---|---|---|---|---|
-| MGT-001 restarts phase | `claude/busy-clarke-4zq51h` (#2306) | main + #2291 | Tests, docs, #2291 carried | PR open; waits for #2291 |
-| Leaked IdP watchdog in the root test package | `claude/adr0066-idp-watchdog-leak` | main | Test infrastructure (§10 race run) | In progress |
-| RC3 saved sentinels | `claude/adr0066-rc3-saved-sentinels` | main | Runtime fix, failing-first | In progress |
-| Data-path probes + SSL-bypass and default-action rows | `claude/adr0066-mgt001-datapath` | #2306 | Tests; classification is a proposal for the owner to sign | In progress |
-| §16.6 owner-accessor and assertion-fingerprint checks | `claude/adr0066-evidence-protection` | main | Checker (governed) | In progress |
-| RC7 redaction reachability | `claude/adr0066-rc7-redaction` | main | Reachability first, then fix | In progress |
+| MGT-001 restarts phase | `claude/busy-clarke-4zq51h` (#2306) | main + #2291 | Tests, docs, #2291 carried | PR open; waits for #2299, #2291 |
+| RC7 redaction reachability | `claude/adr0066-rc7-redaction` (#2307) | main | Scrubber gaps, CA at-rest warning | PR open; red only on govulncheck |
+| Leaked IdP watchdog in the root test package | `claude/adr0066-idp-watchdog-leak` (#2308) | main | Test infrastructure (§10 race run) | PR open; red only on govulncheck |
+| RC3 saved sentinels | `claude/adr0066-rc3-saved-sentinels` (#2309, draft) | main | Runtime fix, failing-first | Draft: needs owner decision on precedence (§9) and approval of the new `internal_invariant` row |
+| W-D3 stale debt | `claude/adr0066-wd3-debt` (#2310) | main | Manifest and tests; debt 8 → 7 | PR open |
+| Data-path probes + SSL-bypass and default-action rows | `claude/adr0066-mgt001-datapath` | #2306 | Tests; separable checker commit needs a signature | Independent review running |
+| Backup/restore of configured state paths | `claude/adr0066-backup-paths` | #2306 | Example config, diagnostics row, round-trip tests | Independent review running |
+| §16.6 owner-accessor and assertion-fingerprint checks | `claude/adr0066-evidence-protection` | main | Checker (governed) | Adversarial review found 3 HIGH bypasses (an unfingerprinted fixup statement, early exits through switch/select/for, a self-test that can be moved and skipped) and one false positive (#2306's phase change read as a weakening). Fixing before a PR; must merge before `MSC_ENFORCE` |
 
 #2182, #2187, #2116 and #2183 merged directly. The other chain PRs show "closed, not merged" because their commits
 landed through #2238. Do not reopen or re-merge them.
