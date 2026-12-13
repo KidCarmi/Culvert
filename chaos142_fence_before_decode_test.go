@@ -53,10 +53,34 @@ func chaos142Snapshot(version, epoch int64, hosts int) json.RawMessage {
 		}
 		b.WriteString(`"a"`)
 	}
-	b.WriteString(`],"ip_filter_mode":"off","ip_list":[],"rate_limit_rpm":0,` +
-		`"rate_limit_exempt":[],"auth_enabled":false,"updated_at":"chaos142",` +
-		`"policy_rules":[],"url_categories":[]}`)
+	b.WriteString(`],"ip_filter_mode":"off","rate_limit_rpm":0,` +
+		`"auth_enabled":false,"updated_at":"chaos142"}`)
 	return json.RawMessage(b.String())
+}
+
+// chaos142RestoreTrafficState saves and restores the SHARED enforcement state
+// that applying a snapshot replaces. setupProxyTest resets state at test START
+// and restores nothing afterwards (docs/agent-context/conventions.md), so a
+// test that drives a real apply has to put the globals back itself or it
+// poisons every later test in the package.
+//
+// Found the hard way: the first draft of chaos142Snapshot emitted
+// `"url_categories":[]`, and ConfigSnapshot's URLCategories carries
+// semNilSkipEmptyWipe semantics (config_surfaces.go) — an ABSENT key skips, an
+// EMPTY list WIPES. So the accepted-path control silently cleared catStore and
+// TestObjectHandlers_IfVersionFence then failed 29 tests later, because "ai"
+// had stopped being a known category name and its handler answered 400 where
+// the test expected the version fence's 409. The payload now omits every slice
+// it does not need, and this helper restores the two stores the remaining
+// fields still touch.
+func chaos142RestoreTrafficState(t *testing.T) {
+	t.Helper()
+	origCats := catStore.All()
+	origFeed := bl.FeedList()
+	t.Cleanup(func() {
+		catStore.ReplaceAll(origCats)
+		bl.ReplaceFeedEntries(origFeed)
+	})
 }
 
 // chaos142Alloc reports CUMULATIVE bytes allocated by this process
@@ -142,6 +166,7 @@ func TestChaos142_FencedSnapshotIsNotMaterialized(t *testing.T) {
 // pass the gate above while breaking every config update in the fleet.
 func TestChaos142_UnfencedSnapshotStillCostsItsDecode(t *testing.T) {
 	setupProxyTest(t)
+	chaos142RestoreTrafficState(t)
 	const hosts = 1 << 20
 	chaos142Epochs(t, 3)
 	fresh := chaos142Snapshot(100, 3, hosts) // epoch 3 == last seen 3: acceptable

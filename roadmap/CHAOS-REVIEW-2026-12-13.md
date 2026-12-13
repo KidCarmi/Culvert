@@ -253,20 +253,57 @@ so a later round does not re-spend the budget.
 
 ## 7. Verification
 
+Commands run on this branch at the implementation commit, against base
+`origin/main` = `f08d88e`:
+
 - `go build ./...` — clean.
 - `go vet ./` — clean.
 - `gofmt` — clean on every changed file.
 - `go test -run TestChaos142 -count=1 .` — 5 gates pass.
-- RED/GREEN verified by reverting the gate in place: with the pre-decode fence
-  removed, `TestChaos142_FencedSnapshotIsNotMaterialized` fails reporting
-  84 MiB against its 8 MiB budget; with it restored, 0.01 MiB in 101 objects.
-  An earlier draft of that gate measured *live heap after GC* and passed in both
-  directions — the decoded snapshot is garbage by the time `fetchAndApply`
-  returns, so a post-GC measurement shows a fenced reply and an accepted one as
-  identical. The gate meters `MemStats.TotalAlloc`, which counts the transient
-  spike whether or not it has since been reclaimed. Recorded because it is the
-  harness bug class this register has hit before: a number that looks fine while
-  meaning nothing.
-- Local focused regression over the fencing, snapshot and data-plane suites.
-  **Not** a hosted CI result for this SHA, and not a lint result from the gate's
-  own pinned golangci-lint version.
+- `golangci-lint run --new-from-rev origin/main --timeout=20m` at the Fast PR
+  Gate's own pinned **v2.15.0**, installed with the `go.mod` toolchain
+  (`GOTOOLCHAIN=go1.27.4`) per the conventions, since the container's own
+  binary is older than this module's language version — **0 issues**, full run,
+  no timeout.
+- Full-tree pass at the same version, because `cyclop` / `funlen` / `gocognit`
+  attribute to a function's DECLARATION line and so are invisible to
+  `--new-from-rev`: 160 issues, all pre-existing, and **none in any changed
+  file**. `fetchAndApply` grew from 91 to 135 lines but is absent from the
+  funlen findings — all six are "too many statements" (>50) and this change
+  adds exactly one statement.
+- Focused regression over the fencing, snapshot and data-plane suites
+  (`-run 'TestChaos|Fenc|Epoch|ConfigSnapshot|FetchAndApply|DataPlane'`, ~800
+  tests, 194 s) — `ok`, matching the identical selection run against a clean
+  `origin/main` worktree as the baseline.
+- `python3 docs/agent-context/check.py` — exit 0, 495 navigation links checked.
+
+**Not** a hosted CI result for this SHA.
+
+### Two harness bugs, both caught before they could certify anything
+
+Recorded because this register has been bitten by exactly this class before —
+a number that looks fine while meaning nothing.
+
+1. **The first gate measured the wrong thing and passed in both directions.**
+   It metered live heap after a forced GC. The decoded snapshot is garbage by
+   the time `fetchAndApply` returns, so a post-GC reading shows a fenced reply
+   and an accepted one as identical: with the fix reverted the gate still
+   reported 0.03 MiB and still PASSED. The defect is a transient peak, not
+   retained memory, so the gate now meters `MemStats.TotalAlloc`, which counts
+   the spike whether or not it has since been reclaimed. Re-verified by
+   reverting the gate in place: 84 MiB against an 8 MiB budget (fail), then
+   0.01 MiB in 101 objects (pass).
+2. **The negative control poisoned 29 tests downstream.** Its first payload
+   emitted `"url_categories":[]`, and that field carries
+   `semNilSkipEmptyWipe` semantics (`config_surfaces.go`) — an ABSENT key
+   skips, an EMPTY list WIPES. So the accepted-path control silently cleared
+   `catStore`, and `TestObjectHandlers_IfVersionFence` then failed with
+   `stale ifVersion = 400, want 409`, because `"ai"` had stopped being a known
+   category name and its handler answered 400 before ever reaching the version
+   fence. It passed in isolation, which is what made it look like someone
+   else's flake; the clean-`origin/main` baseline run is what proved it was
+   mine. The payload now omits every slice it does not need, and
+   `chaos142RestoreTrafficState` restores the two stores the remaining fields
+   still touch — the `setupProxyTest` restoration duty the conventions name
+   explicitly ("resets state at test START; it does not restore what a test
+   changes afterward").
