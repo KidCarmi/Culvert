@@ -51,9 +51,13 @@ func loadConnAndRateLimit(cfg connAndRateLimitStartupConfig, parentCtx context.C
 		ipf.SetMode(cfg.IPMode)
 		// Bulk load: one pass, one view publish (an Add loop is quadratic).
 		// Invalid entries are reported after the lock is released.
-		for _, bad := range ipf.AddAll(cfg.IPList) {
+		bads := ipf.AddAll(cfg.IPList)
+		rejected := make([]string, 0, len(bads))
+		for _, bad := range bads {
 			logger.Printf("IP filter: invalid entry %q: %v", bad.Entry, bad.Err)
+			rejected = append(rejected, bad.Entry)
 		}
+		noteIPFilterStartupRejected(rejected)
 		logger.Printf("IPFilter: mode=%s entries=%d", cfg.IPMode, len(cfg.IPList))
 	}
 
