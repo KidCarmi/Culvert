@@ -8,6 +8,60 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-14 — `CHAOS-143` RESOLVED. The sentinel read now has THREE answers,
+because an `os.Stat` failure is not a decision: `cdrEnableAbsent` (stat
+succeeded and found nothing, `os.IsNotExist`, or a DIRECTORY at the path — the
+pre-existing `!IsDir()` case, determinable and therefore not a fault),
+`cdrEnablePresent`, and `cdrEnableUndetermined` (any other stat error).
+`loadCDR` surfaces the third exactly as `LoadAdminSettings` surfaces the same
+fault on the same volume — a loud log line naming the path, the error and the
+consequence in operator terms, plus `noteStateFileUnreadable`, which
+contributes the authenticated `state_file_cdr_enabled` diagnostics row and the
+deferred `state_file_corrupt` alert — and deliberately does NOT quarantine,
+because a rename could move a healthy file aside on a transient blip. The
+sentinel is only STATTED on this path: never created, removed or renamed,
+pinned by a gate that asserts the blocking file's bytes are intact and that
+nothing was created beside it. `checkCDR` stops returning `diagOK`/`"disabled"`
+when the enablement could not be determined and reports
+`enablement-undetermined` with an operator action, because "disabled" is an
+ASSERTION and this plane may only make it when the node actually knows. A
+deployment that genuinely never asked for CDR is byte-identical on every
+surface; FOUR of the ten gates are that negative control (absent sentinel,
+present sentinel, directory at the path, clean boot records nothing). Gates
+confirmed RED against base behaviour by reverting only the two behavioural
+hunks while keeping the new enum compiled in — `checkCDR = "ok"/"disabled"` —
+with all four controls green across both runs, which is what makes the two
+failures attributable to the defect rather than to the harness. `/ready` is
+UNCHANGED: `noteStateFileUnreadable` does not touch `stateCorruptionByKind`,
+which is this plane's existing contract, not a decision this round made.
+**NOT fixed, recorded and pinned:** the undetermined state still resolves to
+CDR off, so `fail_mode: closed` still cannot engage. Resolving it to ENABLED
+instead would let a DORMANT `cdr.fail_mode: closed` — which this tree documents
+as meaningless for a disabled feature (`cdr_proxy.go:659-664`) — turn a
+filesystem blip into a refusal of EVERY inspected document on deployments that
+never asked for CDR: a rare silent fail-open traded for a reachable fleet-wide
+outage, the wrong direction on this tree's posture, since recovery here IS
+possible (fix perms, restart). The evidence-based alternative (resolve to
+enabled only when the instance registry loaded cleanly AND holds enrolled
+instances) was considered and rejected for this round because the common fault
+is CORRELATED — a broken `/data` takes the registry down too, so the evidence is
+absent exactly when it is needed — and because it requires reordering
+`loadCDR`'s documented verbatim sequence. `TestChaos143_UndeterminedEnablementStillCannotFailClosed` LOGS rather than fails if a later round changes this, so
+the handover is measured rather than asserted. Also still open: no re-read (the
+sentinel is read once at boot), no metric on this plane, and every other
+sentinel-style boolean on disk in this tree still answers a stat with two
+values — this round fixed the one whose false answer disarms a security
+control, not the shape. Verified: `go test . -run Chaos143 -count=1 -v` 10/10;
+`go test . -count=1` (full root package) PASS in 528s; `-race` and three
+`-shuffle=on` runs over the CDR/diagnostics selection PASS; `go build ./...`
+PASS; `contractcheck impact -base origin/main` reports no contract code paths
+touched; `golangci-lint run --new-from-rev origin/main` (v2.15.0, the version
+the Fast PR Gate installs, built with the `go.mod` toolchain) 0 issues, and a
+full-tree pass places `checkCDR`, `loadCDR` and `cdrRuntimeEnableState` in NO
+finding — the one hit near the new code (`cdrstore.go:113` `unnamedResult`) is
+the pre-existing `CDRInstanceRegistry.Version`. Full record:
+[CHAOS-ENGINEERING-REVIEW-2026-12-14.md](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-14.md).**
+
 **2026-12-14 — `CHAOS-143` CLAIMED (placeholder, commit one). Domain: the CDR
 RUNTIME-ENABLE SENTINEL AS THE SOLE DURABLE RECORD OF A SECURITY CONTROL, and
 what a READ FAULT on that one file does to the operator's fail-closed

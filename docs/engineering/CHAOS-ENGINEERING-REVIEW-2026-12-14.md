@@ -314,12 +314,27 @@ the two failures attributable to the defect rather than to the harness.
 | `go test . -count=1` (full root package) | **pass (528s)** |
 | `go run ./cmd/contractcheck impact -base origin/main` | no contract code paths touched |
 | `golangci-lint run --new-from-rev origin/main` (gate's own command, v2.15.0 built with the `go.mod` toolchain) | **0 issues** |
-| full-tree `golangci-lint run` vs. the same measurement on `origin/main` | see below |
+| full-tree `golangci-lint run` vs. the same measurement on the base | **171 issues on both**, identical per-linter breakdown |
 
 The full-tree pass is run because `cyclop`, `funlen` and `gocognit` attribute
 to a function's **declaration** line, so `--new-from-rev` structurally cannot
 see a function this change made more complex — `checkCDR`'s declaration is
-unchanged. `checkCDR`, `loadCDR` and `cdrRuntimeEnableState` appear in **no**
-full-tree finding; the one hit near the new code (`cdrstore.go:113`
-`unnamedResult`) is the pre-existing `CDRInstanceRegistry.Version`, present on
-the base.
+unchanged.
+
+Both trees report **171 issues** with a per-linter breakdown that matches
+exactly (`bodyclose` 3, `cyclop` 24, `dupl` 2, `errcheck` 8, `funlen` 6,
+`gocognit` 23, `gocritic` 40, `gosec` 15, `nestif` 9, `noctx` 17,
+`staticcheck` 14, `unconvert` 2, `unparam` 8), so this change adds none —
+including none in the complexity linters that `--new-from-rev` cannot see.
+Independently, `checkCDR`, `loadCDR` and `cdrRuntimeEnableState` appear in
+**no** full-tree finding; the one hit near the new code (`cdrstore.go:113`
+`unnamedResult`) is the pre-existing `CDRInstanceRegistry.Version`.
+
+One scoping note on that measurement: the baseline worktree resolved
+`origin/main` before a fetch, so it sat at `f08d88e` rather than the branch
+point `6a2b9bf` — the two differ by dependency bumps and test-only commits, and
+the counts match exactly. The `--new-from-rev` gate run was likewise taken
+against the pre-fetch ref, which makes its diff a **superset** of this
+change, so its 0 issues is the stronger result, not a weaker one. The
+`contractcheck` impact run was repeated against the fetched `origin/main` at
+`6a2b9bf` and again reported no contract code paths touched.
