@@ -56,6 +56,9 @@ type Inventory struct {
 	// Issues are reasons discovery is incomplete (load or type errors, a
 	// registry table it cannot read). Any issue fails the contract.
 	Issues []string
+	// Deployments lists every setting a shipped deployment artifact passes
+	// to a product and what it resolved to (discover_deploy.go).
+	Deployments []DeployOccurrence
 }
 
 type discoverer struct {
@@ -71,6 +74,7 @@ type discoverer struct {
 	// into a function OUTSIDE this set (os.Expand(s, os.Getenv)) is never
 	// followed, so it counts as an alias (ASTRA round 3).
 	analyzed map[string]bool
+	deploy   []DeployOccurrence
 }
 
 // Discover finds every declaration point of the given products in the
@@ -105,8 +109,9 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 			return nil, err
 		}
 	}
+	d.deployments(products)
 	sort.Strings(d.issues)
-	return &Inventory{Decls: dedupe(d.decls), Issues: uniqSorted(d.issues)}, nil
+	return &Inventory{Decls: dedupe(d.decls), Issues: uniqSorted(d.issues), Deployments: d.deploy}, nil
 }
 
 func (d *discoverer) product(p Product, env []string) error {

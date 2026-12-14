@@ -21,6 +21,12 @@
 //     and configSurfaces rows, package mains, external modules (the checkout,
 //     not the module path, is the inspection boundary) and read-only proof
 //     failures for the registries the gate reads.
+//   - Deployment channels (discover_deploy.go): the flags and environment
+//     that shipped Compose files, Dockerfiles and systemd units pass to a
+//     product. Each occurrence is evidence on the flag or env declaration it
+//     sets; a flag the product does not define, or anything the analyser
+//     cannot read, is a discovery issue; an environment variable or env file
+//     no declaration covers is a new "deploy" declaration.
 //   - Checking (Check, CheckBindings, CheckFrontend, CheckOpenAPI): claims,
 //     the class rule table, surfaces, behavioural test references (with
 //     transitive same-package skip detection), debt that may only shrink,
