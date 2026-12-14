@@ -204,7 +204,7 @@ capabilities:
       - "surface:proxy:ui_allow_ips_saved"
       - "surface:proxy:otlp_saved"
       - "surface:proxy:metrics_token_saved"
-    rationale: "ADR-0066 RC3 saved-sentinels in admin_settings.json, the TrustedProxyCIDRsSaved pattern generalised. They are not settings: no request sets them, every admin-settings save stamps them, and the load reads them to make the persisted value (an off, zero or empty value included) authoritative over the YAML/flag seed; a file without them keeps the earlier truthy-only restore. Node-local persistence markers, never exported, rolled back or sent to data planes; the config_source_precedence diagnostics row names the surfaces they pin. The settings they gate keep their own capabilities."
+    rationale: "ADR-0066 RC3 saved-sentinels in admin_settings.json, the TrustedProxyCIDRsSaved pattern generalised. They are not settings: no request sets them directly; each is stamped only when the setting it gates is saved (its own admin door, or a configuration rollback, import or HA promotion that installs that setting), never by an unrelated save, and kept once stamped; the load reads them to make the persisted value (an off, zero or empty value included) authoritative over the YAML/flag seed; a file without them keeps the earlier truthy-only restore. Node-local persistence markers, never exported, rolled back or sent to data planes; the config_source_precedence diagnostics row names the surfaces they pin. The settings they gate keep their own capabilities."
   - id: baseline.maint.env
     class: unclassified
     owner: platform
