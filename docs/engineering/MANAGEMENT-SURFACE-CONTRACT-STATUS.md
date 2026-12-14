@@ -121,9 +121,15 @@ ADR-0066:   #2182 → #2184 → #2203 → #2222 → #2235 → #2245 ┐
 CLU-010:    #2187 → #2192 → #2216 → #2243                  ├→ #2238 (merged 2026-12-10, f08d88e)
 W-D3:       #2116, #2183 → #2244                           ┘
 Merged:     #2299 (release gate)          ── O1 done
-            #2291 (SSL-bypass/DPI default-boot persistence)
+Open:       #2291 (SSL-bypass/DPI default-boot persistence)
             #2306 (MGT-001 restarts phase; contains #2291's commit unchanged)
-Merge order: #2299 (merged) → #2291 → #2306 (then rebase #2306 on main: the cherry-pick drops out; revalidate the exact SHA)
+            #2330 (data-path probes; stacked on #2306)
+            #2327 (backup paths; stacked on #2306)
+            #2326 (evidence protection)
+Merge order: #2291 → #2306 (rebase on main: the cherry-pick drops out; revalidate the exact SHA)
+             → #2330 → #2326 (#2326's base must already hold #2330, or its harness growth needs a signed MGT-001
+             record; #2326 then adds `owner_accessor: [sslBypass]` when it merges main)
+             #2327 retargets to main after #2306. #2307, #2308, #2309, #2310 are independent of the chain.
 Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2188, #2189, #2190, #2193, #2201, #2253)
 ```
 
@@ -134,11 +140,33 @@ Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2
 | MGT-001 restarts phase | `claude/busy-clarke-4zq51h` (#2306) | main + #2291 | Tests, docs, #2291 carried | PR open; main merged in at `6a2b9bf`; waits for #2291 |
 | RC7 redaction reachability | `claude/adr0066-rc7-redaction` (#2307) | main | Scrubber gaps, CA at-rest warning | PR open; main merged in after #2299 |
 | Leaked IdP watchdog in the root test package | `claude/adr0066-idp-watchdog-leak` (#2308) | main | Test infrastructure (§10 race run) | PR open; main merged in after #2299 |
-| RC3 saved sentinels | `claude/adr0066-rc3-saved-sentinels` (#2309, draft) | main | Runtime fix, failing-first | Draft: needs owner decision on precedence (§9) and approval of the new `internal_invariant` row |
-| W-D3 stale debt | `claude/adr0066-wd3-debt` (#2310) | main | Manifest and tests; debt 8 → 7 | PR open |
-| Data-path probes + SSL-bypass and default-action rows | `claude/adr0066-mgt001-datapath` | #2306 | Tests; separable checker commit needs a signature | Independent review running |
-| Backup/restore of configured state paths | `claude/adr0066-backup-paths` | #2306 | Example config, diagnostics row, round-trip tests | Independent review running |
-| §16.6 owner-accessor and assertion-fingerprint checks | `claude/adr0066-evidence-protection` | main | Checker (governed) | #2326 open (`9923251`): every review finding fixed with a failing-first test; lead's own early-exit control refused. Was: adversarial review found 3 HIGH bypasses (an unfingerprinted fixup statement, early exits through switch/select/for, a self-test that can be moved and skipped) and one false positive (#2306's phase change read as a weakening). Fixing before a PR; must merge before `MSC_ENFORCE` |
+| RC3 saved sentinels | `claude/adr0066-rc3-saved-sentinels` (#2309) | main | Runtime fix, failing-first; per-setting model (owner decision) | Ready for review. Independent review of the rework (no Critical/High) fixed: reload now agrees with restart, a standby stamps adopted markers only at promotion, `ui_sans_saved` split out, claim ordering, mutation gaps. Needs approval of the `internal_invariant` row, digest `bbbcfacc3f4570ba213348b675bd283e` |
+| W-D3 stale debt | `claude/adr0066-wd3-debt` (#2310) | main | Manifest and tests; debt 8 → 7 | PR open, CI green, Codex clean |
+| Data-path probes (DPI, SSL bypass) | `claude/adr0066-mgt001-datapath-v2` (#2330) | #2306 | Tests through the real proxy listener; checker commit (`Traffic` ratchet) needs a signature, digest `93ff83260d662c443994e2a05216f0d0` | PR open; dispatched Fast PR Gate green; Codex clean. The default-action row is deferred: see "Reader wall" below |
+| Backup/restore of configured state paths | `claude/adr0066-backup-paths` (#2327) | #2306 | Example config, diagnostics row (10 settings), upgrade steps, round-trip tests | PR open; root shard 3 failed the roster-wall test (the new row reads the roster path below admin); fix in progress |
+| §16.6 owner-accessor and assertion-fingerprint checks | `claude/adr0066-evidence-protection` (#2326) | main | Checker (governed) | PR open, CI green. Every adversarial-review finding and the Codex finding (`maps`/`slices` mutators treated as pure) fixed fail-closed with failing-first tests. Merges after #2330. Must merge before `MSC_ENFORCE` |
+| T3 internal invariants | `claude/adr0066-t3-internal-invariants` (#2329, draft) | main | Manifest only: 5 of 17 candidates moved (436 → 431); 12 excluded on evidence (an admin route reads or writes them, or operator docs name them) | Draft until the owner signs digests `a0cfdb91…` and `aeb4b40c…` |
+| `internal_invariant` kind guard | `claude/adr0066-invariant-kind-guard` | main | Checker (governed): refuse `internal_invariant` for a `kindConfig` row or one with export/import/rollback/cluster bindings (the gap #2329's NC2 showed) | In progress |
+| Deployment-artifact discovery (§16.7 channel 1) | `claude/adr0066-discovery-deploy` | main | Checker (governed): Compose, Dockerfile, systemd; occurrences resolve onto existing flag and env declarations | 103 occurrences, 0 unknown flags. New: `TZ` (to the expansion file for owner classification) and in-container `HA_TOKEN` (removed: the guard reads `CULVERT_HA_TOKEN`, same value). Expansion file in progress |
+| Reader wall stage 1: `internal/adminsettings` decode | `claude/adr0066-adminsettings-decode` | main | Runtime refactor, behaviour-preserving: pure Decode/Load, root aliases, golden wire test | In progress |
+
+**Reader wall (design decision, 2026-12-14).** #2326's reader rule lets Reload and ReloadState build a fresh owner only
+through module-internal packages. That works for settings with their own state file and an internal owner (DPI, SSL
+bypass, PAC; also blocklist, threat, category, file-block and decryption stores). It blocks every setting persisted in
+`admin_settings.json`, which only root `LoadAdminSettings` decodes, with global side effects: default action, IP
+filter, rate and conn limits, rewrite, trust and UI settings.
+
+Options were compared in a source-cited memo:
+- **(A) A declared root loader: rejected.** It widens what readers may call, using rules that need transitive
+  analysis the checker does not have.
+- **"Restarts proves persistence": rejected.** It has a fault-aware cheat the restarts phase does not catch.
+- **(B) Chosen: move decoding into `internal/adminsettings`.**
+  - Stage 1: a pure decode with root aliases (one call site).
+  - Stage 2: per-owner apply decisions (admission, connlimit, rewrite), each landing with its row.
+  - Stage 3: default action, after its atomic word gets an internal owner type with a pure `Decide`, with POL-007
+    effects staying in root.
+
+B needs no checker change, so the evidence rules stay as they are.
 
 #2182, #2187, #2116 and #2183 merged directly. The other chain PRs show "closed, not merged" because their commits
 landed through #2238. Do not reopen or re-merge them.
@@ -272,7 +300,7 @@ patterns. The exact-artifact check now fails that mutation.
 | RC1 agent policy without a management plane | COMPLETE for `resume_interrupted_gate`, `reconcile_on_startup`, `runtime_recovery` (visible, writable, audited); `compose_override_file` is tracked debt; the `recovery_required` acknowledge path is still missing (RC8) | AGT-020; `CULVERT_BACKUP_PASSPHRASE` absence from the agent unit: not verified |
 | RC2 mutations that do not reach the fleet | COMPLETE for every §3 handler | `TestClusterSettingPublish_EveryDoorPublishes`; the auth-exempt kill switch is deliberately node-local (`_NodeLocalSettingsDoNotPublish`) |
 | RC3 restore applies only truthy values | FIX ON BRANCH (#2309, draft) | `admin_settings.go:445` (IP filter only when the mode is non-empty), `:451` (rate limit only when `> 0`), others at `:457,542,573,577,741-751`; OCSP not persisted. Failing-first restart tests and per-setting `*Saved` sentinels on #2309; syslog and OCSP not covered |
-| RC4 accepted-but-ignored input, GUI/API drift | OPEN | `ipList` decoded and unread (`ui_security.go:263`); legacy "Off" posts `""`; legacy tab calls missing `/api/requests`. Also new: an SSL-bypass/DPI list seeded from `config.yaml` with no file still answers 200 to edits it keeps in memory only (documented in-memory mode, #2291). And `config.example.yaml:48,56` points `ssl_bypass_file`/`dpi_file` at `/data/ssl-bypass.json` and `/data/content-scan.json`, which are not backup artifacts (`backup.go` archives `ssl_bypass.json`/`dpi_patterns.json`), so an operator who follows the example loses both lists on backup/restore |
+| RC4 accepted-but-ignored input, GUI/API drift | OPEN | `ipList` decoded and unread (`ui_security.go:263`); legacy "Off" posts `""`; legacy tab calls missing `/api/requests`. Also new: an SSL-bypass/DPI list seeded from `config.yaml` with no file still answers 200 to edits it keeps in memory only (documented in-memory mode, #2291). The shipped `config.example.yaml` paths are fixed on #2327 (unmerged): archived names, a backup→restore→boot round trip guard, and a report-only `state_file_outside_backup` warn row for ten configurable artifact paths (the working-directory defaults `categories.json` and `cluster.json` are exempt). |
 | RC5 deferrals in prose only | Tracked as `unclassified` baseline | 87 capabilities / 436 claims |
 | RC6 direct paths | OPEN | SIGHUP reload has no audit or version (`main.go` `applyHotReload`); installer trust overrides are undiscoverable |
 | RC7 secrets / security-weakening state | PARTIAL | Crawler proves non-disclosure for 2 secrets. The redaction scrubber's `credential_assignment` (`internal/redaction/scrubber.go:112`) matches none of `CULVERT_KEK=`, `*_PASSPHRASE=`, `*_HA_TOKEN=` on main. #2307 (unmerged) shows reachability through the MCP inspection env-pair path, widens the pattern, and adds a diagnostics warning when the root CA key is plaintext at rest |
@@ -299,8 +327,10 @@ baseline claims.
 In priority order:
 1. **RC3, failing first:** an admin "off/zero/empty" that a restart must keep over YAML/flag values (IP filter, rate
    limit, then the other truthy restores). The model fix is the existing saved-sentinel pattern (`TrustedProxyCIDRsSaved`).
-2. **Backup coverage of operator-chosen files:** `config.example.yaml`'s SSL-bypass/DPI paths are not archived (§8
-   RC4). Fix the example and decide, failing first, whether backup must follow a configured path.
+2. **Backup coverage of operator-chosen files: done, report-only (#2327, unmerged).** Decision: backup does not follow a
+   configured path (it runs before configuration loads, and restore writes only inside the data dir, BKP-001..004). A
+   node on such a path reports `state_file_outside_backup`. Remaining, owner decision: the working-directory defaults
+   `categories.json` and `cluster.json` sit outside `/data` on every default deployment, and fixing that needs a migration.
 3. **MGT-001 rows** for SSL bypass (new customer_managed capability; the other half of #2291) and one RC2 setting
    (default action), each with restarts and converges.
 4. **RC7:** show reachability of the scrubber gap (support bundle content), then fix it with a failing test.
