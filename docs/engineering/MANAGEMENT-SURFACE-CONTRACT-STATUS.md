@@ -22,7 +22,7 @@ remains.
 | Fleet consistency, RC2 / CLU-010 (W-RC2) | COMPLETE for the §3 handler list | 112 registered tests |
 | Recovery policy visibility and write path (W-D3, AGT-020) | COMPLETE in code | Manifest debt for `maint.recovery.*` is stale (§7) |
 | Hosted Product Contracts gate | **BLOCKED (owner)** | Every `pull_request_target` run since 2026-12-04 is `startup_failure` |
-| Release from `main` | **BLOCKED (owner merge)** | Security Release Gate fails on `f08d88e`; #2299 fixes it and is green |
+| Release from `main` | UNBLOCKED at source | #2299 merged as `6a2b9bf` (2026-12); the Security Release Gate advisories are fixed on main. A hosted gate run on main after the merge is still to be recorded |
 | RC3, RC4, RC6, RC7 remediation | PARTIAL (unmerged branches) | RC3 failing-first + fix in draft #2309 (precedence decision open); RC7 failing-first + fix in #2307; RC4, RC6 no failing-first test yet |
 
 **Critical path to a blocking gate:** O1 → O2 → O3 → O4 → a green hosted run → O6 → O7 (§2). Engineering work
@@ -36,7 +36,7 @@ the key.
 
 | # | Action | Why only the owner | Evidence |
 |---|---|---|---|
-| O1 | Review and merge #2299 (head `791389b`) | `main` merges are owner-only (ruleset `update` rule) | Hosted CI on `791389b`: 51 pass, 0 fail. The 2 "cancelled" API checks belong to a superseded duplicate run (`48768897276`); the same jobs passed in `48768916307`. The Security Release Gate passed on the PR. Codex: no findings |
+| O1 | DONE: #2299 merged (`6a2b9bf`). Was: review and merge #2299 (head `791389b`) | `main` merges are owner-only (ruleset `update` rule) | Hosted CI on `791389b`: 51 pass, 0 fail. The 2 "cancelled" API checks belong to a superseded duplicate run (`48768897276`); the same jobs passed in `48768916307`. The Security Release Gate passed on the PR. Codex: no findings |
 | O2 | Allow `pull_request_target` for **one** workflow (below) | Repository Actions policy | Run page annotation: "GitHub restricts `pull_request_target` on public repositories by default. To allow the event trigger, configure an Actions policy." Last success 2026-12-01; first failure 2026-12-04 |
 | O3 | Signer bootstrap PR, owner-authored (below) | Trust on first use: the checker reports it as `SIGNER BOOTSTRAP` (`internal/contracts/surface/governance.go:244-250`) | `contracts/approvals/allowed_signers` holds comments only |
 | O4 | One signing round: the standing-policy digests, plus the governance digest of the PR that adds the `.sig` files | Owner key | §5 |
@@ -111,7 +111,7 @@ transition from one base, so after a rebase the PR must be signed again.
 |---|---|---|
 | Product Contracts (`impact` and `surface`) | **No hosted verdict since 2026-12-04**: every run is `startup_failure`, zero jobs | Workflow 418765055; latest run `48902299397` on `11db0bc`; cause quoted in O2 |
 | Security Release Gate on `main` | FAIL on `f08d88e`: `CVE · trivy (source)` | Run `48650572162`. Auto-Tag Release and Release · Promote correctly refuse the SHA (run `48650572950`) |
-| #2299 (fixes the gate at the source) | Green at `791389b`; awaiting O1 | §2 O1. Also: `x/net` 0.65, `goxmldsig` 1.6.1 (reachable via SAML), toolchain `go1.27.5` (6 reachable stdlib advisories), `go-jose/v3` removed |
+| #2299 (fixes the gate at the source) | MERGED (`6a2b9bf`) | §2 O1. Also: `x/net` 0.65, `goxmldsig` 1.6.1 (reachable via SAML), toolchain `go1.27.5` (6 reachable stdlib advisories), `go-jose/v3` removed |
 | Registered-test skip evidence (`contractcheck skips`) | Wired and green on #2238's head `317aecd` | `qa-race-shards.yml` `race-verdict`; `TestQARaceShards_RegisteredTestsNeverSkip` |
 
 ## 4. PR dependency map
@@ -120,10 +120,10 @@ transition from one base, so after a rebase the PR must be signed again.
 ADR-0066:   #2182 → #2184 → #2203 → #2222 → #2235 → #2245 ┐
 CLU-010:    #2187 → #2192 → #2216 → #2243                  ├→ #2238 (merged 2026-12-10, f08d88e)
 W-D3:       #2116, #2183 → #2244                           ┘
-Open:       #2299 (release gate)          ── O1
+Merged:     #2299 (release gate)          ── O1 done
             #2291 (SSL-bypass/DPI default-boot persistence)
             #2306 (MGT-001 restarts phase; contains #2291's commit unchanged)
-Merge order: #2299 → #2291 → #2306 (then rebase #2306 on main: the cherry-pick drops out; revalidate the exact SHA)
+Merge order: #2299 (merged) → #2291 → #2306 (then rebase #2306 on main: the cherry-pick drops out; revalidate the exact SHA)
 Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2188, #2189, #2190, #2193, #2201, #2253)
 ```
 
@@ -131,14 +131,14 @@ Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2
 
 | Workstream | Branch | Base | Scope | State |
 |---|---|---|---|---|
-| MGT-001 restarts phase | `claude/busy-clarke-4zq51h` (#2306) | main + #2291 | Tests, docs, #2291 carried | PR open; waits for #2299, #2291 |
-| RC7 redaction reachability | `claude/adr0066-rc7-redaction` (#2307) | main | Scrubber gaps, CA at-rest warning | PR open; red only on govulncheck |
-| Leaked IdP watchdog in the root test package | `claude/adr0066-idp-watchdog-leak` (#2308) | main | Test infrastructure (§10 race run) | PR open; red only on govulncheck |
+| MGT-001 restarts phase | `claude/busy-clarke-4zq51h` (#2306) | main + #2291 | Tests, docs, #2291 carried | PR open; main merged in at `6a2b9bf`; waits for #2291 |
+| RC7 redaction reachability | `claude/adr0066-rc7-redaction` (#2307) | main | Scrubber gaps, CA at-rest warning | PR open; main merged in after #2299 |
+| Leaked IdP watchdog in the root test package | `claude/adr0066-idp-watchdog-leak` (#2308) | main | Test infrastructure (§10 race run) | PR open; main merged in after #2299 |
 | RC3 saved sentinels | `claude/adr0066-rc3-saved-sentinels` (#2309, draft) | main | Runtime fix, failing-first | Draft: needs owner decision on precedence (§9) and approval of the new `internal_invariant` row |
 | W-D3 stale debt | `claude/adr0066-wd3-debt` (#2310) | main | Manifest and tests; debt 8 → 7 | PR open |
 | Data-path probes + SSL-bypass and default-action rows | `claude/adr0066-mgt001-datapath` | #2306 | Tests; separable checker commit needs a signature | Independent review running |
 | Backup/restore of configured state paths | `claude/adr0066-backup-paths` | #2306 | Example config, diagnostics row, round-trip tests | Independent review running |
-| §16.6 owner-accessor and assertion-fingerprint checks | `claude/adr0066-evidence-protection` | main | Checker (governed) | Adversarial review found 3 HIGH bypasses (an unfingerprinted fixup statement, early exits through switch/select/for, a self-test that can be moved and skipped) and one false positive (#2306's phase change read as a weakening). Fixing before a PR; must merge before `MSC_ENFORCE` |
+| §16.6 owner-accessor and assertion-fingerprint checks | `claude/adr0066-evidence-protection` | main | Checker (governed) | #2326 open (`9923251`): every review finding fixed with a failing-first test; lead's own early-exit control refused. Was: adversarial review found 3 HIGH bypasses (an unfingerprinted fixup statement, early exits through switch/select/for, a self-test that can be moved and skipped) and one false positive (#2306's phase change read as a weakening). Fixing before a PR; must merge before `MSC_ENFORCE` |
 
 #2182, #2187, #2116 and #2183 merged directly. The other chain PRs show "closed, not merged" because their commits
 landed through #2238. Do not reopen or re-merge them.
