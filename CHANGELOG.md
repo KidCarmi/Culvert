@@ -19,8 +19,8 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   token cleared came back from `config.yaml` or a flag at the next start. Each
   of these settings now has a `*_saved` marker in `admin_settings.json`
   (`rate_limit_saved`, `ip_filter_saved`, `conn_limit_saved`,
-  `network_settings_saved`, `ui_allow_ips_saved`, `otlp_saved`,
-  `metrics_token_saved`). The marker is written only when that setting itself
+  `network_settings_saved` for the base URL and forwarded-header trust,
+  `ui_sans_saved`, `ui_allow_ips_saved`, `otlp_saved`, `metrics_token_saved`). The marker is written only when that setting itself
   is saved: by its own admin page or API call (an explicit off, 0 or empty
   value included, even when it equals the current value), or by a
   configuration rollback, configuration import or HA promotion that installs
@@ -41,6 +41,22 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     setting is next saved. Unchanged from earlier builds: a non-zero or
     non-empty value that any save wrote without a marker still wins over
     `config.yaml` on restart, as it always did.
+  - **Reload.** A SIGHUP reload no longer applies `security.rate_limit_rpm`
+    or `security.ip_filter_mode` from `config.yaml` once that setting has
+    been saved through the admin UI (its marker is set, or its save is in
+    progress); the next start would restore the saved value, so the reload
+    now agrees with it. The reload logs `Reload: rate limit … NOT applied:
+    the rate limit was saved through the admin UI; edit it there or clear
+    the saved value` (and the same for the IP filter mode). A node without
+    an `admin_settings.json` path, or a setting without its marker, reloads
+    from `config.yaml` as before.
+  - **HA.** A standby records the settings it adopts from the leader (IP
+    filter, rate limit, OTLP endpoint, base URL and forwarded-header trust)
+    as pending and writes their markers only when it is promoted. An admin
+    save on a standby that is never promoted writes none of them, so after a
+    restart it follows its own `config.yaml`. The UI SANs have their own
+    marker because the leader's snapshot does not carry them: only the
+    Network & TLS page writes `ui_sans_saved`, never a promotion.
 
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is

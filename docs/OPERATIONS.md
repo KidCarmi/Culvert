@@ -378,13 +378,17 @@ for example, `policy_loaded` is **informational** in `/ready`
   OTLP and the other admin settings) thereby becomes its own, so a restart as
   leader keeps enforcing and publishing it. The settings the leader's
   snapshot carries whole (IP filter, rate limit, OTLP endpoint, base URL and
-  forwarded-header trust, which shares its marker with the node's own UI
-  SANs) are saved with their `*_saved` marker (ADR-0066 RC3), so an off, 0 or
-  empty value adopted from the leader also survives that restart instead of
-  the node's own `config.yaml` value coming back; the connection-limit
-  enablement, the admin-UI allow-list, the metrics token and the
-  trusted-proxy CIDRs are node-local and keep their own markers. This is the only point at which a
-  standby writes that file: syncing a bundle never does. A promotion waits
+  forwarded-header trust) are saved with their `*_saved` marker (ADR-0066
+  RC3), so an off, 0 or empty value adopted from the leader also survives
+  that restart instead of the node's own `config.yaml` value coming back.
+  The UI SANs, the connection-limit enablement, the admin-UI allow-list, the
+  metrics token and the trusted-proxy CIDRs are node-local, are not in the
+  leader's snapshot and keep their own markers. Syncing or replaying a bundle
+  never writes the file. An admin save on the standby itself (any node-local
+  admin change) does write it, but it does not add the adopted settings'
+  markers: the standby only records them as pending, and only this promotion
+  save stamps them, so a standby that is never promoted keeps following its
+  own `config.yaml` for those settings after a restart. A promotion waits
   for a bundle apply already in progress, so it never saves half a bundle,
   and once it begins the standby applies no further bundle. A failed save never
   refuses the promotion. It is logged, `admin_settings.json` stays on the
