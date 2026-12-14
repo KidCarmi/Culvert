@@ -1,29 +1,33 @@
-package main
+package adminsettings
 
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/KidCarmi/Culvert/internal/rewrite"
 	"github.com/KidCarmi/Culvert/internal/upstream"
 )
 
-// adminSettingsWireGolden is the committed json.Marshal form of
-// goldenAdminSettings: admin_settings.json's wire form with every field set.
-// Regenerate (only for a deliberate wire change, which is a compatibility
-// change for every data directory) with CULVERT_ADMIN_SETTINGS_GOLDEN_WRITE=1.
-var adminSettingsWireGolden = filepath.Join("testdata", "admin_settings_wire_golden.json")
+// goldenPath is the committed json.Marshal form of goldenSettings. It was
+// generated on main from the root AdminSettings before the type moved here,
+// and moved with it unchanged. Regenerate only for a deliberate wire change
+// (a compatibility change for every data directory) with
+// CULVERT_ADMIN_SETTINGS_GOLDEN_WRITE=1.
+var goldenPath = filepath.Join("testdata", "wire_golden.json")
 
-// goldenAdminSettings sets every serialized field of AdminSettings, and of
-// every type it holds, to a non-zero value, so the golden bytes carry each
-// JSON name. requireEverySerializedFieldSet enforces that, so a field added
-// later without a value here fails the test instead of escaping it.
-func goldenAdminSettings() AdminSettings {
-	return AdminSettings{
+// goldenSettings sets every serialized field of Settings, and of every type
+// it holds, to a non-zero value, so the golden bytes carry each JSON name.
+// requireEverySerializedFieldSet enforces that, so a field added later without
+// a value here fails instead of escaping the fixture.
+func goldenSettings() Settings {
+	return Settings{
 		DefaultAction:         "deny",
 		RequireCommit:         true,
 		IPFilterMode:          "allowlist",
@@ -32,9 +36,9 @@ func goldenAdminSettings() AdminSettings {
 		RateLimitExemptions:   []string{"198.51.100.0/24"},
 		ConnLimitMaxPerIP:     64,
 		ConnLimitEnabled:      true,
-		RewriteRules:          []RewriteRule{goldenRewriteRule(1)},
+		RewriteRules:          []rewrite.Rule{goldenRewriteRule(1, "rw-golden-1")},
 		RewriteRulesSaved:     true,
-		RewriteSeedIdentities: []RewriteRule{goldenRewriteRule(2)},
+		RewriteSeedIdentities: []rewrite.Rule{goldenRewriteRule(2, "rw-golden-2")},
 		BlockPageHTML:         "<html>blocked</html>",
 		SyslogAddr:            "udp://syslog.example:514",
 		SyslogFormat:          "rfc5424",
@@ -45,7 +49,7 @@ func goldenAdminSettings() AdminSettings {
 		TrafficPseudonymKey:   bytes.Repeat([]byte{0x5a}, 32),
 		TrafficPseudonymKeyID: "kid-golden-1",
 		TrafficKeyRotationSeq: 3,
-		TrafficKeyRotationReceipts: []trafficRotationReceipt{{
+		TrafficKeyRotationReceipts: []TrafficRotationReceipt{{
 			OpID: "op-golden-1", KeyID: "kid-golden-1", Seq: 3, TS: "2026-12-14T10:00:00Z",
 		}},
 		LogRetentionSaved:      true,
@@ -73,7 +77,7 @@ func goldenAdminSettings() AdminSettings {
 		SaaSFeedRefreshSeconds: 3600,
 		SaaSStoreSchemaVersion: 2,
 		UpstreamProxiesSaved:   true,
-		UpstreamProxies:        []UpstreamEntry{{URL: "http://legacy-upstream.example:3128"}},
+		UpstreamProxies:        []upstream.Entry{{URL: "http://legacy-upstream.example:3128"}},
 		UpstreamProxiesV2: &upstream.Document{Schema: 2, Revision: 7, Entries: []upstream.ManagedEntry{{
 			ID: "up-golden-1", Scheme: "http", Host: "upstream.example", Port: 3128, Username: "golden-user",
 			Revision: 4, Source: "admin",
@@ -84,7 +88,7 @@ func goldenAdminSettings() AdminSettings {
 			RequiresReplacement: true, CreatedAt: "2026-12-01T10:00:00Z", UpdatedAt: "2026-12-14T10:00:00Z",
 		}}},
 		AdminSettingsSchema: 2,
-		UpstreamPreparedDowngrade: &upstreamDowngradeMarker{
+		UpstreamPreparedDowngrade: &UpstreamDowngradeMarker{
 			At: "2026-12-14T10:00:00Z", TargetSchema: 1, FromSchema: 2, Credentials: 1,
 		},
 		YARASettingsSaved:                     true,
@@ -111,9 +115,9 @@ func goldenAdminSettings() AdminSettings {
 	}
 }
 
-func goldenRewriteRule(id int) RewriteRule {
-	return RewriteRule{
-		ID: id, StableID: "rw-golden-" + string(rune('0'+id)), Host: "rewrite.example",
+func goldenRewriteRule(id int, stableID string) rewrite.Rule {
+	return rewrite.Rule{
+		ID: id, StableID: stableID, Host: "rewrite.example",
 		ReqSet: map[string]string{"X-Req-Set": "1"}, ReqAdd: map[string]string{"X-Req-Add": "2"}, ReqRemove: []string{"X-Req-Remove"},
 		RespSet: map[string]string{"X-Resp-Set": "3"}, RespAdd: map[string]string{"X-Resp-Add": "4"}, RespRemove: []string{"X-Resp-Remove"},
 	}
@@ -157,40 +161,46 @@ func unsetSerializedFields(v reflect.Value, path string) []string {
 	return out
 }
 
-func requireEverySerializedFieldSet(t *testing.T, what string, v any) {
+func requireEverySerializedFieldSet(t *testing.T, what string, s Settings) {
 	t.Helper()
-	if unset := unsetSerializedFields(reflect.ValueOf(v), reflect.TypeOf(v).Name()); len(unset) != 0 {
+	if unset := unsetSerializedFields(reflect.ValueOf(s), "Settings"); len(unset) != 0 {
 		t.Fatalf("%s leaves serialized fields zero, so the golden bytes do not carry them: %v", what, unset)
 	}
 }
 
-// TestAdminSettingsWire_GoldenFixture pins admin_settings.json's wire form:
-// the fully populated value marshals to the committed bytes, and those bytes
-// decode back into a value with every field set that re-encodes to the same
-// bytes. A renamed JSON name, a dropped or added field, or a changed field
-// type changes these bytes.
-func TestAdminSettingsWire_GoldenFixture(t *testing.T) {
-	golden := goldenAdminSettings()
-	requireEverySerializedFieldSet(t, "goldenAdminSettings", golden)
+func readGolden(t *testing.T) []byte {
+	t.Helper()
+	b, err := os.ReadFile(goldenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// TestGolden_WireFormRoundTrips pins admin_settings.json's wire form: the
+// fully populated value marshals to the committed bytes, Decode turns those
+// bytes into a value with every field set, and that value re-encodes to the
+// same bytes. A renamed JSON name, a dropped or added field, or a changed
+// field type changes these bytes.
+func TestGolden_WireFormRoundTrips(t *testing.T) {
+	golden := goldenSettings()
+	requireEverySerializedFieldSet(t, "goldenSettings", golden)
 	b, err := json.Marshal(golden)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if os.Getenv("CULVERT_ADMIN_SETTINGS_GOLDEN_WRITE") == "1" {
-		if err := os.WriteFile(adminSettingsWireGolden, b, 0o600); err != nil {
+		if err := os.WriteFile(goldenPath, b, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want, err := os.ReadFile(adminSettingsWireGolden)
-	if err != nil {
-		t.Fatal(err)
-	}
+	want := readGolden(t)
 	if !bytes.Equal(b, want) {
-		t.Fatalf("the wire form of a fully populated AdminSettings changed:\n got %s\nwant %s", b, want)
+		t.Fatalf("the wire form of a fully populated Settings changed:\n got %s\nwant %s", b, want)
 	}
-	var decoded AdminSettings
-	if err := json.Unmarshal(want, &decoded); err != nil {
-		t.Fatalf("decode the golden bytes: %v", err)
+	decoded, err := Decode(want)
+	if err != nil {
+		t.Fatalf("Decode the golden bytes: %v", err)
 	}
 	requireEverySerializedFieldSet(t, "the decoded golden bytes", decoded)
 	again, err := json.Marshal(decoded)
@@ -198,29 +208,29 @@ func TestAdminSettingsWire_GoldenFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(again, want) {
-		t.Fatalf("the golden bytes do not round-trip:\n got %s\nwant %s", again, want)
+		t.Fatalf("the golden bytes do not round-trip through Decode:\n got %s\nwant %s", again, want)
 	}
 }
 
 // Negative control: the coverage walker reports a zero field at any depth,
 // an empty collection and a nil pointer, and ignores unexported and
 // `json:"-"` fields.
-func TestAdminSettingsWire_CoverageWalkerFindsUnsetFields(t *testing.T) {
-	g := goldenAdminSettings()
+func TestGolden_CoverageWalkerFindsUnsetFields(t *testing.T) {
+	g := goldenSettings()
 	g.UpstreamProxiesV2.Entries[0].Credential.SetBy = ""
 	g.BlocklistFeeds[0].Interval = ""
 	g.TrafficKeyRotationReceipts[0].TS = ""
 	g.OTLPHeaders = map[string]string{}
 	g.UpstreamPreparedDowngrade = nil
 	g.LogRetentionSaved = false
-	got := strings.Join(unsetSerializedFields(reflect.ValueOf(g), "AdminSettings"), " ")
+	got := strings.Join(unsetSerializedFields(reflect.ValueOf(g), "Settings"), " ")
 	for _, want := range []string{
-		"AdminSettings.UpstreamProxiesV2.Entries[].Credential.SetBy",
-		"AdminSettings.BlocklistFeeds[].Interval",
-		"AdminSettings.TrafficKeyRotationReceipts[].TS",
-		"AdminSettings.OTLPHeaders",
-		"AdminSettings.UpstreamPreparedDowngrade",
-		"AdminSettings.LogRetentionSaved",
+		"Settings.UpstreamProxiesV2.Entries[].Credential.SetBy",
+		"Settings.BlocklistFeeds[].Interval",
+		"Settings.TrafficKeyRotationReceipts[].TS",
+		"Settings.OTLPHeaders",
+		"Settings.UpstreamPreparedDowngrade",
+		"Settings.LogRetentionSaved",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("walker missed %s (reported %q)", want, got)
@@ -235,5 +245,74 @@ func TestAdminSettingsWire_CoverageWalkerFindsUnsetFields(t *testing.T) {
 	_ = h.inner
 	if got := unsetSerializedFields(reflect.ValueOf(h), "hidden"); len(got) != 0 {
 		t.Fatalf("walker reported unserialized fields: %v", got)
+	}
+}
+
+// Decode's error is encoding/json's own (same type, same text), so the
+// application's corrupt-file classification is unchanged, and the result on
+// error is the zero Settings, never a partial decode.
+func TestDecode_ErrorIsEncodingJSONsAndResultIsZero(t *testing.T) {
+	cases := map[string]struct {
+		in   string
+		want any
+	}{
+		"syntax":          {`{"default_action":`, new(*json.SyntaxError)},
+		"trailing data":   {`{} {}`, new(*json.SyntaxError)},
+		"empty":           {``, new(*json.SyntaxError)},
+		"type after data": {`{"default_action":"deny","rate_limit_rpm":"600"}`, new(*json.UnmarshalTypeError)},
+		"nested type":     {`{"blocklist_feeds":[{"url":7}]}`, new(*json.UnmarshalTypeError)},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := Decode([]byte(c.in))
+			var direct Settings
+			want := json.Unmarshal([]byte(c.in), &direct)
+			if err == nil || want == nil {
+				t.Fatalf("Decode err %v, encoding/json err %v: both must fail", err, want)
+			}
+			if err.Error() != want.Error() || reflect.TypeOf(err) != reflect.TypeOf(want) {
+				t.Fatalf("Decode error %T %q, encoding/json %T %q", err, err, want, want)
+			}
+			if !errors.As(err, c.want) {
+				t.Fatalf("Decode error %T is not %T", err, c.want)
+			}
+			if !reflect.ValueOf(got).IsZero() {
+				t.Fatalf("Decode returned a partial value on error: %+v", got)
+			}
+		})
+	}
+}
+
+// Load is os.ReadFile then Decode: a missing file is fs.ErrNotExist with the
+// zero value, a present file decodes exactly as Decode does, and a corrupt
+// file returns Decode's error.
+func TestLoad_ReadsThenDecodes(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Load(filepath.Join(dir, "absent.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Load of a missing file: %v, want fs.ErrNotExist", err)
+	}
+	present := filepath.Join(dir, "admin_settings.json")
+	if err := os.WriteFile(present, readGolden(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(present)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := Decode(readGolden(t))
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("Load differs from Decode of the same bytes (err %v)", err)
+	}
+	corrupt := filepath.Join(dir, "corrupt.json")
+	if err := os.WriteFile(corrupt, []byte(`{"x":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var syn *json.SyntaxError
+	if got, err := Load(corrupt); !errors.As(err, &syn) || !reflect.ValueOf(got).IsZero() {
+		t.Fatalf("Load of a corrupt file: %v %+v", err, got)
+	}
+	// Load writes nothing: the corrupt file is still there, unrenamed.
+	if _, err := os.Stat(corrupt); err != nil {
+		t.Fatalf("Load moved or removed the corrupt file: %v", err)
 	}
 }
