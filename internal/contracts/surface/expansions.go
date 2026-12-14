@@ -31,9 +31,17 @@ import (
 //   - each entry has a base-manifest owner, a reason and an expiry inside the
 //     approval horizon (MaxApprovalDays), checked against the trusted live clock
 //     like an exemption;
-//   - shrink-only: once the base has the file, an entry may be removed but never
-//     added or changed, signed or not; only the pull request that introduces the
-//     file adds entries, under the governance signature;
+//   - shrink-only and permanent: once the base has the file, an entry may be
+//     removed but never added or changed, signed or not, and the file itself
+//     may not be deleted (it can shrink to "expansions: []"). Deleting it and
+//     re-creating it in a second signed pull request would otherwise turn it
+//     into a bucket for new settings;
+//   - introduced only with its channel: a file the base lacks may list an
+//     entry only if the base revision does not have that kind's discovery
+//     channel yet (expansionChannels), so only the pull request that adds a
+//     channel can record that channel's first findings;
+//   - an env_file declaration is never an expansion: it names a file whose
+//     contents the checker cannot see, so it is an opaque channel;
 //   - never double-counted: a declaration a capability or an exemption claims
 //     cannot also be an expansion.
 
@@ -47,6 +55,11 @@ const ExpansionsPath = "contracts/management-surface-expansions.yaml"
 // artifacts pass that no product code reads.
 var expansionKinds = map[string]bool{KindDeploy: true}
 
+// expansionChannels maps each expansion kind to the source file that adds its
+// discovery channel. A base revision that has the file already discovers the
+// kind, so a declaration of that kind appearing later must be classified.
+var expansionChannels = map[string]string{KindDeploy: "internal/contracts/surface/discover_deploy.go"}
+
 // ExpansionsInput is the inventory-expansion file at the head and the base.
 type ExpansionsInput struct {
 	// Head is the head file; nil when the head has none.
@@ -55,6 +68,10 @@ type ExpansionsInput struct {
 	// (an empty base file is present, with no entries).
 	Base        []byte
 	BasePresent bool
+	// BaseChannels reports, for each kind in expansionChannels, whether the
+	// base revision has the kind's discovery channel; nil when the base is
+	// not known.
+	BaseChannels map[string]bool
 }
 
 // Expansion is one inventory-expansion entry.
@@ -93,6 +110,10 @@ func parseExpansions(b []byte) ([]Expansion, error) {
 func (c *checker) expansions() {
 	c.expanded = map[string]bool{}
 	x := c.in.Expansions
+	if x != nil && x.Head == nil && x.BasePresent {
+		c.bad("%s: deleted, but the base has it: the file is permanent once merged (an owner signature does not lift this); "+
+			"remove its entries instead, down to \"expansions: []\"", ExpansionsPath)
+	}
 	if x == nil || x.Head == nil {
 		return
 	}
@@ -122,7 +143,8 @@ func (c *checker) expansions() {
 			continue
 		}
 		seen[e.ID] = true
-		if c.expansionValid(e, base) {
+		ok := c.expansionValid(e, base)
+		if c.introducible(e, x) && ok {
 			valid[e.ID] = e
 		}
 	}
@@ -136,6 +158,18 @@ func (c *checker) expansions() {
 	}
 }
 
+// introducible refuses an entry in a file the base lacks when the base already
+// has the entry kind's discovery channel.
+func (c *checker) introducible(e *Expansion, x *ExpansionsInput) bool {
+	kind, _, _ := strings.Cut(e.ID, ":")
+	if x.BasePresent || !x.BaseChannels[kind] {
+		return true
+	}
+	c.bad("%s: %s: the base already discovers %s declarations (it has %s), so this file can no longer be introduced: "+
+		"classify the declaration in the manifest", ExpansionsPath, e.ID, kind, expansionChannels[kind])
+	return false
+}
+
 // expansionValid applies every rule to one entry and reports whether it holds.
 func (c *checker) expansionValid(e *Expansion, base map[string]Expansion) bool {
 	where := ExpansionsPath + ": " + e.ID
@@ -144,6 +178,10 @@ func (c *checker) expansionValid(e *Expansion, base map[string]Expansion) bool {
 	if !expansionKinds[kind] {
 		c.bad("%s: kind %q cannot be an inventory expansion (only %s): classify it in the manifest",
 			where, kind, strings.Join(sortedMapKeys(expansionKinds), ", "))
+	}
+	if d, ok := c.declByID[e.ID]; ok && strings.HasPrefix(d.Key, "env_file:") {
+		c.bad("%s: an env_file declaration names a file whose contents the checker cannot see (an opaque channel): "+
+			"it cannot be an inventory expansion", where)
 	}
 	if _, ok := c.declByID[e.ID]; !ok {
 		c.bad("%s: discovery no longer finds this declaration (stale claim): remove the entry", where)
@@ -174,4 +212,14 @@ func (c *checker) expansionValid(e *Expansion, base map[string]Expansion) bool {
 		c.bad("%s: also claimed by %s: a declaration is classified or an inventory expansion, never both", where, owner)
 	}
 	return len(c.problems) == n
+}
+
+// ExpansionChannels returns a copy of expansionChannels for the command,
+// which looks each source file up in the base revision.
+func ExpansionChannels() map[string]string {
+	out := make(map[string]string, len(expansionChannels))
+	for k, v := range expansionChannels {
+		out[k] = v
+	}
+	return out
 }

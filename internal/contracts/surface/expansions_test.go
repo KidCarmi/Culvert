@@ -277,3 +277,64 @@ func TestExpansions_FileIsGoverned(t *testing.T) {
 		t.Fatalf("governance entries: %+v refused %v", entries, refused)
 	}
 }
+
+// Rule 4, permanence (#2331 review MED-3): deleting the file in one signed
+// pull request and re-creating it with a new entry in the next would make it
+// a bucket for new settings. Once the base has it, deleting it is a problem;
+// shrinking it to an empty list is not.
+func TestExpansions_FileIsPermanentOnceMerged(t *testing.T) {
+	dir, inv := expansionFixture(t)
+	gone := evalExpansions(t, dir, inv, deployManifest, &ExpansionsInput{Base: expansionsDoc(tzEntry), BasePresent: true})
+	if !hasProblem(gone.Problems, ExpansionsPath+": deleted, but the base has it") {
+		t.Fatalf("deleting a merged expansion file passed: %v", gone.Problems)
+	}
+	// Control: the same shrink, to an empty list, is allowed (TZ is then
+	// unclassified, which is the point of shrinking).
+	empty := evalExpansions(t, dir, inv, deployManifest, &ExpansionsInput{Head: expansionsDoc(), Base: expansionsDoc(tzEntry), BasePresent: true})
+	if hasProblem(empty.Problems, ExpansionsPath) || !hasProblem(empty.Problems, unclassTZ) {
+		t.Fatalf("shrinking to an empty list: %v", empty.Problems)
+	}
+	// Control: a tree that never had the file has nothing to delete.
+	if r := evalExpansions(t, dir, inv, deployManifest, &ExpansionsInput{}); hasProblem(r.Problems, ExpansionsPath) {
+		t.Fatalf("no file at either revision is reported: %v", r.Problems)
+	}
+}
+
+// Rule 4, introduction: a file the base lacks may only be introduced by the
+// pull request that adds the kind's channel. Once the base has the channel,
+// a re-created file is refused even when signed.
+func TestExpansions_IntroducedOnlyWithItsChannel(t *testing.T) {
+	dir, inv := expansionFixture(t)
+	later := evalExpansions(t, dir, inv, deployManifest, &ExpansionsInput{Head: expansionsDoc(tzEntry),
+		BaseChannels: map[string]bool{KindDeploy: true}})
+	if !hasProblem(later.Problems, expansionMsg+": the base already discovers deploy declarations (it has "+expansionChannels[KindDeploy]+")") ||
+		!hasProblem(later.Problems, unclassTZ) || len(later.Expansions) != 0 {
+		t.Fatalf("a file introduced after its channel was accepted: problems %v expansions %v", later.Problems, later.Expansions)
+	}
+	// Control: the pull request that adds the channel introduces it.
+	first := evalExpansions(t, dir, inv, deployManifest, &ExpansionsInput{Head: expansionsDoc(tzEntry),
+		BaseChannels: map[string]bool{KindDeploy: false}})
+	if len(first.Problems) != 0 || len(first.Expansions) != 1 {
+		t.Fatalf("the channel's own pull request cannot introduce the file: %v", first.Problems)
+	}
+}
+
+// An env_file declaration names a file the checker cannot see into, so it is
+// never an expansion. Control: the env entry beside it is valid.
+func TestExpansions_EnvFileDeclarationIsRefused(t *testing.T) {
+	compose := strings.Replace(deployCompose, "- FX_SECRET=${FX_SECRET:-}", "- FX_SECRET=${FX_SECRET:-}\n      - TZ=UTC", 1)
+	compose = strings.Replace(compose, "    volumes:\n      - data:/data\n", "    env_file: /etc/fx/env\n    volumes:\n      - data:/data\n", 1)
+	dir := deployFixture(t, map[string]string{"Dockerfile": deployDockerfile, "docker-compose.yml": compose})
+	inv := deployDiscover(t, dir)
+	const id = "deploy:fx:env_file:/etc/fx/env"
+	if _, ok := declByID(inv, id); !ok {
+		t.Fatalf("fixture: %s not discovered: %v", id, inv.Decls)
+	}
+	r := evalExpansions(t, dir, inv, deployManifest, &ExpansionsInput{Head: expansionsDoc(tzEntry, expansionEntry(id, "platform", "r", liveExpiry))})
+	if !hasProblem(r.Problems, ExpansionsPath+": "+id+": an env_file declaration names a file whose contents the checker cannot see") {
+		t.Fatalf("an env_file expansion was accepted: %v", r.Problems)
+	}
+	if hasProblem(r.Problems, unclassTZ) {
+		t.Fatalf("control: the TZ entry must stay valid: %v", r.Problems)
+	}
+}

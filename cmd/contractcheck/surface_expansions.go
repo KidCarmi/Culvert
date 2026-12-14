@@ -32,6 +32,10 @@ func expansionsInput(g *surface.GovernanceInput) (*surface.ExpansionsInput, erro
 	if g == nil {
 		return x, nil
 	}
+	x.BaseChannels = map[string]bool{}
+	for kind, src := range surface.ExpansionChannels() {
+		_, x.BaseChannels[kind] = g.Base.Entry(src)
+	}
 	e, ok := g.Base.Entry(surface.ExpansionsPath)
 	if !ok {
 		return x, nil

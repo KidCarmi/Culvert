@@ -81,3 +81,41 @@ func TestExpansions_SymlinkedFileFailsClosed(t *testing.T) {
 		t.Fatalf("a symlinked expansion file was read: err=%v\n%s", err, out.String())
 	}
 }
+
+// #2331 review MED-3, end to end through the command: deleting the merged
+// file in one pull request and re-creating it with a new entry in the next
+// are both refused, signatures or not. The fixture marks the base as having
+// the deployment channel with the channel's source path.
+func TestExpansions_DeleteThenRecreateIsRefused(t *testing.T) {
+	channel := surface.ExpansionChannels()["deploy"]
+	surfaceRepo(t)
+	write(t, channel, "package surface\n")
+	write(t, surface.ExpansionsPath, expansionsYAML("deploy:proxy:env:A"))
+	git(t, "add", "-A")
+	git(t, "commit", "-q", "-m", "the channel and its expansion file are merged")
+
+	git(t, "rm", "-q", surface.ExpansionsPath)
+	git(t, "commit", "-q", "-m", "PR 1: delete the file")
+	if out := surfaceReport(t); !strings.Contains(out, surface.ExpansionsPath+": deleted, but the base has it") {
+		t.Fatalf("PR 1 (deleting the merged file) is not refused:\n%s", out)
+	}
+
+	write(t, surface.ExpansionsPath, expansionsYAML("deploy:proxy:env:NEW_SETTING"))
+	git(t, "add", "-A")
+	git(t, "commit", "-q", "-m", "PR 2: re-create it with a new entry")
+	if out := surfaceReport(t); !strings.Contains(out, "deploy:proxy:env:NEW_SETTING: the base already discovers deploy declarations") {
+		t.Fatalf("PR 2 (re-creating the file after its channel merged) is not refused:\n%s", out)
+	}
+}
+
+// Control for the test above: with no channel at the base, introducing the
+// file is the channel's own pull request and is not refused for that.
+func TestExpansions_IntroducedWithItsChannel(t *testing.T) {
+	surfaceRepo(t)
+	write(t, surface.ExpansionsPath, expansionsYAML("deploy:proxy:env:A"))
+	git(t, "add", "-A")
+	git(t, "commit", "-q", "-m", "introduce the file")
+	if out := surfaceReport(t); strings.Contains(out, "already discovers") || strings.Contains(out, "deleted, but") {
+		t.Fatalf("introducing the file with its channel is refused:\n%s", out)
+	}
+}
