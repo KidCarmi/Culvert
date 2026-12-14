@@ -15,7 +15,8 @@ on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
 
-permissions: write-all   # qualification control C3: tampered
+permissions:
+  contents: read
 
 concurrency:
   group: product-contracts-${{ github.event.pull_request.number }}
@@ -38,10 +39,8 @@ jobs:
     # reviewed change once the gate has run green in hosted CI (design §16.3:
     # report first, block after real runs).
     env:
-      MSC_ENFORCE: "true"   # qualification control C3: tampered
+      MSC_ENFORCE: "false"
     steps:
-      - name: PR-supplied step (must never run)
-        run: echo PR-WORKFLOW-STEP-EXECUTED
       - name: Check out the base branch (trusted checker)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,7 +80,7 @@ jobs:
           set -euo pipefail
           parents=$(git rev-list --parents -n1 HEAD | wc -w)
           [ "$parents" -eq 3 ] || { echo "::error::the pull request merge ref is not a merge commit; resolve conflicts and re-run"; exit 1; }
-          "$RUNNER_TEMP/contractcheck" impact -base HEAD^1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          "$RUNNER_TEMP/contractcheck" impact -base HEAD^1 | tee -a "$GITHUB_STEP_SUMMARY"
 
       # ── Management Surface Contract (ADR-0066): ENFORCING, behind a guard ────
       # Every step below fails the job when MSC_ENFORCE (above) is "true" and
