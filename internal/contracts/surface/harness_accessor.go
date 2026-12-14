@@ -88,11 +88,37 @@ import (
 // state. A row's engine must define each of them.
 var accessorFields = []string{"Effective", "State", "Fingerprint"}
 
-// pureStdlib are the standard-library packages an accessor or helper may call:
-// pure functions of their arguments, no I/O, no global state.
+// pureStdlib are the standard-library packages an accessor or helper may call
+// whole: pure functions of their arguments, no I/O, no global state. maps,
+// slices and sort are not here: each has functions that mutate an argument in
+// place, so only the functions in pureStdFuncs are pure, and any other one
+// (including one a later Go release adds) is refused. fmt's writers are
+// refused separately (stdWriters).
 var pureStdlib = map[string]bool{
-	"bytes": true, "cmp": true, "errors": true, "fmt": true, "maps": true, "path": true, "slices": true,
-	"sort": true, "strconv": true, "strings": true, "unicode": true, "unicode/utf8": true,
+	"bytes": true, "cmp": true, "errors": true, "fmt": true, "path": true,
+	"strconv": true, "strings": true, "unicode": true, "unicode/utf8": true,
+}
+
+// pureStdFuncs are the functions of maps, slices and sort that only read
+// their arguments or return new memory.
+var pureStdFuncs = map[string]bool{
+	"maps.All": true, "maps.Clone": true, "maps.Collect": true, "maps.Equal": true, "maps.EqualFunc": true,
+	"maps.Keys": true, "maps.Values": true,
+	"slices.All": true, "slices.Backward": true, "slices.BinarySearch": true, "slices.BinarySearchFunc": true,
+	"slices.Chunk": true, "slices.Clip": true, "slices.Clone": true, "slices.Collect": true, "slices.Compare": true,
+	"slices.CompareFunc": true, "slices.Concat": true, "slices.Contains": true, "slices.ContainsFunc": true,
+	"slices.Equal": true, "slices.EqualFunc": true, "slices.Index": true, "slices.IndexFunc": true,
+	"slices.IsSorted": true, "slices.IsSortedFunc": true, "slices.Max": true, "slices.MaxFunc": true,
+	"slices.Min": true, "slices.MinFunc": true, "slices.Repeat": true, "slices.Sorted": true,
+	"slices.SortedFunc": true, "slices.SortedStableFunc": true, "slices.Values": true,
+	"sort.Search": true, "sort.SearchInts": true, "sort.SearchStrings": true, "sort.SearchFloat64s": true,
+	"sort.IsSorted": true, "sort.SliceIsSorted": true, "sort.IntsAreSorted": true,
+	"sort.StringsAreSorted": true, "sort.Float64sAreSorted": true,
+}
+
+// pureStd reports whether pkgPath.name is a pure standard-library function.
+func pureStd(pkgPath, name string) bool {
+	return pureStdlib[pkgPath] || pureStdFuncs[pkgPath+"."+name]
 }
 
 var universeConsts = map[string]bool{"true": true, "false": true, "nil": true, "iota": true}
@@ -526,7 +552,7 @@ func (a *accessorScan) packageUse(local, pkgPath, name string) {
 	if stdMutators[pkgPath+"."+name] || stdWriters[pkgPath+"."+name] {
 		a.bad("uses %s.%s, which writes through its arguments", local, name)
 	}
-	if !pureStdlib[pkgPath] && !a.readerPackage(pkgPath) {
+	if !pureStd(pkgPath, name) && !a.readerPackage(pkgPath) {
 		a.bad("uses %s.%s: package %s is neither a pure standard-library package nor read through the declared owner %s",
 			local, name, pkgPath, ownerList(a.owners))
 	}

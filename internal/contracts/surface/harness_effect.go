@@ -41,7 +41,7 @@ var testingInert = map[string]bool{
 // skipCalls end a test without failing it.
 var skipCalls = map[string]bool{"Skip": true, "Skipf": true, "SkipNow": true}
 
-// readOnlyStd are standard-library functions outside pureStdlib that only
+// readOnlyStd are standard-library functions outside pureStd that only
 // read.
 var readOnlyStd = map[string]bool{
 	"os.ReadFile": true, "os.Stat": true, "os.Lstat": true, "os.Getenv": true, "os.LookupEnv": true,
@@ -51,11 +51,15 @@ var readOnlyStd = map[string]bool{
 	"net/http.StatusText": true, "time.Now": true, "time.Since": true,
 }
 
-// stdMutators change their first argument in place; stdWriters write
+// stdMutators change their first argument in place (maps.Copy and
+// maps.Insert write their destination, the first argument too); stdWriters write
 // through their pointer arguments or to a writer.
 var (
 	stdMutators = map[string]bool{
 		"slices.Sort": true, "slices.SortFunc": true, "slices.SortStableFunc": true, "slices.Reverse": true,
+		"slices.Delete": true, "slices.DeleteFunc": true, "slices.Insert": true, "slices.Replace": true,
+		"slices.Compact": true, "slices.CompactFunc": true,
+		"maps.Copy": true, "maps.DeleteFunc": true, "maps.Insert": true,
 		"sort.Strings": true, "sort.Ints": true, "sort.Float64s": true, "sort.Slice": true, "sort.SliceStable": true,
 		"sort.Sort": true, "sort.Stable": true,
 	}
@@ -389,7 +393,7 @@ func (e *effectScan) stdCall(path, name string, x *ast.CallExpr) {
 		}
 	case stdWriters[key]:
 		e.setEffect("calls " + key + ", which writes through its arguments")
-	case pureStdlib[path] || readOnlyStd[key]:
+	case pureStd(path, name) || readOnlyStd[key]:
 	default:
 		e.setEffect("calls " + key)
 	}

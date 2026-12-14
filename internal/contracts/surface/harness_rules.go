@@ -276,8 +276,9 @@ func (b *fpBuilder) fieldWrites(fd *ast.FuncDecl, protected, recordFields map[st
 			}
 		}
 	}
+	imp := imports(b.hs.fileOf[fd])
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
-		for _, lhs := range writtenExprs(n) {
+		for _, lhs := range writtenExprs(n, imp) {
 			report(n, lhs)
 		}
 		return true
@@ -285,9 +286,11 @@ func (b *fpBuilder) fieldWrites(fd *ast.FuncDecl, protected, recordFields map[st
 }
 
 // writtenExprs are the expressions a node writes: assignment and
-// inc/dec targets, range targets, an operand whose address is taken, and the
-// first argument of delete, clear and copy.
-func writtenExprs(n ast.Node) []ast.Expr {
+// inc/dec targets, range targets, an operand whose address is taken, the
+// first argument of delete, clear and copy, and the first argument of a
+// standard-library function that mutates it in place (stdMutators), resolved
+// through the file's imports imp.
+func writtenExprs(n ast.Node, imp map[string]string) []ast.Expr {
 	switch x := n.(type) {
 	case *ast.AssignStmt:
 		if x.Tok == token.DEFINE {
@@ -305,11 +308,28 @@ func writtenExprs(n ast.Node) []ast.Expr {
 			return []ast.Expr{x.X}
 		}
 	case *ast.CallExpr:
-		if id, ok := x.Fun.(*ast.Ident); ok && (id.Name == "delete" || id.Name == "clear" || id.Name == "copy") && len(x.Args) > 0 {
+		if callMutatesFirstArg(x, imp) {
 			return x.Args[:1]
 		}
 	}
 	return nil
+}
+
+// callMutatesFirstArg reports whether x is delete, clear or copy, or a
+// standard-library function that mutates its first argument (stdMutators),
+// resolved through the file's imports imp.
+func callMutatesFirstArg(x *ast.CallExpr, imp map[string]string) bool {
+	if len(x.Args) == 0 {
+		return false
+	}
+	switch f := x.Fun.(type) {
+	case *ast.Ident:
+		return f.Name == "delete" || f.Name == "clear" || f.Name == "copy"
+	case *ast.SelectorExpr:
+		pkg, ok := f.X.(*ast.Ident)
+		return ok && imp[pkg.Name] != "" && stdMutators[imp[pkg.Name]+"."+f.Sel.Name]
+	}
+	return false
 }
 
 // selectorChain lists the field names an lvalue selects through

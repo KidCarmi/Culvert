@@ -386,3 +386,59 @@ func cloneBytes(m map[string][]byte) map[string][]byte {
 	}
 	return out
 }
+
+// Hosted review finding on #2326 (Codex): every function of maps, slices and
+// sort was accepted as pure, so a library call that mutates its argument in
+// place erased real failures (maps.DeleteFunc on the record's failures in
+// the no-fault run only) or rewrote a binding row, with no record. The
+// mutating functions are now named, and those packages are allowed per
+// function: an unlisted one, including one a later Go release adds, is an
+// effect.
+func TestEvidenceBypass_MutatingLibraryCallsAreRefused(t *testing.T) {
+	const addMaps = "import (\n\t\"bytes\"\n"
+	withMaps := [3]string{harnessFile, addMaps, "import (\n\t\"bytes\"\n\t\"maps\"\n"}
+	end := func(stmt string) [3]string {
+		return [3]string{harnessFile, harnessEnd, strings.Replace(harnessEnd, "\treturn rec\n", stmt+"\treturn rec\n", 1)}
+	}
+	for _, c := range []struct {
+		name  string
+		edits [][3]string
+		want  string
+	}{
+		{"the review's maps.DeleteFunc on the failures, no-fault run only",
+			[][3]string{withMaps, end("\tif fault == mgmtNoFault {\n\t\tmaps.DeleteFunc(rec.failures, func(string, []string) bool { return true })\n\t}\n")}, "failures"},
+		{"maps.DeleteFunc on the failures, unconditional",
+			[][3]string{withMaps, end("\tmaps.DeleteFunc(rec.failures, func(string, []string) bool { return true })\n")}, "failures"},
+		{"maps.Copy into the failures",
+			[][3]string{withMaps, end("\tmaps.Copy(rec.failures, map[string][]string{})\n")}, "failures"},
+		{"slices.Delete on a binding row's values, in place",
+			[][3]string{end("\t_ = slices.Delete(b.Valid, 0, len(b.Valid))\n")}, "Valid"},
+		{"slices.DeleteFunc on a binding row's values, in place",
+			[][3]string{end("\t_ = slices.DeleteFunc(b.Valid, func(string) bool { return true })\n")}, "Valid"},
+		{"an unlisted slices function before base evidence is an effect (fail closed)",
+			[][3]string{{harnessFile, validWriteAt, validWriteAt + "\tslices.Frobnicate(files)\n"}}, "slices.Frobnicate"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			mustRefuse(t, c.want, c.edits...)
+		})
+	}
+}
+
+// The accessor rule refuses the same mutating library calls on owner memory.
+func TestEvidenceBypass_AccessorMutatingLibraryCallsAreRefused(t *testing.T) {
+	m := realManifest(t)
+	const fp = "\t\tFingerprint: func() string { return strings.Join(dpiScanner.List(), \"\\n\") },\n"
+	for _, c := range []struct{ name, repl string }{
+		{"slices.Delete", "\t\tFingerprint: func() string { return strings.Join(slices.Delete(dpiScanner.List(), 0, 1), \"\\n\") },\n"},
+		{"slices.Insert", "\t\tFingerprint: func() string { return strings.Join(slices.Insert(dpiScanner.List(), 0, \"x\"), \"\\n\") },\n"},
+		{"unlisted slices function", "\t\tFingerprint: func() string { return strings.Join(slices.Frobnicate(dpiScanner.List()), \"\\n\") },\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := realHarness(t)
+			mutate(t, h, harnessFile, fp, c.repl)
+			if ps := accessorProblems(t, m, h); !hasProblem(ps, "Engine.Fingerprint") {
+				t.Fatalf("not reported: %v", ps)
+			}
+		})
+	}
+}

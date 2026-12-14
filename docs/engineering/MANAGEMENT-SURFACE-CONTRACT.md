@@ -1547,7 +1547,7 @@ Separate branch and PR, sequenced so the proof comes first:
 - *Accessor check* (`internal/contracts/surface/harness_accessor.go`, `harness_taint.go`). Every managed capability with a binding row must declare `owner_accessor` in the manifest. This is a list of package-level variables of the product root whose type or initialiser comes from a module-internal package; `dpi_patterns: [dpiScanner]`, `default_proxy_endpoint: [pacArtifactCache, pacStore]`. The row's engine must have the shape `Engine: ctor()`, where `ctor` has no parameters and returns a `mgmtEngine{...}` literal. Its `Effective`, `State` and `Fingerprint` must be function literals, top-level harness functions, or owner method values. Inside them, a non-local identifier may only be:
   - a declared owner;
   - a constant or a builtin;
-  - a pure standard-library package;
+  - a pure standard-library function. `bytes`, `cmp`, `errors`, `fmt` (except its scan and write functions), `path`, `strconv`, `strings` and `unicode` are allowed whole. `maps`, `slices` and `sort` are allowed per function, because some of their functions mutate an argument in place (`maps.DeleteFunc`, `slices.Delete`, …). An unlisted function, including one a later Go release adds, is refused, and the in-place mutators count as writes to their first argument everywhere in the harness (hosted review on #2326);
   - a pure harness helper, which may not read an owner.
 
   Each returned value must be owner-derived; only a zero value is excepted. Any other shape is refused, so the check fails closed.
