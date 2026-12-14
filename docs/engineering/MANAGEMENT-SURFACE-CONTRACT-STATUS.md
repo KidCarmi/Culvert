@@ -121,9 +121,15 @@ ADR-0066:   #2182 → #2184 → #2203 → #2222 → #2235 → #2245 ┐
 CLU-010:    #2187 → #2192 → #2216 → #2243                  ├→ #2238 (merged 2026-12-10, f08d88e)
 W-D3:       #2116, #2183 → #2244                           ┘
 Merged:     #2299 (release gate)          ── O1 done
-            #2291 (SSL-bypass/DPI default-boot persistence)
+Open:       #2291 (SSL-bypass/DPI default-boot persistence)
             #2306 (MGT-001 restarts phase; contains #2291's commit unchanged)
-Merge order: #2299 (merged) → #2291 → #2306 (then rebase #2306 on main: the cherry-pick drops out; revalidate the exact SHA)
+            #2330 (data-path probes; stacked on #2306)
+            #2327 (backup paths; stacked on #2306)
+            #2326 (evidence protection)
+Merge order: #2291 → #2306 (rebase on main: the cherry-pick drops out; revalidate the exact SHA)
+             → #2330 → #2326 (#2326's base must already hold #2330, or its harness growth needs a signed MGT-001
+             record; #2326 then adds `owner_accessor: [sslBypass]` when it merges main)
+             #2327 retargets to main after #2306. #2307, #2308, #2309, #2310 are independent of the chain.
 Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2188, #2189, #2190, #2193, #2201, #2253)
 ```
 
@@ -134,11 +140,36 @@ Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2
 | MGT-001 restarts phase | `claude/busy-clarke-4zq51h` (#2306) | main + #2291 | Tests, docs, #2291 carried | PR open; main merged in at `6a2b9bf`; waits for #2291 |
 | RC7 redaction reachability | `claude/adr0066-rc7-redaction` (#2307) | main | Scrubber gaps, CA at-rest warning | PR open; main merged in after #2299 |
 | Leaked IdP watchdog in the root test package | `claude/adr0066-idp-watchdog-leak` (#2308) | main | Test infrastructure (§10 race run) | PR open; main merged in after #2299 |
-| RC3 saved sentinels | `claude/adr0066-rc3-saved-sentinels` (#2309, draft) | main | Runtime fix, failing-first | Draft: needs owner decision on precedence (§9) and approval of the new `internal_invariant` row |
-| W-D3 stale debt | `claude/adr0066-wd3-debt` (#2310) | main | Manifest and tests; debt 8 → 7 | PR open |
-| Data-path probes + SSL-bypass and default-action rows | `claude/adr0066-mgt001-datapath` | #2306 | Tests; separable checker commit needs a signature | Independent review running |
-| Backup/restore of configured state paths | `claude/adr0066-backup-paths` (#2327) | #2306 | Example config, diagnostics row (10 settings), upgrade steps, round-trip tests | PR open; independent-review findings fixed with failing-first tests |
-| §16.6 owner-accessor and assertion-fingerprint checks | `claude/adr0066-evidence-protection` | main | Checker (governed) | #2326 open: every review finding fixed with a failing-first test (`9923251`); lead's own early-exit control refused; a hosted Codex finding (in-place `maps`/`slices` mutators accepted as pure) fixed fail-closed in `d1597fd`. Was: adversarial review found 3 HIGH bypasses (an unfingerprinted fixup statement, early exits through switch/select/for, a self-test that can be moved and skipped) and one false positive (#2306's phase change read as a weakening). Fixing before a PR; must merge before `MSC_ENFORCE` |
+| RC3 saved sentinels | `claude/adr0066-rc3-saved-sentinels` (#2309) | main | Runtime fix, failing-first; per-setting model (owner decision) | Ready for review. Independent review of the rework (no Critical/High) fixed: reload now agrees with restart, a standby stamps adopted markers only at promotion, `ui_sans_saved` split out, claim ordering, mutation gaps. Needs approval of the `internal_invariant` row, digest `bbbcfacc3f4570ba213348b675bd283e` |
+| W-D3 stale debt | `claude/adr0066-wd3-debt` (#2310) | main | Manifest and tests; debt 8 → 7 | PR open, CI green, Codex clean |
+| Data-path probes (DPI, SSL bypass) | `claude/adr0066-mgt001-datapath-v2` (#2330) | #2306 | Tests through the real proxy listener; checker commit (`Traffic` ratchet) needs a signature, digest `93ff83260d662c443994e2a05216f0d0` | PR open; dispatched Fast PR Gate green; Codex clean. The default-action row is deferred: see "Reader wall" below |
+| Backup/restore of configured state paths | `claude/adr0066-backup-paths` (#2327) | #2306 | Example config, diagnostics row (10 settings), upgrade steps, round-trip tests | PR open. Roster-wall fix pushed (`5305da2`): the roster entry is shown to admins only; below admin the row omits it, or is dropped when it was the only entry (verdict recomputed). Failing-first wall test, 4 mutations killed, `buildOperatorContract` funlen unchanged (52). Fast PR Gate re-dispatched |
+| §16.6 owner-accessor and assertion-fingerprint checks | `claude/adr0066-evidence-protection` (#2326) | main | Checker (governed) | PR open, CI green. Every adversarial-review finding and the Codex finding (`maps`/`slices` mutators treated as pure) fixed fail-closed with failing-first tests. Merges after #2330. Must merge before `MSC_ENFORCE` |
+| T3 internal invariants | `claude/adr0066-t3-internal-invariants` (#2329, draft) | main | Manifest only: 5 of 17 candidates moved (436 → 431); 12 excluded on evidence (an admin route reads or writes them, or operator docs name them) | Draft until the owner signs digests `a0cfdb91…` and `aeb4b40c…` |
+| `internal_invariant` kind guard | `claude/adr0066-invariant-kind-guard` (#2332) | main | Checker (governed): refuse `internal_invariant` for a `kindConfig` row or one with export/import/rollback/cluster bindings (the gap #2329's NC2 showed); exact field sets, a rename fails closed | PR open; needs a signature, digest `4688b1ad6d94209124d20777133dc16a`. Residual gap (an invariant exposed by another GET field) closed behaviourally by the crawler row below |
+| Deployment-artifact discovery (§16.7 channel 1) | `claude/adr0066-discovery-deploy` (#2331) | main | Checker (governed): Compose, Dockerfile, systemd; occurrences resolve onto existing flag and env declarations | 103 occurrences, 0 unknown flags. New: `TZ` (to the expansion file for owner classification) and in-container `HA_TOKEN` (removed: the guard reads `CULVERT_HA_TOKEN`, same value). PR open, CI green. Expansion file `contracts/management-surface-expansions.yaml` (governed, shrink-only, owner/reason/expiry, never debt). Fix round done (`0906ef5`): 3 Codex and 8 independent-review findings (no High) fixed failing-first; once on base the expansion file can only be emptied, never deleted, and cannot be re-introduced once the channel exists. CI green, threads resolved. Needs a signature, digest `8269ecbef5c8e1a96b7214f987d594dd` |
+| Reader wall stage 1: `internal/adminsettings` decode | `claude/adr0066-adminsettings-decode` | main | Runtime refactor, behaviour-preserving: pure Decode/Load, root aliases, golden wire test | PR #2333 open: 72-key golden fixture, 525-input differential (identical accept/refuse), 7 mutations killed, #2326's reader rule accepts an `adminsettings.Load` reader (0 problems) |
+| Reader wall stage 2: admission apply decision | `claude/adr0066-reader-wall-admission` (#2336) | #2333 | Runtime refactor (behaviour-preserving, 4800-case differential): `IPFilter.ApplySaved`/`RateLimiter.ApplySaved` used by restore and the MGT-001 reader; rows `ip_filter_mode`, `rate_limit_rpm` (baseline 436 → 434) | PR open; must merge before #2326 (its `inForce` harness edit) or carry a signed MGT-001 amendment. Failing-first: 4 decision mutations passed restated rows before, fail them after. `ip_list`/`rate_limit_exempt` unbound (audit detail cannot identify the added value) |
+| Internal invariants never returned by a GET | `claude/adr0066-invariant-crawler` (#2335) | main | Test (MGT-001 amended): seeds every manifest `internal_invariant` field through its real owner door, crawls every GET; unseedable fields fail closed; a detector control (`snapshot_version`) proves the chain on main | PR open. Failing-first: classifying `snapshot_version` fails naming `GET /api/cluster/convergence`; `traffic_key_rotation_seq` is really disclosed (confirms #2329's exclusion). Known gap: `snapshot_lineage` (HA-only copy) |
+| HA join-token material in the audit log (RC7) | `claude/adr0066-ha-token-audit` (#2334) | main | Runtime fix: `cluster.ha-enable` named the token by its first 8 hex chars (viewer-readable audit); now `token_sha256=<16 hex>` | PR open, CI green, Codex clean |
+
+**Reader wall (design decision, 2026-12-14).** #2326's reader rule lets Reload and ReloadState build a fresh owner only
+through module-internal packages. That works for settings with their own state file and an internal owner (DPI, SSL
+bypass, PAC; also blocklist, threat, category, file-block and decryption stores). It blocks every setting persisted in
+`admin_settings.json`, which only root `LoadAdminSettings` decodes, with global side effects: default action, IP
+filter, rate and conn limits, rewrite, trust and UI settings.
+
+Options were compared in a source-cited memo:
+- **(A) A declared root loader: rejected.** It widens what readers may call, using rules that need transitive
+  analysis the checker does not have.
+- **"Restarts proves persistence": rejected.** It has a fault-aware cheat the restarts phase does not catch.
+- **(B) Chosen: move decoding into `internal/adminsettings`.**
+  - Stage 1: a pure decode with root aliases (one call site).
+  - Stage 2: per-owner apply decisions (admission, connlimit, rewrite), each landing with its row.
+  - Stage 3: default action, after its atomic word gets an internal owner type with a pure `Decide`, with POL-007
+    effects staying in root.
+
+B needs no checker change, so the evidence rules stay as they are.
 
 #2182, #2187, #2116 and #2183 merged directly. The other chain PRs show "closed, not merged" because their commits
 landed through #2238. Do not reopen or re-merge them.
@@ -299,11 +330,11 @@ patterns. The exact-artifact check now fails that mutation.
 |---|---|---|
 | RC1 agent policy without a management plane | COMPLETE for `resume_interrupted_gate`, `reconcile_on_startup`, `runtime_recovery` (visible, writable, audited); `compose_override_file` is tracked debt; the `recovery_required` acknowledge path is still missing (RC8) | AGT-020; `CULVERT_BACKUP_PASSPHRASE` absence from the agent unit: not verified |
 | RC2 mutations that do not reach the fleet | COMPLETE for every §3 handler | `TestClusterSettingPublish_EveryDoorPublishes`; the auth-exempt kill switch is deliberately node-local (`_NodeLocalSettingsDoNotPublish`) |
-| RC3 restore applies only truthy values | FIX ON BRANCH (#2309, draft) | `admin_settings.go:445` (IP filter only when the mode is non-empty), `:451` (rate limit only when `> 0`), others at `:457,542,573,577,741-751`; OCSP not persisted. Failing-first restart tests and per-setting `*Saved` sentinels on #2309; syslog and OCSP not covered |
+| RC3 restore applies only truthy values | FIX ON BRANCH (#2309, ready for review; needs the owner's signed approval of its row) | `admin_settings.go:445` (IP filter only when the mode is non-empty), `:451` (rate limit only when `> 0`), others at `:457,542,573,577,741-751`; OCSP not persisted. Failing-first restart tests and per-setting `*Saved` sentinels on #2309; syslog and OCSP not covered |
 | RC4 accepted-but-ignored input, GUI/API drift | OPEN | `ipList` decoded and unread (`ui_security.go:263`); legacy "Off" posts `""`; legacy tab calls missing `/api/requests`. Also new: an SSL-bypass/DPI list seeded from `config.yaml` with no file still answers 200 to edits it keeps in memory only (documented in-memory mode, #2291). The shipped `config.example.yaml` paths are fixed on #2327 (unmerged): archived names, a backup→restore→boot round trip guard, and a report-only `state_file_outside_backup` warn row for ten configurable artifact paths (the working-directory defaults `categories.json` and `cluster.json` are exempt). |
 | RC5 deferrals in prose only | Tracked as `unclassified` baseline | 87 capabilities / 436 claims |
 | RC6 direct paths | OPEN | SIGHUP reload has no audit or version (`main.go` `applyHotReload`); installer trust overrides are undiscoverable |
-| RC7 secrets / security-weakening state | PARTIAL | Crawler proves non-disclosure for 2 secrets. The redaction scrubber's `credential_assignment` (`internal/redaction/scrubber.go:112`) matches none of `CULVERT_KEK=`, `*_PASSPHRASE=`, `*_HA_TOKEN=` on main. #2307 (unmerged) shows reachability through the MCP inspection env-pair path, widens the pattern, and adds a diagnostics warning when the root CA key is plaintext at rest |
+| RC7 secrets / security-weakening state | PARTIAL | Crawler proves non-disclosure for 2 secrets. #2334 (unmerged): the `cluster.ha-enable` audit entry carried the HA join token's first 8 hex chars to viewers; now a fingerprint. The redaction scrubber's `credential_assignment` (`internal/redaction/scrubber.go:112`) matches none of `CULVERT_KEK=`, `*_PASSPHRASE=`, `*_HA_TOKEN=` on main. #2307 (unmerged) shows reachability through the MCP inspection env-pair path, widens the pattern, and adds a diagnostics warning when the root CA key is plaintext at rest |
 | RC8 agent operations not proxied | OPEN | Rollback, restores, cleanups, upgrade check and agent audit are not relayed |
 
 | Discovery channel (§16.7) | Implemented |
@@ -313,7 +344,7 @@ patterns. The exact-artifact check now fails that mutation.
 | Build variants (all GOOS/GOARCH, tags) | No: linux/amd64, default tags only (`discover.go`) |
 | JSON config as `file:json:` | No: `configSurfaces` rows only |
 | Installers (`mvdan.cc/sh`) | No |
-| Compose, systemd, Dockerfile | No |
+| Compose, systemd, Dockerfile | On branch only (#2331, unmerged); not on main |
 | Legacy GUI (`static/index.html`) | No: `extract.js` reads `frontend/src` only; the W-D3 GUI is legacy |
 | External module internals | No (declared only) |
 | Report lists supported channels on every run | No |
