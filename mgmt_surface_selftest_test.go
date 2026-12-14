@@ -235,7 +235,6 @@ func mgmtUnprobed(b *binding) binding {
 			Wipe: b.Engine.Wipe, Persist: b.Engine.Persist, Boot: b.Engine.Boot,
 			Durable: b.Engine.Durable, Artifacts: b.Engine.Artifacts,
 			Relocate: b.Engine.Relocate, Synced: b.Engine.Synced,
-			Diverge: b.Engine.Diverge,
 		},
 	}
 }

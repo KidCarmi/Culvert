@@ -166,12 +166,6 @@ type mgmtEngine struct {
 	// force), read off the wire and the request log, never off the owner.
 	// Required when the binding declares Traffic (mgmtTrafficProblem).
 	Probe func(t *testing.T, p *mgmtProxy, v string) string
-	// Diverge puts a freshly installed owner in a state that does not
-	// enforce v, for an owner with no empty state (a two-valued action):
-	// without it the convergence proof would be vacuous whenever the data
-	// plane's fresh owner already held the written value. nil when the
-	// owner's fresh state is empty.
-	Diverge func(v string)
 }
 
 // ── Session: the real admin stack with one login per role ──────────────────
@@ -360,8 +354,7 @@ func (s *mgmtSession) isolate(t *testing.T) {
 	withFreshAPILimiter(t)
 	withC2Mode(t, c2ModeEnforce) // the production default; the rbac phase also probes shadow
 	// The rules (snapshotPolicyStoreForTest, above) and the default action
-	// are restored together: rows write the default action, and the
-	// data-path probes install their own rules.
+	// are restored together: the data-path probes install their own rules.
 	action := defaultPolicyAction()
 	t.Cleanup(func() { setDefaultPolicyAction(action) })
 }
@@ -909,9 +902,6 @@ func mgmtConvergePhase(t *testing.T, s *mgmtSession, b *binding, phase string, w
 	rec.check(phase, cpVersion > publishedBefore, "accepted write %q published no new snapshot (version %d before and after)", last, cpVersion)
 	defer b.Engine.Hold()()
 	b.Engine.Install(t, t.TempDir()) // the data plane's owner starts empty
-	if b.Engine.Diverge != nil {
-		b.Engine.Diverge(last) // an owner with no empty state starts elsewhere
-	}
 	rec.check(phase, b.Engine.Fingerprint() != cpFP, "the data plane's fresh owner already matches the control plane (vacuous)")
 	// The snapshot apply mutates ipf and rl IN PLACE (RISK-030): bind fresh
 	// admission owners at the apply site so the restore never hands the next

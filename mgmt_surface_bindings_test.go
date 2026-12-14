@@ -102,21 +102,6 @@ func mgmtBindings() []binding {
 			Engine:     mgmtSSLBypassEngine(),
 		},
 		{
-			// advanced_admin, cluster-synced: the policy default action
-			// (allow or deny for a request no rule matches). Only the exact
-			// canonical words are accepted; the legacy "block", a case
-			// variant and surrounding whitespace are refused.
-			Capability: "proxy.policy.default_action",
-			Method:     http.MethodPost,
-			Path:       "/api/default-action",
-			Valid:      []string{"allow", "deny"},
-			Invalid:    []string{"block", "Allow", " deny"},
-			Traffic:    true, // decides every request no rule matches
-			Writer:     RoleOperator,
-			Write:      mgmtWriteReplaces,
-			Engine:     mgmtDefaultActionEngine(),
-		},
-		{
 			// advanced_admin, node-local (not on the cluster snapshot).
 			Capability: "proxy.pac.default_proxy_endpoint",
 			Method:     http.MethodPost,

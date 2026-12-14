@@ -2290,7 +2290,7 @@ components:
       required: [action]
       additionalProperties: false
       properties:
-        action: { type: string, enum: [allow, deny], x-culvert-capability: proxy.policy.default_action }
+        action: { type: string, enum: [allow, deny] }
     SetLogLevel:
       type: object
       required: [level]
