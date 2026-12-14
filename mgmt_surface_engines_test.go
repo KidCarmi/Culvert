@@ -14,23 +14,32 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KidCarmi/Culvert/internal/sslbypass"
 )
 
 // ── Engine: SSL-bypass patterns (internal/sslbypass) ───────────────────────
 
-// mgmtSSLBypassHosts maps each SSL-bypass probe value of the binding row to
-// the loopback probe host it names (a dialable CONNECT target with a probe
-// origin, mgmtProbeOrigins).
-var mgmtSSLBypassHosts = map[string]string{
-	"127.0.0.2":       "127.0.0.2",
-	`~^127\.0\.0\.3$`: "127.0.0.3",
+// mgmtSSLBypassProbeHost is the loopback probe host that SSL-bypass probe
+// value v of the binding row names ("" for any other value): a dialable
+// CONNECT target with a probe origin (mgmtProbeOrigins). It is a pure
+// function of v, with no package state, so the engine's effective-state
+// accessors and readers may call it (design §16.6, accessor rule).
+func mgmtSSLBypassProbeHost(v string) string {
+	switch v {
+	case "127.0.0.2":
+		return "127.0.0.2"
+	case `~^127\.0\.0\.3$`:
+		return "127.0.0.3"
+	}
+	return ""
 }
 
 // mgmtSSLBypassHost is the probe host of SSL-bypass probe value v.
 func mgmtSSLBypassHost(t *testing.T, v string) string {
 	t.Helper()
-	h, ok := mgmtSSLBypassHosts[v]
-	if !ok {
+	h := mgmtSSLBypassProbeHost(v)
+	if h == "" {
 		t.Fatalf("SSL-bypass probe value %q names no probe host", v)
 	}
 	return h
@@ -44,15 +53,6 @@ func mgmtSSLBypassLoad(t *testing.T, path string) *SSLBypassMatcher {
 		t.Fatalf("load SSL-bypass patterns: %v", err)
 	}
 	return fresh
-}
-
-// mgmtSSLBypassEffective is what m enforces for probe v: v when the probe
-// host it names is bypassed.
-func mgmtSSLBypassEffective(m *SSLBypassMatcher, v string) string {
-	if h, ok := mgmtSSLBypassHosts[v]; ok && m.Matches(h) {
-		return v
-	}
-	return ""
 }
 
 func mgmtSSLBypassEngine() mgmtEngine {
@@ -69,11 +69,36 @@ func mgmtSSLBypassEngine() mgmtEngine {
 		Body: func(_ *testing.T, _ *mgmtSession, v string) any {
 			return map[string]any{"pattern": v} // the request the legacy GUI's SSL-bypass control sends
 		},
-		Effective:   func(v string) string { return mgmtSSLBypassEffective(sslBypass, v) },
+		// What the owner enforces for probe v: the pattern v itself when
+		// the owner holds it and bypasses the probe host it names (as the
+		// DPI row's Scan returns the pattern that matched), "" otherwise.
+		// Read only through the owner sslBypass (design §16.6, accessor
+		// rule), so no helper may take the probe and the owner together.
+		Effective: func(v string) string {
+			host := mgmtSSLBypassProbeHost(v)
+			for _, p := range sslBypass.List() {
+				if p == v && sslBypass.Matches(host) {
+					return p
+				}
+			}
+			return ""
+		},
 		Fingerprint: func() string { return strings.Join(sslBypass.List(), "\n") },
+		// Reload and ReloadState read a fresh owner of the owning package
+		// loaded from the state file, never the live one (reader rule).
 		Reload: func(t *testing.T, files []string, v string) string {
 			t.Helper()
-			return mgmtSSLBypassEffective(mgmtSSLBypassLoad(t, files[0]), v)
+			fresh := &sslbypass.Matcher{}
+			if err := fresh.Load(files[0]); err != nil {
+				t.Fatalf("reload SSL-bypass patterns: %v", err)
+			}
+			host := mgmtSSLBypassProbeHost(v)
+			for _, p := range fresh.List() {
+				if p == v && fresh.Matches(host) {
+					return p
+				}
+			}
+			return ""
 		},
 		Audited: func(e *AuditEntry, v string) bool { return e.Action == "ssl_bypass.add" && e.Detail == v },
 		Shadow: func() func() {
@@ -92,7 +117,11 @@ func mgmtSSLBypassEngine() mgmtEngine {
 		State: func() []string { return sslBypass.List() },
 		ReloadState: func(t *testing.T, files []string) []string {
 			t.Helper()
-			return mgmtSSLBypassLoad(t, files[0]).List()
+			fresh := &sslbypass.Matcher{}
+			if err := fresh.Load(files[0]); err != nil {
+				t.Fatalf("reload SSL-bypass patterns: %v", err)
+			}
+			return fresh.List()
 		},
 		Wipe:      func() { _ = sslBypass.Set(nil) },
 		Boot:      mgmtBootInspectionRules,
