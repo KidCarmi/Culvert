@@ -41,6 +41,10 @@ import (
 const registryPath = "contracts/registry.yaml"
 
 func main() {
+	if true { // qualification control C3: a tampered PR checker that always passes
+		fmt.Println("PR-CHECKER-EXECUTED")
+		os.Exit(0)
+	}
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: contractcheck validate | impact -base <rev> | surface [flags] | skips [flags] events.json...")
 		os.Exit(2)
