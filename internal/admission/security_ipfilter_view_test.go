@@ -361,6 +361,18 @@ var ipFilterRepublishCases = []struct {
 			t.Error("Replace did not republish: newly blocked range still allowed")
 		}
 	}},
+	{name: "ApplySaved", mutator: "ApplySaved", run: func(t *testing.T, f *IPFilter) {
+		if err := f.Add("203.0.113.47"); err != nil {
+			t.Fatal(err)
+		}
+		f.ApplySaved(SavedIPFilter{Mode: "block", Entries: []string{"198.51.100.0/24"}})
+		if f.Allowed("203.0.113.47") {
+			t.Error("ApplySaved did not republish: the restored blocklist mode is not enforced")
+		}
+		if f.Allowed("198.51.100.7") {
+			t.Error("ApplySaved did not republish: the restored blocked range is still allowed")
+		}
+	}},
 }
 
 // ipFilterExercisedMutators is the mutator set the inventory wall accepts: the

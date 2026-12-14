@@ -1626,3 +1626,119 @@ ADR-0066 reader-wall stage 3a, base `origin/main` `6a2b9bf4c`.
   the word by storing the old value back, which moved the fencing revision
   backwards. They now restore the action with a set, as
   `keepDefaultPolicyAction` already did.
+
+### admin_settings.json stored form and decode (EXTRACT, 2026-12-14, main `6a2b9bf4c`)
+
+An extraction made by an engineering-lead decision for ADR-0066 (MGT-001,
+"Option B, stage 1"). Recorded here because it adds a boundary.
+
+- **Why.** The MGT-001 harness's reader rule (#2326, unmerged) lets a
+  persisted setting's reload use only module-internal packages and pure
+  stdlib. No setting persisted in `admin_settings.json` can satisfy it while
+  the file's decode is in package main. A pure, side-effect-free `Load` in an
+  internal package makes such a reader possible without changing the checker
+  or any runtime behavior.
+- **Owner.** `internal/adminsettings` owns the file's schema and its decode:
+  - `Settings`, the former root struct, with its JSON names verbatim;
+  - the three builtin-only field types it held, `BlocklistFeedSetting`,
+    `UpstreamDowngradeMarker` and `TrafficRotationReceipt`;
+  - `Decode`: encoding/json into a zero `Settings`, with the error unwrapped
+    and the zero value on error;
+  - `Load`: `os.ReadFile` then `Decode`.
+
+  Imports are `encoding/json` and `os`, plus `internal/rewrite` and
+  `internal/upstream` for their field types. There is no package state, no
+  `init`, no goroutine, no clock and no logging. A boundary test with negative
+  controls pins this and the exported surface.
+- **Stays main.**
+  - Root aliases (`AdminSettings`, `BlocklistFeedSetting`,
+    `upstreamDowngradeMarker`, `trafficRotationReceipt`), so no caller changes.
+  - Every effect of `LoadAdminSettings`: the path, quarantine of a corrupt
+    file, the unreadable note, the SaaS feed-store migration, rewrite seed
+    identities, every `applyAdmin*` call and the overridden-surface snapshot.
+  - The save path, and the three other read-modify-write decodes
+    (`carryFileRewriteFields`, `persistRewriteIdentityMutation`,
+    `downgradeLoadSettings`). They decode the same aliased type and are left
+    unchanged.
+  - Validation of each value, which stays with the owner that applies it.
+
+  The "Configuration, admin REST and diagnostics" row above keeps schemas in
+  main. This moves one schema's type and its pure decode only. Transactions,
+  route assembly and cross-domain apply stay in main, as that row requires.
+- **Evidence.**
+  - A golden fixture with every serialized field set was generated on main
+    from the unmoved type (commit `5e74b78bd`; its test passes unchanged
+    against the moved type) and moved beside the owner. A reflection check
+    fails on any zero field.
+  - A differential test runs over 525 inputs. Every top-level name is removed
+    or retyped, plus legacy, non-canonical, unknown, case-folded, duplicate,
+    null and malformed shapes. It compares a frozen copy of the pre-move
+    decode with `Decode`. Accepted inputs re-encode identically. Refused
+    inputs keep the error type and the corrupt-file cause class.
+  - **One observable difference.** For a type error, encoding/json's error
+    text names the moved types (`Go struct field AdminSettings.<field>` becomes
+    `Settings.<field>`; `[]main.trafficRotationReceipt` becomes
+    `[]adminsettings.TrafficRotationReceipt`). That text reaches the corrupt-file
+    log line, alert detail and `/readyz` detail. The structured cause class
+    (`stateCorruptionCauseClass`) is unchanged, and no test or contract pins
+    the text.
+- **Not done.** Stage 2 (moving each owner's apply decision inward, then
+  binding the rows) and stage 3 (default_action, after the word-type move)
+  are separate decisions.
+
+### Admission restore decision of admin_settings.json (MOVE, 2026-12-14, stacked on the decode extraction)
+
+ADR-0066 (MGT-001), "Option B, stage 2", admission family. It is recorded here
+because it adds two exported methods to `internal/admission`.
+
+- **Why.** After stage 1 a harness reader can decode `admin_settings.json`
+  from an internal package. It still had to RESTATE what a stored IP-filter
+  mode and list, or a stored rate limit and exempt list, do to a live owner.
+  A restated mapping proves the restatement, not the product: dropping the
+  list restore or changing the window in `applyAdminSecurity` left a row
+  built on it green.
+- **Owner.** `internal/admission` owns the restore decision:
+  - `(*IPFilter).ApplySaved(SavedIPFilter{Mode, Entries})`. An empty mode
+    restores nothing. A non-empty mode is installed verbatim, and the entries
+    are APPENDED to the start-up entries in one lock and one view publish.
+  - `(*RateLimiter).ApplySaved(SavedRateLimit{RPM, Exemptions})`. An RPM of 0
+    or less restores nothing. A positive RPM configures RPM per minute and
+    APPENDS the exemptions.
+
+  Both return the skipped invalid entries. The parameters are structs, so a
+  per-setting saved marker (RC3, #2309) can be added as a field.
+- **Stays main.** Decoding (`internal/adminsettings`), the call order in
+  `applyAdminSecurity`, persistence, and every other admission writer:
+  - the admin API (`apiSecurity`);
+  - config-version rollback;
+  - config import;
+  - the CP→DP snapshot apply;
+  - start-up seeding.
+- **Behaviour.** The final filter and limiter state is unchanged.
+  `TestApplySaved_DifferentialAgainstInline` compares a frozen copy of the
+  inline restore over 4,800 combinations of start-up state, mode, list, RPM
+  and exempt list (0 differences), and its negative control detects four wrong
+  decisions. One internal difference: the inline restore published two IP
+  filter views (`SetMode`, then `AddAll`) and the method publishes one, so the
+  boot-time view "new mode, old list" no longer exists. No log line,
+  audit text or wire form changed.
+- **Evidence.**
+  - The MGT-001 rows `proxy.security.ip_filter_mode` and
+    `proxy.security.rate_limit_rpm` reload `admin_settings.json` through
+    `adminsettings.Load` and a fresh owner's `ApplySaved`.
+  - Before the move, the same rows had to restate the mapping. Four mutations
+    of the inline decision then left them green:
+    - drop the list restore;
+    - drop `SetMode`;
+    - drop `Configure`;
+    - change the window to one second.
+  - After the move, the same mutations of `ApplySaved` fail them. Twelve
+    mutations of the moved decision and its call site are each caught by a
+    row phase, an admission unit test or a root restore test.
+- **Not done.**
+  - `ip_list` and `rate_limit_exempt` stay in the baseline. The audit entry
+    of `POST /api/security` does not name the entry an `ipAdd` or
+    `rateLimitExemptAdd` added.
+  - The restore quirks are characterised, not changed: a list saved with the
+    mode empty is not restored, and an exempt list saved with the RPM at 0 is
+    not restored. RC3 (#2309) owns the saved-authoritative semantics.

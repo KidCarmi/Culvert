@@ -378,6 +378,53 @@ func (f *IPFilter) AddAll(entries []string) []InvalidIPEntry {
 	return invalid
 }
 
+// SavedIPFilter is the IP filter as admin_settings.json stores it: the mode
+// and the entry list the last admin save recorded. Main decodes the file
+// (internal/adminsettings) and hands the two fields over; the restore
+// DECISION — what a stored pair does to a live filter — is ApplySaved's, so
+// the boot path and a test that reloads the file make the same one.
+//
+// It is a struct, not two parameters, so a per-setting saved marker (RC3,
+// #2309: a saved-authoritative file replaces the seed instead of appending
+// to it) can be added as a field without changing the call sites.
+type SavedIPFilter struct {
+	Mode    string
+	Entries []string
+}
+
+// ApplySaved restores s onto the filter with the semantics admin_settings.json
+// has always had at boot:
+//
+//   - an empty Mode restores nothing: the filter keeps its start-up mode AND
+//     entries, and s.Entries are ignored (a list saved while the filter was
+//     off is not restored);
+//   - a non-empty Mode is installed verbatim (an unknown one fails closed in
+//     Allowed) and s.Entries are APPENDED to the entries already present
+//     (the config.yaml seed), never replacing them.
+//
+// Invalid entries are skipped and returned, as AddAll reports them. The mode
+// and the entries are installed under ONE lock with ONE view publish. The
+// previous inline restore (SetMode, then AddAll) published twice, and the
+// view between the two publishes had the new mode with the old entry list.
+// The final view is identical, which TestApplySaved_DifferentialAgainstInline
+// checks.
+func (f *IPFilter) ApplySaved(s SavedIPFilter) []InvalidIPEntry {
+	if s.Mode == "" {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mode = s.Mode
+	var invalid []InvalidIPEntry
+	for _, entry := range s.Entries {
+		if err := f.addLocked(entry); err != nil {
+			invalid = append(invalid, InvalidIPEntry{Entry: entry, Err: err})
+		}
+	}
+	f.publishView()
+	return invalid
+}
+
 // addLocked inserts entry into the authoritative write-side state WITHOUT
 // publishing. Callers must hold mu for writing and MUST publishView before
 // releasing it.
@@ -959,6 +1006,34 @@ func (r *RateLimiter) Configure(limit int, window time.Duration) {
 	r.limit.Store(int64(limit))
 	r.window.Store(int64(window))
 	r.enabled.Store(limit > 0)
+}
+
+// SavedRateLimit is the per-IP rate limit as admin_settings.json stores it:
+// RPM requests per minute (0 = off) and the exempt list. As with
+// SavedIPFilter, main decodes and the owner decides. It is a struct so that a
+// per-setting saved marker (RC3, #2309) can be added as a field.
+type SavedRateLimit struct {
+	RPM        int
+	Exemptions []string
+}
+
+// ApplySaved restores s onto the limiter with the semantics admin_settings.json
+// has always had at boot:
+//
+//   - RPM <= 0 restores nothing: the start-up limit (config.yaml or flag) and
+//     its exemptions stay, and s.Exemptions are ignored (an exempt list saved
+//     while the limiter was off is not restored);
+//   - RPM > 0 configures RPM requests per minute (retained counts are kept, as
+//     Configure always does) and APPENDS s.Exemptions to the exemptions
+//     already present.
+//
+// Invalid exemptions are skipped and returned, as AddExemptions reports them.
+func (r *RateLimiter) ApplySaved(s SavedRateLimit) []InvalidIPEntry {
+	if s.RPM <= 0 {
+		return nil
+	}
+	r.Configure(s.RPM, time.Minute)
+	return r.AddExemptions(s.Exemptions)
 }
 
 // Enabled reports whether local rate limiting is configured.
