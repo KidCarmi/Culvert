@@ -40,9 +40,11 @@ type binding struct {
 	Direct bool
 	// Traffic marks a capability that changes traffic handling (design
 	// §16.6, last row): its engine must bind a Probe through the real proxy
-	// handler, and the harness requires the datapath phase. Read by the gate
-	// like Direct, and like Direct it may not be switched off against the
-	// base without an approved amended record.
+	// handler, and the harness requires the datapath phase. Switching it off
+	// on a row whose engine still binds a Probe fails
+	// TestManagementSurfaceHarness_TrafficRequiresProbe. The surface gate
+	// does not read Traffic yet: refusing it switched off against the base
+	// (like Direct) is a separate checker change held for an owner approval.
 	Traffic bool
 	// Secret marks a row that seeds the non-disclosure crawler; SeedSecret
 	// writes the crawler's canary into every place the capability's claims
