@@ -127,9 +127,15 @@ Open:       #2291 (SSL-bypass/DPI default-boot persistence)
             #2327 (backup paths; stacked on #2306)
             #2326 (evidence protection)
 Merge order: #2291 → #2306 (rebase on main: the cherry-pick drops out; revalidate the exact SHA)
-             → #2330 → #2326 (#2326's base must already hold #2330, or its harness growth needs a signed MGT-001
-             record; #2326 then adds `owner_accessor: [sslBypass]` when it merges main)
-             #2327 retargets to main after #2306. #2307, #2308, #2309, #2310 are independent of the chain.
+             → #2330 → #2333 → #2336 → default-action row (3b) → #2326
+             #2326 goes LAST in this chain: #2330, #2336 and 3b each change base harness statements (new phases,
+             `inForce`, the no-write and divergence guards), which #2326 freezes. Landing them first needs no
+             owner-signed MGT-001 record. When #2326 merges main it adds
+             `owner_accessor: [sslBypass, ipf, rl, defaultPolicyActionState]`.
+             #2338 (3a) is independent of the chain but must precede 3b. 3b is pushed as
+             `claude/adr0066-default-action-row` (28ab23e) on a local integration; its PR opens once #2333 and #2330 land.
+             #2327 retargets to main after #2306. #2307, #2308, #2309, #2310, #2329, #2331, #2332, #2334, #2335 are
+             independent of the chain (#2335 and #2326 share a trivial registry conflict: keep both).
 Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2188, #2189, #2190, #2193, #2201, #2253)
 ```
 
@@ -150,6 +156,8 @@ Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2
 | Deployment-artifact discovery (§16.7 channel 1) | `claude/adr0066-discovery-deploy` (#2331) | main | Checker (governed): Compose, Dockerfile, systemd; occurrences resolve onto existing flag and env declarations | 103 occurrences, 0 unknown flags. New: `TZ` (to the expansion file for owner classification) and in-container `HA_TOKEN` (removed: the guard reads `CULVERT_HA_TOKEN`, same value). PR open, CI green. Expansion file `contracts/management-surface-expansions.yaml` (governed, shrink-only, owner/reason/expiry, never debt). Fix round done (`0906ef5`): 3 Codex and 8 independent-review findings (no High) fixed failing-first; once on base the expansion file can only be emptied, never deleted, and cannot be re-introduced once the channel exists. CI green, threads resolved. Needs a signature, digest `8269ecbef5c8e1a96b7214f987d594dd` |
 | Reader wall stage 1: `internal/adminsettings` decode | `claude/adr0066-adminsettings-decode` | main | Runtime refactor, behaviour-preserving: pure Decode/Load, root aliases, golden wire test | PR #2333 open: 72-key golden fixture, 525-input differential (identical accept/refuse), 7 mutations killed, #2326's reader rule accepts an `adminsettings.Load` reader (0 problems) |
 | Reader wall stage 2: admission apply decision | `claude/adr0066-reader-wall-admission` (#2336) | #2333 | Runtime refactor (behaviour-preserving, 4800-case differential): `IPFilter.ApplySaved`/`RateLimiter.ApplySaved` used by restore and the MGT-001 reader; rows `ip_filter_mode`, `rate_limit_rpm` (baseline 436 → 434) | PR open; must merge before #2326 (its `inForce` harness edit) or carry a signed MGT-001 amendment. Failing-first: 4 decision mutations passed restated rows before, fail them after. `ip_list`/`rate_limit_exempt` unbound (audit detail cannot identify the added value) |
+| Reader wall stage 3a: default-action owner type | `claude/adr0066-default-action-owner` (#2338) | main | Runtime refactor (behaviour-preserving): `internal/defaultaction.Word` (lock-free, same packed word) and pure `Decide`; POL-002/003/007 code paths widened with `amended` records | PR open, CI green, Codex clean. 111,724-input differential (0 differences); 122 read sites compile to the same `MOVQ; BTL $0`; benchmarks noise only; 14/14 mutations killed |
+| Reader wall stage 3b: default-action MGT-001 row | `claude/adr0066-default-action-row` (28ab23e, no PR yet) | 3a + #2333 + #2336 + #2330 | Row `proxy.policy.default_action` through the real proxy (incl. empty-default with/without rules); harness-wide no-write and divergence guards | Proven on a local integration: 19-mutant set; guards fail a live-applying or live-reading reader. PR opens once #2333 and #2330 land; must precede #2326 |
 | Internal invariants never returned by a GET | `claude/adr0066-invariant-crawler` (#2335) | main | Test (MGT-001 amended): seeds every manifest `internal_invariant` field through its real owner door, crawls every GET; unseedable fields fail closed; a detector control (`snapshot_version`) proves the chain on main | PR open. Failing-first: classifying `snapshot_version` fails naming `GET /api/cluster/convergence`; `traffic_key_rotation_seq` is really disclosed (confirms #2329's exclusion). Known gap: `snapshot_lineage` (HA-only copy) |
 | HA join-token material in the audit log (RC7) | `claude/adr0066-ha-token-audit` (#2334) | main | Runtime fix: `cluster.ha-enable` named the token by its first 8 hex chars (viewer-readable audit); now `token_sha256=<16 hex>` | PR open, CI green, Codex clean |
 
