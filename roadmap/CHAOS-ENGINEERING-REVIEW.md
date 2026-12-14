@@ -8,6 +8,56 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-14 — `CHAOS-143` CLAIMED (placeholder, commit one). Domain: the CDR
+RUNTIME-ENABLE SENTINEL AS THE SOLE DURABLE RECORD OF A SECURITY CONTROL, and
+what a READ FAULT on that one file does to the operator's fail-closed
+instruction. `cdrRuntimeEnabled` is `err == nil && !info.IsDir()`
+(`cdrstore.go:455-458`): every `os.Stat` error — `EACCES` after a volume
+remount or a `chown` that missed the data dir, `EIO`/`ESTALE` on a failing or
+stale-handle mount, `ENOTDIR` when a bind mount puts a regular file where the
+data directory belongs — collapses into the SAME answer as "the admin never
+enabled CDR". The error is discarded, never logged and never compared against
+the file's existence. That sentinel is the ONLY durable record of a GUI CDR
+enable: `apiCDRConfigToggle` writes NO config version by design
+(`cdr_ui.go:177`, the recorded exclusion pinned by
+`cdr_hygiene_no_versioning_test.go`), and CDR appears nowhere in
+`admin_settings.json` — so on a deployment enabled through the GUI, with
+`cdr.enabled` absent from YAML/CLI, this file is the whole of the operator's
+decision. At boot `loadCDR` consults it as the override that "takes priority"
+(`cdr_startup.go:27`) and a false answer leaves `cdrCfg.Enabled` false, so the
+loader returns at `cdr_startup.go:45` BEFORE the dial and before
+`ensureCDRHealthPoller` — no pool, no poller, and no log line, because the
+early return is the ordinary disabled path. The security consequence is the
+SECOND limb and the one that matters: `cdrUnavailableFailsClosed` is
+`cfg.Enabled && !cfg.CDRFailOpen()` (`cdr_proxy.go:665`), whose `cfg.Enabled`
+half is deliberately load-bearing and documented as such, so with the sentinel
+misread the operator's `fail_mode: closed` CANNOT engage —
+`cdrUnavailableOutcome` takes the `cdrPassSkipped("SKIPPED")` branch
+(`cdr_proxy.go:689`) and every document is forwarded UNSANITIZED. Fail-closed
+was the configuration precisely for the case where CDR cannot run; a read fault
+on one empty file is the case where it cannot run, and it is the case that
+disarms it. Nothing makes it visible: `checkCDR` returns `diagOK` with
+`Message: "disabled"` (`diagnostics.go:2051-2057`), which is the same row an
+operator who never wanted CDR sees, so the authenticated diagnostics plane
+reports OK while sanitization is off. The in-tree CONTROL is three files away
+and in the same fault: `LoadAdminSettings` separates `os.IsNotExist` from a
+read error on an EXISTING file and routes the second to
+`noteStateFileUnreadable` (`admin_settings.go:350-367`) — a loud log line, a
+diagnostics row and a deferred `state_file_corrupt` alert, explicitly WITHOUT
+quarantining the file, because a rename could move a healthy file aside on a
+transient blip. A `/data` whose permissions broke on remount therefore pages on
+`admin_settings.json` and says nothing at all about the CDR control that just
+disarmed itself. Swept in passing, verified at source and handed to this round
+explicitly by CHAOS-141 (#2313, "Swept in passing, verified at source, not
+claimed and not fixed here"), which reproduced the sentinel collapse and
+recorded it unfixed. Id claimed in this committed row before any code was
+written, per the convention below and checked against `origin/main` rather than
+the working tree per the 2026-09-25 amendment: `CHAOS-137` is the highest id on
+`origin/main` (at `6a2b9bf`), but five higher ids are held by OPEN, unmerged
+pull requests — `CHAOS-138` (#2292), `139` (#2297), `140` (#2304), `141`
+(#2313) and `142` (#2318) — so the highest id claimed ANYWHERE is 142 and this
+round takes 143.**
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind
