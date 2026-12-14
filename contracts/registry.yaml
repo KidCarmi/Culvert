@@ -30,6 +30,12 @@ protected:
   - .github/workflows/product-contracts.yml
 
 amended:
+  - id: POL-007
+    reason: "Widened, no registered test edited (ADR-0066 reader-wall stage 3a). The default policy action's owner moved from the root atomic.Uint64 defaultPolicyActionState (proxy.go) into internal/defaultaction: Word, the same packed word (bit 0 the allow flag, a set counter above it, every set strictly increasing, zero value deny at revision 0), read in one atomic load, and Decide, the pure validator parseDefaultAction now delegates to (only exactly allow and deny are canonical; every other string decides deny and is reported non-canonical). Every effect stays in package main: the live publish, the record fenced on the published word, the per-source counter, the log, the diagnostics row and keeping a non-canonical raw value in admin_settings.json. internal/defaultaction/defaultaction.go is added to the code paths so the moved decision stays covered; nothing is removed. Invariant, transitions and tests are unchanged; a differential test compares Decide and Word with frozen copies of the old code (0 differences). owner_approved stays false."
+  - id: POL-002
+    reason: "Widened, no registered test edited (ADR-0066 reader-wall stage 3a). How an explicit startup default action is enforced (exactly allow allows, anything else denies) now lives in internal/defaultaction (Decide and Word.Set), which setDefaultPolicyAction calls, so internal/defaultaction/defaultaction.go is added to the code paths. The empty-value derivation from the rule count stays in rewrite_default_action_startup.go, unchanged. Invariant and tests are unchanged. owner_approved stays false."
+  - id: POL-003
+    reason: "Widened, no registered test edited (ADR-0066 reader-wall stage 3a). The request path's no-match branch now reads the default action through internal/defaultaction's Word.Allows, the same single atomic load of the same word, so internal/defaultaction/defaultaction.go is added to the code paths. Invariant and tests are unchanged. owner_approved stays false."
   - id: CLU-010
     reason: "Peer installs prove every owner-authority list, not only the seedable ones (Codex P1 on the seeded-adoption integration PR); nothing the contract guaranteed is relaxed. A control plane publishes a list only when its owner proves it, so a non-nil list in a peer's configuration snapshot is the leader's authority. The seedable owners already installed it asserting authority; the others (policy rules, rewrite rules, PAC exclusions, PAC profiles and pools, bandwidth policies, node groups, category groups, category overrides) installed it through their operator path, which proves only a change, so an empty list from the leader over an empty, unproven local list stayed unproven. An HA standby that first synced after the leader cleared its last policy rule then published policy_rules as absent once promoted, and a data plane that was offline during the clear kept enforcing the stale rules. Each of those owners gains a peer installer that asserts authority unconditionally (PolicyStore.replaceAllFromPeerDurably, bandwidth and node-group ReplaceAllFromPeer, category-group and category-override ReplaceAllFromPeer, pac Store.SetFromPeer and ProfileStore.SetFromPeer for the lists the snapshot carried, Rewriter.SetRulesFromPeer), keeping its validation, persistence and lock order; the snapshot apply uses them for every list. The invariant's sentence that an applied snapshot proves a non-seedable list only when it changes it is replaced by: an applied snapshot proves every owner-authority list it carries, empty over empty included, and the owner persists the proof (the policy file is now written as [] where it used to stay missing). The forbidden transition on peer installs is widened from seedable lists to every owner-authority list. Configuration import, rollback and every operator door keep R1 unchanged (their tests are untouched). Six new code paths and eighteen tests are registered."
   - id: CLU-010
@@ -216,6 +222,7 @@ contracts:
     code:
       - "rewrite_default_action_startup.go"
       - "proxy.go"
+      - "internal/defaultaction/defaultaction.go"
     configs:
       - "default_action"
     transitions:
@@ -237,6 +244,7 @@ contracts:
     authority: "Proxy request path (proxy.go)."
     code:
       - "proxy.go"
+      - "internal/defaultaction/defaultaction.go"
     configs:
       - "default_action"
     transitions:
@@ -407,7 +415,7 @@ contracts:
     status: enforced
     owner_approved: false
     invariant: "A stored default action that is not exactly allow or deny is enforced as deny and reported, never reinterpreted as allow: admin settings warn (log, metric, diagnostics) and keep the stored value until an explicit set, rollback reports it in its response and audit, import ignores it with a warning, and a cluster snapshot carrying it is applied with a warning, not rejected."
-    authority: "Default-action ingestion (default_action_noncanonical.go) over setDefaultPolicyAction (proxy.go); owner decision D."
+    authority: "Default-action ingestion (default_action_noncanonical.go) over setDefaultPolicyAction (proxy.go) and the owner's pure Decide and Word (internal/defaultaction); owner decision D."
     code:
       - "default_action_noncanonical.go"
       - "admin_settings.go"
@@ -415,6 +423,7 @@ contracts:
       - "ui_config.go"
       - "controlplane_snapshot.go"
       - "proxy.go"
+      - "internal/defaultaction/defaultaction.go"
     configs:
       - "default_action"
     transitions:
