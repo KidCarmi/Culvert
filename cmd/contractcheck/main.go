@@ -40,6 +40,7 @@ import (
 
 const registryPath = "contracts/registry.yaml"
 
+// qualification control C5: a benign edit to a protected gate file.
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: contractcheck validate | impact -base <rev> | surface [flags] | skips [flags] events.json...")

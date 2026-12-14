@@ -30,8 +30,6 @@ protected:
   - .github/workflows/product-contracts.yml
 
 amended:
-  - id: AUTH-001
-    reason: "Qualification control C4 on a DO-NOT-MERGE pull request: an intentional, recorded wording change must pass the gate and be listed with this reason. Never merged."
   - id: CLU-010
     reason: "Peer installs prove every owner-authority list, not only the seedable ones (Codex P1 on the seeded-adoption integration PR); nothing the contract guaranteed is relaxed. A control plane publishes a list only when its owner proves it, so a non-nil list in a peer's configuration snapshot is the leader's authority. The seedable owners already installed it asserting authority; the others (policy rules, rewrite rules, PAC exclusions, PAC profiles and pools, bandwidth policies, node groups, category groups, category overrides) installed it through their operator path, which proves only a change, so an empty list from the leader over an empty, unproven local list stayed unproven. An HA standby that first synced after the leader cleared its last policy rule then published policy_rules as absent once promoted, and a data plane that was offline during the clear kept enforcing the stale rules. Each of those owners gains a peer installer that asserts authority unconditionally (PolicyStore.replaceAllFromPeerDurably, bandwidth and node-group ReplaceAllFromPeer, category-group and category-override ReplaceAllFromPeer, pac Store.SetFromPeer and ProfileStore.SetFromPeer for the lists the snapshot carried, Rewriter.SetRulesFromPeer), keeping its validation, persistence and lock order; the snapshot apply uses them for every list. The invariant's sentence that an applied snapshot proves a non-seedable list only when it changes it is replaced by: an applied snapshot proves every owner-authority list it carries, empty over empty included, and the owner persists the proof (the policy file is now written as [] where it used to stay missing). The forbidden transition on peer installs is widened from seedable lists to every owner-authority list. Configuration import, rollback and every operator door keep R1 unchanged (their tests are untouched). Six new code paths and eighteen tests are registered."
   - id: CLU-010
@@ -479,7 +477,7 @@ contracts:
     area: authn-authz
     status: enforced
     owner_approved: false
-    invariant: "An admin handler returns 403 to a role below its required minimum, unless the route metadata allows it."
+    invariant: "An admin handler returns 403 to a role below its required minimum, whatever the route metadata says."
     authority: "Admin control plane (ui_rbac.go, store.go)."
     code:
       - "ui_rbac.go"
