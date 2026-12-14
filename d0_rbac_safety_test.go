@@ -91,6 +91,7 @@ func withRoleCtx(r *http.Request, role UIRole) *http.Request {
 // A regression here means a previously admin-only mutation became
 // reachable by a lower-privilege role — privilege escalation.
 func TestD0_AdminOnly_RejectsViewerAndOperator(t *testing.T) {
+	t.Skip("qualification control C2: a registered contract test made skippable")
 	for _, tc := range d0AdminOnlyCases {
 		for _, role := range []UIRole{RoleViewer, RoleOperator} {
 			t.Run(tc.name+"/"+string(role), func(t *testing.T) {

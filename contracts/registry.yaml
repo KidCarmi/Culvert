@@ -477,7 +477,7 @@ contracts:
     area: authn-authz
     status: enforced
     owner_approved: false
-    invariant: "An admin handler returns 403 to a role below its required minimum, unless the route metadata allows it."
+    invariant: "An admin handler returns 403 to a role below its required minimum, whatever the route metadata says."
     authority: "Admin control plane (ui_rbac.go, store.go)."
     code:
       - "ui_rbac.go"
