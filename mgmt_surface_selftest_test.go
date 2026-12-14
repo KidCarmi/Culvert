@@ -101,9 +101,11 @@ func mgmtSelfTestCases(b *binding) []mgmtSelfTestCase {
 	return cases
 }
 
-// check requires rec, the run with c's fault, to fail every phase c names
-// and to run every phase c must leave green with no failure.
-func (c *mgmtSelfTestCase) check(t *testing.T, b *binding, rec *mgmtRecord) {
+// requireCaught requires rec, the run with c's fault, to fail every phase c
+// names and to run every phase c must leave green with no failure. (Not
+// named check: that is the assertion record's helper, and the surface gate
+// refuses a second declaration of it, which could stand in for it.)
+func (c *mgmtSelfTestCase) requireCaught(t *testing.T, b *binding, rec *mgmtRecord) {
 	t.Helper()
 	for _, phase := range c.phases {
 		if len(rec.failures[phase]) == 0 {
@@ -143,7 +145,7 @@ func TestManagementSurfaceHarness_SelfTest(t *testing.T) {
 		})
 		for _, c := range mgmtSelfTestCases(b) {
 			t.Run(b.Capability+"/"+string(c.fault), func(t *testing.T) {
-				c.check(t, b, runMgmtHarness(t, s, b, c.fault))
+				c.requireCaught(t, b, runMgmtHarness(t, s, b, c.fault))
 			})
 		}
 	}
@@ -165,37 +167,76 @@ func TestManagementSurfaceHarness_SelfTest(t *testing.T) {
 func TestManagementSurfaceHarness_TrafficRequiresProbe(t *testing.T) {
 	bs := mgmtBindings()
 	checked := 0
+	// No row is skipped: every row is either a Traffic row, held to the
+	// whole gate, or must not bind a Probe. Rows and engines are read-only
+	// (the surface gate refuses a write to either), so the Probe-less row
+	// is a separate value (mgmtUnprobed).
 	for i := range bs {
-		b := bs[i]
-		if !b.Traffic {
-			if b.Engine.Probe != nil {
-				t.Errorf("%s: the engine binds a Probe but the row does not declare Traffic: its datapath phase would not run", b.Capability)
-			}
-			continue
-		}
-		checked++
-		if msg := mgmtTrafficProblem(&b); msg != "" {
-			t.Errorf("bound row: %s", msg)
-		}
-		if !slices.Contains(b.requiredPhases(), mgmtPhaseDataPath) {
-			t.Errorf("%s: Traffic row does not require the %s phase", b.Capability, mgmtPhaseDataPath)
-		}
-		b.Engine.Probe = nil
-		if mgmtTrafficProblem(&b) == "" {
-			t.Errorf("%s: a Traffic row without a Probe was accepted", b.Capability)
-		}
-		rec := newMgmtRecord()
-		for _, p := range b.requiredPhases() {
-			if p != mgmtPhaseDataPath {
-				rec.counts[p] = 1
-			}
-		}
-		if got := rec.unsound(&b); len(got) != 1 || !strings.Contains(got[0], "phase "+mgmtPhaseDataPath+" executed no assertion") {
-			t.Errorf("%s: a Traffic row whose datapath phase executed no assertion is judged %q, want exactly the vacuous datapath phase", b.Capability, got)
+		b := &bs[i]
+		switch {
+		case b.Traffic:
+			checked++
+			mgmtRequireTrafficGate(t, b)
+		case b.Engine.Probe != nil:
+			t.Errorf("%s: the engine binds a Probe but the row does not declare Traffic: its datapath phase would not run", b.Capability)
 		}
 	}
 	if checked == 0 {
 		t.Fatal("no Traffic row is bound: this check would be vacuous")
+	}
+}
+
+// mgmtRequireTrafficGate requires, for Traffic row b, that the row itself
+// passes the Probe gate and requires the datapath phase, that the same row
+// without its Probe is refused, and that a run whose datapath phase executed
+// no assertion (every other required phase executed one, through the
+// record's own check) is judged vacuous in exactly that phase.
+func mgmtRequireTrafficGate(t *testing.T, b *binding) {
+	t.Helper()
+	if msg := mgmtTrafficProblem(b); msg != "" {
+		t.Errorf("bound row: %s", msg)
+	}
+	if !slices.Contains(b.requiredPhases(), mgmtPhaseDataPath) {
+		t.Errorf("%s: Traffic row does not require the %s phase", b.Capability, mgmtPhaseDataPath)
+	}
+	unprobed := mgmtUnprobed(b)
+	if unprobed.Engine.Probe != nil || mgmtTrafficProblem(&unprobed) == "" {
+		t.Errorf("%s: a Traffic row without a Probe was accepted", b.Capability)
+	}
+	rec := newMgmtRecord()
+	for _, p := range b.requiredPhases() {
+		if p != mgmtPhaseDataPath {
+			rec.check(p, true, "synthetic passing assertion")
+		}
+	}
+	if got := rec.unsound(b); len(got) != 1 || !strings.Contains(got[0], "phase "+mgmtPhaseDataPath+" executed no assertion") {
+		t.Errorf("%s: a Traffic row whose datapath phase executed no assertion is judged %q, want exactly the vacuous datapath phase", b.Capability, got)
+	}
+}
+
+// mgmtUnprobed is row b with its engine's Probe left out: a new value, equal
+// to b in every other field, built field by field because a binding row and
+// its engine are read-only (the surface gate refuses a write to either, even
+// to a copy). A field added to binding or mgmtEngine later must be added
+// here too, or the copy leaves it zero.
+func mgmtUnprobed(b *binding) binding {
+	return binding{
+		Capability: b.Capability, Method: b.Method, Path: b.Path,
+		Valid: b.Valid, Invalid: b.Invalid,
+		Direct: b.Direct, Traffic: b.Traffic,
+		Secret: b.Secret, SeedSecret: b.SeedSecret,
+		Writer: b.Writer, Write: b.Write,
+		Engine: mgmtEngine{
+			Install: b.Engine.Install, Body: b.Engine.Body,
+			Effective: b.Engine.Effective, Fingerprint: b.Engine.Fingerprint,
+			Reload: b.Engine.Reload, Audited: b.Engine.Audited,
+			Shadow: b.Engine.Shadow, Hold: b.Engine.Hold, Seed: b.Engine.Seed,
+			State: b.Engine.State, ReloadState: b.Engine.ReloadState,
+			Wipe: b.Engine.Wipe, Persist: b.Engine.Persist, Boot: b.Engine.Boot,
+			Durable: b.Engine.Durable, Artifacts: b.Engine.Artifacts,
+			Relocate: b.Engine.Relocate, Synced: b.Engine.Synced,
+			Diverge: b.Engine.Diverge,
+		},
 	}
 }
 
