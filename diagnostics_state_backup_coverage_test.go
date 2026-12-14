@@ -52,16 +52,16 @@ func TestStatePathsOutsideBackup_ReportsOnlyUnarchivedConfiguredPaths(t *testing
 			t.Chdir(tc.cwd)
 			got := statePathsOutsideBackup(dir, []backupCoveredStateFile{tc.file})
 			if (len(got) == 1) != tc.want || len(got) > 1 {
-				t.Fatalf("outside = %q, want reported=%v", got, tc.want)
+				t.Fatalf("outside = %+v, want reported=%v", got, tc.want)
 			}
 			if !tc.want {
 				return
 			}
 			// Setting names may hold a "/" ("proxy.policy_file / -policy");
 			// the file part after them must not.
-			file, named := strings.CutPrefix(got[0], tc.file.Setting+" (")
+			file, named := strings.CutPrefix(got[0].Desc, tc.file.Setting+" (")
 			if !named || strings.Contains(file, string(filepath.Separator)) {
-				t.Errorf("entry %q must name the setting and the base name only (no directory layout)", got[0])
+				t.Errorf("entry %q must name the setting and the base name only (no directory layout)", got[0].Desc)
 			}
 		})
 	}
@@ -120,8 +120,18 @@ func archivedStateOwnerPaths(root string) stateOwnerPaths {
 	}
 }
 
-// stateFileOutsideBackupRow returns the row, or nil when the contract has none.
-func stateFileOutsideBackupRow(t *testing.T) *OperatorContractCheck {
+// checkStateFilesOutsideBackup is the row exactly as buildOperatorContract
+// adds it for an administrator: one warn row, or none.
+func checkStateFilesOutsideBackup() []OperatorContractCheck {
+	admin, _ := stateFileOutsideBackupContractRows()
+	if admin.Status == diagOK {
+		return nil
+	}
+	return []OperatorContractCheck{admin}
+}
+
+// adminStateBackupRow returns the admin row, or nil when the contract has none.
+func adminStateBackupRow(t *testing.T) *OperatorContractCheck {
 	t.Helper()
 	rows := checkStateFilesOutsideBackup()
 	if len(rows) > 1 {
@@ -176,7 +186,7 @@ func TestCheckStateFilesOutsideBackup_NamesEachOwnerOutsideTheDataDir(t *testing
 			bootInspectionRulesForTest(t, dir, fc)
 			pointStateOwnersForTest(t, paths)
 
-			row := stateFileOutsideBackupRow(t)
+			row := adminStateBackupRow(t)
 			if row == nil {
 				t.Fatalf("%s outside the data dir is not reported", owner.setting)
 			}
@@ -204,7 +214,7 @@ func TestCheckStateFilesOutsideBackup_NamesEveryOwnerOutsideTheDataDir(t *testin
 	bootInspectionRulesForTest(t, dir, fc)
 	pointStateOwnersForTest(t, paths)
 
-	row := stateFileOutsideBackupRow(t)
+	row := adminStateBackupRow(t)
 	if row == nil {
 		t.Fatal("no row with every owner outside the data dir")
 	}
@@ -233,14 +243,14 @@ func TestCheckStateFilesOutsideBackup_DefaultDeploymentIsSilent(t *testing.T) {
 	paths.Categories = urlCategoriesDefaultPath
 	paths.ClusterDB = clusterDBDefaultPath
 	pointStateOwnersForTest(t, paths)
-	if row := stateFileOutsideBackupRow(t); row != nil {
+	if row := adminStateBackupRow(t); row != nil {
 		t.Fatalf("the default deployment reports a row: %q", row.Message)
 	}
 
 	fc := &FileConfig{}
 	fc.Proxy.SSLBypassFile = filepath.Join(dir, "bypass-list.json")
 	bootInspectionRulesForTest(t, dir, fc)
-	row := stateFileOutsideBackupRow(t)
+	row := adminStateBackupRow(t)
 	if row == nil || !strings.Contains(row.Message, "proxy.ssl_bypass_file (bypass-list.json)") {
 		t.Fatalf("a renamed SSL-bypass file is not reported: %+v", row)
 	}

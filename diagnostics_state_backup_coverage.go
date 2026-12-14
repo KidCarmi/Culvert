@@ -21,6 +21,14 @@ package main
 // artifact list, never the disk. The message carries setting names and base
 // names only (the report is viewer-readable and must not disclose the
 // directory layout).
+//
+// The -ui-users-file entry is admin-roster posture (whether the roster file
+// survives a restore), so it is admin-only like every other roster-derived
+// row (SEC-DIAG-ROSTER-1, operator-contract roster wall). The admin and
+// viewer renderings come from ONE read (stateFileOutsideBackupContractRows);
+// the viewer rendering omits that entry, and redactContractForRole drops the
+// row below admin when nothing else is outside, because the row's mere
+// presence, or its count, would otherwise disclose the roster state.
 
 import (
 	"fmt"
@@ -42,6 +50,17 @@ type backupCoveredStateFile struct {
 	// BuiltInDefault, when set, is a path the store uses when nothing is
 	// configured; it is not reported (see the URL categories entry).
 	BuiltInDefault string
+	// AdminRoster marks the admin roster file: reported to administrators
+	// only (see the file comment).
+	AdminRoster bool
+}
+
+// stateOutsideEntry is one store whose file no backup archives.
+type stateOutsideEntry struct {
+	// Desc is "<setting> (<base name>)".
+	Desc string
+	// AdminRoster is the store's AdminRoster flag.
+	AdminRoster bool
 }
 
 // backupCoveredStateFiles lists the stores the row checks: every backup
@@ -88,7 +107,7 @@ func backupCoveredStateFiles() []backupCoveredStateFile {
 		// other reader of it.
 		{Setting: "cluster.state_db / -cluster-db", Path: func() string { return clusterDBPathGlobal }, BuiltInDefault: clusterDBDefaultPath},
 		{Setting: "proxy.idp_profiles_file / -idp-profiles-file", Path: func() string { return idpRegistry.Path() }},
-		{Setting: "-ui-users-file", Path: func() string { p, _ := cfg.rosterPersistTarget(); return p }},
+		{Setting: "-ui-users-file", Path: func() string { p, _ := cfg.rosterPersistTarget(); return p }, AdminRoster: true},
 		// Published once at startup (initRootCA), read unlocked like the CA
 		// upload and rotation paths do.
 		{Setting: "proxy.ca_path / -ca-path", Path: func() string { return caRuntime.path }},
@@ -105,51 +124,90 @@ func absOrClean(p string) string {
 	return filepath.Clean(p)
 }
 
-// statePathsOutsideBackup returns, for each store in files whose current path
-// is not one of dir's backup artifacts, "<setting> (<base name>)".
-func statePathsOutsideBackup(dir string, files []backupCoveredStateFile) []string {
+// statePathsOutsideBackup returns each store in files whose current path is
+// not one of dir's backup artifacts.
+func statePathsOutsideBackup(dir string, files []backupCoveredStateFile) []stateOutsideEntry {
 	backed := map[string]bool{}
 	for _, a := range defaultBackupArtifacts(dir) {
 		if !a.IsDir {
 			backed[absOrClean(a.SrcPath)] = true
 		}
 	}
-	var outside []string
+	var outside []stateOutsideEntry
 	for _, f := range files {
 		p := f.Path()
 		if p == "" || (f.BuiltInDefault != "" && p == f.BuiltInDefault) {
 			continue
 		}
 		if !backed[absOrClean(p)] {
-			outside = append(outside, fmt.Sprintf("%s (%s)", f.Setting, filepath.Base(p)))
+			outside = append(outside, stateOutsideEntry{Desc: fmt.Sprintf("%s (%s)", f.Setting, filepath.Base(p)), AdminRoster: f.AdminRoster})
 		}
 	}
 	return outside
 }
 
-// checkStateFilesOutsideBackup contributes one warn row while any
-// admin-managed store persists to a file no backup archives, and nothing
-// otherwise (the default deployments persist every listed store to its
-// artifact).
-func checkStateFilesOutsideBackup() []OperatorContractCheck {
+// readStateFilesOutsideBackup is the row's single read: every listed store,
+// the admin roster file included, whose file no backup archives. Nil without
+// a data directory.
+func readStateFilesOutsideBackup() []stateOutsideEntry {
 	if dataDir == "" {
 		return nil
 	}
-	outside := statePathsOutsideBackup(dataDir, backupCoveredStateFiles())
-	if len(outside) == 0 {
-		return nil
+	return statePathsOutsideBackup(dataDir, backupCoveredStateFiles())
+}
+
+// stateFileOutsideBackupContractRows renders the row for administrators and
+// below admin from one read. The viewer rendering omits the admin roster
+// file. A rendering with nothing to report is ok: buildOperatorContract adds
+// the admin row only when it is not, and redactContractForRole drops the row
+// below admin when the viewer rendering is ok.
+func stateFileOutsideBackupContractRows() (admin, viewer OperatorContractCheck) {
+	outside := readStateFilesOutsideBackup()
+	return stateFileOutsideBackupRow(outside, true), stateFileOutsideBackupRow(outside, false)
+}
+
+// stateFileOutsideBackupRow renders outside as the row; withRoster false
+// leaves the admin roster file out. Ok (no message) when nothing remains.
+func stateFileOutsideBackupRow(outside []stateOutsideEntry, withRoster bool) OperatorContractCheck {
+	var named []string
+	for _, e := range outside {
+		if withRoster || !e.AdminRoster {
+			named = append(named, e.Desc)
+		}
 	}
-	return []OperatorContractCheck{{
+	if len(named) == 0 {
+		return OperatorContractCheck{Code: stateFileOutsideBackupCode, Status: diagOK,
+			Message: "Every admin-managed state file checked is a backup artifact"}
+	}
+	return OperatorContractCheck{
 		Code:   stateFileOutsideBackupCode,
 		Status: diagWarn,
 		Message: fmt.Sprintf("%d admin-managed state file(s) are not in any backup: --backup archives fixed names in the data directory only, "+
 			"so a restore brings these stores back empty or at their defaults although every edit was accepted: %s",
-			len(outside), strings.Join(outside, ", ")),
+			len(named), strings.Join(named, ", ")),
 		OperatorAction: "Stop the process, move each named file to its archived name in the data directory (ssl_bypass.json, dpi_patterns.json, " +
 			"policy.json, fileprofiles.json, blocklist.txt, categories.json, cluster.json, idp_profiles.json, ui_users.json, ca.bundle) " +
 			"together with its sidecars (policy: <file>.meta; blocklist: <file>.mode, <file>.manual, <file>.exceptions and <file>.sources; " +
 			"cluster state: cluster-ca.crt, cluster-ca.key, cluster-ca.kek, provenance-keyring.json and, on an HA node, ha_config.json " +
 			"from the same directory), point the setting there and start it again; until then back these files up separately. " +
 			"See docs/OPERATIONS.md §4.",
-	}}
+	}
+}
+
+// stateBackupRowBelowAdmin is the state_file_outside_backup row a non-admin
+// receives: the viewer rendering built from the same read. An ok rendering
+// (only the admin roster file is outside), or a contract built without one,
+// is returned ok, and redactContractForRole drops it (droppedBelowAdmin).
+func stateBackupRowBelowAdmin(viewer *OperatorContractCheck) OperatorContractCheck {
+	if viewer != nil && viewer.Status != diagOK {
+		return *viewer
+	}
+	return OperatorContractCheck{Code: stateFileOutsideBackupCode, Status: diagOK}
+}
+
+// droppedBelowAdmin reports a row redactContractForRole removes below admin:
+// an ok state_file_outside_backup row, which the contract never carries for an
+// administrator (the row is added only while something is outside).
+func droppedBelowAdmin(row OperatorContractCheck) bool {
+	return row.Code == stateFileOutsideBackupCode && row.Status == diagOK
 }
