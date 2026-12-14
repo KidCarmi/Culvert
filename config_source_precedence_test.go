@@ -17,9 +17,10 @@ func withAdminSettingsDurableState(t *testing.T) {
 	adminSettingsMu.Unlock()
 	// The per-setting saved claims (ADR-0066 RC3) are process state every
 	// save reads: start from none and give back the caller's set.
-	prevClaims := adminSettingClaims.Swap(0)
+	prevClaims, prevPending := adminSettingClaims.Swap(0), haPendingSettingClaims.Swap(0)
 	t.Cleanup(func() {
 		adminSettingClaims.Store(prevClaims)
+		haPendingSettingClaims.Store(prevPending)
 		adminSettingsOverriddenSurfaces.Store(prevSurfaces)
 		adminSettingsMu.Lock()
 		adminSettingsPath = prevPath
@@ -124,7 +125,8 @@ func TestSnapshotOverriddenSurfaces(t *testing.T) {
 		{AdminSettings{RateLimitSaved: true}, "rate limit"},
 		{AdminSettings{IPFilterSaved: true}, "IP filter"},
 		{AdminSettings{ConnLimitSaved: true}, "connection limit"},
-		{AdminSettings{NetworkSettingsSaved: true}, "network settings (base URL, UI SANs, forwarded-header trust)"},
+		{AdminSettings{NetworkSettingsSaved: true}, "network settings (base URL, forwarded-header trust)"},
+		{AdminSettings{UISANsSaved: true}, "UI SANs"},
 		{AdminSettings{UIAllowIPsSaved: true}, "admin-UI IP allow-list"},
 		{AdminSettings{OTLPSaved: true}, "OTLP export"},
 		{AdminSettings{MetricsTokenSaved: true}, "metrics token"},

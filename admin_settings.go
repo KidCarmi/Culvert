@@ -187,15 +187,19 @@ type AdminSettings struct {
 	// already carries it (possibly from an unrelated save by an earlier build,
 	// which cannot be told apart from a deliberate one) keeps it.
 	//
-	// NetworkSettingsSaved and UIAllowIPsSaved generalise that sentinel to the
-	// rest of the network surface (ADR-0066 RC3, stamped per setting the same
-	// way): base_url, ui_sans and trust_forwarded_headers (one admin door,
-	// POST /api/settings/network), and the admin-UI IP allow-list (POST
-	// /api/ui-allow-ips). Once set, an empty URL, an empty SAN list,
-	// forwarded-header trust OFF and an empty allow-list are restored instead
-	// of the YAML/flag seed — a GUI "off" or "remove restriction" no longer
-	// comes back at the next restart.
+	// NetworkSettingsSaved, UISANsSaved and UIAllowIPsSaved generalise that
+	// sentinel to the rest of the network surface (ADR-0066 RC3, stamped per
+	// setting the same way): base_url and trust_forwarded_headers, and
+	// separately ui_sans (all three saved by POST /api/settings/network), and
+	// the admin-UI IP allow-list (POST /api/ui-allow-ips). Once set, an empty
+	// URL, forwarded-header trust OFF, an empty SAN list and an empty
+	// allow-list are restored instead of the YAML/flag seed — a GUI "off" or
+	// "remove restriction" no longer comes back at the next restart.
+	// ui_sans has its own sentinel because an HA promotion adopts the
+	// leader's base URL and trust (NetworkSettingsSaved) but not its SANs,
+	// which are node-local and stay this node's own.
 	NetworkSettingsSaved bool `json:"network_settings_saved"`
+	UISANsSaved          bool `json:"ui_sans_saved"`
 	UIAllowIPsSaved      bool `json:"ui_allow_ips_saved"`
 
 	// Blocklist feeds (multi-feed). BlocklistFeedsSaved is a sentinel
@@ -368,7 +372,8 @@ func snapshotOverriddenSurfaces(s AdminSettings) {
 	add(s.RateLimitSaved, "rate limit")
 	add(s.IPFilterSaved, "IP filter")
 	add(s.ConnLimitSaved, "connection limit")
-	add(s.NetworkSettingsSaved, "network settings (base URL, UI SANs, forwarded-header trust)")
+	add(s.NetworkSettingsSaved, "network settings (base URL, forwarded-header trust)")
+	add(s.UISANsSaved, "UI SANs")
 	add(s.UIAllowIPsSaved, "admin-UI IP allow-list")
 	add(s.OTLPSaved, "OTLP export")
 	add(s.MetricsTokenSaved, "metrics token")
@@ -883,7 +888,7 @@ func applyAdminNetwork(s *AdminSettings) {
 	if s.NetworkSettingsSaved || s.BaseURL != "" {
 		SetProxyBaseURL(s.BaseURL)
 	}
-	if s.NetworkSettingsSaved || len(s.UISANs) > 0 {
+	if s.UISANsSaved || len(s.UISANs) > 0 {
 		uiExtraSANs = s.UISANs
 	}
 	if s.NetworkSettingsSaved || s.TrustForwardedHeaders {
@@ -1157,6 +1162,9 @@ func saveAdminSettingsWithOverrides(ov adminSaveOverrides) error {
 	defer completeAdminSaveTicket(issueAdminSaveTicket())
 	adminSettingsMu.Lock()
 	defer adminSettingsMu.Unlock()
+	// ADR-0066 RC3: the claims are read before any runtime value (see
+	// loadAdminSettingClaims for why this order is the safe one).
+	claims := loadAdminSettingClaims()
 	if ov.precondition != nil {
 		if err := ov.precondition(); err != nil {
 			return err
@@ -1228,7 +1236,7 @@ func saveAdminSettingsWithOverrides(ov adminSaveOverrides) error {
 	// ADR-0066 RC3: the trusted-proxy and RC3 sentinels are stamped per
 	// setting — only those a door has claimed (this request's or an earlier
 	// one, or the loaded file's), never all of them because this save ran.
-	stampAdminSettingClaims(&s)
+	stampAdminSettingClaims(&s, claims)
 
 	snapshotAdminEndpoints(&s)
 

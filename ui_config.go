@@ -2505,9 +2505,10 @@ func apiNetworkSettings(w http.ResponseWriter, r *http.Request) {
 		safeTrustFwd := strings.ReplaceAll(fmt.Sprintf("%v", body.TrustForwardedHeaders), "\n", "")
 		logger.Printf("UI: network settings updated (base_url=%q, ui_sans=%v, trust_fwd=%s)",
 			sanitizeLog(body.BaseURL), safeSANs, safeTrustFwd)
-		// ADR-0066 RC3: the body is a full replace of all four fields, so
-		// every accepted request saves them (empty and off included).
-		claimAdminSettings(claimNetworkSettings | claimTrustedProxyCIDRs)
+		// ADR-0066 RC3: the body is a full replace of all four fields (an
+		// absent field is applied as empty), so every accepted request saves
+		// them, empty and off included.
+		claimAdminSettings(claimNetworkSettings | claimUISANs | claimTrustedProxyCIDRs)
 		if !saveAdminSettingsForDoor(w, r, "settings.network", "updated", "network settings") {
 			return
 		}

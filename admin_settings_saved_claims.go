@@ -28,10 +28,18 @@ import "sync/atomic"
 //
 // Claims are also made by the paths that install a setting as a whole from
 // another authority: a configuration rollback or import that carries it, and
-// an HA standby adopting the leader's configuration (which its promotion
-// handover then persists). A data plane applying a control-plane snapshot
-// claims nothing: its admin_settings.json is not the source of truth for
-// CP-pushed configuration, and it never writes the file on that path.
+// an HA promotion that persists the configuration the standby adopted from
+// the leader. The standby's adoption itself only records PENDING claims
+// (haPendingSettingClaims): a standby accepts admin writes, and an unrelated
+// save there must not stamp the leader's values as this node's choice. Only
+// the promotion handover merges them (persistPromotionHandover). A data plane
+// applying a control-plane snapshot claims nothing: its admin_settings.json
+// is not the source of truth for CP-pushed configuration.
+//
+// A configuration reload (SIGHUP) skips a claimed setting
+// (adminSettingsOwn), so reload and restart agree: the saved value is what
+// the next start restores, so a reload must not install config.yaml's value
+// over it in memory only.
 type adminSettingClaim uint32
 
 const (
@@ -43,14 +51,15 @@ const (
 	claimOTLP                                            // OTLPSaved
 	claimMetricsToken                                    // MetricsTokenSaved
 	claimTrustedProxyCIDRs                               // TrustedProxyCIDRsSaved
+	claimUISANs                                          // UISANsSaved
 )
 
 // haAdoptedSettingClaims are the gated settings an HA standby takes whole
 // from the leader's configuration snapshot: the IP filter (mode and list,
 // replaced), the rate limit, the OTLP endpoint, and the base URL and
-// forwarded-header trust (NetworkSettingsSaved also gates ui_sans, which the
-// snapshot does not carry, so a promoted node keeps its own SANs pinned at
-// their value then). The per-IP connection limit is not claimed: the
+// forwarded-header trust (NetworkSettingsSaved). The node's UI SANs are not
+// in the snapshot and have their own sentinel (UISANsSaved), so a promotion
+// does not pin them. The per-IP connection limit is not claimed: the
 // snapshot carries the cap only and enablement stays node-local (CHAOS-112).
 const haAdoptedSettingClaims = claimIPFilter | claimRateLimit | claimOTLP | claimNetworkSettings
 
@@ -59,10 +68,30 @@ const haAdoptedSettingClaims = claimIPFilter | claimRateLimit | claimOTLP | clai
 // by the doors (an OR never loses a concurrent claim).
 var adminSettingClaims atomic.Uint32
 
+// haPendingSettingClaims are the settings this node adopted from an HA
+// leader's snapshot while standing by. They are not this node's claims until
+// a promotion makes the adopted configuration its own.
+var haPendingSettingClaims atomic.Uint32
+
 // claimAdminSettings records that the caller applied the given settings as
 // an explicit choice. Call it after the value is live and before the save
 // that persists it, so the save (this one or any later one) stamps it.
 func claimAdminSettings(c adminSettingClaim) { adminSettingClaims.Or(uint32(c)) }
+
+// noteHAAdoptedSettings records that a standby applied the leader's
+// configuration: pending claims, merged only by a promotion handover.
+func noteHAAdoptedSettings() { haPendingSettingClaims.Or(uint32(haAdoptedSettingClaims)) }
+
+// claimHAAdoptedSettings makes the pending HA claims this node's own. Called
+// by the promotion handover just before its save.
+func claimHAAdoptedSettings() { claimAdminSettings(adminSettingClaim(haPendingSettingClaims.Load())) }
+
+// adminSettingsOwn reports whether the admin settings own c: claimed and
+// persisted to a settings file. Without a settings file nothing survives a
+// restart, so config.yaml stays authoritative for a reload too.
+func adminSettingsOwn(c adminSettingClaim) bool {
+	return adminSettingClaim(adminSettingClaims.Load())&c != 0 && currentAdminSettingsPath() != ""
+}
 
 // claimsFromAdminSettings reads the sentinels a settings file carries.
 func claimsFromAdminSettings(s *AdminSettings) adminSettingClaim {
@@ -79,6 +108,7 @@ func claimsFromAdminSettings(s *AdminSettings) adminSettingClaim {
 		{s.OTLPSaved, claimOTLP},
 		{s.MetricsTokenSaved, claimMetricsToken},
 		{s.TrustedProxyCIDRsSaved, claimTrustedProxyCIDRs},
+		{s.UISANsSaved, claimUISANs},
 	} {
 		if f.saved {
 			c |= f.claim
@@ -87,10 +117,18 @@ func claimsFromAdminSettings(s *AdminSettings) adminSettingClaim {
 	return c
 }
 
-// stampAdminSettingClaims sets exactly the claimed sentinels on a settings
+// loadAdminSettingClaims reads the claims for one save. The save reads them
+// at the top of its locked section, BEFORE it reads any runtime value: a door
+// applies its value and only then claims it, so a claim this read sees has
+// its value already live, and every value the save then reads is that value
+// or a newer one. A sentinel can therefore never be stamped next to the value
+// it replaced. A claim made after this read is stamped by the door's own
+// save, which follows.
+func loadAdminSettingClaims() adminSettingClaim { return adminSettingClaim(adminSettingClaims.Load()) }
+
+// stampAdminSettingClaims sets exactly the claimed sentinels c on a settings
 // value the omnibus save is about to write. Caller holds adminSettingsMu.
-func stampAdminSettingClaims(s *AdminSettings) {
-	c := adminSettingClaim(adminSettingClaims.Load())
+func stampAdminSettingClaims(s *AdminSettings, c adminSettingClaim) {
 	s.RateLimitSaved = c&claimRateLimit != 0
 	s.IPFilterSaved = c&claimIPFilter != 0
 	s.ConnLimitSaved = c&claimConnLimit != 0
@@ -99,6 +137,7 @@ func stampAdminSettingClaims(s *AdminSettings) {
 	s.OTLPSaved = c&claimOTLP != 0
 	s.MetricsTokenSaved = c&claimMetricsToken != 0
 	s.TrustedProxyCIDRsSaved = c&claimTrustedProxyCIDRs != 0
+	s.UISANsSaved = c&claimUISANs != 0
 }
 
 // securityUpdateClaims is what POST /api/security submitted: the rate limit

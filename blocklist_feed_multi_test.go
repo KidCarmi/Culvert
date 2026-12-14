@@ -59,10 +59,11 @@ func swapAdminSettingsPath(t *testing.T, path string) {
 	// A new settings file owns no gated setting yet (ADR-0066 RC3 per-setting
 	// claims, which every save reads): a claim another test's door left in
 	// this process must not stamp a sentinel into this test's file.
-	origClaims := adminSettingClaims.Swap(0)
+	origClaims, origPending := adminSettingClaims.Swap(0), haPendingSettingClaims.Swap(0)
 	t.Cleanup(func() {
 		adminSettingsSaveWG.Wait()
 		adminSettingClaims.Store(origClaims)
+		haPendingSettingClaims.Store(origPending)
 		adminSettingsMu.Lock()
 		adminSettingsPath = orig
 		adminSettingsMu.Unlock()

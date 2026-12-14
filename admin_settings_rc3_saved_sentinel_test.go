@@ -27,6 +27,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,6 +82,7 @@ func rc3Boot(t *testing.T, yaml, settingsPath string) {
 	// A new process: nothing survives in memory, the per-setting saved
 	// claims included (LoadAdminSettings seeds them from the file).
 	adminSettingClaims.Store(0)
+	haPendingSettingClaims.Store(0)
 	bindFreshAdmissionOwners(t)
 	connLimiter = newConnLimiter()
 	uiExtraSANs, trustForwardedHeaders = nil, false
@@ -160,7 +162,7 @@ type rc3Case struct {
 // rc3NetworkStamps is what every POST /api/settings/network stamps: its body
 // is a full replace of base_url, ui_sans, trust_forwarded_headers and
 // trusted_proxy_cidrs.
-var rc3NetworkStamps = []string{"network_settings_saved", "trusted_proxy_cidrs_saved"}
+var rc3NetworkStamps = []string{"network_settings_saved", "ui_sans_saved", "trusted_proxy_cidrs_saved"}
 
 func rc3Cases() []rc3Case {
 	return []rc3Case{
@@ -351,7 +353,7 @@ var rc3SentinelKeys = []string{
 
 // rc3PerSettingKeys are every sentinel stamped per setting: the RC3 ones and
 // the trusted-proxy one ("align trust").
-var rc3PerSettingKeys = append(slices.Clone(rc3SentinelKeys), "trusted_proxy_cidrs_saved")
+var rc3PerSettingKeys = append(slices.Clone(rc3SentinelKeys), "ui_sans_saved", "trusted_proxy_cidrs_saved")
 
 // rc3FileSentinels reads which per-setting sentinels admin_settings.json
 // carries as true.
@@ -618,6 +620,11 @@ func TestRC3SavedSentinel_SavedNonZeroStillWins(t *testing.T) {
 	rc3Boot(t, yaml, settings)
 	rc3Door(t, apiSecurity, "/api/security", map[string]any{"rateLimitRPM": 250})
 	rc3Door(t, apiConnLimit, "/api/connlimit", map[string]any{"maxPerIP": 75})
+	// The enable branch of POST /api/connlimit claims the limit too. Its
+	// restore alone cannot show that: an enabled limit with a cap is
+	// restored by the legacy truthy gate whether or not it is stamped, so
+	// the stamp is asserted directly.
+	rc3RequireStamps(t, settings, []string{"rate_limit_saved", "conn_limit_saved"})
 
 	rc3Boot(t, yaml, settings)
 	if !rl.Enabled() || rl.Limit() != 250 {
@@ -694,7 +701,7 @@ func TestRC3SavedSentinel_BackupArchiveCarriesSentinels(t *testing.T) {
 // per-setting decision reverses that.)
 func TestRC3SavedSentinel_OverriddenSurfacesNameTheNewSentinels(t *testing.T) {
 	names := []string{"rate limit", "IP filter", "connection limit",
-		"network settings (base URL, UI SANs, forwarded-header trust)", "admin-UI IP allow-list",
+		"network settings (base URL, forwarded-header trust)", "UI SANs", "admin-UI IP allow-list",
 		"OTLP export", "metrics token", "trusted-proxy CIDRs"}
 	settings := rc3Env(t)
 	rc3Boot(t, "", settings)
@@ -708,7 +715,7 @@ func TestRC3SavedSentinel_OverriddenSurfacesNameTheNewSentinels(t *testing.T) {
 	}
 	s := rc3ReadSettings(t, settings)
 	if s.RateLimitSaved || s.IPFilterSaved || s.ConnLimitSaved || s.NetworkSettingsSaved ||
-		s.UIAllowIPsSaved || s.OTLPSaved || s.MetricsTokenSaved || s.TrustedProxyCIDRsSaved {
+		s.UIAllowIPsSaved || s.OTLPSaved || s.MetricsTokenSaved || s.TrustedProxyCIDRsSaved || s.UISANsSaved {
 		t.Errorf("a save that no door made stamped a per-setting sentinel: %+v", s)
 	}
 
@@ -740,6 +747,14 @@ func TestRC3SavedSentinel_HAPromotionStampsAdoptedSettings(t *testing.T) {
 	}
 	adminSettingsSaveWG.Wait()
 	rc3RequireStamps(t, path, nil) // control: the follower apply writes nothing
+
+	// A standby accepts admin writes. An unrelated save there must not stamp
+	// the leader's adopted values as this node's own choice: until a
+	// promotion they are pending claims only.
+	if err := SaveAdminSettings(); err != nil {
+		t.Fatal(err)
+	}
+	rc3RequireStamps(t, path, nil)
 
 	h := standbyWith(func() error { return nil })
 	if err := h.PromoteManually(); err != nil {
@@ -776,4 +791,143 @@ func TestRC3SavedSentinel_DataPlaneApplyClaimsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	rc3RequireStamps(t, path, nil)
+}
+
+// rc3ReloadYAML is a SIGHUP reload of the distributed settings: the real
+// loadFileConfig, then applyHotReloadDistributed.
+func rc3ReloadYAML(t *testing.T, yaml string) {
+	t.Helper()
+	yamlPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(yamlPath, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fc, err := loadFileConfig(yamlPath)
+	if err != nil {
+		t.Fatalf("loadFileConfig: %v", err)
+	}
+	applyHotReloadDistributed(fc)
+}
+
+// TestRC3SavedSentinel_ReloadAgreesWithRestart: once the admin saved a
+// setting (its sentinel stamped), a SIGHUP reload of an edited config.yaml
+// must leave the same value live that a restart with that file restores.
+// Before, the reload installed the YAML value in memory; the next restart
+// then brought the admin's saved value back, or, if an unrelated save had
+// captured the reloaded value in between, kept the YAML value for good.
+// The unowned row is the control: a setting no door saved still follows a
+// reload, and the restart agrees.
+func TestRC3SavedSentinel_ReloadAgreesWithRestart(t *testing.T) {
+	type row struct {
+		name           string
+		boot, reloaded string
+		door           func(t *testing.T)
+		probe          func() string
+		want           string
+	}
+	rows := []row{
+		{
+			name: "rate limit 0 saved, reload sets 50",
+			boot: "security:\n  rate_limit_rpm: 100\n", reloaded: "security:\n  rate_limit_rpm: 50\n",
+			door:  func(t *testing.T) { rc3Door(t, apiSecurity, "/api/security", map[string]any{"rateLimitRPM": 0}) },
+			probe: func() string { return fmt.Sprintf("enabled=%v limit=%d", rl.Enabled(), rl.Limit()) },
+			want:  "enabled=false limit=0",
+		},
+		{
+			name:     "IP filter saved in block mode, reload sets allow",
+			boot:     "security:\n  ip_filter_mode: block\n  ip_list: [\"192.0.2.10\", \"192.0.2.11\"]\n",
+			reloaded: "security:\n  ip_filter_mode: allow\n  ip_list: [\"192.0.2.10\", \"192.0.2.11\"]\n",
+			door:     func(t *testing.T) { rc3Door(t, apiSecurity, "/api/security", map[string]any{"ipRemove": "192.0.2.10"}) },
+			probe:    func() string { return "mode=" + ipf.Mode() },
+			want:     "mode=block",
+		},
+		{
+			name: "control: rate limit never saved, reload sets 50",
+			boot: "", reloaded: "security:\n  rate_limit_rpm: 50\n",
+			door:  func(t *testing.T) { rc3UnrelatedSave(t) },
+			probe: func() string { return fmt.Sprintf("enabled=%v limit=%d", rl.Enabled(), rl.Limit()) },
+			want:  "enabled=true limit=50",
+		},
+	}
+	for _, r := range rows {
+		for _, unrelatedSave := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s (unrelated save before restart: %v)", r.name, unrelatedSave), func(t *testing.T) {
+				settings := rc3Env(t)
+				rc3Boot(t, r.boot, settings)
+				r.door(t)
+				rc3ReloadYAML(t, r.reloaded)
+				afterReload := r.probe()
+				if unrelatedSave {
+					rc3UnrelatedSave(t)
+				}
+				rc3Boot(t, r.reloaded, settings)
+				afterRestart := r.probe()
+				if afterReload != afterRestart {
+					t.Errorf("reload and restart disagree: after the reload %s, after a restart with the same config.yaml %s", afterReload, afterRestart)
+				}
+				if afterRestart != r.want {
+					t.Errorf("after the restart %s, want %s", afterRestart, r.want)
+				}
+			})
+		}
+	}
+}
+
+// TestRC3SavedSentinel_StandbyReplayClaimsForPromotion: a restarted standby
+// replays the last leader bundle from disk (durability PR7); that adoption
+// is pending too, and a promotion before the next sync stamps it.
+func TestRC3SavedSentinel_StandbyReplayClaimsForPromotion(t *testing.T) {
+	path := handoverSetup(t)
+	isolateHAStandbyBundle(t)
+	resetReplicatedLeaderVersion(t)
+	origCS := globalConfigStore
+	globalConfigStore = &ConfigStore{}
+	t.Cleanup(func() { globalConfigStore = origCS })
+	origTrust, origBase := trustForwardedHeaders, proxyExternalBaseURL
+	t.Cleanup(func() { trustForwardedHeaders, proxyExternalBaseURL = origTrust, origBase })
+	persistHAStandbyBundle(&HAStateBundle{Version: 9001, Config: ConfigSnapshot{Version: 9001, RateLimitRPM: 0}})
+	isolateHAStandbyBundle(t) // a fresh boot: no in-memory state, the file stays
+
+	if outcome, reason, _ := replayHAStandbyBundleOutcome(); outcome != "replayed" {
+		t.Fatalf("replay outcome %q (%q), want replayed", outcome, reason)
+	}
+	if err := SaveAdminSettings(); err != nil {
+		t.Fatal(err)
+	}
+	rc3RequireStamps(t, path, nil) // pending only until a promotion
+
+	h := standbyWith(func() error { return nil })
+	if err := h.PromoteManually(); err != nil {
+		t.Fatalf("PromoteManually: %v", err)
+	}
+	rc3RequireStamps(t, path, []string{"rate_limit_saved", "ip_filter_saved", "otlp_saved", "network_settings_saved"})
+}
+
+// TestRC3SavedSentinel_RollbackClaimsAnAppliedRateLimit: a rollback to a
+// version with a positive rate limit applies it and claims it. The restore
+// alone cannot show the claim (a positive saved limit wins through the
+// legacy truthy gate too), so the stamp is asserted directly.
+func TestRC3SavedSentinel_RollbackClaimsAnAppliedRateLimit(t *testing.T) {
+	settings := rc3Env(t)
+	snapshotPolicyStoreForTest(t)
+	origDir := configVersions.Dir()
+	configVersions.SetDirForTest(t.TempDir())
+	t.Cleanup(func() { configVersions.SetDirForTest(origDir) })
+
+	bindFreshAdmissionOwners(t)
+	rl.Configure(250, time.Minute)
+	saveConfigVersion("rc3-test", "test.baseline-rate-250")
+	target := configVersions.Seq()
+
+	rc3Boot(t, "security:\n  rate_limit_rpm: 100\n", settings)
+	if rec := postRollback(t, target); rec.Code != http.StatusOK {
+		t.Fatalf("rollback = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	adminSettingsSaveWG.Wait()
+	if rl.Limit() != 250 {
+		t.Fatalf("control: rate limit %d after the rollback, want 250", rl.Limit())
+	}
+	if err := SaveAdminSettings(); err != nil { // the rollback leaves the limit runtime-only (CHAOS-46)
+		t.Fatal(err)
+	}
+	rc3RequireStamps(t, settings, []string{"ip_filter_saved", "rate_limit_saved"})
 }
