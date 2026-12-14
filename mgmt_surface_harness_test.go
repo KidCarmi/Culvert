@@ -1294,7 +1294,10 @@ func mgmtPersistAdmission(t *testing.T, path string, s adminsettings.Settings) {
 
 func mgmtIPFilterModeEngine() mgmtEngine {
 	return mgmtEngine{
-		Install: mgmtInstallAdmission,
+		Boot:      mgmtBootAdmission,
+		Durable:   func() []string { return mgmtNonEmpty(currentAdminSettingsPath()) },
+		Artifacts: []string{mgmtAdminSettingsFile},
+		Install:   mgmtInstallAdmission,
 		Body: func(_ *testing.T, _ *mgmtSession, v string) any {
 			return map[string]any{"ipFilterMode": v} // the request the GUI mode selector sends
 		},
@@ -1359,7 +1362,10 @@ func mgmtIPFilterModeEngine() mgmtEngine {
 
 func mgmtRateLimitRPMEngine() mgmtEngine {
 	return mgmtEngine{
-		Install: mgmtInstallAdmission,
+		Boot:      mgmtBootAdmission,
+		Durable:   func() []string { return mgmtNonEmpty(currentAdminSettingsPath()) },
+		Artifacts: []string{mgmtAdminSettingsFile},
+		Install:   mgmtInstallAdmission,
 		Body: func(t *testing.T, _ *mgmtSession, v string) any {
 			t.Helper()
 			n, err := strconv.Atoi(v)
@@ -1421,4 +1427,18 @@ func mgmtRateLimitRPMEngine() mgmtEngine {
 		},
 		Synced: true,
 	}
+}
+
+// mgmtBootAdmission boots the admission owners as a fresh process does:
+// fresh owners, then the persistent-admin-state slice's resolver and
+// LoadAdminSettings (applyAdminSecurity → ApplySaved).
+func mgmtBootAdmission(t *testing.T, _ *startupState) {
+	t.Helper()
+	bindFreshAdmissionOwners(t)
+	withAdminSettingsPathForTest(t, currentAdminSettingsPath())
+	durRestoreRewriteLoadState(t)
+	origCommit, origAction := requireCommitEnabled(), defaultPolicyAction()
+	t.Cleanup(func() { setRequireCommit(origCommit); setDefaultPolicyAction(origAction) })
+	setClusterRoleForTest(t, "control-plane")
+	LoadAdminSettings(resolvePersistentAdminStateStartupConfig(dataDir).AdminSettingsPath)
 }
