@@ -335,9 +335,7 @@ func buildOperatorContract() OperatorContract {
 	// restore loses them (ADR-0066). Contributes nothing when every listed
 	// store persists to its archived name in the data directory.
 	stateBackupAdmin, stateBackupViewer := stateFileOutsideBackupContractRows()
-	if stateBackupAdmin.Status != diagOK {
-		checks = append(checks, stateBackupAdmin)
-	}
+	checks = append(checks, rowUnlessOK(stateBackupAdmin)...)
 	checks = append(checks, checkConfigRestartTrust()...)
 	// OTLP export enabled but its latest push was not delivered. Contributes
 	// nothing when export is off or the latest attempt succeeded.

@@ -194,6 +194,15 @@ func stateFileOutsideBackupRow(outside []stateOutsideEntry, withRoster bool) Ope
 	}
 }
 
+// rowUnlessOK is row as the rows buildOperatorContract adds: none while it
+// is ok (the row is absent while every listed store is archived).
+func rowUnlessOK(row OperatorContractCheck) []OperatorContractCheck {
+	if row.Status == diagOK {
+		return nil
+	}
+	return []OperatorContractCheck{row}
+}
+
 // stateBackupRowBelowAdmin is the state_file_outside_backup row a non-admin
 // receives: the viewer rendering built from the same read. An ok rendering
 // (only the admin roster file is outside), or a contract built without one,
