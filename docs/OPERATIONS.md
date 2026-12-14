@@ -238,8 +238,10 @@ for example, `policy_loaded` is **informational** in `/ready`
   a fixed name in the data directory. `--backup` archives only those fixed
   names and a restore writes nowhere else, so such a store comes back empty
   or at its defaults after a restore although every edit was accepted. The
-  row names the setting and the file's base name, never the directory. To
-  clear it, stop the process, move the file to its archived name in the data
+  row names the setting and the file's base name, never the directory. The
+  `-ui-users-file` entry is admin-roster posture and is shown to
+  administrators only: below admin the row omits it, and the row is absent
+  when that is its only entry. To clear it, stop the process, move the file to its archived name in the data
   directory together with its sidecars (the policy's `<file>.meta`; the
   blocklist's `<file>.mode`, `<file>.manual`, `<file>.exceptions` and
   `<file>.sources`; for cluster state, `cluster-ca.crt`, `cluster-ca.key`,

@@ -27,7 +27,8 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   `fileprofiles_file` / `-fileprofiles-file`, `blocklist` / `-blocklist`,
   `url_categories_file`, `cluster.state_db` / `-cluster-db`,
   `idp_profiles_file` / `-idp-profiles-file`, `-ui-users-file` and
-  `ca_path` / `-ca-path`. The two working-directory built-in defaults
+  `ca_path` / `-ca-path`; the `-ui-users-file` entry is admin-roster posture
+  and is shown to administrators only. The two working-directory built-in defaults
   (`categories.json`, `cluster.json`) are not reported; see below.
   **Upgrade note:** do not copy the new example over an existing
   `config.yaml` without moving the files first, or the node boots with an
