@@ -327,14 +327,22 @@ discovers the row from, and refuses an `internal_invariant` claim on a row that
 is `kindConfig` (also the zero value of an omitted `Kind`), sets `Export`,
 `Import`, `Rollback` or `ClusterSynced`, or has a binding on the `configBackup`
 export/import/rollback document. A row field it cannot evaluate as a constant
-is refused. `AdminDurable` is persistence, not a door. The guard applies to
+is refused. A product rename fails closed too: the gate checks with go/types
+that the row type still declares `Kind` (of `kindConfig`'s type), the four
+flags as `bool` and `Bindings` (a slice of structs with a string `Struct`
+field), and that the package still declares the `kindConfig` constant and the
+`configBackup` type. If any is missing, every `internal_invariant` claim on the
+registry is refused, naming the missing identifier, instead of the guard
+silently no longer seeing that door. `AdminDurable` is persistence, not a door. The guard applies to
 `internal_invariant` only: a `secret` is routinely an operator setting with a
 write path, and `bootstrap`, `break_glass` and `dependency` cannot claim a
 registry row. Before it, only the owner's signature kept an admin-written
-setting such as `require_commit` out of the class. It does not see an admin
-route that returns a value through a different field (for example
-`ca_fingerprint`, which `GET /api/cluster/ca` reports from the CA itself);
-that remains the reviewer's and the owner's check.
+setting such as `require_commit` out of the class. Residual gap: it does not
+see an admin route that returns a value through a different field (for example
+`ca_fingerprint`, which `GET /api/cluster/ca` reports from the CA itself, or
+`snapshot_version`, `snapshot_lineage`, `snapshot_epoch` and `policy_version`,
+which status and diagnose routes report); that remains the reviewer's and the
+owner's check until a behavioural crawler covers internal invariants.
 
 Why these and not fewer: the eight cover every row of the inventory. Each
 differs from its neighbor in at least one required or forbidden surface.

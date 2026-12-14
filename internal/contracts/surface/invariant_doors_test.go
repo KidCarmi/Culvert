@@ -26,6 +26,8 @@ const (
 	kindMeta
 )
 
+type configBackup struct{}
+
 type surfaceBinding struct {
 	Struct string
 	Field  string
@@ -65,9 +67,20 @@ const doorRefusal = "is not an internal invariant: an operator, admin or backup 
 // internal_invariant.
 func doorControl(t *testing.T, id, defect, want, row string) control {
 	t.Helper()
+	return schemaControl(t, id, defect, want, "", "", row)
+}
+
+// schemaControl is doorControl on a registry schema with oldDecl replaced by
+// newDecl (a product rename), when oldDecl is not empty.
+func schemaControl(t *testing.T, id, defect, want, oldDecl, newDecl, row string) control {
+	t.Helper()
+	rowTypes := doorRowTypes
+	if oldDecl != "" {
+		rowTypes = edit(t, rowTypes, oldDecl, newDecl)
+	}
 	return control{id: id, defect: defect, want: want,
 		code: map[string]func(string) string{"main.go": func(s string) string {
-			return edit(t, s, fixtureRowTypes, strings.Replace(doorRowTypes, "%s", row, 1))
+			return edit(t, s, fixtureRowTypes, strings.Replace(rowTypes, "%s", row, 1))
 		}},
 		manifest: withCapability(t, ncMarkerInvariant),
 		approve:  signedInvariant,
@@ -105,11 +118,19 @@ func doorControls(t *testing.T) []control {
 		{id: "explicitFalse", defect: "POSITIVE CONTROL: door flags explicitly false", want: "",
 			row: metaMarker + `, Export: false, Import: false, Rollback: false, ClusterSynced: false`},
 	}
-	out := make([]control, 0, len(cases))
+	out := make([]control, 0, len(cases)+2)
 	for _, c := range cases {
 		out = append(out, doorControl(t, "DOOR-"+c.id, c.defect, c.want, c.row))
 	}
-	return out
+	// A product rename must not silently hide a door: the guard checks the
+	// registry schema it reads and refuses when a name it relies on is gone.
+	return append(out,
+		schemaControl(t, "DOOR-renamedClusterSynced", "row flag ClusterSynced renamed: the sync door would go unseen",
+			"is missing row field ClusterSynced of type bool", "\tClusterSynced bool\n", "\tSynced        bool\n", metaMarker+`, Synced: true`),
+		schemaControl(t, "DOOR-renamedConfigBackup", "configBackup document type renamed: the backup door would go unseen",
+			"is missing type configBackup", "type configBackup struct{}", "type configExport struct{}",
+			`Kind: kindMeta, Bindings: []surfaceBinding{{Struct: "configExport", Field: "Marker"}}`),
+	)
 }
 
 type doorCase struct{ id, defect, want, row string }

@@ -27,7 +27,10 @@ import (
 // and module); the managed classes are expected to have doors.
 //
 // Unreadable is refused: a row whose kind, door flag or binding struct is not
-// a constant the gate can evaluate cannot be shown to have no door.
+// a constant the gate can evaluate cannot be shown to have no door. So is a
+// registry whose schema no longer declares a name the guard reads (a renamed
+// flag, the kindConfig constant or the configBackup type): a product rename
+// must not make the guard stop seeing a door.
 
 // Row field and product names the guard reads (config_surfaces.go).
 const (
@@ -51,8 +54,14 @@ var surfaceDoorFlags = []struct{ field, says string }{
 	{"ClusterSynced", "control-plane sync pushes it to data planes (ClusterSynced)"},
 }
 
-// surfaceDoors lists the doors a configSurfaces row literal declares.
-func surfaceDoors(p *packages.Package, fields map[string]ast.Expr) []string {
+// surfaceDoors lists the doors a configSurfaces row literal declares. A
+// schema the guard cannot fully read is one unreadable door: a renamed field
+// fails closed instead of silently hiding a door.
+func surfaceDoors(p *packages.Package, row *ast.CompositeLit, fields map[string]ast.Expr) []string {
+	if gaps := surfaceSchemaGaps(p, row); len(gaps) > 0 {
+		return []string{doorUnreadable + "the configSurfaces schema the guard reads is missing " + strings.Join(gaps, ", ") +
+			", so a renamed name could hide a door"}
+	}
 	var doors []string
 	if door := surfaceKindDoor(p, fields[surfaceKindField]); door != "" {
 		doors = append(doors, door)
@@ -71,6 +80,75 @@ func surfaceDoors(p *packages.Package, fields map[string]ast.Expr) []string {
 		}
 	}
 	return append(doors, surfaceBindingDoors(p, fields[surfaceBindingsKey])...)
+}
+
+// surfaceSchemaGaps lists every name the guard relies on that the package or
+// the row's type no longer declares with the expected type: the kindConfig
+// constant, the configBackup type, the row fields Kind (of kindConfig's
+// type), the four door flags (bool) and Bindings (a slice of structs with a
+// string Struct field).
+func surfaceSchemaGaps(p *packages.Package, row *ast.CompositeLit) []string {
+	scope := p.Types.Scope()
+	var gaps []string
+	cfg, _ := scope.Lookup(surfaceKindConfig).(*types.Const)
+	if cfg == nil {
+		gaps = append(gaps, "constant "+surfaceKindConfig)
+	}
+	if tn, _ := scope.Lookup(surfaceBackupStruct).(*types.TypeName); tn == nil {
+		gaps = append(gaps, "type "+surfaceBackupStruct)
+	}
+	fields := structFields(p.TypesInfo.TypeOf(row))
+	if fields == nil {
+		return append(gaps, "a struct row type")
+	}
+	if k := fields[surfaceKindField]; k == nil || (cfg != nil && !types.Identical(k.Type(), cfg.Type())) {
+		gaps = append(gaps, "row field "+surfaceKindField+" of "+surfaceKindConfig+"'s type")
+	}
+	for _, f := range surfaceDoorFlags {
+		if v := fields[f.field]; v == nil || !hasBasicKind(v.Type(), types.Bool) {
+			gaps = append(gaps, "row field "+f.field+" of type bool")
+		}
+	}
+	return append(gaps, bindingSchemaGaps(fields[surfaceBindingsKey])...)
+}
+
+// bindingSchemaGaps checks that Bindings is a slice of structs whose Struct
+// field is a string.
+func bindingSchemaGaps(v *types.Var) []string {
+	if v == nil {
+		return []string{"row field " + surfaceBindingsKey}
+	}
+	sl, ok := v.Type().Underlying().(*types.Slice)
+	if !ok {
+		return []string{"row field " + surfaceBindingsKey + " of a slice type"}
+	}
+	if b := structFields(sl.Elem())[surfaceStructKey]; b == nil || !hasBasicKind(b.Type(), types.String) {
+		return []string{"binding field " + surfaceStructKey + " of type string"}
+	}
+	return nil
+}
+
+// structFields maps the field names of t's underlying struct (nil when t is
+// not a struct).
+func structFields(t types.Type) map[string]*types.Var {
+	if t == nil {
+		return nil
+	}
+	st, ok := t.Underlying().(*types.Struct)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]*types.Var, st.NumFields())
+	for i := range st.NumFields() {
+		out[st.Field(i).Name()] = st.Field(i)
+	}
+	return out
+}
+
+// hasBasicKind reports whether t's underlying type is the basic kind k.
+func hasBasicKind(t types.Type, k types.BasicKind) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Kind() == k
 }
 
 // surfaceKindDoor reports the row's kind as a door when it is kindConfig,
