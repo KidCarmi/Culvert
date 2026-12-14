@@ -218,6 +218,14 @@ jobs:
           GOINSECURE: ""
           GOMODCACHE: ${{ runner.temp }}/msc-gomodcache
           GOCACHE: ${{ runner.temp }}/msc-gocache
+          # Read by no command: the checker reads the inventory-expansion file
+          # at its own fixed path (surface.ExpansionsPath). Naming it here puts
+          # it on the governance surface every checker derives from this
+          # workflow's base and head copies (a path in a step's env), so a
+          # change to it needs a base-key approval even under a checker that
+          # predates the file, including the one that runs on the pull request
+          # introducing it.
+          MSC_EXPANSIONS_FILE: contracts/management-surface-expansions.yaml
         run: |
           set -euo pipefail
           toolchain=$(go -C "$GITHUB_WORKSPACE" env GOTOOLCHAIN)
