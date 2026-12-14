@@ -1348,8 +1348,9 @@ one base.**
     go.mod's `go`, `toolchain` and `godebug`;
   - `go.work`, `go.work.sum` and `vendor/` in full;
   - the files the checker and the signature steps read from the base itself:
-    the signer list and `contracts/standing-policies/` (policies and their
-    signatures);
+    the signer list, `contracts/standing-policies/` (policies and their
+    signatures) and the inventory-expansion file
+    `contracts/management-surface-expansions.yaml` (§16.7);
   - `go.mod` and `go.sum` only through the effective build (a bump of a
     module the checker does not import needs no signature), and
     `frontend/package-lock.json` by projection (the `typescript` entry the job
@@ -1550,13 +1551,40 @@ Separate branch and PR, sequenced so the proof comes first:
 | Build variants | Bounded: linux/amd64, default tags | PR-1: run discovery for each supported `GOOS/GOARCH` and release build tag set; the union must be claimed |
 | JSON configuration (AdminSettings, persisted stores) | Via `configSurfaces` rows | PR-7: JSON decode sites into persisted types become `file:json:` declarations, like YAML |
 | Installers (`scripts/install.sh`, agent `install.sh`) | Inventory only | PR-8: shell AST (`mvdan.cc/sh`) extraction of `${CULVERT_*}` knobs and prompts → `installer:` declarations |
-| Compose, systemd, Dockerfiles | Discovery implemented (`internal/contracts/surface/discover_deploy.go`): root Compose files and Dockerfiles, and Compose files, Dockerfiles and units under `packaging/` and `deploy/` | Each `command:`/`entrypoint:`/`CMD`/`ExecStart` flag and `environment:`/`ENV`/`Environment=` variable resolves to the product declaration it sets (artifact position added as evidence; a `CMD` flag must be a claimed flag). A flag the product does not define, or an artifact outside the modelled subset, is a discovery issue. An env var or env file no declaration covers is a new `deploy:` declaration. Bounded: Compose interpolation variables, HEALTHCHECK, installer scripts, drop-ins (refused) |
+| Compose, systemd, Dockerfiles | Discovery implemented (`internal/contracts/surface/discover_deploy.go`): root Compose files and Dockerfiles, and Compose files, Dockerfiles and units under `packaging/` and `deploy/` | Each `command:`/`entrypoint:`/`CMD`/`ExecStart` flag and `environment:`/`ENV`/`Environment=` variable resolves to the product declaration it sets (artifact position added as evidence; a `CMD` flag must be a claimed flag). A flag the product does not define, or an artifact outside the modelled subset, is a discovery issue. An env var or env file no declaration covers is a new `deploy:` declaration, which the owner classifies or lists as an inventory expansion (below). Bounded: Compose interpolation variables, HEALTHCHECK, installer scripts, drop-ins (refused) |
 | Legacy GUI (`static/index.html`) | Worker extractor proven (TS compiler, JS mode) | PR-6: promote it into the frontend extract; `data-capability` required on legacy controls of managed capabilities |
 | React GUI | Prototype → PR-1 | Done in prototype |
 | External module internals | Declared, not analysed (§13.10) | Optional read-only analysis of module-cache sources |
 
 Any channel not listed is **unsupported**. The report states the supported
 channel list on every run, so silence cannot be read as coverage.
+
+**Inventory expansions** (`contracts/management-surface-expansions.yaml`,
+`internal/contracts/surface/expansions.go`). A new channel can find
+declarations nobody has classified. Claiming them in the manifest would grow
+the debt or the unclassified baseline, which only shrink; leaving them out
+fails the channel's first pull request. An inventory expansion is the third
+state: a declaration the inventory now sees and the owner has not classified.
+It is listed in its own file, which the base checker of the introducing pull
+request does not read, and the report prints it as `inventory expansion (not
+debt)`, never in the debt or baseline totals. The rules:
+
+1. The file is on the governance surface (§16.2): every change needs an owner approval
+   bound to the governance digest and signed by a base key.
+2. Only kinds in the checker's `expansionKinds` (today `deploy`), and only
+   declarations discovery finds; an entry for anything else is a stale claim.
+3. Each entry has an owner from the base manifest, a reason and an expiry
+   inside the 180-day horizon, checked against the trusted live clock (the
+   `-today` default, as for exemptions); an expired entry is a problem.
+4. Shrink-only: once the base has the file, an added or changed entry is a
+   problem even when signed. Only the pull request that introduces the file
+   adds entries, under rule 1.
+5. A declaration a capability or an exemption claims cannot also be listed.
+
+The first entry is `deploy:proxy:env:TZ` (`TZ=UTC` in both Compose files).
+Open owner question: whether a `bootstrap` or `break_glass` capability may
+claim `deploy:` declarations (`classes.go` is unchanged; neither class lists
+the kind today).
 
 ### 16.8 Coordination (requirement 6)
 

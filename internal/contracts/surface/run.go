@@ -45,6 +45,9 @@ type RunInput struct {
 	// extract with no rows is a problem, not a note, because the trusted
 	// workflow always supplies them (ADR-0066 W-PR2: fail closed).
 	RequireInputs bool
+	// Expansions is the inventory-expansion file at the head and the base
+	// (expansions.go); nil when not read.
+	Expansions *ExpansionsInput
 	// Policies are the BASE revision's standing policies; nil when not
 	// supplied (no base). Never read from the head.
 	Policies     *PolicyInput
@@ -60,6 +63,10 @@ type Report struct {
 	Debt           int
 	BaselineClaims int
 	BaseCompared   bool
+	// Expansions lists each valid inventory expansion: a declaration the
+	// inventory sees that no capability classifies yet, counted apart from
+	// the debt and the unclassified baseline (design §16.7).
+	Expansions []string
 	// PolicyScopes is each valid base policy's exact authorized set and the
 	// discovered declarations in it; PolicyUses lists every standing-policy
 	// use (design §16.2 rule 3).
@@ -125,7 +132,8 @@ func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 		r.Problems = append(r.Problems, err.Error())
 	}
 	ci := CheckInput{Head: head, Base: base, Decls: inv.Decls, Tree: os.DirFS(in.Repo),
-		Approved: set(in.Approved), Today: in.Today, Frontend: fe, Bindings: in.Bindings, PolicyUses: &r.PolicyUses}
+		Approved: set(in.Approved), Today: in.Today, Frontend: fe, Bindings: in.Bindings, PolicyUses: &r.PolicyUses,
+		Expansions: in.Expansions, ExpansionUses: &r.Expansions}
 	if base != nil && in.Policies != nil {
 		// An unusable BASE policy is a NOTE, never a PROBLEM: it must not
 		// block unrelated pull requests (design §16.2 defaults).
@@ -259,6 +267,12 @@ func (r *Report) Write(w io.Writer, enforcing bool) error {
 	fmt.Fprintf(&b, "declarations: %d (%s)\n", len(r.Declarations), EscapeText(r.kindCounts()))
 	fmt.Fprintf(&b, "capabilities: %d (%s)\n", r.Capabilities, EscapeText(countList(r.ByClass)))
 	fmt.Fprintf(&b, "debt entries: %d; unclassified baseline claims: %d\n", r.Debt, r.BaselineClaims)
+	if len(r.Expansions) > 0 {
+		fmt.Fprintf(&b, "inventory expansions (not debt): %d\n", len(r.Expansions))
+	}
+	for _, x := range r.Expansions {
+		fmt.Fprintf(&b, "inventory expansion (not debt): %s\n", EscapeText(x))
+	}
 	for _, n := range r.Notes {
 		fmt.Fprintf(&b, "NOTE %s\n", EscapeText(n))
 	}

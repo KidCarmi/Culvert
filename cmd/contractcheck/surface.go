@@ -139,6 +139,9 @@ func surfaceInput(f *surfaceFlags) (*surface.RunInput, func(), error) {
 			return nil, noop, err
 		}
 	}
+	if in.Expansions, err = expansionsInput(in.Governance); err != nil {
+		return nil, noop, err
+	}
 	if f.openapi != "" {
 		if in.OpenAPI, err = os.ReadFile(filepath.Clean(f.openapi)); err != nil { // #nosec G304 G703 -- operator/CI-supplied path of a gate input
 			return nil, noop, fmt.Errorf("surface: read OpenAPI spec: %w", err)

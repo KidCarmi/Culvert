@@ -1,0 +1,20 @@
+# Management Surface Contract: inventory expansions (ADR-0066, design §16.7).
+#
+# A declaration a discovery channel now finds but the owner has not classified.
+# It is NOT debt and NOT an unclassified-baseline claim, and the report lists it
+# apart from both. Rules (internal/contracts/surface/expansions.go):
+#   - governed: any change needs an owner approval signed by a base key;
+#   - only deployment-channel declarations (kind deploy), and only ones
+#     discovery finds (an entry for anything else is a stale claim);
+#   - each entry has a base-manifest owner, a reason and an expiry inside the
+#     180-day approval horizon; an expired entry fails the gate;
+#   - shrink-only: once this file is on the base branch an entry can be removed
+#     (when the owner classifies the declaration in the manifest) but never
+#     added or changed, signed or not;
+#   - a declaration a capability or an exemption claims cannot also be listed.
+version: 1
+expansions:
+  - id: "deploy:proxy:env:TZ"
+    owner: "platform"
+    reason: "TZ=UTC is a pinned deployment constant set by docker-compose.yml and docker-compose.ha.yml (proxy and dp services). No Culvert code reads it; the Go runtime's time package does (it sets time.Local), so it pins the process's local time zone to UTC. The owner classifies it (for example as an unclassified-baseline claim or a capability) before this entry expires."
+    expires: "2027-06-01"

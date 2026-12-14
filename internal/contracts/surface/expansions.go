@@ -1,0 +1,177 @@
+package surface
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/goccy/go-yaml"
+)
+
+// Inventory expansions (design §16.7).
+//
+// A new discovery channel can find declarations no capability classifies yet.
+// Listing them in the manifest would grow the debt or the unclassified
+// baseline, which only shrink; leaving them out fails the gate on the channel's
+// first pull request. An inventory expansion is the third state: a declaration
+// the inventory now SEES but the owner has not classified, recorded outside the
+// manifest in ExpansionsPath and never counted as debt or baseline.
+//
+// The file is narrow on purpose:
+//
+//   - governed: ExpansionsPath is on the governance surface
+//     (governance_surface.go), so any change needs an owner approval signed by a
+//     base key;
+//   - only for the kinds in expansionKinds, a constant of the checker, so a pull
+//     request cannot widen it without a governed checker change;
+//   - only for a declaration discovery finds: an entry for one it does not find
+//     is a stale claim;
+//   - each entry has a base-manifest owner, a reason and an expiry inside the
+//     approval horizon (MaxApprovalDays), checked against the trusted live clock
+//     like an exemption;
+//   - shrink-only: once the base has the file, an entry may be removed but never
+//     added or changed, signed or not; only the pull request that introduces the
+//     file adds entries, under the governance signature;
+//   - never double-counted: a declaration a capability or an exemption claims
+//     cannot also be an expansion.
+
+// ExpansionsPath is the inventory-expansion file. The checker reads it at this
+// fixed path from the head tree and the base revision; neither the workflow nor
+// a pull request chooses it.
+const ExpansionsPath = "contracts/management-surface-expansions.yaml"
+
+// expansionKinds are the declaration kinds an inventory expansion may list:
+// only the deployment channel, whose declarations are settings shipped
+// artifacts pass that no product code reads.
+var expansionKinds = map[string]bool{KindDeploy: true}
+
+// ExpansionsInput is the inventory-expansion file at the head and the base.
+type ExpansionsInput struct {
+	// Head is the head file; nil when the head has none.
+	Head []byte
+	// Base is the base file and BasePresent whether the base revision has one
+	// (an empty base file is present, with no entries).
+	Base        []byte
+	BasePresent bool
+}
+
+// Expansion is one inventory-expansion entry.
+type Expansion struct {
+	ID      string `yaml:"id"`
+	Owner   string `yaml:"owner"`
+	Reason  string `yaml:"reason"`
+	Expires string `yaml:"expires"`
+}
+
+type expansionsFile struct {
+	Version    int         `yaml:"version"`
+	Expansions []Expansion `yaml:"expansions"`
+}
+
+// parseExpansions decodes the file strictly: unknown fields, duplicate keys and
+// a second document are errors.
+func parseExpansions(b []byte) ([]Expansion, error) {
+	var f expansionsFile
+	dec := yaml.NewDecoder(bytes.NewReader(b), yaml.DisallowUnknownField(), yaml.Strict())
+	if err := dec.Decode(&f); err != nil {
+		return nil, fmt.Errorf("does not parse strictly: %s", firstLine(err.Error()))
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("more than one YAML document")
+	}
+	if f.Version != 1 {
+		return nil, fmt.Errorf("version %d is not supported (want 1)", f.Version)
+	}
+	return f.Expansions, nil
+}
+
+// expansions validates the head file and records the valid entries in
+// c.expanded. It runs after every capability and exemption has claimed.
+func (c *checker) expansions() {
+	c.expanded = map[string]bool{}
+	x := c.in.Expansions
+	if x == nil || x.Head == nil {
+		return
+	}
+	head, err := parseExpansions(x.Head)
+	if err != nil {
+		c.bad("%s %s", ExpansionsPath, err)
+		return
+	}
+	var base map[string]Expansion
+	if x.BasePresent {
+		base = map[string]Expansion{}
+		// An unparseable base lists nothing, so every head entry counts as
+		// added: the failure is toward refusing.
+		if list, err := parseExpansions(x.Base); err == nil {
+			for _, e := range list {
+				base[e.ID] = e
+			}
+		}
+	}
+	valid := map[string]*Expansion{}
+	seen := map[string]bool{}
+	for i := range head {
+		e := &head[i]
+		if seen[e.ID] {
+			c.bad("%s: %s: duplicate inventory expansion", ExpansionsPath, e.ID)
+			delete(valid, e.ID)
+			continue
+		}
+		seen[e.ID] = true
+		if c.expansionValid(e, base) {
+			valid[e.ID] = e
+		}
+	}
+	for _, id := range sortedMapKeys(valid) {
+		c.expanded[id] = true
+		if c.in.ExpansionUses != nil {
+			e := valid[id]
+			*c.in.ExpansionUses = append(*c.in.ExpansionUses,
+				fmt.Sprintf("%s (owner %s, expires %s): %s", id, e.Owner, e.Expires, e.Reason))
+		}
+	}
+}
+
+// expansionValid applies every rule to one entry and reports whether it holds.
+func (c *checker) expansionValid(e *Expansion, base map[string]Expansion) bool {
+	where := ExpansionsPath + ": " + e.ID
+	n := len(c.problems)
+	kind, _, _ := strings.Cut(e.ID, ":")
+	if !expansionKinds[kind] {
+		c.bad("%s: kind %q cannot be an inventory expansion (only %s): classify it in the manifest",
+			where, kind, strings.Join(sortedMapKeys(expansionKinds), ", "))
+	}
+	if _, ok := c.declByID[e.ID]; !ok {
+		c.bad("%s: discovery no longer finds this declaration (stale claim): remove the entry", where)
+	}
+	if strings.TrimSpace(e.Reason) == "" || !contains(c.ref.Owners, e.Owner) {
+		c.bad("%s: an inventory expansion needs a reason and an accountable owner from the base manifest", where)
+	}
+	switch msg := window(e.Expires, c.in.Today); {
+	case msg == "":
+	case strings.HasPrefix(msg, "has passed"):
+		c.bad("%s: inventory expansion expired on %s: classify the declaration in the manifest", where, e.Expires)
+	case strings.HasPrefix(msg, "is beyond"):
+		c.bad("%s: inventory expansion expiry beyond the %d-day horizon", where, MaxApprovalDays)
+	default:
+		c.bad("%s: inventory expansion expiry %s", where, msg)
+	}
+	if base != nil {
+		switch prev, ok := base[e.ID]; {
+		case !ok:
+			c.bad("%s: added to an inventory-expansion file the base already has: the file only shrinks "+
+				"(an owner signature does not lift this); classify the declaration in the manifest", where)
+		case prev != *e:
+			c.bad("%s: changed from the base entry: the file only shrinks; remove the entry or classify "+
+				"the declaration in the manifest", where)
+		}
+	}
+	if owner, ok := c.claimedBy[e.ID]; ok {
+		c.bad("%s: also claimed by %s: a declaration is classified or an inventory expansion, never both", where, owner)
+	}
+	return len(c.problems) == n
+}

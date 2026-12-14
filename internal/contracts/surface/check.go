@@ -36,6 +36,10 @@ type CheckInput struct {
 	Unusable []UnusablePolicy
 	// PolicyUses, when set, receives one line per standing-policy use.
 	PolicyUses *[]string
+	// Expansions is the inventory-expansion file (expansions.go); nil when
+	// not read. ExpansionUses, when set, receives one line per valid entry.
+	Expansions    *ExpansionsInput
+	ExpansionUses *[]string
 }
 
 // checker accumulates problems for one Check run.
@@ -48,6 +52,7 @@ type checker struct {
 	claimedBy map[string]string
 	debt      map[string]map[string]bool
 	tests     *testChecker
+	expanded  map[string]bool // valid inventory expansions
 }
 
 func (c *checker) bad(format string, a ...any) {
@@ -89,6 +94,7 @@ func Check(in CheckInput) []string {
 	c.lowRequirementApprovals()
 	c.internalNotOperatorDocumented()
 	c.exemptions()
+	c.expansions()
 	c.unclaimed()
 	if in.Base != nil {
 		c.problems = append(c.problems, compareBase(in.Base, in.Head, c.tests, in.Approved, in.Bindings)...)
@@ -211,7 +217,7 @@ func (c *checker) internalNotOperatorDocumented() {
 func (c *checker) unclaimed() {
 	exempt := c.implicitlyGoverned()
 	for _, d := range c.in.Decls {
-		if _, ok := c.claimedBy[d.ID()]; ok || exempt(d) {
+		if _, ok := c.claimedBy[d.ID()]; ok || exempt(d) || c.expanded[d.ID()] {
 			continue
 		}
 		if d.Kind == KindMain {

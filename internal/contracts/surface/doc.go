@@ -27,6 +27,9 @@
 //     sets; a flag the product does not define, or anything the analyser
 //     cannot read, is a discovery issue; an environment variable or env file
 //     no declaration covers is a new "deploy" declaration.
+//   - Inventory expansions (expansions.go): a governed, shrink-only,
+//     expiring list of "deploy" declarations the owner has not classified
+//     yet, reported apart from the debt and the unclassified baseline.
 //   - Checking (Check, CheckBindings, CheckFrontend, CheckOpenAPI): claims,
 //     the class rule table, surfaces, behavioural test references (with
 //     transitive same-package skip detection), debt that may only shrink,
