@@ -470,7 +470,7 @@ func mgmtJSONKey(field string, tag *ast.BasicLit) string {
 	for raw != "" {
 		raw = strings.TrimLeft(raw, " ")
 		key, rest, ok := strings.Cut(raw, ":")
-		if !ok || len(rest) == 0 || rest[0] != '"' {
+		if !ok || rest == "" || rest[0] != '"' {
 			break
 		}
 		end := strings.Index(rest[1:], `"`)
