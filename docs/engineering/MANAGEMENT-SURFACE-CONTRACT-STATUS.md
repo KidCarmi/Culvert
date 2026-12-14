@@ -136,6 +136,7 @@ Merge order: #2291 → #2306 (rebase on main: the cherry-pick drops out; revalid
              `claude/adr0066-default-action-row` (28ab23e) on a local integration; its PR opens once #2333 and #2330 land.
              #2327 retargets to main after #2306. #2307, #2308, #2309, #2310, #2329, #2331, #2332, #2334, #2335 are
              independent of the chain (#2335 and #2326 share a trivial registry conflict: keep both).
+             #2339 (test-only HA determinism fix) is independent and unblocks this PR's Deep gate once on main.
 Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2188, #2189, #2190, #2193, #2201, #2253)
 ```
 
@@ -160,6 +161,7 @@ Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2
 | Reader wall stage 3b: default-action MGT-001 row | `claude/adr0066-default-action-row` (28ab23e, no PR yet) | 3a + #2333 + #2336 + #2330 | Row `proxy.policy.default_action` through the real proxy (incl. empty-default with/without rules); harness-wide no-write and divergence guards | Proven on a local integration: 19-mutant set; guards fail a live-applying or live-reading reader. PR opens once #2333 and #2330 land; must precede #2326 |
 | Internal invariants never returned by a GET | `claude/adr0066-invariant-crawler` (#2335) | main | Test (MGT-001 amended): seeds every manifest `internal_invariant` field through its real owner door, crawls every GET; unseedable fields fail closed; a detector control (`snapshot_version`) proves the chain on main | PR open. Failing-first: classifying `snapshot_version` fails naming `GET /api/cluster/convergence`; `traffic_key_rotation_seq` is really disclosed (confirms #2329's exclusion). Known gap: `snapshot_lineage` (HA-only copy) |
 | HA join-token material in the audit log (RC7) | `claude/adr0066-ha-token-audit` (#2334) | main | Runtime fix: `cluster.ha-enable` named the token by its first 8 hex chars (viewer-readable audit); now `token_sha256=<16 hex>` | PR open, CI green, Codex clean |
+| Test infrastructure: HA promise test order dependence | `claude/ha-promise-alert-isolation` (#2339) | main | Test-only: `go alerts.Fire` reads the global sink at delivery time, so an earlier test's page was counted (Deep determinism red on #2306 `7253b57`); the test now counts only pages for its own leader address, plus an attribution guard and a deterministic straggler harness | PR open. Harness: 50/50 failures on main, 0/50 fixed; mutation (standby pages while promised) caught `paged=7`; 1340/1340 focused `-race -shuffle` |
 
 **Reader wall (design decision, 2026-12-14).** #2326's reader rule lets Reload and ReloadState build a fresh owner only
 through module-internal packages. That works for settings with their own state file and an internal owner (DPI, SSL
