@@ -2059,6 +2059,9 @@ func checkCDR() OperatorContractCheck {
 	poolSize := cdrPool.Len()
 	switch {
 	case poolSize == 0:
+		if row, ok := checkCDRNoPoolMember(); ok {
+			return row
+		}
 		return OperatorContractCheck{
 			Code:           "cdr",
 			Status:         diagFail,
@@ -2085,7 +2088,7 @@ func checkCDR() OperatorContractCheck {
 			OperatorAction: "Set a fail-mode and default profile under CDR → Configuration.",
 		}
 	}
-	return checkCDRCapacity()
+	return withCDRUnpooled(checkCDRCapacity())
 }
 
 // checkCDRCapacity reports an enabled, configured, available CDR pool. The
