@@ -33,12 +33,13 @@ func (s *deployScan) service(cs *composeService, all []*composeService) {
 		s.issue("%s:%d (%s): %s not modelled for a product service", cs.file, cs.line, ctx, strings.Join(cs.unsupported, ", "))
 		return
 	}
-	if cs.build == nil && cs.image == "" && cs.command.set && !cs.entrypoint.set {
-		s.issue("%s:%d (%s): an override service that sets command without entrypoint is not modelled", cs.file, cs.line, ctx)
+	if msg := overrideMerge(cs, all); msg != "" {
+		s.issue("%s:%d (%s): %s", cs.file, cs.line, ctx, msg)
 		return
 	}
+	s.probe(cs.file, ctx+" healthcheck", cs.health.argv)
 	argv, own := serviceArgv(cs, img.config(st))
-	res, err := analyseArgv(argv, s.bins)
+	res, err := analyseArgv(argv, s.prod)
 	if err != nil {
 		s.issue("%s:%d (%s): %v", cs.file, cs.line, ctx, err)
 		return
@@ -63,6 +64,30 @@ func (s *deployScan) service(cs *composeService, all []*composeService) {
 	s.mounts(cs.file, ctx, comp, cs.mounts, values)
 }
 
+// probe resolves a health probe a product container runs: a product start
+// is resolved like the container's own start; a shell script that names a
+// product binary, and any other command handed one, is refused (analyseArgv
+// refuses the latter); a probe that names no product (wget, curl) starts
+// none and is not analysed.
+func (s *deployScan) probe(file, ctx string, argv []argTok) {
+	if len(argv) == 0 {
+		return
+	}
+	line := argv[0].line
+	if isShellC(argv) {
+		if bin, _, ok := namesProduct(argv[2:], s.prod); ok {
+			s.issue("%s:%d (%s): the probe's shell script names product binary %q: a probe script is not modelled", file, line, ctx, bin)
+		}
+		return
+	}
+	res, err := analyseArgv(argv, s.prod)
+	if err != nil {
+		s.issue("%s:%d (%s): %v", file, line, ctx, err)
+		return
+	}
+	s.invocations(file, ctx, res.invocations)
+}
+
 func flagValues(invs []invocation) []string {
 	var out []string
 	for _, inv := range invs {
@@ -84,6 +109,25 @@ func serviceArgv(cs *composeService, cfg imageConfig) ([]argTok, bool) {
 		return append(append([]argTok{}, cfg.entrypoint.argv...), cs.command.argv...), true
 	}
 	return cfg.argv(), false
+}
+
+// overrideMerge refuses an override service whose start Compose merges with
+// its base service's: a command without an entrypoint (the base's
+// entrypoint runs it), and an entrypoint without a command over a base that
+// sets one (Compose keeps the base command after the new entrypoint).
+func overrideMerge(cs *composeService, all []*composeService) string {
+	if cs.build != nil || cs.image != "" || cs.command.set == cs.entrypoint.set {
+		return ""
+	}
+	if cs.command.set {
+		return "an override service that sets command without entrypoint is not modelled"
+	}
+	for _, o := range all {
+		if o.name == cs.name && o.file != cs.file && path.Dir(o.file) == path.Dir(cs.file) && o.command.set {
+			return fmt.Sprintf("an override service that sets entrypoint without command is not modelled: its base service in %s sets command, which Compose appends to it", o.file)
+		}
+	}
+	return ""
 }
 
 // serviceImage returns the image a service runs and whether it is a product
@@ -170,7 +214,9 @@ func (s *deployScan) overrideImage(cs *composeService, all []*composeService) (*
 }
 
 // unit resolves one systemd unit: the product its ExecStart starts, the
-// flags of every Exec*= line that starts a product, and its environment.
+// flags of every Exec*= line that starts a product, and its environment. A
+// .socket unit has no ExecStart; the product its Exec*= lines start, if
+// any, is the one its environment reaches.
 func (s *deployScan) unit(rel string) {
 	src, err := s.read(rel)
 	var u *systemdUnit
@@ -181,34 +227,46 @@ func (s *deployScan) unit(rel string) {
 		s.issue("%v", err)
 		return
 	}
-	var main *argvResult
-	mainLine, failed := 0, false
-	for _, ex := range u.execs {
-		res, err := analyseArgv(ex.argv, s.bins)
-		if err != nil {
-			s.issue("%s:%d (%s): %v", rel, ex.line, ex.key, err)
-			failed = failed || ex.key == "ExecStart"
-			continue
-		}
-		if ex.key == "ExecStart" {
-			main, mainLine = res, ex.line
-		}
-		s.invocations(rel, "[Service] "+ex.key, res.invocations)
+	socket := strings.HasSuffix(rel, ".socket")
+	section := "[Service]"
+	if socket {
+		section = "[Socket]"
 	}
+	main, mainLine, mainKey, failed := s.unitExecs(rel, section, socket, u.execs)
 	if main == nil {
-		if !failed {
+		if !failed && !socket {
 			s.issue("%s: no ExecStart", rel)
 		}
 		return
 	}
-	comp, ok := s.component(rel, mainLine, "[Service] ExecStart", main)
+	comp, ok := s.component(rel, mainLine, section+" "+mainKey, main)
 	if !ok {
 		return
 	}
 	for _, e := range u.env {
-		s.resolveEnv(rel, "[Service]", comp, e, main.script)
+		s.resolveEnv(rel, section, comp, e, main.script)
 	}
 	for _, f := range u.envFiles {
-		s.envFile(rel, "[Service]", comp, f, main.script)
+		s.envFile(rel, section, comp, f, main.script)
 	}
+}
+
+// unitExecs resolves every Exec*= line of a unit and returns the main start:
+// ExecStart for a service, the first line that starts a product for a
+// socket. failed reports a main start that could not be read.
+func (s *deployScan) unitExecs(rel, section string, socket bool, execs []unitExec) (main *argvResult, line int, key string, failed bool) {
+	for _, ex := range execs {
+		res, err := analyseArgv(ex.argv, s.prod)
+		isMain := ex.key == "ExecStart" && !socket
+		if err != nil {
+			s.issue("%s:%d (%s): %v", rel, ex.line, ex.key, err)
+			failed = failed || isMain
+			continue
+		}
+		if isMain || (socket && main == nil && len(res.invocations) > 0) {
+			main, line, key = res, ex.line, ex.key
+		}
+		s.invocations(rel, section+" "+ex.key, res.invocations)
+	}
+	return main, line, key, failed
 }

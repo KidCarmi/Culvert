@@ -26,6 +26,7 @@ type dockerStage struct {
 	line       int
 	entrypoint dockerCmd
 	cmd        dockerCmd
+	health     dockerCmd // HEALTHCHECK CMD; set with no argv for HEALTHCHECK NONE
 	env        []envSet
 	volumes    []mountUse
 }
@@ -46,6 +47,7 @@ type mountUse struct {
 // chain inside the same Dockerfile.
 type imageConfig struct {
 	entrypoint, cmd dockerCmd
+	health          dockerCmd
 	env             []envSet
 	volumes         []mountUse
 	chain           map[*dockerStage]bool
@@ -73,10 +75,10 @@ func parseDockerfile(file string, src string) (*dockerImage, error) {
 		if err := img.known(kw); err != nil {
 			return nil, fmt.Errorf("%s:%d: %w", file, start+1, err)
 		}
-		if m := heredocRE.FindStringSubmatch(args); m != nil {
-			if !heredocInstructions[kw] {
-				return nil, fmt.Errorf("%s:%d: a here-document in %s is not modelled", file, start+1, kw)
-			}
+		// Docker reads a here-document only in RUN, COPY and ADD; in any
+		// other instruction "<<EOF" is literal text and the next line is
+		// the next instruction, so it is parsed as one.
+		if m := heredocRE.FindStringSubmatch(args); m != nil && heredocInstructions[kw] {
 			if i = skipHeredoc(lines, i+1, m[1]); i < 0 {
 				return nil, fmt.Errorf("%s:%d: here-document %q is never closed", file, start+1, m[1])
 			}
@@ -92,26 +94,35 @@ func parseDockerfile(file string, src string) (*dockerImage, error) {
 	return img, nil
 }
 
-// cutBlank splits text at its first run of Dockerfile whitespace (a space or
-// a tab), as Docker separates an instruction from its arguments.
+// dockerBlank is the whitespace Docker's parser splits an instruction on
+// (BuildKit's reWhitespace, [\t\v\f\r ]+).
+const dockerBlank = " \t\v\f\r"
+
+// dockerFields splits text on Dockerfile whitespace only.
+func dockerFields(text string) []string {
+	return strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(dockerBlank, r) })
+}
+
+// cutBlank splits text at its first run of Dockerfile whitespace, as Docker
+// separates an instruction from its arguments.
 func cutBlank(text string) (head, rest string) {
-	i := strings.IndexAny(text, " \t")
+	i := strings.IndexAny(text, dockerBlank)
 	if i < 0 {
 		return text, ""
 	}
-	return text[:i], strings.TrimLeft(text[i:], " \t")
+	return text[:i], strings.TrimLeft(text[i:], dockerBlank)
 }
 
 // inertInstructions are the Dockerfile instructions that set nothing the
-// channel models: build steps, metadata and the health probe (a documented
-// bound, §16.7). Every other instruction is modelled below or refused, so an
+// channel models: build steps and metadata. Every other instruction is modelled below or refused, so an
 // unknown or misspelled keyword is an issue rather than silently skipped.
 var inertInstructions = map[string]bool{
-	"ADD": true, "ARG": true, "COPY": true, "EXPOSE": true, "HEALTHCHECK": true, "LABEL": true,
+	"ADD": true, "ARG": true, "COPY": true, "EXPOSE": true, "LABEL": true,
 	"MAINTAINER": true, "RUN": true, "STOPSIGNAL": true, "USER": true, "WORKDIR": true,
 }
 
-// heredocInstructions are the instructions Docker allows a here-document in.
+// heredocInstructions are the only instructions Docker reads a here-document
+// in.
 var heredocInstructions = map[string]bool{"RUN": true, "COPY": true, "ADD": true}
 
 // known refuses an instruction the parser does not model: an unknown
@@ -119,7 +130,7 @@ var heredocInstructions = map[string]bool{"RUN": true, "COPY": true, "ADD": true
 // modelled), and anything but ARG before the first FROM.
 func (img *dockerImage) known(kw string) error {
 	switch kw {
-	case "FROM", "ENTRYPOINT", "CMD", "ENV", "VOLUME":
+	case "FROM", "ENTRYPOINT", "CMD", "ENV", "VOLUME", "HEALTHCHECK":
 	case "SHELL":
 		return fmt.Errorf("SHELL is not modelled (it changes how a shell-form CMD or ENTRYPOINT runs)")
 	case "ONBUILD":
@@ -214,12 +225,36 @@ func (img *dockerImage) instruction(kw, args string, line int) error {
 		vols, err := dockerVolumes(args, line)
 		st.volumes = append(st.volumes, vols...)
 		return err
+	case "HEALTHCHECK":
+		var err error
+		st.health, err = dockerHealthcheck(args, line)
+		return err
 	}
 	return nil
 }
 
+// dockerHealthcheck reads HEALTHCHECK [--option=value ...] CMD command, or
+// HEALTHCHECK NONE.
+func dockerHealthcheck(args string, line int) (dockerCmd, error) {
+	head, rest := cutBlank(args)
+	for strings.HasPrefix(head, "--") && strings.Contains(head, "=") {
+		head, rest = cutBlank(rest)
+	}
+	switch strings.ToUpper(head) {
+	case "NONE":
+		if rest != "" {
+			return dockerCmd{}, fmt.Errorf("HEALTHCHECK NONE takes no arguments")
+		}
+		return dockerCmd{set: true}, nil
+	case "CMD":
+		argv, err := dockerArgv(rest, line)
+		return dockerCmd{argv: argv, set: true}, err
+	}
+	return dockerCmd{}, fmt.Errorf("HEALTHCHECK %q is neither \"[options] CMD command\" nor NONE", args)
+}
+
 func (img *dockerImage) from(args string, line int) error {
-	words := strings.Fields(args)
+	words := dockerFields(args)
 	for len(words) > 0 && strings.HasPrefix(words[0], "--") {
 		words = words[1:]
 	}
@@ -290,7 +325,7 @@ func dockerVolumes(args string, line int) ([]mountUse, error) {
 			return nil, fmt.Errorf("VOLUME %q is not a JSON list of strings: %w", args, err)
 		}
 	} else {
-		paths = strings.Fields(args)
+		paths = dockerFields(args)
 	}
 	out := make([]mountUse, 0, len(paths))
 	for _, p := range paths {
@@ -330,10 +365,28 @@ func (img *dockerImage) config(st *dockerStage) imageConfig {
 		if s.cmd.set {
 			cfg.cmd = s.cmd
 		}
+		if s.health.set {
+			cfg.health = s.health
+		}
 		cfg.env = append(cfg.env, s.env...)
 		cfg.volumes = append(cfg.volumes, s.volumes...)
 	}
 	return cfg
+}
+
+// root returns the first stage of a stage's FROM chain inside the
+// Dockerfile: the one built FROM an image.
+func (img *dockerImage) root(st *dockerStage) *dockerStage {
+	seen := map[*dockerStage]bool{}
+	for !seen[st] {
+		seen[st] = true
+		b := img.byName(st.base, st)
+		if b == nil {
+			break
+		}
+		st = b
+	}
+	return st
 }
 
 // index returns a stage's position in the Dockerfile.

@@ -7,13 +7,16 @@ package surface
 // (`[`, `test`, `echo`, `printf`, `exit`, `true`, `false`, `:`),
 // redirections and the product's own start, with or without `exec`. It takes
 // the union of every branch, so it can only find more flags than one run
-// passes, never fewer. Everything else (command substitution, parameter
-// operators, positional parameters, here-documents, subshells, loops, case,
-// functions, eval, sourcing, any other program) is refused, never skipped.
+// passes, never fewer. A script variable that can still hold the value the
+// environment gave it where it reaches the product's arguments (read before
+// the script first assigns it unconditionally, seededVars) is refused.
+// Everything else (command substitution, parameter operators, positional
+// parameters, $'...' and $"..." quoting, here-documents, subshells, loops,
+// case, functions, eval, sourcing, any other program) is refused, never
+// skipped.
 
 import (
 	"fmt"
-	"path"
 	"strings"
 )
 
@@ -58,21 +61,32 @@ type shLexer struct {
 	cmd      []*shWord
 	cur      *shWord
 	skipNext bool // the next word is a redirection target
+	// guarded[i] reports whether command i may not run, or runs in a
+	// subshell: it follows &&, || or |, or ends in | or &. An assignment
+	// there may not happen in the script's own shell.
+	guarded   []bool
+	nextGuard bool
 }
 
 func lexShell(src string, line int) ([][]*shWord, error) {
+	cmds, _, err := lexShellGuarded(src, line)
+	return cmds, err
+}
+
+// lexShellGuarded is lexShell with each command's guarded flag.
+func lexShellGuarded(src string, line int) ([][]*shWord, []bool, error) {
 	l := &shLexer{src: src, line: line}
 	for l.i < len(l.src) {
 		if err := l.step(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	l.endWord()
 	if l.skipNext {
-		return nil, fmt.Errorf("line %d: redirection without a target", l.line)
+		return nil, nil, fmt.Errorf("line %d: redirection without a target", l.line)
 	}
-	l.endCmd()
-	return l.cmds, nil
+	l.endCmd(false)
+	return l.cmds, l.guarded, nil
 }
 
 func (l *shLexer) step() error {
@@ -92,7 +106,7 @@ func (l *shLexer) step() error {
 		l.endWord()
 	case '\n':
 		l.endWord()
-		l.endCmd()
+		l.endCmd(false)
 		l.line++
 	case ';', '&', '|':
 		return l.separator()
@@ -143,9 +157,13 @@ func (l *shLexer) endWord() {
 	l.cur = nil
 }
 
-func (l *shLexer) endCmd() {
+// endCmd ends the current command; self reports that the separator after
+// it runs it in a subshell or the background (| or &).
+func (l *shLexer) endCmd(self bool) {
 	if len(l.cmd) > 0 {
 		l.cmds = append(l.cmds, l.cmd)
+		l.guarded = append(l.guarded, self || l.nextGuard)
+		l.nextGuard = false
 	}
 	l.cmd = nil
 }
@@ -244,6 +262,10 @@ func (l *shLexer) dollar(quoted bool) error {
 		l.i += end + 2
 	case strings.HasPrefix(rest, "("):
 		return fmt.Errorf("line %d: command substitution is not modelled", l.line)
+	case !quoted && rest != "" && (rest[0] == '\'' || rest[0] == '"'):
+		// bash (and recent dash) read $'...' with backslash escapes and
+		// $"..." as a translated string; other shells read a literal "$".
+		return fmt.Errorf("line %d: $%c...%c quoting is not modelled (its value depends on the shell)", l.line, rest[0], rest[0])
 	case rest != "" && strings.IndexByte("0123456789@*#?$!-", rest[0]) >= 0:
 		return fmt.Errorf("line %d: special parameter $%c is not modelled", l.line, rest[0])
 	case rest != "" && isNameStart(rest[0]):
@@ -269,10 +291,12 @@ func (l *shLexer) separator() error {
 		return fmt.Errorf("line %d: case is not modelled", l.line)
 	}
 	l.endWord()
-	l.endCmd()
+	double := c != ';' && l.i+1 < len(l.src) && l.src[l.i+1] == c // && or ||
+	l.endCmd(c != ';' && !double)                                 // | or &
+	l.nextGuard = l.nextGuard || c != ';'
 	l.i++
-	if l.i < len(l.src) && (l.src[l.i] == c && c != ';') {
-		l.i++ // && or ||
+	if double {
+		l.i++
 	}
 	return nil
 }
@@ -345,8 +369,9 @@ type scriptResult struct {
 
 // script is the analysis state of one script.
 type script struct {
-	bins    map[string]string
+	prod    *productIndex
 	vars    map[string]bool       // names the script assigns
+	seeded  map[string]bool       // assigned names that can still hold their environment value (seededVars)
 	defs    map[string][][]argTok // every assignment's value, word-split
 	res     *scriptResult
 	pending []*invocationWords
@@ -367,20 +392,24 @@ var unsupportedKeywords = map[string]bool{"for": true, "while": true, "until": t
 var inertCommands = map[string]bool{"[": true, "test": true, "echo": true, "printf": true, "exit": true, "true": true, "false": true, ":": true}
 
 // analyseScript resolves what a "<shell> -c" script starts.
-func analyseScript(src string, line int, bins map[string]string) (*scriptResult, error) {
-	cmds, err := lexShell(src, line)
+func analyseScript(src string, line int, prod *productIndex) (*scriptResult, error) {
+	cmds, guarded, err := lexShellGuarded(src, line)
 	if err != nil {
 		return nil, err
 	}
-	s := &script{bins: bins, vars: map[string]bool{}, defs: map[string][][]argTok{},
+	s := &script{prod: prod, vars: map[string]bool{}, defs: map[string][][]argTok{},
 		res: &scriptResult{refs: map[string]int{}, feeds: map[string][]string{}}}
+	depth := make([]int, len(cmds))
+	d := 0
 	for i := range cmds {
-		cmds[i] = s.stripKeywords(cmds[i])
+		cmds[i], d = s.stripKeywords(cmds[i], d)
+		depth[i] = d
 		for _, w := range leadingAssignments(cmds[i]) {
 			name, _, _ := strings.Cut(w.segs[0].text, "=")
 			s.vars[name] = true
 		}
 	}
+	s.seeded = seededVars(cmds, func(i int) bool { return depth[i] == 0 && !guarded[i] }, s.vars)
 	for _, cmd := range cmds {
 		if err := s.command(cmd); err != nil {
 			return nil, err
@@ -397,15 +426,51 @@ func analyseScript(src string, line int, bins map[string]string) (*scriptResult,
 	return s.res, nil
 }
 
-func (s *script) stripKeywords(cmd []*shWord) []*shWord {
+// stripKeywords drops the keywords that lead a command and tracks the if
+// nesting depth across commands.
+func (s *script) stripKeywords(cmd []*shWord, depth int) ([]*shWord, int) {
 	for len(cmd) > 0 {
 		kw, ok := cmd[0].unquotedLiteral()
 		if !ok || len(cmd[0].segs) != 1 || !shellKeywords[kw] {
 			break
 		}
+		switch kw {
+		case "if":
+			depth++
+		case "fi":
+			depth--
+		}
 		cmd = cmd[1:]
 	}
-	return cmd
+	return cmd, depth
+}
+
+// seededVars returns the script variables that can still hold the value the
+// environment gave them where the script reads them: a variable read (in
+// any word, its own assignment included, as in ARGS="$ARGS -x") before the
+// script first assigns it unconditionally, meaning by an assignment-only
+// command at the top level (sure(i): outside every if and not on a &&, ||,
+// | or & list). A variable never assigned that way is seeded wherever it
+// is read. Such a value is environment content the analyser cannot see.
+func seededVars(cmds [][]*shWord, sure func(i int) bool, vars map[string]bool) map[string]bool {
+	seeded, set := map[string]bool{}, map[string]bool{}
+	for i, cmd := range cmds {
+		for _, w := range cmd {
+			for _, g := range w.segs {
+				if g.ref && vars[g.text] && !set[g.text] {
+					seeded[g.text] = true
+				}
+			}
+		}
+		assigns := leadingAssignments(cmd)
+		if len(assigns) == len(cmd) && sure(i) {
+			for _, w := range assigns {
+				name, _, _ := strings.Cut(w.segs[0].text, "=")
+				set[name] = true
+			}
+		}
+	}
+	return seeded
 }
 
 // leadingAssignments returns the NAME=value words that lead a command.
@@ -453,7 +518,7 @@ func (s *script) command(cmd []*shWord) error {
 	case inertCommands[name]:
 		return nil
 	}
-	comp, isProduct := s.bins[strings.ToLower(path.Base(name))]
+	comp, isProduct := s.prod.component(name)
 	if !isProduct {
 		return fmt.Errorf("line %d: the script runs %q, which the deployment analyser does not model", rest[0].line, name)
 	}
@@ -566,15 +631,21 @@ func (s *script) finish(p *invocationWords) error {
 	seen := map[string]bool{}
 	for i := 0; i < len(seqs); i++ {
 		for _, t := range seqs[i] {
-			if name := strings.Trim(t.text, markVarOpen+markVarClose); isSplice(t.text) && !seen[name] {
-				seen[name] = true
-				seqs = append(seqs, s.defs[name]...)
+			name := strings.Trim(t.text, markVarOpen+markVarClose)
+			if !isSplice(t.text) || seen[name] {
+				continue
 			}
+			if s.seeded[name] {
+				return fmt.Errorf("line %d: script variable $%s reaches the product's arguments and can still hold its value from the environment "+
+					"(the script reads it before it first assigns it unconditionally), so what the product is passed is not known", t.line, name)
+			}
+			seen[name] = true
+			seqs = append(seqs, s.defs[name]...)
 		}
 	}
 	inv := p.inv
 	for _, seq := range seqs {
-		uses, err := productFlags(seq)
+		uses, err := productFlags(seq, func(n string) flagArity { return s.prod.arity(inv.component, n) })
 		if err != nil {
 			return err
 		}

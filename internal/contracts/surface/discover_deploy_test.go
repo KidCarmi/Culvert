@@ -375,7 +375,19 @@ func TestProductFlags_GoFlagSyntax(t *testing.T) {
 		}
 		return out
 	}
-	uses, err := productFlags(toks("--port=1", "-ui-no-tls", "-policy", "p", "-x", "--"))
+	// ui-no-tls is boolean, "undefined" is not defined, every other flag
+	// takes the next token whatever it looks like (Go reads "-x -y" as
+	// x="-y"), and parsing stops at an undefined flag as Go's does.
+	takes := func(n string) flagArity {
+		switch n {
+		case "ui-no-tls":
+			return flagBool
+		case "undefined":
+			return flagStops
+		}
+		return flagValue
+	}
+	uses, err := productFlags(toks("--port=1", "-ui-no-tls", "-policy", "p", "-x", "-y", "-ui-no-tls=false", "-undefined", "plain", "--", "z"), takes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,11 +395,17 @@ func TestProductFlags_GoFlagSyntax(t *testing.T) {
 	for _, u := range uses {
 		got = append(got, u.name+"="+u.value)
 	}
-	if strings.Join(got, " ") != "port=1 ui-no-tls= policy=p x=" {
+	if strings.Join(got, " ") != "port=1 ui-no-tls= policy=p x=-y ui-no-tls=false undefined=" {
 		t.Errorf("got %v", got)
 	}
-	for _, bad := range [][]argTok{toks("--", "-x"), toks("---x"), toks("-=x"), toks("plain")} {
-		if _, err := productFlags(bad); err == nil {
+	for _, bad := range [][]argTok{
+		toks("--", "-x"), toks("---x"), toks("-=x"), toks("plain"),
+		toks("-ui-no-tls", "false"),         // a boolean flag takes no value: "false" is positional
+		toks("-ui-no-tls", "\x01EXTRA\x02"), // ... and a run-time token after it stands where a flag would
+		toks("-policy"),                     // a value-taking flag with nothing after it
+		toks("-policy", "\x03ARGS\x04"),     // a word-split script variable as the value
+	} {
+		if _, err := productFlags(bad, takes); err == nil {
 			t.Errorf("%v: want an error", bad)
 		}
 	}

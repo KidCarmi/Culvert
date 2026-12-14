@@ -26,16 +26,22 @@ package surface
 //     deploy:<component>:env_file:<path>) that must be classified like any
 //     other.
 //
-// Anything the analyser cannot read with certainty (a malformed artifact, a
-// command line or script outside the modelled subset, a product image whose
-// Dockerfile is unknown, a symlinked artifact) is a discovery issue: it fails
-// the contract instead of being skipped.
+// Anything the analyser reads but cannot read with certainty (a malformed
+// artifact, a command line or script outside the modelled subset, a product
+// image whose Dockerfile is unknown, a stage built FROM a product image, a
+// symlinked artifact) is a discovery issue: it fails the contract instead of
+// being skipped.
 //
-// Scope: Compose files and Dockerfiles at the repository root, and Compose
-// files, Dockerfiles and systemd units anywhere under packaging/ and deploy/.
-// Test fixtures (test/, testdata/) are not shipped and not scanned. Installer
-// scripts, Compose interpolation variables (the host-side ${VAR} an operator
-// sets in .env) and HEALTHCHECK probes are not analysed.
+// Scope: Compose files and Dockerfiles at the repository root; Compose
+// files, Dockerfiles and systemd .service and .socket units anywhere under
+// packaging/ and deploy/; and any Dockerfile a scanned Compose service
+// builds. Every stage a container runs is analysed with its FROM chain, its
+// health probe included. Test fixtures (test/, testdata/) are not shipped
+// and not scanned. Documented bounds, which are not issues: Compose files
+// elsewhere, an image-only service whose image is neither in productImages
+// nor named after the product, .timer and .path units (no command line),
+// installer scripts and Compose interpolation variables (the host-side
+// ${VAR} an operator sets in .env).
 
 import (
 	"bytes"
@@ -88,8 +94,8 @@ func isDockerfileName(b string) bool {
 // deployScan is one pass over the deployment artifacts.
 type deployScan struct {
 	repo    string
-	bins    map[string]string
-	flags   map[string]bool     // "component:name" of every default-set flag
+	prod    *productIndex
+	flags   map[string]bool     // "component:name" of every default-set flag (prod.flags)
 	env     map[string]bool     // "component:NAME" of every constant env read
 	dynamic map[string][]string // component -> its dynamic env and flag sites
 	images  map[string]*dockerImage
@@ -106,15 +112,16 @@ type deployScan struct {
 // deployments scans the shipped deployment artifacts and resolves every
 // occurrence against the declarations Go discovery found (design §16.7).
 func (d *discoverer) deployments(products []Product) {
-	s := newDeployScan(d.repo, products, d.decls)
+	s := newDeployScan(d.repo, products, d.decls, d.bools)
 	s.run()
 	d.decls = append(d.decls, s.decls...)
 	d.issues = append(d.issues, s.issues...)
 	d.deploy = s.occ
 }
 
-func newDeployScan(repo string, products []Product, decls []Decl) *deployScan {
-	s := &deployScan{repo: repo, bins: binaries(products), flags: map[string]bool{}, env: map[string]bool{},
+func newDeployScan(repo string, products []Product, decls []Decl, bools map[string]bool) *deployScan {
+	flags := map[string]bool{}
+	s := &deployScan{repo: repo, prod: &productIndex{bins: binaries(products), flags: flags, bools: bools}, flags: flags, env: map[string]bool{},
 		dynamic: map[string][]string{}, images: map[string]*dockerImage{}, imgErrs: map[string]error{},
 		analysed: map[*dockerStage]bool{}, runtime: map[*dockerStage]bool{}}
 	for _, x := range decls {
@@ -204,7 +211,7 @@ func (s *deployScan) walkEntry(set *artifactSet, top, p string, e fs.DirEntry, e
 		s.issue("%s cannot be read, so the artifacts under it are not checked: %v", rel, err)
 	case e.Type()&fs.ModeSymlink != 0:
 		s.issue("%s is a symlink: it is not followed, so what it points to is not checked", rel)
-	case e.IsDir() && strings.HasSuffix(e.Name(), ".service.d"):
+	case e.IsDir() && (strings.HasSuffix(e.Name(), ".service.d") || strings.HasSuffix(e.Name(), ".socket.d")):
 		s.issue("%s: systemd drop-in directories are not modelled", rel)
 	case !e.IsDir():
 		s.classify(set, rel, e.Type(), true)
@@ -215,7 +222,8 @@ func (s *deployScan) walkEntry(set *artifactSet, top, p string, e fs.DirEntry, e
 // deploy/, the only places a systemd unit is in scope.
 func (s *deployScan) classify(set *artifactSet, rel string, typ fs.FileMode, nested bool) {
 	b := path.Base(rel)
-	isCompose, isDocker, isUnit := composeName.MatchString(b), isDockerfileName(b), nested && strings.HasSuffix(b, ".service")
+	isUnit := nested && (strings.HasSuffix(b, ".service") || strings.HasSuffix(b, ".socket"))
+	isCompose, isDocker := composeName.MatchString(b), isDockerfileName(b)
 	if !isCompose && !isDocker && !isUnit {
 		return
 	}
@@ -312,7 +320,12 @@ func (s *deployScan) runtimeStage(img *dockerImage, st *dockerStage) {
 		s.runtime[c] = true
 	}
 	ctx := "stage " + stageName(st, img.index(st))
-	res, err := analyseArgv(cfg.argv(), s.bins)
+	if root := img.root(st); productBase(root.base) {
+		s.issue("%s:%d (%s): the stage is built FROM %q, a product image or one known only at build time: "+
+			"the ENTRYPOINT, CMD and ENV it inherits from that image are not modelled", img.file, root.line, ctx, root.base)
+		return
+	}
+	res, err := analyseArgv(cfg.argv(), s.prod)
 	if err != nil {
 		s.issue("%s:%d (%s): %v", img.file, st.line, ctx, err)
 		return
@@ -322,6 +335,7 @@ func (s *deployScan) runtimeStage(img *dockerImage, st *dockerStage) {
 		return
 	}
 	values := s.invocations(img.file, ctx, res.invocations)
+	s.probe(img.file, ctx+" HEALTHCHECK", cfg.health.argv)
 	for _, e := range cfg.env {
 		s.resolveEnv(img.file, ctx, comp, e, res.script)
 		values = append(values, e.value)
@@ -345,6 +359,15 @@ func (s *deployScan) buildOnly() {
 	}
 }
 
+// productBase reports whether a FROM image reference can be a product image:
+// one productImages lists, one in the product's namespace, or one written
+// with a build argument.
+func productBase(ref string) bool {
+	repo := imageRepo(ref)
+	_, listed := productImages[repo]
+	return listed || strings.Contains(repo, "culvert") || strings.Contains(ref, "$")
+}
+
 func stageName(st *dockerStage, i int) string {
 	if st.name != "" {
 		return st.name
@@ -363,7 +386,7 @@ func (s *deployScan) component(file string, line int, ctx string, res *argvResul
 	case 1:
 		return res.invocations[0].component, true
 	case 0:
-		s.issue("%s:%d (%s) starts %q, which is not a product binary (%s) or a modelled shell", file, line, ctx, res.other, strings.Join(sortedMapKeys(s.bins), ", "))
+		s.issue("%s:%d (%s) starts %q, which is not a product binary (%s) or a modelled shell", file, line, ctx, res.other, strings.Join(sortedMapKeys(s.prod.bins), ", "))
 	default:
 		s.issue("%s:%d (%s) starts more than one product (%s)", file, line, ctx, strings.Join(sortedMapKeys(comps), ", "))
 	}

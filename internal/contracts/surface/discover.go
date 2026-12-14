@@ -74,7 +74,10 @@ type discoverer struct {
 	// into a function OUTSIDE this set (os.Expand(s, os.Getenv)) is never
 	// followed, so it counts as an alias (ASTRA round 3).
 	analyzed map[string]bool
-	deploy   []DeployOccurrence
+	// bools holds "component:name" of every default-set flag Go's flag
+	// package reads as boolean: the token after it is never its value.
+	bools  map[string]bool
+	deploy []DeployOccurrence
 }
 
 // Discover finds every declaration point of the given products in the
@@ -93,6 +96,7 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 		decoders: opts.Decoders,
 		sinks:    map[types.Object]map[int]bool{},
 		analyzed: map[string]bool{},
+		bools:    map[string]bool{},
 	}
 	if d.decoders == nil {
 		d.decoders = DefaultDecoders

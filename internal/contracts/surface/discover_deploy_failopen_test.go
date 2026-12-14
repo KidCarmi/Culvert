@@ -140,7 +140,17 @@ func TestDeploy_DockerfileInstructionsFailClosed(t *testing.T) {
 		{"unknown keyword", "FROM alpine:3\nENTRYPOINT [\"./fx\"]\nENVIRONMENT FX_SECRET=x\n", `instruction "ENVIRONMENT" is not a known Dockerfile instruction`},
 		{"ONBUILD", "FROM alpine:3 AS base\nONBUILD ENV FX_SECRET=x\nFROM base\nENTRYPOINT [\"./fx\"]\n", "ONBUILD is not modelled"},
 		{"instruction before FROM", "ENV FX_SECRET=x\nFROM alpine:3\nENTRYPOINT [\"./fx\"]\n", "ENV before the first FROM"},
-		{"here-document outside RUN, COPY, ADD", "FROM alpine:3\nLABEL <<EOF\nx\nEOF\nENTRYPOINT [\"./fx\"]\n", "a here-document in LABEL is not modelled"},
+		// MED-2: Docker splits on [\t\v\f\r ]+, so each of these is SHELL.
+		{"SHELL after a tab", "FROM alpine:3\nSHELL\t[\"/bin/bash\", \"-c\"]\nENTRYPOINT ./fx\n", "SHELL is not modelled"},
+		// A vertical tab or form feed is refused earlier, as a control
+		// character, whatever instruction it follows.
+		{"SHELL after a vertical tab", "FROM alpine:3\nSHELL\v[\"/bin/bash\", \"-c\"]\nENTRYPOINT ./fx\n", "Dockerfile:2: control character in the artifact"},
+		{"SHELL after a form feed", "FROM alpine:3\nSHELL\f[\"/bin/bash\", \"-c\"]\nENTRYPOINT ./fx\n", "Dockerfile:2: control character in the artifact"},
+		{"CMD after a carriage return", "FROM alpine:3\nENTRYPOINT [\"./fx\"]\nCMD\r[\"-no-such-flag\"]\n", "passes flag -no-such-flag to"},
+		// LOW-2: Docker reads a here-document only in RUN, COPY and ADD, so
+		// the line after LABEL "<<EOF" is the next instruction, not skipped.
+		{"<<EOF in LABEL does not hide the next line", "FROM alpine:3\nENTRYPOINT [\"./fx\"]\nLABEL note=\"see <<EOF\"\nCMD [\"-no-such-flag\"]\n", "passes flag -no-such-flag to"},
+		{"<<EOF in ENV does not hide the next line", "FROM alpine:3\nENTRYPOINT [\"./fx\"]\nENV NOTE=\"<<EOF\"\nCMD [\"-no-such-flag\"]\n", "passes flag -no-such-flag to"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,7 +182,7 @@ func TestDeploy_ComposeLifecycleHooksAreRefused(t *testing.T) {
 func TestDeploy_UnreadableScanTreeIsAnIssue(t *testing.T) {
 	dir := t.TempDir()
 	top := filepath.Join(dir, "packaging")
-	s := newDeployScan(dir, nil, nil)
+	s := newDeployScan(dir, nil, nil, nil)
 	var set artifactSet
 	s.walkEntry(&set, top, top, nil, fs.ErrNotExist) // control: an absent root is out of scope
 	if len(s.issues) != 0 {
@@ -183,7 +193,7 @@ func TestDeploy_UnreadableScanTreeIsAnIssue(t *testing.T) {
 	if !hasProblem(s.issues, "packaging/locked cannot be read") || !hasProblem(s.issues, "packaging/gone cannot be read") {
 		t.Fatalf("unreadable entries under a scan root are not issues: %v", s.issues)
 	}
-	s = newDeployScan(filepath.Join(dir, "missing"), nil, nil)
+	s = newDeployScan(filepath.Join(dir, "missing"), nil, nil, nil)
 	s.artifacts()
 	if !hasProblem(s.issues, "the repository root cannot be read") {
 		t.Fatalf("an unreadable repository root is not an issue: %v", s.issues)

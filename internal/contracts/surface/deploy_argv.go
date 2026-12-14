@@ -39,16 +39,62 @@ type flagUse struct {
 // usage and exits) when the program does not define them.
 var builtinHelp = map[string]bool{"h": true, "help": true}
 
+// productIndex is what the deployment analyser knows of the products: the
+// binary each one starts from and how Go's flag package reads each flag.
+type productIndex struct {
+	bins  map[string]string // lower-case binary file name -> component
+	flags map[string]bool   // "component:name" of every default-set flag
+	bools map[string]bool   // "component:name" of every boolean one
+}
+
+// component returns the product an executable path starts, if any.
+func (p *productIndex) component(exe string) (string, bool) {
+	if p == nil {
+		return "", false
+	}
+	c, ok := p.bins[strings.ToLower(path.Base(exe))]
+	return c, ok
+}
+
+// flagArity is how Go's flag package reads a "-name" token written without
+// "=".
+type flagArity int
+
+const (
+	// flagStops: the product does not define the flag (Go refuses it at
+	// start-up, an issue of its own) or it is the built-in -h/-help (Go
+	// prints the usage and exits); either way nothing after it is read.
+	flagStops flagArity = iota
+	flagBool            // a boolean flag: the next token is not its value
+	flagValue           // every other flag: the next token is its value
+)
+
+// arity returns how a component's flag reads the token after it.
+func (p *productIndex) arity(comp, name string) flagArity {
+	k := comp + ":" + name
+	switch {
+	case p == nil || !p.flags[k]:
+		return flagStops
+	case p.bools[k]:
+		return flagBool
+	}
+	return flagValue
+}
+
 // productFlags reads the arguments after a product binary the way Go's flag
-// package reads them, over-approximating where only the flag's type would
-// tell: every "-name" token is a flag, and a following token that does not
-// start with "-" is its value (a boolean flag never takes one, so Go would
-// stop at that token; resolving the flags after it anyway can only find
-// more, never fewer). It fails closed on anything it cannot resolve: a
+// package reads them: "-name=value" is one flag; "-name" alone takes the
+// next token as its value, whatever that token looks like, unless the flag
+// is boolean, when the next token is read as a flag again; and parsing
+// stops at a flag the product does not define or the built-in help (arity).
+// It fails closed on anything it cannot resolve: a
 // positional argument (Go stops parsing there and the product refuses the
-// rest, CHAOS-122), a flag name that is not static, and a token that only
-// expands at run time where a flag could stand.
-func productFlags(toks []argTok) ([]flagUse, error) {
+// rest, CHAOS-122), a flag name that is not static, a token that only
+// expands at run time where a flag could stand, a value-taking flag with no
+// token after it, and a word-split script variable where the value would
+// stand (its first word would be the value, the rest flags). A script
+// variable spliced where a flag stands is resolved by the caller from every
+// value the script assigns it (deploy_shell.go).
+func productFlags(toks []argTok, arity func(name string) flagArity) ([]flagUse, error) {
 	var uses []flagUse
 	for i := 0; i < len(toks); i++ {
 		t := toks[i]
@@ -68,9 +114,19 @@ func productFlags(toks []argTok) ([]flagUse, error) {
 		if name == "" || strings.HasPrefix(name, "-") || strings.HasPrefix(name, "=") || strings.ContainsAny(name, markAll) {
 			return uses, fmt.Errorf("line %d: flag %s has no static name", t.line, showTok(t.text))
 		}
-		if !hasValue && i+1 < len(toks) && !strings.HasPrefix(toks[i+1].text, "-") && !isSplice(toks[i+1].text) {
-			value = toks[i+1].text
+		kind := arity(name)
+		if kind == flagStops {
+			return append(uses, flagUse{name: name, value: value, line: t.line}), nil
+		}
+		if !hasValue && kind == flagValue {
+			if i+1 >= len(toks) {
+				return uses, fmt.Errorf("line %d: flag -%s takes a value and no argument follows it: Go's flag package refuses it at start-up", t.line, name)
+			}
+			if isSplice(toks[i+1].text) {
+				return uses, fmt.Errorf("line %d: the value of flag -%s is the word-split script variable %s: its first word is the value and the rest are read as flags, which is not modelled", t.line, name, showTok(toks[i+1].text))
+			}
 			i++
+			value = toks[i].text
 		}
 		uses = append(uses, flagUse{name: name, value: value, line: t.line})
 	}
@@ -164,15 +220,18 @@ type argvResult struct {
 }
 
 // analyseArgv resolves an exec-form argv.
-func analyseArgv(argv []argTok, bins map[string]string) (*argvResult, error) {
+func analyseArgv(argv []argTok, prod *productIndex) (*argvResult, error) {
 	if len(argv) == 0 {
 		return nil, fmt.Errorf("empty command")
 	}
 	if strings.ContainsAny(argv[0].text, markAll) {
 		return nil, fmt.Errorf("line %d: the executable %s is only known at run time", argv[0].line, showTok(argv[0].text))
 	}
-	if comp, ok := bins[strings.ToLower(path.Base(argv[0].text))]; ok {
-		flags, err := productFlags(argv[1:])
+	if path.Base(argv[0].text) == "env" {
+		return envWrapped(argv, prod)
+	}
+	if comp, ok := prod.component(argv[0].text); ok {
+		flags, err := productFlags(argv[1:], func(n string) flagArity { return prod.arity(comp, n) })
 		if err != nil {
 			return nil, err
 		}
@@ -182,13 +241,67 @@ func analyseArgv(argv []argTok, bins map[string]string) (*argvResult, error) {
 		if len(argv) != 3 {
 			return nil, fmt.Errorf("line %d: %s -c takes the script and nothing after it here (extra words become $0, $1, ... which the analyser does not model)", argv[0].line, argv[0].text)
 		}
-		sr, err := analyseScript(argv[2].text, argv[2].line, bins)
+		sr, err := analyseScript(argv[2].text, argv[2].line, prod)
 		if err != nil {
 			return nil, err
 		}
 		return &argvResult{invocations: sr.invocations, script: sr}, nil
 	}
+	if bin, tok, ok := namesProduct(argv[1:], prod); ok {
+		return nil, fmt.Errorf("line %d: %s runs with an argument that names product binary %q (%s): what it does with it is not modelled", tok.line, showTok(argv[0].text), bin, showTok(tok.text))
+	}
 	return &argvResult{other: argv[0].text}, nil
+}
+
+// envWrapped resolves "env [NAME=VALUE ...] COMMAND ...": the assignments
+// are environment the product (or script) starts with. An env option, which
+// can clear, unset or split the environment and command, is refused.
+func envWrapped(argv []argTok, prod *productIndex) (*argvResult, error) {
+	i := 1
+	var env []envSet
+	for ; i < len(argv); i++ {
+		t := argv[i]
+		if strings.HasPrefix(t.text, "-") {
+			return nil, fmt.Errorf("line %d: env option %s is not modelled", t.line, showTok(t.text))
+		}
+		name, value, ok := strings.Cut(t.text, "=")
+		if !ok {
+			break
+		}
+		if !isShellName(name) {
+			return nil, fmt.Errorf("line %d: env assignment %s does not name a variable", t.line, showTok(t.text))
+		}
+		env = append(env, envSet{name: name, value: value, line: t.line})
+	}
+	if i == len(argv) {
+		return nil, fmt.Errorf("line %d: env without a command", argv[0].line)
+	}
+	res, err := analyseArgv(argv[i:], prod)
+	if err != nil {
+		return nil, err
+	}
+	for j := range res.invocations {
+		res.invocations[j].env = append(append([]envSet{}, env...), res.invocations[j].env...)
+	}
+	return res, nil
+}
+
+// namesProduct reports an argument that names a product binary: a word of
+// it (split at anything but letters, digits, ".", "_", "-" and "/") whose
+// file name is a product's. A command the analyser does not model that is
+// handed a product's name may start it, so that is refused.
+func namesProduct(args []argTok, prod *productIndex) (string, argTok, bool) {
+	for _, t := range args {
+		words := strings.FieldsFunc(t.text, func(r rune) bool {
+			return !(r == '.' || r == '_' || r == '-' || r == '/' || r >= '0' && r <= '9' || r|0x20 >= 'a' && r|0x20 <= 'z')
+		})
+		for _, w := range words {
+			if _, ok := prod.component(w); ok {
+				return path.Base(w), t, true
+			}
+		}
+	}
+	return "", argTok{}, false
 }
 
 // shellWords splits a command string the way Compose and Docker split one

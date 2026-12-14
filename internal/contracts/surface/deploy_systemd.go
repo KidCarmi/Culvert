@@ -1,9 +1,12 @@
 package surface
 
-// systemd units (ADR-0066 §16.7, deployment channels): the [Service]
-// section's ExecStart (the product start and its flags; other Exec*= lines
-// count when they start a product), Environment=, PassEnvironment= and
-// EnvironmentFile=.
+// systemd units (ADR-0066 §16.7, deployment channels): a .service unit's
+// [Service] section, ExecStart (the product start and its flags; other
+// Exec*= lines count when they start a product), Environment=,
+// PassEnvironment= and EnvironmentFile=; and a .socket unit's [Socket]
+// section, whose Exec*= lines (ExecStartPre= and the like) run commands
+// with the same execution settings. A .timer or .path unit only activates
+// another unit and carries no command line.
 
 import (
 	"fmt"
@@ -26,6 +29,10 @@ type systemdUnit struct {
 // parseSystemdUnit reads one unit file.
 func parseSystemdUnit(file, src string) (*systemdUnit, error) {
 	u := &systemdUnit{file: file}
+	want := "[Service]"
+	if strings.HasSuffix(file, ".socket") {
+		want = "[Socket]"
+	}
 	lines := strings.Split(src, "\n")
 	section := ""
 	for i := 0; i < len(lines); i++ {
@@ -49,7 +56,7 @@ func parseSystemdUnit(file, src string) (*systemdUnit, error) {
 		if !ok {
 			return nil, fmt.Errorf("%s:%d: %q is not Key=Value", file, start+1, text)
 		}
-		if section != "[Service]" {
+		if section != want {
 			continue
 		}
 		if err := u.serviceKey(strings.TrimSpace(key), strings.TrimSpace(value), start+1); err != nil {

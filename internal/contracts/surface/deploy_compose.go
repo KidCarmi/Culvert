@@ -38,6 +38,8 @@ type composeService struct {
 	env         []envSet
 	envFiles    []mountUse // target holds the env file path as written, source its repository path ("" when outside)
 	mounts      []mountUse
+	health      composeCmd // healthcheck test as an argv (CMD-SHELL as /bin/sh -c)
+	healthLine  int
 	unsupported []string // keys the analyser refuses for a product service
 }
 
@@ -190,6 +192,9 @@ func (cs *composeService) key(exists func(string) bool, kv *ast.MappingValueNode
 		err = cs.envFile(exists, kv.Value)
 	case "volumes":
 		err = cs.volumes(kv.Value)
+	case "healthcheck":
+		cs.healthLine = yLine(kv.Key)
+		cs.health, err = composeHealthcheck(kv.Value)
 	case "extends", "configs", "secrets", "volumes_from", "dockerfile_inline", "post_start", "pre_stop":
 		cs.unsupported = append(cs.unsupported, fmt.Sprintf("%s (line %d)", k, yLine(kv.Key)))
 	}
@@ -240,6 +245,42 @@ func composeBuildOf(exists func(string) bool, file string, n ast.Node) (*compose
 func repoPath(p string) (string, bool) {
 	p = path.Clean(p)
 	return p, p != ".." && !strings.HasPrefix(p, "../") && !path.IsAbs(p)
+}
+
+// composeHealthcheck reads a healthcheck's test: ["CMD", argv...],
+// ["CMD-SHELL", script] or a string (run by /bin/sh -c), or ["NONE"].
+func composeHealthcheck(n ast.Node) (composeCmd, error) {
+	entries, ok := yEntries(n)
+	if !ok {
+		return composeCmd{}, fmt.Errorf("line %d: healthcheck is not a mapping", yLine(n))
+	}
+	for _, kv := range entries {
+		if yKey(kv) != "test" {
+			continue
+		}
+		if s, line, err := yString(kv.Value); err == nil {
+			v, err := composeInterpolate(s, line)
+			return shellProbe(v, line), err
+		}
+		test, err := composeCommand(kv.Value)
+		if err != nil || len(test.argv) == 0 {
+			return composeCmd{}, fmt.Errorf("line %d: healthcheck test is not a command list: %v", yLine(kv.Value), err)
+		}
+		switch kind, rest := test.argv[0].text, test.argv[1:]; {
+		case kind == "NONE" && len(rest) == 0:
+			return composeCmd{}, nil
+		case kind == "CMD" && len(rest) > 0:
+			return composeCmd{argv: rest, set: true}, nil
+		case kind == "CMD-SHELL" && len(rest) == 1:
+			return shellProbe(rest[0].text, rest[0].line), nil
+		}
+		return composeCmd{}, fmt.Errorf("line %d: healthcheck test %q is not [\"CMD\", ...], [\"CMD-SHELL\", script] or [\"NONE\"]", yLine(kv.Value), test.argv[0].text)
+	}
+	return composeCmd{}, nil
+}
+
+func shellProbe(script string, line int) composeCmd {
+	return composeCmd{argv: []argTok{{text: "/bin/sh", line: line}, {text: "-c", line: line}, {text: script, line: line}}, set: true}
 }
 
 // composeCommand reads entrypoint/command: a list (each item one argv
