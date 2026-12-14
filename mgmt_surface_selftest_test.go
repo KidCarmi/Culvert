@@ -30,6 +30,13 @@ package main
 //	                                  seed only, while the owner itself, and
 //	                                  so every owner-accessor phase, holds
 //	                                  every accepted value; design §16.6)
+//	unwired-proxy       → datapath   (Traffic rows: the probe is given a
+//	                                  stand-in forward proxy with no policy,
+//	                                  bypass, interception or DPI while the
+//	                                  owner keeps every accepted value, so a
+//	                                  Probe that reads the owner instead of
+//	                                  the proxy it is given stays green and
+//	                                  this case fails)
 //
 // The faults sit at the test side (mgmtFault.around and the session's taps):
 // no production file carries a hook, and this file is compiled by `go test`
@@ -82,8 +89,14 @@ func mgmtSelfTestCases(b *binding) []mgmtSelfTestCase {
 	if b.Traffic {
 		// Every owner-accessor phase stays green: only a request through
 		// the proxy can see a proxy that reads a stale owner.
-		cases = append(cases, mgmtSelfTestCase{mgmtFaultStaleDataPath, []string{mgmtPhaseDataPath},
-			[]string{mgmtPhaseRBAC, mgmtPhaseInvalid, mgmtPhaseApplies, mgmtPhasePersists, mgmtPhaseAudit}})
+		ownerPhases := []string{mgmtPhaseRBAC, mgmtPhaseInvalid, mgmtPhaseApplies, mgmtPhasePersists, mgmtPhaseAudit}
+		cases = append(cases,
+			mgmtSelfTestCase{mgmtFaultStaleDataPath, []string{mgmtPhaseDataPath}, ownerPhases},
+			// stale-datapath replaces the owner itself during the probe, so
+			// a Probe that read the owner would fail it too. Here the owner
+			// is untouched: only a probe through the proxy can fail.
+			mgmtSelfTestCase{mgmtFaultUnwiredProxy, []string{mgmtPhaseDataPath}, ownerPhases},
+		)
 	}
 	return cases
 }
@@ -138,21 +151,26 @@ func TestManagementSurfaceHarness_SelfTest(t *testing.T) {
 		t.Fatal("no cluster-synced row is bound: the publish faults (and the data-plane convergence proof) would never run")
 	}
 	if traffic == 0 {
-		t.Fatal("no Traffic row is bound: the data-path probe (and the stale-datapath fault) would never run")
+		t.Fatal("no Traffic row is bound: the data-path probe (and the stale-datapath and unwired-proxy faults) would never run")
 	}
 }
 
 // TestManagementSurfaceHarness_TrafficRequiresProbe: a row that declares it
 // changes traffic handling cannot run without a probe through the real proxy,
 // so leaving the engine's Probe out fails the run instead of silently
-// dropping the datapath phase; and the phase is required of every Traffic
-// row, so a probe that executes no assertion fails as vacuous.
+// dropping the datapath phase; the phase is required of every Traffic row,
+// so a probe that executes no assertion fails as vacuous; and a row whose
+// engine binds a Probe must declare Traffic, so deleting Traffic from a row
+// alone cannot drop its datapath phase either.
 func TestManagementSurfaceHarness_TrafficRequiresProbe(t *testing.T) {
 	bs := mgmtBindings()
 	checked := 0
 	for i := range bs {
 		b := bs[i]
 		if !b.Traffic {
+			if b.Engine.Probe != nil {
+				t.Errorf("%s: the engine binds a Probe but the row does not declare Traffic: its datapath phase would not run", b.Capability)
+			}
 			continue
 		}
 		checked++

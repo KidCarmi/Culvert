@@ -396,6 +396,11 @@ const (
 	// the owner (the seed only) while the owner itself holds every accepted
 	// value, as a proxy that stopped consulting the live owner would.
 	mgmtFaultStaleDataPath mgmtFault = "stale-datapath"
+	// The probe is pointed at a stand-in forward proxy that relays without
+	// any of Culvert's enforcement while the owner keeps every accepted
+	// value: only a Probe that reads the outcome off the proxy it is given
+	// can fail, so a Probe that reads the owner is caught.
+	mgmtFaultUnwiredProxy mgmtFault = "unwired-proxy"
 )
 
 // around runs the i-th accepted admin write with the fault's effect removed:
@@ -411,13 +416,14 @@ const (
 // audit-on-refusal, skip-handler-rbac, destructive-refusal and
 // handler-above-writer act through the session's taps (armed for the whole
 // run), ephemeral-restart and state-outside-backup in mgmtRestartPhase, and
-// stale-datapath in the data-path probe (mgmtSession.dataPath), not here.
+// stale-datapath and unwired-proxy in the data-path probe
+// (mgmtSession.dataPath), not here.
 func (f mgmtFault) around(t *testing.T, b *binding, i int, stateFiles []string, write func()) {
 	t.Helper()
 	switch f {
 	case mgmtNoFault, mgmtFaultAuditOnRefusal, mgmtFaultSkipHandlerRBAC,
 		mgmtFaultDestructiveRefusal, mgmtFaultHandlerAboveWriter, mgmtFaultEphemeralRestart,
-		mgmtFaultStateOutsideBackup, mgmtFaultStaleDataPath:
+		mgmtFaultStateOutsideBackup, mgmtFaultStaleDataPath, mgmtFaultUnwiredProxy:
 		write()
 	case mgmtFaultPersistLatestOnly:
 		write()
@@ -538,6 +544,9 @@ func runMgmtHarness(t *testing.T, s *mgmtSession, b *binding, fault mgmtFault) *
 	s.proxy = nil
 	if b.Traffic {
 		s.proxy = newMgmtProxy(t)
+		if fault == mgmtFaultUnwiredProxy {
+			s.proxy.unwired = newMgmtUnwiredProxy(t, s.proxy)
+		}
 	}
 	dir := t.TempDir()
 	files := mgmtInstallSeeded(t, b, dir)

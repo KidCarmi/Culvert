@@ -17,9 +17,20 @@ package main
 // Why the owner accessor (Effective) is not enough: it calls the owning
 // package directly (dpiScanner.Scan, sslBypass.Matches), so a proxy that
 // stopped consulting the owner, or consults a stale copy of it, passes every
-// other phase. The self-test fault stale-datapath points the proxy at a copy
-// of the owner that holds the engine's seed only while the owner itself holds
-// every accepted value, and the datapath phase must fail for it.
+// other phase. Two self-test faults keep the probes honest:
+//
+//   - stale-datapath replaces the owner with a copy holding the engine's seed
+//     for the duration of each probe, while it holds every accepted value
+//     otherwise: a proxy that consults a stale owner. The datapath phase must
+//     fail. Because the owner itself is replaced, a Probe that only read the
+//     owner would fail too, so this fault alone cannot tell a real probe from
+//     an owner read.
+//   - unwired-proxy points the probe at a stand-in forward proxy that relays
+//     without policy, SSL bypass, interception or DPI and writes no request
+//     log, while the owner keeps every accepted value throughout. A Probe
+//     that drives the request through the proxy it is given and reads the
+//     outcome off the wire fails the datapath phase; a Probe that reads the
+//     owner instead stays green, and the self-test fails for it.
 //
 // Everything here is test-side: the proxy, the CA and the origins are
 // in-process, on loopback, and restored on cleanup.
@@ -67,8 +78,12 @@ type mgmtProxy struct {
 	origins map[string]*httptest.Server // TLS origins by IP
 	plain   *httptest.Server            // the default-action probe's HTTP origin
 	// content is what every TLS origin answers: the probe stores it before
-	// its request, so the origins never reflect request input.
-	content atomic.Pointer[[]byte]
+	// its request, so the origins never reflect request input. Shared by the
+	// unwired view, whose probes are answered by the same origins.
+	content *atomic.Pointer[[]byte]
+	// unwired is the view of this fixture through the stand-in proxy of
+	// self-test fault unwired-proxy (nil unless that fault is armed).
+	unwired *mgmtProxy
 }
 
 // newMgmtProxy starts main's production proxy handler on a loopback listener,
@@ -89,7 +104,7 @@ func newMgmtProxy(t *testing.T) *mgmtProxy {
 	t.Helper()
 	allowLoopbackTunnel(t)
 	_, roots := setupInspectCA(t)
-	p := &mgmtProxy{roots: roots, origins: map[string]*httptest.Server{}}
+	p := &mgmtProxy{roots: roots, origins: map[string]*httptest.Server{}, content: new(atomic.Pointer[[]byte])}
 	cfg.mu.Lock()
 	prevOutcome := cfg.defaultAuthOutcome
 	cfg.defaultAuthOutcome = OutcomeExempt
@@ -122,7 +137,13 @@ func newMgmtProxy(t *testing.T) *mgmtProxy {
 // httptest's Close does not wait for hijacked tunnels.
 func mgmtStartProxyListener(t *testing.T) string {
 	t.Helper()
-	h := buildAndStartProxyServer(&startupState{fc: &FileConfig{}}).Handler
+	return mgmtServe(t, buildAndStartProxyServer(&startupState{fc: &FileConfig{}}).Handler)
+}
+
+// mgmtServe serves h on a loopback listener and on cleanup waits (bounded)
+// for every handler to return.
+func mgmtServe(t *testing.T, h http.Handler) string {
+	t.Helper()
 	var inFlight sync.WaitGroup
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		inFlight.Add(1)
@@ -354,14 +375,121 @@ func mgmtTrafficProblem(b *binding) string {
 // dataPath probes v through the real proxy. Armed with stale-datapath, the
 // proxy reads, for the duration of the probe, a copy of the owner that holds
 // the engine's seed only (what a proxy that consults a stale or unwired owner
-// sees), while the owner itself keeps every accepted value.
+// sees), while the owner itself keeps every accepted value. Armed with
+// unwired-proxy, the probe is given the stand-in proxy instead of the real
+// one, and the owner is left alone.
 func (s *mgmtSession) dataPath(t *testing.T, b *binding, v string) string {
 	t.Helper()
-	if s.armedFault() == mgmtFaultStaleDataPath {
+	p := s.proxy
+	switch s.armedFault() {
+	case mgmtFaultStaleDataPath:
 		defer b.Engine.Hold()()
 		mgmtInstallSeeded(t, b, t.TempDir())
+	case mgmtFaultUnwiredProxy:
+		if p.unwired == nil {
+			t.Fatalf("%s: unwired-proxy is armed but the run started no stand-in proxy", b.Capability)
+		}
+		p = p.unwired
 	}
-	return b.Engine.Probe(t, s.proxy, v)
+	return b.Engine.Probe(t, p, v)
+}
+
+// ── Self-test fault unwired-proxy ───────────────────────────────────────────
+
+// newMgmtUnwiredProxy starts the stand-in of self-test fault unwired-proxy
+// and returns p's view through it: the same CA, origins and origin content,
+// with the probes' requests sent to the stand-in instead of the proxy.
+//
+// The stand-in is a forward proxy with nothing of Culvert in it: it relays a
+// CONNECT as a raw tunnel to the origin and a plain request to the plain
+// origin, applies no policy, SSL bypass, interception or DPI, and writes no
+// request log. What a real Probe then sees is what an unwired proxy does:
+// every CONNECT tunnelled (SSL bypass: every probe host already "bypassed"
+// before its write), no interception (DPI: the proxy-CA handshake fails), and
+// a plain request answered with no default-action log entry. The stand-in
+// reaches only the fixture's own origins, by the addresses it registered,
+// and never dials a destination a request names.
+func newMgmtUnwiredProxy(t *testing.T, p *mgmtProxy) *mgmtProxy {
+	t.Helper()
+	tunnels := map[string]string{}
+	for _, srv := range p.origins {
+		a := srv.Listener.Addr().String()
+		tunnels[a] = a
+	}
+	plainAddr := p.plain.Listener.Addr().String()
+	_, port, err := net.SplitHostPort(plainAddr)
+	if err != nil {
+		t.Fatalf("unwired proxy: plain origin address: %v", err)
+	}
+	plain := map[string]string{"localhost:" + port: plainAddr, plainAddr: plainAddr}
+	addr := mgmtServe(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect {
+			mgmtRelayTunnel(w, tunnels[r.Host])
+			return
+		}
+		mgmtRelayPlain(w, r, plain[r.Host])
+	}))
+	return &mgmtProxy{addr: addr, roots: p.roots, origins: p.origins, plain: p.plain, content: p.content}
+}
+
+// mgmtRelayTunnel answers a CONNECT with 200 and splices the client to target
+// until either side closes ("" refuses with 502: not a fixture origin).
+func mgmtRelayTunnel(w http.ResponseWriter, target string) {
+	if target == "" {
+		http.Error(w, "not a probe origin", http.StatusBadGateway)
+		return
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "cannot hijack", http.StatusInternalServerError)
+		return
+	}
+	up, err := dialTimeout(target)
+	if err != nil {
+		http.Error(w, "dial origin", http.StatusBadGateway)
+		return
+	}
+	conn, buf, err := hj.Hijack()
+	if err != nil {
+		_ = up.Close()
+		return
+	}
+	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		_ = up.Close()
+		_ = conn.Close()
+		return
+	}
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(up, buf); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(conn, up); done <- struct{}{} }()
+	<-done
+	_ = up.Close()
+	_ = conn.Close()
+	<-done
+}
+
+// mgmtRelayPlain fetches the plain origin at target with the request's method
+// and returns its answer as is ("" refuses with 502: not the fixture origin).
+func mgmtRelayPlain(w http.ResponseWriter, r *http.Request, target string) {
+	if target == "" {
+		http.Error(w, "not the probe origin", http.StatusBadGateway)
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, "http://"+target+"/", http.NoBody)
+	if err != nil {
+		http.Error(w, "build origin request", http.StatusBadGateway)
+		return
+	}
+	tr := &http.Transport{DisableKeepAlives: true} // Proxy nil: straight to the origin
+	defer tr.CloseIdleConnections()
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		http.Error(w, "origin request", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }
 
 // mgmtProbeBefore requires that the proxy does not already enforce v before
