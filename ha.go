@@ -2143,6 +2143,15 @@ func loadHAConfig() (*haConfig, error) {
 
 // ── Token Generation ────────────────────────────────────────────────────────
 
+// haTokenAuditRef names an HA join token in an audit entry without carrying
+// any of it: the leading 16 hex chars of haTokenFingerprint, which prefix-match
+// the token_sha256 of this cluster's persisted promise record. The audit log is
+// readable at RoleViewer and exported, and the token is the sole HASync
+// credential (SEC-HATOKEN-AUDIT-1), so even a prefix of the token is withheld.
+func haTokenAuditRef(token string) string {
+	return "token_sha256=" + haTokenFingerprint(token)[:16]
+}
+
 func generateHAToken() string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
@@ -2435,7 +2444,7 @@ func apiClusterHAEnable(w http.ResponseWriter, r *http.Request) {
 		Actor:  sessionAdmin(r),
 		Action: "cluster.ha-enable",
 		Object: req.LeaderAddr,
-		Detail: fmt.Sprintf("HA enabled, token generated (token=%s…), auto_failover=%v", token[:8], req.AutoFailover),
+		Detail: fmt.Sprintf("HA enabled, token generated (%s), auto_failover=%v", haTokenAuditRef(token), req.AutoFailover),
 	})
 }
 
