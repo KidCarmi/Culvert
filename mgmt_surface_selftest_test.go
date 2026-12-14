@@ -37,6 +37,13 @@ package main
 //	                                  Probe that reads the owner instead of
 //	                                  the proxy it is given stays green and
 //	                                  this case fails)
+//	reader-reads-live   → persists   (rows with Diverge: the reader answers
+//	                                  from the live owner, not the files;
+//	                                  the divergence guard moves the live
+//	                                  owner away without saving)
+//	reader-applies      → persists   (rows with Witness: the reader writes
+//	                                  the live owner, keeping its effective
+//	                                  state; the no-write guard sees it)
 //
 // The faults sit at the test side (mgmtFault.around and the session's taps):
 // no production file carries a hook, and this file is compiled by `go test`
@@ -97,6 +104,14 @@ func mgmtSelfTestCases(b *binding) []mgmtSelfTestCase {
 			// is untouched: only a probe through the proxy can fail.
 			mgmtSelfTestCase{mgmtFaultUnwiredProxy, []string{mgmtPhaseDataPath}, ownerPhases},
 		)
+	}
+	// Every phase but persists stays green: only the readers are faulted.
+	readerQuiet := []string{mgmtPhaseRBAC, mgmtPhaseInvalid, mgmtPhaseApplies, mgmtPhaseAudit}
+	if b.Engine.Diverge != nil {
+		cases = append(cases, mgmtSelfTestCase{mgmtFaultReaderReadsLive, []string{mgmtPhasePersists}, readerQuiet})
+	}
+	if b.Engine.Witness != nil {
+		cases = append(cases, mgmtSelfTestCase{mgmtFaultReaderApplies, []string{mgmtPhasePersists}, readerQuiet})
 	}
 	return cases
 }
@@ -235,6 +250,7 @@ func mgmtUnprobed(b *binding) binding {
 			Wipe: b.Engine.Wipe, Persist: b.Engine.Persist, Boot: b.Engine.Boot,
 			Durable: b.Engine.Durable, Artifacts: b.Engine.Artifacts,
 			Relocate: b.Engine.Relocate, Synced: b.Engine.Synced,
+			Diverge: b.Engine.Diverge, Witness: b.Engine.Witness,
 		},
 	}
 }

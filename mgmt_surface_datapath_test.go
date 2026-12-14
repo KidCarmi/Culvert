@@ -45,6 +45,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -66,11 +68,15 @@ const mgmtProbeSNI = "mgt001-probe.test"
 // probe hosts.
 var mgmtProbeOrigins = []string{"127.0.0.1", "127.0.0.2", "127.0.0.3"}
 
+// mgmtPlainBody is what the default-action probe's HTTP origin answers.
+const mgmtPlainBody = "mgt001 plain origin"
+
 // mgmtProxy is the real proxy request path the data-path probes drive.
 type mgmtProxy struct {
 	addr    string                      // the proxy listener
 	roots   *x509.CertPool              // the proxy CA only
 	origins map[string]*httptest.Server // TLS origins by IP
+	plain   *httptest.Server            // the default-action probe's HTTP origin
 	// content is what every TLS origin answers: the probe stores it before
 	// its request, so the origins never reflect request input. Shared by the
 	// unwired view, whose probes are answered by the same origins.
@@ -83,7 +89,8 @@ type mgmtProxy struct {
 // newMgmtProxy starts main's production proxy handler on a loopback listener,
 // with a fresh in-memory proxy CA, TLS origins on mgmtProbeOrigins and one
 // allow+inspect policy rule per origin, naming its exact IP: the probe hosts
-// of the inspection rows are intercepted.
+// of the inspection rows are intercepted, and the default-action probe's host
+// (localhost) matches no rule, so only the default action decides it.
 //
 // Stage-1 authentication: the session's accounts are admin-console accounts,
 // which do not authenticate proxy traffic (owner Decision 2), so with the
@@ -110,6 +117,10 @@ func newMgmtProxy(t *testing.T) *mgmtProxy {
 	for _, ip := range mgmtProbeOrigins {
 		p.origins[ip] = mgmtStartOrigin(t, ip, p.served)
 	}
+	p.plain = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, mgmtPlainBody)
+	}))
+	t.Cleanup(p.plain.Close)
 	policyStore.ReplaceAll(nil)
 	for i, ip := range mgmtProbeOrigins {
 		policyStore.Add(PolicyRule{
@@ -306,6 +317,48 @@ func mgmtSSLBypassProbe(t *testing.T, p *mgmtProxy, v string) string {
 	return v
 }
 
+// mgmtDefaultActionProbe sends a plain HTTP request through the proxy to a
+// host no policy rule names (localhost; the probe rules name IP literals), so
+// only the default action decides it, and returns the action the proxy
+// applied: "allow" when the origin's answer came back and the request log
+// records the default-allow, "deny" when the proxy answered 403 and the
+// request log records POLICY_DEFAULT_DENY, and a description of anything
+// else (a rule that matched is not the default action).
+func mgmtDefaultActionProbe(t *testing.T, p *mgmtProxy, _ string) string {
+	t.Helper()
+	defer reqlog.SwapRingForTest()()
+	_, port, err := net.SplitHostPort(p.plain.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("default-action probe origin address: %v", err)
+	}
+	proxyURL := &url.URL{Scheme: "http", Host: p.addr}
+	tr := &http.Transport{Proxy: http.ProxyURL(proxyURL), DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost:"+port+"/mgt001", http.NoBody)
+	if err != nil {
+		t.Fatalf("build default-action probe: %v", err)
+	}
+	resp, err := (&http.Client{Transport: tr, Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return "probe failed: " + err.Error()
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	switch {
+	case resp.StatusCode == http.StatusOK && string(body) == mgmtPlainBody:
+		if _, ok := mgmtLogEntry(func(e *LogEntry) bool { return e.RuleMatched == "default-allow" }); ok {
+			return "allow"
+		}
+		return "allowed without a default-allow request-log entry (a rule matched)"
+	case resp.StatusCode == http.StatusForbidden:
+		if _, ok := mgmtLogEntry(func(e *LogEntry) bool { return e.Status == "POLICY_DEFAULT_DENY" }); ok {
+			return "deny"
+		}
+		return "403 without a POLICY_DEFAULT_DENY request-log entry (a rule matched)"
+	}
+	return fmt.Sprintf("unexpected response %d %q", resp.StatusCode, strings.TrimSpace(string(body)))
+}
+
 // ── Harness hooks ───────────────────────────────────────────────────────────
 
 // mgmtTrafficProblem is why a Traffic row cannot run its data-path proof
@@ -348,11 +401,12 @@ func (s *mgmtSession) dataPath(t *testing.T, b *binding, v string) string {
 // with the probes' requests sent to the stand-in instead of the proxy.
 //
 // The stand-in is a forward proxy with nothing of Culvert in it: it relays a
-// CONNECT as a raw tunnel to the origin (any other request is refused),
-// applies no policy, SSL bypass, interception or DPI, and writes no request
-// log. What a real Probe then sees is what an unwired proxy does: every
-// CONNECT tunnelled (SSL bypass: every probe host already "bypassed" before
-// its write), and no interception (DPI: the proxy-CA handshake fails). The stand-in
+// CONNECT as a raw tunnel to the origin and a plain request to the plain
+// origin, applies no policy, SSL bypass, interception or DPI, and writes no
+// request log. What a real Probe then sees is what an unwired proxy does:
+// every CONNECT tunnelled (SSL bypass: every probe host already "bypassed"
+// before its write), no interception (DPI: the proxy-CA handshake fails), and
+// a plain request answered with no default-action log entry. The stand-in
 // reaches only the fixture's own origins, by the addresses it registered,
 // and never dials a destination a request names.
 func newMgmtUnwiredProxy(t *testing.T, p *mgmtProxy) *mgmtProxy {
@@ -362,14 +416,20 @@ func newMgmtUnwiredProxy(t *testing.T, p *mgmtProxy) *mgmtProxy {
 		a := srv.Listener.Addr().String()
 		tunnels[a] = a
 	}
+	plainAddr := p.plain.Listener.Addr().String()
+	_, port, err := net.SplitHostPort(plainAddr)
+	if err != nil {
+		t.Fatalf("unwired proxy: plain origin address: %v", err)
+	}
+	plain := map[string]string{"localhost:" + port: plainAddr, plainAddr: plainAddr}
 	addr := mgmtServe(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect {
-			http.Error(w, "not a probe request", http.StatusBadGateway)
+		if r.Method == http.MethodConnect {
+			mgmtRelayTunnel(w, tunnels[r.Host])
 			return
 		}
-		mgmtRelayTunnel(w, tunnels[r.Host])
+		mgmtRelayPlain(w, r, plain[r.Host])
 	}))
-	return &mgmtProxy{addr: addr, roots: p.roots, origins: p.origins, content: p.content}
+	return &mgmtProxy{addr: addr, roots: p.roots, origins: p.origins, plain: p.plain, content: p.content}
 }
 
 // mgmtRelayTunnel answers a CONNECT with 200 and splices the client to target
@@ -406,6 +466,30 @@ func mgmtRelayTunnel(w http.ResponseWriter, target string) {
 	_ = up.Close()
 	_ = conn.Close()
 	<-done
+}
+
+// mgmtRelayPlain fetches the plain origin at target with the request's method
+// and returns its answer as is ("" refuses with 502: not the fixture origin).
+func mgmtRelayPlain(w http.ResponseWriter, r *http.Request, target string) {
+	if target == "" {
+		http.Error(w, "not the probe origin", http.StatusBadGateway)
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, "http://"+target+"/", http.NoBody)
+	if err != nil {
+		http.Error(w, "build origin request", http.StatusBadGateway)
+		return
+	}
+	tr := &http.Transport{DisableKeepAlives: true} // Proxy nil: straight to the origin
+	defer tr.CloseIdleConnections()
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		http.Error(w, "origin request", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }
 
 // mgmtProbeBefore requires that the proxy does not already enforce v before

@@ -5800,7 +5800,8 @@
               "allow",
               "deny"
             ],
-            "type": "string"
+            "type": "string",
+            "x-culvert-capability": "proxy.policy.default_action"
           }
         },
         "required": [

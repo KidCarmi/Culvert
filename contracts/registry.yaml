@@ -30,6 +30,8 @@ protected:
   - .github/workflows/product-contracts.yml
 
 amended:
+  - id: MGT-001
+    reason: "Widened, no registered test removed or weakened (ADR-0066 reader-wall stage 3b). One row is bound: proxy.policy.default_action (POST /api/default-action, RoleOperator, replacing, cluster-synced, Traffic). Its owner is internal/defaultaction's Word in package main (defaultPolicyActionState, stage 3a), so Effective, State and Fingerprint read through a declared module-internal owner, and Reload and ReloadState rebuild a fresh Word from admin_settings.json with adminsettings.Load and the owner's pure Decide: no root call and no read of the live word. Its probe sends a request no rule matches through main's production proxy handler and reads allow (the origin's answer and a default-allow request-log entry) or deny (403 and POLICY_DEFAULT_DENY) off the wire; it restarts on admin_settings.json through initRewriteAndDefaultAction and LoadAdminSettings at the production path over a policy store with no rule. Two guards are added to the persists phase for every row: a no-write guard (a reader must leave the live owner as it found it, judged by the engine's Witness when it has one, Fingerprint otherwise; the default action's Witness is the whole packed word, revision counter included, and POL-007's non-canonical record and counters), and, for an engine with Diverge (an owner with no empty state), a divergence guard (the live owner is moved away from the written value without a save and a fresh owner loaded from the files must still enforce it). The convergence phase starts the data plane's fresh owner away from the written value for such an engine, so its proof is not vacuous. Two self-test faults are added: reader-reads-live (rows with Diverge: the readers answer from the live owner) must fail persists, and reader-applies (rows with Witness: the readers write the live owner, keeping its effective state) must fail persists; every other owner phase stays green. TestManagementSurfaceDefaultAction_EmptyValueThroughTheProxy pins, through the proxy, that an empty stored value allows with no rule and denies with a rule, and that an explicit value wins either way (POL-002, errata). New code paths: the default action's ingestion and owner (default_action_noncanonical.go, admin_settings.go, rewrite_default_action_startup.go, persistent_admin_state_startup_config.go, internal/defaultaction/defaultaction.go) and the decoder every admin_settings.json reader of the harness uses (internal/adminsettings/settings.go). owner_approved stays false."
   - id: POL-007
     reason: "Widened, no registered test edited (ADR-0066 reader-wall stage 3a). The default policy action's owner moved from the root atomic.Uint64 defaultPolicyActionState (proxy.go) into internal/defaultaction: Word, the same packed word (bit 0 the allow flag, a set counter above it, every set strictly increasing, zero value deny at revision 0), read in one atomic load, and Decide, the pure validator parseDefaultAction now delegates to (only exactly allow and deny are canonical; every other string decides deny and is reported non-canonical). Every effect stays in package main: the live publish, the record fenced on the published word, the per-source counter, the log, the diagnostics row and keeping a non-canonical raw value in admin_settings.json. internal/defaultaction/defaultaction.go is added to the code paths so the moved decision stays covered; nothing is removed. Invariant, transitions and tests are unchanged; a differential test compares Decide and Word with frozen copies of the old code (0 differences). owner_approved stays false."
   - id: POL-002
@@ -2201,6 +2203,12 @@ contracts:
       - "internal/sslbypass/sslbypass.go"
       - "main.go"
       - "controlplane_snapshot.go"
+      - "default_action_noncanonical.go"
+      - "admin_settings.go"
+      - "rewrite_default_action_startup.go"
+      - "persistent_admin_state_startup_config.go"
+      - "internal/defaultaction/defaultaction.go"
+      - "internal/adminsettings/settings.go"
     configs: []
     transitions:
       permitted:
@@ -2218,6 +2226,7 @@ contracts:
         - "an accepted write to a capability that changes traffic handling that a request through the production proxy handler does not enforce (before a restart, after it, or on the data plane), while the owner's accessor reports it in force"
         - "a row that declares Traffic without a Probe, or switching a row's Traffic off (refused by the surface gate against the base without an approved amended record, and by TestManagementSurfaceHarness_TrafficRequiresProbe while the row's engine binds a Probe)"
         - "an admin read surface, diagnose verb, support bundle or audit entry that carries a bound secret's value in any encoding"
+        - "an engine reader (Reload, ReloadState) that writes the live owner or, for an owner with a Witness, any value the Witness covers (revision counters included), or that follows the live owner instead of the state files while the two diverge"
     tests:
       - {file: "mgmt_surface_bindings_test.go", name: TestManagementSurfaceConformance}
       - {file: "mgmt_surface_bindings_test.go", name: TestSecretNonDisclosureCrawler}
@@ -2225,4 +2234,4 @@ contracts:
       - {file: "mgmt_surface_selftest_test.go", name: TestManagementSurfaceHarness_DefaultDeploymentPremise}
       - {file: "mgmt_surface_selftest_test.go", name: TestManagementSurfaceHarness_TrafficRequiresProbe}
     validation: integration
-    compatibility: "Tests only: no runtime behaviour changes. Bound today: proxy.security.dpi_patterns (customer_managed, cluster-synced, Traffic), proxy.security.ssl_bypass (advanced_admin, cluster-synced, Traffic) and proxy.pac.default_proxy_endpoint (advanced_admin, node-local); secrets crawled: proxy.secret.session_secret and proxy.secret.kek. The gate reads the table with contractcheck surface -bindings mgmt_surface_bindings_test.go."
+    compatibility: "Tests only: no runtime behaviour changes. Bound today: proxy.security.dpi_patterns (customer_managed, cluster-synced, Traffic), proxy.security.ssl_bypass (advanced_admin, cluster-synced, Traffic), proxy.policy.default_action (advanced_admin, cluster-synced, Traffic) and proxy.pac.default_proxy_endpoint (advanced_admin, node-local); secrets crawled: proxy.secret.session_secret and proxy.secret.kek. The gate reads the table with contractcheck surface -bindings mgmt_surface_bindings_test.go."

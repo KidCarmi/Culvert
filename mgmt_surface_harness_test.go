@@ -163,6 +163,19 @@ type mgmtEngine struct {
 	Relocate func(fc *FileConfig, dir string) bool
 	// Synced marks a capability carried by the cluster ConfigSnapshot.
 	Synced bool
+	// Diverge moves the live owner away from v without saving: for an
+	// owner with no empty state (a two-valued action), whose fresh instance
+	// could already hold v. The persists phase reloads the files while the
+	// live owner holds something else, so a reader that reads the live owner
+	// instead of the files fails; the convergence phase starts the data
+	// plane's fresh owner there, so its proof is never vacuous. nil when the
+	// owner's fresh state is empty.
+	Diverge func(v string)
+	// Witness summarises every process-wide value a reader must leave
+	// untouched, revision counters included, so a reader that writes the
+	// live owner without changing its effective state is still seen (nil:
+	// Fingerprint is the witness).
+	Witness func() string
 	// Probe drives a request through main's production proxy handler (p)
 	// and returns what the proxy enforced for probe v (v itself when v is in
 	// force), read off the wire and the request log, never off the owner.
@@ -396,6 +409,12 @@ const (
 	// value: only a Probe that reads the outcome off the proxy it is given
 	// can fail, so a Probe that reads the owner is caught.
 	mgmtFaultUnwiredProxy mgmtFault = "unwired-proxy"
+	// The engine's readers (Reload, ReloadState) are given a defect: they
+	// answer from the live owner instead of the state files (caught by the
+	// persists phase's divergence guard), or they write the live owner
+	// while keeping its effective state (caught by its no-write guard).
+	mgmtFaultReaderReadsLive mgmtFault = "reader-reads-live"
+	mgmtFaultReaderApplies   mgmtFault = "reader-applies"
 )
 
 // around runs the i-th accepted admin write with the fault's effect removed:
@@ -412,13 +431,15 @@ const (
 // handler-above-writer act through the session's taps (armed for the whole
 // run), ephemeral-restart and state-outside-backup in mgmtRestartPhase, and
 // stale-datapath and unwired-proxy in the data-path probe
-// (mgmtSession.dataPath), not here.
+// (mgmtSession.dataPath), and reader-reads-live and reader-applies in the
+// persists phase's readers (mgmtSession.reload), not here.
 func (f mgmtFault) around(t *testing.T, b *binding, i int, stateFiles []string, write func()) {
 	t.Helper()
 	switch f {
 	case mgmtNoFault, mgmtFaultAuditOnRefusal, mgmtFaultSkipHandlerRBAC,
 		mgmtFaultDestructiveRefusal, mgmtFaultHandlerAboveWriter, mgmtFaultEphemeralRestart,
-		mgmtFaultStateOutsideBackup, mgmtFaultStaleDataPath, mgmtFaultUnwiredProxy:
+		mgmtFaultStateOutsideBackup, mgmtFaultStaleDataPath, mgmtFaultUnwiredProxy,
+		mgmtFaultReaderReadsLive, mgmtFaultReaderApplies:
 		write()
 	case mgmtFaultPersistLatestOnly:
 		write()
@@ -768,13 +789,77 @@ func mgmtValidWrite(t *testing.T, s *mgmtSession, b *binding, files []string, i 
 	rec.check(mgmtPhaseApplies, got == v, "valid %q accepted, but the data path enforces %q", v, got)
 	live := mgmtSorted(b.Engine.State())
 	rec.check(mgmtPhaseApplies, slices.Equal(live, want), "after valid %q the live owner holds %q, want %q", v, live, want)
-	got = b.Engine.Reload(t, files, v)
+	witness := b.witness()
+	got = s.reload(t, b, files, v)
 	rec.check(mgmtPhasePersists, got == v, "valid %q accepted, but a fresh owner loaded from disk enforces %q", v, got)
 	// The COMPLETE reloaded state, not just the current probe (ASTRA:
 	// persist-latest-only).
-	durable := mgmtSorted(b.Engine.ReloadState(t, files))
+	durable := mgmtSorted(s.reloadState(t, b, files))
 	rec.check(mgmtPhasePersists, slices.Equal(durable, want), "after valid %q a fresh owner loaded from disk holds %q, want %q", v, durable, want)
+	// The no-write guard: reading the files back builds a fresh owner, it
+	// never writes the live one.
+	after := b.witness()
+	rec.check(mgmtPhasePersists, after == witness, "reading the state files back after valid %q changed the live owner (%q -> %q): a reader must build a fresh owner", v, witness, after)
+	if b.Engine.Diverge != nil {
+		mgmtDivergedReload(t, s, b, files, v, want, rec)
+	}
 	mgmtAuditPhase(b, v, rec)
+}
+
+// mgmtDivergedReload is the persists phase's divergence guard: with the live
+// owner moved away from v and nothing saved, a fresh owner loaded from the
+// files must still enforce v and hold want. Every save rebuilds the files
+// from the live owner, so without it a reader that read the live owner would
+// pass. The live owner is put back afterwards.
+func mgmtDivergedReload(t *testing.T, s *mgmtSession, b *binding, files []string, v string, want []string, rec *mgmtRecord) {
+	t.Helper()
+	reinstate := b.Engine.Hold()
+	b.Engine.Diverge(v)
+	moved := b.Engine.Effective(v) != v
+	witness := b.witness()
+	got := s.reload(t, b, files, v)
+	durable := mgmtSorted(s.reloadState(t, b, files))
+	after := b.witness()
+	reinstate()
+	rec.check(mgmtPhasePersists, moved, "Diverge left the live owner enforcing %q: the divergence guard would be vacuous", v)
+	rec.check(mgmtPhasePersists, after == witness, "reading the state files back with the live owner moved away from %q changed the live owner (%q -> %q): a reader must build a fresh owner", v, witness, after)
+	rec.check(mgmtPhasePersists, got == v && slices.Equal(durable, want),
+		"with the live owner moved away from %q and nothing saved, a fresh owner loaded from disk enforces %q and holds %q, want %q and %q: the reader follows the live owner, not the files", v, got, durable, v, want)
+}
+
+// witness is the engine's no-write witness (Witness, or Fingerprint).
+func (b *binding) witness() string {
+	if b.Engine.Witness != nil {
+		return b.Engine.Witness()
+	}
+	return b.Engine.Fingerprint()
+}
+
+// reload is the engine's Reload. Armed with reader-reads-live it answers
+// from the live owner instead; armed with reader-applies it first writes the
+// live owner without changing its effective state (the owner held and
+// reinstated), as a reader that applied the files to the live owner would.
+func (s *mgmtSession) reload(t *testing.T, b *binding, files []string, v string) string {
+	t.Helper()
+	switch s.armedFault() {
+	case mgmtFaultReaderReadsLive:
+		return b.Engine.Effective(v)
+	case mgmtFaultReaderApplies:
+		b.Engine.Hold()()
+	}
+	return b.Engine.Reload(t, files, v)
+}
+
+// reloadState is the engine's ReloadState, under the same reader faults.
+func (s *mgmtSession) reloadState(t *testing.T, b *binding, files []string) []string {
+	t.Helper()
+	switch s.armedFault() {
+	case mgmtFaultReaderReadsLive:
+		return b.Engine.State()
+	case mgmtFaultReaderApplies:
+		b.Engine.Hold()()
+	}
+	return b.Engine.ReloadState(t, files)
 }
 
 // mgmtDefaultDeployment is the startup state of the shipped default
@@ -904,6 +989,9 @@ func mgmtConvergePhase(t *testing.T, s *mgmtSession, b *binding, phase string, w
 	rec.check(phase, cpVersion > publishedBefore, "accepted write %q published no new snapshot (version %d before and after)", last, cpVersion)
 	defer b.Engine.Hold()()
 	b.Engine.Install(t, t.TempDir()) // the data plane's owner starts empty
+	if b.Engine.Diverge != nil {
+		b.Engine.Diverge(last) // an owner with no empty state starts elsewhere
+	}
 	rec.check(phase, b.Engine.Fingerprint() != cpFP, "the data plane's fresh owner already matches the control plane (vacuous)")
 	// The snapshot apply mutates ipf and rl IN PLACE (RISK-030): bind fresh
 	// admission owners at the apply site so the restore never hands the next
