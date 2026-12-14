@@ -2050,6 +2050,23 @@ func checkSyslogFeed() OperatorContractCheck {
 func checkCDR() OperatorContractCheck {
 	cfg := cdrActiveConfig()
 	if !cfg.Enabled {
+		// CHAOS-143: "disabled" is an ASSERTION, and this plane may only
+		// make it when the node actually knows. When the runtime-enable
+		// sentinel could not be read this boot, CDR is off because the
+		// node could not tell — not because an operator chose it — and
+		// the operator's fail_mode cannot engage either. Reporting diagOK
+		// there told an admin checking the CDR row that nothing was wrong
+		// while sanitization was off. Path-free, like every other row on
+		// this viewer-role surface; the log line and the
+		// state_file_cdr_enabled row carry the path.
+		if cdrEnablementUndetermined() {
+			return OperatorContractCheck{
+				Code:           "cdr",
+				Status:         diagFail,
+				Message:        "enablement-undetermined: the CDR runtime-enable marker could not be read this boot, so this node cannot tell whether CDR was enabled; it is running with CDR OFF, documents are not sanitized and cdr.fail_mode has no effect",
+				OperatorAction: "Fix the permissions or the volume error on this node's data volume (the marker was not changed), then restart. Until then treat this node as not sanitizing documents.",
+			}
+		}
 		return OperatorContractCheck{
 			Code:    "cdr",
 			Status:  diagOK,
