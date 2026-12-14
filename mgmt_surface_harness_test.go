@@ -28,10 +28,21 @@ package main
 //	          and holds that complete expected state
 //	audit     exactly one entry carrying the value, attributed to the writer's
 //	          authenticated identity
+//	restarts  on the SHIPPED DEFAULT DEPLOYMENT (no -config, the data dir
+//	          the only durable state), booted through the production startup
+//	          shim, the owner's state files are backup artifacts of the data
+//	          dir, and after a restart (fresh owners, the same shim, nothing
+//	          but the data dir carried over) it holds and enforces exactly
+//	          what the admin API accepted before it
 //	converges (cluster-synced rows) after EVERY accepted write, a new
 //	          snapshot was published and, served by the real control-plane
 //	          GetConfig and applied by the real data-plane fetchAndApply onto
 //	          a fresh owner, enforces what the CP enforces
+//	datapath  (rows that change traffic handling, design §16.6) a request
+//	          driven through main's production proxy handler does NOT enforce
+//	          each Valid value before its accepted write and DOES after it;
+//	          the restarts and converges phases probe the proxy the same way
+//	          (mgmt_surface_datapath_test.go)
 //
 // A capability whose required phase executed zero assertions fails. Faults for
 // the self-test (mgmt_surface_selftest_test.go) wrap the accepted admin write
@@ -81,8 +92,10 @@ const (
 	mgmtPhaseInvalid   = "invalid"
 	mgmtPhaseApplies   = "applies"
 	mgmtPhasePersists  = "persists"
+	mgmtPhaseRestarts  = "restarts"
 	mgmtPhaseAudit     = "audit"
 	mgmtPhaseConverges = "converges"
+	mgmtPhaseDataPath  = "datapath"
 )
 
 // mgmtEngine binds a row to the capability's owner. Effective and Reload read
@@ -127,8 +140,34 @@ type mgmtEngine struct {
 	// Persist writes durable owner state holding exactly values to the state
 	// files (fault injection: a persist that drops earlier values).
 	Persist func(t *testing.T, stateFiles []string, values []string)
+	// Boot starts the owner the way the process start of the deployment s
+	// describes does: it installs fresh, empty owner instances (registering
+	// their restoration) and runs main's production startup shim for the
+	// capability's slice on s, so the slice's resolver and loader, and the
+	// shim's wiring of them, decide whether and where the owner persists.
+	// Install, above, points the owner at a file the TEST chose, which is
+	// why the persists phase alone could not see #2291 (a default boot kept
+	// the DPI and SSL-bypass lists in memory only).
+	Boot func(t *testing.T, s *startupState)
+	// Durable returns the state files of the owner currently installed, or
+	// none when it holds its state in memory only.
+	Durable func() []string
+	// Artifacts are the capability's OWN backup artifacts, as data-dir-relative
+	// file names: a default boot must persist to exactly these (a state file
+	// that is some other owner's artifact, e.g. the DPI list written to
+	// ssl_bypass.json, would load as the wrong owner's state at the next boot).
+	Artifacts []string
+	// Relocate points fc at an operator-chosen state file under dir and
+	// reports whether the slice has such a setting (self-test fault
+	// state-outside-backup; nil when it has none).
+	Relocate func(fc *FileConfig, dir string) bool
 	// Synced marks a capability carried by the cluster ConfigSnapshot.
 	Synced bool
+	// Probe drives a request through main's production proxy handler (p)
+	// and returns what the proxy enforced for probe v (v itself when v is in
+	// force), read off the wire and the request log, never off the owner.
+	// Required when the binding declares Traffic (mgmtTrafficProblem).
+	Probe func(t *testing.T, p *mgmtProxy, v string) string
 }
 
 // ── Session: the real admin stack with one login per role ──────────────────
@@ -144,6 +183,9 @@ type mgmtSession struct {
 	// when disarmed), and armedRow the binding under test.
 	armed    atomic.Value
 	armedRow atomic.Pointer[binding]
+	// proxy is the run's real proxy request path (Traffic rows; nil
+	// otherwise).
+	proxy *mgmtProxy
 }
 
 // newMgmtSession starts the full admin middleware chain over the wired mux
@@ -313,6 +355,10 @@ func (s *mgmtSession) isolate(t *testing.T) {
 	t.Cleanup(audit.SwapRingForTest())
 	withFreshAPILimiter(t)
 	withC2Mode(t, c2ModeEnforce) // the production default; the rbac phase also probes shadow
+	// The rules (snapshotPolicyStoreForTest, above) and the default action
+	// are restored together: the data-path probes install their own rules.
+	action := defaultPolicyAction()
+	t.Cleanup(func() { setDefaultPolicyAction(action) })
 }
 
 // ── Faults (self-test only) ────────────────────────────────────────────────
@@ -333,6 +379,23 @@ const (
 	mgmtFaultDestructiveRefusal mgmtFault = "destructive-refusal"
 	mgmtFaultPersistLatestOnly  mgmtFault = "persist-latest-only"
 	mgmtFaultHandlerAboveWriter mgmtFault = "handler-above-writer"
+	// #2291: the restart of the restarts phase boots on an empty data dir,
+	// as if the owner's state lived outside the persistent volume.
+	mgmtFaultEphemeralRestart mgmtFault = "ephemeral-restart"
+	// The deployment's configuration points the owner at a file outside the
+	// data dir's backup artifacts: the restart keeps it, so only the artifact
+	// check can fail, which also proves Boot reads the deployment's
+	// configuration through the production resolver.
+	mgmtFaultStateOutsideBackup mgmtFault = "state-outside-backup"
+	// Design §16.6, last row: the proxy request path reads a stale copy of
+	// the owner (the seed only) while the owner itself holds every accepted
+	// value, as a proxy that stopped consulting the live owner would.
+	mgmtFaultStaleDataPath mgmtFault = "stale-datapath"
+	// The probe is pointed at a stand-in forward proxy that relays without
+	// any of Culvert's enforcement while the owner keeps every accepted
+	// value: only a Probe that reads the outcome off the proxy it is given
+	// can fail, so a Probe that reads the owner is caught.
+	mgmtFaultUnwiredProxy mgmtFault = "unwired-proxy"
 )
 
 // around runs the i-th accepted admin write with the fault's effect removed:
@@ -347,12 +410,15 @@ const (
 //
 // audit-on-refusal, skip-handler-rbac, destructive-refusal and
 // handler-above-writer act through the session's taps (armed for the whole
-// run), not here.
+// run), ephemeral-restart and state-outside-backup in mgmtRestartPhase, and
+// stale-datapath and unwired-proxy in the data-path probe
+// (mgmtSession.dataPath), not here.
 func (f mgmtFault) around(t *testing.T, b *binding, i int, stateFiles []string, write func()) {
 	t.Helper()
 	switch f {
 	case mgmtNoFault, mgmtFaultAuditOnRefusal, mgmtFaultSkipHandlerRBAC,
-		mgmtFaultDestructiveRefusal, mgmtFaultHandlerAboveWriter:
+		mgmtFaultDestructiveRefusal, mgmtFaultHandlerAboveWriter, mgmtFaultEphemeralRestart,
+		mgmtFaultStateOutsideBackup, mgmtFaultStaleDataPath, mgmtFaultUnwiredProxy:
 		write()
 	case mgmtFaultPersistLatestOnly:
 		write()
@@ -412,9 +478,12 @@ func (r *mgmtRecord) check(phase string, ok bool, format string, args ...any) {
 
 // requiredPhases are the phases a row must execute.
 func (b *binding) requiredPhases() []string {
-	p := []string{mgmtPhaseRBAC, mgmtPhaseInvalid, mgmtPhaseApplies, mgmtPhasePersists, mgmtPhaseAudit}
+	p := []string{mgmtPhaseRBAC, mgmtPhaseInvalid, mgmtPhaseApplies, mgmtPhasePersists, mgmtPhaseRestarts, mgmtPhaseAudit}
 	if b.Engine.Synced {
 		p = append(p, mgmtPhaseConverges)
+	}
+	if b.Traffic {
+		p = append(p, mgmtPhaseDataPath)
 	}
 	return p
 }
@@ -424,14 +493,24 @@ func (b *binding) requiredPhases() []string {
 func (r *mgmtRecord) requireSound(t *testing.T, b *binding) {
 	t.Helper()
 	t.Logf("%s: executed assertions per phase: %v", b.Capability, r.counts)
+	for _, p := range r.unsound(b) {
+		t.Error(p)
+	}
+}
+
+// unsound lists every recorded failure and every required phase of b that
+// executed no assertion.
+func (r *mgmtRecord) unsound(b *binding) []string {
+	var out []string
 	for _, p := range b.requiredPhases() {
 		if r.counts[p] == 0 {
-			t.Errorf("%s: phase %s executed no assertion: the proof would be vacuous", b.Capability, p)
+			out = append(out, fmt.Sprintf("%s: phase %s executed no assertion: the proof would be vacuous", b.Capability, p))
 		}
 		for _, f := range r.failures[p] {
-			t.Errorf("%s [%s]: %s", b.Capability, p, f)
+			out = append(out, fmt.Sprintf("%s [%s]: %s", b.Capability, p, f))
 		}
 	}
+	return out
 }
 
 // ── The harness ────────────────────────────────────────────────────────────
@@ -447,7 +526,23 @@ func runMgmtHarness(t *testing.T, s *mgmtSession, b *binding, fault mgmtFault) *
 	if b.Write != mgmtWriteAdds && b.Write != mgmtWriteReplaces {
 		t.Fatalf("%s: binding declares no write semantics (Write %q)", b.Capability, b.Write)
 	}
+	if msg := mgmtTrafficProblem(b); msg != "" {
+		t.Fatal(msg)
+	}
 	s.isolate(t)
+	if b.Engine.Synced {
+		// A cluster-synced capability is written on the control plane: the
+		// doors that publish through publishClusterSettingChange publish
+		// only from it (policyPublishesFromThisNode).
+		setClusterRoleForTest(t, "control-plane")
+	}
+	s.proxy = nil
+	if b.Traffic {
+		s.proxy = newMgmtProxy(t)
+		if fault == mgmtFaultUnwiredProxy {
+			s.proxy.unwired = newMgmtUnwiredProxy(t, s.proxy)
+		}
+	}
 	dir := t.TempDir()
 	files := mgmtInstallSeeded(t, b, dir)
 	if err := publishCurrentConfigSnapshot(); err != nil {
@@ -464,14 +559,17 @@ func runMgmtHarness(t *testing.T, s *mgmtSession, b *binding, fault mgmtFault) *
 	files = mgmtInstallSeeded(t, b, dir)
 	for i := range b.Valid {
 		published := globalConfigStore.Version()
+		mgmtProbeBefore(t, s, b, b.Valid[i], rec)
 		mgmtValidWrite(t, s, b, files, i, fault, rec)
+		mgmtProbeEnforced(t, s, b, mgmtPhaseDataPath, fmt.Sprintf("after the accepted write of %q", b.Valid[i]), b.writtenInForce(i), rec)
 		if b.Engine.Synced {
 			// After EVERY accepted write, not once at the end: a later
 			// publish would carry an earlier unpublished value and hide
 			// a fleet left stale (ASTRA: drop-publish-first).
-			mgmtConvergePhase(t, s, b, b.inForce(i), published, rec)
+			mgmtConvergePhase(t, s, b, mgmtPhaseConverges, b.writtenInForce(i), published, rec)
 		}
 	}
+	mgmtRestartPhase(t, s, b, fault, rec)
 	return rec
 }
 
@@ -493,6 +591,15 @@ func mgmtInstallSeeded(t *testing.T, b *binding, dir string) []string {
 	return files
 }
 
+// writtenInForce are the Valid values the owner enforces after the i-th
+// accepted write: every value written so far, or the latest one alone.
+func (b *binding) writtenInForce(i int) []string {
+	if b.Write == mgmtWriteReplaces {
+		return b.Valid[i : i+1]
+	}
+	return b.Valid[:i+1]
+}
+
 // mgmtSorted returns a sorted copy of values.
 func mgmtSorted(values []string) []string {
 	out := append([]string(nil), values...)
@@ -508,16 +615,6 @@ func (b *binding) expectedState(i int) []string {
 		return []string{b.Valid[i]}
 	}
 	return mgmtSorted(append(append([]string(nil), b.Engine.Seed...), b.Valid[:i+1]...))
-}
-
-// inForce are the written values the owner enforces after the i-th accepted
-// write: every value written so far for an adding write, the latest alone for
-// a replacing one (a replaced value is no longer in force anywhere).
-func (b *binding) inForce(i int) []string {
-	if b.Write == mgmtWriteReplaces {
-		return []string{b.Valid[i]}
-	}
-	return b.Valid[:i+1]
 }
 
 // mgmtRoleUser is the e2e fixture's login for role.
@@ -680,6 +777,108 @@ func mgmtValidWrite(t *testing.T, s *mgmtSession, b *binding, files []string, i 
 	mgmtAuditPhase(b, v, rec)
 }
 
+// mgmtDefaultDeployment is the startup state of the shipped default
+// deployment: docker-compose.yml's proxy service and the image CMD pass no
+// -config, so loadFileConfigAndFlags yields an empty FileConfig, and the
+// proxy listens on 8080. TestManagementSurfaceHarness_DefaultDeploymentPremise
+// pins the premise against both files.
+func mgmtDefaultDeployment() *startupState {
+	return &startupState{fc: &FileConfig{}, pPort: 8080}
+}
+
+// bootExpectedState is the owner's complete state after every Valid value was
+// accepted, starting from a default boot's empty owner.
+func (b *binding) bootExpectedState() []string {
+	if b.Write == mgmtWriteReplaces {
+		return []string{b.Valid[len(b.Valid)-1]}
+	}
+	return mgmtSorted(b.Valid)
+}
+
+// mgmtRestartPhase proves the capability's lifecycle on the deployment
+// customers run rather than on an owner the test pointed at a file: the
+// persists phase passed for proxy.security.dpi_patterns while a default boot
+// kept the list in memory, so every edit was answered 200, audited, versioned
+// and lost at the next container restart (#2291).
+//
+// It boots the owner through the production startup shim with the data dir
+// as the only durable state, requires every state file to be a backup
+// artifact of that data dir (so a volume-only restart and a backup/restore
+// carry it), writes every Valid value through the admin API as the declared
+// writer, then restarts: fresh owner instances, the same shim, the same data
+// dir, nothing else carried over. The rebooted owner must hold and enforce
+// exactly what was accepted.
+func mgmtRestartPhase(t *testing.T, s *mgmtSession, b *binding, fault mgmtFault, rec *mgmtRecord) {
+	t.Helper()
+	if b.Engine.Boot == nil || b.Engine.Durable == nil || len(b.Engine.Artifacts) == 0 {
+		t.Fatalf("%s: the engine declares no production Boot/Durable/Artifacts: the restarts phase cannot run", b.Capability)
+	}
+	// Nothing but the data dir may carry state: not even the working
+	// directory (the PAC slice reads a CWD-relative legacy file).
+	t.Chdir(t.TempDir())
+	prev := dataDir
+	t.Cleanup(func() { dataDir = prev })
+	dataDir = t.TempDir()
+	deployment := mgmtDefaultDeployment()
+	if fault == mgmtFaultStateOutsideBackup && !b.Engine.Relocate(deployment.fc, t.TempDir()) {
+		t.Fatalf("%s: state-outside-backup needs a slice with an operator-chosen state file", b.Capability)
+	}
+	b.Engine.Boot(t, deployment)
+	want := make([]string, 0, len(b.Engine.Artifacts))
+	backed := map[string]bool{}
+	for _, a := range defaultBackupArtifacts(dataDir) {
+		backed[a.SrcPath] = true
+	}
+	for _, name := range b.Engine.Artifacts {
+		p := filepath.Join(dataDir, name)
+		rec.check(mgmtPhaseRestarts, backed[p], "%s is declared as the capability's artifact but is not a backup artifact of the data dir", name)
+		want = append(want, p)
+	}
+	durable := mgmtSorted(b.Engine.Durable())
+	rec.check(mgmtPhaseRestarts, slices.Equal(durable, mgmtSorted(want)),
+		"a default boot persists to %q, want exactly the capability's backup artifacts %q (none: every accepted write lives in memory and is lost at the next restart)", durable, mgmtSorted(want))
+	for _, v := range b.Valid {
+		code, resp := s.do(t, b.Writer, b.Method, b.Path, b.Engine.Body(t, s, v))
+		rec.check(mgmtPhaseRestarts, code/100 == 2, "valid %q as %s on a default boot: got %d (%s)", v, b.Writer, code, bytes.TrimSpace(resp))
+	}
+	accepted := b.bootExpectedState()
+	live := mgmtSorted(b.Engine.State())
+	rec.check(mgmtPhaseRestarts, slices.Equal(live, accepted), "on a default boot the live owner holds %q, want %q", live, accepted)
+	if fault == mgmtFaultEphemeralRestart {
+		dataDir = t.TempDir()
+	}
+	b.Engine.Boot(t, deployment)
+	got := mgmtSorted(b.Engine.State())
+	rec.check(mgmtPhaseRestarts, slices.Equal(got, accepted),
+		"after a restart of the default deployment the owner holds %q, want %q (accepted before the restart)", got, accepted)
+	for _, v := range accepted {
+		eff := b.Engine.Effective(v)
+		rec.check(mgmtPhaseRestarts, eff == v, "after a restart of the default deployment the data path enforces %q for accepted %q", eff, v)
+	}
+	mgmtProbeEnforced(t, s, b, mgmtPhaseRestarts, "after a restart of the default deployment", accepted, rec)
+	if b.Engine.Synced {
+		// A restarted control plane publishes what it loaded (start-up's
+		// first publish), and the restored list must reach data planes as
+		// authority (CLU-010: a parsed file proves it), not as absent.
+		published := globalConfigStore.Version()
+		if err := publishCurrentConfigSnapshot(); err != nil {
+			t.Fatalf("%s: publish after the restart: %v", b.Capability, err)
+		}
+		mgmtConvergePhase(t, s, b, mgmtPhaseRestarts, accepted, published, rec)
+	}
+}
+
+// mgmtNonEmpty returns the non-empty paths.
+func mgmtNonEmpty(paths ...string) []string {
+	var out []string
+	for _, p := range paths {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // mgmtAuditPhase requires exactly one entry recording the accepted write of
 // v, attributed to the declared writer's authenticated identity.
 func mgmtAuditPhase(b *binding, v string, rec *mgmtRecord) {
@@ -697,28 +896,29 @@ func mgmtAuditPhase(b *binding, v string, rec *mgmtRecord) {
 // fresh owner instance (the data plane's own store), enforces every written
 // value and exactly what the control plane enforces. The control plane's
 // owner is put back afterwards, so the next write lands on it.
-func mgmtConvergePhase(t *testing.T, s *mgmtSession, b *binding, written []string, publishedBefore int64, rec *mgmtRecord) {
+func mgmtConvergePhase(t *testing.T, s *mgmtSession, b *binding, phase string, written []string, publishedBefore int64, rec *mgmtRecord) {
 	t.Helper()
 	cpFP := b.Engine.Fingerprint()
 	cpVersion := globalConfigStore.Version()
 	last := written[len(written)-1]
-	rec.check(mgmtPhaseConverges, cpVersion > publishedBefore, "accepted write %q published no new snapshot (version %d before and after)", last, cpVersion)
+	rec.check(phase, cpVersion > publishedBefore, "accepted write %q published no new snapshot (version %d before and after)", last, cpVersion)
 	defer b.Engine.Hold()()
 	b.Engine.Install(t, t.TempDir()) // the data plane's owner starts empty
-	rec.check(mgmtPhaseConverges, b.Engine.Fingerprint() != cpFP, "the data plane's fresh owner already matches the control plane (vacuous)")
+	rec.check(phase, b.Engine.Fingerprint() != cpFP, "the data plane's fresh owner already matches the control plane (vacuous)")
 	// The snapshot apply mutates ipf and rl IN PLACE (RISK-030): bind fresh
 	// admission owners at the apply site so the restore never hands the next
 	// test a mutated filter or limiter (TestSnapshotApplyFixture_Wall_*).
 	bindFreshAdmissionOwners(t)
 	dp := &DataPlaneClient{nodeID: mgmtDPNodeID, callForTest: s.cpCall}
 	dp.fetchAndApply(t.Context())
-	rec.check(mgmtPhaseConverges, dp.lastVersion.Load() == cpVersion, "data plane applied version %d, control plane committed %d", dp.lastVersion.Load(), cpVersion)
-	rec.check(mgmtPhaseConverges, lastConfigSnapshotApplyOK(), "the data plane's snapshot apply was rejected")
+	rec.check(phase, dp.lastVersion.Load() == cpVersion, "data plane applied version %d, control plane committed %d", dp.lastVersion.Load(), cpVersion)
+	rec.check(phase, lastConfigSnapshotApplyOK(), "the data plane's snapshot apply was rejected")
 	for _, v := range written {
 		got := b.Engine.Effective(v)
-		rec.check(mgmtPhaseConverges, got == v, "after the write of %q the data plane does not enforce %q (enforces %q)", last, v, got)
+		rec.check(phase, got == v, "after the write of %q the data plane does not enforce %q (enforces %q)", last, v, got)
 	}
-	rec.check(mgmtPhaseConverges, b.Engine.Fingerprint() == cpFP, "data plane state %q != control plane state %q", b.Engine.Fingerprint(), cpFP)
+	rec.check(phase, b.Engine.Fingerprint() == cpFP, "data plane state %q != control plane state %q", b.Engine.Fingerprint(), cpFP)
+	mgmtProbeEnforced(t, s, b, phase, fmt.Sprintf("on the data plane, after the write of %q", last), written, rec)
 }
 
 // ── State files ────────────────────────────────────────────────────────────
@@ -821,7 +1021,14 @@ func mgmtDPIPatternsEngine() mgmtEngine {
 			}
 			return fresh.List()
 		},
-		Wipe: func() { _ = dpiScanner.Set(nil) },
+		Wipe:      func() { _ = dpiScanner.Set(nil) },
+		Boot:      mgmtBootInspectionRules,
+		Durable:   func() []string { return mgmtNonEmpty(dpiScanner.Path()) },
+		Artifacts: []string{"dpi_patterns.json"},
+		Relocate: func(fc *FileConfig, dir string) bool {
+			fc.Proxy.ContentScanFile = filepath.Join(dir, "content_scan.json")
+			return true
+		},
 		Persist: func(t *testing.T, files []string, values []string) {
 			t.Helper()
 			fresh := scanner.New(1 << 20)
@@ -834,7 +1041,19 @@ func mgmtDPIPatternsEngine() mgmtEngine {
 			}
 		},
 		Synced: true,
+		Probe:  mgmtDPIProbe,
 	}
+}
+
+// mgmtBootInspectionRules boots the inspection-rules slice (the DPI and
+// SSL-bypass lists) the way a fresh process does: both owners start as the
+// globals' initial values (scanner.go, policy.go) and main's shim loads both.
+func mgmtBootInspectionRules(t *testing.T, s *startupState) {
+	t.Helper()
+	dpi, bypass := dpiScanner, sslBypass
+	dpiScanner, sslBypass = scanner.New(1<<20), &SSLBypassMatcher{}
+	t.Cleanup(func() { dpiScanner, sslBypass = dpi, bypass })
+	initSSLBypassAndDPI(s)
 }
 
 // ── Engine: default PAC proxy endpoint (internal/pac) ──────────────────────
@@ -943,6 +1162,23 @@ func mgmtPACEndpointEngine() mgmtEngine {
 			}
 			return mgmtPACState(fresh.Get())
 		},
+		Boot: func(t *testing.T, s *startupState) {
+			t.Helper()
+			// Every owner the PAC shim loads, as a fresh process holds them
+			// (pac.go, pac_publish_api.go, pac_exceptions_api.go).
+			store, cache, profiles := pacStore, pacArtifactCache, pacProfiles
+			lifecycle, exceptions, legacyNewer := pacLifecycle, pacExceptions, pacLegacyNewerAtBoot.Load()
+			pacStore, pacArtifactCache, pacProfiles = &PACStore{}, &pac.ArtifactCache{}, &pac.ProfileStore{}
+			pacLifecycle, pacExceptions = &pac.LifecycleStore{}, &pac.ExceptionStore{}
+			t.Cleanup(func() {
+				pacStore, pacArtifactCache, pacProfiles = store, cache, profiles
+				pacLifecycle, pacExceptions = lifecycle, exceptions
+				pacLegacyNewerAtBoot.Store(legacyNewer)
+			})
+			initPAC(s)
+		},
+		Durable:   func() []string { return mgmtNonEmpty(pacStore.Path()) },
+		Artifacts: []string{"pac_config.json"},
 		Wipe: func() {
 			st := pacStore.Snapshot()
 			pacStore.Restore(pac.State{Path: st.Path, DefaultPort: st.DefaultPort, ModTime: st.ModTime})
