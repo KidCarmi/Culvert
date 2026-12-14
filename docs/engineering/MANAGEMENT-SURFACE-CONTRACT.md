@@ -1551,7 +1551,7 @@ Separate branch and PR, sequenced so the proof comes first:
 | Build variants | Bounded: linux/amd64, default tags | PR-1: run discovery for each supported `GOOS/GOARCH` and release build tag set; the union must be claimed |
 | JSON configuration (AdminSettings, persisted stores) | Via `configSurfaces` rows | PR-7: JSON decode sites into persisted types become `file:json:` declarations, like YAML |
 | Installers (`scripts/install.sh`, agent `install.sh`) | Inventory only | PR-8: shell AST (`mvdan.cc/sh`) extraction of `${CULVERT_*}` knobs and prompts → `installer:` declarations |
-| Compose, systemd, Dockerfiles | Discovery implemented (`internal/contracts/surface/discover_deploy.go`): root Compose files and Dockerfiles, and Compose files, Dockerfiles and units under `packaging/` and `deploy/` | Each `command:`/`entrypoint:`/`CMD`/`ExecStart` flag and `environment:`/`ENV`/`Environment=` variable resolves to the product declaration it sets (for a Dockerfile: the final stage and any stage a Compose `build.target` selects, each with its `FROM` chain in the file) (artifact position added as evidence; a `CMD` flag must be a claimed flag). A flag the product does not define, or an artifact outside the modelled subset, is a discovery issue. An env var or env file no declaration covers is a new `deploy:` declaration, which the owner classifies or lists as an inventory expansion (below). An unknown Dockerfile instruction, `SHELL`, `ONBUILD`, Compose `post_start`/`pre_stop`, and any symlink or unreadable directory under `packaging/` or `deploy/` are refused. Bounded: Compose interpolation variables, HEALTHCHECK, installer scripts, drop-ins (refused) |
+| Compose, systemd, Dockerfiles | Discovery implemented (`internal/contracts/surface/discover_deploy.go`): root Compose files and Dockerfiles, and Compose files, Dockerfiles and `.service`/`.socket` units under `packaging/` and `deploy/`; plus any Dockerfile (or Containerfile) a scanned Compose service builds, wherever it is | Each `command:`/`entrypoint:`/`CMD`/`ExecStart` flag and `environment:`/`ENV`/`Environment=` variable resolves to the product declaration it sets (artifact position added as evidence; a `CMD` flag must be a claimed flag). For a Dockerfile: the final stage, and every stage a Compose `build:` service runs (its `build.target`, or the final stage), each with its `FROM` chain in the file; a chain that starts `FROM` a product image or a build-argument image is refused. Flags are read as Go's `flag` package reads them: a boolean flag (`Bool`, `BoolVar`, `BoolFunc`, a `Var` whose value has `IsBoolFlag`) never takes the next token, any other flag always does, and parsing stops at an undefined flag. Also resolved: Compose and Dockerfile health probes (a probe that starts a product is resolved; a probe script, or any other command, that names a product binary is refused), every unit `Exec*=` line including `env NAME=VALUE <product>`, and a `.socket` unit's `Exec*=` lines. A flag the product does not define, or an artifact outside the modelled subset, is a discovery issue. An env var or env file no declaration covers is a new `deploy:` declaration, which the owner classifies or (for an env var) lists as an inventory expansion (below). Refused: an unknown Dockerfile instruction, `SHELL`, `ONBUILD`, Compose `post_start`/`pre_stop`, an override file's `entrypoint` over a base service's `command`, an entrypoint-script variable that can still hold its environment value where it reaches the product's argv, `$'…'`/`$"…"` quoting, any symlink or unreadable directory under `packaging/` or `deploy/`, and drop-in directories. Bounded (not issues, documented limits): Compose files outside the scanned roots (for example `examples/`) are not read; an image-only Compose service is a product only if its image is in `productImages` or its repository name contains `culvert`; a `.timer`/`.path` unit carries no command line and a loose unit fragment that is not in a drop-in directory is not read; an environment variable used as a flag value is read as one word; Compose interpolation variables and installer scripts are not analysed. The channel is "anything it reads and cannot read with certainty is an issue", not "anything it cannot read is an issue": the bounds above are outside what it reads |
 | Legacy GUI (`static/index.html`) | Worker extractor proven (TS compiler, JS mode) | PR-6: promote it into the frontend extract; `data-capability` required on legacy controls of managed capabilities |
 | React GUI | Prototype → PR-1 | Done in prototype |
 | External module internals | Declared, not analysed (§13.10) | Optional read-only analysis of module-cache sources |
@@ -1576,10 +1576,25 @@ debt)`, never in the debt or baseline totals. The rules:
 3. Each entry has an owner from the base manifest, a reason and an expiry
    inside the 180-day horizon, checked against the trusted live clock (the
    `-today` default, as for exemptions); an expired entry is a problem.
-4. Shrink-only: once the base has the file, an added or changed entry is a
-   problem even when signed. Only the pull request that introduces the file
-   adds entries, under rule 1.
-5. A declaration a capability or an exemption claims cannot also be listed.
+4. Shrink-only and permanent: once the base has the file, an added or
+   changed entry is a problem even when signed, and so is deleting the file
+   (it may shrink to `expansions: []` and stays). Deleting it in one signed
+   pull request and re-creating it in the next would otherwise reopen it.
+5. Introduced only with its channel: a file the base lacks may list an
+   entry only while the base revision does not yet have that kind's
+   discovery channel (`expansionChannels`: for `deploy`,
+   `internal/contracts/surface/discover_deploy.go`). So only the pull
+   request that adds a channel can record its first findings; a declaration
+   that appears later is classified in the manifest.
+6. A declaration a capability or an exemption claims cannot also be listed.
+7. An `env_file` declaration is never an expansion: it names a file whose
+   contents the checker cannot see.
+
+An expansion covers its declaration ID wherever discovery finds it. A
+`deploy:<component>:env:<NAME>` entry therefore also covers every later
+artifact that sets the same variable for the same component (a new Compose
+service setting `TZ` is absorbed by the `TZ` entry, with its position added
+as evidence). It does not cover a different variable or component.
 
 The first entry is `deploy:proxy:env:TZ` (`TZ=UTC` in both Compose files).
 Open owner question: whether a `bootstrap` or `break_glass` capability may
