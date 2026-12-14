@@ -325,15 +325,21 @@ registry already says, per row, whether a setting is operator-facing and which
 doors reach it. The gate reads those row fields statically from the literal it
 discovers the row from, and refuses an `internal_invariant` claim on a row that
 is `kindConfig` (also the zero value of an omitted `Kind`), sets `Export`,
-`Import`, `Rollback` or `ClusterSynced`, or has a binding on the `configBackup`
+`Import`, `Rollback`, `Diffed` (`GET /api/config/diff` reports it) or
+`ClusterSynced`, or has a binding on the `configBackup`
 export/import/rollback document. A row field it cannot evaluate as a constant
 is refused. A product rename fails closed too: the gate checks with go/types
-that the row type still declares `Kind` (of `kindConfig`'s type), the four
+that the row type still declares `Kind` (of `kindConfig`'s type), the five
 flags as `bool` and `Bindings` (a slice of structs with a string `Struct`
 field), and that the package still declares the `kindConfig` constant and the
-`configBackup` type. If any is missing, every `internal_invariant` claim on the
-registry is refused, naming the missing identifier, instead of the guard
-silently no longer seeing that door. `AdminDurable` is persistence, not a door. The guard applies to
+`configBackup` type. A new door cannot appear silently either: the row and
+binding field sets are exact. Every field must be a door the guard reads or a
+known non-door listed in the checker with its reason (for example
+`AdminDurable`: persistence written by code; `SnapshotCap`: meaningful only
+with `ClusterSynced`). If a name is missing, or a field is in neither list,
+every `internal_invariant` claim on the registry is refused, naming the
+identifier. Adding a registry field therefore needs a governed checker change
+that classifies it. `AdminDurable` is persistence, not a door. The guard applies to
 `internal_invariant` only: a `secret` is routinely an operator setting with a
 write path, and `bootstrap`, `break_glass` and `dependency` cannot claim a
 registry row. Before it, only the owner's signature kept an admin-written

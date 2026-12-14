@@ -51,6 +51,7 @@ var surfaceDoorFlags = []struct{ field, says string }{
 	{"Export", "config export carries it (Export)"},
 	{"Import", "config import writes it (Import)"},
 	{"Rollback", "config-version rollback restores it (Rollback)"},
+	{"Diffed", "config diff reports it (Diffed)"},
 	{"ClusterSynced", "control-plane sync pushes it to data planes (ClusterSynced)"},
 }
 
@@ -59,8 +60,8 @@ var surfaceDoorFlags = []struct{ field, says string }{
 // fails closed instead of silently hiding a door.
 func surfaceDoors(p *packages.Package, row *ast.CompositeLit, fields map[string]ast.Expr) []string {
 	if gaps := surfaceSchemaGaps(p, row); len(gaps) > 0 {
-		return []string{doorUnreadable + "the configSurfaces schema the guard reads is missing " + strings.Join(gaps, ", ") +
-			", so a renamed name could hide a door"}
+		return []string{doorUnreadable + "the configSurfaces schema the guard reads is not the one it knows: " + describeGaps(gaps) +
+			"; a renamed or new name could hide a door"}
 	}
 	var doors []string
 	if door := surfaceKindDoor(p, fields[surfaceKindField]); door != "" {
@@ -80,6 +81,70 @@ func surfaceDoors(p *packages.Package, row *ast.CompositeLit, fields map[string]
 		}
 	}
 	return append(doors, surfaceBindingDoors(p, fields[surfaceBindingsKey])...)
+}
+
+// The row and binding field sets are EXACT: every field of the product's
+// configSurfaceRow and surfaceBinding structs is either a door the guard reads
+// (above) or a known non-door below, with why it opens nothing. A field in
+// neither list makes the registry unreadable, so a new field cannot open a
+// door the guard silently ignores: adding one forces a governed checker
+// change (classify it here).
+var surfaceRowNonDoors = map[string]string{
+	"ID":                "the row's identity",
+	"Owner":             "names the owning store or global; documentation",
+	"DiffKey":           "the name config diff emits; only meaningful with Diffed, which is the door",
+	"DiffNilGuarded":    "diff empty-value semantics; only meaningful with Diffed, which is the door",
+	"AdminDurable":      "restart persistence in admin_settings.json, written by code; persistence, not a door",
+	"Sensitive":         "marks secret material; it narrows surfaces, it opens none",
+	"SnapshotCap":       "a size bound for a synced slice; only meaningful with ClusterSynced, which is the door",
+	"WireWipeCapable":   "wire semantics of a synced slice; only meaningful with ClusterSynced, which is the door",
+	"Note":              "engineering prose",
+	"RollbackExclusion": "the reason text GET /api/config/rollback-scope serves, not the value",
+}
+
+// surfaceBindingNonDoors are the known non-door fields of a binding; Struct is
+// the door the guard reads.
+var surfaceBindingNonDoors = map[string]string{
+	"Field":       "the Go field name in the bound struct; the struct is the door",
+	"Apply":       "empty-value semantics of that struct's apply path; the struct and the row flags are the doors",
+	"Redacted":    "the export accessor strips secret material; it narrows a door, it opens none",
+	"AppliesOnDP": "a data plane consumes the snapshot field as a fence, machine to machine; no operator door",
+}
+
+// surfaceRowDoorFields are the row fields the guard reads as doors.
+func surfaceRowDoorFields() map[string]bool {
+	m := map[string]bool{surfaceKindField: true, surfaceBindingsKey: true}
+	for _, f := range surfaceDoorFlags {
+		m[f.field] = true
+	}
+	return m
+}
+
+// unknownFields names every field of fields that is neither a door nor a
+// known non-door.
+func unknownFields(what string, fields map[string]*types.Var, doors map[string]bool, nonDoors map[string]string) []string {
+	var out []string
+	for _, name := range sortedMapKeys(fields) {
+		if _, known := nonDoors[name]; !known && !doors[name] {
+			out = append(out, unknownFieldPrefix+what+" "+name+" is neither a known door nor a known non-door; classify it in the checker")
+		}
+	}
+	return out
+}
+
+const unknownFieldPrefix = "a new configSurfaces "
+
+// describeGaps renders schema gaps: a missing name as "it is missing …", an
+// unknown field as its own sentence.
+func describeGaps(gaps []string) string {
+	out := make([]string, 0, len(gaps))
+	for _, g := range gaps {
+		if !strings.HasPrefix(g, unknownFieldPrefix) {
+			g = "it is missing " + g
+		}
+		out = append(out, g)
+	}
+	return strings.Join(out, "; ")
 }
 
 // surfaceSchemaGaps lists every name the guard relies on that the package or
@@ -109,6 +174,7 @@ func surfaceSchemaGaps(p *packages.Package, row *ast.CompositeLit) []string {
 			gaps = append(gaps, "row field "+f.field+" of type bool")
 		}
 	}
+	gaps = append(gaps, unknownFields("field", fields, surfaceRowDoorFields(), surfaceRowNonDoors)...)
 	return append(gaps, bindingSchemaGaps(fields[surfaceBindingsKey])...)
 }
 
@@ -122,10 +188,12 @@ func bindingSchemaGaps(v *types.Var) []string {
 	if !ok {
 		return []string{"row field " + surfaceBindingsKey + " of a slice type"}
 	}
-	if b := structFields(sl.Elem())[surfaceStructKey]; b == nil || !hasBasicKind(b.Type(), types.String) {
-		return []string{"binding field " + surfaceStructKey + " of type string"}
+	bf := structFields(sl.Elem())
+	var gaps []string
+	if b := bf[surfaceStructKey]; b == nil || !hasBasicKind(b.Type(), types.String) {
+		gaps = append(gaps, "binding field "+surfaceStructKey+" of type string")
 	}
-	return nil
+	return append(gaps, unknownFields("binding field", bf, map[string]bool{surfaceStructKey: true}, surfaceBindingNonDoors)...)
 }
 
 // structFields maps the field names of t's underlying struct (nil when t is

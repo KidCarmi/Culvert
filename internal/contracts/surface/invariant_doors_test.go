@@ -39,6 +39,7 @@ type configSurfaceRow struct {
 	Export        bool
 	Import        bool
 	Rollback      bool
+	Diffed        bool
 	ClusterSynced bool
 	AdminDurable  bool
 	Bindings      []surfaceBinding
@@ -109,6 +110,7 @@ func doorControls(t *testing.T) []control {
 		{id: "Export", defect: "meta row the config export serializes", want: "config export carries it (Export)", row: metaMarker + `, Export: true`},
 		{id: "Import", defect: "meta row the config import applies", want: "config import writes it (Import)", row: metaMarker + `, Import: true`},
 		{id: "Rollback", defect: "meta row the version rollback restores", want: "config-version rollback restores it (Rollback)", row: metaMarker + `, Rollback: true`},
+		{id: "Diffed", defect: "meta row the config diff route reports", want: "config diff reports it (Diffed)", row: metaMarker + `, Diffed: true`},
 		{id: "ClusterSynced", defect: "meta row the control plane pushes to data planes", want: "control-plane sync pushes it to data planes (ClusterSynced)",
 			row: metaMarker + `, ClusterSynced: true`},
 		{id: "configBackup", defect: "meta field of the export/import/rollback document", want: "it is a field of the configBackup export/import/rollback document",
@@ -118,7 +120,7 @@ func doorControls(t *testing.T) []control {
 		{id: "explicitFalse", defect: "POSITIVE CONTROL: door flags explicitly false", want: "",
 			row: metaMarker + `, Export: false, Import: false, Rollback: false, ClusterSynced: false`},
 	}
-	out := make([]control, 0, len(cases)+2)
+	out := make([]control, 0, len(cases)+4)
 	for _, c := range cases {
 		out = append(out, doorControl(t, "DOOR-"+c.id, c.defect, c.want, c.row))
 	}
@@ -130,6 +132,15 @@ func doorControls(t *testing.T) []control {
 		schemaControl(t, "DOOR-renamedConfigBackup", "configBackup document type renamed: the backup door would go unseen",
 			"is missing type configBackup", "type configBackup struct{}", "type configExport struct{}",
 			`Kind: kindMeta, Bindings: []surfaceBinding{{Struct: "configExport", Field: "Marker"}}`),
+		// A NEW field must not open a door silently either: the row and
+		// binding field sets are exact, so the checker must classify it.
+		schemaControl(t, "DOOR-newRowField", "new row field Mirrored (set) the checker does not know",
+			"a new configSurfaces field Mirrored is neither a known door nor a known non-door; classify it in the checker",
+			"\tClusterSynced bool\n", "\tClusterSynced bool\n\tMirrored      bool\n", metaMarker+`, Mirrored: true`),
+		schemaControl(t, "DOOR-newBindingField", "new binding field Mirror (set) the checker does not know",
+			"a new configSurfaces binding field Mirror is neither a known door nor a known non-door; classify it in the checker",
+			"\tField  string\n}", "\tField  string\n\tMirror bool\n}",
+			`Kind: kindMeta, AdminDurable: true, Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "Marker", Mirror: true}}`),
 	)
 }
 
