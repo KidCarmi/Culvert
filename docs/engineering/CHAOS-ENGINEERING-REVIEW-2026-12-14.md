@@ -311,7 +311,12 @@ the two failures attributable to the defect rather than to the harness.
 | `go test . -run Chaos143 -count=1 -v` | **10/10 pass** |
 | `go test . -run 'CDR\|Cdr\|cdr' -count=1` | pass (5.4s) |
 | `go test . -run 'Diagnostic\|StateCorruption\|StateFile\|Chaos11\|Chaos05' -count=1` | pass (28.9s) |
-| `go test . -count=1` (full root package) | **pass (528s)** |
+| `go test . -run 'Chaos143\|CDR\|Cdr' -count=1 -race` | pass (33.5s) |
+| `go test . -run 'Chaos143\|CDR\|Cdr\|Diagnostic' -count=1 -shuffle=on` | pass (x3) |
+| `go test . -count=1` (full root package) | **pass (528s)**, and re-run on `e0c4f54`, the last SHA that changes code: **pass (483s)** |
+| `go test ./internal/... -count=1` | pass |
+| `go vet ./...` | pass |
+| `python3 docs/agent-context/check.py` | pass |
 | `go run ./cmd/contractcheck impact -base origin/main` | no contract code paths touched |
 | `golangci-lint run --new-from-rev origin/main` (gate's own command, v2.15.0 built with the `go.mod` toolchain) | **0 issues** |
 | full-tree `golangci-lint run` vs. the same measurement on the base | **171 issues on both**, identical per-linter breakdown |

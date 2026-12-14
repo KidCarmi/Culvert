@@ -52,7 +52,7 @@ sentinel is read once at boot), no metric on this plane, and every other
 sentinel-style boolean on disk in this tree still answers a stat with two
 values — this round fixed the one whose false answer disarms a security
 control, not the shape. Verified: `go test . -run Chaos143 -count=1 -v` 10/10;
-`go test . -count=1` (full root package) PASS in 528s; `-race` and three
+`go test . -count=1` (full root package) PASS in 528s and again in 483s on `e0c4f54`, the last SHA that changes code (every later commit is documentation); `go test ./internal/... -count=1` and `go vet ./...` PASS; `-race` and three
 `-shuffle=on` runs over the CDR/diagnostics selection PASS; `go build ./...`
 PASS; `contractcheck impact -base origin/main` reports no contract code paths
 touched; `golangci-lint run --new-from-rev origin/main` (v2.15.0, the version
