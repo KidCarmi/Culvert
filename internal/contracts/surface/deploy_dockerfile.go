@@ -2,8 +2,9 @@ package surface
 
 // Dockerfiles (ADR-0066 §16.7, deployment channels): the runtime image's
 // ENTRYPOINT and CMD (the product start and its default flags), its ENV
-// defaults and its VOLUMEs. Build stages that the runtime image does not
-// derive from are listed but carry no runtime setting. HEALTHCHECK is not
+// defaults and its VOLUMEs, for the final stage and for any stage a Compose
+// build.target selects (with its FROM chain inside the file). Stages no
+// container runs are listed but carry no runtime setting. HEALTHCHECK is not
 // analysed (it is a probe, not the product's start).
 
 import (
@@ -67,10 +68,13 @@ func parseDockerfile(file string, src string) (*dockerImage, error) {
 		if text == "" {
 			continue
 		}
-		kw, args, _ := strings.Cut(text, " ")
+		kw, args := cutBlank(text)
 		kw = strings.ToUpper(kw)
+		if err := img.known(kw); err != nil {
+			return nil, fmt.Errorf("%s:%d: %w", file, start+1, err)
+		}
 		if m := heredocRE.FindStringSubmatch(args); m != nil {
-			if kw == "CMD" || kw == "ENTRYPOINT" || kw == "ENV" || kw == "FROM" {
+			if !heredocInstructions[kw] {
 				return nil, fmt.Errorf("%s:%d: a here-document in %s is not modelled", file, start+1, kw)
 			}
 			if i = skipHeredoc(lines, i+1, m[1]); i < 0 {
@@ -86,6 +90,49 @@ func parseDockerfile(file string, src string) (*dockerImage, error) {
 		return nil, fmt.Errorf("%s: no FROM instruction", file)
 	}
 	return img, nil
+}
+
+// cutBlank splits text at its first run of Dockerfile whitespace (a space or
+// a tab), as Docker separates an instruction from its arguments.
+func cutBlank(text string) (head, rest string) {
+	i := strings.IndexAny(text, " \t")
+	if i < 0 {
+		return text, ""
+	}
+	return text[:i], strings.TrimLeft(text[i:], " \t")
+}
+
+// inertInstructions are the Dockerfile instructions that set nothing the
+// channel models: build steps, metadata and the health probe (a documented
+// bound, §16.7). Every other instruction is modelled below or refused, so an
+// unknown or misspelled keyword is an issue rather than silently skipped.
+var inertInstructions = map[string]bool{
+	"ADD": true, "ARG": true, "COPY": true, "EXPOSE": true, "HEALTHCHECK": true, "LABEL": true,
+	"MAINTAINER": true, "RUN": true, "STOPSIGNAL": true, "USER": true, "WORKDIR": true,
+}
+
+// heredocInstructions are the instructions Docker allows a here-document in.
+var heredocInstructions = map[string]bool{"RUN": true, "COPY": true, "ADD": true}
+
+// known refuses an instruction the parser does not model: an unknown
+// keyword, SHELL and ONBUILD (their effect on CMD, ENTRYPOINT or ENV is not
+// modelled), and anything but ARG before the first FROM.
+func (img *dockerImage) known(kw string) error {
+	switch kw {
+	case "FROM", "ENTRYPOINT", "CMD", "ENV", "VOLUME":
+	case "SHELL":
+		return fmt.Errorf("SHELL is not modelled (it changes how a shell-form CMD or ENTRYPOINT runs)")
+	case "ONBUILD":
+		return fmt.Errorf("ONBUILD is not modelled (its trigger runs in a stage built FROM this one and can set ENV, CMD or ENTRYPOINT there)")
+	default:
+		if !inertInstructions[kw] {
+			return fmt.Errorf("instruction %q is not a known Dockerfile instruction", kw)
+		}
+	}
+	if len(img.stages) == 0 && kw != "FROM" && kw != "ARG" {
+		return fmt.Errorf("%s before the first FROM", kw)
+	}
+	return nil
 }
 
 // dockerDirectives refuses an escape directive other than the default
@@ -147,7 +194,7 @@ func (img *dockerImage) instruction(kw, args string, line int) error {
 		return img.from(args, line)
 	}
 	if len(img.stages) == 0 {
-		return nil // ARG before the first FROM
+		return nil // ARG before the first FROM (known refuses anything else)
 	}
 	st := img.stages[len(img.stages)-1]
 	switch kw {
@@ -163,8 +210,6 @@ func (img *dockerImage) instruction(kw, args string, line int) error {
 		env, err := dockerEnv(args, line)
 		st.env = append(st.env, env...)
 		return err
-	case "SHELL":
-		return fmt.Errorf("SHELL is not modelled (it changes how a shell-form CMD or ENTRYPOINT runs)")
 	case "VOLUME":
 		vols, err := dockerVolumes(args, line)
 		st.volumes = append(st.volumes, vols...)
@@ -224,7 +269,7 @@ func dockerEnv(args string, line int) ([]envSet, error) {
 		if !isShellName(words[0].text) || len(words) < 2 {
 			return nil, fmt.Errorf("ENV %q is not KEY=VALUE", args)
 		}
-		_, value, _ := strings.Cut(strings.TrimSpace(args), " ")
+		_, value := cutBlank(strings.TrimSpace(args))
 		return []envSet{{name: words[0].text, value: strings.TrimSpace(value), line: line}}, nil
 	}
 	out := make([]envSet, 0, len(words))
@@ -289,6 +334,16 @@ func (img *dockerImage) config(st *dockerStage) imageConfig {
 		cfg.volumes = append(cfg.volumes, s.volumes...)
 	}
 	return cfg
+}
+
+// index returns a stage's position in the Dockerfile.
+func (img *dockerImage) index(st *dockerStage) int {
+	for i, s := range img.stages {
+		if s == st {
+			return i
+		}
+	}
+	return -1
 }
 
 // byName returns the earlier stage a FROM names, or nil for an image.

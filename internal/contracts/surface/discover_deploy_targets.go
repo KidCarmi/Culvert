@@ -24,6 +24,11 @@ func (s *deployScan) service(cs *composeService, all []*composeService) {
 		s.record(cs.file, cs.imageLine, ctx, "", "service", cs.name, cs.image, "third-party image: not a product, not analysed")
 		return
 	}
+	// The image's own start, ENV and VOLUMEs for the stage this service runs
+	// (a build.target can select a non-final stage, and a built Dockerfile
+	// can be outside the scanned roots): without a command override the
+	// service relies on them.
+	s.runtimeStage(img, st)
 	if len(cs.unsupported) > 0 {
 		s.issue("%s:%d (%s): %s not modelled for a product service", cs.file, cs.line, ctx, strings.Join(cs.unsupported, ", "))
 		return

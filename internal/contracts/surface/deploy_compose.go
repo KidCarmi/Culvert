@@ -190,7 +190,7 @@ func (cs *composeService) key(exists func(string) bool, kv *ast.MappingValueNode
 		err = cs.envFile(exists, kv.Value)
 	case "volumes":
 		err = cs.volumes(kv.Value)
-	case "extends", "configs", "secrets", "volumes_from", "dockerfile_inline":
+	case "extends", "configs", "secrets", "volumes_from", "dockerfile_inline", "post_start", "pre_stop":
 		cs.unsupported = append(cs.unsupported, fmt.Sprintf("%s (line %d)", k, yLine(kv.Key)))
 	}
 	return err

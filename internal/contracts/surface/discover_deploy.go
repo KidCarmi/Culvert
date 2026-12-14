@@ -39,6 +39,7 @@ package surface
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -93,9 +94,13 @@ type deployScan struct {
 	dynamic map[string][]string // component -> its dynamic env and flag sites
 	images  map[string]*dockerImage
 	imgErrs map[string]error
-	occ     []DeployOccurrence
-	decls   []Decl
-	issues  []string
+	// analysed holds every stage a container runs that has been analysed;
+	// runtime holds those stages and every stage of their FROM chains.
+	analysed map[*dockerStage]bool
+	runtime  map[*dockerStage]bool
+	occ      []DeployOccurrence
+	decls    []Decl
+	issues   []string
 }
 
 // deployments scans the shipped deployment artifacts and resolves every
@@ -110,7 +115,8 @@ func (d *discoverer) deployments(products []Product) {
 
 func newDeployScan(repo string, products []Product, decls []Decl) *deployScan {
 	s := &deployScan{repo: repo, bins: binaries(products), flags: map[string]bool{}, env: map[string]bool{},
-		dynamic: map[string][]string{}, images: map[string]*dockerImage{}, imgErrs: map[string]error{}}
+		dynamic: map[string][]string{}, images: map[string]*dockerImage{}, imgErrs: map[string]error{},
+		analysed: map[*dockerStage]bool{}, runtime: map[*dockerStage]bool{}}
 	for _, x := range decls {
 		switch {
 		case x.Dynamic && (x.Kind == KindEnv || x.Kind == KindFlag):
@@ -152,6 +158,7 @@ func (s *deployScan) run() {
 	for _, f := range units {
 		s.unit(f)
 	}
+	s.buildOnly()
 }
 
 // artifactSet is the artifacts in scope, by type.
@@ -160,28 +167,21 @@ type artifactSet struct{ compose, docker, units []string }
 // artifacts lists the artifacts in scope, sorted.
 func (s *deployScan) artifacts() (composeFiles, dockerfiles, units []string) {
 	var set artifactSet
-	if entries, err := os.ReadDir(s.repo); err == nil {
-		for _, e := range entries {
-			s.classify(&set, e.Name(), e.Type(), false)
-		}
+	entries, err := os.ReadDir(s.repo)
+	if err != nil {
+		s.issue("the repository root cannot be read, so its artifacts are not checked: %v", err)
+	}
+	for _, e := range entries {
+		s.classify(&set, e.Name(), e.Type(), false)
 	}
 	for _, root := range deployRoots {
 		if fi, err := os.Lstat(filepath.Join(s.repo, root)); err == nil && !fi.IsDir() {
 			s.issue("%s is not a directory (a symlink is not followed), so the artifacts under it cannot be read", root)
 			continue
 		}
-		_ = filepath.WalkDir(filepath.Join(s.repo, root), func(p string, e fs.DirEntry, err error) error {
-			if err != nil {
-				return nil //nolint:nilerr // an absent root is simply not in scope
-			}
-			rel, _ := filepath.Rel(s.repo, p)
-			rel = filepath.ToSlash(rel)
-			switch {
-			case e.IsDir() && strings.HasSuffix(e.Name(), ".service.d"):
-				s.issue("%s: systemd drop-in directories are not modelled", rel)
-			case !e.IsDir():
-				s.classify(&set, rel, e.Type(), true)
-			}
+		top := filepath.Join(s.repo, root)
+		_ = filepath.WalkDir(top, func(p string, e fs.DirEntry, err error) error {
+			s.walkEntry(&set, top, p, e, err)
 			return nil
 		})
 	}
@@ -189,6 +189,26 @@ func (s *deployScan) artifacts() (composeFiles, dockerfiles, units []string) {
 	sort.Strings(set.docker)
 	sort.Strings(set.units)
 	return set.compose, set.docker, set.units
+}
+
+// walkEntry files one entry under packaging/ or deploy/. An unreadable
+// directory and every symlink are issues: WalkDir does not descend into a
+// linked directory, and a linked file's name says nothing about its target.
+func (s *deployScan) walkEntry(set *artifactSet, top, p string, e fs.DirEntry, err error) {
+	rel, _ := filepath.Rel(s.repo, p)
+	rel = filepath.ToSlash(rel)
+	switch {
+	case err != nil && p == top && errors.Is(err, fs.ErrNotExist):
+		// an absent root is simply not in scope
+	case err != nil:
+		s.issue("%s cannot be read, so the artifacts under it are not checked: %v", rel, err)
+	case e.Type()&fs.ModeSymlink != 0:
+		s.issue("%s is a symlink: it is not followed, so what it points to is not checked", rel)
+	case e.IsDir() && strings.HasSuffix(e.Name(), ".service.d"):
+		s.issue("%s: systemd drop-in directories are not modelled", rel)
+	case !e.IsDir():
+		s.classify(set, rel, e.Type(), true)
+	}
 }
 
 // classify files an entry by name; nested is true under packaging/ and
@@ -266,39 +286,61 @@ func (s *deployScan) image(rel string) (*dockerImage, error) {
 	return img, nil
 }
 
-// dockerfile reports a shipped Dockerfile's runtime image: the product start
-// and its default flags, its ENV defaults and its VOLUMEs. ENV in a build
-// stage the runtime image does not derive from is listed as build-only.
+// dockerfile reports a shipped Dockerfile's runtime image (its final
+// stage). A stage a Compose build.target selects is analysed when the
+// service is (runtimeStage).
 func (s *deployScan) dockerfile(rel string) {
 	img, err := s.image(rel)
 	if err != nil {
 		s.issue("%v", err)
 		return
 	}
-	st, _ := img.stage("")
-	cfg := img.config(st)
-	ctx := "stage " + stageName(st, len(img.stages)-1)
-	res, err := analyseArgv(cfg.argv(), s.bins)
-	if err != nil {
-		s.issue("%s:%d (%s): %v", rel, st.line, ctx, err)
+	s.runtimeStage(img, img.stages[len(img.stages)-1])
+}
+
+// runtimeStage analyses, once, a stage a container runs: the product start
+// and its default flags, and the ENV defaults and VOLUMEs of the stage and
+// its FROM chain inside the Dockerfile. A stage that starts no product is an
+// issue: what that container runs is not known.
+func (s *deployScan) runtimeStage(img *dockerImage, st *dockerStage) {
+	if s.analysed[st] {
 		return
 	}
-	comp, ok := s.component(rel, st.line, ctx, res)
+	s.analysed[st] = true
+	cfg := img.config(st)
+	for c := range cfg.chain {
+		s.runtime[c] = true
+	}
+	ctx := "stage " + stageName(st, img.index(st))
+	res, err := analyseArgv(cfg.argv(), s.bins)
+	if err != nil {
+		s.issue("%s:%d (%s): %v", img.file, st.line, ctx, err)
+		return
+	}
+	comp, ok := s.component(img.file, st.line, ctx, res)
 	if !ok {
 		return
 	}
-	values := s.invocations(rel, ctx, res.invocations)
+	values := s.invocations(img.file, ctx, res.invocations)
 	for _, e := range cfg.env {
-		s.resolveEnv(rel, ctx, comp, e, res.script)
+		s.resolveEnv(img.file, ctx, comp, e, res.script)
 		values = append(values, e.value)
 	}
-	s.mounts(rel, ctx, comp, cfg.volumes, values)
-	for i, other := range img.stages {
-		if cfg.chain[other] {
-			continue
-		}
-		for _, e := range other.env {
-			s.record(rel, e.line, "stage "+stageName(other, i), "", "env", e.name, e.value, "build stage only: not part of the runtime image")
+	s.mounts(img.file, ctx, comp, cfg.volumes, values)
+}
+
+// buildOnly lists the ENV of every stage no analysed container runs, once
+// all of them are known.
+func (s *deployScan) buildOnly() {
+	for _, rel := range sortedMapKeys(s.images) {
+		img := s.images[rel]
+		for i, st := range img.stages {
+			if s.runtime[st] {
+				continue
+			}
+			for _, e := range st.env {
+				s.record(rel, e.line, "stage "+stageName(st, i), "", "env", e.name, e.value, "build stage only: not part of a runtime image")
+			}
 		}
 	}
 }
