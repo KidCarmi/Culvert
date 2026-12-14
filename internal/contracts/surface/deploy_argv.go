@@ -286,15 +286,17 @@ func envWrapped(argv []argTok, prod *productIndex) (*argvResult, error) {
 	return res, nil
 }
 
+func isPathWordRune(r rune) bool {
+	return r == '.' || r == '_' || r == '-' || r == '/' || r >= '0' && r <= '9' || r|0x20 >= 'a' && r|0x20 <= 'z'
+}
+
 // namesProduct reports an argument that names a product binary: a word of
 // it (split at anything but letters, digits, ".", "_", "-" and "/") whose
 // file name is a product's. A command the analyser does not model that is
 // handed a product's name may start it, so that is refused.
 func namesProduct(args []argTok, prod *productIndex) (string, argTok, bool) {
 	for _, t := range args {
-		words := strings.FieldsFunc(t.text, func(r rune) bool {
-			return !(r == '.' || r == '_' || r == '-' || r == '/' || r >= '0' && r <= '9' || r|0x20 >= 'a' && r|0x20 <= 'z')
-		})
+		words := strings.FieldsFunc(t.text, func(r rune) bool { return !isPathWordRune(r) })
 		for _, w := range words {
 			if _, ok := prod.component(w); ok {
 				return path.Base(w), t, true

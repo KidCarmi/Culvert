@@ -252,6 +252,9 @@ func (l *shLexer) doubleEscape() {
 // dollar reads a parameter expansion. Only $NAME and ${NAME} are modelled.
 func (l *shLexer) dollar(quoted bool) error {
 	rest := l.src[l.i+1:]
+	if err := l.dollarRefused(rest, quoted); err != nil {
+		return err
+	}
 	switch {
 	case strings.HasPrefix(rest, "{"):
 		end := strings.IndexByte(rest, '}')
@@ -260,14 +263,6 @@ func (l *shLexer) dollar(quoted bool) error {
 		}
 		l.ref(rest[1:end], quoted)
 		l.i += end + 2
-	case strings.HasPrefix(rest, "("):
-		return fmt.Errorf("line %d: command substitution is not modelled", l.line)
-	case !quoted && rest != "" && (rest[0] == '\'' || rest[0] == '"'):
-		// bash (and recent dash) read $'...' with backslash escapes and
-		// $"..." as a translated string; other shells read a literal "$".
-		return fmt.Errorf("line %d: $%c...%c quoting is not modelled (its value depends on the shell)", l.line, rest[0], rest[0])
-	case rest != "" && strings.IndexByte("0123456789@*#?$!-", rest[0]) >= 0:
-		return fmt.Errorf("line %d: special parameter $%c is not modelled", l.line, rest[0])
 	case rest != "" && isNameStart(rest[0]):
 		n := 1
 		for n < len(rest) && isNameChar(rest[n]) {
@@ -278,6 +273,23 @@ func (l *shLexer) dollar(quoted bool) error {
 	default:
 		l.lit("$", quoted)
 		l.i++
+	}
+	return nil
+}
+
+// dollarRefused refuses the expansions after "$" the analyser does not
+// model: command substitution, special parameters and, unquoted, $'...'
+// and $"..." (bash, and recent dash, read the first with backslash escapes
+// and the second as a translated string; other shells read a literal "$").
+func (l *shLexer) dollarRefused(rest string, quoted bool) error {
+	switch {
+	case rest == "":
+	case rest[0] == '(':
+		return fmt.Errorf("line %d: command substitution is not modelled", l.line)
+	case !quoted && (rest[0] == '\'' || rest[0] == '"'):
+		return fmt.Errorf("line %d: $%c...%c quoting is not modelled (its value depends on the shell)", l.line, rest[0], rest[0])
+	case strings.IndexByte("0123456789@*#?$!-", rest[0]) >= 0:
+		return fmt.Errorf("line %d: special parameter $%c is not modelled", l.line, rest[0])
 	}
 	return nil
 }
@@ -428,7 +440,7 @@ func analyseScript(src string, line int, prod *productIndex) (*scriptResult, err
 
 // stripKeywords drops the keywords that lead a command and tracks the if
 // nesting depth across commands.
-func (s *script) stripKeywords(cmd []*shWord, depth int) ([]*shWord, int) {
+func (s *script) stripKeywords(cmd []*shWord, depth int) (rest []*shWord, after int) {
 	for len(cmd) > 0 {
 		kw, ok := cmd[0].unquotedLiteral()
 		if !ok || len(cmd[0].segs) != 1 || !shellKeywords[kw] {

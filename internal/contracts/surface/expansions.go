@@ -110,11 +110,8 @@ func parseExpansions(b []byte) ([]Expansion, error) {
 func (c *checker) expansions() {
 	c.expanded = map[string]bool{}
 	x := c.in.Expansions
-	if x != nil && x.Head == nil && x.BasePresent {
-		c.bad("%s: deleted, but the base has it: the file is permanent once merged (an owner signature does not lift this); "+
-			"remove its entries instead, down to \"expansions: []\"", ExpansionsPath)
-	}
 	if x == nil || x.Head == nil {
+		c.expansionsDeleted(x)
 		return
 	}
 	head, err := parseExpansions(x.Head)
@@ -155,6 +152,14 @@ func (c *checker) expansions() {
 			*c.in.ExpansionUses = append(*c.in.ExpansionUses,
 				fmt.Sprintf("%s (owner %s, expires %s): %s", id, e.Owner, e.Expires, e.Reason))
 		}
+	}
+}
+
+// expansionsDeleted refuses a head without the file when the base has it.
+func (c *checker) expansionsDeleted(x *ExpansionsInput) {
+	if x != nil && x.BasePresent {
+		c.bad("%s: deleted, but the base has it: the file is permanent once merged (an owner signature does not lift this); "+
+			"remove its entries instead, down to \"expansions: []\"", ExpansionsPath)
 	}
 }
 
