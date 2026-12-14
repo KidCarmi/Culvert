@@ -312,13 +312,29 @@ entering one is treated as an exemption (§5.4).
 | `customer_managed` | An operator is expected to change it during operation | `api_read`, `api_write`, `gui`, `effective_state`; tests `applies`, `rbac`, `audit`, `persists`, `invalid`, `gui` | – | any |
 | `advanced_admin` | Supported but expert-only; API and automation, GUI optional | `api_read`, `api_write`, `effective_state`; tests as above minus `gui` | – | any |
 | **`bootstrap`** | Deployment or host trust, fixed for the process lifetime (agent `allow_peers`, data dir) | `effective_state` (read-only), operator `doc` | `api_write`, `gui` | env, flag, file |
-| **`internal_invariant`** | Engineering safety constant; never an operator knob | `rationale`; must not be named in operator docs or example configs | `api_read`, `api_write`, `gui`, OpenAPI annotation | any |
+| **`internal_invariant`** | Engineering safety constant; never an operator knob | `rationale`; must not be named in operator docs or example configs; a claimed `configSurfaces` row must declare no door (below) | `api_read`, `api_write`, `gui`, OpenAPI annotation | any |
 | **`secret`** | Credential or key material | `doc`; test `redacted` | `api_read`, `gui`; OpenAPI only as `writeOnly` | any |
 | **`break_glass`** | Emergency or support override that weakens a control | `effective_state`, `rationale`, `doc`; test `surfaced` (activation is visible) | `api_write`, `gui`, OpenAPI | env, flag |
 | `readonly_state` | Observable status | `api_read` | `api_write` | route |
 | `operational_action` | An imperative act (rollback, rotate, purge) | `api_write`; tests `rbac`, `audit` | – | route |
 | **`dependency`** | A module from outside the checkout that executes in a product binary; discovery does not analyse it (ASTRA r4) | `rationale` | – | module |
 | `unclassified` | **Migration only.** The frozen baseline; cannot gain entries or claims | – | – | – |
+
+**Door guard for `internal_invariant` (§11 T3).** The `configSurfaces`
+registry already says, per row, whether a setting is operator-facing and which
+doors reach it. The gate reads those row fields statically from the literal it
+discovers the row from, and refuses an `internal_invariant` claim on a row that
+is `kindConfig` (also the zero value of an omitted `Kind`), sets `Export`,
+`Import`, `Rollback` or `ClusterSynced`, or has a binding on the `configBackup`
+export/import/rollback document. A row field it cannot evaluate as a constant
+is refused. `AdminDurable` is persistence, not a door. The guard applies to
+`internal_invariant` only: a `secret` is routinely an operator setting with a
+write path, and `bootstrap`, `break_glass` and `dependency` cannot claim a
+registry row. Before it, only the owner's signature kept an admin-written
+setting such as `require_commit` out of the class. It does not see an admin
+route that returns a value through a different field (for example
+`ca_fingerprint`, which `GET /api/cluster/ca` reports from the CA itself);
+that remains the reviewer's and the owner's check.
 
 Why these and not fewer: the eight cover every row of the inventory. Each
 differs from its neighbor in at least one required or forbidden surface.
@@ -482,7 +498,7 @@ architecture narrows the ways in and the checker enforces that):
 | Newly introduced unclassified setting | Every discovered declaration is claimed exactly once; the baseline cannot gain claims | Static |
 | Customer-managed capability missing required surfaces | Class requirement table; route keys must be registered; `gui` must have a literal binding | Static (existence) + behavioral (wiring) |
 | Missing or invalid classification metadata | Strict YAML; known class; base owner; rationale, doc and expiry rules | Static |
-| Unauthorized exposure of internal capabilities | Forbidden surfaces per class; GUI binding and OpenAPI annotation checks; operator-doc cross-check for `internal_invariant` | Static |
+| Unauthorized exposure of internal capabilities | Forbidden surfaces per class; GUI binding and OpenAPI annotation checks; operator-doc cross-check and the `configSurfaces` door guard (§5.1) for `internal_invariant` | Static |
 | Missing server-side validation | Required `invalid` test; harness sends declared invalid values and asserts 400 with no engine change | Behavioral |
 | Missing authorization or audit contracts | Route classification `min_role`/`mutating`/`audit_expected` (existing gate); required `rbac`/`audit` tests; harness asserts 401/403 with no change, and one attributable audit entry | Static + behavioral |
 | Unrecorded weakening of existing coverage | Base manifest is the reference: class change, surface removal, claim move or capability removal needs a new `amended`/`retired` record | Static |

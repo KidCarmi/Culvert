@@ -88,6 +88,7 @@ func Check(in CheckInput) []string {
 	}
 	c.lowRequirementApprovals()
 	c.internalNotOperatorDocumented()
+	c.internalNotReachedByDoors()
 	c.exemptions()
 	c.unclaimed()
 	if in.Base != nil {

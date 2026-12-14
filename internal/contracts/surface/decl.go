@@ -26,6 +26,10 @@ type Decl struct {
 	Pos       string // file:line relative to the repository; several are comma-separated
 	Dynamic   bool   // the key is not a compile-time constant: the site is the key
 	Detail    string
+	// Doors, for a configSurfaces row, are the operator, admin and backup
+	// doors its registry row declares (discover_surface_doors.go); empty
+	// when it declares none.
+	Doors []string
 }
 
 // ID is the stable identity a manifest claims.
@@ -43,6 +47,7 @@ func dedupe(in []Decl) []Decl {
 		if len(out) > 0 && out[len(out)-1].ID() == in[i].ID() {
 			last := &out[len(out)-1]
 			last.Pos = mergePositions(last.Pos, in[i].Pos)
+			last.Doors = mergeDoors(last.Doors, in[i].Doors)
 			continue
 		}
 		out = append(out, in[i])

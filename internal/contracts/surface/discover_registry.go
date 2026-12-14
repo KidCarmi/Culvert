@@ -123,6 +123,6 @@ func (d *discoverer) surfaceRows(comp string, p *packages.Package, cl *ast.Compo
 		if k, ok := fields["Kind"].(*ast.Ident); ok {
 			kind = k.Name
 		}
-		d.add(Decl{Kind: KindSurface, Component: comp, Key: id, Pos: d.pos(row.Pos()), Detail: kind})
+		d.add(Decl{Kind: KindSurface, Component: comp, Key: id, Pos: d.pos(row.Pos()), Detail: kind, Doors: surfaceDoors(p, fields)})
 	}
 }
