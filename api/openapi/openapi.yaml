@@ -2366,11 +2366,11 @@ components:
       description: Partial update — supply only the fields to change.
       additionalProperties: false
       properties:
-        ipFilterMode: { type: string, enum: ["", allow, block] }
+        ipFilterMode: { type: string, enum: ["", allow, block], x-culvert-capability: proxy.security.ip_filter_mode }
         ipAdd: { type: string }
         ipRemove: { type: string }
         ipList: { type: array, items: { type: string } }
-        rateLimitRPM: { type: integer }
+        rateLimitRPM: { type: integer, x-culvert-capability: proxy.security.rate_limit_rpm }
         rateLimitExemptAdd: { type: string }
         rateLimitExemptDel: { type: string }
     UpstreamUpdate:

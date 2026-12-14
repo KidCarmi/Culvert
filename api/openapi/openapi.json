@@ -5425,7 +5425,8 @@
               "allow",
               "block"
             ],
-            "type": "string"
+            "type": "string",
+            "x-culvert-capability": "proxy.security.ip_filter_mode"
           },
           "ipList": {
             "items": {
@@ -5443,7 +5444,8 @@
             "type": "string"
           },
           "rateLimitRPM": {
-            "type": "integer"
+            "type": "integer",
+            "x-culvert-capability": "proxy.security.rate_limit_rpm"
           }
         },
         "type": "object"
