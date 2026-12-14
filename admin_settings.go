@@ -36,15 +36,18 @@ type AdminSettings struct {
 	ConnLimitMaxPerIP   int      `json:"conn_limit_max_per_ip"`
 	ConnLimitEnabled    bool     `json:"conn_limit_enabled"`
 
-	// Saved-sentinels for the security limiters (ADR-0066 RC3, mirroring
-	// TrustedProxyCIDRsSaved). Each is stamped by every save, so once the
-	// management plane has saved the settings the persisted value is
-	// AUTHORITATIVE on load — INCLUDING an off, zero or empty value, which
-	// replaces whatever config.yaml or a flag seeded. Without them a rate limit
-	// the admin set to 0, an IP-filter entry the admin removed, a filter turned
-	// off by rollback, or a connection limit the admin disabled came back from
-	// the YAML seed at the next restart. A file written before these existed
-	// (sentinel false) keeps the historical truthy-only restore.
+	// Saved-sentinels for the security limiters (ADR-0066 RC3, the
+	// TrustedProxyCIDRsSaved pattern). Each is stamped only once THAT setting
+	// was saved by its own admin door (or installed whole by a rollback,
+	// import or HA adoption that carries it), never by an unrelated save, and
+	// stays stamped from then on (admin_settings_saved_claims.go). Once set,
+	// the persisted value is AUTHORITATIVE on load — INCLUDING an off, zero or
+	// empty value, which replaces whatever config.yaml or a flag seeded.
+	// Without them a rate limit the admin set to 0, an IP-filter entry the
+	// admin removed, a filter turned off by rollback, or a connection limit
+	// the admin disabled came back from the YAML seed at the next restart. A
+	// sentinel that is false (a setting never saved by its door, or a file
+	// written before these existed) keeps the historical truthy-only restore.
 	RateLimitSaved bool `json:"rate_limit_saved"` // rate_limit_rpm (0 = off)
 	IPFilterSaved  bool `json:"ip_filter_saved"`  // ip_filter_mode ("" = off) + ip_filter_list, replaced as a whole
 	ConnLimitSaved bool `json:"conn_limit_saved"` // conn_limit_enabled + conn_limit_max_per_ip
@@ -94,8 +97,9 @@ type AdminSettings struct {
 	LogLevel     string            `json:"log_level,omitempty"`
 
 	// Saved-sentinels for OTLP export and the /metrics token (ADR-0066 RC3,
-	// as RateLimitSaved): once set, an empty endpoint (export off) or an empty
-	// token (the admin cleared it) is restored instead of the YAML/flag value.
+	// stamped per setting as RateLimitSaved): once set, an empty endpoint
+	// (export off) or an empty token (the admin cleared it) is restored
+	// instead of the YAML/flag value.
 	// The syslog target has none: the save records only a CONNECTED target
 	// (snapshotAdminEndpoints), so an empty address cannot tell an admin's
 	// disable from a collector that was down at save time.
@@ -174,13 +178,23 @@ type AdminSettings struct {
 	// Without it, clearing the trust set in the GUI would silently be undone by
 	// the YAML seed on restart (a security control failing toward MORE trust).
 	TrustedProxyCIDRsSaved bool `json:"trusted_proxy_cidrs_saved"`
+	//
+	// It is stamped only when the trusted-proxy CIDRs are saved (POST
+	// /api/settings/network, whose full-replace body always carries them),
+	// not by every save (ADR-0066 RC3, owner decision "align trust"): before,
+	// an unrelated save made the list live at that moment authoritative and a
+	// later config.yaml change to trusted_proxy_cidrs was ignored. A file that
+	// already carries it (possibly from an unrelated save by an earlier build,
+	// which cannot be told apart from a deliberate one) keeps it.
+	//
 	// NetworkSettingsSaved and UIAllowIPsSaved generalise that sentinel to the
-	// rest of the network surface (ADR-0066 RC3): base_url, ui_sans and
-	// trust_forwarded_headers (one admin door, POST /api/settings/network),
-	// and the admin-UI IP allow-list (POST /api/ui-allow-ips). Once set, an
-	// empty URL, an empty SAN list, forwarded-header trust OFF and an empty
-	// allow-list are restored instead of the YAML/flag seed — a GUI "off" or
-	// "remove restriction" no longer comes back at the next restart.
+	// rest of the network surface (ADR-0066 RC3, stamped per setting the same
+	// way): base_url, ui_sans and trust_forwarded_headers (one admin door,
+	// POST /api/settings/network), and the admin-UI IP allow-list (POST
+	// /api/ui-allow-ips). Once set, an empty URL, an empty SAN list,
+	// forwarded-header trust OFF and an empty allow-list are restored instead
+	// of the YAML/flag seed — a GUI "off" or "remove restriction" no longer
+	// comes back at the next restart.
 	NetworkSettingsSaved bool `json:"network_settings_saved"`
 	UIAllowIPsSaved      bool `json:"ui_allow_ips_saved"`
 
@@ -386,6 +400,9 @@ func LoadAdminSettings(path string) {
 
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
+		// No file: no gated setting is owned by the admin settings yet
+		// (ADR-0066 RC3 claims; reset for a repeated load).
+		adminSettingClaims.Store(0)
 		// First run — no settings file yet; components keep their config
 		// defaults. YAML-seeded rewrite rules still need their minted stable
 		// identities made durable BEFORE the admin listeners expose them
@@ -400,6 +417,7 @@ func LoadAdminSettings(path string) {
 		// permission blip — the documented state-corruption posture). Surface it
 		// loudly — every durable admin setting silently reverts to its default until
 		// this is fixed — but keep booting.
+		adminSettingClaims.Store(0) // nothing was read, so nothing is owned (ADR-0066 RC3)
 		logger.Printf("AdminSettings: cannot read %q (%v) — every GUI-saved admin setting is using its default until the file is readable and the node is restarted", sanitizeLog(path), err)
 		noteStateFileUnreadable("admin_settings", path) // diagnostics row + alert; the log line was the only trace
 		// The YAML-seeded rewrite identities still need durability judgment:
@@ -411,6 +429,7 @@ func LoadAdminSettings(path string) {
 	}
 	var s AdminSettings
 	if err := json.Unmarshal(data, &s); err != nil {
+		adminSettingClaims.Store(0)
 		// Present-but-corrupt settings. Previously this logged and returned — and the
 		// NEXT SaveAdminSettings (any admin mutation) then atomically OVERWROTE the
 		// corrupt file with a defaults-only snapshot, destroying the only copy of the
@@ -445,6 +464,10 @@ func LoadAdminSettings(path string) {
 		logger.Printf("AdminSettings: migrated SaaS feed store to schema %d (url_class=%s protocol_reset=%t backup=%q)",
 			rep.ToSchema, rep.URLClass, rep.ProtocolReset, sanitizeLog(rep.BackupPath))
 	}
+
+	// The settings this file owns (ADR-0066 RC3): every later save keeps
+	// their sentinels, including the legacy-LDAP save just below.
+	adminSettingClaims.Store(uint32(claimsFromAdminSettings(&s)))
 
 	applyAdminSecurity(&s)
 	applyAdminServices(&s)
@@ -1185,33 +1208,27 @@ func saveAdminSettingsWithOverrides(ov adminSaveOverrides) error {
 	}
 
 	s := AdminSettings{
-		DefaultAction:          persistedAdminDefaultAction(), // raw non-canonical value kept until an explicit set
-		RequireCommit:          requireCommitEnabled(),
-		IPFilterMode:           ipf.Mode(),
-		IPFilterList:           ipf.List(),
-		RateLimitRPM:           rl.Limit(),
-		RateLimitExemptions:    rl.ListExemptions(),
-		ConnLimitEnabled:       connLimiter.Enabled(),
-		ConnLimitMaxPerIP:      connLimiter.MaxPerIP(),
-		BlockPageHTML:          getBlockPageHTML(),
-		MetricsToken:           metricsToken,
-		LogLevel:               effectiveAdminLogLevel().String(),
-		SessionTimeoutHours:    int(getSessionTTL().Hours()),
-		UIAllowIPs:             ListUIAllowedCIDRs(),
-		TrustForwardedHeaders:  trustForwardedHeaders,
-		TrustedProxyCIDRs:      ListTrustedProxyCIDRs(),
-		TrustedProxyCIDRsSaved: true, // once saved, the persisted list is authoritative (incl. empty)
-		LegacyLDAPRetired:      legacyLDAPRetired(),
-		// ADR-0066 RC3: once saved, each of these values is authoritative on
-		// load, an off, zero or empty value included (see RateLimitSaved).
-		RateLimitSaved:       true,
-		IPFilterSaved:        true,
-		ConnLimitSaved:       true,
-		NetworkSettingsSaved: true,
-		UIAllowIPsSaved:      true,
-		OTLPSaved:            true,
-		MetricsTokenSaved:    true,
+		DefaultAction:         persistedAdminDefaultAction(), // raw non-canonical value kept until an explicit set
+		RequireCommit:         requireCommitEnabled(),
+		IPFilterMode:          ipf.Mode(),
+		IPFilterList:          ipf.List(),
+		RateLimitRPM:          rl.Limit(),
+		RateLimitExemptions:   rl.ListExemptions(),
+		ConnLimitEnabled:      connLimiter.Enabled(),
+		ConnLimitMaxPerIP:     connLimiter.MaxPerIP(),
+		BlockPageHTML:         getBlockPageHTML(),
+		MetricsToken:          metricsToken,
+		LogLevel:              effectiveAdminLogLevel().String(),
+		SessionTimeoutHours:   int(getSessionTTL().Hours()),
+		UIAllowIPs:            ListUIAllowedCIDRs(),
+		TrustForwardedHeaders: trustForwardedHeaders,
+		TrustedProxyCIDRs:     ListTrustedProxyCIDRs(),
+		LegacyLDAPRetired:     legacyLDAPRetired(),
 	}
+	// ADR-0066 RC3: the trusted-proxy and RC3 sentinels are stamped per
+	// setting — only those a door has claimed (this request's or an earlier
+	// one, or the loaded file's), never all of them because this save ran.
+	stampAdminSettingClaims(&s)
 
 	snapshotAdminEndpoints(&s)
 

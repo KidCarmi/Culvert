@@ -16,21 +16,31 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   non-empty. A rate limit set to 0, an IP-filter entry removed, a filter turned
   off by rollback, a connection limit disabled, forwarded-header trust turned
   off, an allow-list restriction removed, OTLP export disabled or a metrics
-  token cleared came back from `config.yaml` or a flag at the next start. Every
-  settings save now also writes a per-surface `*_saved` marker
+  token cleared came back from `config.yaml` or a flag at the next start. Each
+  of these settings now has a `*_saved` marker in `admin_settings.json`
   (`rate_limit_saved`, `ip_filter_saved`, `conn_limit_saved`,
   `network_settings_saved`, `ui_allow_ips_saved`, `otlp_saved`,
-  `metrics_token_saved`), and a file that carries it restores the saved value,
-  off included; the saved IP-filter list replaces the YAML list instead of being
-  added to it. As with the existing `trusted_proxy_cidrs_saved`, after the first
-  save `config.yaml` edits to these settings no longer take effect on restart,
-  including a change away from 0 or empty; the `config_source_precedence`
-  diagnostics row now names them. A file written by an earlier build has no
-  marker and restores exactly as before until the next save. The syslog target
-  is unchanged: its save records only a connected collector, so an empty value
-  cannot distinguish a disable from a collector that was down. A negative rate
-  limit or an enabled connection limit without a cap in a hand-edited file is
+  `metrics_token_saved`). The marker is written only when that setting itself
+  is saved: by its own admin page or API call (an explicit off, 0 or empty
+  value included, even when it equals the current value), or by a
+  configuration rollback, configuration import or HA promotion that installs
+  it. Saving an unrelated setting never writes it. Once written it stays, and
+  the saved value, off included, is restored on every start in place of
+  `config.yaml` and flags; the saved IP-filter list then replaces the YAML list
+  instead of being added to it. A setting without its marker keeps the earlier
+  restore, so on a default install a later tightening in `config.yaml` (for
+  example `rate_limit_rpm: 100` or `ip_filter_mode: allow`) still takes effect
+  after a GUI change to something else. The `config_source_precedence`
+  diagnostics row names each marked setting. The syslog target is unchanged:
+  its save records only a connected collector, so an empty value cannot
+  distinguish a disable from a collector that was down. A negative rate limit
+  or an enabled connection limit without a cap in a hand-edited file is
   ignored, keeping the start-up value.
+  - **Upgrade.** A file written by an earlier build has none of the new markers
+    and restores exactly as before; this build adds a marker only when its
+    setting is next saved. Unchanged from earlier builds: a non-zero or
+    non-empty value that any save wrote without a marker still wins over
+    `config.yaml` on restart, as it always did.
 
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
@@ -48,6 +58,24 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   the Security panel (critical at one — the right value is zero). `yara_inflight`
   itself still reports the raw number, so a counter that has gone wrong is
   visible rather than laundered.
+
+### Changed
+
+- **`trusted_proxy_cidrs_saved` is now written only when the trusted-proxy
+  CIDRs are saved (ADR-0066 RC3, owner decision "per-setting, align trust").**
+  Every admin-settings save used to write it, so after any GUI change (a
+  session timeout, OTLP, the metrics token) the trusted-proxy list live at that
+  moment, usually empty, replaced `proxy.trusted_proxy_cidrs` and
+  `-trusted-proxy-cidrs` on every later start, and a change to them was
+  ignored. It is now written only by `POST /api/settings/network` (the Network
+  & TLS page), whose request always carries the list. A list saved there, an
+  empty one included, still replaces the YAML and CLI value on every start.
+  - **Upgrade.** A file that already carries `trusted_proxy_cidrs_saved: true`
+    keeps it and stays authoritative, even when an earlier build wrote it
+    during an unrelated save: such a file cannot be told apart from a
+    deliberate save, and this build never clears a persisted admin choice. To
+    return the list to `config.yaml`/CLI ownership, stop the node and remove
+    `trusted_proxy_cidrs_saved` from `admin_settings.json`.
 
 ### Added
 

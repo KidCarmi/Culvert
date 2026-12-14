@@ -376,7 +376,14 @@ for example, `policy_loaded` is **informational** in `/ready`
   Plane activates and publishes. The configuration it adopted from the old
   leader (default action, IP filter, rate limit, rewrite rules, base URL,
   OTLP and the other admin settings) thereby becomes its own, so a restart as
-  leader keeps enforcing and publishing it. This is the only point at which a
+  leader keeps enforcing and publishing it. The settings the leader's
+  snapshot carries whole (IP filter, rate limit, OTLP endpoint, base URL and
+  forwarded-header trust, which shares its marker with the node's own UI
+  SANs) are saved with their `*_saved` marker (ADR-0066 RC3), so an off, 0 or
+  empty value adopted from the leader also survives that restart instead of
+  the node's own `config.yaml` value coming back; the connection-limit
+  enablement, the admin-UI allow-list, the metrics token and the
+  trusted-proxy CIDRs are node-local and keep their own markers. This is the only point at which a
   standby writes that file: syncing a bundle never does. A promotion waits
   for a bundle apply already in progress, so it never saves half a bundle,
   and once it begins the standby applies no further bundle. A failed save never

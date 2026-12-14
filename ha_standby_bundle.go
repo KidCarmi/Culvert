@@ -201,6 +201,7 @@ func replayHAStandbyBundleOutcome() (outcome, reason string, version int64) {
 	if err := applyConfigSnapshot(rec.Config); err != nil {
 		return "failed", fmt.Sprintf("apply: %v", err), rec.Version
 	}
+	claimAdminSettings(haAdoptedSettingClaims) // ADR-0066 RC3, as applyHABundle
 	globalConfigStore.seedReplicatedSnapshot(rec.Config)
 	haStandbyBundle.mu.Lock()
 	haStandbyBundle.lastKey = haStandbyBundleKey{version: rec.Version, epoch: rec.Epoch, term: rec.LeaderTerm}

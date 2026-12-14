@@ -15,7 +15,11 @@ func withAdminSettingsDurableState(t *testing.T) {
 	adminSettingsMu.Lock()
 	prevPath := adminSettingsPath
 	adminSettingsMu.Unlock()
+	// The per-setting saved claims (ADR-0066 RC3) are process state every
+	// save reads: start from none and give back the caller's set.
+	prevClaims := adminSettingClaims.Swap(0)
 	t.Cleanup(func() {
+		adminSettingClaims.Store(prevClaims)
 		adminSettingsOverriddenSurfaces.Store(prevSurfaces)
 		adminSettingsMu.Lock()
 		adminSettingsPath = prevPath

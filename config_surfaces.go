@@ -571,12 +571,14 @@ var configSurfaces = []configSurfaceRow{
 		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "UpstreamProxiesSaved"}}},
 	{ID: "trusted_proxy_cidrs_saved", Kind: kindSentinel, AdminDurable: true,
 		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "TrustedProxyCIDRsSaved"}}},
-	// ADR-0066 RC3: the TrustedProxyCIDRsSaved pattern generalised. Stamped by
-	// every save; once set, the gated values (an off, zero or empty value
-	// included) are authoritative on load over the YAML/flag seed. A file
-	// without the sentinel keeps the historical truthy-only restore. Node-local
-	// persistence detail like every sentinel: never exported, rolled back or
-	// sent CP→DP.
+	// ADR-0066 RC3: the TrustedProxyCIDRsSaved pattern generalised. Stamped
+	// per setting, only when that setting is saved by its own door (or
+	// installed whole by a rollback, import or HA adoption), never by an
+	// unrelated save, and kept once set (admin_settings_saved_claims.go); once
+	// set, the gated values (an off, zero or empty value included) are
+	// authoritative on load over the YAML/flag seed. A file without the
+	// sentinel keeps the historical truthy-only restore. Node-local persistence
+	// detail like every sentinel: never exported, rolled back or sent CP→DP.
 	{ID: "rate_limit_saved", Kind: kindSentinel, AdminDurable: true,
 		Note:     "RC3: gates rate_limit_rpm (a saved 0 turns the limiter off over a YAML/flag limit)",
 		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "RateLimitSaved"}}},

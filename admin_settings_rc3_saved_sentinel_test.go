@@ -8,9 +8,15 @@ package main
 // so a value the admin turned OFF through the management plane was silently
 // replaced at the next start by whatever config.yaml or a flag seeded. The
 // fix generalises the TrustedProxyCIDRsSaved pattern: a per-surface *_saved
-// sentinel, stamped by every save, makes the persisted value (zero included)
-// authoritative on load; a settings file WITHOUT the sentinel (written by an
-// earlier build) keeps the historical truthy gate.
+// sentinel makes the persisted value (zero included) authoritative on load;
+// a settings file WITHOUT the sentinel (written by an earlier build, or a
+// setting never saved by its door) keeps the historical truthy gate.
+//
+// Owner decision "per-setting, align trust": a sentinel is stamped only when
+// THAT setting is saved by its own admin door (or installed whole by a
+// rollback, import or HA adoption that carries it), never by an unrelated
+// save, and stays stamped from then on. trusted_proxy_cidrs_saved, which
+// every save used to stamp, follows the same rule.
 //
 // Every test here drives the real admin handler as an admin, then simulates
 // a process restart through the production start-up path: fresh owners, the
@@ -27,6 +33,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/KidCarmi/Culvert/internal/upstream/backupstrip"
 )
@@ -71,7 +78,9 @@ func rc3Boot(t *testing.T, yaml, settingsPath string) {
 	t.Helper()
 	adminSettingsSaveWG.Wait()
 
-	// A new process: nothing survives in memory.
+	// A new process: nothing survives in memory, the per-setting saved
+	// claims included (LoadAdminSettings seeds them from the file).
+	adminSettingClaims.Store(0)
 	bindFreshAdmissionOwners(t)
 	connLimiter = newConnLimiter()
 	uiExtraSANs, trustForwardedHeaders = nil, false
@@ -106,14 +115,17 @@ func rc3Boot(t *testing.T, yaml, settingsPath string) {
 	LoadAdminSettings(settingsPath)
 }
 
-// rc3ApplyUIAccessPolicy applies the allow-list and base-URL half of
-// loadUIAccessPolicy with the same calls. The loader itself is not called:
+// rc3ApplyUIAccessPolicy applies the allow-list, trusted-proxy and base-URL
+// half of loadUIAccessPolicy with the same calls (no CLI value is set). The loader itself is not called:
 // it also starts the IdP metadata watchdog on the process lifecycle context,
 // a goroutine a test cannot stop, which outlives the test and races later
 // tests' IdP registry writes. The resolver above is the production one.
 func rc3ApplyUIAccessPolicy(cfg uiAccessPolicyStartupConfig) {
 	if len(cfg.AllowList) > 0 {
 		noteAccessCIDRResult(accessCIDRUIAllow, SetUIAllowedCIDRs(cfg.AllowList))
+	}
+	if len(cfg.TrustedProxyList) > 0 {
+		noteAccessCIDRResult(accessCIDRTrustedProxy, SetTrustedProxyCIDRs(cfg.TrustedProxyList))
 	}
 	if cfg.BaseURL != "" {
 		SetProxyBaseURL(cfg.BaseURL)
@@ -142,7 +154,13 @@ type rc3Case struct {
 	body    any
 	seeded  func() bool // the YAML value is live
 	off     func() bool // the admin's off/zero/empty value is live
+	stamps  []string    // the sentinel keys this door, and only it, stamps
 }
+
+// rc3NetworkStamps is what every POST /api/settings/network stamps: its body
+// is a full replace of base_url, ui_sans, trust_forwarded_headers and
+// trusted_proxy_cidrs.
+var rc3NetworkStamps = []string{"network_settings_saved", "trusted_proxy_cidrs_saved"}
 
 func rc3Cases() []rc3Case {
 	return []rc3Case{
@@ -153,6 +171,7 @@ func rc3Cases() []rc3Case {
 			body:   map[string]any{"rateLimitRPM": 0},
 			seeded: func() bool { return rl.Enabled() && rl.Limit() == 100 },
 			off:    func() bool { return !rl.Enabled() && rl.Limit() == 0 },
+			stamps: []string{"rate_limit_saved"},
 		},
 		{
 			name:    "IP filter entry removed (POST /api/security ipRemove)",
@@ -166,6 +185,7 @@ func rc3Cases() []rc3Case {
 				return ipf.Mode() == "block" && !slices.Contains(ipf.List(), "192.0.2.10") &&
 					slices.Contains(ipf.List(), "192.0.2.11")
 			},
+			stamps: []string{"ip_filter_saved"},
 		},
 		{
 			name:    "connection limit disabled (POST /api/connlimit)",
@@ -174,6 +194,7 @@ func rc3Cases() []rc3Case {
 			body:   map[string]any{"enabled": false},
 			seeded: func() bool { return connLimiter.Enabled() && connLimiter.MaxPerIP() == 50 },
 			off:    func() bool { return !connLimiter.Enabled() },
+			stamps: []string{"conn_limit_saved"},
 		},
 		{
 			name:    "forwarded-header trust off (POST /api/settings/network)",
@@ -182,6 +203,7 @@ func rc3Cases() []rc3Case {
 			body:   map[string]any{"trust_forwarded_headers": false},
 			seeded: func() bool { return trustForwardedHeaders },
 			off:    func() bool { return !trustForwardedHeaders },
+			stamps: rc3NetworkStamps,
 		},
 		{
 			name:    "UI SANs cleared (POST /api/settings/network)",
@@ -190,6 +212,7 @@ func rc3Cases() []rc3Case {
 			body:   map[string]any{"ui_sans": []string{}},
 			seeded: func() bool { return slices.Equal(uiExtraSANs, []string{"yaml-san.example"}) },
 			off:    func() bool { return len(uiExtraSANs) == 0 },
+			stamps: rc3NetworkStamps,
 		},
 		{
 			name:    "base URL cleared (POST /api/settings/network)",
@@ -198,6 +221,7 @@ func rc3Cases() []rc3Case {
 			body:   map[string]any{"base_url": ""},
 			seeded: func() bool { return proxyExternalBaseURL == "https://yaml.example" },
 			off:    func() bool { return proxyExternalBaseURL == "" },
+			stamps: rc3NetworkStamps,
 		},
 		{
 			name:    "UI allow-list removed (POST /api/ui-allow-ips [])",
@@ -206,6 +230,7 @@ func rc3Cases() []rc3Case {
 			body:   map[string]any{"ips": []string{}},
 			seeded: func() bool { return slices.Equal(ListUIAllowedCIDRs(), []string{"10.0.0.0/8"}) },
 			off:    func() bool { return len(ListUIAllowedCIDRs()) == 0 },
+			stamps: []string{"ui_allow_ips_saved"},
 		},
 		{
 			name:    "OTLP export disabled (POST /api/otlp endpoint \"\")",
@@ -214,6 +239,7 @@ func rc3Cases() []rc3Case {
 			body:   map[string]any{"endpoint": ""},
 			seeded: func() bool { return globalOTLP.Endpoint() == "https://otlp.rc3.invalid" },
 			off:    func() bool { return !globalOTLP.Enabled() && globalOTLP.Endpoint() == "" },
+			stamps: []string{"otlp_saved"},
 		},
 		{
 			name:    "metrics token cleared (POST /api/metrics-config token \"\")",
@@ -222,6 +248,18 @@ func rc3Cases() []rc3Case {
 			body:   map[string]any{"token": ""},
 			seeded: func() bool { return metricsToken == "yaml-token" },
 			off:    func() bool { return metricsToken == "" },
+			stamps: []string{"metrics_token_saved"},
+		},
+		{
+			// Not an RC3 sentinel: the existing trusted-proxy sentinel, now
+			// stamped by its own door only ("align trust").
+			name:    "trusted-proxy CIDRs cleared (POST /api/settings/network)",
+			yaml:    "proxy:\n  trusted_proxy_cidrs: [\"10.0.0.0/8\"]\n",
+			handler: apiNetworkSettings, path: "/api/settings/network",
+			body:   map[string]any{"trusted_proxy_cidrs": []string{}},
+			seeded: func() bool { return slices.Equal(ListTrustedProxyCIDRs(), []string{"10.0.0.0/8"}) },
+			off:    func() bool { return len(ListTrustedProxyCIDRs()) == 0 },
+			stamps: rc3NetworkStamps,
 		},
 	}
 }
@@ -280,6 +318,10 @@ func TestRC3SavedSentinel_IPFilterOffByRollbackSurvivesRestart(t *testing.T) {
 	if ipf.Mode() != "" {
 		t.Fatalf("control: mode = %q after the rollback, want off", ipf.Mode())
 	}
+	// The rollback replaced the filter whole, so it claims it; the version's
+	// rate limit was 0, which a rollback does not apply, so that is not
+	// claimed (per-setting stamping).
+	rc3RequireStamps(t, settings, []string{"ip_filter_saved"})
 
 	rc3Boot(t, yaml, settings)
 	if ipf.Mode() != "" {
@@ -307,11 +349,13 @@ var rc3SentinelKeys = []string{
 	"network_settings_saved", "ui_allow_ips_saved", "otlp_saved", "metrics_token_saved",
 }
 
-// rc3StripSentinels rewrites admin_settings.json as an earlier build wrote
-// it: every field the save produced, without the RC3 sentinels. It first
-// requires each sentinel to be present and true, which is the save-side
-// assertion (every save stamps them).
-func rc3StripSentinels(t *testing.T, path string) {
+// rc3PerSettingKeys are every sentinel stamped per setting: the RC3 ones and
+// the trusted-proxy one ("align trust").
+var rc3PerSettingKeys = append(slices.Clone(rc3SentinelKeys), "trusted_proxy_cidrs_saved")
+
+// rc3FileSentinels reads which per-setting sentinels admin_settings.json
+// carries as true.
+func rc3FileSentinels(t *testing.T, path string) map[string]bool {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -321,10 +365,58 @@ func rc3StripSentinels(t *testing.T, path string) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range rc3SentinelKeys {
+	got := map[string]bool{}
+	for _, k := range rc3PerSettingKeys {
+		if v, ok := m[k].(bool); ok && v {
+			got[k] = true
+		}
+	}
+	return got
+}
+
+// rc3RequireStamps fails unless the file carries exactly the given
+// per-setting sentinels as true.
+func rc3RequireStamps(t *testing.T, path string, want []string) {
+	t.Helper()
+	got := rc3FileSentinels(t, path)
+	for _, k := range rc3PerSettingKeys {
+		if got[k] != slices.Contains(want, k) {
+			t.Errorf("%s = %v in admin_settings.json, want %v (want stamped exactly %v, file has %v)",
+				k, got[k], slices.Contains(want, k), want, got)
+		}
+	}
+}
+
+// rc3UnrelatedSave saves the admin settings through a door that touches no
+// gated setting (POST /api/settings/session-timeout) and restores the TTL.
+func rc3UnrelatedSave(t *testing.T) {
+	t.Helper()
+	orig := getSessionTTL()
+	t.Cleanup(func() { SetSessionTTL(orig) })
+	rc3Door(t, apiSessionTimeout, "/api/settings/session-timeout", map[string]any{"hours": 9})
+}
+
+// rc3StripSentinels rewrites admin_settings.json as an earlier build wrote
+// it: every field the save produced, without the RC3 sentinels (and without
+// trusted_proxy_cidrs_saved, which a pre-sentinel build did not write
+// either). It first requires the door's own sentinels to be present and
+// true, which is the save-side assertion.
+func rc3StripSentinels(t *testing.T, path string, stamps []string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range stamps {
 		if v, ok := m[k].(bool); !ok || !v {
 			t.Fatalf("the save did not stamp %s=true (got %v)", k, m[k])
 		}
+	}
+	for _, k := range rc3PerSettingKeys {
 		delete(m, k)
 	}
 	out, err := json.Marshal(m)
@@ -341,19 +433,178 @@ func rc3StripSentinels(t *testing.T, path string) {
 // sentinel) keeps today's restore, so the YAML/flag value is live after the
 // restart exactly as before the change. It is also the negative control for
 // the defect gate above: with the sentinels removed, the same sequence
-// reproduces the RC3 loss.
+// reproduces the RC3 loss. Upgrade half: an unrelated save on the new build
+// must not stamp a sentinel into such a file (only a door does), so the
+// YAML value is still live after a second restart.
 func TestRC3SavedSentinel_LegacyFileKeepsTruthyRestore(t *testing.T) {
 	for _, tc := range rc3Cases() {
 		t.Run(tc.name, func(t *testing.T) {
 			settings := rc3Env(t)
 			rc3Boot(t, tc.yaml, settings)
 			rc3Door(t, tc.handler, tc.path, tc.body)
-			rc3StripSentinels(t, settings)
+			rc3StripSentinels(t, settings, tc.stamps)
 
 			rc3Boot(t, tc.yaml, settings)
 			if !tc.seeded() {
 				t.Error("a sentinel-less (earlier-build) settings file no longer keeps the YAML value: the legacy truthy restore changed")
 			}
+
+			rc3UnrelatedSave(t)
+			rc3RequireStamps(t, settings, nil)
+			rc3Boot(t, tc.yaml, settings)
+			if !tc.seeded() {
+				t.Error("after an unrelated save on the new build, the earlier-build file pinned the setting: the YAML value is gone")
+			}
+		})
+	}
+}
+
+// TestRC3SavedSentinel_PerSettingStamping: each door stamps its own
+// sentinel(s) and no other, and a door that touches no gated setting stamps
+// none. Before the owner's per-setting decision every save stamped all of
+// them.
+func TestRC3SavedSentinel_PerSettingStamping(t *testing.T) {
+	for _, tc := range rc3Cases() {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := rc3Env(t)
+			rc3Boot(t, "", settings)
+			rc3Door(t, tc.handler, tc.path, tc.body)
+			rc3RequireStamps(t, settings, tc.stamps)
+		})
+	}
+	t.Run("unrelated door (session timeout)", func(t *testing.T) {
+		settings := rc3Env(t)
+		rc3Boot(t, "", settings)
+		rc3UnrelatedSave(t)
+		rc3RequireStamps(t, settings, nil)
+	})
+}
+
+// TestRC3SavedSentinel_UnrelatedSaveKeepsYAMLAuthority is the owner's
+// scenario: on a default install (the setting off, zero or empty) an admin
+// saves something else, and the operator later tightens the setting in
+// config.yaml. The tightened value must be live after the restart. With a
+// sentinel stamped by every save, the unrelated save pinned the default and
+// the YAML change was ignored. Every other door in the table is tried as the
+// unrelated save, plus the session-timeout door, which touches no gated
+// setting at all.
+func TestRC3SavedSentinel_UnrelatedSaveKeepsYAMLAuthority(t *testing.T) {
+	cases := rc3Cases()
+	for _, tc := range cases {
+		t.Run(tc.name+" after session-timeout save", func(t *testing.T) {
+			settings := rc3Env(t)
+			rc3Boot(t, "", settings)
+			rc3UnrelatedSave(t)
+			rc3Boot(t, tc.yaml, settings) // the operator tightened config.yaml
+			if !tc.seeded() {
+				t.Error("an unrelated save pinned the default: the tightened config.yaml value is ignored after a restart")
+			}
+		})
+		for _, other := range cases {
+			if rc3StampsOverlap(tc.stamps, other.stamps) {
+				continue // the same door, or one that saves this setting too
+			}
+			t.Run(tc.name+" after "+other.name, func(t *testing.T) {
+				settings := rc3Env(t)
+				rc3Boot(t, "", settings)
+				rc3Door(t, other.handler, other.path, other.body)
+				rc3Boot(t, tc.yaml, settings)
+				if !tc.seeded() {
+					t.Error("another setting's save pinned this one: the tightened config.yaml value is ignored after a restart")
+				}
+			})
+		}
+	}
+}
+
+// rc3StampsOverlap reports whether two doors stamp a common sentinel.
+func rc3StampsOverlap(a, b []string) bool {
+	for _, k := range a {
+		if slices.Contains(b, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestRC3SavedSentinel_ClaimSurvivesRestartAndUnrelatedSave: once a door
+// stamped a sentinel it stays stamped. A restart reloads it and a later
+// unrelated save writes it again, so the admin's off value still wins over
+// config.yaml after the next restart.
+func TestRC3SavedSentinel_ClaimSurvivesRestartAndUnrelatedSave(t *testing.T) {
+	for _, tc := range rc3Cases() {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := rc3Env(t)
+			rc3Boot(t, tc.yaml, settings)
+			rc3Door(t, tc.handler, tc.path, tc.body)
+			rc3Boot(t, tc.yaml, settings)
+			rc3UnrelatedSave(t)
+			rc3RequireStamps(t, settings, tc.stamps)
+			rc3Boot(t, tc.yaml, settings)
+			if !tc.off() {
+				t.Error("after a restart and an unrelated save, the admin's off value lost to config.yaml")
+			}
+		})
+	}
+}
+
+// TestRC3SavedSentinel_TrustedProxyLegacySentinelKept: a file that already
+// carries trusted_proxy_cidrs_saved, possibly from an unrelated save by an
+// earlier build, cannot be told apart from a deliberate save. It stays
+// honoured, and an unrelated save on this build keeps it.
+func TestRC3SavedSentinel_TrustedProxyLegacySentinelKept(t *testing.T) {
+	settings := rc3Env(t)
+	if err := os.WriteFile(settings, []byte(`{"trusted_proxy_cidrs_saved":true,"trusted_proxy_cidrs":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const yaml = "proxy:\n  trusted_proxy_cidrs: [\"10.0.0.0/8\"]\n"
+	rc3Boot(t, yaml, settings)
+	if got := ListTrustedProxyCIDRs(); len(got) != 0 {
+		t.Fatalf("an existing trusted_proxy_cidrs_saved file no longer wins: trusted %v, want the saved empty list", got)
+	}
+	rc3UnrelatedSave(t)
+	rc3RequireStamps(t, settings, []string{"trusted_proxy_cidrs_saved"})
+	rc3Boot(t, yaml, settings)
+	if got := ListTrustedProxyCIDRs(); len(got) != 0 {
+		t.Errorf("after an unrelated save the persisted trusted-proxy choice was dropped: trusted %v", got)
+	}
+}
+
+// TestRC3SavedSentinel_ImportClaimsWhatItCarries: a configuration import
+// claims a gated setting only when the backup carries it, mirroring its
+// apply conditions (a positive rate limit, an IP-filter mode or entries, a
+// connection cap).
+func TestRC3SavedSentinel_ImportClaimsWhatItCarries(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		backup map[string]any
+		stamps []string
+	}{
+		{"rate limit only", map[string]any{"rateLimitRPM": 250}, []string{"rate_limit_saved"}},
+		{"IP filter and connection cap", map[string]any{
+			"ipFilterMode": "block", "ipList": []string{"192.0.2.7"}, "connLimitMaxPerIP": 20, "connLimitEnabled": false,
+		}, []string{"ip_filter_saved", "conn_limit_saved"}},
+		{"none of them", map[string]any{"rateLimitRPM": 0}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := rc3Env(t)
+			snapshotPolicyStoreForTest(t)
+			origDir := configVersions.Dir()
+			configVersions.SetDirForTest(t.TempDir())
+			t.Cleanup(func() { configVersions.SetDirForTest(origDir) })
+			rc3Boot(t, "", settings)
+
+			backup := map[string]any{"version": 1, "exportedAt": "2026-12-14T00:00:00Z"}
+			for k, v := range tc.backup {
+				backup[k] = v
+			}
+			rec := httptest.NewRecorder()
+			apiConfigImport(rec, jsonReq(http.MethodPost, "/api/config/import?mode=merge", backup))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("import = %d; body=%s", rec.Code, rec.Body.String())
+			}
+			adminSettingsSaveWG.Wait()
+			rc3RequireStamps(t, settings, tc.stamps)
 		})
 	}
 }
@@ -401,10 +652,16 @@ func TestRC3SavedSentinel_InvalidPersistedValueKeepsStartupValue(t *testing.T) {
 // admin_settings.json through backupstrip.Strip (2F-D sanitisation). The
 // sentinels must survive it, or a restored backup would silently fall back
 // to the legacy truthy restore and lose every saved off value.
+//
+// Every door runs first so that every per-setting sentinel is stamped (one
+// door stamps only its own).
 func TestRC3SavedSentinel_BackupArchiveCarriesSentinels(t *testing.T) {
 	settings := rc3Env(t)
 	rc3Boot(t, "security:\n  rate_limit_rpm: 100\n", settings)
-	rc3Door(t, apiSecurity, "/api/security", map[string]any{"rateLimitRPM": 0})
+	for _, tc := range rc3Cases() {
+		rc3Door(t, tc.handler, tc.path, tc.body)
+	}
+	rc3RequireStamps(t, settings, rc3PerSettingKeys)
 
 	raw, err := os.ReadFile(settings)
 	if err != nil {
@@ -418,7 +675,7 @@ func TestRC3SavedSentinel_BackupArchiveCarriesSentinels(t *testing.T) {
 	if err := json.Unmarshal(archived, &m); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range rc3SentinelKeys {
+	for _, k := range rc3PerSettingKeys {
 		if v, ok := m[k].(bool); !ok || !v {
 			t.Errorf("the archived admin_settings.json lost %s (got %v)", k, m[k])
 		}
@@ -429,25 +686,94 @@ func TestRC3SavedSentinel_BackupArchiveCarriesSentinels(t *testing.T) {
 }
 
 // TestRC3SavedSentinel_OverriddenSurfacesNameTheNewSentinels: the
-// config_source_precedence diagnostics row lists the surfaces a save now
-// pins, so an operator learns that config.yaml edits to them are ignored.
+// config_source_precedence diagnostics row lists the surfaces a save pinned,
+// so an operator learns that config.yaml edits to them are ignored. A bare
+// save (no door) pins none of the per-setting surfaces; once each door has
+// saved, all of them are named. (This test asserted that a bare save pinned
+// every RC3 surface while every save stamped every sentinel; the owner's
+// per-setting decision reverses that.)
 func TestRC3SavedSentinel_OverriddenSurfacesNameTheNewSentinels(t *testing.T) {
+	names := []string{"rate limit", "IP filter", "connection limit",
+		"network settings (base URL, UI SANs, forwarded-header trust)", "admin-UI IP allow-list",
+		"OTLP export", "metrics token", "trusted-proxy CIDRs"}
 	settings := rc3Env(t)
 	rc3Boot(t, "", settings)
 	if err := SaveAdminSettings(); err != nil {
 		t.Fatal(err)
 	}
-	got := AdminSettingsOverriddenSurfaces()
-	for _, want := range []string{"rate limit", "IP filter", "connection limit",
-		"network settings (base URL, UI SANs, forwarded-header trust)", "admin-UI IP allow-list",
-		"OTLP export", "metrics token"} {
-		if !slices.Contains(got, want) {
-			t.Errorf("overridden surfaces %v do not name %q after a save", got, want)
+	for _, n := range names {
+		if slices.Contains(AdminSettingsOverriddenSurfaces(), n) {
+			t.Errorf("a save that no door made names %q as overridden", n)
 		}
 	}
 	s := rc3ReadSettings(t, settings)
-	if !s.RateLimitSaved || !s.IPFilterSaved || !s.ConnLimitSaved || !s.NetworkSettingsSaved ||
-		!s.UIAllowIPsSaved || !s.OTLPSaved || !s.MetricsTokenSaved {
-		t.Errorf("a save did not stamp every RC3 sentinel: %+v", s)
+	if s.RateLimitSaved || s.IPFilterSaved || s.ConnLimitSaved || s.NetworkSettingsSaved ||
+		s.UIAllowIPsSaved || s.OTLPSaved || s.MetricsTokenSaved || s.TrustedProxyCIDRsSaved {
+		t.Errorf("a save that no door made stamped a per-setting sentinel: %+v", s)
 	}
+
+	for _, tc := range rc3Cases() {
+		rc3Door(t, tc.handler, tc.path, tc.body)
+	}
+	got := AdminSettingsOverriddenSurfaces()
+	for _, n := range names {
+		if !slices.Contains(got, n) {
+			t.Errorf("overridden surfaces %v do not name %q after its door saved", got, n)
+		}
+	}
+}
+
+// TestRC3SavedSentinel_HAPromotionStampsAdoptedSettings: a standby that
+// adopted the leader's configuration (rate limit 0, IP filter off, OTLP off,
+// forwarded-header trust off) and is promoted persists it as its own (the
+// durability PR8 handover save), sentinels included for the settings the
+// snapshot carries whole. A restart as leader then keeps the adopted off
+// values instead of reviving the node's own boot settings and publishing
+// them fleet-wide. The connection limit (cap only, enablement node-local)
+// and the node-local settings the snapshot does not carry are not stamped.
+func TestRC3SavedSentinel_HAPromotionStampsAdoptedSettings(t *testing.T) {
+	path := handoverSetup(t) // the node's own file: rate limit 100, no sentinel
+	origTrust, origBase := trustForwardedHeaders, proxyExternalBaseURL
+	t.Cleanup(func() { trustForwardedHeaders, proxyExternalBaseURL = origTrust, origBase })
+	if durRunApplyC(t, ConfigSnapshot{RateLimitRPM: 0}, durApplyRow{}, true) {
+		t.Fatal("applyHABundle refused the bundle")
+	}
+	adminSettingsSaveWG.Wait()
+	rc3RequireStamps(t, path, nil) // control: the follower apply writes nothing
+
+	h := standbyWith(func() error { return nil })
+	if err := h.PromoteManually(); err != nil {
+		t.Fatalf("PromoteManually: %v", err)
+	}
+	rc3RequireStamps(t, path, []string{"rate_limit_saved", "ip_filter_saved", "otlp_saved", "network_settings_saved"})
+
+	// "Restart as leader" with the node's own config.yaml rate limit 100.
+	bindFreshAdmissionOwners(t)
+	rl.Configure(100, time.Minute)
+	origRequireCommit := requireCommitEnabled()
+	t.Cleanup(func() { setRequireCommit(origRequireCommit) })
+	durRestoreRewriteLoadState(t)
+	t.Cleanup(rewriter.Snapshot())
+	origDefault := defaultPolicyAction()
+	t.Cleanup(func() { setDefaultPolicyAction(origDefault) })
+	s := rc3ReadSettings(t, path)
+	applyAdminSecurity(&s)
+	if rl.Enabled() || rl.Limit() != 0 {
+		t.Errorf("after a restart as leader the rate limit is enabled %v limit %d, want the adopted 0", rl.Enabled(), rl.Limit())
+	}
+}
+
+// TestRC3SavedSentinel_DataPlaneApplyClaimsNothing is the negative control
+// for the HA claim: a data plane applying a control-plane snapshot does not
+// own that configuration (its admin_settings.json is not the source of truth
+// for CP-pushed values), so a later local save stamps nothing.
+func TestRC3SavedSentinel_DataPlaneApplyClaimsNothing(t *testing.T) {
+	path := handoverSetup(t)
+	if durRunApplyB(t, ConfigSnapshot{RateLimitRPM: 0}) {
+		t.Fatal("applyConfigSnapshot refused the snapshot")
+	}
+	if err := SaveAdminSettings(); err != nil {
+		t.Fatal(err)
+	}
+	rc3RequireStamps(t, path, nil)
 }
