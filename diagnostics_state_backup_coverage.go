@@ -25,7 +25,7 @@ package main
 // The -ui-users-file entry is admin-roster posture (whether the roster file
 // survives a restore), so it is admin-only like every other roster-derived
 // row (SEC-DIAG-ROSTER-1, operator-contract roster wall). The admin and
-// viewer renderings come from ONE read (stateFileOutsideBackupContractRows);
+// viewer renderings come from ONE read (appendStateFileOutsideBackupRow);
 // the viewer rendering omits that entry, and redactContractForRole drops the
 // row below admin when nothing else is outside, because the row's mere
 // presence, or its count, would otherwise disclose the roster state.
@@ -156,14 +156,17 @@ func readStateFilesOutsideBackup() []stateOutsideEntry {
 	return statePathsOutsideBackup(dataDir, backupCoveredStateFiles())
 }
 
-// stateFileOutsideBackupContractRows renders the row for administrators and
-// below admin from one read. The viewer rendering omits the admin roster
-// file. A rendering with nothing to report is ok: buildOperatorContract adds
-// the admin row only when it is not, and redactContractForRole drops the row
-// below admin when the viewer rendering is ok.
-func stateFileOutsideBackupContractRows() (admin, viewer OperatorContractCheck) {
+// appendStateFileOutsideBackupRow renders the row for administrators and
+// below admin from one read: it appends the admin row to *checks while it is
+// not ok (the row is absent while every listed store is archived) and returns
+// the viewer rendering, which omits the admin roster file. The admin row is
+// appended here, not returned, so buildOperatorContract takes both renderings
+// in one statement; redactContractForRole drops the row below admin when the
+// viewer rendering is ok.
+func appendStateFileOutsideBackupRow(checks *[]OperatorContractCheck) OperatorContractCheck {
 	outside := readStateFilesOutsideBackup()
-	return stateFileOutsideBackupRow(outside, true), stateFileOutsideBackupRow(outside, false)
+	*checks = append(*checks, rowUnlessOK(stateFileOutsideBackupRow(outside, true))...)
+	return stateFileOutsideBackupRow(outside, false)
 }
 
 // stateFileOutsideBackupRow renders outside as the row; withRoster false
@@ -194,8 +197,7 @@ func stateFileOutsideBackupRow(outside []stateOutsideEntry, withRoster bool) Ope
 	}
 }
 
-// rowUnlessOK is row as the rows buildOperatorContract adds: none while it
-// is ok (the row is absent while every listed store is archived).
+// rowUnlessOK is row as the rows the contract carries: none while it is ok.
 func rowUnlessOK(row OperatorContractCheck) []OperatorContractCheck {
 	if row.Status == diagOK {
 		return nil

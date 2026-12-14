@@ -684,9 +684,10 @@ var rosterRowExceptions = map[string]rosterClass{
 		"roster file (cfg.rosterPersistTarget, flagged AdminRoster) included; its only contract consumer is " +
 		"readStateFilesOutsideBackup"},
 	"readStateFilesOutsideBackup": {Kind: rosterInput, Reason: "the row's single read of backupCoveredStateFiles; " +
-		"its only contract consumer is stateFileOutsideBackupContractRows"},
-	"stateFileOutsideBackupContractRows": {Kind: rosterRedactedRow, Code: "stateFileOutsideBackupCode",
-		Reason: "the state_file_outside_backup row; redactContractForRole replaces it with the contract's " +
+		"its only contract consumer is appendStateFileOutsideBackupRow"},
+	"appendStateFileOutsideBackupRow": {Kind: rosterRedactedRow, Code: "stateFileOutsideBackupCode",
+		Reason: "the state_file_outside_backup row (appended to the contract while not ok; its return is the " +
+			"viewer rendering); redactContractForRole replaces it with the contract's " +
 			"precomputed stateBackupViewerRow (the same read without the roster file) below admin and drops it " +
 			"when that is ok (gated by TestApiDiagnostics_StateBackupRosterEntryIsAdminOnly)"},
 }

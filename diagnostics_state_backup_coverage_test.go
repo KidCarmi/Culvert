@@ -123,8 +123,9 @@ func archivedStateOwnerPaths(root string) stateOwnerPaths {
 // checkStateFilesOutsideBackup is the row exactly as buildOperatorContract
 // adds it for an administrator: one warn row, or none.
 func checkStateFilesOutsideBackup() []OperatorContractCheck {
-	admin, _ := stateFileOutsideBackupContractRows()
-	return rowUnlessOK(admin)
+	var rows []OperatorContractCheck
+	appendStateFileOutsideBackupRow(&rows)
+	return rows
 }
 
 // adminStateBackupRow returns the admin row, or nil when the contract has none.

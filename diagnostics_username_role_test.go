@@ -288,8 +288,8 @@ func stateGateNothingOutside(t *testing.T) {
 // is the only non-ok row.
 func stateGateVerdict(t *testing.T) {
 	bootStateBackupGate(t, true, false)
-	admin, viewer := stateFileOutsideBackupContractRows()
-	checks := []OperatorContractCheck{{Code: "zz_other", Status: diagOK, Message: "fine"}, admin}
+	checks := []OperatorContractCheck{{Code: "zz_other", Status: diagOK, Message: "fine"}}
+	viewer := appendStateFileOutsideBackupRow(&checks)
 	full := OperatorContract{Verdict: rollUpVerdict(checks), Checks: checks, stateBackupViewerRow: &viewer}
 	if full.Verdict != diagWarn {
 		t.Fatalf("premise: the admin verdict is %q, want warn", full.Verdict)

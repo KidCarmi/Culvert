@@ -60,7 +60,7 @@ type OperatorContract struct {
 
 	// stateBackupViewerRow is the state_file_outside_backup row's below-admin
 	// rendering, built from the SAME read as the admin row in Checks
-	// (stateFileOutsideBackupContractRows): it omits the admin roster file.
+	// (appendStateFileOutsideBackupRow): it omits the admin roster file.
 	// Ok when nothing but that file is outside, and the row is then dropped
 	// below admin. Unexported for the same reason as above.
 	stateBackupViewerRow *OperatorContractCheck
@@ -334,8 +334,7 @@ func buildOperatorContract() OperatorContract {
 	// Admin-managed state files configured outside the backup artifacts: a
 	// restore loses them (ADR-0066). Contributes nothing when every listed
 	// store persists to its archived name in the data directory.
-	stateBackupAdmin, stateBackupViewer := stateFileOutsideBackupContractRows()
-	checks = append(checks, rowUnlessOK(stateBackupAdmin)...)
+	stateBackupViewer := appendStateFileOutsideBackupRow(&checks)
 	checks = append(checks, checkConfigRestartTrust()...)
 	// OTLP export enabled but its latest push was not delivered. Contributes
 	// nothing when export is off or the latest attempt succeeded.
