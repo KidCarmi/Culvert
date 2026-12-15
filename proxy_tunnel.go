@@ -1332,7 +1332,7 @@ relayLoop:
 				if werr != nil {
 					return nil, werr
 				}
-				return http.ReadResponse(upstreamBR, rq)
+				return readFinalInspectResponse(upstreamBR, rq)
 			},
 			// H1 client leg: serialize the clean response back over the forged-leaf
 			// TLS conn (resp.Write forwards any trailers natively).
@@ -1381,6 +1381,37 @@ relayLoop:
 	}
 	clientTLS.Close()   //nolint:errcheck // best-effort cleanup at relay end
 	upstreamTLS.Close() //nolint:errcheck // best-effort cleanup at relay end
+}
+
+// maxInspectInterimResponses bounds how many interim (1xx) responses the
+// inspected HTTP/1.1 origin leg skips for one request. Same bound as
+// net/http.Transport, which is what skips them on the plain-HTTP forward path.
+const maxInspectInterimResponses = 5
+
+var errTooManyInterimResponses = errors.New("inspect: too many interim (1xx) responses from origin")
+
+// readFinalInspectResponse reads the origin's FINAL response to rq, discarding
+// interim ones (100 Continue, 102, 103 Early Hints). http.ReadResponse returns a
+// 1xx like any other response, so reading exactly one per request delivered the
+// interim response as the final one and left the real one buffered, to be paired
+// with — and scanned, file-blocked and logged against — the client's next inner
+// request. 101 is not interim: it ends the HTTP exchange and is surfaced.
+//
+// Interim responses are dropped rather than relayed: by the time one is read the
+// request body has already been forwarded, so a 100 has nothing left to permit,
+// and relaying would put origin headers on the client leg ahead of inspection.
+func readFinalInspectResponse(br *bufio.Reader, rq *http.Request) (*http.Response, error) {
+	for range maxInspectInterimResponses + 1 {
+		resp, err := http.ReadResponse(br, rq)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode/100 != 1 || resp.StatusCode == http.StatusSwitchingProtocols {
+			return resp, nil
+		}
+		resp.Body.Close() //nolint:errcheck // a 1xx carries no body
+	}
+	return nil, errTooManyInterimResponses
 }
 
 // logInspectedInnerRequest emits the per-rule "log full URL" entry for one delivered
