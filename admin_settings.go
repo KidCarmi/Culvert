@@ -798,6 +798,7 @@ func applyAdminYARA(s *AdminSettings) {
 // file) is refused and the engine keeps its defaults (fail-closed), rather than
 // letting an out-of-bounds value through the engine's weaker last-resort clamp.
 func applyAdminAutoExcludeTunables(s *AdminSettings) {
+	noteAutoExcludeTunablesRefused(nil) // every load re-evaluates the refusal (report-only)
 	if !s.AutoExcludeTunablesSaved {
 		return
 	}
@@ -810,6 +811,7 @@ func applyAdminAutoExcludeTunables(s *AdminSettings) {
 	})
 	if err := validateAutoExcludeTunables(resolved); err != nil {
 		logger.Printf("AdminSettings: ignoring invalid persisted auto-exclusion tunables (%v) — keeping engine defaults", err)
+		noteAutoExcludeTunablesRefused(err)
 		return
 	}
 	autoExclude().Reconfigure(resolved.engineConfig())
