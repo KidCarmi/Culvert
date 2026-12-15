@@ -242,6 +242,9 @@ func buildOperatorContract() OperatorContract {
 	// CULVERT_CA_PROVENANCE set to a value startup rejected while the loaded
 	// bundle is unclassified. Contributes nothing otherwise.
 	checks = append(checks, checkCAProvenanceEnv()...)
+	// Saved auto-exclusion tunables the last settings load refused (engine
+	// defaults in effect instead). Contributes nothing otherwise.
+	checks = append(checks, checkAutoExcludeTunablesRefused()...)
 	// Log disk guard: emergency minimal logging or pressure-forced early deletion.
 	// Contributes nothing until the guard has intervened.
 	checks = append(checks, checkLogDiskProtection()...)

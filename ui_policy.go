@@ -1065,7 +1065,10 @@ func apiDecryptionExclusionTunables(w http.ResponseWriter, r *http.Request) {
 				}
 				return nil
 			},
-			applyOnSuccess: func() { autoExclude().Reconfigure(resolved.engineConfig()) },
+			applyOnSuccess: func() {
+				autoExclude().Reconfigure(resolved.engineConfig())
+				noteAutoExcludeTunablesRefused(nil) // the saved set is valid and applied now
+			},
 		})
 		var conflict errContentSecRevisionConflict
 		if errors.As(err, &conflict) {
