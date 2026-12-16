@@ -299,6 +299,7 @@ func (ix *jsonIndex) localWrites(v *types.Var, c *jctx, sel []string) []jorigin 
 	out = append(out, ix.addressOrigins(v, c)...)
 	out = append(out, ix.localPathWrites(v, c, sel)...)
 	out = append(out, ix.addressEscapes(v, c)...)
+	out = append(out, ix.sliceAliasOrigins(v, c)...)
 	return append(out, ix.mapAliases(v, c)...)
 }
 
@@ -441,7 +442,7 @@ func (ix *jsonIndex) fillingCall(call *ast.CallExpr, v types.Object, c *jctx) []
 			return ix.trace(call.Args[f.src], c, nil)
 		}
 	}
-	if r, ok := ix.wrapperFill(call, o, v, c); ok {
+	if r, ok := ix.paramFill(call, o, v, c); ok {
 		return r
 	}
 	for _, a := range call.Args {
@@ -479,49 +480,20 @@ var jsonFills = map[string]jsonFill{
 	"google.golang.org/grpc.(ClientConnInterface).Invoke": {dst: 3, src: -1, kind: originWire},
 }
 
-// fillsArg reports whether call passes v (or its address) as argument i, or
-// as the receiver when i is -1.
+// fillsArg reports whether call passes v (its address, or a reslice of it)
+// as argument i, or as the receiver when i is -1.
 func fillsArg(info *types.Info, call *ast.CallExpr, i int, v types.Object) bool {
 	if i < 0 {
 		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 		return ok && (isVar(info, sel.X, v) || isAddrOf(info, sel.X, v))
 	}
-	return i < len(call.Args) && (isAddrOf(info, call.Args[i], v) || isVar(info, call.Args[i], v))
+	return i < len(call.Args) && (isAddrOf(info, call.Args[i], v) || isVar(info, call.Args[i], v) || isReslice(info, call.Args[i], v))
 }
 
-// wrapperFill: v's address is passed to an analysed function that decodes
-// into the receiving parameter; v carries that decode's source, traced with
-// this call's arguments bound.
-func (ix *jsonIndex) wrapperFill(call *ast.CallExpr, o *types.Func, v types.Object, c *jctx) ([]jorigin, bool) {
-	target := ix.funcs[o]
-	if target == nil || target.sig == nil {
-		return nil, false
-	}
-	info := ix.info(c)
-	for i, a := range call.Args {
-		if !isAddrOf(info, a, v) || i >= target.sig.Params().Len() {
-			continue
-		}
-		p := target.sig.Params().At(i)
-		var out []jorigin
-		found := false
-		for _, dc := range ix.decodes {
-			id, ok := ast.Unparen(dc.target).(*ast.Ident)
-			if dc.fn != target || !ok || identObj(target.pkg.TypesInfo, id) != p {
-				continue
-			}
-			found = true
-			if dc.source == nil {
-				out = append(out, unresolved("decode at %s: %s", ix.d.pos(dc.call.Pos()), dc.why)...)
-				continue
-			}
-			out = append(out, ix.trace(dc.source, ix.bindCall(target, call, c), nil)...)
-		}
-		if found {
-			return out, true
-		}
-	}
-	return nil, false
+// isReslice reports v[i:j] (shares v's backing array).
+func isReslice(info *types.Info, e ast.Expr, v types.Object) bool {
+	s, ok := ast.Unparen(e).(*ast.SliceExpr)
+	return ok && (isVar(info, s.X, v) || isReslice(info, s.X, v))
 }
 
 func (ix *jsonIndex) selectorOrigins(x *ast.SelectorExpr, c *jctx, sel []string) []jorigin {
@@ -632,6 +604,10 @@ func (ix *jsonIndex) globalFieldOrigins(f types.Object, c *jctx, sel []string) [
 	var out []jorigin
 	for _, w := range ix.fieldSets[f] {
 		out = append(out, ix.traceWrite(w, c.depth+1, sel)...)
+	}
+	out = append(out, ix.fieldAddrOrigins(f, c.depth)...)
+	if _, ok := under(f.Type()).(*types.Slice); ok {
+		out = append(out, ix.fieldThroughOrigins(f, c.depth)...)
 	}
 	for _, dc := range ix.fieldDecoded[f] {
 		out = append(out, ix.decodeSourceOrigins(dc)...)

@@ -173,6 +173,8 @@ func selectorPath(info *types.Info, e ast.Expr, v types.Object) (path []string, 
 		return p, true, ok
 	case *ast.StarExpr:
 		return selectorPath(info, x.X, v)
+	case *ast.SliceExpr:
+		return selectorPath(info, x.X, v) // a reslice shares v's backing array
 	}
 	return nil, false, false
 }

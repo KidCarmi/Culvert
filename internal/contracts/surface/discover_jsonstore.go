@@ -143,6 +143,18 @@ type jsonIndex struct {
 	// package variable (discover_jsonstore_flow.go).
 	globalUses     map[types.Object]map[*jsonFunc]bool
 	globalUseOrder map[types.Object][]*jsonFunc
+	// addrArg, addrExec and fieldAddrs record where an address is taken:
+	// as a call argument, as an exec.Cmd output, and for a struct field
+	// every place (discover_jsonstore_alias.go).
+	addrArg    map[*ast.UnaryExpr]jsonAddrUse
+	addrExec   map[*ast.UnaryExpr]bool
+	fieldAddrs map[types.Object][]jsonFieldAddr
+	// fieldElems, fieldFills and fieldLoads are the writes through a
+	// slice-typed field (discover_jsonstore_fieldfill.go).
+	fieldElems  map[types.Object][]jsonFieldWrite
+	fieldFills  map[types.Object][]jsonFieldFill
+	fieldLoads  map[types.Object][]jsonFieldLoad
+	fieldActive map[types.Object]bool
 	// varDecoded and fieldDecoded map a variable or field to the decodes that
 	// fill it (decode(src, &v), decode(src, &x.F)).
 	varDecoded   map[types.Object][]*jsonDecode
@@ -197,7 +209,10 @@ func (d *discoverer) jsonStores(comp string, reach []*packages.Package) {
 		owner: map[types.Object]*jsonFunc{}, callers: map[types.Object][]jsonCall{}, escapes: map[types.Object]string{},
 		valueUses: map[types.Object]int{}, funcUses: map[types.Object][]jsonLitUse{}, execOut: map[*types.Named]bool{},
 		litUse: map[*ast.FuncLit]jsonLitUse{}, globalUses: map[types.Object]map[*jsonFunc]bool{},
-		globalUseOrder: map[types.Object][]*jsonFunc{}, varPass: map[types.Object][]jsonLitUse{}, fieldSets: map[types.Object][]jsonFieldWrite{},
+		globalUseOrder: map[types.Object][]*jsonFunc{}, addrArg: map[*ast.UnaryExpr]jsonAddrUse{},
+		addrExec: map[*ast.UnaryExpr]bool{}, fieldAddrs: map[types.Object][]jsonFieldAddr{},
+		fieldElems: map[types.Object][]jsonFieldWrite{}, fieldFills: map[types.Object][]jsonFieldFill{},
+		fieldLoads: map[types.Object][]jsonFieldLoad{}, fieldActive: map[types.Object]bool{}, varPass: map[types.Object][]jsonLitUse{}, fieldSets: map[types.Object][]jsonFieldWrite{},
 		embedded: map[types.Object]bool{}, varDecoded: map[types.Object][]*jsonDecode{},
 		fieldDecoded: map[types.Object][]*jsonDecode{}, memo: map[jsonMemoKey][]jorigin{}, active: map[jsonMemoKey]bool{},
 		persisted: map[string]bool{}}
@@ -293,6 +308,8 @@ func (ix *jsonIndex) indexBody(outer *jsonFunc, root ast.Node) {
 			ix.indexPackageVars(cur, x)
 		case *ast.RangeStmt:
 			ix.indexRange(cur, x)
+		case *ast.UnaryExpr:
+			ix.indexFieldAddr(cur, x)
 		case *ast.Ident:
 			ix.indexValueUse(cur, x, callees)
 			ix.indexGlobalUse(cur, x)
@@ -320,6 +337,8 @@ func (ix *jsonIndex) indexCall(fn *jsonFunc, call *ast.CallExpr) {
 	if obj != nil {
 		ix.callers[obj] = append(ix.callers[obj], jsonCall{fn: fn, call: call})
 	}
+	ix.indexAddrArgs(call)
+	ix.indexFieldFills(fn, call)
 	for i, a := range call.Args {
 		if lit, ok := ast.Unparen(a).(*ast.FuncLit); ok {
 			ix.litUse[lit] = jsonLitUse{call: call, arg: i, fn: fn}
@@ -386,9 +405,14 @@ func (ix *jsonIndex) indexAssign(fn *jsonFunc, as *ast.AssignStmt) {
 			ix.indexFuncValue(fn, assignedVar(info, lhs), w.e)
 			if isExecOutput(info, lhs) {
 				ix.indexExecWriter(info, w.e)
+				ix.indexAddrExec(w.e)
 			}
 		}
 		ix.indexWrite(info, lhs, w)
+		ix.indexFieldElem(info, lhs, w)
+		if !w.tuple {
+			ix.indexFieldLoad(fn, lhs, w.e)
+		}
 	}
 }
 
@@ -441,6 +465,7 @@ func (ix *jsonIndex) indexKeyedField(fn *jsonFunc, info *types.Info, kv *ast.Key
 	}
 	if isExecOutput(info, k) {
 		ix.indexExecWriter(info, kv.Value)
+		ix.indexAddrExec(kv.Value)
 	}
 }
 

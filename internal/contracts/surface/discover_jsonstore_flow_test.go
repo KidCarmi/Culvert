@@ -16,6 +16,7 @@ const jsonFlowPrelude = `package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"os"
@@ -23,6 +24,8 @@ import (
 
 var _ = bytes.MinRead
 var _ = io.EOF
+var _ = binary.LittleEndian
+var _ = os.Open
 
 type Doc struct {
 	Name string ` + "`json:\"name\"`" + `
@@ -79,7 +82,13 @@ func requireUnresolvedSite(t *testing.T, inv *Inventory, encl, why string) {
 func flowInventory(t *testing.T, body string) *Inventory {
 	t.Helper()
 	dir := fxModule(t, map[string]string{"main.go": jsonFlowPrelude + body})
-	return deployDiscover(t, dir)
+	inv := deployDiscover(t, dir)
+	for _, is := range inv.Issues {
+		if strings.Contains(is, "load error") {
+			t.Fatalf("fixture does not compile: %s", is)
+		}
+	}
+	return inv
 }
 
 // Finding 1: a parameter reassigned inside its function carries that write
@@ -329,4 +338,365 @@ func main() {
 }
 `)
 	requireUnresolvedSite(t, inv, "main.main", "map m is aliased")
+}
+
+// A local slice copied to another name shares its backing array: a fill
+// through the alias is a fill of the slice.
+func TestJSONStoreFlow_SliceAliasRead(t *testing.T) {
+	inv := flowInventory(t, `
+func load() {
+	buf := make([]byte, 64)
+	alias := buf
+	f, _ := os.Open("/data/a.json")
+	_, _ = f.Read(alias)
+	var d Doc
+	_ = json.Unmarshal(buf, &d)
+}
+
+func main() { load() }
+`)
+	requireNoIssues(t, inv)
+	requirePersistedStore(t, inv, "main.load", "/data/a.json")
+}
+
+// copy and io.ReadFull into an alias, and an index write through it.
+func TestJSONStoreFlow_SliceAliasCopyReadFullIndex(t *testing.T) {
+	inv := flowInventory(t, `
+func viaCopy() {
+	src, _ := os.ReadFile("/data/copy.json")
+	buf := make([]byte, len(src))
+	alias := buf[:]
+	copy(alias, src)
+	var d Doc
+	_ = json.Unmarshal(buf, &d)
+}
+
+func viaReadFull() {
+	f, _ := os.Open("/data/full.json")
+	buf := make([]byte, 64)
+	alias := buf
+	_, _ = io.ReadFull(f, alias[:32])
+	var d Doc
+	_ = json.Unmarshal(buf, &d)
+}
+
+func viaIndex() {
+	parts := make([][]byte, 1)
+	alias := parts
+	alias[0], _ = os.ReadFile("/data/index.json")
+	var d Doc
+	_ = json.Unmarshal(parts[0], &d)
+}
+
+func main() {
+	viaCopy()
+	viaReadFull()
+	viaIndex()
+}
+`)
+	requireNoIssues(t, inv)
+	requirePersistedStore(t, inv, "main.viaCopy", "/data/copy.json")
+	requirePersistedStore(t, inv, "main.viaReadFull", "/data/full.json")
+	requirePersistedStore(t, inv, "main.viaIndex", "/data/index.json")
+}
+
+// A slice passed to an analysed function is filled through its parameter.
+func TestJSONStoreFlow_SliceFilledByCallee(t *testing.T) {
+	inv := flowInventory(t, `
+func fill(p []byte) {
+	f, _ := os.Open("/data/callee.json")
+	_, _ = f.Read(p)
+}
+
+func load() {
+	buf := make([]byte, 64)
+	fill(buf)
+	var d Doc
+	_ = json.Unmarshal(buf, &d)
+}
+
+func main() { load() }
+`)
+	requireNoIssues(t, inv)
+	requirePersistedStore(t, inv, "main.load", "/data/callee.json")
+}
+
+// A local slice stored into a field is written under the field's name: a
+// fill through the field is a fill of the slice. Stored into a map element
+// it is unresolved, never not persisted.
+func TestJSONStoreFlow_SliceStoredInField(t *testing.T) {
+	inv := flowInventory(t, `
+func load() {
+	buf := make([]byte, 64)
+	env := &Envelope{}
+	env.Payload = buf
+	f, _ := os.Open("/data/stored.json")
+	_, _ = f.Read(env.Payload)
+	var d Doc
+	_ = json.Unmarshal(buf, &d)
+}
+
+func main() { load() }
+`)
+	requireNoIssues(t, inv)
+	requirePersistedStore(t, inv, "main.load", "/data/stored.json")
+	inv = flowInventory(t, `
+func load() {
+	buf := make([]byte, 64)
+	m := map[string][]byte{}
+	m["b"] = buf
+	f, _ := os.Open("/data/element.json")
+	_, _ = f.Read(m["b"])
+	var d Doc
+	_ = json.Unmarshal(buf, &d)
+}
+
+func main() { load() }
+`)
+	requireUnresolvedSite(t, inv, "main.load", "slice buf is aliased")
+}
+
+// A slice stored into a field by a literal is filled through that field in
+// another function: by a local loaded from the field, and by an element
+// write through it, and by passing the field to a function that fills its
+// parameter. Each is a fill of the stored slice.
+func TestJSONStoreFlow_SliceStoredInFieldFilledElsewhere(t *testing.T) {
+	inv := flowInventory(t, `
+func viaLoad() {
+	buf := make([]byte, 64)
+	env := &Envelope{Payload: buf}
+	fillLoad(env)
+	var d Doc
+	_ = json.Unmarshal(buf, &d)
+}
+
+func fillLoad(env *Envelope) {
+	b := env.Payload[:32]
+	f, _ := os.Open("/data/load.json")
+	_, _ = f.Read(b)
+}
+
+func viaElem() {
+	buf := make([]byte, 64)
+	env := Envelope{Payload: buf}
+	fillElem(&env)
+	var d Doc
+	_ = json.Unmarshal(buf, &d)
+}
+
+func fillElem(env *Envelope) {
+	raw, _ := os.ReadFile("/data/elem.json")
+	env.Payload[0] = raw[0]
+}
+
+func viaCallee() {
+	buf := make([]byte, 64)
+	var env Envelope
+	env.Payload = buf
+	fillSlice(env.Payload)
+	var d Doc
+	_ = json.Unmarshal(buf, &d)
+}
+
+func fillSlice(b []byte) {
+	f, _ := os.Open("/data/callee-field.json")
+	_, _ = f.Read(b)
+}
+
+func main() { viaLoad(); viaElem(); viaCallee() }
+`)
+	requireNoIssues(t, inv)
+	requirePersistedStore(t, inv, "main.viaLoad", "/data/load.json")
+	requirePersistedStore(t, inv, "main.viaElem", "/data/elem.json")
+	requirePersistedStore(t, inv, "main.viaCallee", "/data/callee-field.json")
+}
+
+// A slice field decoded where it is read carries every fill through the
+// field, not only the assignments to it.
+func TestJSONStoreFlow_SliceFieldFilledInPlace(t *testing.T) {
+	inv := flowInventory(t, `
+type reader struct{ buf []byte }
+
+func newReader() *reader { return &reader{buf: make([]byte, 64)} }
+
+func (r *reader) fill() {
+	f, _ := os.Open("/data/inplace.json")
+	_, _ = f.Read(r.buf)
+}
+
+func (r *reader) load() {
+	var d Doc
+	_ = json.Unmarshal(r.buf, &d)
+}
+
+func main() { r := newReader(); r.fill(); r.load() }
+`)
+	requireNoIssues(t, inv)
+	requirePersistedStore(t, inv, "main.load", "/data/inplace.json")
+}
+
+// A local slice filled through an interface method of the product (the
+// spool's backend.ReadAt) is written as every analysed implementation
+// writes the parameter; with no analysed implementation it is unresolved.
+func TestJSONStoreFlow_SliceFilledThroughInterface(t *testing.T) {
+	inv := flowInventory(t, `
+type backend interface {
+	ReadAt(path string, off int64, buf []byte) (int, error)
+}
+
+type osBackend struct{}
+
+func (osBackend) ReadAt(path string, off int64, buf []byte) (int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	return f.ReadAt(buf, off)
+}
+
+type store struct{ be backend }
+
+func (s *store) load() {
+	buf := make([]byte, 64)
+	_, _ = s.be.ReadAt("/data/segment.json", 0, buf)
+	var d Doc
+	_ = json.Unmarshal(buf, &d)
+}
+
+func main() { s := &store{be: osBackend{}}; s.load() }
+`)
+	requireNoIssues(t, inv)
+	requirePersistedStore(t, inv, "main.load", "/data/segment.json")
+	inv = flowInventory(t, `
+type filler interface{ Fill(buf []byte) }
+
+func load(f filler) {
+	buf := make([]byte, 64)
+	f.Fill(buf)
+	var d Doc
+	_ = json.Unmarshal(buf, &d)
+}
+
+func main() { load(nil) }
+`)
+	requireUnresolvedSite(t, inv, "main.load", "buf at main.go")
+}
+
+// The address of a field passed to an external function that is not a
+// modelled reader: unresolved, never not persisted.
+func TestJSONStoreFlow_FieldAddressToExternalIsUnresolved(t *testing.T) {
+	inv := flowInventory(t, `
+func load() {
+	f, _ := os.Open("/data/binary.bin")
+	env := Envelope{}
+	_ = binary.Read(f, binary.LittleEndian, &env.Payload)
+	var d Doc
+	_ = json.Unmarshal(env.Payload, &d)
+}
+
+func main() { load() }
+`)
+	requireUnresolvedSite(t, inv, "main.load", "Payload is filled through its address by encoding/binary.Read")
+}
+
+// The address of a local passed to such a function is unresolved too.
+func TestJSONStoreFlow_LocalAddressToExternalIsUnresolved(t *testing.T) {
+	inv := flowInventory(t, `
+func load() {
+	f, _ := os.Open("/data/binary.bin")
+	var b []byte
+	_ = binary.Read(f, binary.LittleEndian, &b)
+	var d Doc
+	_ = json.Unmarshal(b, &d)
+}
+
+func main() { load() }
+`)
+	requireUnresolvedSite(t, inv, "main.load", "b at main.go")
+}
+
+// The address of a field passed to an analysed function is filled there.
+func TestJSONStoreFlow_FieldAddressToCallee(t *testing.T) {
+	inv := flowInventory(t, `
+func readInto(dst *[]byte) {
+	*dst, _ = os.ReadFile("/data/into.json")
+}
+
+func load() {
+	env := Envelope{}
+	readInto(&env.Payload)
+	var d Doc
+	_ = json.Unmarshal(env.Payload, &d)
+}
+
+func main() { load() }
+`)
+	requireNoIssues(t, inv)
+	requirePersistedStore(t, inv, "main.load", "/data/into.json")
+}
+
+// Controls the tracer already followed: a bytes.Buffer field filled with
+// ReadFrom, append from a file into a literal, a struct a helper returns, a
+// slice element assignment and io.ReadAll through a function variable.
+func TestJSONStoreFlow_FollowedControls(t *testing.T) {
+	inv := flowInventory(t, `
+type sink struct{ buf bytes.Buffer }
+
+func viaReadFrom() {
+	f, _ := os.Open("/data/readfrom.json")
+	var s sink
+	_, _ = s.buf.ReadFrom(f)
+	var d Doc
+	_ = json.Unmarshal(s.buf.Bytes(), &d)
+}
+
+func viaAppend() {
+	b, _ := os.ReadFile("/data/append.json")
+	out := []byte{}
+	out = append(out, b...)
+	var d Doc
+	_ = json.Unmarshal(out, &d)
+}
+
+func helper() Envelope {
+	b, _ := os.ReadFile("/data/helper.json")
+	return Envelope{Payload: b}
+}
+
+func viaHelper() {
+	env := helper()
+	var d Doc
+	_ = json.Unmarshal(env.Payload, &d)
+}
+
+func viaElement() {
+	parts := make([][]byte, 1)
+	parts[0], _ = os.ReadFile("/data/element.json")
+	var d Doc
+	_ = json.Unmarshal(parts[0], &d)
+}
+
+var readAll = io.ReadAll
+
+func viaFuncVar() {
+	f, _ := os.Open("/data/funcvar.json")
+	b, _ := readAll(f)
+	var d Doc
+	_ = json.Unmarshal(b, &d)
+}
+
+func main() {
+	viaReadFrom()
+	viaAppend()
+	viaHelper()
+	viaElement()
+	viaFuncVar()
+}
+`)
+	requireNoIssues(t, inv)
+	requirePersistedStore(t, inv, "main.viaReadFrom", "/data/readfrom.json")
+	requirePersistedStore(t, inv, "main.viaAppend", "/data/append.json")
+	requirePersistedStore(t, inv, "main.viaHelper", "/data/helper.json")
+	requirePersistedStore(t, inv, "main.viaElement", "/data/element.json")
+	requirePersistedStore(t, inv, "main.viaFuncVar", "/data/funcvar.json")
 }
