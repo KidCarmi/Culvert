@@ -24,8 +24,10 @@ type inspectionRulesConfig struct {
 	// writes persist across restart).
 	SSLBypassFile string
 	// SSLBypassPatterns are seed patterns applied when SSLBypassFile is
-	// empty or when the loaded file contains zero entries. They are
-	// persisted back to the file on first run.
+	// empty or when the loaded file contains zero entries. They are an
+	// unproven seed (CLU-010): never written back to the file nor
+	// published to data planes until changed or explicitly adopted
+	// (POST /api/cluster/seeded-lists/adopt).
 	SSLBypassPatterns []string
 	// ContentScanFile is the persistent JSON path for DPI patterns.
 	// Empty means in-memory only.

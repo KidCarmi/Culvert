@@ -31,7 +31,7 @@ func write(t *testing.T, name, body string) {
 	if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
+	if err := os.WriteFile(name, []byte(body), 0o600); err != nil { // #nosec G703 -- test helper: every path is a fixture path the test itself chose under a temp dir
 		t.Fatal(err)
 	}
 }
