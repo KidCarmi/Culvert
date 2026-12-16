@@ -13,7 +13,7 @@ type IPFilter = admission.IPFilter
 type RateLimiter = admission.RateLimiter
 
 var ipf = admission.NewIPFilter()
-var rl = newRateLimiter()
+var rl = admission.NewRateLimiter()
 
 func newIPFilter() *IPFilter                            { return admission.NewIPFilter() }
 func newRateLimiter() *RateLimiter                      { return admission.NewRateLimiter() }

@@ -90,6 +90,31 @@ func mgmtBindings() []binding {
 			Engine:     mgmtPACEndpointEngine(),
 		},
 		{
+			// advanced_admin, cluster-synced; persisted in admin_settings.json
+			// and restored by internal/admission's ApplySaved. "" is not a
+			// probe: the route reads it as "leave the mode unchanged".
+			Capability: "proxy.security.ip_filter_mode",
+			Method:     http.MethodPost,
+			Path:       "/api/security",
+			Valid:      []string{"allow", "block"},
+			Invalid:    []string{"permit", "ALLOW", "block "},
+			Writer:     RoleAdmin,
+			Write:      mgmtWriteReplaces,
+			Engine:     mgmtIPFilterModeEngine(),
+		},
+		{
+			// advanced_admin, cluster-synced; as above. 0 (off) is accepted
+			// but is not a probe: a saved 0 restores nothing at boot.
+			Capability: "proxy.security.rate_limit_rpm",
+			Method:     http.MethodPost,
+			Path:       "/api/security",
+			Valid:      []string{"120", "600"},
+			Invalid:    []string{"-1", "-600"},
+			Writer:     RoleAdmin,
+			Write:      mgmtWriteReplaces,
+			Engine:     mgmtRateLimitRPMEngine(),
+		},
+		{
 			// secret: the session HMAC key (env, live signing key, persisted
 			// GUI rotation). The GET /api/session-secret status route is the
 			// one most likely to be changed to echo it.

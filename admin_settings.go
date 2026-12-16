@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/adminsettings"
+	"github.com/KidCarmi/Culvert/internal/admission"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/upstream"
 )
@@ -191,18 +192,11 @@ func applyAdminSecurity(s *AdminSettings) {
 	// there is no YAML seed to protect, so a pre-feature settings file (field
 	// absent ⇒ false) correctly lands on live-write mode.
 	setRequireCommit(s.RequireCommit)
-	if s.IPFilterMode != "" {
-		ipf.SetMode(s.IPFilterMode)
-		// Bulk load: one pass, one view publish (an Add loop is quadratic).
-		// Invalid entries stay silently skipped, as the Add loop did.
-		_ = ipf.AddAll(s.IPFilterList)
-	}
-	if s.RateLimitRPM > 0 {
-		rl.Configure(s.RateLimitRPM, time.Minute)
-		// Bulk load: one pass, one view publish (an AddExemption loop is
-		// quadratic). Invalid entries stay silently skipped, as the loop did.
-		_ = rl.AddExemptions(s.RateLimitExemptions)
-	}
+	// The restore decisions are the admission owner's (ApplySaved), so the
+	// MGT-001 harness reloads this file through the same decision instead of
+	// restating it. Invalid entries stay silently skipped, as before.
+	_ = ipf.ApplySaved(admission.SavedIPFilter{Mode: s.IPFilterMode, Entries: s.IPFilterList})
+	_ = rl.ApplySaved(admission.SavedRateLimit{RPM: s.RateLimitRPM, Exemptions: s.RateLimitExemptions})
 	if s.ConnLimitEnabled && s.ConnLimitMaxPerIP > 0 {
 		connLimiter.Enable(s.ConnLimitMaxPerIP)
 	}
