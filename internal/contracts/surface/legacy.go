@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -282,10 +283,15 @@ func legacyCallFindings(r *LegacyResult, n *legacyCounts, m *routeMatcher, c *Le
 		add("route:"+c.Method+" "+base, c.Pos, "via "+c.Via+": no uiRoutes row serves it (disconnected control)")
 		return
 	}
-	n.resolved++
 	if strings.Contains(base, "{…}") {
+		if !m.templateReaches(c.Method, base) {
+			n.dynamic++
+			r.Notes = append(r.Notes, fmt.Sprintf("legacy GUI %s: %s %s via %s: the template's literal head names no route (matched by site, not by route)", c.Pos, c.Method, c.Path, c.Via))
+			return
+		}
 		n.template++
 	}
+	n.resolved++
 	if len(c.Fields) == 0 {
 		if c.BodyKind != "none" {
 			n.bodiesUnchecked++
@@ -318,6 +324,33 @@ func keyList(rb *RouteBody) string {
 	sort.Strings(ks)
 	return "it decodes " + strings.Join(ks, ",")
 }
+
+// templateReaches reports whether a template call names a route, which is
+// stricter than the frontend matcher's head-prefix rule: a subtree route
+// serves the literal head, a route is exactly the head (the template only
+// adds a query or a suffix), or a route pattern has a wildcard where the
+// template has a value. A head that is only a prefix of route paths
+// ("/api/" + name) names none, so the call is reported like a DYNAMIC path
+// rather than counted as resolved.
+func (m *routeMatcher) templateReaches(method, base string) bool {
+	head := base[:strings.Index(base, "{…}")]
+	if m.prefixMatch(method, head) {
+		return true
+	}
+	want := wildcardPattern.ReplaceAllString(base, "{}")
+	for k := range m.routes {
+		km, kp, _ := strings.Cut(k, " ")
+		if km != method && km != "ANY" && (km != "*" || method != feDynamic) {
+			continue
+		}
+		if kp == head || wildcardPattern.ReplaceAllString(kp, "{}") == want {
+			return true
+		}
+	}
+	return false
+}
+
+var wildcardPattern = regexp.MustCompile(`\{[^}/]*\}`)
 
 // resolve returns the uiRoutes path a literal or template call reaches: the
 // exact row, else the longest subtree row serving it.

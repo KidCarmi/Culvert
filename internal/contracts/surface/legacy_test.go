@@ -42,6 +42,7 @@ func legacyFixture(t *testing.T) (dir, sum string, inv *Inventory) {
 			{Kind: KindRoute, Component: "fx", Key: "GET /api/security", Pos: "main.go:2", Detail: detailUIRoutes},
 			{Kind: KindRoute, Component: "fx", Key: "POST /api/security", Pos: "main.go:2", Detail: detailUIRoutes},
 			{Kind: KindRoute, Component: "fx", Key: "* /api/items/", Pos: "main.go:3", Detail: detailUIRoutes},
+			{Kind: KindRoute, Component: "fx", Key: "GET /api/bundles/{id}/report", Pos: "main.go:4", Detail: detailUIRoutes},
 		},
 		RouteBodies: map[string]*RouteBody{
 			"fx:/api/security": {Handler: "apiSecurity", Decodes: 1, Fields: map[string]bool{"ipfiltermode": true, "ipadd": true}},
@@ -92,12 +93,21 @@ func TestLegacy_ResolvedCallsAndBindingAreSound(t *testing.T) {
 		"legacy-api\tstatic/index.html:5\tPOST\t/api/security\tapi\tIPFilterMode,ipAdd",
 		"legacy-api\tstatic/index.html:6\tGET\tDYNAMIC\tapi\t",
 		"legacy-api\tstatic/index.html:7\tPUT\t/api/items/{…}\tapi\tanything",
+		"legacy-api\tstatic/index.html:8\tGET\t/api/bundles/{…}/report\tapi\t",
+		"legacy-api\tstatic/index.html:10\tGET\t/api/security{…}\tapi\t",
+		// A head that is only a prefix of route paths names no route: it is
+		// reported like a DYNAMIC path, never counted as resolved (mutation:
+		// counting it resolved made this "5 resolved (4 by a template head)").
+		"legacy-api\tstatic/index.html:11\tGET\t/api/{…}\tapi\t",
 		legacyBinding)
 	r := Evaluate(RunInput{Repo: dir, Head: []byte(head), Today: testToday, Frontend: strings.NewReader(tsv), GUIComponent: "fx"}, inv)
 	if ps := legacyProblems(r); len(ps) != 0 {
 		t.Fatalf("want no legacy problem, got %v", ps)
 	}
-	if !strings.Contains(r.Legacy, "3 calls: 2 resolved to a registered route (1 by a template head), 1 DYNAMIC") ||
+	if !hasProblem(r.Notes, "legacy GUI static/index.html:11: GET /api/{…} via api: the template's literal head names no route (matched by site, not by route)") {
+		t.Fatalf("a template naming no route is not reported: %v", r.Notes)
+	}
+	if !strings.Contains(r.Legacy, "6 calls: 4 resolved to a registered route (3 by a template head), 2 DYNAMIC") ||
 		!strings.Contains(r.Legacy, "body keys: 2 compared, 0 not decoded by the handler, 1 calls with a body not compared") {
 		t.Fatalf("counts line: %q", r.Legacy)
 	}
