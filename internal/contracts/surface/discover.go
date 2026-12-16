@@ -85,13 +85,14 @@ type discoverer struct {
 	// into a function OUTSIDE this set (os.Expand(s, os.Getenv)) is never
 	// followed, so it counts as an alias (ASTRA round 3).
 	analyzed map[string]bool
-	// bools holds "component:name" of every default-set flag Go's flag
+	// bools holds "variant|component:name" of every default-set flag Go's flag
 	// package reads as boolean: the token after it is never its value.
 	bools  map[string]bool
 	deploy []DeployOccurrence
 	// variant is the build variant being loaded; add records it on every
-	// declaration (Decl.Variants).
+	// declaration (Decl.Variants). used is each product's loaded variants.
 	variant string
+	used    map[string][]Variant
 }
 
 // Discover finds every declaration point of the given products in the
@@ -130,7 +131,7 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 		}
 		used[p.Component] = reg[p.Component]
 	}
-	d.variant = ""
+	d.variant, d.used = "", used
 	d.deployments(products)
 	sort.Strings(d.issues)
 	return &Inventory{Decls: dedupe(d.decls), Issues: uniqSorted(d.issues), Deployments: d.deploy, Variants: used}, nil

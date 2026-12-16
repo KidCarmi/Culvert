@@ -346,3 +346,53 @@ func (r *Report) writeVariants(b *strings.Builder) {
 		fmt.Fprintf(b, "declaration off the first variant only (claimed like any other): %s\n", EscapeText(x))
 	}
 }
+
+// deployView is what a deployment artifact's binary declares. Every artifact
+// the deployment channel reads (Compose files, Dockerfiles, systemd units)
+// runs the hostGOOS build, on whichever of its architectures the host has:
+// a flag resolves only if every loaded hostGOOS variant of its component
+// defines it (a variant without it refuses the flag at start-up), and an env
+// read or a dynamic site counts if any of them has it. A flag is boolean if
+// any hostGOOS variant defines it so, which makes the analyser refuse
+// "-name value" rather than guess. The union still drives classification.
+func (d *discoverer) deployView() ([]Decl, map[string]bool) {
+	hosts := map[string][]string{} // component -> its hostGOOS variants
+	for comp, vs := range d.used {
+		for _, v := range vs {
+			if v.GOOS == hostGOOS {
+				hosts[comp] = append(hosts[comp], v.String())
+			}
+		}
+	}
+	var out []Decl
+	for _, x := range dedupe(slices.Clone(d.decls)) {
+		have := strings.Split(x.Variants, "; ")
+		hv := hosts[x.Component]
+		all := len(hv) > 0
+		anyHost := false
+		for _, h := range hv {
+			if slices.Contains(have, h) {
+				anyHost = true
+			} else {
+				all = false
+			}
+		}
+		switch {
+		case x.Variants == "": // not from a variant load
+		case x.Kind == KindFlag && !x.Dynamic && !all:
+			continue
+		case !anyHost:
+			continue
+		}
+		out = append(out, x)
+	}
+	bools := map[string]bool{}
+	for k := range d.bools {
+		v, key, _ := strings.Cut(k, "|")
+		comp, _, _ := strings.Cut(key, ":")
+		if slices.Contains(hosts[comp], v) {
+			bools[key] = true
+		}
+	}
+	return out, bools
+}

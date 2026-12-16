@@ -112,7 +112,8 @@ type deployScan struct {
 // deployments scans the shipped deployment artifacts and resolves every
 // occurrence against the declarations Go discovery found (design §16.7).
 func (d *discoverer) deployments(products []Product) {
-	s := newDeployScan(d.repo, products, d.decls, d.bools)
+	decls, bools := d.deployView()
+	s := newDeployScan(d.repo, products, decls, bools)
 	s.run()
 	d.decls = append(d.decls, s.decls...)
 	d.issues = append(d.issues, s.issues...)

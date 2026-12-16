@@ -358,3 +358,98 @@ func TestVariants_RealRepoEvidenceMatchesRegistry(t *testing.T) {
 		}
 	}
 }
+
+// A deployment artifact runs the Linux binary, so its flags and env are
+// resolved against the Linux variants only: a flag only the Windows build
+// defines is an undefined flag in an Alpine image (Go refuses it at
+// start-up), and a flag defined on one Linux variant but not another fails
+// on the other. The union still drives classification.
+func TestVariants_DeploymentResolvesAgainstLinuxVariantsOnly(t *testing.T) {
+	df := "FROM alpine:3\nENTRYPOINT [\"./fx\"]\nCMD [\"-win-only\", \"x\"]\n"
+	linuxOnly, err := Discover(variantFx(t, map[string]string{"Dockerfile": df}), fxProduct, variantOptions(linuxAMD64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireIssue(t, linuxOnly, "-win-only")
+	both, err := Discover(variantFx(t, map[string]string{"Dockerfile": df}), fxProduct, variantOptions(linuxAMD64, windowsAMD64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireIssue(t, both, "-win-only")
+	if _, ok := declByID(both, "flag:fx:default:-win-only"); !ok {
+		t.Error("the windows-only flag left the union")
+	}
+	// A flag only linux/arm64 defines is refused for an image that also
+	// runs on linux/amd64.
+	arm := map[string]string{
+		"Dockerfile":       "FROM alpine:3\nENTRYPOINT [\"./fx\"]\nCMD [\"-arm-only\", \"x\"]\n",
+		"knobarm_arm64.go": "package main\n\nimport \"flag\"\n\nvar _ = flag.String(\"arm-only\", \"\", \"\")\n",
+	}
+	inv, err := Discover(variantFx(t, arm), fxProduct, variantOptions(linuxAMD64, Variant{GOOS: "linux", GOARCH: "arm64"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireIssue(t, inv, "-arm-only")
+	// An env var only the Windows build reads is not covered for a Linux
+	// image: it is a deploy declaration.
+	env := map[string]string{"Dockerfile": "FROM alpine:3\nENV FX_WINDOWS_ONLY=1\nENTRYPOINT [\"./fx\"]\n"}
+	inv, err = Discover(variantFx(t, env), fxProduct, variantOptions(linuxAMD64, windowsAMD64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := declByID(inv, "deploy:fx:env:FX_WINDOWS_ONLY"); !ok {
+		t.Errorf("a windows-only env var set by a Linux image counted as read: %v", inv.Decls)
+	}
+	// Control: a flag every variant defines resolves.
+	ctl := map[string]string{"Dockerfile": "FROM alpine:3\nENV FX_COMMON=1\nENTRYPOINT [\"./fx\"]\n"}
+	requireNoIssues(t, deployDiscoverWith(t, variantFx(t, ctl), variantOptions(linuxAMD64, windowsAMD64)))
+}
+
+func deployDiscoverWith(t *testing.T, dir string, opts Options) *Inventory {
+	t.Helper()
+	inv, err := Discover(dir, fxProduct, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inv
+}
+
+// The release action inherits the environment of the workflow, the job and
+// the step that call it, and a step can export more through $GITHUB_ENV:
+// GOFLAGS there (-tags=…) or a GOOS, GOARCH, CGO_ENABLED or GOEXPERIMENT
+// override changes what ships, so each is an issue, and so is an env block
+// the reader cannot read.
+func TestVariants_ReleaseEvidenceInheritedEnv(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(releaseTree(t, nil), ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci := string(b)
+	job := "  release:\n    strategy:"
+	step := "      - uses: ./.github/actions/build-release-binaries\n        with:"
+	jobEnv := func(e string) string { return strings.Replace(ci, job, "  release:\n    env:\n"+e+"    strategy:", 1) }
+	for name, tc := range map[string]struct{ yaml, want string }{
+		"workflow GOFLAGS":      {"env:\n  GOFLAGS: -tags=newtag\n" + ci, "GOFLAGS"},
+		"job GOFLAGS":           {jobEnv("      GOFLAGS: -tags=newtag\n"), "GOFLAGS"},
+		"step GOFLAGS":          {strings.Replace(ci, step, "      - uses: ./.github/actions/build-release-binaries\n        env:\n          GOFLAGS: -tags=newtag\n        with:", 1), "GOFLAGS"},
+		"job CGO_ENABLED":       {jobEnv("      CGO_ENABLED: \"1\"\n"), "CGO_ENABLED"},
+		"job GOOS":              {jobEnv("      GOOS: plan9\n"), "GOOS"},
+		"workflow GOEXPERIMENT": {"env:\n  GOEXPERIMENT: boringcrypto\n" + ci, "GOEXPERIMENT"},
+		"expression env":        {jobEnv("      ${{ fromJSON(vars.E) }}: x\n"), "cannot read"},
+		"expression env block":  {strings.Replace(ci, job, "  release:\n    env: ${{ fromJSON(vars.E) }}\n    strategy:", 1), "cannot read"},
+		"GITHUB_ENV export":     {strings.Replace(ci, step, "      - run: echo \"GOFLAGS=-tags=x\" >> \"$GITHUB_ENV\"\n"+step, 1), "GITHUB_ENV"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			issues := releaseEvidence(releaseTree(t, map[string]string{".github/workflows/ci.yml": tc.yaml}), releaseProducts, releaseVariants)
+			if !hasProblem(issues, tc.want) {
+				t.Fatalf("want an issue containing %q, got %v", tc.want, issues)
+			}
+		})
+	}
+	// Controls: an unrelated variable, and GOFLAGS in a job that does not
+	// build a release, are not issues.
+	ctl := "env:\n  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true\n" + ci + "  lint:\n    env:\n      GOFLAGS: -mod=readonly\n    steps:\n      - run: go vet ./...\n"
+	if issues := releaseEvidence(releaseTree(t, map[string]string{".github/workflows/ci.yml": ctl}), releaseProducts, releaseVariants); len(issues) > 0 {
+		t.Fatalf("control: %v", issues)
+	}
+}

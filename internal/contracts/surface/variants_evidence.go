@@ -325,31 +325,104 @@ func (s *releaseScan) workflows(repo string) {
 		if !ok {
 			continue
 		}
-		var wf struct {
-			Jobs map[string]struct {
-				Strategy struct {
-					Matrix any `yaml:"matrix"`
-				} `yaml:"strategy"`
-				Steps []map[string]any `yaml:"steps"`
-			} `yaml:"jobs"`
-		}
+		var wf workflowFile
 		if err := yaml.NewDecoder(bytes.NewReader(b)).Decode(&wf); err != nil {
 			s.issue("%s does not parse: %s", rel, firstLine(err.Error()))
 			continue
 		}
 		for _, job := range sortedMapKeys(wf.Jobs) {
-			j := wf.Jobs[job]
-			for _, st := range j.Steps {
-				uses, _ := st["uses"].(string)
-				with, _ := st["with"].(map[string]any)
-				where := rel + " job " + job
-				switch {
-				case uses == releaseAction:
-					s.matrixLegs(where, j.Strategy.Matrix, with)
-				case strings.HasPrefix(uses, "docker/build-push-action@"):
-					s.imagePlatforms(where, with)
-				}
-			}
+			s.workflowJob(repo, rel+" job "+job, wf.Env, wf.Jobs[job])
+		}
+	}
+}
+
+// workflowFile is the part of a workflow the release reader models.
+type workflowFile struct {
+	Env  any                    `yaml:"env"`
+	Jobs map[string]workflowJob `yaml:"jobs"`
+}
+
+type workflowJob struct {
+	Env      any `yaml:"env"`
+	Strategy struct {
+		Matrix any `yaml:"matrix"`
+	} `yaml:"strategy"`
+	Steps []map[string]any `yaml:"steps"`
+}
+
+// buildEnv are the variables that change what a go build compiles: GOFLAGS
+// can carry -tags, GOEXPERIMENT adds goexperiment.* tags, and the target and
+// cgo setting select files. The release action sets the target and cgo
+// itself, but an inherited value is refused anyway, so nothing depends on it.
+var buildEnv = map[string]bool{"GOFLAGS": true, "GOOS": true, "GOARCH": true, "CGO_ENABLED": true, "GOEXPERIMENT": true}
+
+var envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// workflowJob reads one job's release-action legs and image platforms. A job
+// that builds through the release action passes it the environment of the
+// workflow, the job and the calling step, plus whatever an earlier step
+// exports through $GITHUB_ENV: a build variable there, an env block the
+// reader cannot read, or any $GITHUB_ENV write in the job (or in a local
+// action it uses) is an issue.
+func (s *releaseScan) workflowJob(repo, where string, wfEnv any, j workflowJob) {
+	release := false
+	for _, st := range j.Steps {
+		uses, _ := st["uses"].(string)
+		with, _ := st["with"].(map[string]any)
+		switch {
+		case uses == releaseAction:
+			release = true
+			s.matrixLegs(where, j.Strategy.Matrix, with)
+			s.inheritedEnv(where+" step "+releaseAction, st["env"])
+		case strings.HasPrefix(uses, "docker/build-push-action@"):
+			s.imagePlatforms(where, with)
+		}
+	}
+	if !release {
+		return
+	}
+	s.inheritedEnv(where+" (workflow env)", wfEnv)
+	s.inheritedEnv(where, j.Env)
+	for _, st := range j.Steps {
+		s.envExports(repo, where, st)
+	}
+}
+
+// inheritedEnv refuses a build variable in an env block a release build
+// inherits, and an env block or name the reader cannot read.
+func (s *releaseScan) inheritedEnv(where string, env any) {
+	if env == nil {
+		return
+	}
+	m, ok := env.(map[string]any)
+	if !ok {
+		s.issue("%s: an env block the checker cannot read (%v) is inherited by a release build", where, env)
+		return
+	}
+	for _, k := range sortedMapKeys(m) {
+		switch {
+		case !envNameRe.MatchString(k):
+			s.issue("%s: env name %q is not a plain variable name: the checker cannot read what a release build inherits", where, k)
+		case buildEnv[k]:
+			s.issue("%s sets %s=%v, which a release build inherits: the checker loads only the registered variants (variants.go), "+
+				"so a build variable may not be set around the release action", where, k, m[k])
+		}
+	}
+}
+
+// envExports refuses a step of a release job that writes $GITHUB_ENV, or a
+// local action that does: what it exports reaches the release build.
+func (s *releaseScan) envExports(repo, where string, st map[string]any) {
+	if run, _ := st["run"].(string); strings.Contains(run, "GITHUB_ENV") {
+		s.issue("%s: a step writes $GITHUB_ENV, which the release build inherits and the checker cannot read", where)
+	}
+	uses, _ := st["uses"].(string)
+	if !strings.HasPrefix(uses, "./") || uses == releaseAction {
+		return
+	}
+	for _, n := range []string{"action.yml", "action.yaml"} {
+		if b, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(strings.TrimPrefix(uses, "./")), n)); err == nil && bytes.Contains(b, []byte("GITHUB_ENV")) { // #nosec G304 -- a local action of the analysed tree
+			s.issue("%s: local action %s writes $GITHUB_ENV, which the release build inherits and the checker cannot read", where, uses)
 		}
 	}
 }
