@@ -566,12 +566,32 @@ func bidiRelayCounted(aDst net.Conn, aSrc io.Reader, bDst net.Conn, bSrc io.Read
 
 // readerConn wraps a net.Conn with a bufio.Reader so that bytes already peeked
 // (e.g. for protocol detection) are not lost when the conn is handed to tls.Server.
+//
+// tunnelHost is the port-stripped CONNECT authority this client leg was
+// authorized for; mitmGetCertificate issues the forged leaf for it when the
+// ClientHello carries no SNI.
 type readerConn struct {
 	net.Conn
-	r io.Reader
+	r          io.Reader
+	tunnelHost string
 }
 
 func (c readerConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// mitmGetCertificate is the GetCertificate hook of every client-facing
+// (forged-leaf) config. The leaf is issued for the client's SNI; a ClientHello
+// without one — every `https://<ip>/` request, since RFC 6066 forbids an IP
+// literal in server_name — gets a leaf for the tunnel's CONNECT host instead of
+// the placeholder "unknown", which no client accepts. It indirects through the
+// certMgr global on every call so CA rotation and test reassignment are
+// respected.
+func mitmGetCertificate(chi *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	tunnelHost := ""
+	if rc, ok := chi.Conn.(readerConn); ok {
+		tunnelHost = rc.tunnelHost
+	}
+	return certMgr.GetCertFor(chi, tunnelHost)
+}
 
 // detectProtocolName returns a human-readable name for the protocol identified
 // by its first byte on the wire. Used for logging when a non-TLS protocol is
@@ -869,7 +889,7 @@ var upstreamSessionCache = tls.NewLRUClientSessionCache(4096)
 //     parser can't read H2 frames, silently falling back to raw relay with zero
 //     file-blocking/DPI/scanning.
 var mitmClientTLSConfig = &tls.Config{
-	GetCertificate: func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) { return certMgr.GetCert(chi) },
+	GetCertificate: mitmGetCertificate,
 	MinVersion:     tls.VersionTLS12,
 	NextProtos:     []string{"http/1.1"},
 }
@@ -1138,7 +1158,7 @@ func handleTunnelInspect(w http.ResponseWriter, r *http.Request, dec sslResoluti
 	// Wrap rawClient with the peek buffer so the already-peeked byte isn't lost.
 	// Uses the shared mitmClientTLSConfig (perf F2) so session-ticket keys are
 	// stable across connections and clients can resume.
-	clientTLS := tls.Server(readerConn{Conn: rawClient, r: peekBuf}, mitmClientTLSConfig)
+	clientTLS := tls.Server(readerConn{Conn: rawClient, r: peekBuf, tunnelHost: hostOnly}, mitmClientTLSConfig)
 	if err := clientTLS.HandshakeContext(r.Context()); err != nil {
 		clientTLS.Close()                                                                                                                                         //nolint:errcheck // best-effort cleanup on handshake failure
 		upstreamTLS.Close()                                                                                                                                       //nolint:errcheck // best-effort cleanup on handshake failure
