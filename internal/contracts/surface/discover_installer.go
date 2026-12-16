@@ -163,6 +163,9 @@ type installerScan struct {
 	occ      []InstallerOccurrence
 	issues   []string
 	channels []string
+	// seen holds the issues and flag occurrences already reported: a
+	// start checked as several word lists meets the same word again.
+	seen map[string]bool
 }
 
 // installers scans the product installers and resolves every setting they
@@ -178,7 +181,7 @@ func (d *discoverer) installers(products []Product) {
 
 func newInstallerScan(repo string, products []Product, decls []Decl, bools, setBools map[string]bool, sets map[string][]string) *installerScan {
 	s := &installerScan{repo: repo, products: products, prod: &productIndex{bins: binaries(products), bools: bools},
-		env: map[string][]string{}, flags: map[string]bool{}, setBools: setBools, sets: sets, byPath: map[string]*installerTarget{}}
+		env: map[string][]string{}, flags: map[string]bool{}, setBools: setBools, sets: sets, byPath: map[string]*installerTarget{}, seen: map[string]bool{}}
 	for _, x := range decls {
 		switch {
 		case x.Dynamic:
@@ -191,8 +194,14 @@ func newInstallerScan(repo string, products []Product, decls []Decl, bools, setB
 	return s
 }
 
+// issue reports a discovery issue once: a start checked as several word
+// lists can meet the same one more than once.
 func (s *installerScan) issue(format string, a ...any) {
-	s.issues = append(s.issues, "installer "+fmt.Sprintf(format, a...))
+	msg := "installer " + fmt.Sprintf(format, a...)
+	if !s.seen[msg] {
+		s.seen[msg] = true
+		s.issues = append(s.issues, msg)
+	}
 }
 
 func (s *installerScan) run() {

@@ -219,6 +219,87 @@ func TestInstaller_FailsClosed(t *testing.T) {
 	}
 }
 
+// An array that rebuilds itself ("cmd=(… "${cmd[@]}" …)") keeps every word
+// it adds: words before the self-reference must form a modelled wrapper
+// command, and words after it are product arguments that are validated as
+// flags. A function-local array is expanded in its own function's scope.
+// Each fail-open case has a passing twin, so the fix does not just add
+// issues.
+func TestInstaller_ArrayRebuildsAndScopes(t *testing.T) {
+	const head = "#!/bin/bash\nset -eu\n"
+	t.Run("fail closed", func(t *testing.T) {
+		cases := []struct{ name, script, want string }{
+			{"word after the self-reference", head + "cmd=(fx -port 1)\ncmd=(\"${cmd[@]}\" --no-such-flag)\n\"${cmd[@]}\"\n",
+				"scripts/install.sh:4 passes flag -no-such-flag to fx (flag set default)"},
+			{"unmodelled wrapper before the self-reference", head + "cmd=(fx -port 1)\ncmd=(strace -f \"${cmd[@]}\")\n\"${cmd[@]}\"\n",
+				"scripts/install.sh:4: array cmd is rebuilt with words before its own value that are not a modelled wrapper command"},
+			{"flag before the self-reference", head + "cmd=(fx -port 1)\ncmd=(--bad \"${cmd[@]}\")\n\"${cmd[@]}\"\n",
+				"array cmd is rebuilt with words before its own value that are not a modelled wrapper command"},
+			{"rebuild before any product start", head + "cmd=(timeout 5 \"${cmd[@]}\")\ncmd+=(fx -port 1)\n\"${cmd[@]}\"\n",
+				"array cmd is rebuilt from its own value before it is assigned"},
+			{"self-reference that is not the whole array", head + "cmd=(fx -port 1)\ncmd=(\"${cmd[0]}\" --no-such-flag)\n\"${cmd[@]}\"\n",
+				"array cmd is rebuilt from part of its own value"},
+			{"two self-references", head + "cmd=(fx -port 1)\ncmd=(\"${cmd[@]}\" \"${cmd[@]}\")\n\"${cmd[@]}\"\n",
+				"array cmd is rebuilt from its own value more than once"},
+			{"flag array rebuilt with a word after it", head + "extra=(-port 1)\nextra=(\"${extra[@]}\" -no-such-flag)\nfx \"${extra[@]}\"\n",
+				"passes flag -no-such-flag to fx (flag set default)"},
+			{"local array shadows a global one", head + "extra=(-port 1)\nf() { local -a extra=(-no-such-flag); fx \"${extra[@]}\"; }\nf\n",
+				"scripts/install.sh:4 passes flag -no-such-flag to fx (flag set default)"},
+			{"local array declared before it is assigned", head + "extra=(-port 1)\nf() {\n  local extra\n  extra=(-no-such-flag)\n  fx \"${extra[@]}\"\n}\nf\n",
+				"passes flag -no-such-flag to fx (flag set default)"},
+			{"function adds to a global array", head + "extra=(-port 1)\nf() { extra+=(-no-such-flag); }\nf\nfx \"${extra[@]}\"\n",
+				"passes flag -no-such-flag to fx (flag set default)"},
+			{"function-local product argv", head + "cmd=(fx -port 1)\nf() { local -a cmd=(fx -no-such-flag); \"${cmd[@]}\"; }\nf\n",
+				"passes flag -no-such-flag to fx (flag set default)"},
+			{"array another function's local may hold", head + "f() { local -a extra=(-port 1); g; fx \"${extra[@]}\"; }\ng() { extra+=(-no-such-flag); }\nf\n",
+				"array extra is assigned in g without local while f declares it local"},
+			{"array another function's local may hold, read", head + "f() { local -a extra=(-no-such-flag); g; }\ng() { fx \"${extra[@]}\"; }\nextra=(-port 1)\nf\n",
+				"array extra is used in g without local while f declares it local"},
+			{"element assignment", head + "extra=(-port 1)\nextra[2]=-no-such-flag\nfx \"${extra[@]}\"\n",
+				"scripts/install.sh:4: array extra is assigned by an element assignment"},
+			{"read -a", head + "extra=(-port 1)\nread -ra extra <<<\"$X\"\nfx \"${extra[@]}\"\n",
+				"scripts/install.sh:4: array extra is assigned by read -a"},
+			{"mapfile", head + "extra=(-port 1)\nmapfile -t extra <list\nfx \"${extra[@]}\"\n",
+				"scripts/install.sh:4: array extra is assigned by mapfile"},
+			{"slice of an array", head + "extra=(-port -no-such-flag)\nfx \"${extra[@]:1}\"\n",
+				"has a computed word at a flag position"},
+			{"branches assign different values", head + "if x; then extra=(-port 1); else extra=(-no-such-flag); fi\nfx \"${extra[@]}\"\n",
+				"passes flag -no-such-flag to fx (flag set default)"},
+			{"product argv reassigned", head + "cmd=(fx -port 1)\ncmd=(fx -no-such-flag)\n\"${cmd[@]}\"\n",
+				"passes flag -no-such-flag to fx (flag set default)"},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				dir := installerFixture(t, map[string]string{"scripts/install.sh": c.script})
+				requireIssue(t, installerDiscover(t, dir), c.want)
+			})
+		}
+	})
+	t.Run("resolve", func(t *testing.T) {
+		const s = "scripts/install.sh:"
+		cases := []struct{ name, script, pos, flag, res string }{
+			{"timeout wrapper before the self-reference", head + "cmd=(fx -port 1)\ncmd=(timeout 120 \"${cmd[@]}\")\n\"${cmd[@]}\"\n",
+				s + "3", "-port", "flag:fx:default:-port"},
+			{"valid word after the self-reference", head + "cmd=(fx -port 1)\ncmd=(\"${cmd[@]}\" -ui-no-tls)\n\"${cmd[@]}\"\n",
+				s + "4", "-ui-no-tls", "flag:fx:default:-ui-no-tls"},
+			{"flag array rebuilt with a valid word", head + "extra=(-port 1)\nextra=(\"${extra[@]}\" -ui-no-tls)\nfx \"${extra[@]}\"\n",
+				s + "4", "-ui-no-tls", "flag:fx:default:-ui-no-tls"},
+			{"function-local flag array", head + "f() { local -a extra=(-port 1); fx \"${extra[@]}\"; }\nf\n",
+				s + "3", "-port", "flag:fx:default:-port"},
+			{"function-local product argv with a timeout wrapper", head + "f() {\n  local -a cmd=(fx resolve --channel stable)\n  cmd+=(--print)\n  cmd=(timeout 120 \"${cmd[@]}\")\n  \"${cmd[@]}\"\n}\nf\n",
+				s + "5", "-print", "flag:fx:main.resolve:-print"},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				dir := installerFixture(t, map[string]string{"scripts/install.sh": c.script})
+				inv := installerDiscover(t, dir)
+				requireNoIssues(t, inv)
+				requireInstallerOcc(t, inv, c.pos, c.flag, c.res)
+			})
+		}
+	})
+}
+
 // A run of another installer passes only what that installer reads.
 func TestInstaller_InstallerToInstaller(t *testing.T) {
 	inner := "#!/bin/sh\nset -eu\n[ \"${CULVERT_INNER_SKIP:-}\" = 1 ] && echo skip\n"
@@ -305,6 +386,68 @@ func TestInstaller_RepositoryTargets(t *testing.T) {
 		"proxy:CULVERT_GITHUB_REPO", "proxy:CULVERT_DIR"} {
 		if !knobs[k] {
 			t.Errorf("knob %s not found in the repository installers", k)
+		}
+	}
+}
+
+// Real-script control for the array model: given the Go facts the real
+// products declare for the flags and variables the installers use (the
+// subset that matters here: discovery of the Go channel is tested
+// elsewhere), the repository installers raise no issue, yield exactly the
+// installer declarations contracts/management-surface-expansions.yaml
+// records, and install.sh's bootstrap-resolve start (a function-local
+// array, a conditional NAME+=(…) and a "timeout 120" rebuild) resolves all
+// five flags to the subcommand's flag set.
+func TestInstaller_RepositoryDeclarationsAreUnchanged(t *testing.T) {
+	const repo = "../../.."
+	prods := []Product{{Component: "proxy", ModuleDir: ".", Main: "github.com/KidCarmi/Culvert"},
+		{Component: "maint", ModuleDir: "cmd/culvert-maint", Main: "culvert-maint"}}
+	resolveFlags := []string{"-channel", "-proxy-repo", "-print", "-out", "-data-dir"}
+	var decls []Decl
+	for _, f := range resolveFlags {
+		decls = append(decls, Decl{Kind: KindFlag, Component: "proxy", Key: "main.runBootstrapResolve:" + f, Pos: "bootstrap_resolve.go"})
+	}
+	decls = append(decls, Decl{Kind: KindFlag, Component: "maint", Key: "default:-version", Pos: "cmd/culvert-maint/main.go"})
+	for _, e := range []string{"CULVERT_CA_PASSPHRASE", "CULVERT_LOG_PASSPHRASE", "CULVERT_RELEASE_CATALOG_URL",
+		"CULVERT_RELEASE_PROXY_REPO", "CULVERT_SESSION_SECRET"} {
+		decls = append(decls, Decl{Kind: KindEnv, Component: "proxy", Key: e, Pos: "main.go"})
+	}
+	s := newInstallerScan(repo, prods, decls, nil, map[string]bool{"maint:default:-version": true},
+		map[string][]string{"proxy:bootstrap-resolve": {"main.runBootstrapResolve"}})
+	s.run()
+	for _, i := range s.issues {
+		t.Errorf("repository installer issue: %s", i)
+	}
+	got := map[string]bool{}
+	resolved := map[string]bool{}
+	for _, d := range s.decls {
+		switch {
+		case d.Kind == KindInstaller:
+			got[d.ID()] = true
+		case d.Kind == KindFlag && strings.HasPrefix(d.Pos, "scripts/install.sh:") && strings.HasPrefix(d.Key, "main.runBootstrapResolve:"):
+			resolved[strings.TrimPrefix(d.Key, "main.runBootstrapResolve:")] = true
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(repo, ExpansionsPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exps, err := parseExpansions(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{}
+	for _, e := range exps {
+		if strings.HasPrefix(e.ID, KindInstaller+":") {
+			want[e.ID] = true
+		}
+	}
+	if len(want) != 30 || strings.Join(sortedMapKeys(got), ",") != strings.Join(sortedMapKeys(want), ",") {
+		t.Errorf("installer declarations changed:\n got  %d %v\n want %d %v", len(got), sortedMapKeys(got), len(want), sortedMapKeys(want))
+	}
+	for _, f := range resolveFlags {
+		if !resolved[f] {
+			t.Errorf("install.sh bootstrap-resolve flag %s did not resolve (resolved %v)", f, resolved)
 		}
 	}
 }

@@ -111,31 +111,50 @@ func (s *installerScan) nameEvent(t *installerTarget, k nameSink, name string, l
 }
 
 // productArgv is one product start: the product, its flag set ("default"
-// or a subcommand's) and the words after the binary (or subcommand), and
-// the variables the start sets for it.
+// or a subcommand's) and the words after the binary (or subcommand), the
+// variables the start sets for it, and the function it is in (arrays in
+// its words expand in that function's scope).
 type productArgv struct {
 	comp, set string
+	fn        string
 	args      []*syntax.Word
 	env       []string
 }
 
+// maxArrayValues bounds the argument lists an array expansion is checked
+// as (every value each array can hold, combined); past it the words are
+// an issue rather than a partial check.
+const maxArrayValues = 16
+
 // invocations resolves every product start and installer run of a target.
+// A start through an array that can hold more than one value is one start
+// per value; each is checked.
 func (s *installerScan) invocations(t *installerTarget) {
 	for _, c := range t.facts.calls {
 		args, env := unwrapCommand(c.call.Args, c.call.Assigns)
 		if len(args) == 0 {
 			continue
 		}
-		if argv, ok := s.productStart(t, c.fn, args, c.line, 0); ok {
-			s.productFlags(t, c.line, argv)
-			for _, name := range append(env, argv.env...) {
-				s.envSetting(t.rel, c.line, argv.comp, "passes_env", name, "the installer sets it on a product invocation and the product reads no such variable")
-			}
+		argvs := s.productStart(t, c.fn, args, c.line, 0)
+		if len(argvs) == 0 {
+			s.installerRun(t, c, args, env)
 			continue
 		}
-		s.installerRun(t, c, args, env)
+		passed := map[string]bool{}
+		for _, argv := range argvs {
+			argv.fn = c.fn
+			s.productFlags(t, c.line, argv)
+			for _, name := range concatStrings(env, argv.env) {
+				if k := argv.comp + ":" + name; !passed[k] {
+					passed[k] = true
+					s.envSetting(t.rel, c.line, argv.comp, "passes_env", name, "the installer sets it on a product invocation and the product reads no such variable")
+				}
+			}
+		}
 	}
 }
+
+func concatStrings(a, b []string) []string { return append(append([]string{}, a...), b...) }
 
 var envWordName = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)=`)
 
@@ -237,44 +256,57 @@ func envWordOf(w *syntax.Word) string {
 	return ""
 }
 
-// productStart reports whether args start a product.
-func (s *installerScan) productStart(t *installerTarget, fn string, args []*syntax.Word, line, depth int) (productArgv, bool) {
+// productStart returns the product starts args are: none when they start
+// no product, more than one when an array they run can hold more than one
+// value.
+func (s *installerScan) productStart(t *installerTarget, fn string, args []*syntax.Word, line, depth int) []productArgv {
 	if lit, ok := wordLiteral(args[0]); ok {
 		if comp, ok := s.prod.component(lit); ok {
-			return s.withSubcommand(t, productArgv{comp: comp, set: "default", args: args[1:]}, line), true
+			return []productArgv{s.withSubcommand(t, productArgv{comp: comp, set: "default", args: args[1:]}, line)}
 		}
 		if b := path.Base(lit); b == "docker" || b == "podman" {
 			return s.container(t, fn, args[1:], line)
 		}
-		return productArgv{}, false
+		return nil
 	}
 	pe := singleParam(args[0])
 	if pe == nil || pe.Param == nil {
-		return productArgv{}, false
+		return nil
 	}
 	if allIndex(pe) {
 		if depth > 4 {
-			return productArgv{}, false
+			s.issue("%s:%d: \"${%s[@]}\" runs arrays nested too deeply to follow: whether it starts a product is not known", t.rel, line, pe.Param.Value)
+			return nil
 		}
-		argv, ok := s.arrayArgv(t, fn, pe.Param.Value, depth+1)
-		if ok {
-			argv.args = append(append([]*syntax.Word{}, argv.args...), args[1:]...)
+		argvs := s.arrayArgv(t, fn, pe.Param.Value, line, depth+1)
+		for i := range argvs {
+			argvs[i].args = concatWords(argvs[i].args, args[1:])
 		}
-		return argv, ok
+		return argvs
 	}
 	if len(args) > 1 {
 		if lit, ok := wordLiteral(args[1]); ok {
 			if comp, set, ok := s.subcommand(t, lit, line); ok {
-				return productArgv{comp: comp, set: set, args: args[2:]}, true
+				return []productArgv{{comp: comp, set: set, args: args[2:]}}
 			}
 		}
 	}
-	return productArgv{}, false
+	return nil
 }
 
-// allIndex reports ${arr[@]} or ${arr[*]}.
+// concatWords returns the words of every list in order, in a new slice.
+func concatWords(lists ...[]*syntax.Word) []*syntax.Word {
+	var out []*syntax.Word
+	for _, l := range lists {
+		out = append(out, l...)
+	}
+	return out
+}
+
+// allIndex reports a plain ${arr[@]} or ${arr[*]}: no slice, replacement or
+// other operator, which would change the words it expands to.
 func allIndex(pe *syntax.ParamExp) bool {
-	if pe.Index == nil || pe.Exp != nil || pe.Excl || pe.Length {
+	if pe.Index == nil || pe.Exp != nil || pe.Excl || pe.Length || pe.Slice != nil || pe.Repl != nil || pe.Names != 0 {
 		return false
 	}
 	w, ok := pe.Index.(*syntax.Word)
@@ -313,67 +345,151 @@ func (s *installerScan) subcommand(t *installerTarget, word string, line int) (c
 	return "", "", false
 }
 
-// arrayArgv resolves an array run as "${arr[@]}": it is a product start
-// when one of its assignments (after the wrappers) starts a product; every
-// later NAME+=(…) adds words to it.
-func (s *installerScan) arrayArgv(t *installerTarget, fn, name string, depth int) (productArgv, bool) {
-	assigns := t.facts.arrays[arrayKey(fn, name)]
-	if len(assigns) == 0 {
-		assigns = t.facts.arrays[arrayKey("", name)]
+// arrayArgv resolves an array run as "${arr[@]}": one product start per
+// value the array can hold that (after the wrappers) starts a product.
+func (s *installerScan) arrayArgv(t *installerTarget, fn, name string, line, depth int) []productArgv {
+	vals, ok := s.arrayValues(t, fn, name, line, true)
+	if !ok {
+		return nil
 	}
-	var argv productArgv
-	found := false
-	for _, a := range assigns {
-		switch {
-		case a.wraps:
-		case a.appended && found:
-			argv.args = append(argv.args, a.elems...)
-		case !a.appended && !found && len(a.elems) > 0:
-			if elems, env := unwrapCommand(a.elems, nil); len(elems) > 0 {
-				argv, found = s.productStart(t, fn, elems, a.line, depth)
-				argv.env = append(argv.env, env...)
-			}
+	var out []productArgv
+	for _, v := range vals {
+		elems, env := unwrapCommand(v, nil)
+		if len(elems) == 0 {
+			continue
+		}
+		for _, argv := range s.productStart(t, fn, elems, line, depth) {
+			argv.env = append(argv.env, env...)
+			out = append(out, argv)
 		}
 	}
-	return argv, found
+	return out
 }
 
-// expandArrays replaces each "${arr[@]}" word by the elements the array is
-// assigned. An array the script never assigns is an issue.
-func (s *installerScan) expandArrays(t *installerTarget, fn string, words []*syntax.Word, line int) ([]*syntax.Word, bool) {
-	var out []*syntax.Word
+// arrayValues returns every word list the array name can hold where
+// function fn expands it, following its assignments in order: NAME=(…) is
+// one more value it can hold (an earlier one may survive a branch),
+// NAME+=(…) adds its words to every value, and a rebuild
+// NAME=(prefix… "${NAME[@]}" suffix…) puts its words around every value.
+// Assuming every NAME+=(…) and rebuild runs is sound for the flag check: Go
+// parses flags left to right, so a value some of these words shorter
+// passes no word the longer value does not. When the array is run as a
+// command, the prefix of a rebuild must be a wrapper command unwrapCommand
+// models (timeout 120, sudo, env X=1 …): anything else is an issue, since
+// what it runs is not known. Suffix words are always kept: they are
+// arguments. ok is false when an issue was reported.
+func (s *installerScan) arrayValues(t *installerTarget, fn, name string, line int, command bool) ([][]*syntax.Word, bool) {
+	assigns, why := t.facts.arrayAssigns(fn, name)
+	switch {
+	case why != "":
+		s.issue("%s:%d: %s", t.rel, line, why)
+		return nil, false
+	case len(assigns) == 0:
+		s.issue("%s:%d: \"${%s[@]}\" expands an array the script never assigns: the words it passes are not known", t.rel, line, name)
+		return nil, false
+	}
+	var vals [][]*syntax.Word
+	for _, a := range assigns {
+		switch {
+		case a.unknown != "":
+			s.issue("%s:%d: %s", t.rel, a.line, a.unknown)
+			return nil, false
+		case a.self >= 0:
+			if !s.rebuild(t, name, a, vals, command) {
+				return nil, false
+			}
+		case a.appended && len(vals) > 0:
+			for i := range vals {
+				vals[i] = concatWords(vals[i], a.elems)
+			}
+		default:
+			vals = append(vals, concatWords(a.elems))
+		}
+		if len(vals) > maxArrayValues {
+			s.issue("%s:%d: array %s can hold more than %d values: the words it passes are not checked", t.rel, line, name, maxArrayValues)
+			return nil, false
+		}
+	}
+	return vals, true
+}
+
+// rebuild applies NAME=(prefix… "${NAME[@]}" suffix…) to every value in
+// place. ok is false when an issue was reported.
+func (s *installerScan) rebuild(t *installerTarget, name string, a shArray, vals [][]*syntax.Word, command bool) bool {
+	prefix, suffix := a.elems[:a.self], a.elems[a.self:]
+	if len(vals) == 0 {
+		s.issue("%s:%d: array %s is rebuilt from its own value before it is assigned: the words it holds are not modelled", t.rel, a.line, name)
+		return false
+	}
+	if command && len(prefix) > 0 && !isWrapper(prefix) {
+		s.issue("%s:%d: array %s is rebuilt with words before its own value that are not a modelled wrapper command: what it runs is not known", t.rel, a.line, name)
+		return false
+	}
+	for i := range vals {
+		vals[i] = concatWords(prefix, vals[i], suffix)
+	}
+	return true
+}
+
+// isWrapper reports whether words are exactly a wrapper command that
+// unwrapCommand models (timeout N, sudo [opts], env [X=v], nice …): put in
+// front of a command, they leave that command.
+func isWrapper(words []*syntax.Word) bool {
+	cmd := &syntax.Word{Parts: []syntax.WordPart{&syntax.Lit{Value: "wrapped-command"}}}
+	rest, _ := unwrapCommand(concatWords(words, []*syntax.Word{cmd}), nil)
+	return len(rest) == 1 && rest[0] == cmd
+}
+
+// expandArrays returns every word list words can be once each
+// "${arr[@]}" is replaced by a value the array can hold (arrayValues). ok
+// is false when an issue was reported.
+func (s *installerScan) expandArrays(t *installerTarget, fn string, words []*syntax.Word, line int) ([][]*syntax.Word, bool) {
+	outs := [][]*syntax.Word{nil}
 	for _, w := range words {
 		pe := singleParam(w)
 		if pe == nil || pe.Param == nil || !allIndex(pe) {
-			out = append(out, w)
+			for i := range outs {
+				outs[i] = concatWords(outs[i], []*syntax.Word{w})
+			}
 			continue
 		}
-		assigns := t.facts.arrays[arrayKey(fn, pe.Param.Value)]
-		if len(assigns) == 0 {
-			assigns = t.facts.arrays[arrayKey("", pe.Param.Value)]
-		}
-		if len(assigns) == 0 {
-			s.issue("%s:%d: \"${%s[@]}\" expands an array the script never assigns: the words it passes are not known", t.rel, line, pe.Param.Value)
+		vals, ok := s.arrayValues(t, fn, pe.Param.Value, line, false)
+		if !ok {
 			return nil, false
 		}
-		for _, a := range assigns {
-			if !a.wraps {
-				out = append(out, a.elems...)
+		var next [][]*syntax.Word
+		for _, o := range outs {
+			for _, v := range vals {
+				next = append(next, concatWords(o, v))
 			}
 		}
+		if len(next) > maxArrayValues {
+			s.issue("%s:%d: the arrays a command expands make more than %d argument lists: the words it passes are not checked", t.rel, line, maxArrayValues)
+			return nil, false
+		}
+		outs = next
 	}
-	return out, true
+	return outs, true
 }
 
 // productFlags resolves every flag of a product start, as Go's flag
 // package reads them: parsing stops at "--", "-" or the first non-flag
 // word, a defined non-boolean flag written without "=" takes the next word,
 // and an undefined flag stops it with an error (an issue).
+// Arrays expand in the scope of the function the start is in; each word
+// list the expansion can make is checked.
 func (s *installerScan) productFlags(t *installerTarget, line int, argv productArgv) {
-	args, ok := s.expandArrays(t, "", argv.args, line)
+	lists, ok := s.expandArrays(t, argv.fn, argv.args, line)
 	if !ok {
 		return
 	}
+	for _, args := range lists {
+		s.flagList(t, argv, args)
+	}
+}
+
+// flagList resolves the flags of one word list of a product start.
+func (s *installerScan) flagList(t *installerTarget, argv productArgv, args []*syntax.Word) {
 	for i := 0; i < len(args); i++ {
 		at := t.rel + ":" + strconv.Itoa(int(args[i].Pos().Line()))
 		lit, ok := wordLiteral(args[i])
@@ -388,20 +504,33 @@ func (s *installerScan) productFlags(t *installerTarget, line int, argv productA
 		key := argv.set + ":-" + name
 		switch {
 		case s.flags[argv.comp+":"+key]:
-			s.decls = append(s.decls, Decl{Kind: KindFlag, Component: argv.comp, Key: key, Pos: at})
-			s.record(at, argv.comp, "flag", "-"+name, KindFlag+":"+argv.comp+":"+key)
+			if s.flagOnce(at, argv.comp, "-"+name, KindFlag+":"+argv.comp+":"+key) {
+				s.decls = append(s.decls, Decl{Kind: KindFlag, Component: argv.comp, Key: key, Pos: at})
+			}
 			if !hasEq && !s.setBools[argv.comp+":"+key] {
 				i++
 			}
 		case builtinHelp[name]:
-			s.record(at, argv.comp, "flag", "-"+name, "flag package built-in: prints the usage and exits")
+			s.flagOnce(at, argv.comp, "-"+name, "flag package built-in: prints the usage and exits")
 			return
 		default:
 			s.issue("%s passes flag -%s to %s (flag set %s), which defines no such flag: Go's flag package refuses it", at, name, argv.comp, argv.set)
-			s.record(at, argv.comp, "flag", "-"+name, "ISSUE: the product defines no such flag")
+			s.flagOnce(at, argv.comp, "-"+name, "ISSUE: the product defines no such flag")
 			return
 		}
 	}
+}
+
+// flagOnce records a flag occurrence unless the same word was already
+// recorded the same way, and reports whether it is new.
+func (s *installerScan) flagOnce(at, comp, name, resolution string) bool {
+	k := strings.Join([]string{"flag", at, comp, name, resolution}, "\x00")
+	if s.seen[k] {
+		return false
+	}
+	s.seen[k] = true
+	s.record(at, comp, "flag", name, resolution)
+	return true
 }
 
 var (
@@ -418,9 +547,9 @@ var (
 )
 
 // container resolves docker/podman run, exec and compose exec/run.
-func (s *installerScan) container(t *installerTarget, fn string, args []*syntax.Word, line int) (productArgv, bool) {
+func (s *installerScan) container(t *installerTarget, fn string, args []*syntax.Word, line int) []productArgv {
 	if len(args) == 0 {
-		return productArgv{}, false
+		return nil
 	}
 	switch args[0].Lit() {
 	case "run":
@@ -433,40 +562,49 @@ func (s *installerScan) container(t *installerTarget, fn string, args []*syntax.
 			return s.execProduct(t, skipOpts(rest[1:], composeExecValued), line)
 		}
 	}
-	return productArgv{}, false
+	return nil
 }
 
 // execProduct resolves "<container or service> <command…>": a product
 // start when the command is a product binary.
-func (s *installerScan) execProduct(t *installerTarget, rest []*syntax.Word, line int) (productArgv, bool) {
+func (s *installerScan) execProduct(t *installerTarget, rest []*syntax.Word, line int) []productArgv {
 	if len(rest) < 2 {
-		return productArgv{}, false
+		return nil
 	}
 	lit, ok := wordLiteral(rest[1])
 	if !ok {
-		return productArgv{}, false
+		return nil
 	}
 	comp, ok := s.prod.component(lit)
 	if !ok {
-		return productArgv{}, false
+		return nil
 	}
-	return s.withSubcommand(t, productArgv{comp: comp, set: "default", args: rest[2:]}, line), true
+	return []productArgv{s.withSubcommand(t, productArgv{comp: comp, set: "default", args: rest[2:]}, line)}
 }
 
 // containerRun resolves `docker run [options] IMAGE [args…]`: a product
 // image runs its entrypoint, the product, with args as its flags. Every
 // option must be modelled (otherwise which word is the image is not known)
 // and the image must resolve to literal candidates.
-func (s *installerScan) containerRun(t *installerTarget, fn string, args []*syntax.Word, line int) (productArgv, bool) {
-	words, ok := s.expandArrays(t, fn, args, line)
+func (s *installerScan) containerRun(t *installerTarget, fn string, args []*syntax.Word, line int) []productArgv {
+	lists, ok := s.expandArrays(t, fn, args, line)
 	if !ok {
-		return productArgv{}, false
+		return nil
 	}
+	var out []productArgv
+	for _, words := range lists {
+		argv, ok := s.runArgv(t, words, line)
+		if ok {
+			out = append(out, argv)
+		}
+	}
+	return out
+}
+
+// runArgv resolves one word list of docker run.
+func (s *installerScan) runArgv(t *installerTarget, words []*syntax.Word, line int) (productArgv, bool) {
 	i, env, entry, ok := s.runOptions(t, line, words)
-	if !ok {
-		return productArgv{}, false
-	}
-	if i >= len(words) {
+	if !ok || i >= len(words) {
 		return productArgv{}, false
 	}
 	comp, ok := s.imageProduct(t, words[i], line)
