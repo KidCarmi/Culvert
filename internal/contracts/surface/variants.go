@@ -355,7 +355,7 @@ func (r *Report) writeVariants(b *strings.Builder) {
 // read or a dynamic site counts if any of them has it. A flag is boolean if
 // any hostGOOS variant defines it so, which makes the analyser refuse
 // "-name value" rather than guess. The union still drives classification.
-func (d *discoverer) deployView() ([]Decl, map[string]bool) {
+func (d *discoverer) deployView() (decls []Decl, bools map[string]bool) {
 	hosts := map[string][]string{} // component -> its hostGOOS variants
 	for comp, vs := range d.used {
 		for _, v := range vs {
@@ -364,7 +364,6 @@ func (d *discoverer) deployView() ([]Decl, map[string]bool) {
 			}
 		}
 	}
-	var out []Decl
 	for _, x := range dedupe(slices.Clone(d.decls)) {
 		have := strings.Split(x.Variants, "; ")
 		hv := hosts[x.Component]
@@ -384,9 +383,9 @@ func (d *discoverer) deployView() ([]Decl, map[string]bool) {
 		case !anyHost:
 			continue
 		}
-		out = append(out, x)
+		decls = append(decls, x)
 	}
-	bools := map[string]bool{}
+	bools = map[string]bool{}
 	for k := range d.bools {
 		v, key, _ := strings.Cut(k, "|")
 		comp, _, _ := strings.Cut(key, ":")
@@ -394,5 +393,5 @@ func (d *discoverer) deployView() ([]Decl, map[string]bool) {
 			bools[key] = true
 		}
 	}
-	return out, bools
+	return decls, bools
 }
