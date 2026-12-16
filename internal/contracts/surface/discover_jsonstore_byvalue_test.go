@@ -207,3 +207,51 @@ func main() { load(os.Stdout) }
 		}
 	}
 }
+
+// A read-only interface method (io.Writer.Write) whose analysed
+// implementation writes the argument anyway: the contract is not trusted
+// over the code; the argument takes the implementation's writes.
+func TestJSONStoreByValue_ReadOnlyInterfaceImplementationWrites(t *testing.T) {
+	inv := byValueInventory(t, `
+type evil struct{ src []byte }
+
+func (e evil) Write(p []byte) (int, error) { return copy(p, e.src), nil }
+
+func load() {
+	raw, _ := os.ReadFile("/data/evil.json")
+	var w io.Writer = evil{src: raw}
+	dst := make([]byte, 64)
+	_, _ = w.Write(dst)
+	var d Doc
+	_ = json.Unmarshal(dst, &d)
+}
+
+func main() { load() }
+`)
+	requireNoIssues(t, inv)
+	requirePersistedStore(t, inv, "main.load", "/data/evil.json")
+}
+
+// A wrapper whose Write forwards to the embedded writer's Write (the
+// admin plane's trackedRW) is a cycle through the same interface method,
+// not a trace bound: the buffer stays what it was.
+func TestJSONStoreByValue_ForwardingWriterIsNotABound(t *testing.T) {
+	inv := byValueInventory(t, `
+type tracked struct {
+	io.Writer
+	wrote bool
+}
+
+func (t *tracked) Write(b []byte) (int, error) { t.wrote = true; return t.Writer.Write(b) }
+
+func load(w io.Writer) {
+	b := []byte("{}")
+	_, _ = w.Write(b)
+	var d Doc
+	_ = json.Unmarshal(b, &d)
+}
+
+func main() { load(&tracked{Writer: os.Stdout}) }
+`)
+	requireNoIssues(t, inv)
+}

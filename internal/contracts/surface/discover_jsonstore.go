@@ -155,6 +155,7 @@ type jsonIndex struct {
 	fieldFills  map[types.Object][]jsonFieldFill
 	fieldLoads  map[types.Object][]jsonFieldLoad
 	fieldActive map[types.Object]bool
+	implActive  map[jsonImplArg]bool
 	// varDecoded and fieldDecoded map a variable or field to the decodes that
 	// fill it (decode(src, &v), decode(src, &x.F)).
 	varDecoded   map[types.Object][]*jsonDecode
@@ -212,7 +213,7 @@ func (d *discoverer) jsonStores(comp string, reach []*packages.Package) {
 		globalUseOrder: map[types.Object][]*jsonFunc{}, addrArg: map[*ast.UnaryExpr]jsonAddrUse{},
 		addrExec: map[*ast.UnaryExpr]bool{}, fieldAddrs: map[types.Object][]jsonFieldAddr{},
 		fieldElems: map[types.Object][]jsonFieldWrite{}, fieldFills: map[types.Object][]jsonFieldFill{},
-		fieldLoads: map[types.Object][]jsonFieldLoad{}, fieldActive: map[types.Object]bool{}, varPass: map[types.Object][]jsonLitUse{}, fieldSets: map[types.Object][]jsonFieldWrite{},
+		fieldLoads: map[types.Object][]jsonFieldLoad{}, fieldActive: map[types.Object]bool{}, implActive: map[jsonImplArg]bool{}, varPass: map[types.Object][]jsonLitUse{}, fieldSets: map[types.Object][]jsonFieldWrite{},
 		embedded: map[types.Object]bool{}, varDecoded: map[types.Object][]*jsonDecode{},
 		fieldDecoded: map[types.Object][]*jsonDecode{}, memo: map[jsonMemoKey][]jorigin{}, active: map[jsonMemoKey]bool{},
 		persisted: map[string]bool{}}

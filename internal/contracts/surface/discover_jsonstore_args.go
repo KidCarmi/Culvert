@@ -65,12 +65,38 @@ func (ix *jsonIndex) funcArgWrites(call *ast.CallExpr, o *types.Func, i int, c *
 		return ix.targetArgWrites(call, targets, i, c)
 	}
 	if isJSONDecodeFunc(key) || jsonReadOnly[key] {
-		return nil
+		return ix.readOnlyImplWrites(call, o, i, c)
 	}
 	if isAddress(call.Args[i]) {
 		return unresolved("%s at %s is filled through its address by %s", name, ix.d.pos(call.Pos()), key)
 	}
 	return unresolved("%s at %s is passed to %s, which is not modelled", name, ix.d.pos(call.Pos()), key)
+}
+
+// readOnlyImplWrites: a read-only function writes nothing, but a read-only
+// interface method (io.Writer.Write) can run an analysed implementation
+// that breaks the contract: the argument takes whatever every analysed
+// implementation writes into it.
+func (ix *jsonIndex) readOnlyImplWrites(call *ast.CallExpr, o *types.Func, i int, c *jctx) []jorigin {
+	sig, ok := o.Type().(*types.Signature)
+	if !ok || sig.Recv() == nil || !types.IsInterface(sig.Recv().Type()) {
+		return nil
+	}
+	impls := ix.implementations(o.Origin())
+	key := jsonImplArg{m: o.Origin(), arg: i}
+	if len(impls) == 0 || ix.implActive[key] {
+		return nil // a wrapper forwarding to the same method adds no write
+	}
+	ix.implActive[key] = true
+	defer delete(ix.implActive, key)
+	return ix.targetArgWrites(call, impls, i, c)
+}
+
+// jsonImplArg is an argument of an interface method being followed into
+// its implementations (the cycle guard of readOnlyImplWrites).
+type jsonImplArg struct {
+	m   *types.Func
+	arg int
 }
 
 // standardFill: argument i of a standard fill takes the source's origin
