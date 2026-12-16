@@ -362,11 +362,19 @@ func (r *RevocationList) tokenRevokedLocked(token string) bool {
 }
 
 // RevokeUser invalidates all sessions for a username. Active session cookies
-// for this user are rejected until the revocation expiry (max session TTL).
+// for this user are rejected until the revocation expiry.
 // Called when a user account is deleted (Finding 5.2).
+//
+// The entry lasts MaxSessionLifetime, NOT the current TTL. A cookie carries
+// the expiry of the TTL in force when it was MINTED, so sizing the entry from
+// TTL() let it lapse before the sessions it revokes whenever the session
+// timeout had been lowered since they were issued (an 8 h cookie, timeout
+// lowered to 1 h, account deleted: revoked for 1 h, accepted for 7 more).
+// MaxSessionLifetime is the one bound that holds for every cookie this
+// appliance can have signed, across TTL changes, restarts and nodes.
 func (r *RevocationList) RevokeUser(username string) {
 	r.mu.Lock()
-	r.users[username] = time.Now().Add(TTL())
+	r.users[username] = time.Now().Add(MaxSessionLifetime)
 	r.mu.Unlock()
 }
 
