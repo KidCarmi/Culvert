@@ -39,11 +39,18 @@ type cpHookedLease struct {
 }
 
 func (l *cpHookedLease) Acquire(ctx context.Context, id string) (bool, halease.Status, error) {
-	granted, st, err := l.Fake.Acquire(ctx, id)
+	granted, st, _, err := l.AcquireNoting(ctx, id, "")
+	return granted, st, err
+}
+
+// AcquireNoting is the entry point acquireLeaseAttempt uses (ADR-0064 part D6c):
+// it must run the hook too, or the embedded Fake's would bypass the wrapper.
+func (l *cpHookedLease) AcquireNoting(ctx context.Context, id, note string) (bool, halease.Status, halease.Previous, error) {
+	granted, st, prev, err := l.Fake.AcquireNoting(ctx, id, note)
 	if l.afterAcquire != nil {
 		l.afterAcquire()
 	}
-	return granted, st, err
+	return granted, st, prev, err
 }
 
 // assertNoLocalGrant: no epoch advertised (CurrentEpoch and the lock-free
@@ -331,8 +338,8 @@ func leaseAcquireSite(fn *ast.FuncDecl) (acq *ast.CallExpr, grantVar, errVar str
 			if c := leaseAcquireCall(as.Rhs); c != nil {
 				acq = c
 				grantVar, errVar = leaseIdentName(as.Lhs[0]), ""
-				if len(as.Lhs) == 3 {
-					errVar = leaseIdentName(as.Lhs[2])
+				if len(as.Lhs) >= 3 { // the error is the last result
+					errVar = leaseIdentName(as.Lhs[len(as.Lhs)-1])
 				}
 				return false
 			}
@@ -512,7 +519,8 @@ func leaseDominating(path []ast.Node, acq *ast.CallExpr, grantVar, errVar string
 // after the acquisition, either installed (leaseGrantInstall dominates the
 // exit) or cleared (the exit is dominated by a call reaching
 // leaseGrantClear), unless the exit is a branch on which no grant was
-// taken. The lease Acquire itself is called only by acquireLeaseAttempt.
+// taken. The lease Acquire (and AcquireNoting) is called only by
+// acquireLeaseAttempt.
 func TestChaos71_Wall_EveryLeaseGrantIsInstalledOrCleared(t *testing.T) {
 	funcs, _ := cpParseFuncsAndGateHolders(t)
 	var takers []string
@@ -558,11 +566,13 @@ func leaseCallsDirectAcquire(fn *ast.FuncDecl) bool {
 		}
 		switch f := call.Fun.(type) {
 		case *ast.Ident:
-			if f.Name == "Acquire" {
+			if f.Name == "Acquire" || f.Name == "AcquireNoting" {
 				found = true
 			}
 		case *ast.SelectorExpr:
-			if f.Sel.Name == "Acquire" && !leaseNonLeaseAcquirer(f.X) {
+			// AcquireNoting is the lease history acquire (ADR-0064 part D6c):
+			// nothing but the lease has one.
+			if f.Sel.Name == "AcquireNoting" || (f.Sel.Name == "Acquire" && !leaseNonLeaseAcquirer(f.X)) {
 				found = true
 			}
 		}

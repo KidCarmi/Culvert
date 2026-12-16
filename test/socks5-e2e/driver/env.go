@@ -350,7 +350,7 @@ func freePort() (int, error) {
 	return ln.Addr().(*net.TCPAddr).Port, nil
 }
 
-// policyRules is the access policy every mode loads. Order is priority.
+// policyRules is the access policy Culvert loads. Order is priority.
 func policyRules() []map[string]any {
 	return []map[string]any{
 		{"priority": 1, "name": "allow-clean", "destFQDN": hostAllow, "action": "Allow", "sslAction": "Bypass"},
@@ -366,7 +366,7 @@ func policyRules() []map[string]any {
 		// Identity-scoped rule (the LDAP profile's identity is the user DN).
 		{"priority": 8, "name": "identity-bob-allow", "sourceIdentity": bobDN, "destFQDN": hostIdentity, "action": "Allow", "sslAction": "Bypass"},
 		{"priority": 9, "name": "identity-others-block", "destFQDN": hostIdentity, "action": "Block_Page"},
-		// An Allow rule for a feed-listed domain: the feed must win, in every mode.
+		// An Allow rule for a feed-listed domain: the feed must win.
 		{"priority": 10, "name": "threat-listed-allow", "destFQDN": hostThreat, "action": "Allow", "sslAction": "Bypass"},
 	}
 }
@@ -408,17 +408,13 @@ func startCulvert(bin, mode, dir string, ldapAddr string) (*culvert, error) {
 	}
 	c.reqLog = filepath.Join(dir, "requests.jsonl")
 	c.logPath = filepath.Join(dir, "culvert.log")
-	// legacy is exercised as the DEFAULT: the key is absent, which is what
-	// every existing deployment runs.
-	modeLine := ""
-	if mode != "legacy" {
-		modeLine = fmt.Sprintf("  socks5_policy_mode: %s\n", mode)
-	}
+	// proxy.socks5_policy_mode is retired: the key is never written, which is
+	// what every deployment runs (SOCKS5 always enforces).
 	yaml := fmt.Sprintf(`proxy:
   port: %d
   ui_port: %d
   socks5_port: %d
-%s  policy_file: %q
+  policy_file: %q
   idp_profiles_file: %q
   metrics_token: %q
 auth:
@@ -429,7 +425,7 @@ security_scan:
   threat_feed_db: %q
   sync_interval: "24h"
 request_log_file: %q
-`, c.proxyPort, c.uiPort, c.socksPort, modeLine,
+`, c.proxyPort, c.uiPort, c.socksPort,
 		filepath.Join(dir, "policy.json"), filepath.Join(dir, "idp_profiles.json"), c.metricsToken,
 		adminUser, adminPass, filepath.Join(dir, "threatfeed.json"), c.reqLog)
 	cfgPath := filepath.Join(dir, "config.yaml")

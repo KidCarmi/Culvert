@@ -208,6 +208,50 @@ func validateRuleUniqueness(rule PolicyRule, existingRules []PolicyRule, editPri
 	return nil
 }
 
+// validateVerbatimPriorities is the SET half of the shared uniqueness check
+// (POL-006), for the doors that install a rule set with its priorities as
+// written: a replace-mode import and a draft commit. validateRuleUniqueness
+// cannot serve them alone: it identifies the rule being judged by its
+// priority, so it cannot see another rule holding the same one, and it skips a
+// priority <= 0 because the single-rule doors assign one (Add). Here nothing
+// is assigned, so two rules holding the same priority, 0 and negative
+// included, would install a tie decided only by stored order (POL-001). It
+// returns the index of the first rule that shares its priority with an earlier
+// one, and the error naming the earlier rule; -1 and nil when there is none.
+//
+// A tie whose two rules both hold that priority unchanged from running (same
+// ID, same priority) is inherited, not new: a legacy rulebase that a faithful
+// restore admitted, reported by the policy_priority_ties diagnostics row.
+// Refusing it would block every unrelated draft on that node until someone
+// renumbered it. A replace import passes running nil: everything it installs
+// comes from the payload, so every tie in it is new.
+func validateVerbatimPriorities(rules, running []PolicyRule) (int, error) {
+	runningPriority := make(map[string]int, len(running))
+	for i := range running {
+		if running[i].ID != "" {
+			runningPriority[running[i].ID] = running[i].Priority
+		}
+	}
+	inherited := func(r *PolicyRule) bool {
+		p, ok := runningPriority[r.ID]
+		return ok && p == r.Priority // running never maps an empty ID
+	}
+	first := make(map[int]int, len(rules)) // priority -> index of the first rule holding it
+	for i := range rules {
+		j, seen := first[rules[i].Priority]
+		if !seen {
+			first[rules[i].Priority] = i
+			continue
+		}
+		if inherited(&rules[i]) && inherited(&rules[j]) {
+			continue
+		}
+		return i, fmt.Errorf("priority %d is already in use by rule %q", rules[i].Priority,
+			sanitizeLog(boundedRuleName(rules[j].Name)))
+	}
+	return -1, nil
+}
+
 // keepAddressedPriority gives an update-by-priority body with no usable
 // priority (absent, 0 or negative) the addressed rule's priority, as an
 // id-addressed edit always does (POL-006). Stored verbatim, such a value let a

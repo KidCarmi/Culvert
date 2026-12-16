@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/KidCarmi/Culvert/internal/obs"
@@ -46,6 +47,11 @@ func TestMain(m *testing.M) {
 		// ENOENT and fed the same storage-failure observer (Codex review on
 		// #1634).
 		rebindDataDirPaths()
+		// The cluster state path roots the cluster CA, the provenance
+		// keyring and ha_config.json. Left empty it resolved to the package
+		// directory, so every HA genesis or promotion test wrote live key
+		// material and HA configuration into the source tree.
+		clusterDBPathGlobal = filepath.Join(td, "cluster.json")
 		initConfigVersioning()
 		code := m.Run()
 		os.RemoveAll(td)

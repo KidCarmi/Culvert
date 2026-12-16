@@ -27,6 +27,24 @@ human approval is part of it, and ordinary changes get no extra friction.
 
 No new dependency. The checker uses the YAML library already in `go.mod`.
 
+### Management Surface Contract (ADR-0066)
+
+A second check lives beside the registry:
+`internal/contracts/surface`, run as `contractcheck surface -base <rev>` and as
+the Management Surface Contract steps of the same workflow. It discovers every management
+declaration point of the product binaries (env vars, flags, config-file keys,
+routes, binaries, external modules, GUI bindings) with `go/packages` and the
+TypeScript compiler, and checks that each is classified in
+`contracts/management-surface.yaml` with its class's surfaces, tests and signed
+approvals. The workflow always runs it with `-enforce` and writes the verdict
+to the job summary; the verdict fails the job only once the owner sets the
+workflow's base-branch activation guard `MSC_ENFORCE` to `"true"` (design
+§16.3, "Activation (W-PR2)"). It adds one dependency, `golang.org/x/tools` (for
+`go/packages`), at the version the module graph already selected. Design, classes
+and limits: [MANAGEMENT-SURFACE-CONTRACT.md](MANAGEMENT-SURFACE-CONTRACT.md).
+Unlike this registry, *loosening* that contract needs an owner signature (§5.4
+there).
+
 ### Registry entry
 
 Each entry carries: `id`, `area`, `invariant`, `authority` (ownership boundary),
@@ -196,6 +214,25 @@ What this supports for PR #1854:
   not re-read every assertion.
 - The gate workflow uses `pull_request_target` and therefore **has not run**: it
   only exists once merged. Its logic is unit-tested; its wiring is not.
+- **Hosted runs need a repository Actions event policy.** Since 2026-12-02
+  GitHub blocks `pull_request_target` in public repositories unless an event
+  policy allows it; every run since then ends in `startup_failure` before any
+  step executes, so the gate has reported nothing. The narrowest allowance that
+  keeps this design's trust model: Settings → Actions → Policies → new policy,
+  enforcement **Active**, workflow path
+  `.github/workflows/product-contracts.yml` only, rule **Restrict events**
+  allowing `pull_request_target` only. This workflow has no other trigger, so
+  the allowlist opens nothing else, and its `contents: read` permission and
+  base-branch checker are unchanged. Do not use a repository-wide or `~ALL`
+  path: it would re-enable `pull_request_target` for any workflow a later
+  change adds. Replacing the trigger is worse: `pull_request` takes the workflow
+  from the pull request (it could edit its own gate), and `workflow_run` cannot
+  report on the pull request's commit without a `statuses: write` grant.
+- **Fork pull requests fail closed.** `actions/checkout` v7 refuses the merge
+  ref of a fork pull request under `pull_request_target`, so for a fork the job
+  fails at checkout instead of passing. Same-repository pull requests are
+  unaffected. Do not add `allow-unsafe-pr-checkout`; a fork contribution is
+  gated by pushing it to a same-repository branch.
 - POL-900 was not verified end to end.
 - A registry is only as good as its upkeep. Without an owner who prunes it, it
   becomes a second source of stale claims.

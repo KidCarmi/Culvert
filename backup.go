@@ -71,6 +71,8 @@ func defaultBackupArtifacts(dataDir string) []backupArtifact {
 		{SrcPath: p("ca.bundle"), TarPath: "data/ca.bundle", Required: true, OptionalFirstRun: true},
 		{SrcPath: p("cluster-ca.crt"), TarPath: "data/cluster-ca.crt", Required: true, OptionalFirstRun: true},
 		{SrcPath: p("cluster-ca.key"), TarPath: "data/cluster-ca.key", Required: true, OptionalFirstRun: true},
+		// ADR-0064 part D: the provenance keyring travels with the CA.
+		{SrcPath: p(provenanceKeyringFile), TarPath: provenanceKeyringTarPath, Required: true, OptionalFirstRun: true},
 		{SrcPath: p("cluster.json"), TarPath: "data/cluster.json", Required: true, OptionalFirstRun: true},
 		{SrcPath: p("ui_users.json"), TarPath: "data/ui_users.json", Required: true, OptionalFirstRun: true},
 		{SrcPath: p("config_versions"), TarPath: "data/config_versions", Required: true, OptionalFirstRun: true, IsDir: true},

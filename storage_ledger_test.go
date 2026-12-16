@@ -243,6 +243,9 @@ var configLedgerMetaExempt = map[string]string{
 	"proxy_auth_established":  "monotonic posture ratchet (ADR-0063): its marker file is written once, write-ahead (failure rejects the change) or fail-closed with its own proxy_auth_posture row reporting not_durable",
 	"mcp_gateway_snapshot":    "signed envelope held in memory by the MCP publication coordinator; not a config-store file",
 	"mcp_management_snapshot": "signed envelope held in memory by the MCP publication coordinator; not a config-store file",
+	"snapshot_lineage":        "ADR-0064 activation lineage, stamped on commit; its durability is the ancestry record (ha_ancestry.json), not a config store",
+	"snapshot_digest":         "ADR-0064 digest of the committed bytes; set on served copies only, never stored in a config store",
+	"snapshot_provenance_tag": "ADR-0064 provenance tag; set on served copies only, derived from the keyring (its own file and diagnostics row)",
 }
 
 // TestConfigLedgerTargets_CoverEveryCapturedStore: every store

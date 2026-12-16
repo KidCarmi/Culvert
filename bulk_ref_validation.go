@@ -46,6 +46,7 @@ package main
 // (catgroup/decryptprofile key on ToLower; urlcat matches EqualFold).
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -63,6 +64,23 @@ type bulkRefViolation struct {
 
 func (v *bulkRefViolation) Error() string {
 	return fmt.Sprintf("%s references %s %q, which the candidate does not define and no current authority resolves", v.Owner, v.Type, v.Name)
+}
+
+// refGraphRejectRemedy is the operator remedy for a publish or epoch commit
+// refused by the object-reference graph (a dangling reference), or "" when
+// err is not one. Those refusals reach the same config_snapshot_rejected
+// pages as the size gates, whose default advice ("reduce the oversized
+// collection") sends an operator after the wrong cause. The categories are
+// judged against this node's CURRENT authorities, so a snapshot that was
+// valid when published is refused here after a feed generation or an
+// override drops a category it names (POL-902).
+func refGraphRejectRemedy(err error) string {
+	var v *bulkRefViolation
+	if !errors.As(err, &v) {
+		return ""
+	}
+	return "fix or remove the dangling " + v.Type + " reference named above, or restore what it names " +
+		"(a feed generation or a category override may have dropped it), then publish again"
 }
 
 // bulkCandidate is one effective post-apply state plus which edges the
