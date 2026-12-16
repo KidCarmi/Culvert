@@ -27,6 +27,12 @@
 //     sets; a flag the product does not define, or anything the analyser
 //     cannot read, is a discovery issue; an environment variable or env file
 //     no declaration covers is a new "deploy" declaration.
+//   - Build variants (variants.go, variants_evidence.go): every product is
+//     discovered once per shipped GOOS/GOARCH and release tag set (a
+//     checker constant, checked against the tree's release builds on every
+//     run) and the union is reported, each declaration with the variants
+//     that declare it. Host builds of other Linux architectures must select
+//     the files a loaded variant selects; cgo files are issues.
 //   - Inventory expansions (expansions.go): a governed, shrink-only,
 //     expiring list of "deploy" declarations the owner has not classified
 //     yet, reported apart from the debt and the unclassified baseline.

@@ -118,8 +118,14 @@ func runSurface(args []string, out io.Writer) error {
 	return nil
 }
 
+// surfaceVariants replaces the shipped build-variant registry in this
+// package's tests, so a miniature fixture is loaded once instead of once per
+// shipped platform; nil (the shipped registry) in the command. The release
+// builds are checked against whichever registry applies.
+var surfaceVariants map[string][]surface.Variant
+
 func surfaceInput(f *surfaceFlags) (*surface.RunInput, func(), error) {
-	in := &surface.RunInput{Repo: ".", Today: f.today, RequireInputs: f.enforce}
+	in := &surface.RunInput{Repo: ".", Today: f.today, RequireInputs: f.enforce, Options: surface.Options{Variants: surfaceVariants}}
 	noop := func() {}
 	var err error
 	if in.Head, err = readOptional(f.manifest); err != nil {

@@ -72,8 +72,13 @@ type Report struct {
 	// use (design §16.2 rule 3).
 	PolicyScopes []string
 	PolicyUses   []string
-	Notes        []string
-	Problems     []string
+	// Variants is the build-variant coverage of this run, and OffDefault
+	// each declaration the first (default) variant of its product does not
+	// declare (variants.go).
+	Variants   string
+	OffDefault []string
+	Notes      []string
+	Problems   []string
 }
 
 // Sound reports whether the contract holds.
@@ -123,6 +128,7 @@ func Evaluate(in RunInput, inv *Inventory) *Report {
 
 func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 	r.Declarations = inv.Decls
+	r.variantCoverage(inv)
 	for _, i := range inv.Issues {
 		r.Problems = append(r.Problems, "discovery incomplete: "+i)
 	}
@@ -267,6 +273,7 @@ func (r *Report) Write(w io.Writer, enforcing bool) error {
 	fmt.Fprintf(&b, "declarations: %d (%s)\n", len(r.Declarations), EscapeText(r.kindCounts()))
 	fmt.Fprintf(&b, "capabilities: %d (%s)\n", r.Capabilities, EscapeText(countList(r.ByClass)))
 	fmt.Fprintf(&b, "debt entries: %d; unclassified baseline claims: %d\n", r.Debt, r.BaselineClaims)
+	r.writeVariants(&b)
 	if len(r.Expansions) > 0 {
 		fmt.Fprintf(&b, "inventory expansions (not debt): %d\n", len(r.Expansions))
 	}
@@ -393,9 +400,9 @@ func countList(m map[string]int) string {
 // WriteDeclarations renders the inventory as TSV, sorted by id.
 func WriteDeclarations(w io.Writer, decls []Decl) error {
 	var b strings.Builder
-	b.WriteString("id\tkind\tcomponent\tkey\tdynamic\tpos\tdetail\n")
+	b.WriteString("id\tkind\tcomponent\tkey\tdynamic\tpos\tdetail\tvariants\n")
 	for _, d := range decls {
-		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%t\t%s\t%s\n", d.ID(), d.Kind, d.Component, d.Key, d.Dynamic, d.Pos, d.Detail)
+		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%t\t%s\t%s\t%s\n", d.ID(), d.Kind, d.Component, d.Key, d.Dynamic, d.Pos, d.Detail, d.Variants)
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
