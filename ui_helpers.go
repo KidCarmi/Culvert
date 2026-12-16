@@ -56,23 +56,28 @@ func auditActor(r *http.Request) string {
 	// RISK-019: attribute to the real client behind a configured trusted proxy
 	// so audit lines don't all name the reverse proxy (falls back to the peer).
 	actor := realClientIP(r)
-	name := ""
-	if sess, err := readUISessionCookie(r); err == nil && sess != nil {
-		name = sess.Sub
-		if name == "" {
-			name = sess.Email
-		}
-	}
-	if name == "" {
-		// Basic-auth fallback: programmatic/CLI admin access carries no session
-		// cookie, so without this the audit ring records the bare IP for an
-		// action whose actor the middleware already authenticated.
-		name = uiUser(r)
-	}
-	if name != "" {
+	if name := adminPrincipalName(r); name != "" {
 		actor = name + "@" + actor
 	}
 	return actor
+}
+
+// adminPrincipalName returns the authenticated admin's name WITHOUT the client
+// address: the session subject (or email), else the Basic-auth username the
+// middleware authenticated (programmatic/CLI access carries no session cookie).
+// Empty when the request carries neither, which only the first-time-setup
+// bootstrap window admits. This is the value to compare for identity;
+// auditActor's "name@ip" is the audit rendering of it.
+func adminPrincipalName(r *http.Request) string {
+	if sess, err := readUISessionCookie(r); err == nil && sess != nil {
+		if sess.Sub != "" {
+			return sess.Sub
+		}
+		if sess.Email != "" {
+			return sess.Email
+		}
+	}
+	return uiUser(r)
 }
 
 // auditEventDiff records an audit event with optional before/after JSON snapshots.
