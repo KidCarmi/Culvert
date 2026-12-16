@@ -950,7 +950,7 @@ func initSession(s *startupState) {
 // and continue to be released by the existing syslog-close / audit-log-
 // close / request-log-close shutdown hooks.
 func initObservability(s *startupState) {
-	loadObservability(resolveObservabilityStartupConfig(
+	cfg := resolveObservabilityStartupConfig(
 		s.fc,
 		*s.syslogAddr,
 		*s.syslogFormat,
@@ -958,7 +958,15 @@ func initObservability(s *startupState) {
 		*s.auditLog,
 		*s.requestLogPath,
 		*s.requestLogMaxMB,
-	))
+	)
+	// config.yaml's syslog_format is validated at load (validateEnums) and the
+	// admin API refuses an unknown format, but -syslog-format reaches the same
+	// resolved value with no gate: a typo such as "RFC5424" booted, framed
+	// every line as RFC 3164, and reported/persisted the misspelled format.
+	if !validSyslogFormat(cfg.SyslogFormat) {
+		logFatalf("Invalid -syslog-format %q: must be \"rfc3164\" or \"rfc5424\"", sanitizeLog(cfg.SyslogFormat))
+	}
+	loadObservability(cfg)
 }
 
 // initGeoIP is the PR3 expansion shim: resolve the GeoIP DB slice, stash
