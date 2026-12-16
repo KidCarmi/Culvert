@@ -28,6 +28,15 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Diagnostics reports a refused config-file reload (`config_file_reload`).**
+  A SIGHUP reload whose `config.yaml` could not be opened, parsed or validated
+  keeps the running configuration, and used to say so only in the log, so an
+  operator saw unchanged values in the GUI with no hint the file was rejected.
+  The row now warns with the time and class of the refusal (never the loader's
+  error text, which can quote file content), also warns when SIGHUP reaches a
+  process started without `-config`, and returns to OK on the next accepted
+  reload.
+
 - **The health report says when `CULVERT_CA_PROVENANCE` was rejected.** A
   value other than exactly `culvert-managed` or `imported` (for example
   `culvert_managed` or `Culvert-Managed`) was logged once at boot and ignored,
