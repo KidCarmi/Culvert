@@ -65,8 +65,8 @@ func (v Variant) String() string {
 
 // loadEnv is the environment and build flags of this variant's `go list`.
 // CGO_ENABLED=0, GOWORK=off and GOENV=off are the trust model's (no C
-// toolchain on the analysed sources, nothing in the tree redirects module
-// resolution); -tags is always explicit so the caller's GOFLAGS cannot add a
+// toolchain on the analysed sources; a go.work or go env file in the tree
+// cannot redirect module resolution, ASTRA round 7); -tags is always explicit so the caller's GOFLAGS cannot add a
 // tag the variant does not ship.
 func (v Variant) loadEnv(base []string) (env, buildFlags []string) {
 	env = append(append([]string{}, base...), "GOOS="+v.GOOS, "GOARCH="+v.GOARCH, "CGO_ENABLED=0", "GOWORK=off", "GOENV=off")

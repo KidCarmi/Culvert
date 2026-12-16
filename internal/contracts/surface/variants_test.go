@@ -257,7 +257,7 @@ func TestVariants_ReleaseEvidenceFailsClosed(t *testing.T) {
 		t.Fatalf("control tree: %v", issues)
 	}
 	ci := releaseTree(t, nil)
-	b, err := os.ReadFile(filepath.Join(ci, ".github/workflows/ci.yml"))
+	b, err := os.ReadFile(filepath.Join(ci, ".github", "workflows", "ci.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestVariants_ReleaseEvidenceFailsClosed(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "workflow directory absent":
-				if err := os.RemoveAll(filepath.Join(dir, ".github/workflows")); err != nil {
+				if err := os.RemoveAll(filepath.Join(dir, ".github", "workflows")); err != nil {
 					t.Fatal(err)
 				}
 				tc.want = ".github/workflows is unreadable"

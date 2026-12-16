@@ -259,9 +259,7 @@ func buildTags(seg string) string {
 		if !hasVal && i+1 < len(fields) {
 			val = strings.Trim(fields[i+1], `"'`)
 		}
-		for _, t := range strings.FieldsFunc(val, func(r rune) bool { return r == ',' || r == ' ' }) {
-			tags = append(tags, t)
-		}
+		tags = append(tags, strings.FieldsFunc(val, func(r rune) bool { return r == ',' || r == ' ' })...)
 	}
 	return strings.Join(uniqSorted(tags), ",")
 }
