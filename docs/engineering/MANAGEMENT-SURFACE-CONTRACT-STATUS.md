@@ -163,6 +163,7 @@ Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2
 | HA join-token material in the audit log (RC7) | `claude/adr0066-ha-token-audit` (#2334) | main | Runtime fix: `cluster.ha-enable` named the token by its first 8 hex chars (viewer-readable audit); now `token_sha256=<16 hex>` | PR open, CI green, Codex clean |
 | Test infrastructure: HA promise test order dependence | `claude/ha-promise-alert-isolation` (#2339) | main | Test-only: `go alerts.Fire` reads the global sink at delivery time, so an earlier test's page was counted (Deep determinism red on #2306 `7253b57`); the test now counts only pages for its own leader address, plus an attribution guard and a deterministic straggler harness | PR open. Harness: 50/50 failures on main, 0/50 fixed; mutation (standby pages while promised) caught `paged=7`; 1340/1340 focused `-race -shuffle` |
 | RC4: `POST /api/security` `ipList` ignored; rejected body partially applied | `claude/adr0066-rc4-security-iplist` (#2351) | main | Validate whole body before applying; `ipList` full replace through one admission owner call (no intermediate empty allowlist); audit detail records the replacement | PR open. Failing-first on main 6a2b9bf4c (7 root cases + admission build failure); 9 mutations killed; gate lint 0 issues; `contractcheck surface` identical to main. Conflicts with #2309 (logic: claim) and #2336 (mechanical) |
+| Discovery channel: legacy GUI (`static/index.html`) | `claude/adr0066-discovery-legacy-gui` (#2352) | #2331 | Base-run parse-only extractor (pinned TS, noResolve) for `api`/`apiFetch`/wrapper calls, raw transport, navigation and `data-capability`; checker binds by SHA-256, resolves against `uiRoutes`, compares body keys with handler decodes; per-kind expansion rule; 22 `legacy-gui:` expansions; inert `data-capability` on the 3 `maint.recovery.*` selects | PR open (report-only). 370 calls: 362 resolved, 7 DYNAMIC, 1 unregistered (`/api/requests`, RC4), 25 raw-transport sites; 0 undecoded keys of 173. Lead spot-check: injected unregistered/relative/swapped/raw calls all reported, control 0. Activation note: every channel must land before enforcement (base checker cannot accept an unknown kind) |
 
 **Reader wall (design decision, 2026-12-14).** #2326's reader rule lets Reload and ReloadState build a fresh owner only
 through module-internal packages. That works for settings with their own state file and an internal owner (DPI, SSL
@@ -328,7 +329,7 @@ patterns. The exact-artifact check now fails that mutation.
 | JSON config as `file:json:` | No: `configSurfaces` rows only |
 | Installers (`mvdan.cc/sh`) | No |
 | Compose, systemd, Dockerfile | On branch only (#2331, unmerged); not on main |
-| Legacy GUI (`static/index.html`) | No: `extract.js` reads `frontend/src` only; the W-D3 GUI is legacy |
+| Legacy GUI (`static/index.html`) | On branch only (#2352, stacked on #2331, unmerged): base-run `legacy.js`; not on main |
 | External module internals | No (declared only) |
 | Report lists supported channels on every run | No |
 
@@ -422,7 +423,9 @@ There are 8 debt entries with 37 missing items, and no exemptions.
 2. Installers: trust overrides, RC6.
 3. JSON persisted-store decode sites.
 4. Build variants.
-5. Legacy GUI extractor.
+5. Legacy GUI extractor: PR #2352 (unmerged). Installers, build variants and JSON stores are in progress on
+   branches stacked on #2331. All channels must land before enforcement: the base checker cannot accept a kind it does
+   not know yet.
 
 A channel's newly visible declarations are recorded as an inventory expansion, counted separately from debt created by
 new code, so the ratchet stays honest.
