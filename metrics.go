@@ -17,6 +17,7 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/secscan"
+	"github.com/KidCarmi/Culvert/internal/upstream"
 )
 
 // ─── Per-rule hit counter ────────────────────────────────────────────────────
@@ -1097,9 +1098,14 @@ culvert_upstream_direct_fallback_active %d
 # HELP culvert_upstream_direct_fallback_total Requests that egressed DIRECT because no parent proxy was available (fail-open bypass of the chain)
 # TYPE culvert_upstream_direct_fallback_total counter
 culvert_upstream_direct_fallback_total %d
+
+# HELP culvert_upstream_circuit_half_open_total Retry windows opened on tripped parent proxies: open->half-open transitions since startup (CHAOS-133). Each one admitted requests to a parent whose circuit had tripped, so their outcome could close or re-open it. A parent reporting circuit="half-open" on /api/upstream while this counter stays FLAT is not probing but PARKED: nothing charged an outcome to its breaker (the periodic health probe never touches it, and a client abort is deliberately not charged), so it is admitting every request with no window boundary left to cross
+# TYPE culvert_upstream_circuit_half_open_total counter
+culvert_upstream_circuit_half_open_total %d
 `,
 		upActiveVal,
 		upFallbackTotal,
+		upstream.HalfOpenEntriesTotal(),
 	)
 
 	connLimitWritePrometheus(w)
