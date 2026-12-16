@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1480,6 +1481,11 @@ func runInspectExchange(ex *inspectExchange) exchangeOutcome {
 		return exchangeOutcome{kind: exBlocked}
 	}
 
+	// Exact-URL threat intelligence, before the upstream is contacted.
+	if inspectURLThreatBlocked(ex) {
+		return exchangeOutcome{kind: exBlocked}
+	}
+
 	// Scrub client-spoofable forwarded/identity headers on the DECRYPTED inner
 	// request (prevents X-User-Identity spoofing / private XFF leakage), then
 	// strip hop-by-hop headers before forwarding upstream.
@@ -1527,6 +1533,44 @@ func runInspectExchange(ex *inspectExchange) exchangeOutcome {
 	}
 	resp.Body.Close() //nolint:errcheck // best-effort cleanup after delivery
 	return exchangeOutcome{kind: exDelivered, closeAfter: closeAfter}
+}
+
+// inspectURLThreatBlocked applies the threat feed's exact-URL check to one
+// decrypted inner request and reports whether it refused it (block emitted,
+// request body closed, nothing forwarded).
+//
+// preDispatchBlocked runs this check for plain HTTP only: a CONNECT arrives
+// there with a host and no URL, and the inner requests never return to it, so
+// without this a listed https:// URL was matched by nothing. The feed's domain
+// row usually refuses the CONNECT first; on a host in the domain allowlist it
+// does not, and the URL row is then the only control left (see
+// docs/operator/threat-feed-domain-allowlist.md).
+//
+// The key is the URL being fetched: https, the tunnel's authorized host (the
+// inner Host was pinned to it above) and the inner path. The feed strips the
+// port and the query, as it does for plain HTTP. A bare IPv6 host is bracketed
+// to form an authority.
+func inspectURLThreatBlocked(ex *inspectExchange) bool {
+	if !globalSecScanner.Enabled() {
+		return false
+	}
+	authority := ex.host
+	if strings.IndexByte(authority, ':') >= 0 {
+		authority = "[" + authority + "]"
+	}
+	path := ex.req.URL.Path
+	result := globalSecScanner.CheckRequestURL(&url.URL{Scheme: "https", Host: authority, Path: path})
+	if result == nil {
+		return false
+	}
+	if ex.req.Body != nil {
+		ex.req.Body.Close() //nolint:errcheck // best-effort; nothing was forwarded
+	}
+	atomic.AddInt64(&statBlocked, 1)
+	recordInspectBlock(ex.id, "THREAT_BLOCKED", result.Source, result.Reason, ex.host, path, ex.match, ex.dec)
+	logger.Printf("THREAT_BLOCKED url %s -> %q (%q)", sanitizeLog(ex.clientIP), sanitizeLog(ex.host), sanitizeLog(result.Reason))
+	ex.responder.blockBeforeResponse("text/plain; charset=utf-8", "Blocked by threat intelligence\r\n")
+	return true
 }
 
 // inspectFileBlocked runs the inner-request file-block checks against a decrypted
