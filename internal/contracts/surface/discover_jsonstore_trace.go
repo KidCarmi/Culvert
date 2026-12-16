@@ -197,17 +197,22 @@ func (ix *jsonIndex) identOrigins(id *ast.Ident, c *jctx, sel []string) []jorigi
 }
 
 func (ix *jsonIndex) varOrigins(v *types.Var, c *jctx, sel []string) []jorigin {
+	fn := ix.owner[v]
 	if a, ok := c.bind[v]; ok {
-		return ix.argOrigins(a, sel)
+		out := ix.argOrigins(a, sel)
+		if fn != nil {
+			out = append(out, ix.paramWrites(fn, v, c, sel)...)
+		}
+		return out
 	}
 	if v.Pkg() != nil && v.Pkg().Path() == "os" && v.Name() == "Stdin" {
 		return []jorigin{{kind: originStdin}}
 	}
-	if fn := ix.owner[v]; fn != nil && !ix.isResult(fn, v) {
-		return ix.paramOrigins(fn, v, sel)
+	if fn != nil && !ix.isResult(fn, v) {
+		return append(ix.paramOrigins(fn, v, sel), ix.paramWrites(fn, v, c, sel)...)
 	}
 	if v.Parent() != nil && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
-		return ix.globalOrigins(v, sel)
+		return ix.globalOrigins(v, c, sel)
 	}
 	return ix.localOrigins(v, c, sel)
 }
@@ -241,20 +246,20 @@ func (ix *jsonIndex) argOrigins(a jarg, sel []string) []jorigin {
 	return ix.trace(a.e, a.ctx, sel)
 }
 
-func (ix *jsonIndex) globalOrigins(v *types.Var, sel []string) []jorigin {
+func (ix *jsonIndex) globalOrigins(v *types.Var, c *jctx, sel []string) []jorigin {
 	if ix.embedded[v] {
 		return []jorigin{{kind: originConst}}
 	}
-	writes := ix.fieldSets[v]
 	if v.Pkg() == nil || !ix.d.analyzed[v.Pkg().Path()] {
 		return unresolved("package variable %s.%s outside the analysed packages", pkgPath(v), v.Name())
 	}
-	if len(writes) == 0 {
-		return []jorigin{{kind: originConst}} // never assigned: the zero value
-	}
 	var out []jorigin
-	for _, w := range writes {
-		out = append(out, ix.trace(w.e, &jctx{fn: w.fn}, sel)...)
+	for _, w := range ix.fieldSets[v] {
+		out = append(out, ix.traceWrite(w, c.depth+1, sel)...)
+	}
+	out = append(out, ix.globalFills(v, c.depth)...)
+	if len(out) == 0 {
+		return []jorigin{{kind: originConst}} // never assigned or filled: the zero value
 	}
 	return out
 }
@@ -269,6 +274,16 @@ func pkgPath(o types.Object) string {
 // localOrigins: every assignment, range, decode into and write through the
 // address of a local variable.
 func (ix *jsonIndex) localOrigins(v *types.Var, c *jctx, sel []string) []jorigin {
+	out := ix.localWrites(v, c, sel)
+	if len(out) == 0 {
+		return []jorigin{{kind: originConst}} // declared, never assigned
+	}
+	return out
+}
+
+// localWrites is localOrigins without the zero value of a variable nothing
+// writes: also a parameter's own writes (paramWrites).
+func (ix *jsonIndex) localWrites(v *types.Var, c *jctx, sel []string) []jorigin {
 	info := ix.info(c)
 	var out []jorigin
 	for _, r := range localRHS(c.fn.root, info, v) {
@@ -282,10 +297,9 @@ func (ix *jsonIndex) localOrigins(v *types.Var, c *jctx, sel []string) []jorigin
 		out = append(out, ix.decodeSourceOrigins(dc)...)
 	}
 	out = append(out, ix.addressOrigins(v, c)...)
-	if len(out) == 0 {
-		return []jorigin{{kind: originConst}} // declared, never assigned
-	}
-	return out
+	out = append(out, ix.localPathWrites(v, c, sel)...)
+	out = append(out, ix.addressEscapes(v, c)...)
+	return append(out, ix.mapAliases(v, c)...)
 }
 
 // decodeSourceOrigins: a value filled by a decode carries its source.
@@ -334,6 +348,9 @@ func assignRHS(info *types.Info, v types.Object, lhs, rhs []ast.Expr) []jrhs {
 		if ix, ok := ast.Unparen(l).(*ast.IndexExpr); ok {
 			l = ix.X // m[k] = e writes an element of m
 		}
+		if s, ok := ast.Unparen(l).(*ast.StarExpr); ok {
+			l = s.X // *p = e writes what p points to
+		}
 		id, ok := ast.Unparen(l).(*ast.Ident)
 		if !ok || identObj(info, id) != v {
 			continue
@@ -356,6 +373,7 @@ func (ix *jsonIndex) addressOrigins(v *types.Var, c *jctx) []jorigin {
 		switch x := n.(type) {
 		case *ast.CallExpr:
 			out = append(out, ix.fillingCall(x, v, c)...)
+			out = append(out, ix.copyFill(x, v, c)...)
 		case *ast.AssignStmt:
 			for i, r := range x.Rhs {
 				if i < len(x.Lhs) && isAddrOf(info, r, v) && isExecOutput(info, x.Lhs[i]) {
@@ -411,6 +429,9 @@ func (ix *jsonIndex) fillingCall(call *ast.CallExpr, v types.Object, c *jctx) []
 	o, ok := callee(info, call).(*types.Func)
 	if !ok {
 		return nil
+	}
+	if r, ok := ix.readFill(call, o, v, c); ok {
+		return r
 	}
 	if f, ok := jsonFills[objKey(o)]; ok && fillsArg(info, call, f.dst, v) {
 		if f.kind != "" {
@@ -575,17 +596,42 @@ func isProtoMessage(t types.Type) bool {
 // in this function is followed precisely; otherwise every write to the field
 // anywhere and every decode whose schema contains it.
 func (ix *jsonIndex) fieldOrigins(x *ast.SelectorExpr, f types.Object, c *jctx, sel []string) []jorigin {
-	info := ix.info(c)
-	if id, ok := ast.Unparen(x.X).(*ast.Ident); ok {
-		if v, ok := identObj(info, id).(*types.Var); ok && ix.owner[v] == nil && !isPkgVar(v) && c.bind[v].e == nil {
-			if len(ix.varDecoded[v]) > 0 || len(localRHS(c.fn.root, info, v)) > 0 {
-				return ix.trace(x.X, c, append([]string{f.Name()}, sel...))
-			}
+	if v := ix.localStruct(x, c); v != nil {
+		// A local built here: its own value, projected, with the writes to
+		// the selected path (localPathWrites); every write to the field
+		// anywhere too once another name can reach it.
+		out := ix.trace(x.X, c, append([]string{f.Name()}, sel...))
+		if !ix.structAliased(v, c) {
+			return out
 		}
+		return append(out, ix.globalFieldOrigins(f, c, sel)...)
 	}
+	return ix.globalFieldOrigins(f, c, sel)
+}
+
+// localStruct returns the local variable x selects from when the trace can
+// follow its value in this function.
+func (ix *jsonIndex) localStruct(x *ast.SelectorExpr, c *jctx) *types.Var {
+	info := ix.info(c)
+	id, ok := ast.Unparen(x.X).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	v, ok := identObj(info, id).(*types.Var)
+	if !ok || ix.owner[v] != nil || isPkgVar(v) || c.bind[v].e != nil {
+		return nil
+	}
+	if len(ix.varDecoded[v]) == 0 && len(localRHS(c.fn.root, info, v)) == 0 {
+		return nil
+	}
+	return v
+}
+
+// globalFieldOrigins: every write of the field, every decode that fills it.
+func (ix *jsonIndex) globalFieldOrigins(f types.Object, c *jctx, sel []string) []jorigin {
 	var out []jorigin
 	for _, w := range ix.fieldSets[f] {
-		out = append(out, ix.trace(w.e, &jctx{fn: w.fn, depth: c.depth + 1}, sel)...)
+		out = append(out, ix.traceWrite(w, c.depth+1, sel)...)
 	}
 	for _, dc := range ix.fieldDecoded[f] {
 		out = append(out, ix.decodeSourceOrigins(dc)...)

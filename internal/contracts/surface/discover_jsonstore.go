@@ -139,6 +139,10 @@ type jsonIndex struct {
 	ifaceList []namedIface
 	named     []*types.Named
 	embedded  map[types.Object]bool // package variables initialised by //go:embed
+	// globalUses and globalUseOrder are the functions that mention a
+	// package variable (discover_jsonstore_flow.go).
+	globalUses     map[types.Object]map[*jsonFunc]bool
+	globalUseOrder map[types.Object][]*jsonFunc
 	// varDecoded and fieldDecoded map a variable or field to the decodes that
 	// fill it (decode(src, &v), decode(src, &x.F)).
 	varDecoded   map[types.Object][]*jsonDecode
@@ -169,9 +173,13 @@ type jsonLitUse struct {
 	fn     *jsonFunc
 }
 
+// jsonFieldWrite is one write of a field or package variable: e, or result
+// idx of the tuple-valued e.
 type jsonFieldWrite struct {
-	fn *jsonFunc
-	e  ast.Expr
+	fn    *jsonFunc
+	e     ast.Expr
+	idx   int
+	tuple bool
 }
 
 // jsonDecode is one static decode call.
@@ -188,7 +196,8 @@ func (d *discoverer) jsonStores(comp string, reach []*packages.Package) {
 	ix := &jsonIndex{d: d, comp: comp, funcs: map[types.Object]*jsonFunc{}, lits: map[*ast.FuncLit]*jsonFunc{},
 		owner: map[types.Object]*jsonFunc{}, callers: map[types.Object][]jsonCall{}, escapes: map[types.Object]string{},
 		valueUses: map[types.Object]int{}, funcUses: map[types.Object][]jsonLitUse{}, execOut: map[*types.Named]bool{},
-		litUse: map[*ast.FuncLit]jsonLitUse{}, varPass: map[types.Object][]jsonLitUse{}, fieldSets: map[types.Object][]jsonFieldWrite{},
+		litUse: map[*ast.FuncLit]jsonLitUse{}, globalUses: map[types.Object]map[*jsonFunc]bool{},
+		globalUseOrder: map[types.Object][]*jsonFunc{}, varPass: map[types.Object][]jsonLitUse{}, fieldSets: map[types.Object][]jsonFieldWrite{},
 		embedded: map[types.Object]bool{}, varDecoded: map[types.Object][]*jsonDecode{},
 		fieldDecoded: map[types.Object][]*jsonDecode{}, memo: map[jsonMemoKey][]jorigin{}, active: map[jsonMemoKey]bool{},
 		persisted: map[string]bool{}}
@@ -282,8 +291,11 @@ func (ix *jsonIndex) indexBody(outer *jsonFunc, root ast.Node) {
 			ix.indexComposite(cur, x)
 		case *ast.GenDecl:
 			ix.indexPackageVars(cur, x)
+		case *ast.RangeStmt:
+			ix.indexRange(cur, x)
 		case *ast.Ident:
 			ix.indexValueUse(cur, x, callees)
+			ix.indexGlobalUse(cur, x)
 		case *ast.SelectorExpr:
 			if callees[x] {
 				callees[x.Sel] = true
@@ -366,16 +378,17 @@ func (ix *jsonIndex) callVar(info *types.Info, call *ast.CallExpr) (types.Object
 func (ix *jsonIndex) indexAssign(fn *jsonFunc, as *ast.AssignStmt) {
 	info := fn.pkg.TypesInfo
 	for i, lhs := range as.Lhs {
-		if i >= len(as.Rhs) || len(as.Lhs) != len(as.Rhs) {
+		w, ok := assignWrite(fn, as.Lhs, as.Rhs, i)
+		if !ok {
 			break
 		}
-		ix.indexFuncValue(fn, assignedVar(info, lhs), as.Rhs[i])
-		if isExecOutput(info, lhs) {
-			ix.indexExecWriter(info, as.Rhs[i])
+		if !w.tuple {
+			ix.indexFuncValue(fn, assignedVar(info, lhs), w.e)
+			if isExecOutput(info, lhs) {
+				ix.indexExecWriter(info, w.e)
+			}
 		}
-		if f := fieldOf(info, lhs); f != nil {
-			ix.fieldSets[f] = append(ix.fieldSets[f], jsonFieldWrite{fn: fn, e: as.Rhs[i]})
-		}
+		ix.indexWrite(info, lhs, w)
 	}
 }
 

@@ -37,16 +37,26 @@ func (ix *jsonIndex) indexPackageVars(fn *jsonFunc, gd *ast.GenDecl) {
 			if embed && !local {
 				ix.embedded[o] = true
 			}
-			if i >= len(vs.Values) || len(vs.Values) != len(vs.Names) {
+			w, ok := assignWrite(fn, nameExprs(vs.Names), vs.Values, i)
+			if !ok {
 				continue
 			}
-			ix.indexFuncValue(fn, o, vs.Values[i])
-			if local {
-				continue
+			if !w.tuple {
+				ix.indexFuncValue(fn, o, w.e)
 			}
-			ix.fieldSets[o] = append(ix.fieldSets[o], jsonFieldWrite{fn: fn, e: vs.Values[i]})
+			if !local {
+				ix.fieldSets[o] = append(ix.fieldSets[o], w)
+			}
 		}
 	}
+}
+
+func nameExprs(ns []*ast.Ident) []ast.Expr {
+	out := make([]ast.Expr, len(ns))
+	for i, n := range ns {
+		out[i] = n
+	}
+	return out
 }
 
 func hasEmbed(cg *ast.CommentGroup) bool {
