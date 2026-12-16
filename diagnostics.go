@@ -304,6 +304,9 @@ func buildOperatorContract() OperatorContract {
 	// Legacy PAC file newer than the active store at boot: edits being ignored.
 	// Contributes nothing unless startup found that state.
 	checks = append(checks, checkPACLegacyNewer()...)
+	// PAC DIRECT-exception governance store unreadable/corrupt at boot: started
+	// empty. Contributes nothing unless startup failed to load it.
+	checks = append(checks, checkPACExceptionsLoadFailed()...)
 	// Enabled alert webhooks whose latest delivery failed. Contributes nothing
 	// when every enabled webhook's latest recorded attempt succeeded.
 	checks = append(checks, checkAlertDelivery()...)
