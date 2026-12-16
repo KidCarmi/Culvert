@@ -1,0 +1,56 @@
+// Package surface implements the Management Surface Contract (ADR-0066): it
+// discovers every management declaration point in the product binaries,
+// independently of any registration, and checks that each one is classified in
+// contracts/management-surface.yaml and that its class's required surfaces,
+// tests and approvals exist.
+//
+// The package is the production port of the reviewed prototype in
+// docs/engineering/management-surface/prototype. Design, threat model and the
+// ASTRA review rounds that shaped the rules are in
+// docs/engineering/MANAGEMENT-SURFACE-CONTRACT.md.
+//
+// # Scope
+//
+//   - Discovery (Discover): go/packages + go/types over every package the
+//     product mains import whose source lies inside the checkout. It reports
+//     env reads (including wrappers, injected getters, function values,
+//     aliases and os.ExpandEnv), whole-environment reads, flags (including
+//     registrars used as values), every leaf key of every struct decoded by a
+//     configured YAML/TOML decoder (anonymous structs, type aliases, decoder
+//     aliases and schema-less targets as dynamic sites), mux routes, uiRoutes
+//     and configSurfaces rows, package mains, external modules (the checkout,
+//     not the module path, is the inspection boundary) and read-only proof
+//     failures for the registries the gate reads.
+//   - Checking (Check, CheckBindings, CheckFrontend, CheckOpenAPI): claims,
+//     the class rule table, surfaces, behavioural test references (with
+//     transitive same-package skip detection), debt that may only shrink,
+//     exemptions and low-requirement classes bound to signed JSON digests,
+//     the operator-documentation cross-check, comparison against the base
+//     manifest with amended/retired semantics, the behavioural binding table
+//     and its probe vectors, OpenAPI capability annotations and the frontend
+//     extract produced by frontend/extract.js.
+//
+// # Trust model
+//
+// The checker is built from the BASE branch and reads the pull request's tree
+// only as data: go/packages type-checks it (go list resolves modules), and
+// nothing from it is built, generated or run. The class requirements live in
+// this code, never in the manifest, so a pull request cannot introduce a laxer
+// class; owners, tools and products are read from the base manifest when there
+// is one. Signature verification of approvals happens in the trusted
+// workflow, which passes only verified digests in.
+//
+// # Ownership
+//
+// This package owns the contract's rules and its regression suite: the ASTRA
+// round 1-4 tests and the static negative controls, run against miniature
+// modules (testdata/ncrepo and per-test temp modules) that import only the
+// standard library and local decoder stubs mapped through Options.Decoders, so
+// the suite needs no module download. It also owns the two non-Go pieces the
+// trusted workflow runs from the base branch: frontend/extract.js (the
+// TypeScript extractor) and verify-approvals.sh (OpenSSH signature
+// verification of approvals). The command adapter is cmd/contractcheck
+// (`contractcheck surface`); the gate wiring is
+// .github/workflows/product-contracts.yml. It does not change runtime
+// behaviour and has no dependency on package main.
+package surface

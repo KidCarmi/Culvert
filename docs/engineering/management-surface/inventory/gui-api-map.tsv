@@ -1,0 +1,375 @@
+route	method	min_role	mutating	audit_expected	documented_openapi	legacy_gui_callsites	react_gui_callsites	notes
+/	*	public	false	false	false			exempt:non-rest-surface; vis=intentionally-undocumented; danger=medium
+/app	*	public	false	false	false			exempt:non-rest-surface; vis=intentionally-undocumented; danger=medium
+/app/	*	public	false	false	false			exempt:non-rest-surface; vis=intentionally-undocumented; danger=medium
+/assets/	*	public	false	false	false			exempt:non-rest-surface; vis=intentionally-undocumented; danger=medium
+/api/setup/status	GET	public	false	false	true	20562	api/auth.ts:132	vis=public-supported; danger=none
+/api/setup/complete	POST	public	true	true	true	20589	api/auth.ts:178	vis=public-supported; danger=medium
+/api/auth/login	POST	public	true	true	true	20520	api/auth.ts:153	vis=public-supported; danger=medium
+/api/auth/status	GET	public	false	false	true	20613	api/auth.ts:138	vis=public-supported; danger=none
+/api/auth/logout	POST	public	true	true	true	6608	api/auth.ts:161	vis=public-supported; danger=medium
+/api/auth/users	GET	admin	false	false	true	6710		vis=admin-supported; danger=none
+/api/auth/users	POST	admin	true	true	true	6807		vis=admin-supported; danger=medium
+/api/auth/users	DELETE	admin	true	true	true	6829		vis=admin-supported; danger=high
+/api/auth/change-password	POST	viewer	true	true	true	6677		vis=admin-supported; danger=medium
+/api/auth/lockouts	GET	admin	false	false	true	6845		vis=admin-supported; danger=none
+/api/auth/lockouts	POST	admin	true	true	true	6869		vis=admin-supported; danger=medium
+/api/idp	GET	viewer	false	false	true	14242,15752,16040	api/policyAuth.ts:494	vis=admin-supported; danger=none
+/api/idp	POST	admin	true	true	true	14903		vis=admin-supported; danger=medium
+/api/idp/discover	POST	admin	true	false	true	14824		vis=admin-supported; danger=medium
+/api/idp/test	POST	admin	true	true	true	14745		vis=admin-supported; danger=low; meta-note:candidate-based LDAP directory test; actuates an admin-supplied endpoint (bounde
+/api/idp/legacy-ldap	GET	viewer	false	false	true	14763		vis=admin-supported; danger=none; meta-note:non-secret summary of the legacy YAML ldap block + authority state
+/api/idp/legacy-ldap/import	POST	admin	true	true	true	14784		vis=admin-supported; danger=medium; meta-note:explicit one-time import of the legacy YAML ldap block as a disabled IdP profile
+/api/idp/	*	viewer	true	true	false	14903,14925,15783		exempt:non-rest-surface; vis=intentionally-undocumented; danger=medium; meta-note:C1.5 audit: dispatches to apiIdPItem (GET=viewer / PUT=admin / DELETE=admin) and
+/auth/oidc/callback	*	public	false	false	false			exempt:non-rest-surface; vis=intentionally-undocumented; danger=medium; meta-note:IdP redirect target; method varies
+/auth/saml/callback	POST	public	true	false	false			exempt:non-rest-surface; vis=intentionally-undocumented; danger=medium; meta-note:SAML POST binding
+/auth/saml/metadata	GET	public	false	false	false			exempt:non-rest-surface; vis=intentionally-undocumented; danger=none; meta-note:SP metadata import endpoint for IdP setup
+/auth/select	GET	public	false	false	false			exempt:non-rest-surface; vis=intentionally-undocumented; danger=none
+/auth/logout	*	public	true	false	false			exempt:non-rest-surface; vis=intentionally-undocumented; danger=medium; meta-note:durable fleet-wide session revocation + cookie clear (AU-29); GET stays a browse
+/api/stats	*	viewer	false	false	true	8640,14222	api/ops.ts:70	vis=admin-supported; danger=medium
+/api/dashboard/health	*	viewer	false	false	true	12921	api/ops.ts:121	vis=admin-supported; danger=medium
+/api/dashboard/threats	*	viewer	false	false	true	12936	api/ops.ts:153	vis=admin-supported; danger=medium
+/api/dashboard/top-rules	*	viewer	false	false	true	12947	api/ops.ts:186	vis=admin-supported; danger=medium
+/api/timeseries	*	viewer	false	false	true	8860	api/ops.ts:92	vis=admin-supported; danger=medium
+/api/logs	*	viewer	false	false	true	8966,8983	api/ops.ts:328,api/ops.ts:347	vis=admin-supported; danger=medium
+/api/logs/retention	GET	viewer	false	false	true	9033	api/retention.ts:133	vis=admin-supported; danger=none
+/api/logs/retention	PUT	admin	true	true	true	9117,9132,9150	api/retention.ts:162	vis=admin-supported; danger=medium
+/api/logs/purge	POST	admin	true	true	true	9163	api/retention.ts:168	vis=admin-supported; danger=high
+/api/top-hosts	*	viewer	false	false	true	8839		vis=admin-supported; danger=medium
+/api/audit	GET	viewer	false	false	true	11063,16324	api/ops.ts:412	vis=admin-supported; danger=none
+/api/events	*	viewer	false	false	false	12999		exempt:non-rest-surface; vis=intentionally-undocumented; danger=medium; meta-note:SSE stream
+/api/country-traffic	*	viewer	false	false	true			vis=admin-supported; danger=medium
+/api/blocklist	GET	viewer	false	false	true	8047,9458		vis=admin-supported; danger=none
+/api/blocklist	POST	operator	true	true	true	9569,9661		vis=admin-supported; danger=medium
+/api/blocklist	DELETE	operator	true	true	true	9608,9631,11883		vis=admin-supported; danger=high
+/api/fileblock	GET	viewer	false	false	true	12427		vis=admin-supported; danger=none; meta-note:GET branch protected by uiAuthMiddleware; no explicit requireRole call observed
+/api/fileblock	POST	operator	true	true	true	12458		vis=admin-supported; danger=medium
+/api/fileblock	DELETE	operator	true	true	true	12471,12482		vis=admin-supported; danger=high
+/api/fileblock/profiles	GET	viewer	false	false	true	12428,12670,12677		vis=admin-supported; danger=none
+/api/fileblock/profiles	POST	operator	true	true	true	12657	api/dcobjects.ts:111	vis=admin-supported; danger=medium
+/api/fileblock/profiles	PUT	operator	true	true	true	12602	api/dcobjects.ts:132	vis=admin-supported; danger=medium
+/api/fileblock/profiles	DELETE	operator	true	true	true	12621	api/dcobjects.ts:151	vis=admin-supported; danger=high
+/api/fileblock/profiles/state	GET	viewer	false	false	true		api/dcobjects.ts:84,api/policyWrite.ts:344	vis=admin-supported; danger=none; meta-note:2D-C v2 coherent read: profiles + content-derived revision from one committed sn
+/api/rewrite	GET	viewer	false	false	true	10387		vis=admin-supported; danger=none; meta-note:GET branch protected by uiAuthMiddleware; no explicit requireRole call observed
+/api/rewrite	POST	operator	true	true	true	10445	api/dcobjects.ts:322	vis=admin-supported; danger=medium
+/api/rewrite	DELETE	operator	true	true	true	10462	api/dcobjects.ts:334	vis=admin-supported; danger=high
+/api/rewrite/state	GET	viewer	false	false	true		api/dcobjects.ts:288	vis=admin-supported; danger=none; meta-note:2D-C v2 coherent read: ordered rules + content-derived revision from one committ
+/api/policy	GET	viewer	false	false	true	10502,13440	api/policy.ts:190	vis=admin-supported; danger=none; meta-note:GET branch protected by uiAuthMiddleware; no explicit requireRole call observed
+/api/policy	POST	operator	true	true	true	13648	api/policyWrite.ts:222	vis=admin-supported; danger=medium
+/api/policy	PUT	operator	true	true	true	13639	api/policyWrite.ts:235	vis=admin-supported; danger=medium
+/api/policy	DELETE	operator	true	true	true	10562	api/policyWrite.ts:251	vis=admin-supported; danger=high
+/api/policy/reorder	POST	operator	true	true	true	10708	api/policyWrite.ts:263	vis=admin-supported; danger=medium; meta-note:access-only: permutes Stage-2 access rules among their own slots (PermutePriorit
+/api/policy/move	POST	operator	true	true	true	10938		vis=admin-supported; danger=medium; meta-note:access-only: moves a Stage-2 access rule among access rules (PermutePriorities);
+/api/policy/test	POST	viewer	true	false	true	15917	api/policy.ts:352	vis=admin-supported; danger=medium; meta-note:POST is read-only in spirit (dry-run policy match), no audit
+/api/policy/draft	GET	viewer	false	false	true	10749,10821	api/policyDraft.ts:112	vis=admin-supported; danger=none; meta-note:draft state + candidate→running diff (policy-draft G2)
+/api/policy/draft	PUT	admin	true	true	true	10789	api/policyDraft.ts:132	vis=admin-supported; danger=medium; meta-note:arm/disarm RequireCommit; disarm blocked (409) while a dirty draft exists
+/api/policy/draft/commit	POST	operator	true	true	true	10847	api/policyDraft.ts:161	vis=admin-supported; danger=medium; meta-note:validate + activate the candidate (running := candidate); required commit commen
+/api/policy/draft/revert	POST	operator	true	true	true	10874	api/policyDraft.ts:184	vis=admin-supported; danger=medium; meta-note:discard the candidate; running untouched
+/api/objects/references	GET	viewer	false	false	true	13546	api/policy.ts:415	vis=admin-supported; danger=none; meta-note:read-only generic dependency walk (Where-Used); no audit, no mutation (policy-re
+/api/authpolicy	GET	viewer	false	false	true	16047	api/policyAuth.ts:204	vis=admin-supported; danger=none
+/api/authpolicy	POST	admin	true	true	true	16278	api/policyAuth.ts:336	vis=admin-supported; danger=medium
+/api/authpolicy	PUT	admin	true	true	true	16278	api/policyAuth.ts:352	vis=admin-supported; danger=medium
+/api/authpolicy	DELETE	admin	true	true	true	16294	api/policyAuth.ts:370	vis=admin-supported; danger=high
+/api/authpolicy/reorder	POST	admin	true	true	true	16307	api/policyAuth.ts:387	vis=admin-supported; danger=medium
+/api/authpolicy/killswitch	GET	viewer	false	false	true			vis=admin-supported; danger=none; meta-note:break-glass status: env + runtime Auth Exempt kill switch layers
+/api/authpolicy/killswitch	PUT	admin	true	true	true	16092		vis=admin-supported; danger=high; meta-note:engage/release the runtime layer only; env layer is read-once
+/api/default-action	GET	viewer	false	false	true	13929	api/policyWrite.ts:284	vis=admin-supported; danger=none; meta-note:GET branch protected by uiAuthMiddleware; no explicit requireRole call observed
+/api/default-action	POST	operator	true	true	true	13956	api/policyWrite.ts:295	vis=admin-supported; danger=medium
+/api/blocklist/mode	GET	viewer	false	false	true	8205		vis=admin-supported; danger=none; meta-note:GET branch protected by uiAuthMiddleware; no explicit requireRole call observed
+/api/blocklist/mode	POST	operator	true	true	true	8242		vis=admin-supported; danger=medium
+/api/blocklist/feed	GET	viewer	false	false	true	11787		vis=admin-supported; danger=none
+/api/blocklist/feed	POST	operator	true	true	true	11829		vis=admin-supported; danger=medium
+/api/blocklist/feed	DELETE	operator	true	true	true	11862		vis=admin-supported; danger=high
+/api/blocklist/feed/sync	POST	operator	true	true	true	11892		vis=admin-supported; danger=medium
+/api/blocklist/exceptions	GET	viewer	false	false	true	9682		vis=admin-supported; danger=none
+/api/blocklist/exceptions	POST	operator	true	true	true	9711		vis=admin-supported; danger=medium
+/api/blocklist/exceptions	DELETE	operator	true	true	true	9725		vis=admin-supported; danger=high
+/api/category-groups	GET	viewer	false	false	true	6888	api/objects.ts:150,api/policyWrite.ts:321	vis=admin-supported; danger=none
+/api/category-groups	POST	operator	true	true	true	6997	api/objects.ts:336	vis=admin-supported; danger=medium
+/api/category-groups	PUT	operator	true	true	true	6997	api/objects.ts:356	vis=admin-supported; danger=medium
+/api/category-groups	DELETE	operator	true	true	true	7013	api/objects.ts:372	vis=admin-supported; danger=high
+/api/decryption-profiles	GET	viewer	false	false	true	7032,7625	api/objects.ts:271,api/policyWrite.ts:331	vis=admin-supported; danger=none
+/api/decryption-profiles	POST	operator	true	true	true	7140	api/objects.ts:413	vis=admin-supported; danger=medium
+/api/decryption-profiles	PUT	operator	true	true	true	7140	api/objects.ts:434	vis=admin-supported; danger=medium
+/api/decryption-profiles	DELETE	operator	true	true	true	7157	api/objects.ts:450	vis=admin-supported; danger=high
+/api/decryption/health	GET	viewer	false	false	true	9255	api/decryption.ts:194	vis=admin-supported; danger=none; meta-note:ADR-0011: read-only decryption coverage + failure-taxonomy aggregate (server-com
+/api/decryption/redaction	GET	viewer	false	false	true		api/decryption.ts:306	vis=admin-supported; danger=none; meta-note:deprecated alias of /api/traffic/redaction (T-17); ADR-0011 §4: read the traffic
+/api/decryption/redaction	PUT	admin	true	true	true		api/decryption.ts:319,api/decryption.ts:337	vis=admin-supported; danger=medium; meta-note:deprecated alias of /api/traffic/redaction (T-17); ADR-0011 §4: toggle destinati
+/api/traffic/redaction	GET	viewer	false	false	true	9270		vis=admin-supported; danger=none; meta-note:canonical path (T-17); ADR-0011 §4: read the traffic-log destination-privacy pos
+/api/traffic/redaction	PUT	admin	true	true	true	9280		vis=admin-supported; danger=medium; meta-note:canonical path (T-17); ADR-0011 §4: toggle destination-privacy posture or rotate
+/api/decryption-exclusions	GET	viewer	false	false	true	7399	api/decryption.ts:456	vis=admin-supported; danger=none; meta-note:read-only list of the volatile auto-exclusion cache + posture
+/api/decryption-exclusions	DELETE	operator	true	true	true	7491,7500	api/decryption.ts:470,api/decryption.ts:485	vis=admin-supported; danger=high; meta-note:evict one (?host=) or clear all; volatile cache, no config-version
+/api/decryption-exclusions/tunables	GET	viewer	false	false	true	7529	api/decryption.ts:544	vis=admin-supported; danger=none; meta-note:F10: defaults + bounds + schema (current values live on /api/decryption-exclusio
+/api/decryption-exclusions/tunables	PUT	admin	true	true	true	7594,7610	api/decryption.ts:561	vis=admin-supported; danger=medium; meta-note:F10: set auto-exclusion tunables; validate→persist→apply (persist-before-apply, 
+/api/policy-learning	GET	viewer	false	false	true	7176	api/policyLearning.ts:237	vis=admin-supported; danger=none; meta-note:ADR-0025 M5A: factual node-local learning status (advisory-only feature; no enfo
+/api/policy-learning/config	GET	viewer	false	false	true	7177	api/policyLearning.ts:293	vis=admin-supported; danger=none; meta-note:ADR-0025 M5A: governed enablement + recommendable-category guardrail + read-only
+/api/policy-learning/config	PUT	admin	true	true	true	7357,7385	api/policyLearning.ts:333	vis=admin-supported; danger=medium; meta-note:ADR-0025 M5A: enable/disable + guardrail; 409 while a Learning session is active
+/api/policy-learning/session	POST	operator	true	true	true	7365	api/policyLearning.ts:348	vis=admin-supported; danger=low; meta-note:ADR-0025 M5A: start|complete|cancel the Learning session; deterministic 409 on i
+/api/policy-learning/sessions	GET	viewer	false	false	true	7178	api/policyLearning.ts:377	vis=admin-supported; danger=none; meta-note:ADR-0025 M5A: retained session listing/detail (?id=); factual summaries only — n
+/api/policy-learning/recommendations	GET	viewer	false	false	true	7179	api/policyLearning.ts:695	vis=admin-supported; danger=none; meta-note:ADR-0025 M5A: recommendation listing/detail (?id=) with server-side staleness; a
+/api/policy-learning/recommendations	POST	operator	true	true	true	7329,7341	api/policyLearning.ts:781,api/policyLearning.ts:802	vis=admin-supported; danger=medium; meta-note:ADR-0025 M5B: accept|reject decision. Operator floor = reject; the accept branch
+/api/policy-learning/recommendations/generate	POST	operator	true	true	true	7373	api/policyLearning.ts:741	vis=admin-supported; danger=low; meta-note:ADR-0025 M5A: deterministic generation from a COMPLETED session (M4 engine); 404
+/api/urlcat	GET	viewer	false	false	true	6971,7699,8191	api/policyWrite.ts:355	vis=admin-supported; danger=none; meta-note:GET branch protected by uiAuthMiddleware; no explicit requireRole call observed
+/api/urlcat	POST	operator	true	true	true	8178	api/urlcat.ts:218	vis=admin-supported; danger=medium
+/api/urlcat	PUT	operator	true	true	true		api/urlcat.ts:231	vis=admin-supported; danger=medium
+/api/urlcat	DELETE	operator	true	true	true	8139	api/urlcat.ts:247	vis=admin-supported; danger=high
+/api/urlcat/state	GET	viewer	false	false	true		api/urlcat.ts:180	vis=admin-supported; danger=none; meta-note:v2 read: categories + server-owned semantic revision (2D-B); no direct requireRo
+/api/urlcat/host	POST	operator	true	true	true	8152	api/urlcat.ts:260(unwired)	vis=admin-supported; danger=medium
+/api/urlcat/host	DELETE	operator	true	true	true	8163	api/urlcat.ts:277(unwired)	vis=admin-supported; danger=high
+/api/urlcat/lookup	GET	viewer	false	false	true	7662	api/urlcat.ts:317	vis=admin-supported; danger=none; meta-note:no direct requireRole; protected by uiAuthMiddleware
+/api/urlcat/feed-status	GET	viewer	false	false	true	7717	api/urlcat.ts:386	vis=admin-supported; danger=none; meta-note:no direct requireRole; protected by uiAuthMiddleware; read-only feed freshness/f
+/api/saas-feed/settings	GET	viewer	false	false	true	7763	api/urlcat.ts:596	vis=admin-supported; danger=none; meta-note:F3a-2: read the SaaS signed-feed configuration (configured vs runtime-activation
+/api/saas-feed/settings	PUT	admin	true	true	true	7883	api/urlcat.ts:615	vis=admin-supported; danger=medium; meta-note:F3a-2: set url/protocol/managed/enabled/refresh; validate→persist→publish; denie
+/api/saas-feed/overrides	GET	viewer	false	false	true	7896	api/urlcat.ts:680	vis=admin-supported; danger=none; meta-note:F3a-2: read the admin category-override set
+/api/saas-feed/overrides	PUT	admin	true	true	true	8028	api/urlcat.ts:705	vis=admin-supported; danger=medium; meta-note:F3a-2: full-set override replacement (empty ⇒ clear all); denied on a managed da
+/api/saas-feed/status	GET	viewer	false	false	true	7800	api/urlcat.ts:533	vis=admin-supported; danger=none; meta-note:F3b-4: read the signed-feed runtime status (state/provenance/freshness/counts)
+/api/saas-feed/refresh	POST	admin	true	true	true	7854	api/urlcat.ts:750	vis=admin-supported; danger=low; meta-note:F3b-4: manual signed-feed refresh (singleflight; deterministic accepted/in_progr
+/api/blockpage	GET	viewer	false	false	true	20011		vis=admin-supported; danger=none
+/api/blockpage	PUT	admin	true	true	true	20020		vis=admin-supported; danger=medium
+/proxy.pac	GET	public	false	false	true			vis=public-supported; danger=none; meta-note:Windows PAC clients cannot send credentials
+/pac/	GET	public	false	false	true			vis=public-supported; danger=none; meta-note:per-profile PAC endpoints; PAC clients cannot send credentials
+/api/pac-config	GET	viewer	false	false	true	14975	api/pac.ts:1507	vis=admin-supported; danger=none; meta-note:no direct requireRole; protected by uiAuthMiddleware
+/api/pac-config	POST	admin	true	true	true	15252	api/pac.ts:1515	vis=admin-supported; danger=medium
+/api/pac/profiles	GET	viewer	false	false	true	15095,15315	api/pac.ts:1144	vis=admin-supported; danger=none; meta-note:no direct requireRole; protected by uiAuthMiddleware
+/api/pac/profiles	POST	admin	true	true	true	15526	api/pac.ts:1205	vis=admin-supported; danger=medium
+/api/pac/profiles/	GET	viewer	false	false	true		api/pac.ts:1304	vis=admin-supported; danger=none; meta-note:no direct requireRole; protected by uiAuthMiddleware
+/api/pac/profiles/	POST	admin	true	true	true		api/pac.ts:1317,api/pac.ts:1351,api/pac.ts:1386,api/pac.ts:1408,api/pac.ts:1424	vis=admin-supported; danger=medium; meta-note:/{id}/lifecycle sub-resource: save-draft/publish/rollback (initiative PR 3)
+/api/pac/profiles/	PUT	admin	true	true	true	15526	api/pac.ts:1223(unwired)	vis=admin-supported; danger=medium
+/api/pac/profiles/	DELETE	admin	true	true	true	15583	api/pac.ts:1235	vis=admin-supported; danger=high
+/api/pac/pools	GET	viewer	false	false	true		api/pac.ts:1150	vis=admin-supported; danger=none; meta-note:no direct requireRole; protected by uiAuthMiddleware
+/api/pac/pools	POST	admin	true	true	true	15656	api/pac.ts:1258	vis=admin-supported; danger=medium
+/api/pac/pools/	GET	viewer	false	false	true			vis=admin-supported; danger=none; meta-note:no direct requireRole; protected by uiAuthMiddleware
+/api/pac/pools/	PUT	admin	true	true	true	15656	api/pac.ts:1271	vis=admin-supported; danger=medium
+/api/pac/pools/	DELETE	admin	true	true	true	15680	api/pac.ts:1283	vis=admin-supported; danger=high
+/api/pac/simulate	POST	viewer	true	false	true	15715	api/pac.ts:1532	vis=admin-supported; danger=medium; meta-note:read-only PAC steering simulation; POST carries the query body
+/api/pac/analyze	POST	viewer	true	false	true			vis=admin-supported; danger=medium; meta-note:read-only PAC steering diff/impact analysis; POST carries the query body; MUTATING-NO-GUI
+/api/pac/posture/inventory	GET	viewer	false	false	true	15015	api/pac.ts:1499	vis=admin-supported; danger=none; meta-note:no direct requireRole; protected by uiAuthMiddleware
+/api/pac/posture/diff	POST	viewer	true	false	true	15110		vis=admin-supported; danger=medium; meta-note:read-only candidate DIRECT-diff; POST carries the candidate config
+/api/pac/posture/exceptions	GET	viewer	false	false	true	15020	api/pac.ts:1439	vis=admin-supported; danger=none; meta-note:no direct requireRole; protected by uiAuthMiddleware
+/api/pac/posture/exceptions/	GET	viewer	false	false	true			vis=admin-supported; danger=none; meta-note:no direct requireRole; protected by uiAuthMiddleware
+/api/pac/posture/exceptions/	PUT	admin	true	true	true	15203	api/pac.ts:1475	vis=admin-supported; danger=medium
+/api/pac/posture/exceptions/	DELETE	admin	true	true	true	15223	api/pac.ts:1491	vis=admin-supported; danger=high
+/api/security	GET	viewer	false	false	true	9742		vis=admin-supported; danger=none
+/api/security	POST	admin	true	true	true	9785,9798,9811,9824,9836		vis=admin-supported; danger=medium
+/api/ca-cert	GET	viewer	false	false	true	2483,8813,13993		vis=admin-supported; danger=none
+/api/certs/upload	POST	admin	true	true	true	14025		vis=admin-supported; danger=medium
+/api/ssl-bypass	GET	viewer	false	false	true	9853		vis=admin-supported; danger=none; meta-note:GET branch protected by uiAuthMiddleware; no explicit requireRole call observed
+/api/ssl-bypass	POST	operator	true	true	true	9887		vis=admin-supported; danger=medium
+/api/ssl-bypass	DELETE	operator	true	true	true	9901		vis=admin-supported; danger=high
+/api/content-scan	GET	viewer	false	false	true			vis=admin-supported; danger=none; meta-note:deprecated alias of /api/dpi (T-10); GET branch protected by uiAuthMiddleware; n
+/api/content-scan	POST	operator	true	true	true			vis=admin-supported; danger=medium; meta-note:deprecated alias of /api/dpi (T-10); MUTATING-NO-GUI
+/api/content-scan	DELETE	operator	true	true	true			vis=admin-supported; danger=high; meta-note:deprecated alias of /api/dpi (T-10); MUTATING-NO-GUI
+/api/dpi	GET	viewer	false	false	true		api/contentsec.ts:677	vis=admin-supported; danger=none; meta-note:canonical path (T-10); GET branch protected by uiAuthMiddleware; no explicit req
+/api/dpi	POST	operator	true	true	true		api/contentsec.ts:699	vis=admin-supported; danger=medium
+/api/dpi	DELETE	operator	true	true	true		api/contentsec.ts:710	vis=admin-supported; danger=high
+/api/security-scan/status	GET	viewer	false	false	true	9912	api/contentsec.ts:132	vis=admin-supported; danger=none
+/api/security-scan/feeds/sync	POST	admin	true	true	true	10029	api/contentsec.ts:143	vis=admin-supported; danger=medium; meta-note:manual threat-feed sync; auditEvent added per C1.5 audit §3.2
+/api/security-scan/feeds/domain-allowlist	GET	viewer	false	false	true	10341	api/contentsec.ts:203	vis=admin-supported; danger=none
+/api/security-scan/feeds/domain-allowlist	PUT	admin	true	true	true	10367,10376	api/contentsec.ts:234	vis=admin-supported; danger=medium
+/api/security-scan/yara/reload	POST	admin	true	true	true	10045	api/contentsec.ts:461	vis=admin-supported; danger=medium
+/api/security-scan/yara/rules	GET	viewer	false	false	true	10176	api/contentsec.ts:288	vis=admin-supported; danger=none
+/api/security-scan/yara/rules	POST	admin	true	true	true	10270	api/contentsec.ts:350	vis=admin-supported; danger=medium
+/api/security-scan/yara/rules	PUT	admin	true	true	true			vis=admin-supported; danger=medium; MUTATING-NO-GUI
+/api/security-scan/yara/rules	DELETE	admin	true	true	true			vis=admin-supported; danger=high; MUTATING-NO-GUI
+/api/security-scan/yara/rules/	GET	viewer	false	false	true	10221	api/contentsec.ts:315	vis=admin-supported; danger=none
+/api/security-scan/yara/rules/	PUT	admin	true	true	true		api/contentsec.ts:364	vis=admin-supported; danger=medium
+/api/security-scan/yara/rules/	DELETE	admin	true	true	true	10284	api/contentsec.ts:384	vis=admin-supported; danger=high
+/api/security-scan/yara/validate	POST	operator	true	false	true	10254	api/contentsec.ts:424	vis=admin-supported; danger=medium; meta-note:dry-run validation; no audit
+/api/security-scan/yara/settings	GET	viewer	false	false	true	10059	api/contentsec.ts:493	vis=admin-supported; danger=none
+/api/security-scan/yara/settings	PUT	admin	true	true	true	10095	api/contentsec.ts:518	vis=admin-supported; danger=medium
+/api/security-scan/decompression	GET	viewer	false	false	true	10111		vis=admin-supported; danger=none
+/api/security-scan/decompression	PUT	admin	true	true	true	10139		vis=admin-supported; danger=medium
+/api/security-scan/exclusions	GET	viewer	false	false	true	10299	api/contentsec.ts:562	vis=admin-supported; danger=none
+/api/security-scan/exclusions	PUT	admin	true	true	true	10310	api/contentsec.ts:575	vis=admin-supported; danger=medium
+/api/security-scan/svc	GET	viewer	false	false	true		api/contentsec.ts:603	vis=admin-supported; danger=none
+/api/security-scan/cache	GET	viewer	false	false	true		api/contentsec.ts:635	vis=admin-supported; danger=none
+/api/security-scan/cache	DELETE	admin	true	true	true		api/contentsec.ts:646	vis=admin-supported; danger=high
+/api/content-scan/bypass	GET	viewer	false	false	true	10320		vis=admin-supported; danger=none; meta-note:deprecated alias of /api/dpi/bypass (T-10)
+/api/content-scan/bypass	PUT	admin	true	true	true	10329		vis=admin-supported; danger=medium; meta-note:deprecated alias of /api/dpi/bypass (T-10)
+/api/dpi/bypass	GET	viewer	false	false	true		api/contentsec.ts:735	vis=admin-supported; danger=none
+/api/dpi/bypass	PUT	admin	true	true	true		api/contentsec.ts:747	vis=admin-supported; danger=medium
+/api/alerts/webhooks	GET	viewer	false	false	true	11635,11670		vis=admin-supported; danger=none
+/api/alerts/webhooks	POST	operator	true	true	true	11702		vis=admin-supported; danger=medium
+/api/alerts/webhooks	PUT	operator	true	true	true	11700		vis=admin-supported; danger=medium
+/api/alerts/webhooks	DELETE	operator	true	true	true	11713		vis=admin-supported; danger=high
+/api/alerts/webhooks/test	POST	operator	true	false	true	11721		vis=admin-supported; danger=medium; meta-note:test-fire only; no audit
+/api/alerts/webhooks/history	GET	viewer	false	false	true	11748		vis=admin-supported; danger=none
+/api/ca/status	GET	viewer	false	false	true	18267		vis=admin-supported; danger=none
+/api/ca/key-provider	GET	viewer	false	false	true			vis=admin-supported; danger=none
+/api/ca/download	GET	viewer	false	false	true	18406		vis=admin-supported; danger=none
+/api/ca/cache-clear	POST	admin	true	true	true	18413		vis=admin-supported; danger=high
+/api/ca/rotate	POST	admin	true	true	true	18421,18429		vis=admin-supported; danger=high
+/api/ocsp	GET	viewer	false	false	true	18268		vis=admin-supported; danger=none; meta-note:GET branch protected by uiAuthMiddleware; no explicit requireRole call observed
+/api/ocsp	POST	admin	true	true	true	18438		vis=admin-supported; danger=medium
+/api/geoip	*	viewer	false	false	true	11449		vis=admin-supported; danger=medium
+/api/settings	GET	viewer	false	false	true	11145	api/policyAuth.ts:424	vis=admin-supported; danger=none; meta-note:GET branch protected by uiAuthMiddleware; no explicit requireRole call observed
+/api/settings	POST	admin	true	true	true	11915		vis=admin-supported; danger=medium
+/api/export	*	viewer	false	false	true	11050	features/monitor/HistoryPage.tsx:245	vis=admin-supported; danger=medium
+/api/config/export	GET	admin	false	true	true	8255,8266		vis=admin-supported; danger=none
+/api/config/import	POST	admin	true	true	true	8320,8345		vis=admin-supported; danger=high
+/api/config/versions	GET	viewer	false	false	true	8447		vis=admin-supported; danger=none
+/api/config/versions	POST	admin	true	false	true	8525		vis=admin-supported; danger=medium; meta-note:rollback; audit delegated
+/api/config/diff	GET	viewer	false	false	true	8473		vis=admin-supported; danger=none
+/api/config/rollback-scope	GET	viewer	false	false	true	8422		vis=admin-supported; danger=none
+/api/settings/default-auth-outcome	PUT	admin	true	true	true	11133	api/policyAuth.ts:437	vis=admin-supported; danger=medium
+/api/settings/unauth-mode	PUT	admin	true	true	true			vis=admin-supported; danger=medium; meta-note:legacy alias for /api/settings/default-auth-outcome; MUTATING-NO-GUI
+/api/settings/log-level	GET	viewer	false	false	true	11178		vis=admin-supported; danger=none
+/api/settings/log-level	PUT	admin	true	true	true	11947		vis=admin-supported; danger=medium
+/api/settings/network	GET	viewer	false	false	true	11200,14050		vis=admin-supported; danger=none
+/api/settings/network	POST	admin	true	true	true	11933		vis=admin-supported; danger=medium
+/api/session-timeout	GET	viewer	false	false	true	11151		vis=admin-supported; danger=none
+/api/session-timeout	POST	admin	true	true	true	11218		vis=admin-supported; danger=medium
+/api/session-secret	GET	viewer	false	false	true	11232		vis=admin-supported; danger=none
+/api/session-secret	POST	admin	true	true	true	11258		vis=admin-supported; danger=medium
+/api/ui-allow-ips	GET	admin	false	false	true	11183		vis=admin-supported; danger=none; meta-note:AST shows requireRole(admin) for both methods (uniform)
+/api/ui-allow-ips	POST	admin	true	true	true	11328		vis=admin-supported; danger=medium
+/api/syslog	GET	admin	false	false	true	11158,11415		vis=admin-supported; danger=none; meta-note:AST shows requireRole(admin) for both methods (uniform)
+/api/syslog	POST	admin	true	true	true	11400,11431		vis=admin-supported; danger=medium
+/api/syslog/test	POST	admin	true	false	true			vis=admin-supported; danger=medium; meta-note:test-fire only; no audit; MUTATING-NO-GUI
+/api/logger	GET	viewer	false	false	true	11485		vis=admin-supported; danger=none
+/api/metrics-config	GET	viewer	false	false	true	11495		vis=admin-supported; danger=none
+/api/metrics-config	POST	admin	true	true	true	11511,11523		vis=admin-supported; danger=medium
+/api/otlp	GET	admin	false	false	true	11535		vis=admin-supported; danger=none; meta-note:AST shows requireRole(admin) for both methods (uniform)
+/api/otlp	POST	admin	true	true	true	11601,11616		vis=admin-supported; danger=medium
+/api/connlimit	GET	viewer	false	false	true	19986		vis=admin-supported; danger=none
+/api/connlimit	POST	admin	true	true	true	20001		vis=admin-supported; danger=medium
+/api/upstream	GET	viewer	false	false	true	18454	api/upstream.ts:756	vis=admin-supported; danger=none; meta-note:GET branch protected by uiAuthMiddleware; no explicit requireRole call observed
+/api/upstream	POST	admin	true	true	true			vis=admin-supported; danger=medium; MUTATING-NO-GUI
+/api/upstream/settings	GET	viewer	false	false	true			vis=admin-supported; danger=none; meta-note:no direct requireRole; protected by uiAuthMiddleware
+/api/upstream/health	POST	admin	true	true	true	18742	api/upstream.ts:1127	vis=admin-supported; danger=medium; meta-note:2F-D: manual probe run — single-flight, 10s window (429 probe_in_flight|probe_ra
+/api/upstream/entries	POST	admin	true	true	true	18645	api/upstream.ts:990	vis=admin-supported; danger=medium; meta-note:2F-C: create a managed entry (server ULID; credential-free; document-revision fe
+/api/upstream/entries/	PUT	admin	true	true	true	18644	api/upstream.ts:1013	vis=admin-supported; danger=medium; meta-note:2F-C: update {id} (entry-revision fenced; 409 credential_bound on authority chan
+/api/upstream/entries/	DELETE	admin	true	true	true	18667	api/upstream.ts:1034	vis=admin-supported; danger=medium; meta-note:2F-C: delete {id} (?revision=; 409 credential_present)
+/api/upstream/entries/	POST	admin	true	true	true	18709,18733	api/upstream.ts:1067,api/upstream.ts:1086	vis=admin-supported; danger=high; meta-note:2F-C: {id}/credential replace (T2) / clear (T3, confirm=id); password write-only
+/api/cluster/status	GET	viewer	false	false	true	18896,19398		vis=admin-supported; danger=none
+/api/cluster/mode	POST	admin	true	false	true	19499		vis=admin-supported; danger=medium; meta-note:switches CP/DP role; audit delegated
+/api/cluster/tokens	GET	viewer	false	false	true	19153,19843		vis=admin-supported; danger=none
+/api/cluster/tokens	POST	admin	true	false	true	19774		vis=admin-supported; danger=medium; meta-note:audit delegated
+/api/cluster/tokens	DELETE	admin	true	true	true	19830,19852		vis=admin-supported; danger=high
+/api/cluster/nodes	GET	viewer	false	false	true			vis=admin-supported; danger=none
+/api/cluster/revoke	POST	admin	true	true	true	19813		vis=admin-supported; danger=high
+/api/cluster/labels	POST	admin	true	true	true	19915		vis=admin-supported; danger=medium
+/api/cluster/node-groups	GET	viewer	false	false	true	19254		vis=admin-supported; danger=none
+/api/cluster/node-groups	POST	admin	true	false	true	19295		vis=admin-supported; danger=medium; meta-note:audit delegated
+/api/cluster/node-groups	DELETE	admin	true	false	true	19313		vis=admin-supported; danger=high; meta-note:audit delegated
+/api/cluster/node-groups/membership	GET	viewer	false	false	true			vis=admin-supported; danger=none
+/api/cluster/drain	POST	admin	true	true	true	19883		vis=admin-supported; danger=medium
+/api/cluster/metrics	GET	viewer	false	false	true	19933		vis=admin-supported; danger=none
+/api/cluster/convergence	GET	viewer	false	false	true	19950		vis=admin-supported; danger=none
+/api/cluster/ca	GET	viewer	false	false	true	19024		vis=admin-supported; danger=none
+/api/cluster/ca	POST	admin	true	true	true	19137		vis=admin-supported; danger=medium
+/api/cluster/rate-limits	GET	viewer	false	false	true	19199		vis=admin-supported; danger=none
+/api/cluster/audit	GET	viewer	false	false	true	19445		vis=admin-supported; danger=none
+/api/cluster/revocations	GET	viewer	false	false	true	19433		vis=admin-supported; danger=none
+/api/cluster/rotation	GET	viewer	false	false	true	19096		vis=admin-supported; danger=none
+/api/cluster/ha	GET	viewer	false	false	true	19595		vis=admin-supported; danger=none
+/api/cluster/ha	POST	admin	true	false	true	19532		vis=admin-supported; danger=medium; meta-note:no direct auditEvent observed
+/api/cluster/ha/promote	POST	admin	true	true	true	19562		vis=admin-supported; danger=high
+/api/cluster/bandwidth	GET	viewer	false	false	true	19326		vis=admin-supported; danger=none
+/api/cluster/bandwidth	POST	admin	true	true	true	19370		vis=admin-supported; danger=medium
+/api/cluster/bandwidth	DELETE	admin	true	true	true	19388		vis=admin-supported; danger=high
+/api/cluster/bootstrap/	*	public	false	false	false			exempt:non-rest-surface; vis=intentionally-undocumented; danger=medium; meta-note:on uiAuthMiddleware's public allowlist; its own single-use, time-limited enrollm
+/api/cdr/config	GET	viewer	false	false	true	11981,12119	api/cdr.ts:96	vis=admin-supported; danger=none
+/api/cdr/config	PUT	admin	true	true	true	12088	api/cdr.ts:116	vis=admin-supported; danger=medium; meta-note:audits via delegated apiCDRConfigToggle (auditEventDiff cdr.config.toggle)
+/api/cdr/instances	GET	viewer	false	false	true	11983,12102,12118	api/cdr.ts:269	vis=admin-supported; danger=none
+/api/cdr/instances	DELETE	admin	true	true	true	12221	api/cdr.ts:295	vis=admin-supported; danger=high
+/api/cdr/instances/enroll	POST	admin	true	true	true	12202	api/cdr.ts:382	vis=admin-supported; danger=high
+/api/cdr/instances/enroll/recover	POST	admin	true	true	true		api/cdr.ts:552	vis=admin-supported; danger=medium; meta-note:2E-C R8: fresh authoritative EnrollStatus resolution; mutates only the local rec
+/api/cdr/instances/enroll/receipts	GET	viewer	false	false	true		api/cdr.ts:661(unwired)	vis=admin-supported; danger=none
+/api/cdr/instances/enroll/receipts	DELETE	admin	true	true	true		api/cdr.ts:672(unwired)	vis=admin-supported; danger=medium
+/api/cdr/instances/revoke	POST	admin	true	true	true	12237	api/cdr.ts:451,api/cdr.ts:467	vis=admin-supported; danger=high
+/api/cdr/policies	GET	viewer	false	false	true	12250	api/cdr.ts:795	vis=admin-supported; danger=none
+/api/cdr/policies	POST	admin	true	true	true	12302	api/cdr.ts:820	vis=admin-supported; danger=medium
+/api/cdr/policies	DELETE	admin	true	true	true	12312	api/cdr.ts:831,api/cdr.ts:849	vis=admin-supported; danger=high
+/api/cdr/health	GET	viewer	false	false	true	11982,12101	api/cdr.ts:936	vis=admin-supported; danger=none
+/api/cdr/test	POST	admin	true	true	true	12347	api/cdr.ts:1014	vis=admin-supported; danger=medium
+/api/diagnostics	GET	viewer	false	false	true	18756	api/ops.ts:476	vis=admin-supported; danger=none
+/healthz	GET	public	false	false	true			vis=health-ops; danger=none; meta-note:LB probe
+/api/governance/control-plane	GET	admin	false	false	true	18800	api/ops.ts:562	vis=admin-supported; danger=none; meta-note:C3: read-only governance surface; admin-only by design
+/api/releases	GET	viewer	false	false	true	17871		vis=admin-supported; danger=none
+/api/releases/current	GET	viewer	false	false	true	18040		vis=admin-supported; danger=none
+/api/releases/dispatch/status	GET	viewer	false	false	true	18065		vis=admin-supported; danger=none
+/api/releases/dispatch	POST	admin	true	false	true	18144		vis=admin-supported; danger=medium; meta-note:async dispatch; audited by DispatchService via auditAdd (not handler auditEvent)
+/api/releases/dispatch/resume	POST	admin	true	false	true	18185		vis=admin-supported; danger=medium; meta-note:re-poll existing op_id; never calls Apply; audited by DispatchService
+/api/releases/catalog-refresh	POST	admin	true	true	true	17851		vis=admin-supported; danger=medium; meta-note:re-fetch the catalog from the configured origin + reload; verification unchanged
+/api/backups	GET	viewer	false	false	true	16401		vis=admin-supported; danger=none; meta-note:read-only backup archive listing via the CP-local maintenance agent
+/api/backups	POST	admin	true	true	true	16498		vis=admin-supported; danger=medium; meta-note:trigger an on-demand backup via the CP-local maintenance agent's existing POST /
+/api/backups/operations/	GET	viewer	false	false	true	16540		vis=admin-supported; danger=none; meta-note:poll a triggered backup op via the CP-local maintenance agent's existing GET /v1
+/api/maintenance-agent	GET	viewer	false	false	true	16584		vis=admin-supported; danger=none; meta-note:read-only agent version/privilege-posture/compose-stack health via the CP-local 
+/api/support/status	GET	viewer	false	false	true	16366		vis=admin-supported; danger=none; meta-note:read-only support subsystem inventory: engine/redaction versions + registered co
+/api/health/explain	GET	viewer	false	false	true	16365		vis=admin-supported; danger=none; meta-note:explained operator-contract health verdict: per-check status + operator_action
+/api/support/bundles	GET	viewer	false	false	true	16367		vis=admin-supported; danger=none; meta-note:list persisted bundles (id/created/sections/size)
+/api/support/bundles	POST	admin	true	true	true	17018		vis=admin-supported; danger=medium; meta-note:create a redacted csb/1 support bundle over the registered collectors; admin (a 
+/api/support/bundles/{id}	GET	operator	false	true	true	16952		vis=admin-supported; danger=none; meta-note:download a created bundle by id; operator+ (bundle may contain INTERNAL sections
+/api/support/bundles/{id}	DELETE	operator	true	true	true	17509		vis=admin-supported; danger=high; meta-note:delete a persisted bundle by id; operator+; in-product reclaim path; audited as 
+/api/support/bundles/{id}/redaction-report	GET	viewer	false	false	true	17731		vis=admin-supported; danger=none; meta-note:counts-only redaction report (masked/dropped/scrubbed + class_max per section); 
+/api/support/bundles/{id}/approve	POST	admin	true	true	true	17527		vis=admin-supported; danger=medium; meta-note:approve a pending bundle for download after redaction-report review (mandatory-p
+/api/support/bundles/{id}/validate	GET	viewer	false	false	true	17716		vis=admin-supported; danger=none; meta-note:re-derive + check the bundle's per-section SHA-256 against its manifest (tamper 
+/api/support/bundles/{id}/download-encrypted	POST	operator	true	true	true	17685		vis=admin-supported; danger=medium; meta-note:download a READY bundle wrapped in the PSCA passphrase envelope (AES-256-GCM); o
+/api/support/bundles/{id}/download-sealed	POST	operator	true	true	true	17663		vis=admin-supported; danger=medium; meta-note:download a READY bundle sealed to a recipient X25519 public key (NaCl anonymous 
+/api/support/bundles/{id}/exports	GET	viewer	false	false	true	17784		vis=admin-supported; danger=none; meta-note:recent export/exfiltration history for one bundle (actor/time/action) scanned fr
+/api/support/bundles/{id}/manifest	GET	viewer	false	false	true	17811		vis=admin-supported; danger=none; meta-note:bundle manifest metadata (section inventory/sizes/classes/status + integrity has
+/api/support/recipients	GET	viewer	false	false	true	17566		vis=admin-supported; danger=none; meta-note:list registered sealing recipients (name + public key + fingerprint; nothing sec
+/api/support/recipients	POST	admin	true	true	true	17604		vis=admin-supported; danger=medium; meta-note:register a named recipient (validates the X25519 key against the low-order guard
+/api/support/recipients/{name}	PUT	admin	true	true	true	17625		vis=admin-supported; danger=medium; meta-note:rotate a registered recipient's key in place (re-validated + re-fingerprinted); 
+/api/support/recipients/{name}	DELETE	operator	true	true	true	17640		vis=admin-supported; danger=high; meta-note:remove a registered recipient; operator+; audited as support.recipient.delete
+/api/support/debug-level	GET	viewer	false	false	true	16368		vis=admin-supported; danger=none; meta-note:effective capture level + elevation state + remaining TTL
+/api/support/debug-level	POST	admin	true	true	true	17431		vis=admin-supported; danger=medium; meta-note:elevate the default bundle capture depth for a bounded window (mandatory positiv
+/api/support/debug-level	DELETE	operator	true	true	true	17442		vis=admin-supported; danger=high; meta-note:revert the capture level to baseline immediately; operator+; audited as support.
+/api/support/retention	GET	viewer	false	false	true	16369		vis=admin-supported; danger=none; meta-note:current retention caps + defaults + bounds + pending-eviction projection
+/api/support/retention	PUT	admin	true	true	true	17478,17490		vis=admin-supported; danger=medium; meta-note:set the configurable count/age retention caps (partial {keep, max_age_days}; a c
+/api/support/upload/config	GET	viewer	false	false	true	16687		vis=admin-supported; danger=none; meta-note:M6: read the node-local secure-upload posture (default not_enabled; no secret ex
+/api/support/upload/config	PUT	admin	true	true	true	16724		vis=admin-supported; danger=medium; meta-note:M6: set the upload enable flag + TAC origin (https, non-private literal IP refus
+/api/support/tac-trust	GET	viewer	false	false	true	16799		vis=admin-supported; danger=none; meta-note:M6: resolved TAC recipient trust set for encrypt-to-TAC (key id + alg + fingerpr
+/api/support/uploads	GET	viewer	false	false	true	16827		vis=admin-supported; danger=none; meta-note:M6: list the outbound upload queue (per-bundle state/attempts/receipt; no secret
+/api/support/bundles/{id}/upload	GET	viewer	false	false	true			vis=admin-supported; danger=none; meta-note:M6: one bundle's upload status + signed receipt (from the durable queue entry); 
+/api/support/bundles/{id}/upload	POST	admin	true	true	true	17551		vis=admin-supported; danger=high; meta-note:M6: explicit per-bundle upload CONSENT — seal the READY bundle to TAC and enqueu
+/api/support/telemetry/preview	GET	admin	false	false	true	16660		vis=admin-supported; danger=none; meta-note:M7 Slice 1: read-only preview of the exact current support-telemetry sample (sch
+/api/support/telemetry/config	GET	admin	false	false	true	16744		vis=admin-supported; danger=none; meta-note:M7 Slice 2: read the node-local telemetry consent/config posture (enabled/effect
+/api/support/telemetry/config	PUT	admin	true	true	true	16784		vis=admin-supported; danger=medium; meta-note:M7 Slice 2: set telemetry enabled/origin/credential (bearer-mandatory to enable;
+/api/diagnose/storage	POST	operator	true	true	true	17092	api/diagnose.ts:644	vis=admin-supported; danger=medium; meta-note:local read-only storage diagnosis (writability probe + free space + data-dir sta
+/api/diagnose/upstream	POST	operator	true	true	true	17126	api/diagnose.ts:644	vis=admin-supported; danger=medium; meta-note:upstream pool health/circuit diagnosis over the existing health-loop state (reda
+/api/diagnose/dns	POST	operator	true	true	true	17350	api/diagnose.ts:644	vis=admin-supported; danger=medium; meta-note:bounded, SSRF-guarded DNS resolution probe of a bare hostname (private-resolving
+/api/diagnose/tls	POST	operator	true	true	true	17389	api/diagnose.ts:644	vis=admin-supported; danger=medium; meta-note:bounded, SSRF-guarded TLS handshake + chain/expiry check of host:port (private t
+/api/diagnose/cluster	POST	operator	true	true	true	17163	api/diagnose.ts:644	vis=admin-supported; danger=medium; meta-note:cluster/HA posture diagnosis over in-memory state (role, lease, node counts, wri
+/api/diagnose/etcd	POST	operator	true	true	true	17213	api/diagnose.ts:644	vis=admin-supported; danger=medium; meta-note:bounded, read-only reachability probe of the HA fencing-lease (etcd) backend (ho
+/api/diagnose/config	POST	operator	true	true	true	17254	api/diagnose.ts:644	vis=admin-supported; danger=medium; meta-note:live config-snapshot validity (same cap validation that gates a CP→DP sync) + no
+/api/diagnose/support	POST	operator	true	true	true	17311	api/diagnose.ts:644	vis=admin-supported; danger=medium; meta-note:support-bundle store health: bundle count/size/age spread, retention bounds, jan
+/api/diagnose/all	POST	operator	true	true	true	17036	api/diagnose.ts:644	vis=admin-supported; danger=medium; meta-note:aggregate of the no-input local verbs (storage+upstream+cluster+config) in one c
+/api/mcp/overview	GET	viewer	false	false	true	20687,22984		vis=admin-supported; danger=none
+/api/mcp/health	GET	viewer	false	false	true	22688		vis=admin-supported; danger=none
+/api/mcp/servers	GET	viewer	false	false	true	21322,22419		vis=admin-supported; danger=none
+/api/mcp/servers/refresh	POST	admin	true	true	true			vis=admin-supported; danger=medium; meta-note:authenticated peer observation (blocker 11 §7): dials the registered server and ; MUTATING-NO-GUI
+/api/mcp/tools	GET	viewer	false	false	true	21327,22421		vis=admin-supported; danger=none
+/api/mcp/decisions	GET	viewer	false	false	true	20976		vis=admin-supported; danger=none
+/api/mcp/decision-explain	GET	viewer	false	false	true	21114		vis=admin-supported; danger=none
+/api/mcp/policy	GET	viewer	false	false	true	22976,23272		vis=admin-supported; danger=none
+/api/mcp/policy-simulate	POST	operator	true	false	true	23073		vis=admin-supported; danger=none; meta-note:validate/simulate/compare a candidate on the shared PR-6 engine; POST by method 
+/api/mcp/publications	GET	viewer	false	false	true	22193		vis=admin-supported; danger=none
+/api/mcp/publications	POST	operator	true	true	true	23293		vis=admin-supported; danger=high
+/api/mcp/publication-decision	POST	admin	true	true	true	22361		vis=admin-supported; danger=high; meta-note:four-eyes approve/reject/publish of a publication request; commit-before-publish
+/api/mcp/approvals	GET	viewer	false	false	true	22191		vis=admin-supported; danger=none
+/api/mcp/approval-decision	POST	admin	true	true	true	22361		vis=admin-supported; danger=high; meta-note:four-eyes approve/reject of an operational approval; never executes
+/api/mcp/tool-approvals	GET	viewer	false	false	true			vis=admin-supported; danger=none; meta-note:ADR-0034 tenant-scoped tool-trust approvals list/get (safe view; no secret/raw s
+/api/mcp/tool-approvals	POST	operator	true	true	true			vis=admin-supported; danger=medium; meta-note:ADR-0034 create a pending tool-trust request bound to an exact reviewed fingerpr; MUTATING-NO-GUI
+/api/mcp/tool-approval-decision	POST	admin	true	true	true			vis=admin-supported; danger=high; meta-note:ADR-0034 approve[shadow]/reject/revoke a tool-trust decision; approve materializ; MUTATING-NO-GUI
+/api/mcp/config	GET	viewer	false	false	true	22839		vis=admin-supported; danger=none
+/api/mcp/config	PUT	admin	true	true	true	22919		vis=admin-supported; danger=high
+/api/mcp/management-access	GET	viewer	false	false	true	22597		vis=admin-supported; danger=none
+/api/mcp/distribution	GET	viewer	false	false	true	20689,21690,22140,22695		vis=admin-supported; danger=none; meta-note:PR-10 signed CP→DP distribution status (safe fields only; no key/signature/raw s
+/api/mcp/distribution/acks	GET	viewer	false	false	true	22144		vis=admin-supported; danger=none; meta-note:PR-UX-5 capability-scoped per-DP acknowledgement read model (counts + rows; not-
+/api/mcp/rollback	POST	admin	true	true	true	21718		vis=admin-supported; danger=high; meta-note:PR-10 four-eyes atomic rollback to a retained signed snapshot; Management MCP ma
+/api/mcp/rollout	GET	viewer	false	false	true	20688,21415,21433,22136		vis=admin-supported; danger=none; meta-note:PR-11 rollout status: desired/local/fleet-effective mode, scope, metrics, DP ack
+/api/mcp/rollout/transition	POST	admin	true	true	true	21682		vis=admin-supported; danger=high; meta-note:PR-11 one-stage promotion / demotion via the signed publication path; Production
+/api/mcp/rollout/scope	GET	viewer	false	false	true	22138		vis=admin-supported; danger=none; meta-note:PR-11 current rollout scope + revision/hash (safe); PR-UX-5 enriched with kind/e
+/api/mcp/rollout/scope	PUT	admin	true	true	true			vis=admin-supported; danger=high; meta-note:PR-11 scope widening via the signed publication path (four-eyes); MUTATING-NO-GUI
+/api/mcp/rollout/scope/validate	POST	viewer	true	false	true	22000		vis=admin-supported; danger=none; meta-note:PR-UX-5 read-only candidate-scope validation + diff preview; POST by method conv
+/api/mcp/rollout/evidence	GET	viewer	false	false	true	22146		vis=admin-supported; danger=none; meta-note:PR-11 measured evidence-window progress; production remains qualification-locked
+/api/mcp/rollout/emergency	POST	admin	true	true	true	21607,21629		vis=admin-supported; danger=high; meta-note:PR-11 node-local emergency kill switch (narrows only; never promotes/widens/enab
+/api/mcp/rollout/rehearse-rollback	POST	admin	true	true	true	21650		vis=admin-supported; danger=medium; meta-note:PR-11 record a rollback rehearsal (local evidence)
+/api/mcp/rollout/rehearse-rollback-authoritative	POST	admin	true	true	true			vis=admin-supported; danger=medium; meta-note:Canary-gate: run the AUTHORITATIVE rollback rehearsal through the real coordinat; MUTATING-NO-GUI
+/api/mcp/canary/shadow-exit-review	GET	viewer	false	false	true			vis=admin-supported; danger=none; meta-note:Canary-gate: Shadow Exit Review attestation status
+/api/mcp/canary/shadow-exit-review	POST	admin	true	true	true			vis=admin-supported; danger=medium; meta-note:Canary-gate: create durable Shadow Exit Review PASSED attestation; MUTATING-NO-GUI
+/api/mcp/canary/shadow-exit-review	DELETE	admin	true	true	true			vis=admin-supported; danger=medium; meta-note:Canary-gate: revoke Shadow Exit Review attestation; MUTATING-NO-GUI
+/api/mcp/executions	GET	viewer	false	false	true			vis=admin-supported; danger=none; meta-note:PR-11 bounded execution history (counts only; no tenant/subject/argument/token)
+/api/mcp/upstream-health	GET	viewer	false	false	true			vis=admin-supported; danger=none; meta-note:PR-11 upstream-leg health (bounded counts)
