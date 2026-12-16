@@ -148,7 +148,7 @@ func (c *checker) expansions() {
 			continue
 		}
 		seen[e.ID] = true
-		ok := c.expansionValid(e, base)
+		ok := c.expansionValid(e)
 		if c.addable(e, x, base) && ok {
 			valid[e.ID] = e
 		}
@@ -205,7 +205,7 @@ func (c *checker) addable(e *Expansion, x *ExpansionsInput, base map[string]Expa
 }
 
 // expansionValid applies every rule to one entry and reports whether it holds.
-func (c *checker) expansionValid(e *Expansion, base map[string]Expansion) bool {
+func (c *checker) expansionValid(e *Expansion) bool {
 	where := ExpansionsPath + ": " + e.ID
 	n := len(c.problems)
 	kind, _, _ := strings.Cut(e.ID, ":")
