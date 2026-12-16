@@ -169,6 +169,10 @@ admin); delivery/rejection/deferral are audited as `support.bundle.upload{,_reje
 - **Consent returns 409 "no TAC recipient trust key configured"** — the build has
   no baked key and none is configured; set `CULVERT_TAC_TRUST_KEYS` (§2a) or use
   offline export.
+- **Consent returns 409 "CULVERT_TAC_ACTIVE_KEY_ID=… names none of the trusted
+  TAC keys"** — keys are trusted, but the active-key id does not match any of
+  them (Support → TAC trust keys shows the same warning and lists the valid
+  ids). Correct or unset `CULVERT_TAC_ACTIVE_KEY_ID` and restart.
 - **Consent returns 409 "bundle pending approval"** — approve the bundle first.
 - **Consent returns 400** — missing `confirm:true`, missing/invalid `case_id`, or a
   `case_id` that disagrees with the bundle's bound case.
