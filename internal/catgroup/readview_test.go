@@ -69,6 +69,7 @@ func TestReadView_EveryMutatorRepublishes(t *testing.T) {
 	t.Run("Delete", rvRepublishDelete)
 	t.Run("DeleteByID", rvRepublishDeleteByID)
 	t.Run("ReplaceAll", rvRepublishReplaceAll)
+	t.Run("ReplaceAllFromPeer", rvRepublishReplaceAllFromPeer)
 	t.Run("Load", rvRepublishLoad)
 	t.Run("restoreSnapshot", rvRepublishRestoreSnapshot)
 }
@@ -178,6 +179,18 @@ func rvRepublishReplaceAll(t *testing.T) {
 	}
 }
 
+func rvRepublishReplaceAllFromPeer(t *testing.T) {
+	s := New()
+	rvSeed(t, s, "Prod", "ai")
+	s.ReplaceAllFromPeer([]Group{{ID: "peer-id", Name: "Peer", Categories: []string{"marketing"}}})
+	if s.GetByName("prod") != nil {
+		t.Error("after ReplaceAllFromPeer: a replaced group still resolves")
+	}
+	if matched, resolved := s.MatchesCategoryByID("peer-id", "marketing"); !matched || !resolved {
+		t.Fatalf("after ReplaceAllFromPeer: matched=%v resolved=%v, want both true", matched, resolved)
+	}
+}
+
 func rvRepublishLoad(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "groups.json")
 	src := New()
@@ -198,7 +211,7 @@ func rvRepublishRestoreSnapshot(t *testing.T) {
 	snap := s.List()
 	rvMust(t, "Update", s.Update("Prod", []string{"marketing"}))
 
-	s.restoreSnapshot(snap, s.Version())
+	s.restoreSnapshot(snap, s.Version(), s.EmptyAuthoritative())
 	if matched, _ := s.MatchesCategoryByID(id, "ai"); !matched {
 		t.Error("after restoreSnapshot: the restored category does not match")
 	}
@@ -413,8 +426,8 @@ func TestReadView_EveryWriterPublishes(t *testing.T) {
 func TestReadView_WriterInventoryIsComplete(t *testing.T) {
 	writers, _ := rvPackageWriters(t)
 	want := []string{
-		"Add", "Delete", "DeleteByID", "Load", "Rename", "ReplaceAll",
-		"Update", "UpdateByID", "restoreSnapshot",
+		"Add", "Delete", "DeleteByID", "Load", "Rename",
+		"Update", "UpdateByID", "replaceAll", "restoreSnapshot",
 	}
 	if strings.Join(writers, ",") != strings.Join(want, ",") {
 		t.Errorf("group-tree writer inventory = %v, want %v.\n"+
