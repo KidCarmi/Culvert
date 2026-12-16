@@ -548,6 +548,11 @@ step "Setting up Culvert"
 if [[ -f "./docker-compose.yml" ]] && grep -q "culvert" ./docker-compose.yml 2>/dev/null; then
   info "Already inside a Culvert checkout/deployment dir: $(pwd)"
   INSTALL_DIR="$(pwd)"
+  # A fresh clone has no .env (it is never committed) yet shares the same
+  # compose project + volumes as a prior stack dir whose basename also
+  # lowercases to "culvert" — the same hazard as a newly provisioned dir
+  # below. No-op when this dir already has a .env.
+  carry_forward_prior_secrets
 elif [[ -f "$INSTALL_DIR/docker-compose.yml" ]]; then
   info "Culvert deployment already exists at $INSTALL_DIR"
 else
