@@ -131,8 +131,10 @@ implicit initialization and shared runtime variables, with negative controls.
    handle. Concurrent ownership, CP→DP/ingress/diagnostic wiring and unchanged
    freshness verdicts are the acceptance gates. See [ADR-0038](../docs/adr/0038-instance-owned-admission-state.md)
    and [evidence](../docs/engineering/admission-state-ownership.md).
-3. **Implemented — admission engine extraction (ADR-0039).** Depends on merged
-   #1523. `internal/admission` owns filters, local windows, shared prefix
+3. **Complete — admission engine extraction (ADR-0039), #1524/#1525.**
+   #1524 was merged into #1525; #1525 landed on main as
+   `3fcc07e7ab5d1e3bd4d19e6cadc8bb63b682f3af`, after #1523.
+   `internal/admission` owns filters, local windows, shared prefix
    matching, remote state and derived freshness/episode accounting. Main retains
    composition, persistence/rollback, HTTP/SOCKS5, gossip DTO/transport, CP fleet
    aggregation, cleanup lifecycle, metrics/API and transition logging. Aliases
@@ -198,6 +200,17 @@ Treat a published remote map as transferred and immutable. Configure/enable
 switches retain history; lifecycle cancellation belongs to the caller. Engine tests must run with `go test ./internal/admission` without
 application globals; adapters continue to test real composition from main.
 The concurrent-owner tests and publication negative controls enforce this seam.
+
+## Policy development guidance
+
+From #1526 (ADR-0040), carried forward when it was rebuilt on current main.
+Until the ADR-0040 lookup-owner step (IM-006) is accepted, put access-decision
+changes in the one `evalAccessRules` path and its canonical matchers; do not add
+a tester/replay evaluator. Domain matching tests should use explicitly owned
+lookup fixtures once that seam lands. Keep activation, durable mutations,
+accounting and live generation fences in main. The proposed package boundary
+does not make category/geo state one atomic snapshot, and must not weaken
+`policyRulePersistable` or export it as a callback.
 
 ## Policy pure-core mapping (2026-10-30, shortlist item 4)
 
