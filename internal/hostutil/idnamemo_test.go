@@ -306,10 +306,15 @@ func TestIDNMemo_OversizeHostsAreNotRetained(t *testing.T) {
 		// What the 1 KiB raw gate admits, with an ACE label so it reaches the
 		// slow path rather than the already-canonical fast path.
 		{"ValidACE", "xn--bcher-kva." + strings.Repeat("a", 980) + ".com"},
-		// The ok=false shape: a malformed ACE label on an oversize authority.
+		// The ok=false shape: a malformed (empty) ACE label on an oversize
+		// authority. x/net v0.65.0 rejects the empty "xn--" label (UTS #46 V4).
 		{"MalformedACE", "xn--." + strings.Repeat("b", 990) + ".com"},
-		// Non-ASCII, so the fast path rejects it and idna does the work.
-		{"Unicode", strings.Repeat("ü", 400) + ".example.com"},
+		// Non-ASCII, so the fast path rejects it and idna does the work. Short
+		// labels, so it normalizes (ok=true) to a canonical form over the bound.
+		{"Unicode", strings.TrimSuffix(strings.Repeat("üüüüü.", 40), ".") + ".example.com"},
+		// One 400-rune label: past x/net's 256-rune punycode cap
+		// (CVE-2026-97044), so ok=false on an oversize key.
+		{"UnicodeOverlongLabel", strings.Repeat("ü", 400) + ".example.com"},
 		// Exactly one byte over the limit — the boundary.
 		{"OneOverLimit", "xn--bcher-kva." + strings.Repeat("c", maxMemoHostLen-13) + ".de"},
 	}
@@ -321,7 +326,10 @@ func TestIDNMemo_OversizeHostsAreNotRetained(t *testing.T) {
 				t.Fatalf("probe host is %d bytes, not oversize — the case proves nothing", len(lowered))
 			}
 			wantNorm, wantOK := normalizeHostStrictUncached(lowered)
-			if len(wantNorm) <= maxMemoHostLen {
+			// Each case must reach one of the two non-retention gates: a FAILED
+			// normalization of an oversize key, or a SUCCESSFUL one whose
+			// canonical form is over the value bound.
+			if wantOK && len(wantNorm) <= maxMemoHostLen {
 				t.Fatalf("probe host canonicalizes to %d bytes, inside the value bound — "+
 					"this case no longer proves non-retention", len(wantNorm))
 			}
