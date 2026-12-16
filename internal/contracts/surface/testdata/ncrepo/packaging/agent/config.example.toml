@@ -1,0 +1,5 @@
+# Example agent configuration (operator-facing).
+allow_peers = ["culvert"]
+# How long to wait before treating an interrupted operation as settled.
+interrupted_settle = "30s"
+resume_interrupted_gate = true

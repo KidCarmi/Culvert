@@ -126,7 +126,7 @@ image_allowlist = '^ghcr\.io/kidcarmi/culvert(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{
 proxy_repo = "ghcr.io/kidcarmi/culvert"
 
 # What startup does with an image change a previous agent process left
-# unfinished (contract AGT-900). Startup-only; there is no API to change it.
+# unfinished (contract AGT-900). Startup-only; see "Remote recovery policy" below.
 #   "converge" (default) report it in GET /v1/status and also, while holding the maintenance lock: move the fixed tag
 #              back to the recorded previous image when the container still
 #              runs it; finish a rollback the journal proves was armed; or
@@ -156,7 +156,7 @@ proxy_repo = "ghcr.io/kidcarmi/culvert"
 #reconcile_on_startup = "converge"
 
 # Resume an upgrade's interrupted health gate (contract AGT-900, ADR-0062
-# slice 7). Startup-only; there is no API to change it. Accepted only with
+# slice 7). Startup-only; see "Remote recovery policy" below. Accepted only with
 # reconcile_on_startup = "converge" (set or by default); true with "off" makes
 # the agent refuse to start.
 #   true  (default with converge) the next start runs that health check
@@ -187,7 +187,7 @@ proxy_repo = "ghcr.io/kidcarmi/culvert"
 #resume_interrupted_gate = true
 
 # Watch the running proxy and record its health (ADR-0062 slice 5, contract
-# AGT-007). Startup-only; there is no API to change it. "0s" or absent (the
+# AGT-007). Startup-only; see "Remote recovery policy" below. "0s" or absent (the
 # default) is off; otherwise between "1m" and "24h".
 # Every interval, unless an operation holds the maintenance lock or the
 # interrupted_settle window is open, the agent reads the proxy container and
@@ -227,3 +227,20 @@ proxy_repo = "ghcr.io/kidcarmi/culvert"
 # An agent older than this setting refuses to start with it present: remove
 # it before downgrading.
 #runtime_recovery = "off"
+
+# Remote recovery policy (owner decision D3; docs/operator/
+# release-management-agent.md "Changing the recovery policy from the console").
+# An admin can change the four keys above (reconcile_on_startup,
+# resume_interrupted_gate, runtime_health_interval, and runtime_recovery
+# between "off" and "restore_last_gated") from the console. The agent writes
+# them to <state_dir>/policy/overlay.json and applies them at its NEXT start,
+# below this file:
+#   - a key set here (uncommented) pins it: the console cannot change it;
+#   - policy_lock = true refuses every remote change and ignores the overlay.
+# Nothing else in this file can be changed remotely. An invalid overlay is
+# ignored as a whole at start (this file and the defaults apply), audited
+# once, and raises the maint_agent_policy_invalid alert; it never stops the
+# agent. policy_lock is host-only and cannot be set remotely.
+# An agent older than this setting refuses to start with it present: remove
+# it before downgrading (an older agent also ignores the overlay file).
+#policy_lock = false
