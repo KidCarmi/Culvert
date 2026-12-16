@@ -652,6 +652,14 @@ func runResetPasswordCommand(s *startupState) error {
 	if len(parts) != 2 || parts[0] == "" || len(parts[1]) < 8 {
 		return fmt.Errorf("usage: --reset-password username:newpassword (min 8 chars)")
 	}
+	// One-shots run before initLogger, and the roster loader logs through the
+	// package logger on its missing-file and residual-quarantine paths. Without
+	// this, --reset-password panicked on a nil logger exactly when the roster is
+	// absent or a .corrupt.* sibling sits beside it — the states this break-glass
+	// exists to repair. Same guard as maybeRunBootstrapResolve.
+	if logger == nil {
+		logger = log.New(os.Stderr, "", 0)
+	}
 	release, err := takeResetPasswordWriterLock(dataDir)
 	if err != nil {
 		return err
