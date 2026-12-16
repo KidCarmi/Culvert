@@ -1521,6 +1521,51 @@ boundary.
 - **Not done.** `fuzz-nightly.yml` entries for both targets are a workflow
   edit left to the owner.
 
+### Publication-gate state (NEW OWNER, 2026-12-05)
+
+Not an extraction: a new HA-domain owner for ADR-0064 part D6b.
+
+- **Owner.** `internal/pubgate` owns the gate's state (armed, the arming
+  lineage, time, reason, the promoted-from segment and its diagnostic window
+  `(cap, cap + Jump]`), the disarm accounting rule (an enrolled node counts
+  only with a trusted classification seen at or after the arming; none
+  enrolled, none pending) and the versioned stored form. Standard library only
+  (`encoding/hex`, `encoding/json`, `errors`, `fmt`, `time`); no package state,
+  no `init`, no goroutine, no clock (`time.Now`/`Since`/`Until` rejected).
+  Boundary test with negative controls and a pinned exported surface.
+- **Stays main.** Where it is stored (`ha_publish_gate.json` beside the
+  ancestry record), when it arms (every promotion) and disarms (automatic,
+  demotion, an incomplete promotion, genesis), that it is in effect only on the
+  HA leader, the enrolled set and the classification it reads, auditing and
+  status.
+
+### Preserved snapshot (NEW OWNER, 2026-12-06)
+
+Not an extraction: a new HA-domain owner for ADR-0064 part D7a.
+
+- **Owner.** `internal/preserved` owns a demoted leader's preserved snapshot's
+  stored form: the committed bytes, their own lineage, version, digest and
+  optional provenance tag, and the ancestry record's stored form at demotion.
+  Encode and a strict Decode (versioned; unknown fields, trailing data, a zero
+  lineage, a non-positive version or a malformed field rejected) both refuse
+  bytes that do not hash to their digest, so a preserved snapshot is always
+  the bytes its digest names. Standard library only (`bytes`,
+  `crypto/sha256`, `encoding/hex`, `encoding/json`, `errors`, `fmt`, `io`); no
+  file I/O, no clock, no package state, no `init`, no goroutine. Boundary test
+  with negative controls and a pinned exported surface. Part D7b adds the
+  leader's acknowledgement's stored form (`Ack`, `EncodeAck`, `DecodeAck`:
+  the tuple only, decoded with the same strictness), stored apart so the
+  snapshot is never rewritten for it.
+- **Stays main.** When a commit is captured (a node leaving the leader role,
+  in `setTopologyLocked`, copies only under the HA lock), when it is written
+  (`beginStandbyResync`, before the first resync mark), where
+  (`ha_preserved_snapshot.json` beside the ancestry record), re-marshalling
+  the committed bytes, loading, tag verification, status, and reconciliation.
+  Part D7b: the HASync statement and acknowledgement wire members, where the
+  acknowledgement is stored (`ha_preserved_ack.json`), and the leader's
+  decision (`ha_standby_preserved.go`: which lineages are known, arming in
+  place) stay main; they read the ancestry record and the publication gate.
+
 ### Publication-gate alert engine (NEW OWNER, 2026-12-05)
 
 Not an extraction: a new HA-domain owner for ADR-0064 part D5b, created at

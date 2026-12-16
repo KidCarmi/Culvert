@@ -108,6 +108,7 @@ func (s *ConfigStore) beginStandbyResync(leader ancestry.Lineage) error {
 	if s.ancestryPath == "" || !s.lineage.IsZero() {
 		return nil // not armed, or leading (a promotion began): the record is this node's own
 	}
+	s.writePreservedLocked() // part D7a: before anything of the led activation is replaced
 	if !leader.IsZero() && s.following == leader && s.ancestry.State == ancestry.Normal {
 		return nil
 	}
@@ -249,10 +250,50 @@ func (s *ConfigStore) leaderAncestryForBundle() (snap ConfigSnapshot, lineage st
 	if s.ancestryPath == "" || s.lineage.IsZero() {
 		return s.snap, "", nil
 	}
-	enc, err := ancestry.Encode(s.ancestry)
+	l, rec := s.lineage, s.ancestry
+	if pl, prec, ok := s.beforeFirstCommitLocked(); ok {
+		l, rec = pl, prec
+	}
+	enc, err := ancestry.Encode(rec)
 	if err != nil {
 		logger.Printf("HA: ancestry record not encodable for the standby (%v) — the bundle states none", err)
 		return s.snap, "", nil
 	}
-	return s.snap, s.lineage.String(), enc
+	return s.snap, l.String(), enc
+}
+
+// beforeFirstCommitLocked is the export of a lineage replaced in place that
+// has committed nothing yet (an arming in place, ADR-0064 parts D6d and
+// D7b): the published snapshot is still the replaced lineage's last commit,
+// and the held lineage's empty segment cannot be followed at that version.
+// The bundle then names the lineage the snapshot was committed on, with its
+// segment presented as the one the snapshot ends (open, at exactly that
+// version) and the empty segment left out, so a standby follows precisely
+// what it applies, as before the replacement; the first commit on the held
+// lineage exports it as usual. ok is false otherwise, including when the
+// replaced segment was compacted into a tombstone (the bundle is then
+// exported as held, and the standby resyncs until the first commit). Caller
+// holds s.mu.
+func (s *ConfigStore) beforeFirstCommitLocked() (ancestry.Lineage, ancestry.Record, bool) {
+	held, prev := -1, -1
+	committed, err := ancestry.ParseLineage(s.snap.Lineage)
+	if err != nil || committed == s.lineage || s.ancestry.State != ancestry.Normal {
+		return ancestry.Lineage{}, ancestry.Record{}, false
+	}
+	for i := range s.ancestry.Segments {
+		switch s.ancestry.Segments[i].Lineage {
+		case s.lineage:
+			held = i
+		case committed:
+			prev = i
+		}
+	}
+	if held < 0 || prev < 0 || s.ancestry.Segments[held].First != 0 ||
+		s.ancestry.Segments[prev].End != ancestry.Closed || s.ancestry.Segments[prev].Last != s.snap.Version {
+		return ancestry.Lineage{}, ancestry.Record{}, false
+	}
+	out := s.ancestry.Clone()
+	out.Segments[prev].End = ancestry.Open
+	out.Segments = append(out.Segments[:held], out.Segments[held+1:]...)
+	return committed, out, true
 }

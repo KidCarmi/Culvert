@@ -7,7 +7,103 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
+  `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
+  the live count of running matches, booked and given back one for one, so the
+  reset raced the releases still owed by abandoned matches and left the counter
+  **negative** by that many — permanently, until the next reload. The
+  saturation gate decides with `inflight < max_inflight` and that gauge is its
+  only backstop, so a negative counter admitted that many concurrent matches
+  **past the configured cap**, and the 80 %-of-cap warning was delayed by the
+  same margin. Every rule create and delete reloads, so editing one rule was
+  enough. The reload now writes the counter not at all: it is self-balancing,
+  because every match gives its slot back exactly once. Capacity decisions
+  additionally read it through a clamp that can only tighten and that **counts**
+  any correction, surfaced as `yara_inflight_underflows` on the scan status and
+  the Security panel (critical at one — the right value is zero). `yara_inflight`
+  itself still reports the raw number, so a counter that has gone wrong is
+  visible rather than laundered.
+
 ### Added
+
+- **The health report says when `CULVERT_CA_PROVENANCE` was rejected.** A
+  value other than exactly `culvert-managed` or `imported` (for example
+  `culvert_managed` or `Culvert-Managed`) was logged once at boot and ignored,
+  leaving a record-less inspection CA unclassified and never renewed, while
+  the report kept telling the operator to set the variable they had already
+  set. A report-only `inspection_ca_provenance_unrecognised` WARN row now says
+  the value was ignored, names the accepted spelling a near miss most likely
+  meant, and never echoes the raw value. Classification and renewal are
+  unchanged.
+
+- **A leader arms the publication gate when its standby states a lineage it
+  does not know (ADR-0064 part D7b), state only.** A standby that preserved a
+  commit now states that commit's lineage, version and ancestry record on
+  every HA sync. If any lineage in it is unknown to the leader (the leader
+  never led or followed it), or the statement cannot be read, the leader
+  starts a new configuration lineage and arms the gate for it, both on disk,
+  and only then acknowledges. The standby stores the acknowledgement in
+  `ha_preserved_ack.json` and stops stating that commit; a new preservation
+  is stated again. A failed arming is not acknowledged and is retried on the
+  next sync; it never fails the sync. `GET /api/cluster/ha` shows whether
+  the preserved commit was acknowledged (`preserved_snapshot.acknowledged`).
+  This closes a legacy split brain healed by reconfiguring the other leader
+  as a standby, which nothing else armed.
+
+- **A demoted HA leader preserves its last commit (ADR-0064 part D7a), state
+  only.** When a leader leaves the leader role and begins resynchronising from
+  the new leader, it first writes `ha_preserved_snapshot.json` beside its
+  ancestry record: the exact committed bytes of its last commit, with their
+  own lineage, version, digest and provenance tag, and its ancestry record as
+  it stood. A node that never led in this process preserves nothing new. A
+  failed write never holds the resync. `GET /api/cluster/ha` shows the
+  preserved tuple (`preserved_snapshot`). Nothing served depends on it yet.
+
+- **An operator's leadership assertion on a restarted legacy HA leader arms
+  the publication gate (ADR-0064 part D6e), state only.** `POST
+  /api/cluster/ha/promote` on a revalidating node now arms the gate, on disk,
+  before the assertion's new term is saved, because an assertion is not
+  evidence that the standby did not lead meanwhile. If the gate cannot be
+  written the assertion records nothing and is refused. Resumes on the
+  standby's evidence arm nothing.
+
+- **A running leader that re-acquires its lapsed lease arms the publication
+  gate in place when another node may have led meanwhile (ADR-0064 part D6d),
+  state only.** Lease recovery now decides from the same lease history as a
+  restart: after another holder, an unreadable history, or a grant for a
+  lineage this node never opened, it starts a new configuration lineage and
+  arms the gate for it, both on disk, before write authority returns. If the
+  arming cannot be written the recovered lease is dropped and the recovery
+  retries. A recovery after this node's own grant arms nothing.
+
+- **A lease-mode leader restart arms the publication gate when another node
+  may have led meanwhile (ADR-0064 part D6c), state only.** Every lease grant
+  now records the lineage it is for in the etcd lease history key. A restarted
+  leader arms the gate, before its leader role is visible, when that history
+  shows a grant to another node, or a grant to this node ID for a lineage it
+  never opened (a copy restored from backup), or cannot be read. An etcd role
+  granted only the exact lease key (so the history key is refused) arms on
+  every resume and logs the fix: grant the role the lease key's prefix. The
+  first resume after this upgrade arms once, because earlier grants carry no
+  lineage. A gate that cannot be written refuses the resume, which is retried.
+  Because a grant replaces the history it is judged by, each resume and lease
+  recovery first records its grant as pending (`ha_lease_pending.json`), so a
+  decision lost to a refused write, a crash or a recovery still arms on the
+  next resume; if that record cannot be written, nothing is acquired. The
+  arming disarms by itself as in D6b. Nothing served depends on it yet.
+
+- **The publication gate arms on promotion (ADR-0064 part D6b), state only.**
+  Every promotion arms the gate, durably in `ha_publish_gate.json` beside the
+  ancestry record, before it takes the lease; a gate that cannot be written
+  refuses the promotion, which stays retryable. The gate disarms automatically
+  once every enrolled data plane has reported a trusted version since the
+  arming, on demotion, and when a promotion does not complete; HA genesis
+  starts unarmed. Arming and disarming are audited (`ha.publication_gate.arm`,
+  `ha.publication_gate.disarm`). `GET /api/cluster/ha` shows the armed state,
+  the promoted-from segment and the disarm progress. Nothing served depends on
+  the gate yet: its serving rules land with the operator release.
 
 - **Alerts on data-plane provenance conditions (ADR-0064 part D5b).** Two new
   webhook events, with Alerts-panel checkboxes:
@@ -340,6 +436,27 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   lost. Note the entries are not recoverable; the gap is now visible, which it
   previously was not. A node killed outright (`SIGKILL`, OOM) in that window
   still runs no shutdown hook and so still reports nothing.
+- **Category drift no longer blocks an HA promotion (POL-902, owner decision 4).**
+  - Every fenced HA transition first commits the committed configuration,
+    unchanged, with only its new fencing epoch.
+  - That commit re-checked category references against the node's current
+    categories. If a feed update had since dropped a category one of the rules
+    names, the commit was refused, the grant was abandoned and the node stayed
+    standby on every attempt.
+  - The epoch-only commit now skips that one check. Every other check still
+    runs, and a full or address publish still checks references.
+
+- **A configuration publish refused for a dangling reference no longer tells
+  the operator to shrink a collection.** The cluster's reference check judges
+  category names against the node's current category authorities, so after a
+  feed generation or an override drops a category that a rule or category
+  group names, full publishes, address publishes and HA epoch commits are
+  refused. Their `config_snapshot_rejected` alerts carried the size gates'
+  advice ("reduce the oversized collection"); they now name the dangling
+  reference and say to fix or remove it, or restore what it names. Size
+  refusals keep their advice. The refusals themselves are unchanged; what
+  should happen on such drift is open (POL-902,
+  `roadmap/POL-902-CATEGORY-DRIFT-PROPOSAL.md`).
 
 - **A new priority tie can no longer be installed through a draft commit or a
   replace-mode config import (POL-006, owner decision C: strict priority

@@ -794,9 +794,149 @@ the node join that peer on a later attempt once it answers as leader.
 >   before) refuses the two-key transaction; the acquire then falls back to the lease key alone and
 >   reports `Previous.Unrecorded`, so leadership never depends on the history key. What arming does with
 >   an unrecorded history is arming's decision.
+> - D6b — the gate's armed state (`internal/pubgate`, wiring in main): every promotion arms the gate,
+>   durably (`ha_publish_gate.json` beside the ancestry record) after its lineage opens and before the
+>   lease and the epoch commit; a gate that cannot be written refuses the promotion (a retryable standby,
+>   its lineage ended), like an unwritten lineage. The arming records the promotion's lineage, the
+>   promoted-from segment (the record's newest segment when capped: the followed leader at the version
+>   applied) and its window. A promotion that does not complete disarms what it armed; HA genesis starts
+>   unarmed; leaving the leader role disarms in memory (under the HA lock, writing nothing). The gate is
+>   in effect only on the HA leader, and a restart keeps the stored state. It disarms automatically,
+>   audited, once every enrolled, non-revoked node ID has been classified trusted since the arming (at
+>   once with none enrolled), checked on the alerts' evaluation tick. Arming and disarming are audited.
+>   An unreadable stored state is reported and read as unarmed. `GET /api/cluster/ha` carries the state
+>   and the disarm progress.
+>   *Refinement (sequencing):* this step is **state only**: nothing served depends on the gate. The
+>   armed serving rules (unknown and gap nodes answered `unchanged`, the hold), the unarmed rule, the fast
+>   path on the committed version and the armed-gate alerts land **with the release**, not before it:
+>   without a release, each of them keeps nodes with no remedy but a wipe (the D5a reasoning, which
+>   applies equally to the armed rules). What an unreadable stored gate means for serving is decided
+>   there too.
+> - D6c — the lease-resume trigger: every grant notes the lineage it is for (the lineage this node holds;
+>   every path to leadership opens it before taking the lease) in the D6a history key. A lease-mode boot
+>   resume that holds its grant arms the gate for its boot lineage, durably before the leader role is
+>   visible, when the history's previous value names another holder, or this node ID with a note that is
+>   not a lineage this node opened (an open or closed segment or tombstone of its record; never a capped,
+>   followed one), or is malformed, or the backend refused the key (`Unrecorded`). No previous value
+>   does not arm; a resume with none of these keeps the armed state it had. A gate that cannot be
+>   written refuses the resume (the node stays gated and the attempt is retried, like an unsaved
+>   config).
+>   *Pending decisions (Codex P2 on #2262):* a grant replaces the history it decides from in the same
+>   transaction, so a decision lost after it (the gate write refused, a crash, a lease recovery that
+>   decides nothing yet) would leave the next grant only this node's own entry. Before a resume's or a
+>   recovery's acquire, the lineage the grant will name is therefore recorded durably as pending
+>   (`ha_lease_pending.json` beside the gate; bounded, overflow holds every grant); a resume whose
+>   history names a pending lineage of this node arms ("an earlier grant whose arming decision was not
+>   recorded"), and the record clears only once a resume's decision is durable. A record that cannot be
+>   written means no acquire (the evidence stays in etcd): the resume takes the unknown-fence stance
+>   (read-only leader, recovery armed) and a recovery round is skipped. An unreadable record counts
+>   every earlier grant as pending. A promotion arms before its acquire and genesis starts unarmed, so
+>   neither records one. The acquire reads the lineage once and uses it for both the pending record and
+>   the note, so an activation opened in between (an admin HA enable racing a delayed-bind resume) never
+>   leaves a grant naming a lineage that is not pending (Codex, second round). HA genesis resets the
+>   gate only once its enable has claimed the role: an enable that fails (its lease denied by a resume's
+>   grant) must not disarm what that resume armed (Codex, third round; D6b reset it before the lease).
+>   *Refinements (flagged for the owner):* (1) The "epoch this node last committed under" half of the
+>   rule is decided by the note instead of a stored epoch: a grant to this node ID is its own only when
+>   it names a lineage this node activated. That catches the cases the epoch did (a copy restored from
+>   this node's backup, or the copy it was restored from, opens lineages the other never knew) without
+>   persisting an epoch nobody writes today; a grant this node took for its own lineage and never
+>   committed under led nothing, so it does not arm. (2) An unrecorded or malformed history arms:
+>   nothing then says no one else led, and the gate disarms by itself. The cost is one arming per resume
+>   on a deployment whose etcd role covers the exact lease key alone; the log names the fix (grant the
+>   prefix). (3) Grants by earlier builds carry no note, so the first resume after the upgrade arms once.
+>   *Sequencing:* the counter jump every arming makes lands with the serving rules, for promotions too
+>   (nothing on main jumps yet): it changes the numbers data planes are served, and only the serving
+>   rules depend on it. The background lease recovery of a running leader that finds another holder in
+>   the history arms **in place** (D6d below).
+>   *Residual:* a node whose own grants are unrecorded (its role lacks the prefix) leaves no history, so
+>   another node that resumes after it sees only the grant before; that node arms itself on its own
+>   promotion, and the runbook requires the prefix for every node.
+> - D6d — in-place arming by lease recovery: a running leader whose fence lapsed re-acquires through the
+>   same single read and pending record as a resume, and decides from the same rule. When the history
+>   shows another holder, an unrecorded or malformed history, or a grant this node took for a lineage
+>   it never activated, it opens a **new lineage** (the old one is closed at its last commit) and arms
+>   the gate for it (reason prefixed `in place: `), both durable, before the recovered grant is
+>   installed and write authority returns; the pending record is then cleared. An arming that cannot
+>   be written abandons the grant unexposed (no epoch) and the round retries.
+>   *Refinement:* a running leader's grant names the same lineage its previous grant named, so "this
+>   lineage is pending" is read **before** the attempt records it (`wasPending`): only a pending record
+>   left by an earlier undecided attempt arms, not the one this attempt just wrote. Without that, every
+>   recovery after its own grant would arm.
+>   *Deferred:* the trigger "a standby states a lineage this node does not know" waits for
+>   preservation. A standby commits its boot publish on its own lineage, so on main that statement
+>   cannot tell "it led and served" from "it booted as a standby"; arming on it would arm the leader on
+>   every standby restart. The ADR's trigger relies on the preserved snapshot, which lands with hold and
+>   reconciliation.
+>   (Landed as D7b below: the statement is the preserved snapshot's, never a boot commit.)
+> - D6e — a legacy resume on asserted authority: an operator's assertion on a revalidating node
+>   (`POST /api/cluster/ha/promote`, which is also how a revalidating node is promoted manually) arms
+>   the gate for the boot lineage (reason "legacy resume on an operator's assertion") **before** the
+>   assertion's new scope is saved. Once that scope is saved a later attempt resumes it by rule 1 with
+>   no assertion left, so arming at the resume itself would leave a crash between the save and the
+>   arming unarmed. A gate that cannot be written records nothing, exactly as a refused save: the
+>   assertion is spent, no new term, the standby record kept, and the request is refused, never
+>   reported as recorded. An arming whose save is then refused (an HA transition claimed the node, or
+>   the decision passed its deadline) stays armed: the safe direction, and it disarms by itself.
+>   *Refinement:* the ADR's wording ("a standby has synced and authority was asserted") is applied to
+>   every assertion, synced standby or not. An assertion is break-glass and rare, and a never-synced
+>   standby can still have been promoted by hand, so the narrower condition would save one arming at
+>   the price of a case to reason about. Proven resumes (rule 1, rule 2's promise) arm nothing.
+> - D7a — preservation (`internal/preserved`, wiring in main): a node leaving the leader role captures
+>   its last commit, when it is its own commit on the lineage it led (a non-zero digest, the committed
+>   snapshot on that lineage), with the record as it stood; the capture only copies, under the HA lock.
+>   The first resync then writes `ha_preserved_snapshot.json` **before** its resyncing mark: the
+>   committed bytes re-marshalled and kept only if they hash to the digest the commit took (checked,
+>   never recomputed), with the commit's own lineage, version and tag, so nothing is relabelled. A node
+>   that committed nothing on a lineage it led in this process (a standby's boot commit included)
+>   preserves nothing new and keeps the file it has. The write is best effort: a failure never holds
+>   the resync and keeps the earlier file, which reconciliation shows as stale rather than trusting it
+>   over a report. `GET /api/cluster/ha` shows the preserved tuple.
+>   *Refinement:* the bytes are re-marshalled at the write instead of being kept per commit. Keeping
+>   them would hold a second copy of every commit in memory for the rare demotion; the digest check
+>   turns any difference into "not preserved", the safe direction, and the golden test pins the
+>   encoding.
+>   *Residual:* a leader that crashes, rather than demotes, preserves nothing of that activation (the
+>   ADR's "a node with nothing committed in this process preserves nothing new").
+> - D7b — the standby-stated-lineage trigger (R2-H4a): a standby states its preserved snapshot's
+>   lineage, version and ancestry record on every `HASync` poll (`preserved`) until the leader
+>   acknowledges that tuple (`preserved_ack` in the bundle). A leader holding a lineage checks every
+>   lineage the statement names (the preserved one, each segment and tombstone of its record) against
+>   its record's segments and tombstones, any end; if one is in neither, it arms **in place** (reason
+>   `in place: a standby states a lineage this node does not know`): a new lineage and the arming,
+>   both durable, before the bundle is built, so the bundle carries the new lineage. Only then is the
+>   tuple acknowledged. The standby believes an acknowledgement only past the epoch fence, and stores
+>   it apart from the snapshot (`ha_preserved_ack.json`, the tuple only), so a new preservation is
+>   stated again. An arming that cannot be written is logged and not acknowledged; the next poll
+>   decides again, and the sync is never failed (a standby counts a failed sync toward failover).
+>   *Refinements:* (1) The ADR arms on every statement of an unknown lineage; the acknowledgement stops
+>   a standby from re-stating a tuple already decided, which would otherwise arm the leader again on
+>   every poll. A standby that cannot store the acknowledgement states it again; the leader answers a
+>   statement it already armed for, while it still holds the lineage it opened for it, without arming
+>   again (in memory: one arming per preservation per activation at most). (2) A statement that cannot
+>   be read (not an object, a malformed lineage or record, a non-positive version) arms, as a malformed
+>   lease history does: nothing then says the standby did not lead. Its tuple is acknowledged only when
+>   it names one, so a statement without a valid tuple is decided again on each new activation. (3) A
+>   lineage this node compacted into its horizon is forgotten and reads as unknown, so it arms: the
+>   safe direction, once per preservation. (4) A demotion during the arming ends the lineage the
+>   arming opened; nothing is acknowledged. (5) A lineage replaced in place (this arming, and D6d's)
+>   takes its last commit with it as a pending preservation, as a demotion would: once the held lineage
+>   changes, that commit is no longer on it, and a demotion before the next commit would otherwise
+>   preserve nothing (review finding). A commit on the new lineage replaces the capture. (6) Until a
+>   lineage replaced in place has its first commit, `HASync` exports the lineage its published snapshot
+>   was committed on, that segment presented as open at exactly that version and the empty segment left
+>   out: the empty segment cannot be followed at the old version, so a standby would stay resyncing until
+>   an unrelated publish (review finding; D6d's arming had the same gap on main). The standby follows
+>   exactly what it applies; the first commit exports the new lineage. Republishing at the arming was
+>   rejected: it would push a version with unchanged content to every data plane to repair metadata.
+>   *Deferred:* the counter jump above the stated `last` lands with the serving rules (as for every
+>   arming), and the standby as the previous leader for reconciliation lands with `HAPeerSnapshot`.
+>   *Residual:* a standby that preserved nothing (a crashed leader, the D7a residual) states nothing,
+>   so the leader stays unarmed and nodes on its lineage present valid tags off the record:
+>   `unchanged`, alerted, never rolled back (the ADR's own row).
 > - Next, in order:
->   arming and disarm, with the unarmed rule, the fast path and the armed-gate alerts; hold and
->   reconciliation; release; upgrade-order guards.
+>   `HAPeerSnapshot`; hold and reconciliation; release with the serving rules and the counter jump;
+>   upgrade-order guards.
 >
 > **Refinements made in implementation** (each strictly safer; flagged for the owner):
 >

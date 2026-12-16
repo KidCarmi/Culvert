@@ -348,6 +348,11 @@ func runStartupSequence(s *startupState) *http.Server {
 	initH2InspectServer() // PR3d: eager-build the shared graceful-shutdown H2 server
 	initRewriteAndDefaultAction(s)
 	initScanning(s)
+	// CLU-010 seeded-configuration adoption (seeded_adoptions.go): after
+	// every seeding step above (URL categories, file blocking, SSL bypass
+	// and DPI, the threat feed), load the adoption provenance and re-prove
+	// an adopted list whose store keeps no file.
+	initSeededAdoptions(s)
 	initUpstreamProxy(s)
 	initCDR(s)
 	initMTLSAndOCSP(s)
@@ -647,6 +652,11 @@ func runResetPasswordCommand(s *startupState) error {
 	if len(parts) != 2 || parts[0] == "" || len(parts[1]) < 8 {
 		return fmt.Errorf("usage: --reset-password username:newpassword (min 8 chars)")
 	}
+	release, err := takeResetPasswordWriterLock(dataDir)
+	if err != nil {
+		return err
+	}
+	defer release()
 	usersPath := *s.uiUsersFile
 	if usersPath == "" {
 		usersPath = filepath.Join(dataDir, "ui_users.json")
