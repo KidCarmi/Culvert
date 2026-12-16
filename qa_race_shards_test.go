@@ -264,6 +264,48 @@ func TestQARaceShards_VerdictFailsClosedAndIsComplete(t *testing.T) {
 	}
 }
 
+// TestQARaceShards_RegisteredTestsNeverSkip pins the execution-evidence check
+// of the Management Surface Contract (ADR-0066 design §13.8): after the
+// verdict, the race-verdict job reads the shards' and the lane's test2json
+// events with `contractcheck skips`, which fails when a test the manifest
+// registers, or any of its subtests, reported skip. It must be blocking (no
+// continue-on-error) and come before the coverage upload, so a skipped
+// registered test can never publish a green coverage artifact.
+func TestQARaceShards_RegisteredTestsNeverSkip(t *testing.T) {
+	verdict := asMap(asMap(genericWorkflow(t, qaRaceShardsWorkflowPath)["jobs"])["race-verdict"])
+	steps, _ := verdict["steps"].([]interface{})
+	check, upload := -1, -1
+	for i, st := range steps {
+		s := asMap(st)
+		run := shellCodeOnly(toStr(s["run"]))
+		if strings.Contains(run, "./cmd/contractcheck skips") {
+			check = i
+			for _, want := range []string{
+				"set -euo pipefail",
+				"-manifest contracts/management-surface.yaml",
+				"race-shards/shard-*/chunk-*.json", // every root shard's events
+				"race-lane/lane.json",              // every other package's events
+			} {
+				if !strings.Contains(run, want) {
+					t.Errorf("the registered-skip check no longer has %q", want)
+				}
+			}
+			if s["continue-on-error"] != nil || s["if"] != nil {
+				t.Errorf("the registered-skip check must be an unconditional blocking step; has continue-on-error=%v if=%v", s["continue-on-error"], s["if"])
+			}
+		}
+		if w := asMap(s["with"]); toStr(w["path"]) == "coverage.out" {
+			upload = i
+		}
+	}
+	switch {
+	case check < 0:
+		t.Fatal("race-verdict no longer runs `contractcheck skips` over the race evidence (design §13.8)")
+	case upload < 0 || check > upload:
+		t.Errorf("the registered-skip check (step %d) must run before the coverage upload (step %d)", check, upload)
+	}
+}
+
 func TestQARaceShards_AuditIsOptInAndJudged(t *testing.T) {
 	doc := genericWorkflow(t, qaGateWorkflowPath)
 	input := asMap(asMap(asMap(asMap(doc["on"])["workflow_dispatch"])["inputs"])[qaAuditInput])
