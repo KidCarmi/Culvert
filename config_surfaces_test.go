@@ -776,10 +776,15 @@ func TestConfigSurfaces_SnapshotCaptureOwner(t *testing.T) {
 	}
 }
 
-// snapshotDirectCaptureOwners scans CurrentConfigSnapshot for direct-receiver
-// captures `snap.Field = <ident>.Method(...)` and returns field → receiver
-// ident. Intermediate-local and helper-call captures are not matched (no
-// single receiver ident) and are excluded by construction.
+// snapshotDirectCaptureOwners scans CurrentConfigSnapshot (and
+// captureOwnedLists, its owner-authority half) for direct-receiver captures
+// `snap.Field = <ident>.Method(...)` and returns field → receiver ident. A
+// wireList / wireCategoryOverrides capture is the same direct capture: the
+// wrapper only decides how an EMPTY list is sent, and its contents come from
+// a combined accessor bound in the same function (`l, auth :=
+// <ident>.ListForPublish()`), whose receiver is the owner. Other
+// intermediate-local and helper-call captures are not matched (no single
+// receiver ident) and are excluded by construction.
 func snapshotDirectCaptureOwners(t *testing.T) map[string]string {
 	t.Helper()
 	const file = "controlplane_snapshot.go"
@@ -789,17 +794,41 @@ func snapshotDirectCaptureOwners(t *testing.T) map[string]string {
 		t.Fatalf("parse %s: %v", file, err)
 	}
 	out := map[string]string{}
-	var fn *ast.FuncDecl
+	found := 0
 	for _, d := range f.Decls {
-		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "CurrentConfigSnapshot" {
-			fn = fd
-			break
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || (fd.Name.Name != "CurrentConfigSnapshot" && fd.Name.Name != "captureOwnedLists") {
+			continue
 		}
+		found++
+		snapshotDirectCapturesIn(fd.Body, out)
 	}
-	if fn == nil {
-		t.Fatal("CurrentConfigSnapshot not found in controlplane_snapshot.go")
+	if found != 2 {
+		t.Fatalf("found %d of CurrentConfigSnapshot / captureOwnedLists in controlplane_snapshot.go", found)
 	}
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
+	return out
+}
+
+// selectorCallRecv returns the receiver ident of <ident>.Method(...), or "".
+func selectorCallRecv(e ast.Expr) string {
+	call, ok := e.(*ast.CallExpr)
+	if !ok {
+		return ""
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	if recv, ok := sel.X.(*ast.Ident); ok {
+		return recv.Name
+	}
+	return ""
+}
+
+// snapshotDirectCapturesIn records body's direct captures into out.
+func snapshotDirectCapturesIn(body *ast.BlockStmt, out map[string]string) {
+	bound := snapshotBoundRecvs(body)
+	ast.Inspect(body, func(n ast.Node) bool {
 		as, ok := n.(*ast.AssignStmt)
 		if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
 			return true
@@ -811,21 +840,70 @@ func snapshotDirectCaptureOwners(t *testing.T) map[string]string {
 		if base, ok := lhs.X.(*ast.Ident); !ok || base.Name != "snap" {
 			return true
 		}
-		// RHS must be <ident>.Method(...): a call on a selector with an ident receiver.
-		call, ok := as.Rhs[0].(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		if recv, ok := sel.X.(*ast.Ident); ok {
-			out[lhs.Sel.Name] = recv.Name
+		if recv := snapshotCaptureRecv(as.Rhs[0], bound); recv != "" {
+			out[lhs.Sel.Name] = recv
 		}
 		return true
 	})
-	return out
+}
+
+// snapshotBoundRecvs maps each local bound by a multi-value accessor call
+// (`l, auth := <recv>.ListForPublish()`) to that call's receiver.
+func snapshotBoundRecvs(body *ast.BlockStmt) map[string]string {
+	bound := map[string]string{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		as, ok := n.(*ast.AssignStmt)
+		if !ok || len(as.Rhs) != 1 || len(as.Lhs) < 2 {
+			return true
+		}
+		if recv := selectorCallRecv(as.Rhs[0]); recv != "" {
+			for _, l := range as.Lhs {
+				if id, ok := l.(*ast.Ident); ok {
+					bound[id.Name] = recv
+				}
+			}
+		}
+		return true
+	})
+	return bound
+}
+
+// snapshotCaptureRecv returns the owner a capture's right-hand side reads:
+// the receiver of <recv>.Method(...), or, for wireList /
+// wireCategoryOverrides, the receiver its contents argument was read from
+// (directly or through a bound local).
+func snapshotCaptureRecv(rhs ast.Expr, bound map[string]string) string {
+	call, ok := rhs.(*ast.CallExpr)
+	if !ok {
+		return ""
+	}
+	id, isIdent := call.Fun.(*ast.Ident)
+	if !isIdent {
+		return selectorCallRecv(call)
+	}
+	var contents ast.Expr
+	switch {
+	case id.Name == "wireList" && len(call.Args) == 3:
+		contents = call.Args[1]
+	case id.Name == "wireCategoryOverrides" && len(call.Args) == 2:
+		contents = call.Args[0]
+	default:
+		return ""
+	}
+	if recv := selectorCallRecv(contents); recv != "" {
+		return recv
+	}
+	for {
+		sel, ok := contents.(*ast.SelectorExpr)
+		if !ok {
+			break
+		}
+		contents = sel.X
+	}
+	if local, ok := contents.(*ast.Ident); ok {
+		return bound[local.Name]
+	}
+	return ""
 }
 
 // ─── 8. Snapshot apply parity (DEBT-006 PR-2) ─────────────────────────

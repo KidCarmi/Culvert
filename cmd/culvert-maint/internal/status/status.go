@@ -198,6 +198,7 @@ func (p *Provider) Snapshot(ctx context.Context) (server.Status, error) {
 	p.addReconcile(&st)
 	p.addRuntimeHealth(&st)
 	p.addRuntimeRecovery(&st)
+	p.addPolicy(&st)
 	return st, nil
 }
 

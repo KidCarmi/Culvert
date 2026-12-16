@@ -66,6 +66,17 @@ type Store struct {
 	// modTime is when the config last changed (load or mutation) — the
 	// Last-Modified source for /proxy.pac. Operational metadata only.
 	modTime time.Time
+	// emptyAuth: the current exclusion list, an EMPTY one included, came
+	// from an existing file that recorded it or a committed Set that changed
+	// it (EmptyAuthoritative). A host/port-only Set leaves it as it was
+	// (CLU-010 R1). Guarded by mu.
+	emptyAuth bool
+}
+
+// exclusionsProbe reads whether a config file records its exclusion list: an
+// explicit list ([] included) does; an absent or null key does not.
+type exclusionsProbe struct {
+	Exclusions *[]string `json:"exclusions"`
 }
 
 // Path returns the persistence path set by Load/LoadMigrate ("" = in memory only).
@@ -85,12 +96,24 @@ func (s *Store) Load(path string) error {
 	if err != nil {
 		return fmt.Errorf("pac config: read %s: %w", path, err)
 	}
+	var probe exclusionsProbe
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := json.Unmarshal(data, &s.cfg); err != nil {
 		return err
 	}
 	s.modTime = nextModTime(s.modTime)
+	// An explicit exclusion list proves it, an empty one included. An absent
+	// or null list restored nothing (CLU-010): this build writes an unproven
+	// empty list as null and a proven one as [] (Set), but earlier builds
+	// wrote null for every empty list — the admin API's clear included — so a
+	// null cannot tell a deliberate clear from a list that was never set.
+	// Failing toward "unproven" keeps data planes' exclusions until the next
+	// deliberate change.
+	s.emptyAuth = probe.Exclusions != nil
 	return nil
 }
 
@@ -119,6 +142,24 @@ func (s *Store) LoadMigrate(path, legacyPath string) (migrated bool, err error) 
 func (s *Store) Get() Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.getLocked()
+}
+
+// GetForPublish returns Get with the exclusion list's and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+func (s *Store) GetForPublish() (Config, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.getLocked(), s.emptyAuth
+}
+
+// getLocked is Get's body; the caller holds mu (read or write).
+func (s *Store) getLocked() Config {
 	c := s.cfg
 	c.Exclusions = append([]string(nil), s.cfg.Exclusions...)
 	c.Revision = c.effectiveRevision()
@@ -136,7 +177,24 @@ func (s *Store) Get() Config {
 // API boundary (ValidateConfig). Tolerant of CONTENT is not tolerant of a
 // failed write — those callers rely on the commit ordering above, not on
 // inspecting the error.
-func (s *Store) Set(c Config) error {
+func (s *Store) Set(c Config) error { return s.set(c, false) }
+
+// SetFromPeer is Set for a configuration whose exclusion list was received in
+// a peer's configuration snapshot. A non-nil list in a peer snapshot IS the
+// leader's authority: the leader publishes only a proven list and sends an
+// unproven one as absent. So this commit asserts the exclusion list's
+// authority whatever the store held, an empty list over an empty, unproven
+// one included, and writes it as [] so a restart restores it; a promoted
+// standby then publishes the leader's clear. The persist-before-swap contract
+// is unchanged: a failed write commits nothing, the authority included. Only
+// the snapshot-apply path calls it, and only for a snapshot that carried the
+// exclusions; a local rollback, import or configuration save keeps the "only
+// a change proves" rule (CLU-010 R1).
+func (s *Store) SetFromPeer(c Config) error { return s.set(c, true) }
+
+// set is Set's body; peer asserts the exclusion list's authority whatever the
+// contents.
+func (s *Store) set(c Config, peer bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// The token is owned by the store, never by the caller: every committed
@@ -153,8 +211,13 @@ func (s *Store) Set(c Config) error {
 	// snapshot apply, config import), so the ordering is the only thing
 	// keeping their failure modes consistent. See CHAOS-77.
 	stamp := nextModTime(s.modTime)
+	// Only a change to the exclusion list asserts its empty authority
+	// (CLU-010 R1): a host/port-only save, a merge import or a rollback that
+	// leaves an empty list empty keeps the authority it had. A peer's list is
+	// authority as sent.
+	auth := peer || s.emptyAuth || len(s.cfg.Exclusions) > 0 || len(c.Exclusions) > 0
 	if s.path != "" {
-		data, err := json.MarshalIndent(c, "", "  ")
+		data, err := json.MarshalIndent(onDiskConfig(c, auth), "", "  ")
 		if err != nil {
 			return err
 		}
@@ -181,7 +244,22 @@ func (s *Store) Set(c Config) error {
 	}
 	s.cfg = c
 	s.modTime = stamp
+	s.emptyAuth = auth
 	return nil
+}
+
+// onDiskConfig is c as the file records it (CLU-010 R2): a proven empty
+// exclusion list is written explicitly as [], an unproven one as null, so the
+// next restart's Load restores exactly the authority the list has now.
+// Older binaries read either as an empty list.
+func onDiskConfig(c Config, auth bool) Config {
+	if len(c.Exclusions) == 0 {
+		c.Exclusions = nil
+		if auth {
+			c.Exclusions = []string{}
+		}
+	}
+	return c
 }
 
 // nextModTime returns the modTime stamp for a committing write: the wall
@@ -247,6 +325,7 @@ type State struct {
 	Path        string
 	DefaultPort int
 	ModTime     time.Time
+	EmptyAuth   bool
 }
 
 // Snapshot returns the store's full state. Test support: pair with Restore
@@ -254,7 +333,7 @@ type State struct {
 func (s *Store) Snapshot() State {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return State{Cfg: s.cfg, Path: s.path, DefaultPort: s.defaultPort, ModTime: s.modTime}
+	return State{Cfg: s.cfg, Path: s.path, DefaultPort: s.defaultPort, ModTime: s.modTime, EmptyAuth: s.emptyAuth}
 }
 
 // Restore resets the store to a previously captured State (test support).
@@ -265,6 +344,19 @@ func (s *Store) Restore(st State) {
 	s.path = st.Path
 	s.defaultPort = st.DefaultPort
 	s.modTime = st.ModTime
+	s.emptyAuth = st.EmptyAuth
+}
+
+// EmptyAuthoritative reports whether an EMPTY exclusion list is proven
+// (CLU-010): true once an existing file recorded the list or a Set changed it
+// in this process. A missing file (first run), a file with a null list and a
+// Set that leaves an empty list empty (host/port only) prove nothing; a
+// control plane publishes the empty list as absent then, so data planes keep
+// their copy.
+func (s *Store) EmptyAuthoritative() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.emptyAuth
 }
 
 // Compile builds the PAC artifact for the current config. proxyAddr is the
