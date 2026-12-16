@@ -1959,16 +1959,28 @@ func applySnapshotTrafficExceptBlocklist(snap ConfigSnapshot) {
 
 	applyExternalAuthSnapshotSettings(snap)
 
-	// Default policy action. Empty keeps the current one; a non-canonical
-	// value is enforced as deny, warned and counted, never rejected.
-	applySnapshotDefaultAction(snap.DefaultAction)
-
-	// Policy rules. One durable commit (CLU-010); best-effort as before. The
-	// leader's authority (see PEER AUTHORITY above), proven even when empty
-	// over an empty, unproven rulebase; a refused ruleset proves nothing.
-	if snap.PolicyRules != nil {
-		_ = policyStore.replaceAllFromPeerDurably(snap.PolicyRules)
-	}
+	// Default policy action and the rulebase. Empty keeps the current action;
+	// a non-canonical value is enforced as deny, warned and counted, never
+	// rejected.
+	//
+	// CHAOS-135: these are the two halves of the access posture, separately
+	// published and read by the data path without either owner's lock, so the
+	// interval between them — which contains the rulebase's own fsynced write
+	// — is a window in which traffic is judged by a MIX of the outgoing and
+	// incoming snapshots. Published deny-ward-first through the shared
+	// chokepoint (policy_posture_publication.go) so the window is deny
+	// whenever either endpoint is. This path previously published the default
+	// action first unconditionally, so a RELAXING push (deny -> allow) spent
+	// the window allowing everything the incoming rules were about to deny,
+	// on every data plane the push reached.
+	publishPostureDefaultAction(snap.DefaultAction, applySnapshotDefaultAction, func() {
+		// Policy rules. One durable commit (CLU-010); best-effort as before. The
+		// leader's authority (see PEER AUTHORITY above), proven even when empty
+		// over an empty, unproven rulebase; a refused ruleset proves nothing.
+		if snap.PolicyRules != nil {
+			_ = policyStore.replaceAllFromPeerDurably(snap.PolicyRules)
+		}
+	})
 
 	// SSL bypass patterns: the leader's authority, proven even when it equals
 	// this node's own unproven seed (CLU-010 seeded-configuration adoption).
