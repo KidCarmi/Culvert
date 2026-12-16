@@ -142,8 +142,7 @@ var envWordName = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)=`)
 // unwrapCommand strips the wrappers that run the next word as the command
 // (sudo, env, timeout, exec, command, nohup, nice) and returns the command
 // and every variable set for it. `command -v` (a lookup) runs nothing.
-func unwrapCommand(args []*syntax.Word, assigns []*syntax.Assign) ([]*syntax.Word, []string) {
-	var env []string
+func unwrapCommand(args []*syntax.Word, assigns []*syntax.Assign) (cmd []*syntax.Word, env []string) {
 	for _, a := range assigns {
 		if a.Name != nil {
 			env = append(env, a.Name.Value)
@@ -202,7 +201,7 @@ func skipOpts(args []*syntax.Word, valued map[string]bool) []*syntax.Word {
 }
 
 // takeEnvWords takes leading NAME=VALUE words (sudo and env set them).
-func takeEnvWords(args []*syntax.Word, env []string) ([]*syntax.Word, []string) {
+func takeEnvWords(args []*syntax.Word, env []string) (rest []*syntax.Word, all []string) {
 	for len(args) > 0 {
 		name := envWordOf(args[0])
 		if name == "" {
@@ -257,7 +256,7 @@ func (s *installerScan) productStart(t *installerTarget, fn string, args []*synt
 		if depth > 4 {
 			return productArgv{}, false
 		}
-		argv, ok := s.arrayArgv(t, fn, pe.Param.Value, line, depth+1)
+		argv, ok := s.arrayArgv(t, fn, pe.Param.Value, depth+1)
 		if ok {
 			argv.args = append(append([]*syntax.Word{}, argv.args...), args[1:]...)
 		}
@@ -317,7 +316,7 @@ func (s *installerScan) subcommand(t *installerTarget, word string, line int) (c
 // arrayArgv resolves an array run as "${arr[@]}": it is a product start
 // when one of its assignments (after the wrappers) starts a product; every
 // later NAME+=(…) adds words to it.
-func (s *installerScan) arrayArgv(t *installerTarget, fn, name string, line, depth int) (productArgv, bool) {
+func (s *installerScan) arrayArgv(t *installerTarget, fn, name string, depth int) (productArgv, bool) {
 	assigns := t.facts.arrays[arrayKey(fn, name)]
 	if len(assigns) == 0 {
 		assigns = t.facts.arrays[arrayKey("", name)]
@@ -463,37 +462,9 @@ func (s *installerScan) containerRun(t *installerTarget, fn string, args []*synt
 	if !ok {
 		return productArgv{}, false
 	}
-	var env []string
-	entry := ""
-	i := 0
-	for ; i < len(words); i++ {
-		lit, ok := wordLiteral(words[i])
-		if !ok || !strings.HasPrefix(lit, "-") || lit == "-" {
-			break
-		}
-		if lit == "--" {
-			i++
-			break
-		}
-		name, val, hasEq := strings.Cut(lit, "=")
-		if dockerRunBool[name] {
-			continue
-		}
-		if !dockerRunValued[name] {
-			s.issue("%s:%d: docker run option %s is not modelled: which word is the image is not known", t.rel, line, name)
-			return productArgv{}, false
-		}
-		valWord := words[min(i+1, len(words)-1)]
-		if !hasEq {
-			i++
-			val, _ = wordLiteral(valWord)
-		}
-		switch name {
-		case "-e", "--env":
-			env = append(env, s.runEnvName(t, line, hasEq, val, valWord))
-		case "--entrypoint":
-			entry = val
-		}
+	i, env, entry, ok := s.runOptions(t, line, words)
+	if !ok {
+		return productArgv{}, false
 	}
 	if i >= len(words) {
 		return productArgv{}, false
@@ -507,6 +478,42 @@ func (s *installerScan) containerRun(t *installerTarget, fn string, args []*synt
 		return productArgv{}, false
 	}
 	return productArgv{comp: comp, set: "default", args: words[i+1:], env: env}, true
+}
+
+// runOptions reads docker run's options and returns the index of the image
+// word, the variables -e passes and the --entrypoint. An unmodelled option
+// is an issue: which word is the image is then not known.
+func (s *installerScan) runOptions(t *installerTarget, line int, words []*syntax.Word) (i int, env []string, entry string, ok bool) {
+	for ; i < len(words); i++ {
+		lit, isLit := wordLiteral(words[i])
+		if !isLit || !strings.HasPrefix(lit, "-") || lit == "-" {
+			break
+		}
+		if lit == "--" {
+			i++
+			break
+		}
+		name, val, hasEq := strings.Cut(lit, "=")
+		if dockerRunBool[name] {
+			continue
+		}
+		if !dockerRunValued[name] {
+			s.issue("%s:%d: docker run option %s is not modelled: which word is the image is not known", t.rel, line, name)
+			return 0, nil, "", false
+		}
+		valWord := words[min(i+1, len(words)-1)]
+		if !hasEq {
+			i++
+			val, _ = wordLiteral(valWord)
+		}
+		switch name {
+		case "-e", "--env":
+			env = append(env, s.runEnvName(t, line, hasEq, val, valWord))
+		case "--entrypoint":
+			entry = val
+		}
+	}
+	return i, env, entry, true
 }
 
 func (s *installerScan) runEnvName(t *installerTarget, line int, hasEq bool, val string, w *syntax.Word) string {

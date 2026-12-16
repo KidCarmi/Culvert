@@ -201,6 +201,18 @@ func (c *checker) expansionValid(e *Expansion, base map[string]Expansion, x *Exp
 	if strings.TrimSpace(e.Reason) == "" || !contains(c.ref.Owners, e.Owner) {
 		c.bad("%s: an inventory expansion needs a reason and an accountable owner from the base manifest", where)
 	}
+	c.expansionExpiry(where, e)
+	if base != nil {
+		c.expansionShrinks(where, kind, e, base, x)
+	}
+	if owner, ok := c.claimedBy[e.ID]; ok {
+		c.bad("%s: also claimed by %s: a declaration is classified or an inventory expansion, never both", where, owner)
+	}
+	return len(c.problems) == n
+}
+
+// expansionExpiry checks an entry's expiry against the live clock.
+func (c *checker) expansionExpiry(where string, e *Expansion) {
 	switch msg := window(e.Expires, c.in.Today); {
 	case msg == "":
 	case strings.HasPrefix(msg, "has passed"):
@@ -210,22 +222,21 @@ func (c *checker) expansionValid(e *Expansion, base map[string]Expansion, x *Exp
 	default:
 		c.bad("%s: inventory expansion expiry %s", where, msg)
 	}
-	if base != nil {
-		switch prev, ok := base[e.ID]; {
-		case !ok && x.BaseChannels != nil && !x.BaseChannels[kind]:
-			// the entry's channel is new in this pull request (rule 5)
-		case !ok:
-			c.bad("%s: added to an inventory-expansion file the base already has: the file only shrinks "+
-				"(an owner signature does not lift this); classify the declaration in the manifest", where)
-		case prev != *e:
-			c.bad("%s: changed from the base entry: the file only shrinks; remove the entry or classify "+
-				"the declaration in the manifest", where)
-		}
+}
+
+// expansionShrinks applies rules 4 and 5 against the base's file: a changed
+// entry is refused, and an added one unless its kind's channel is new.
+func (c *checker) expansionShrinks(where, kind string, e *Expansion, base map[string]Expansion, x *ExpansionsInput) {
+	switch prev, ok := base[e.ID]; {
+	case !ok && x.BaseChannels != nil && !x.BaseChannels[kind]:
+		// the entry's channel is new in this pull request (rule 5)
+	case !ok:
+		c.bad("%s: added to an inventory-expansion file the base already has: the file only shrinks "+
+			"(an owner signature does not lift this); classify the declaration in the manifest", where)
+	case prev != *e:
+		c.bad("%s: changed from the base entry: the file only shrinks; remove the entry or classify "+
+			"the declaration in the manifest", where)
 	}
-	if owner, ok := c.claimedBy[e.ID]; ok {
-		c.bad("%s: also claimed by %s: a declaration is classified or an inventory expansion, never both", where, owner)
-	}
-	return len(c.problems) == n
 }
 
 // ExpansionChannels returns a copy of expansionChannels for the command,

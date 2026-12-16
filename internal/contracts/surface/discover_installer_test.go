@@ -313,7 +313,7 @@ func TestInstaller_RepositoryTargets(t *testing.T) {
 // channel" (rule 5) can only mean the channel is new.
 func TestInstaller_ExpansionChannelsExist(t *testing.T) {
 	for kind, src := range expansionChannels {
-		if _, err := os.Stat(filepath.Join("../../..", src)); err != nil {
+		if _, err := os.Stat(filepath.Join("..", "..", "..", src)); err != nil {
 			t.Errorf("expansion channel of %s: %v", kind, err)
 		}
 	}

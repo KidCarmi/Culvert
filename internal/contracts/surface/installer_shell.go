@@ -151,6 +151,24 @@ func (w *shWalker) visit(n syntax.Node) {
 		if it, ok := x.Loop.(*syntax.WordIter); ok && it.Name != nil {
 			w.bind(it.Name.Value)
 		}
+	case *syntax.ArithmExp, *syntax.ArithmCmd, *syntax.LetClause, *syntax.CStyleLoop:
+		w.arithmNode(n)
+	case *syntax.UnaryTest:
+		if word, ok := x.X.(*syntax.Word); ok && x.Op == syntax.TsVarSet {
+			if lit := word.Lit(); syntax.ValidName(lit) {
+				w.read(lit, w.line(word.Pos()))
+			}
+		}
+	case *syntax.BinaryTest:
+		if x.Op == syntax.TsReMatch {
+			w.bind("BASH_REMATCH")
+		}
+	}
+}
+
+// arithmNode records the variables of an arithmetic command or expansion.
+func (w *shWalker) arithmNode(n syntax.Node) {
+	switch x := n.(type) {
 	case *syntax.ArithmExp:
 		w.arithm(x.X)
 	case *syntax.ArithmCmd:
@@ -163,16 +181,6 @@ func (w *shWalker) visit(n syntax.Node) {
 		w.arithm(x.Init)
 		w.arithm(x.Cond)
 		w.arithm(x.Post)
-	case *syntax.UnaryTest:
-		if word, ok := x.X.(*syntax.Word); ok && x.Op == syntax.TsVarSet {
-			if lit := word.Lit(); syntax.ValidName(lit) {
-				w.read(lit, w.line(word.Pos()))
-			}
-		}
-	case *syntax.BinaryTest:
-		if x.Op == syntax.TsReMatch {
-			w.bind("BASH_REMATCH")
-		}
 	}
 }
 
