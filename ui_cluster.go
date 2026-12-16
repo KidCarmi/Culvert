@@ -689,5 +689,7 @@ func registerClusterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/cluster/ha", apiClusterHA)                               // GET HA status
 	mux.HandleFunc("/api/cluster/ha/promote", apiClusterHAPromote)                // POST manual standby→leader promotion
 	mux.HandleFunc("/api/cluster/bandwidth", apiBandwidthPolicies)                // GET/POST/DELETE bandwidth QoS policies
+	mux.HandleFunc("/api/cluster/seeded-lists", apiSeededLists)                   // GET seeded-list status (CLU-010)
+	mux.HandleFunc("/api/cluster/seeded-lists/adopt", apiSeededListAdopt)         // POST adopt a seeded list as fleet authority (CLU-010)
 	mux.HandleFunc("/api/cluster/bootstrap/", apiBootstrapRouter)                 // GET bootstrap script/compose (token-authed)
 }

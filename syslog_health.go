@@ -1411,7 +1411,7 @@ func checkSyslogFeedDelivery() (OperatorContractCheck, bool) {
 			Status: diagFail,
 			Message: fmt.Sprintf("remote syslog/SIEM forwarding is DOWN: %s and %d event(s) have been dropped (last failure: %s). Audit and request events are not reaching the SIEM; the node keeps proxying normally and the local audit log is unaffected",
 				what, dropped, reasonOrUnknown(snap.Reason)),
-			OperatorAction: "Restore the collector (host/port, listener, network path, and for tcp:// the collector's connection limit), then confirm with POST /api/syslog/test — recovery is declared only on an event that actually reaches the collector, so a quiet node stays reported as down until one does. Events dropped while the feed was down are NOT replayed.",
+			OperatorAction: "Restore the collector (host/port, listener, network path, and for tcp:// the collector's connection limit), then confirm with the Send test event button (Settings → Syslog / SIEM Forwarding; POST /api/syslog/test for automation) — recovery is declared only on an event that actually reaches the collector, so a quiet node stays reported as down until one does. Events dropped while the feed was down are NOT replayed.",
 		}, true
 	}
 	// Drops, but not degraded. Three DIFFERENT states reach here and only one
@@ -1436,7 +1436,7 @@ func checkSyslogFeedDelivery() (OperatorContractCheck, bool) {
 				Status: diagWarn,
 				Message: fmt.Sprintf("remote syslog/SIEM forwarding has NEVER delivered an event since this target was configured %s ago, and %d event(s) have already been dropped (last failure: %s)",
 					snap.Age.Round(time.Second), snap.WriterDrops, reasonOrUnknown(snap.Reason)),
-				OperatorAction: "Treat this as a misconfigured or unreachable target rather than a transient stall: check the host/port, that the collector is listening, the network path, and for tcp:// the collector's connection limit. Confirm with POST /api/syslog/test. Nothing has reached the SIEM yet, and the dropped events are not replayed.",
+				OperatorAction: "Treat this as a misconfigured or unreachable target rather than a transient stall: check the host/port, that the collector is listening, the network path, and for tcp:// the collector's connection limit. Confirm with the Send test event button (Settings → Syslog / SIEM Forwarding; POST /api/syslog/test for automation). Nothing has reached the SIEM yet, and the dropped events are not replayed.",
 			}, true
 
 		case snap.NeverDelivered:
@@ -1451,7 +1451,7 @@ func checkSyslogFeedDelivery() (OperatorContractCheck, bool) {
 				Status: diagWarn,
 				Message: fmt.Sprintf("remote syslog/SIEM forwarding is connected; no event has been forwarded to this target yet. %d event(s) were lost to an earlier target in this process and are not replayed",
 					snap.Drops),
-				OperatorAction: "No action is needed for the current target — the loss predates it. Confirm the new collector with POST /api/syslog/test; the earlier events are gone and are not re-sent.",
+				OperatorAction: "No action is needed for the current target — the loss predates it. Confirm the new collector with the Send test event button (Settings → Syslog / SIEM Forwarding; POST /api/syslog/test for automation); the earlier events are gone and are not re-sent.",
 			}, true
 
 		case snap.ConsecutiveFailures > 0:
