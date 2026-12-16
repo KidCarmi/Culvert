@@ -56,7 +56,11 @@ type agentStatusDoc struct {
 	InterruptedOperations      []agentInterruptedOp `json:"interrupted_operations,omitempty"`
 	InterruptedOperationsError string               `json:"interrupted_operations_error,omitempty"`
 	RecoveryRequired           *bool                `json:"recovery_required,omitempty"`
-	PinnedTag                  *struct {
+	// Recovery is the agent's own recovery summary (ADR-0063 Phase 1, agent
+	// contract AGT-011): every mode, with observed readiness. Absent from an
+	// agent that predates it.
+	Recovery  *agentRecovery `json:"recovery,omitempty"`
+	PinnedTag *struct {
 		MatchesRunning *bool `json:"matches_running,omitempty"`
 	} `json:"pinned_tag,omitempty"`
 	// RuntimeHealth is the agent's runtime health observer evidence (ADR-0062
@@ -71,6 +75,128 @@ type agentStatusDoc struct {
 	// of each recovery policy key (maint_agent_policy.go). Absent when the
 	// agent predates it.
 	Policy *agentPolicy `json:"policy,omitempty"`
+}
+
+// agentRecovery is the agent's recovery summary: ids and closed-set strings.
+type agentRecovery struct {
+	State             string               `json:"state"`
+	Mode              string               `json:"mode"`
+	Count             int                  `json:"count"`
+	ObservedReadiness string               `json:"observed_readiness,omitempty"`
+	ObservedAt        *time.Time           `json:"observed_at,omitempty"`
+	Records           []agentRecoveryEntry `json:"records"`
+	Truncated         bool                 `json:"truncated,omitempty"`
+}
+
+type agentRecoveryEntry struct {
+	OpID              string `json:"op_id"`
+	Kind              string `json:"kind"`
+	Outcome           string `json:"outcome,omitempty"`
+	Decision          string `json:"decision,omitempty"`
+	Reason            string `json:"reason,omitempty"`
+	ObservedReadiness string `json:"observed_readiness,omitempty"`
+	TerminalOutcome   string `json:"terminal_outcome,omitempty"`
+}
+
+// The closed sets of the agent's recovery summary. Anything else is shown as
+// unknown. Reasons, decisions and kinds are an open vocabulary of the agent:
+// they are passed through only as bounded identifiers ([a-z0-9_.:]).
+var (
+	agentRecoveryStates          = map[string]bool{"clear": true, "pending": true, "recovery_required": true, "unknown": true}
+	agentRecoveryModes           = map[string]bool{"converge": true, "off": true}
+	agentObserved                = map[string]bool{"ready": true, "ready_degraded": true, "not_ready": true, "not_probed": true}
+	agentRecoverySummaryOutcomes = map[string]bool{"recovery_required": true, "converged": true, "converged_not_retired": true,
+		"deferred": true, "abandoned": true, "reported": true}
+)
+
+// maxAgentRecoveryEntries bounds the records surfaced (the agent sends at most
+// 32 with an exact count).
+const maxAgentRecoveryEntries = 32
+
+// agentIdent passes an agent vocabulary word through only when it is a short
+// identifier; anything else (a newer agent's prose, or garbage) is "unknown".
+func agentIdent(s string) string {
+	switch {
+	case s == "":
+		return ""
+	case len(s) > 96:
+		return "unknown"
+	}
+	for _, c := range s {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' && c != '.' && c != ':' && c != '-' {
+			return "unknown"
+		}
+	}
+	return s
+}
+
+// agentOpID passes a ULID through; anything else is "invalid".
+func agentOpID(s string) string {
+	if len(s) != 26 {
+		return "invalid"
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'A' || c > 'Z') {
+			return "invalid"
+		}
+	}
+	return s
+}
+
+// recoveryPayload shapes the agent's recovery summary for the admin API. An
+// agent that predates the summary but reports the converge-only top-level
+// recovery_required is shown with that state and no records.
+func recoveryPayload(doc agentStatusDoc) (map[string]any, bool) {
+	rc := doc.Recovery
+	if rc == nil {
+		if doc.RecoveryRequired == nil {
+			return nil, false
+		}
+		state := "clear"
+		if *doc.RecoveryRequired {
+			state = "recovery_required"
+		}
+		return map[string]any{"state": state, "mode": "converge", "count": 0, "records": []map[string]any{},
+			"legacy_agent": true}, true
+	}
+	out := map[string]any{
+		"state":   closedOrUnknown(agentRecoveryStates, rc.State),
+		"mode":    closedOrUnknown(agentRecoveryModes, rc.Mode),
+		"count":   max(rc.Count, 0),
+		"records": []map[string]any{},
+	}
+	if rc.ObservedReadiness != "" {
+		out["observed_readiness"] = closedOrUnknown(agentObserved, rc.ObservedReadiness)
+		if rc.ObservedAt != nil {
+			out["observed_at"] = rc.ObservedAt.UTC()
+		}
+	}
+	recs := make([]map[string]any, 0, min(len(rc.Records), maxAgentRecoveryEntries))
+	for i := range rc.Records {
+		if len(recs) == maxAgentRecoveryEntries {
+			out["truncated"] = true
+			break
+		}
+		e := &rc.Records[i]
+		m := map[string]any{"op_id": agentOpID(e.OpID), "kind": agentIdent(e.Kind)}
+		if e.Outcome != "" {
+			m["outcome"] = closedOrUnknown(agentRecoverySummaryOutcomes, e.Outcome)
+		}
+		for k, v := range map[string]string{"decision": e.Decision, "reason": e.Reason, "terminal_outcome": e.TerminalOutcome} {
+			if v != "" {
+				m[k] = agentIdent(v)
+			}
+		}
+		if e.ObservedReadiness != "" {
+			m["observed_readiness"] = closedOrUnknown(agentObserved, e.ObservedReadiness)
+		}
+		recs = append(recs, m)
+	}
+	out["records"] = recs
+	if rc.Truncated {
+		out["truncated"] = true
+	}
+	return out, true
 }
 
 // agentRuntimeRecovery is the agent's runtime recovery as surfaced to an
@@ -357,6 +483,11 @@ func addMaintAgentRecoveryFields(out map[string]any, doc *agentStatusDoc) {
 	}
 	if doc.RecoveryRequired != nil {
 		out["recovery_required"] = *doc.RecoveryRequired
+	}
+	if doc.Recovery != nil {
+		if rc, ok := recoveryPayload(*doc); ok {
+			out["recovery"] = rc
+		}
 	}
 	if pt := doc.PinnedTag; pt != nil && pt.MatchesRunning != nil {
 		out["pinned_tag_matches_running"] = *pt.MatchesRunning
