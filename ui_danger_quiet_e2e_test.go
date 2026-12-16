@@ -24,7 +24,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/playwright-community/playwright-go"
+	"github.com/mxschmitt/playwright-go"
 )
 
 // computedStyle returns getComputedStyle(sel)[prop] for the first match.
