@@ -8,6 +8,46 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-16 — `CHAOS-145` CLAIMED (placeholder, commit one). Domain: the
+INSPECTED HTTP/1.1 TUNNEL'S WEBSOCKET UPGRADE, and what happens to the bytes
+already sitting in the inspection loop's two `bufio.Reader`s when the protocol
+switches out from under it. `runH1InspectLoop` parses every inner request
+through `clientBR` and every origin response through `upstreamBR`, both 32 KiB
+(`proxy_tunnel.go:1272`, `newInspectLoopReaders`), but the `exUpgrade` branch
+relays the **raw** `*tls.Conn`s (`proxy_tunnel.go:1366-1369`) — so whatever
+`http.ReadResponse` left buffered behind the 101 is read by NOBODY. A 101 is
+bodyless, so `resp.Body.Close()` drains nothing. An origin that puts its 101 and
+its first WebSocket frames in one TLS record — the ordinary case, since
+`bufio.Reader` fills greedily and a `tls.Conn` hands back a whole record — has
+those frames slurped into `upstreamBR` by the header parse and then abandoned.
+WebSocket frames are length-prefixed, so the client does not merely lose them:
+the relay resumes at whatever offset follows the buffered region, which is not a
+frame boundary, and the peer reads payload as a frame header. **This is an
+omission, not a decision**: the same file solves the identical problem twice
+with comments naming the bug class — the plain-HTTP WebSocket path passes its
+buffered reader into `bidiRelayCounted` (`proxy_tunnel.go:303-308`, *"relaying
+the raw conn would strand them and the target would block"*) and the CONNECT
+bypass path flushes `clientBuf.Reader.Buffered()` explicitly
+(`proxy_tunnel.go:790-796`, *"without this they are lost and the upstream blocks
+forever"*). The `exUpgrade` branch has neither, and `idleCopyCounted` already
+takes `src io.Reader` SEPARATELY from `srcConn net.Conn`
+(`proxy_tunnel.go:475`) precisely so a buffered reader can be relayed while the
+conn stays the deadline anchor — the seam the fix needs is already there and
+this branch is the one caller that does not use it. Nothing pins it:
+`proxy_tunnel_inspectbuf_test.go:181` states its oracle *"deliberately does NOT
+include br.Buffered()"*. Handed to this round explicitly by CHAOS-144 (#2348)
+§12.1 as "strongest handover", re-verified at source here before the claim.
+Id claimed in this committed row before any code was written, per the convention
+below, and checked against `origin/main` rather than the working tree per the
+2026-09-25 amendment: `CHAOS-137` is the highest id on `origin/main` (at
+`d2fc865`), but seven chaos ids are held by OPEN, unmerged pull requests —
+`CHAOS-138` (#2292), `139` (#2297), `140` (#2304), `141` (#2313), `142` (#2318),
+`143` (#2343) and `144` (#2348) — so the highest claimed ANYWHERE is 144 and this
+sweep takes 145 and will not move. The open-PR half of the check is now the
+load-bearing half, exactly as CHAOS-144 §13.1 recorded; that eight consecutive
+rounds are merged into nothing is carried forward as an operational observation
+in the dated review rather than acted on here.
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind
