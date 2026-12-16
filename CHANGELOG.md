@@ -7,7 +7,36 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
+  `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
+  the live count of running matches, booked and given back one for one, so the
+  reset raced the releases still owed by abandoned matches and left the counter
+  **negative** by that many — permanently, until the next reload. The
+  saturation gate decides with `inflight < max_inflight` and that gauge is its
+  only backstop, so a negative counter admitted that many concurrent matches
+  **past the configured cap**, and the 80 %-of-cap warning was delayed by the
+  same margin. Every rule create and delete reloads, so editing one rule was
+  enough. The reload now writes the counter not at all: it is self-balancing,
+  because every match gives its slot back exactly once. Capacity decisions
+  additionally read it through a clamp that can only tighten and that **counts**
+  any correction, surfaced as `yara_inflight_underflows` on the scan status and
+  the Security panel (critical at one — the right value is zero). `yara_inflight`
+  itself still reports the raw number, so a counter that has gone wrong is
+  visible rather than laundered.
+
 ### Added
+
+- **The health report says when `CULVERT_CA_PROVENANCE` was rejected.** A
+  value other than exactly `culvert-managed` or `imported` (for example
+  `culvert_managed` or `Culvert-Managed`) was logged once at boot and ignored,
+  leaving a record-less inspection CA unclassified and never renewed, while
+  the report kept telling the operator to set the variable they had already
+  set. A report-only `inspection_ca_provenance_unrecognised` WARN row now says
+  the value was ignored, names the accepted spelling a near miss most likely
+  meant, and never echoes the raw value. Classification and renewal are
+  unchanged.
 
 - **A leader arms the publication gate when its standby states a lineage it
   does not know (ADR-0064 part D7b), state only.** A standby that preserved a
@@ -391,6 +420,16 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   closure (both privilege modes, both image stores, negative controls).
 
 ### Fixed
+
+- **Category drift no longer blocks an HA promotion (POL-902, owner decision 4).**
+  - Every fenced HA transition first commits the committed configuration,
+    unchanged, with only its new fencing epoch.
+  - That commit re-checked category references against the node's current
+    categories. If a feed update had since dropped a category one of the rules
+    names, the commit was refused, the grant was abandoned and the node stayed
+    standby on every attempt.
+  - The epoch-only commit now skips that one check. Every other check still
+    runs, and a full or address publish still checks references.
 
 - **A configuration publish refused for a dangling reference no longer tells
   the operator to shrink a collection.** The cluster's reference check judges

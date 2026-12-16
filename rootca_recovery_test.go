@@ -34,6 +34,8 @@ func swapInspectionCA(t *testing.T) {
 	// loadRootCA publishes caRuntime; restore it so a shuffled run cannot leave
 	// another test's persistRotatedCA pointed at this test's temp dir.
 	prevRuntime := caRuntime
+	prevRejected := caProvenanceRejected.Load()
+	caProvenanceRejected.Store(nil)
 	certMgr = ca.New()
 	sslInspectionLoadError.Store("")
 	resetCALoadRecoveryForTest()
@@ -41,6 +43,7 @@ func swapInspectionCA(t *testing.T) {
 	t.Cleanup(func() {
 		certMgr = prev
 		caRuntime = prevRuntime
+		caProvenanceRejected.Store(prevRejected)
 		sslInspectionLoadError.Store(prevErr)
 		resetCALoadRecoveryForTest()
 		resetCAUsabilityHealthForTest()
