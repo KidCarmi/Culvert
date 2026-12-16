@@ -158,6 +158,10 @@ var haRouteClasses = map[string]haRouteClass{
 	"/api/cluster/ha":          haLocal("the HA recovery actions are never held (ha_write_gate.go)"),
 	"/api/cluster/ha/promote":  haLocal("the HA recovery actions are never held (ha_write_gate.go)"),
 	"/api/cluster/bandwidth":   haDist("snapshot:bandwidth_policies"),
+	// CLU-010 seeded-configuration adoption proves one of these lists.
+	"/api/cluster/seeded-lists/adopt": haDist("snapshot:ssl_bypass_patterns", "snapshot:dpi_patterns",
+		"snapshot:file_block_extensions", "snapshot:url_categories", "snapshot:decryption_profiles",
+		"snapshot:file_profiles", "snapshot:threat_domain_allowlist"),
 
 	// ── cdr ── this node's CDR instances file (cdr_startup.go); not in
 	// ConfigSnapshot or the HA bundle.
