@@ -60,6 +60,14 @@ Remaining backlog, in the order the measurements support (§18.5):
 None is implemented by the closeout. Unrelated test investigations stay
 outside this plan.
 
+**2026-12-16 (§22):** the account's 40 hosted runners are saturated by PR
+traffic. Main QA's 68 min were 52 min of queue; PRs reached both-green at p50
+121 min against a 19.5 min uncontended minimum. Under saturation, runner
+minutes and dependency levels are latency (§22.3). The advisory second
+golangci-lint run is retired in favour of annotations from the gate's own
+analysis (§22.6); the next candidate is removing a level from the required
+path (§22.7).
+
 Historical status (2026-07-03; superseded by the table above): **retirement steps 2–4, §3.9 docker-skip, AND steps 5–7 in
 PASS-THROUGH MODE applied** (2026-07-03). The heavy installer/maint e2e
 workflows are nightly + path-filtered on PRs; catalog-e2e and CodeQL are
@@ -3618,6 +3626,181 @@ does not make a latency claim; §18's rule applies.
 * The runtime base (`alpine:3.24`) and the GeoIP download stay unpinned, so a
   rebuild is still not reproducible — which is exactly why the version binds a
   digest rather than a build.
+
+## 22. Runner saturation, the December baseline, and one analysis for lint
+
+Measured 2026-12-16 on main `d2fc865`. Everything below is from GitHub job
+metadata and job logs of that day, or from local runs on a 4-vCPU box with the
+`go.mod` toolchain (go1.27.5); each figure says which. "Observed" means read
+from a timestamp or a log; "modelled" means derived from observed numbers and
+not yet measured as an outcome.
+
+### 22.1 Data
+
+* **Window:** every workflow run created 14:00–21:00 UTC (1,000 runs, the
+  API's cap, so the first ~75 minutes are incomplete; 5,843 jobs, 2,464 of
+  which held a runner). The busy period, 15:00–19:10, is complete.
+* **Reference runs:** Fast `49885271902`, Deep `49885272042`, main QA
+  `49861023071`, plus the main-push QA history from 2026-10-24 (every third
+  run, 130 runs).
+
+### 22.2 Main QA's 68 minutes are queue, not work (observed)
+
+The repository is public under a personal account; the account runs at most
+**40** hosted jobs at once. In the window, running jobs sat at 37–40 for
+roughly four hours while 100–420 jobs waited. Median queue per job was 13–26
+minutes in every PR workflow (Fast 26 min, Deep 22, Code Review 22, API
+Governance 20, QA 17, Security 16).
+
+Main QA `49861023071` took 68.6 min. Its critical path:
+
+| Job | Queued | Ran |
+|---|---|---|
+| compile root once + partition | 816 s | 172 s |
+| slowest root shard | 1,425 s | 714 s |
+| verdict + coverage evidence | 553 s | 55 s |
+| gate-critical coverage floor | 290 s | 18 s |
+| aggregate | 58 s | 9 s |
+| **Total** | **3,142 s (52.4 min)** | **968 s (16.1 min)** |
+
+Determinism, the job §18.5 named as QA's bound, queued 1,283 s and ran
+1,312 s; it finished before the shards did. Main-push QA queued a median 3 s
+per job from October to 2026-12-09, then 718 s (12-10) and 1,283 s (12-16).
+The saturation is new, and it comes from PR traffic: about 60 open agent PRs.
+PR-event runs used 88.6 % of the window's runner time and dispatches on PR
+branches another 8.2 %; pushes to main used 3.0 %.
+
+### 22.3 Under saturation, runner time and DAG depth are latency (observed)
+
+49 PR SHAs got both required gates green on their first attempt in the
+window. Time from push to both green: **p50 121 min, p90 177 min**, minimum
+19.5 min. Under contention Fast, not Deep, is the PR bound: each dependency
+level re-enters the account-wide queue when its parents finish, and Fast's
+required path is six levels deep. Successful Fast PR runs (n = 46):
+
+| Level | Queue p50 | Queue p90 | Work p50 |
+|---|---|---|---|
+| L1 classify | 18.0 min | 52.7 min | 0.1 min |
+| L2 compile root once | 32.9 min | 51.2 min | 2.7 min |
+| L3 root shards (last to finish) | 28.2 min | 59.9 min | 10.6 min |
+| L4 verdict | 10.3 min | 20.9 min | 0.8 min |
+| L5 coverage floors | 7.5 min | 15.8 min | 0.4 min |
+| L6 aggregate | 7.3 min | 17.9 min | 0.1 min |
+| **Sum along the path** | **148 min** | **164 min** | ≈15 min |
+
+Two consequences for how changes are judged:
+
+1. §18.5's rule — a Fast-only gain with PR completion unchanged is "a
+   runner-time result, not a latency result" — holds only when runners are
+   free. Saturated, every runner-minute removed shortens every other PR's
+   queue. Results still report the three numbers separately; runner time is
+   now also a latency lever, by way of the queue.
+2. A dependency level costs one full queue wait. Levels L4–L6 do 1.3 minutes
+   of work and wait a median 25 minutes.
+
+Runner time in the window (observed): Fast `pull_request` 4,812 min (59 %),
+Deep 1,299 (16 %), Fast `workflow_dispatch` 671 (8 %; owner dispatches on agent
+branches, none on a SHA that also had a PR run), Code Review 494 (6 %), CodeQL
+158 (2 %). The median PR SHA with both gates green used 127 runner-minutes
+across all PR workflows.
+
+### 22.4 Determinism grew with the suite (observed)
+
+The main-push determinism job ran ≈770–900 s in late October, 950–1,100 s in
+November and 1,000–1,310 s in December. There is no step change: the root
+package grows. #2355 records the root package at 1,150–1,200 s of its 1,200 s
+`-timeout` and proposes headroom; this section changes nothing there.
+
+Local profile of the exact contract on the root package (`go test -count=2
+-shuffle=on -json .`, `TEST_SEED=20260421`): **936 s wall**, 9,226 top-level
+test instances, and top-level test time summing to 925 s, so the package is
+effectively serial. No single mechanism dominates as the HA resume wait did in
+§19.1: the slowest test takes 32 s over both repetitions; 88 tests of 2 s or more
+make up 55 % of the time, and most of those wait on a bound the test asserts
+(for example `TestAssertionProbe_APeerSlowerThanFifteenSecondsIsJoinedOnALargeConfig`
+must outlast the 15 s base deadline). A CPU profile (count = 1, indicative
+only: it ran outside the package directory, so 431 file-reading tests failed
+early) puts bcrypt at 27 % and PBKDF2 at 22 % of CPU samples. The bcrypt is
+`SetAuth`/`SetUIUser`/`VerifyUIUser` in production auth code, reached by
+about 100 tests, most of which test exactly that path.
+
+### 22.5 Hypotheses rejected, with the evidence
+
+| Hypothesis | Evidence | Verdict |
+|---|---|---|
+| Seed golangci-lint's analysis cache from main so PR lint starts warm | Local, v2.15.0: cold 340 s; warm and unchanged 2 s; warm after a three-line root edit **334 s**; warm after an `internal/admission` edit **295 s** (root imports it). 119 of the last 150 merged PRs changed Go | Rejected: the root package is re-analysed on almost every code PR, so the cache would help only PRs that skip lint |
+| PR-scoped lint caches evict main's setup-go cache | 36 of 36 sampled Fast/Deep/Code Review jobs across the busy period hit the setup-go cache | Rejected |
+| perf-regression's `-p 1` serialises compilation needlessly | Run `49885271902`: 91 s before the first test is one package (root's test binary; the compiler keeps full backend concurrency at `-p 1`); the root benches then run 215 s, serial on purpose (§14.4) | Rejected |
+| Owner dispatches of the Fast gate duplicate PR runs | 0 of 8 dispatches in the window shared a SHA with a PR run | Rejected |
+| Bypass bcrypt/PBKDF2 in root tests | The cost sits in production auth and sealing paths that those tests exercise; a lower cost needs a production seam in credential or sealing code | Deferred: needs an owner decision, not a CI change |
+
+### 22.6 The change: one lint analysis per push
+
+`code-review.yml` ran a second golangci-lint on every PR push, for inline
+reviewdog comments. It was advisory (`fail_on_error: false`); the blocking
+verdict is the Fast gate's `--new-from-rev` run of the same diff.
+
+* **Cost (observed):** 66 jobs, 451 runner-minutes in the window (5.5 % of all
+  runner time), median 408 s; one more job queueing per push. Its cache was
+  scoped to each PR ref, so a PR's first run was cold.
+* **Version skew:** reviewdog installs the latest golangci-lint (2.16.0 on the
+  day) from GitHub releases. That is the install the Fast job's own comment
+  rejects (an unpinned, not checksum-verified binary), here in a job holding
+  `pull-requests: write` and `checks: write`. It disagreed with the gate's
+  pinned 2.15.0 about what to report.
+
+What changed:
+
+* The Fast lint step asks for both outputs of its one analysis:
+  `--output.text.path=stdout --output.json.path=$RUNNER_TEMP/golangci-lint.json`.
+* A new `if: failure()` step, `.github/scripts/golangci-annotate.py`, turns
+  the JSON into one `::error file=…,line=…,col=…` annotation per finding, so
+  each finding shows on the diff at its line. The view now comes from the
+  gate's own analysis.
+* `code-review.yml` loses its `lint` job; `✅ Code Review — Complete` keeps
+  its name and now needs only `pr-size`.
+
+**Equivalence of the verdict (local, v2.15.0, go1.27.5).** With a planted
+`unused` function the step exits 1 with and without the new flags, and the text
+log is byte-identical. On the clean tree it exits 0, prints `0 issues.`, and
+the converter prints nothing. The command, version, configuration, base ref
+and exit code are otherwise unchanged.
+
+**The converter is presentation only.** It runs after the verdict has already
+failed; an unreadable, empty or malformed report produces one `::warning` and
+exit 0. Messages and properties are escaped per the workflow-command spec, so a
+finding's text cannot inject a second command. It caps at 50 annotations and
+says so. Its tests (`.github/scripts/test/golangci-annotate-test.py`, run
+unconditionally in the lint job) use a real v2.15.0 report; each of four
+mutations — no newline escaping, no `:` escaping in properties, no cap, an
+unusable report becoming an `::error` — fails them.
+
+**Expected effect (modelled, not yet measured).** One fewer job and ≈7
+runner-minutes per PR push, about 5 % of the window's runner time. Neither
+gate's critical path changes, so the uncontended PR latency does not move. Under
+saturation the minutes come off the shared queue.
+
+**Rollback.** Revert the commit: the `lint` job and its summary line return.
+The Fast job's extra JSON output is inert without the converter step.
+
+### 22.7 Backlog, in the order the evidence supports
+
+1. **Remove a level from the required path.** Folding the coverage-floor
+   check into the race engine's verdict job would cut one queue wait from Fast
+   (L5: 7.5 min p50, 15.8 p90 under saturation) and from main QA (290 s in the
+   reference run), and save a job per run. The verdict is shared engine code
+   with its own completeness contract (§14.3, §15.3), so this needs the same
+   qualification as stage 5C.
+2. **Demand from the agent fleet** — how many PRs push at once, and whether
+   larger or self-hosted runners are worth paying for — are owner decisions.
+   The model is in §22.3: latency is queue × levels while running jobs stay at
+   40.
+3. **Determinism**, now ≈1,150–1,310 s in CI and growing with the suite:
+   per-test seams of the §19.1 kind are a long tail of asserted waits. The
+   CPU side (bcrypt, PBKDF2) needs an owner decision about test seams in
+   credential and sealing code.
+4. Measure §22.6 on natural runs: Code Review runner time per push (expected
+   ≈ 40 s, from ≈ 450 s) and, on failing lint runs, that annotations appear.
 
 ## Package-isolation follow-up (2026-09-30)
 
