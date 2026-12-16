@@ -31,6 +31,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -43,6 +44,7 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/secret"
+	"github.com/KidCarmi/Culvert/internal/storegen"
 )
 
 // ─── Cluster State ───────────────────────────────────────────────────────────
@@ -134,6 +136,12 @@ type ClusterStore struct {
 	// Accumulates for the life of the process: the serial a drop took with it
 	// never becomes revocable again, so the entry never stops being relevant.
 	droppedNodeIDs map[string]bool
+
+	// gens tracks whether the persisted state changed after cluster.json's
+	// last landed write (internal/storegen; cluster_store_generations.go).
+	// Injected by the application; nil tracks nothing. Read and written
+	// under mu.
+	gens *storegen.Tracker
 }
 
 var globalClusterStore = &ClusterStore{
@@ -186,6 +194,7 @@ func (cs *ClusterStore) Load(path string) error {
 		cs.rememberDroppedNodesLocked(repair)
 	}
 	cs.st = st
+	cs.markLoadedLocked()
 	return nil
 }
 
@@ -308,13 +317,18 @@ func (cs *ClusterStore) saveLocked() error {
 	if cs.path == "" {
 		return nil // no persistence path set
 	}
+	gen := cs.gens.Capture(cs.path) // mu is held across the write: saves land in generation order
 	data, err := json.MarshalIndent(cs.st, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal cluster state: %w", err)
 	}
-	if err := atomicWriteFile(cs.path, data, 0o600); err != nil {
+	if err := clusterStoreWriteFile(cs.path, data, 0o600); err != nil {
+		if errors.Is(err, fileutil.ErrReplacedNotSynced) {
+			cs.gens.Saved(cs.path, gen) // the content landed (an unsynced directory is the ledger's)
+		}
 		return err
 	}
+	cs.gens.Saved(cs.path, gen)
 	statClusterStoreSaves.Add(1) // CL-9 PR2: count successful persists
 	return nil
 }
@@ -356,6 +370,7 @@ func (cs *ClusterStore) GenerateToken(nodePrefix, allowCIDR, createdBy string, t
 
 	cs.mu.Lock()
 	cs.st.Tokens[hash] = token
+	cs.markChangedLocked()
 	cs.mu.Unlock()
 
 	if err := cs.Save(); err != nil {
@@ -427,6 +442,7 @@ func (cs *ClusterStore) ValidateAndConsumeToken(plaintext, nodeID, sourceIP stri
 	tok.Used = true
 	tok.UsedByNode = nodeID
 	tok.UsedAt = time.Now()
+	cs.markChangedLocked()
 	info := TokenInfo{CreatedBy: tok.CreatedBy}
 	if err := cs.saveLocked(); err != nil {
 		cs.mu.Unlock()
@@ -455,6 +471,7 @@ func (cs *ClusterStore) DeleteToken(tokenHash string) bool {
 		return false
 	}
 	delete(cs.st.Tokens, tokenHash)
+	cs.markChangedLocked()
 	return true
 }
 
@@ -496,6 +513,7 @@ func (cs *ClusterStore) RegisterNode(node *EnrolledNode) {
 	autoGeoLabel(node)
 	cs.mu.Lock()
 	cs.st.Nodes[node.NodeID] = node
+	cs.markChangedLocked()
 	cs.mu.Unlock()
 	if err := cs.Save(); err != nil {
 		logger.Printf("Enrollment: failed to persist node %s: %v", node.NodeID, err)
@@ -534,6 +552,28 @@ func (cs *ClusterStore) UpdateNodeSeen(nodeID, ipAddr, version string) {
 	if shouldSave {
 		_ = cs.Save() //nolint:errcheck // best-effort periodic persistence
 	}
+}
+
+// EnrolledNodeForSerial returns the ID of the enrolled node whose current
+// certificate serial is serial, or false when no node holds it or the serial
+// is revoked. It scans in place: the request path calls it per poll.
+func (cs *ClusterStore) EnrolledNodeForSerial(serial string) (string, bool) {
+	if serial == "" {
+		return "", false
+	}
+	cs.mu.RLock()
+	id := ""
+	for nodeID, n := range cs.st.Nodes {
+		if n.CertSerial == serial {
+			id = nodeID
+			break
+		}
+	}
+	cs.mu.RUnlock()
+	if id == "" || cs.IsRevoked(serial) {
+		return "", false
+	}
+	return id, true
 }
 
 // ListNodes returns all enrolled nodes.
@@ -577,6 +617,7 @@ func (cs *ClusterStore) SetNodeLabels(nodeID string, labels map[string]string) e
 			node.Labels[k] = v
 		}
 	}
+	cs.markChangedLocked()
 	cs.mu.Unlock()
 	return cs.Save()
 }
@@ -598,6 +639,7 @@ func (cs *ClusterStore) SetNodeDraining(nodeID string, draining bool) error {
 	} else {
 		node.Status = "connected"
 	}
+	cs.markChangedLocked()
 	cs.mu.Unlock()
 	return cs.Save()
 }
@@ -627,6 +669,7 @@ func (cs *ClusterStore) RevokeNode(nodeID, revokedBy, reason string) error {
 		RevokedBy:  revokedBy,
 		Reason:     reason,
 	})
+	cs.markChangedLocked()
 	cs.mu.Unlock()
 
 	if err := cs.Save(); err != nil {
@@ -648,6 +691,7 @@ func (cs *ClusterStore) RevokeSerial(certSerial, nodeID, revokedBy, reason strin
 		RevokedBy:  revokedBy,
 		Reason:     reason,
 	})
+	cs.markChangedLocked()
 	cs.mu.Unlock()
 
 	if err := cs.Save(); err != nil {
@@ -698,6 +742,7 @@ func (cs *ClusterStore) StartCARotation(newFP, oldFP string, oldExpires time.Tim
 		RenewedNodes:   make(map[string]string),
 		TotalNodes:     total,
 	}
+	cs.markChangedLocked()
 	if err := cs.saveLocked(); err != nil {
 		logger.Printf("CARotation: failed to persist start: %v", err)
 	}
@@ -712,6 +757,7 @@ func (cs *ClusterStore) RecordNodeRenewed(nodeID string) {
 		return
 	}
 	cs.st.CARotation.RenewedNodes[nodeID] = time.Now().UTC().Format(time.RFC3339)
+	cs.markChangedLocked()
 	renewed := len(cs.st.CARotation.RenewedNodes)
 	total := cs.st.CARotation.TotalNodes
 	logger.Printf("CARotation: node %q renewed (%d/%d complete)", sanitizeLog(nodeID), renewed, total)
@@ -745,6 +791,7 @@ func (cs *ClusterStore) ClearCARotation() {
 	defer cs.mu.Unlock()
 	if cs.st.CARotation != nil {
 		cs.st.CARotation = nil
+		cs.markChangedLocked()
 		if err := cs.saveLocked(); err != nil {
 			logger.Printf("CARotation: failed to persist clear: %v", err)
 		}
@@ -841,6 +888,7 @@ func (cs *ClusterStore) gcExpiredTokens(now time.Time) bool {
 	for hash, tok := range cs.st.Tokens {
 		if tokenExpired(tok, now) {
 			delete(cs.st.Tokens, hash)
+			cs.markChangedLocked()
 			changed = true
 		}
 	}
@@ -867,6 +915,9 @@ func (cs *ClusterStore) gcOldRevocations(now time.Time) bool {
 		} else {
 			changed = true
 		}
+	}
+	if changed {
+		cs.markChangedLocked()
 	}
 	cs.st.Revoked = cleaned
 	return changed
@@ -910,6 +961,7 @@ func (cs *ClusterStore) ImportFullState(data json.RawMessage) error {
 	defer cs.mu.Unlock() // deferred: saveLocked must not leak the lock on a panic
 	cs.rememberDroppedNodesLocked(repair)
 	cs.st = st
+	cs.markChangedLocked()
 	_ = cs.saveLocked() //nolint:errcheck // best-effort; the in-memory import stands either way
 	return nil
 }

@@ -153,6 +153,7 @@ export function DpiTab({
               />
               <Button
                 size="sm"
+                data-capability="proxy.security.dpi_patterns"
                 disabled={adding || blocked || newPattern.trim() === ""}
                 onClick={add}
               >

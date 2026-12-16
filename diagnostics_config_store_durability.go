@@ -28,11 +28,13 @@ import (
 const maxConfigStoreDurabilityListed = 10
 
 func checkConfigStoreDurability() []OperatorContractCheck {
-	return configStoreDurabilityRows(storageLedgerSnapshot())
+	st := storageLedgerSnapshot()
+	st.Ahead = configStoreFilesAhead()
+	return configStoreDurabilityRows(st)
 }
 
 func configStoreDurabilityRows(st storageLedgerState) []OperatorContractCheck {
-	if len(st.Failed) == 0 && len(st.Unsynced) == 0 && len(st.RuntimeOnly) == 0 && len(st.LoadDiverged) == 0 {
+	if len(st.Failed) == 0 && len(st.Unsynced) == 0 && len(st.RuntimeOnly) == 0 && len(st.LoadDiverged) == 0 && len(st.Ahead) == 0 {
 		return nil
 	}
 	var parts []string
@@ -54,7 +56,14 @@ func configStoreDurabilityRows(st storageLedgerState) []OperatorContractCheck {
 			"defaults or partial content for them while the file still holds the older content: %s",
 			len(st.LoadDiverged), listConfigStoreFiles(st.LoadDiverged)))
 	}
-	msg := strings.Join(parts, "; ") + fmt.Sprintf(" (since %s)", st.Since.UTC().Format(time.RFC3339))
+	if len(st.Ahead) > 0 {
+		parts = append(parts, fmt.Sprintf("%d configuration store file(s) were changed in memory and that change has not been written yet, "+
+			"so a commit made now is recorded not durable: %s", len(st.Ahead), listConfigStoreFiles(st.Ahead)))
+	}
+	msg := strings.Join(parts, "; ")
+	if !st.Since.IsZero() {
+		msg += fmt.Sprintf(" (since %s)", st.Since.UTC().Format(time.RFC3339))
+	}
 	return []OperatorContractCheck{{
 		Code:           "config_store_durability",
 		Status:         diagWarn,
@@ -82,6 +91,10 @@ func configStoreDurabilityAction(st storageLedgerState) string {
 		steps = append(steps, "Save any admin setting (for example, the default action) to write the running configuration to "+
 			"admin_settings.json: a successful save clears it from this list. Until then, a restart restores the values those "+
 			"settings had before the rollback.")
+	}
+	if len(st.Ahead) > 0 {
+		steps = append(steps, "A file changed in memory and not yet written is usually a save still in progress and clears when it "+
+			"lands. If it stays listed, its save failed or never ran: save that setting again.")
 	}
 	return strings.Join(steps, " ") + " Traffic and policy enforcement are not affected while the process runs."
 }

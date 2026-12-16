@@ -109,8 +109,13 @@ func (s *controlPlaneServer) GetConfig(ctx context.Context, req json.RawMessage)
 	}
 	var greq getConfigRequest
 	_ = json.Unmarshal(req, &greq) // tolerate empty/"{}"/garbage → KnownVersion 0
+	// ADR-0064 D5a: classify and record what the caller states. Fast-path
+	// polls count too. It decides nothing about the reply.
+	noteDataPlaneReport(ctx, "", dpReport{Version: greq.KnownVersion, knownProvenance: greq.knownProvenance})
 	if greq.KnownVersion > 0 && greq.KnownVersion >= globalConfigStore.Version() {
-		return json.Marshal(configUnchangedReply{ConfigUnchanged: true, Version: greq.KnownVersion})
+		cv, cl := globalConfigStore.committedSnapshotVersionLineage()
+		return json.Marshal(configUnchangedReply{ConfigUnchanged: true, Version: greq.KnownVersion,
+			CommittedVersion: cv, CommittedLineage: cl})
 	}
 
 	// GetConfig is called during initial poll before enrollment completes, so
@@ -142,7 +147,7 @@ func (s *controlPlaneServer) GetConfig(ctx context.Context, req json.RawMessage)
 		return nil, status.Errorf(codes.ResourceExhausted, "unenrolled config-pull rate exceeded; enroll to poll without limit")
 	}
 
-	snap := globalConfigStore.Get()
+	snap := globalConfigStore.servedSnapshot()
 	if fp != "" {
 		snap.CAFingerprint = fp
 	}
@@ -274,7 +279,10 @@ type configMarshalCache struct {
 	store   *ConfigStore
 	version int64
 	caFP    string
-	bytes   json.RawMessage
+	// digest and tag are part of the key: the served bytes carry them, and
+	// a snapshot that is not this node's commit (seeded) serves without.
+	digest, tag string
+	bytes       json.RawMessage
 }
 
 // serve returns the marshaled full snapshot for the current published version
@@ -287,11 +295,12 @@ func (c *configMarshalCache) serve(fp string) (json.RawMessage, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	store := globalConfigStore
-	snap := store.Get()
+	snap := store.servedSnapshot()
 	if fp != "" {
 		snap.CAFingerprint = fp
 	}
-	if c.bytes != nil && c.store == store && c.version == snap.Version && c.caFP == fp {
+	if c.bytes != nil && c.store == store && c.version == snap.Version && c.caFP == fp &&
+		c.digest == snap.Digest && c.tag == snap.ProvenanceTag {
 		return c.bytes, nil
 	}
 	b, err := json.Marshal(snap)
@@ -299,6 +308,7 @@ func (c *configMarshalCache) serve(fp string) (json.RawMessage, error) {
 		return nil, status.Errorf(codes.Internal, "marshal: %v", err)
 	}
 	c.store, c.version, c.caFP, c.bytes = store, snap.Version, fp, b
+	c.digest, c.tag = snap.Digest, snap.ProvenanceTag
 	return b, nil
 }
 
@@ -308,6 +318,7 @@ func (c *configMarshalCache) serve(fp string) (json.RawMessage, error) {
 func (c *configMarshalCache) reset() {
 	c.mu.Lock()
 	c.store, c.version, c.caFP, c.bytes = nil, 0, "", nil
+	c.digest, c.tag = "", ""
 	c.mu.Unlock()
 }
 
@@ -320,25 +331,32 @@ func (c *configMarshalCache) reset() {
 // enrollment) — a missing peer cert or missing TLS info yields false, so
 // unauthenticated bootstrap callers are correctly treated as unenrolled.
 func callerIsEnrolledNode(ctx context.Context) bool {
+	_, ok := enrolledCallerNodeID(ctx)
+	return ok
+}
+
+// enrolledCallerNodeID is the enrolled node whose current, non-revoked
+// certificate authenticated the request, or false (no TLS peer certificate,
+// a revoked serial, or one no enrolled node holds).
+func enrolledCallerNodeID(ctx context.Context) (string, bool) {
+	serial, ok := peerCertSerial(ctx)
+	if !ok {
+		return "", false
+	}
+	return globalClusterStore.EnrolledNodeForSerial(serial)
+}
+
+// peerCertSerial is the serial (hex) of the request's TLS peer certificate.
+func peerCertSerial(ctx context.Context) (string, bool) {
 	p, ok := peer.FromContext(ctx)
 	if !ok || p.AuthInfo == nil {
-		return false
+		return "", false
 	}
 	tlsInfo, ok := p.AuthInfo.(credentials.TLSInfo)
 	if !ok || len(tlsInfo.State.PeerCertificates) == 0 {
-		return false
+		return "", false
 	}
-	serial := tlsInfo.State.PeerCertificates[0].SerialNumber.Text(16)
-	if globalClusterStore.IsRevoked(serial) {
-		return false
-	}
-	nodes := globalClusterStore.ListNodes()
-	for i := range nodes { // index-based: EnrolledNode is 176 bytes (rangeValCopy)
-		if nodes[i].CertSerial == serial {
-			return true
-		}
-	}
-	return false
+	return tlsInfo.State.PeerCertificates[0].SerialNumber.Text(16), true
 }
 
 func (s *controlPlaneServer) PushMetrics(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
@@ -355,6 +373,7 @@ func (s *controlPlaneServer) PushMetrics(ctx context.Context, raw json.RawMessag
 	nodeMetricsMu.Lock()
 	nodeMetrics[report.NodeID] = report
 	nodeMetricsMu.Unlock()
+	noteDataPlaneReport(ctx, report.NodeID, dpReport{Version: report.ConfigVersion, knownProvenance: report.knownProvenance})
 
 	// Update heartbeat. M5 PR-B: carry the DP's reported build version so the
 	// cluster node list shows which culvert version each node is actually on.
@@ -826,6 +845,7 @@ func (s *controlPlaneServer) RenewCert(ctx context.Context, raw json.RawMessage)
 		node.CertSerial = serial
 		node.CertExpiry = expiry
 		globalClusterStore.st.Nodes[req.NodeID] = node
+		globalClusterStore.markChangedLocked()
 	}
 	if err := globalClusterStore.saveLocked(); err != nil {
 		logger.Printf("RenewCert: failed to persist updated node: %v", err)
@@ -888,6 +908,24 @@ type HAStateBundle struct {
 	// replicate, and a standby predating this field simply ignores it — the
 	// pre-existing behaviour, never worse.
 	Revocations []RevocationEntry `json:"revocations,omitempty"`
+	// Lineage and Ancestry are the leader's activation lineage the Config was
+	// committed on and its ancestry record (ADR-0064 part D), captured with
+	// Config in one critical section. Omitted when the leader holds no
+	// lineage; an older standby ignores them, and a standby receiving none
+	// keeps its record resyncing (trusts nothing).
+	Lineage  string          `json:"lineage,omitempty"`
+	Ancestry json.RawMessage `json:"ancestry,omitempty"`
+	// ProvenanceKeysEncrypted is the leader's provenance keyring, sealed like
+	// CAKeyEncrypted with associated data binding it to this field and the HA
+	// token's scope (ADR-0064 part D3c-2b). Omitted when the leader holds no
+	// ring; an older standby ignores it, and a standby receiving none keeps
+	// its own ring.
+	ProvenanceKeysEncrypted string `json:"provenance_keys_encrypted,omitempty"`
+	// PreservedAck acknowledges the standby's preserved-snapshot statement
+	// once this leader has decided on it durably (ADR-0064 part D7b).
+	// Omitted when there is nothing to acknowledge; an older standby ignores
+	// it, and an older leader never sends it, so the standby keeps stating.
+	PreservedAck *haPreservedAck `json:"preserved_ack,omitempty"`
 }
 
 // fitRevocationsToBudget returns the highest-value prefix of entries whose
@@ -998,6 +1036,13 @@ func normalizeAdvertisedAddr(ctx context.Context, adv string) string {
 // haEncryptKey encrypts data with AES-256-GCM using a key derived from the
 // HA token via PBKDF2-SHA256. Returns base64(salt + nonce + ciphertext).
 func haEncryptKey(plaintext []byte, token string) (string, error) {
+	return haSeal(plaintext, token, nil)
+}
+
+// haSeal is haEncryptKey with associated data, which the blob is bound to:
+// it opens only with the same aad (ADR-0064 part D: the provenance keyring's
+// field name and token scope). A nil aad is the original format.
+func haSeal(plaintext []byte, token string, aad []byte) (string, error) {
 	salt := make([]byte, 32)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
@@ -1015,7 +1060,7 @@ func haEncryptKey(plaintext []byte, token string) (string, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
-	ct := gcm.Seal(nil, nonce, plaintext, nil)
+	ct := gcm.Seal(nil, nonce, plaintext, aad)
 	out := make([]byte, 0, len(salt)+len(nonce)+len(ct))
 	out = append(out, salt...)
 	out = append(out, nonce...)
@@ -1026,6 +1071,11 @@ func haEncryptKey(plaintext []byte, token string) (string, error) {
 // haDecryptKey decrypts a base64-encoded (salt + nonce + ciphertext) blob
 // using the HA token as passphrase.
 func haDecryptKey(encoded string, token string) ([]byte, error) {
+	return haOpen(encoded, token, nil)
+}
+
+// haOpen opens a blob haSeal sealed with the same associated data.
+func haOpen(encoded string, token string, aad []byte) ([]byte, error) {
 	data, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
 		return nil, err
@@ -1045,7 +1095,7 @@ func haDecryptKey(encoded string, token string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return gcm.Open(nil, nonce, ct, nil)
+	return gcm.Open(nil, nonce, ct, aad)
 }
 
 // HASync returns the full state bundle for HA standby replication.
@@ -1055,6 +1105,9 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 		Token       string `json:"token"`
 		StandbyAddr string `json:"standby_addr"`
 		Role        string `json:"role"`
+		// ADR-0064 part D7b: the standby's preserved-snapshot statement,
+		// read apart so a malformed one never fails the request.
+		Preserved json.RawMessage `json:"preserved"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, fmt.Errorf("invalid request: %w", err)
@@ -1098,6 +1151,9 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 		return nil, cpLeaderRefusedStatus("HASync", "the standby sync could not be recorded durably ("+err.Error()+"); no bundle served")
 	}
 	globalHA.RecordStandbyAddrFrom(normalizeAdvertisedAddr(ctx, req.StandbyAddr), observedPeerIP(ctx))
+	// ADR-0064 part D7b: decided (and any arming written) before the bundle
+	// is built, so the bundle carries the lineage the arming opened.
+	preservedAck := answerPreservedStatement(req.Preserved)
 
 	// Build state bundle.
 	stateJSON, err := globalClusterStore.ExportState()
@@ -1137,7 +1193,15 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 	// present and returns before writing anything.
 	mergeAndPersistRevocations(nil, "HA leader")
 
-	published := globalConfigStore.Get()
+	// ADR-0064 part D3c-2b: the keyring, sealed once per ring and token. A
+	// seal failure omits it (the standby keeps its own ring) rather than
+	// failing the sync, which a standby would count toward failover.
+	provenanceKeys, sealErr := globalProvenanceKeyring.sealedForBundle(req.Token)
+	if sealErr != nil {
+		logger.Printf("HA: provenance keyring not sent: %v", sealErr)
+	}
+
+	published, lineage, ancestryRec := globalConfigStore.leaderAncestryForBundle()
 	bundle := HAStateBundle{
 		ClusterState:     stateJSON,
 		CACertPEM:        string(globalClusterCA.CACertPEM()),
@@ -1148,6 +1212,11 @@ func (s *controlPlaneServer) HASync(ctx context.Context, raw json.RawMessage) (j
 		LeaderTerm:       globalHA.Status().Term,             // ADR-0004 Slice 1c/P2: seed standby epoch
 		Epoch:            globalHA.CurrentEpoch(),            // ADR-0005 S3: puller-side fence input
 		Revocations:      sessionRevoked.ExportRevocations(), // CHAOS-68: the standby verifies the same cookies
+		Lineage:          lineage,                            // ADR-0064 part D: what the standby follows
+		Ancestry:         ancestryRec,
+		// ADR-0064 part D3c-2b
+		ProvenanceKeysEncrypted: provenanceKeys,
+		PreservedAck:            preservedAck, // ADR-0064 part D7b
 	}
 
 	return marshalHABundleWithinFrame(bundle, maxHABundleWireBytes)

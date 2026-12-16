@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/alerts"
+	"github.com/KidCarmi/Culvert/internal/ancestry"
 	"github.com/KidCarmi/Culvert/internal/halease"
 	"github.com/KidCarmi/Culvert/internal/reqlog"
 )
@@ -462,6 +463,16 @@ func (h *HAState) EnableAsLeader(peerAddr string, autoFailover bool) (string, er
 	if h.Status().Role != "" {
 		return "", errHARoleHeld // early, before any lease work; re-checked under h.mu below
 	}
+	// ADR-0064 part D: HA genesis is a new activation; its lineage is durable
+	// before the epoch commit below (that lineage's first commit). Opened
+	// before any lease work, so a refusal leaves nothing to undo; a lineage
+	// whose enable then fails is empty and harmless.
+	if err := ensureHAKeyring(); err != nil {
+		return "", fmt.Errorf("HA enable refused: %w", err)
+	}
+	if err := globalConfigStore.activateLineage("HA enable", true); err != nil {
+		return "", fmt.Errorf("HA enable refused: %w", err)
+	}
 	// ADR-0005 S2: even HA genesis must hold the fence when a lease backend
 	// is configured — otherwise the first leader never acquires, never
 	// keepalives, and has no write authority. No-op in legacy mode.
@@ -513,6 +524,12 @@ func (h *HAState) EnableAsLeader(peerAddr string, autoFailover bool) (string, er
 		Term:         h.term,
 	})
 	h.mu.Unlock()
+	// ADR-0064 part D6b: genesis is not a promotion, so it starts unarmed —
+	// reset only once this enable has claimed the role. An enable that fails
+	// (its lease denied, a role taken meanwhile) must not disarm what a
+	// concurrent resume armed (Codex P2, third round on #2262). Until the
+	// reset the gate errs armed, the safe direction.
+	livePublicationGate().resetForGenesis()
 	h.startLeaseKeepalive()
 	h.republishTopology() // after the keepalive: renewal never waits on publication
 
@@ -606,7 +623,7 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 	// The attempt this resume commits under (ha_leadership_commit.go): every
 	// commit point below re-checks it atomically with its effect.
 	a := resumeAttemptFor(guard, h.transitionGen.Load())
-	leaseGranted, foreignHolder := h.acquireLeaseForResume()
+	leaseGranted, foreignHolder, ev := h.acquireLeaseForResume()
 	took := leaseGranted // whether this resume staged a grant it must install or abandon
 	// A grant taken by a resume that then aborts (revalidation failed,
 	// shutdown, or a live HA transition) is left unkept and expires after its
@@ -646,7 +663,7 @@ func (h *HAState) resumeAsLeader(cfg *haConfig, guard func() bool) bool {
 		}
 		leaseGranted, epochRefused = resumeInstallOutcome(err)
 	}
-	if !h.persistResumeBeforeExposure(a, cfg, took) {
+	if !h.armAndPersistResume(a, cfg, took, leaseGranted, ev) {
 		return false
 	}
 	if hook := haAfterResumeSaveHook; hook != nil {
@@ -1308,15 +1325,7 @@ func (h *HAState) syncFromLeader(ctx context.Context, client *DataPlaneClient, t
 	// is a standby, which a restarting legacy leader needs before it resumes.
 	// promise / promise_refused (additive): this standby's answer to a
 	// revalidating leader's promise request (ADR-0064 part C).
-	poll := map[string]any{"token": token, "standby_addr": h.advertiseAddr(), "role": "standby", "term": h.Status().Term}
-	grant, refused := h.promiseForPoll()
-	if grant != nil {
-		poll["promise"] = grant
-	}
-	if refused != "" {
-		poll["promise_refused"] = refused // with a still-valid grant: why its renewal failed
-	}
-	reqBytes, _ := json.Marshal(poll)
+	reqBytes, _ := json.Marshal(h.haSyncPoll(token))
 	raw, err := client.call(ctx, methodHASync, json.RawMessage(reqBytes))
 	if err != nil {
 		logger.Printf("HA: HASync RPC error: %v", err)
@@ -1344,7 +1353,13 @@ func (h *HAState) syncFromLeader(ctx context.Context, client *DataPlaneClient, t
 	if !h.verifyBundleEpoch(bundle.Epoch) {
 		return false, haAnsweredReply
 	}
-	ok := applyHABundle(&bundle, token)
+	// ADR-0064 part D7b: the leader decided on the statement durably; only
+	// a bundle past the epoch fence is believed.
+	globalConfigStore.notePreservedAck(bundle.PreservedAck)
+	ok, skipped := h.applyBundleUnlessPromoting(&bundle, token)
+	if skipped {
+		return false, haAnsweredReply
+	}
 	if ok {
 		h.markSyncOK() // ADR-0005 S4: freshness-gate input
 		h.appliedTerm.Store(bundle.LeaderTerm)
@@ -1367,6 +1382,22 @@ func (h *HAState) syncFromLeader(ctx context.Context, client *DataPlaneClient, t
 		h.promote("planned handoff requested by leader")
 	}
 	return ok, haAnsweredReply
+}
+
+// haSyncPoll is the standby's HASync request.
+func (h *HAState) haSyncPoll(token string) map[string]any {
+	poll := map[string]any{"token": token, "standby_addr": h.advertiseAddr(), "role": "standby", "term": h.Status().Term}
+	grant, refused := h.promiseForPoll()
+	if grant != nil {
+		poll["promise"] = grant
+	}
+	if refused != "" {
+		poll["promise_refused"] = refused // with a still-valid grant: why its renewal failed
+	}
+	if st := globalConfigStore.preservedStatement(); st != nil {
+		poll["preserved"] = st // ADR-0064 part D7b: until the leader acknowledges it
+	}
+	return poll
 }
 
 // seedTermFromLeader raises this standby's epoch to the leader's term (never
@@ -1400,12 +1431,26 @@ func applyHABundle(bundle *HAStateBundle, token string) bool {
 	// if a downstream apply step below fails — a higher floor never harms DPs.
 	noteReplicatedLeaderVersion(bundle.Version)
 
+	// ADR-0064 part D: before the first store mutation, a bundle from a
+	// lineage this standby does not follow makes its ancestry record trust
+	// nothing, durably; if that cannot be written, nothing is applied.
+	leaderLineage, leaderRecord, stated := bundleAncestry(bundle)
+	if err := globalConfigStore.beginStandbyResync(leaderLineage); err != nil {
+		logger.Printf("HA: %v — bundle not applied", err)
+		return false
+	}
+
 	if bundle.CACertPEM != "" {
 		if err := applyReplicatedCA([]byte(bundle.CACertPEM), bundle.CAKeyEncrypted, token); err != nil {
 			logger.Printf("HA: apply replicated CA failed (no state imported): %v", err)
 			return false
 		}
 	}
+	// ADR-0064 part D3c-2b: the leader's provenance keys join this standby's
+	// ring, durably, with the CA and before any state is imported. A keyring
+	// that cannot be merged never refuses the bundle (its policy and
+	// revocations still apply); it keeps this node from leading instead.
+	noteReplicatedKeyring(bundle.ProvenanceKeysEncrypted, token)
 
 	// Apply cluster state (only after the CA has been validated + applied).
 	if err := globalClusterStore.ImportFullState(bundle.ClusterState); err != nil {
@@ -1457,6 +1502,10 @@ func applyHABundle(bundle *HAStateBundle, token string) bool {
 	// is written; a failed write is reported and does not fail the sync.
 	persistHAStandbyBundle(bundle)
 
+	// ADR-0064 part D: only now, after every step, may the record follow the
+	// leader (capped at the version just applied) — and only if the apply
+	// reached its durability point. Otherwise it stays resyncing.
+	globalConfigStore.completeStandbyResync(leaderLineage, leaderRecord, stated, bundle.Version)
 	return true
 }
 
@@ -1521,14 +1570,17 @@ func (h *HAState) promote(reason string, opts ...promoteOpts) error {
 	if err := h.promotePastPromise(reason, opts); err != nil {
 		return err
 	}
-	h.mu.RLock()
-	pc := h.pc
-	h.mu.RUnlock()
+	pc := h.promoteContextSnapshot()
 	if !pc.set || pc.onPromote == nil {
 		h.promoted.Store(false)
 		logger.Printf("HA: promote (%s) requested but no promote context available — ignoring", reason)
 		return nil
 	}
+	lineage, ok := h.openPromotionLineage(reason)
+	if !ok {
+		return nil
+	}
+	defer h.endLineageUnlessLeader(lineage) // a promotion that does not complete ends the lineage it opened
 	// ADR-0005 S2: every path to leadership goes through the fence. Denied
 	// or transport-unknown ⇒ no promotion. A grant whose onPromote then
 	// fails leaves an unkept lease that simply expires after its TTL
@@ -1554,6 +1606,9 @@ func (h *HAState) promote(reason string, opts ...promoteOpts) error {
 	}
 
 	logger.Printf("HA: promoting to leader (%s)", reason)
+	// Durability PR8: the handover (the configuration adopted from the leader
+	// becomes this node's own durable state) runs first, and both run under
+	// haBundleApplyMu (handOverAndActivate, ha_promotion_handover.go).
 	// CHAOS-25: onPromote starts the CP gRPC server — foreign, failure-prone
 	// startup work reached from THREE callers (the standby loop, the planned
 	// handoff, and the admin PromoteManually API). A panic in it is
@@ -1563,7 +1618,7 @@ func (h *HAState) promote(reason string, opts ...promoteOpts) error {
 	// grant taken just above is left unkept and simply expires after its TTL,
 	// exactly as the error branch already documents; haIssuanceAllowed is
 	// role-gated, so a standby holding an unrenewed grant issues nothing.
-	if !h.runOnPromote(pc) {
+	if !h.handOverAndActivate(pc, reason) {
 		return nil
 	}
 
@@ -1622,6 +1677,72 @@ func (h *HAState) promote(reason string, opts ...promoteOpts) error {
 
 	logger.Printf("HA: now serving as leader (promoted from standby, term=%d)", newTerm)
 	return nil
+}
+
+// promoteContextSnapshot reads the promote context.
+func (h *HAState) promoteContextSnapshot() promoteContext {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.pc
+}
+
+// openPromotionLineage opens the promotion's lineage (ADR-0064 part D):
+// every promotion is a new lineage, durable before this node takes the lease
+// or commits its epoch. A demoted leader's Control Plane is still running
+// (its onPromote activates nothing), so the lineage cannot wait for the
+// activation; on a standby with no Control Plane the activation continues
+// this lineage (activateControlPlane). false: the lineage could not be written, and the
+// promotion must not proceed (the once-guard is reset for a retry).
+//
+// It runs under haBundleApplyMu. The once-guard is already set, so an apply
+// that has not passed its guard is skipped (applyBundleUnlessPromoting); one
+// that has finishes first, leaving the record resyncing (which this lineage
+// resets to trust only itself) or following its leader. Without it, a lineage
+// opened mid-apply would make the apply skip its resyncing mark and then
+// refuse to follow, so the new leader's record would claim the history the
+// apply discarded.
+func (h *HAState) openPromotionLineage(reason string) (ancestry.Lineage, bool) {
+	if !h.promotionHasKeyring(reason) { // ADR-0064 part D3c-2a: the keyring first
+		return ancestry.Lineage{}, false
+	}
+	haBundleApplyMu.Lock()
+	src := globalConfigStore.promotionSource() // read before the lineage resets what the record follows
+	l, err := globalConfigStore.openLineage("promotion", true)
+	haBundleApplyMu.Unlock()
+	if err == nil {
+		// ADR-0064 part D6b: every promotion arms the gate, durably before the
+		// lease and the epoch commit, so a refusal leaves a retryable standby.
+		if err = livePublicationGate().arm(l, src, publishGateArmPromotion); err != nil {
+			globalConfigStore.endLineageIf(l)
+		}
+	}
+	if err != nil {
+		h.promoted.Store(false)
+		logger.Printf("HA: promote (%q): %q — staying as standby", sanitizeLog(reason), sanitizeLog(err.Error()))
+		return ancestry.Lineage{}, false
+	}
+	return l, true
+}
+
+// promotionHasKeyring is ADR-0064 part D3c-2a's check before the lineage and
+// the fencing lease (ensureHAKeyring); a refusal leaves a retryable standby.
+func (h *HAState) promotionHasKeyring(reason string) bool {
+	if err := ensureHAKeyring(); err != nil {
+		h.promoted.Store(false)
+		logger.Printf("HA: promote (%q): %q — staying as standby", sanitizeLog(reason), sanitizeLog(err.Error()))
+		return false
+	}
+	return true
+}
+
+// endLineageUnlessLeader ends the lineage l a promotion opened when the
+// promotion did not leave this node the leader. Only l: the once-guard is
+// reset before this runs, so a retry may already hold a newer lineage.
+func (h *HAState) endLineageUnlessLeader(l ancestry.Lineage) {
+	if !h.IsLeader() {
+		globalConfigStore.endLineageIf(l)
+		livePublicationGate().undoArm(l) // and the gate it armed (ADR-0064 part D6b)
+	}
 }
 
 // runOnPromote runs the promote context's onPromote, contained, and reports
@@ -1892,6 +2013,19 @@ var haResumeExposedHook func()
 // config, and the resume's copy — the old token and peer — must not replace
 // it, or the next restart would restore them. A stale or failed save aborts
 // the resume and abandons its staged grant; the error is never ignored.
+// armAndPersistResume is the resume's last durable step before exposure.
+// ADR-0064 part D6c: a resume that holds its grant first arms the gate when
+// the lease history says another node may have led since this one. Unwritten,
+// the resume is refused like an unsaved config: the node stays gated and the
+// attempt is retried. Then the resumed config is persisted.
+func (h *HAState) armAndPersistResume(a *haLeadershipAttempt, cfg *haConfig, took, leaseGranted bool, ev leaseGrantEvidence) bool {
+	if leaseGranted && !h.armOnLeaseResume(ev) {
+		h.clearLeaseGrant(took)
+		return false
+	}
+	return h.persistResumeBeforeExposure(a, cfg, took)
+}
+
 func (h *HAState) persistResumeBeforeExposure(a *haLeadershipAttempt, cfg *haConfig, took bool) bool {
 	if hook := haBeforeResumeSaveHook; hook != nil {
 		hook()
@@ -2180,6 +2314,7 @@ func apiClusterHA(w http.ResponseWriter, r *http.Request) {
 		addAuthorityStatus(resp)
 		addConfigDurabilityStatus(resp)
 		addHAStandbyBundleStatus(resp)
+		addPublicationGateStatus(resp)
 		// M5: recent role-transition history (promotions + self-fences), newest
 		// first. Raw facts for the HA panel; empty when nothing has transitioned.
 		resp["failover_events"] = globalHAFailoverRing.Load().list()

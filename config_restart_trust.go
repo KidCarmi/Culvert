@@ -81,7 +81,9 @@ func restartTrustFromRecord(st cpConfigVersionState) configRestartTrust {
 // An admin-settings save still in flight also makes the commit not durable:
 // memory is ahead of admin_settings.json until it returns, and the ledger
 // learns its outcome only then (admin_settings_save_ticket.go). The ticket
-// registry lock is a leaf too.
+// registry lock is a leaf too. So is a tracked store whose memory is ahead of
+// its last landed write (config_store_generations.go); the generation
+// tracker's lock is a leaf as well.
 func (s *ConfigStore) noteCommitDurabilityLocked() {
 	s.commitDurable = configStoresDurableNow()
 	if s.commitDurable {

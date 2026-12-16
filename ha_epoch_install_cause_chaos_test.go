@@ -349,10 +349,16 @@ func TestChaos71_DeactivateControlPlaneUndoesASyncActivation(t *testing.T) {
 	if err := enableControlPlane(addr, "", "", "", clusterDB); err == nil || !strings.Contains(err.Error(), "already running") {
 		t.Fatalf("precondition: a second activation returned %v, want already running", err)
 	}
+	if globalConfigStore.lineage.IsZero() {
+		t.Fatal("precondition: the activation opened no lineage (ADR-0064 part D)")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := deactivateControlPlane(ctx); err != nil {
 		t.Fatalf("deactivate: %v", err)
+	}
+	if !globalConfigStore.lineage.IsZero() {
+		t.Fatal("the undone activation's lineage survived: later commits would extend it")
 	}
 	cpActivationMu.Lock()
 	sup := cpSupervisor
