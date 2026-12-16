@@ -8,7 +8,8 @@ package main
 // Marks: bumpVersion (every rule mutation, under mu), and Load adopting a
 // path with no file (the current rules are on no disk yet). Captured while
 // saveTo snapshots (saveMu held, so saves land in generation order) and
-// recorded saved once the write lands. A Load of an existing file records
+// recorded saved once the write lands, or when the save is skipped for an
+// unproven empty rulebase (markSkippedLocked). A Load of an existing file records
 // that memory is the file, unless it backfilled IDs (ahead until the
 // migration save lands) or raced a save or mutation (markLoadedLocked). A
 // failed save keeps the file ahead; the callers' rollbacks (ReplaceAll of
@@ -38,6 +39,31 @@ func (ps *PolicyStore) loadBaseline(path string) policyLoadBaseline {
 	ps.mu.RLock()
 	defer ps.mu.RUnlock()
 	return policyLoadBaseline{clean: !ps.gens.IsAhead(path), gen: ps.gens.Capture(path)}
+}
+
+// markSkippedLocked records a save of path skipped because the rulebase is
+// an unproven empty one (CLU-010 R2) as landed: the skip leaves the file as
+// it stands, and memory already equals what a restart rebuilds from it. Only
+// a change proves the rulebase (R1, bumpVersionFrom) and only the rollback
+// of an unlanded change restores "unproven" (restoreAfterFailedPersist;
+// ErrReplacedNotSynced is never rolled back), so an unproven empty rulebase
+// is the empty one this process adopted with a path that had no file
+// (adoptMissingPath), unchanged: a restart rebuilds the same empty, unproven
+// rulebase. An unreadable or unparseable file is fatal at start-up and a
+// failed hot reload adopts neither its path nor its rules, so no unproven
+// rulebase runs over a file that holds anything. Only the store's current
+// path is marked: a save snapshotted for a path a reload has since replaced
+// says nothing about the current one (saveTo). Without this, an empty
+// install over an empty rulebase (a rollback or import of a version captured
+// before any change), or the rollback of a failed first write, left the
+// generation bumped and the store ahead for the life of the process. Caller
+// holds saveMu and mu (read), the locks the unproven decision was made
+// under, so the captured generation is exactly the memory judged unproven.
+func (ps *PolicyStore) markSkippedLocked(path string) {
+	if path != ps.path {
+		return
+	}
+	ps.gens.Saved(path, ps.gens.Capture(path))
 }
 
 // markLoadedLocked records the load of ps.path. Memory is the file only when
