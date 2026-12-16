@@ -922,7 +922,7 @@ class Analysis {
         if ((isHelper || (w && w.hard) || transportName) && !isCallee(n) && !isMemberCalleeName(n) && !isGlobalMemberObject(n)) {
           hidden(n, `${n.text} used as a value: calls through it cannot be resolved`);
         }
-        if (STRING_CODE.has(n.text) && this.isLib(sym) && !isMemberName(n)) this.stringCode(n, hidden);
+        if (STRING_CODE.has(n.text) && this.isLib(sym) && !isMemberName(n)) this.stringCode(n, n.text, hidden);
       }
       if (ts.isElementAccessExpression(n)) {
         const obj = skipParens(n.expression);
@@ -938,6 +938,7 @@ class Analysis {
         !isCalleeExpr(n) && !isNewCallee(n) && !ts.isPropertyAccessExpression(n.parent) && this.libOrGlobalMember(n)) {
         hidden(n, `${n.getText()} read as a value: calls through it cannot be resolved`);
       }
+      this.globalMember(n, hidden);
       if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) hidden(n, "dynamic import()");
       if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) {
         const nm = n.expression.name.text;
@@ -1008,22 +1009,57 @@ class Analysis {
     return true; // a.b.fetch: not provably harmless
   }
 
-  stringCode(n, hidden) {
+  // globalMember reports a member of a global object (window.x, self["x"],
+  // globalThis.x) that names a page helper or wrapper, or code built from
+  // strings. A top-level page function is also a property of the global
+  // object, so window.api(...) is the helper call the identifier rule sees as
+  // api(...); emitCall resolves identifiers only, so such a call is reported
+  // as hidden rather than dropped. A qualified eval or string timer runs code
+  // exactly as the bare one does.
+  globalMember(n, hidden) {
+    if (!ts.isPropertyAccessExpression(n) && !(ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression))) return;
+    const obj = skipParens(n.expression);
+    if (!ts.isIdentifier(obj) || !GLOBAL_OBJECTS.has(obj.text) || !this.isGlobal(this.symbolOf(obj))) return;
+    const name = memberName(n);
+    if (STRING_CODE.has(name)) {
+      this.stringCode(n, name, hidden);
+      return;
+    }
+    if (this.pageFunctionNames().has(name)) {
+      hidden(n, `${obj.text}.${name}: a page helper or wrapper reached through the global object is not resolved`);
+    }
+  }
+
+  // pageFunctionNames: the names of the helpers and the inferred wrappers.
+  pageFunctionNames() {
+    if (!this.pageFnNames) {
+      this.pageFnNames = new Set(this.helpers.keys());
+      for (const fn of this.wrappers.keys()) {
+        const nm = fnName(fn);
+        if (nm) this.pageFnNames.add(nm);
+      }
+    }
+    return this.pageFnNames;
+  }
+
+  // stringCode: n is the callee expression (an identifier or a global
+  // member), name the function it names.
+  stringCode(n, name, hidden) {
     const p = n.parent;
     const call = (ts.isCallExpression(p) || ts.isNewExpression(p)) && skipParens(p.expression) === n ? p : null;
-    if (n.text === "eval" || n.text === "Function" || n.text === "execScript") {
-      hidden(n, `${n.text}: code built from strings`);
+    if (name === "eval" || name === "Function" || name === "execScript") {
+      hidden(n, `${name}: code built from strings`);
       return;
     }
     // Timers run a string argument as code; a function argument is fine.
     if (!call) {
-      hidden(n, `${n.text} used as a value`);
+      hidden(n, `${name} used as a value`);
       return;
     }
     const a0 = call.arguments && call.arguments[0];
     if (a0 && !ts.isArrowFunction(a0) && !ts.isFunctionExpression(a0)) {
       const t = this.checker.getTypeAtLocation(a0);
-      if (!(t.getCallSignatures && t.getCallSignatures().length)) hidden(n, `${n.text} with a non-function argument runs a string as code`);
+      if (!(t.getCallSignatures && t.getCallSignatures().length)) hidden(n, `${name} with a non-function argument runs a string as code`);
     }
   }
 }

@@ -190,26 +190,32 @@ async function c(isNew) { await api(isNew ? '/api/a' : '/api/b'); }
 // checker always fails.
 func TestLegacyExtract_ObfuscatedCallsAreHidden(t *testing.T) {
 	for name, tc := range map[string]struct{ js, want string }{
-		"helper aliased":          {"const f = api; f('/api/x');", "api used as a value"},
-		"helper in an array":      {"[api][0]('/api/x');", "api used as a value"},
-		"helper in an object":     {"const o = {go: apiFetch}; o.go('/api/x');", "apiFetch used as a value"},
-		"helper through a comma":  {"(0, api)('/api/x');", "api used as a value"},
-		"helper passed along":     {"function call(fn) { return fn('/api/x'); } call(api);", "api used as a value"},
-		"helper .call":            {"api.call(null, '/api/x');", "api used as a value"},
-		"fetch aliased":           {"const g = fetch; g('/api/x');", "fetch used as a value"},
-		"fetch .apply":            {"fetch.apply(window, ['/api/x']);", "fetch used as a value"},
-		"window.fetch as a value": {"const h = window.fetch; h('/api/x');", "window.fetch read as a value"},
-		"window['fetch'] value":   {"const k = window['fetch']; k('/api/x');", "fetch read as a value"},
-		"computed global member":  {"const n = 'fe' + 'tch'; window[n]('/api/x');", "computed member of window"},
-		"wrapper aliased":         {"function get(u) { return api(u); } const g2 = get; g2('/api/x');", "get used as a value"},
-		"eval":                    {"eval(\"api('/api/x')\");", "eval: code built from strings"},
-		"Function constructor":    {"new Function(\"api('/api/x')\")();", "Function: code built from strings"},
-		"string timer":            {"setTimeout(\"api('/api/x')\", 1);", "runs a string as code"},
-		"dynamic import":          {"import('/evil.js');", "dynamic import()"},
-		"script element":          {"document.body.appendChild(document.createElement('script'));", "creates a script element"},
-		"computed tag":            {"function mk(t) { return document.createElement(t); } mk('scr' + 'ipt');", "creates an element whose tag is not a literal"},
-		"document.write":          {"document.write('<script src=x><\\/script>');", "document.write"},
-		"contextual fragment":     {"document.createRange().createContextualFragment('<b>x</b>');", "createContextualFragment"},
+		"helper aliased":           {"const f = api; f('/api/x');", "api used as a value"},
+		"helper in an array":       {"[api][0]('/api/x');", "api used as a value"},
+		"helper in an object":      {"const o = {go: apiFetch}; o.go('/api/x');", "apiFetch used as a value"},
+		"helper through a comma":   {"(0, api)('/api/x');", "api used as a value"},
+		"helper passed along":      {"function call(fn) { return fn('/api/x'); } call(api);", "api used as a value"},
+		"helper .call":             {"api.call(null, '/api/x');", "api used as a value"},
+		"fetch aliased":            {"const g = fetch; g('/api/x');", "fetch used as a value"},
+		"fetch .apply":             {"fetch.apply(window, ['/api/x']);", "fetch used as a value"},
+		"window.fetch as a value":  {"const h = window.fetch; h('/api/x');", "window.fetch read as a value"},
+		"window['fetch'] value":    {"const k = window['fetch']; k('/api/x');", "fetch read as a value"},
+		"computed global member":   {"const n = 'fe' + 'tch'; window[n]('/api/x');", "computed member of window"},
+		"wrapper aliased":          {"function get(u) { return api(u); } const g2 = get; g2('/api/x');", "get used as a value"},
+		"eval":                     {"eval(\"api('/api/x')\");", "eval: code built from strings"},
+		"Function constructor":     {"new Function(\"api('/api/x')\")();", "Function: code built from strings"},
+		"string timer":             {"setTimeout(\"api('/api/x')\", 1);", "runs a string as code"},
+		"window.eval":              {"window.eval(\"api('/api/x')\");", "eval: code built from strings"},
+		"self['eval'] call":        {"self['eval'](\"api('/api/x')\");", "eval: code built from strings"},
+		"window.setTimeout string": {"window.setTimeout(\"api('/api/x')\", 1);", "runs a string as code"},
+		"window.api":               {"window.api('/api/x');", "window.api: a page helper or wrapper reached through the global object"},
+		"globalThis['apiFetch']":   {"globalThis['apiFetch']('/api/x');", "globalThis.apiFetch: a page helper or wrapper"},
+		"window.wrapper":           {"function get(u) { return api(u); } window.get('/api/x');", "window.get: a page helper or wrapper"},
+		"dynamic import":           {"import('/evil.js');", "dynamic import()"},
+		"script element":           {"document.body.appendChild(document.createElement('script'));", "creates a script element"},
+		"computed tag":             {"function mk(t) { return document.createElement(t); } mk('scr' + 'ipt');", "creates an element whose tag is not a literal"},
+		"document.write":           {"document.write('<script src=x><\\/script>');", "document.write"},
+		"contextual fragment":      {"document.createRange().createContextualFragment('<b>x</b>');", "createContextualFragment"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rows := runLegacyPage(t, "<script>\n"+tc.js+"\n</script>")
@@ -222,6 +228,8 @@ func TestLegacyExtract_ObfuscatedCallsAreHidden(t *testing.T) {
 	// that is not the helper are not hidden calls.
 	rows := runLegacyPage(t, `<script>
 setTimeout(() => api('/api/t'), 1);
+window.setTimeout(() => 1, 5);
+window.location.hash;
 const div = document.createElement('div');
 function f(api) { return api; }
 if (typeof EventSource === 'undefined') {}
