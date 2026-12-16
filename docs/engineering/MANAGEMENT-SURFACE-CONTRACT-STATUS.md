@@ -164,6 +164,8 @@ Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2
 | Test infrastructure: HA promise test order dependence | `claude/ha-promise-alert-isolation` (#2339) | main | Test-only: `go alerts.Fire` reads the global sink at delivery time, so an earlier test's page was counted (Deep determinism red on #2306 `7253b57`); the test now counts only pages for its own leader address, plus an attribution guard and a deterministic straggler harness | PR open. Harness: 50/50 failures on main, 0/50 fixed; mutation (standby pages while promised) caught `paged=7`; 1340/1340 focused `-race -shuffle` |
 | RC4: `POST /api/security` `ipList` ignored; rejected body partially applied | `claude/adr0066-rc4-security-iplist` (#2351) | main | Validate whole body before applying; `ipList` full replace through one admission owner call (no intermediate empty allowlist); audit detail records the replacement | PR open. Failing-first on main 6a2b9bf4c (7 root cases + admission build failure); 9 mutations killed; gate lint 0 issues; `contractcheck surface` identical to main. Conflicts with #2309 (logic: claim) and #2336 (mechanical) |
 | Discovery channel: legacy GUI (`static/index.html`) | `claude/adr0066-discovery-legacy-gui` (#2352) | #2331 | Base-run parse-only extractor (pinned TS, noResolve) for `api`/`apiFetch`/wrapper calls, raw transport, navigation and `data-capability`; checker binds by SHA-256, resolves against `uiRoutes`, compares body keys with handler decodes; per-kind expansion rule; 22 `legacy-gui:` expansions; inert `data-capability` on the 3 `maint.recovery.*` selects | PR open (report-only). 370 calls: 362 resolved, 7 DYNAMIC, 1 unregistered (`/api/requests`, RC4), 25 raw-transport sites; 0 undecoded keys of 173. Lead spot-check: injected unregistered/relative/swapped/raw calls all reported, control 0. Activation note: every channel must land before enforcement (base checker cannot accept an unknown kind) |
+| Discovery channel: build variants | `claude/adr0066-discovery-build-variants` (#2353) | #2331 | One load per shipped variant (proxy 5 platforms, maint 2), union with `Decl.Variants`; explicit `-tags`; release-build evidence re-read each run; host builds covered by file selection | PR open (report-only). 0 declarations off linux/amd64 today, so no expansions; lead spot-check: a `_windows.go` env read is reported as unclassified. Checker time about 2x |
+| Discovery channel: installers + supported-channel list | `claude/adr0066-discovery-installers` (#2354) | #2331 | `install*.sh` parsed with `mvdan.cc/sh` (new dependency, owner decision; not linked into either product binary); env knobs, prompts, product flags, env writes; fail-closed on unmodelled shell; `channels.go` registry prints every channel with its bound | PR open (report-only). 30 installer expansions incl. 11 trust overrides; lead spot-check: a new `CULVERT_*` knob is reported as unclassified |
 
 **Reader wall (design decision, 2026-12-14).** #2326's reader rule lets Reload and ReloadState build a fresh owner only
 through module-internal packages. That works for settings with their own state file and an internal owner (DPI, SSL
@@ -325,13 +327,13 @@ patterns. The exact-artifact check now fails that mutation.
 |---|---|
 | Go env, flags, YAML/TOML, routes, registries, modules | Yes |
 | React GUI (TypeScript compiler) | Yes |
-| Build variants (all GOOS/GOARCH, tags) | No: linux/amd64, default tags only (`discover.go`) |
+| Build variants (all GOOS/GOARCH, tags) | On branch only (#2353, unmerged); main: linux/amd64, default tags only |
 | JSON config as `file:json:` | No: `configSurfaces` rows only |
-| Installers (`mvdan.cc/sh`) | No |
+| Installers (`mvdan.cc/sh`) | On branch only (#2354, unmerged; new dependency awaits owner decision) |
 | Compose, systemd, Dockerfile | On branch only (#2331, unmerged); not on main |
 | Legacy GUI (`static/index.html`) | On branch only (#2352, stacked on #2331, unmerged): base-run `legacy.js`; not on main |
 | External module internals | No (declared only) |
-| Report lists supported channels on every run | No |
+| Report lists supported channels on every run | On branch only (#2354, unmerged) |
 
 ## 9. Remaining debt and next engineering actions (no owner needed)
 
