@@ -425,6 +425,50 @@ func checkScheduleTimezone(name string) error {
 	return &noTimezoneDatabaseError{zone: name}
 }
 
+// checkScheduleWindow refuses a schedule whose days or time bounds the matcher
+// would read as something other than what is written. Like the timezone, it is
+// refused and never "installed with a warning", because nothing downstream is
+// fail-closed about it (matchScheduleMemo, policy.go):
+//
+//   - a day that is not one of Mon..Sun (any case) equals no weekday, so
+//     "Thursday" makes the rule inert: a Drop drops nothing;
+//   - a bound that is not zero-padded 24-hour "HH:MM" is compared as TEXT
+//     (scheduleTimeMatchLegacy), so "9:00"-"17:00" is active 00:00-16:59: an
+//     Allow for office hours is open overnight.
+//
+// An empty bound stays accepted: it is the documented "any". It is an INGRESS
+// check and deliberately not part of checkRuleShape, which also judges stored
+// rules (config-version rollback, the rules a draft inherited): refusing one
+// there would drop it or strand the draft. Stored rules keep matching exactly
+// as before.
+func checkScheduleWindow(s *PolicySchedule) error {
+	for _, d := range s.Days {
+		if !scheduleDayKnown(d) {
+			return fmt.Errorf("invalid schedule days: %q is not a day (use Mon, Tue, Wed, Thu, Fri, Sat or Sun)", sanitizeLog(boundedRuleName(d)))
+		}
+	}
+	for _, b := range [...]struct{ field, value string }{{"timeStart", s.TimeStart}, {"timeEnd", s.TimeEnd}} {
+		if b.value == "" {
+			continue
+		}
+		if _, ok := parseClockMinutes(b.value); !ok {
+			return fmt.Errorf(`invalid schedule %s: %q is not a 24-hour "HH:MM" time (for example "09:00")`, b.field, sanitizeLog(boundedRuleName(b.value)))
+		}
+	}
+	return nil
+}
+
+// scheduleDayKnown reports whether d is a day name scheduleDayMatchWeekday can
+// ever match: a weekday's three-letter form, in any case.
+func scheduleDayKnown(d string) bool {
+	for wd := time.Sunday; wd <= time.Saturday; wd++ {
+		if strings.EqualFold(d, wd.String()[:3]) {
+			return true
+		}
+	}
+	return false
+}
+
 // checkAccessRule validates the Stage-2 subset of a policy rule (RuleType
 // "" or "access" — named "access" rather than "policy" to stay distinct from
 // the validatePolicyRule dispatcher above, which covers both Stage-1 and
@@ -553,21 +597,25 @@ func validateRuleIngress(rule PolicyRule) error {
 	return checkRuleIngress(context.Background(), rule).strict()
 }
 
-// checkRuleIngress is checkRuleShape plus two state-independent checks:
+// checkRuleIngress is checkRuleShape plus three state-independent checks:
 //
+//   - the schedule window (checkScheduleWindow), for every rule type;
 //   - the reserved-"Any" door (POL-008), for every rule type: an auth rule
 //     scopes its destination through the same matcher (matchDestNorm), so a
 //     destCategory "any" is as inert there as on an access rule;
 //   - the source literal check, for an access rule only; an auth rule scopes
 //     clients with subjectMatch, which validateAuthRule covers.
 //
-// Being in the core, both reach every operator-facing door, the ruleset
+// Being in the core, all three reach every operator-facing door, the ruleset
 // import included (policy_ruleset_ingress.go). The stored and wire doors do
 // not run it: a stored reserved-name variant keeps loading and is reported by
 // the unresolved-reference diagnostics (policy_category_health.go), never
 // rewritten.
 func checkRuleIngress(ctx context.Context, rule PolicyRule) ruleCheck {
 	c := checkRuleShape(ctx, rule)
+	if c.err == nil && rule.Schedule != nil {
+		c.err = checkScheduleWindow(rule.Schedule)
+	}
 	if c.err == nil {
 		c.err = validateDestCategoryNotReservedVariant(rule.DestCategory)
 	}
