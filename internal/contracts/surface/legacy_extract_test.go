@@ -288,7 +288,7 @@ func TestLegacyExtract_MissingOrEmptyPageIsAnIssue(t *testing.T) {
 		t.Fatalf("a missing page is not an issue:\n%s", out)
 	}
 	writeFile(t, filepath.Join(repo, "elsewhere.html"), legacyHelpers)
-	if err := os.MkdirAll(filepath.Join(repo, "static"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(repo, "static"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink("../elsewhere.html", filepath.Join(repo, LegacyGUIPath)); err != nil {

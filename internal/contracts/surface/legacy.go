@@ -333,7 +333,7 @@ func keyList(rb *RouteBody) string {
 // ("/api/" + name) names none, so the call is reported like a DYNAMIC path
 // rather than counted as resolved.
 func (m *routeMatcher) templateReaches(method, base string) bool {
-	head := base[:strings.Index(base, "{…}")]
+	head, _, _ := strings.Cut(base, "{…}")
 	if m.prefixMatch(method, head) {
 		return true
 	}

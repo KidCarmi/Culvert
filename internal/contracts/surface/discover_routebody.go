@@ -3,6 +3,7 @@ package surface
 import (
 	"go/ast"
 	"go/types"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -239,51 +240,7 @@ func fieldKey(f *types.Var, rawTag string, into map[string]bool, depth int) stri
 }
 
 func lookupJSONTag(raw string) (string, bool) {
-	v, ok := reflectTagLookup(raw, "json")
-	return v, ok
-}
-
-// reflectTagLookup is reflect.StructTag.Lookup without reflect.
-func reflectTagLookup(tag, key string) (string, bool) {
-	for tag != "" {
-		i := 0
-		for i < len(tag) && tag[i] == ' ' {
-			i++
-		}
-		tag = tag[i:]
-		if tag == "" {
-			break
-		}
-		i = 0
-		for i < len(tag) && tag[i] > ' ' && tag[i] != ':' && tag[i] != '"' && tag[i] != 0x7f {
-			i++
-		}
-		if i == 0 || i+1 >= len(tag) || tag[i] != ':' || tag[i+1] != '"' {
-			break
-		}
-		name := tag[:i]
-		tag = tag[i+1:]
-		i = 1
-		for i < len(tag) && tag[i] != '"' {
-			if tag[i] == '\\' {
-				i++
-			}
-			i++
-		}
-		if i >= len(tag) {
-			break
-		}
-		qvalue := tag[:i+1]
-		tag = tag[i+1:]
-		if key == name {
-			value, err := strconv.Unquote(qvalue)
-			if err != nil {
-				break
-			}
-			return value, true
-		}
-	}
-	return "", false
+	return reflect.StructTag(raw).Lookup("json")
 }
 
 func hasUnmarshalJSON(t types.Type) bool {
