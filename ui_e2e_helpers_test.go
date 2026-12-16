@@ -28,7 +28,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/playwright-community/playwright-go"
+	"github.com/mxschmitt/playwright-go"
 )
 
 // uiE2EBrowser starts playwright and launches headless Chromium, or SKIPS the
