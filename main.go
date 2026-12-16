@@ -1009,7 +1009,7 @@ func initMetricsToken(s *startupState) {
 // fresh-enrollment result is a runtime input passed alongside the config.
 func initClusterIdentity(s *startupState) {
 	s.clusterActivation = loadClusterIdentity(
-		resolveClusterStartupConfig(s.fc, clusterCLIFlags{
+		resolveClusterStartupConfig(s.fc, dataDir, clusterCLIFlags{
 			ClusterDB:       *s.clusterDB,
 			CPGRPCAddr:      *s.cpGRPCAddr,
 			CPGRPCCert:      *s.cpGRPCCert,

@@ -9,6 +9,21 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Cluster state, the cluster CA and the HA configuration now default to the
+  data directory.** With no `-cluster-db` and no `cluster.state_db` (the
+  Control Plane command in `docs/deployment-guide.md`, and a control plane
+  enabled from the GUI on the shipped `docker-compose.yml`), `cluster.json`
+  resolved relative to the working directory. Its directory also holds
+  `cluster-ca.crt`/`cluster-ca.key`, `ha_config.json` and the provenance
+  keyring, so in the container all of them lived in `/app`: outside the
+  `/data` volume and outside every `--backup`. Recreating the container (the
+  upgrade path) discarded the enrolled-node registry and generated a new
+  cluster CA, so every enrolled Data Plane lost mTLS trust. The default is now
+  `<dataDir>/cluster.json`. An explicit path is unchanged. An install that
+  already holds cluster state in the working directory, and none in the data
+  directory, keeps loading it in place (nothing is copied or moved; a log line
+  names both locations).
+
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
   the live count of running matches, booked and given back one for one, so the
