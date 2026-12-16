@@ -43,7 +43,17 @@ type AdminSettings struct {
 	// legacy files keep the historical len>0 restore gate. The persisted rules
 	// carry their durable StableIDs (2D-C §21), making AdminSettings the
 	// persistence owner of rewrite identity.
-	RewriteRules      []RewriteRule `json:"rewrite_rules,omitempty"`
+	//
+	// CLU-010 R2: a save records the slice as saved only when the rule set is
+	// proven (non-empty, changed, or restored from a saved list), and then
+	// writes the list explicitly — an empty one as [] (hence no omitempty). A
+	// never-restored empty set is not recorded (recordRewriteSlice). Earlier
+	// builds stamped the sentinel on EVERY full save and omitted an empty list,
+	// so a sentinel with an absent or null list cannot tell a deliberate clear
+	// from an unrelated save over a never-restored set: the load installs it
+	// without proving it (restoreSettingsRewriteRules). Older binaries read
+	// [] and null as an empty list, as before.
+	RewriteRules      []RewriteRule `json:"rewrite_rules"`
 	RewriteRulesSaved bool          `json:"rewrite_rules_saved"`
 
 	// RewriteSeedIdentities is the IDENTITY LEDGER for YAML-seeded rewrite
@@ -474,12 +484,31 @@ func applyAdminSecurity(s *AdminSettings) {
 		if err := validateRewriteStableIDs(s.RewriteRules); err != nil {
 			rewriteSettingsSliceRefusedAtLoad = err
 		} else {
-			rewriteIDsBackfilledAtLoad = rewriter.SetRules(s.RewriteRules)
+			rewriteIDsBackfilledAtLoad = restoreSettingsRewriteRules(s.RewriteRules)
 		}
 	}
 	// Identity ledger for YAML-seeded rules (2D-C final §7): captured here,
 	// consumed by finalizeRewriteSeedIdentities at the end of the load.
 	rewriteSeedLedgerAtLoad = s.RewriteSeedIdentities
+}
+
+// restoreSettingsRewriteRules installs a settings-owned rewrite slice read
+// from admin_settings.json (CLU-010). An explicit list, [] included, is a
+// saved rule set and proves it: a build that applies R2 writes the list only
+// for a proven set, and an empty one explicitly. An ABSENT or null list under
+// the sentinel was written by an earlier build on every full save, for a
+// deliberate clear and for an unrelated save over a never-restored empty set
+// alike, and the two cannot be told apart; it is installed without proving
+// it (SetRules: authority follows CLU-010 R1). The empty saved list still
+// replaces whatever the YAML seed installed (the 2D-C contract), and that
+// replacement is a change when the seed held rules. Failing toward unproven
+// keeps data planes' rewrite rules until the next deliberate change, instead
+// of wiping them on the strength of an ambiguous file.
+func restoreSettingsRewriteRules(rules []RewriteRule) (backfilled int) {
+	if rules == nil {
+		return rewriter.SetRules(nil)
+	}
+	return rewriter.RestoreRules(rules)
 }
 
 // rewriteIDsBackfilledAtLoad counts the stable rewrite identities minted while
@@ -1063,7 +1092,9 @@ func saveAdminSettingsWithOverrides(ov adminSaveOverrides) error {
 
 	// Rewrite rules: the TARGET set for a rewrite-mutating save (persist-before-
 	// apply), else the live set. Stamped saved-authoritative so an explicit
-	// empty set survives restart (see RewriteRulesSaved) — EXCEPT while the
+	// empty set survives restart (see RewriteRulesSaved) when the set is
+	// proven; a never-restored empty set is not stamped (recordRewriteSlice,
+	// CLU-010 R2) — and never while the
 	// management-identity degradation is latched: the live StableIDs are
 	// KNOWN-ephemeral, so an unrelated omnibus save must neither record them
 	// as authoritative settings identity nor destroy the refused-but-
@@ -1076,16 +1107,14 @@ func saveAdminSettingsWithOverrides(ov adminSaveOverrides) error {
 	// already refused upstream while degraded.
 	switch {
 	case rewriteApply:
-		s.RewriteRules = rewriteTarget
-		s.RewriteRulesSaved = true
+		recordRewriteSlice(&s, path, rewriteTarget)
 	case rewriteIdentityDegraded() != nil:
 		if err := carryFileRewriteFields(&s, path); err != nil {
 			logger.Printf("AdminSettings: %v", err)
 			return err
 		}
 	default:
-		s.RewriteRules = rewriter.List()
-		s.RewriteRulesSaved = true
+		recordRewriteSlice(&s, path, rewriter.List())
 	}
 
 	snapshotBlocklistFeeds(&s)
@@ -1196,6 +1225,36 @@ func saveAdminSettingsWithOverrides(ov adminSaveOverrides) error {
 		ov.applyOnSuccess()
 	}
 	return nil
+}
+
+// recordRewriteSlice stamps the rewrite slice of a full settings save: target
+// is the live rule set, or a rewrite-mutating save's target. A non-empty
+// target, or an empty one that is a change (the live set held rules) or
+// already proven, is recorded saved-authoritative with an explicit list ([]
+// when empty). An empty target over a never-restored empty rule set (any
+// unrelated save, including the automatic legacy LDAP retirement save, or a
+// rollback or import of such a set) is NOT a proven state (CLU-010 R2):
+// stamping it saved would make the next restart restore an authoritative
+// empty set and publish rewrite_rules: [] to every data plane. The save then
+// carries the existing file's rewrite fields as they are (nothing when there
+// is no readable file), keeping the sentinel-less semantics for a surface the
+// settings never owned. Caller holds adminSettingsMu.
+func recordRewriteSlice(s *AdminSettings, path string, target []RewriteRule) {
+	// The live rules and their authority from ONE read (ListForPublish): two
+	// calls could pair a list read before a concurrent change with the
+	// authority that change set.
+	if live, liveAuth := rewriter.ListForPublish(); len(target) == 0 && len(live) == 0 && !liveAuth {
+		if err := carryFileRewriteFields(s, path); err != nil {
+			// Unreadable or undecodable: make no rewrite claim at all.
+			s.RewriteRules, s.RewriteRulesSaved, s.RewriteSeedIdentities = nil, false, nil
+		}
+		return
+	}
+	if target == nil {
+		target = []RewriteRule{}
+	}
+	s.RewriteRules = target
+	s.RewriteRulesSaved = true
 }
 
 // applyAdminSettingsOverridesUnpersisted is the no-persistence-path half of
