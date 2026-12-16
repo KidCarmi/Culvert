@@ -26,6 +26,13 @@ type Decl struct {
 	Pos       string // file:line relative to the repository; several are comma-separated
 	Dynamic   bool   // the key is not a compile-time constant: the site is the key
 	Detail    string
+	// Store, Governor and Secret are set by the JSON store channel
+	// (discover_jsonstore.go): the persisted store a key is read from, the
+	// configSurfaces surface declaration that governs it, and whether it
+	// carries secret material.
+	Store    string
+	Governor string
+	Secret   bool
 }
 
 // ID is the stable identity a manifest claims.

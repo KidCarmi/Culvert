@@ -126,6 +126,7 @@ func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 	for _, i := range inv.Issues {
 		r.Problems = append(r.Problems, "discovery incomplete: "+i)
 	}
+	r.Notes = append(r.Notes, JSONStoreNotes(inv)...)
 	r.summarize(head)
 	fe, err := r.frontend(in, head)
 	if err != nil {

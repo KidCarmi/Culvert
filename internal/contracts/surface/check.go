@@ -127,6 +127,7 @@ func (c *checker) capability(cp *Capability) {
 		c.bad("%s: claims no declaration", cp.ID)
 	}
 	c.claim(cp.ID, cp.Claims)
+	c.secretClaims(cp)
 	for _, cl := range cp.Claims {
 		kind, _, _ := strings.Cut(cl, ":")
 		if len(rule.claimKinds) > 0 && !contains(rule.claimKinds, kind) {
@@ -248,6 +249,9 @@ func (c *checker) implicitlyGoverned() func(Decl) bool {
 		tools[t.Path] = true
 	}
 	return func(d Decl) bool {
+		if c.governedByRow(d) {
+			return true
+		}
 		switch d.Kind {
 		case KindRoute:
 			return d.Detail == detailUIRoutes || listed[d.ID()]

@@ -27,9 +27,16 @@
 //     sets; a flag the product does not define, or anything the analyser
 //     cannot read, is a discovery issue; an environment variable or env file
 //     no declaration covers is a new "deploy" declaration.
+//   - JSON persisted stores (discover_jsonstore.go): every JSON decode site
+//     is classified persisted, not persisted (with its reason) or unresolved
+//     (a discovery issue) by tracing its source; the keys of a persisted
+//     site's type are file:<component>:json:<store>:<path> declarations,
+//     governed by a configSurfaces row where one binds the field, with
+//     secret-bearing keys marked.
 //   - Inventory expansions (expansions.go): a governed, shrink-only,
-//     expiring list of "deploy" declarations the owner has not classified
-//     yet, reported apart from the debt and the unclassified baseline.
+//     expiring list of "deploy" and JSON store declarations the owner has
+//     not classified yet, reported apart from the debt and the unclassified
+//     baseline.
 //   - Checking (Check, CheckBindings, CheckFrontend, CheckOpenAPI): claims,
 //     the class rule table, surfaces, behavioural test references (with
 //     transitive same-package skip detection), debt that may only shrink,

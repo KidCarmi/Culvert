@@ -59,6 +59,11 @@ type Inventory struct {
 	// Deployments lists every setting a shipped deployment artifact passes
 	// to a product and what it resolved to (discover_deploy.go).
 	Deployments []DeployOccurrence
+	// JSONSites classifies every JSON decode site, and JSONUnread lists the
+	// configSurfaces bindings no persisted decode reads
+	// (discover_jsonstore.go).
+	JSONSites  []JSONSite
+	JSONUnread []string
 }
 
 type discoverer struct {
@@ -78,6 +83,10 @@ type discoverer struct {
 	// package reads as boolean: the token after it is never its value.
 	bools  map[string]bool
 	deploy []DeployOccurrence
+	// jsonSites and jsonUnread are the JSON store channel's report
+	// (discover_jsonstore.go).
+	jsonSites  []JSONSite
+	jsonUnread []string
 }
 
 // Discover finds every declaration point of the given products in the
@@ -115,7 +124,8 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 	}
 	d.deployments(products)
 	sort.Strings(d.issues)
-	return &Inventory{Decls: dedupe(d.decls), Issues: uniqSorted(d.issues), Deployments: d.deploy}, nil
+	return &Inventory{Decls: dedupe(d.decls), Issues: uniqSorted(d.issues), Deployments: d.deploy,
+		JSONSites: d.jsonSites, JSONUnread: d.jsonUnread}, nil
 }
 
 func (d *discoverer) product(p Product, env []string) error {
@@ -151,6 +161,7 @@ func (d *discoverer) product(p Product, env []string) error {
 	for _, lp := range reach {
 		d.scan(p.Component, lp)
 	}
+	d.jsonStores(p.Component, reach)
 	// Every package main in the module must be a declared product or tool.
 	for _, lp := range loaded {
 		if lp.Name == "main" {
