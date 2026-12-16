@@ -136,7 +136,7 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 	return &Inventory{Decls: dedupe(d.decls), Issues: uniqSorted(d.issues), Deployments: d.deploy, Variants: used}, nil
 }
 
-func (d *discoverer) product(p Product, v Variant, base []string) (map[string]bool, error) {
+func (d *discoverer) product(p Product, v Variant, first bool, base []string) (map[string]bool, error) {
 	// Each variant is a separate load: its own file set, type objects and
 	// env sinks (discover_env.go keys them by type object).
 	d.fset = token.NewFileSet()
@@ -157,12 +157,8 @@ func (d *discoverer) product(p Product, v Variant, base []string) (map[string]bo
 	if err != nil {
 		return nil, fmt.Errorf("surface: load %s for %s: %w", p.ModuleDir, v, err)
 	}
-	for _, lp := range loaded {
-		for _, e := range lp.Errors {
-			d.issues = append(d.issues, fmt.Sprintf("load error in %s: %v", lp.PkgPath, e))
-		}
-	}
 	reach, external := d.reachable(loaded, p.Main)
+	d.loadErrors(loaded, reach, first)
 	if len(reach) == 0 {
 		return nil, fmt.Errorf("surface: product main %q not found in %s for %s", p.Main, p.ModuleDir, v)
 	}
@@ -190,6 +186,23 @@ func (d *discoverer) product(p Product, v Variant, base []string) (map[string]bo
 		}
 	}
 	return dirs, nil
+}
+
+// loadErrors reports load and type errors: under a product's first variant
+// those of every loaded package, as discovery always has; under any other
+// variant those of the packages the product compiles there. A package
+// outside the product (a Linux-only tool that does not build for windows)
+// cannot hide a declaration of that variant's binary.
+func (d *discoverer) loadErrors(loaded, reach []*packages.Package, first bool) {
+	pkgs := loaded
+	if !first {
+		pkgs = reach
+	}
+	for _, lp := range pkgs {
+		for _, e := range lp.Errors {
+			d.issues = append(d.issues, fmt.Sprintf("load error in %s: %v", lp.PkgPath, e))
+		}
+	}
 }
 
 // add records a declaration of the variant being loaded.

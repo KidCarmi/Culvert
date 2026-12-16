@@ -150,9 +150,9 @@ func (d *discoverer) productVariants(p Product, vs []Variant, env []string) erro
 	seen := map[string][]string{}
 	var order []string
 	var loaded []variantSel
-	for _, v := range vs {
+	for i, v := range vs {
 		n := len(d.issues)
-		dirs, err := d.product(p, v, env)
+		dirs, err := d.product(p, v, i == 0, env)
 		if err != nil {
 			return err
 		}

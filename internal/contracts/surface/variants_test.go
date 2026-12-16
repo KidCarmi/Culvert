@@ -154,6 +154,15 @@ func TestVariants_UnloadableVariantFailsClosed(t *testing.T) {
 	if err != nil || !hasProblem(inv.Issues, "(build variant(s): windows/amd64)") {
 		t.Fatalf("variant-only load error not attributed: err %v issues %v", err, inv.Issues)
 	}
+	// A package outside the product that does not build for a non-default
+	// variant (a Linux-only tool) is not that binary's problem; under the
+	// first variant every package's errors still count.
+	tool := map[string]string{"linuxtool/tool.go": "package linuxtool\n\nimport \"syscall\"\n\nvar _ = syscall.Kill\n"}
+	discoverVariants(t, variantFx(t, tool), fxProduct, variantOptions(linuxAMD64, windowsAMD64))
+	inv, err = Discover(variantFx(t, tool), fxProduct, variantOptions(windowsAMD64, linuxAMD64))
+	if err != nil || !hasProblem(inv.Issues, "load error in example.com/fx/linuxtool") {
+		t.Fatalf("first-variant load error outside the product not reported: err %v issues %v", err, inv.Issues)
+	}
 }
 
 // A host build (any Linux architecture, cgo on or off) that would compile a
