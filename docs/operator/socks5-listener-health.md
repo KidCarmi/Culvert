@@ -23,16 +23,13 @@ its surfaces goes non-green.
 
 ## Policy enforcement
 
-How SOCKS5 meets access policy depends on `proxy.socks5_policy_mode`
-(contract SWG-901); [SOCKS5 policy](socks5-policy.md) is the full reference.
+SOCKS5 is always decided by Stage-2 policy (rules, default action), like
+CONNECT; rules that require TLS inspection are refused (contract SWG-901). The
+diagnostics row is always `ok`. The former `proxy.socks5_policy_mode` is
+retired: `shadow` and `legacy` stop startup. [SOCKS5 policy](socks5-policy.md)
+is the full reference.
 
-| Mode | Stage-2 policy (rules, default action) | Diagnostics row |
-|---|---|---|
-| `enforce` (default; key absent) | Decides, like CONNECT; rules that require TLS inspection are refused | `ok` |
-| `shadow` | Evaluated and recorded, never enforced | `warn` |
-| `legacy` | Retired: refused at startup | — |
-
-In **every** mode SOCKS5 applies the per-IP connection limit, IP filter, rate
+SOCKS5 also applies the per-IP connection limit, IP filter, rate
 limit, destination-name length/IDNA/zoned-IPv6 checks, USER/PASS through the
 shared password-only credential resolver (LDAP providers; never an
 admin-console account; OIDC/SAML refused), the blocklist, the threat feed, the
@@ -75,7 +72,7 @@ degraded, `fail` while down, and it carries the consecutive-error count, the
 reason class and a suggested action.
 
 **`/api/diagnostics`** — the `socks5_policy_enforcement` row (report-only;
-`ok` in enforce, `warn` in shadow) while the listener is
+always `ok`: it states the enforced posture) while the listener is
 configured; see [Policy enforcement](#policy-enforcement).
 
 **`/readyz`** — a `socks5` row. **Report-only**: a node whose SOCKS5 listener is

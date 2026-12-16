@@ -104,8 +104,11 @@ func (s *ConfigStore) loadAncestryLocked(path string, floor int64) {
 			err = derr
 		case rec.State != ancestry.Normal:
 			// A resync this node never finished: what the record says is not
-			// known to describe the stores on disk.
+			// known to describe the stores on disk. The versions it knew were
+			// still issued: they stay the horizon (counter operand; an
+			// absent lineage at or below them reads unknown).
 			err = errors.New("record is mid-resync")
+			floor = max(floor, rec.MaxLast())
 		default:
 			s.ancestry = rec
 			return
@@ -121,7 +124,11 @@ func (s *ConfigStore) writeAncestryLocked(rec ancestry.Record) error {
 	if err != nil {
 		return err
 	}
-	return ancestryWriteFile(s.ancestryPath, data, 0o600)
+	if err := ancestryWriteFile(s.ancestryPath, data, 0o600); err != nil {
+		return err
+	}
+	s.resyncNotDurable = false
+	return nil
 }
 
 // activateLineage opens a new lineage for this activation and writes it
@@ -151,6 +158,11 @@ func (s *ConfigStore) openLineage(reason string, strict bool) (ancestry.Lineage,
 		return ancestry.Lineage{}, fmt.Errorf("ancestry: lineage ID: %w", err)
 	}
 	next := s.ancestry.Clone()
+	if next.State != ancestry.Normal {
+		// A resync this node never finished (a standby promoted mid-resync):
+		// the new lineage trusts nothing but itself.
+		next = ancestry.Record{Horizon: next.MaxLast()}
+	}
 	if err := next.Activate(l); err != nil {
 		return ancestry.Lineage{}, err
 	}
@@ -161,7 +173,7 @@ func (s *ConfigStore) openLineage(reason string, strict bool) (ancestry.Lineage,
 		}
 		logger.Printf("ControlPlane: ancestry record write failed for %s (%v) — standalone, continuing", reason, err)
 	}
-	s.ancestry, s.lineage, s.lineageStrict = next, l, strict
+	s.ancestry, s.lineage, s.lineageStrict, s.following = next, l, strict, ancestry.Lineage{}
 	logger.Printf("ControlPlane: activation lineage %s opened (%s)", l, reason)
 	return l, nil
 }
@@ -187,12 +199,33 @@ func (s *ConfigStore) recordCommitLocked(v int64) error {
 	return nil
 }
 
+// openActivationLineage opens a control-plane activation's lineage. A
+// promotion opened its lineage before taking the lease
+// (openPromotionLineage); the activation it runs continues that lineage
+// rather than closing it empty. No other activation finds one open: every
+// path that stops leading ends it.
+func openActivationLineage() error {
+	if globalConfigStore.holdsLineage() {
+		return nil
+	}
+	return globalConfigStore.activateLineage("control-plane activation", haConfiguredForAncestry())
+}
+
+// holdsLineage reports whether this node holds an open lineage.
+func (s *ConfigStore) holdsLineage() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return !s.lineage.IsZero()
+}
+
 // endLineage ends this node's activation as leader. The record keeps the
 // segment as written (the next activation closes it); later commits are
 // recorded on no lineage.
 func (s *ConfigStore) endLineage() {
 	s.mu.Lock()
-	s.lineage, s.lineageStrict = ancestry.Lineage{}, false
+	// Also forget any followed lineage: the next bundle after a role change
+	// resyncs from scratch (ADR-0064 part D, "Resynchronising").
+	s.lineage, s.lineageStrict, s.following = ancestry.Lineage{}, false, ancestry.Lineage{}
 	s.mu.Unlock()
 }
 

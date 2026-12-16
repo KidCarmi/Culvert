@@ -2,7 +2,7 @@
 # SOCKS5 real-network end-to-end suite (SWG-901). Verification only; not a
 # required CI gate. See test/socks5-e2e/README.md.
 #
-#   test/socks5-e2e/run.sh [--negative-control] [--modes enforce,shadow]
+#   test/socks5-e2e/run.sh [--negative-control]
 #                          [--work DIR] [--upstream-ip IP]
 #
 # Builds the REAL culvert binary from this checkout, the driver and the LDAP
@@ -21,7 +21,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 NEG=0
-MODES="enforce,shadow"
+MODES="enforce"
 WORK=""
 UPSTREAM_IP="auto"
 while [ $# -gt 0 ]; do

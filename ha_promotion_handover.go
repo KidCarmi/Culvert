@@ -37,8 +37,8 @@ import (
 // Without it a manual promotion (on the API goroutine) could save and publish
 // while the sync loop was halfway through applying a bundle, and the rest of
 // that apply would change memory after the handover saved it. The sync loop
-// holds it only around applyHABundle; promote() holds it across the handover
-// and the activation. Nothing under it calls the other, so there is no lock
+// holds it only around applyHABundle; promote() holds it while it opens its
+// lineage (openPromotionLineage) and across the handover and the activation. Nothing under it calls the other, so there is no lock
 // order to keep beyond this one.
 var haBundleApplyMu sync.Mutex
 
@@ -63,6 +63,16 @@ func (h *HAState) applyBundleUnlessPromoting(bundle *HAStateBundle, token string
 	if h.promoted.Load() {
 		logger.Printf("HA: bundle v%d not applied: this node is being promoted", bundle.Version)
 		return false, true
+	}
+	// ADR-0064 part D: a promotion opens its lineage only under this mutex
+	// and with the once-guard set, and a leader keeps the guard set. A lineage
+	// held here is therefore a failed promotion's whose deferred cleanup has
+	// not run yet (every failure path clears the guard first). End it before
+	// the apply, or the apply would skip its resyncing mark and then refuse
+	// to follow, leaving the discarded local history trusted.
+	if globalConfigStore.holdsLineage() {
+		logger.Printf("HA: ending a failed promotion's lineage before applying bundle v%d", bundle.Version)
+		globalConfigStore.endLineage()
 	}
 	return applyHABundle(bundle, token), false
 }

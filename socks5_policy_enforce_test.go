@@ -26,7 +26,6 @@ import (
 //     unless the GENERIC SSL bypass list names the host;
 //   - enforce charges what CONNECT charges (rule hit counter, ruleMet,
 //     statBlocked, one request-log entry with rule/ID/identity/auth source);
-//   - shadow predicts the inspection refusal and still serves the connection;
 //   - ATYP IPv4 vs domain, IPv6 brackets;
 //   - log hygiene for every enforce refusal line.
 // The differential oracle against the CONNECT dispatcher (with its negative
@@ -99,12 +98,10 @@ type enforceEnv struct {
 	logs *syncBuf
 }
 
-func newEnforceEnv(t *testing.T, mode socks5PolicyMode, rules []PolicyRule, defaultAction string) enforceEnv {
+func newEnforceEnv(t *testing.T, rules []PolicyRule, defaultAction string) enforceEnv {
 	t.Helper()
 	setupProxyTest(t)
 	sink := captureLoggerForTest(t)
-	useSOCKS5PolicyModeForTest(t, mode)
-	openSOCKS5WouldBlockLogForTest(t)
 	installPolicyForTest(t, rules, defaultAction)
 	t.Cleanup(reqlog.SwapRingForTest())
 	allowLoopbackSOCKS5ForTest(t)
@@ -165,10 +162,10 @@ var enforceTableCases = []enforceCase{
 func TestSOCKS5Enforce_ActionTable(t *testing.T) {
 	for _, tc := range enforceTableCases {
 		t.Run(tc.name, func(t *testing.T) {
-			env := newEnforceEnv(t, socks5PolicyEnforce, tc.rules, tc.defaultAction)
+			env := newEnforceEnv(t, tc.rules, tc.defaultAction)
 			withSSLBypassForTest(t, tc.bypass)
 			blocked0 := atomic.LoadInt64(&statBlocked)
-			before := readShadowCounters()
+			before := readPolicyCounters()
 			got := socks5Try(t, env.addr, tc.atyp, tc.host, env.port)
 			assertEnforceReply(t, got, tc.wantReply)
 			if tc.wantReply == 0x00 {
@@ -176,7 +173,7 @@ func TestSOCKS5Enforce_ActionTable(t *testing.T) {
 			}
 			e := socks5Entry(t, tc.host, tc.wantStatus)
 			assertEnforceEntry(t, e, tc)
-			assertEnforceCounters(t, readShadowCounters().minus(before), tc)
+			assertEnforceCounters(t, readPolicyCounters().minus(before), tc)
 			if refused := tc.wantReply != 0x00; refused != (atomic.LoadInt64(&statBlocked) > blocked0) {
 				t.Errorf("statBlocked moved=%v, want %v", !refused, refused)
 			}
@@ -226,14 +223,14 @@ func assertEnforceEntry(t *testing.T, e *LogEntry, tc enforceCase) {
 	}
 }
 
-func assertEnforceCounters(t *testing.T, d shadowCounters, tc enforceCase) {
+func assertEnforceCounters(t *testing.T, d policyCounters, tc enforceCase) {
 	t.Helper()
-	var want shadowCounters
+	var want policyCounters
 	v := 0
 	if tc.wantReply != 0x00 {
 		v = 1
 	}
-	want.enforce[v][socks5ReasonIndex(tc.wantReason)] = 1
+	want.decisions[v][socks5ReasonIndex(tc.wantReason)] = 1
 	switch tc.atyp {
 	case socks5ATYPIPv4:
 		want.atyp[0] = 1
@@ -260,7 +257,7 @@ func TestSOCKS5Enforce_ZeroRulesFollowsStartupDefault(t *testing.T) {
 		{"one_rule_deny", []PolicyRule{{Priority: 1, Name: "z-other", DestFQDN: "other.example.com", Action: ActionAllow}}, 0x02},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			env := newEnforceEnv(t, socks5PolicyEnforce, tc.rules, "deny")
+			env := newEnforceEnv(t, tc.rules, "deny")
 			loadRewriteAndDefaultAction(rewriteDefaultActionStartupConfig{}, len(tc.rules))
 			got := socks5Try(t, env.addr, socks5ATYPDomain, "localhost", env.port)
 			assertEnforceReply(t, got, tc.want)
@@ -273,7 +270,7 @@ func TestSOCKS5Enforce_ZeroRulesFollowsStartupDefault(t *testing.T) {
 // newer Control Plane can still deliver it) and requires a 0x02 refusal with
 // the stored action recorded — and that the lower-priority Allow is NOT reached.
 func TestSOCKS5Enforce_UnknownActionFailsClosed(t *testing.T) {
-	env := newEnforceEnv(t, socks5PolicyEnforce, nil, "allow")
+	env := newEnforceEnv(t, nil, "allow")
 	policyStore.mu.Lock()
 	policyStore.rules = []*PolicyRule{
 		{Priority: 1, Name: "e-unknown", DestFQDN: "localhost", Action: PolicyAction("Quarantine")},
@@ -288,9 +285,9 @@ func TestSOCKS5Enforce_UnknownActionFailsClosed(t *testing.T) {
 	}
 }
 
-// TestSOCKS5Enforce_ChargesRuleAccounting is the inverse of shadow's
-// non-accounting test: enforce IS the decision path, so a matched rule's hit
-// counter, last-hit stamp and ruleMet cell move once per connection — for an
+// TestSOCKS5Enforce_ChargesRuleAccounting: enforce IS the decision path, so a
+// matched rule's hit counter, last-hit stamp and ruleMet cell move once per
+// connection — for an
 // allowed and for a refused connection alike.
 func TestSOCKS5Enforce_ChargesRuleAccounting(t *testing.T) {
 	for _, tc := range []struct {
@@ -300,7 +297,7 @@ func TestSOCKS5Enforce_ChargesRuleAccounting(t *testing.T) {
 	}{{"allow", ActionAllow, 0x00}, {"block", ActionBlockPage, 0x02}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ruleName := "e-accounting-" + tc.name
-			env := newEnforceEnv(t, socks5PolicyEnforce, []PolicyRule{{Priority: 1, Name: ruleName, DestFQDN: "localhost", Action: tc.action}}, "deny")
+			env := newEnforceEnv(t, []PolicyRule{{Priority: 1, Name: ruleName, DestFQDN: "localhost", Action: tc.action}}, "deny")
 			hits0, met0 := ruleHitsForTest(t, ruleName), ruleMetHitsForTest(ruleName)
 			for i := 0; i < 2; i++ {
 				got := socks5Try(t, env.addr, socks5ATYPDomain, "localhost", env.port)
@@ -331,7 +328,7 @@ func ruleHitsForTest(t *testing.T, name string) int64 {
 // TestSOCKS5Enforce_IPv6BracketsStripped proves an ATYP 0x04 destination meets
 // the rule written as CONNECT sees it (no brackets).
 func TestSOCKS5Enforce_IPv6BracketsStripped(t *testing.T) {
-	env := newEnforceEnv(t, socks5PolicyEnforce, []PolicyRule{{Priority: 1, Name: "e-block-v6", DestFQDN: "::1", Action: ActionBlockPage}}, "allow")
+	env := newEnforceEnv(t, []PolicyRule{{Priority: 1, Name: "e-block-v6", DestFQDN: "::1", Action: ActionBlockPage}}, "allow")
 	got := socks5Try(t, env.addr, socks5ATYPIPv6, "[::1]", env.port)
 	assertEnforceReply(t, got, 0x02)
 	if e := socks5Entry(t, "[::1]", "POLICY_BLOCK"); e.RuleMatched != "e-block-v6" {
@@ -339,13 +336,11 @@ func TestSOCKS5Enforce_IPv6BracketsStripped(t *testing.T) {
 	}
 }
 
-// TestSOCKS5Enforce_EvaluatorPanicFailsClosed is the enforce twin of the shadow
-// panic test: here a panic must NOT be absorbed — the connection is closed
-// without a success reply (handleSOCKS5's recoverGoroutine), never relayed.
+// TestSOCKS5Enforce_EvaluatorPanicFailsClosed: a panic in the evaluator must
+// NOT be absorbed — the connection is closed without a success reply (handleSOCKS5's recoverGoroutine), never relayed.
 func TestSOCKS5Enforce_EvaluatorPanicFailsClosed(t *testing.T) {
 	setupProxyTest(t)
 	captureLoggerForTest(t)
-	useSOCKS5PolicyModeForTest(t, socks5PolicyEnforce)
 	t.Cleanup(reqlog.SwapRingForTest())
 	allowLoopbackSOCKS5ForTest(t)
 	prevStore := policyStore
@@ -356,24 +351,6 @@ func TestSOCKS5Enforce_EvaluatorPanicFailsClosed(t *testing.T) {
 	got := socks5Try(t, ln.Addr().String(), socks5ATYPDomain, "localhost", port)
 	if got.readErr == nil && got.reply == 0x00 {
 		t.Fatal("enforce served a connection after an evaluator panic; it must fail closed")
-	}
-}
-
-// TestSOCKS5Shadow_InspectRuleNeverRefuses: shadow predicts the
-// inspection_unsupported refusal but still serves the connection.
-func TestSOCKS5Shadow_InspectRuleNeverRefuses(t *testing.T) {
-	env := newEnforceEnv(t, socks5PolicyShadow, []PolicyRule{socks5InspectRule("s-inspect", "localhost")}, "deny")
-	withSSLBypassForTest(t, nil)
-	before := readShadowCounters()
-	got := socks5Try(t, env.addr, socks5ATYPDomain, "localhost", env.port)
-	assertEnforceReply(t, got, 0x00)
-	assertTunnelEchoes(t, got.conn)
-	if d := readShadowCounters().minus(before); d.decisions[1][2] != 1 || d.enforce != ([2][3]int64{}) {
-		t.Errorf("shadow must record one would_block/inspection_unsupported and no enforce decision: %+v", d)
-	}
-	logs := waitForLogContaining(t, env.logs, "SOCKS5 POLICY_WOULD_BLOCK")
-	if !strings.Contains(logs, "reason=inspection_unsupported") {
-		t.Errorf("would-block line must name the reason; got %q", logs)
 	}
 }
 
@@ -399,7 +376,6 @@ func TestSOCKS5Enforce_RefusalLogsCannotForgeLines(t *testing.T) {
 			t.Run(rc.name+"/"+tc.name, func(t *testing.T) {
 				setupProxyTest(t)
 				sink := captureLoggerForTest(t)
-				useSOCKS5PolicyModeForTest(t, socks5PolicyEnforce)
 				installPolicyForTest(t, rc.rules, rc.def)
 				withSSLBypassForTest(t, nil)
 				t.Cleanup(ssrf.SetLookupHostForTest(func(context.Context, string) ([]string, error) {

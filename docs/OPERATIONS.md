@@ -534,8 +534,11 @@ linked above is the only supported reference.
   old `/app` copy, so customised categories would otherwise be lost.
 * `cluster.json`, `cluster-ca.crt/key` — cluster identity
 * `config_versions/v{N}.json` — automatic config snapshots (50 kept)
-* `ha_ancestry.json` — Control Plane only: which configuration versions
-  each activation of this node issued (ADR-0064 part D). Not archived by
+* `ha_ancestry.json` — which configuration versions this node's
+  configuration descends from (ADR-0064 part D): on a Control Plane, those
+  each activation of this node issued; on an HA standby, the leader's record
+  as of the last bundle it applied durably (resyncing, trusting nothing,
+  while an apply is in flight or the leader runs an older build). Not archived by
   `--backup`, like the version floor `cp_config_version.json`: a restored
   copy would claim history this node no longer holds. A corrupt or unreadable
   file is replaced at the next activation by one that trusts nothing
