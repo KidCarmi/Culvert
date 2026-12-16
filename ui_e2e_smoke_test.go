@@ -101,11 +101,9 @@ func newE2EFixture(t *testing.T) *e2eFixture {
 		t.Fatalf("SetUIUser viewer: %v", err)
 	}
 
-	// 3. Build the full middleware chain — byte-for-byte what startUI assembles.
-	handler := uiIPGuardMiddleware(
-		securityMiddleware(
-			uiAuthMiddleware(
-				uiMetadataEnforcement(d0WireMux(t)))))
+	// 3. Wrap the wired mux in the production middleware chain itself
+	// (uiMiddlewareChain, the function startUI returns through).
+	handler := uiMiddlewareChain(d0WireMux(t))
 	srv := httptest.NewServer(handler)
 
 	fx := &e2eFixture{t: t, srv: srv}
