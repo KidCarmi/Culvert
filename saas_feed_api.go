@@ -416,15 +416,15 @@ func putSaaSFeedOverrides(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, resp)
 		return
 	}
-	old := globalCategoryOverrides.Get()
-	if err := globalCategoryOverrides.ReplaceAll(incoming); err != nil {
-		http.Error(w, "invalid overrides: "+sanitizeLog(err.Error()), http.StatusBadRequest)
-		return
-	}
-	if err := globalCategoryOverrides.Save(); err != nil {
-		_ = globalCategoryOverrides.ReplaceAll(old) // ROLLBACK runtime
-		logger.Printf("SaaSFeedOverrides: persist failed, runtime reverted: %v", err)
-		http.Error(w, "failed to persist overrides", http.StatusInternalServerError)
+	// Unfenced (legacy client): the same durable replacement with no fence.
+	// Its rollback restores the previous set AND its empty authority, so a
+	// failed write never turns an unrestored empty set into an authoritative
+	// clear that the next publication would send to data planes (CLU-010).
+	if _, err := globalCategoryOverrides.ReplaceAllDurable(nil, incoming, saasFeedOverridesFingerprint); err != nil {
+		if errors.Is(err, catoverride.ErrPersist) {
+			logger.Printf("SaaSFeedOverrides: persist failed, runtime reverted: %q", sanitizeLog(err.Error()))
+		}
+		writeOverrideMutationError(w, err)
 		return
 	}
 	auditEvent(r, "saasfeed.overrides", "replace", "category overrides updated")
