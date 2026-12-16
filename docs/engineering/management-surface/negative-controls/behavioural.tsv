@@ -1,0 +1,11 @@
+control	defect	result	evidence
+NC05	gui-wrong-field	CAUGHT	harness_test.go:168: gui: the control's request PUT /api/maint/policy map[runtime_health_interval_s:false] was refused: 400
+NC05b	gui-wrong-method (ASTRA r1)	CAUGHT	harness_test.go:171: gui: operating the control for false left the engine at true (request GET /api/maint/policy map[resume_interrupted_gate:false])
+NC06	no-apply	CAUGHT	harness_test.go:123: applies: wrote true, engine uses false
+NC07	no-validation	CAUGHT	harness_test.go:139: invalid: 0 accepted (204)
+NC08	no-rbac	CAUGHT	harness_test.go:94: RBAC: "viewer" write got 204, want 403
+NC09	no-audit	CAUGHT	harness_test.go:111: audit: write of false produced no attributable audit entry
+NC10	no-persist	CAUGHT	harness_test.go:131: persists: wrote true, after restart engine uses false
+NC12	secret-leak	CAUGHT	harness_test.go:117: secret: GET response contains the secret value
+NC12c	diag-leak (ASTRA r1)	CAUGHT	harness_test.go:222: secret disclosed by GET /api/maint/diagnostics
+NC16	direct-bypass	CAUGHT	harness_test.go:150: direct path: invalid value accepted outside the API

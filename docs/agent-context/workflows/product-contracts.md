@@ -36,6 +36,25 @@ a contract is intact.
 Checks for a change to the registry or its tooling:
 
 ```
-go test -race ./internal/contracts
+go test -race ./internal/contracts/...
 go run ./cmd/contractcheck validate
 ```
+
+## Management surfaces (ADR-0066)
+
+A change that adds or moves a setting, env var, flag, config-file key, mux
+route, product binary, external module or GUI binding is a management surface.
+Every one the checker discovers must be claimed in
+[contracts/management-surface.yaml](../../../contracts/management-surface.yaml):
+
+```
+go run ./cmd/contractcheck surface -base origin/main
+```
+
+The gate is **report-only** until the owner activates it; treat its problems as
+findings to fix anyway. Classify a new declaration into a capability with the
+class its behavior deserves; never add it to an `unclassified` baseline entry
+or grow `debt`. Entering a low-requirement class or adding an exemption needs
+the owner's signature: do not sign, and never edit
+`contracts/approvals/allowed_signers`. Design and classes:
+[MANAGEMENT-SURFACE-CONTRACT.md](../../engineering/MANAGEMENT-SURFACE-CONTRACT.md).
