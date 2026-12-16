@@ -1,0 +1,346 @@
+package surface
+
+// Installer channel (discover_installer.go): a product installer's env
+// knobs, prompts, product invocations and environment-file writes resolve to
+// the declarations Go discovery found or become installer declarations;
+// whatever the channel cannot read is an issue, never a silent skip.
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// installerMain is a product with default flags, a subcommand with its own
+// flag set, and one env read.
+const installerMain = `package main
+
+import (
+	"flag"
+	"os"
+)
+
+func resolve(args []string) {
+	fs := flag.NewFlagSet("resolve", flag.ContinueOnError)
+	fs.String("channel", "stable", "release channel")
+	fs.Bool("print", false, "print the decision")
+	_ = fs.Parse(args)
+}
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "resolve" {
+		resolve(os.Args[2:])
+		return
+	}
+	flag.String("port", "8080", "listen port")
+	flag.Bool("ui-no-tls", false, "plain HTTP admin UI")
+	flag.Parse()
+	_ = os.Getenv("CULVERT_SECRET")
+}
+`
+
+// installerScript exercises every modelled construct.
+const installerScript = `#!/usr/bin/env bash
+set -euo pipefail
+INSTALL_DIR="${CULVERT_DIR:-/srv/fx}"
+MODE="${MODE:-auto}"
+if [ -n "${CULVERT_SKIP_VERIFY:-}" ]; then echo "verification skipped"; fi
+if [ -z "${CULVERT_SECRET:-}" ]; then :; fi
+env_put() {
+  local var="$1" val="$2" file="$3"
+  printf '%s=%s\n' "$var" "$val" >>"$file"
+}
+env_put_required() {
+  local var="$1" val="$2" file="$3"
+  env_put "$var" "$val" "$file"
+}
+is_set() {
+  local name="$1"
+  [[ -n "${!name:-}" ]]
+}
+is_set CULVERT_TOKEN && echo "token set"
+env_put_required CULVERT_SECRET "x" "$INSTALL_DIR/.env"
+env_put CULVERT_CHANNEL "stable" "$INSTALL_DIR/.env"
+read -rp "Proceed? " answer </dev/tty
+while IFS= read -r line; do echo "$line"; done <"$INSTALL_DIR/list"
+printf 'a\n' | while read -r piped; do echo "$piped"; done
+read -ra parts <<<"a b"
+echo "$MODE $answer ${parts[0]}"
+sudo -u fx fx --port 8080 -ui-no-tls
+cmd=(fx resolve --channel stable)
+cmd+=(--print)
+CULVERT_SECRET=y "${cmd[@]}"
+docker run --rm -e CULVERT_SECRET "culvert/fx:1" -port 9
+command -v fx >/dev/null
+`
+
+func installerFixture(t *testing.T, files map[string]string) string {
+	t.Helper()
+	all := map[string]string{"main.go": installerMain}
+	for k, v := range files {
+		all[k] = v
+	}
+	return fxModule(t, all)
+}
+
+func installerDiscover(t *testing.T, dir string) *Inventory {
+	t.Helper()
+	inv, err := Discover(dir, fxProduct, testOptions())
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	return inv
+}
+
+func requireInstallerOcc(t *testing.T, inv *Inventory, pos, name, resolution string) {
+	t.Helper()
+	for _, o := range inv.Installers {
+		if o.Pos == pos && o.Name == name && strings.Contains(o.Resolution, resolution) {
+			return
+		}
+	}
+	t.Errorf("no installer occurrence %s %s resolving to %q; got %+v", pos, name, resolution, inv.Installers)
+}
+
+// installerManifest claims every declaration the positive fixture yields.
+const installerManifest = `version: 1
+owners: ["platform"]
+products:
+  - component: fx
+    module_dir: "."
+    main: "example.com/fx"
+capabilities:
+  - id: baseline.fx
+    class: unclassified
+    owner: platform
+    claims:
+      - "flag:fx:default:-port"
+      - "flag:fx:default:-ui-no-tls"
+      - "flag:fx:main.resolve:-channel"
+      - "flag:fx:main.resolve:-print"
+      - "env:fx:CULVERT_SECRET"
+      - "installer:fx:env:CULVERT_DIR"
+      - "installer:fx:env:MODE"
+      - "installer:fx:env:CULVERT_SKIP_VERIFY"
+      - "installer:fx:env:CULVERT_TOKEN"
+      - "installer:fx:writes_env:CULVERT_CHANNEL"
+      - "installer:fx:prompt:answer"
+`
+
+// Positive control: every construct resolves, nothing is an issue, and the
+// contract that claims the result is sound.
+func TestInstaller_ResolvesKnobsPromptsInvocationsAndWrites(t *testing.T) {
+	dir := installerFixture(t, map[string]string{"scripts/install.sh": installerScript})
+	inv := installerDiscover(t, dir)
+	requireNoIssues(t, inv)
+	const s = "scripts/install.sh:"
+	for _, c := range []struct{ pos, name, res string }{
+		{s + "3", "CULVERT_DIR", "installer:fx:env:CULVERT_DIR (NEW"},
+		{s + "4", "MODE", "installer:fx:env:MODE (NEW: the installer defaults it from the environment)"},
+		{s + "5", "CULVERT_SKIP_VERIFY", "installer:fx:env:CULVERT_SKIP_VERIFY (NEW"},
+		{s + "6", "CULVERT_SECRET", "env:fx:CULVERT_SECRET"},
+		{s + "19", "CULVERT_TOKEN", "installer:fx:env:CULVERT_TOKEN (NEW"},       // through ${!name}
+		{s + "20", "CULVERT_SECRET", "env:fx:CULVERT_SECRET"},                    // writes_env through env_put_required
+		{s + "21", "CULVERT_CHANNEL", "installer:fx:writes_env:CULVERT_CHANNEL"}, // writes_env, unread by the product
+		{s + "22", "answer", "installer:fx:prompt:answer"},
+		{s + "27", "-port", "flag:fx:default:-port"},
+		{s + "27", "-ui-no-tls", "flag:fx:default:-ui-no-tls"},
+		{s + "28", "-channel", "flag:fx:main.resolve:-channel"},
+		{s + "29", "-print", "flag:fx:main.resolve:-print"},
+		{s + "30", "CULVERT_SECRET", "env:fx:CULVERT_SECRET"}, // set on the product start
+		{s + "31", "-port", "flag:fx:default:-port"},          // docker run of a product image
+		{s + "31", "CULVERT_SECRET", "env:fx:CULVERT_SECRET"}, // docker run -e
+	} {
+		requireInstallerOcc(t, inv, c.pos, c.name, c.res)
+	}
+	// Non-interactive reads (redirected, piped, here-string) are not prompts;
+	// standard and internal variables are not knobs.
+	for _, o := range inv.Installers {
+		if o.Name == "line" || o.Name == "piped" || o.Name == "parts" || o.Name == "INSTALL_DIR" || o.Name == "var" {
+			t.Errorf("%s %s is not an installer setting: %+v", o.Setting, o.Name, o)
+		}
+	}
+	requireEvidence(t, inv, "flag:fx:main.resolve:-channel", s+"28")
+	in := RunInput{Repo: dir, Head: []byte(installerManifest), Today: testToday}
+	if ps := Evaluate(in, inv).Problems; len(ps) > 0 {
+		t.Fatalf("want sound, got %v", ps)
+	}
+}
+
+// Negative control (adversarial): an installer that starts reading a new
+// knob produces a declaration the manifest does not claim.
+func TestInstaller_NewKnobIsReported(t *testing.T) {
+	script := strings.Replace(installerScript, `MODE="${MODE:-auto}"`, `MODE="${MODE:-auto}"`+"\n"+`NEW="${CULVERT_NEW_KNOB:-x}"`, 1)
+	dir := installerFixture(t, map[string]string{"scripts/install.sh": script})
+	inv := installerDiscover(t, dir)
+	requireNoIssues(t, inv)
+	in := RunInput{Repo: dir, Head: []byte(installerManifest), Today: testToday}
+	ps := Evaluate(in, inv).Problems
+	if !hasProblem(ps, `unclassified installer "fx:env:CULVERT_NEW_KNOB" at scripts/install.sh:5`) {
+		t.Fatalf("an unclaimed installer knob is not reported: %v", ps)
+	}
+}
+
+// Negative controls: everything the channel cannot read with certainty fails
+// closed.
+func TestInstaller_FailsClosed(t *testing.T) {
+	const head = "#!/bin/sh\nset -eu\n"
+	cases := []struct{ name, script, want string }{
+		{"unparseable script", head + "if then fi\n", "scripts/install.sh does not parse as a shell script"},
+		{"unterminated quote", head + "echo \"open\n", "scripts/install.sh does not parse as a shell script"},
+		{"no shell interpreter line", "#!/usr/bin/env python3\nprint(1)\n", "is not an sh, bash or dash interpreter line"},
+		{"eval", head + "eval \"$CMD\"\n", "scripts/install.sh:3: eval runs text built at run time"},
+		{"indirect expansion of a non-parameter", head + "n=CULVERT_X\necho \"${!n}\"\n", "${!n} reads the variable whose name n holds"},
+		{"indirect expansion at the top level", head + "echo \"${!1}\"\n", "${!1} reads the variable whose name 1 holds"},
+		{"prefix enumeration", head + "echo \"${!CULVERT_*}\"\n", "expands the names of every variable starting \"CULVERT_\""},
+		{"source of another file", head + ". ./lib.sh\n", "scripts/install.sh:3: . of another file is not modelled"},
+		{"source of a computed path", head + "source \"$LIB\"\n", "source of another file is not modelled"},
+		{"nameref", "#!/bin/bash\nf() { local -n ref=\"$1\"; echo \"$ref\"; }\n", "declares a name reference"},
+		{"computed read target", head + "read -r \"$v\"\n", "read into a computed variable name"},
+		{"computed printf -v target", "#!/bin/bash\nprintf -v \"$v\" '%s' x\n", "printf with a computed variable name"},
+		{"computed declare name", "#!/bin/bash\nexport \"$v\"\n", "export with a computed variable name"},
+		{"computed sh -c script", head + "sh -c \"$script\"\n", "sh -c runs a computed script"},
+		{"computed env writer name", "#!/bin/bash\nenv_put() { printf '%s=%s\\n' \"$1\" \"$2\" >>.env; }\nenv_put \"$name\" v\n",
+			"env_put is given a computed variable name as argument 1"},
+		{"unknown product flag", head + "fx -port 1 -no-such-flag\n", "passes flag -no-such-flag to fx (flag set default), which defines no such flag"},
+		{"unknown subcommand flag", head + "fx resolve --nope\n", "passes flag -nope to fx (flag set main.resolve), which defines no such flag"},
+		{"computed word at a flag position", head + "fx -port 1 $EXTRA\n", "has a computed word at a flag position"},
+		{"unknown array at a flag position", "#!/bin/bash\nfx \"${extra[@]}\"\n", "expands an array the script never assigns"},
+		{"unmodelled docker run option", head + "docker run --foo culvert/fx -port 1\n", "docker run option --foo is not modelled"},
+		{"computed docker image", head + "docker run --rm \"$(pick)\" -port 1\n", "docker run of an image the script computes"},
+		{"product image under another entrypoint", head + "docker run --entrypoint sh culvert/fx -c x\n", "is run with --entrypoint \"sh\""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := installerFixture(t, map[string]string{"scripts/install.sh": c.script})
+			requireIssue(t, installerDiscover(t, dir), c.want)
+		})
+	}
+}
+
+// A run of another installer passes only what that installer reads.
+func TestInstaller_InstallerToInstaller(t *testing.T) {
+	inner := "#!/bin/sh\nset -eu\n[ \"${CULVERT_INNER_SKIP:-}\" = 1 ] && echo skip\n"
+	outer := "#!/bin/bash\nset -eu\nsub=\"packaging/fx/install.sh\"\nsudo CULVERT_INNER_SKIP=1 bash \"$sub\" /bin/fx\nsudo CULVERT_UNREAD=1 bash packaging/fx/install.sh\n"
+	dir := installerFixture(t, map[string]string{"scripts/install.sh": outer, "packaging/fx/install.sh": inner})
+	inv := installerDiscover(t, dir)
+	requireInstallerOcc(t, inv, "scripts/install.sh:4", "CULVERT_INNER_SKIP", "installer:fx:env:CULVERT_INNER_SKIP")
+	requireEvidence(t, inv, "installer:fx:env:CULVERT_INNER_SKIP", "scripts/install.sh:4")
+	requireIssue(t, inv, "scripts/install.sh:5 passes CULVERT_UNREAD to installer packaging/fx/install.sh, which does not read it")
+}
+
+// The target rule selects install*.sh at the root and under the roots; a
+// symlinked installer is refused; other scripts and other trees are bounds.
+func TestInstaller_TargetRule(t *testing.T) {
+	ok := "#!/bin/sh\n[ -n \"${CULVERT_A:-}\" ] && echo a\n"
+	dir := installerFixture(t, map[string]string{
+		"install.sh": ok, "scripts/install-extra.sh": ok, "packaging/x/y/install.sh": ok, "deploy/install-z.sh": ok,
+		"scripts/setup.sh": ok, "test/install.sh": ok, ".github/install.sh": ok,
+	})
+	if err := os.Symlink("install.sh", filepath.Join(dir, "scripts", "install-link.sh")); err != nil {
+		t.Fatal(err)
+	}
+	inv := installerDiscover(t, dir)
+	d, found := declByID(inv, "installer:fx:env:CULVERT_A")
+	if !found {
+		t.Fatal("the targets were not read")
+	}
+	if want := "deploy/install-z.sh:2, install.sh:2, packaging/x/y/install.sh:2, scripts/install-extra.sh:2"; d.Pos != want {
+		t.Errorf("targets read: %q, want %q", d.Pos, want)
+	}
+	requireIssue(t, inv, "scripts/install-link.sh is a symlink")
+}
+
+// An excluded script is re-verified on every run: once it names the product
+// it is an issue, so an exclusion cannot hide a product installer.
+func TestInstaller_ExclusionIsReverified(t *testing.T) {
+	clean := "#!/bin/bash\nRUNNER_TOKEN=\"${RUNNER_TOKEN:-}\"\necho \"$RUNNER_TOKEN\"\n"
+	dir := installerFixture(t, map[string]string{"scripts/install-runner.sh": clean})
+	inv := installerDiscover(t, dir)
+	requireNoIssues(t, inv)
+	if _, found := declByID(inv, "installer:fx:env:RUNNER_TOKEN"); found {
+		t.Error("an excluded script's knobs were declared")
+	}
+	for _, mut := range []string{"echo \"$CULVERT_X\"\n", "fx -port 1\n", "docker pull culvert/fx:1\n"} {
+		dir := installerFixture(t, map[string]string{"scripts/install-runner.sh": clean + mut})
+		requireIssue(t, installerDiscover(t, dir), "scripts/install-runner.sh is excluded as not a product installer")
+	}
+}
+
+// The repository's installers: the rule selects exactly these scripts, the
+// product installers parse, and the security-relevant knobs (finding RC6
+// trust overrides) are knobs. Mutation guard: a channel that stops scanning
+// installers (no targets, no knobs) fails here.
+func TestInstaller_RepositoryTargets(t *testing.T) {
+	const repo = "../../.."
+	prods := []Product{{Component: "proxy", ModuleDir: ".", Main: "github.com/KidCarmi/Culvert"},
+		{Component: "maint", ModuleDir: "cmd/culvert-maint", Main: "culvert-maint"}}
+	s := newInstallerScan(repo, prods, nil, nil, nil, nil)
+	selected := s.selectTargets()
+	want := []string{"packaging/culvert-maint/install.sh", "scripts/install-runner.sh", "scripts/install.sh"}
+	if strings.Join(selected, ",") != strings.Join(want, ",") {
+		t.Fatalf("target rule selected %v, want %v", selected, want)
+	}
+	for rel := range installerExclusions {
+		if !contains(selected, rel) {
+			t.Errorf("exclusion %s is stale: the rule does not select it", rel)
+		}
+	}
+	s.run()
+	for _, i := range s.issues {
+		if strings.Contains(i, "does not parse") || strings.Contains(i, "excluded") || strings.Contains(i, "interpreter line") {
+			t.Errorf("repository installer issue: %s", i)
+		}
+	}
+	knobs := map[string]bool{}
+	for _, tg := range s.targets {
+		for k := range tg.knobs {
+			knobs[tg.comp+":"+k] = true
+		}
+	}
+	for _, k := range []string{"maint:CULVERT_MAINT_SKIP_VERIFY", "maint:CULVERT_MAINT_CERT_IDENTITY", "maint:CULVERT_MAINT_RELEASE_BASE",
+		"maint:CULVERT_MAINT_GITHUB_REPO", "maint:CULVERT_MAINT_COSIGN_IMAGE", "proxy:CULVERT_BOOTSTRAP_SKIP_VERIFY",
+		"proxy:CULVERT_INSTALL_ALLOW_TAG_DISCOVERY", "proxy:CULVERT_MAINT_TRUST_UNVERIFIED_IMAGE", "proxy:CULVERT_PROXY_REPO",
+		"proxy:CULVERT_GITHUB_REPO", "proxy:CULVERT_DIR"} {
+		if !knobs[k] {
+			t.Errorf("knob %s not found in the repository installers", k)
+		}
+	}
+}
+
+// Every expansion kind's channel source exists, so "the base lacks the
+// channel" (rule 5) can only mean the channel is new.
+func TestInstaller_ExpansionChannelsExist(t *testing.T) {
+	for kind, src := range expansionChannels {
+		if _, err := os.Stat(filepath.Join("../../..", src)); err != nil {
+			t.Errorf("expansion channel of %s: %v", kind, err)
+		}
+	}
+}
+
+// Every report states the supported channel list with its bounds, and what
+// the per-run channels covered, also when discovery found nothing.
+func TestReport_StatesSupportedChannels(t *testing.T) {
+	for _, r := range []*Report{{}, {Problems: []string{"discovery failed: x"}, Coverage: []string{"installer target a.sh (component fx): env 1"}}} {
+		var b, md strings.Builder
+		if err := r.Write(&b, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.WriteMarkdown(&md, true, "t"); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"channel: go:", "GOOS=linux GOARCH=amd64", "default build tags", "channel: deploy:", "channel: installer:",
+			"legacy GUI static/index.html is not covered", "external module internals are declared as modules, not analysed",
+			"only through configSurfaces rows", "channel: any channel not listed above is unsupported"} {
+			if !strings.Contains(b.String(), want) || !strings.Contains(md.String(), want) {
+				t.Errorf("report lacks %q:\n%s", want, b.String())
+			}
+		}
+		for _, c := range r.Coverage {
+			if !strings.Contains(b.String(), "channel coverage: "+c) {
+				t.Errorf("report lacks coverage %q", c)
+			}
+		}
+	}
+}

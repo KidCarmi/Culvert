@@ -40,8 +40,9 @@ package surface
 // and not scanned. Documented bounds, which are not issues: Compose files
 // elsewhere, an image-only service whose image is neither in productImages
 // nor named after the product, .timer and .path units (no command line),
-// installer scripts and Compose interpolation variables (the host-side
-// ${VAR} an operator sets in .env).
+// and Compose interpolation variables (the host-side ${VAR} an operator sets
+// in .env). Installer scripts are the installer channel's
+// (discover_installer.go).
 
 import (
 	"bytes"

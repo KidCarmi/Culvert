@@ -59,6 +59,13 @@ type Inventory struct {
 	// Deployments lists every setting a shipped deployment artifact passes
 	// to a product and what it resolved to (discover_deploy.go).
 	Deployments []DeployOccurrence
+	// Installers lists every knob, prompt, product invocation and written
+	// setting of the product installers, and what it resolved to
+	// (discover_installer.go).
+	Installers []InstallerOccurrence
+	// Channels describes what each discovery channel covered in this run
+	// (the targets it read and excluded), for the report's channel list.
+	Channels []string
 }
 
 type discoverer struct {
@@ -76,8 +83,16 @@ type discoverer struct {
 	analyzed map[string]bool
 	// bools holds "component:name" of every default-set flag Go's flag
 	// package reads as boolean: the token after it is never its value.
-	bools  map[string]bool
-	deploy []DeployOccurrence
+	bools map[string]bool
+	// setBools holds "component:<set>:-name" of every boolean flag of any
+	// flag set, and flagSets maps "component:<subcommand>" to the flag sets
+	// (enclosing functions) a flag.NewFlagSet of that name keys
+	// (installer channel).
+	setBools  map[string]bool
+	flagSets  map[string][]string
+	deploy    []DeployOccurrence
+	installer []InstallerOccurrence
+	channels  []string
 }
 
 // Discover finds every declaration point of the given products in the
@@ -97,6 +112,8 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 		sinks:    map[types.Object]map[int]bool{},
 		analyzed: map[string]bool{},
 		bools:    map[string]bool{},
+		setBools: map[string]bool{},
+		flagSets: map[string][]string{},
 	}
 	if d.decoders == nil {
 		d.decoders = DefaultDecoders
@@ -114,8 +131,10 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 		}
 	}
 	d.deployments(products)
+	d.installers(products)
 	sort.Strings(d.issues)
-	return &Inventory{Decls: dedupe(d.decls), Issues: uniqSorted(d.issues), Deployments: d.deploy}, nil
+	return &Inventory{Decls: dedupe(d.decls), Issues: uniqSorted(d.issues), Deployments: d.deploy,
+		Installers: d.installer, Channels: d.channels}, nil
 }
 
 func (d *discoverer) product(p Product, env []string) error {
