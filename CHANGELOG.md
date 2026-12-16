@@ -28,6 +28,13 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **The Cluster panel's Config Sync Convergence table shows each data
+  plane's restart durability.** A new Restart column reads the
+  `durability_reported`, `last_good_version` and `stores_durable` fields
+  `GET /api/cluster/convergence` already returns: Durable, Would revert to
+  vN, Not durable, or Unknown for a build that does not report them. Display
+  only; the API, `converged` and every enforcement path are unchanged.
+
 - **The health report says when `CULVERT_CA_PROVENANCE` was rejected.** A
   value other than exactly `culvert-managed` or `imported` (for example
   `culvert_managed` or `Culvert-Managed`) was logged once at boot and ignored,
