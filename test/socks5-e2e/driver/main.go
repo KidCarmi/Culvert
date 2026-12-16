@@ -34,7 +34,7 @@ import (
 func main() {
 	culvertBin := flag.String("culvert", "", "culvert binary under test")
 	ldapBin := flag.String("ldapserver", "", "ldapserver binary (this module)")
-	modesFlag := flag.String("modes", "enforce,shadow", "comma-separated socks5_policy_mode values to run (enforce runs with the key absent)")
+	modesFlag := flag.String("modes", "enforce", "modes to run; enforce is the only one (SOCKS5 always enforces, proxy.socks5_policy_mode absent)")
 	work := flag.String("work", "", "work directory (configs, logs, request logs)")
 	upstreamIP := flag.String("upstream-ip", "auto", "local IPv4 the upstream servers bind to (must be outside the SSRF guard's private ranges)")
 	label := flag.String("label", "checkout", "label for this run (e.g. the mutant name)")
@@ -77,9 +77,15 @@ func main() {
 	defer ldap.stop()
 	log.Printf("upstreams: echo=%d http=%d https=%d; LDAP at %s", ups.echoPort, ups.httpPort, ups.tlsPort, ldap.addr)
 
-	rows := []row{legacyRefusalCheck(*culvertBin, filepath.Join(*work, "mode-legacy"))}
+	var rows []row
+	for i, v := range []string{"legacy", "shadow"} {
+		rows = append(rows, retiredValueRefusalCheck(*culvertBin, filepath.Join(*work, "retired-"+v), "E0"+string(rune('a'+i)), v))
+	}
 	for _, mode := range strings.Split(*modesFlag, ",") {
 		mode = strings.TrimSpace(mode)
+		if mode != modeEnforce {
+			harnessFail(fmt.Errorf("mode %q: SOCKS5 has no mode other than enforce (proxy.socks5_policy_mode is retired)", mode))
+		}
 		dir := filepath.Join(*work, "mode-"+mode)
 		_ = os.RemoveAll(dir)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -127,8 +133,8 @@ func harnessFail(err error) {
 func envChecks(c *culvert) []row {
 	b, _ := os.ReadFile(c.logPath)
 	logText := string(b)
-	r := row{Mode: c.mode, Case: "E1", Title: "startup announces the SOCKS5 policy mode", Protocol: "process log"}
-	want := "SOCKS5 policy mode: " + c.mode
+	r := row{Mode: c.mode, Case: "E1", Title: "startup announces SOCKS5 policy enforcement", Protocol: "process log"}
+	want := "SOCKS5 policy: " + c.mode
 	r.Expected = want
 	if strings.Contains(logText, want) {
 		r.Observed = "present"
@@ -140,13 +146,16 @@ func envChecks(c *culvert) []row {
 	return []row{r}
 }
 
-// legacyRefusalCheck starts the real binary with the retired
-// proxy.socks5_policy_mode: legacy and requires it to refuse to start, naming
-// the retirement, instead of serving SOCKS5 with no policy (SWG-901). The
-// config is otherwise valid, so the refusal can only come from the mode.
-func legacyRefusalCheck(bin, dir string) (r row) {
-	r = row{Mode: modeLegacy, Case: "E0", Title: "the retired legacy mode refuses to start", Protocol: "process exit",
-		Expected: "non-zero exit naming \"legacy\" was retired"}
+// retiredValueRefusalCheck starts the real binary with a retired
+// proxy.socks5_policy_mode value and requires it to refuse to start, naming
+// the retirement, instead of serving SOCKS5 with a posture that no longer
+// exists (SWG-901: legacy served SOCKS5 unevaluated, shadow evaluated it but
+// never refused). The config is otherwise valid, so the refusal can only come
+// from the retired key.
+func retiredValueRefusalCheck(bin, dir, id, value string) (r row) {
+	wantMsg := fmt.Sprintf("%q was retired", value)
+	r = row{Mode: modeRetired, Case: id, Title: "socks5_policy_mode: " + value + " (retired) refuses to start", Protocol: "process exit",
+		Expected: "non-zero exit naming " + wantMsg}
 	defer (&runner{}).finish(&r)
 	_ = os.RemoveAll(dir)
 	if err := os.MkdirAll(filepath.Join(dir, "data"), 0o700); err != nil {
@@ -162,8 +171,8 @@ func legacyRefusalCheck(bin, dir string) (r row) {
 		}
 		ports[i] = p
 	}
-	yaml := fmt.Sprintf("proxy:\n  port: %d\n  ui_port: %d\n  socks5_port: %d\n  socks5_policy_mode: legacy\nauth:\n  user: %q\n  pass: %q\n",
-		ports[0], ports[1], ports[2], adminUser, adminPass)
+	yaml := fmt.Sprintf("proxy:\n  port: %d\n  ui_port: %d\n  socks5_port: %d\n  socks5_policy_mode: %s\nauth:\n  user: %q\n  pass: %q\n",
+		ports[0], ports[1], ports[2], value, adminUser, adminPass)
 	cfg := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(cfg, []byte(yaml), 0o600); err != nil {
 		r.fail("setup: %v", err)
@@ -178,11 +187,11 @@ func legacyRefusalCheck(bin, dir string) (r row) {
 	switch {
 	case ctx.Err() != nil:
 		r.Observed = "still running after 30s"
-		r.fail("the binary started with socks5_policy_mode: legacy")
+		r.fail("the binary started with socks5_policy_mode: %s", value)
 	case err == nil:
 		r.Observed = "exit 0"
-		r.fail("the binary exited 0 with socks5_policy_mode: legacy")
-	case !strings.Contains(string(out), `"legacy" was retired`):
+		r.fail("the binary exited 0 with socks5_policy_mode: %s", value)
+	case !strings.Contains(string(out), wantMsg):
 		r.Observed = "exit non-zero without the retirement message"
 		r.fail("output lacks the retirement message: %q", lastLine(string(out)))
 	default:

@@ -554,6 +554,28 @@ func (cs *ClusterStore) UpdateNodeSeen(nodeID, ipAddr, version string) {
 	}
 }
 
+// EnrolledNodeForSerial returns the ID of the enrolled node whose current
+// certificate serial is serial, or false when no node holds it or the serial
+// is revoked. It scans in place: the request path calls it per poll.
+func (cs *ClusterStore) EnrolledNodeForSerial(serial string) (string, bool) {
+	if serial == "" {
+		return "", false
+	}
+	cs.mu.RLock()
+	id := ""
+	for nodeID, n := range cs.st.Nodes {
+		if n.CertSerial == serial {
+			id = nodeID
+			break
+		}
+	}
+	cs.mu.RUnlock()
+	if id == "" || cs.IsRevoked(serial) {
+		return "", false
+	}
+	return id, true
+}
+
 // ListNodes returns all enrolled nodes.
 func (cs *ClusterStore) ListNodes() []EnrolledNode {
 	cs.mu.RLock()

@@ -340,6 +340,9 @@ var haSnapshotFieldsNotWrittenByARoute = map[string]string{
 	"ca_fingerprint":         "derived from the cluster CA (held: /api/ca/rotate, /api/cluster/ca)",
 	"policy_version":         "derived from the running policy store",
 	"idp_profiles":           "held by haGatedIdPProfilePath (the IdP router is in the auth domain)",
+	"lineage":                "ADR-0064 activation lineage, stamped on commit",
+	"digest":                 "ADR-0064 digest of the committed bytes, on served copies only",
+	"provenance_tag":         "ADR-0064 provenance tag, on served copies only",
 	"proxy_auth_established": "monotonic posture ratchet (ADR-0063), raised by an IdP activation (held with idp_profiles by haGatedIdPProfilePath) or by startup migration / IdP recovery, whose republish is refused without leadership; never lowered",
 }
 

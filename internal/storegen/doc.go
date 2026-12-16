@@ -22,6 +22,11 @@
 //     includes. The returned generation is what the write will hold.
 //   - Saved(path, gen) is called after that write LANDED. A failed write
 //     records nothing: the durability ledger already records the failure.
+//     A save the store deliberately skips because memory already equals
+//     what a restart rebuilds from the file as it stands (CLU-010: an
+//     unproven list is never written) records the captured generation
+//     too; nothing is waiting to land. Each such store documents why that
+//     equality holds.
 //   - IsAhead(path) reports one path. A store whose rollback restores memory
 //     samples it before the mutation (under the lock that serializes its
 //     writers): if memory was not ahead then, it equals the file again after

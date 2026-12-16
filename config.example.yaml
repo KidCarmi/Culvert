@@ -23,8 +23,8 @@ proxy:
   socks5_bind: ""     # IP address the SOCKS5 listener binds (e.g. "127.0.0.1" or an interface IP). Empty = every
                       # interface (the default, unchanged). IP literals only: a hostname fails startup. Startup-only;
                       # -socks5-bind overrides.
-  # socks5_policy_mode: enforce # enforce (default: policy decides; Inspect rules refused) | shadow (evaluate + record, never block).
-                                # "legacy" is retired and stops startup. Startup-only. See docs/operator/socks5-policy.md
+  # socks5_policy_mode is RETIRED: SOCKS5 always enforces access policy (Inspect rules refused). Do not set it;
+  # "shadow" and "legacy" stop startup, "enforce" has no effect. See docs/operator/socks5-policy.md
   blocklist: ""       # Path to blocklist file (one host per line; *.example.com wildcards supported)
   log_file: ""        # Path to log file (empty = stdout only)
   log_max_mb: 50      # Rotate log when it reaches this size in MB

@@ -70,13 +70,18 @@ source, and the port-less destination host. These properties are structural, not
   into the request.
 - **No side effects.** It calls `cand.matchAccessRule` on the candidate store. That writes no hit
   counters, last-hit stamps, rule metrics, request-log entries or blocked counts, on either store.
-  The inspection outcome is predicted without side effects, from the rule's SSL action and the
-  explicit bypass list. It never calls `resolveSSLDecision`, which charges the fail-open exclusion
-  cache.
+  The inspection outcome is predicted with the same precedence `resolveSSLDecision` applies:
+  explicit bypass list, then the learned fail-open exclusion within the rule's decryption-profile
+  scope and generation (`failOpenScopeForRule`), then the rule's SSL action. Leaving the exclusion
+  out would report a false `inspect` difference for a candidate identical to the active rules. The
+  prediction never calls `resolveSSLDecision` itself, which logs bypass lines and charges the
+  exclusion cache: `autoExclude().Contains` increments the entry's hit counter. The first slice adds
+  `autoexclude.Cache.Peek`, the same scope, generation and expiry check with no hit increment.
 - **Same engine.** No second matcher exists, so a candidate verdict cannot drift from what enforcing
   that candidate would decide (ADR-0026).
 
-**Residual side effect to close in the first slice.** The core's country condition increments the
+**Residual side effects to close in the first slice.** `Contains` (above) needs a counter-free
+`Peek`. The core's country condition increments the
 geo-unresolved counter and arms an off-path cache warm on a miss (`matchDestNorm`, `policy.go`).
 The warm repeats work the active evaluation of the same host already did. The counter would count
 twice. The first slice adds a no-accounting flag to `accessEvalInput` that skips the counter for
@@ -132,7 +137,8 @@ queued. A benchmark gate is added beside the existing policy benchmarks.
 ## Verification plan
 
 - **Identity property:** with candidate = active, zero differences over the cross-path differential
-  corpus (`internal/pathdiffgen`), on HTTP, CONNECT and SOCKS5.
+  corpus (`internal/pathdiffgen`), on HTTP, CONNECT and SOCKS5, including Inspect rules under a
+  fail-open decryption profile with learned exclusions present.
 - **Differential:** for generated rule edits, the recorded difference equals what enforcing the
   candidate decides (commit, then replay the corpus), using the reference model
   (`internal/policyref`) as the independent oracle.
@@ -145,7 +151,8 @@ queued. A benchmark gate is added beside the existing policy benchmarks.
 
 ## Slices
 
-1. **Engine hook and counters:** `observeCandidate`, the no-accounting flag, the metric, a budget,
+1. **Engine hook and counters:** `observeCandidate`, the no-accounting flag, `autoexclude.Cache.Peek`,
+   the metric, a budget,
    the tests above, and no UI. Contract: a new entry ("simulation never alters a decision or charges
    accounting").
 2. **Report:** the admin API, the draft review panel, per-rule aggregation, the sample ring, and

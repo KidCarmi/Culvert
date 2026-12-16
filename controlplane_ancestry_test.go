@@ -310,7 +310,7 @@ func TestAncestry_ControlPlaneActivationOpensTheLineageBeforeTheFirstCommit(t *t
 	}
 	body = body[:end]
 	arm := strings.Index(body, "globalConfigStore.armVersionPersistence(")
-	open := strings.Index(body, `if err := globalConfigStore.activateLineage("control-plane activation", haConfiguredForAncestry()); err != nil {
+	open := strings.Index(body, `if err := openActivationLineage(); err != nil {
 		return err
 	}`)
 	publish := strings.Index(body, "publishCurrentConfigSnapshot()")

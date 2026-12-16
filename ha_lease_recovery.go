@@ -179,25 +179,25 @@ const (
 // then downgraded to `resumeRaceRetryable`, erasing the one observation that
 // says this node must not lead. Taking the transaction's own view removes the
 // window entirely and costs one RPC less.
-func (h *HAState) resumeAcquireRound() (resumeOutcome, halease.Status) {
+func (h *HAState) resumeAcquireRound() (resumeOutcome, halease.Status, leaseGrantEvidence) {
 	h.mu.RLock()
 	id := h.leaseCandidateID
 	h.mu.RUnlock()
 
-	granted, st, err := h.acquireLeaseAttempt("leader resume")
+	granted, st, ev, err := h.acquireLeaseAttempt("leader resume", true)
 	switch {
 	case granted:
-		return resumeGranted, st
+		return resumeGranted, st, ev
 	case err != nil:
-		return resumeUnknown, halease.Status{}
+		return resumeUnknown, halease.Status{}, leaseGrantEvidence{}
 	case st.Holder == id:
-		return resumeOwnGhost, st
+		return resumeOwnGhost, st, leaseGrantEvidence{}
 	case st.Holder != "":
-		return resumeForeign, st
+		return resumeForeign, st, leaseGrantEvidence{}
 	default:
 		// Denied, but the transaction saw no holder: the etcd provider's
 		// holder-vanished-between-evaluation-and-range branch. Retryable.
-		return resumeRaceRetryable, st
+		return resumeRaceRetryable, st, leaseGrantEvidence{}
 	}
 }
 
@@ -329,7 +329,11 @@ func (h *HAState) leaseRecoveryAttempt(started time.Time, lastLog *time.Time, su
 	// read and the acquire). Detection is unchanged: Acquire cannot succeed
 	// while anyone else holds the lease, so a grant IS proof the fence was free,
 	// and a denial carries the holder that made it so.
-	granted, st, err := h.acquireLeaseAttempt("lease recovery")
+	// ADR-0064 part D6c/D6d: a recovery grant replaces the lease history, so
+	// it is recorded as pending first (not recorded: nothing is acquired this
+	// round, an error, retried), and the history it replaced decides whether
+	// the running leader arms in place before its write authority returns.
+	granted, st, ev, err := h.acquireLeaseAttempt("lease recovery", true)
 	switch {
 	case err != nil:
 		// The truth is unknown, so we take nothing. Note a failing backend
@@ -343,6 +347,11 @@ func (h *HAState) leaseRecoveryAttempt(started time.Time, lastLog *time.Time, su
 		// Denied with no holder in the transaction's view, or pinned by our own
 		// previous process's ghost. Both retry.
 		h.logRecoveryProgress(started, lastLog, suppressed, "acquire not granted (retrying)")
+		return false
+	}
+	if !h.recoveryArming(ev) {
+		h.clearLeaseGrant(true) // the decision is not durable: abandon the grant unexposed
+		h.logRecoveryProgress(started, lastLog, suppressed, "the publication gate could not be armed (retrying)")
 		return false
 	}
 	if !h.completeLeaseRecovery(started, *suppressed) {

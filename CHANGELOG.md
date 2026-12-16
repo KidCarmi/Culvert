@@ -7,7 +7,205 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
+  `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
+  the live count of running matches, booked and given back one for one, so the
+  reset raced the releases still owed by abandoned matches and left the counter
+  **negative** by that many — permanently, until the next reload. The
+  saturation gate decides with `inflight < max_inflight` and that gauge is its
+  only backstop, so a negative counter admitted that many concurrent matches
+  **past the configured cap**, and the 80 %-of-cap warning was delayed by the
+  same margin. Every rule create and delete reloads, so editing one rule was
+  enough. The reload now writes the counter not at all: it is self-balancing,
+  because every match gives its slot back exactly once. Capacity decisions
+  additionally read it through a clamp that can only tighten and that **counts**
+  any correction, surfaced as `yara_inflight_underflows` on the scan status and
+  the Security panel (critical at one — the right value is zero). `yara_inflight`
+  itself still reports the raw number, so a counter that has gone wrong is
+  visible rather than laundered.
+
 ### Added
+
+- **The health report says when `CULVERT_CA_PROVENANCE` was rejected.** A
+  value other than exactly `culvert-managed` or `imported` (for example
+  `culvert_managed` or `Culvert-Managed`) was logged once at boot and ignored,
+  leaving a record-less inspection CA unclassified and never renewed, while
+  the report kept telling the operator to set the variable they had already
+  set. A report-only `inspection_ca_provenance_unrecognised` WARN row now says
+  the value was ignored, names the accepted spelling a near miss most likely
+  meant, and never echoes the raw value. Classification and renewal are
+  unchanged.
+
+- **A leader arms the publication gate when its standby states a lineage it
+  does not know (ADR-0064 part D7b), state only.** A standby that preserved a
+  commit now states that commit's lineage, version and ancestry record on
+  every HA sync. If any lineage in it is unknown to the leader (the leader
+  never led or followed it), or the statement cannot be read, the leader
+  starts a new configuration lineage and arms the gate for it, both on disk,
+  and only then acknowledges. The standby stores the acknowledgement in
+  `ha_preserved_ack.json` and stops stating that commit; a new preservation
+  is stated again. A failed arming is not acknowledged and is retried on the
+  next sync; it never fails the sync. `GET /api/cluster/ha` shows whether
+  the preserved commit was acknowledged (`preserved_snapshot.acknowledged`).
+  This closes a legacy split brain healed by reconfiguring the other leader
+  as a standby, which nothing else armed.
+
+- **A demoted HA leader preserves its last commit (ADR-0064 part D7a), state
+  only.** When a leader leaves the leader role and begins resynchronising from
+  the new leader, it first writes `ha_preserved_snapshot.json` beside its
+  ancestry record: the exact committed bytes of its last commit, with their
+  own lineage, version, digest and provenance tag, and its ancestry record as
+  it stood. A node that never led in this process preserves nothing new. A
+  failed write never holds the resync. `GET /api/cluster/ha` shows the
+  preserved tuple (`preserved_snapshot`). Nothing served depends on it yet.
+
+- **An operator's leadership assertion on a restarted legacy HA leader arms
+  the publication gate (ADR-0064 part D6e), state only.** `POST
+  /api/cluster/ha/promote` on a revalidating node now arms the gate, on disk,
+  before the assertion's new term is saved, because an assertion is not
+  evidence that the standby did not lead meanwhile. If the gate cannot be
+  written the assertion records nothing and is refused. Resumes on the
+  standby's evidence arm nothing.
+
+- **A running leader that re-acquires its lapsed lease arms the publication
+  gate in place when another node may have led meanwhile (ADR-0064 part D6d),
+  state only.** Lease recovery now decides from the same lease history as a
+  restart: after another holder, an unreadable history, or a grant for a
+  lineage this node never opened, it starts a new configuration lineage and
+  arms the gate for it, both on disk, before write authority returns. If the
+  arming cannot be written the recovered lease is dropped and the recovery
+  retries. A recovery after this node's own grant arms nothing.
+
+- **A lease-mode leader restart arms the publication gate when another node
+  may have led meanwhile (ADR-0064 part D6c), state only.** Every lease grant
+  now records the lineage it is for in the etcd lease history key. A restarted
+  leader arms the gate, before its leader role is visible, when that history
+  shows a grant to another node, or a grant to this node ID for a lineage it
+  never opened (a copy restored from backup), or cannot be read. An etcd role
+  granted only the exact lease key (so the history key is refused) arms on
+  every resume and logs the fix: grant the role the lease key's prefix. The
+  first resume after this upgrade arms once, because earlier grants carry no
+  lineage. A gate that cannot be written refuses the resume, which is retried.
+  Because a grant replaces the history it is judged by, each resume and lease
+  recovery first records its grant as pending (`ha_lease_pending.json`), so a
+  decision lost to a refused write, a crash or a recovery still arms on the
+  next resume; if that record cannot be written, nothing is acquired. The
+  arming disarms by itself as in D6b. Nothing served depends on it yet.
+
+- **The publication gate arms on promotion (ADR-0064 part D6b), state only.**
+  Every promotion arms the gate, durably in `ha_publish_gate.json` beside the
+  ancestry record, before it takes the lease; a gate that cannot be written
+  refuses the promotion, which stays retryable. The gate disarms automatically
+  once every enrolled data plane has reported a trusted version since the
+  arming, on demotion, and when a promotion does not complete; HA genesis
+  starts unarmed. Arming and disarming are audited (`ha.publication_gate.arm`,
+  `ha.publication_gate.disarm`). `GET /api/cluster/ha` shows the armed state,
+  the promoted-from segment and the disarm progress. Nothing served depends on
+  the gate yet: its serving rules land with the operator release.
+
+- **Alerts on data-plane provenance conditions (ADR-0064 part D5b).** Two new
+  webhook events, with Alerts-panel checkboxes:
+  - `publication_gate_not_ancestry`: data planes hold a validly tagged version
+    this control plane never received (unreplicated commits of a previous
+    leader, or a split brain).
+  - `publication_gate_contradiction`: a data plane's tag contradicts the
+    ancestry record (restore from backup, memory revert, or key compromise).
+
+  Each pages once on entering, with the node count. `publication_gate_recovered`
+  fires only after ten clear minutes, and a flapping condition never re-pages.
+  Only nodes that reported within five minutes count. A page is spent only when
+  an enabled webhook subscribes to its event, so subscribing during an episode
+  still pages. Evaluation runs at most every 15 seconds, off the poll path.
+
+- **The fencing lease records every grant (ADR-0064 part D6a).** Each
+  acquire also writes `/culvert/ha/leader-history`, in the same etcd
+  transaction as the lease key. That key holds the holder and a caller note,
+  and is bound to no lease, so it survives a lapse. The acquire returns the
+  previous grant's holder, note and epoch (`halease.HistoryAcquirer`). Nothing
+  reads it yet; arming will. If etcd enforces role-based access, grant the
+  prefix `/culvert/ha/leader` (see `docs/operator/ha-lease-failover.md`). A role
+  granted only the exact lease key, which was enough before, still elects a
+  leader: the acquire falls back to the lease key alone and reports the history
+  unrecorded. The test fake can now model revision gaps.
+
+- **The control plane classifies what each data plane says it holds
+  (ADR-0064 part D5a).** Every `GetConfig`, `GetConfigDelta` and heartbeat
+  report is classified against this node's ancestry record and provenance
+  keyring: holds nothing, trusted, not ancestry (a validly tagged version this
+  node never received), contradiction, or unknown. One in-memory entry per
+  node (bounded at 4096, with an overflow count), pruned when the node is
+  removed, re-enrolled or revoked. `GET /api/cluster/ha` reports it as
+  `publication_gate` (counts, the lineage-less aggregate, up to 50 non-trusted
+  nodes, operator lines), and the HA panel shows the lines. Display only:
+  nothing served changes. Under `--cluster-insecure` a caller without a
+  certificate is accounted to the node ID it states, or its address, and is
+  never authenticated.
+
+- **Data planes now report the provenance of the configuration they hold
+  (ADR-0064 part D4b).** A data plane keeps the lineage, digest and tag of the
+  last snapshot or delta it applied, including across a restart, and states
+  them on its config polls and heartbeats. Applying an untagged snapshot
+  clears them. A delta is now offered only from a base with the lineage the
+  node states, so the same version from another lineage gets a full resync.
+  Older nodes and control planes ignore the new fields.
+- **Config snapshots now carry their provenance (ADR-0064 part D4a).** Each
+  snapshot a control plane commits records the activation lineage that
+  committed it, and every copy served to a data plane (full, delta and the
+  bootstrap path) carries the digest of the committed bytes and a provenance
+  tag over lineage, version and digest. A commit made without a keyring is
+  served untagged. The "unchanged" replies now report the committed version
+  and lineage. All fields are additive: older data planes ignore them, and
+  nothing yet acts on a tag.
+- **HA standbys now receive the leader's provenance keyring (ADR-0064
+  part D, step 3c-2b; nothing uses it yet).** The HA bundle carries the
+  keyring encrypted with the HA token, bound to its own field, so it cannot
+  be opened under another token or as another field. The leader re-encrypts
+  it only when the keyring changes. The standby adds the leader's keys to
+  its own and saves the result next to its cluster CA before applying
+  anything else from the bundle. If the keyring cannot be opened or saved,
+  or the standby's own keyring is unreadable (it is never overwritten), the
+  standby logs it, still applies the bundle's policy and revocations, and
+  retries every 15 minutes or when the leader's keyring changes. It cannot
+  be promoted while its own keyring is unreadable. A leader on an older
+  build sends no keyring, and the standby keeps its own.
+
+- **Control planes now hold a provenance keyring (ADR-0064 part D, step
+  3c-2a; nothing uses it yet).** Each control-plane activation loads
+  `provenance-keyring.json` from the cluster CA directory, or generates it
+  on the first activation of this build. It is stored like the cluster CA
+  key: encrypted under the same KEK when `CULVERT_CLUSTER_CA_ENCRYPT` is
+  set, with the same migration of a plaintext file. A keyring that cannot be
+  read or decrypted is never replaced. On an HA-configured node, a keyring
+  that cannot be loaded or saved stops the node from becoming a control
+  plane (and is held HA-gated), and HA enable or a promotion is refused
+  before taking the fencing lease; a standalone node logs it and
+  continues. `--backup` archives the keyring with the CA, and a trust-root
+  restore restores it; an archive without one keeps the live keyring.
+
+- **Each configuration commit now records a digest of the exact bytes it
+  committed (ADR-0064 part D, step 3c-1; no behavior change).** The commit
+  is stamped with its version and time before the existing size check
+  measures it, and SHA-256 over those bytes is kept beside the published
+  snapshot for the publication gate. No extra marshal is made. The HA
+  first-publish preflight now measures the snapshot as it will be
+  committed (with its version and time), so it refuses a snapshot whose
+  first commit would exceed the size budget, instead of passing it.
+
+- **An HA standby now records whose configuration history it holds
+  (ADR-0064 part D, step 3b).**
+  - The leader's HA bundle carries its lineage and ancestry record (both
+    omitted by older builds, which newer standbys accept).
+  - Before applying a bundle from a leader it does not already follow, a
+    standby writes `ha_ancestry.json` as resyncing (trusting nothing); if
+    that write fails the bundle is not applied and the next poll retries.
+    After the apply is durable in every store and in the standby bundle
+    file, the record follows the leader's, capped at the version just
+    applied. A leader on an older build leaves the standby's record
+    resyncing, and so does a restart whose bundle replay did not restore
+    what the record followed.
+  - Nothing decides by the record yet; the publication gate will.
 
 - **The control plane now records which configuration versions it issued,
   per activation (ADR-0064 part D, step 3a).**
@@ -223,6 +421,28 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Category drift no longer blocks an HA promotion (POL-902, owner decision 4).**
+  - Every fenced HA transition first commits the committed configuration,
+    unchanged, with only its new fencing epoch.
+  - That commit re-checked category references against the node's current
+    categories. If a feed update had since dropped a category one of the rules
+    names, the commit was refused, the grant was abandoned and the node stayed
+    standby on every attempt.
+  - The epoch-only commit now skips that one check. Every other check still
+    runs, and a full or address publish still checks references.
+
+- **A configuration publish refused for a dangling reference no longer tells
+  the operator to shrink a collection.** The cluster's reference check judges
+  category names against the node's current category authorities, so after a
+  feed generation or an override drops a category that a rule or category
+  group names, full publishes, address publishes and HA epoch commits are
+  refused. Their `config_snapshot_rejected` alerts carried the size gates'
+  advice ("reduce the oversized collection"); they now name the dangling
+  reference and say to fix or remove it, or restore what it names. Size
+  refusals keep their advice. The refusals themselves are unchanged; what
+  should happen on such drift is open (POL-902,
+  `roadmap/POL-902-CATEGORY-DRIFT-PROPOSAL.md`).
+
 - **A new priority tie can no longer be installed through a draft commit or a
   replace-mode config import (POL-006, owner decision C: strict priority
   validation).**
@@ -399,6 +619,22 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   docs/operator/release-management-agent.md.
 
 ### Security
+
+- **A URL-category pattern written as a Unicode domain name, or with
+  surrounding whitespace, now matches its destination.** Category patterns are
+  stored as typed (the category API, config import and rollback, cluster
+  apply and the legacy SaaS merge keep them verbatim), and the category store
+  indexed them lower-cased only while every request host is IDNA-normalised.
+  So a pattern such as `bücher.example`, or ` blocked.example ` pasted from a
+  list, matched no traffic in any spelling, and a Block or Drop rule over that
+  category enforced nothing (fail-open), on both the category and the
+  category-group path. For built-in categories the signed-feed view already
+  matched those patterns, so the decision also changed with whether the view
+  was armed. The store now indexes every pattern in the request's canonical
+  form (`hostutil.NormalizeHost` of the trimmed pattern), the form the view
+  uses; stored patterns, the persisted file, the cluster wire form and the
+  category fingerprint are unchanged. Patterns that do not IDNA-encode are
+  indexed as before, and a blank pattern names no host.
 
 - **A legacy HA leader no longer resumes leadership on its saved role alone
   (ADR-0064 part C).** Without a fencing lease, a leader that restarted read
@@ -1647,6 +1883,23 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Changed (breaking)
 
+- **The SOCKS5 `shadow` mode and `proxy.socks5_policy_mode` are retired
+  (contract SWG-901, owner decision of 2026-12-05).** SOCKS5 always enforces
+  the active access policy; no configuration value turns that off.
+  - `socks5_policy_mode: shadow` (evaluate and record, never refuse) stops
+    startup naming the key, as `legacy` already did, and so does any value
+    other than `enforce`. Remove the key. Before upgrading a node that ran
+    `shadow`, review its `would_block` evidence: each one becomes a refusal.
+  - `socks5_policy_mode: enforce` still loads, has no effect, and is logged
+    as retired.
+  - Gone with the mode: the `SOCKS5 POLICY_WOULD_BLOCK` log line and the
+    `culvert_socks5_policy_decisions_total{mode="shadow"}` and
+    `verdict="would_block"` series. The enforce series keep their labels
+    (`mode="enforce"`), so existing dashboards and alerts still match. The
+    `socks5_policy_enforcement` diagnostics row is always `ok`.
+  - Previewing a candidate rulebase is proposed as a protocol-independent
+    policy-engine capability (`roadmap/CANDIDATE-POLICY-SIMULATION-PROPOSAL.md`),
+    not a per-listener switch.
 - **SOCKS5 is policy-enforced by default, and the `legacy` mode is retired
   (contract SWG-901, owner decision 4).**
   - A node with the SOCKS5 listener and no `proxy.socks5_policy_mode` now

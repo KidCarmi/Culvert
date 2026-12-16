@@ -158,6 +158,9 @@ func (a *clusterActivation) activate() {
 // CP gRPC server when this standby is later promoted.
 func startHAStandby(cfg clusterStartupConfig, ctx context.Context, leaderAddr, token string, autoFailover bool) {
 	initClusterCA(cfg.ClusterDBPath)
+	// ADR-0064 part D: a standby records what it follows beside where its
+	// version floor would be, before any bundle is applied.
+	globalConfigStore.armAncestry(ancestryPathFor(dataDir))
 	// ADR-0005 S4: record the material a later demotion needs to resync
 	// (a promoted standby that self-fences re-enters standby mode).
 	globalHA.SetResyncMaterial(ctx, cfg.CPAddr, cfg.CPCert, cfg.CPKey, cfg.CPCA)
@@ -165,6 +168,9 @@ func startHAStandby(cfg clusterStartupConfig, ctx context.Context, leaderAddr, t
 	// restarted, before it syncs and before any traffic gate opens. It does
 	// not mark the node synced (ha_standby_bundle.go).
 	replayHAStandbyBundle()
+	// ADR-0064 part D: a followed record the replay did not restore trusts
+	// nothing until the next sync.
+	globalConfigStore.settleStandbyBootAncestry(haStandbyBundleStatusNow())
 	globalHA.StartAsStandbyWithUndo(ctx, leaderAddr, token,
 		cfg.CPAddr, cfg.CPCert, cfg.CPKey, cfg.CPCA, autoFailover,
 		func() error {
@@ -241,8 +247,8 @@ func startControlPlaneWithHAResume(cfg clusterStartupConfig, ctx context.Context
 	resumeLeadership := func() { resumeLeadershipIfStillPersisted() }
 	if err := enableControlPlaneResilient(cfg.CPAddr, cfg.CPCert, cfg.CPKey, cfg.CPCA, cfg.ClusterDBPath, resumeLeadership); err != nil {
 		// Reached only for a refusal that no retry can fix (an empty address, a
-		// listener already starting, or an HA lineage that could not be
-		// written) — never for a bind or TLS fault, which the supervisor owns. Still not fatal: a misconfigured cluster plane
+		// listener already starting, or an HA lineage or provenance keyring
+		// that could not be written or loaded) — never for a bind or TLS fault, which the supervisor owns. Still not fatal: a misconfigured cluster plane
 		// must not cost this node's traffic.
 		reportControlPlaneNotEnabled(err)
 	}
@@ -553,9 +559,10 @@ func buildEtcdTLSConfig(cfg clusterStartupConfig) (*tls.Config, error) {
 // (enableControlPlaneResilient returned an error).
 func reportControlPlaneNotEnabled(err error) {
 	logErrorf("ControlPlane: not enabled: %v — this node continues as a standalone gateway", err)
-	if errors.Is(err, errLineageNotPersisted) {
+	if errors.Is(err, errLineageNotPersisted) || errors.Is(err, errKeyringUnavailable) {
 		// ADR-0064 part D: an HA-configured node whose lineage could not be
-		// written does not lead and does not publish. Without an HA role it
+		// written, or whose provenance keyring could not be loaded or
+		// persisted, does not lead and does not publish. Without an HA role it
 		// would otherwise read as standalone and accept distributed writes:
 		// hold it HA-gated, as a node whose HA intent is unknown, until a
 		// restart with working storage.

@@ -345,13 +345,27 @@ func toWire(s Segment) wireSegment {
 	return wireSegment{Lineage: s.Lineage.String(), First: s.First, Last: s.Last, End: endWord(s.End)}
 }
 
+// ParseLineage parses a lineage's canonical form (String): 32 lowercase hex
+// digits, nonzero.
+func ParseLineage(text string) (Lineage, error) {
+	var l Lineage
+	b, err := hex.DecodeString(text)
+	if err != nil || len(b) != len(l) || hex.EncodeToString(b) != text {
+		return l, fmt.Errorf("ancestry: lineage %q", text)
+	}
+	copy(l[:], b)
+	if l.IsZero() {
+		return l, errors.New("ancestry: zero lineage")
+	}
+	return l, nil
+}
+
 func fromWire(w wireSegment) (Segment, error) {
 	var s Segment
-	b, err := hex.DecodeString(w.Lineage)
-	if err != nil || len(b) != len(s.Lineage) || hex.EncodeToString(b) != w.Lineage {
-		return s, fmt.Errorf("ancestry: lineage %q", w.Lineage)
+	var err error
+	if s.Lineage, err = ParseLineage(w.Lineage); err != nil {
+		return s, err
 	}
-	copy(s.Lineage[:], b)
 	if s.End, err = parseEnd(w.End); err != nil {
 		return s, err
 	}

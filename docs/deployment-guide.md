@@ -21,12 +21,13 @@ This is the default and works for most deployments.
 
 > **SOCKS5 (contract SWG-901).** The examples in this guide enable the
 > optional SOCKS5 listener with `-socks5-port 1080`. Access policy decides
-> SOCKS5 connections by default, as it does HTTP and CONNECT: policy rules and
+> SOCKS5 connections, as it does HTTP and CONNECT: policy rules and
 > the default action apply. SOCKS5 has no TLS inspection, so an Allow rule that
 > requires inspection refuses the connection. The IP filter, rate and
 > connection limits, LDAP USER/PASS (never an admin-console account), the
 > blocklist, the threat feed, plugins and the private-destination (SSRF) guard
-> always apply. The retired `socks5_policy_mode: legacy` stops startup; see
+> always apply. There is no setting that turns SOCKS5 enforcement off: the
+> retired `socks5_policy_mode: shadow` and `legacy` stop startup; see
 > [SOCKS5 policy](operator/socks5-policy.md).
 > **Omit `-socks5-port` (and the `1080` port mapping) unless you need SOCKS5**,
 > and consider `-socks5-bind` to keep it off external interfaces.
