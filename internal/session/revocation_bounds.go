@@ -370,8 +370,9 @@ func revocationEntryUser(e RevocationEntry) string {
 // have left a peer able to plant an UNBOUNDED number of arbitrarily long,
 // effectively immortal user entries — the exact shape CHAOS-73 closed for
 // tokens, one map over. The bounds are the same three, and none of them can
-// refuse a genuine account revocation: RevokeUser records now+TTL, which is
-// never past MaxSessionLifetime, a username is far shorter than a cookie, and
+// refuse a genuine account revocation: RevokeUser records
+// now+MaxSessionLifetime on the sender's clock, which revocationExpirySkew
+// covers, a username is far shorter than a cookie, and
 // MaxRevocationEntries deleted accounts inside one session lifetime is not a
 // real deployment. Refusals are COUNTED through the same reasons, so the
 // session_revocation row's dropped branch reports them.
