@@ -436,6 +436,16 @@ func validIPFilterMode(mode string) bool {
 	return mode == "" || mode == "allow" || mode == "block"
 }
 
+// validSyslogFormat validates the "syslog_format" / -syslog-format value shared
+// by the YAML (validateEnums) and CLI (initObservability, main.go) paths: ""
+// (default, RFC 3164), "rfc3164" and "rfc5424" are the only accepted values —
+// the same set POST /api/syslog accepts. internal/syslog frames RFC 5424 only
+// for the exact string "rfc5424", so any other spelling would silently send
+// RFC 3164 while reporting (and persisting) the misspelled format.
+func validSyslogFormat(f string) bool {
+	return f == "" || f == "rfc3164" || f == "rfc5424"
+}
+
 // validCDRServerFingerprint validates the "cdr.server_fingerprint" /
 // -cdr-server-fingerprint value shared by the YAML (validateCDR) and CLI (initCDR,
 // main.go) paths: empty (unset) is valid; otherwise it must decode to
@@ -640,7 +650,7 @@ func (fc *FileConfig) validateEnums() []string { //nolint:cyclop // flat switch-
 	}
 
 	// syslog_format
-	if f := fc.SyslogFormat; f != "" && f != "rfc3164" && f != "rfc5424" {
+	if f := fc.SyslogFormat; !validSyslogFormat(f) {
 		errs = append(errs, fmt.Sprintf("syslog_format: must be \"rfc3164\" or \"rfc5424\", got %q", f))
 	}
 
