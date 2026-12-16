@@ -96,7 +96,7 @@ func TestExpansions_OnlyExpansionKinds(t *testing.T) {
 	manifest := strings.Replace(deployManifest, "      - \"env:fx:FX_SECRET\"\n", "", 1)
 	x := &ExpansionsInput{Head: expansionsDoc(tzEntry, expansionEntry("env:fx:FX_SECRET", "platform", "r", liveExpiry))}
 	r := evalExpansions(t, dir, inv, manifest, x)
-	if !hasProblem(r.Problems, ExpansionsPath+": env:fx:FX_SECRET: kind \"env\" cannot be an inventory expansion (only deploy)") {
+	if !hasProblem(r.Problems, ExpansionsPath+": env:fx:FX_SECRET: kind \"env\" cannot be an inventory expansion (only deploy, legacy-gui)") {
 		t.Fatalf("an env expansion was accepted: %v", r.Problems)
 	}
 	if !hasProblem(r.Problems, `unclassified env "fx:FX_SECRET"`) {

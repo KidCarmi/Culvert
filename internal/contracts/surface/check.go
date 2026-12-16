@@ -104,6 +104,10 @@ func Check(in CheckInput) []string {
 
 func (c *checker) claim(owner string, ids []string) {
 	for _, id := range ids {
+		if kind, _, _ := strings.Cut(id, ":"); kind == KindLegacyGUI {
+			c.bad("%s: claims %s, a legacy GUI finding: a finding is fixed or listed as an inventory expansion, never classified", owner, id)
+			continue
+		}
 		if prev, ok := c.claimedBy[id]; ok {
 			c.bad("%s: declaration %s already claimed by %s", owner, id, prev)
 		}
@@ -220,8 +224,12 @@ func (c *checker) unclaimed() {
 		if _, ok := c.claimedBy[d.ID()]; ok || exempt(d) || c.expanded[d.ID()] {
 			continue
 		}
-		if d.Kind == KindMain {
+		switch d.Kind {
+		case KindMain:
 			c.bad("unclassified binary %s (%s): list it as a product or a tool in the base manifest", d.Key, d.Pos)
+			continue
+		case KindLegacyGUI:
+			c.bad("legacy GUI finding %s at %s (%s): fix the legacy page", d.ID(), d.Pos, d.Detail)
 			continue
 		}
 		c.bad("unclassified %s %q at %s: add it to a capability or the debt baseline", d.Kind, d.Component+":"+d.Key, d.Pos)
