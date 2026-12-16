@@ -32,14 +32,17 @@ import (
 //     approval horizon (MaxApprovalDays), checked against the trusted live clock
 //     like an exemption;
 //   - shrink-only and permanent: once the base has the file, an entry may be
-//     removed but never added or changed, signed or not, and the file itself
-//     may not be deleted (it can shrink to "expansions: []"). Deleting it and
-//     re-creating it in a second signed pull request would otherwise turn it
-//     into a bucket for new settings;
-//   - introduced only with its channel: a file the base lacks may list an
-//     entry only if the base revision does not have that kind's discovery
-//     channel yet (expansionChannels), so only the pull request that adds a
-//     channel can record that channel's first findings;
+//     removed but never changed, and never added unless its kind's channel is
+//     new (next rule), signed or not; the file itself may not be deleted (it
+//     can shrink to "expansions: []"). Deleting it and re-creating it in a
+//     second signed pull request would otherwise turn it into a bucket for new
+//     settings;
+//   - introduced only with its channel: an entry may be added (to a file the
+//     base lacks, or to the base's file) only if the base revision does not
+//     have that kind's discovery channel yet (expansionChannels), so only the
+//     pull request that adds a channel can record that channel's first
+//     findings, and a second channel can record its own even after the file
+//     exists;
 //   - an env_file declaration is never an expansion: it names a file whose
 //     contents the checker cannot see, so it is an opaque channel;
 //   - never double-counted: a declaration a capability or an exemption claims
@@ -51,14 +54,18 @@ import (
 const ExpansionsPath = "contracts/management-surface-expansions.yaml"
 
 // expansionKinds are the declaration kinds an inventory expansion may list:
-// only the deployment channel, whose declarations are settings shipped
-// artifacts pass that no product code reads.
-var expansionKinds = map[string]bool{KindDeploy: true}
+// only the deployment and installer channels, whose declarations are
+// settings shipped artifacts and installers handle that no product code
+// reads.
+var expansionKinds = map[string]bool{KindDeploy: true, KindInstaller: true}
 
 // expansionChannels maps each expansion kind to the source file that adds its
 // discovery channel. A base revision that has the file already discovers the
 // kind, so a declaration of that kind appearing later must be classified.
-var expansionChannels = map[string]string{KindDeploy: "internal/contracts/surface/discover_deploy.go"}
+var expansionChannels = map[string]string{
+	KindDeploy:    "internal/contracts/surface/discover_deploy.go",
+	KindInstaller: "internal/contracts/surface/discover_installer.go",
+}
 
 // ExpansionsInput is the inventory-expansion file at the head and the base.
 type ExpansionsInput struct {
@@ -140,7 +147,7 @@ func (c *checker) expansions() {
 			continue
 		}
 		seen[e.ID] = true
-		ok := c.expansionValid(e, base)
+		ok := c.expansionValid(e, base, x)
 		if c.introducible(e, x) && ok {
 			valid[e.ID] = e
 		}
@@ -176,7 +183,7 @@ func (c *checker) introducible(e *Expansion, x *ExpansionsInput) bool {
 }
 
 // expansionValid applies every rule to one entry and reports whether it holds.
-func (c *checker) expansionValid(e *Expansion, base map[string]Expansion) bool {
+func (c *checker) expansionValid(e *Expansion, base map[string]Expansion, x *ExpansionsInput) bool {
 	where := ExpansionsPath + ": " + e.ID
 	n := len(c.problems)
 	kind, _, _ := strings.Cut(e.ID, ":")
@@ -205,6 +212,8 @@ func (c *checker) expansionValid(e *Expansion, base map[string]Expansion) bool {
 	}
 	if base != nil {
 		switch prev, ok := base[e.ID]; {
+		case !ok && x.BaseChannels != nil && !x.BaseChannels[kind]:
+			// the entry's channel is new in this pull request (rule 5)
 		case !ok:
 			c.bad("%s: added to an inventory-expansion file the base already has: the file only shrinks "+
 				"(an owner signature does not lift this); classify the declaration in the manifest", where)

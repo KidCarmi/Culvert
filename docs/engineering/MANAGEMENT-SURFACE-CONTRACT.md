@@ -1550,14 +1550,21 @@ Separate branch and PR, sequenced so the proof comes first:
 | Go env, flags, YAML/TOML, routes, registries, modules | Prototype → PR-1 | Bounded: reflection, `any`-typed decode targets (reported as dynamic sites), cgo |
 | Build variants | Bounded: linux/amd64, default tags | PR-1: run discovery for each supported `GOOS/GOARCH` and release build tag set; the union must be claimed |
 | JSON configuration (AdminSettings, persisted stores) | Via `configSurfaces` rows | PR-7: JSON decode sites into persisted types become `file:json:` declarations, like YAML |
-| Installers (`scripts/install.sh`, agent `install.sh`) | Inventory only | PR-8: shell AST (`mvdan.cc/sh`) extraction of `${CULVERT_*}` knobs and prompts → `installer:` declarations |
-| Compose, systemd, Dockerfiles | Discovery implemented (`internal/contracts/surface/discover_deploy.go`): root Compose files and Dockerfiles, and Compose files, Dockerfiles and `.service`/`.socket` units under `packaging/` and `deploy/`; plus any Dockerfile (or Containerfile) a scanned Compose service builds, wherever it is | Each `command:`/`entrypoint:`/`CMD`/`ExecStart` flag and `environment:`/`ENV`/`Environment=` variable resolves to the product declaration it sets (artifact position added as evidence; a `CMD` flag must be a claimed flag). For a Dockerfile: the final stage, and every stage a Compose `build:` service runs (its `build.target`, or the final stage), each with its `FROM` chain in the file; a chain that starts `FROM` a product image or a build-argument image is refused. Flags are read as Go's `flag` package reads them: a boolean flag (`Bool`, `BoolVar`, `BoolFunc`, a `Var` whose value has `IsBoolFlag`) never takes the next token, any other flag always does, and parsing stops at an undefined flag. Also resolved: Compose and Dockerfile health probes (a probe that starts a product is resolved; a probe script, or any other command, that names a product binary is refused), every unit `Exec*=` line including `env NAME=VALUE <product>`, and a `.socket` unit's `Exec*=` lines. A flag the product does not define, or an artifact outside the modelled subset, is a discovery issue. An env var or env file no declaration covers is a new `deploy:` declaration, which the owner classifies or (for an env var) lists as an inventory expansion (below). Refused: an unknown Dockerfile instruction, `SHELL`, `ONBUILD`, Compose `post_start`/`pre_stop`, an override file's `entrypoint` over a base service's `command`, an entrypoint-script variable that can still hold its environment value where it reaches the product's argv, `$'…'`/`$"…"` quoting, any symlink or unreadable directory under `packaging/` or `deploy/`, and drop-in directories. Bounded (not issues, documented limits): Compose files outside the scanned roots (for example `examples/`) are not read; an image-only Compose service is a product only if its image is in `productImages` or its repository name contains `culvert`; a `.timer`/`.path` unit carries no command line and a loose unit fragment that is not in a drop-in directory is not read; an environment variable used as a flag value is read as one word; Compose interpolation variables and installer scripts are not analysed. The channel is "anything it reads and cannot read with certainty is an issue", not "anything it cannot read is an issue": the bounds above are outside what it reads |
+| Installers (`scripts/install.sh`, agent `install.sh`) | Discovery implemented (`internal/contracts/surface/discover_installer.go`, `installer_shell.go`, `installer_invoke.go`; parser `mvdan.cc/sh/v3`, linked only into `contractcheck`, not into any product binary). Targets by rule: every `install*.sh` at the root and under `scripts/`, `packaging/` and `deploy/` (today `scripts/install.sh` → `proxy`, `packaging/culvert-maint/install.sh` → `maint`). `scripts/install-runner.sh` matches the rule but installs a GitHub Actions CI runner, not a product: it is excluded in `installerExclusions` with that reason, and the exclusion is re-verified every run (it must parse and name no product binary, product image or `CULVERT_*` variable) | `installer:<component>:env:<NAME>` for an environment knob the installer reads that no product reads: every `CULVERT_*` name it reads, any name it defaults from the environment (`X="${X:-…}"`, `: "${X:=…}"`), and any name it reads but never sets other than the shell's and host's own (`standardEnv`, and `/etc/os-release` fields when sourced); a non-`CULVERT_*` name the script sets without that idiom is internal (bound: a read before its first assignment on some path is not detected for it). `prompt:<VAR>` for an interactive `read`; `writes_env:<NAME>` for a variable written into the stack's `.env` through `env_put` (`installerEnvWriters`); `passes_env:<NAME>` for a variable set on a product start that the product does not read. A variable a product reads adds the installer position to `env:<component>:<NAME>` instead. Product starts (a product binary, also behind `sudo`/`env`/`timeout`/…; `docker run` of a product image; `docker (compose) exec` of a product binary; an array built as a product argv; a variable-named command before a product subcommand, i.e. a `flag.NewFlagSet` name) resolve each flag to the product's (or subcommand's) claimed flag; a run of another installer target must pass only variables it reads. Issues (fail closed): a script that does not parse or has no sh/bash/dash interpreter line, a symlinked target, `eval`, a `source` of anything but `/etc/os-release`, `${!prefix*}`, a nameref, a computed name given to `read`/`getopts`/`printf -v`/`mapfile`/`declare`, a computed `sh -c` script, an indirect `${!v}` or env-writer name not traceable to literal call-site arguments, an undefined flag, a computed word at a flag position, an unmodelled `docker run` option or a computed image. Bounded: other scripts are not read; files generated by heredoc, `sed` or `cp` are not read (the unit the agent installer copies is a deploy-channel artifact); a command named by a variable that is neither a product argv array nor followed by a product subcommand is not analysed as a product start |
+| Compose, systemd, Dockerfiles | Discovery implemented (`internal/contracts/surface/discover_deploy.go`): root Compose files and Dockerfiles, and Compose files, Dockerfiles and `.service`/`.socket` units under `packaging/` and `deploy/`; plus any Dockerfile (or Containerfile) a scanned Compose service builds, wherever it is | Each `command:`/`entrypoint:`/`CMD`/`ExecStart` flag and `environment:`/`ENV`/`Environment=` variable resolves to the product declaration it sets (artifact position added as evidence; a `CMD` flag must be a claimed flag). For a Dockerfile: the final stage, and every stage a Compose `build:` service runs (its `build.target`, or the final stage), each with its `FROM` chain in the file; a chain that starts `FROM` a product image or a build-argument image is refused. Flags are read as Go's `flag` package reads them: a boolean flag (`Bool`, `BoolVar`, `BoolFunc`, a `Var` whose value has `IsBoolFlag`) never takes the next token, any other flag always does, and parsing stops at an undefined flag. Also resolved: Compose and Dockerfile health probes (a probe that starts a product is resolved; a probe script, or any other command, that names a product binary is refused), every unit `Exec*=` line including `env NAME=VALUE <product>`, and a `.socket` unit's `Exec*=` lines. A flag the product does not define, or an artifact outside the modelled subset, is a discovery issue. An env var or env file no declaration covers is a new `deploy:` declaration, which the owner classifies or (for an env var) lists as an inventory expansion (below). Refused: an unknown Dockerfile instruction, `SHELL`, `ONBUILD`, Compose `post_start`/`pre_stop`, an override file's `entrypoint` over a base service's `command`, an entrypoint-script variable that can still hold its environment value where it reaches the product's argv, `$'…'`/`$"…"` quoting, any symlink or unreadable directory under `packaging/` or `deploy/`, and drop-in directories. Bounded (not issues, documented limits): Compose files outside the scanned roots (for example `examples/`) are not read; an image-only Compose service is a product only if its image is in `productImages` or its repository name contains `culvert`; a `.timer`/`.path` unit carries no command line and a loose unit fragment that is not in a drop-in directory is not read; an environment variable used as a flag value is read as one word; Compose interpolation variables are not analysed (installer scripts are the installer channel's). The channel is "anything it reads and cannot read with certainty is an issue", not "anything it cannot read is an issue": the bounds above are outside what it reads |
 | Legacy GUI (`static/index.html`) | Worker extractor proven (TS compiler, JS mode) | PR-6: promote it into the frontend extract; `data-capability` required on legacy controls of managed capabilities |
 | React GUI | Prototype → PR-1 | Done in prototype |
 | External module internals | Declared, not analysed (§13.10) | Optional read-only analysis of module-cache sources |
 
 Any channel not listed is **unsupported**. The report states the supported
-channel list on every run, so silence cannot be read as coverage.
+channel list on every run, so silence cannot be read as coverage
+(`internal/contracts/surface/channels.go`): every report prints one
+`channel:` line per supported channel with its bound (Go discovery for
+linux/amd64, `CGO_ENABLED=0` and the default build tags; JSON stores only via
+`configSurfaces`; the legacy GUI not covered; external module internals not
+analysed; the deployment and installer scopes), a `channel coverage:` line per
+installer target read or excluded in that run with its counts, and the closing
+line that any other channel is unsupported. There is no JSON report.
 
 **Inventory expansions** (`contracts/management-surface-expansions.yaml`,
 `internal/contracts/surface/expansions.go`). A new channel can find
@@ -1571,21 +1578,27 @@ debt)`, never in the debt or baseline totals. The rules:
 
 1. The file is on the governance surface (§16.2): every change needs an owner approval
    bound to the governance digest and signed by a base key.
-2. Only kinds in the checker's `expansionKinds` (today `deploy`), and only
-   declarations discovery finds; an entry for anything else is a stale claim.
+2. Only kinds in the checker's `expansionKinds` (today `deploy` and
+   `installer`), and only declarations discovery finds; an entry for anything
+   else is a stale claim.
 3. Each entry has an owner from the base manifest, a reason and an expiry
    inside the 180-day horizon, checked against the trusted live clock (the
    `-today` default, as for exemptions); an expired entry is a problem.
-4. Shrink-only and permanent: once the base has the file, an added or
-   changed entry is a problem even when signed, and so is deleting the file
-   (it may shrink to `expansions: []` and stays). Deleting it in one signed
-   pull request and re-creating it in the next would otherwise reopen it.
-5. Introduced only with its channel: a file the base lacks may list an
-   entry only while the base revision does not yet have that kind's
-   discovery channel (`expansionChannels`: for `deploy`,
-   `internal/contracts/surface/discover_deploy.go`). So only the pull
-   request that adds a channel can record its first findings; a declaration
-   that appears later is classified in the manifest.
+4. Shrink-only and permanent: once the base has the file, a changed entry
+   is a problem even when signed, and so is an added one unless rule 5
+   allows it, and so is deleting the file (it may shrink to
+   `expansions: []` and stays). Deleting it in one signed pull request and
+   re-creating it in the next would otherwise reopen it.
+5. Introduced only with its channel: an entry may be added (to a file the
+   base lacks, or to the base's file) only while the base revision does not
+   yet have that kind's discovery channel (`expansionChannels`: for
+   `deploy`, `internal/contracts/surface/discover_deploy.go`; for
+   `installer`, `internal/contracts/surface/discover_installer.go`). So only
+   the pull request that adds a channel can record its first findings, a
+   later channel can record its own in the existing file, and a declaration
+   that appears later is classified in the manifest. A test keeps every
+   `expansionChannels` path present in the tree, so "the base lacks it" can
+   only mean the channel is new.
 6. A declaration a capability or an exemption claims cannot also be listed.
 7. An `env_file` declaration is never an expansion: it names a file whose
    contents the checker cannot see.
@@ -1597,6 +1610,15 @@ service setting `TZ` is absorbed by the `TZ` entry, with its position added
 as evidence). It does not cover a different variable or component.
 
 The first entry is `deploy:proxy:env:TZ` (`TZ=UTC` in both Compose files).
+The installer channel records 30 entries: 25 environment knobs (15 of
+`scripts/install.sh`, 10 of `packaging/culvert-maint/install.sh`, among them
+the RC6 trust overrides such as `CULVERT_MAINT_SKIP_VERIFY`,
+`CULVERT_MAINT_CERT_IDENTITY`, `CULVERT_MAINT_RELEASE_BASE` and
+`CULVERT_BOOTSTRAP_SKIP_VERIFY`), the three passphrase prompts, and two
+`.env` writes no product reads. Pending the owner's signature with the rest of
+the governed change. Until a base checker includes the installer channel, the
+base checker of the introducing pull request reports these entries as an
+unknown kind added to an existing file (report-only).
 Open owner question: whether a `bootstrap` or `break_glass` capability may
 claim `deploy:` declarations (`classes.go` is unchanged; neither class lists
 the kind today).
