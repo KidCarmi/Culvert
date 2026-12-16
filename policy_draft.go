@@ -469,6 +469,49 @@ func (c *policyDraftCoordinator) ensureDurableTarget(ruleID string, matches func
 	return nil
 }
 
+// activateRunningDurably installs the validated candidate as the RUNNING
+// policy and persists it, durable-or-nothing, under the running store's
+// commit lock (CLU-010): a publication waits for the outcome instead of
+// capturing an activation a failed write is about to undo. It returns the
+// write error after rolling the activation back, or nil once it committed.
+// The caller holds policyDraft.mu; order policyDraft.mu → commitMu → saveMu
+// → mu.
+//
+// Activation is durable-or-nothing (Codex fix): a swallowed running-policy
+// write failure used to clear the draft anyway — new policy in memory, old
+// policy on disk, no draft — so a restart silently reverted the commit (and
+// a learning acceptance finalized against a target with no durable home). On
+// persist failure the in-memory activation is reverted and the draft
+// retained, so the operator can retry once the volume recovers.
+func activateRunningDurably(cand []PolicyRule, candVer int64) error {
+	policyStore.commitMu.Lock()
+	defer policyStore.commitMu.Unlock()
+	prevRunning, prevAuth := policyStore.listWithAuth()
+	policyStore.ReplaceAll(cand)
+	// Candidate retirement (2B.0a): advance running strictly past every
+	// generation the candidate exposed, so a stale candidate-era ifVersion
+	// token can never numerically collide with a later running generation.
+	// Runs BEFORE SaveErr so the persisted .meta carries the final version.
+	policyStore.ensureVersionAbove(candVer)
+	err := policyStore.SaveErr()
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		// Post-rename failure (Codex fix): the policy file already CARRIES the
+		// candidate — rolling back memory would contradict the visible file
+		// and a restart would activate the "failed" policy anyway. Proceed as
+		// committed; the residual is rename durability across an immediate
+		// crash (equivalent to crashing just before the commit), and the
+		// CHAOS-45 write-failure observer has already surfaced the storage
+		// degradation.
+		logWarnf("PolicyDraft: commit content persisted but parent-dir sync failed: %v", err)
+		return nil
+	}
+	policyStore.restoreAfterFailedPersist(prevRunning, prevAuth)
+	return err
+}
+
 // commitActivate is the COMMIT critical section (Codex fix): snapshot,
 // set-validation, diff, activation (running := candidate), persistence, and
 // draft clear all under ONE hold of c.mu — a concurrent stageDurableAppend
@@ -525,31 +568,10 @@ func (c *policyDraftCoordinator) commitActivate(ifVersion *int64) (policyDraftDi
 		return policyDraftDiff{}, e
 	}
 	diff := c.diffVsRunning()
-	// Activation is durable-or-nothing (Codex fix): a swallowed running-policy
-	// write failure used to clear the draft anyway — new policy in memory, old
-	// policy on disk, no draft — so a restart silently reverted the commit
-	// (and a learning acceptance finalized against a target with no durable
-	// home). On persist failure the in-memory activation is reverted and the
-	// draft retained, so the operator can retry once the volume recovers.
-	prevRunning := policyStore.List()
+	// Durable-or-nothing activation under the running store's commit lock
+	// (see activateRunningDurably).
 	candVer, _ := c.cand.policyVersion()
-	policyStore.ReplaceAll(cand)
-	// Candidate retirement (2B.0a): advance running strictly past every
-	// generation the candidate exposed, so a stale candidate-era ifVersion
-	// token can never numerically collide with a later running generation.
-	// Runs BEFORE SaveErr so the persisted .meta carries the final version.
-	policyStore.ensureVersionAbove(candVer)
-	if err := policyStore.SaveErr(); err != nil && errors.Is(err, fileutil.ErrReplacedNotSynced) {
-		// Post-rename failure (Codex fix): the policy file already CARRIES the
-		// candidate — rolling back memory would contradict the visible file
-		// and a restart would activate the "failed" policy anyway. Proceed as
-		// committed; the residual is rename durability across an immediate
-		// crash (equivalent to crashing just before the commit), and the
-		// CHAOS-45 write-failure observer has already surfaced the storage
-		// degradation.
-		logWarnf("PolicyDraft: commit content persisted but parent-dir sync failed: %v", err)
-	} else if err != nil {
-		policyStore.ReplaceAll(prevRunning)
+	if err := activateRunningDurably(cand, candVer); err != nil {
 		// Re-base the retained draft onto the RESTORED running (Codex fix):
 		// both ReplaceAlls advanced the running generation with NO semantic
 		// change — running is content-identical to the draft's fork point —
