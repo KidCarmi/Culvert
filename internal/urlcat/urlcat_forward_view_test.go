@@ -549,8 +549,12 @@ func TestForwardView_EveryMutatorRepublishes(t *testing.T) {
 func fvSeedFile(t *testing.T, cat, host string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "cats.json")
-	seed := New([]*Entry{{Name: cat, Hosts: []string{host}}})
+	// Installed by a change, not by New: a store's constructor contents are
+	// a seed, not authority, and an unproven store is never written
+	// (CLU-010 R2).
+	seed := New(nil)
 	seed.SetPathForTest(path)
+	seed.ReplaceAll([]Entry{{Name: cat, Hosts: []string{host}}})
 	fvMust(t, "seed SaveErr", seed.SaveErr())
 	return path
 }

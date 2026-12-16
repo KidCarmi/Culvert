@@ -24,6 +24,7 @@ config.yaml
 # Cluster CA files (generated at runtime)
 cluster-ca.crt
 cluster-ca.key
+provenance-keyring.json
 
 # Data Plane enrollment files
 dp-node.crt

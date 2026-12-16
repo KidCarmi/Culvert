@@ -40,6 +40,7 @@ func loadCategoryGroupsAtStartup(path string) {
 	}
 	msg := err.Error()
 	categoryGroupsLoadFailure.Store(&msg)
+	noteStoreLoadFailed(path, err)
 	if fatal := categoryGroupsStartupVerdict(err, policyRulesUsingCategoryGroups(policyStore.List()), path); fatal != "" {
 		logFatalf("%s", fatal)
 	}

@@ -74,6 +74,7 @@ func loadClusterIdentity(cfg clusterStartupConfig, ctx context.Context, enrolled
 	clusterDBPathGlobal = cfg.ClusterDBPath
 	if err := globalClusterStore.Load(cfg.ClusterDBPath); err != nil {
 		logger.Printf("ClusterDB: load error: %v — starting fresh", err)
+		noteStoreLoadFailed(cfg.ClusterDBPath, err)
 	} else if nodes := globalClusterStore.ListNodes(); len(nodes) > 0 {
 		logger.Printf("ClusterDB: loaded %d enrolled node(s) from %s", len(nodes), cfg.ClusterDBPath)
 	}
@@ -157,9 +158,19 @@ func (a *clusterActivation) activate() {
 // CP gRPC server when this standby is later promoted.
 func startHAStandby(cfg clusterStartupConfig, ctx context.Context, leaderAddr, token string, autoFailover bool) {
 	initClusterCA(cfg.ClusterDBPath)
+	// ADR-0064 part D: a standby records what it follows beside where its
+	// version floor would be, before any bundle is applied.
+	globalConfigStore.armAncestry(ancestryPathFor(dataDir))
 	// ADR-0005 S4: record the material a later demotion needs to resync
 	// (a promoted standby that self-fences re-enters standby mode).
 	globalHA.SetResyncMaterial(ctx, cfg.CPAddr, cfg.CPCert, cfg.CPKey, cfg.CPCA)
+	// Durability PR7: replay the last bundle this standby applied before it
+	// restarted, before it syncs and before any traffic gate opens. It does
+	// not mark the node synced (ha_standby_bundle.go).
+	replayHAStandbyBundle()
+	// ADR-0064 part D: a followed record the replay did not restore trusts
+	// nothing until the next sync.
+	globalConfigStore.settleStandbyBootAncestry(haStandbyBundleStatusNow())
 	globalHA.StartAsStandbyWithUndo(ctx, leaderAddr, token,
 		cfg.CPAddr, cfg.CPCert, cfg.CPKey, cfg.CPCA, autoFailover,
 		func() error {
@@ -191,6 +202,16 @@ func startControlPlaneWithHAResume(cfg clusterStartupConfig, ctx context.Context
 		logger.Printf("HA: restarted as standby from %s (leader=%s) — not self-asserting leader (ADR-0004)",
 			haConfigFile, sanitizeLog(haCfg.PeerAddr))
 		return
+	}
+
+	// ADR-0064 part C: a persisted LEGACY leader holds distributed
+	// configuration writes from here, before the listener — and, when the
+	// first bind fails, the admin API — can take a request, until the
+	// authority decision resolves. A change acknowledged while the node turns
+	// out to be its promoted peer's standby would be overwritten by the next
+	// sync.
+	if action == "leader" && !globalHA.leaseConfigured() {
+		globalHA.armBootRevalidationHold()
 	}
 
 	// ADR-0005 S4: record resync material BEFORE any leadership assertion —
@@ -225,11 +246,11 @@ func startControlPlaneWithHAResume(cfg clusterStartupConfig, ctx context.Context
 	// restore and re-persist a stale leader (CodeRabbit review of #1556).
 	resumeLeadership := func() { resumeLeadershipIfStillPersisted() }
 	if err := enableControlPlaneResilient(cfg.CPAddr, cfg.CPCert, cfg.CPKey, cfg.CPCA, cfg.ClusterDBPath, resumeLeadership); err != nil {
-		// Reached only for a refusal that no retry can fix (an empty address, or
-		// a listener already starting) — never for a bind or TLS fault, which
-		// the supervisor owns. Still not fatal: a misconfigured cluster plane
+		// Reached only for a refusal that no retry can fix (an empty address, a
+		// listener already starting, or an HA lineage or provenance keyring
+		// that could not be written or loaded) — never for a bind or TLS fault, which the supervisor owns. Still not fatal: a misconfigured cluster plane
 		// must not cost this node's traffic.
-		logErrorf("ControlPlane: not enabled: %v — this node continues as a standalone gateway", err)
+		reportControlPlaneNotEnabled(err)
 	}
 }
 
@@ -322,40 +343,84 @@ func retryLeadershipResume() {
 // reports whether the intent was DECIDED (resumed, or nothing to resume);
 // false means it could not be — the node is left HA-gated for a retry.
 func resumeLeadershipAttempt() (decided bool) {
+	resumeAttemptMu.Lock()
+	defer resumeAttemptMu.Unlock()
+	noteResumeAttemptStarted() // a standby poll's queued attempt is now running
+	defer activeLeadershipAttempt.Store(nil)
+	// The attempt captures the role-transition generation it starts from:
+	// every commit of its decision re-checks it (ha_leadership_commit.go). A
+	// refused commit leaves the node revalidating — it is not re-decided here.
+	a := beginLeadershipAttempt()
+	activeLeadershipAttempt.Store(a)
+	haCfg, done, decided := decideLeadershipResume(a)
+	if done {
+		return decided
+	}
+	if haBootResumeAsLeader(haCfg) {
+		globalHA.clearIntentUnknown()
+		resetLegacyAuthorityEvidence() // the attempt is over: its evidence is spent
+		logger.Printf("HA: resumed as leader from %s after restart (peer=%q)", haConfigFile, sanitizeLog(haCfg.PeerAddr))
+		return true
+	}
+	// Lost to shutdown or a live HA transition (decided), or a commit refused
+	// the decision / the revalidation after the lease acquisition did not
+	// confirm the persisted config: the node stays gated, decide again later.
+	if globalHA.shuttingDown() || globalHA.Status().Role != "" {
+		return true
+	}
+	haIntentStillUnknown(errHAIntentNotRevalidated)
+	return false
+}
+
+// decideLeadershipResume is one decision on the persisted HA intent within
+// attempt a. done: the attempt ended here with decided; otherwise haCfg is
+// the config to resume leadership under.
+func decideLeadershipResume(a *haLeadershipAttempt) (haCfg *haConfig, done, decided bool) {
 	haCfg, haErr := loadHAConfig()
 	action, err := haPersistedAction(haCfg, haErr)
 	if err != nil {
 		haIntentStillUnknown(err)
-		return false
+		return nil, true, false
 	}
 	if action != "leader" {
-		return haIntentDecidedNotLeader(action)
+		return nil, true, haIntentDecidedNotLeader(action)
 	}
 	if role := globalHA.Status().Role; role != "" {
 		logger.Printf("HA: this node already holds HA role %q — not resuming leadership from %s on the "+
 			"Control Plane listener's first bind", role, haConfigFile)
 		globalHA.clearIntentUnknown()
-		return true
+		return nil, true, true
 	}
-	if !haBootResumeAsLeader(haCfg) {
-		// Lost to shutdown or a live HA transition (decided), or the
-		// revalidation after the lease acquisition did not confirm the
-		// persisted config — its re-read failed or changed it: decide again.
-		if globalHA.shuttingDown() || globalHA.Status().Role != "" {
-			return true
+	// ADR-0064 part C: in legacy mode the persisted role is not authority.
+	switch legacyDecide(a, haCfg) {
+	case legacyJoined:
+		globalHA.clearIntentUnknown()
+		resetLegacyAuthorityEvidence() // decided: an assertion that met a leading peer is spent too
+		return nil, true, true
+	case legacyStopping:
+		return nil, true, true // the node is stopping: nothing more to decide
+	case legacyStale:
+		// The join's commit was refused: a transition claimed the node (a
+		// fresh enable during the probe) — decided — or nothing did and the
+		// node stays revalidating.
+		if globalHA.Status().Role != "" {
+			globalHA.clearIntentUnknown()
+			return nil, true, true
 		}
-		haIntentStillUnknown(errHAIntentNotRevalidated)
-		return false
+		globalHA.markIntentLegacy()
+		return nil, true, false
+	case legacyUndecided, legacyNotStandby, legacyPeerAlive:
+		globalHA.markIntentLegacy()
+		return nil, true, false
+	case legacyAsserted:
+		next, ok := persistAssertedScope(a, haCfg)
+		if !ok {
+			globalHA.markIntentLegacy()
+			return nil, true, false
+		}
+		haCfg = next
 	}
-	globalHA.clearIntentUnknown()
-	if haCfg.AutoFailover {
-		logger.Printf("HA: resumed as leader from %s after restart. WARNING: automatic failover is "+
-			"enabled — if the standby promoted while this node was down, BOTH may now lead. Verify via "+
-			"/healthz or the HA panel and reconcile (ADR-0004/RISK-001).", haConfigFile)
-	} else {
-		logger.Printf("HA: resumed as leader from %s after restart (peer=%q)", haConfigFile, sanitizeLog(haCfg.PeerAddr))
-	}
-	return true
+	return haCfg, false, false
 }
 
 // errHAIntentNotRevalidated: the resume's post-acquisition revalidation did
@@ -488,4 +553,27 @@ func buildEtcdTLSConfig(cfg clusterStartupConfig) (*tls.Config, error) {
 		tlsCfg.RootCAs = pool
 	}
 	return tlsCfg, nil
+}
+
+// reportControlPlaneNotEnabled handles a boot activation refused for good
+// (enableControlPlaneResilient returned an error).
+func reportControlPlaneNotEnabled(err error) {
+	logErrorf("ControlPlane: not enabled: %v — this node continues as a standalone gateway", err)
+	if errors.Is(err, errLineageNotPersisted) || errors.Is(err, errKeyringUnavailable) {
+		// ADR-0064 part D: an HA-configured node whose lineage could not be
+		// written, or whose provenance keyring could not be loaded or
+		// persisted, does not lead and does not publish. Without an HA role it
+		// would otherwise read as standalone and accept distributed writes:
+		// hold it HA-gated, as a node whose HA intent is unknown, until a
+		// restart with working storage.
+		noteHAIntentUnreadable(err)
+	}
+	if globalHA.bootRevalidationHeld() {
+		// The leadership decision runs on the listener's first bind, which
+		// will now never happen: the boot write hold cannot clear. Fail
+		// closed and say so — the exit is a restart.
+		logErrorf("HA: this node is a persisted HA leader whose authority was never checked (the Control Plane " +
+			"listener did not start) — distributed configuration changes stay refused until the node is restarted " +
+			"with a working Control Plane listener")
+	}
 }

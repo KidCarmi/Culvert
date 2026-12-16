@@ -45,6 +45,8 @@ func loadPersistentAdminState(cfg persistentAdminStateStartupConfig, ctx context
 	initConfigVersioning()
 	globalNodeGroups = NewNodeGroupStore(cfg.NodeGroupsPath)
 	globalBandwidth = NewBandwidthManager(cfg.BandwidthPath)
+	noteStoreLoadFailed(cfg.NodeGroupsPath, globalNodeGroups.LoadErr())
+	noteStoreLoadFailed(cfg.BandwidthPath, globalBandwidth.LoadErr())
 	alertStore().Init(cfg.AlertWebhooksPath)
 	// Load the persisted baseline, then merge it into the per-rule counter cells
 	// (RestoreHitCounts) BEFORE starting the periodic/shutdown saver. Starting

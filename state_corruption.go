@@ -114,6 +114,9 @@ func quarantineCorruptStateFile(kind, path string, parseErr error) string {
 	var detail string
 	if err := os.Rename(path, qpath); err != nil {
 		qpath = ""
+		// Not moved aside: the file still holds content this node is not
+		// running with (storage_ledger_load.go).
+		noteConfigStoreLoadDiverged(path)
 		detail = fmt.Sprintf("%s state file %s is corrupt (%v) and could not be quarantined (%v) — the next save WILL OVERWRITE it; copy it elsewhere now, then restore it or a backup and restart", kind, path, parseErr, err)
 	} else {
 		detail = fmt.Sprintf("%s state file %s is corrupt (%v) — quarantined to %s; %s", kind, path, parseErr, qpath, quarantineRecoveryText(kind))
@@ -180,6 +183,9 @@ func noteStateFileUnreadable(kind, path string) {
 	stateCorruptionMu.Lock()
 	stateCorruptionRecordByKind[kind] = stateCorruptionRecord{ReadFailed: true}
 	stateCorruptionMu.Unlock()
+	// The file still holds content this node is not running with
+	// (storage_ledger_load.go); a no-op for files that are not config stores.
+	noteConfigStoreLoadDiverged(path)
 
 	deferStartupAlert("state_file_corrupt", AlertPayload{Detail: detail, Source: "storage"})
 }
@@ -208,6 +214,9 @@ func noteStateFileEntriesDropped(kind, path string, dropped int) {
 		return
 	}
 	detail := fmt.Sprintf("%s state file %s parsed but contained %d unusable record(s), which were dropped — the file was NOT moved or modified, and the records it still holds are in effect; the dropped entries must be re-created", kind, path, dropped)
+	// The records dropped from memory are still in the file
+	// (storage_ledger_load.go).
+	noteConfigStoreLoadDiverged(path)
 	logger.Printf("StateCorruption: %q", sanitizeLog(detail))
 
 	stateCorruptionMu.Lock()

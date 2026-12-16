@@ -116,10 +116,14 @@ func TestStore_LoadSaveRoundTrip(t *testing.T) {
 	path := filepath.Join(dir, "decryption_profiles.json")
 	s1 := New()
 	s1.SetPathForTest(path)
-	if _, err := s1.Add(Profile{Name: "prod", InspectHTTP2: boolPtr(true), CertVerification: "strict", OnUnsupported: "fail-close", MinTLSVersion: "1.2", StallTimeoutSecs: 45}); err != nil {
+	// An admin create, as the handlers run it: a MutateDurable transaction
+	// (it proves the set and persists it; CLU-010).
+	if err := s1.MutateDurable(nil, func() error {
+		_, err := s1.Add(Profile{Name: "prod", InspectHTTP2: boolPtr(true), CertVerification: "strict", OnUnsupported: "fail-close", MinTLSVersion: "1.2", StallTimeoutSecs: 45})
+		return err
+	}); err != nil {
 		t.Fatalf("add: %v", err)
 	}
-	s1.Save()
 
 	s2 := New()
 	if err := s2.Load(path); err != nil {
@@ -148,10 +152,12 @@ func TestOnInspectError_SchemaRoundTripAndDowngrade(t *testing.T) {
 	path := filepath.Join(dir, "dp.json")
 	s1 := New()
 	s1.SetPathForTest(path)
-	if _, err := s1.Add(Profile{Name: "fo", OnInspectError: "fail-open"}); err != nil {
+	if err := s1.MutateDurable(nil, func() error {
+		_, err := s1.Add(Profile{Name: "fo", OnInspectError: "fail-open"})
+		return err
+	}); err != nil {
 		t.Fatalf("add: %v", err)
 	}
-	s1.Save()
 
 	// (a) Forward round-trip preserves the field.
 	s2 := New()

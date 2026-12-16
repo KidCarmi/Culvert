@@ -91,6 +91,11 @@ type storageWriteHealth struct {
 	// land. Both are bounded by the registered set (a few dozen files).
 	ledgerTargets map[string]string
 	ledger        map[string]storageLedgerEntry
+	// loadDiverged holds the paths whose store LOAD failed in a way that left
+	// memory different from the file (noteConfigStoreLoadDiverged), noted
+	// before the ledger targets were registered. Registration turns each
+	// tracked one into a ledger entry and drops it from here.
+	loadDiverged map[string]struct{}
 }
 
 var storageWrites storageWriteHealth
@@ -129,6 +134,8 @@ var goStorageWriteAlert = func(_ string, deliver func()) { go deliver() }
 
 // storageEverFailed short-circuits the success observer until the first
 // failure, so the success path stays a single atomic load on a healthy node.
+// A runtime-only ledger mark arms it too (markConfigLedgerRuntimeOnly): no
+// write failed, but the next landed write must reach the ledger to clear it.
 var storageEverFailed atomic.Bool
 
 func init() {
@@ -343,9 +350,11 @@ func storageRecoveryObserved() bool {
 // and is the input a later commit-time durability record reads
 // (storageLedgerClean / storageLedgerDirty).
 //
-// Known window (documented, closed by a later PR): the ledger is updated when
-// a write completes, so a publish that captures memory between a mutation and
-// the completion of that mutation's failing save sees a clean ledger.
+// The ledger is updated when a write completes, so a commit made between a
+// mutation and the completion of that mutation's save would read a clean
+// ledger. For admin_settings.json, the one store saved on a detached
+// goroutine, a commit is therefore also not durable while any admin-settings
+// save is outstanding (admin_settings_save_ticket.go).
 
 // storageLedgerClass classifies a ledger entry.
 type storageLedgerClass int
@@ -361,6 +370,17 @@ const (
 	// immediate crash is not guaranteed. Memory is never rolled back on this
 	// error (fileutil.go), so memory and the file agree.
 	ledgerLandedNotSynced
+	// ledgerRuntimeOnly: memory was changed by a path that deliberately does
+	// not write the file (a rollback's runtime-only surfaces, CHAOS-46), so no
+	// write failed but a restart would load older content. Cleared, like the
+	// others, by the next whole-file write that lands.
+	ledgerRuntimeOnly
+	// ledgerLoadDiverged: the store could not load its file at startup (it
+	// existed but was unreadable, unparsable or partly unusable) and runs with
+	// defaults or partial content, while the file still holds the older
+	// content. Cleared by the next whole-file write that lands, which replaces
+	// that content with what memory enforces.
+	ledgerLoadDiverged
 )
 
 // storageLedgerEntry is one registered target whose latest write did not
@@ -373,8 +393,19 @@ type storageLedgerEntry struct {
 
 // storageLedgerState is a consistent read of the ledger.
 type storageLedgerState struct {
-	Failed     []string  // base names whose latest write did not land (sorted)
-	Unsynced   []string  // base names that landed but whose directory sync failed (sorted)
+	Failed   []string // base names whose latest write did not land (sorted)
+	Unsynced []string // base names that landed but whose directory sync failed (sorted)
+	// RuntimeOnly: base names changed in memory by a path that does not write
+	// them, with no write attempted since (sorted).
+	RuntimeOnly []string
+	// LoadDiverged: base names whose store could not load them at startup,
+	// with no write landed since (sorted).
+	LoadDiverged []string
+	// Ahead: base names of generation-tracked files whose memory changed
+	// after their last landed write (config_store_generations.go). Filled by
+	// the diagnostics row, not by storageLedgerSnapshot: it is not a ledger
+	// entry and has no time.
+	Ahead      []string
 	Since      time.Time // oldest entry's time; zero when the ledger is clean
 	Registered int       // number of registered targets
 }
@@ -395,6 +426,67 @@ func registerConfigLedgerPath(path string) {
 		storageWrites.ledgerTargets = map[string]string{}
 	}
 	storageWrites.ledgerTargets[key] = base
+	applyLoadDivergedLocked(false)
+}
+
+// noteConfigStoreLoadDiverged records that a configuration store could not
+// load path at startup and runs with defaults or partial content, so path
+// does not hold what memory enforces. Load runs before the ledger targets are
+// registered, so the note is held until registration turns it into a ledger
+// entry; a note for a path already registered applies at once. A path that is
+// never registered (not a configuration store) is dropped at registration.
+func noteConfigStoreLoadDiverged(path string) {
+	if path == "" {
+		return
+	}
+	storageWrites.mu.Lock()
+	defer storageWrites.mu.Unlock()
+	if storageWrites.loadDiverged == nil {
+		storageWrites.loadDiverged = map[string]struct{}{}
+	}
+	storageWrites.loadDiverged[filepath.Clean(path)] = struct{}{}
+	// Arm the success observer's slow path now, not only when the note
+	// becomes an entry: a write that lands before registration must retire
+	// the held note (noteLedgerSuccessLocked).
+	storageEverFailed.Store(true)
+	if len(storageWrites.ledgerTargets) > 0 {
+		applyLoadDivergedLocked(false)
+	}
+}
+
+// applyLoadDivergedLocked turns each held load-divergence note for a
+// registered target into a ledger entry and drops that note. A target whose
+// ledger already has an entry keeps it. With dropRest, notes for paths that
+// are not registered are dropped too (the complete set was just registered).
+// Caller holds storageWrites.mu.
+func applyLoadDivergedLocked(dropRest bool) {
+	if len(storageWrites.loadDiverged) == 0 {
+		return
+	}
+	now := time.Now()
+	applied := false
+	for key := range storageWrites.loadDiverged {
+		base, ok := storageWrites.ledgerTargets[key]
+		if !ok {
+			if dropRest {
+				delete(storageWrites.loadDiverged, key)
+			}
+			continue
+		}
+		delete(storageWrites.loadDiverged, key)
+		applied = true
+		if storageWrites.ledger == nil {
+			storageWrites.ledger = map[string]storageLedgerEntry{}
+		}
+		if _, had := storageWrites.ledger[key]; !had {
+			storageWrites.ledger[key] = storageLedgerEntry{base: base, class: ledgerLoadDiverged, at: now}
+		}
+	}
+	if applied {
+		// As for a runtime-only mark: no write failed, so arm the success
+		// observer's slow path or the next landed write would never clear it.
+		storageEverFailed.Store(true)
+	}
 }
 
 // replaceConfigLedgerTargets makes paths the complete set of tracked targets
@@ -419,6 +511,9 @@ func replaceConfigLedgerTargets(paths []string) int {
 			delete(storageWrites.ledger, key)
 		}
 	}
+	// The complete set is now registered: a note for any other path did not
+	// name a configuration store, and is dropped.
+	applyLoadDivergedLocked(true)
 	return len(next)
 }
 
@@ -463,10 +558,12 @@ func noteLedgerFailureLocked(path string, err error, now time.Time) {
 // directory sync, which fileutil reports as success). Caller holds
 // storageWrites.mu.
 func noteLedgerSuccessLocked(path string) {
-	if len(storageWrites.ledger) == 0 {
-		return
-	}
-	delete(storageWrites.ledger, filepath.Clean(path))
+	key := filepath.Clean(path)
+	// A write that lands before registration (the threat feed's first sync,
+	// for example) replaces the file with what memory holds: a held
+	// load-divergence note for it no longer describes the file.
+	delete(storageWrites.loadDiverged, key)
+	delete(storageWrites.ledger, key)
 }
 
 // storageLedgerSnapshot returns a consistent read of the ledger.
@@ -478,6 +575,10 @@ func storageLedgerSnapshot() storageLedgerState {
 		switch e.class {
 		case ledgerLandedNotSynced:
 			st.Unsynced = append(st.Unsynced, e.base)
+		case ledgerRuntimeOnly:
+			st.RuntimeOnly = append(st.RuntimeOnly, e.base)
+		case ledgerLoadDiverged:
+			st.LoadDiverged = append(st.LoadDiverged, e.base)
 		default:
 			st.Failed = append(st.Failed, e.base)
 		}
@@ -489,7 +590,40 @@ func storageLedgerSnapshot() storageLedgerState {
 	st.Failed = slices.Compact(st.Failed)
 	slices.Sort(st.Unsynced)
 	st.Unsynced = slices.Compact(st.Unsynced)
+	slices.Sort(st.RuntimeOnly)
+	st.RuntimeOnly = slices.Compact(st.RuntimeOnly)
+	slices.Sort(st.LoadDiverged)
+	st.LoadDiverged = slices.Compact(st.LoadDiverged)
 	return st
+}
+
+// markConfigLedgerRuntimeOnly records that path's memory was changed without
+// writing the file. A no-op for an unregistered path, and it never downgrades
+// an entry: a failed or unsynced write already says the file is behind. The
+// next write of path that lands clears it (noteLedgerSuccessLocked).
+func markConfigLedgerRuntimeOnly(path string) {
+	if path == "" {
+		return
+	}
+	key := filepath.Clean(path)
+	storageWrites.mu.Lock()
+	defer storageWrites.mu.Unlock()
+	base, ok := storageWrites.ledgerTargets[key]
+	if !ok {
+		return
+	}
+	if _, had := storageWrites.ledger[key]; had {
+		return
+	}
+	if storageWrites.ledger == nil {
+		storageWrites.ledger = map[string]storageLedgerEntry{}
+	}
+	storageWrites.ledger[key] = storageLedgerEntry{base: base, class: ledgerRuntimeOnly, at: time.Now()}
+	// Arm the success observer's slow path, or the next landed write of path
+	// would skip the ledger and never clear this entry. lastOK only matters
+	// once a failure is recorded (storageDegraded), so this changes nothing
+	// else.
+	storageEverFailed.Store(true)
 }
 
 // storageLedgerDirty names (base names, sorted) the registered configuration
@@ -577,6 +711,12 @@ func beginStorageWriteScope() func() []string {
 // resetStorageWriteHealthForTest clears the record. Test-only helper kept in
 // the production file so the state and its reset stay adjacent.
 func resetStorageWriteHealthForTest() {
+	// Store generations are durability history too: an armed tracker is
+	// replaced with a fresh one (outside storageWrites.mu: arming takes the
+	// stores' locks). An unarmed one stays unarmed.
+	if configStoreGens.Load() != nil {
+		armConfigStoreGenerations()
+	}
 	storageWrites.mu.Lock()
 	defer storageWrites.mu.Unlock()
 	storageWrites.total = 0
@@ -591,5 +731,6 @@ func resetStorageWriteHealthForTest() {
 	// targets are startup wiring, not history: a test that changes them
 	// restores them itself (withConfigLedgerTargetsForTest).
 	storageWrites.ledger = nil
+	storageWrites.loadDiverged = nil
 	storageEverFailed.Store(false)
 }

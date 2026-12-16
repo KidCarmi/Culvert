@@ -214,6 +214,10 @@ func (r *IdPRegistry) Load(path string) error {
 		}
 		kept = append(kept, p)
 	}
+	if len(kept) < len(profiles) {
+		// The dropped profiles are still in the file (storage_ledger_load.go).
+		noteConfigStoreLoadDiverged(path)
+	}
 	profiles = kept
 	r.mu.Lock()
 	r.profiles = profiles

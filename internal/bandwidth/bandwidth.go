@@ -7,10 +7,12 @@ package bandwidth
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
@@ -40,6 +42,21 @@ type Manager struct {
 	policies []Policy
 	path     string
 	limiters map[string]*tokenBucket // keyed by policy name
+	// emptyAuth: the current contents, EMPTY included, came from a parsed
+	// file or a mutation in this process (EmptyAuthoritative).
+	emptyAuth atomic.Bool
+	// loadErr is why an existing store file could not be read or parsed by
+	// NewManager (nil when it loaded or did not exist): the manager then
+	// starts empty while the file still holds policies (LoadErr).
+	loadErr error
+}
+
+// LoadErr reports why the store file existed but could not be read or parsed
+// when the manager was created, or nil.
+func (m *Manager) LoadErr() error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.loadErr
 }
 
 // tokenBucket implements a simple token bucket for bandwidth limiting.
@@ -99,11 +116,18 @@ func NewManager(path string) *Manager {
 	}
 
 	data, err := os.ReadFile(path) // #nosec G304 -- operator-configured store path
-	if err == nil {
+	switch {
+	case err == nil:
 		if jerr := json.Unmarshal(data, &m.policies); jerr != nil {
 			obs.Printf("Bandwidth: failed to parse %s: %v", path, jerr)
 			m.policies = nil
+			m.loadErr = fmt.Errorf("parse bandwidth store: %w", jerr)
+		} else {
+			m.emptyAuth.Store(true)
 		}
+	case !errors.Is(err, os.ErrNotExist):
+		obs.Printf("Bandwidth: could not read %q: %v — starting with no policies", obs.Sanitize(path), err)
+		m.loadErr = err
 	}
 	if m.policies == nil {
 		m.policies = []Policy{}
@@ -128,6 +152,14 @@ func NewManager(path string) *Manager {
 	return m
 }
 
+// EmptyAuthoritative reports whether an EMPTY policy set is a real state
+// rather than a failed or missing restore: true once the store parsed its file, or once any
+// mutation has changed the contents in this process (an empty set written
+// over an empty one is not a change, CLU-010 R1). A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (m *Manager) EmptyAuthoritative() bool { return m.emptyAuth.Load() }
+
 // List returns a copy of all policies.
 func (m *Manager) List() []Policy {
 	m.mu.RLock()
@@ -137,14 +169,38 @@ func (m *Manager) List() []Policy {
 	return out
 }
 
-// Add validates and appends a new policy, persists, and returns it.
+// ListForPublish returns List and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+func (m *Manager) ListForPublish() ([]Policy, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Policy, len(m.policies))
+	copy(out, m.policies)
+	return out, m.emptyAuth.Load()
+}
+
+// Add validates and appends a new policy, persists, and returns it. A failed
+// write is logged only; AddErr reports it.
 func (m *Manager) Add(p Policy) (Policy, error) {
+	added, _, err := m.AddErr(p)
+	return added, err
+}
+
+// AddErr is Add that also reports a failed write. err is a validation
+// refusal: nothing changed. persistErr means the policy IS applied in memory
+// (its limiter is live) but did not reach disk, so a restart drops it.
+func (m *Manager) AddErr(p Policy) (added Policy, persistErr, err error) {
 	name := strings.TrimSpace(p.Name)
 	if name == "" {
-		return Policy{}, fmt.Errorf("name is required")
+		return Policy{}, nil, fmt.Errorf("name is required")
 	}
 	if p.MaxBytesPerSec < 0 {
-		return Policy{}, fmt.Errorf("max_bytes_per_sec must be >= 0")
+		return Policy{}, nil, fmt.Errorf("max_bytes_per_sec must be >= 0")
 	}
 
 	m.mu.Lock()
@@ -153,14 +209,14 @@ func (m *Manager) Add(p Policy) (Policy, error) {
 	// Check for duplicates.
 	for _, existing := range m.policies {
 		if existing.Name == name {
-			return Policy{}, fmt.Errorf("policy %q already exists", name)
+			return Policy{}, nil, fmt.Errorf("policy %q already exists", name)
 		}
 	}
 
 	// F10: Check for priority conflicts with overlapping selectors.
 	for _, existing := range m.policies {
 		if existing.Priority == p.Priority && selectorsOverlap(existing.LabelSelector, p.LabelSelector) {
-			return Policy{}, fmt.Errorf("priority %d conflicts with policy %q (overlapping label selectors)", p.Priority, existing.Name)
+			return Policy{}, nil, fmt.Errorf("priority %d conflicts with policy %q (overlapping label selectors)", p.Priority, existing.Name)
 		}
 	}
 
@@ -173,24 +229,33 @@ func (m *Manager) Add(p Policy) (Policy, error) {
 	if p.MaxBytesPerSec > 0 {
 		m.limiters[p.Name] = newTokenBucket(p.MaxBytesPerSec)
 	}
-	m.saveLocked()
-	return p, nil
+	m.emptyAuth.Store(true)
+	return p, m.saveLockedErr(), nil
 }
 
-// Delete removes a policy by name and persists. Returns true if found.
+// Delete removes a policy by name and persists. Returns true if found. A
+// failed write is logged only; DeleteErr reports it.
 func (m *Manager) Delete(name string) bool {
+	found, _ := m.DeleteErr(name)
+	return found
+}
+
+// DeleteErr is Delete that also reports a failed write: persistErr means the
+// policy IS removed in memory but still on disk, so a restart restores it.
+func (m *Manager) DeleteErr(name string) (found bool, persistErr error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	for i, p := range m.policies {
-		if p.Name == name {
-			m.policies = append(m.policies[:i], m.policies[i+1:]...)
-			delete(m.limiters, name)
-			m.saveLocked()
-			return true
+	for i := range m.policies {
+		if m.policies[i].Name != name {
+			continue
 		}
+		m.policies = append(m.policies[:i], m.policies[i+1:]...)
+		delete(m.limiters, name)
+		m.emptyAuth.Store(true)
+		return true, m.saveLockedErr()
 	}
-	return false
+	return false, nil
 }
 
 // Save persists the current policies to disk.
@@ -200,16 +265,32 @@ func (m *Manager) Save() {
 	m.saveLocked()
 }
 
-// saveLocked writes policies to disk. Caller must hold at least a read lock.
-func (m *Manager) saveLocked() {
+// saveLocked writes policies to disk, logging a failure. Caller must hold at
+// least a read lock.
+func (m *Manager) saveLocked() { _ = m.saveLockedErr() }
+
+// saveLockedErr is saveLocked that also returns the failure. An in-memory
+// manager (path "") has nothing to persist. An unproven empty policy set is
+// never written (CLU-010 R2): the file would parse as an existing empty set
+// and the next restart would publish it to data planes as a clear. Caller
+// must hold at least a read lock.
+func (m *Manager) saveLockedErr() error {
+	if m.path == "" {
+		return nil
+	}
+	if len(m.policies) == 0 && !m.emptyAuth.Load() {
+		return nil
+	}
 	data, err := json.MarshalIndent(m.policies, "", "  ")
 	if err != nil {
 		obs.Printf("Bandwidth: marshal error: %v", err)
-		return
+		return fmt.Errorf("bandwidth policies: marshal: %w", err)
 	}
 	if err := fileutil.AtomicWrite(m.path, data, 0o600); err != nil {
 		obs.Printf("Bandwidth: failed to write %s: %v", m.path, err)
+		return fmt.Errorf("bandwidth policies: %w", err)
 	}
+	return nil
 }
 
 // FindPolicy returns the highest-priority policy whose LabelSelector is a
@@ -276,11 +357,31 @@ func (m *Manager) AllowBytes(policyName string, n int64) bool {
 	return tb.consume(n)
 }
 
-// ReplaceAll atomically replaces all policies (used for config sync from CP).
-func (m *Manager) ReplaceAll(policies []Policy) {
+// ReplaceAll atomically replaces all policies as a local bulk install. Only a
+// change asserts empty authority (CLU-010 R1): an empty set installed over an
+// empty one keeps the authority the set had. The cluster snapshot apply uses
+// ReplaceAllFromPeer.
+func (m *Manager) ReplaceAll(policies []Policy) { m.replaceAll(policies, false) }
+
+// ReplaceAllFromPeer is ReplaceAll for a policy list received in a peer's
+// configuration snapshot. A non-nil list in a peer snapshot IS the leader's
+// authority: the leader publishes only a proven list and sends an unproven
+// one as absent. So this install asserts authority whatever the set held, an
+// empty list over an empty, unproven one included, and persists it, so a
+// promoted standby publishes the leader's clear and a restart restores it.
+// Only the snapshot-apply path calls it; a local rollback or import keeps the
+// "only a change proves" rule (CLU-010 R1).
+func (m *Manager) ReplaceAllFromPeer(policies []Policy) { m.replaceAll(policies, true) }
+
+// replaceAll is ReplaceAll's body; peer asserts authority whatever the
+// contents.
+func (m *Manager) replaceAll(policies []Policy, peer bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if peer || len(m.policies) > 0 || len(policies) > 0 {
+		m.emptyAuth.Store(true)
+	}
 	m.policies = make([]Policy, len(policies))
 	copy(m.policies, policies)
 

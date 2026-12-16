@@ -74,10 +74,14 @@ type DataPlaneClient struct {
 	// lastVersion.Load() for the delta base + convergence telemetry.)
 	lastVersion       atomic.Int64
 	lastPolicyVersion atomic.Int64
-	failCount         int  // consecutive fetch failures for exponential backoff
-	deltaUnsupported  bool // T3 P1: set when a CP returns Unimplemented for GetConfigDelta
-	deltaProbeSkips   int  // T3 P1: polls skipped since the delta latch was set (re-probe counter)
-	callForTest       func(context.Context, string, json.RawMessage) (json.RawMessage, error)
+	// lastProvenance is the provenance tuple of the applied snapshot, with the
+	// version it belongs to (dp_provenance.go). Same writer and seeding as
+	// lastVersion; stated only for its own version.
+	lastProvenance   atomic.Pointer[dpProvenance]
+	failCount        int  // consecutive fetch failures for exponential backoff
+	deltaUnsupported bool // T3 P1: set when a CP returns Unimplemented for GetConfigDelta
+	deltaProbeSkips  int  // T3 P1: polls skipped since the delta latch was set (re-probe counter)
+	callForTest      func(context.Context, string, json.RawMessage) (json.RawMessage, error)
 	// revocationsUnsaved records that a revocation merge has landed in memory
 	// but its persist has not completed. It exists because MergeRevocations
 	// counts only NEWLY added tokens, so a save that is skipped once can never
@@ -554,7 +558,8 @@ func (c *DataPlaneClient) pollConfig(ctx context.Context) (raw json.RawMessage, 
 	// "unchanged" sentinel instead of the full snapshot when nothing changed.
 	// fetchAndApply is the only writer and runs on a single config-loop
 	// goroutine; the atomic load keeps metricsLoop's concurrent read race-free.
-	reqBody, _ := json.Marshal(getConfigRequest{KnownVersion: c.lastVersion.Load()})
+	known := c.lastVersion.Load()
+	reqBody, _ := json.Marshal(getConfigRequest{KnownVersion: known, knownProvenance: c.knownProvenanceFor(known)})
 	// CL-9 PR4: time the primary config poll (success only). Scope is exactly
 	// this c.call — not the failover retry, unmarshal, validate, or apply.
 	pollStart := time.Now()
@@ -688,6 +693,7 @@ func (c *DataPlaneClient) fetchAndApply(ctx context.Context) {
 	persistDPLastGoodConfigSnapshot(snapForDisk)
 	dpMarkCPPollHealthy()
 	markConfigSnapshotApplyOK()
+	c.noteAppliedProvenance(dpProvenanceOf(snap.Version, snap.Lineage, snap.Digest, snap.ProvenanceTag))
 	c.lastVersion.Store(snap.Version)
 	c.lastPolicyVersion.Store(snap.PolicyVersion)
 }
@@ -743,7 +749,9 @@ func (c *DataPlaneClient) tryDeltaSync(ctx context.Context) bool {
 		return false // known-old CP: skip straight to the full path
 	}
 
-	req, _ := json.Marshal(getConfigDeltaRequest{KnownVersion: c.lastVersion.Load(), KnownFP: bl.SyncedFingerprint()})
+	known := c.lastVersion.Load()
+	req, _ := json.Marshal(getConfigDeltaRequest{KnownVersion: known, KnownFP: bl.SyncedFingerprint(),
+		knownProvenance: c.knownProvenanceFor(known)})
 	raw, err := c.call(ctx, methodGetConfigDelta, req)
 	if err != nil {
 		if status.Code(err) == codes.Unimplemented {
@@ -842,6 +850,7 @@ func (c *DataPlaneClient) applyDeltaReply(reply getConfigDeltaReply) bool {
 	dpMarkCPPollHealthy()
 	markConfigSnapshotApplyOK()
 	c.resetBackoff()
+	c.noteAppliedProvenance(dpProvenanceOf(reply.TargetVersion, reply.TargetLineage, reply.TargetDigest, reply.TargetTag))
 	c.lastVersion.Store(reply.TargetVersion)
 	c.lastPolicyVersion.Store(remainder.PolicyVersion)
 	logger.Printf("DataPlane: applied config delta → v%d (%d step(s))", reply.TargetVersion, len(reply.Deltas))
@@ -892,13 +901,14 @@ func fenceDeltaTarget(e deltaEpochs) bool {
 // the T3 P1 blocklist synced fingerprint (fleet convergence/drift). All reads
 // are atomic or set-once — safe from the metricsLoop goroutine.
 func (c *DataPlaneClient) buildMetricsReport() MetricsReport {
+	applied := c.lastVersion.Load()
 	return MetricsReport{
 		NodeID:         c.nodeID,
 		Total:          atomic.LoadInt64(&statTotal),
 		Blocked:        atomic.LoadInt64(&statBlocked),
 		AuthFail:       atomic.LoadInt64(&statAuthFail),
 		Uptime:         uptime(),
-		ConfigVersion:  c.lastVersion.Load(),
+		ConfigVersion:  applied,
 		PolicyVersion:  c.lastPolicyVersion.Load(),
 		Epoch:          dpLastSeenEpoch.Load(),
 		CulvertVersion: version,
@@ -908,6 +918,12 @@ func (c *DataPlaneClient) buildMetricsReport() MetricsReport {
 		// instead of the fact only being visible on this DP's own /healthz.
 		AuditClusterPushDrops: auditPendingDrops(),
 		AuditDropsReported:    true,
+		// Durability PR6: what this node would restart on, and whether its
+		// store files hold what it enforces.
+		LastGoodVersion:          dpLastGoodDurableVersion(),
+		StoresDurable:            configStoresDurableReport(),
+		ConfigDurabilityReported: true,
+		knownProvenance:          c.knownProvenanceFor(applied),
 	}
 }
 

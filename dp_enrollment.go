@@ -352,7 +352,7 @@ func runDataPlane(ctx context.Context, addr, nodeID, certFile, keyFile, caFile s
 	// Version facts of the cached config the node is about to enforce, so the
 	// first heartbeat reports the applied config/policy version even if the
 	// initial CP poll is rejected (M5 PR-A — Codex).
-	var cachedConfigVersion, cachedPolicyVersion int64
+	var cached *ConfigSnapshot
 	if snap, err := applyDPLastGoodConfigSnapshot(); err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			logDPLastGoodUnavailable(err)
@@ -360,8 +360,7 @@ func runDataPlane(ctx context.Context, addr, nodeID, certFile, keyFile, caFile s
 			logger.Printf("DataPlane: no last-known-good config at %s", dpLastGoodConfigSnapshotPath())
 		}
 	} else {
-		cachedConfigVersion = snap.Version
-		cachedPolicyVersion = snap.PolicyVersion
+		cached = &snap
 		if mergedAddr := mergeCPAddresses(addr, snap.CPAddresses); mergedAddr != addr {
 			logger.Printf("DataPlane: seeded CP failover addresses from last-known-good config: %s", sanitizeLog(mergedAddr))
 			addr = mergedAddr
@@ -371,8 +370,7 @@ func runDataPlane(ctx context.Context, addr, nodeID, certFile, keyFile, caFile s
 	if err != nil {
 		logFatalf("DataPlane client: %v", err)
 	}
-	dpClient.lastVersion.Store(cachedConfigVersion)
-	dpClient.lastPolicyVersion.Store(cachedPolicyVersion)
+	dpClient.seedAppliedFacts(cached)
 	activeDPClient.Store(dpClient) // for HA address discovery
 	dpStartClientLoops(ctx, dpClient, nodeID, certFile, keyFile, caFile)
 	logger.Printf("DataPlane: polling ControlPlane at %s every 30s", addr)

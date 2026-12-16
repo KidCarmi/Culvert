@@ -79,6 +79,17 @@ var (
 type getConfigDeltaRequest struct {
 	KnownVersion int64  `json:"known_version"`
 	KnownFP      string `json:"known_fp,omitempty"` // DP's current synced fingerprint (diagnostic)
+	knownProvenance
+}
+
+// knownProvenance is the provenance tuple a data plane states for the version
+// it holds (ADR-0064 part D4b): the lineage, digest and tag of the tagged
+// snapshot it applied, echoed and never verified by the node (it holds no
+// key). All empty when it holds an untagged snapshot or is an older build.
+type knownProvenance struct {
+	KnownLineage string `json:"known_lineage,omitempty"`
+	KnownDigest  string `json:"known_digest,omitempty"`
+	KnownTag     string `json:"known_tag,omitempty"`
 }
 
 // getConfigDeltaReply is the GetConfigDelta response.
@@ -103,6 +114,13 @@ type getConfigDeltaReply struct {
 	Epoch         int64            `json:"epoch,omitempty"`
 	Deltas        []blocklistDelta `json:"deltas,omitempty"`
 	TargetFP      string           `json:"target_fp,omitempty"`
+	// TargetLineage is the lineage of the committed snapshot TargetVersion
+	// names (every mode). TargetDigest and TargetTag (a "delta" only) are the
+	// served tuple of that snapshot, the same as the remainder carries
+	// (ADR-0064 part D); an untagged target leaves them empty.
+	TargetLineage string `json:"target_lineage,omitempty"`
+	TargetDigest  string `json:"target_digest,omitempty"`
+	TargetTag     string `json:"target_tag,omitempty"`
 	// Remainder is the target snapshot MINUS BlockedHosts (which rides as the
 	// delta chain), pre-marshaled so the CP shares one remainder marshal across
 	// the fleet instead of re-marshaling the host-scale non-blocklist slices per
@@ -115,6 +133,7 @@ type getConfigDeltaReply struct {
 // snapshot. Absent/zero (old DP, or first poll) means "send the full snapshot".
 type getConfigRequest struct {
 	KnownVersion int64 `json:"known_version,omitempty"`
+	knownProvenance
 }
 
 // configUnchangedReply is the tiny GetConfig response the CP returns when the
@@ -124,6 +143,12 @@ type getConfigRequest struct {
 type configUnchangedReply struct {
 	ConfigUnchanged bool  `json:"config_unchanged"`
 	Version         int64 `json:"version,omitempty"`
+	// CommittedVersion and CommittedLineage are the committed snapshot's own
+	// version and lineage (ADR-0064 part D): diagnostics for the node's
+	// status, never a tuple it may adopt (it acquires one only by applying a
+	// tagged snapshot).
+	CommittedVersion int64  `json:"committed_version,omitempty"`
+	CommittedLineage string `json:"committed_lineage,omitempty"`
 }
 
 // MetricsReport is sent by Data Plane nodes to the Control Plane.
@@ -158,6 +183,19 @@ type MetricsReport struct {
 	// count and a legacy build that cannot report one decode identically, so
 	// the CP keys "is this node's count trustworthy?" on this bit instead.
 	AuditDropsReported bool `json:"audit_drops_reported,omitempty"`
+	// Durability telemetry (durability PR6). LastGoodVersion is the snapshot
+	// version the node's last-known-good file holds, so the version a restart
+	// would come back on; StoresDurable is configStoresDurableReport() on the
+	// node (store files are registered and every one's last write landed). ConfigDurabilityReported
+	// is their capability bit, as AuditDropsReported is for the drop count:
+	// with omitempty, "not durable" and "legacy build" otherwise decode alike.
+	LastGoodVersion          int64 `json:"last_good_version,omitempty"`
+	StoresDurable            bool  `json:"stores_durable,omitempty"`
+	ConfigDurabilityReported bool  `json:"config_durability_reported,omitempty"`
+	// The provenance tuple of the ConfigVersion this node applied (ADR-0064
+	// part D4b); empty when it states none. Stored with the report; a
+	// heartbeat counts only for the sender's own node.
+	knownProvenance
 }
 
 // nodeMetrics aggregates metrics from all connected Data Plane nodes.

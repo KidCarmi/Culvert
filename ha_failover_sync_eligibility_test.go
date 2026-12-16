@@ -90,6 +90,9 @@ type eligPair struct {
 func isolateEligGlobals(t *testing.T) {
 	t.Helper()
 	tempHADir(t)
+	prevAsync := haResumeAsync
+	haResumeAsync = func(resume func()) { resume() }
+	t.Cleanup(func() { haResumeAsync = prevAsync })
 	bindFreshAdmissionOwners(t) // the snapshot apply mutates ipf/rl in place (RISK-030)
 	snapshotPolicyStoreForTest(t)
 	policyStore.ReplaceAll(nil)
@@ -162,7 +165,9 @@ func newEligLoop(h *HAState, leader *eligLeader) *standbyLoopState {
 // eligBundle is the leader's HASync reply: this process's current config (so
 // applying it is an identity on everything else) plus the leader's rules and
 // one blocked host.
-func eligBundle(t *testing.T, rules []PolicyRule) []byte {
+func eligBundle(t *testing.T, rules []PolicyRule) []byte { return eligBundleVersion(t, rules, 4242) }
+
+func eligBundleVersion(t *testing.T, rules []PolicyRule, version int64) []byte {
 	t.Helper()
 	state, err := newTestClusterStore(t).ExportState()
 	if err != nil {
@@ -172,7 +177,7 @@ func eligBundle(t *testing.T, rules []PolicyRule) []byte {
 	snap.IdPProfiles = nil
 	snap.PolicyRules = rules
 	snap.BlockedHosts = []string{eligLeaderHost}
-	raw, err := json.Marshal(HAStateBundle{ClusterState: state, Config: snap, Version: 4242, LeaderTerm: 7})
+	raw, err := json.Marshal(HAStateBundle{ClusterState: state, Config: snap, Version: version, LeaderTerm: 7})
 	if err != nil {
 		t.Fatalf("marshal bundle: %v", err)
 	}

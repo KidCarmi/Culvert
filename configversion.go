@@ -279,8 +279,11 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// F7: Pre-flight validation — check snapshot before applying.
-	warnings := validateConfigBackup(&target)
+	// F7: Pre-flight validation — check snapshot before applying. The
+	// default-action note (a non-canonical stored value, "" and "block"
+	// included, is applied as deny) rides in the dry-run AND the real
+	// response; valid stays the pre-flight verdict.
+	warnings, valid := rollbackWarnings(&target, req.DryRun)
 
 	if req.DryRun {
 		// While the rewrite management-identity degradation is latched, the
@@ -307,7 +310,7 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 			"version":  req.Version,
 			"warnings": warnings,
 			"changes":  changes,
-			"valid":    len(warnings) == 0,
+			"valid":    valid,
 		})
 		return
 	}
@@ -373,7 +376,9 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 		// back to what" is incomplete without "and it did not persist".
 		auditDetail += " — NOT DURABLE: " + sanitizeLog(persistErr.Error())
 	}
-	auditEvent(r, "config.rollback", "system", auditDetail)
+	// A non-canonical stored default_action ("", "block", "Allow", …) is
+	// named in the audit detail: it was applied as deny.
+	auditEvent(r, "config.rollback", "system", auditDetail+rollbackDefaultActionAuditSuffix(target.DefaultAction))
 
 	saveConfigVersion(actor, fmt.Sprintf("config.rollback v%d", req.Version))
 
@@ -636,9 +641,12 @@ func applyConfigBackup(b *configBackup) error {
 	// top of this function has already refused a version holding a rule this
 	// build cannot enforce; nothing is skipped here (see storedRulesetError for
 	// why the write-time validator is not applied to stored data).
-	policyStore.ReplaceAll(b.PolicyRules)
-	policyStore.Save()
-	setDefaultPolicyAction(b.DefaultAction)
+	// One durable commit of the running store (CLU-010): a publication waits
+	// for the write. Best-effort as before (Save swallowed the error).
+	_ = policyStore.replaceAllDurably(b.PolicyRules)
+	// Anything but exactly "allow" is deny (unchanged); a non-canonical stored
+	// value is now reported in the response and audit by the caller.
+	applyRollbackDefaultAction(b.DefaultAction)
 
 	// Rewrite rules: replace all, DURABLY through the AdminSettings owner
 	// (2D-C §24/§38 — the Blocker-E feed precedent): the restored set persists
@@ -674,6 +682,15 @@ func applyConfigBackup(b *configBackup) error {
 	if b.RateLimitExempt != nil {
 		rl.ReplaceExemptions(b.RateLimitExempt)
 	}
+
+	// CHAOS-46, durability PR5b: the surfaces in rollbackRuntimeOnlySurfaces
+	// are now in memory but not in admin_settings.json. Marked AFTER the last
+	// of them and after the rewrite slice's admin-settings save, so whatever
+	// that save captured, the file is behind memory from here until the next
+	// admin-settings save lands. The rollback's own publish is therefore
+	// recorded not durable, as the durability plan decided; this does not
+	// resolve CHAOS-46 (nothing new is written).
+	markConfigLedgerRuntimeOnly(currentAdminSettingsPath())
 
 	pacErr := applyPACFromBackup(b)
 
@@ -722,13 +739,11 @@ func persistFailureCount(err error) int {
 // persists, so these surfaces revert on restart (CHAOS-46, surfaced to the
 // caller as rollbackRuntimeOnlySurfaces).
 func applyFilterStoresFromBackup(b *configBackup) {
-	// File block extensions: remove all, then add.
-	for _, ext := range fileBlocker.List() {
-		fileBlocker.Remove(ext)
-	}
-	for _, ext := range b.FileBlockExtensions {
-		fileBlocker.Add(ext)
-	}
+	// File block extensions: replace the set in one install (it was remove
+	// all, then add each). Only a change proves the set (CLU-010 R1): a
+	// version holding the set the store already holds — the seeded defaults
+	// over the seeded defaults included — proves nothing.
+	fileBlocker.ReplaceAll(b.FileBlockExtensions)
 
 	// IP filter: remove all, set mode, then add. ClearAll is exactly the
 	// List+Remove loop it replaces (Remove filters by the same canonical
@@ -771,7 +786,9 @@ func applyScanStoresFromBackup(b *configBackup) {
 		if b.ContentScanBypassHosts != nil {
 			dpiScanner.SetBypassHosts(b.ContentScanBypassHosts)
 		}
-		dpiScanner.Save()
+		if err := dpiScanner.Save(); err != nil {
+			logger.Printf("ConfigRollback: DPI patterns persist failed (enforced in memory, not on disk): %v", err)
+		}
 	}
 }
 

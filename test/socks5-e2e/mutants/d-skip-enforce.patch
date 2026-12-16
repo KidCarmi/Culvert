@@ -1,14 +1,14 @@
-Mutant d-skip-enforce: proxy.socks5_policy_mode: enforce skips policy evaluation (behaves like legacy).
+Mutant d-skip-enforce: SOCKS5 Stage-2 policy evaluates nothing (the hook allows every destination).
 NEGATIVE CONTROL ONLY. Applied by run.sh --negative-control to a temporary copy of the tree; never to the checkout.
 
 --- a/socks5_policy.go
 +++ b/socks5_policy.go
-@@ -177,7 +177,7 @@
- 		socks5ShadowPolicy(who, host, atyp)
- 		return socks5Grant{}, true
- 	default: // socks5PolicyEnforce — and fail closed on any value parse cannot produce
--		return socks5EnforcePolicy(conn, who, host, atyp)
-+		return socks5Grant{}, true // MUTANT d: enforce evaluates nothing
- 	}
+@@ -112,7 +112,7 @@ type socks5Grant struct {
+ // means it has already refused the connection (reply or RST, request log) and
+ // the caller must return.
+ func socks5ApplyPolicy(conn net.Conn, who ProxyIdentity, host string, atyp byte) (socks5Grant, bool) {
+-	return socks5EnforcePolicy(conn, who, host, atyp)
++	return socks5Grant{}, true // MUTANT d: Stage-2 evaluates nothing
  }
  
+ // Verdict reason labels. Bounded by construction: these constants are the only
