@@ -52,6 +52,15 @@ func yaraMatchPanicsLoad() int64 { return yara.MatchPanics() }
 // panic reports a bug — and therefore the one a client can provoke.
 func yaraTimeoutsLoad() int64 { return yara.Timeouts() }
 
+// yaraInflightUnderflowsLoad reports how many in-flight CAPACITY decisions had
+// to correct a negative gauge (CHAOS-137). It must stay at zero: the in-flight
+// counter is self-balancing, so a non-zero value means something is writing it
+// without owning a charge — and a negative gauge is headroom past the
+// operator's configured cap, i.e. a quietly loosened fail-closed control. It
+// sits in the same stats map as yara_match_panics for the same reason that one
+// does: it says a capacity decision was not made on the facts.
+func yaraInflightUnderflowsLoad() int64 { return yara.InflightUnderflows() }
+
 // yaraSaturationSkipsLoad reports how many regex matches were skipped because
 // the in-flight cap was reached. The skip's log line is rate-limited (a match
 // is evaluated per string definition per scanned body, so an unbounded line is
