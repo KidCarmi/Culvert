@@ -1516,7 +1516,8 @@ is_fresh_deployment() {
 # docker compose resolves as NON-EMPTY". Exit 0 = set, 1 = absent or empty,
 # 2 = FILE could not be read (verdict unknown).
 #
-# Compose also accepts an `export ` prefix and leading blanks before KEY=, so
+# Compose also accepts an `export ` prefix, leading blanks before KEY, blanks
+# around the separator and a YAML-style `:` separator (`KEY = v`, `KEY: v`), so
 # those lines count; otherwise an operator's own passphrase reads as absent and
 # a second one is generated and appended (last wins), orphaning the CA key.
 #
@@ -1546,8 +1547,8 @@ is_fresh_deployment() {
 env_file_value_set() {
   local var="$1" file="$2" last=""
   [[ -r "$file" ]] || return 2
-  last="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${var}=" <(tr -d '\r' <"$file" 2>/dev/null) | tail -n 1)" || true
-  grep -Eq "^[[:space:]]*(export[[:space:]]+)?${var}=([^[:space:]\"']|[[:space:]]+([^[:space:]\"'#]|\"([^\"]|$)|'([^']|$))|\"([^\"]|$)|'([^']|$))" <<<"$last"
+  last="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${var}[[:space:]]*[=:]" <(tr -d '\r' <"$file" 2>/dev/null) | tail -n 1)" || true
+  grep -Eq "^[[:space:]]*(export[[:space:]]+)?${var}[[:space:]]*[=:]([^[:space:]\"']|[[:space:]]+([^[:space:]\"'#]|\"([^\"]|$)|'([^']|$))|\"([^\"]|$)|'([^']|$))" <<<"$last"
 }
 
 # secret_already_set VAR — true if VAR is non-empty in the host env or in .env.
@@ -2027,7 +2028,7 @@ setup_at_rest_encryption() {
     if [[ -f "$envfile" ]]; then
       # CR stripped as in env_file_value_set, which already counted a CRLF
       # line as set; a trailing CR would otherwise fail the charset guard.
-      existing_pass="$(tr -d '\r' <"$envfile" | grep -E '^[[:space:]]*(export[[:space:]]+)?CULVERT_LOG_PASSPHRASE=' | tail -1 | cut -d= -f2-)" || true
+      existing_pass="$(tr -d '\r' <"$envfile" | grep -E '^[[:space:]]*(export[[:space:]]+)?CULVERT_LOG_PASSPHRASE[[:space:]]*[=:]' | tail -1 | sed -E 's/^[[:space:]]*(export[[:space:]]+)?CULVERT_LOG_PASSPHRASE[[:space:]]*[=:]//')" || true
       # Resolve the value as compose's dotenv parser does, so the charset
       # guard below judges the passphrase and not its .env syntax: drop
       # leading blanks; a quoted value is the inside of ONE matching pair
