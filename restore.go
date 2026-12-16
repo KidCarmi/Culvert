@@ -446,6 +446,16 @@ func readTarballLimited(path, backupPassphrase string, lim tarballLimits) (files
 		if strings.Contains(hdr.Name, "..") {
 			return nil, nil, fmt.Errorf("restore: tarball entry has path traversal: %q", hdr.Name)
 		}
+		// Canonical-name guard: every restore decision keys on the exact
+		// tar path (validateTier1Artifacts, fromTarball, the analyzeCommit
+		// guards), while stageArtifacts writes through filepath.Join, which
+		// cleans it. An alias such as "data/./ui_users.json" or
+		// "data//ca.bundle" would skip every validator and guard yet still
+		// be staged over the canonical file. runBackup emits only clean
+		// names, so a non-canonical one is a hand-crafted archive.
+		if filepath.ToSlash(filepath.Clean(filepath.FromSlash(hdr.Name))) != hdr.Name {
+			return nil, nil, fmt.Errorf("restore: tarball entry has non-canonical path: %q", hdr.Name)
+		}
 		// Duplicate-entry guard: tar format allows multiple headers with
 		// the same name; a map-based reader would silently overwrite the
 		// earlier entry. Fail closed instead.
