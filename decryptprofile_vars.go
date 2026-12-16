@@ -54,16 +54,28 @@ type DecryptionProfileSnapshot = decryptprofile.Snapshot
 // config import, and CP→DP snapshot apply.
 var globalDecryptionProfiles = decryptprofile.New()
 
+// recommendedH2ProfileID is the seeded on-ramp profile's DETERMINISTIC id.
+// The seed is never persisted (CLU-010: a start-up seed is not authority, so
+// a control plane publishes a seed-only profile set as absent and data
+// planes keep their own), so it is re-created on every start until an
+// operator changes the set; a rule bound to it must resolve the same id on
+// every start and on every node.
+const recommendedH2ProfileID = "builtin-recommended-h2"
+
 // seedDefaultDecryptionProfiles adds the documented, NON-auto-bound "recommended-h2"
-// profile as a safe on-ramp. Called on FIRST RUN ONLY (no profiles file existed), so
-// an operator who deletes it keeps it deleted. It is not bound to any rule — enabling
-// native H2 stays a deliberate per-rule choice.
+// profile as a safe on-ramp. Called only while no profiles file exists, so
+// an operator who deletes it keeps it deleted (the deletion is a change and
+// writes the file). It is not bound to any rule — enabling native H2 stays a
+// deliberate per-rule choice. The seed does not prove the set and is not
+// written (CLU-010).
 func seedDefaultDecryptionProfiles() {
 	h2 := true
-	if _, err := globalDecryptionProfiles.Add(DecryptionProfile{Name: "recommended-h2", InspectHTTP2: &h2}); err != nil {
+	seeded, err := globalDecryptionProfiles.SeedDefault(DecryptionProfile{ID: recommendedH2ProfileID, Name: "recommended-h2", InspectHTTP2: &h2})
+	if err != nil {
 		logger.Printf("DecryptionProfiles: seed recommended-h2: %v", err)
 		return
 	}
-	globalDecryptionProfiles.Save()
-	logger.Printf("DecryptionProfiles: seeded 'recommended-h2' on-ramp profile (not bound to any rule)")
+	if seeded {
+		logger.Printf("DecryptionProfiles: seeded 'recommended-h2' on-ramp profile (not bound to any rule; not authoritative until changed)")
+	}
 }
