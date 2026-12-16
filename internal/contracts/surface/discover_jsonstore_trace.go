@@ -421,40 +421,26 @@ func isExecOutput(info *types.Info, e ast.Expr) bool {
 	return f.Name() == "Stdout" || f.Name() == "Stderr"
 }
 
-// fillingCall models standard calls that fill v from another value.
+// fillingCall: what call writes into v, through the receiver of a
+// standard fill or any argument that passes v by reference (argWrites).
 func (ix *jsonIndex) fillingCall(call *ast.CallExpr, v types.Object, c *jctx) []jorigin {
 	info := ix.info(c)
-	if dv, ok := callee(info, call).(*types.Var); ok {
-		return ix.fillingVarCall(call, dv, v, c)
-	}
-	o, ok := callee(info, call).(*types.Func)
-	if !ok {
-		return nil
-	}
-	if r, ok := ix.readFill(call, o, v, c); ok {
-		return r
-	}
-	if f, ok := jsonFills[objKey(o)]; ok && fillsArg(info, call, f.dst, v) {
-		if f.kind != "" {
-			return []jorigin{{kind: f.kind}}
+	if o, ok := callee(info, call).(*types.Func); ok {
+		if r, ok := ix.readFill(call, o, v, c); ok {
+			return r
 		}
-		if f.src < len(call.Args) {
+		if f, ok := jsonFills[objKey(o)]; ok && f.dst < 0 && fillsArg(info, call, -1, v) {
+			if f.kind != "" {
+				return []jorigin{{kind: f.kind}}
+			}
 			return ix.trace(call.Args[f.src], c, nil)
 		}
 	}
-	if r, ok := ix.paramFill(call, o, v, c); ok {
-		return r
+	var out []jorigin
+	for _, i := range refArgs(info, call, v) {
+		out = append(out, ix.argWrites(call, i, c, v.Name())...)
 	}
-	for _, a := range call.Args {
-		if !isAddrOf(info, a, v) {
-			continue
-		}
-		if strings.HasPrefix(objKey(o), "encoding/json.") || strings.HasPrefix(objKey(o), "google.golang.org/protobuf/encoding/protojson.") {
-			return nil // a decode target: varDecoded carries its source
-		}
-		return unresolved("%s at %s is filled through its address by %s", v.Name(), ix.d.pos(call.Pos()), objKey(o))
-	}
-	return nil
+	return out
 }
 
 // jsonFill: a standard function that fills its argument dst (-1: the
@@ -465,35 +451,35 @@ type jsonFill struct {
 }
 
 var jsonFills = map[string]jsonFill{
-	"io.Copy":                                    {dst: 0, src: 1},
-	"io.CopyN":                                   {dst: 0, src: 1},
-	"io.CopyBuffer":                              {dst: 0, src: 1},
-	"io.ReadFull":                                {dst: 1, src: 0},
-	"io.ReadAtLeast":                             {dst: 1, src: 0},
-	"bytes.(Buffer).ReadFrom":                    {dst: -1, src: 0},
-	"bytes.(Buffer).Write":                       {dst: -1, src: 0},
-	"bytes.(Buffer).WriteString":                 {dst: -1, src: 0},
-	"strings.(Builder).Write":                    {dst: -1, src: 0},
-	"strings.(Builder).WriteString":              {dst: -1, src: 0},
-	"encoding/json.NewEncoder":                   {dst: 0, src: -1, kind: originMarshal},
-	"google.golang.org/grpc.(ClientConn).Invoke": {dst: 3, src: -1, kind: originWire},
+	"io.Copy":                                             {dst: 0, src: 1},
+	"io.CopyN":                                            {dst: 0, src: 1},
+	"io.CopyBuffer":                                       {dst: 0, src: 1},
+	"io.ReadFull":                                         {dst: 1, src: 0},
+	"io.ReadAtLeast":                                      {dst: 1, src: 0},
+	"encoding/hex.Decode":                                 {dst: 0, src: 1},
+	"encoding/base64.(Encoding).Decode":                   {dst: 0, src: 1},
+	"encoding/base32.(Encoding).Decode":                   {dst: 0, src: 1},
+	"encoding/json.Indent":                                {dst: 0, src: 1},
+	"encoding/json.Compact":                               {dst: 0, src: 1},
+	"encoding/json.HTMLEscape":                            {dst: 0, src: 1},
+	"bytes.(Buffer).ReadFrom":                             {dst: -1, src: 0},
+	"bytes.(Buffer).Write":                                {dst: -1, src: 0},
+	"bytes.(Buffer).WriteString":                          {dst: -1, src: 0},
+	"strings.(Builder).Write":                             {dst: -1, src: 0},
+	"strings.(Builder).WriteString":                       {dst: -1, src: 0},
+	"encoding/json.NewEncoder":                            {dst: 0, src: -1, kind: originMarshal},
+	"google.golang.org/grpc.(ClientConn).Invoke":          {dst: 3, src: -1, kind: originWire},
 	"google.golang.org/grpc.(ClientConnInterface).Invoke": {dst: 3, src: -1, kind: originWire},
 }
 
-// fillsArg reports whether call passes v (its address, or a reslice of it)
+// fillsArg reports whether call passes v (or its address)
 // as argument i, or as the receiver when i is -1.
 func fillsArg(info *types.Info, call *ast.CallExpr, i int, v types.Object) bool {
 	if i < 0 {
 		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 		return ok && (isVar(info, sel.X, v) || isAddrOf(info, sel.X, v))
 	}
-	return i < len(call.Args) && (isAddrOf(info, call.Args[i], v) || isVar(info, call.Args[i], v) || isReslice(info, call.Args[i], v))
-}
-
-// isReslice reports v[i:j] (shares v's backing array).
-func isReslice(info *types.Info, e ast.Expr, v types.Object) bool {
-	s, ok := ast.Unparen(e).(*ast.SliceExpr)
-	return ok && (isVar(info, s.X, v) || isReslice(info, s.X, v))
+	return i < len(call.Args) && (isAddrOf(info, call.Args[i], v) || isVar(info, call.Args[i], v))
 }
 
 func (ix *jsonIndex) selectorOrigins(x *ast.SelectorExpr, c *jctx, sel []string) []jorigin {
@@ -636,23 +622,4 @@ func (ix *jsonIndex) indexOrigins(x *ast.IndexExpr, c *jctx, sel []string) []jor
 		}
 	}
 	return out
-}
-
-// fillingVarCall: v's address passed to a call through a function variable.
-// The decoder parameter of a gRPC MethodHandler fills it from the wire; any
-// other such call is unresolved.
-func (ix *jsonIndex) fillingVarCall(call *ast.CallExpr, dv *types.Var, v types.Object, c *jctx) []jorigin {
-	info := ix.info(c)
-	for _, a := range call.Args {
-		if !isAddrOf(info, a, v) {
-			continue
-		}
-		if fn := ix.owner[dv]; fn != nil {
-			if o, ok := ix.grpcHandlerParam(fn); ok {
-				return []jorigin{o}
-			}
-		}
-		return unresolved("%s at %s is filled through its address by a call through %s", v.Name(), ix.d.pos(call.Pos()), dv.Name())
-	}
-	return nil
 }

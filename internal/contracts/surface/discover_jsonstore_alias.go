@@ -112,37 +112,6 @@ func isJSONDecodeFunc(key string) bool {
 		len(key) > 46 && key[:46] == "google.golang.org/protobuf/encoding/protojson."
 }
 
-// paramFill: v (a slice, map or pointer, or v's address) passed to an
-// analysed function is written there through the receiving parameter.
-func (ix *jsonIndex) paramFill(call *ast.CallExpr, o *types.Func, v types.Object, c *jctx) ([]jorigin, bool) {
-	targets, iface := ix.fillTargets(o)
-	sig, _ := o.Type().(*types.Signature)
-	if sig == nil || (len(targets) == 0 && !iface) {
-		return nil, false
-	}
-	info := ix.info(c)
-	var out []jorigin
-	found := false
-	for i, a := range call.Args {
-		if i >= sig.Params().Len() || !passesRef(info, a, v) {
-			continue
-		}
-		found = true
-		if c.depth > jsonTraceDepth {
-			return unresolved("trace bound reached at %s", ix.d.pos(call.Pos())), true
-		}
-		if len(targets) == 0 {
-			out = append(out, unresolved("%s at %s is passed to interface call %s: no analysed implementation", v.Name(), ix.d.pos(call.Pos()), objKey(o))...)
-		}
-		for _, t := range targets {
-			if t.sig != nil && i < t.sig.Params().Len() {
-				out = append(out, ix.calleeWrites(t, t.sig.Params().At(i), ix.bindCall(t, call, c))...)
-			}
-		}
-	}
-	return out, found
-}
-
 // fillTargets: the analysed bodies a call of o runs, o itself or, for a
 // method of an interface declared in an analysed package (iface), every
 // analysed implementation of it. Any other function is external.
