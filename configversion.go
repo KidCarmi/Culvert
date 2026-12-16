@@ -655,8 +655,9 @@ func applyConfigBackup(b *configBackup) error {
 	publishPostureDefaultAction(b.DefaultAction,
 		func(raw string) { applyRollbackDefaultAction(raw) },
 		func() {
-			policyStore.ReplaceAll(b.PolicyRules)
-			policyStore.Save()
+			// One durable commit of the running store (CLU-010): a publication
+			// waits for the write. Best-effort as before (Save swallowed the error).
+			_ = policyStore.replaceAllDurably(b.PolicyRules)
 		})
 
 	// Rewrite rules: replace all, DURABLY through the AdminSettings owner
@@ -750,13 +751,11 @@ func persistFailureCount(err error) int {
 // persists, so these surfaces revert on restart (CHAOS-46, surfaced to the
 // caller as rollbackRuntimeOnlySurfaces).
 func applyFilterStoresFromBackup(b *configBackup) {
-	// File block extensions: remove all, then add.
-	for _, ext := range fileBlocker.List() {
-		fileBlocker.Remove(ext)
-	}
-	for _, ext := range b.FileBlockExtensions {
-		fileBlocker.Add(ext)
-	}
+	// File block extensions: replace the set in one install (it was remove
+	// all, then add each). Only a change proves the set (CLU-010 R1): a
+	// version holding the set the store already holds — the seeded defaults
+	// over the seeded defaults included — proves nothing.
+	fileBlocker.ReplaceAll(b.FileBlockExtensions)
 
 	// IP filter: remove all, set mode, then add. ClearAll is exactly the
 	// List+Remove loop it replaces (Remove filters by the same canonical
@@ -799,7 +798,9 @@ func applyScanStoresFromBackup(b *configBackup) {
 		if b.ContentScanBypassHosts != nil {
 			dpiScanner.SetBypassHosts(b.ContentScanBypassHosts)
 		}
-		dpiScanner.Save()
+		if err := dpiScanner.Save(); err != nil {
+			logger.Printf("ConfigRollback: DPI patterns persist failed (enforced in memory, not on disk): %v", err)
+		}
 	}
 }
 
