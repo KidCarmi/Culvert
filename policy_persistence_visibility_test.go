@@ -26,14 +26,31 @@ func TestPolicyStore_Persisted_FalseWhenInMemory(t *testing.T) {
 	}
 }
 
+// TestPolicyStore_Persisted_TrueWhenPathSet: a store pointed at a real path
+// reports persisted once its rules are on disk there. Adopting a MISSING file
+// with zero rules writes nothing (CLU-010: a written zero-rule file would be
+// loaded at the next restart as an authoritative empty rulebase and published
+// to data planes as a clear), so until the first mutation's save creates the
+// file the store honestly reports persisted:false.
 func TestPolicyStore_Persisted_TrueWhenPathSet(t *testing.T) {
 	dir := t.TempDir()
+	path := filepath.Join(dir, "policy.json")
 	ps := &PolicyStore{}
-	if err := ps.Load(filepath.Join(dir, "policy.json")); err != nil {
+	if err := ps.Load(path); err != nil {
 		t.Fatalf("Load: %v", err)
 	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("adopting a missing file with zero rules wrote %s (stat err = %v); want no file", path, err)
+	}
+	if ps.Persisted() {
+		t.Fatal("Persisted() = true after adopting a missing file, but nothing is on disk yet")
+	}
+	ps.ReplaceAll([]PolicyRule{{Priority: 1, Name: "first", Action: ActionAllow}})
+	if err := ps.SaveErr(); err != nil {
+		t.Fatalf("SaveErr after the first mutation: %v", err)
+	}
 	if !ps.Persisted() {
-		t.Error("Persisted() = false after Load with a real path")
+		t.Error("Persisted() = false after the first mutation was saved to the configured path")
 	}
 }
 
@@ -391,10 +408,13 @@ func TestAPIPolicy_GET_DraftPersistedFalseAfterPolicyDirMoves(t *testing.T) {
 // read true ahead of the write it describes. Runs Load and Persisted
 // concurrently on a writable directory (so every adopt-write succeeds) and
 // asserts persisted-implies-file-exists holds throughout, not just at the
-// end.
+// end. The store holds a rule: adopting a missing file with ZERO rules writes
+// nothing at all (CLU-010), so an empty store would never reach the write
+// whose window this test exists to probe.
 func TestPolicyStore_Load_AdoptionNeverClaimsPersistedBeforeWrite(t *testing.T) {
 	dir := t.TempDir()
 	ps := &PolicyStore{}
+	ps.ReplaceAll([]PolicyRule{{Priority: 1, Name: "adopted", Action: ActionAllow}})
 
 	stop := make(chan struct{})
 	var violation atomic.Bool
