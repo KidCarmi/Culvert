@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -431,9 +432,9 @@ func TestPolicyEditsPublish_RejectedPublishIsSurfaced(t *testing.T) {
 // TestPolicyEditsPublish_ObjectRenameCascade: renaming a category group, a
 // decryption profile or a file profile rewrites the denormalized name on every
 // running rule that references it — a change to the served rulebase, published
-// once. Renaming an object NO rule references changes no rule and publishes
-// nothing here (object edits themselves are not published; that gap is
-// separate and recorded).
+// once. Renaming an object NO rule references changes no rule, but the object
+// itself is in the snapshot, so it is published once too (CLU-010) — with the
+// served rulebase unchanged.
 func TestPolicyEditsPublish_ObjectRenameCascade(t *testing.T) {
 	ppControlPlane(t)
 	dcProfileStoreIsolate(t)
@@ -473,12 +474,20 @@ func TestPolicyEditsPublish_ObjectRenameCascade(t *testing.T) {
 		return ppDo(apiFileblockProfiles, "PUT", "/api/fileblock/profiles?id="+fp.ID,
 			map[string]any{"name": "pp-fp-renamed", "extensions": []string{".exe"}})
 	})
-	w := ppWantNotPublished(t, "rename of an unreferenced group", func() *httptest.ResponseRecorder {
-		return ppDo(apiCategoryGroups, "PUT", "/api/category-groups?id="+unused.ID,
-			map[string]any{"name": "pp-unused-renamed", "categories": []string{"gate-cat"}})
-	})
+	v0, served0 := globalConfigStore.Version(), ppServedRules(t)
+	w := ppDo(apiCategoryGroups, "PUT", "/api/category-groups?id="+unused.ID,
+		map[string]any{"name": "pp-unused-renamed", "categories": []string{"gate-cat"}})
 	if w.Code >= 300 {
 		t.Fatalf("control: the unreferenced rename failed: %d %s", w.Code, w.Body.String())
+	}
+	if served := ppServedRules(t); served != served0 {
+		t.Errorf("rename of an unreferenced group: served rules changed to [%s], must stay [%s]", served, served0)
+	}
+	if got := globalConfigStore.Version() - v0; got != 1 {
+		t.Errorf("rename of an unreferenced group: committed version advanced by %d, want exactly 1 (the group is in the snapshot)", got)
+	}
+	if !slices.ContainsFunc(globalConfigStore.Get().CategoryGroups, func(g CategoryGroup) bool { return g.Name == "pp-unused-renamed" }) {
+		t.Error("rename of an unreferenced group: the committed snapshot does not carry the renamed group")
 	}
 }
 

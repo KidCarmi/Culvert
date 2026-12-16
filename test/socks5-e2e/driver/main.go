@@ -18,6 +18,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -33,7 +34,7 @@ import (
 func main() {
 	culvertBin := flag.String("culvert", "", "culvert binary under test")
 	ldapBin := flag.String("ldapserver", "", "ldapserver binary (this module)")
-	modesFlag := flag.String("modes", "enforce,shadow,legacy", "comma-separated socks5_policy_mode values to run")
+	modesFlag := flag.String("modes", "enforce", "modes to run; enforce is the only one (SOCKS5 always enforces, proxy.socks5_policy_mode absent)")
 	work := flag.String("work", "", "work directory (configs, logs, request logs)")
 	upstreamIP := flag.String("upstream-ip", "auto", "local IPv4 the upstream servers bind to (must be outside the SSRF guard's private ranges)")
 	label := flag.String("label", "checkout", "label for this run (e.g. the mutant name)")
@@ -77,8 +78,14 @@ func main() {
 	log.Printf("upstreams: echo=%d http=%d https=%d; LDAP at %s", ups.echoPort, ups.httpPort, ups.tlsPort, ldap.addr)
 
 	var rows []row
+	for i, v := range []string{"legacy", "shadow"} {
+		rows = append(rows, retiredValueRefusalCheck(*culvertBin, filepath.Join(*work, "retired-"+v), "E0"+string(rune('a'+i)), v))
+	}
 	for _, mode := range strings.Split(*modesFlag, ",") {
 		mode = strings.TrimSpace(mode)
+		if mode != modeEnforce {
+			harnessFail(fmt.Errorf("mode %q: SOCKS5 has no mode other than enforce (proxy.socks5_policy_mode is retired)", mode))
+		}
 		dir := filepath.Join(*work, "mode-"+mode)
 		_ = os.RemoveAll(dir)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -126,28 +133,80 @@ func harnessFail(err error) {
 func envChecks(c *culvert) []row {
 	b, _ := os.ReadFile(c.logPath)
 	logText := string(b)
-	r := row{Mode: c.mode, Case: "E1", Title: "startup announces the SOCKS5 policy mode", Protocol: "process log"}
-	switch c.mode {
-	case modeLegacy:
-		r.Expected = "no \"SOCKS5 policy mode:\" line (key absent = legacy default)"
-		if strings.Contains(logText, "SOCKS5 policy mode:") {
-			r.Observed = "mode line present"
-			r.fail("legacy (key absent) printed a SOCKS5 policy mode line")
-		} else {
-			r.Observed = "absent"
-		}
-	default:
-		want := "SOCKS5 policy mode: " + c.mode
-		r.Expected = want
-		if strings.Contains(logText, want) {
-			r.Observed = "present"
-		} else {
-			r.Observed = "absent"
-			r.fail("missing %q", want)
-		}
+	r := row{Mode: c.mode, Case: "E1", Title: "startup announces SOCKS5 policy enforcement", Protocol: "process log"}
+	want := "SOCKS5 policy: " + c.mode
+	r.Expected = want
+	if strings.Contains(logText, want) {
+		r.Observed = "present"
+	} else {
+		r.Observed = "absent"
+		r.fail("missing %q", want)
 	}
 	(&runner{}).finish(&r)
 	return []row{r}
+}
+
+// retiredValueRefusalCheck starts the real binary with a retired
+// proxy.socks5_policy_mode value and requires it to refuse to start, naming
+// the retirement, instead of serving SOCKS5 with a posture that no longer
+// exists (SWG-901: legacy served SOCKS5 unevaluated, shadow evaluated it but
+// never refused). The config is otherwise valid, so the refusal can only come
+// from the retired key.
+func retiredValueRefusalCheck(bin, dir, id, value string) (r row) {
+	wantMsg := fmt.Sprintf("%q was retired", value)
+	r = row{Mode: modeRetired, Case: id, Title: "socks5_policy_mode: " + value + " (retired) refuses to start", Protocol: "process exit",
+		Expected: "non-zero exit naming " + wantMsg}
+	defer (&runner{}).finish(&r)
+	_ = os.RemoveAll(dir)
+	if err := os.MkdirAll(filepath.Join(dir, "data"), 0o700); err != nil {
+		r.fail("setup: %v", err)
+		return r
+	}
+	ports := make([]int, 3)
+	for i := range ports {
+		p, err := freePort()
+		if err != nil {
+			r.fail("setup: %v", err)
+			return r
+		}
+		ports[i] = p
+	}
+	yaml := fmt.Sprintf("proxy:\n  port: %d\n  ui_port: %d\n  socks5_port: %d\n  socks5_policy_mode: %s\nauth:\n  user: %q\n  pass: %q\n",
+		ports[0], ports[1], ports[2], value, adminUser, adminPass)
+	cfg := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfg, []byte(yaml), 0o600); err != nil {
+		r.fail("setup: %v", err)
+		return r
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "-config", cfg, "-ui-no-tls")
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + dir, "CULVERT_DATA_DIR=" + filepath.Join(dir, "data"), "GOMAXPROCS=2"}
+	out, err := cmd.CombinedOutput()
+	switch {
+	case ctx.Err() != nil:
+		r.Observed = "still running after 30s"
+		r.fail("the binary started with socks5_policy_mode: %s", value)
+	case err == nil:
+		r.Observed = "exit 0"
+		r.fail("the binary exited 0 with socks5_policy_mode: %s", value)
+	case !strings.Contains(string(out), wantMsg):
+		r.Observed = "exit non-zero without the retirement message"
+		r.fail("output lacks the retirement message: %q", lastLine(string(out)))
+	default:
+		r.Observed = "refused: " + lastLine(string(out))
+	}
+	return r
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	l := lines[len(lines)-1]
+	if len(l) > 200 {
+		l = l[:200]
+	}
+	return l
 }
 
 // postRunChecks run after the process stopped: no off-box threat-feed sync.

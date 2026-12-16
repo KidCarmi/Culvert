@@ -35,9 +35,6 @@ func TestSOCKS5RawDomainSpelling_NeverReachesABlockedDestination(t *testing.T) {
 
 	allowLoopbackTunnel(t)
 	_ = startTestProxy(t) // default allow; resets rules on cleanup
-	prev := loadSOCKS5PolicyMode()
-	setSOCKS5PolicyMode(socks5PolicyEnforce)
-	t.Cleanup(func() { setSOCKS5PolicyMode(prev) })
 	ln := startSOCKS5Listener(t)
 
 	// connect returns whether the CONNECT succeeded and carried a request to

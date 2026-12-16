@@ -2,7 +2,7 @@
  "seed": "heldout-1",
  "scale": 1,
  "generator": "pathdiffgen/1",
- "verifier_fingerprint": "5bebc8008f375442",
+ "verifier_fingerprint": "0d6168f0f00c4d87",
  "requests": 25000,
  "compared_decisions": 18054,
  "signatures": {

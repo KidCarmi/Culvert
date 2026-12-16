@@ -153,6 +153,13 @@ func TestClusterTokenCreate_NodePrefixValidation(t *testing.T) {
 // ── gRPC Address Validation ──────────────────────────────────────────────────
 
 func TestClusterMode_GRPCAddrValidation(t *testing.T) {
+	// A valid address reaches the real activation, which writes the cluster
+	// CA and the provenance keyring beside the cluster state: keep them in a
+	// temporary directory, not the package directory.
+	origDB := clusterDBPathGlobal
+	t.Cleanup(func() { clusterDBPathGlobal = origDB })
+	clusterDBPathGlobal = filepath.Join(t.TempDir(), "cluster.json")
+	freshKeyring(t)
 	tests := []struct {
 		name   string
 		addr   string

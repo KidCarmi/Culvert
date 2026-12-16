@@ -26,7 +26,7 @@ are TESTED unless an independent oracle also exists.
 | A ruleset holding a rule the build cannot enforce is refused whole (POL-005) | TESTED | POL-005 registered tests (main); #2029's harness broke on exactly this gate, which is how its widening was noticed |
 | `PUT ?priority=` without a body priority keeps the stored slot | TESTED | `TestPolicyTies_PutByPriorityWithoutBodyPriorityKeepsStoredSlot` (#2165) |
 | A category host typed with a trailing dot means the same host everywhere | VERIFIED (consequence) | `TestPatternKey_ClassificationCoversMembership` (3,000 generated taxonomies + control) and the door-to-wire tests in #2164 |
-| A new priority tie is refused at the draft commit and at a replace import at priority 0 | UNRESOLVED | Reproduced by the campaign's investigation; deferred from #2037 because POL-006 requires the check in the shared uniqueness helper |
+| A new priority tie is refused at the draft commit and at a replace import at priority 0 | TESTED | POL-006 amended: `TestPolicyTies_DraftCommitRefusesNewTieButKeepsInheritedOne`, `TestPolicyTies_ReplaceImportRefusesTieAtAnyPriority`, `TestValidateVerbatimPriorities` (five mutants of `validateVerbatimPriorities` and its two call sites each fail them); merge import unchanged (`TestPolicyTies_MergeImportStillAssignsFreePriorities`) |
 | A reserved `Any` case variant is refused when a category of that name exists; categories named `ANY` are refused | TESTED | POL-008 (#2215): `TestPOL008_PreexistingAnyCategoryKeepsTodaysBehaviour`, `TestPOL008_ReservedCategoryNameRefusedAtCreation`, `TestPOL008_ImportDoorsRefuseReservedAnyVariant` (negative control: removing the check from `checkRuleIngress` fails them) |
 | A staged rule whose category disappears before the draft commit is refused at commit | TESTED | POL-008 (#2215): `TestPOL008_DraftCommitRefusedAfterReferencedClassDisappears` |
 | A non-canonical default action is reported at every door | TESTED | POL-007 (#2214): admin settings, rollback, import (preview and commit) and snapshot tests; enforcement stays fail-closed (row 5.4) |
@@ -48,8 +48,12 @@ are TESTED unless an independent oracle also exists.
 | ReplaceAll / UpdateByID / DeleteByID sequences publish what the model predicts | VERIFIED | #2166 `publication_sequence` (410 comparisons, independent model) |
 | A reader never sees a half-published snapshot | TESTED | #2166 `SnapshotAtomicity` under `-race` |
 | Equal priorities evaluate in stored order (POL-001 amended) | VERIFIED where it must equal the old sort; TESTED for ties | differential against the old comparator (sorted inputs, n ≤ 12); `TestPolicyTieOrder_TiedDropStoredFirstDecides` (Drop stored first won 7/40 layouts on main) |
+| A stored rule whose category stops resolving after it was written (drift) matches nothing; a drifted Drop rule fails open (POL-902 open) | UNRESOLVED (open contract question; behaviour reproduced) | `TestPOL902_DriftedRuleMatchesNothing` pins today's behaviour; decision pending, `roadmap/POL-902-CATEGORY-DRIFT-PROPOSAL.md` |
+| Drift is reported wherever it refuses a bulk door | UNRESOLVED (reproduced: fails) | a group that lost a member is not reported yet refuses every snapshot (`TestPOL902_GroupMemberDriftIsUnreportedButRefusesBulkDoors`) |
+| Drift cannot block a fenced HA transition | TESTED | owner decision 4: the content-unchanged epoch restamp is exempt from the reference graph; a fenced promote after drift leads with its epoch servable and pages nothing, and a full publish is still refused (`TestPOL902_DriftDoesNotRefuseTheEpochRestamp`, `TestPOL902_FencedPromotionSurvivesCategoryDrift`) |
+| A Data Plane accepts what its Control Plane validated | UNRESOLVED (POL-902 question 2; reproduced: fails) | a DP on another view generation refuses the snapshot (`TestPOL902_DataPlaneJudgesAgainstItsOwnAuthorities`) |
 | Category membership ⊆ classification, per tier (the category-group short-circuit's premise) | VERIFIED (store tier) / ASSUMED (view and community tiers) | property test with control (#2164); view/community consistency reasoned from code |
-| The armed effective view and the store tier normalise hosts identically (IDN, whitespace) | UNRESOLVED | the store keys `ToLower(TrimSuffix(h,"."))`, the view `hostutil.NormalizeHost(TrimSpace(h))`; a cross-tier lead, not a reproduced defect |
+| The armed effective view and the store tier normalise hosts identically (IDN, whitespace) | TESTED | Reproduced as a fail-open, then fixed: the store keyed patterns `ToLower(TrimSuffix(h,"."))` while requests and the view use `hostutil.NormalizeHost(TrimSpace(h))`, so a Unicode or padded pattern was dead and a Block rule over it enforced nothing. `patternKey` now uses the view's form. `TestCategoryRule_IDNAndPaddedPatternsAreEnforced` (store and armed view), `TestCategoryTiers_BuiltInStoreAgreesWithArmedView` (cross-tier differential), `TestPatternKey_EveryWriteDoorMatchesCanonically` (New, ReplaceAll, Set, Load, AddHost) |
 
 ## 4. Identity and request context
 
@@ -77,13 +81,13 @@ are TESTED unless an independent oracle also exists.
 | Property | Status | Evidence |
 |---|---|---|
 | SOCKS5 enforce decides like CONNECT for the same principal and destination | VERIFIED | pathdiff SOCKS5 observer: 18,054 requests decided by both, 0 splits, 0 refusal asymmetries, fault control 0→584; #2046 parity harness |
-| SOCKS5 applies blocklist → threat feed → plugin in the CONNECT order, in every mode | TESTED + mutation | #2046 differential; e2e T1; mutant a CAUGHT |
+| SOCKS5 applies blocklist → threat feed → plugin in the CONNECT order | TESTED + mutation | #2046 differential; e2e T1; mutant a CAUGHT |
 | An Allow rule that requires inspection is refused on SOCKS5, never tunnelled uninspected | TESTED + mutation | #2045; e2e P5 verifies the CONNECT leaf chains to Culvert's CA; mutant b CAUGHT |
 | A SOCKS5 DOMAIN spelled with URL syntax or numeric IPv4 never reaches a denied destination | TESTED | `TestSOCKS5RawDomainSpelling_NeverReachesABlockedDestination` (with reach control) |
 | SOCKS5 applies the blocklist and plugins to an IPv6 (ATYP 0x04) destination, and dials it bracketed once | TESTED | `TestSOCKS5IPv6_BlocklistMatchesTheBareAddress`, `TestSOCKS5IPv6_DialTargetIsBracketedOnce` (#2169; both fail on main) |
 | SOCKS5 refuses zoned IPv6 in the DOMAIN form (#2055) | TESTED | `TestZonedIPv6Dest_SOCKS5DomainFormRefused`, which fails if #2045's extracted gate drops main's check (integration hazard found and closed) |
-| The SOCKS5 posture disclosure states the mode actually installed | TESTED | `TestSOCKS5PolicyPosture_DerivedFromInstalledMode` (fails 7 ways on #2033's code) |
-| SOCKS5 is policy-enforced by default | UNRESOLVED | SWG-901 open: default stays `legacy` until the owner flips it; enforce is opt-in |
+| The SOCKS5 posture disclosure states the enforced posture | TESTED | `TestSOCKS5PolicyPosture_RowStatesEnforcedPosture` (was `_DerivedFromInstalledMode`, which failed 7 ways on #2033's code, while shadow existed) |
+| SOCKS5 always enforces the active access policy (no setting bypasses it) | TESTED + mutation | SWG-901 `amended` (shadow retired): `TestSOCKS5PolicyMode_DefaultEnforces`, `TestSOCKS5PolicyMode_ConfigKey`, `TestSOCKS5PolicyMode_ShadowRetiredAtLoad`, `TestSOCKS5Policy_NoListenerWideBypass`; e2e enforce rows run with the key absent and E0a/E0b start the binary with `legacy`/`shadow` (`results/2026-12-05-shadow-retired.md`); mutants f-shadow-accepted and g-legacy-accepted CAUGHT |
 | A plain-HTTP WebSocket upgrade never forwards `Proxy-Authorization` to the origin | TESTED | real sockets, origin records headers; fails with the fix reverted (#2035) |
 | A WebSocket upgrade to a silent origin is bounded and released on client hang-up | TESTED | #2079 (`-race`, measured 470 goroutines → 0) |
 | Zoned IPv6 reaches the same address on a host with IPv6 loopback | UNRESOLVED | pathdiff `DialAlias` LEAD: no IPv6 loopback on the recording host |
@@ -92,7 +96,7 @@ are TESTED unless an independent oracle also exists.
 
 | Property | Status | Evidence |
 |---|---|---|
-| Real binary, real sockets, real LDAP: Allow/Drop/Block_Page/Redirect/Inspect/default-deny/group/identity/threat, SOCKS5 vs CONNECT, three modes | TESTED + mutation | `test/socks5-e2e`: 162/162 PASS, 5/5 mutants CAUGHT (`results/2026-11-29.md`) |
+| Real binary, real sockets, real LDAP: Allow/Drop/Block_Page/Redirect/Inspect/default-deny/group/identity/threat, SOCKS5 vs CONNECT, enforce (the only mode), legacy and shadow refused | TESTED + mutation | `test/socks5-e2e`: 56/56 PASS, 7/7 mutants CAUGHT (`results/2026-12-05-shadow-retired.md`) |
 | A category-group Deny blocks HTTP and CONNECT on the wire, origin not contacted | TESTED | `TestCategoryGroup_TrailingDotPattern_BlockedOnTheWire` (both verbs forwarded on main) |
 | Allow, Redirect and Drop in the generated campaign | TESTED (table only) | pathdiff `ActionDispatch` ten-row table; the campaign generates Block_Page rules only |
 
@@ -113,7 +117,7 @@ are TESTED unless an independent oracle also exists.
 | Tie order survives a CP snapshot | TESTED | `TestPolicyTieOrder_ReplaceAllAndSnapshotKeepTieOrder` |
 | A DP's last-good replay after a raw non-canonical admin-settings default action ends canonical on the next save | TESTED | `TestAdminSettingsDefaultAction_DPLastGoodReplayRetiresRawValue` (#2214; negative control: removing the word fence fails it) |
 | Policy publication on a control plane at commit; snapshot captured inside the publish commit | TESTED | main #2096 tests; not re-examined |
-| Restart with the SOCKS5 policy mode | TESTED | startup-only setting; e2e E1 asserts the startup announcement per mode |
+| Restart with the SOCKS5 policy mode | TESTED | startup-only setting; e2e E1 asserts the enforce startup announcement with the key absent; E0a/E0b assert `legacy` and `shadow` refuse to start |
 
 ## Defects confirmed in this campaign
 
@@ -123,7 +127,7 @@ are TESTED unless an independent oracle also exists.
 | D2 | Category-group Deny misses a trailing-dot category host (fail-open, HTTP + CONNECT) | main `90ce22c` | #2164 | three tests + property, all fail on main |
 | D3 | A tied Allow can beat a Drop stored before it (unstable sort) | main `90ce22c`, 33/40 layouts | #2165 | `TestPolicyTieOrder_TiedDropStoredFirstDecides` + four #2037 tests |
 | D4 | #2045's extracted SOCKS5 gate would revert #2055's zoned-IPv6 refusal | naive integration | resolved in candidate `89f1494db` (main's gate carried into the extracted function) | `TestZonedIPv6Dest_SOCKS5DomainFormRefused` |
-| D5 | #2033's disclosure states a false SOCKS5 posture once #2045 lands | integration | candidate `afa1786a2` | `TestSOCKS5PolicyPosture_DerivedFromInstalledMode` |
+| D5 | #2033's disclosure states a false SOCKS5 posture once #2045 lands | integration | candidate `afa1786a2` | `TestSOCKS5PolicyPosture_DerivedFromInstalledMode` (now `_RowStatesEnforcedPosture`) |
 | D6–D9 | Four stale cross-PR oracles (#2035×#2048, #2046×#2048, #2047×#2048, #2060×main boot guard) | integration | candidate test commits | the corrected tests themselves, each with its negative control |
 | D11 | SOCKS5 IPv6 destinations skip the blocklist and plugins; the double-bracketed dial target masked it | main `f14e0db` | #2169 | two tests, both fail on main |
 | D12 | `handleWebSocket` over funlen only when #2035 and #2079 meet; `socks5Supervisor.run` over funlen after #2034 | integration / hosted reviewdog | candidate `c709d6c87` | full-tree funlen comparison against main |

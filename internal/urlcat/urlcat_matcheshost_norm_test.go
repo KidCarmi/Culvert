@@ -229,18 +229,18 @@ func TestMatchesHostNorm_StillMatches(t *testing.T) {
 		{"Social Media", "notexample.com", false},
 		{"Corp Internal", "intranet.corp.invalid", true},
 		{"Corp Internal", "mixed.case.example.org", true},
-		// NOTE a PRE-EXISTING store property, confirmed identical on both
-		// sides of this hoist by the differential above and asserted here so
-		// it is not mistaken for a regression: the forward index keys a
-		// pattern with strings.ToLower(TrimSuffix(p, ".")) and does NOT
-		// IDNA-normalize it, while a QUERY is normalized. So a UNICODE
-		// pattern ("bücher.test") is stored verbatim and can never match the
-		// A-label form its own queries canonicalize to, whereas an ACE
-		// pattern ("xn--bcher-kva.example") matches. Reconciling the two
-		// sides is a separate semantic decision, deliberately untouched by a
-		// cost change.
-		{"IDN", "bücher.test", false},
-		{"IDN", "BÜCHER.TEST", false},
+		// A UNICODE pattern ("bücher.test") matches its own queries. This
+		// hoist's author recorded the opposite as a pre-existing property
+		// (the index keyed ToLower(TrimSuffix(p, ".")) without IDNA while
+		// queries were normalized, so the pattern was dead) and deferred
+		// reconciling it. It is reconciled in patternKey: the index key is
+		// the query's canonical form, which the signed-feed effective view
+		// already used and whose matcher documents MatchesHost's exact
+		// semantics. A dead Unicode pattern made a category Block rule over
+		// it enforce nothing (category_host_normalisation_test.go, root).
+		{"IDN", "bücher.test", true},
+		{"IDN", "BÜCHER.TEST", true},
+		{"IDN", "sub.bücher.test", true},
 		{"IDN", "xn--bcher-kva.example", true},
 		{"IDN", "XN--BCHER-KVA.EXAMPLE", true},
 		{"IDN", "sub.xn--bcher-kva.example", true},
