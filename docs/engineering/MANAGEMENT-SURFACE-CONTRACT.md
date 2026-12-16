@@ -1558,8 +1558,9 @@ Separate branch and PR, sequenced so the proof comes first:
 
 Any channel not listed is **unsupported**. The report states the supported
 channel list on every run, so silence cannot be read as coverage
-(`internal/contracts/surface/channels.go`): every report prints one
-`channel:` line per supported channel with its bound (Go discovery for
+(`internal/contracts/surface/channels.go`, `channelRegistry`, one entry per
+channel): every report prints one `channel:` line per registry entry with
+its bound, `NOT COVERED` for a known surface no channel reads yet (Go discovery for
 linux/amd64, `CGO_ENABLED=0` and the default build tags; JSON stores only via
 `configSurfaces`; the legacy GUI not covered; external module internals not
 analysed; the deployment and installer scopes), a `channel coverage:` line per

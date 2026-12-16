@@ -274,7 +274,7 @@ func (r *Report) Write(w io.Writer, enforcing bool) error {
 	fmt.Fprintf(&b, "debt entries: %d; unclassified baseline claims: %d\n", r.Debt, r.BaselineClaims)
 	// Design §16.7: the supported channel list on every run, so silence
 	// cannot be read as coverage.
-	for _, c := range supportedChannels {
+	for _, c := range SupportedChannels() {
 		fmt.Fprintf(&b, "channel: %s\n", c)
 	}
 	for _, c := range r.Coverage {

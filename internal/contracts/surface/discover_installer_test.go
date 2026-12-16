@@ -330,9 +330,9 @@ func TestReport_StatesSupportedChannels(t *testing.T) {
 		if err := r.WriteMarkdown(&md, true, "t"); err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"channel: go:", "GOOS=linux GOARCH=amd64", "default build tags", "channel: deploy:", "channel: installer:",
-			"legacy GUI static/index.html is not covered", "external module internals are declared as modules, not analysed",
-			"only through configSurfaces rows", "channel: any channel not listed above is unsupported"} {
+		for _, want := range []string{"channel: go:", "GOOS=linux GOARCH=amd64", "default build tags", "channel: deploy:", "channel: installer: every install*.sh",
+			"channel: legacy gui: NOT COVERED (static/index.html is not covered)", "external module internals are declared as modules, not analysed",
+			"through configSurfaces rows only", "channel: any channel not listed above is unsupported"} {
 			if !strings.Contains(b.String(), want) || !strings.Contains(md.String(), want) {
 				t.Errorf("report lacks %q:\n%s", want, b.String())
 			}
@@ -342,5 +342,20 @@ func TestReport_StatesSupportedChannels(t *testing.T) {
 				t.Errorf("report lacks coverage %q", c)
 			}
 		}
+	}
+}
+
+// Every registry entry has a name and a bound, and a covered entry says what
+// it covers: the list cannot claim a channel without its limits.
+func TestReport_ChannelRegistryEntriesAreComplete(t *testing.T) {
+	seen := map[string]bool{}
+	for _, c := range channelRegistry {
+		if c.name == "" || c.bound == "" || seen[c.name] {
+			t.Errorf("incomplete or duplicate channel entry %+v", c)
+		}
+		seen[c.name] = true
+	}
+	if len(SupportedChannels()) != len(channelRegistry) {
+		t.Error("SupportedChannels does not print every registry entry")
 	}
 }
