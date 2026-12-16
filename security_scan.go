@@ -373,6 +373,12 @@ func secScanStatusMap() map[string]interface{} {
 		"yara_inflight_max":     yaraGetMaxInflight(),       // Tier 1.3
 		"yara_match_panics":     yaraMatchPanicsLoad(),      // CHAOS-25: a match panicked (crashed) and was contained; distinct from a timeout
 		"yara_saturation_skips": yaraSaturationSkipsLoad(),  // matches skipped at the in-flight cap; the rate-limited log no longer repeats the magnitude
+		// CHAOS-137: capacity decisions made against a NEGATIVE in-flight gauge
+		// (clamped to zero at the decision). Must stay 0 — non-zero means the
+		// gauge that is this cap's only backstop has been written by something
+		// that owns no charge, which is a fail-closed control with extra
+		// headroom rather than a display glitch.
+		"yara_inflight_underflows": yaraInflightUnderflowsLoad(),
 		// CHAOS-110: the DPI engine's in-flight gate. dpi_saturation_blocks is an
 		// AVAILABILITY signal, not just a capacity one — each one is a response
 		// body that was failed closed without being inspected — and

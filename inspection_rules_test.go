@@ -168,7 +168,8 @@ func TestLoadInspectionRules_InvalidDPIRegex(t *testing.T) {
 }
 
 // Seed-on-first-run: when the file exists but is empty, SSLBypassPatterns
-// must be written through and readable from the matcher.
+// must be readable from the matcher (as an unproven seed, CLU-010: not
+// written back; seeded_lists_test.go).
 func TestLoadInspectionRules_SSLBypassSeedsEmptyFile(t *testing.T) {
 	resetInspectionStores(t)
 	ensureTestLogger(t)
