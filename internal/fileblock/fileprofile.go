@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -60,6 +62,13 @@ type FileProfileStore struct {
 	mu       sync.RWMutex
 	profiles []*FileExtProfile
 	path     string
+	// emptyAuth: the current profiles, EMPTY included, came from a parsed
+	// file or a mutation in this process (EmptyAuthoritative). CLU-010 widens
+	// it from "empty" to "contents": the built-ins Load seeds for a missing
+	// file are not authority (false), so a control plane publishes a
+	// seed-only set as absent and never persists it; a bulk install that
+	// leaves the set unchanged keeps the value it had (R1).
+	emptyAuth atomic.Bool
 }
 
 // builtInProfiles seeds the store on first use so existing policy rules that
@@ -154,7 +163,11 @@ func validateProfilePtrs(profiles []*FileExtProfile) error {
 }
 
 // Load reads profiles from disk. If the file does not exist the built-in
-// profiles are seeded and persisted so policy rules continue to work. A
+// profiles are seeded in memory so policy rules continue to work. The seed
+// restored nothing, so it is not authority (CLU-010): it is not written to
+// disk — its deterministic builtin-* IDs keep every reference stable across
+// restarts and nodes — and a control plane publishes it as absent. The
+// first change proves and persists it. A
 // persisted set that fails ValidateProfiles is REFUSED — the store keeps its
 // prior (empty at boot) contents rather than publishing ambiguous identity,
 // and the ID-authoritative enforcement path fails closed on the rules that
@@ -166,10 +179,16 @@ func (s *FileProfileStore) Load(path string) error {
 
 	data, err := os.ReadFile(path) // #nosec G304 -- operator-configured profiles path
 	if errors.Is(err, os.ErrNotExist) {
-		// First run — seed built-ins and persist.
+		// First run — seed the built-ins (fresh copies: the package-level
+		// seed is never aliased by a store), unproven, not persisted.
 		s.profiles = make([]*FileExtProfile, len(builtInProfiles))
-		copy(s.profiles, builtInProfiles)
-		return s.saveLocked()
+		for i, b := range builtInProfiles {
+			p := *b
+			p.Extensions = append([]string(nil), b.Extensions...)
+			s.profiles[i] = &p
+		}
+		s.emptyAuth.Store(false)
+		return nil
 	}
 	if err != nil {
 		return err
@@ -182,6 +201,7 @@ func (s *FileProfileStore) Load(path string) error {
 		return fmt.Errorf("refusing persisted profile set: %w", err)
 	}
 	s.profiles = loaded
+	s.emptyAuth.Store(true)
 	return nil
 }
 
@@ -203,7 +223,11 @@ func (s *FileProfileStore) Path() string {
 }
 
 func (s *FileProfileStore) saveLocked() error {
-	if s.path == "" {
+	// An unproven profile set (empty, or only the seeded built-ins) is never
+	// written (CLU-010 R2): the file would parse as a restored set and the
+	// next restart would publish it to every data plane as authoritative. The
+	// file stays as it was.
+	if s.path == "" || !s.emptyAuth.Load() {
 		return nil
 	}
 	data, err := json.MarshalIndent(s.profiles, "", "  ")
@@ -213,12 +237,48 @@ func (s *FileProfileStore) saveLocked() error {
 	return fileutil.AtomicWrite(s.path, data, 0o600)
 }
 
+// AdoptSeed makes the current, unproven profile set (the seeded built-ins)
+// authority as it stands (CLU-010 seeded-configuration adoption) and
+// persists it through the ordinary save. check runs under the store's lock
+// with value copies of the current profiles; its error refuses the adoption
+// unchanged (the caller's content fence). It reports false, with no error,
+// when the set is already authority (nothing to adopt). The save runs under
+// the same lock, so a failed save takes the authority back exactly.
+func (s *FileProfileStore) AdoptSeed(check func(current []FileExtProfile) error) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.emptyAuth.Load() {
+		return false, nil
+	}
+	cur := make([]FileExtProfile, len(s.profiles))
+	for i, p := range s.profiles {
+		cur[i] = *p
+		cur[i].Extensions = append([]string(nil), p.Extensions...)
+	}
+	if err := check(cur); err != nil {
+		return false, err
+	}
+	s.emptyAuth.Store(true)
+	if err := s.saveLocked(); err != nil && !errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		s.emptyAuth.Store(false)
+		return false, err
+	}
+	return true, nil
+}
+
 // Save persists the current profile set to the configured path.
 func (s *FileProfileStore) Save() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.saveLocked()
 }
+
+// EmptyAuthoritative reports whether an EMPTY profile set is a real state
+// rather than a failed or missing restore: true once Load parsed an existing file, or once any
+// mutation has changed the contents in this process. A cluster control plane
+// publishes an empty list as an explicit clear only when this is true
+// (CLU-010); otherwise it is sent as absent and data planes keep their copy.
+func (s *FileProfileStore) EmptyAuthoritative() bool { return s.emptyAuth.Load() }
 
 // List returns a copy of all profiles.
 func (s *FileProfileStore) List() []*FileExtProfile {
@@ -227,6 +287,23 @@ func (s *FileProfileStore) List() []*FileExtProfile {
 	out := make([]*FileExtProfile, len(s.profiles))
 	copy(out, s.profiles)
 	return out
+}
+
+// ListForPublish returns value copies of the profiles and the empty authority read under ONE
+// lock (CLU-010): the control plane's capture decides whether an empty list
+// is a clear from the authority of exactly the contents it publishes. Every
+// write of the authority happens under the same lock, in the critical
+// section that writes the contents it describes; reading the two with
+// separate calls would let a failed first write interleave and publish [] for
+// a change that was rolled back.
+func (s *FileProfileStore) ListForPublish() ([]FileExtProfile, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]FileExtProfile, len(s.profiles))
+	for i, p := range s.profiles {
+		out[i] = *p
+	}
+	return out, s.emptyAuth.Load()
 }
 
 // ReplaceAll atomically replaces all profiles in memory and persists the new
@@ -243,10 +320,36 @@ func (s *FileProfileStore) List() []*FileExtProfile {
 // mutations must NEVER use this path — they go through Create/Update/Delete,
 // which are durable-or-nothing. Tests are the other callers (state seeding).
 func (s *FileProfileStore) ReplaceAll(profiles []FileExtProfile) error {
+	return s.replaceAll(profiles, false)
+}
+
+// ReplaceAllFromPeer is ReplaceAll for a profile set received in a peer's
+// configuration snapshot.
+// A non-nil list in a peer's configuration snapshot (the cluster leader's,
+// or an HA peer's) IS the leader's authority: the leader publishes only
+// proven lists and sends an unproven one as absent. So this install asserts
+// authority even when the contents equal this node's own unproven seed — an
+// HA standby holding the same seed as a list the leader adopted must, once
+// promoted, publish it. Only the snapshot-apply path calls it; a local
+// rollback or import keeps the "only a change proves" rule (CLU-010 R1).
+func (s *FileProfileStore) ReplaceAllFromPeer(profiles []FileExtProfile) error {
+	return s.replaceAll(profiles, true)
+}
+
+// replaceAll is ReplaceAll's body; peer asserts authority whatever the
+// contents.
+func (s *FileProfileStore) replaceAll(profiles []FileExtProfile, peer bool) error {
 	if err := ValidateProfiles(profiles); err != nil {
 		return err
 	}
 	s.mu.Lock()
+	// Only a change asserts authority (CLU-010 R1): a set installed over an
+	// identical one (an empty one over an empty one, the built-ins over the
+	// seeded built-ins) keeps the authority it had. A peer's set is
+	// authority as sent.
+	if peer || !sameProfiles(s.profiles, profiles) {
+		s.emptyAuth.Store(true)
+	}
 	s.profiles = make([]*FileExtProfile, len(profiles))
 	for i := range profiles {
 		p := profiles[i]
@@ -257,6 +360,37 @@ func (s *FileProfileStore) ReplaceAll(profiles []FileExtProfile) error {
 	}
 	s.mu.Unlock()
 	return nil
+}
+
+// sameProfiles reports whether cur and next hold the same profiles, in the
+// same order, field for field.
+func sameProfiles(cur []*FileExtProfile, next []FileExtProfile) bool {
+	if len(cur) != len(next) {
+		return false
+	}
+	for i, p := range cur {
+		if !sameProfile(p, &next[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameProfilePtrs is sameProfiles over two pointer lists (commitLocked).
+func sameProfilePtrs(cur, next []*FileExtProfile) bool {
+	if len(cur) != len(next) {
+		return false
+	}
+	for i, p := range cur {
+		if !sameProfile(p, next[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameProfile(a, b *FileExtProfile) bool {
+	return a.ID == b.ID && a.Name == b.Name && slices.Equal(a.Extensions, b.Extensions)
 }
 
 // GetByName returns the profile with the given name (case-insensitive), or nil.
@@ -369,6 +503,16 @@ func (s *FileProfileStore) fenceLocked(ifRevision string) error {
 // not-synced write DID land the new content, so memory moves forward and the
 // sentinel is returned for the caller to surface. Caller holds s.mu.
 func (s *FileProfileStore) commitLocked(target []*FileExtProfile) error {
+	// The ONE place an admin mutation (Create, Update, Delete and their
+	// fenced forms) proves the set (CLU-010): only a change asserts the
+	// authority (R1), and an unproven set — empty, or the seeded built-ins —
+	// is never written (R2). A target equal to an unproven set (the seed
+	// edited to itself, an empty target over an unproven empty set) changed
+	// nothing, so there is nothing to commit.
+	if !s.emptyAuth.Load() && sameProfilePtrs(s.profiles, target) {
+		s.profiles = target
+		return nil
+	}
 	if s.path != "" {
 		data, err := json.MarshalIndent(target, "", "  ")
 		if err != nil {
@@ -379,10 +523,12 @@ func (s *FileProfileStore) commitLocked(target []*FileExtProfile) error {
 				return err // hard failure: memory and restart truth stay OLD
 			}
 			s.profiles = target
+			s.emptyAuth.Store(true)
 			return err // landed content: new truth, degraded durability surfaced
 		}
 	}
 	s.profiles = target
+	s.emptyAuth.Store(true)
 	return nil
 }
 
