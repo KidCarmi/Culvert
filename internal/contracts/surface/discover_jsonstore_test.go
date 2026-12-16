@@ -190,7 +190,8 @@ func TestJSONStore_APIBodyIsNotAStore(t *testing.T) {
 	if !ok || s.Class != JSONNotPersisted || s.Reason != originAPI {
 		t.Fatalf("handler site = %+v", s)
 	}
-	for _, d := range inv.Decls {
+	for i := range inv.Decls {
+		d := &inv.Decls[i]
 		if strings.HasSuffix(d.Key, ":color") {
 			t.Fatalf("API body key declared as a store key: %s", d.ID())
 		}

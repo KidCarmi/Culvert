@@ -377,7 +377,8 @@ func components(m *Manifest) []string {
 
 func (r *Report) kindCounts() string {
 	m := map[string]int{}
-	for _, d := range r.Declarations {
+	for i := range r.Declarations {
+		d := &r.Declarations[i]
 		m[d.Kind]++
 	}
 	return countList(m)
@@ -395,7 +396,8 @@ func countList(m map[string]int) string {
 func WriteDeclarations(w io.Writer, decls []Decl) error {
 	var b strings.Builder
 	b.WriteString("id\tkind\tcomponent\tkey\tdynamic\tpos\tdetail\n")
-	for _, d := range decls {
+	for i := range decls {
+		d := &decls[i]
 		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%t\t%s\t%s\n", d.ID(), d.Kind, d.Component, d.Key, d.Dynamic, d.Pos, d.Detail)
 	}
 	_, err := io.WriteString(w, b.String())

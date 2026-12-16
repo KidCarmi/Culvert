@@ -91,9 +91,10 @@ func deployDiscover(t *testing.T, dir string) *Inventory {
 }
 
 func declByID(inv *Inventory, id string) (Decl, bool) {
-	for _, d := range inv.Decls {
+	for i := range inv.Decls {
+		d := &inv.Decls[i]
 		if d.ID() == id {
-			return d, true
+			return *d, true
 		}
 	}
 	return Decl{}, false
@@ -148,7 +149,8 @@ func TestDeploy_ComposeResolvesToTheDeclaredFlagAndEnv(t *testing.T) {
 	requireEvidence(t, inv, "env:fx:FX_SECRET", "docker-compose.yml:11")
 	requireOccurrence(t, inv, "docker-compose.yml:9", "/data", "holds /data/rules.json")
 	requireOccurrence(t, inv, "docker-compose.yml:3", "clamav", "third-party image")
-	for _, d := range inv.Decls {
+	for i := range inv.Decls {
+		d := &inv.Decls[i]
 		if d.Kind == KindDeploy {
 			t.Errorf("a resolved occurrence became a new declaration: %s", d.ID())
 		}
