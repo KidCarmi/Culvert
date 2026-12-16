@@ -23,6 +23,7 @@ package main
 // it, because role gating then applies.
 
 import (
+	"errors"
 	"fmt"
 	"time"
 )
@@ -36,6 +37,17 @@ type haIntentGateState struct {
 	// queued before the startup flush is delivered only while ITS episode is
 	// still the open one (haIntentEpisodeOpen).
 	episode uint64
+	// legacy marks an episode that is a LEGACY RESTART REVALIDATION
+	// (ha_legacy_authority.go): the config was read; what is unknown is
+	// whether this node still leads.
+	legacy bool
+	// bootHold is armed at boot for a readable persisted LEGACY leader, before
+	// the Control Plane listener (and so the admin API, when the first bind
+	// fails) can take a request: until the authority decision resolves, the
+	// admin write gate holds distributed configuration (haWriteHold). It
+	// gates nothing else — the activation's initial publish of this node's
+	// own stores must still commit. clearIntentUnknown disarms it.
+	bootHold bool
 }
 
 // haIntentPageAfter is how many failed reads in one episode page: one
@@ -74,6 +86,21 @@ func (h *HAState) noteIntentUnreadable(err error) (page bool, episode uint64) {
 	return false, g.episode
 }
 
+// armBootRevalidationHold arms the boot write hold (haIntentGateState.bootHold).
+func (h *HAState) armBootRevalidationHold() {
+	h.mu.Lock()
+	h.intent.bootHold = true
+	h.mu.Unlock()
+}
+
+// bootRevalidationHeld reports whether the boot write hold is armed and no HA
+// role has been taken since.
+func (h *HAState) bootRevalidationHeld() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.intent.bootHold && h.role == ""
+}
+
 // clearIntentUnknown ends the episode: a read decided the intent. The episode
 // number is kept, so the next episode gets a new one.
 func (h *HAState) clearIntentUnknown() {
@@ -106,7 +133,10 @@ func (h *HAState) intentGate() (reason string, gated bool) {
 	if h.intent.reason == "" || h.role != "" {
 		return "", false
 	}
-	return fmt.Sprintf("the persisted HA config (%s) could not be read (%s) — this node cannot tell whether it leads, so it serves no leader-gated request until a read succeeds", haConfigFile, h.intent.reason), true
+	if h.intent.legacy {
+		return h.intent.reason + " — this node serves no leader-gated request and accepts no distributed-configuration change until its authority is established", true
+	}
+	return fmt.Sprintf("the persisted HA config (%s) could not be read (%s) — this node cannot tell whether it leads, so it serves no leader-gated request and accepts no distributed-configuration change until a read succeeds", haConfigFile, h.intent.reason), true
 }
 
 // haIntentRetryMin and haIntentRetryMax bound the resume retry's backoff.
@@ -137,8 +167,7 @@ func pageHAIntentUnreadable(err error, episode uint64) {
 	payload := AlertPayload{
 		Event:  "ha_resume_unfenced",
 		Source: "ha",
-		Detail: "the persisted HA config could not be read during the leadership resume (" + err.Error() +
-			"); leader-gated RPCs and CA issuance stay refused (no write authority) and the read is retried",
+		Detail: haIntentPageDetail(err),
 	}
 	if !startupAlertsFlushed() {
 		deferStartupAlertWhile("ha_resume_unfenced", payload, func() bool { return globalHA.haIntentEpisodeOpen(episode) })
@@ -170,4 +199,16 @@ func (h *HAState) unfencedLeader() bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.role == "leader" && h.lease != nil && h.leaseEpoch == 0
+}
+
+// haIntentPageDetail words the episode page: a read failure, or a legacy
+// restart whose authority could not be established.
+func haIntentPageDetail(err error) string {
+	if errors.Is(err, errLegacyAuthorityNotEstablished) {
+		return err.Error() + "; this node did NOT resume leadership: leader-gated RPCs, CA issuance and " +
+			"distributed-configuration changes stay refused, the proxy keeps serving its last configuration, and the " +
+			"check is retried. If the standby is permanently gone, promote this node from the HA panel."
+	}
+	return "the persisted HA config could not be read during the leadership resume (" + err.Error() +
+		"); leader-gated RPCs and CA issuance stay refused (no write authority) and the read is retried"
 }

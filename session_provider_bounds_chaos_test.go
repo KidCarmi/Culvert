@@ -32,6 +32,10 @@ import (
 // gate suppresses the line for every later test in the package.
 func c72Setup(t *testing.T, posture string) {
 	t.Helper()
+	// An IdP activation in the test (an Upsert) establishes the durable
+	// proxy-authentication posture (AUTH-006), which has no way down; without
+	// this reset it leaked into later tests as "established, no provider".
+	t.Cleanup(resetProxyAuthPostureForTest)
 	prevReg := idpRegistry
 	prof := &IdPProfile{ID: "corp", Type: IdPTypeSAML, Enabled: true, Name: "Corp SSO"}
 	reg := &IdPRegistry{live: map[string]IdentityProvider{}}

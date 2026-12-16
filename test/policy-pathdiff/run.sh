@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cross-path policy differential (shadow, non-blocking).
 #   usage: test/policy-pathdiff/run.sh [report dir]
-# Exit 0 only if the generator's own tests and all five suites RAN and matched the
+# Exit 0 only if the generator's own tests and all seven suites RAN and matched the
 # reviewed baselines. 1 = behaviour drift, a vacuous stratum or a dead comparator.
 # 2 = a suite missing or skipped (never reported as a pass).
 # To re-record the baselines after a reviewed change: PATHDIFF_WRITE_BASELINE=1 run.sh
@@ -10,7 +10,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 REPORT="${1:-$(mktemp -d)}"; mkdir -p "$REPORT"; REPORT="$(cd "$REPORT" && pwd)"
 cd "$ROOT" || exit 2
-SUITES="Generated Controls ActionDispatch DialAlias Review"
+SUITES="Generated Controls ActionDispatch DialAlias Review SOCKS5 SOCKS5Controls"
 
 go test -tags policy_pathdiff -count=1 ./internal/pathdiffgen/ > "$REPORT/generator.log" 2>&1
 grc=$?
@@ -21,6 +21,7 @@ PATHDIFF_OUT="$REPORT/report.json" PATHDIFF_REVIEW_OUT="$REPORT/review.json" \
 PATHDIFF_BASELINE="$HERE/baseline.json" \
 PATHDIFF_DISPATCH_BASELINE="$HERE/baseline-dispatch.json" \
 PATHDIFF_DIAL_BASELINE="$HERE/baseline-dial.json" \
+PATHDIFF_SOCKS5_BASELINE="$HERE/baseline-socks5.json" PATHDIFF_SOCKS5_OUT="$REPORT/socks5.json" \
 PATHDIFF_REVIEW="$HERE/review_predictions.jsonl" \
   go test -tags policy_pathdiff -count=1 -timeout 15m -v -run '^TestPathDiff_' . > "$REPORT/pathdiff.log" 2>&1
 rc=$?
@@ -37,5 +38,5 @@ done
 if grep -qE '^[[:space:]]*--- SKIP' "$REPORT/pathdiff.log"; then
   echo "INCOMPLETE: a suite was skipped -- refusing to report a pass"; [ "$status" -eq 0 ] && status=2
 fi
-[ "$status" -eq 0 ] && echo "policy pathdiff: generator tests + 5/5 suites ran and matched the reviewed baselines"
+[ "$status" -eq 0 ] && echo "policy pathdiff: generator tests + 7/7 suites ran and matched the reviewed baselines"
 exit "$status"

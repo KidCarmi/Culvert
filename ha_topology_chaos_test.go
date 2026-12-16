@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -92,7 +93,17 @@ func TestChaos71_HATransitionsRepublishTheCPAddressList(t *testing.T) {
 	}
 	check("promote", []string{newLeader, myAddr})
 
-	// 5. Enable HA anew with yet another peer.
+	// 5. Enable HA anew with yet another peer. EnableAsLeader refuses a node
+	// that holds an HA role (ADR-0064 part C: a fresh enable never replaces a
+	// held role); the enable is the one a process with HA off makes — a
+	// fresh HAState, the topology source from here on.
+	if _, err := h.EnableAsLeader("10.0.0.4:50051", false); !errors.Is(err, errHARoleHeld) {
+		t.Fatalf("enable over a held role: err=%v, want errHARoleHeld", err)
+	}
+	h.Stop()
+	h = &HAState{}
+	cpUseTopologySource(t, h)
+	t.Cleanup(h.Stop)
 	const enablePeer = "10.0.0.5:50051"
 	if _, err := h.EnableAsLeader(enablePeer, false); err != nil {
 		t.Fatalf("enable: %v", err)

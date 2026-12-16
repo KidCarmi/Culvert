@@ -181,7 +181,10 @@ func TestRulesetIngress_ReplaceImportRefusesWhatThePolicyAPIRefuses(t *testing.T
 
 // Control for the test above: a ruleset the policy API accepts imports in
 // replace mode, is audited and versioned, and what the store exports imports
-// back unchanged.
+// back unchanged. One rule is unnumbered: alone it is valid (it installs at
+// priority 0). Two unnumbered rules would share priority 0, which ReplaceAll
+// keeps as written and so is refused as a tie (POL-006), unlike the policy
+// API, whose Add gives each a free priority.
 func TestRulesetIngress_ReplaceImportStillAcceptsAValidRuleset(t *testing.T) {
 	ingressFixture(t)
 	exportedAt := "ingress/" + t.Name()
@@ -189,7 +192,7 @@ func TestRulesetIngress_ReplaceImportStillAcceptsAValidRuleset(t *testing.T) {
 		{Name: "quarantine", Priority: 1, Action: ActionDrop, SourceIP: "10.0.0.0/24"},
 		{Name: "single", Priority: 2, Action: ActionBlockPage, SourceIP: "2001:db8::1", DestFQDN: "b.example"},
 		{Name: "unnumbered-a", Action: ActionAllow, DestFQDN: "c.example"},
-		{Name: "unnumbered-b", Action: ActionAllow, DestFQDN: "d.example", Schedule: &PolicySchedule{Timezone: "UTC"}},
+		{Name: "scheduled", Priority: 3, Action: ActionAllow, DestFQDN: "d.example", Schedule: &PolicySchedule{Timezone: "UTC"}},
 	}
 	w := ingressImport(t, "mode=replace", exportedAt, rules)
 	if w.Code != http.StatusOK {

@@ -49,13 +49,26 @@ import (
 // the settings writer domain, so a bulk publish can never interleave with an
 // interactive mutation's read→persist→publish critical section. Runtime-only
 // — the caller owns persistence semantics (CP snapshot: CP-authoritative,
-// deliberately not written to the follower's admin_settings; startup: YAML
+// deliberately not written to the follower's admin_settings, which a promoted
+// standby writes once at promotion (ha_promotion_handover.go); startup: YAML
 // seed, durable at the first ordinary save). The Rewriter's legacy-backfill
 // count is not surfaced here: every caller publishes a canonical set.
 func publishRewriteRules(rules []RewriteRule) {
 	adminSettingsMu.Lock()
 	defer adminSettingsMu.Unlock()
 	rewriter.SetRules(rules)
+}
+
+// publishRewriteRulesFromPeer is publishRewriteRules for the CP snapshot
+// apply: a non-nil rule list in a peer's snapshot is the leader's authority,
+// so the install proves it whatever the rewriter held, an empty list over an
+// empty, unproven one included (Rewriter.SetRulesFromPeer, CLU-010). The
+// startup/YAML seeds keep publishRewriteRules and its "only a change proves"
+// rule.
+func publishRewriteRulesFromPeer(rules []RewriteRule) {
+	adminSettingsMu.Lock()
+	defer adminSettingsMu.Unlock()
+	rewriter.SetRulesFromPeer(rules)
 }
 
 // installRewriteRulesDurable installs a whole target rule set durable-or-

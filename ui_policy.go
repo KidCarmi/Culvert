@@ -30,11 +30,16 @@ func blocklistCleanupUnattributed(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no blocklist feeds configured — refusing to purge unattributed entries (they may be static-file or imported operator data)", http.StatusConflict)
 		return
 	}
-	removed := bl.RemoveUnattributedFeedEntries()
+	removed, perr := bl.RemoveUnattributedFeedEntriesErr()
 	logger.Printf("UI: removed %d unattributed blocklist entries", removed)
+	if perr != nil {
+		respondUnpersisted(w, r, "blocklist.cleanup.unattributed", fmt.Sprintf("%d host(s)", removed), "blocklist cleanup", perr)
+		return
+	}
 	auditEvent(r, "blocklist.cleanup.unattributed", fmt.Sprintf("%d host(s)", removed), "")
 	saveConfigVersion(sessionAdmin(r), "blocklist.cleanup.unattributed")
-	jsonOK(w, map[string]any{"removed": removed})
+	pubErr := publishClusterSettingChange("blocklist.cleanup.unattributed")
+	writeClusterSettingResult(w, map[string]any{"removed": removed}, pubErr)
 }
 
 func apiBlocklist(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +140,6 @@ func blocklistAdd(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
-	added := 0
 	var outcome blocklistAddOutcome
 	if body.Host != "" {
 		body.Hosts = append(body.Hosts, body.Host)
@@ -166,15 +170,20 @@ func blocklistAdd(w http.ResponseWriter, r *http.Request) {
 		}
 		valid = append(valid, h)
 	}
-	added = bl.AddManualBulk(valid)
+	added, perr := bl.AddManualBulkErr(valid)
 	for _, h := range valid {
 		logger.Printf("UI: blocked %q", sanitizeLog(h))
 	}
+	if perr != nil {
+		respondUnpersisted(w, r, "blocklist.add", fmt.Sprintf("%d host(s)", added), "blocklist entries", perr)
+		return
+	}
 	auditEvent(r, "blocklist.add", fmt.Sprintf("%d host(s)", added), strings.Join(body.Hosts, ", "))
 	saveConfigVersion(sessionAdmin(r), "blocklist.add")
+	pubErr := publishClusterSettingChange("blocklist.add")
 	// Additive operator feedback only (blocklist_add_feedback.go): what was
 	// stored, audited and versioned above is unchanged.
-	jsonOK(w, outcome.response(valid, added))
+	writeClusterSettingResult(w, outcome.response(valid, added), pubErr)
 }
 
 func blocklistDelete(w http.ResponseWriter, r *http.Request) {
@@ -190,30 +199,40 @@ func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := decodeJSON(r, &body); err == nil && len(body.Hosts) > 0 {
 			removed := 0
+			var perrs []error
 			for _, h := range body.Hosts {
 				h = strings.TrimSpace(h)
 				if h == "" {
 					continue
 				}
-				bl.Remove(h)
+				perrs = append(perrs, bl.RemoveErr(h))
 				removed++
 			}
-			bl.Save()
+			perrs = append(perrs, bl.SaveErr())
 			logger.Printf("UI: bulk unblocked %d host(s)", removed)
+			if perr := errors.Join(perrs...); perr != nil {
+				respondUnpersisted(w, r, "blocklist.bulk_remove", fmt.Sprintf("%d host(s)", removed), "blocklist removal", perr)
+				return
+			}
 			auditEvent(r, "blocklist.bulk_remove", fmt.Sprintf("%d host(s)", removed), "")
 			saveConfigVersion(sessionAdmin(r), "blocklist.bulk_remove")
-			jsonOK(w, map[string]any{"removed": removed})
+			pubErr := publishClusterSettingChange("blocklist.bulk_remove")
+			writeClusterSettingResult(w, map[string]any{"removed": removed}, pubErr)
 			return
 		}
 		http.Error(w, "missing host param or hosts body", http.StatusBadRequest)
 		return
 	}
-	bl.Remove(host)
-	bl.Save()
+	perr := errors.Join(bl.RemoveErr(host), bl.SaveErr())
 	logger.Printf("UI: unblocked %q", sanitizeLog(host))
+	if perr != nil {
+		respondUnpersisted(w, r, "blocklist.remove", host, "blocklist removal", perr)
+		return
+	}
 	auditEvent(r, "blocklist.remove", host, "")
 	saveConfigVersion(sessionAdmin(r), "blocklist.remove")
-	w.WriteHeader(http.StatusNoContent)
+	pubErr := publishClusterSettingChange("blocklist.remove")
+	writeClusterSettingNoContent(w, map[string]any{"removed": host}, pubErr)
 }
 
 // GET/POST /api/blocklist/mode — switch between "block" and "allow" modes.
@@ -237,7 +256,10 @@ func apiBlocklistMode(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `mode must be "block" or "allow"`, http.StatusBadRequest)
 			return
 		}
-		bl.SetMode(body.Mode)
+		if err := bl.SetModeErr(body.Mode); err != nil {
+			respondUnpersisted(w, r, "blocklist.mode", body.Mode, "blocklist mode", err)
+			return
+		}
 		auditEvent(r, "blocklist.mode", body.Mode, "")
 		// Snapshot for rollback: BlocklistMode is in the rollback
 		// surface (captureConfigBackup at configversion.go:64 +
@@ -361,13 +383,27 @@ func blocklistFeedDelete(w http.ResponseWriter, r *http.Request) {
 	// episode so a different feed's outage can page (CHAOS-123).
 	noteBlocklistFeedsRemoved()
 	purged := 0
+	var perr error
 	if r.URL.Query().Get("purge") == "entries" {
-		purged = bl.RemoveByFeedSource(feedURL)
+		purged, perr = bl.RemoveByFeedSourceErr(feedURL)
 		logger.Printf("UI: feed %q deleted, purged %d attributed entries", sanitizeLog(feedURL), purged)
+	}
+	if perr != nil {
+		// The feed-config removal itself still persists through admin
+		// settings; only the purge of its entries failed to land.
+		respondUnpersisted(w, r, "blocklist.feed.delete", feedURL, "feed removed; purge of its entries", perr)
+		adminSettingsSave()
+		return
 	}
 	auditEvent(r, "blocklist.feed.delete", feedURL, fmt.Sprintf("purged %d attributed entries", purged))
 	adminSettingsSave()
-	jsonOK(w, map[string]any{"ok": true, "purged": purged})
+	// The feed configuration is node-local; a purge changes the blocklist the
+	// snapshot carries.
+	var pubErr error
+	if r.URL.Query().Get("purge") == "entries" {
+		pubErr = publishClusterSettingChange("blocklist.feed.delete")
+	}
+	writeClusterSettingResult(w, map[string]any{"ok": true, "purged": purged}, pubErr)
 }
 
 // POST /api/blocklist/feed/sync        → sync all feeds now (synchronous)
@@ -389,11 +425,14 @@ func apiBlocklistFeedSync(w http.ResponseWriter, r *http.Request) {
 		count, err = blFeedSyncer.SyncAll()
 	}
 	auditEvent(r, "blocklist.feed.sync", feedURL, "")
+	// Published on the error path too: a multi-feed sync can merge some feeds
+	// before one fails, and what merged is enforced here.
+	pubErr := publishClusterSettingChange("blocklist.feed.sync")
 	if err != nil {
 		http.Error(w, "sync failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	jsonOK(w, map[string]any{"ok": true, "domains_synced": count})
+	writeClusterSettingResult(w, map[string]any{"ok": true, "domains_synced": count}, pubErr)
 }
 
 // GET /api/blocklist/exceptions        → list all exception hosts
@@ -423,19 +462,10 @@ func apiBlocklistExceptions(w http.ResponseWriter, r *http.Request) {
 		if body.Host != "" {
 			body.Hosts = append(body.Hosts, body.Host)
 		}
-		added := 0
-		for _, h := range body.Hosts {
-			h = strings.TrimSpace(h)
-			if h == "" {
-				continue
-			}
-			if len(h) > 253 {
-				logger.Printf("UI: exception entry too long, skipped: %q…", sanitizeLog(h[:50]))
-				continue
-			}
-			bl.AddException(h)
-			logger.Printf("UI: blocklist exception added %q", sanitizeLog(h))
-			added++
+		added, perr := addBlocklistExceptions(body.Hosts)
+		if perr != nil {
+			respondUnpersisted(w, r, "blocklist.exception.add", fmt.Sprintf("%d host(s)", added), "blocklist exceptions", perr)
+			return
 		}
 		auditEvent(r, "blocklist.exception.add", fmt.Sprintf("%d host(s)", added), strings.Join(body.Hosts, ", "))
 		jsonOK(w, map[string]any{"ok": true, "added": added})
@@ -449,14 +479,40 @@ func apiBlocklistExceptions(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "host required", http.StatusBadRequest)
 			return
 		}
-		bl.RemoveException(host)
+		perr := bl.RemoveExceptionErr(host)
 		logger.Printf("UI: blocklist exception removed %q", sanitizeLog(host))
+		if perr != nil {
+			respondUnpersisted(w, r, "blocklist.exception.remove", host, "blocklist exception removal", perr)
+			return
+		}
 		auditEvent(r, "blocklist.exception.remove", host, "")
 		jsonOK(w, map[string]any{"ok": true})
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// addBlocklistExceptions applies every valid host and reports how many were
+// added plus the joined persist error of their sidecar writes (each host is
+// applied in memory regardless).
+func addBlocklistExceptions(hosts []string) (int, error) {
+	added := 0
+	var perrs []error
+	for _, h := range hosts {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		if len(h) > 253 {
+			logger.Printf("UI: exception entry too long, skipped: %q…", sanitizeLog(h[:50]))
+			continue
+		}
+		perrs = append(perrs, bl.AddExceptionErr(h))
+		logger.Printf("UI: blocklist exception added %q", sanitizeLog(h))
+		added++
+	}
+	return added, errors.Join(perrs...)
 }
 
 // ── URL Categories ─────────────────────────────────────────────────────────
@@ -522,7 +578,8 @@ func apiCategoryGroups(w http.ResponseWriter, r *http.Request) {
 		}
 		auditEvent(r, "category-group.create", g.Name, fmt.Sprintf("%d categories", len(g.Categories)))
 		saveConfigVersion(sessionAdmin(r), "category-group.create")
-		jsonOK(w, map[string]any{"ok": true, "group": g, "version": globalCategoryGroups.Version()})
+		pubErr := publishClusterSettingChange("category-group.create")
+		writeClusterSettingResult(w, map[string]any{"ok": true, "group": g, "version": globalCategoryGroups.Version()}, pubErr)
 
 	case http.MethodPut:
 		if !requireRole(w, r, RoleOperator) {
@@ -558,60 +615,14 @@ func apiCategoryGroups(w http.ResponseWriter, r *http.Request) {
 		}
 		auditEvent(r, "category-group.update", body.Name, fmt.Sprintf("%d categories", len(body.Categories)))
 		saveConfigVersion(sessionAdmin(r), "category-group.update")
-		jsonOK(w, map[string]any{"ok": true})
+		pubErr := publishClusterSettingChange("category-group.update")
+		writeClusterSettingResult(w, map[string]any{"ok": true}, pubErr)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
-		// Blocker B: reference scan + durable delete as one atomic decision
-		// under the exclusive side of the reference-integrity gate.
-		refScanDeleteLock()
-		defer refScanDeleteUnlock()
-		// Stable-ID addressing (rename-safe); resolve to the current name for the
-		// reference-integrity check + audit, then delete by id.
-		if id := strings.TrimSpace(r.URL.Query().Get("id")); id != "" {
-			before := globalCategoryGroups.GetByID(id)
-			if before == nil {
-				http.Error(w, "group not found", http.StatusNotFound)
-				return
-			}
-			if deleteBlockedByReferences(w, r, "category-group", before.Name, "category-group.remove.blocked") {
-				return
-			}
-			var name string
-			err := globalCategoryGroups.MutateDurable(parseIfVersion(r), func() error {
-				n, derr := globalCategoryGroups.DeleteByID(id)
-				name = n
-				return derr
-			})
-			if writeObjectMutationError(w, err) {
-				return
-			}
-			auditEventDiffID(r, "category-group.delete", name, id, "", nil, nil)
-			saveConfigVersion(sessionAdmin(r), "category-group.delete")
-			jsonOK(w, map[string]any{"ok": true, "version": globalCategoryGroups.Version()})
-			return
-		}
-		name := strings.TrimSpace(r.URL.Query().Get("name"))
-		if name == "" {
-			http.Error(w, "name is required", http.StatusBadRequest)
-			return
-		}
-		// Referential integrity (policy-refs P0): block via the shared
-		// objectReferences walk so this 409 and GET /api/objects/references
-		// stay a single source of truth.
-		if deleteBlockedByReferences(w, r, "category-group", name, "category-group.remove.blocked") {
-			return
-		}
-		if err := globalCategoryGroups.MutateDurable(nil, func() error {
-			return globalCategoryGroups.Delete(name)
-		}); writeObjectMutationError(w, err) {
-			return
-		}
-		auditEvent(r, "category-group.delete", name, "")
-		saveConfigVersion(sessionAdmin(r), "category-group.delete")
-		jsonOK(w, map[string]any{"ok": true})
+		categoryGroupDeleteDoor.serve(w, r)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -664,7 +675,6 @@ func apiCategoryGroupUpdateByID(w http.ResponseWriter, r *http.Request, id, name
 	// 2xx with a known-failed durable domain — and converges at the next
 	// restart via reconcileObjectRefNames (the object store owns name truth).
 	var cascadeErr error
-	policyGen := runningPolicyGeneration()
 	if renamed {
 		cascadeErr = cascadeCategoryGroupRenameDurable(id, before.Name, newName)
 		detail += ", renamed from " + sanitizeLog(before.Name)
@@ -681,9 +691,9 @@ func apiCategoryGroupUpdateByID(w http.ResponseWriter, r *http.Request, id, name
 	}
 	auditEventDiffID(r, "category-group.update", auditName, id, detail, nil, nil)
 	saveConfigVersion(sessionAdmin(r), "category-group.update")
-	// A rename that rewrote running rules changed the served rulebase.
-	pubErr := publishIfRunningPolicyChangedSince(policyGen, "category-group.rename")
-	jsonOK(w, withClusterPublishRejection(map[string]any{"ok": true, "version": globalCategoryGroups.Version()}, pubErr))
+	// The group is in the snapshot (and a rename rewrote running rules).
+	pubErr := publishClusterSettingChange("category-group.update")
+	writeClusterSettingResult(w, map[string]any{"ok": true, "version": globalCategoryGroups.Version()}, pubErr)
 }
 
 // cascadeCategoryGroupRenameDurable cascades a category-group rename onto
@@ -693,10 +703,12 @@ func apiCategoryGroupUpdateByID(w http.ResponseWriter, r *http.Request, id, name
 // and reconcileObjectRefNames converges at the next restart.
 func cascadeCategoryGroupRenameDurable(id, oldName, newName string) error {
 	var cascadeErr error
-	if n := policyStore.CascadeDestCategoryGroupRename(id, oldName, newName); n > 0 {
-		if perr := policyStore.SaveErr(); perr != nil && !errors.Is(perr, fileutil.ErrReplacedNotSynced) {
-			cascadeErr = fmt.Errorf("running policy: %w", perr)
-		}
+	// One durable commit of the running store (CLU-010): a publication waits
+	// for the write.
+	if _, perr := policyStore.applyDurably(func() int {
+		return policyStore.CascadeDestCategoryGroupRename(id, oldName, newName)
+	}); perr != nil && !errors.Is(perr, fileutil.ErrReplacedNotSynced) {
+		cascadeErr = fmt.Errorf("running policy: %w", perr)
 	}
 	if derr := policyDraft.cascadeDestCategoryGroupRename(id, oldName, newName); derr != nil {
 		if cascadeErr != nil {
@@ -754,7 +766,8 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 		}
 		auditEvent(r, "decryption-profile.create", created.Name, "")
 		saveConfigVersion(sessionAdmin(r), "decryption-profile.create")
-		jsonOK(w, map[string]any{"ok": true, "profile": created, "version": globalDecryptionProfiles.Version()})
+		pubErr := publishClusterSettingChange("decryption-profile.create")
+		writeClusterSettingResult(w, map[string]any{"ok": true, "profile": created, "version": globalDecryptionProfiles.Version()}, pubErr)
 
 	case http.MethodPut:
 		if !requireRole(w, r, RoleOperator) {
@@ -812,12 +825,12 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 			// a truthful 500 (never 2xx with a known-failed durable domain), and
 			// converges at the next restart via reconcileObjectRefNames.
 			var cascadeErr error
-			policyGen := runningPolicyGeneration()
 			if renamed {
-				if n := policyStore.CascadeDecryptionProfileRename(id, before.Name, newName); n > 0 {
-					if perr := policyStore.SaveErr(); perr != nil && !errors.Is(perr, fileutil.ErrReplacedNotSynced) {
-						cascadeErr = fmt.Errorf("running policy: %w", perr)
-					}
+				// One durable commit of the running store (CLU-010).
+				if _, perr := policyStore.applyDurably(func() int {
+					return policyStore.CascadeDecryptionProfileRename(id, before.Name, newName)
+				}); perr != nil && !errors.Is(perr, fileutil.ErrReplacedNotSynced) {
+					cascadeErr = fmt.Errorf("running policy: %w", perr)
 				}
 				if derr := policyDraft.cascadeDecryptionProfileRename(id, before.Name, newName); derr != nil {
 					if cascadeErr != nil {
@@ -840,9 +853,9 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 			}
 			auditEventDiffID(r, "decryption-profile.update", auditName, id, detail, nil, nil)
 			saveConfigVersion(sessionAdmin(r), "decryption-profile.update")
-			// A rename that rewrote running rules changed the served rulebase.
-			pubErr := publishIfRunningPolicyChangedSince(policyGen, "decryption-profile.rename")
-			jsonOK(w, withClusterPublishRejection(map[string]any{"ok": true, "version": globalDecryptionProfiles.Version()}, pubErr))
+			// The profile is in the snapshot (and a rename rewrote running rules).
+			pubErr := publishClusterSettingChange("decryption-profile.update")
+			writeClusterSettingResult(w, map[string]any{"ok": true, "version": globalDecryptionProfiles.Version()}, pubErr)
 			return
 		}
 		if err := globalDecryptionProfiles.MutateDurable(nil, func() error {
@@ -852,60 +865,14 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 		}
 		auditEvent(r, "decryption-profile.update", p.Name, "")
 		saveConfigVersion(sessionAdmin(r), "decryption-profile.update")
-		jsonOK(w, map[string]any{"ok": true})
+		pubErr := publishClusterSettingChange("decryption-profile.update")
+		writeClusterSettingResult(w, map[string]any{"ok": true}, pubErr)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
-		// Blocker B: reference scan + durable delete as one atomic decision
-		// under the exclusive side of the reference-integrity gate.
-		refScanDeleteLock()
-		defer refScanDeleteUnlock()
-		// Stable-ID addressing (rename-safe); resolve to the current name for the
-		// reference-integrity check + audit, then delete by id.
-		if id := strings.TrimSpace(r.URL.Query().Get("id")); id != "" {
-			before := globalDecryptionProfiles.GetByID(id)
-			if before == nil {
-				http.Error(w, "profile not found", http.StatusNotFound)
-				return
-			}
-			if deleteBlockedByReferences(w, r, "decryption-profile", before.Name, "decryption-profile.remove.blocked") {
-				return
-			}
-			var name string
-			err := globalDecryptionProfiles.MutateDurable(parseIfVersion(r), func() error {
-				n, derr := globalDecryptionProfiles.DeleteByID(id)
-				name = n
-				return derr
-			})
-			if writeObjectMutationError(w, err) {
-				return
-			}
-			auditEventDiffID(r, "decryption-profile.delete", name, id, "", nil, nil)
-			saveConfigVersion(sessionAdmin(r), "decryption-profile.delete")
-			jsonOK(w, map[string]any{"ok": true, "version": globalDecryptionProfiles.Version()})
-			return
-		}
-		name := strings.TrimSpace(r.URL.Query().Get("name"))
-		if name == "" {
-			http.Error(w, "name is required", http.StatusBadRequest)
-			return
-		}
-		// Referential integrity: block while any rule references it, via the shared
-		// objectReferences walk so this 409 and GET /api/objects/references stay a
-		// single source of truth.
-		if deleteBlockedByReferences(w, r, "decryption-profile", name, "decryption-profile.remove.blocked") {
-			return
-		}
-		if err := globalDecryptionProfiles.MutateDurable(nil, func() error {
-			return globalDecryptionProfiles.Delete(name)
-		}); writeObjectMutationError(w, err) {
-			return
-		}
-		auditEvent(r, "decryption-profile.delete", name, "")
-		saveConfigVersion(sessionAdmin(r), "decryption-profile.delete")
-		jsonOK(w, map[string]any{"ok": true})
+		decryptionProfileDeleteDoor.serve(w, r)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1128,6 +1095,23 @@ func apiDecryptionExclusionTunables(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// refuseReservedCategoryCreate refuses CREATING a category whose name
+// case-folds to the reserved wildcard "Any" (POL-008). A category that already
+// exists under such a name (created before this check) is not refused: it
+// stays loadable, editable and deletable, and rules that reference it keep
+// matching exactly as before. Returns true when the 400 has been written.
+func refuseReservedCategoryCreate(w http.ResponseWriter, name string) bool {
+	if !reservedCategoryName(name) {
+		return false
+	}
+	if _, exists := catStore.BuiltInFlag(name); exists {
+		return false
+	}
+	http.Error(w, fmt.Sprintf(`category name %q is reserved: "Any" means any destination in a policy rule; choose another name`, name),
+		http.StatusBadRequest)
+	return true
+}
+
 func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,gocognit // CRUD handler: one branch per HTTP method is intentional
 	switch r.Method {
 	case http.MethodGet:
@@ -1160,6 +1144,9 @@ func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,
 			http.Error(w, "category cannot contain more than 10000 hosts", http.StatusBadRequest)
 			return
 		}
+		if refuseReservedCategoryCreate(w, body.Name) {
+			return
+		}
 		if ifRev := parseIfRevision(r); ifRev != nil {
 			// v2 fenced STRICT create (2D-B §9/§10): fence + mutation +
 			// durable publish in one serialization domain; an existing name
@@ -1173,7 +1160,8 @@ func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,
 			recomposeSignedFeedTaxonomy()
 			auditEvent(r, "urlcat.create", body.Name, fmt.Sprintf("%d host(s)", len(body.Hosts)))
 			saveConfigVersion(sessionAdmin(r), "urlcat.create")
-			jsonOK(w, map[string]any{"name": body.Name, "revision": catStore.ContentFingerprint()})
+			pubErr := publishClusterSettingChange("urlcat.create")
+			writeClusterSettingResult(w, map[string]any{"name": body.Name, "revision": catStore.ContentFingerprint()}, pubErr)
 			return
 		}
 		if err := catStore.Set(body.Name, body.Hosts, false); err != nil {
@@ -1186,7 +1174,8 @@ func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,
 		recomposeSignedFeedTaxonomy()
 		auditEvent(r, "urlcat.create", body.Name, fmt.Sprintf("%d host(s)", len(body.Hosts)))
 		saveConfigVersion(sessionAdmin(r), "urlcat.create")
-		jsonOK(w, map[string]string{"name": body.Name})
+		pubErr := publishClusterSettingChange("urlcat.create")
+		writeClusterSettingResult(w, map[string]string{"name": body.Name}, pubErr)
 
 	case http.MethodPut:
 		if !requireRole(w, r, RoleOperator) {
@@ -1226,7 +1215,13 @@ func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,
 			recomposeSignedFeedTaxonomy()
 			auditEvent(r, "urlcat.update", name, fmt.Sprintf("%d host(s)", len(body.Hosts)))
 			saveConfigVersion(sessionAdmin(r), "urlcat.update")
-			jsonOK(w, map[string]any{"name": name, "revision": catStore.ContentFingerprint()})
+			pubErr := publishClusterSettingChange("urlcat.update")
+			writeClusterSettingResult(w, map[string]any{"name": name, "revision": catStore.ContentFingerprint()}, pubErr)
+			return
+		}
+		// The legacy PUT is an upsert (catStore.Set creates a missing name), so
+		// it is a creation door too.
+		if refuseReservedCategoryCreate(w, name) {
 			return
 		}
 		// Preserve builtIn flag when updating.
@@ -1246,7 +1241,8 @@ func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,
 		recomposeSignedFeedTaxonomy()
 		auditEvent(r, "urlcat.update", name, fmt.Sprintf("%d host(s)", len(body.Hosts)))
 		saveConfigVersion(sessionAdmin(r), "urlcat.update")
-		jsonOK(w, map[string]string{"name": name})
+		pubErr := publishClusterSettingChange("urlcat.update")
+		writeClusterSettingResult(w, map[string]string{"name": name}, pubErr)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
@@ -1293,7 +1289,8 @@ func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,
 			recomposeSignedFeedTaxonomy()
 			auditEvent(r, "urlcat.delete", name, "")
 			saveConfigVersion(sessionAdmin(r), "urlcat.delete")
-			w.WriteHeader(http.StatusNoContent)
+			pubErr := publishClusterSettingChange("urlcat.delete")
+			writeClusterSettingNoContent(w, map[string]any{"name": name}, pubErr)
 			return
 		}
 		if err := catStore.Delete(name); err != nil {
@@ -1305,7 +1302,8 @@ func apiURLCat(w http.ResponseWriter, r *http.Request) { //nolint:cyclop,funlen,
 		recomposeSignedFeedTaxonomy()
 		auditEvent(r, "urlcat.delete", name, "")
 		saveConfigVersion(sessionAdmin(r), "urlcat.delete")
-		w.WriteHeader(http.StatusNoContent)
+		pubErr := publishClusterSettingChange("urlcat.delete")
+		writeClusterSettingNoContent(w, map[string]any{"name": name}, pubErr)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1349,7 +1347,8 @@ func apiURLCatHost(w http.ResponseWriter, r *http.Request) {
 			recomposeSignedFeedTaxonomy()
 			auditEvent(r, "urlcat.host.add", body.Category, body.Host)
 			saveConfigVersion(sessionAdmin(r), "urlcat.host.add")
-			jsonOK(w, map[string]any{"category": body.Category, "host": body.Host, "revision": catStore.ContentFingerprint()})
+			pubErr := publishClusterSettingChange("urlcat.host.add")
+			writeClusterSettingResult(w, map[string]any{"category": body.Category, "host": body.Host, "revision": catStore.ContentFingerprint()}, pubErr)
 			return
 		}
 		if err := catStore.AddHost(body.Category, body.Host); err != nil {
@@ -1361,7 +1360,8 @@ func apiURLCatHost(w http.ResponseWriter, r *http.Request) {
 		recomposeSignedFeedTaxonomy()
 		auditEvent(r, "urlcat.host.add", body.Category, body.Host)
 		saveConfigVersion(sessionAdmin(r), "urlcat.host.add")
-		jsonOK(w, map[string]string{"category": body.Category, "host": body.Host})
+		pubErr := publishClusterSettingChange("urlcat.host.add")
+		writeClusterSettingResult(w, map[string]string{"category": body.Category, "host": body.Host}, pubErr)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
@@ -1390,7 +1390,8 @@ func apiURLCatHost(w http.ResponseWriter, r *http.Request) {
 			recomposeSignedFeedTaxonomy()
 			auditEvent(r, "urlcat.host.remove", category, host)
 			saveConfigVersion(sessionAdmin(r), "urlcat.host.remove")
-			w.WriteHeader(http.StatusNoContent)
+			pubErr := publishClusterSettingChange("urlcat.host.remove")
+			writeClusterSettingNoContent(w, map[string]any{"category": category, "host": host}, pubErr)
 			return
 		}
 		if err := catStore.RemoveHost(category, host); err != nil {
@@ -1400,7 +1401,8 @@ func apiURLCatHost(w http.ResponseWriter, r *http.Request) {
 		recomposeSignedFeedTaxonomy()
 		auditEvent(r, "urlcat.host.remove", category, host)
 		saveConfigVersion(sessionAdmin(r), "urlcat.host.remove")
-		w.WriteHeader(http.StatusNoContent)
+		pubErr := publishClusterSettingChange("urlcat.host.remove")
+		writeClusterSettingNoContent(w, map[string]any{"category": category, "host": host}, pubErr)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1763,7 +1765,8 @@ func apiRewriteAdd(w http.ResponseWriter, r *http.Request) {
 	logger.Printf("UI: rewrite rule added stableId=%s host=%q", sanitizeLog(added.StableID), sanitizeLog(added.Host))
 	auditEvent(r, "rewrite.add", fmt.Sprintf("stableId=%s host=%s", added.StableID, added.Host), "")
 	saveConfigVersion(sessionAdmin(r), "rewrite.add")
-	jsonOK(w, added)
+	pubErr := publishClusterSettingChange("rewrite.add")
+	writeClusterSettingResult(w, added, pubErr)
 }
 
 // apiRewriteRemove is the DELETE branch of apiRewrite (the caller has already
@@ -1822,7 +1825,8 @@ func apiRewriteRemove(w http.ResponseWriter, r *http.Request) {
 	logger.Printf("UI: rewrite rule removed stableId=%s", sanitizeLog(removedStable))
 	auditEvent(r, "rewrite.remove", "stableId="+removedStable, "")
 	saveConfigVersion(sessionAdmin(r), "rewrite.remove")
-	w.WriteHeader(http.StatusNoContent)
+	pubErr := publishClusterSettingChange("rewrite.remove")
+	writeClusterSettingNoContent(w, map[string]any{"stableId": removedStable}, pubErr)
 }
 
 // rewriteRulesWithout returns current minus the FIRST rule addressed by
@@ -2995,16 +2999,20 @@ func apiDefaultAction(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
 			return
 		}
-		if body.Action != "allow" && body.Action != "deny" {
+		action, ok := parseDefaultAction(body.Action)
+		if !ok {
 			http.Error(w, `action must be "allow" or "deny"`, http.StatusBadRequest)
 			return
 		}
-		setDefaultPolicyAction(body.Action)
+		setDefaultPolicyAction(action)
+		if !saveAdminSettingsForDoor(w, r, "policy.default_action", action, "default policy action") {
+			return
+		}
 		auditEvent(r, "policy.default_action", body.Action, "")
-		adminSettingsSave()
 		saveConfigVersion(sessionAdmin(r), "policy.default_action")
 		logger.Printf("UI: default policy action set to %q", body.Action)
-		jsonOK(w, map[string]string{"defaultAction": defaultPolicyAction()})
+		pubErr := publishClusterSettingChange("policy.default_action")
+		writeClusterSettingResult(w, map[string]string{"defaultAction": defaultPolicyAction()}, pubErr)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -3091,11 +3099,17 @@ func apiSSLBypass(w http.ResponseWriter, r *http.Request) {
 			logger.Printf("UI: ssl bypass added %q", p)
 			added++
 		}
-		sslBypass.Save()
+		if err := sslBypass.SaveErr(); err != nil {
+			// 2E-A: the bypass is live in memory exactly as it was before
+			// this change; only the response stops claiming it is durable.
+			respondUnpersisted(w, r, "ssl_bypass.add", fmt.Sprintf("%d pattern(s)", added), "SSL bypass pattern(s)", err)
+			return
+		}
 		auditEvent(r, "ssl_bypass.add", fmt.Sprintf("%d pattern(s)", added),
 			strings.Join(body.Patterns, ", "))
 		saveConfigVersion(sessionAdmin(r), "ssl_bypass.add")
-		jsonOK(w, map[string]any{"added": added})
+		pubErr := publishClusterSettingChange("ssl_bypass.add")
+		writeClusterSettingResult(w, map[string]any{"added": added}, pubErr)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
@@ -3107,11 +3121,16 @@ func apiSSLBypass(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sslBypass.Remove(pattern)
-		sslBypass.Save()
-		logger.Printf("UI: ssl bypass removed %q", pattern)
+		perr := sslBypass.SaveErr()
+		logger.Printf("UI: ssl bypass removed %q", sanitizeLog(pattern))
+		if perr != nil {
+			respondUnpersisted(w, r, "ssl_bypass.remove", pattern, "SSL bypass removal", perr)
+			return
+		}
 		auditEvent(r, "ssl_bypass.remove", pattern, "")
 		saveConfigVersion(sessionAdmin(r), "ssl_bypass.remove")
-		w.WriteHeader(http.StatusNoContent)
+		pubErr := publishClusterSettingChange("ssl_bypass.remove")
+		writeClusterSettingNoContent(w, map[string]any{"removed": pattern}, pubErr)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

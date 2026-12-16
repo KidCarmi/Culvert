@@ -94,6 +94,11 @@ Notes:
 
 - The `cdr-client` KEK is anchored **per key file** (`<key>.kek`), so one CDR
   instance's KEK never affects another.
+- The provenance keyring (`<ca-dir>/provenance-keyring.json`, ADR-0064
+  part D) is not a fourth subsystem: it follows `CULVERT_CLUSTER_CA_ENCRYPT`
+  and is sealed under the `cluster-ca` KEK, with the same migration and
+  quarantine copy (`provenance-keyring.json.plaintext.bak`). Its audit object
+  is `provenance-keyring`.
 - The file-KEK locations above apply only in **local file-KEK mode**. In
   **environment-KEK mode** (`CULVERT_KEK`), no `.kek` file is created or read.
 

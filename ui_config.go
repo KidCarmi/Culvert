@@ -1048,8 +1048,8 @@ func buildImportSettingsPreview(b *configBackup) []importPreviewSetting {
 	setting := func(name, value string) {
 		settings = append(settings, importPreviewSetting{Setting: name, Value: value})
 	}
-	if b.DefaultAction == "allow" || b.DefaultAction == "deny" {
-		setting("Default Policy Action", b.DefaultAction)
+	if action, ok := parseDefaultAction(b.DefaultAction); ok {
+		setting("Default Policy Action", action)
 	}
 	if b.BlocklistMode == "allow" || b.BlocklistMode == "block" {
 		setting("Blocklist Mode", b.BlocklistMode)
@@ -1120,7 +1120,10 @@ func writeImportPreview(w http.ResponseWriter, r *http.Request, b *configBackup,
 	}
 	// The per-rule warnings the commit would return (same function): rules a
 	// merge would skip, and rules this node could not verify.
-	setImportWarnings(resp, pol.warnings)
+	// Plus the default-action warning the commit would return (POL-007):
+	// a non-canonical value is reported, not applied. A fresh slice, so
+	// pol.warnings is never appended to in place.
+	setImportWarnings(resp, append(append([]string(nil), pol.warnings...), importDefaultActionWarnings(b.DefaultAction)...))
 	if planned != nil && planned.Plan != nil {
 		// 2F-D (C9): the complete upstream plan + the deterministic digest a
 		// commit may echo (?importDigest=) to be refused if the document moved.
@@ -1182,6 +1185,20 @@ func logImportRuleWarnings(warnings []string) []string {
 		logger.Printf("ConfigImport: %s", sanitizeLog(w))
 	}
 	return warnings
+}
+
+// importFileBlockExtensions applies an imported file-block extension list.
+// Replace mode installs the set in one change-aware step (CLU-010 R1:
+// importing the set the store already holds proves nothing); merge mode adds
+// each extension.
+func importFileBlockExtensions(exts []string, replaceMode bool) {
+	if replaceMode && len(exts) > 0 {
+		fileBlocker.ReplaceAll(exts)
+		return
+	}
+	for _, ext := range exts {
+		fileBlocker.Add(ext)
+	}
 }
 
 // POST /api/config/import — import configuration from an exported JSON file.
@@ -1351,14 +1368,13 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	// with an invalid rule. In merge mode a rule that fails validation is
 	// skipped (not aborted whole); collect why, so "ok:true" never hides a
 	// silently-dropped rule from the admin (see warnings below).
-	warnings := importPolicyRules(&b, ruleChecks, replaceMode)
 	// The durable write is checked, not assumed: the imported rules are live
 	// from here on, and a swallowed failure answered "ok" while the policy file
 	// still held the previous rules — a restart then reverted the import.
-	policyPersistErr := persistImportedPolicy()
-	if b.DefaultAction == "allow" || b.DefaultAction == "deny" {
-		setDefaultPolicyAction(b.DefaultAction)
-	}
+	warnings, policyPersistErr := importPolicyRulesDurably(&b, ruleChecks, replaceMode)
+	// Exact "allow"/"deny" applies; anything else keeps the current action
+	// (unchanged) and is reported instead of ignored silently (POL-007).
+	warnings = append(warnings, applyImportDefaultAction(b.DefaultAction)...)
 
 	// Rewrite rules (2D-C stable-identity trust semantics, §22/§37):
 	//   - replace: the incoming set installs wholesale; valid unique stable IDs
@@ -1417,16 +1433,16 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 		// DPI bypass hosts — applied before the single Save so both halves
 		// of the envelope persist atomically.
 		importScanBypassHosts(&b, replaceMode)
-		dpiScanner.Save()
+		if err := dpiScanner.Save(); err != nil {
+			// 2E-A durability truth: the patterns are live in memory (more
+			// scanning — the safe direction), but the answer must not claim
+			// a durable import that reverts on restart.
+			logger.Printf("ConfigImport: DPI patterns persist failed (enforced in memory, not on disk): %v", err)
+			warnings = append(warnings, "DPI patterns and bypass hosts applied in memory but not persisted; they revert on restart")
+		}
 	}
 
-	// File block extensions.
-	if replaceMode && len(b.FileBlockExtensions) > 0 {
-		fileBlocker.ClearAll()
-	}
-	for _, ext := range b.FileBlockExtensions {
-		fileBlocker.Add(ext)
-	}
+	importFileBlockExtensions(b.FileBlockExtensions, replaceMode)
 
 	// Security.
 	if b.IPFilterMode != "" {
@@ -1591,6 +1607,18 @@ func writeImportResult(w http.ResponseWriter, resp map[string]any, policyPersist
 		return
 	}
 	jsonOK(w, resp)
+}
+
+// importPolicyRulesDurably applies the imported policy rules and writes them
+// as ONE durable commit of the running store (CLU-010): it holds the store's
+// commit lock across the apply and the write, so a publication captures the
+// rules before the import or after its write returned. It does not roll back
+// (a failed write leaves the import live and is answered as not durable).
+func importPolicyRulesDurably(b *configBackup, checks importRuleChecks, replaceMode bool) ([]string, error) {
+	policyStore.commitMu.Lock()
+	defer policyStore.commitMu.Unlock()
+	warnings := importPolicyRules(b, checks, replaceMode)
+	return warnings, persistImportedPolicy()
 }
 
 // persistImportedPolicy writes the imported running policy to disk and reports
@@ -1932,7 +1960,10 @@ func apiSessionSecret(w http.ResponseWriter, r *http.Request) {
 		}
 		auditEvent(r, "settings.session_secret", "rotated", detail)
 		adminSettingsSave()
-		jsonOK(w, map[string]any{"ok": true, "overridden_by_env": envOverride})
+		// Deliberate secret sync (session_hmac row): cross-node sessions need
+		// every enrolled data plane on the rotated key.
+		pubErr := publishClusterSettingChange("settings.session_secret")
+		writeClusterSettingResult(w, map[string]any{"ok": true, "overridden_by_env": envOverride}, pubErr)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -1962,8 +1993,10 @@ func apiSessionTimeout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		SetSessionTTL(time.Duration(body.Hours) * time.Hour)
+		if !saveAdminSettingsForDoor(w, r, "settings.session_timeout", fmt.Sprintf("%dh", body.Hours), "session timeout") {
+			return
+		}
 		auditEvent(r, "settings.session_timeout", fmt.Sprintf("%dh", body.Hours), "")
-		adminSettingsSave()
 		jsonOK(w, map[string]any{"ok": true, "hours": body.Hours})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -2367,7 +2400,10 @@ func apiDefaultAuthOutcome(w http.ResponseWriter, r *http.Request) {
 		auditEvent(r, "settings.update", "defaultAuthOutcome", "Default — unmatched traffic requires authentication")
 	}
 	logger.Printf("UI: default authentication set to %q", sanitizeLog(string(outcome)))
-	jsonOK(w, map[string]any{"ok": true, "defaultAuthOutcome": string(outcome)})
+	// The snapshot carries this as an informational mirror (data planes do not
+	// enforce it); publishing keeps the served mirror equal to the CP's value.
+	pubErr := publishClusterSettingChange("settings.default_auth_outcome")
+	writeClusterSettingResult(w, map[string]any{"ok": true, "defaultAuthOutcome": string(outcome)}, pubErr)
 }
 
 // GET/PUT /api/settings/log-level — view/change runtime log level.
@@ -2464,9 +2500,11 @@ func apiNetworkSettings(w http.ResponseWriter, r *http.Request) {
 		safeTrustFwd := strings.ReplaceAll(fmt.Sprintf("%v", body.TrustForwardedHeaders), "\n", "")
 		logger.Printf("UI: network settings updated (base_url=%q, ui_sans=%v, trust_fwd=%s)",
 			sanitizeLog(body.BaseURL), safeSANs, safeTrustFwd)
+		if !saveAdminSettingsForDoor(w, r, "settings.network", "updated", "network settings") {
+			return
+		}
 		auditEvent(r, "settings.network", "updated", fmt.Sprintf("base_url=%s trust_fwd=%s sans=%v",
 			strings.ReplaceAll(body.BaseURL, "\n", ""), safeTrustFwd, safeSANs))
-		adminSettingsSave()
 		// Intentionally NOT calling saveConfigVersion: these operational
 		// settings are not in the rollback capture/apply surface.
 		// Automatic rollback would be genuinely dangerous in ways the
@@ -2576,9 +2614,15 @@ func apiConnLimit(w http.ResponseWriter, r *http.Request) {
 		} else if body.MaxPerIP > 0 {
 			connLimiter.Enable(body.MaxPerIP)
 		}
-		auditEvent(r, "connlimit.update", fmt.Sprintf("enabled=%v max=%d", connLimiter.Enabled(), connLimiter.MaxPerIP()), "")
-		adminSettingsSave()
-		jsonOK(w, map[string]any{"ok": true, "enabled": connLimiter.Enabled(), "maxPerIP": connLimiter.MaxPerIP()})
+		limit := fmt.Sprintf("enabled=%v max=%d", connLimiter.Enabled(), connLimiter.MaxPerIP())
+		if !saveAdminSettingsForDoor(w, r, "connlimit.update", limit, "connection limit") {
+			return
+		}
+		auditEvent(r, "connlimit.update", limit, "")
+		// The snapshot carries the cap only; enablement stays node-local
+		// (applySnapshotTrafficExceptBlocklist, CHAOS-112).
+		pubErr := publishClusterSettingChange("connlimit.update")
+		writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": connLimiter.Enabled(), "maxPerIP": connLimiter.MaxPerIP()}, pubErr)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -2690,9 +2734,13 @@ func apiOTLPConfig(w http.ResponseWriter, r *http.Request) {
 		if body.Endpoint == "" {
 			globalOTLP.Stop()
 			globalOTLPTraces.Stop()
+			if !saveAdminSettingsForDoor(w, r, "settings.otlp", "disabled", "OTLP export setting") {
+				return
+			}
 			auditEvent(r, "settings.otlp", "disabled", "")
-			adminSettingsSave()
-			jsonOK(w, map[string]any{"ok": true, "enabled": false})
+			// "" is an active clear on data planes (otlp_endpoint row).
+			pubErr := publishClusterSettingChange("settings.otlp")
+			writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": false}, pubErr)
 			return
 		}
 		// Inline SSRF guard: validate scheme + reject private hosts (CodeQL CWE-918).
@@ -2708,9 +2756,12 @@ func apiOTLPConfig(w http.ResponseWriter, r *http.Request) {
 		headers := resolveOTLPHeaders(body.AuthHeaderName, body.AuthHeaderValue)
 		globalOTLP.Configure(body.Endpoint, headers)
 		globalOTLPTraces.Configure(body.Endpoint, headers)
+		if !saveAdminSettingsForDoor(w, r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export setting") {
+			return
+		}
 		auditEvent(r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export enabled (metrics + traces)")
-		adminSettingsSave()
-		jsonOK(w, map[string]any{"ok": true, "enabled": true, "endpoint": body.Endpoint})
+		pubErr := publishClusterSettingChange("settings.otlp")
+		writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": true, "endpoint": body.Endpoint}, pubErr)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}

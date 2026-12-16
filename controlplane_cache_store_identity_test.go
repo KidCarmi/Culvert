@@ -49,7 +49,7 @@ func TestSnapshotCaches_AnotherStoreAtTheSameVersionIsAMiss(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serve: %v", err)
 	}
-	rem, err := gcDeltaRemainderCache.serve(v1, "", true)
+	rem, _, _, err := gcDeltaRemainderCache.serve(v1, "", true)
 	if err != nil {
 		t.Fatalf("remainder: %v", err)
 	}
@@ -70,7 +70,7 @@ func TestSnapshotCaches_AnotherStoreAtTheSameVersionIsAMiss(t *testing.T) {
 	if got := servedRule(full); got != "store-two" {
 		t.Errorf("full snapshot cache served %q for the second store, want store-two", got)
 	}
-	rem, err = gcDeltaRemainderCache.serve(v2, "", true)
+	rem, _, _, err = gcDeltaRemainderCache.serve(v2, "", true)
 	if err != nil {
 		t.Fatalf("remainder: %v", err)
 	}

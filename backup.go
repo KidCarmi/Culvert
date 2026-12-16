@@ -71,6 +71,8 @@ func defaultBackupArtifacts(dataDir string) []backupArtifact {
 		{SrcPath: p("ca.bundle"), TarPath: "data/ca.bundle", Required: true, OptionalFirstRun: true},
 		{SrcPath: p("cluster-ca.crt"), TarPath: "data/cluster-ca.crt", Required: true, OptionalFirstRun: true},
 		{SrcPath: p("cluster-ca.key"), TarPath: "data/cluster-ca.key", Required: true, OptionalFirstRun: true},
+		// ADR-0064 part D: the provenance keyring travels with the CA.
+		{SrcPath: p(provenanceKeyringFile), TarPath: provenanceKeyringTarPath, Required: true, OptionalFirstRun: true},
 		{SrcPath: p("cluster.json"), TarPath: "data/cluster.json", Required: true, OptionalFirstRun: true},
 		{SrcPath: p("ui_users.json"), TarPath: "data/ui_users.json", Required: true, OptionalFirstRun: true},
 		{SrcPath: p("config_versions"), TarPath: "data/config_versions", Required: true, OptionalFirstRun: true, IsDir: true},
@@ -162,6 +164,13 @@ func defaultBackupArtifacts(dataDir string) []backupArtifact {
 		// that is a deliberately separate, larger change, not folded into
 		// this backup-completeness fix.
 		{SrcPath: p("cdr_policies.json"), TarPath: "data/cdr_policies.json"},
+		// Durable proxy-authentication posture marker (ADR-0063,
+		// proxy_auth_posture.go). Archived so a restore onto a fresh node can
+		// SET the posture; restore merges it monotonically
+		// (stageProxyAuthPosture), so restoring an older archive never clears
+		// an established node. Optional: a node that never established it,
+		// or one older than this build, has none.
+		{SrcPath: p(proxyAuthPostureFileName), TarPath: proxyAuthPostureTarPath},
 	}
 }
 

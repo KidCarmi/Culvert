@@ -117,3 +117,38 @@ func TestAtomicWrite_RealUnreadableParentDirIsMainCompatible(t *testing.T) {
 		t.Fatalf("AtomicWriteInfo = (%+v, %v), want nil error and DirSynced false", res, err)
 	}
 }
+
+// TestAtomicWrite_DirSyncUnsupportedIsSuccess: a filesystem that cannot fsync
+// a directory (EINVAL / ENOTSUP / EOPNOTSUPP) has given every guarantee it
+// has, so AtomicWrite returns nil and notifies the SUCCESS observer only — and
+// the failure observer, when the fsync really fails, receives an error that
+// is ErrReplacedNotSynced. Package main's config durability ledger relies on
+// both: the first keeps such a write clean, the second is how it classifies
+// "landed, not synced" (storage_ledger_test.go).
+func TestAtomicWrite_DirSyncUnsupportedIsSuccess(t *testing.T) {
+	for _, errno := range []syscall.Errno{syscall.EINVAL, syscall.ENOTSUP, syscall.EOPNOTSUPP} {
+		t.Run(errno.Error(), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "f.json")
+			injectDirSync(t, errno)
+			fails, oks := countObservers(t)
+			res, err := AtomicWriteInfo(path, []byte("new"), 0o600)
+			if err != nil || !res.DirSynced {
+				t.Fatalf("AtomicWriteInfo = (%+v, %v), want nil error and DirSynced", res, err)
+			}
+			if fails.Load() != 0 || oks.Load() != 1 {
+				t.Errorf("observers saw %d failure(s) and %d success(es), want 0 and 1", fails.Load(), oks.Load())
+			}
+		})
+	}
+	t.Run("EIO reaches the failure observer as ErrReplacedNotSynced", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "f.json")
+		injectDirSync(t, syscall.EIO)
+		var seen error
+		SetWriteFailureObserver(func(_ string, err error) { seen = err })
+		t.Cleanup(func() { SetWriteFailureObserver(nil) })
+		_ = AtomicWrite(path, []byte("new"), 0o600)
+		if !errors.Is(seen, ErrReplacedNotSynced) {
+			t.Errorf("failure observer got %v, want an ErrReplacedNotSynced chain", seen)
+		}
+	})
+}

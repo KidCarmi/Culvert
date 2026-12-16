@@ -46,6 +46,7 @@ func socks5DialAndRequest(t *testing.T, ln net.Listener, host string, port uint1
 // request context at all. Asserts on WHY the lookup ended, not on elapsed time.
 func TestSOCKS5_ClientHangupReleasesWedgedGuardLookup(t *testing.T) {
 	setupProxyTest(t)
+	installPolicyForTest(t, nil, "allow") // transport test: SOCKS5 is policy-enforced, so admit the destination
 	w := installWedgedGuardResolver(t)
 	ln := startSOCKS5Listener(t)
 
@@ -81,6 +82,7 @@ func TestSOCKS5_ClientHangupReleasesWedgedGuardLookup(t *testing.T) {
 // destination in order — the one the watcher consumed included.
 func TestSOCKS5_OptimisticDataReachesDestination(t *testing.T) {
 	setupProxyTest(t)
+	installPolicyForTest(t, nil, "allow") // transport test: SOCKS5 is policy-enforced, so admit the destination
 	t.Cleanup(ssrf.AllowLoopbackForTest())
 
 	// Hold the guard's lookup until the client has written its early payload,
@@ -237,7 +239,7 @@ func TestSOCKS5RelayPrefixed_CountsEarlyBytes(t *testing.T) {
 	relayDone := make(chan struct{})
 	go func() {
 		defer close(relayDone)
-		socks5RelayPrefixed(clientB, destA, []byte("A"), "203.0.113.20", host)
+		socks5RelayPrefixed(clientB, destA, []byte("A"), ProxyIdentity{ClientIP: "203.0.113.20"}, nil, host)
 	}()
 	if _, err := clientA.Write([]byte("B")); err != nil {
 		t.Fatal(err)

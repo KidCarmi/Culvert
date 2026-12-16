@@ -974,6 +974,7 @@ func beginCPDeactivation() <-chan struct{} {
 	if sup == nil {
 		return nil
 	}
+	globalConfigStore.endLineage() // ADR-0064 part D: the activation is being undone
 	done := make(chan struct{})
 	cpDeactivation = done
 	go sup.deactivate(done)

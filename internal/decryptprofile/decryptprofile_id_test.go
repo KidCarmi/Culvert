@@ -127,6 +127,32 @@ func TestLoad_DoesNotPersistWhenEntriesSkipped(t *testing.T) {
 	if string(data) != orig {
 		t.Errorf("file was rewritten during backfill, dropping skipped entries.\n got: %s\nwant: %s", data, orig)
 	}
+	if n := s.SkippedAtLoad(); n != 1 {
+		t.Errorf("SkippedAtLoad = %d, want 1", n)
+	}
+	// A later load that fails before decoding resets the count: the skip
+	// belonged to the earlier file.
+	corrupt := filepath.Join(dir, "corrupt.json")
+	if err := os.WriteFile(corrupt, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Load(corrupt); err == nil {
+		t.Fatal("setup: a corrupt file loaded")
+	}
+	if n := s.SkippedAtLoad(); n != 0 {
+		t.Errorf("SkippedAtLoad after a failed load = %d, want 0", n)
+	}
+	// A clean reload reports none.
+	clean := filepath.Join(dir, "clean.json")
+	if err := os.WriteFile(clean, []byte(`[{"name":"Valid"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Load(clean); err != nil {
+		t.Fatal(err)
+	}
+	if n := s.SkippedAtLoad(); n != 0 {
+		t.Errorf("SkippedAtLoad after a clean load = %d, want 0", n)
+	}
 }
 
 func TestUpdateByID_BumpsUpdatedAt(t *testing.T) {

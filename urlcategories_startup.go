@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/KidCarmi/Culvert/internal/catdb"
 	"github.com/KidCarmi/Culvert/internal/feedsync"
@@ -39,9 +38,11 @@ func loadURLCategories(cfg urlCategoriesStartupConfig, ctx context.Context) *Fee
 	// First run (no file yet) seeds the non-auto-bound recommended-h2 on-ramp.
 	_, statErr := os.Stat(cfg.DecryptionProfilesPath)
 	dpFirstRun := os.IsNotExist(statErr)
-	if err := globalDecryptionProfiles.Load(cfg.DecryptionProfilesPath); err != nil {
-		logger.Printf("DecryptionProfiles: load error: %v", err)
+	dpErr := globalDecryptionProfiles.Load(cfg.DecryptionProfilesPath)
+	if dpErr != nil {
+		logger.Printf("DecryptionProfiles: load error: %v", dpErr)
 	}
+	noteDecryptionProfilesLoad(cfg.DecryptionProfilesPath, dpErr, globalDecryptionProfiles.SkippedAtLoad())
 	if dpFirstRun && cfg.DecryptionProfilesPath != "" {
 		seedDefaultDecryptionProfiles()
 	}
@@ -55,6 +56,7 @@ func loadURLCategories(cfg urlCategoriesStartupConfig, ctx context.Context) *Fee
 			logger.Printf("CategoryOverrides: cannot create store dir: %v", err)
 		} else if err := globalCategoryOverrides.Load(cfg.CategoryOverridesPath); err != nil {
 			logger.Printf("CategoryOverrides: load error: %v", err)
+			noteStoreLoadFailed(cfg.CategoryOverridesPath, err)
 		}
 	}
 
@@ -178,21 +180,13 @@ func reportCatFeedDBUnavailable(path string, rec catdb.Recovery, dbErr error) {
 // category names so they appear in the Category Groups dropdown. The names
 // must exist in catStore (Layer 1) for the GUI to list them, even though the
 // domains live in BadgerDB (Layer 2); lookupHostCategory checks both layers.
+//
+// The names are a SEED, not a change (CLU-010): they never make a seed-only
+// taxonomy authoritative, so it is neither published nor persisted. Save
+// writes only a taxonomy restored from its file or changed since start-up,
+// which then carries the names as before.
 func seedUT1CategoryNames() {
-	ut1Seeded := 0
-	seen := map[string]bool{}
-	for _, mappedCat := range feedsync.MappedCategories() {
-		lc := strings.ToLower(mappedCat)
-		if seen[lc] {
-			continue
-		}
-		seen[lc] = true
-		if catStore.GetByName(mappedCat) == nil {
-			_ = catStore.Set(mappedCat, []string{}, true) // empty, built-in
-			ut1Seeded++
-		}
-	}
-	if ut1Seeded > 0 {
+	if ut1Seeded := catStore.SeedBuiltInNames(feedsync.MappedCategories()); ut1Seeded > 0 {
 		catStore.Save()
 		logger.Printf("URLCat: seeded %d UT1 category name(s) into catStore for GUI visibility", ut1Seeded)
 	}

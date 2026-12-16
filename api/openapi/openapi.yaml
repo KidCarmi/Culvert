@@ -175,6 +175,27 @@ components:
             Build-time release identity (linker-injected `main.version`, e.g.
             `v1.0.203`; `dev` for local/untagged builds). Signed release binaries
             self-report their exact tag here so runtime identity is verifiable.
+        config_stores_durable:
+          type: boolean
+          description: |
+            Whether a configuration commit made now would be recorded durable:
+            every tracked configuration store file holds what this node enforces,
+            and no admin settings save is outstanding. False after a failed store
+            save, after a rollback (until the next admin settings save), or while
+            a store file that could not be loaded at startup has not been saved.
+            The diagnostics row config_store_durability names the files. Present
+            once the store files are registered at startup. Never changes the
+            HTTP status or `status`.
+        config_restart_trust:
+          type: string
+          enum: [verified, unverified, no_record]
+          description: |
+            Control Plane only. The verdict on the commit record this process
+            started with: whether the last configuration committed before the
+            restart was durable. The reason is on the viewer-gated
+            GET /api/cluster/ha and the config_restart_trust diagnostics row,
+            not here. Absent when no Control Plane was activated in this
+            process. Never changes the HTTP status or `status`.
 
     # ── Setup ───────────────────────────────────────────────────────────────────
     SetupStatus:
@@ -685,8 +706,8 @@ components:
       required: [proxyHost, proxyPort]
       additionalProperties: false
       properties:
-        proxyHost: { type: string }
-        proxyPort: { type: integer }
+        proxyHost: { type: string, x-culvert-capability: proxy.pac.default_proxy_endpoint }
+        proxyPort: { type: integer, x-culvert-capability: proxy.pac.default_proxy_endpoint }
         exclusions: { type: array, items: { type: string }, nullable: true }
         revision:
           type: integer
@@ -841,6 +862,7 @@ components:
       additionalProperties: false
       properties:
         ok: { type: boolean }
+        cluster_publish_rejected: { $ref: '#/components/schemas/ClusterPublishRejected' }
         overridden_by_env:
           type: boolean
           description: CULVERT_SESSION_SECRET is set, so the persisted rotation is overridden by the environment variable at the next restart.
@@ -1191,6 +1213,23 @@ components:
         fp_mismatch: { type: boolean, description: At the CP version but a different blocklist fingerprint (drift). }
         reporting: { type: boolean, description: Node reported T3 telemetry (old data planes omit it). }
         uptime: { type: string }
+        durability_reported:
+          type: boolean
+          description: >-
+            The node's build reports configuration durability. When false, last_good_version
+            and stores_durable are unknown, not zero.
+        last_good_version:
+          type: integer
+          format: int64
+          description: >-
+            Snapshot version held by the node's last-known-good file, which a restart
+            re-applies (0 when it has none). Lower than config_version when the node's
+            latest last-good write failed.
+        stores_durable:
+          type: boolean
+          description: >-
+            The node's tracked configuration store files are all registered and their last
+            writes landed. Informational; it does not affect converged.
     FleetConvergence:
       type: object
       description: Control-plane aggregate of fleet config-sync convergence.
@@ -1216,7 +1255,81 @@ components:
         enabled: { type: boolean }
         role: { type: string }
         auto_promote_blocked: { type: string, description: 'Standby only. Empty when an automatic promotion would not be refused on synchronization grounds; otherwise the reason (no successful state sync yet in this standby stint, or the last one is older than the 10 minute freshness window). Evaluated on every read. Always empty when the node has no automatic failover path.' }
-        sync_refused: { type: integer, description: 'Standby only. Consecutive sync rounds in which the leader answered but this standby did not apply its state bundle; 0 after a successful sync. Replication is stalled while it is non-zero.' }
+        authority: { type: string, description: 'Present as "revalidating" while a restarted leader without a fencing lease has not established exclusive leadership; authority_reason, authority_action and promise_status accompany it.' }
+        promise_status: { type: string, description: 'Revalidating leader only. The state of the standby promise this node needs to resume (ADR-0064 part C): requested, granted (committing), or refused with the standby''s reason.' }
+        promise_remaining_s: { type: integer, description: 'Standby only. Seconds left on this standby''s promise not to promote, given to its revalidating leader (ADR-0064 part C); absent when it holds none. A manual promote is refused with 409 promise_pending meanwhile unless the request carries {"break_promise": true}.' }
+        promise_refused: { type: string, description: 'Standby only. Why this standby last refused its revalidating leader a promise (lease mode, promoted, term mismatch, cap reached, write failed).' }
+        leadership_held: { type: boolean, description: 'Whether this node holds HA leadership for leadership-dependent operations.' }
+        publish_authorized: { type: boolean, description: 'Whether this node may distribute configuration and accept changes to it. False for a node that holds the leader role without the fencing lease (publish_hold_reason says so).' }
+        config_stores_durable: { type: boolean, description: 'Whether a configuration commit made now would be recorded durable (see HealthStatus.config_stores_durable). The diagnostics row config_store_durability names the files that are not.' }
+        config_restart_trust: { type: string, enum: [verified, unverified, no_record], description: 'Control Plane only. The verdict on the commit record this process started with (see HealthStatus.config_restart_trust).' }
+        config_restart_trust_reason: { type: string, description: 'Present when config_restart_trust is unverified: why the record does not show the last committed configuration as durable.' }
+        config_restart_durable_through: { type: integer, format: int64, description: 'Present when config_restart_trust is verified or unverified: the last configuration version the startup record shows as durable (0 when none).' }
+        standby_bundle_replay:
+          type: string
+          enum: [replayed, none, skipped, failed]
+          description: >-
+            Standby boot only: whether the leader bundle this standby persisted before it restarted was
+            replayed. A replayed bundle does not count as a sync; automatic promotion still needs a fresh one.
+        standby_bundle_replay_reason: { type: string, description: 'Why the persisted standby bundle was skipped or failed to replay.' }
+        standby_bundle_version: { type: integer, format: int64, description: 'Standby only: the bundle version held by the persisted standby file, which a restart replays (0 when none landed).' }
+        standby_bundle_durable: { type: boolean, description: 'Standby only: the latest standby bundle write landed and was synced. When false, a restart replays standby_bundle_version, which may be older than the bundle applied in memory.' }
+        sync_refused: { type: integer, description: 'Standby only, legacy mode (always 0 with a fencing lease). Sync rounds since the last successful sync, or since the node entered standby, in which the leader answered but this standby did not apply its state bundle. Replication is stalled while it is non-zero.' }
+        publication_gate:
+          type: object
+          description: >-
+            Control Plane: what the data planes polling this node state about the configuration they hold,
+            classified against this node's ancestry record and provenance keyring (ADR-0064 part D). In-memory,
+            one entry per node; display only, it changes nothing that is served. Also the gate's armed state
+            (ADR-0064 part D6b).
+          properties:
+            armed: { type: boolean, description: 'Whether the publication gate is armed: every promotion arms it, and it disarms once every enrolled data plane has reported a trusted version since the arming, or when this node stops leading. Only the HA leader reports true. State only: nothing served depends on it yet.' }
+            armed_at: { type: string, format: date-time, description: 'Armed only: when the gate armed.' }
+            arm_reason: { type: string, description: 'Armed only: why it armed (promotion).' }
+            armed_lineage: { type: string, description: 'Armed only: the activation lineage that armed it.' }
+            promoted_from:
+              type: object
+              description: 'Armed only, when the promotion followed a leader: the lineage it followed, the version it had applied (cap), and the top of the diagnostic window (cap, cap + 2^20].'
+              properties:
+                lineage: { type: string }
+                cap: { type: integer, format: int64 }
+                window_high: { type: integer, format: int64 }
+            disarm_enrolled: { type: integer, description: 'Armed only: enrolled, non-revoked data planes the automatic disarm waits for.' }
+            disarm_pending: { type: integer, description: 'Armed only: how many of them have not reported a trusted version since the arming.' }
+            state_error: { type: string, description: 'Why the stored gate state could not be read (it is then read as unarmed).' }
+            classes:
+              type: object
+              additionalProperties: { type: integer }
+              description: 'Nodes per class: holds_nothing, trusted (an ancestor of this node''s configuration), not_ancestry (a validly tagged version this node never received), contradiction (a valid tag above a version the record knows exactly), unknown (no lineage, no valid tag, or not decidable).'
+            lineage_less: { type: integer, description: 'Nodes that state no lineage (an older build, or a node holding an untagged snapshot).' }
+            overflow: { type: integer, format: int64, description: 'Reports from further nodes not recorded because the table is full.' }
+            nodes:
+              type: array
+              description: 'The nodes not classified trusted or holds_nothing, by node ID, at most 50.'
+              items:
+                type: object
+                properties:
+                  node_id: { type: string }
+                  class: { type: string }
+                  version: { type: integer, format: int64 }
+                  lineage: { type: string }
+                  seen: { type: string, format: date-time }
+            lines: { type: array, items: { type: string }, description: 'Operator-facing summary lines for the conditions above.' }
+        preserved_snapshot:
+          type: object
+          description: >-
+            Control Plane: the preserved snapshot (ADR-0064 part D7a), the last commit of a leadership this node
+            left, kept with its own lineage, version, digest and provenance tag and the ancestry record as it
+            stood then. Written when a demoted leader begins its first resync; reconciliation reads it. A
+            standby states its lineage and record on every HA sync until the leader acknowledges it (part D7b).
+            Nothing served depends on it yet.
+          properties:
+            present: { type: boolean, description: 'Whether a readable preserved snapshot is stored.' }
+            acknowledged: { type: boolean, description: 'Present only: whether a leader acknowledged this preserved commit''s lineage and version after deciding on it durably; until then the standby states it on every HA sync.' }
+            lineage: { type: string, description: 'Present only: the lineage the preserved commit was made on.' }
+            version: { type: integer, format: int64, description: 'Present only: the preserved commit''s own version (never relabelled).' }
+            tagged: { type: boolean, description: 'Present only: whether the preserved commit carries a provenance tag.' }
+            error: { type: string, description: 'Why the stored preserved snapshot could not be read.' }
     SupportStatus:
       type: object
       description: Supportability status (debug level, bundle state, retention).
@@ -1362,6 +1475,7 @@ components:
         Import answer. `dryRun:true` answers add `sections`, `settings`, the
         upstream `plan` and `importDigest`; commits add `cluster_publish_rejected`
         when the fleet publish was refused. Upstream is reported as COUNTS only.
+        `warnings` lists what the import skipped or ignored instead of applying.
       required: [ok]
       additionalProperties: true
       properties:
@@ -1373,6 +1487,17 @@ components:
         plan: { $ref: '#/components/schemas/UpstreamImportPlan' }
         importDigest: { type: string, description: 'Deterministic identity of the plan against the current document (`sha256:…`).' }
         cluster_publish_rejected: { type: string }
+        warnings:
+          type: array
+          items: { type: string }
+          description: >-
+            Items the import did not apply as written, one human-readable line
+            each: skipped invalid policy rules (merge mode), Redirect rules
+            whose host this node could not verify, rejected entries, and a
+            defaultAction that is not exactly "allow" or "deny" (ignored, so
+            the current default action is kept). Present when there is
+            anything to report. A dryRun preview returns the policy-rule and
+            defaultAction warnings the commit would return.
         pac_profiles_not_applied:
           type: string
           description: >-
@@ -1462,11 +1587,164 @@ components:
         carries agent_version, privilege_mode(+privilege_warning), and
         compose_stack_up(+compose_error), `runtime_health` when the agent's
         runtime health observer is on, and `runtime_recovery` when its
-        runtime recovery is on.
+        runtime recovery is on. When the agent's crash-recovery
+        journal holds unresolved records it also carries
+        interrupted_operations (op_id, kind, journal_phase, docker_state,
+        running_image, died_in_command, terminal_outcome, reconcile_outcome,
+        docker_reconciled, prior_ref, restart_safe, operator_action,
+        started_at; at most 20, with interrupted_operations_truncated set to
+        the agent's count when more), interrupted_operations_error when the
+        journal could not be read, recovery_required, and
+        pinned_tag_matches_running. Each is absent when the agent reports
+        nothing for it. `policy` is the agent's recovery policy, absent when
+        the agent predates it.
       additionalProperties: true
       properties:
         runtime_health: { $ref: '#/components/schemas/MaintAgentRuntimeHealth' }
         runtime_recovery: { $ref: '#/components/schemas/MaintAgentRuntimeRecovery' }
+        policy: { $ref: '#/components/schemas/MaintAgentPolicy' }
+    MaintAgentPolicy:
+      type: object
+      description: >-
+        The maintenance agent's recovery policy as its running process
+        applies it. For each of the four recovery policy keys: `configured`,
+        the value the agent's config.toml sets (absent when the key is not
+        set); `effective`, the value the agent runs with; `source`, `config`
+        when config.toml sets it, `overlay` when an admin set it from the
+        console (PUT /api/maintenance-agent/policy), or `default` when it is
+        the default of the agent build named by `agent_version`; and
+        `pending`, the value the next agent start runs with when a console
+        change since this start makes it differ. Every key is startup-only:
+        a config.toml edited since the agent last started is not reflected
+        until it restarts, and `config_digest` identifies the file it loaded.
+        `policy_lock` and `overlay` are absent from an agent without the
+        write path. A value this build does not know is reported as unknown.
+        Host-trust settings (peers, socket, state directory, compose files,
+        health endpoint, settle window) are never reported here.
+      required: [config_digest, agent_version, reconcile_on_startup, resume_interrupted_gate, runtime_health_interval, runtime_recovery]
+      additionalProperties: false
+      properties:
+        config_digest: { type: string, description: 'sha256:<hex> of the config.toml the agent loaded at its last start, or unknown.' }
+        agent_version: { type: string }
+        policy_lock: { type: boolean, description: 'The host''s config.toml policy_lock: true refuses every console change and ignores the overlay.' }
+        overlay:
+          type: object
+          description: The console's recovery-policy overlay as the agent knows it.
+          required: [state]
+          additionalProperties: false
+          properties:
+            state: { type: string, enum: [none, pending, applied, invalid, locked, unknown], description: 'none: no overlay; pending: written since this start, applied at the next; applied: in effect; invalid: ignored at this start (config.toml and the defaults apply); locked: ignored under policy_lock.' }
+            revision: { type: integer, format: int64, minimum: 0, description: 'The revision a change must name as expected_revision.' }
+            written_at: { type: string, format: date-time }
+            reason: { type: string, enum: [unreadable, not_regular_file, too_large, malformed, schema_newer, schema_invalid, revision_invalid, unknown_key, value_not_qualified, rejected_by_validation, unknown], description: 'Why an invalid overlay was ignored.' }
+        reconcile_on_startup:
+          type: object
+          description: What the agent does at start with an operation its previous process left unfinished (converge, or off to report only).
+          required: [effective, source]
+          additionalProperties: false
+          properties:
+            configured: { type: string, enum: ['off', converge, unknown] }
+            effective: { type: string, enum: ['off', converge, unknown] }
+            source: { type: string, enum: [default, config, overlay, unknown] }
+            pending: { type: string, enum: ['off', converge, unknown] }
+        resume_interrupted_gate:
+          type: object
+          description: Whether the startup reconcile resumes an upgrade's health gate the previous process did not finish.
+          required: [effective, source]
+          additionalProperties: false
+          properties:
+            configured: { type: string, enum: ['true', 'false', unknown] }
+            effective: { type: string, enum: ['true', 'false', unknown] }
+            source: { type: string, enum: [default, config, overlay, unknown] }
+            pending: { type: string, enum: ['true', 'false', unknown] }
+        runtime_health_interval:
+          type: object
+          description: How often the runtime health observer samples the running proxy, as a Go duration (for example 5m0s), or off.
+          required: [effective, source]
+          additionalProperties: false
+          properties:
+            configured: { type: string }
+            effective: { type: string }
+            source: { type: string, enum: [default, config, overlay, unknown] }
+            pending: { type: string }
+            reason: { type: string, enum: [runtime_health_store_unavailable, unknown], description: 'Set only when the agent could not start this worker (its runtime health store could not be opened), so effective is off whatever is configured.' }
+        runtime_recovery:
+          type: object
+          description: Whether the agent restores the image an upgrade of its own replaced when that image keeps failing its health check.
+          required: [effective, source]
+          additionalProperties: false
+          properties:
+            configured: { type: string, enum: ['off', restore_last_gated, unknown] }
+            effective: { type: string, enum: ['off', restore_last_gated, unknown] }
+            source: { type: string, enum: [default, config, overlay, unknown] }
+            pending: { type: string, enum: ['off', restore_last_gated, unknown] }
+            reason: { type: string, enum: [runtime_health_store_unavailable, unknown], description: 'Set only when the agent could not start this worker (its runtime health store could not be opened), so effective is off whatever is configured.' }
+    MaintAgentPolicyWriteBody:
+      type: object
+      description: >-
+        A recovery-policy change for the agent's next start. `set` names keys
+        and qualified values; `unset` removes the console's value for a key
+        (config.toml or the agent default applies again). At least one of
+        them; a key may not be in both. `expected_revision` is the overlay
+        revision the admin read (policy.overlay.revision; 0 when none).
+      required: [expected_revision, confirm]
+      additionalProperties: false
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        set:
+          type: object
+          additionalProperties: false
+          properties:
+            reconcile_on_startup: { type: string, enum: [converge, 'off'] }
+            resume_interrupted_gate: { type: string, enum: ['true', 'false'] }
+            runtime_health_interval: { type: string, enum: ['off', 1m, 5m, 15m, 1h, 6h, 24h] }
+            runtime_recovery: { type: string, enum: ['off', restore_last_gated] }
+        unset:
+          type: array
+          maxItems: 4
+          uniqueItems: true
+          items: { type: string, enum: [reconcile_on_startup, resume_interrupted_gate, runtime_health_interval, runtime_recovery] }
+        confirm: { type: boolean, description: 'Must be true: the admin confirmed the change, which takes effect when the agent restarts.' }
+    MaintAgentPolicyWriteResult:
+      type: object
+      required: [revision, request_id, pending, effective_at, warnings]
+      additionalProperties: false
+      properties:
+        revision: { type: integer, format: int64, minimum: 0, description: 'The overlay revision now on file.' }
+        request_id: { type: string, description: 'The ULID the console sent the agent (in both audit trails).' }
+        deduped: { type: boolean }
+        pending:
+          type: object
+          description: Each key whose next-start value differs from the running one, with that value (closed sets as in MaintAgentPolicy).
+          additionalProperties: { type: string }
+        effective_at: { type: string, enum: [next_agent_start] }
+        warnings:
+          type: array
+          items:
+            type: object
+            required: [code, message]
+            additionalProperties: false
+            properties:
+              code: { type: string, enum: [resume_chain_break, provenance_off], description: 'resume_chain_break: the next start runs with startup recovery or the gate resume off while the agent reports (or cannot rule out) interrupted operations, whose resume chain that start ends. provenance_off: the observer is off at the next start, so no image provenance is recorded.' }
+              message: { type: string }
+              open_records:
+                description: How many interrupted operations the agent reports, or unknown when it could not read its journal.
+                oneOf:
+                  - { type: integer, minimum: 0 }
+                  - { type: string, enum: [unknown] }
+    MaintAgentPolicyWriteError:
+      type: object
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+          enum: [invalid_request, unknown_key, value_not_qualified, confirmation_required, agent_not_configured, agent_unreachable,
+            agent_without_write_path, key_pinned_by_host, policy_locked, revision_conflict, overlay_newer_schema, rate_limited,
+            invalid_policy, body_too_large, audit_unavailable, overlay_write_failed, unknown, internal_error]
+        message: { type: string }
+        key: { type: string, enum: [reconcile_on_startup, resume_interrupted_gate, runtime_health_interval, runtime_recovery] }
+        revision: { type: integer, format: int64, minimum: 0, description: 'With revision_conflict: the revision on file.' }
     MaintAgentRuntimeRecovery:
       type: object
       description: >-
@@ -2907,6 +3185,99 @@ components:
         id: { type: string }
         name: { type: string }
         extensions: { type: array, items: { type: string }, nullable: true }
+    ClusterPublishRejected:
+      type: string
+      description: "Present only when the accepted change was NOT published to the fleet - the commit-time refusal reason (over a cluster-sync cap, no leadership, configuration stores not loaded). The local durable change is kept; data planes stay on the last valid snapshot; the refusal is also logged and, except for the start-up refusal, latched in Diagnostics (LastPublishError); only a commit-time rejection (over a cluster-sync cap) is alerted (config_snapshot_rejected), a no-leadership refusal pages nothing. CLU-010."
+    SeededLists:
+      type: object
+      required: [lists]
+      additionalProperties: false
+      properties:
+        lists:
+          type: array
+          items: { $ref: '#/components/schemas/SeededListStatus' }
+    SeededListStatus:
+      type: object
+      required: [list, available, seeded, proven, entries, persisted]
+      additionalProperties: false
+      properties:
+        list:
+          type: string
+          description: The ConfigSnapshot field the list is published as.
+          enum: [ssl_bypass_patterns, dpi_patterns, file_block_extensions, url_categories, decryption_profiles, file_profiles, threat_domain_allowlist]
+        available: { type: boolean, description: "False when this node carries no such list (the threat feed disabled)." }
+        seeded: { type: boolean, description: "The list holds an unproven start-up seed (unproven and not empty): adoptable." }
+        source: { type: string, enum: [yaml-seed, builtin], description: "Where the seed comes from; present only when seeded." }
+        proven: { type: boolean, description: "The list is fleet authority (a parsed file, an operator change or an adoption)." }
+        entries: { type: integer }
+        fingerprint: { type: string, description: "sha256 of the list's canonical contents; the adoption fence." }
+        persisted: { type: boolean, description: "The owner keeps the list in a file." }
+        adoption: { $ref: '#/components/schemas/SeededListAdoption' }
+    SeededListAdoption:
+      type: object
+      description: The provenance of the list's latest adoption.
+      required: [list, source, actor, adopted_at, fingerprint]
+      additionalProperties: false
+      properties:
+        list: { type: string }
+        source: { type: string, enum: [yaml-seed, builtin] }
+        actor: { type: string }
+        adopted_at: { type: string, format: date-time }
+        fingerprint: { type: string }
+        persistence:
+          type: string
+          enum: [file, memory]
+          description: "How the adoption was kept: written to the store's file, or held in memory (the record is then its only durable proof and is replayed at start-up). A record without it is never replayed."
+        superseded_at:
+          type: string
+          format: date-time
+          description: "When an in-memory adoption met a store that now keeps a file; a superseded record is never replayed."
+    SeededListAdoptRequest:
+      type: object
+      required: [list, fingerprint]
+      additionalProperties: false
+      properties:
+        list: { type: string, description: "A list name from GET /api/cluster/seeded-lists." }
+        fingerprint: { type: string, description: "The fingerprint read from GET /api/cluster/seeded-lists." }
+    SeededListAdoptResult:
+      type: object
+      required: [ok, list, adopted, changed, adoption]
+      additionalProperties: false
+      properties:
+        ok: { type: boolean }
+        list: { type: string }
+        adopted: { type: boolean }
+        changed: { type: boolean, description: "False for the idempotent repeat of the recorded adoption." }
+        adoption: { $ref: '#/components/schemas/SeededListAdoption' }
+        cluster_publish_rejected: { $ref: '#/components/schemas/ClusterPublishRejected' }
+    SeededListAdoptConflict:
+      type: object
+      required: [error]
+      additionalProperties: false
+      properties:
+        error: { type: string, enum: [stale_fingerprint, already_authoritative, not_seeded] }
+        current_fingerprint: { type: string }
+    ClusterSettingResult:
+      type: object
+      description: "Answer of a door that changes a setting or object the cluster configuration snapshot carries (CLU-010). The door-specific fields are unchanged; cluster_publish_rejected is added only when the fleet publish was refused."
+      additionalProperties: true
+      properties:
+        cluster_publish_rejected: { $ref: '#/components/schemas/ClusterPublishRejected' }
+    RewriteRuleAdded:
+      type: object
+      description: "The created rewrite rule (RewriteRuleFull) plus cluster_publish_rejected when the fleet publish was refused (CLU-010)."
+      additionalProperties: false
+      properties:
+        id: { type: integer }
+        stableId: { type: string }
+        host: { type: string }
+        req_set: { type: object, additionalProperties: { type: string } }
+        req_add: { type: object, additionalProperties: { type: string } }
+        req_remove: { type: array, items: { type: string } }
+        resp_set: { type: object, additionalProperties: { type: string } }
+        resp_add: { type: object, additionalProperties: { type: string } }
+        resp_remove: { type: array, items: { type: string } }
+        cluster_publish_rejected: { $ref: '#/components/schemas/ClusterPublishRejected' }
     RewriteRuleFull:
       type: object
       additionalProperties: false
@@ -2933,8 +3304,8 @@ components:
       description: Provide a single pattern or a list.
       additionalProperties: false
       properties:
-        pattern: { type: string }
-        patterns: { type: array, items: { type: string } }
+        pattern: { type: string, x-culvert-capability: proxy.security.dpi_patterns }
+        patterns: { type: array, items: { type: string }, x-culvert-capability: proxy.security.dpi_patterns }
     AlertWebhook:
       type: object
       required: [name, url]
@@ -4124,12 +4495,16 @@ paths:
             schema: { $ref: '#/components/schemas/SetDefaultAction' }
       responses:
         '200':
-          description: Updated.
+          description: "Updated. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as policy.default_action.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/blocklist/mode:
     get:
@@ -4182,6 +4557,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as blocklist.mode.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/ssl-bypass:
     get:
@@ -4228,12 +4607,16 @@ paths:
             schema: { $ref: '#/components/schemas/AddSSLBypass' }
       responses:
         '200':
-          description: Updated.
+          description: "Updated. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as ssl_bypass.add.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
     delete:
       operationId: deleteSSLBypass
       tags: [policy]
@@ -4260,13 +4643,19 @@ paths:
           required: false
           schema: { type: string }
       responses:
+        '204':
+          description: "Applied, persisted and published to the fleet (CLU-010)."
         '200':
-          description: Delete TLS-inspection bypass.
+          description: "Delete TLS-inspection bypass. Also the answer, instead of 204, when the fleet publish was refused (CLU-010) - the local durable change is kept and the body carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as ssl_bypass.remove.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/decryption/health:
     get:
@@ -4335,12 +4724,16 @@ paths:
             schema: { $ref: '#/components/schemas/SecurityUpdate' }
       responses:
         '200':
-          description: Updated.
+          description: "Updated. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as security.update.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/ocsp:
     get:
@@ -4445,6 +4838,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as settings.session_timeout.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/connlimit:
     get:
@@ -4491,12 +4888,16 @@ paths:
             schema: { $ref: '#/components/schemas/SetConnLimit' }
       responses:
         '200':
-          description: Updated.
+          description: "Updated. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as connlimit.update.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/logger:
     get:
@@ -4729,6 +5130,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as settings.network.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/rewrite:
     get:
@@ -4783,10 +5188,10 @@ paths:
             schema: { $ref: '#/components/schemas/RewriteRuleFull' }
       responses:
         '200':
-          description: The created rule with its server-assigned stableId (and process-local integer id).
+          description: "The created rule with its server-assigned stableId (and process-local integer id). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/RewriteRuleFull' }
+              schema: { $ref: '#/components/schemas/RewriteRuleAdded' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
         '409':
@@ -4829,11 +5234,13 @@ paths:
           description: Optional revision assertion (GET /api/rewrite/state); mismatch returns the structured 409 without mutating.
           schema: { type: string }
       responses:
+        '204':
+          description: "Applied, persisted and published to the fleet (CLU-010)."
         '200':
-          description: Deleted.
+          description: "Deleted. Also the answer, instead of 204, when the fleet publish was refused (CLU-010) - the local durable change is kept and the body carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
         '404': { $ref: '#/components/responses/PlainNotFound' }
@@ -4921,10 +5328,10 @@ paths:
             schema: { $ref: '#/components/schemas/UpsertCategoryGroup' }
       responses:
         '200':
-          description: Created (restart-durable on 2xx — a persistence failure returns 500 with the mutation rolled back).
+          description: "Created (restart-durable on 2xx — a persistence failure returns 500 with the mutation rolled back). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
         '409': { description: 'Name already in use, or version fence conflict ({error, currentVersion, yourVersion}).' }
@@ -4963,10 +5370,10 @@ paths:
             schema: { $ref: '#/components/schemas/UpsertCategoryGroup' }
       responses:
         '200':
-          description: Updated (restart-durable on 2xx).
+          description: "Updated (restart-durable on 2xx). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
         '404': { description: 'No group carries the given id.' }
@@ -5004,10 +5411,10 @@ paths:
           description: Optional optimistic-concurrency assertion of the store generation from the list read; a mismatch returns 409 without mutating.
       responses:
         '200':
-          description: Deleted (restart-durable on 2xx).
+          description: "Deleted (restart-durable on 2xx). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
         '404': { description: 'No group carries the given id.' }
@@ -5241,7 +5648,7 @@ paths:
             schema: { $ref: '#/components/schemas/SetSessionSecret' }
       responses:
         '200':
-          description: Updated.
+          description: "Updated. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SessionSecretRotated' }
@@ -5301,6 +5708,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as blocklist.exception.add.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
     delete:
       operationId: deleteBlocklistException
       tags: [policy]
@@ -5330,6 +5741,10 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as blocklist.exception.remove.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/blocklist/feed:
     get:
@@ -5405,12 +5820,16 @@ paths:
           schema: { type: string }
       responses:
         '200':
-          description: Deleted.
+          description: "Deleted. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as blocklist.feed.delete.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/urlcat:
     get:
@@ -5463,10 +5882,10 @@ paths:
             schema: { $ref: '#/components/schemas/URLCategoryEntry' }
       responses:
         '200':
-          description: Create URL category.
+          description: "Create URL category. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
         '409':
@@ -5504,10 +5923,10 @@ paths:
             schema: { $ref: '#/components/schemas/URLCategoryUpdate' }
       responses:
         '200':
-          description: Update URL category.
+          description: "Update URL category. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
         '409':
@@ -5543,11 +5962,13 @@ paths:
           schema: { type: string }
           description: Optional semantic-revision assertion (fenced durable path; structured 409 on mismatch).
       responses:
+        '204':
+          description: "Applied, persisted and published to the fleet (CLU-010)."
         '200':
-          description: Delete URL category.
+          description: "Delete URL category. Also the answer, instead of 204, when the fleet publish was refused (CLU-010) - the local durable change is kept and the body carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
 
@@ -5596,12 +6017,16 @@ paths:
             schema: { $ref: '#/components/schemas/AddFileblock' }
       responses:
         '200':
-          description: Updated.
+          description: "Updated. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as fileblock.add.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
     delete:
       operationId: deleteFileblock
       tags: [policy]
@@ -5628,13 +6053,19 @@ paths:
           required: false
           schema: { type: string }
       responses:
+        '204':
+          description: "Applied, persisted and published to the fleet (CLU-010)."
         '200':
-          description: Delete blocked extension.
+          description: "Delete blocked extension. Also the answer, instead of 204, when the fleet publish was refused (CLU-010) - the local durable change is kept and the body carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as fileblock.remove.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/fileblock/profiles:
     get:
@@ -5687,10 +6118,10 @@ paths:
             schema: { $ref: '#/components/schemas/FileblockProfileFull' }
       responses:
         '200':
-          description: Create file-block profile.
+          description: "Create file-block profile. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
         '409':
@@ -5731,10 +6162,10 @@ paths:
             schema: { $ref: '#/components/schemas/FileblockProfileFull' }
       responses:
         '200':
-          description: Update file-block profile.
+          description: "Update file-block profile. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
         '409':
@@ -5778,11 +6209,13 @@ paths:
           description: Optional revision assertion (GET /api/fileblock/profiles/state); mismatch returns the structured 409 without mutating.
           schema: { type: string }
       responses:
+        '204':
+          description: "Applied, persisted and published to the fleet (CLU-010)."
         '200':
-          description: Delete file-block profile.
+          description: "Delete file-block profile. Also the answer, instead of 204, when the fleet publish was refused (CLU-010) - the local durable change is kept and the body carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
         '409':
@@ -5865,7 +6298,11 @@ paths:
             `runtime_only_surfaces` lists the parts of the snapshot that are
             restored to the RUNNING configuration but are not persisted by this
             path — they are re-read from admin settings on restart and will
-            revert (CHAOS-46).
+            revert (CHAOS-46). `warnings` carries the pre-flight validation
+            findings and, when the stored `default_action` is not exactly
+            `allow` or `deny` (including an empty value from an older version
+            and the legacy `block`), the note that it was applied as deny; the
+            same note is recorded in the `config.rollback` audit detail.
           content:
             application/json:
               schema: { type: object, additionalProperties: true }
@@ -5945,10 +6382,10 @@ paths:
             schema: { $ref: '#/components/schemas/DecryptionProfileFull' }
       responses:
         '200':
-          description: Created (restart-durable on 2xx — a persistence failure returns 500 with the mutation rolled back).
+          description: "Created (restart-durable on 2xx — a persistence failure returns 500 with the mutation rolled back). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
         '409': { description: 'Name already in use, or version fence conflict ({error, currentVersion, yourVersion}).' }
@@ -5987,10 +6424,10 @@ paths:
             schema: { $ref: '#/components/schemas/DecryptionProfileFull' }
       responses:
         '200':
-          description: Updated (restart-durable on 2xx).
+          description: "Updated (restart-durable on 2xx). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
         '404': { description: 'No profile carries the given id.' }
@@ -6028,10 +6465,10 @@ paths:
           description: Optional optimistic-concurrency assertion of the store generation from the list read; a mismatch returns 409 without mutating.
       responses:
         '200':
-          description: Deleted (restart-durable on 2xx).
+          description: "Deleted (restart-durable on 2xx). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
         '404': { description: 'No profile carries the given id.' }
@@ -7705,12 +8142,16 @@ paths:
             schema: { $ref: '#/components/schemas/BandwidthPolicyInput' }
       responses:
         '200':
-          description: Set bandwidth policy.
+          description: "Set bandwidth policy. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as bandwidth.create.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
     delete:
       operationId: deleteBandwidthPolicy
       tags: [cluster]
@@ -7738,12 +8179,78 @@ paths:
           schema: { type: string }
       responses:
         '200':
-          description: Delete bandwidth policy.
+          description: "Delete bandwidth policy. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as bandwidth.delete.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
+
+  /api/cluster/seeded-lists:
+    get:
+      operationId: getSeededLists
+      tags: [cluster]
+      summary: Seeded configuration lists
+      description: "CLU-010 seeded-configuration adoption. One row per ConfigSnapshot list that a node can seed at start-up when nothing was restored (the built-in defaults, or this node's YAML configuration). A seeded list is unproven: it is never written to its file and a control plane publishes it as absent, so data planes keep their own copy, until an operator changes it or adopts it (POST /api/cluster/seeded-lists/adopt). The fingerprint is what the adoption is fenced on."
+      security:
+        - sessionCookie: []
+        - basicAuth: []
+      x-culvert-visibility: admin-supported
+      x-culvert-permission: viewer
+      x-culvert-tenant-scope: appliance
+      x-culvert-stability: stable
+      x-culvert-idempotency: safe
+      x-culvert-introduced-version: 2.1.0
+      responses:
+        '200':
+          description: Seeded-list status.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SeededLists' }
+        '403': { $ref: '#/components/responses/PlainForbidden' }
+  /api/cluster/seeded-lists/adopt:
+    post:
+      operationId: adoptSeededList
+      tags: [cluster]
+      summary: Adopt a seeded list as fleet authority
+      description: "Makes one seeded list fleet authority exactly as it stands (CLU-010; owner decision: YAML-seeded configuration does not automatically become fleet authority). The body names the list and the fingerprint read from GET /api/cluster/seeded-lists and carries no list content (unknown fields are refused), so this door cannot edit configuration. A provenance record (list, source, actor, time, fingerprint) is written to seeded_adoptions.json and the owner persists the list through its ordinary durable save; then the adoption is audited (seeded_list.adopt), a configuration version is saved and the snapshot is published. Repeating the recorded adoption with the same fingerprint is idempotent (changed=false; nothing audited, versioned or published)."
+      security:
+        - sessionCookie: []
+        - basicAuth: []
+      x-culvert-visibility: admin-supported
+      x-culvert-permission: admin
+      x-culvert-tenant-scope: appliance
+      x-culvert-stability: stable
+      x-culvert-idempotency: idempotent
+      x-culvert-introduced-version: 2.1.0
+      x-culvert-danger-level: medium
+      x-culvert-audit-event: seeded_list.adopt
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SeededListAdoptRequest' }
+      responses:
+        '200':
+          description: "Adopted (or the idempotent repeat). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the durable adoption is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SeededListAdoptResult' }
+        '400': { $ref: '#/components/responses/PlainBadRequest' }
+        '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409':
+          description: "Nothing changed. stale_fingerprint: the list no longer holds the contents that were read (current_fingerprint carries what it holds now); already_authoritative: the list is already fleet authority (an operator change or a parsed file proved it); not_seeded: the list holds no start-up seed (an unproven empty list, or the threat feed is disabled)."
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SeededListAdoptConflict' }
+        '500':
+          description: The adoption could not be persisted; the owner took its authority back and the provenance record was rolled back, so nothing changed (audited as seeded_list.adopt.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/cluster/rate-limits:
     get:
@@ -7975,12 +8482,16 @@ paths:
             schema: { $ref: '#/components/schemas/NodeGroupInput' }
       responses:
         '200':
-          description: Updated.
+          description: "Updated. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as nodegroup.create.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
     delete:
       operationId: deleteNodeGroup
       tags: [cluster]
@@ -8004,12 +8515,16 @@ paths:
           schema: { type: string }
       responses:
         '200':
-          description: Deleted.
+          description: "Deleted. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as nodegroup.delete.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
 
   /api/cluster/node-groups/membership:
     get:
@@ -10375,7 +10890,20 @@ paths:
         the standby is unsynchronized: when it never completed a state sync
         from the leader, or its last successful sync is older than the 10
         minute freshness window, the 200 response carries a `warning` string
-        naming that state, and the audit entry records it.
+        naming that state, and the audit entry records it. On a restarted
+        leader without a fencing lease that is revalidating its authority
+        (HA status `authority: revalidating`) it is the operator's assertion
+        that the standby is gone (ADR-0064 part C): the peer is asked first,
+        and the request is refused with 409 when it answers as leader (this
+        node then joins it as standby) or answers at all without leading
+        (starting or refusing: retry once it has settled). Otherwise the 200
+        response says whether the assertion was applied (`asserted`: a new
+        term, with a `warning`) or a standby's poll resumed the node first
+        (`asserted: false`, with a `message`). On a legacy standby that has
+        promised its revalidating leader not to promote, the request is
+        refused with 409 `promise_pending` and the remaining time, unless the
+        body is `{"break_promise": true}` (audited; an operator-made split
+        brain if that leader is alive).
       security:
         - sessionCookie: []
         - basicAuth: []
@@ -10387,6 +10915,14 @@ paths:
       x-culvert-introduced-version: 1.0.0
       x-culvert-danger-level: high
       x-culvert-audit-event: cluster.ha.promote
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                break_promise: { type: boolean, description: 'Legacy standby only: promote although this standby promised its revalidating leader not to (ADR-0064 part C). Audited. Use only when that leader is known to be down — against a live leader it makes two leaders.' }
       responses:
         '200':
           description: Promote to leader initiated.
@@ -10395,6 +10931,7 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
   /api/releases/catalog-refresh:
     post:
       operationId: refreshCatalog
@@ -10864,7 +11401,23 @@ paths:
           content:
             application/json:
               schema: { type: object, additionalProperties: true }
-        '400': { $ref: '#/components/responses/PlainBadRequest' }
+        '400':
+          description: >-
+            Malformed request, no draft to commit, a missing comment or an
+            invalid candidate rule (plain text). A candidate rule that the
+            commit adds, or whose references it changes, and that references a
+            category, category group, decryption profile or file profile no
+            current authority resolves (for example a feed generation dropped
+            the class after the rule was staged) is refused as STRUCTURED JSON
+            `{error, referenceType, name, rule}`; nothing is activated and the
+            draft is kept. Rules the commit carries unchanged are not judged.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+              example: { error: 'rule "block-feed": referenced category "Feed-Class" does not exist in any current authority', referenceType: category, name: Feed-Class, rule: block-feed }
+            text/plain:
+              schema: { type: string }
+              example: "a commit comment is required"
         '403': { $ref: '#/components/responses/PlainForbidden' }
   /api/policy/draft/revert:
     post:
@@ -11255,10 +11808,10 @@ paths:
       x-culvert-audit-event: blocklist.feed.sync
       responses:
         '200':
-          description: Sync blocklist feeds.
+          description: "Sync blocklist feeds. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
   /api/syslog/test:
@@ -11574,12 +12127,16 @@ paths:
             schema: { $ref: '#/components/schemas/SetOTLPBody' }
       responses:
         '200':
-          description: Set OTLP config.
+          description: "Set OTLP config. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as settings.otlp.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
   /api/ui-allow-ips:
     get:
       operationId: getUIAllowIPs
@@ -11655,10 +12212,10 @@ paths:
             schema: { $ref: '#/components/schemas/SetDefaultAuthOutcomeBody' }
       responses:
         '200':
-          description: Set default auth outcome.
+          description: "Set default auth outcome. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
   /api/settings/unauth-mode:
@@ -11685,10 +12242,10 @@ paths:
             schema: { $ref: '#/components/schemas/SetDefaultAuthOutcomeBody' }
       responses:
         '200':
-          description: Set unauth mode (legacy alias).
+          description: "Set unauth mode (legacy alias). Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
   /api/blocklist:
@@ -11749,12 +12306,16 @@ paths:
             schema: { $ref: '#/components/schemas/AddBlocklistEntry' }
       responses:
         '200':
-          description: Add blocklist entry.
+          description: "Add blocklist entry. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as blocklist.add.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
     delete:
       operationId: deleteBlocklistEntry
       tags: [policy]
@@ -11785,13 +12346,19 @@ paths:
           required: false
           schema: { type: string }
       responses:
+        '204':
+          description: "Applied, persisted and published to the fleet (CLU-010)."
         '200':
-          description: Delete blocklist entry.
+          description: "Delete blocklist entry. Also the answer, instead of 204, when the fleet publish was refused (CLU-010) - the local durable change is kept and the body carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '500':
+          description: Applied in memory but failed to persist (audited as blocklist.remove.unpersisted, blocklist.bulk_remove.unpersisted or blocklist.cleanup.unattributed.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
   /api/auth/lockouts:
     get:
       operationId: getLockouts
@@ -11990,10 +12557,10 @@ paths:
             schema: { $ref: '#/components/schemas/AddURLCatHost' }
       responses:
         '200':
-          description: Add URL-category host.
+          description: "Add URL-category host. Published to the fleet when accepted (CLU-010). When that publish is refused (over a cluster-sync cap, no leadership, configuration stores not loaded) the local durable change is kept, the fleet stays on the last valid snapshot, and the body additionally carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
     delete:
@@ -12031,11 +12598,13 @@ paths:
           required: false
           schema: { type: string }
       responses:
+        '204':
+          description: "Applied, persisted and published to the fleet (CLU-010)."
         '200':
-          description: Delete URL-category host.
+          description: "Delete URL-category host. Also the answer, instead of 204, when the fleet publish was refused (CLU-010) - the local durable change is kept and the body carries cluster_publish_rejected."
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
   /api/urlcat/lookup:
@@ -14327,3 +14896,84 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/MaintAgentStatus' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+  /api/maintenance-agent/policy:
+    put:
+      operationId: setMaintenanceAgentPolicy
+      tags: [support]
+      summary: Change the maintenance agent's recovery policy for its next start
+      description: >-
+        Changes one or more of the maintenance agent's four recovery policy
+        keys (reconcile_on_startup, resume_interrupted_gate,
+        runtime_health_interval, runtime_recovery) to a qualified value, for
+        the agent's NEXT start (owner decision D3, milestone 2). The console
+        re-validates the closed sets, requires `confirm: true`, and forwards
+        the change to the CP-local agent's PUT /v1/policy with a fresh
+        request id and the session's user as a claimed (unverified) actor.
+        The agent refuses a key its config.toml sets (pinned by the host) and
+        every change under the host's policy_lock, fences on
+        `expected_revision`, accepts one change per 10 seconds, audits the
+        change before writing it, and changes nothing in the running process.
+        The console never restarts the agent. Every attempt, refusals
+        included, is audited (maint_agent.policy.update); a saved change
+        fires maint_agent_policy_changed. Not configuration versioned: the
+        overlay is agent host state, which a configuration rollback does not
+        capture or restore. No field takes a path, URL, file content, command
+        or free key/value.
+      security:
+        - sessionCookie: []
+        - basicAuth: []
+      x-culvert-visibility: admin-supported
+      x-culvert-permission: admin
+      x-culvert-tenant-scope: appliance
+      x-culvert-stability: stable
+      x-culvert-idempotency: non-idempotent
+      x-culvert-introduced-version: 2.2.0
+      x-culvert-danger-level: high
+      x-culvert-audit-event: maint_agent.policy.update
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteBody' }
+      responses:
+        '200':
+          description: Saved for the next agent start.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteResult' }
+        '400':
+          description: Not a valid change, a key or value outside the closed sets, or no confirmation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteError' }
+        '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409':
+          description: The host pins the key or locks the policy, the revision changed, the overlay was written by a newer agent, or the agent has no write path.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteError' }
+        '413':
+          description: The agent refused the request as too large.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteError' }
+        '422':
+          description: The agent's validation rejects the resulting combination (for example runtime_recovery without the observer).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteError' }
+        '429':
+          description: One change per 10 seconds.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteError' }
+        '502':
+          description: The agent could not be reached, could not audit or write the change, or refused with a reason this build does not know.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteError' }
+        '503':
+          description: The maintenance agent is not configured.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaintAgentPolicyWriteError' }

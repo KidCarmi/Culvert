@@ -469,6 +469,49 @@ func (c *policyDraftCoordinator) ensureDurableTarget(ruleID string, matches func
 	return nil
 }
 
+// activateRunningDurably installs the validated candidate as the RUNNING
+// policy and persists it, durable-or-nothing, under the running store's
+// commit lock (CLU-010): a publication waits for the outcome instead of
+// capturing an activation a failed write is about to undo. It returns the
+// write error after rolling the activation back, or nil once it committed.
+// The caller holds policyDraft.mu; order policyDraft.mu → commitMu → saveMu
+// → mu.
+//
+// Activation is durable-or-nothing (Codex fix): a swallowed running-policy
+// write failure used to clear the draft anyway — new policy in memory, old
+// policy on disk, no draft — so a restart silently reverted the commit (and
+// a learning acceptance finalized against a target with no durable home). On
+// persist failure the in-memory activation is reverted and the draft
+// retained, so the operator can retry once the volume recovers.
+func activateRunningDurably(cand []PolicyRule, candVer int64) error {
+	policyStore.commitMu.Lock()
+	defer policyStore.commitMu.Unlock()
+	prevRunning, prevAuth := policyStore.listWithAuth()
+	policyStore.ReplaceAll(cand)
+	// Candidate retirement (2B.0a): advance running strictly past every
+	// generation the candidate exposed, so a stale candidate-era ifVersion
+	// token can never numerically collide with a later running generation.
+	// Runs BEFORE SaveErr so the persisted .meta carries the final version.
+	policyStore.ensureVersionAbove(candVer)
+	err := policyStore.SaveErr()
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		// Post-rename failure (Codex fix): the policy file already CARRIES the
+		// candidate — rolling back memory would contradict the visible file
+		// and a restart would activate the "failed" policy anyway. Proceed as
+		// committed; the residual is rename durability across an immediate
+		// crash (equivalent to crashing just before the commit), and the
+		// CHAOS-45 write-failure observer has already surfaced the storage
+		// degradation.
+		logWarnf("PolicyDraft: commit content persisted but parent-dir sync failed: %v", err)
+		return nil
+	}
+	policyStore.restoreAfterFailedPersist(prevRunning, prevAuth)
+	return err
+}
+
 // commitActivate is the COMMIT critical section (Codex fix): snapshot,
 // set-validation, diff, activation (running := candidate), persistence, and
 // draft clear all under ONE hold of c.mu — a concurrent stageDurableAppend
@@ -508,32 +551,27 @@ func (c *policyDraftCoordinator) commitActivate(ifVersion *int64) (policyDraftDi
 			return policyDraftDiff{}, fmt.Errorf("candidate rule %s is invalid: %w", sanitizeLog(cand[i].Name), err)
 		}
 	}
+	// validateCandidateRule passes each rule's own priority as editPriority, so
+	// it cannot see another rule at the SAME priority: the set check refuses a
+	// NEW tie (POL-006); one inherited unchanged from running does not block.
+	if i, err := validateVerbatimPriorities(cand, policyStore.List()); err != nil {
+		c.mu.Unlock()
+		return policyDraftDiff{}, fmt.Errorf("candidate rule %s is invalid: %w", sanitizeLog(cand[i].Name), err)
+	}
+	// Reference door (POL-008): a rule this commit adds or re-points must
+	// resolve NOW, not merely when it was staged. Judged inside the same
+	// critical section as the activation; the handler holds the shared side of
+	// objectReferenceMutationGate, so no object delete or bulk install lands
+	// between this verdict and the ReplaceAll below.
+	if e := validateChangedCandidateRefs(policyStore.List(), cand); e != nil {
+		c.mu.Unlock()
+		return policyDraftDiff{}, e
+	}
 	diff := c.diffVsRunning()
-	// Activation is durable-or-nothing (Codex fix): a swallowed running-policy
-	// write failure used to clear the draft anyway — new policy in memory, old
-	// policy on disk, no draft — so a restart silently reverted the commit
-	// (and a learning acceptance finalized against a target with no durable
-	// home). On persist failure the in-memory activation is reverted and the
-	// draft retained, so the operator can retry once the volume recovers.
-	prevRunning := policyStore.List()
+	// Durable-or-nothing activation under the running store's commit lock
+	// (see activateRunningDurably).
 	candVer, _ := c.cand.policyVersion()
-	policyStore.ReplaceAll(cand)
-	// Candidate retirement (2B.0a): advance running strictly past every
-	// generation the candidate exposed, so a stale candidate-era ifVersion
-	// token can never numerically collide with a later running generation.
-	// Runs BEFORE SaveErr so the persisted .meta carries the final version.
-	policyStore.ensureVersionAbove(candVer)
-	if err := policyStore.SaveErr(); err != nil && errors.Is(err, fileutil.ErrReplacedNotSynced) {
-		// Post-rename failure (Codex fix): the policy file already CARRIES the
-		// candidate — rolling back memory would contradict the visible file
-		// and a restart would activate the "failed" policy anyway. Proceed as
-		// committed; the residual is rename durability across an immediate
-		// crash (equivalent to crashing just before the commit), and the
-		// CHAOS-45 write-failure observer has already surfaced the storage
-		// degradation.
-		logWarnf("PolicyDraft: commit content persisted but parent-dir sync failed: %v", err)
-	} else if err != nil {
-		policyStore.ReplaceAll(prevRunning)
+	if err := activateRunningDurably(cand, candVer); err != nil {
 		// Re-base the retained draft onto the RESTORED running (Codex fix):
 		// both ReplaceAlls advanced the running generation with NO semantic
 		// change — running is content-identical to the draft's fork point —
@@ -1109,6 +1147,13 @@ func apiPolicyDraftCommit(w http.ResponseWriter, r *http.Request) {
 	if !requireRole(w, r, RoleOperator) {
 		return
 	}
+	// Shared side of the reference-integrity gate (POL-008): commitActivate
+	// re-validates the references the commit adds or changes, so — like every
+	// other reference-creating writer — it holds the shared side across that
+	// verdict and the activation. Acquired once, OUTERMOST (gate → writeGate,
+	// the documented lock order).
+	refWriteLock()
+	defer refWriteUnlock()
 	// Exclusive side of the ordinary-write gate (Codex round 16): an in-flight
 	// CRUD handler sequence completes before the commit's snapshot, so its
 	// edit is either included or persists into the still-open draft — never
@@ -1157,7 +1202,12 @@ func apiPolicyDraftCommit(w http.ResponseWriter, r *http.Request) {
 	// re-verified under the same lock.
 	diff, err := policyDraft.commitActivate(ifVersion)
 	if err != nil {
+		var dangling *danglingRefError
 		switch {
+		case errors.As(err, &dangling):
+			// The structured integrity 400 every reference door returns,
+			// naming the candidate rule; nothing was activated.
+			writeDanglingRefError(w, dangling)
 		case errors.Is(err, errDraftVersionConflict):
 			http.Error(w, err.Error(), http.StatusConflict)
 		case errors.Is(err, errDraftPersistFailed):
