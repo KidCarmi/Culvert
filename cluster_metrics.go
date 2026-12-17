@@ -131,6 +131,20 @@ func clusterWritePrometheus(w *strings.Builder) {
 	w.WriteString("# TYPE culvert_dp_config_last_snapshot_bytes gauge\n")
 	fmt.Fprintf(w, "culvert_dp_config_last_snapshot_bytes %d\n", dpLastFullSnapshotBytes.Load())
 
+	// CHAOS-144: the epoch fence as seen from the DATA PLANE. The counter is
+	// the magnitude of the incident; the gauge is the part that matters for an
+	// alert, because a cumulative counter cannot tell one refusal last week
+	// from a node that is refusing every poll right now — and "refusing every
+	// poll right now" is a node frozen on stale policy that will not fail over
+	// by itself. Alert on the gauge, size the incident with the counter.
+	fenced, _, refusals, _ := dpConfigFenceState()
+	w.WriteString("\n# HELP culvert_dp_config_fence_refusals_total Config/heartbeat payloads this data-plane node refused because the control plane's fencing epoch says it lost leadership\n")
+	w.WriteString("# TYPE culvert_dp_config_fence_refusals_total counter\n")
+	fmt.Fprintf(w, "culvert_dp_config_fence_refusals_total %d\n", refusals)
+	w.WriteString("\n# HELP culvert_dp_config_fenced Whether this data-plane node is currently refusing config from its control plane on the fencing epoch (1=refusing and not receiving policy/auth updates, 0=accepting)\n")
+	w.WriteString("# TYPE culvert_dp_config_fenced gauge\n")
+	fmt.Fprintf(w, "culvert_dp_config_fenced %d\n", haBoolMetric(fenced))
+
 	writeConfigSnapshotSizeMetrics(w)
 	writeConfigConvergenceMetrics(w)
 	dpPollHist.WritePrometheus(w)
