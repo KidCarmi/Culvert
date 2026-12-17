@@ -156,6 +156,11 @@ func TestCDRRuntimePoller_FirstEnrollmentAutoEnableArmsPoller(t *testing.T) {
 	t.Run("auto-enable arms", func(t *testing.T) {
 		resetCDRState(t)
 		redirectSentinelToTempDir(t)
+		// The armed poller's first round re-dials the skipped instance and,
+		// when it wins the race against this subtest's cleanup, arms the
+		// shared re-dial backoff with the production delay. Registered before
+		// the lifecycle so its cleanup runs after the poller has exited.
+		withRedialGate(t)
 		withCDRPollerLifecycle(t)
 		enroll(t, "cdr-rt-poller-enroll")
 		if !cdrActiveConfig().Enabled {
