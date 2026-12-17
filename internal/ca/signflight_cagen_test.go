@@ -45,7 +45,11 @@ func replaceCAMidFlight(t *testing.T, host string,
 	}
 	t.Cleanup(func() { SignLatencyObserver = prev })
 
-	go func() { _, _ = get(cm, &tls.ClientHelloInfo{ServerName: host}) }()
+	leaderDone := make(chan struct{})
+	go func() {
+		defer close(leaderDone)
+		_, _ = get(cm, &tls.ClientHelloInfo{ServerName: host})
+	}()
 	waitFor(t, "the leader to enter its flight", func() bool { return entered.Load() >= 1 })
 
 	if err := cm.InitCA(); err != nil { // a real CA-replacement path; clears the leaf cache
@@ -63,8 +67,30 @@ func replaceCAMidFlight(t *testing.T, host string,
 	waitFor(t, "the second caller to park, return, or sign on its own", func() bool {
 		return cm.SignFlightsJoined() >= 1 || entered.Load() >= 2
 	})
-	close(swapped)
-	got = <-out
+	// Release in a FIXED order, so the cache read below sees one interleaving
+	// on every run rather than whichever the scheduler picked:
+	//
+	//  1. the second caller finishes first (its store lands), then
+	//  2. the leader is released and runs to completion (its store, if any,
+	//     lands after the second caller's), then
+	//  3. the cache is read.
+	//
+	// That is the order in which a missing fence is visible: the outgoing CA's
+	// leaf overwrites the incoming one. Before this ordering the leader's store
+	// raced the read, so the legacy control skipped on some runs and the gate
+	// above could pass without its fence.
+	//
+	// A second caller that JOINED the leader's flight (the regression the first
+	// gate catches) cannot finish before the leader is released, so release the
+	// leader first in that case: the gate then fails instead of hanging.
+	if cm.SignFlightsJoined() >= 1 {
+		close(swapped)
+		got = <-out
+	} else {
+		got = <-out
+		close(swapped)
+	}
+	<-leaderDone
 	cached, _ = cm.cachedLeaf(host, time.Now())
 	return got, cached, oldCA, newCA
 }
@@ -115,11 +141,16 @@ func TestCAGeneration_RetiredSignDoesNotRepopulateTheClearedCache(t *testing.T) 
 // cache here. It documents which half of this fix is a regression repair and
 // which half is a pre-existing bug closed along the way — and it fails, loudly,
 // if the frozen body ever stops being a faithful copy of what shipped.
+//
+// It is deterministic: replaceCAMidFlight releases the two callers in a fixed
+// order, so the legacy body's unfenced store always lands after the incoming
+// CA's leaf. (It used to skip when the scheduler ordered them the other way,
+// which made the equivalence audit's pass/skip comparison flip between runs.)
 func TestCAGeneration_LegacyShapePoisonedTheCache(t *testing.T) {
 	_, cached, oldCA, _ := replaceCAMidFlight(t, "legacy.example.com", getCertLegacy)
 	if !issuedBy(t, cached, oldCA) {
-		t.Skip("the pre-fix shape did not reproduce its cache poisoning on this run; " +
-			"the scheduling it depends on is not guaranteed, and only the two gates above are contractual")
+		t.Fatal("the frozen pre-fix body no longer poisons the cache under the fixed release order: " +
+			"it is not a faithful copy of what shipped, so it no longer shows what the fence fixes")
 	}
 }
 
