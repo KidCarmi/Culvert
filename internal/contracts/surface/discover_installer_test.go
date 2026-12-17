@@ -300,6 +300,59 @@ func TestInstaller_ArrayRebuildsAndScopes(t *testing.T) {
 	})
 }
 
+// An array assignment the walk records may not run: it can sit in an
+// if/case/loop/&&/|| or in a function that is not called. Go's flag package
+// stops at the first non-flag word, and a defined non-boolean flag takes the
+// next word, so a skipped NAME+=(…) or rebuild can expose a later word to
+// flag parsing (or change the subcommand) that the longer value hides. Each
+// array value is therefore checked with and without every such assignment;
+// each fail-open case has a passing twin.
+func TestInstaller_ConditionalArrayAssignments(t *testing.T) {
+	const head = "#!/bin/bash\nset -eu\n"
+	const bad = "passes flag -no-such-flag to fx (flag set default)"
+	t.Run("fail closed", func(t *testing.T) {
+		cases := []struct{ name, script, want string }{
+			{"positional appended under if", head + "cmd=(fx)\nif false; then cmd+=(positional); fi\ncmd+=(-no-such-flag)\n\"${cmd[@]}\"\n", bad},
+			{"positional appended under case", head + "cmd=(fx)\ncase \"$X\" in a) cmd+=(positional) ;; esac\ncmd+=(-no-such-flag)\n\"${cmd[@]}\"\n", bad},
+			{"positional appended in a loop", head + "cmd=(fx)\nfor a in \"$@\"; do cmd+=(positional); done\ncmd+=(-no-such-flag)\n\"${cmd[@]}\"\n", bad},
+			{"positional appended after &&", head + "cmd=(fx)\n[ -n \"$X\" ] && cmd+=(positional)\ncmd+=(-no-such-flag)\n\"${cmd[@]}\"\n", bad},
+			{"positional appended after ||", head + "cmd=(fx)\n[ -z \"$X\" ] || cmd+=(positional)\ncmd+=(-no-such-flag)\n\"${cmd[@]}\"\n", bad},
+			{"positional appended by a function not always called", head + "cmd=(fx)\nadd() { cmd+=(positional); }\n[ -n \"$X\" ] && add\ncmd+=(-no-such-flag)\n\"${cmd[@]}\"\n", bad},
+			{"valued flag appended without its value", head + "cmd=(fx)\n[ -n \"$X\" ] && cmd+=(-port)\ncmd+=(-no-such-flag)\n\"${cmd[@]}\"\n", bad},
+			{"subcommand appended conditionally", head + "cmd=(fx)\n[ -n \"$X\" ] && cmd+=(resolve)\ncmd+=(--print)\n\"${cmd[@]}\"\n",
+				"passes flag -print to fx (flag set default)"},
+			{"flag array with a conditional positional", head + "extra=(-port 1)\n[ -n \"$X\" ] && extra+=(positional)\nextra+=(-no-such-flag)\nfx \"${extra[@]}\"\n", bad},
+			{"conditional rebuild with a positional suffix", head + "extra=(-port 1)\n[ -n \"$X\" ] && extra=(\"${extra[@]}\" positional)\nextra+=(-no-such-flag)\nfx \"${extra[@]}\"\n", bad},
+			{"conditional rebuild with a positional prefix", head + "extra=(-ui-no-tls)\n[ -n \"$X\" ] && extra=(positional \"${extra[@]}\")\nextra+=(-no-such-flag)\nfx \"${extra[@]}\"\n", bad},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				dir := installerFixture(t, map[string]string{"scripts/install.sh": c.script})
+				requireIssue(t, installerDiscover(t, dir), c.want)
+			})
+		}
+	})
+	t.Run("resolve", func(t *testing.T) {
+		const s = "scripts/install.sh:"
+		cases := []struct{ name, script, pos, flag, res string }{
+			{"flag appended under if", head + "cmd=(fx -port 1)\nif [ -n \"$X\" ]; then cmd+=(-ui-no-tls); fi\ncmd+=(-port 2)\n\"${cmd[@]}\"\n",
+				s + "4", "-ui-no-tls", "flag:fx:default:-ui-no-tls"},
+			{"valued flag appended with its value", head + "cmd=(fx resolve)\nif [ -n \"$X\" ]; then cmd+=(--channel stable); fi\ncmd+=(--print)\n\"${cmd[@]}\"\n",
+				s + "5", "-print", "flag:fx:main.resolve:-print"},
+			{"install.sh shape: conditional append and timeout rebuild", head + "f() {\n  local -a cmd=(fx resolve --channel stable)\n  if [ -n \"$X\" ]; then cmd+=(--print); fi\n  command -v timeout >/dev/null && cmd=(timeout 120 \"${cmd[@]}\")\n  \"${cmd[@]}\"\n}\nf\n",
+				s + "5", "-print", "flag:fx:main.resolve:-print"},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				dir := installerFixture(t, map[string]string{"scripts/install.sh": c.script})
+				inv := installerDiscover(t, dir)
+				requireNoIssues(t, inv)
+				requireInstallerOcc(t, inv, c.pos, c.flag, c.res)
+			})
+		}
+	})
+}
+
 // A run of another installer passes only what that installer reads.
 func TestInstaller_InstallerToInstaller(t *testing.T) {
 	inner := "#!/bin/sh\nset -eu\n[ \"${CULVERT_INNER_SKIP:-}\" = 1 ] && echo skip\n"

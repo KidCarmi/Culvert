@@ -369,11 +369,15 @@ func (s *installerScan) arrayArgv(t *installerTarget, fn, name string, line, dep
 // arrayValues returns every word list the array name can hold where
 // function fn expands it, following its assignments in order: NAME=(…) is
 // one more value it can hold (an earlier one may survive a branch),
-// NAME+=(…) adds its words to every value, and a rebuild
-// NAME=(prefix… "${NAME[@]}" suffix…) puts its words around every value.
-// Assuming every NAME+=(…) and rebuild runs is sound for the flag check: Go
-// parses flags left to right, so a value some of these words shorter
-// passes no word the longer value does not. When the array is run as a
+// NAME+=(…) adds its words to a copy of every value, and a rebuild
+// NAME=(prefix… "${NAME[@]}" suffix…) puts its words around a copy of
+// every value. The values before a NAME+=(…) or rebuild are kept: the walk
+// does not follow control flow, so the assignment may not run (an if, case,
+// loop, && or ||, or a function that is not called). Assuming it always
+// runs is not sound for the flag check: Go's flag package stops at the
+// first non-flag word and a defined non-boolean flag takes the next word,
+// so a skipped word can expose a later word to flag parsing (or change the
+// subcommand) that the longer value hides. When the array is run as a
 // command, the prefix of a rebuild must be a wrapper command unwrapCommand
 // models (timeout 120, sudo, env X=1 …): anything else is an issue, since
 // what it runs is not known. Suffix words are always kept: they are
@@ -395,13 +399,13 @@ func (s *installerScan) arrayValues(t *installerTarget, fn, name string, line in
 			s.issue("%s:%d: %s", t.rel, a.line, a.unknown)
 			return nil, false
 		case a.self >= 0:
-			if !s.rebuild(t, name, a, vals, command) {
+			more, ok := s.rebuild(t, name, a, vals, command)
+			if !ok {
 				return nil, false
 			}
+			vals = append(vals, more...)
 		case a.appended && len(vals) > 0:
-			for i := range vals {
-				vals[i] = concatWords(vals[i], a.elems)
-			}
+			vals = append(vals, wrapEach(nil, vals, a.elems)...)
 		default:
 			vals = append(vals, concatWords(a.elems))
 		}
@@ -413,22 +417,33 @@ func (s *installerScan) arrayValues(t *installerTarget, fn, name string, line in
 	return vals, true
 }
 
-// rebuild applies NAME=(prefix… "${NAME[@]}" suffix…) to every value in
-// place. ok is false when an issue was reported.
-func (s *installerScan) rebuild(t *installerTarget, name string, a shArray, vals [][]*syntax.Word, command bool) bool {
+// rebuild returns the values NAME=(prefix… "${NAME[@]}" suffix…) makes of
+// vals (the caller keeps vals: the rebuild may not run). ok is false when
+// an issue was reported.
+func (s *installerScan) rebuild(t *installerTarget, name string, a shArray, vals [][]*syntax.Word, command bool) ([][]*syntax.Word, bool) {
 	prefix, suffix := a.elems[:a.self], a.elems[a.self:]
 	if len(vals) == 0 {
 		s.issue("%s:%d: array %s is rebuilt from its own value before it is assigned: the words it holds are not modelled", t.rel, a.line, name)
-		return false
+		return nil, false
 	}
 	if command && len(prefix) > 0 && !isWrapper(prefix) {
 		s.issue("%s:%d: array %s is rebuilt with words before its own value that are not a modelled wrapper command: what it runs is not known", t.rel, a.line, name)
-		return false
+		return nil, false
 	}
-	for i := range vals {
-		vals[i] = concatWords(prefix, vals[i], suffix)
+	return wrapEach(prefix, vals, suffix), true
+}
+
+// wrapEach returns prefix… v suffix… for every value v, in new slices; none
+// when prefix and suffix are empty (the values would only repeat).
+func wrapEach(prefix []*syntax.Word, vals [][]*syntax.Word, suffix []*syntax.Word) [][]*syntax.Word {
+	if len(prefix)+len(suffix) == 0 {
+		return nil
 	}
-	return true
+	out := make([][]*syntax.Word, 0, len(vals))
+	for _, v := range vals {
+		out = append(out, concatWords(prefix, v, suffix))
+	}
+	return out
 }
 
 // isWrapper reports whether words are exactly a wrapper command that
