@@ -1,6 +1,7 @@
 package surface
 
 import (
+	"slices"
 	"sort"
 	"strings"
 )
@@ -53,14 +54,18 @@ func dedupe(in []Decl) []Decl {
 		if len(out) > 0 && out[len(out)-1].ID() == in[i].ID() {
 			last := &out[len(out)-1]
 			last.Pos = mergePositions(last.Pos, in[i].Pos)
-			last.Variants = mergeList(last.Variants, in[i].Variants, "; ")
-			// One JSON store key read in several build variants: secret
-			// material in any of them is secret, and a configSurfaces row
-			// governs it only if every variant binds it to the same row.
-			last.Secret = last.Secret || in[i].Secret
-			if last.Governor != in[i].Governor {
-				last.Governor = ""
+			if newVariant(last.Variants, in[i].Variants) {
+				// Another build variant's reading of one JSON store key:
+				// secret material in any variant is secret, and a
+				// configSurfaces row governs it only if every variant binds
+				// it to the same row. Within one variant the first reading
+				// stands, as the JSON store channel defines.
+				last.Secret = last.Secret || in[i].Secret
+				if last.Governor != in[i].Governor {
+					last.Governor = ""
+				}
 			}
+			last.Variants = mergeList(last.Variants, in[i].Variants, "; ")
 			continue
 		}
 		out = append(out, in[i])
@@ -69,6 +74,22 @@ func dedupe(in []Decl) []Decl {
 }
 
 func mergePositions(a, b string) string { return mergeList(a, b, ", ") }
+
+// newVariant reports whether the variants of a duplicate declaration add one
+// the merged declaration does not have yet (dedupe sorts stably, so each
+// load's readings of an ID stay in load order).
+func newVariant(have, add string) bool {
+	if add == "" {
+		return false
+	}
+	got := strings.Split(have, "; ")
+	for _, v := range strings.Split(add, "; ") {
+		if !slices.Contains(got, v) {
+			return true
+		}
+	}
+	return false
+}
 
 // mergeList merges two sep-separated lists into one sorted list of distinct
 // entries.

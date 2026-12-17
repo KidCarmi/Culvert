@@ -746,6 +746,10 @@ func TestJSONStore_BuildVariantsCountEachSiteOnce(t *testing.T) {
 
 // One JSON store key found in several variants merges fail-closed: secret if
 // any variant marks it, governed only if every variant names the same row.
+// Two decode sites of one key in the same variant keep the JSON store
+// channel's own rule (the first reading stands), so the integration does not
+// change what one variant reports (the real tree's
+// dp_last_config_snapshot.json:default_action is such a key).
 func TestJSONStore_DedupeMergesSecretAndGovernorAcrossVariants(t *testing.T) {
 	base := Decl{Kind: KindFile, Component: "fx", Key: "json:{d}/s.json:k", Pos: "a.go:1", Store: "{d}/s.json"}
 	lin, win := base, base
@@ -759,5 +763,17 @@ func TestJSONStore_DedupeMergesSecretAndGovernorAcrossVariants(t *testing.T) {
 	same.Variants = "windows/amd64"
 	if out := dedupe([]Decl{lin, same}); len(out) != 1 || out[0].Governor != "surface:fx:theme" || out[0].Secret {
 		t.Fatalf("agreeing variants: merged %+v", out)
+	}
+	// Per variant, a governed site then an ungoverned, secret one; the
+	// second variant reads the key the same way.
+	site2 := base
+	site2.Pos, site2.Variants, site2.Secret = "b.go:2", "linux/amd64", true
+	lin2 := site2
+	lin2.Variants = "windows/amd64"
+	winGov := lin
+	winGov.Variants = "windows/amd64"
+	out = dedupe([]Decl{lin, site2, winGov, lin2})
+	if len(out) != 1 || out[0].Governor != "surface:fx:theme" || out[0].Secret || out[0].Pos != "a.go:1, b.go:2" {
+		t.Fatalf("one variant's second reading changed the first: merged %+v", out)
 	}
 }
