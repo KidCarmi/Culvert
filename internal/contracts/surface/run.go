@@ -82,8 +82,12 @@ type Report struct {
 	// declare (variants.go).
 	Variants   string
 	OffDefault []string
-	Notes      []string
-	Problems   []string
+	// Coverage is what the per-run channels read in this run (the installer
+	// targets and exclusions); the supported channel list itself is printed
+	// on every report (channels.go).
+	Coverage []string
+	Notes    []string
+	Problems []string
 }
 
 // Sound reports whether the contract holds.
@@ -134,6 +138,7 @@ func Evaluate(in RunInput, inv *Inventory) *Report {
 func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 	r.Declarations = inv.Decls
 	r.variantCoverage(inv)
+	r.Coverage = inv.Channels
 	for _, i := range inv.Issues {
 		r.Problems = append(r.Problems, "discovery incomplete: "+i)
 	}
@@ -278,6 +283,28 @@ func (r *Report) openAPI(in RunInput, head *Manifest) {
 	r.Problems = append(r.Problems, CheckOpenAPI(in.OpenAPI, head)...)
 }
 
+// writeLegacy writes the legacy GUI channel's counts line and findings.
+func (r *Report) writeLegacy(b *strings.Builder) {
+	if r.Legacy != "" {
+		fmt.Fprintf(b, "%s\n", EscapeText(r.Legacy))
+	}
+	for _, d := range r.LegacyFindings {
+		fmt.Fprintf(b, "legacy GUI finding: %s at %s: %s\n", EscapeText(d.ID()), EscapeText(d.Pos), EscapeText(d.Detail))
+	}
+}
+
+// writeChannels writes the supported channel list (design §16.7: on every
+// run, so silence cannot be read as coverage) and this run's coverage.
+func (r *Report) writeChannels(b *strings.Builder) {
+	for _, c := range SupportedChannels() {
+		fmt.Fprintf(b, "channel: %s\n", c)
+	}
+	for _, c := range r.Coverage {
+		fmt.Fprintf(b, "channel coverage: %s\n", EscapeText(c))
+	}
+	fmt.Fprintf(b, "channel: %s\n", unsupportedChannels)
+}
+
 // Write renders the report deterministically.
 func (r *Report) Write(w io.Writer, enforcing bool) error {
 	var b strings.Builder
@@ -296,13 +323,9 @@ func (r *Report) Write(w io.Writer, enforcing bool) error {
 	fmt.Fprintf(&b, "declarations: %d (%s)\n", len(r.Declarations), EscapeText(r.kindCounts()))
 	fmt.Fprintf(&b, "capabilities: %d (%s)\n", r.Capabilities, EscapeText(countList(r.ByClass)))
 	fmt.Fprintf(&b, "debt entries: %d; unclassified baseline claims: %d\n", r.Debt, r.BaselineClaims)
-	if r.Legacy != "" {
-		fmt.Fprintf(&b, "%s\n", EscapeText(r.Legacy))
-	}
-	for _, d := range r.LegacyFindings {
-		fmt.Fprintf(&b, "legacy GUI finding: %s at %s: %s\n", EscapeText(d.ID()), EscapeText(d.Pos), EscapeText(d.Detail))
-	}
+	r.writeLegacy(&b)
 	r.writeVariants(&b)
+	r.writeChannels(&b)
 	if len(r.Expansions) > 0 {
 		fmt.Fprintf(&b, "inventory expansions (not debt): %d\n", len(r.Expansions))
 	}

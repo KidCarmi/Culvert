@@ -47,9 +47,11 @@ func TestExpansions_FileChangeNeedsBaseSignature(t *testing.T) {
 // once the base has it and the kind's channel, an added entry is refused
 // (rule 4), and removing one is not. A kind whose channel the base does not
 // have yet may add its first entries to the same file (the legacy GUI
-// channel's pull request). Every entry here is stale (the fixture ships no
-// deployment artifacts and no legacy page), which the run also reports; only
-// the shrink-only message is asserted.
+// channel's pull request; rule 5). Every entry here is stale (the fixture
+// ships no deployment artifacts and no legacy page), which the run also
+// reports; only the shrink-only message is asserted. The base has the
+// deployment channel's source file, so a deploy entry is not one a new
+// channel records.
 func TestExpansions_CommandReadsTheBaseCopy(t *testing.T) {
 	const added = "added to an inventory-expansion file the base already has"
 	surfaceRepo(t)
@@ -129,5 +131,36 @@ func TestExpansions_IntroducedWithItsChannel(t *testing.T) {
 	git(t, "commit", "-q", "-m", "introduce the file")
 	if out := surfaceReport(t); strings.Contains(out, "already discovers") || strings.Contains(out, "deleted, but") {
 		t.Fatalf("introducing the file with its channel is refused:\n%s", out)
+	}
+}
+
+// Rule 5 per kind: a base that has the file but not the installer channel
+// accepts an installer entry the pull request adds with that channel (only
+// the stale claim is reported, the fixture ships no installer); once the
+// base has the channel's source file, the same addition is refused.
+func TestExpansions_NewChannelMayAddToTheBaseFile(t *testing.T) {
+	const added = "added to an inventory-expansion file the base already has"
+	const id = "installer:proxy:env:CULVERT_X"
+	surfaceRepo(t)
+	write(t, surface.ExpansionChannels()["deploy"], "package surface\n")
+	write(t, surface.ExpansionsPath, expansionsYAML("deploy:proxy:env:A"))
+	git(t, "add", "-A")
+	git(t, "commit", "-q", "-m", "base has the file and the deploy channel")
+
+	write(t, surface.ExpansionsPath, expansionsYAML("deploy:proxy:env:A", id))
+	git(t, "commit", "-q", "-am", "the installer channel records its first finding")
+	out := surfaceReport(t)
+	if strings.Contains(out, id+": "+added) || !strings.Contains(out, id+": discovery no longer finds") {
+		t.Fatalf("an entry of a channel the base lacks was refused as an addition (or not read):\n%s", out)
+	}
+
+	git(t, "reset", "-q", "--hard", "HEAD^")
+	write(t, surface.ExpansionChannels()["installer"], "package surface\n")
+	git(t, "add", "-A")
+	git(t, "commit", "-q", "-m", "base has the installer channel")
+	write(t, surface.ExpansionsPath, expansionsYAML("deploy:proxy:env:A", id))
+	git(t, "commit", "-q", "-am", "a later installer entry")
+	if out := surfaceReport(t); !strings.Contains(out, id+": "+added) {
+		t.Fatalf("an installer entry added once the base has the channel is not refused:\n%s", out)
 	}
 }

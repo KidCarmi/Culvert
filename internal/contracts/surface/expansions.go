@@ -41,7 +41,8 @@ import (
 //     not have that kind's discovery channel yet (expansionChannels), so only
 //     the pull request that adds a channel can record that channel's first
 //     findings, and each later channel adds its own kind's first findings to
-//     the same file;
+//     the same file; to a file the base has, with the base's channels
+//     unknown, nothing is added;
 //   - an env_file declaration is never an expansion: it names a file whose
 //     contents the checker cannot see, so it is an opaque channel;
 //   - never double-counted: a declaration a capability or an exemption claims
@@ -54,9 +55,11 @@ const ExpansionsPath = "contracts/management-surface-expansions.yaml"
 
 // expansionKinds are the declaration kinds an inventory expansion may list:
 // the deployment channel, whose declarations are settings shipped artifacts
-// pass that no product code reads, and the legacy GUI channel, whose findings
-// (legacy.go) predate it in the page.
-var expansionKinds = map[string]bool{KindDeploy: true, KindLegacyGUI: true}
+// pass that no product code reads, the legacy GUI channel, whose findings
+// (legacy.go) predate it in the page, and the installer channel, whose
+// declarations are settings the installers handle that no product code
+// reads.
+var expansionKinds = map[string]bool{KindDeploy: true, KindLegacyGUI: true, KindInstaller: true}
 
 // expansionChannels maps each expansion kind to the source file that adds its
 // discovery channel. A base revision that has the file already discovers the
@@ -66,6 +69,7 @@ var expansionKinds = map[string]bool{KindDeploy: true, KindLegacyGUI: true}
 var expansionChannels = map[string]string{
 	KindDeploy:    "internal/contracts/surface/discover_deploy.go",
 	KindLegacyGUI: "internal/contracts/surface/frontend/legacy.js",
+	KindInstaller: "internal/contracts/surface/discover_installer.go",
 }
 
 // ExpansionsInput is the inventory-expansion file at the head and the base.
@@ -223,6 +227,15 @@ func (c *checker) expansionValid(e *Expansion) bool {
 	if strings.TrimSpace(e.Reason) == "" || !contains(c.ref.Owners, e.Owner) {
 		c.bad("%s: an inventory expansion needs a reason and an accountable owner from the base manifest", where)
 	}
+	c.expansionExpiry(where, e)
+	if owner, ok := c.claimedBy[e.ID]; ok {
+		c.bad("%s: also claimed by %s: a declaration is classified or an inventory expansion, never both", where, owner)
+	}
+	return len(c.problems) == n
+}
+
+// expansionExpiry checks an entry's expiry against the live clock.
+func (c *checker) expansionExpiry(where string, e *Expansion) {
 	switch msg := window(e.Expires, c.in.Today); {
 	case msg == "":
 	case strings.HasPrefix(msg, "has passed"):
@@ -232,10 +245,6 @@ func (c *checker) expansionValid(e *Expansion) bool {
 	default:
 		c.bad("%s: inventory expansion expiry %s", where, msg)
 	}
-	if owner, ok := c.claimedBy[e.ID]; ok {
-		c.bad("%s: also claimed by %s: a declaration is classified or an inventory expansion, never both", where, owner)
-	}
-	return len(c.problems) == n
 }
 
 // ExpansionChannels returns a copy of expansionChannels for the command,

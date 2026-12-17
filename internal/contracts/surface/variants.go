@@ -356,14 +356,7 @@ func (r *Report) writeVariants(b *strings.Builder) {
 // any hostGOOS variant defines it so, which makes the analyser refuse
 // "-name value" rather than guess. The union still drives classification.
 func (d *discoverer) deployView() (decls []Decl, bools map[string]bool) {
-	hosts := map[string][]string{} // component -> its hostGOOS variants
-	for comp, vs := range d.used {
-		for _, v := range vs {
-			if v.GOOS == hostGOOS {
-				hosts[comp] = append(hosts[comp], v.String())
-			}
-		}
-	}
+	hosts := d.hostVariants()
 	for _, x := range dedupe(slices.Clone(d.decls)) {
 		have := strings.Split(x.Variants, "; ")
 		hv := hosts[x.Component]
@@ -385,13 +378,52 @@ func (d *discoverer) deployView() (decls []Decl, bools map[string]bool) {
 		}
 		decls = append(decls, x)
 	}
-	bools = map[string]bool{}
-	for k := range d.bools {
+	return decls, hostKeys(d.bools, hosts)
+}
+
+// hostVariants maps each component to its loaded hostGOOS variants.
+func (d *discoverer) hostVariants() map[string][]string {
+	hosts := map[string][]string{}
+	for comp, vs := range d.used {
+		for _, v := range vs {
+			if v.GOOS == hostGOOS {
+				hosts[comp] = append(hosts[comp], v.String())
+			}
+		}
+	}
+	return hosts
+}
+
+// hostKeys keeps the "variant|component:..." keys of a hostGOOS variant of
+// their component, without the variant.
+func hostKeys(m map[string]bool, hosts map[string][]string) map[string]bool {
+	out := map[string]bool{}
+	for k := range m {
 		v, key, _ := strings.Cut(k, "|")
 		comp, _, _ := strings.Cut(key, ":")
 		if slices.Contains(hosts[comp], v) {
-			bools[key] = true
+			out[key] = true
 		}
 	}
-	return decls, bools
+	return out
+}
+
+// installerView is what an installer's binary declares. Both installers
+// refuse any OS but hostGOOS (scripts/install.sh, packaging/culvert-maint/
+// install.sh), so they start the binaries a deployment artifact starts: the
+// deployment view, plus the subcommand flag sets and the boolean flags of
+// any set that a hostGOOS variant defines (a subcommand flag still resolves
+// only if every hostGOOS variant defines it).
+func (d *discoverer) installerView() (decls []Decl, bools, setBools map[string]bool, sets map[string][]string) {
+	decls, bools = d.deployView()
+	hosts := d.hostVariants()
+	sets = map[string][]string{}
+	for k, fs := range d.flagSets {
+		v, key, _ := strings.Cut(k, "|")
+		comp, _, _ := strings.Cut(key, ":")
+		if slices.Contains(hosts[comp], v) {
+			sets[key] = uniqSorted(append(sets[key], fs...))
+		}
+	}
+	return decls, bools, hostKeys(d.setBools, hosts), sets
 }

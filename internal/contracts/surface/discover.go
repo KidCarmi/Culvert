@@ -73,6 +73,13 @@ type Inventory struct {
 	RouteBodies map[string]*RouteBody
 	// Variants is the build variants each product was discovered in.
 	Variants map[string][]Variant
+	// Installers lists every knob, prompt, product invocation and written
+	// setting of the product installers, and what it resolved to
+	// (discover_installer.go).
+	Installers []InstallerOccurrence
+	// Channels describes what each discovery channel covered in this run
+	// (the targets it read and excluded), for the report's channel list.
+	Channels []string
 }
 
 type discoverer struct {
@@ -90,8 +97,16 @@ type discoverer struct {
 	analyzed map[string]bool
 	// bools holds "variant|component:name" of every default-set flag Go's flag
 	// package reads as boolean: the token after it is never its value.
-	bools  map[string]bool
-	deploy []DeployOccurrence
+	bools map[string]bool
+	// setBools holds "variant|component:<set>:-name" of every boolean flag
+	// of any flag set, and flagSets maps "variant|component:<subcommand>" to
+	// the flag sets (enclosing functions) a flag.NewFlagSet of that name
+	// keys (installer channel; installerView keeps the host variants').
+	setBools  map[string]bool
+	flagSets  map[string][]string
+	deploy    []DeployOccurrence
+	installer []InstallerOccurrence
+	channels  []string
 	// handlers are the uiRoutes rows' handlers of the load being read and
 	// bodies what each decodes, over every variant (discover_routebody.go).
 	handlers []routeHandler
@@ -117,6 +132,8 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 		decoders: opts.Decoders,
 		bools:    map[string]bool{},
 		bodies:   map[string]*RouteBody{},
+		setBools: map[string]bool{},
+		flagSets: map[string][]string{},
 	}
 	if d.decoders == nil {
 		d.decoders = DefaultDecoders
@@ -141,8 +158,10 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 	}
 	d.variant, d.used = "", used
 	d.deployments(products)
+	d.installers(products)
 	sort.Strings(d.issues)
-	return &Inventory{Decls: dedupe(d.decls), Issues: uniqSorted(d.issues), Deployments: d.deploy, RouteBodies: d.bodies, Variants: used}, nil
+	return &Inventory{Decls: dedupe(d.decls), Issues: uniqSorted(d.issues), Deployments: d.deploy,
+		RouteBodies: d.bodies, Variants: used, Installers: d.installer, Channels: d.channels}, nil
 }
 
 func (d *discoverer) product(p Product, v Variant, first bool, base []string) (map[string]bool, error) {
