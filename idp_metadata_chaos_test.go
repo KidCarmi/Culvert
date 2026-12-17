@@ -4204,8 +4204,9 @@ func TestChaos87_DarkRecoveryLostRaceLeavesNoEpisode(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
+	before := idp.hits.Load()
 	go func() { defer close(done); runIdPRecoveryLoop(ctx) }()
-	chaos87WaitForHeldFetch(t, idp, release)
+	chaos87WaitForHeldFetch(t, idp, before, release)
 
 	// The admin DISABLES the profile mid-flight: the commit clears the episode
 	// and deliberately keeps the document (IDP-13).
@@ -4249,8 +4250,9 @@ func TestChaos87_DarkRecoveryLostRaceToALiveProviderKeepsTheEpisode(t *testing.T
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
+	before := idp.hits.Load()
 	go func() { defer close(done); runIdPRecoveryLoop(ctx) }()
-	chaos87WaitForHeldFetch(t, idp, release)
+	chaos87WaitForHeldFetch(t, idp, before, release)
 
 	// The profile goes LIVE on the SAME source while the recovery compile is
 	// still out, so publication loses the race to a live provider on the very
@@ -4350,9 +4352,13 @@ func chaos87GoDark(t *testing.T, id string) {
 // WIRE against a held endpoint, so the admin write below is scheduled against
 // the real window rather than against a sleep. It releases the hold before
 // failing, or the loop goroutine would outlive the test still blocked.
-func chaos87WaitForHeldFetch(t *testing.T, idp *chaos87IdP, release func()) {
+//
+// before is the endpoint's hit count read BEFORE the fetching goroutine was
+// started. Read here instead, it raced that goroutine: a fetch that landed
+// first was already counted, the count never moved again (the fetch is held),
+// and the wait timed out on a run whose fetch had in fact arrived.
+func chaos87WaitForHeldFetch(t *testing.T, idp *chaos87IdP, before int64, release func()) {
 	t.Helper()
-	before := idp.hits.Load()
 	deadline := time.Now().Add(20 * time.Second)
 	for idp.hits.Load() == before {
 		if time.Now().After(deadline) {
@@ -4573,8 +4579,9 @@ func TestChaos87_QueuedDarkRecoveryCandidateCannotRecacheADeletedProfile(t *test
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
+	before := first.hits.Load()
 	go func() { defer close(done); runIdPRecoveryLoop(ctx) }()
-	chaos87WaitForHeldFetch(t, first, release)
+	chaos87WaitForHeldFetch(t, first, before, release)
 
 	// "gone" is queued behind "first" and has not fetched yet.
 	goneHits := gone.hits.Load()
@@ -4782,8 +4789,9 @@ func TestChaos87_QueuedSnapshotCandidateStillCachesAfterAnUnrelatedDelete(t *tes
 	release := slow.holdRequests()
 	defer release()
 	errCh := make(chan error, 1)
+	before := slow.hits.Load()
 	go func() { errCh <- idpRegistry.ReplaceAll(snapshot) }()
-	chaos87WaitForHeldFetch(t, slow, release)
+	chaos87WaitForHeldFetch(t, slow, before, release)
 
 	if err := idpRegistry.Delete("other"); err != nil {
 		release()
