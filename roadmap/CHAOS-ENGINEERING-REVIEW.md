@@ -8,6 +8,43 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-17 — `CHAOS-146` CLAIMED (placeholder, commit one). Domain: THE
+PUBLICATION GATE'S EVIDENCE INVARIANT AT HA GENESIS — the one path to
+leadership that consumes the fencing lease's history and leaves neither an
+arming decision nor a pending record.** ADR-0064 part D6c states the invariant
+plainly: a grant replaces, in the same transaction, the history it decides
+from, so a decision lost after the grant would leave the next grant only this
+node's own entry. Two of the three paths to a grant honour it — a resume and a
+recovery write `ha_lease_pending.json` BEFORE the acquire
+(`ha_publish_gate_pending.go:151`, `ha_lease.go:140`), and a promotion arms the
+gate durably before its acquire (`ha.go:1715`). The third, HA genesis
+(`EnableAsLeader`, `ha.go:479`), acquires with `pending=false`, arms nothing,
+and then calls `resetForGenesis` to DISARM whatever was stored
+(`ha.go:532`, `ha_publish_gate.go:343`). The ADR's justification is one clause
+long — "A promotion arms before its acquire and genesis starts unarmed, so
+neither records one" — and its premise is that genesis is a NEW deployment.
+`EnableAsLeader`'s only precondition is `h.Status().Role != ""`
+(`ha.go:464`), which is a property of THIS PROCESS's HA role, not of the
+cluster: a node with enrolled, non-revoked data planes
+(`enrolledNodeIDsOf`, `ha_publish_gate.go:250`) and a lease backend whose
+history names ANOTHER holder satisfies it. That is the node-replacement
+runbook — the former leader is gone, its data planes are still enrolled and
+still carry state from ITS lineage, and the operator enables HA on the
+replacement against the same etcd. Genesis's grant then reads
+`Previous{Holder: "<the node that led>"}`, the exact evidence
+`resumeArmReason` (`ha_publish_gate.go:401`) treats as
+`publishGateArmResumeOtherHolder`, discards it, and starts unarmed with
+nothing recorded that a later grant could arm from. Scope for this round:
+reproduce it on this tree, decide from the grant's own evidence on the genesis
+path as the resume and recovery paths already do, and record the pending
+window genesis leaves. Id claimed in this committed row before any code was
+written, per the convention below and checked against `origin/main` rather
+than the working tree per the 2026-09-25 amendment: `CHAOS-137` is the highest
+id anywhere on `origin/main` (at `386d1b4`), but eight chaos ids are held by
+OPEN, unmerged pull requests — `CHAOS-138`, `139`, `140`, `141`, `142`,
+`143` (#2343), `144` (#2348) and `145` (#2362) — so the highest claimed
+ANYWHERE is 145 and this sweep takes 146 and will not move.
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind
