@@ -832,3 +832,182 @@ func main() {
 	requireNoIssues(t, inv)
 	requirePersistedStore(t, inv, "main.main", "/data/addr.json")
 }
+
+// A struct copied by value shares its reference-typed parts (maps,
+// pointers, slices) with the original: a write through the copy's map
+// field reaches a decode of the original's. Each case was once not
+// persisted (embedded_or_constant): a value receiver, a by-value
+// parameter, an assignment, a range value copy, a value returned by a
+// callee, an outer struct holding the map in a nested struct, and a literal
+// that embeds the struct.
+func TestJSONStoreFlow_StructCopyByValue(t *testing.T) {
+	const prelude = `
+type Box struct{ Parts map[string][]byte }
+
+type Outer struct {
+	Name  string
+	Inner Box
+}
+`
+	const decode = `
+	var d Doc
+	_ = json.Unmarshal(b.Parts["k"], &d)
+}
+`
+	cases := []struct{ name, body string }{
+		{"receiver", `
+func (c Box) put() { c.Parts["k"], _ = os.ReadFile("/data/receiver.json") }
+
+func load() {
+	b := Box{Parts: map[string][]byte{}}
+	b.put()` + decode},
+		{"param", `
+func put(c Box) { c.Parts["k"], _ = os.ReadFile("/data/param.json") }
+
+func load() {
+	b := Box{Parts: map[string][]byte{}}
+	put(b)` + decode},
+		{"assign", `
+func load() {
+	b := Box{Parts: map[string][]byte{}}
+	c := b
+	c.Parts["k"], _ = os.ReadFile("/data/assign.json")` + decode},
+		{"range", `
+func load() {
+	b := Box{Parts: map[string][]byte{}}
+	for _, c := range []Box{b} {
+		c.Parts["k"], _ = os.ReadFile("/data/range.json")
+	}` + decode},
+		{"return", `
+func same(c Box) Box { return c }
+
+func load() {
+	b := Box{Parts: map[string][]byte{}}
+	c := same(b)
+	c.Parts["k"], _ = os.ReadFile("/data/return.json")` + decode},
+		{"nested", `
+func put(o Outer) { o.Inner.Parts["k"], _ = os.ReadFile("/data/nested.json") }
+
+func load() {
+	o := Outer{Inner: Box{Parts: map[string][]byte{}}}
+	put(o)
+	b := o.Inner` + decode},
+		{"literal", `
+func put(o Outer) { o.Inner.Parts["k"], _ = os.ReadFile("/data/literal.json") }
+
+func load() {
+	b := Box{Parts: map[string][]byte{}}
+	put(Outer{Inner: b})` + decode},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := flowInventory(t, prelude+tc.body+"\nfunc main() { load() }\n")
+			requireNoIssues(t, inv)
+			requirePersistedStore(t, inv, "main.load", "/data/"+tc.name+".json")
+		})
+	}
+}
+
+// Negative control: a struct of value fields only shares nothing with its
+// copy, so a write through the copy is not a write of the original.
+func TestJSONStoreFlow_ValueStructCopyIsNotAlias(t *testing.T) {
+	inv := flowInventory(t, `
+type Pair struct {
+	Raw  string
+	Size int
+}
+
+func put(c Pair) { c.Raw = mustRead("/data/copy.json") }
+
+func mustRead(p string) string { b, _ := os.ReadFile(p); return string(b) }
+
+func load() {
+	b := Pair{Raw: "{}"}
+	c := b
+	c.Raw = mustRead("/data/assign.json")
+	put(b)
+	b.put()
+	var d Doc
+	_ = json.Unmarshal([]byte(b.Raw), &d)
+}
+
+func (c Pair) put() { c.Raw = mustRead("/data/receiver.json") }
+
+func main() { load() }
+`)
+	requireNoIssues(t, inv)
+	for _, s := range inv.JSONSites {
+		if s.Encl == "main.load" && (s.Class != JSONNotPersisted || s.Reason != "embedded_or_constant") {
+			t.Errorf("main.load: classified %s/%s %v, want not_persisted/embedded_or_constant", s.Class, s.Reason, s.Stores)
+		}
+	}
+	if len(storeDecls(inv)) != 0 {
+		t.Errorf("value copy writes attributed to the original: %v", storeDecls(inv))
+	}
+}
+
+// A slice field of a local struct shares its backing array with whatever
+// it is passed or loaded into: a callee's fill of the field passed by
+// value, and a Read into a local loaded from it (by := and by var), reach
+// a decode of the field. Each was once not persisted (embedded_or_constant).
+func TestJSONStoreFlow_ValueStructSlicePart(t *testing.T) {
+	const decode = `
+	var d Doc
+	_ = json.Unmarshal(b.Payload, &d)
+}
+`
+	cases := []struct{ name, body string }{
+		{"callee", `
+func fill(p []byte) {
+	src, _ := os.ReadFile("/data/callee.json")
+	copy(p, src)
+}
+
+func load() {
+	b := Envelope{Payload: make([]byte, 64)}
+	fill(b.Payload)` + decode},
+		{"define", `
+func load() {
+	b := Envelope{Payload: make([]byte, 64)}
+	p := b.Payload
+	f, _ := os.Open("/data/define.json")
+	_, _ = f.Read(p)` + decode},
+		{"var", `
+func load() {
+	b := Envelope{Payload: make([]byte, 64)}
+	var p = b.Payload
+	f, _ := os.Open("/data/var.json")
+	_, _ = f.Read(p)` + decode},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := flowInventory(t, tc.body+"\nfunc main() { load() }\n")
+			requireNoIssues(t, inv)
+			requirePersistedStore(t, inv, "main.load", "/data/"+tc.name+".json")
+		})
+	}
+}
+
+// A struct-typed field read and then selected into (b := o.Inner; b.Parts)
+// takes every write of the selected sub-field: o.Inner.Parts[k] = e is
+// recorded under Parts, not Inner. It was once not persisted.
+func TestJSONStoreFlow_NestedFieldWriteReachesProjection(t *testing.T) {
+	inv := flowInventory(t, `
+type Box struct{ Parts map[string][]byte }
+
+type Outer struct{ Inner Box }
+
+func load() {
+	o := &Outer{Inner: Box{Parts: map[string][]byte{}}}
+	alias := o
+	alias.Inner.Parts["k"], _ = os.ReadFile("/data/projected.json")
+	b := o.Inner
+	var d Doc
+	_ = json.Unmarshal(b.Parts["k"], &d)
+}
+
+func main() { load() }
+`)
+	requireNoIssues(t, inv)
+	requirePersistedStore(t, inv, "main.load", "/data/projected.json")
+}

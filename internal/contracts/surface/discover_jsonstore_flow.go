@@ -18,8 +18,9 @@ import (
 //     every range assignment, every decode into it and every fill through
 //     its address or a method in any function that mentions it;
 //   - a local struct built from a literal carries the later writes to its
-//     fields and, once its address or a reference-typed part of it escapes,
-//     every write to those fields anywhere;
+//     fields and, once its address or a reference-typed part of it escapes
+//     (or it is copied by value while it holds one), every write to those
+//     fields anywhere, and a slice field every fill through it;
 //   - copy(dst, src) and a Read(p) method fill their buffer.
 //
 // A flow that cannot be followed soundly is unresolved, never not
@@ -192,8 +193,9 @@ func pathOverlaps(a, b []string) bool {
 
 // structAliased reports whether writes to the fields of the local struct v
 // may happen through another name: v is a pointer, its address (or a
-// field's) is taken, a pointer method is called on it, or a map or pointer
-// part of it is copied out.
+// field's) is taken, a pointer method is called on it, a map or pointer
+// part of it is copied out, or it (or a struct part) is copied by value
+// while it holds such a reference part (holdsRef).
 func (ix *jsonIndex) structAliased(v *types.Var, c *jctx) bool {
 	if isPointer(v.Type()) {
 		return true // every copy of the pointer writes the same struct
@@ -226,8 +228,10 @@ func rootedEscape(info *types.Info, e ast.Expr, v types.Object, parent ast.Node)
 		return p.Op == token.AND
 	case *ast.SelectorExpr:
 		if s := info.Selections[p]; s != nil && s.Kind() == types.MethodVal && p.X == e {
-			// A pointer receiver gets e's address or a copy of the pointer e.
-			return isPointer(s.Obj().Type().(*types.Signature).Recv().Type())
+			// A pointer receiver gets e's address or a copy of the pointer
+			// e; a value receiver gets a copy sharing e's reference parts.
+			recv := s.Obj().Type().(*types.Signature).Recv().Type()
+			return isPointer(recv) || holdsRef(recv)
 		}
 		return false
 	case *ast.IndexExpr, *ast.StarExpr, *ast.ParenExpr:
@@ -240,9 +244,30 @@ func rootedEscape(info *types.Info, e ast.Expr, v types.Object, parent ast.Node)
 		}
 	}
 	if t := info.TypeOf(e); t != nil {
-		switch t.Underlying().(type) {
+		switch u := t.Underlying().(type) {
 		case *types.Map, *types.Pointer:
 			return true // a reference to v's contents is copied out
+		case *types.Struct, *types.Array:
+			return holdsRef(u) // the copy shares v's reference parts
+		}
+	}
+	return false
+}
+
+// holdsRef reports a type a copy of which shares memory with the original:
+// a map, pointer, slice, channel, function or interface, or a struct or
+// array with such a part at any depth.
+func holdsRef(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Map, *types.Pointer, *types.Slice, *types.Chan, *types.Signature, *types.Interface:
+		return true
+	case *types.Array:
+		return holdsRef(u.Elem())
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			if holdsRef(u.Field(i).Type()) {
+				return true
+			}
 		}
 	}
 	return false

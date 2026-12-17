@@ -43,6 +43,7 @@ func (ix *jsonIndex) indexPackageVars(fn *jsonFunc, gd *ast.GenDecl) {
 			}
 			if !w.tuple {
 				ix.indexFuncValue(fn, o, w.e)
+				ix.indexFieldLoad(fn, nm, w.e) // var b = x.F, as b := x.F
 			}
 			if !local {
 				ix.fieldSets[o] = append(ix.fieldSets[o], w)

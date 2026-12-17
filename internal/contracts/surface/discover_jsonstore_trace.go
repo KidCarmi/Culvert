@@ -557,9 +557,14 @@ func (ix *jsonIndex) fieldOrigins(x *ast.SelectorExpr, f types.Object, c *jctx, 
 	if v := ix.localStruct(x, c); v != nil {
 		// A local built here: its own value, projected, with the writes to
 		// the selected path (localPathWrites); every write to the field
-		// anywhere too once another name can reach it.
+		// anywhere too once another name can reach it. A slice field shares
+		// its backing array with whatever it is passed or loaded into, so
+		// the fills through it are followed either way.
 		out := ix.trace(x.X, c, append([]string{f.Name()}, sel...))
 		if !ix.structAliased(v, c) {
+			if _, ok := under(f.Type()).(*types.Slice); ok {
+				out = append(out, ix.fieldThroughOrigins(f, c.depth)...)
+			}
 			return out
 		}
 		return append(out, ix.globalFieldOrigins(f, c, sel)...)
@@ -587,7 +592,27 @@ func (ix *jsonIndex) localStruct(x *ast.SelectorExpr, c *jctx) *types.Var {
 
 // globalFieldOrigins: every write of the field, every decode that fills it.
 func (ix *jsonIndex) globalFieldOrigins(f types.Object, c *jctx, sel []string) []jorigin {
+	out := ix.fieldWriteOrigins(f, c, sel)
+	if len(out) == 0 {
+		// Nothing in the analysed packages writes, fills through its address
+		// or decodes the field: it holds its zero value.
+		return []jorigin{{kind: originConst}}
+	}
+	return out
+}
+
+// fieldWriteOrigins: the origins globalFieldOrigins collects. A selection
+// into a struct-typed field also takes every write of the selected
+// sub-field (x.F.G = e is recorded under G, not F).
+func (ix *jsonIndex) fieldWriteOrigins(f types.Object, c *jctx, sel []string) []jorigin {
 	var out []jorigin
+	if len(sel) > 0 {
+		if g, _, _ := types.LookupFieldOrMethod(f.Type(), true, f.Pkg(), sel[0]); g != nil {
+			if gv, ok := g.(*types.Var); ok && gv.IsField() {
+				out = append(out, ix.fieldWriteOrigins(gv, c, sel[1:])...)
+			}
+		}
+	}
 	for _, w := range ix.fieldSets[f] {
 		out = append(out, ix.traceWrite(w, c.depth+1, sel)...)
 	}
@@ -597,11 +622,6 @@ func (ix *jsonIndex) globalFieldOrigins(f types.Object, c *jctx, sel []string) [
 	}
 	for _, dc := range ix.fieldDecoded[f] {
 		out = append(out, ix.decodeSourceOrigins(dc)...)
-	}
-	if len(out) == 0 {
-		// Nothing in the analysed packages writes, fills through its address
-		// or decodes the field: it holds its zero value.
-		return []jorigin{{kind: originConst}}
 	}
 	return out
 }
