@@ -27,6 +27,10 @@ import (
 func startAuthProxy(t *testing.T, provider IdentityProvider, rules []PolicyRule) *url.URL {
 	t.Helper()
 	setupProxyTest(t) // resets globals; defaultPolicyAction = deny
+	// setupProxyTest clears the rules at START only; restore them after, so the
+	// rules installed below do not leak into whatever test runs next (they
+	// reached later support-bundle tests' policy section in sharded runs).
+	withFreshPolicyStore(t)
 
 	origReg := idpRegistry
 	idpRegistry = &IdPRegistry{
