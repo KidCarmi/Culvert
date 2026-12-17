@@ -8,6 +8,96 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-12 — `CHAOS-141` CLAIMED (placeholder, commit one). Domain: THE
+SESSION REVOCATION LIST'S DESTRUCTIVE EVICTION, DRIVEN BY AN UNVERIFIED WALL
+CLOCK. `internal/session` decides "may this revocation be FORGOTTEN?" with the
+same predicate it uses for "must this revocation be HONOURED?" —
+`revocationExpired(time.Now(), exp)`, a pure wall-clock test with no monotonic
+reading (`internal/session/revocation_expiry.go:69`). The honour test MUST be
+the wall clock: SEC-REVEXP-1 made it Decode's acceptance test transposed, and
+that contract stands. The DELETE must not be, and today it is, in four places —
+`sweepLocked` over both maps (`revocation_bounds.go:307,313`) and the lazy
+evictions in `tokenRevokedLocked` / `userRevokedLocked`
+(`session.go:356,388`). So a FORWARD step of the host clock past a revocation's
+expiry makes every live revocation look expired and the eviction destroys it:
+from memory, then from the on-disk file the next `exportPersisted` rewrites
+(`session.go:518-527`), then from the fleet, because the DP sync round
+(`controlplane_client.go:1099`) and the CP aggregator's `UpdateLocal`
+(`controlplane_server.go:460`) REPLACE this node's contribution with the swept
+view. It needs no operator action to fire: `Count()`/`UserCount()` sweep, and
+they are on EVERY Prometheus scrape (`metrics.go:1229-1230`), the cluster API
+(`ui_cluster.go:486`) and the health plane
+(`session_revocation_health.go:569`); the lazy evictions are on the proxy
+authentication hot path through `Decode` → `StatusFor`. When the clock is then
+CORRECTED — chrony settling, an operator fixing a wrong year, a VM resumed onto
+a good host — `Decode` accepts the cookie again on the same wall clock while
+the revocation is gone from memory, disk and every peer: a logged-out session,
+or a DELETED account's session, authenticates again. Nothing counts it. The
+`RevokeReason` counters count REFUSALS, not evictions, and
+`revocationDurabilityDoubt`'s `vanished` detector watches for a missing FILE,
+not for vanished ENTRIES (`session_revocation_health.go:803`). The package
+already holds the doctrine this violates, twice: `revocation_bounds.go:57`
+("Evicting a revocation entry resurrects a revoked session — a fail-OPEN
+failure of a security control") and `probePersistPath`'s unreadable-file rule
+(`session.go:946`, "a write attempt is the one action that could destroy it").
+Both reason about I/O and about caps; neither asks whether the CLOCK driving
+the destruction can be trusted. Handed to this round explicitly by CHAOS-139
+§11.1, which verified it at source and wrote "**This is the right target for
+the next round**", recording it as the same CLASS as CHAOS-139 — an unprovable
+or mis-measured input resolved in the permissive direction — but a different
+mechanism (a destructive sweep on a wall clock, versus an unread anchor), so a
+separate id under the one-id-per-round convention. Id claimed in this committed
+row before any code was written, checked against `origin/main` rather than the
+working tree per the 2026-09-25 amendment: `CHAOS-137` is the highest id
+anywhere on `origin/main` (at `f08d88e`), and `CHAOS-138` (#2292), `139`
+(#2297) and `140` (#2304) are held by open, unmerged pull requests, so the
+highest claimed anywhere is 140 and this sweep takes 141 and will not move.
+
+The 2026-12-12 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-12.md) —
+CHAOS-141 (THE CLOCK A DESTRUCTIVE EVICTION IS ALLOWED TO BELIEVE). CHAOS-139
+§11.1 verified this at source and handed it forward as "the right target for the
+next round". `internal/session` answered two questions with one wall-clock test:
+*must this revocation be HONOURED* (which must read the wall clock, because that
+is `Decode`'s clock — SEC-REVEXP-1, untouched) and *may this revocation be
+FORGOTTEN* (which must not, because a wall clock STEPS). A forward step past an
+entry's expiry made every live revocation look expired and four sites DELETED
+it: `sweepLocked` over both maps and the lazy evictions in
+`tokenRevokedLocked`/`userRevokedLocked`. Nothing had to be done for it to fire
+— the entry-count surfaces sweep, and they are on every Prometheus scrape, the
+cluster API and the revocation health plane, while the lazy evictions sit on the
+proxy authentication hot path through `Decode` → `StatusFor` — and the loss left
+memory on its own, because `exportPersisted` rewrites the file from the swept
+view and the DP sync round plus the CP aggregator's `UpdateLocal` REPLACE this
+node's published contribution with it. Measured through the real surfaces under
+a 48 h step: one scrape took the counts from 1/1 to **0/0 with both entries gone
+from the maps**, and after the clock was corrected the real `Decode` answered
+**`err=<nil>` for a logged-out `role=admin` cookie**, with the file and the
+export carrying **0** of the 2 entries after a save and restart. The product
+already held the doctrine, twice and in the same two files:
+`revocation_bounds.go:55-66` ("Evicting a revocation entry resurrects a revoked
+session — a fail-OPEN failure of a security control") and `probePersistPath`'s
+refusal to rewrite an UNREADABLE revocations file ("a write attempt is the one
+action that could destroy it"). Both reason about a peer's bytes, a faulty mount
+and an entry count; neither asked whether the CLOCK driving the destruction
+could be trusted. Shipped: a delete now needs both the wall clock AND a reading
+no step can move — the process's monotonic clock, captured once at package init
+and read with `now.Sub(base)` — so a step leaves entries unhonoured (correct;
+`Decode` refuses them too) but never forgettable, and a correction finds them
+intact. It is a CONJUNCTION, so `forgettable ⇒ expired`: the change can only
+RETAIN an entry the old code dropped, never drop one it kept. Genuine expiry is
+unchanged (real elapsed time advances both readings) and a clock ROLLBACK was
+and remains safe, now pinned. Eight gates and six mutations in
+`internal/session/revocation_clockstep_chaos141_test.go`; AUTH-004 is enforced
+more completely and is NOT amended. Handed forward: the BOOT half, where a
+process that starts with an already-fast clock has no pre-step reading and the
+next save erases what the load declined to admit; the standing absence of any
+clock-skew/NTP signal in this plane; and, swept in passing and verified at
+source but not claimed, `cdrRuntimeEnabled` (`cdrstore.go:455-458`) collapsing
+every `os.Stat` error into "the admin never enabled CDR" — the ONLY durable
+record of a GUI CDR toggle — which also disarms an operator's
+`fail_mode: closed`, silently, with no log, row or alert.
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind

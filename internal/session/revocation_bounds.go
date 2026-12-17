@@ -293,24 +293,32 @@ func (r *RevocationList) sweepIfDueLocked(now time.Time) {
 	r.sweepLocked(now)
 }
 
-// sweepLocked drops every entry whose own expiry has passed. Caller holds r.mu.
+// sweepLocked drops every entry that may be forgotten. Caller holds r.mu.
 //
-// SEC-REVEXP-1: the eviction test is revocationExpired, Decode's acceptance
-// test transposed, so the sweep can never drop an entry while a cookie it
-// revokes would still be honoured. ExportRevocations and exportPersisted
-// reach the gossip wire and the on-disk file only through this sweep, so a
-// second, inline eviction rule there would be a second dialect for one
-// question.
+// SEC-REVEXP-1: the eviction test is built on revocationExpired, Decode's
+// acceptance test transposed, so the sweep can never drop an entry while a
+// cookie it revokes would still be honoured. ExportRevocations and
+// exportPersisted reach the gossip wire and the on-disk file only through this
+// sweep, so a second, inline eviction rule there would be a second dialect for
+// one question.
+//
+// CHAOS-141: the test is revocationForgettable, not revocationExpired, because
+// this is the DESTRUCTIVE direction and `now` is a wall clock that can step.
+// A forward step past an entry's expiry used to delete every live revocation
+// here — from memory, then from the file exportPersisted rewrites, then from
+// the fleet — and a Prometheus scrape was enough to reach it, via Count().
+// revocationForgettable additionally requires the entry to be expired on a
+// reading no step can move; see revocation_forget.go.
 func (r *RevocationList) sweepLocked(now time.Time) {
 	r.sinceSweep = 0
 	for tok, exp := range r.tokens {
-		if revocationExpired(now, exp) {
+		if revocationForgettable(now, exp) {
 			delete(r.tokens, tok)
 			delete(r.verified, tok)
 		}
 	}
 	for user, exp := range r.users {
-		if revocationExpired(now, exp) {
+		if revocationForgettable(now, exp) {
 			delete(r.users, user)
 		}
 	}

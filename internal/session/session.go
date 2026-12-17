@@ -350,12 +350,24 @@ func (r *RevocationList) tokenRevokedLocked(token string) bool {
 	if !ok {
 		return false
 	}
-	// SEC-REVEXP-1: the eviction test is Decode's acceptance test, so this
-	// entry cannot be dropped while a cookie it revokes would still be
-	// honoured. See revocation_expiry.go.
-	if revocationExpired(time.Now(), exp) {
-		delete(r.tokens, token) // lazy eviction
-		delete(r.verified, token)
+	// SEC-REVEXP-1: the answer is Decode's acceptance test, so this entry is
+	// not honoured once a cookie it revokes would be refused anyway. See
+	// revocation_expiry.go.
+	//
+	// CHAOS-141: the ANSWER and the DELETE are now separate decisions. The
+	// answer stays on the wall clock, which is the clock Decode reads; the
+	// lazy eviction beside it is destructive and runs on this authentication
+	// hot path, so it additionally requires revocationForgettable — expired on
+	// a reading no wall-clock step can move (revocation_forget.go). Before
+	// that split, one authenticated request during a forward clock step
+	// destroyed the revocation it had just declined to honour, and a later
+	// clock correction let the same cookie in.
+	now := time.Now()
+	if revocationExpired(now, exp) {
+		if revocationForgettable(now, exp) {
+			delete(r.tokens, token) // lazy eviction
+			delete(r.verified, token)
+		}
 		return false
 	}
 	return true
@@ -384,9 +396,15 @@ func (r *RevocationList) userRevokedLocked(username string) bool {
 	if !ok {
 		return false
 	}
-	// SEC-REVEXP-1: same single oracle as the token list above.
-	if revocationExpired(time.Now(), exp) {
-		delete(r.users, username) // lazy eviction
+	// SEC-REVEXP-1 and CHAOS-141: same single oracle, and the same split
+	// between the answer and the delete, as the token list above. A deleted
+	// ACCOUNT's revocation is the entry whose destruction costs most, because
+	// nothing re-creates it — the account is already gone.
+	now := time.Now()
+	if revocationExpired(now, exp) {
+		if revocationForgettable(now, exp) {
+			delete(r.users, username) // lazy eviction
+		}
 		return false
 	}
 	return true
