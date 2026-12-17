@@ -5,7 +5,7 @@ package main
 // ticker fires every idpMetadataWatchdogInterval (2.5 min), so the arm ran only
 // in test binaries that happened to live that long after startup launched the
 // watchdog, and the coverage-equivalence audit saw it flip between the sharded
-// and unsharded runs. Here the test owns the tick source.
+// and unsharded runs. Here the test passes its own tick source.
 
 import (
 	"context"
@@ -14,8 +14,8 @@ import (
 	"time"
 )
 
-// TestAuditPin_IdPWatchdogTickRunsAGuardedRound delivers ticks through the
-// watchdog's tick seam and asserts that a tick runs one round (the seeded
+// TestAuditPin_IdPWatchdogTickRunsAGuardedRound delivers ticks through its own
+// tick source and asserts that a tick runs one round (the seeded
 // degraded episode is alerted) and that cancellation stops the loop.
 //
 // Both ticks are sent on an unbuffered channel. The second send can complete
@@ -32,11 +32,9 @@ func TestAuditPin_IdPWatchdogTickRunsAGuardedRound(t *testing.T) {
 
 	ticks := make(chan time.Time)
 	var stopped atomic.Bool
-	prevTicker := idpMetadataWatchdogTicker
-	idpMetadataWatchdogTicker = func() idpWatchdogTicks {
+	testTicks := func() idpWatchdogTicks {
 		return idpWatchdogTicks{C: ticks, stop: func() { stopped.Store(true) }}
 	}
-	t.Cleanup(func() { idpMetadataWatchdogTicker = prevTicker })
 
 	idpMetadata.mu.Lock()
 	ep := idpMetadataEpisodeLocked(idpEpisodeKey("corp", chaos87Ref(chaos87Source("corp"))))
@@ -50,7 +48,7 @@ func TestAuditPin_IdPWatchdogTickRunsAGuardedRound(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runIdPMetadataDegradationWatchdog(ctx)
+		runIdPMetadataDegradationWatchdog(ctx, testTicks)
 	}()
 
 	ticks <- time.Now() // round 1
