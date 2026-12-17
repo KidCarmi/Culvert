@@ -24,7 +24,7 @@ func TestUIIPGuard_PortSuffixedXFFHopCannotBeBypassed(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	serve := func(xff string) int {
-		r := httptest.NewRequest(http.MethodGet, "/api/stats", http.NoBody)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/stats", http.NoBody)
 		r.RemoteAddr = "10.0.0.5:443" // the trusted gateway
 		r.Header.Set("X-Forwarded-For", xff)
 		w := httptest.NewRecorder()
