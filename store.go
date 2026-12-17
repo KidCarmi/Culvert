@@ -2060,7 +2060,7 @@ func (c *Config) loadUIUsersFile(path string) error {
 	// the fresh file we write after a corrupt load parses cleanly next
 	// time, so the /readyz row would otherwise vanish while the evidence
 	// and the empty-roster state persist.
-	noteResidualQuarantine("ui_users", path)
+	noteResidualQuarantine(uiUsersStateKind, path)
 	data, err := os.ReadFile(path) // #nosec G304 -- operator-configured -ui-users-file path
 	if os.IsNotExist(err) {
 		logger.Printf("Loader: ui_users.json: file %q missing — caller may bootstrap defaults (D1.2-flag-F1)", sanitizeLog(path))
@@ -2079,7 +2079,7 @@ func (c *Config) loadUIUsersFile(path string) error {
 		// returning so the next SaveUIUsersFile (any admin mutation, or
 		// the --reset-password one-shot) cannot overwrite the only copy
 		// of the admin accounts + TOTP enrollments.
-		quarantineCorruptStateFile("ui_users", path, err)
+		quarantineCorruptStateFile(uiUsersStateKind, path, err)
 		return err
 	}
 	resolved := resolveLoadedDefaultAuthOutcome(env)

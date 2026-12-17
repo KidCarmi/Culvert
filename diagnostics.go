@@ -248,6 +248,9 @@ func buildOperatorContract() OperatorContract {
 	// Single-writer data-directory lock overridden or not established at boot.
 	// Contributes nothing when this process holds the lock.
 	checks = append(checks, checkDataDirWriterPosture()...)
+	// First-run setup window held CLOSED because the durable roster anchor could
+	// not be established (CHAOS-139). Contributes nothing when the roster loaded.
+	checks = append(checks, checkBootstrapWindowSealed()...)
 	// Break-glass release-catalog signature mode (permissive/disabled).
 	// Contributes nothing in enforce mode or when release management is not
 	// composed on this node.
