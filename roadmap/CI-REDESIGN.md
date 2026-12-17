@@ -3798,6 +3798,8 @@ floors:
 | [50081820109](https://github.com/KidCarmi/Culvert/actions/runs/50081820109) | `e7ed43e86` | 2,429.6 s | 9,245 ×3 | identical | 1 / 0 | identical |
 | [50094844809](https://github.com/KidCarmi/Culvert/actions/runs/50094844809) | `30bb88366` | 1,866.1 s | 9,246 ×3 | identical | 1 / 5 | identical |
 | [50104838708](https://github.com/KidCarmi/Culvert/actions/runs/50104838708) | `a41b06d0a` | **2,969.2 s** | **9,248 ×3** | **identical** | **0 / 0** | **identical** |
+| [50125368335](https://github.com/KidCarmi/Culvert/actions/runs/50125368335) | `afd2fe0f2` | 2,046.3 s | 9,261 ×3 | identical | 0 / 0 | identical |
+| [50133246193](https://github.com/KidCarmi/Culvert/actions/runs/50133246193) | `ab8daaed1` | 2,993.4 s | 9,265 ×3 | identical | 0 / 0 | identical |
 
 Each differing block was traced to a test that reached it only by chance and
 pinned in #2370 with a test that always reaches it and asserts its behaviour.
@@ -3812,10 +3814,37 @@ lock re-checks. Root inventory grows by one test per added root-package pin.
   file with different coverage;
 - identical floors.
 
-The equivalence claimed is for this SHA's run, not a guarantee for every
-future run. Local shuffled runs (seeds 11, 22, 33, all passing) still show
-16 order-dependent blocks that source order happens not to expose. They are
-being pinned the same way in #2370.
+Three consecutive audits (`a41b06d0a`, `afd2fe0f2`, `ab8daaed1`) were
+equivalent on every dimension; the last two added 15 more pins between them.
+
+**What equivalence does and does not mean.** It is a property of one SHA's
+run. The audit compares the source-order reference against one fixed shard
+plan, so the blocks that can differ are the order-dependent ones that plan
+happens to expose, plus genuine timing races. Local shuffled runs sample far
+more orders, so they find a superset of what CI can see:
+
+| Round (3 shuffled non-race runs, all passing) | Seeds | Flipping blocks |
+|---|---|---|
+| on `a41b06d0a` | 11, 22, 33 | 16 (all pinned in #2370) |
+| on `afd2fe0f2` | 11, 22, 33 | 4 new, 0 of the earlier 16 (pinned) |
+| on `ab8daaed1` | 44, 55, 66 | 7 new (pinned) |
+
+The tail does not reach zero: new seeds reach new orders. The cause is
+structural. The root package holds roughly 9,000 tests over process-wide
+state: `certMgr`, `statTotal`, the cluster CA, metric sinks and others that
+tests set and never reset. Each pin fixes one real isolation defect and
+asserts the behaviour. Adding tests changes the shard plan's neighbours, so
+the weekly audit will occasionally surface a new chance-reached block. The
+repeatable remedy is to run the same three-seed discovery
+(`go test -shuffle=N -coverprofile`, diff covered blocks), not to relax the
+comparison.
+
+**Reference budget margin.** Two of the eight complete references took about
+50 min (2,969 s and 2,993 s), leaving 607 s under the 60 min hard limit.
+They are 3 % apart, and the inventory grew by 21 pins. Watch the warning
+counts: if the reference approaches 55 min, the next lever is the
+production-cost hashing in root tests (43 % of root CPU, an owner decision),
+not a larger timeout.
 
 **Reference budget in practice.** The reference root took 2,969.2 s (49.5 min)
 in a 53.1 min job. Under the former 40 min `-timeout` and 50 min job limit,
