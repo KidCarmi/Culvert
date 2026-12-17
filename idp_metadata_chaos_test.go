@@ -198,6 +198,14 @@ func chaos87Env(t *testing.T) *idpmeta.Store {
 	idpRegistry = &IdPRegistry{live: make(map[string]IdentityProvider)}
 	t.Cleanup(func() { idpRegistry = prevRegistry })
 
+	// A recovery that publishes a provider is a proxy-auth activation: it
+	// establishes the posture. Own the ratchet, so that whether this test's
+	// activation is the establishing one does not depend on what an earlier
+	// test left behind, and so it does not leak an established posture into
+	// later tests (idp_recovery.go's post-recovery republish ran only when no
+	// earlier test had established the global posture).
+	ownProxyAuthPostureForTest(t)
+
 	store := idpmeta.New(t.TempDir())
 	t.Cleanup(swapIdPMetadataStore(store))
 	resetIdPMetadataHealthForTest()
