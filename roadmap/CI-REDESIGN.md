@@ -3706,7 +3706,27 @@ Mutation controls, each of which fails a test:
 
 ### 25.5 Qualification
 
-(Recorded as observed: a complete same-SHA audit with the new budget.)
+Observed 2026-12-17. Dispatch
+[50036815606](https://github.com/KidCarmi/Culvert/actions/runs/50036815606)
+ran Fast with `unsharded_audit=true` on this change merged with the shard
+timing refresh (#2364), at `435ddba03`.
+
+- **The reference completed** under the new limit. The job took 41.7 min
+  against the 75 min job limit. The root package took 2,329.7 s, which is 97 %
+  of the 40 min warning threshold.
+- **The advisory step** printed
+  `audit-reference-budget: threshold=2400s over=0 hard-timeouts=0` and exited 0.
+- **The comparison ran,** which the 40 min limit had prevented on this branch
+  before (dispatch 50019406690). It failed on test-state and timing
+  differences that this change does not touch (§24.5): one leaked-auth skip
+  fixed by #2365, and 20 coverage blocks.
+
+**Headroom.** This run needed no extra time, but only by 70 s. A runner of the
+≈1.5× slower class would need about 3,500 s for the root package. That is over
+the old 2,400 s limit and under the new 3,600 s one.
+
+**Decision: accept.** The reference now finishes and the comparison reaches a
+verdict. Full equivalence is a separate question; it is tracked in §24.5.
 
 ## Package-isolation follow-up (2026-09-30)
 
