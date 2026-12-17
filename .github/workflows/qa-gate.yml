@@ -186,7 +186,7 @@ jobs:
     # explicitly — the aggregate still treats a skipped job as a pass.
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -198,6 +198,10 @@ jobs:
       - name: Determinism — shuffled double-run
         env:
           TEST_SEED: "20260421"
+        # Budget: the root package alone measured 1150-1193s of a 1200s -timeout
+        # (Dec 2026, count=2), so 20m failed on runner variance, not on a hang.
+        # 35m keeps a hang backstop with headroom; the tests, -count and -shuffle
+        # are unchanged. Re-measure before tightening.
         run: |
           # -shuffle=on picks a random order per package each run; -count=2
           # makes every test run twice in that order. Any test that leaks
@@ -210,7 +214,7 @@ jobs:
           # the failure-isolation principle this gate enforces (one job,
           # one layer, one failure class).
           set -o pipefail
-          go test -count=2 -shuffle=on -timeout=20m ./... 2>&1 | tee determinism.log \
+          go test -count=2 -shuffle=on -timeout=35m ./... 2>&1 | tee determinism.log \
             || { grep -m1 -- "-test.shuffle " determinism.log || true; \
                  echo "::error::determinism failure — reproduce with the printed -test.shuffle seed (log artifact: qa-determinism-log)"; exit 1; }
 
