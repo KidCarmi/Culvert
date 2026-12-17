@@ -3754,10 +3754,35 @@ The separate jobs are deleted, along with their entries in the aggregates'
 
 The paired runs on this branch are recorded in §23.6 as they complete.
 
-### 23.6 Qualification runs
+### 23.6 Qualification runs (observed 2026-12-17)
 
-(Recorded below as observed: CI dispatches on the branch head and paired
-control runs on main.)
+| Run | Shape | What it shows |
+|---|---|---|
+| Fast PR [50012643475](https://github.com/KidCarmi/Culvert/actions/runs/50012643475) | fused | APPROVED. The floor step took 1 s inside the verdict job (49 s work). Post-shard queues: verdict 101 s, aggregate 110 s. End-to-end 18.9 min. |
+| Fast PR [50014825755](https://github.com/KidCarmi/Culvert/actions/runs/50014825755) (#2364, main's shape) | control | The separate `coverage-floors` job cost 3 s queue + 22 s work on the critical path. End-to-end 22.0 min, set by a 1.5× slower runner on the non-root lane (1,048 s), not by the floors job. |
+| Fast dispatch [50012650627](https://github.com/KidCarmi/Culvert/actions/runs/50012650627), `fault=coverage-floor-fails` | fused | The floor step failed in 1 s with 14 errors, and the aggregate refused (`test-race result=failure`). The coverage artifact uploaded first is byte-identical to `merged.cover.out` (51,796 of 63,375 blocks covered), so the fault never reached it. |
+| Fast dispatch [50019403243](https://github.com/KidCarmi/Culvert/actions/runs/50019403243), `unsharded_audit=true` | fused | Same-SHA audit. Result sets are identical: 9,226 root entries, 7,497 subtests, 32/32 skipped, 147 packages. The floors verdict agrees with the reference. The comparison fails only on 9 lost / 6 gained coverage blocks (51,798 vs 51,795). |
+
+The audit's block diff is the pre-existing class that has kept main's weekly
+audit red for five weeks. Those blocks are ticker- and goroutine-timing paths
+whose coverage depends on process lifetime. `idp_metadata_health.go:1018–1020`
+recurs in this run too, and the rest vary run to run. The fusion cannot
+produce it: the shards and the lane are unchanged, and the floor step only
+reads the merged profile after the merge. Fixing that class is a separate
+owner decision (isolated tests or recorded exceptions).
+
+Both dispatches also fail the frontend job. A dispatch builds the raw branch,
+which predates main's vite fix (#2356). The PR run, on the merge ref, passes.
+
+**Measured effect.**
+
+- **DAG depth:** one level less (observed: the floors job is gone from the graph).
+- **Runner consumption:** about 25 runner-s less per code run (observed: the control's floors job, 3 s queue + 22 s work).
+- **Artifact transfers:** one download less per run.
+- **Unsaturated latency:** about 25 s saved on the critical path (observed).
+- **Saturated latency:** one queue wait saved. Inferred, not paired. At this run's load each remaining post-shard level queued 101–110 s, and §22's baseline puts the saturated p50 per level at minutes.
+
+**Decision: accept.**
 
 ## Package-isolation follow-up (2026-09-30)
 
