@@ -3704,11 +3704,54 @@ the mean of the middle two for an even count, is rounded to the
 millisecond, and does not depend on argument order. All of this is pinned by
 `cmd/rootshard/timings_test.go`.
 
-### 24.5 Qualification
+### 24.5 Qualification (observed 2026-12-17)
 
-(Recorded below as observed: the PR's own Fast run, with per-shard actuals
-against the new estimates, plus a same-SHA audit dispatch compared with
-main's pre-existing audit findings.)
+**Balance.** Per-shard test-seconds:
+
+| Run | Timing file | Shard test-seconds (0/1/2/3) | Estimate per shard | Max/mean |
+|---|---|---|---|---|
+| Fast PR [50014825755](https://github.com/KidCarmi/Culvert/actions/runs/50014825755) | new | 448.1 / 419.9 / 568.1 / 501.8 | 516.9 | 1.17 |
+| Fast dispatch [50019403243](https://github.com/KidCarmi/Culvert/actions/runs/50019403243) (#2363) | old | 500.5 / 589.0 / 408.8 / 437.7 | 422.7 | 1.22 |
+| Dec 16 sample (§24.1) | old | 508 / 670 / 423 / 471 | — | 1.29 |
+
+The new file covers every test the shards ran, so no test fell back to the
+mean estimate; the old file put 2,987 tests on it. Its remaining spread is
+uniform within each shard. The median per-test actual/estimate ratio was
+0.88 / 0.85 / 1.14 / 0.99, which tracks the shard totals. That spread is
+runner hardware speed, which timing data cannot fix: the slowest shard landed
+on a slower host.
+
+**Equivalence.** Same-SHA audit dispatch
+[50019406690](https://github.com/KidCarmi/Culvert/actions/runs/50019406690):
+
+- **Sharded side:** all 9,226 root tests ran, with 0 failures.
+- **Unsharded reference:** it did **not finish**. It hit its 40 min
+  `-timeout` (root package 2,402.8 s) on a slow runner, so the automated
+  comparison did not run. Nothing was hung: the test running at the timeout
+  had been going for 2 s.
+- **Partial comparison:** of the 7,436 root tests the reference completed,
+  none differs in status from the sharded run. That includes
+  `TestSSEAuthStillValid`, which passed on both sides.
+- **Not compared:** the block-level coverage comparison is unverified for
+  this branch.
+
+**Finding: the unsharded reference has no headroom.** On normal runners its
+root package takes 1,931–2,080 s, 80–87 % of its 2,400 s budget. It timed
+out in two of the last five weekly audits (44994228107, 49077811692) and in
+this dispatch. That is the "reference itself failed" mode of the red weekly
+audit, separate from the timing-dependent coverage blocks. Changing the
+reference's command or budget changes the audit's definition, so it is left
+to the owner.
+
+**Critical-path caveat.** Off-peak, the non-root lane, not the slowest root
+shard, finishes last in 6 of the 10 runs where the two finished within
+300 s of each other. Its floor is `internal/mcp/execution`. This PR shortens
+the root path; end-to-end gains off-peak also need that lane shortened.
+Under saturation the root path's extra queue level dominates, and the
+balance gain applies.
+
+**Decision: accept** as a balancing fix. Equivalence holds for what could be
+compared. The coverage comparison stays open until a reference completes.
 
 ## Package-isolation follow-up (2026-09-30)
 
