@@ -80,6 +80,11 @@ type Inventory struct {
 	// Channels describes what each discovery channel covered in this run
 	// (the targets it read and excluded), for the report's channel list.
 	Channels []string
+	// JSONSites classifies every JSON decode site, and JSONUnread lists the
+	// configSurfaces bindings no persisted decode reads
+	// (discover_jsonstore.go).
+	JSONSites  []JSONSite
+	JSONUnread []string
 }
 
 type discoverer struct {
@@ -115,6 +120,10 @@ type discoverer struct {
 	// declaration (Decl.Variants). used is each product's loaded variants.
 	variant string
 	used    map[string][]Variant
+	// jsonSites and jsonUnread are the JSON store channel's report
+	// (discover_jsonstore.go).
+	jsonSites  []JSONSite
+	jsonUnread []string
 }
 
 // Discover finds every declaration point of the given products in the
@@ -161,7 +170,8 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 	d.installers(products)
 	sort.Strings(d.issues)
 	return &Inventory{Decls: dedupe(d.decls), Issues: uniqSorted(d.issues), Deployments: d.deploy,
-		RouteBodies: d.bodies, Variants: used, Installers: d.installer, Channels: d.channels}, nil
+		RouteBodies: d.bodies, Variants: used, Installers: d.installer, Channels: d.channels,
+		JSONSites: uniqSites(d.jsonSites), JSONUnread: uniqSorted(d.jsonUnread)}, nil
 }
 
 func (d *discoverer) product(p Product, v Variant, first bool, base []string) (map[string]bool, error) {
@@ -211,6 +221,7 @@ func (d *discoverer) product(p Product, v Variant, first bool, base []string) (m
 		d.scan(p.Component, lp)
 	}
 	d.routeBodies(p.Component, reach)
+	d.jsonStores(p.Component, reach)
 	// Every package main in the module must be a declared product or tool.
 	for _, lp := range loaded {
 		if lp.Name == "main" {

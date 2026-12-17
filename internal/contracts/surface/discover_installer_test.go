@@ -475,14 +475,15 @@ func TestReport_StatesSupportedChannels(t *testing.T) {
 		}
 		for _, want := range []string{"channel: go:", "every shipped build variant", "release tag sets", "channel: deploy:", "channel: installer: every install*.sh",
 			"channel: legacy gui: static/index.html API calls", "key-level body parity only", "external module internals are declared as modules, not analysed",
-			"through configSurfaces rows only", "channel: any channel not listed above is unsupported"} {
+			"channel: json configuration: every encoding/json and protojson decode site", "channel: any channel not listed above is unsupported"} {
 			if !strings.Contains(b.String(), want) || !strings.Contains(md.String(), want) {
 				t.Errorf("report lacks %q:\n%s", want, b.String())
 			}
 		}
 		// Every channel now implemented is listed as covered, never as
 		// NOT COVERED, and the go channel no longer claims one variant.
-		for _, gone := range []string{"channel: legacy gui: NOT COVERED", "GOOS=linux GOARCH=amd64", "default build tags only"} {
+		for _, gone := range []string{"channel: legacy gui: NOT COVERED", "GOOS=linux GOARCH=amd64", "default build tags only",
+			"through configSurfaces rows only", "JSON decode sites are not declarations yet", "NOT COVERED"} {
 			if strings.Contains(b.String(), gone) || strings.Contains(md.String(), gone) {
 				t.Errorf("report still states %q:\n%s", gone, b.String())
 			}

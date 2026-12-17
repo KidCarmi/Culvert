@@ -19,7 +19,8 @@ type discoveryChannel struct {
 var channelRegistry = []discoveryChannel{
 	{"go", "env reads, flags, YAML/TOML decode sites, mux routes, uiRoutes and configSurfaces rows, package mains and external modules of each product",
 		"every shipped build variant in the checker's registry (GOOS/GOARCH and release tag sets, CGO_ENABLED=0; checked against the release builds on every run), other linux GOARCH host builds by file selection only; reflection and cgo not analysed; external module internals are declared as modules, not analysed"},
-	{"json configuration", "persisted JSON stores and AdminSettings through configSurfaces rows only", "JSON decode sites are not declarations yet"},
+	{"json configuration", "every encoding/json and protojson decode site, classified persisted, not persisted or unresolved by tracing its source; each key of a persisted store is a file:<component>:json:<store>:<path> declaration, governed by its configSurfaces row where one binds it, secret-bearing keys marked",
+		"other JSON decoders, keys below a type with its own UnmarshalJSON/UnmarshalText, JSON inside another format and reflection-only callers are not read; badger and etcd values are named stores, not resolved paths; the secret mark is name-based"},
 	{"frontend", "React GUI calls and bindings through the frontend extract", "the React frontend only"},
 	{"legacy gui", "static/index.html API calls through the page's helpers and inferred wrappers (method, path, literal body keys), raw transports, /api/ navigation and data-capability bindings, through the legacy extract (frontend/legacy.js)",
 		"key-level body parity only (values are not compared); computed paths are DYNAMIC and matched by call site; FormData, raw-string and opaque handler bodies are not compared; inline on* handlers and javascript: URLs are parsed, other HTML injection is not followed"},

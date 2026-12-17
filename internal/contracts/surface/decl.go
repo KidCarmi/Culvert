@@ -29,6 +29,13 @@ type Decl struct {
 	// Variants lists the build variants that declare it ("; "-separated,
 	// sorted; variants.go); empty for a declaration of a deployment artifact.
 	Variants string
+	// Store, Governor and Secret are set by the JSON store channel
+	// (discover_jsonstore.go): the persisted store a key is read from, the
+	// configSurfaces surface declaration that governs it, and whether it
+	// carries secret material.
+	Store    string
+	Governor string
+	Secret   bool
 }
 
 // ID is the stable identity a manifest claims.
@@ -47,6 +54,13 @@ func dedupe(in []Decl) []Decl {
 			last := &out[len(out)-1]
 			last.Pos = mergePositions(last.Pos, in[i].Pos)
 			last.Variants = mergeList(last.Variants, in[i].Variants, "; ")
+			// One JSON store key read in several build variants: secret
+			// material in any of them is secret, and a configSurfaces row
+			// governs it only if every variant binds it to the same row.
+			last.Secret = last.Secret || in[i].Secret
+			if last.Governor != in[i].Governor {
+				last.Governor = ""
+			}
 			continue
 		}
 		out = append(out, in[i])

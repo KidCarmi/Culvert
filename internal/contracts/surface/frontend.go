@@ -93,7 +93,8 @@ type routeMatcher struct {
 
 func newRouteMatcher(decls []Decl, component string) *routeMatcher {
 	m := &routeMatcher{routes: map[string]bool{}}
-	for _, d := range decls {
+	for i := range decls {
+		d := &decls[i]
 		if d.Kind != KindRoute || d.Component != component || d.Detail != detailUIRoutes {
 			continue
 		}

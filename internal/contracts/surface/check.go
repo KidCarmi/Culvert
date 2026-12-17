@@ -71,8 +71,9 @@ func Check(in CheckInput) []string {
 	if in.Head.Version != 1 {
 		c.bad("manifest version %d is not supported (want 1)", in.Head.Version)
 	}
-	for _, d := range in.Decls {
-		c.declByID[d.ID()] = d
+	for i := range in.Decls {
+		d := &in.Decls[i]
+		c.declByID[d.ID()] = *d
 		if d.Kind == KindRoute {
 			c.routes[d.Component+":"+d.Key] = true
 		}
@@ -131,6 +132,7 @@ func (c *checker) capability(cp *Capability) {
 		c.bad("%s: claims no declaration", cp.ID)
 	}
 	c.claim(cp.ID, cp.Claims)
+	c.secretClaims(cp)
 	for _, cl := range cp.Claims {
 		kind, _, _ := strings.Cut(cl, ":")
 		if len(rule.claimKinds) > 0 && !contains(rule.claimKinds, kind) {
@@ -220,8 +222,9 @@ func (c *checker) internalNotOperatorDocumented() {
 // a uiRoutes path is claimed by it too.
 func (c *checker) unclaimed() {
 	exempt := c.implicitlyGoverned()
-	for _, d := range c.in.Decls {
-		if _, ok := c.claimedBy[d.ID()]; ok || exempt(d) || c.expanded[d.ID()] {
+	for i := range c.in.Decls {
+		d := &c.in.Decls[i]
+		if _, ok := c.claimedBy[d.ID()]; ok || exempt(*d) || c.expanded[d.ID()] {
 			continue
 		}
 		switch d.Kind {
@@ -245,7 +248,8 @@ func (c *checker) implicitlyGoverned() func(Decl) bool {
 	for _, p := range c.ref.Products {
 		listed[KindMain+":"+p.Component+":"+p.Main] = true
 	}
-	for _, d := range c.in.Decls {
+	for i := range c.in.Decls {
+		d := &c.in.Decls[i]
 		if d.Kind == KindRoute && d.Detail == detailUIRoutes {
 			_, path, _ := strings.Cut(d.Key, " ")
 			listed[KindRoute+":"+d.Component+":"+path] = true
@@ -256,6 +260,9 @@ func (c *checker) implicitlyGoverned() func(Decl) bool {
 		tools[t.Path] = true
 	}
 	return func(d Decl) bool {
+		if c.governedByRow(d) {
+			return true
+		}
 		switch d.Kind {
 		case KindRoute:
 			return d.Detail == detailUIRoutes || listed[d.ID()]

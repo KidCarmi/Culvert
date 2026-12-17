@@ -56,10 +56,11 @@ const ExpansionsPath = "contracts/management-surface-expansions.yaml"
 // expansionKinds are the declaration kinds an inventory expansion may list:
 // the deployment channel, whose declarations are settings shipped artifacts
 // pass that no product code reads, the legacy GUI channel, whose findings
-// (legacy.go) predate it in the page, and the installer channel, whose
+// (legacy.go) predate it in the page, the installer channel, whose
 // declarations are settings the installers handle that no product code
-// reads.
-var expansionKinds = map[string]bool{KindDeploy: true, KindLegacyGUI: true, KindInstaller: true}
+// reads, and the JSON store channel (expansionKind: a file declaration
+// with a Store), whose persisted keys predate it.
+var expansionKinds = map[string]bool{KindDeploy: true, KindLegacyGUI: true, KindInstaller: true, jsonStoreChannel: true}
 
 // expansionChannels maps each expansion kind to the source file that adds its
 // discovery channel. A base revision that has the file already discovers the
@@ -67,9 +68,10 @@ var expansionKinds = map[string]bool{KindDeploy: true, KindLegacyGUI: true, Kind
 // legacy GUI finding: fixed). It is also the registry of the discovery
 // channels that can report expansions.
 var expansionChannels = map[string]string{
-	KindDeploy:    "internal/contracts/surface/discover_deploy.go",
-	KindLegacyGUI: "internal/contracts/surface/frontend/legacy.js",
-	KindInstaller: "internal/contracts/surface/discover_installer.go",
+	KindDeploy:       "internal/contracts/surface/discover_deploy.go",
+	KindLegacyGUI:    "internal/contracts/surface/frontend/legacy.js",
+	KindInstaller:    "internal/contracts/surface/discover_installer.go",
+	jsonStoreChannel: "internal/contracts/surface/discover_jsonstore.go",
 }
 
 // ExpansionsInput is the inventory-expansion file at the head and the base.
@@ -177,11 +179,12 @@ func (c *checker) expansionsDeleted(x *ExpansionsInput) {
 
 // addable checks an entry against the base: one the base lists must be
 // unchanged; one it does not list is accepted only while the base lacks the
-// entry kind's discovery channel. With the base file present but its channels
-// unknown, a new entry is refused.
+// entry kind's discovery channel (the kind as expansionKind reads it, so a
+// JSON store key is judged by the JSON store channel). With the base file
+// present but its channels unknown, a new entry is refused.
 func (c *checker) addable(e *Expansion, x *ExpansionsInput, base map[string]Expansion) bool {
 	where := ExpansionsPath + ": " + e.ID
-	kind, _, _ := strings.Cut(e.ID, ":")
+	kind := c.expansionKind(e.ID)
 	if prev, ok := base[e.ID]; ok {
 		if prev != *e {
 			c.bad("%s: changed from the base entry: the file only shrinks; remove the entry or classify "+
@@ -212,18 +215,12 @@ func (c *checker) addable(e *Expansion, x *ExpansionsInput, base map[string]Expa
 func (c *checker) expansionValid(e *Expansion) bool {
 	where := ExpansionsPath + ": " + e.ID
 	n := len(c.problems)
-	kind, _, _ := strings.Cut(e.ID, ":")
+	kind := c.expansionKind(e.ID)
 	if !expansionKinds[kind] {
 		c.bad("%s: kind %q cannot be an inventory expansion (only %s): classify it in the manifest",
 			where, kind, strings.Join(sortedMapKeys(expansionKinds), ", "))
 	}
-	if d, ok := c.declByID[e.ID]; ok && strings.HasPrefix(d.Key, "env_file:") {
-		c.bad("%s: an env_file declaration names a file whose contents the checker cannot see (an opaque channel): "+
-			"it cannot be an inventory expansion", where)
-	}
-	if _, ok := c.declByID[e.ID]; !ok {
-		c.bad("%s: discovery no longer finds this declaration (stale claim): remove the entry", where)
-	}
+	c.expansionDecl(e, where)
 	if strings.TrimSpace(e.Reason) == "" || !contains(c.ref.Owners, e.Owner) {
 		c.bad("%s: an inventory expansion needs a reason and an accountable owner from the base manifest", where)
 	}
@@ -244,6 +241,21 @@ func (c *checker) expansionExpiry(where string, e *Expansion) {
 		c.bad("%s: inventory expansion expiry beyond the %d-day horizon", where, MaxApprovalDays)
 	default:
 		c.bad("%s: inventory expansion expiry %s", where, msg)
+	}
+}
+
+// expansionDecl applies the rules about the listed declaration itself: it
+// exists, is not an opaque env_file and no configSurfaces row governs it.
+func (c *checker) expansionDecl(e *Expansion, where string) {
+	d, ok := c.declByID[e.ID]
+	switch {
+	case !ok:
+		c.bad("%s: discovery no longer finds this declaration (stale claim): remove the entry", where)
+	case strings.HasPrefix(d.Key, "env_file:"):
+		c.bad("%s: an env_file declaration names a file whose contents the checker cannot see (an opaque channel): "+
+			"it cannot be an inventory expansion", where)
+	case c.governedByRow(d):
+		c.bad("%s: governed by its configSurfaces row (%s): it cannot also be an inventory expansion", where, d.Governor)
 	}
 }
 

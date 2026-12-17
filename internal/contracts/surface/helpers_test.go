@@ -86,8 +86,9 @@ func discoverDir(t *testing.T, dir string, products []Product) map[string]Decl {
 		t.Fatalf("discovery issues: %v", inv.Issues)
 	}
 	ids := map[string]Decl{}
-	for _, d := range inv.Decls {
-		ids[d.ID()] = d
+	for i := range inv.Decls {
+		d := &inv.Decls[i]
+		ids[d.ID()] = *d
 	}
 	return ids
 }

@@ -41,10 +41,16 @@
 //     run) and the union is reported, each declaration with the variants
 //     that declare it. Host builds of other Linux architectures must select
 //     the files a loaded variant selects; cgo files are issues.
+//   - JSON persisted stores (discover_jsonstore.go): every JSON decode site
+//     is classified persisted, not persisted (with its reason) or unresolved
+//     (a discovery issue) by tracing its source; the keys of a persisted
+//     site's type are file:<component>:json:<store>:<path> declarations,
+//     governed by a configSurfaces row where one binds the field, with
+//     secret-bearing keys marked.
 //   - Inventory expansions (expansions.go): a governed, shrink-only,
-//     expiring list of "deploy" declarations the owner has not classified
-//     and "legacy-gui" findings not fixed yet, reported apart from the debt
-//     and the unclassified baseline.
+//     expiring list of "deploy", "installer" and JSON store declarations the
+//     owner has not classified and "legacy-gui" findings not fixed yet,
+//     reported apart from the debt and the unclassified baseline.
 //   - Checking (Check, CheckBindings, CheckFrontend, CheckOpenAPI): claims,
 //     the class rule table, surfaces, behavioural test references (with
 //     transitive same-package skip detection), debt that may only shrink,

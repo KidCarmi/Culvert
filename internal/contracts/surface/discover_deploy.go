@@ -126,7 +126,8 @@ func newDeployScan(repo string, products []Product, decls []Decl, bools map[stri
 	s := &deployScan{repo: repo, prod: &productIndex{bins: binaries(products), flags: flags, bools: bools}, flags: flags, env: map[string]bool{},
 		dynamic: map[string][]string{}, images: map[string]*dockerImage{}, imgErrs: map[string]error{},
 		analysed: map[*dockerStage]bool{}, runtime: map[*dockerStage]bool{}}
-	for _, x := range decls {
+	for i := range decls {
+		x := &decls[i]
 		switch {
 		case x.Dynamic && (x.Kind == KindEnv || x.Kind == KindFlag):
 			s.dynamic[x.Component] = append(s.dynamic[x.Component], x.ID())
