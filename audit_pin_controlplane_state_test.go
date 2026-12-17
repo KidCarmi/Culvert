@@ -2,7 +2,6 @@ package main
 
 import (
 	"strings"
-	"sync/atomic"
 	"testing"
 )
 
@@ -55,18 +54,12 @@ func TestAuditPin_DeltaRingNewestFP(t *testing.T) {
 
 // auditPinUnpublishedSnapshotSizes makes lastPublishedSnapshotSizes read as
 // "never published" for the duration of the test and restores what was there.
-// An atomic.Value cannot be emptied once stored, so the variable itself is
-// replaced; the test does not run concurrently with any publisher.
+// Both the clear and the restore are atomic stores, so a goroutine left running
+// by an earlier test that publishes or scrapes meanwhile is not a data race.
 func auditPinUnpublishedSnapshotSizes(t *testing.T) {
 	t.Helper()
-	prev := lastPublishedSnapshotSizes.Load()
-	lastPublishedSnapshotSizes = atomic.Value{}
-	t.Cleanup(func() {
-		lastPublishedSnapshotSizes = atomic.Value{}
-		if prev != nil {
-			lastPublishedSnapshotSizes.Store(prev)
-		}
-	})
+	prev := lastPublishedSnapshotSizes.Swap(nil)
+	t.Cleanup(func() { lastPublishedSnapshotSizes.Store(prev) })
 }
 
 // TestAuditPin_ConfigSnapshotSizeMetricsAbsentUntilFirstPublish pins the
