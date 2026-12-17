@@ -1004,16 +1004,19 @@ type idpWatchdogTicks struct {
 	stop func()
 }
 
-// idpMetadataWatchdogTicker builds the tick source. Production always uses a
-// time.Ticker at idpMetadataWatchdogInterval; a test replaces it to deliver a
-// tick without waiting the interval, and restores it on cleanup.
-var idpMetadataWatchdogTicker = func() idpWatchdogTicks {
+// idpMetadataWatchdogTicker is the production tick source: a time.Ticker at
+// idpMetadataWatchdogInterval.
+func idpMetadataWatchdogTicker() idpWatchdogTicks {
 	t := time.NewTicker(idpMetadataWatchdogInterval)
 	return idpWatchdogTicks{C: t.C, stop: t.Stop}
 }
 
-func runIdPMetadataDegradationWatchdog(ctx context.Context) {
-	t := idpMetadataWatchdogTicker()
+// runIdPMetadataDegradationWatchdog runs one guarded round per tick of the
+// source newTicks builds, until ctx ends. Startup passes
+// idpMetadataWatchdogTicker; a test passes its own source, so no package
+// state is swapped while a watchdog started by an earlier test may be running.
+func runIdPMetadataDegradationWatchdog(ctx context.Context, newTicks func() idpWatchdogTicks) {
+	t := newTicks()
 	defer t.stop()
 	for {
 		select {
