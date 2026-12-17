@@ -3619,6 +3619,97 @@ does not make a latency claim; §18's rule applies.
   rebuild is still not reproducible — which is exactly why the version binds a
   digest rather than a build.
 
+## 24. Shard timing refresh from sharded evidence
+
+Status: implemented on `claude/ci-shard-timing-refresh` (base `386d1b4`).
+§22 (the saturation baseline) and §23 (coverage verdict fusion) are in their
+own pull requests; this one is independent of both.
+
+### 24.1 The drift (observed)
+
+- **The file is stale.** `.github/qa-root-shard-timings.json` was derived on
+  2026-09-23 (qa-gate run 35866546559). Main's plan at `d2fc865`
+  (2026-12-16) put **2,987 of 9,226** root entries on the 0.181 s fallback.
+  Measured, those entries took **983.5 s**; the plan assumed 541 s. One of
+  them, `TestSetUIUser_ConcurrentWithTOTPMutators`, takes 68 s.
+- **The plan says 422.6 s for every shard; the shards measured differently.**
+  Run 49861023071 measured 508 / 670 / 423 / 471 test-seconds. The slowest
+  shard was **29 % over the mean**.
+- **The imbalance is systematic, not noise.** Across 80 Fast PR runs since
+  2026-12-08:
+  - the slowest root shard ran p50 **118 s** and p90 **210 s** above the mean
+    of the four;
+  - shard 1 was the slowest in 45 of 80 runs.
+
+  The slowest shard is the critical path of the race job in both gates.
+
+### 24.2 Why not the documented refresh (§17.8)
+
+§17.8 adopts the timing candidate that a **passed** weekly audit publishes.
+No audit has passed in the five scheduled runs:
+
+| Date | Run |
+|---|---|
+| Nov 15 | 43685854422 |
+| Nov 22 | 44994228107 |
+| Nov 29 | 46234119470 |
+| Dec 6 | 47618568925 |
+| Dec 13 | 49077811692 |
+
+So that refresh path has been blocked for at least five weeks (task 8 below).
+The candidate also omits 1,445 entries the unsharded reference does not
+execute (the `Fuzz*` targets).
+
+`rootshard timings -evidence` derives the file from the shard evidence of
+several **sharded** main runs: the test2json that every chunk already
+records. Each entry gets its median across the runs. This is the execution
+the plan balances, so no extra run is needed.
+
+Timing data only balances shards. Inclusion still comes from the binary's
+`-test.list` and the verdict's exact-partition check (§14.5). The source of
+the timings therefore cannot change what runs.
+
+### 24.3 Prediction (simulated, out of sample)
+
+A replica of `buildPlan` (LPT, the 0.005 s floor, mean fallback) reproduces
+the measured Dec 16 per-shard test-seconds exactly when given the current
+file. Each candidate below was used to build a plan, and the plan was scored
+on the **Dec 16** run's measured durations. The ideal is 518 s per shard.
+
+| Timing source | Fallback entries | Shards (test-s) | Slowest |
+|---|---|---|---|
+| current file (Sep 23) | 2,987 | 508 / 670 / 423 / 471 | 670 |
+| Dec 13 audit candidate (unsharded) | 1,445 | 490 / 498 / 554 / 530 | 554 |
+| median of the Dec 13 + Dec 14 shard evidence | 0 | 515 / 523 / 517 / 518 | **523** |
+
+The committed file is the median over three main runs: 49077811692 @
+`f08d88e`, 49262994856 @ `6a2b9bf` and 49861023071 @ `d2fc865`.
+
+- **Expected effect:** about **2.5 min off the slowest root shard** in both
+  gates.
+- **Runner-minutes:** unchanged; it is the same work, redistributed.
+- **Fan-out:** unchanged; still 4 shards.
+
+### 24.4 Tool change
+
+`rootshard timings` takes exactly one of `-log` (unchanged) and `-evidence`
+(comma-separated run directories). It refuses any of these:
+- a run directory with no `shard-*/chunk-*.json`;
+- a stream that is not test2json;
+- a run with no result for the package;
+- an entry reported twice in one run.
+
+A missing entry is never silently thinned out of the file. The median takes
+the mean of the middle two for an even count, is rounded to the
+millisecond, and does not depend on argument order. All of this is pinned by
+`cmd/rootshard/timings_test.go`.
+
+### 24.5 Qualification
+
+(Recorded below as observed: the PR's own Fast run, with per-shard actuals
+against the new estimates, plus a same-SHA audit dispatch compared with
+main's pre-existing audit findings.)
+
 ## Package-isolation follow-up (2026-09-30)
 
 The new [package-isolation program](PACKAGE-ISOLATION.md) revisits current root
