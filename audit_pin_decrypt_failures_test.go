@@ -35,3 +35,37 @@ func TestAuditPin_DecryptFailureRecheckCountsTheRacedSeries(t *testing.T) {
 		t.Fatalf("exposition has %d cert_untrusted series, want 1:\n%s", got, b.String())
 	}
 }
+
+// TestAuditPin_TopFailuresStageBreaksCategoryTie pins topFailures' last
+// tie-break (decryption_health_api.go): two failure series with the same count
+// AND the same category are ordered by stage, ascending, so the top-N list the
+// health API returns is deterministic.
+//
+// The arm was reached only when the process-wide decFailures counter, which
+// every test that records a decryption failure adds to and nothing resets,
+// happened to hold two such series when a health-API test read it. The input
+// here is local and deliberately in reverse stage order.
+func TestAuditPin_TopFailuresStageBreaksCategoryTie(t *testing.T) {
+	in := []decFailureSample{
+		{"certificate", "upstream_handshake", 4},
+		{"certificate", "cert_verify", 4},
+		{"protocol", "client_handshake", 7},
+	}
+	out := topFailures(in)
+	want := []decFailureSample{
+		{"protocol", "client_handshake", 7},
+		{"certificate", "cert_verify", 4},
+		{"certificate", "upstream_handshake", 4},
+	}
+	if len(out) != len(want) {
+		t.Fatalf("topFailures returned %d series, want %d: %+v", len(out), len(want), out)
+	}
+	for i := range want {
+		if out[i] != want[i] {
+			t.Fatalf("topFailures[%d] = %+v, want %+v (full: %+v)", i, out[i], want[i], out)
+		}
+	}
+	if in[0].Stage != "upstream_handshake" {
+		t.Fatalf("topFailures reordered its input slice: %+v", in)
+	}
+}
