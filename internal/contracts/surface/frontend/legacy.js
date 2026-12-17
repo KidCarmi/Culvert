@@ -30,7 +30,9 @@
 // to a fixpoint). The row is placed at the outermost call whose arguments
 // decide the request, with the path built from literals only: a part that is
 // not a literal is "{…}", and a path with no literal head is DYNAMIC; nothing
-// is guessed and nothing is dropped. "fields" lists the literal top-level keys
+// is guessed and nothing is dropped. A parameter the function changes
+// anywhere (assigned, destructured, a for-in/of target, or through
+// arguments) is not its caller's argument: what it carries is DYNAMIC. "fields" lists the literal top-level keys
 // of a JSON body ("" no body, DYNAMIC not literal, FORM a form/blob body, RAW
 // a non-object body; a DYNAMIC member means more keys than the literal ones).
 //
@@ -387,7 +389,7 @@ class Analysis {
     this.sources = sources;
     this.helpers = new Map(); // helper name -> declaration
     this.wrappers = new Map(); // function node -> {sites: [call], hard: bool}
-    this.reassigned = new Set(); // symbols assigned after their declaration
+    this.reassigned = new Set(); // symbols assigned after their declaration (a parameter also when changed through arguments)
     this.appended = new Set(); // symbols only ever extended with +=
     this.propWrites = new Map(); // symbol -> {keys: Set, dynamic: bool}
     this.calls = []; // every call/new expression
@@ -460,6 +462,11 @@ class Analysis {
         (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) {
         this.assigned(n.operand, null);
       }
+      // for (x of …) / for (x in …) without a declaration assigns x.
+      if ((ts.isForInStatement(n) || ts.isForOfStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) {
+        this.assigned(n.initializer, null);
+      }
+      if (ts.isIdentifier(n) && n.text === "arguments" && !isDeclName(n) && !isMemberName(n)) this.argumentsUse(n);
       this.binding(n);
       ts.forEachChild(n, visit);
     };
@@ -485,6 +492,25 @@ class Analysis {
       void right;
     } else if (ts.isObjectLiteralExpression(l) || ts.isArrayLiteralExpression(l)) {
       for (const id of identifiersIn(l)) {
+        const s = this.symbolOf(id);
+        if (s) this.reassigned.add(s);
+      }
+    }
+  }
+
+  // argumentsUse: a function's arguments object aliases its parameters (in
+  // a classic script), so anything but reading arguments.length or
+  // arguments[k] (a write, or the object passed or stored anywhere) may
+  // change them: every parameter of that function counts as reassigned.
+  argumentsUse(n) {
+    let fn = n.parent;
+    while (fn && !(ts.isFunctionLike(fn) && !ts.isArrowFunction(fn))) fn = fn.parent;
+    if (!fn || !fn.parameters) return;
+    const p = n.parent;
+    if (ts.isPropertyAccessExpression(p) && p.expression === n && p.name.text === "length" && !isAssignmentTarget(p)) return;
+    if (ts.isElementAccessExpression(p) && p.expression === n && !isAssignmentTarget(p)) return;
+    for (const prm of fn.parameters) {
+      for (const id of bindingNames(prm.name)) {
         const s = this.symbolOf(id);
         if (s) this.reassigned.add(s);
       }
@@ -714,7 +740,16 @@ class Analysis {
     if (env && env.has(sym)) {
       const b = env.get(sym);
       if (b === "symbolic") return withParams({ unk: true }, new Set([sym]));
-      return this.ev(b.expr, b.env, depth + 1);
+      const v = this.ev(b.expr, b.env, depth + 1);
+      // A parameter the function changes anywhere (assignment, compound or
+      // logical assignment, ++/--, destructuring, for-in/of, a closure, or
+      // through arguments) is not the caller's argument: not known, though
+      // still dependent on what the caller passed.
+      if (this.reassigned.has(sym) || this.appended.has(sym)) return withParams({ unk: true }, v.params);
+      // A property written on the parameter adds to the argument's keys.
+      const w = this.propWrites.get(sym);
+      if (w && v.obj) return { ...v, extra: mergeWrites(v.extra, w) };
+      return v;
     }
     const d = sym.valueDeclaration;
     if (d && ts.isParameter(d)) return { unk: true };
@@ -1189,6 +1224,34 @@ function namedFunctionOf(n) {
 function fnName(fn) {
   if (ts.isFunctionDeclaration(fn)) return fn.name.text;
   return fn.parent.name.text;
+}
+
+// isAssignmentTarget: the expression is written (the left of an assignment,
+// through any destructuring pattern, a for-in/of target, or ++/--).
+function isAssignmentTarget(n) {
+  let e = n;
+  for (;;) {
+    const p = e.parent;
+    if (!p) return false;
+    if (ts.isParenthesizedExpression(p) || ts.isNonNullExpression(p) || ts.isArrayLiteralExpression(p) || ts.isSpreadElement(p) ||
+      ts.isSpreadAssignment(p) || ts.isObjectLiteralExpression(p) || (ts.isPropertyAssignment(p) && p.initializer === e) ||
+      ts.isShorthandPropertyAssignment(p)) {
+      e = p;
+      continue;
+    }
+    if (ts.isBinaryExpression(p) && p.left === e && p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      p.operatorToken.kind <= ts.SyntaxKind.LastAssignment) return true;
+    if ((ts.isForInStatement(p) || ts.isForOfStatement(p)) && p.initializer === e) return true;
+    if ((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) &&
+      (p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken)) return true;
+    if (ts.isDeleteExpression(p)) return true;
+    return false;
+  }
+}
+
+function mergeWrites(a, b) {
+  if (!a) return b;
+  return { keys: new Set([...a.keys, ...b.keys]), dynamic: a.dynamic || b.dynamic };
 }
 
 function withParams(v, params) {

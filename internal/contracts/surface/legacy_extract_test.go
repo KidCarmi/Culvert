@@ -366,3 +366,61 @@ func TestLegacyExtract_RealPage(t *testing.T) {
 		}
 	}
 }
+
+// Negative controls: a wrapper or inlined builder that changes its own
+// parameter (assignment, compound or logical assignment, destructuring,
+// for-in/of, a closure, a write through arguments, or a property write on a
+// body) must not be read as the caller's argument. The request it makes is
+// not the argument's: it is DYNAMIC (matched by site), never the argument's
+// path, method or keys reported as the actual request, which would let a
+// registered route hide a disconnected control.
+func TestLegacyExtract_MutatedParameterIsNotTheArgument(t *testing.T) {
+	for name, tc := range map[string]struct{ js, forbid, want string }{
+		"reassigned":         {"function get(u) { u = '/api/missing'; return api(u); } get('/api/existing');", "\t/api/existing\t", "\tGET\tDYNAMIC\tget>api\t"},
+		"compound":           {"function get(u) { u += '/x'; return api(u); } get('/api/existing');", "\t/api/existing", "\tGET\tDYNAMIC\tget>api\t"},
+		"logical assignment": {"function get(u) { u ??= '/api/missing'; return api(u); } get('/api/existing');", "\t/api/existing\t", "\tGET\tDYNAMIC\tget>api\t"},
+		"in a branch":        {"function get(u, alt) { if (alt) { u = '/api/missing'; } return api(u); } get('/api/existing', true);", "\t/api/existing\t", "\tGET\tDYNAMIC\tget>api\t"},
+		"in a closure":       {"function get(u) { const f = () => { u = '/api/missing'; }; f(); return api(u); } get('/api/existing');", "\t/api/existing\t", "\tGET\tDYNAMIC\tget>api\t"},
+		"destructuring":      {"function get(u) { [u] = ['/api/missing']; return api(u); } get('/api/existing');", "\t/api/existing\t", "\tGET\tDYNAMIC\tget>api\t"},
+		"for-of":             {"function get(u, list) { for (u of list) {} return api(u); } get('/api/existing', ['/api/missing']);", "\t/api/existing\t", "\tGET\tDYNAMIC\tget>api\t"},
+		"arguments write":    {"function get(u) { arguments[0] = '/api/missing'; return api(u); } get('/api/existing');", "\t/api/existing\t", "\tGET\tDYNAMIC\tget>api\t"},
+		"arguments pattern":  {"function get(u) { [arguments[0]] = ['/api/missing']; return api(u); } get('/api/existing');", "\t/api/existing\t", "\tGET\tDYNAMIC\tget>api\t"},
+		"arguments escape":   {"function reset(a) { a[0] = '/api/missing'; } function get(u) { reset(arguments); return api(u); } get('/api/existing');", "\t/api/existing\t", "\tGET\tDYNAMIC\tget>api\t"},
+		"default parameter":  {"function get(u = '/api/default') { u = '/api/missing'; return api(u); } get('/api/existing');", "\t/api/existing\t", "\tGET\tDYNAMIC\tget>api\t"},
+		"nested wrapper":     {"function inner(u) { u = '/api/missing'; return api(u); } function outer(p) { return inner(p); } outer('/api/existing');", "\t/api/existing\t", "\tGET\tDYNAMIC\touter>inner>api\t"},
+		"inlined builder":    {"function build(p) { p = '/api/missing'; return p; } async function go() { await api(build('/api/existing')); }", "\t/api/existing\t", "\tGET\tDYNAMIC\tapi\t"},
+		"method":             {"function call(m) { m = 'DELETE'; return api('/api/existing', {method: m}); } call('GET');", "\tGET\t/api/existing\t", "\tDYNAMIC\t/api/existing\tcall>api\t"},
+		"body reassigned":    {"function post(b) { b = {other: 1}; return api('/api/existing', {method: 'POST', body: b}); } post({mine: 1});", "\tpost>api\tmine", "\tPOST\t/api/existing\tpost>api\tDYNAMIC"},
+		"body property":      {"function post(b) { b.added = 1; return api('/api/existing', {method: 'POST', body: b}); } post({mine: 1});", "\tpost>api\tmine\n", "\tPOST\t/api/existing\tpost>api\tadded,mine"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rows := runLegacyPage(t, "<script>\n"+tc.js+"\n</script>")
+			api := rowsOf(rows, "legacy-api")
+			if bad := rowsOf(rows, "legacy-issue"); len(bad) != 0 {
+				t.Fatalf("issue rows: %v", bad)
+			}
+			if !hasRow(api, "static/index.html:16"+tc.want) {
+				t.Errorf("want a row %q, got:\n%s", tc.want, strings.Join(api, "\n"))
+			}
+			if strings.Contains(strings.Join(api, "\n")+"\n", tc.forbid) {
+				t.Errorf("the caller's argument is reported as the request (%q):\n%s", tc.forbid, strings.Join(api, "\n"))
+			}
+		})
+	}
+	// Controls: a parameter that is only read (arguments.length and
+	// arguments[k] included), or a same-named parameter of another function
+	// that is changed, keeps the caller's literal.
+	rows := runLegacyPage(t, `<script>
+function get(u) { let x; if (arguments.length > 1 && arguments[1]) { [x = arguments[0]] = []; } return api(u); } get('/api/existing');
+function other(u) { u = '/api/missing'; return u; }
+function post(b) { return api('/api/kept', {method: 'POST', body: b}); } post({mine: 1});
+</script>`)
+	for _, want := range []string{
+		"legacy-api\tstatic/index.html:16\tGET\t/api/existing\tget>api\t",
+		"legacy-api\tstatic/index.html:18\tPOST\t/api/kept\tpost>api\tmine",
+	} {
+		if !hasRow(rows, want) {
+			t.Errorf("missing control row %q in:\n%s", want, strings.Join(rows, "\n"))
+		}
+	}
+}
