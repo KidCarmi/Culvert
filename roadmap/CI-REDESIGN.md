@@ -3780,10 +3780,48 @@ The coverage floors passed on both sides. The only per-file difference is
 `controlplane_delta.go`, 94.8 % in the reference against 95.9 % sharded, both
 above its 80 % floor.
 
-**Verdict: not yet equivalent.** No test is missing or failed, and the one
+**Verdict (this run): not yet equivalent.** No test is missing or failed, and the one
 outcome difference and the 11 known blocks have established causes outside
 this change. The 9 new blocks are open, so equivalence is not claimed. It will be requalified with #2365, #2369 and
 the block pins on one branch.
+
+**Full same-SHA equivalence (observed 2026-12-17).** This branch was merged
+with #2365, #2368, #2369 and the block pins of #2370 on
+`claude/qual-full-equivalence` (not for merge) and audited repeatedly. Each
+run with a complete reference was compared on inventory, outcomes, blocks and
+floors:
+
+| Dispatch | Head | Reference root | Inventory (ref/disc/sharded) | Outcomes | Blocks only in ref / only sharded | Floors |
+|---|---|---|---|---|---|---|
+| [50055397690](https://github.com/KidCarmi/Culvert/actions/runs/50055397690) | `d98a1fff5` | 2,386.2 s | 9,244 ×3 | identical (32/32 skips) | 2 / 0 | identical |
+| [50068309980](https://github.com/KidCarmi/Culvert/actions/runs/50068309980) | `83a669f2e` | 1,999.6 s | 9,245 ×3 | identical | 0 / 1 | identical |
+| [50081820109](https://github.com/KidCarmi/Culvert/actions/runs/50081820109) | `e7ed43e86` | 2,429.6 s | 9,245 ×3 | identical | 1 / 0 | identical |
+| [50094844809](https://github.com/KidCarmi/Culvert/actions/runs/50094844809) | `30bb88366` | 1,866.1 s | 9,246 ×3 | identical | 1 / 5 | identical |
+| [50104838708](https://github.com/KidCarmi/Culvert/actions/runs/50104838708) | `a41b06d0a` | **2,969.2 s** | **9,248 ×3** | **identical** | **0 / 0** | **identical** |
+
+Each differing block was traced to a test that reached it only by chance and
+pinned in #2370 with a test that always reaches it and asserts its behaviour.
+Two were leaks into the next test: a detached geo tracker and a CDR poller
+whose bundle was deleted before it was joined. The others were lost races or
+lock re-checks. Root inventory grows by one test per added root-package pin.
+
+**Verdict for `a41b06d0a`: equivalent.** Run 50104838708 had:
+- 9,248 root tests on all three counts, 7,522 / 7,522 subtests and 147 / 147 packages;
+- identical skip sets (32), and no failures;
+- zero blocks covered on only one side: 51,863 covered blocks on both, and no
+  file with different coverage;
+- identical floors.
+
+The equivalence claimed is for this SHA's run, not a guarantee for every
+future run. Local shuffled runs (seeds 11, 22, 33, all passing) still show
+16 order-dependent blocks that source order happens not to expose. They are
+being pinned the same way in #2370.
+
+**Reference budget in practice.** The reference root took 2,969.2 s (49.5 min)
+in a 53.1 min job. Under the former 40 min `-timeout` and 50 min job limit,
+this complete run would have failed. With §25 it completed, and the 40 min
+warning fired (`over=1 hard-timeouts=0`). Reference roots across the six
+complete runs: 1,866–2,969 s.
 
 ## Package-isolation follow-up (2026-09-30)
 
