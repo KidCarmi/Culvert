@@ -3739,9 +3739,8 @@ on a slower host.
 root package takes 1,931–2,080 s, 80–87 % of its 2,400 s budget. It timed
 out in two of the last five weekly audits (44994228107, 49077811692) and in
 this dispatch. That is the "reference itself failed" mode of the red weekly
-audit, separate from the timing-dependent coverage blocks. Changing the
-reference's command or budget changes the audit's definition, so it is left
-to the owner.
+audit, separate from the timing-dependent coverage blocks. The owner approved
+a 60 min reference budget with a 40 min warning (§25, #2368).
 
 **Critical-path caveat.** Off-peak, the non-root lane, not the slowest root
 shard, finishes last in 6 of the 10 runs where the two finished within
@@ -3752,6 +3751,39 @@ balance gain applies.
 
 **Decision: accept** as a balancing fix. Equivalence holds for what could be
 compared. The coverage comparison stays open until a reference completes.
+
+**Requalification with the 60 min reference budget (§25, #2368).** Dispatch
+[50036815606](https://github.com/KidCarmi/Culvert/actions/runs/50036815606)
+ran this branch merged with #2368 (`435ddba03`, branch `claude/qual-2364-ref60`,
+not for merge). The reference **completed**: root package 2,329.7 s, under
+the 40 min warning threshold (`over=0 hard-timeouts=0`). The automated
+comparison ran and **failed**. Its three parts:
+
+- **Inventory: equal.** Root tests 9,228 / 9,228 / 9,228 (reference,
+  discovered, sharded), 147 / 147 packages, 7,514 / 7,514 subtests. None is
+  missing from either side.
+- **Outcomes: one difference.** `TestSSEAuthStillValid` passed in the
+  reference and skipped in the sharded run. That is the leaked-auth skip fixed
+  by #2365, which is not on this branch. `TestCAGeneration_LegacyShapePoisonedTheCache`
+  agreed this time; its probabilistic skip is fixed by #2369.
+- **Coverage blocks: 20 differ.** 11 blocks are covered only by the reference
+  and 9 only by the sharded run; global coverage is 84 % on both. 11 of the 20
+  are known flaky blocks from earlier complete audits, now pinned by
+  deterministic tests on the block-pinning branches. 9 are new, in 6 places:
+  `audit_persist_retry.go` 54–60 (4 blocks), `mcp_shadow_startup.go:112`,
+  `ui_mcp.go:500`, `internal/authposture/ratchet.go:181`,
+  `internal/policylearn/observe.go:259` and `internal/syslog/syslog.go:1292`.
+  Their cause is not yet established. They are being investigated with the
+  same method, and pinned if they turn out to be timing- or order-dependent.
+
+The coverage floors passed on both sides. The only per-file difference is
+`controlplane_delta.go`, 94.8 % in the reference against 95.9 % sharded, both
+above its 80 % floor.
+
+**Verdict: not yet equivalent.** No test is missing or failed, and the one
+outcome difference and the 11 known blocks have established causes outside
+this change. The 9 new blocks are open, so equivalence is not claimed. It will be requalified with #2365, #2369 and
+the block pins on one branch.
 
 ## Package-isolation follow-up (2026-09-30)
 
