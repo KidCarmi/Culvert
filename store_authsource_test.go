@@ -170,6 +170,7 @@ func TestAuthSource_DefaultExemptUnauth(t *testing.T) {
 func TestAuthSource_NoBackendUnauth(t *testing.T) {
 	backend, _ := startCountingBackend(t)
 	setupProxyTest(t)
+	withFreshPolicyStore(t) // restore after: setupProxyTest clears rules at start only
 	origReg := idpRegistry
 	idpRegistry = &IdPRegistry{}
 	t.Cleanup(func() { idpRegistry = origReg })
@@ -196,6 +197,7 @@ func TestAuthSource_NoBackendUnauth(t *testing.T) {
 func TestAuthSource_ScopedExempt(t *testing.T) {
 	backend, _ := startCountingBackend(t)
 	setupProxyTest(t)
+	withFreshPolicyStore(t) // restore after: setupProxyTest clears rules at start only
 	origReg := idpRegistry
 	idpRegistry = &IdPRegistry{}
 	t.Cleanup(func() { idpRegistry = origReg })
@@ -273,6 +275,7 @@ func TestAuthSource_ZeroValueWireIdentical(t *testing.T) {
 func TestAuthSource_CredentialRequiredRow(t *testing.T) {
 	backend, _ := startCountingBackend(t)
 	setupProxyTest(t)
+	withFreshPolicyStore(t) // restore after: setupProxyTest clears rules at start only
 	origReg := idpRegistry
 	idpRegistry = &IdPRegistry{}
 	t.Cleanup(func() { idpRegistry = origReg })
