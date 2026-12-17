@@ -258,7 +258,8 @@ func TestQARaceShards_VerdictFailsClosedAndIsComplete(t *testing.T) {
 		t.Error("the sharded run must not add -trimpath: pkgSourceDir() and the source-reading tests resolve absolute compiled-in paths")
 	}
 	// qa-coverage is uploaded by the verdict ONLY (and only after it passed —
-	// the upload step carries no always()).
+	// the upload step carries no always()); the verdict then enforces the
+	// floors on it (§23, TestQAGateCoverage_FloorsRunWhereTheProfileIsMade).
 	if got := uploadedArtifacts(t, qaRaceShardsWorkflowPath, "race-verdict"); !slices.Contains(got, qaCoverageArtifact) {
 		t.Errorf("race-verdict must publish %q; uploads %v", qaCoverageArtifact, got)
 	}
