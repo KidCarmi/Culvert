@@ -289,7 +289,8 @@ func (r *Report) writeLegacy(b *strings.Builder) {
 	if r.Legacy != "" {
 		fmt.Fprintf(b, "%s\n", EscapeText(r.Legacy))
 	}
-	for _, d := range r.LegacyFindings {
+	for i := range r.LegacyFindings {
+		d := &r.LegacyFindings[i]
 		fmt.Fprintf(b, "legacy GUI finding: %s at %s: %s\n", EscapeText(d.ID()), EscapeText(d.Pos), EscapeText(d.Detail))
 	}
 }

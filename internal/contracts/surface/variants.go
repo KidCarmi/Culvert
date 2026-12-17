@@ -327,7 +327,8 @@ func (r *Report) variantCoverage(inv *Inventory) {
 		return
 	}
 	r.Variants = VariantSummary(inv.Variants)
-	for _, d := range inv.Decls {
+	for i := range inv.Decls {
+		d := &inv.Decls[i]
 		vs := inv.Variants[d.Component]
 		if d.Variants == "" || len(vs) == 0 || slices.Contains(strings.Split(d.Variants, "; "), vs[0].String()) {
 			continue
@@ -357,7 +358,9 @@ func (r *Report) writeVariants(b *strings.Builder) {
 // "-name value" rather than guess. The union still drives classification.
 func (d *discoverer) deployView() (decls []Decl, bools map[string]bool) {
 	hosts := d.hostVariants()
-	for _, x := range dedupe(slices.Clone(d.decls)) {
+	merged := dedupe(slices.Clone(d.decls))
+	for i := range merged {
+		x := &merged[i]
 		have := strings.Split(x.Variants, "; ")
 		hv := hosts[x.Component]
 		all := len(hv) > 0
@@ -376,7 +379,7 @@ func (d *discoverer) deployView() (decls []Decl, bools map[string]bool) {
 		case !anyHost:
 			continue
 		}
-		decls = append(decls, x)
+		decls = append(decls, *x)
 	}
 	return decls, hostKeys(d.bools, hosts)
 }

@@ -184,7 +184,8 @@ func (d *discoverer) installers(products []Product) {
 func newInstallerScan(repo string, products []Product, decls []Decl, bools, setBools map[string]bool, sets map[string][]string) *installerScan {
 	s := &installerScan{repo: repo, products: products, prod: &productIndex{bins: binaries(products), bools: bools},
 		env: map[string][]string{}, flags: map[string]bool{}, setBools: setBools, sets: sets, byPath: map[string]*installerTarget{}, seen: map[string]bool{}}
-	for _, x := range decls {
+	for i := range decls {
+		x := &decls[i]
 		switch {
 		case x.Dynamic:
 		case x.Kind == KindEnv:

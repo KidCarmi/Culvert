@@ -110,16 +110,23 @@ func (d *discoverer) flagCall(s *site, call *ast.CallExpr, obj types.Object, key
 	if name, ok := constString(s.info(), call.Args[i]); ok {
 		d.add(Decl{Kind: KindFlag, Component: s.comp, Key: set + ":-" + name, Pos: d.pos(call.Pos())})
 		if boolFlagDef(s.info(), obj, call) {
-			if set == "default" && d.bools != nil {
-				d.bools[d.variant+"|"+s.comp+":"+name] = true
-			}
-			if d.setBools != nil {
-				d.setBools[d.variant+"|"+s.comp+":"+set+":-"+name] = true
-			}
+			d.boolFlag(s.comp, set, name)
 		}
 		return
 	}
 	d.add(Decl{Kind: KindFlag, Component: s.comp, Key: set + ":dynamic@" + s.encl, Pos: d.pos(call.Pos()), Dynamic: true})
+}
+
+// boolFlag records a boolean flag of the variant being loaded: a default-set
+// one for the deployment view (bools), one of any set for the installer view
+// (setBools).
+func (d *discoverer) boolFlag(comp, set, name string) {
+	if set == "default" && d.bools != nil {
+		d.bools[d.variant+"|"+comp+":"+name] = true
+	}
+	if d.setBools != nil {
+		d.setBools[d.variant+"|"+comp+":"+set+":-"+name] = true
+	}
 }
 
 // boolFlagDef reports whether a flag definition makes a flag Go's flag
