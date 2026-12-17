@@ -700,3 +700,135 @@ func main() {
 	requirePersistedStore(t, inv, "main.viaElement", "/data/element.json")
 	requirePersistedStore(t, inv, "main.viaFuncVar", "/data/funcvar.json")
 }
+
+// A local that is itself a pointer to a struct reaches its fields through
+// every copy of the pointer: a write through a copy (directly, through a
+// copy of a copy, in a callee the copy is passed to, or through a struct or
+// slice that holds it) reaches the decode of the original, and so does a
+// write through a pointer the local was copied from (shared). Each site was
+// once not persisted (embedded_or_constant) because the alias check looked
+// through the pointer to the struct. Each case is its own fixture: every
+// write of the field anywhere reaches an aliased local's decode.
+func TestJSONStoreFlow_PointerStructAlias(t *testing.T) {
+	const decode = `
+	var d Doc
+	_ = json.Unmarshal(s.Payload, &d)
+}
+`
+	cases := []struct{ name, body string }{
+		{"copy", `
+func load() {
+	s := &Envelope{}
+	alias := s
+	alias.Payload, _ = os.ReadFile("/data/copy.json")` + decode},
+		{"double", `
+func load() {
+	s := &Envelope{}
+	a := s
+	b := a
+	b.Payload, _ = os.ReadFile("/data/double.json")` + decode},
+		{"callee", `
+func fill(e *Envelope) {
+	e.Payload, _ = os.ReadFile("/data/callee.json")
+}
+
+func load() {
+	s := &Envelope{}
+	alias := s
+	fill(alias)` + decode},
+		{"new", `
+func load() {
+	s := new(Envelope)
+	alias := s
+	alias.Payload, _ = os.ReadFile("/data/new.json")` + decode},
+		{"field", `
+type holder struct{ e *Envelope }
+
+func load() {
+	s := &Envelope{}
+	h := holder{e: s}
+	h.e.Payload, _ = os.ReadFile("/data/field.json")` + decode},
+		{"slice", `
+func load() {
+	s := &Envelope{}
+	xs := []*Envelope{s}
+	xs[0].Payload, _ = os.ReadFile("/data/slice.json")` + decode},
+		{"shared", `
+var shared = &Envelope{}
+
+func refresh() { shared.Payload, _ = os.ReadFile("/data/shared.json") }
+
+func get() *Envelope { return shared }
+
+func load() {
+	refresh()
+	s := get()` + decode},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := flowInventory(t, tc.body+"\nfunc main() { load() }\n")
+			requireNoIssues(t, inv)
+			requirePersistedStore(t, inv, "main.load", "/data/"+tc.name+".json")
+		})
+	}
+}
+
+// A pointer field of a local struct copied out is written under another
+// name: a write through the copy reaches a decode through the field. It was
+// once not persisted because the copy-out check saw the pointee type.
+func TestJSONStoreFlow_PointerFieldCopiedOut(t *testing.T) {
+	inv := flowInventory(t, `
+type ref struct{ P *[]byte }
+
+func load() {
+	r := ref{P: new([]byte)}
+	p := r.P
+	*p, _ = os.ReadFile("/data/ptrfield.json")
+	var d Doc
+	_ = json.Unmarshal(*r.P, &d)
+}
+
+func main() { load() }
+`)
+	requireNoIssues(t, inv)
+	requirePersistedStore(t, inv, "main.load", "/data/ptrfield.json")
+}
+
+// A pointer local passed to an analysed function is written there: the
+// callee's fill reaches a decode of the pointee. It was once not persisted
+// because the by-reference check looked through the pointer to the struct.
+func TestJSONStoreFlow_PointerLocalFilledByCallee(t *testing.T) {
+	inv := flowInventory(t, `
+func fillBuf(b *bytes.Buffer) {
+	f, _ := os.Open("/data/buf.json")
+	_, _ = b.ReadFrom(f)
+}
+
+func main() {
+	b := &bytes.Buffer{}
+	fillBuf(b)
+	var d Doc
+	_ = json.Unmarshal(b.Bytes(), &d)
+}
+`)
+	requireNoIssues(t, inv)
+	requirePersistedStore(t, inv, "main.main", "/data/buf.json")
+}
+
+// A copy of a local's address, written through and read through the
+// original pointer, reaches the decode as well (it was unresolved through
+// the escaping address before the pointer was recognised as aliased).
+func TestJSONStoreFlow_PointerToLocalAlias(t *testing.T) {
+	inv := flowInventory(t, `
+func main() {
+	x := Envelope{}
+	p := &x
+	q := p
+	q.Payload, _ = os.ReadFile("/data/addr.json")
+	var d Doc
+	_ = json.Unmarshal(p.Payload, &d)
+}
+`)
+	requireNoIssues(t, inv)
+	requirePersistedStore(t, inv, "main.main", "/data/addr.json")
+}

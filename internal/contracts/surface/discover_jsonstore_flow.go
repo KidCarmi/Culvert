@@ -195,8 +195,8 @@ func pathOverlaps(a, b []string) bool {
 // field's) is taken, a pointer method is called on it, or a map or pointer
 // part of it is copied out.
 func (ix *jsonIndex) structAliased(v *types.Var, c *jctx) bool {
-	if _, ok := under(v.Type()).(*types.Pointer); ok {
-		return true
+	if isPointer(v.Type()) {
+		return true // every copy of the pointer writes the same struct
 	}
 	info := ix.info(c)
 	aliased := false
@@ -226,9 +226,8 @@ func rootedEscape(info *types.Info, e ast.Expr, v types.Object, parent ast.Node)
 		return p.Op == token.AND
 	case *ast.SelectorExpr:
 		if s := info.Selections[p]; s != nil && s.Kind() == types.MethodVal && p.X == e {
-			_, recvPtr := s.Obj().Type().(*types.Signature).Recv().Type().(*types.Pointer)
-			_, exprPtr := under(info.TypeOf(e)).(*types.Pointer)
-			return recvPtr && !exprPtr
+			// A pointer receiver gets e's address or a copy of the pointer e.
+			return isPointer(s.Obj().Type().(*types.Signature).Recv().Type())
 		}
 		return false
 	case *ast.IndexExpr, *ast.StarExpr, *ast.ParenExpr:
@@ -240,11 +239,23 @@ func rootedEscape(info *types.Info, e ast.Expr, v types.Object, parent ast.Node)
 			}
 		}
 	}
-	switch under(info.TypeOf(e)).(type) {
-	case *types.Map, *types.Pointer:
-		return true // a reference to v's contents is copied out
+	if t := info.TypeOf(e); t != nil {
+		switch t.Underlying().(type) {
+		case *types.Map, *types.Pointer:
+			return true // a reference to v's contents is copied out
+		}
 	}
 	return false
+}
+
+// isPointer reports a pointer type itself; under looks through one pointer
+// to its element, so it cannot tell a pointer from what it points to.
+func isPointer(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	_, ok := t.Underlying().(*types.Pointer)
+	return ok
 }
 
 // addressEscapes: the address of v stored anywhere but a call argument or

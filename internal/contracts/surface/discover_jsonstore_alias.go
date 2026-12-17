@@ -143,8 +143,11 @@ func passesRef(info *types.Info, a ast.Expr, v types.Object) bool {
 }
 
 func isRefVar(v types.Object) bool {
+	if isPointer(v.Type()) {
+		return true // under would see only the pointee
+	}
 	switch under(v.Type()).(type) {
-	case *types.Slice, *types.Map, *types.Pointer:
+	case *types.Slice, *types.Map:
 		return true
 	}
 	return false
