@@ -27,9 +27,18 @@
 //     sets; a flag the product does not define, or anything the analyser
 //     cannot read, is a discovery issue; an environment variable or env file
 //     no declaration covers is a new "deploy" declaration.
+//   - Legacy GUI channel (frontend/legacy.js, legacy.go): every API call
+//     site of static/index.html resolved through the page's helpers and
+//     inferred wrappers (method, path or DYNAMIC, literal body keys, HTML
+//     line), raw transports outside the helpers, and data-capability
+//     bindings. A call to an unregistered route, a body key the handler does
+//     not decode (route body discovery, discover_routebody.go) and a raw
+//     transport are "legacy-gui" findings; anything the extractor cannot
+//     read with certainty is a legacy issue.
 //   - Inventory expansions (expansions.go): a governed, shrink-only,
 //     expiring list of "deploy" declarations the owner has not classified
-//     yet, reported apart from the debt and the unclassified baseline.
+//     and "legacy-gui" findings not fixed yet, reported apart from the debt
+//     and the unclassified baseline.
 //   - Checking (Check, CheckBindings, CheckFrontend, CheckOpenAPI): claims,
 //     the class rule table, surfaces, behavioural test references (with
 //     transitive same-package skip detection), debt that may only shrink,
@@ -55,10 +64,10 @@
 // round 1-4 tests and the static negative controls, run against miniature
 // modules (testdata/ncrepo and per-test temp modules) that import only the
 // standard library and local decoder stubs mapped through Options.Decoders, so
-// the suite needs no module download. It also owns the two non-Go pieces the
-// trusted workflow runs from the base branch: frontend/extract.js (the
-// TypeScript extractor) and verify-approvals.sh (OpenSSH signature
-// verification of approvals). The command adapter is cmd/contractcheck
+// the suite needs no module download. It also owns the non-Go pieces the
+// trusted workflow runs from the base branch: frontend/extract.js and
+// frontend/legacy.js (the TypeScript extractors) and verify-approvals.sh
+// (OpenSSH signature verification of approvals). The command adapter is cmd/contractcheck
 // (`contractcheck surface`); the gate wiring is
 // .github/workflows/product-contracts.yml. It does not change runtime
 // behaviour and has no dependency on package main.

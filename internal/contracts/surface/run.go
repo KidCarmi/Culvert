@@ -72,8 +72,13 @@ type Report struct {
 	// use (design §16.2 rule 3).
 	PolicyScopes []string
 	PolicyUses   []string
-	Notes        []string
-	Problems     []string
+	// Legacy is the legacy GUI channel's counts line ("" when it did not
+	// run) and LegacyFindings its findings (legacy.go); an expanded finding
+	// is also listed in Expansions.
+	Legacy         string
+	LegacyFindings []Decl
+	Notes          []string
+	Problems       []string
 }
 
 // Sound reports whether the contract holds.
@@ -131,7 +136,12 @@ func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 	if err != nil {
 		r.Problems = append(r.Problems, err.Error())
 	}
-	ci := CheckInput{Head: head, Base: base, Decls: inv.Decls, Tree: os.DirFS(in.Repo),
+	gui := in.GUIComponent
+	if gui == "" {
+		gui = DefaultGUIComponent
+	}
+	decls := r.legacy(in, fe, inv, gui)
+	ci := CheckInput{Head: head, Base: base, Decls: decls, Tree: os.DirFS(in.Repo),
 		Approved: set(in.Approved), Today: in.Today, Frontend: fe, Bindings: in.Bindings, PolicyUses: &r.PolicyUses,
 		Expansions: in.Expansions, ExpansionUses: &r.Expansions}
 	if base != nil && in.Policies != nil {
@@ -149,10 +159,6 @@ func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 	r.Problems = append(r.Problems, Check(ci)...)
 	r.PolicyUses = uniqSorted(r.PolicyUses)
 	if fe != nil {
-		gui := in.GUIComponent
-		if gui == "" {
-			gui = DefaultGUIComponent
-		}
 		r.Problems = append(r.Problems, CheckFrontend(fe, head, inv.Decls, gui)...)
 	}
 	r.bindings(in, head, base)
@@ -162,6 +168,23 @@ func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 	}
 	r.Problems = uniqSorted(r.Problems)
 	sort.Strings(r.Notes)
+}
+
+// legacy runs the legacy GUI channel and returns the declarations Check
+// reads: the discovered ones and the channel's findings.
+func (r *Report) legacy(in RunInput, fe *Frontend, inv *Inventory, gui string) []Decl {
+	lin := LegacyInput{Repo: in.Repo, Component: gui, Decls: inv.Decls, Bodies: inv.RouteBodies}
+	if in.Governance != nil && in.Governance.Base != nil {
+		_, lin.BaseHasPage = in.Governance.Base.Entry(LegacyGUIPath)
+	}
+	lr := CheckLegacy(fe, lin)
+	r.Problems = append(r.Problems, lr.Problems...)
+	r.Notes = append(r.Notes, lr.Notes...)
+	r.Legacy, r.LegacyFindings = lr.Summary, lr.Findings
+	if len(lr.Findings) == 0 {
+		return inv.Decls
+	}
+	return append(append(make([]Decl, 0, len(inv.Decls)+len(lr.Findings)), inv.Decls...), lr.Findings...)
 }
 
 func (r *Report) manifests(in RunInput) (head, base *Manifest, ok bool) {
@@ -267,6 +290,12 @@ func (r *Report) Write(w io.Writer, enforcing bool) error {
 	fmt.Fprintf(&b, "declarations: %d (%s)\n", len(r.Declarations), EscapeText(r.kindCounts()))
 	fmt.Fprintf(&b, "capabilities: %d (%s)\n", r.Capabilities, EscapeText(countList(r.ByClass)))
 	fmt.Fprintf(&b, "debt entries: %d; unclassified baseline claims: %d\n", r.Debt, r.BaselineClaims)
+	if r.Legacy != "" {
+		fmt.Fprintf(&b, "%s\n", EscapeText(r.Legacy))
+	}
+	for _, d := range r.LegacyFindings {
+		fmt.Fprintf(&b, "legacy GUI finding: %s at %s: %s\n", EscapeText(d.ID()), EscapeText(d.Pos), EscapeText(d.Detail))
+	}
 	if len(r.Expansions) > 0 {
 		fmt.Fprintf(&b, "inventory expansions (not debt): %d\n", len(r.Expansions))
 	}

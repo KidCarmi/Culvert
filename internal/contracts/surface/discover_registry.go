@@ -74,6 +74,9 @@ func (d *discoverer) uiRouteRows(comp string, p *packages.Package, cl *ast.Compo
 			d.issue("%s: uiRoutes row has no constant Path", d.pos(row.Pos()))
 			continue
 		}
+		if h, ok := constString(p.TypesInfo, fields["Handler"]); ok {
+			d.handlers = append(d.handlers, routeHandler{comp: comp, path: path, name: h, pkg: p})
+		}
 		for _, m := range d.routeMethods(p, row, fields["Methods"]) {
 			d.add(Decl{Kind: KindRoute, Component: comp, Key: m + " " + path, Pos: d.pos(row.Pos()), Detail: detailUIRoutes})
 		}

@@ -44,12 +44,16 @@ func TestExpansions_FileChangeNeedsBaseSignature(t *testing.T) {
 }
 
 // The command reads the file from the head tree and from the base revision:
-// once the base has it, an added entry is refused (rule 4), and removing one is
-// not. Every entry here is stale (the fixture ships no deployment artifacts),
-// which the run also reports; only the shrink-only message is asserted.
+// once the base has it and the kind's channel, an added entry is refused
+// (rule 4), and removing one is not. A kind whose channel the base does not
+// have yet may add its first entries to the same file (the legacy GUI
+// channel's pull request). Every entry here is stale (the fixture ships no
+// deployment artifacts and no legacy page), which the run also reports; only
+// the shrink-only message is asserted.
 func TestExpansions_CommandReadsTheBaseCopy(t *testing.T) {
 	const added = "added to an inventory-expansion file the base already has"
 	surfaceRepo(t)
+	write(t, surface.ExpansionChannels()["deploy"], "package surface\n")
 	write(t, surface.ExpansionsPath, expansionsYAML("deploy:proxy:env:A", "deploy:proxy:env:B"))
 	git(t, "add", "-A")
 	git(t, "commit", "-q", "-m", "base has the file")
@@ -65,6 +69,14 @@ func TestExpansions_CommandReadsTheBaseCopy(t *testing.T) {
 	git(t, "commit", "-q", "-am", "add C")
 	if out := surfaceReport(t); !strings.Contains(out, surface.ExpansionsPath+": deploy:proxy:env:C: "+added) {
 		t.Fatalf("an entry added to the base's file is not refused:\n%s", out)
+	}
+
+	// Control: the base has no legacy GUI channel, so that channel's pull
+	// request may add its first finding beside the deploy entries.
+	write(t, surface.ExpansionsPath, expansionsYAML("deploy:proxy:env:A", "legacy-gui:proxy:route:GET /api/x"))
+	git(t, "commit", "-q", "-am", "the legacy channel's first finding")
+	if out := surfaceReport(t); strings.Contains(out, "legacy-gui:proxy:route:GET /api/x: "+added) {
+		t.Fatalf("a new channel's first entry is refused in the base's file:\n%s", out)
 	}
 }
 

@@ -115,7 +115,7 @@ func TestASTRA6_GovernanceSurfaceCoversEveryWorkflowReference(t *testing.T) {
 	}
 	// Non-vacuity: the references the job is known to make are found.
 	for _, must := range []string{".github/actions/setup-go-cache", SignersPath, "internal/contracts/surface/verify-approvals.sh",
-		"internal/contracts/surface/frontend/extract.js", "frontend/package-lock.json", "go.mod"} {
+		"internal/contracts/surface/frontend/extract.js", "internal/contracts/surface/frontend/legacy.js", "frontend/package-lock.json", "go.mod"} {
 		if !found[must] {
 			t.Errorf("self-test did not find the reference %s (found %v)", must, sortedMapKeys(found))
 		}

@@ -31,15 +31,17 @@ import (
 //   - each entry has a base-manifest owner, a reason and an expiry inside the
 //     approval horizon (MaxApprovalDays), checked against the trusted live clock
 //     like an exemption;
-//   - shrink-only and permanent: once the base has the file, an entry may be
-//     removed but never added or changed, signed or not, and the file itself
-//     may not be deleted (it can shrink to "expansions: []"). Deleting it and
-//     re-creating it in a second signed pull request would otherwise turn it
-//     into a bucket for new settings;
-//   - introduced only with its channel: a file the base lacks may list an
-//     entry only if the base revision does not have that kind's discovery
-//     channel yet (expansionChannels), so only the pull request that adds a
-//     channel can record that channel's first findings;
+//   - shrink-only and permanent: an entry the base already lists may be
+//     removed but never changed, signed or not, and once the base has the
+//     file it may not be deleted (it can shrink to "expansions: []").
+//     Deleting it and re-creating it in a second signed pull request would
+//     otherwise turn it into a bucket for new settings;
+//   - added only with its channel: an entry the base does not list (in a
+//     file the base has or lacks) is accepted only if the base revision does
+//     not have that kind's discovery channel yet (expansionChannels), so only
+//     the pull request that adds a channel can record that channel's first
+//     findings, and each later channel adds its own kind's first findings to
+//     the same file;
 //   - an env_file declaration is never an expansion: it names a file whose
 //     contents the checker cannot see, so it is an opaque channel;
 //   - never double-counted: a declaration a capability or an exemption claims
@@ -51,14 +53,20 @@ import (
 const ExpansionsPath = "contracts/management-surface-expansions.yaml"
 
 // expansionKinds are the declaration kinds an inventory expansion may list:
-// only the deployment channel, whose declarations are settings shipped
-// artifacts pass that no product code reads.
-var expansionKinds = map[string]bool{KindDeploy: true}
+// the deployment channel, whose declarations are settings shipped artifacts
+// pass that no product code reads, and the legacy GUI channel, whose findings
+// (legacy.go) predate it in the page.
+var expansionKinds = map[string]bool{KindDeploy: true, KindLegacyGUI: true}
 
 // expansionChannels maps each expansion kind to the source file that adds its
 // discovery channel. A base revision that has the file already discovers the
-// kind, so a declaration of that kind appearing later must be classified.
-var expansionChannels = map[string]string{KindDeploy: "internal/contracts/surface/discover_deploy.go"}
+// kind, so a declaration of that kind appearing later must be classified (a
+// legacy GUI finding: fixed). It is also the registry of the discovery
+// channels that can report expansions.
+var expansionChannels = map[string]string{
+	KindDeploy:    "internal/contracts/surface/discover_deploy.go",
+	KindLegacyGUI: "internal/contracts/surface/frontend/legacy.js",
+}
 
 // ExpansionsInput is the inventory-expansion file at the head and the base.
 type ExpansionsInput struct {
@@ -140,8 +148,8 @@ func (c *checker) expansions() {
 			continue
 		}
 		seen[e.ID] = true
-		ok := c.expansionValid(e, base)
-		if c.introducible(e, x) && ok {
+		ok := c.expansionValid(e)
+		if c.addable(e, x, base) && ok {
 			valid[e.ID] = e
 		}
 	}
@@ -163,20 +171,41 @@ func (c *checker) expansionsDeleted(x *ExpansionsInput) {
 	}
 }
 
-// introducible refuses an entry in a file the base lacks when the base already
-// has the entry kind's discovery channel.
-func (c *checker) introducible(e *Expansion, x *ExpansionsInput) bool {
+// addable checks an entry against the base: one the base lists must be
+// unchanged; one it does not list is accepted only while the base lacks the
+// entry kind's discovery channel. With the base file present but its channels
+// unknown, a new entry is refused.
+func (c *checker) addable(e *Expansion, x *ExpansionsInput, base map[string]Expansion) bool {
+	where := ExpansionsPath + ": " + e.ID
 	kind, _, _ := strings.Cut(e.ID, ":")
-	if x.BasePresent || !x.BaseChannels[kind] {
+	if prev, ok := base[e.ID]; ok {
+		if prev != *e {
+			c.bad("%s: changed from the base entry: the file only shrinks; remove the entry or classify "+
+				"the declaration in the manifest", where)
+			return false
+		}
 		return true
 	}
-	c.bad("%s: %s: the base already discovers %s declarations (it has %s), so this file can no longer be introduced: "+
-		"classify the declaration in the manifest", ExpansionsPath, e.ID, kind, expansionChannels[kind])
-	return false
+	switch {
+	case x.BaseChannels[kind] && base == nil:
+		c.bad("%s: the base already discovers %s declarations (it has %s), so this file can no longer be introduced: "+
+			"classify the declaration in the manifest", where, kind, expansionChannels[kind])
+		return false
+	case x.BaseChannels[kind]:
+		c.bad("%s: added to an inventory-expansion file the base already has, and the base already discovers %s "+
+			"declarations (it has %s): the file only shrinks for a channel the base has (an owner signature does not "+
+			"lift this); classify the declaration in the manifest", where, kind, expansionChannels[kind])
+		return false
+	case base != nil && x.BaseChannels == nil:
+		c.bad("%s: added to an inventory-expansion file the base already has, and the base's discovery channels are "+
+			"unknown: the file only shrinks (an owner signature does not lift this)", where)
+		return false
+	}
+	return true
 }
 
 // expansionValid applies every rule to one entry and reports whether it holds.
-func (c *checker) expansionValid(e *Expansion, base map[string]Expansion) bool {
+func (c *checker) expansionValid(e *Expansion) bool {
 	where := ExpansionsPath + ": " + e.ID
 	n := len(c.problems)
 	kind, _, _ := strings.Cut(e.ID, ":")
@@ -202,16 +231,6 @@ func (c *checker) expansionValid(e *Expansion, base map[string]Expansion) bool {
 		c.bad("%s: inventory expansion expiry beyond the %d-day horizon", where, MaxApprovalDays)
 	default:
 		c.bad("%s: inventory expansion expiry %s", where, msg)
-	}
-	if base != nil {
-		switch prev, ok := base[e.ID]; {
-		case !ok:
-			c.bad("%s: added to an inventory-expansion file the base already has: the file only shrinks "+
-				"(an owner signature does not lift this); classify the declaration in the manifest", where)
-		case prev != *e:
-			c.bad("%s: changed from the base entry: the file only shrinks; remove the entry or classify "+
-				"the declaration in the manifest", where)
-		}
 	}
 	if owner, ok := c.claimedBy[e.ID]; ok {
 		c.bad("%s: also claimed by %s: a declaration is classified or an inventory expansion, never both", where, owner)

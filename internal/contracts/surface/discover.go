@@ -59,6 +59,9 @@ type Inventory struct {
 	// Deployments lists every setting a shipped deployment artifact passes
 	// to a product and what it resolved to (discover_deploy.go).
 	Deployments []DeployOccurrence
+	// RouteBodies maps "component:path" of each uiRoutes row to what its
+	// handler decodes from a JSON body (discover_routebody.go).
+	RouteBodies map[string]*RouteBody
 }
 
 type discoverer struct {
@@ -78,6 +81,9 @@ type discoverer struct {
 	// package reads as boolean: the token after it is never its value.
 	bools  map[string]bool
 	deploy []DeployOccurrence
+	// handlers are the uiRoutes rows' handlers and bodies what each decodes.
+	handlers []routeHandler
+	bodies   map[string]*RouteBody
 }
 
 // Discover finds every declaration point of the given products in the
@@ -97,6 +103,7 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 		sinks:    map[types.Object]map[int]bool{},
 		analyzed: map[string]bool{},
 		bools:    map[string]bool{},
+		bodies:   map[string]*RouteBody{},
 	}
 	if d.decoders == nil {
 		d.decoders = DefaultDecoders
@@ -115,7 +122,7 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 	}
 	d.deployments(products)
 	sort.Strings(d.issues)
-	return &Inventory{Decls: dedupe(d.decls), Issues: uniqSorted(d.issues), Deployments: d.deploy}, nil
+	return &Inventory{Decls: dedupe(d.decls), Issues: uniqSorted(d.issues), Deployments: d.deploy, RouteBodies: d.bodies}, nil
 }
 
 func (d *discoverer) product(p Product, env []string) error {
@@ -151,6 +158,7 @@ func (d *discoverer) product(p Product, env []string) error {
 	for _, lp := range reach {
 		d.scan(p.Component, lp)
 	}
+	d.routeBodies(p.Component, reach)
 	// Every package main in the module must be a declared product or tool.
 	for _, lp := range loaded {
 		if lp.Name == "main" {
