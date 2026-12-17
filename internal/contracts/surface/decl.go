@@ -26,6 +26,9 @@ type Decl struct {
 	Pos       string // file:line relative to the repository; several are comma-separated
 	Dynamic   bool   // the key is not a compile-time constant: the site is the key
 	Detail    string
+	// Variants lists the build variants that declare it ("; "-separated,
+	// sorted; variants.go); empty for a declaration of a deployment artifact.
+	Variants string
 }
 
 // ID is the stable identity a manifest claims.
@@ -43,6 +46,7 @@ func dedupe(in []Decl) []Decl {
 		if len(out) > 0 && out[len(out)-1].ID() == in[i].ID() {
 			last := &out[len(out)-1]
 			last.Pos = mergePositions(last.Pos, in[i].Pos)
+			last.Variants = mergeList(last.Variants, in[i].Variants, "; ")
 			continue
 		}
 		out = append(out, in[i])
@@ -50,17 +54,21 @@ func dedupe(in []Decl) []Decl {
 	return out
 }
 
-func mergePositions(a, b string) string {
+func mergePositions(a, b string) string { return mergeList(a, b, ", ") }
+
+// mergeList merges two sep-separated lists into one sorted list of distinct
+// entries.
+func mergeList(a, b, sep string) string {
 	seen := map[string]bool{}
 	var all []string
-	for _, p := range append(strings.Split(a, ", "), strings.Split(b, ", ")...) {
+	for _, p := range append(strings.Split(a, sep), strings.Split(b, sep)...) {
 		if p != "" && !seen[p] {
 			seen[p] = true
 			all = append(all, p)
 		}
 	}
 	sort.Strings(all)
-	return strings.Join(all, ", ")
+	return strings.Join(all, sep)
 }
 
 func set(xs []string) map[string]bool {

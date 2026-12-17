@@ -71,6 +71,7 @@ func (d *discoverer) routeBodies(comp string, reach []*packages.Package) {
 			}
 		}
 	}
+	cur := map[string]*RouteBody{}
 	for _, h := range d.handlers {
 		if h.comp != comp {
 			continue
@@ -86,8 +87,45 @@ func (d *discoverer) routeBodies(comp string, reach []*packages.Package) {
 				rb.Opaque = "reads the request body raw (no JSON decode on the path discovery follows)"
 			}
 		}
-		d.bodies[comp+":"+h.path] = rb
+		cur[comp+":"+h.path] = rb
 	}
+	d.mergeBodies(cur)
+}
+
+// mergeBodies records one variant's route bodies. The legacy GUI is served by
+// every shipped build, so a route whose body differs between two variants
+// (another handler, other keys, opaque in one only) cannot be checked against
+// a single key set: that is a discovery issue, never a silent choice.
+func (d *discoverer) mergeBodies(cur map[string]*RouteBody) {
+	keys := make([]string, 0, len(cur))
+	for k := range cur {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		rb, prev := cur[k], d.bodies[k]
+		if prev == nil {
+			d.bodies[k] = rb
+			continue
+		}
+		if !sameBody(prev, rb) {
+			d.issue("route body of %s differs between build variants (handler %s, %d keys, opaque %q vs handler %s, %d keys, opaque %q)",
+				k, prev.Handler, len(prev.Fields), prev.Opaque, rb.Handler, len(rb.Fields), rb.Opaque)
+		}
+	}
+}
+
+// sameBody reports whether two variants' readings of one route agree.
+func sameBody(a, b *RouteBody) bool {
+	if a.Handler != b.Handler || a.Opaque != b.Opaque || len(a.Fields) != len(b.Fields) {
+		return false
+	}
+	for f := range a.Fields {
+		if !b.Fields[f] {
+			return false
+		}
+	}
+	return true
 }
 
 // bodyWalk follows the request from one handler.

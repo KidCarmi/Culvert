@@ -20,9 +20,17 @@ var stubDecoders = map[string]string{
 }
 
 // testOptions runs `go list` hermetically: no workspace, no module proxy.
+// Every fixture component is loaded as linux/amd64 only (the build-variant
+// tests in variants_test.go pass their own variants), and the release-build
+// evidence check, which fixtures have no files for, is off.
 func testOptions() Options {
-	return Options{Decoders: stubDecoders, Env: append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOFLAGS=-mod=mod", "GOSUMDB=off")}
+	return Options{Decoders: stubDecoders, Env: append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOFLAGS=-mod=mod", "GOSUMDB=off"),
+		Variants: testVariants, skipEvidence: true}
 }
+
+var linuxAMD64 = Variant{GOOS: "linux", GOARCH: "amd64"}
+
+var testVariants = map[string][]Variant{"fx": {linuxAMD64}, "p": {linuxAMD64}, "proxy": {linuxAMD64}, "maint": {linuxAMD64}}
 
 const yamlStub = "package yamlstub\n\n// Unmarshal is a decoder entry point.\nfunc Unmarshal(b []byte, v any) error { return nil }\n"
 

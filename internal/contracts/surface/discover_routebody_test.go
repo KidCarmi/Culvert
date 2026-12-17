@@ -181,3 +181,78 @@ func TestRouteBodies_DecodedKeysAndOpaqueReadings(t *testing.T) {
 		}
 	}
 }
+
+// Every shipped build serves the legacy GUI, so a route body is read in each
+// build variant. Bodies the variants agree on merge without an issue and
+// read exactly as one variant reads them (each load resolves its own
+// handlers, never one an earlier variant's load named); a body that differs
+// in one variant is a discovery issue carrying that variant, never a silent
+// choice of one key set. Loading linux/amd64 alone is the negative control.
+func TestRouteBodies_BuildVariantsAgreeOrFailClosed(t *testing.T) {
+	dir := fxModule(t, map[string]string{"main.go": routeBodyFixture})
+	one, err := Discover(dir, fxProduct, testOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	both, err := Discover(dir, fxProduct, variantOptions(linuxAMD64, windowsAMD64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(both.RouteBodies) != len(one.RouteBodies) {
+		t.Fatalf("route bodies: %d over two variants, %d over one", len(both.RouteBodies), len(one.RouteBodies))
+	}
+	for k, rb := range one.RouteBodies {
+		if got := both.RouteBodies[k]; got == nil || !sameBody(rb, got) {
+			t.Errorf("%s: two-variant reading %+v, one-variant reading %+v", k, got, rb)
+		}
+	}
+	if hasProblem(both.Issues, "differs between build variants") {
+		t.Fatalf("agreeing variants reported as different: %v", both.Issues)
+	}
+
+	plat := fxModule(t, map[string]string{
+		"main.go": `package main
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+type uiRouteMethod struct{ Method string }
+
+type uiRouteMetadata struct {
+	Path    string
+	Handler string
+	Methods []uiRouteMethod
+}
+
+var uiRoutes = []uiRouteMetadata{
+	{Path: "/api/plat", Handler: "apiPlat", Methods: []uiRouteMethod{{Method: "POST"}}},
+}
+
+func apiPlat(w http.ResponseWriter, r *http.Request) {
+	var b platBody
+	_ = json.NewDecoder(r.Body).Decode(&b)
+}
+
+func main() { _ = uiRoutes; http.HandleFunc("/api/plat", apiPlat) }
+`,
+		"body_windows.go": "package main\n\ntype platBody struct {\n\tWinOnly string `json:\"win_only\"`\n}\n",
+		"body_other.go":   "//go:build !windows\n\npackage main\n\ntype platBody struct {\n\tCommon string `json:\"common\"`\n}\n",
+	})
+	alone, err := Discover(plat, fxProduct, variantOptions(linuxAMD64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasProblem(alone.Issues, "differs between build variants") {
+		t.Fatalf("negative control: one variant reported a difference: %v", alone.Issues)
+	}
+	split, err := Discover(plat, fxProduct, variantOptions(linuxAMD64, windowsAMD64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasProblem(split.Issues, "route body of fx:/api/plat differs between build variants") ||
+		!hasProblem(split.Issues, "(build variant(s): windows/amd64)") {
+		t.Fatalf("a body that differs in the windows build is not an issue: %v", split.Issues)
+	}
+}

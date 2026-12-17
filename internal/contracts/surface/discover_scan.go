@@ -101,7 +101,7 @@ func (d *discoverer) flagCall(s *site, call *ast.CallExpr, obj types.Object, key
 	if name, ok := constString(s.info(), call.Args[i]); ok {
 		d.add(Decl{Kind: KindFlag, Component: s.comp, Key: set + ":-" + name, Pos: d.pos(call.Pos())})
 		if set == "default" && boolFlagDef(s.info(), obj, call) && d.bools != nil {
-			d.bools[s.comp+":"+name] = true
+			d.bools[d.variant+"|"+s.comp+":"+name] = true
 		}
 		return
 	}
