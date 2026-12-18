@@ -41,7 +41,9 @@
 ##
 ## Timing data (.github/qa-root-shard-timings.json) only BALANCES the shards; it
 ## never decides what runs. Inclusion comes from the binary's own inventory, and
-## an entry the timing file has never seen is placed at the mean cost.
+## an entry the timing file has never seen is placed at the mean cost. Refresh
+## it from recent main runs' shard evidence with `rootshard timings -evidence`
+## (CI-REDESIGN §24) or from an audit's unsharded reference (§17.8).
 ##
 ## Failures are never retried: a red shard stays red and its evidence uploads.
 ##

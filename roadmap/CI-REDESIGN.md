@@ -3967,6 +3967,239 @@ which predates main's vite fix (#2356). The PR run, on the merge ref, passes.
 
 **Decision: accept.**
 
+## 24. Shard timing refresh from sharded evidence
+
+Status: implemented on `claude/ci-shard-timing-refresh` (base `386d1b4`).
+§22 (the saturation baseline) and §23 (coverage verdict fusion) are in their
+own pull requests; this one is independent of both.
+
+### 24.1 The drift (observed)
+
+- **The file is stale.** `.github/qa-root-shard-timings.json` was derived on
+  2026-09-23 (qa-gate run 35866546559). Main's plan at `d2fc865`
+  (2026-12-16) put **2,987 of 9,226** root entries on the 0.181 s fallback.
+  Measured, those entries took **983.5 s**; the plan assumed 541 s. One of
+  them, `TestSetUIUser_ConcurrentWithTOTPMutators`, takes 68 s.
+- **The plan says 422.6 s for every shard; the shards measured differently.**
+  Run 49861023071 measured 508 / 670 / 423 / 471 test-seconds. The slowest
+  shard was **29 % over the mean**.
+- **The imbalance is systematic, not noise.** Across 80 Fast PR runs since
+  2026-12-08:
+  - the slowest root shard ran p50 **118 s** and p90 **210 s** above the mean
+    of the four;
+  - shard 1 was the slowest in 45 of 80 runs.
+
+  The slowest shard is the critical path of the race job in both gates.
+
+### 24.2 Why not the documented refresh (§17.8)
+
+§17.8 adopts the timing candidate that a **passed** weekly audit publishes.
+No audit has passed in the five scheduled runs:
+
+| Date | Run |
+|---|---|
+| Nov 15 | 43685854422 |
+| Nov 22 | 44994228107 |
+| Nov 29 | 46234119470 |
+| Dec 6 | 47618568925 |
+| Dec 13 | 49077811692 |
+
+So that refresh path has been blocked for at least five weeks (task 8 below).
+The candidate also omits 1,445 entries the unsharded reference does not
+execute (the `Fuzz*` targets).
+
+`rootshard timings -evidence` derives the file from the shard evidence of
+several **sharded** main runs: the test2json that every chunk already
+records. Each entry gets its median across the runs. This is the execution
+the plan balances, so no extra run is needed.
+
+Timing data only balances shards. Inclusion still comes from the binary's
+`-test.list` and the verdict's exact-partition check (§14.5). The source of
+the timings therefore cannot change what runs.
+
+### 24.3 Prediction (simulated, out of sample)
+
+A replica of `buildPlan` (LPT, the 0.005 s floor, mean fallback) reproduces
+the measured Dec 16 per-shard test-seconds exactly when given the current
+file. Each candidate below was used to build a plan, and the plan was scored
+on the **Dec 16** run's measured durations. The ideal is 518 s per shard.
+
+| Timing source | Fallback entries | Shards (test-s) | Slowest |
+|---|---|---|---|
+| current file (Sep 23) | 2,987 | 508 / 670 / 423 / 471 | 670 |
+| Dec 13 audit candidate (unsharded) | 1,445 | 490 / 498 / 554 / 530 | 554 |
+| median of the Dec 13 + Dec 14 shard evidence | 0 | 515 / 523 / 517 / 518 | **523** |
+
+The committed file is the median over three main runs: 49077811692 @
+`f08d88e`, 49262994856 @ `6a2b9bf` and 49861023071 @ `d2fc865`.
+
+- **Expected effect:** about **2.5 min off the slowest root shard** in both
+  gates.
+- **Runner-minutes:** unchanged; it is the same work, redistributed.
+- **Fan-out:** unchanged; still 4 shards.
+
+### 24.4 Tool change
+
+`rootshard timings` takes exactly one of `-log` (unchanged) and `-evidence`
+(comma-separated run directories). It refuses any of these:
+- a run directory with no `shard-*/chunk-*.json`;
+- a stream that is not test2json;
+- a run with no result for the package;
+- an entry reported twice in one run.
+
+A missing entry is never silently thinned out of the file. The median takes
+the mean of the middle two for an even count, is rounded to the
+millisecond, and does not depend on argument order. All of this is pinned by
+`cmd/rootshard/timings_test.go`.
+
+### 24.5 Qualification (observed 2026-12-17)
+
+**Balance.** Per-shard test-seconds:
+
+| Run | Timing file | Shard test-seconds (0/1/2/3) | Estimate per shard | Max/mean |
+|---|---|---|---|---|
+| Fast PR [50014825755](https://github.com/KidCarmi/Culvert/actions/runs/50014825755) | new | 448.1 / 419.9 / 568.1 / 501.8 | 516.9 | 1.17 |
+| Fast dispatch [50019403243](https://github.com/KidCarmi/Culvert/actions/runs/50019403243) (#2363) | old | 500.5 / 589.0 / 408.8 / 437.7 | 422.7 | 1.22 |
+| Dec 16 sample (§24.1) | old | 508 / 670 / 423 / 471 | — | 1.29 |
+
+The new file covers every test the shards ran, so no test fell back to the
+mean estimate; the old file put 2,987 tests on it. Its remaining spread is
+uniform within each shard. The median per-test actual/estimate ratio was
+0.88 / 0.85 / 1.14 / 0.99, which tracks the shard totals. That spread is
+runner hardware speed, which timing data cannot fix: the slowest shard landed
+on a slower host.
+
+**Equivalence.** Same-SHA audit dispatch
+[50019406690](https://github.com/KidCarmi/Culvert/actions/runs/50019406690):
+
+- **Sharded side:** all 9,226 root tests ran, with 0 failures.
+- **Unsharded reference:** it did **not finish**. It hit its 40 min
+  `-timeout` (root package 2,402.8 s) on a slow runner, so the automated
+  comparison did not run. Nothing was hung: the test running at the timeout
+  had been going for 2 s.
+- **Partial comparison:** of the 7,436 root tests the reference completed,
+  none differs in status from the sharded run. That includes
+  `TestSSEAuthStillValid`, which passed on both sides.
+- **Not compared:** the block-level coverage comparison is unverified for
+  this branch.
+
+**Finding: the unsharded reference has no headroom.** On normal runners its
+root package takes 1,931–2,080 s, 80–87 % of its 2,400 s budget. It timed
+out in two of the last five weekly audits (44994228107, 49077811692) and in
+this dispatch. That is the "reference itself failed" mode of the red weekly
+audit, separate from the timing-dependent coverage blocks. The owner approved
+a 60 min reference budget with a 40 min warning (§25, #2368).
+
+**Critical-path caveat.** Off-peak, the non-root lane, not the slowest root
+shard, finishes last in 6 of the 10 runs where the two finished within
+300 s of each other. Its floor is `internal/mcp/execution`. This PR shortens
+the root path; end-to-end gains off-peak also need that lane shortened.
+Under saturation the root path's extra queue level dominates, and the
+balance gain applies.
+
+**Decision: accept** as a balancing fix. Equivalence holds for what could be
+compared. The coverage comparison stays open until a reference completes.
+
+**Requalification with the 60 min reference budget (§25, #2368).** Dispatch
+[50036815606](https://github.com/KidCarmi/Culvert/actions/runs/50036815606)
+ran this branch merged with #2368 (`435ddba03`, branch `claude/qual-2364-ref60`,
+not for merge). The reference **completed**: root package 2,329.7 s, under
+the 40 min warning threshold (`over=0 hard-timeouts=0`). The automated
+comparison ran and **failed**. Its three parts:
+
+- **Inventory: equal.** Root tests 9,228 / 9,228 / 9,228 (reference,
+  discovered, sharded), 147 / 147 packages, 7,514 / 7,514 subtests. None is
+  missing from either side.
+- **Outcomes: one difference.** `TestSSEAuthStillValid` passed in the
+  reference and skipped in the sharded run. That is the leaked-auth skip fixed
+  by #2365, which is not on this branch. `TestCAGeneration_LegacyShapePoisonedTheCache`
+  agreed this time; its probabilistic skip is fixed by #2369.
+- **Coverage blocks: 20 differ.** 11 blocks are covered only by the reference
+  and 9 only by the sharded run; global coverage is 84 % on both. 11 of the 20
+  are known flaky blocks from earlier complete audits, now pinned by
+  deterministic tests on the block-pinning branches. 9 are new, in 6 places:
+  `audit_persist_retry.go` 54–60 (4 blocks), `mcp_shadow_startup.go:112`,
+  `ui_mcp.go:500`, `internal/authposture/ratchet.go:181`,
+  `internal/policylearn/observe.go:259` and `internal/syslog/syslog.go:1292`.
+  Their cause is not yet established. They are being investigated with the
+  same method, and pinned if they turn out to be timing- or order-dependent.
+
+The coverage floors passed on both sides. The only per-file difference is
+`controlplane_delta.go`, 94.8 % in the reference against 95.9 % sharded, both
+above its 80 % floor.
+
+**Verdict (this run): not yet equivalent.** No test is missing or failed, and the one
+outcome difference and the 11 known blocks have established causes outside
+this change. The 9 new blocks are open, so equivalence is not claimed. It will be requalified with #2365, #2369 and
+the block pins on one branch.
+
+**Full same-SHA equivalence (observed 2026-12-17).** This branch was merged
+with #2365, #2368, #2369 and the block pins of #2370 on
+`claude/qual-full-equivalence` (not for merge) and audited repeatedly. Each
+run with a complete reference was compared on inventory, outcomes, blocks and
+floors:
+
+| Dispatch | Head | Reference root | Inventory (ref/disc/sharded) | Outcomes | Blocks only in ref / only sharded | Floors |
+|---|---|---|---|---|---|---|
+| [50055397690](https://github.com/KidCarmi/Culvert/actions/runs/50055397690) | `d98a1fff5` | 2,386.2 s | 9,244 ×3 | identical (32/32 skips) | 2 / 0 | identical |
+| [50068309980](https://github.com/KidCarmi/Culvert/actions/runs/50068309980) | `83a669f2e` | 1,999.6 s | 9,245 ×3 | identical | 0 / 1 | identical |
+| [50081820109](https://github.com/KidCarmi/Culvert/actions/runs/50081820109) | `e7ed43e86` | 2,429.6 s | 9,245 ×3 | identical | 1 / 0 | identical |
+| [50094844809](https://github.com/KidCarmi/Culvert/actions/runs/50094844809) | `30bb88366` | 1,866.1 s | 9,246 ×3 | identical | 1 / 5 | identical |
+| [50104838708](https://github.com/KidCarmi/Culvert/actions/runs/50104838708) | `a41b06d0a` | **2,969.2 s** | **9,248 ×3** | **identical** | **0 / 0** | **identical** |
+| [50125368335](https://github.com/KidCarmi/Culvert/actions/runs/50125368335) | `afd2fe0f2` | 2,046.3 s | 9,261 ×3 | identical | 0 / 0 | identical |
+| [50133246193](https://github.com/KidCarmi/Culvert/actions/runs/50133246193) | `ab8daaed1` | 2,993.4 s | 9,265 ×3 | identical | 0 / 0 | identical |
+
+Each differing block was traced to a test that reached it only by chance and
+pinned in #2370 with a test that always reaches it and asserts its behaviour.
+Two were leaks into the next test: a detached geo tracker and a CDR poller
+whose bundle was deleted before it was joined. The others were lost races or
+lock re-checks. Root inventory grows by one test per added root-package pin.
+
+**Verdict for `a41b06d0a`: equivalent.** Run 50104838708 had:
+- 9,248 root tests on all three counts, 7,522 / 7,522 subtests and 147 / 147 packages;
+- identical skip sets (32), and no failures;
+- zero blocks covered on only one side: 51,863 covered blocks on both, and no
+  file with different coverage;
+- identical floors.
+
+Three consecutive audits (`a41b06d0a`, `afd2fe0f2`, `ab8daaed1`) were
+equivalent on every dimension; the last two added 15 more pins between them.
+
+**What equivalence does and does not mean.** It is a property of one SHA's
+run. The audit compares the source-order reference against one fixed shard
+plan, so the blocks that can differ are the order-dependent ones that plan
+happens to expose, plus genuine timing races. Local shuffled runs sample far
+more orders, so they find a superset of what CI can see:
+
+| Round (3 shuffled non-race runs, all passing) | Seeds | Flipping blocks |
+|---|---|---|
+| on `a41b06d0a` | 11, 22, 33 | 16 (all pinned in #2370) |
+| on `afd2fe0f2` | 11, 22, 33 | 4 new, 0 of the earlier 16 (pinned) |
+| on `ab8daaed1` | 44, 55, 66 | 7 new (pinned) |
+
+The tail does not reach zero: new seeds reach new orders. The cause is
+structural. The root package holds roughly 9,000 tests over process-wide
+state: `certMgr`, `statTotal`, the cluster CA, metric sinks and others that
+tests set and never reset. Each pin fixes one real isolation defect and
+asserts the behaviour. Adding tests changes the shard plan's neighbours, so
+the weekly audit will occasionally surface a new chance-reached block. The
+repeatable remedy is to run the same three-seed discovery
+(`go test -shuffle=N -coverprofile`, diff covered blocks), not to relax the
+comparison.
+
+**Reference budget margin.** Two of the eight complete references took about
+50 min (2,969 s and 2,993 s), leaving 607 s under the 60 min hard limit.
+They are 3 % apart, and the inventory grew by 21 pins. Watch the warning
+counts: if the reference approaches 55 min, the next lever is the
+production-cost hashing in root tests (43 % of root CPU, an owner decision),
+not a larger timeout.
+
+**Reference budget in practice.** The reference root took 2,969.2 s (49.5 min)
+in a 53.1 min job. Under the former 40 min `-timeout` and 50 min job limit,
+this complete run would have failed. With §25 it completed, and the 40 min
+warning fired (`over=1 hard-timeouts=0`). Reference roots across the six
+complete runs: 1,866–2,969 s.
+
 ## 25. Unsharded audit reference budget (2026-12-17)
 
 The equivalence audit compares the sharded race run with one unsharded run of
