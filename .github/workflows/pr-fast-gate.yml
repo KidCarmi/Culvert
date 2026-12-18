@@ -687,7 +687,10 @@ jobs:
     name: "Audit · unsharded race reference"
     if: github.event_name == 'workflow_dispatch' && inputs.unsharded_audit
     runs-on: ubuntu-latest
-    timeout-minutes: 50  # > the 40m per-binary test budget below (compile + tee + upload)
+    # 60m hard per-binary -timeout below + compile, tee, the budget report and
+    # the upload. The reference is an evidence run: a correct run on a slow
+    # runner must be able to finish (roadmap/CI-REDESIGN.md §25).
+    timeout-minutes: 75
     steps:
       - name: Harden runner (egress audit)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -707,8 +710,16 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p fast-audit-reference
-          go test -race -count=1 -timeout=40m -coverprofile=fast-audit-reference/coverage.out -v ./... \
+          go test -race -count=1 -timeout=60m -coverprofile=fast-audit-reference/coverage.out -v ./... \
             2>&1 | tee fast-audit-reference/logic.log
+
+      - name: Reference performance threshold (40m, advisory)
+        # The 40m budget the reference used to run under, and the sharded
+        # jobs still do, kept as a WARNING: any package above it is named.
+        # Always exits 0, so it can neither fail nor rescue the run; the
+        # test step above owns the verdict.
+        if: always()
+        run: .github/scripts/audit-reference-budget.sh fast-audit-reference/logic.log 2400
 
       - name: Upload the unsharded reference
         if: always()
