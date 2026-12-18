@@ -40,8 +40,9 @@ package surface
 // and not scanned. Documented bounds, which are not issues: Compose files
 // elsewhere, an image-only service whose image is neither in productImages
 // nor named after the product, .timer and .path units (no command line),
-// installer scripts and Compose interpolation variables (the host-side
-// ${VAR} an operator sets in .env).
+// and Compose interpolation variables (the host-side ${VAR} an operator sets
+// in .env). Installer scripts are the installer channel's
+// (discover_installer.go).
 
 import (
 	"bytes"
@@ -112,7 +113,8 @@ type deployScan struct {
 // deployments scans the shipped deployment artifacts and resolves every
 // occurrence against the declarations Go discovery found (design §16.7).
 func (d *discoverer) deployments(products []Product) {
-	s := newDeployScan(d.repo, products, d.decls, d.bools)
+	decls, bools := d.deployView()
+	s := newDeployScan(d.repo, products, decls, bools)
 	s.run()
 	d.decls = append(d.decls, s.decls...)
 	d.issues = append(d.issues, s.issues...)
@@ -124,7 +126,8 @@ func newDeployScan(repo string, products []Product, decls []Decl, bools map[stri
 	s := &deployScan{repo: repo, prod: &productIndex{bins: binaries(products), flags: flags, bools: bools}, flags: flags, env: map[string]bool{},
 		dynamic: map[string][]string{}, images: map[string]*dockerImage{}, imgErrs: map[string]error{},
 		analysed: map[*dockerStage]bool{}, runtime: map[*dockerStage]bool{}}
-	for _, x := range decls {
+	for i := range decls {
+		x := &decls[i]
 		switch {
 		case x.Dynamic && (x.Kind == KindEnv || x.Kind == KindFlag):
 			s.dynamic[x.Component] = append(s.dynamic[x.Component], x.ID())

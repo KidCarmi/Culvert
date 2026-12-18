@@ -90,6 +90,15 @@ func (d *discoverer) flagCall(s *site, call *ast.CallExpr, obj types.Object, key
 	if obj.Pkg() == nil || obj.Pkg().Path() != "flag" {
 		return
 	}
+	if obj.Name() == "NewFlagSet" && len(call.Args) > 0 && d.flagSets != nil {
+		// The subcommand a FlagSet serves (installer channel): its flags
+		// are keyed by the enclosing function.
+		if name, ok := constString(s.info(), call.Args[0]); ok {
+			k := d.variant + "|" + s.comp + ":" + name
+			d.flagSets[k] = uniqSorted(append(d.flagSets[k], s.encl))
+		}
+		return
+	}
 	i, ok := flagDefs[obj.Name()]
 	if !ok || i >= len(call.Args) {
 		return
@@ -100,12 +109,24 @@ func (d *discoverer) flagCall(s *site, call *ast.CallExpr, obj types.Object, key
 	}
 	if name, ok := constString(s.info(), call.Args[i]); ok {
 		d.add(Decl{Kind: KindFlag, Component: s.comp, Key: set + ":-" + name, Pos: d.pos(call.Pos())})
-		if set == "default" && boolFlagDef(s.info(), obj, call) && d.bools != nil {
-			d.bools[s.comp+":"+name] = true
+		if boolFlagDef(s.info(), obj, call) {
+			d.boolFlag(s.comp, set, name)
 		}
 		return
 	}
 	d.add(Decl{Kind: KindFlag, Component: s.comp, Key: set + ":dynamic@" + s.encl, Pos: d.pos(call.Pos()), Dynamic: true})
+}
+
+// boolFlag records a boolean flag of the variant being loaded: a default-set
+// one for the deployment view (bools), one of any set for the installer view
+// (setBools).
+func (d *discoverer) boolFlag(comp, set, name string) {
+	if set == "default" && d.bools != nil {
+		d.bools[d.variant+"|"+comp+":"+name] = true
+	}
+	if d.setBools != nil {
+		d.setBools[d.variant+"|"+comp+":"+set+":-"+name] = true
+	}
 }
 
 // boolFlagDef reports whether a flag definition makes a flag Go's flag

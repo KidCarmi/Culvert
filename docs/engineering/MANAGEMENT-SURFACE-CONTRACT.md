@@ -440,6 +440,7 @@ capabilities, surfaces or tests needs no approval. Owner decision D2 (§14).
 
 | Channel | Technique | What makes it hard to evade |
 |---|---|---|
+| Build variants | Each product is loaded once per shipped `GOOS/GOARCH` and release tag set (`variants.go`), and the union is the inventory; each declaration names the variants that declare it | A setting in a `_windows.go` or `!linux` file is claimed like any other; a new release platform or shipped tag the checker's registry does not load fails (§16.7) |
 | Product scope | Product = `package main`s listed in the BASE manifest. Scope is their **import closure** within the module. Every other `package main` must be a BASE-listed tool | A new binary, or a binary moved to "tools" in the same PR, fails (NC15b) |
 | Env | Seeds: `os.Getenv`, `os.LookupEnv`, `syscall.Getenv`. Fixed point over: (a) functions forwarding a parameter, (b) function-typed parameters receiving an env reader, (c) variables assigned one. Names come from `types.Info` constant values. A non-constant name becomes a **dynamic site** keyed by enclosing function; any other use of a reader as a value becomes an **alias site**; `os.Environ` becomes an environ site | grep misses injected getters (4 real vars). Wrapper, injection, struct-field smuggling and computed names are all caught (NC02a–e) |
 | Config files | Any call into the YAML/TOML decoder packages; every `*T` argument's type walked to leaf keys using the format's tag rules | Adding a nested key anywhere under a decoded type is caught (NC01a–b) |
@@ -724,18 +725,24 @@ Each step is independently mergeable and leaves main green.
    - `os.Environ` parsing beyond flagging the call
    - values reaching a decoder through `any`/interfaces
    - JSON-persisted settings files other than the `configSurfaces` structs
-   - cgo
-   - build-tagged files outside linux/amd64
+   - cgo (an analysed file that imports `"C"` is a discovery issue)
+   - build-tagged files outside the shipped variants (§16.7 "Build
+     variants": every shipped GOOS/GOARCH and release tag set is loaded;
+     other host architectures are covered by file selection only)
    - non-Go surfaces: shell installers, compose, systemd, Dockerfile CMD
 
    Installer and deploy settings are inventoried
    (`deploy-config.tsv`) but not mechanically discovered. The proposal is a
    small structured extractor for `scripts/install.sh` knobs (`${CULVERT_*:-}`
    patterns parsed with a shell parser such as `mvdan.cc/sh`), as PR-7 scope.
-2. **The legacy GUI is not covered by the prototype extractor.** The worker
-   extractor (TS compiler in JS mode over `static/index.html`) worked, with 5
-   sites resolved by hand. Template-heavy dynamic paths in both GUIs (3 React
-   sites) are matched by path only.
+2. **Legacy GUI discovery is static and key-level.** The legacy channel
+   (§16.7) resolves every API call site of `static/index.html` through the
+   page's helpers and inferred wrappers, but a path built at run time is
+   reported `DYNAMIC` and matched by its site, not resolved, and body parity
+   compares literal top-level keys only: a key the handler decodes with a
+   wrong value (the IP-filter "Off" radio's `ipFilterMode:""`, RC4) passes.
+   Template-heavy dynamic paths in the React GUI (3 sites) are likewise
+   matched by path only.
 3. **Classification correctness is a human decision.** The gate makes
    misclassification costly: it needs a signature, the operator-doc
    cross-check catches "internal" knobs that operators are told to set, and
@@ -1548,16 +1555,25 @@ Separate branch and PR, sequenced so the proof comes first:
 | Channel | Status | Plan / bound |
 |---|---|---|
 | Go env, flags, YAML/TOML, routes, registries, modules | Prototype → PR-1 | Bounded: reflection, `any`-typed decode targets (reported as dynamic sites), cgo |
-| Build variants | Bounded: linux/amd64, default tags | PR-1: run discovery for each supported `GOOS/GOARCH` and release build tag set; the union must be claimed |
-| JSON configuration (AdminSettings, persisted stores) | Via `configSurfaces` rows | PR-7: JSON decode sites into persisted types become `file:json:` declarations, like YAML |
-| Installers (`scripts/install.sh`, agent `install.sh`) | Inventory only | PR-8: shell AST (`mvdan.cc/sh`) extraction of `${CULVERT_*}` knobs and prompts → `installer:` declarations |
-| Compose, systemd, Dockerfiles | Discovery implemented (`internal/contracts/surface/discover_deploy.go`): root Compose files and Dockerfiles, and Compose files, Dockerfiles and `.service`/`.socket` units under `packaging/` and `deploy/`; plus any Dockerfile (or Containerfile) a scanned Compose service builds, wherever it is | Each `command:`/`entrypoint:`/`CMD`/`ExecStart` flag and `environment:`/`ENV`/`Environment=` variable resolves to the product declaration it sets (artifact position added as evidence; a `CMD` flag must be a claimed flag). For a Dockerfile: the final stage, and every stage a Compose `build:` service runs (its `build.target`, or the final stage), each with its `FROM` chain in the file; a chain that starts `FROM` a product image or a build-argument image is refused. Flags are read as Go's `flag` package reads them: a boolean flag (`Bool`, `BoolVar`, `BoolFunc`, a `Var` whose value has `IsBoolFlag`) never takes the next token, any other flag always does, and parsing stops at an undefined flag. Also resolved: Compose and Dockerfile health probes (a probe that starts a product is resolved; a probe script, or any other command, that names a product binary is refused), every unit `Exec*=` line including `env NAME=VALUE <product>`, and a `.socket` unit's `Exec*=` lines. A flag the product does not define, or an artifact outside the modelled subset, is a discovery issue. An env var or env file no declaration covers is a new `deploy:` declaration, which the owner classifies or (for an env var) lists as an inventory expansion (below). Refused: an unknown Dockerfile instruction, `SHELL`, `ONBUILD`, Compose `post_start`/`pre_stop`, an override file's `entrypoint` over a base service's `command`, an entrypoint-script variable that can still hold its environment value where it reaches the product's argv, `$'…'`/`$"…"` quoting, any symlink or unreadable directory under `packaging/` or `deploy/`, and drop-in directories. Bounded (not issues, documented limits): Compose files outside the scanned roots (for example `examples/`) are not read; an image-only Compose service is a product only if its image is in `productImages` or its repository name contains `culvert`; a `.timer`/`.path` unit carries no command line and a loose unit fragment that is not in a drop-in directory is not read; an environment variable used as a flag value is read as one word; Compose interpolation variables and installer scripts are not analysed. The channel is "anything it reads and cannot read with certainty is an issue", not "anything it cannot read is an issue": the bounds above are outside what it reads |
-| Legacy GUI (`static/index.html`) | Worker extractor proven (TS compiler, JS mode) | PR-6: promote it into the frontend extract; `data-capability` required on legacy controls of managed capabilities |
+| Build variants | Discovery implemented (`internal/contracts/surface/variants.go`, `variants_evidence.go`): every product is loaded once per shipped variant (`releaseVariants`: proxy linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64; maint linux/amd64, linux/arm64; default tags) and the union is claimed | Each declaration carries the variants that declare it, and the report lists those the first variant (linux/amd64) does not declare. The registry is a checker constant; every run checks it against the release builds in the tree (the release matrix legs that build through `.github/actions/build-release-binaries`, `docker/build-push-action` platforms in every workflow, and the `go build` lines of that action, the root `Dockerfile` and `scripts/install.sh`): a shipped platform or `-tags` set the registry does not load, `GOFLAGS` in a release build, a `GOFLAGS`/`GOOS`/`GOARCH`/`CGO_ENABLED`/`GOEXPERIMENT` the release action inherits from the workflow, job or step `env:`, any `$GITHUB_ENV` write in a release job (or a local action it uses), an expression it cannot read, or a missing release build is a discovery issue. Deployment artifacts (Compose, Dockerfiles, systemd units) run the Linux build, so their flags resolve only against flags every loaded Linux variant defines and their env vars against reads some Linux variant has; the union still drives classification. A tag counts as shipped only if a release build passes it, so test-only tags (`benchgate`, `uie2e`, `lifecycle_conformance`, ...) are in no product; every load passes an explicit `-tags`. A variant `go list` cannot load fails discovery (never a linux/amd64 fallback); a load or type error is an issue in every package under the first variant, as before, and in the product's own packages under the others (a Linux-only tool outside the product need not build for windows). Host builds (Compose `build:` and the installer's culvert-maint fallback, any Linux architecture, the installer with cgo on) are covered by a check that every Linux `GOARCH`, cgo on and off, selects exactly the in-checkout files a loaded Linux variant selects; an analysed file importing `"C"` is an issue. Bounded: platforms and tags are checked separately; builds outside those files (the developer `Makefile`, test images) are not release builds; a host architecture is covered by file selection, not loaded, so a key computed from an architecture-dependent constant of the standard library on such a host is not seen |
+| JSON configuration (AdminSettings, persisted stores) | Discovery implemented (`internal/contracts/surface/discover_jsonstore.go`) | Every `encoding/json` (`Unmarshal`, `Decoder.Decode`) and `protojson.Unmarshal` site in an analysed package, and every static call of a function that forwards its target through an interface parameter, is classified by tracing its source backwards (assignments, parameters through every static caller, analysed functions' returns, struct fields through every write and every decode that fills them, a fixed standard-library table): **persisted** when any origin is a file read, an archive member or a badger/etcd value; **not persisted** with a reason when every origin is an API request body, an outbound HTTP response, subprocess output, an embedded or constant document, an in-process `json.Marshal` round trip, a wire/protobuf message, stdin, an environment variable, a custom `UnmarshalJSON` input, or a parameter of a function nothing in the product calls (`no_caller_in_product`); otherwise **unresolved**, which is a discovery issue. Function values are followed through the variables and parameters they are stored in, passed on or copied to (at most 6 hops), and interface calls into analysed implementations. Every write is followed (`discover_jsonstore_flow.go`): a parameter's own assignments as well as its callers' values; every assignment to a package variable or field, including tuple results, range assignments, decodes and fills through its address or a method; later writes to a local struct's fields (and every write to them once its address or a map/pointer part escapes); `copy` and `Read(p)`. A local slice copied to another name is followed through every name (fills, `copy`, `io.ReadFull`, index writes, reslices) (`discover_jsonstore_alias.go`); a slice stored into a struct field carries every fill, element write and callee write through that field (`discover_jsonstore_fieldfill.go`); a slice, map, pointer or address passed to an analysed function or literal (directly, through every function value a variable, field or parameter holds, or as an interface method of the analysed packages) is written as each analysed body writes the parameter (no analysed implementation: unresolved); a standard fill (`copy`, `Read`/`ReadAt`, `io.ReadFull`/`ReadAtLeast`/`Copy`, `hex.Decode`, base64/base32 `Decode`, `json.Indent`/`Compact`) gives its destination its source's origin; a listed read-only standard function (`jsonReadOnly` in `discover_jsonstore_args.go`) or a JSON function writes nothing; any other call that receives it is unresolved (`discover_jsonstore_args.go`). A local whose address is stored anywhere but a call argument, a local map copied to another name, a slice stored into a map or slice element, and a field's address passed to an external function other than the modelled decoders and readers, are unresolved. A persisted site's keys become `file:<component>:json:<store>:<path>` declarations, the store being the symbolically resolved path (`{dataDir}/admin_settings.json`) or `dynamic@<function>`; a schema-less target is `json:<store>:dynamic@<function>`. A field of a struct a `configSurfaces` row binds is governed by that row's `surface:` declaration; every other key is claimed or listed as an inventory expansion. A leaf key whose name carries secret material (not a reference such as `token_endpoint` or `keyId`), and every key under a `Sensitive` row, is marked secret: only a `secret` capability may claim it. The channel runs in every build variant's load: a site every variant classifies alike is counted once, a key read in several variants is secret if any marks it and governed only if every variant binds it to the same row, and an unread binding of any variant is listed. The report prints the counts, stores and the `configSurfaces` bindings no persisted decode reads. Bounded: other JSON decoders, keys below a type with its own `UnmarshalJSON`/`UnmarshalText` (one leaf), JSON carried inside another format, reflection-only callers |
+| Installers (`scripts/install.sh`, agent `install.sh`) | Discovery implemented (`internal/contracts/surface/discover_installer.go`, `installer_shell.go`, `installer_invoke.go`; parser `mvdan.cc/sh/v3`, linked only into `contractcheck`, not into any product binary). Targets by rule: every `install*.sh` at the root and under `scripts/`, `packaging/` and `deploy/` (today `scripts/install.sh` → `proxy`, `packaging/culvert-maint/install.sh` → `maint`). `scripts/install-runner.sh` matches the rule but installs a GitHub Actions CI runner, not a product: it is excluded in `installerExclusions` with that reason, and the exclusion is re-verified every run (it must parse and name no product binary, product image or `CULVERT_*` variable) | `installer:<component>:env:<NAME>` for an environment knob the installer reads that no product reads: every `CULVERT_*` name it reads, any name it defaults from the environment (`X="${X:-…}"`, `: "${X:=…}"`), and any name it reads but never sets other than the shell's and host's own (`standardEnv`, and `/etc/os-release` fields when sourced); a non-`CULVERT_*` name the script sets without that idiom is internal (bound: a read before its first assignment on some path is not detected for it). `prompt:<VAR>` for an interactive `read`; `writes_env:<NAME>` for a variable written into the stack's `.env` through `env_put` (`installerEnvWriters`); `passes_env:<NAME>` for a variable set on a product start that the product does not read. A variable a product reads adds the installer position to `env:<component>:<NAME>` instead. Product starts (a product binary, also behind `sudo`/`env`/`timeout`/…; `docker run` of a product image; `docker (compose) exec` of a product binary; an array built as a product argv; a variable-named command before a product subcommand, i.e. a `flag.NewFlagSet` name) resolve each flag to the product's (or subcommand's) claimed flag, as declared by every `linux` build variant of the product (the installers refuse any other OS; the deployment channel's host view, `installerView`); a run of another installer target must pass only variables it reads. Arrays are followed in bash scope (an array a function declares `local`, `declare` or `typeset` is that function's; any other assignment, inside a function or not, is the global one) and every value an array can hold is checked: `NAME=(…)` adds a value (an earlier one may survive a branch), `NAME+=(…)` extends every value, and a rebuild `NAME=(prefix… "${NAME[@]}" suffix…)` keeps its suffix as product arguments and, for an array run as a command, accepts only a prefix `unwrapCommand` models (`timeout 120`, `sudo`, `env X=1` …). Issues (fail closed): a script that does not parse or has no sh/bash/dash interpreter line, a symlinked target, `eval`, a `source` of anything but `/etc/os-release`, `${!prefix*}`, a nameref, a computed name given to `read`/`getopts`/`printf -v`/`mapfile`/`declare`, a computed `sh -c` script, an indirect `${!v}` or env-writer name not traceable to literal call-site arguments, an undefined flag, a computed word at a flag position, an unmodelled `docker run` option or a computed image, an array rebuilt with an unmodelled prefix, from part of its own value, from its own value more than once or before it is assigned, an array also assigned by an element assignment, `read -a` or `mapfile`, an array one function declares local and another uses or assigns without `local` (bash scopes dynamically), and an array expansion past `maxArrayValues` argument lists. Bounded: other scripts are not read; files generated by heredoc, `sed` or `cp` are not read (the unit the agent installer copies is a deploy-channel artifact); a command named by a variable that is neither a product argv array nor followed by a product subcommand is not analysed as a product start |
+| Compose, systemd, Dockerfiles | Discovery implemented (`internal/contracts/surface/discover_deploy.go`): root Compose files and Dockerfiles, and Compose files, Dockerfiles and `.service`/`.socket` units under `packaging/` and `deploy/`; plus any Dockerfile (or Containerfile) a scanned Compose service builds, wherever it is | Each `command:`/`entrypoint:`/`CMD`/`ExecStart` flag and `environment:`/`ENV`/`Environment=` variable resolves to the product declaration it sets (artifact position added as evidence; a `CMD` flag must be a claimed flag). For a Dockerfile: the final stage, and every stage a Compose `build:` service runs (its `build.target`, or the final stage), each with its `FROM` chain in the file; a chain that starts `FROM` a product image or a build-argument image is refused. Flags are read as Go's `flag` package reads them: a boolean flag (`Bool`, `BoolVar`, `BoolFunc`, a `Var` whose value has `IsBoolFlag`) never takes the next token, any other flag always does, and parsing stops at an undefined flag. Also resolved: Compose and Dockerfile health probes (a probe that starts a product is resolved; a probe script, or any other command, that names a product binary is refused), every unit `Exec*=` line including `env NAME=VALUE <product>`, and a `.socket` unit's `Exec*=` lines. A flag the product does not define, or an artifact outside the modelled subset, is a discovery issue. An env var or env file no declaration covers is a new `deploy:` declaration, which the owner classifies or (for an env var) lists as an inventory expansion (below). Refused: an unknown Dockerfile instruction, `SHELL`, `ONBUILD`, Compose `post_start`/`pre_stop`, an override file's `entrypoint` over a base service's `command`, an entrypoint-script variable that can still hold its environment value where it reaches the product's argv, `$'…'`/`$"…"` quoting, any symlink or unreadable directory under `packaging/` or `deploy/`, and drop-in directories. Bounded (not issues, documented limits): Compose files outside the scanned roots (for example `examples/`) are not read; an image-only Compose service is a product only if its image is in `productImages` or its repository name contains `culvert`; a `.timer`/`.path` unit carries no command line and a loose unit fragment that is not in a drop-in directory is not read; an environment variable used as a flag value is read as one word; Compose interpolation variables are not analysed (installer scripts are the installer channel's). The channel is "anything it reads and cannot read with certainty is an issue", not "anything it cannot read is an issue": the bounds above are outside what it reads |
+| Legacy GUI (`static/index.html`) | Discovery implemented (`internal/contracts/surface/frontend/legacy.js`, appended to the frontend extract; checked by `legacy.go`) | The base extractor parses the head's page (the base-pinned TypeScript in JavaScript mode, `noResolve`, one virtual file per inline script with exact HTML line mapping; the rows are bound to the page by its SHA-256). Every call through the page's helpers (`api`, `apiFetch`) or a wrapper inferred over them yields method, path and literal top-level body keys; a computed path is a `DYNAMIC` row (reported, matched by site, never guessed), and so is a template whose literal head names no route (`'/api/' + name`). Every raw `fetch`/`XMLHttpRequest`/`EventSource`/`WebSocket`/`sendBeacon` outside the helpers is a bypass row; navigation to `/api/` (links, `window.open`, `location`) is a GET row; `data-capability` attributes (and literal `setAttribute`/`dataset` writes) are bindings. A call to an unregistered route, a body key the handler does not decode (route body discovery, `discover_routebody.go`; a handler that decodes into `any`, a form or a custom `UnmarshalJSON` is not compared; the body is read in every build variant, and a body that differs between variants is a discovery issue) and each function with a raw transport are findings, fixed or listed as `legacy-gui:` inventory expansions, never classified. Refused (a legacy issue, the checker fails): an unparseable script, an unknown script type or external script, `<!--<script` in a script, a missing, symlinked, non-regular or empty page, a helper not declared exactly once, and obfuscation that hides a call (a helper or `fetch` used as a value, aliased or reached by bracket access on a global, `eval`/`Function`/string timers, dynamic `import`, `document.write`, script elements built at run time). Bounded: inline `on*` handlers and `javascript:` URLs are parsed, other HTML injection is not followed; values that flow through the DOM or storage are `DYNAMIC` |
 | React GUI | Prototype → PR-1 | Done in prototype |
 | External module internals | Declared, not analysed (§13.10) | Optional read-only analysis of module-cache sources |
 
 Any channel not listed is **unsupported**. The report states the supported
-channel list on every run, so silence cannot be read as coverage.
+channel list on every run, so silence cannot be read as coverage
+(`internal/contracts/surface/channels.go`, `channelRegistry`, one entry per
+channel): every report prints one `channel:` line per registry entry with
+its bound, `NOT COVERED` for a known surface no channel reads yet (Go discovery for
+every shipped build variant, `CGO_ENABLED=0` and the release tag sets; JSON
+stores through their decode sites (`encoding/json` and `protojson` only); the
+legacy GUI through the legacy extract;
+external module internals not analysed; the deployment and installer scopes), a `channel coverage:` line per
+installer target read or excluded in that run with its counts, and the closing
+line that any other channel is unsupported. There is no JSON report.
 
 **Inventory expansions** (`contracts/management-surface-expansions.yaml`,
 `internal/contracts/surface/expansions.go`). A new channel can find
@@ -1571,21 +1587,37 @@ debt)`, never in the debt or baseline totals. The rules:
 
 1. The file is on the governance surface (§16.2): every change needs an owner approval
    bound to the governance digest and signed by a base key.
-2. Only kinds in the checker's `expansionKinds` (today `deploy`), and only
-   declarations discovery finds; an entry for anything else is a stale claim.
+2. Only kinds in the checker's `expansionKinds` (today `deploy`,
+   `legacy-gui`, `installer`, and `json_store` for the JSON store channel's
+   `file:…:json:` keys), and only declarations or findings discovery
+   reports; an entry for anything else is a stale claim. A key a
+   `configSurfaces` row governs cannot also be listed.
 3. Each entry has an owner from the base manifest, a reason and an expiry
    inside the 180-day horizon, checked against the trusted live clock (the
    `-today` default, as for exemptions); an expired entry is a problem.
-4. Shrink-only and permanent: once the base has the file, an added or
-   changed entry is a problem even when signed, and so is deleting the file
-   (it may shrink to `expansions: []` and stays). Deleting it in one signed
-   pull request and re-creating it in the next would otherwise reopen it.
-5. Introduced only with its channel: a file the base lacks may list an
-   entry only while the base revision does not yet have that kind's
-   discovery channel (`expansionChannels`: for `deploy`,
-   `internal/contracts/surface/discover_deploy.go`). So only the pull
-   request that adds a channel can record its first findings; a declaration
-   that appears later is classified in the manifest.
+4. Shrink-only and permanent: a changed entry is a problem even when
+   signed, and so is an added one unless rule 5 allows it, and so is
+   deleting the file (it may shrink to `expansions: []` and stays).
+   Deleting it in one signed pull request and re-creating it in the next
+   would otherwise reopen it.
+5. Added only with its channel: an entry the base does not list (to a file
+   the base lacks, or to the base's file) is accepted only while the base
+   revision does not yet have that kind's discovery channel
+   (`expansionChannels`: for `deploy`,
+   `internal/contracts/surface/discover_deploy.go`; for `legacy-gui`,
+   `internal/contracts/surface/frontend/legacy.js`; for `installer`,
+   `internal/contracts/surface/discover_installer.go`; for `json_store`,
+   `internal/contracts/surface/discover_jsonstore.go`). So only the pull
+   request that adds a channel can record its first findings, in a new or
+   the existing file, and a later channel can record its own in the
+   existing file; a declaration that appears later is classified in the
+   manifest, and a legacy GUI finding that appears later is fixed. With the
+   base's file present and its channels unknown, nothing is added. A test
+   keeps every `expansionChannels` path present in the tree, so "the base
+   lacks it" can only mean the channel is new. The base checker of that
+   pull request predates the kind and reports its entries (report-only
+   while `MSC_ENFORCE` is false); landing the checker change first avoids
+   that.
 6. A declaration a capability or an exemption claims cannot also be listed.
 7. An `env_file` declaration is never an expansion: it names a file whose
    contents the checker cannot see.
@@ -1597,6 +1629,21 @@ service setting `TZ` is absorbed by the `TZ` entry, with its position added
 as evidence). It does not cover a different variable or component.
 
 The first entry is `deploy:proxy:env:TZ` (`TZ=UTC` in both Compose files).
+The legacy GUI channel added 22 `legacy-gui:` entries: the CDR Audit tab's
+`GET /api/requests`, which no route serves (RC4; the tab swallows the 404),
+and 21 functions that call a raw transport outside the helpers (downloads,
+uploads, the event stream, the MCP panels' own JSON helpers). Each is a
+finding to fix; the entry only records it as seen, with an expiry.
+
+The installer channel records 30 entries: 25 environment knobs (15 of
+`scripts/install.sh`, 10 of `packaging/culvert-maint/install.sh`, among them
+the RC6 trust overrides such as `CULVERT_MAINT_SKIP_VERIFY`,
+`CULVERT_MAINT_CERT_IDENTITY`, `CULVERT_MAINT_RELEASE_BASE` and
+`CULVERT_BOOTSTRAP_SKIP_VERIFY`), the three passphrase prompts, and two
+`.env` writes no product reads. Pending the owner's signature with the rest of
+the governed change. Until a base checker includes the installer channel, the
+base checker of the introducing pull request reports these entries as an
+unknown kind added to an existing file (report-only).
 Open owner question: whether a `bootstrap` or `break_glass` capability may
 claim `deploy:` declarations (`classes.go` is unchanged; neither class lists
 the kind today).

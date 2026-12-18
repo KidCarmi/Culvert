@@ -72,8 +72,22 @@ type Report struct {
 	// use (design §16.2 rule 3).
 	PolicyScopes []string
 	PolicyUses   []string
-	Notes        []string
-	Problems     []string
+	// Legacy is the legacy GUI channel's counts line ("" when it did not
+	// run) and LegacyFindings its findings (legacy.go); an expanded finding
+	// is also listed in Expansions.
+	Legacy         string
+	LegacyFindings []Decl
+	// Variants is the build-variant coverage of this run, and OffDefault
+	// each declaration the first (default) variant of its product does not
+	// declare (variants.go).
+	Variants   string
+	OffDefault []string
+	// Coverage is what the per-run channels read in this run (the installer
+	// targets and exclusions); the supported channel list itself is printed
+	// on every report (channels.go).
+	Coverage []string
+	Notes    []string
+	Problems []string
 }
 
 // Sound reports whether the contract holds.
@@ -123,15 +137,23 @@ func Evaluate(in RunInput, inv *Inventory) *Report {
 
 func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 	r.Declarations = inv.Decls
+	r.variantCoverage(inv)
+	r.Coverage = inv.Channels
 	for _, i := range inv.Issues {
 		r.Problems = append(r.Problems, "discovery incomplete: "+i)
 	}
+	r.Notes = append(r.Notes, JSONStoreNotes(inv)...)
 	r.summarize(head)
 	fe, err := r.frontend(in, head)
 	if err != nil {
 		r.Problems = append(r.Problems, err.Error())
 	}
-	ci := CheckInput{Head: head, Base: base, Decls: inv.Decls, Tree: os.DirFS(in.Repo),
+	gui := in.GUIComponent
+	if gui == "" {
+		gui = DefaultGUIComponent
+	}
+	decls := r.legacy(in, fe, inv, gui)
+	ci := CheckInput{Head: head, Base: base, Decls: decls, Tree: os.DirFS(in.Repo),
 		Approved: set(in.Approved), Today: in.Today, Frontend: fe, Bindings: in.Bindings, PolicyUses: &r.PolicyUses,
 		Expansions: in.Expansions, ExpansionUses: &r.Expansions}
 	if base != nil && in.Policies != nil {
@@ -149,10 +171,6 @@ func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 	r.Problems = append(r.Problems, Check(ci)...)
 	r.PolicyUses = uniqSorted(r.PolicyUses)
 	if fe != nil {
-		gui := in.GUIComponent
-		if gui == "" {
-			gui = DefaultGUIComponent
-		}
 		r.Problems = append(r.Problems, CheckFrontend(fe, head, inv.Decls, gui)...)
 	}
 	r.bindings(in, head, base)
@@ -162,6 +180,23 @@ func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 	}
 	r.Problems = uniqSorted(r.Problems)
 	sort.Strings(r.Notes)
+}
+
+// legacy runs the legacy GUI channel and returns the declarations Check
+// reads: the discovered ones and the channel's findings.
+func (r *Report) legacy(in RunInput, fe *Frontend, inv *Inventory, gui string) []Decl {
+	lin := LegacyInput{Repo: in.Repo, Component: gui, Decls: inv.Decls, Bodies: inv.RouteBodies}
+	if in.Governance != nil && in.Governance.Base != nil {
+		_, lin.BaseHasPage = in.Governance.Base.Entry(LegacyGUIPath)
+	}
+	lr := CheckLegacy(fe, lin)
+	r.Problems = append(r.Problems, lr.Problems...)
+	r.Notes = append(r.Notes, lr.Notes...)
+	r.Legacy, r.LegacyFindings = lr.Summary, lr.Findings
+	if len(lr.Findings) == 0 {
+		return inv.Decls
+	}
+	return append(append(make([]Decl, 0, len(inv.Decls)+len(lr.Findings)), inv.Decls...), lr.Findings...)
 }
 
 func (r *Report) manifests(in RunInput) (head, base *Manifest, ok bool) {
@@ -249,6 +284,29 @@ func (r *Report) openAPI(in RunInput, head *Manifest) {
 	r.Problems = append(r.Problems, CheckOpenAPI(in.OpenAPI, head)...)
 }
 
+// writeLegacy writes the legacy GUI channel's counts line and findings.
+func (r *Report) writeLegacy(b *strings.Builder) {
+	if r.Legacy != "" {
+		fmt.Fprintf(b, "%s\n", EscapeText(r.Legacy))
+	}
+	for i := range r.LegacyFindings {
+		d := &r.LegacyFindings[i]
+		fmt.Fprintf(b, "legacy GUI finding: %s at %s: %s\n", EscapeText(d.ID()), EscapeText(d.Pos), EscapeText(d.Detail))
+	}
+}
+
+// writeChannels writes the supported channel list (design §16.7: on every
+// run, so silence cannot be read as coverage) and this run's coverage.
+func (r *Report) writeChannels(b *strings.Builder) {
+	for _, c := range SupportedChannels() {
+		fmt.Fprintf(b, "channel: %s\n", c)
+	}
+	for _, c := range r.Coverage {
+		fmt.Fprintf(b, "channel coverage: %s\n", EscapeText(c))
+	}
+	fmt.Fprintf(b, "channel: %s\n", unsupportedChannels)
+}
+
 // Write renders the report deterministically.
 func (r *Report) Write(w io.Writer, enforcing bool) error {
 	var b strings.Builder
@@ -267,6 +325,9 @@ func (r *Report) Write(w io.Writer, enforcing bool) error {
 	fmt.Fprintf(&b, "declarations: %d (%s)\n", len(r.Declarations), EscapeText(r.kindCounts()))
 	fmt.Fprintf(&b, "capabilities: %d (%s)\n", r.Capabilities, EscapeText(countList(r.ByClass)))
 	fmt.Fprintf(&b, "debt entries: %d; unclassified baseline claims: %d\n", r.Debt, r.BaselineClaims)
+	r.writeLegacy(&b)
+	r.writeVariants(&b)
+	r.writeChannels(&b)
 	if len(r.Expansions) > 0 {
 		fmt.Fprintf(&b, "inventory expansions (not debt): %d\n", len(r.Expansions))
 	}
@@ -376,7 +437,8 @@ func components(m *Manifest) []string {
 
 func (r *Report) kindCounts() string {
 	m := map[string]int{}
-	for _, d := range r.Declarations {
+	for i := range r.Declarations {
+		d := &r.Declarations[i]
 		m[d.Kind]++
 	}
 	return countList(m)
@@ -393,9 +455,10 @@ func countList(m map[string]int) string {
 // WriteDeclarations renders the inventory as TSV, sorted by id.
 func WriteDeclarations(w io.Writer, decls []Decl) error {
 	var b strings.Builder
-	b.WriteString("id\tkind\tcomponent\tkey\tdynamic\tpos\tdetail\n")
-	for _, d := range decls {
-		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%t\t%s\t%s\n", d.ID(), d.Kind, d.Component, d.Key, d.Dynamic, d.Pos, d.Detail)
+	b.WriteString("id\tkind\tcomponent\tkey\tdynamic\tpos\tdetail\tvariants\n")
+	for i := range decls {
+		d := &decls[i]
+		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%t\t%s\t%s\t%s\n", d.ID(), d.Kind, d.Component, d.Key, d.Dynamic, d.Pos, d.Detail, d.Variants)
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
