@@ -177,111 +177,123 @@ func TestInstallScript_RecordRefusesALinkAtTheRecordPath(t *testing.T) {
 	}
 }
 
+// runPersistInstallPosture runs the real persist_install_posture with sudo as
+// a pass-through and the volume mountpoint at mp. With SWAP/SWAP_AT in
+// extraEnv, a sudo chmod or chown first replaces SWAP_AT with a link to SWAP:
+// the container winning the race between the installer's last check and a
+// path-based mode change, made deterministic.
+func runPersistInstallPosture(t *testing.T, installDir, mp string, extraEnv ...string) {
+	t.Helper()
+	script := "set -euo pipefail\n" +
+		"sudo() { if [[ -n \"${SWAP:-}\" && ( \"$1\" == chmod || \"$1\" == chown ) ]]; then ln -sfn \"$SWAP\" \"$SWAP_AT\"; fi; \"$@\"; }\n" +
+		"proxy_data_volume_mountpoint() { echo \"$MP\"; }\n" +
+		extractShellFunction(t, "scripts/install.sh", "persist_install_posture") + "\npersist_install_posture\n"
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", script) // #nosec G204 -- fixed test script content, not external/user input
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "INSTALL_DIR=" + installDir, "MP=" + mp}, extraEnv...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("persist_install_posture failed: %v\n%s", err, out)
+	}
+}
+
+// persistPostureLine is a clean record line the persist tests copy.
+const persistPostureLine = `{"schema":1,"at":"2026-12-02T10:00:00Z","installer":"scripts/install.sh","trust_overrides":[]}` + "\n"
+
 // persist_install_posture copies the record into the proxy-data volume as
 // root. A link at the host record must not copy what it names into the
-// volume; a link the container planted in the volume must not be written
-// through onto the host.
-func TestInstallScript_PersistInstallPostureRefusesLinks(t *testing.T) {
-	// With SWAP/SWAP_AT, a sudo chmod or chown first replaces SWAP_AT with a
-	// link to SWAP: the container winning the race between the installer's
-	// last check and a path-based mode change, made deterministic.
-	run := func(t *testing.T, installDir, mp string, extraEnv ...string) {
-		t.Helper()
-		script := "set -euo pipefail\n" +
-			"sudo() { if [[ -n \"${SWAP:-}\" && ( \"$1\" == chmod || \"$1\" == chown ) ]]; then ln -sfn \"$SWAP\" \"$SWAP_AT\"; fi; \"$@\"; }\n" +
-			"proxy_data_volume_mountpoint() { echo \"$MP\"; }\n" +
-			extractShellFunction(t, "scripts/install.sh", "persist_install_posture") + "\npersist_install_posture\n"
-		cmd := exec.CommandContext(t.Context(), "bash", "-c", script) // #nosec G204 -- fixed test script content, not external/user input
-		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "INSTALL_DIR=" + installDir, "MP=" + mp}, extraEnv...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("persist_install_posture failed: %v\n%s", err, out)
-		}
-	}
-	const line = `{"schema":1,"at":"2026-12-02T10:00:00Z","installer":"scripts/install.sh","trust_overrides":[]}` + "\n"
+// volume; an entry the container planted in the volume must not be written,
+// written into or chmod-ed through onto the host.
 
-	t.Run("regular record is copied world-readable", func(t *testing.T) {
-		dir, mp := t.TempDir(), t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, ".install-posture.jsonl"), []byte(line), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		run(t, dir, mp)
-		got, err := os.ReadFile(filepath.Join(mp, installPostureFile))
-		if err != nil || string(got) != line {
-			t.Fatalf("record not copied: %q %v", got, err)
-		}
-		if fi, _ := os.Stat(filepath.Join(mp, installPostureFile)); fi.Mode().Perm() != 0o644 {
-			t.Errorf("copied record mode %v, want 0644", fi.Mode().Perm())
-		}
-	})
-	t.Run("link at the host record is not followed", func(t *testing.T) {
-		dir, mp := t.TempDir(), t.TempDir()
-		secret := filepath.Join(t.TempDir(), "shadow")
-		if err := os.WriteFile(secret, []byte("root:secret-hash\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(secret, filepath.Join(dir, ".install-posture.jsonl")); err != nil {
-			t.Fatal(err)
-		}
-		run(t, dir, mp)
-		if _, err := os.Lstat(filepath.Join(mp, installPostureFile)); err == nil {
-			t.Error("the file a link at the host record names was copied into the volume")
-		}
-	})
-	t.Run("link planted in the volume is replaced, not written through", func(t *testing.T) {
-		dir, mp := t.TempDir(), t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, ".install-posture.jsonl"), []byte(line), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		host := filepath.Join(t.TempDir(), "sudoers")
-		if err := os.WriteFile(host, []byte("root ALL=(ALL) ALL\n"), 0o400); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(host, filepath.Join(mp, installPostureFile)); err != nil {
-			t.Fatal(err)
-		}
-		run(t, dir, mp)
-		if got, _ := os.ReadFile(host); string(got) != "root ALL=(ALL) ALL\n" {
-			t.Errorf("a link planted in the volume was written through onto the host: %q", got)
-		}
-		if fi, _ := os.Stat(host); fi.Mode().Perm() != 0o400 {
-			t.Errorf("a link planted in the volume had its host target chmod-ed to %v", fi.Mode().Perm())
-		}
-		if fi, err := os.Lstat(filepath.Join(mp, installPostureFile)); err != nil || !fi.Mode().IsRegular() {
-			t.Errorf("the volume copy is not a regular file: %v %v", fi, err)
-		}
-	})
-	t.Run("no mode change through a link raced in after the check", func(t *testing.T) {
-		dir, mp := t.TempDir(), t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, ".install-posture.jsonl"), []byte(line), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		host := filepath.Join(t.TempDir(), "shadow")
-		if err := os.WriteFile(host, []byte("root:secret-hash\n"), 0o400); err != nil {
-			t.Fatal(err)
-		}
-		dst := filepath.Join(mp, installPostureFile)
-		run(t, dir, mp, "SWAP="+host, "SWAP_AT="+dst)
-		if fi, _ := os.Stat(host); fi.Mode().Perm() != 0o400 {
-			t.Errorf("a link raced in after the check had its host target chmod-ed to %v", fi.Mode().Perm())
-		}
-	})
-	t.Run("link to a directory in the volume is not written into", func(t *testing.T) {
-		dir, mp := t.TempDir(), t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, ".install-posture.jsonl"), []byte(line), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		hostDir := t.TempDir()
-		if err := os.Symlink(hostDir, filepath.Join(mp, installPostureFile)); err != nil {
-			t.Fatal(err)
-		}
-		run(t, dir, mp)
-		if entries, _ := os.ReadDir(hostDir); len(entries) != 0 {
-			t.Errorf("root wrote into the host directory a volume link names: %v", entries)
-		}
-		if got, err := os.ReadFile(filepath.Join(mp, installPostureFile)); err != nil || string(got) != line {
-			t.Errorf("the link was not replaced by the record: %q %v", got, err)
-		}
-	})
+// Regular record is copied world-readable.
+func TestInstallScript_PersistInstallPosture_CopiesARegularRecordWorldReadable(t *testing.T) {
+	dir, mp := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".install-posture.jsonl"), []byte(persistPostureLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPersistInstallPosture(t, dir, mp)
+	got, err := os.ReadFile(filepath.Join(mp, installPostureFile))
+	if err != nil || string(got) != persistPostureLine {
+		t.Fatalf("record not copied: %q %v", got, err)
+	}
+	if fi, _ := os.Stat(filepath.Join(mp, installPostureFile)); fi.Mode().Perm() != 0o644 {
+		t.Errorf("copied record mode %v, want 0644", fi.Mode().Perm())
+	}
+}
+
+// Link at the host record is not followed.
+func TestInstallScript_PersistInstallPosture_DoesNotFollowAHostRecordLink(t *testing.T) {
+	dir, mp := t.TempDir(), t.TempDir()
+	secret := filepath.Join(t.TempDir(), "shadow")
+	if err := os.WriteFile(secret, []byte("root:secret-hash\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(dir, ".install-posture.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	runPersistInstallPosture(t, dir, mp)
+	if _, err := os.Lstat(filepath.Join(mp, installPostureFile)); err == nil {
+		t.Error("the file a link at the host record names was copied into the volume")
+	}
+}
+
+// Link planted in the volume is replaced, not written through.
+func TestInstallScript_PersistInstallPosture_ReplacesAVolumeLinkInsteadOfWritingThrough(t *testing.T) {
+	dir, mp := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".install-posture.jsonl"), []byte(persistPostureLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host := filepath.Join(t.TempDir(), "sudoers")
+	if err := os.WriteFile(host, []byte("root ALL=(ALL) ALL\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(host, filepath.Join(mp, installPostureFile)); err != nil {
+		t.Fatal(err)
+	}
+	runPersistInstallPosture(t, dir, mp)
+	if got, _ := os.ReadFile(host); string(got) != "root ALL=(ALL) ALL\n" {
+		t.Errorf("a link planted in the volume was written through onto the host: %q", got)
+	}
+	if fi, _ := os.Stat(host); fi.Mode().Perm() != 0o400 {
+		t.Errorf("a link planted in the volume had its host target chmod-ed to %v", fi.Mode().Perm())
+	}
+	if fi, err := os.Lstat(filepath.Join(mp, installPostureFile)); err != nil || !fi.Mode().IsRegular() {
+		t.Errorf("the volume copy is not a regular file: %v %v", fi, err)
+	}
+}
+
+// No mode change through a link raced in after the check.
+func TestInstallScript_PersistInstallPosture_NoModeChangeThroughARacedLink(t *testing.T) {
+	dir, mp := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".install-posture.jsonl"), []byte(persistPostureLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host := filepath.Join(t.TempDir(), "shadow")
+	if err := os.WriteFile(host, []byte("root:secret-hash\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(mp, installPostureFile)
+	runPersistInstallPosture(t, dir, mp, "SWAP="+host, "SWAP_AT="+dst)
+	if fi, _ := os.Stat(host); fi.Mode().Perm() != 0o400 {
+		t.Errorf("a link raced in after the check had its host target chmod-ed to %v", fi.Mode().Perm())
+	}
+}
+
+// Link to a directory in the volume is not written into.
+func TestInstallScript_PersistInstallPosture_DoesNotWriteIntoALinkedDirectory(t *testing.T) {
+	dir, mp := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".install-posture.jsonl"), []byte(persistPostureLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hostDir := t.TempDir()
+	if err := os.Symlink(hostDir, filepath.Join(mp, installPostureFile)); err != nil {
+		t.Fatal(err)
+	}
+	runPersistInstallPosture(t, dir, mp)
+	if entries, _ := os.ReadDir(hostDir); len(entries) != 0 {
+		t.Errorf("root wrote into the host directory a volume link names: %v", entries)
+	}
+	if got, err := os.ReadFile(filepath.Join(mp, installPostureFile)); err != nil || string(got) != persistPostureLine {
+		t.Errorf("the link was not replaced by the record: %q %v", got, err)
+	}
 }
 
 // The record is written before the first trust decision (§6 seeds the image)
