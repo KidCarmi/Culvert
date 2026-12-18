@@ -223,8 +223,8 @@ func e2eTree(g gateTree) gateTree {
 	delete(g, gateFrontendKey)
 	maps.Copy(g, e2eFrontend)
 	// The job's first contract step (impact) needs a product-contract
-	// registry; an empty one has nothing to weaken.
-	g["contracts/registry.yaml"] = "version: 1\nprotected: []\ncontracts: []\namended: []\nretired: []\n"
+	// registry; the fixture's registers the harness tests (gateRegistry).
+	g["contracts/registry.yaml"] = gateRegistry
 	return g
 }
 

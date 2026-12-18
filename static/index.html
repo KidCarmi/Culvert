@@ -16853,6 +16853,18 @@ const MAINT_AGENT_POLICY_CHOICES = {
   runtime_recovery: ['off', 'restore_last_gated'],
 };
 
+// The capability each editor control writes (ADR-0066 data-capability
+// binding, read by the legacy GUI extractor): the select for a key sends that
+// key in the PUT /api/maintenance-agent/policy body (submitMaintAgentPolicy,
+// set[key] or unset). One literal per key, so every binding is a string the
+// extractor can read; runtime_recovery claims both runtime keys.
+function maintAgentPolicyBindCapability(sel, key) {
+  if (key === 'reconcile_on_startup') sel.setAttribute('data-capability', 'maint.recovery.reconcile_on_startup');
+  else if (key === 'resume_interrupted_gate') sel.setAttribute('data-capability', 'maint.recovery.resume_interrupted_gate');
+  else if (key === 'runtime_recovery') sel.setAttribute('data-capability', 'maint.recovery.runtime_recovery');
+  else if (key === 'runtime_health_interval') sel.setAttribute('data-capability', 'maint.recovery.runtime_recovery');
+}
+
 // The admin's editor (owner decision D3, milestone 2;
 // docs/engineering/MAINT-RECOVERY-POLICY-WRITE-PATH.md §3.3). A key that
 // config.toml sets is pinned by the host and is not editable; under the
@@ -16894,6 +16906,7 @@ function renderMaintAgentPolicyEditor(policy, data) {
     }
     const sel = document.createElement('select');
     sel.setAttribute('aria-label', label);
+    maintAgentPolicyBindCapability(sel, key);
     const keep = document.createElement('option');
     keep.value = '';
     keep.textContent = 'no change';
