@@ -672,7 +672,8 @@ func (p *StandingPolicy) Scope(decls []Decl) string {
 		set = "modules " + strings.Join(p.Authorizes.Modules, ", ") + " at a version the base go.sum holds"
 	}
 	var in []string
-	for _, d := range decls {
+	for i := range decls {
+		d := &decls[i]
 		id := d.ID()
 		if (p.tmpl != nil && p.tmpl.matches(id)) || (p.Authorizes.Class == ClassDependency && d.Kind == KindModule && contains(p.Authorizes.Modules, d.Key)) {
 			in = append(in, id)
