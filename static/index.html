@@ -12469,8 +12469,12 @@ async function cdrRunTest(file) {
 // server-side so ordinary traffic cannot push CDR rows out of the page; "All"
 // asks once per CDR status and merges newest-first.
 const CDR_AUDIT_STATUSES = ['CDR_SANITIZED', 'CDR_BLOCKED', 'CDR_ERROR'];
+// Each load fetches only the selected status, so responses to superseded
+// selections can arrive after the current one; only the newest load renders.
+let cdrAuditLoadSeq = 0;
 
 async function cdrLoadAudit() {
+  const seq = ++cdrAuditLoadSeq;
   const want = cdrState.auditFilter || 'all';
   const statuses = want === 'all' ? CDR_AUDIT_STATUSES : [want];
   try {
@@ -12478,8 +12482,10 @@ async function cdrLoadAudit() {
       api('/api/logs?status=' + encodeURIComponent(s) + '&limit=200')));
     const all = pages.flatMap(d => (d && d.logs) || [])
       .sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    if (seq !== cdrAuditLoadSeq) return;
     cdrRenderAudit(all);
   } catch (e) {
+    if (seq !== cdrAuditLoadSeq) return;
     // A failed load must not read as "no CDR events".
     const tbody = document.getElementById('cdr-audit-tbody');
     if (tbody) {

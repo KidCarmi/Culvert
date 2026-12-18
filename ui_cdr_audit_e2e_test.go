@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mxschmitt/playwright-go"
 )
@@ -129,5 +130,81 @@ func TestUIE2E_CDRAuditSurfacesALoadFailure(t *testing.T) {
 	); err != nil {
 		t.Errorf("a failed CDR audit load must be shown as a failure, not an empty list; table shows %q: %v",
 			cdrAuditTableText(page), err)
+	}
+}
+
+// A response to a superseded filter selection must not overwrite the current
+// one. Each load fetches only its selected status, so with Blocked -> Errors a
+// late Blocked response used to render Blocked rows under the Errors filter,
+// which cdrRenderAudit then filtered to "No events match the filter yet".
+func TestUIE2E_CDRAuditIgnoresASupersededLoad(t *testing.T) {
+	const adminUser, viewerUser, pass = "admin-e2e", "viewer-e2e", "Sec-e2e-pass-1!" // #nosec G101 -- test-only fixture credentials
+	seedUIRoster(t, adminUser, viewerUser, pass)
+
+	const (
+		blockedHost = "cdr-e2e-stale-blocked.example.test"
+		errorHost   = "cdr-e2e-stale-error.example.test"
+	)
+	recordRequest("192.0.2.21", "CONNECT", blockedHost, "CDR_BLOCKED", "e2e-profile", "encrypted archive", "", "inspect")
+	recordRequest("192.0.2.22", "CONNECT", errorHost, "CDR_ERROR", "e2e-profile", "engine timeout", "", "inspect")
+
+	uiSrv := httptest.NewServer(newAdminUIHandler())
+	t.Cleanup(uiSrv.Close)
+
+	browser := uiE2EBrowser(t)
+	_, page := newAuthedUIPage(t, browser, uiSrv.URL, adminUser, RoleAdmin)
+	openCDRAuditTab(t, page)
+	if _, err := page.WaitForFunction(
+		`(h) => { const e = document.getElementById('cdr-audit-tbody'); return e && e.textContent.includes(h); }`,
+		errorHost,
+		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)},
+	); err != nil {
+		t.Fatalf("initial All load: table shows %q: %v", cdrAuditTableText(page), err)
+	}
+
+	// Hold the Blocked request until the Errors selection has rendered.
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	if err := page.Route("**/api/logs?status=CDR_BLOCKED*", func(route playwright.Route) {
+		go func() {
+			<-release
+			_ = route.Continue()
+		}()
+	}); err != nil {
+		t.Fatalf("route: %v", err)
+	}
+
+	if err := page.Locator(`#cdr-tab-audit button[data-arg="CDR_BLOCKED"]`).Click(); err != nil {
+		t.Fatalf("click Blocked filter: %v", err)
+	}
+	if err := page.Locator(`#cdr-tab-audit button[data-arg="CDR_ERROR"]`).Click(); err != nil {
+		t.Fatalf("click Errors filter: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		`(b) => { const e = document.getElementById('cdr-audit-tbody'); return e && !e.textContent.includes(b); }`,
+		blockedHost,
+		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)},
+	); err != nil {
+		t.Fatalf("Errors filter: table shows %q: %v", cdrAuditTableText(page), err)
+	}
+
+	// Release the superseded Blocked load and let it settle.
+	if _, err := page.ExpectResponse("**/api/logs?status=CDR_BLOCKED*", func() error {
+		close(release)
+		return nil
+	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(10000)}); err != nil {
+		t.Fatalf("the held Blocked response never arrived: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+
+	got := cdrAuditTableText(page)
+	if !strings.Contains(got, errorHost) {
+		t.Errorf("a late response from the superseded Blocked selection overwrote the Errors view; table shows %q", got)
 	}
 }
