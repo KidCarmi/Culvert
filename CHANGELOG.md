@@ -9,6 +9,25 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Enabling HA on a replacement node no longer discards the evidence that
+  another node led (CHAOS-146).** The fencing lease records every grant in a
+  history key, and a grant replaces that key in the same transaction that reads
+  it — so the evidence a new leader decides from is consumed by the very act of
+  taking the lease. A boot resume and a lease recovery therefore record the
+  grant durably before taking it, and a promotion arms the publication gate
+  before taking it. HA enable did neither, because "genesis starts unarmed" was
+  reasoned about a brand-new deployment — and enable's only precondition is
+  that this process holds no HA role, which a **replacement** node whose
+  predecessor's data planes are still enrolled satisfies just as well. Enabling
+  HA on such a node read the record saying the former leader had held the
+  lease, discarded it, and started with the publication gate unarmed and
+  nothing written down that a later attempt could recover. HA enable now
+  records its grant before taking it and takes the same decision from it that a
+  resume does, arming the gate — audited, and on disk before the node claims
+  the leader role — when the backend itself says another node led. A gate that
+  cannot be written refuses the enable and leaves a clean, retryable node. A
+  genuinely new deployment is unchanged: a fresh backend holds no previous
+  grant, so nothing arms.
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
   the live count of running matches, booked and given back one for one, so the
