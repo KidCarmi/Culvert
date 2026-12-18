@@ -20,7 +20,7 @@ cli service (profile cli), command ["-h"], CULVERT_CA_PASSPHRASE passthrough	doc
 HA proxy build: . (source deploy), entrypoint sh -c	docker-compose.ha.yml:59,115	culvert HA/DP	deployment-only	file edit	Release Management does not reach HA nodes (header L10-14).
 HA ports 8080,1080,9090,50051 published	docker-compose.ha.yml:73-76	culvert CP	deployment-only	file edit	-
 HA command lacks -request-log	docker-compose.ha.yml:129-145	culvert CP	deployment-only	file edit	Documented in docs/operator/audit-and-request-log-persistence.md:30.
-HA_TOKEN -> CULVERT_HA_TOKEN env (not argv)	docker-compose.ha.yml:86-89,155-172	culvert standby	secret	GUI generates; operator exports	-
+HA_TOKEN -> CULVERT_HA_TOKEN env (not argv)	docker-compose.ha.yml:86-90,165-182	culvert standby	secret	GUI generates; operator exports	-
 DP --enroll $ENROLL_URL on argv	docker-compose.ha.yml:268-269	culvert DP	secret (single-use token)	GUI generates; operator exports	Inconsistent with HA_TOKEN argv rationale.
 DP has no -ui-users-file / -ui-port flag (ui defaults to 9090, not published)	docker-compose.ha.yml:255-266	culvert DP	deployment-only	none	UI listener reachable on compose network only.
 maint-agent override: /run/culvert-maint mounted ro, group_add CULVERT_MAINT_GID, CULVERT_MAINT_AGENT_URL	docker-compose.maint-agent.yml:35,40-41,45	culvert -> culvert-maint	deployment-only	installer (scripts/install.sh agent wiring) or file edit	Never mounts docker.sock.

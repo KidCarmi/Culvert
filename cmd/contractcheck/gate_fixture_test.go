@@ -290,8 +290,43 @@ func gateBase() gateTree {
 		gateManifest:                          gateManifestHead + gateCapWidget + gateCapInternal + gateCapBaseline + gateManifestTail,
 		gateFrontendKey:                       gateFrontend,
 		"contracts/registry.yaml":             gateRegistry,
+		// The release builds the variant registry is checked against
+		// (surface/variants_evidence.go): the product ships linux/amd64.
+		".github/actions/build-release-binaries/action.yml": gateReleaseAction,
+		".github/workflows/release.yml":                     gateReleaseWorkflow,
+		"Dockerfile":                                        gateDockerfile,
+		"scripts/install.sh":                                "#!/bin/sh\n( cd cmd/agent && go build -o agent . )\n",
 	}
 }
+
+const gateReleaseAction = `runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GOOS: ${{ inputs.goos }}
+        GOARCH: ${{ inputs.goarch }}
+      run: CGO_ENABLED=0 go build -trimpath -o gate .
+`
+
+const gateReleaseWorkflow = `on: push
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+    steps:
+      - uses: ./.github/actions/build-release-binaries
+        with:
+          goos: ${{ matrix.goos }}
+          goarch: ${{ matrix.goarch }}
+`
+
+const gateDockerfile = "FROM golang:1.27 AS builder\nARG TARGETOS\nARG TARGETARCH\n" +
+	"RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o /gate .\n" +
+	"FROM alpine:3\nCOPY --from=builder /gate /gate\nENTRYPOINT [\"/gate\"]\n"
 
 // clone copies a tree for a mutation.
 func (g gateTree) clone() gateTree { return maps.Clone(g) }
