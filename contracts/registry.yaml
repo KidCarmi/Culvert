@@ -2209,6 +2209,8 @@ contracts:
         - "an accepted write to a capability that changes traffic handling that a request through the production proxy handler does not enforce (before a restart, after it, or on the data plane), while the owner's accessor reports it in force"
         - "a row that declares Traffic without a Probe, or switching a row's Traffic off (refused by the surface gate against the base without an approved amended record, and by TestManagementSurfaceHarness_TrafficRequiresProbe while the row's engine binds a Probe)"
         - "an admin read surface, diagnose verb, support bundle or audit entry that carries a bound secret's value in any encoding"
+        - "a bound engine's Effective, State or Fingerprint accessor that returns anything but a value read through the capability's declared owner_accessor (a probe constant, the probe itself, test-local state, other product state or a locally built owner), or a Reload, ReloadState or Audited reader that reads test-local state or the live owner"
+        - "removing or rewriting a harness assertion site, its checked arguments or guards, an assertion helper or a phase-naming fault or phase table, or any statement of a harness function the registered MGT-001 tests reach, or adding one there that exits early or has effects before base evidence runs, without a new MGT-001 record that an owner signature over its harness digest approves"
     tests:
       - {file: "mgmt_surface_bindings_test.go", name: TestManagementSurfaceConformance}
       - {file: "mgmt_surface_bindings_test.go", name: TestSecretNonDisclosureCrawler}
