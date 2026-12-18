@@ -51,6 +51,12 @@ type chaos87IdP struct {
 	// land in the middle of it (round 16). An atomic.Value because the handler
 	// goroutine reads it while the gate installs it.
 	hold atomic.Value // chan struct{}
+	// held counts the requests blocked on the CURRENT hold (holdRequests
+	// zeroes it). A waiter reads it instead of a hits baseline: a baseline
+	// read after the fetching goroutine started misses a fetch that was
+	// already on the wire, and then waits for a second one the hold never
+	// lets through.
+	held atomic.Int64
 	// status, when non-zero, makes the handler answer that HTTP status instead
 	// of the document. `down` already covers the 5xx/outage case (it answers
 	// 503, which IS stale-eligible); this is for the DEFINITIVE answers — 404
@@ -79,6 +85,7 @@ func (r *IdPRegistry) liveRemoteSource(id string) string {
 // release func is called. Safe to call before any request has been served.
 func (m *chaos87IdP) holdRequests() (release func()) {
 	ch := make(chan struct{})
+	m.held.Store(0)
 	m.hold.Store(ch)
 	var once sync.Once
 	return func() {
@@ -96,6 +103,7 @@ func newChaos87IdP(t *testing.T) *chaos87IdP {
 	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		m.hits.Add(1)
 		if h, ok := m.hold.Load().(chan struct{}); ok && h != nil {
+			m.held.Add(1)
 			<-h
 		}
 		if m.down.Load() {
@@ -4352,9 +4360,8 @@ func chaos87GoDark(t *testing.T, id string) {
 // failing, or the loop goroutine would outlive the test still blocked.
 func chaos87WaitForHeldFetch(t *testing.T, idp *chaos87IdP, release func()) {
 	t.Helper()
-	before := idp.hits.Load()
 	deadline := time.Now().Add(20 * time.Second)
-	for idp.hits.Load() == before {
+	for idp.held.Load() == 0 {
 		if time.Now().After(deadline) {
 			release()
 			t.Fatal("the recovery compile never reached the held endpoint")
