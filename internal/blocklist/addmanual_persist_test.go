@@ -9,6 +9,7 @@ package blocklist
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -145,10 +146,24 @@ func TestBlocklist_AddManualBulk_EmptyIsNoOp(t *testing.T) {
 	b := freshBLWithSidecars(path)
 	b.Save()
 
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read main before: %v", err)
+	// CHAOS-147 / CLU-010 R2: a Save of an empty, unproven list writes
+	// nothing, so the baseline here is legitimately an ABSENT file (an empty
+	// main file would make the next start parse an unrestored list as an
+	// authoritative empty one and publish a fleet-wide clear). The property
+	// under test is unchanged — an empty-input bulk must leave the on-disk
+	// state exactly as it found it — so both reads tolerate absence and the
+	// comparison still pins any write this call makes.
+	readMain := func(when string) []byte {
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			t.Fatalf("read main %s: %v", when, err)
+		}
+		return data
 	}
+	before := readMain("before")
 
 	for _, batch := range [][]string{nil, {}, {"", "   ", "\t"}} {
 		if got := b.AddManualBulk(batch); got != 0 {
@@ -156,10 +171,7 @@ func TestBlocklist_AddManualBulk_EmptyIsNoOp(t *testing.T) {
 		}
 	}
 
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read main after: %v", err)
-	}
+	after := readMain("after")
 	if !bytes.Equal(before, after) {
 		t.Fatalf("empty-input AddManualBulk mutated main file:\nbefore=%q\nafter =%q", string(before), string(after))
 	}

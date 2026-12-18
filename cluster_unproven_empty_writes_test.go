@@ -19,6 +19,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -49,6 +50,26 @@ type cuwOwner struct {
 
 func cuwOwners() []cuwOwner {
 	return []cuwOwner{
+		// CHAOS-147. setEmpty is ClearAll, the step a replace-mode import
+		// takes before installing an archive's blocklist: over an already
+		// empty, unproven store it must assert nothing (R1), and the save it
+		// is followed by must not leave a file a restart reads as parsed (R2).
+		{"blocked_hosts", func(t *testing.T, p string) cuwOps {
+			b := blocklist.New()
+			ccpMust(t, func() error {
+				err := b.Load(p)
+				if os.IsNotExist(err) {
+					return nil
+				}
+				return err
+			}())
+			return cuwOps{
+				setEmpty: b.ClearAll,
+				setOne:   func() { b.AddManual("cuw.example") },
+				save:     b.Save,
+				auth:     b.ContentsAuthoritative,
+			}
+		}},
 		{"policy_rules", func(t *testing.T, p string) cuwOps {
 			s := &PolicyStore{}
 			ccpMust(t, s.Load(p))

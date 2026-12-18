@@ -71,6 +71,19 @@ type Store struct {
 	feedSrc    map[string]string // host → feed URL attribution (lazily initialized)
 	path       string
 	mode       string // "block" (default) or "allow"
+	// proven records that the published contents — List(), the set the
+	// cluster configuration snapshot carries as blocked_hosts — are this
+	// node's authority rather than the residue of a load that restored
+	// nothing (CLU-010). It is true once Load parsed an existing main file,
+	// once a peer configuration snapshot installed a set
+	// (ReplaceFeedEntries / ApplyDelta, which assert unconditionally so a
+	// promoted standby republishes the leader's list), or once a mutation in
+	// this process CHANGED the contents. A no-op mutation asserts nothing
+	// (CLU-010 R1), so a configuration import in replace mode that restores
+	// no blocklist over an already-empty one leaves the list unproven.
+	// Authority is never withdrawn. Read and written under mu.
+	proven bool
+
 	// manualLoadErr is why the .manual sidecar existed but could not be read
 	// at Load (nil when it loaded or did not exist). Memory then holds no
 	// manual marks while the file still holds them (ManualLoadErr).
@@ -122,6 +135,30 @@ func (b *Store) markManualLocked() {
 	if b.path != "" {
 		b.gens.Mutated(b.path + ".manual")
 	}
+}
+
+// proveLocked records the published contents as this node's authority. Called
+// only where the step actually changed what List() returns, or from a peer
+// install. Must be called with b.mu held for writing.
+func (b *Store) proveLocked() { b.proven = true }
+
+// ListForPublish returns the published contents and whether they are
+// authority, from ONE critical section. The cluster capture must read both
+// together: read apart, a concurrent failed first write can pair contents
+// read before it with the authority it set, and an empty list is then
+// published as a clear for a change that was rolled back (CLU-010).
+func (b *Store) ListForPublish() (hosts []string, authoritative bool) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.listLocked(), b.proven
+}
+
+// ContentsAuthoritative reports whether the published contents are authority.
+// It is the bare reader: the cluster capture must use ListForPublish instead.
+func (b *Store) ContentsAuthoritative() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.proven
 }
 
 // Mode returns the current list mode: "block" (default) or "allow".
@@ -293,6 +330,15 @@ func (b *Store) Load(path string) error {
 	b.exceptions = exceptions
 	b.feedSrc = feedSrc
 	b.manualLoadErr = manualErr
+	// CLU-010: an existing main file that parsed whole restored this node's
+	// contents, so they are authority — an empty one included (an operator
+	// who deleted the last entry had it written). A scan error restored only
+	// part of the file, so it proves nothing; neither does the ENOENT return
+	// above, which is why a control plane whose file is missing publishes the
+	// list as absent instead of clearing the fleet's copies.
+	if scanErr == nil {
+		b.proveLocked()
+	}
 	b.mu.Unlock()
 	return scanErr
 }
@@ -321,6 +367,24 @@ func (b *Store) SaveErr() error {
 	b.saveMu.Lock()
 	defer b.saveMu.Unlock()
 	b.mu.RLock()
+	// CLU-010 R2: never record an unproven empty list as a parsed one. A
+	// control plane that restored no main file holds an empty, unproven list
+	// and publishes it as absent; writing the empty file here would make the
+	// NEXT start parse it as an authoritative empty list and publish a clear
+	// that wipes every data plane's copy — the same second-restart defect the
+	// policy store's adopt path had. Nothing is lost: a mutation that empties
+	// a proven list still writes, because the mutation proves it.
+	// CLU-010 R2: never record an unproven empty list as a parsed one. A
+	// control plane that restored no main file holds an empty, unproven list
+	// and publishes it as absent; writing the empty file here would make the
+	// NEXT start parse it as an authoritative empty list and publish a clear
+	// that wipes every data plane's copy — the same second-restart defect the
+	// policy store's adopt path had. Nothing is lost: a mutation that empties
+	// a proven list still writes, because the mutation proves it.
+	if !b.proven && len(b.exact) == 0 && len(b.wildcards) == 0 {
+		b.mu.RUnlock()
+		return nil
+	}
 	var buf strings.Builder
 	for h := range b.exact {
 		buf.WriteString(h)
@@ -594,12 +658,18 @@ func (b *Store) IsBlocked(host string) bool {
 func (b *Store) Add(host string) {
 	host = strings.ToLower(strings.TrimSpace(host))
 	b.mu.Lock()
+	changed := false
 	if strings.HasPrefix(host, "*.") {
+		changed = !b.wildcards[host[1:]]
 		b.wildcards[host[1:]] = true
 	} else {
+		changed = !b.exact[host]
 		b.exact[host] = true
 	}
 	b.markMainLocked()
+	if changed {
+		b.proveLocked() // CLU-010 R1: only a step that changed the contents proves them
+	}
 	b.mu.Unlock()
 }
 
@@ -657,6 +727,11 @@ func (b *Store) ReplaceFeedEntries(hosts []string) {
 	b.exact = newExact
 	b.wildcards = newWildcards
 	b.markMainLocked()
+	// CLU-010 peer install: a configuration snapshot the node applied is the
+	// leader's authority, asserted even when the set equals what this node
+	// already held, so a promoted standby republishes the leader's list
+	// instead of withholding it as unproven.
+	b.proveLocked()
 	b.mu.Unlock()
 }
 
@@ -679,14 +754,20 @@ func (b *Store) ReplaceFeedEntries(hosts []string) {
 func (b *Store) AddManual(host string) {
 	host = strings.ToLower(strings.TrimSpace(host))
 	b.mu.Lock()
+	changed := !b.manual[host]
 	if strings.HasPrefix(host, "*.") {
+		changed = changed || !b.wildcards[host[1:]]
 		b.wildcards[host[1:]] = true
 	} else {
+		changed = changed || !b.exact[host]
 		b.exact[host] = true
 	}
 	b.manual[host] = true
 	b.markMainLocked()
 	b.markManualLocked()
+	if changed {
+		b.proveLocked() // CLU-010 R1
+	}
 	b.mu.Unlock()
 	b.saveManual()
 	b.Save()
@@ -763,6 +844,7 @@ func (b *Store) AddManualBulkErr(hosts []string) (int, error) {
 	if dirty {
 		b.markMainLocked()
 		b.markManualLocked()
+		b.proveLocked() // CLU-010 R1: a bulk set that changed nothing proves nothing
 	}
 	b.mu.Unlock()
 	if !dirty {
@@ -804,15 +886,21 @@ func (b *Store) Remove(host string) { _ = b.RemoveErr(host) }
 func (b *Store) RemoveErr(host string) error {
 	host = strings.ToLower(strings.TrimSpace(host))
 	b.mu.Lock()
+	changed := b.manual[host]
 	if strings.HasPrefix(host, "*.") {
+		changed = changed || b.wildcards[host[1:]]
 		delete(b.wildcards, host[1:])
 	} else {
+		changed = changed || b.exact[host]
 		delete(b.exact, host)
 	}
 	delete(b.manual, host)
 	delete(b.feedSrc, host)
 	b.markMainLocked()
 	b.markManualLocked()
+	if changed {
+		b.proveLocked() // CLU-010 R1: removing a host that was not listed proves nothing
+	}
 	b.mu.Unlock()
 	return b.saveManualErr()
 }
@@ -821,6 +909,11 @@ func (b *Store) RemoveErr(host string) error {
 func (b *Store) List() []string {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	return b.listLocked()
+}
+
+// listLocked is List's body. Caller holds b.mu (read or write).
+func (b *Store) listLocked() []string {
 	out := make([]string, 0, len(b.exact)+len(b.wildcards))
 	for h := range b.exact {
 		out = append(out, h)
@@ -890,12 +983,21 @@ func (b *Store) Count() int {
 // exceptions and mode. Used by config import "replace" mode.
 func (b *Store) ClearAll() {
 	b.mu.Lock()
+	// CLU-010 R1, and the reason this is computed rather than asserted: a
+	// configuration import in replace mode calls ClearAll before installing
+	// the archive's blocklist, so an import carrying NO blocklist over an
+	// already-empty store must not record an empty list as authority — a
+	// control plane would then publish it to the fleet as a clear.
+	changed := len(b.exact) > 0 || len(b.wildcards) > 0 || len(b.manual) > 0 || len(b.feedSrc) > 0
 	b.exact = map[string]bool{}
 	b.wildcards = map[string]bool{}
 	b.manual = map[string]bool{}
 	b.feedSrc = map[string]string{}
 	b.markMainLocked()
 	b.markManualLocked()
+	if changed {
+		b.proveLocked()
+	}
 	b.mu.Unlock()
 }
 
@@ -929,6 +1031,7 @@ func (b *Store) RemoveByFeedSourceErr(feedURL string) (int, error) {
 	}
 	if removed > 0 {
 		b.markMainLocked()
+		b.proveLocked() // CLU-010 R1
 	}
 	b.mu.Unlock()
 	if removed == 0 {
@@ -1035,6 +1138,7 @@ func (b *Store) RemoveUnattributedFeedEntriesErr() (int, error) {
 	}
 	if removed > 0 {
 		b.markMainLocked()
+		b.proveLocked() // CLU-010 R1
 	}
 	b.mu.Unlock()
 	if removed == 0 {
@@ -1237,6 +1341,7 @@ func (b *Store) mergeApply(entries []string, source string) (added int, attribut
 	}
 	if added > 0 || attributed {
 		b.markMainLocked()
+		b.proveLocked() // CLU-010 R1
 	}
 	return added, attributed
 }

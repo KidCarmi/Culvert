@@ -165,6 +165,24 @@ func buildBlocklistDelta(base, target int64, oldHosts, newHosts []string, fp str
 		d.Resync = true
 		return d
 	}
+	// CHAOS-147: a nil newHosts means the published blocklist is ABSENT — the
+	// store restored nothing and nothing changed it, so this node asserts no
+	// target set (CLU-010). Diffing toward nil would record "remove
+	// everything" and the delta path would wipe the fleet's blocklist that the
+	// full path's skip exists to preserve. Mark it a resync marker so a data
+	// plane at this base takes the full path, where absent means keep, and
+	// clear the advertised fingerprint: there is no target to converge on.
+	// CHAOS-147: a nil newHosts means the published blocklist is ABSENT — the
+	// store restored nothing and nothing changed it, so this node asserts no
+	// target set (CLU-010). Diffing toward nil would record "remove
+	// everything" and the delta path would wipe the fleet's blocklist that the
+	// full path's skip exists to preserve. Mark it a resync marker so a data
+	// plane at this base takes the full path, where absent means keep, and
+	// clear the advertised fingerprint: there is no target to converge on.
+	if newHosts == nil {
+		d.Resync, d.FP = true, ""
+		return d
+	}
 	added, removed := diffHosts(oldHosts, newHosts)
 	d.bytes = hostSliceBytes(added) + hostSliceBytes(removed)
 	if d.bytes > maxSingleDeltaBytes {
@@ -263,6 +281,14 @@ func (r *blocklistDeltaRing) newestFP(want int64) (fp string, ok bool) {
 	}
 	newest := r.entries[len(r.entries)-1]
 	if newest.Version != want {
+		return "", false
+	}
+	// CHAOS-147: a version whose blocklist was published as absent advertises
+	// no fingerprint. Reporting "" as known would make every data plane that
+	// legitimately kept its own entries read as drifted, and the idle-drift
+	// check would force a full resync on every poll for as long as the control
+	// plane's own list stays unproven.
+	if newest.FP == "" {
 		return "", false
 	}
 	return newest.FP, true
