@@ -553,15 +553,16 @@ func validateRuleIngress(rule PolicyRule) error {
 	return checkRuleIngress(context.Background(), rule).strict()
 }
 
-// checkRuleIngress is checkRuleShape plus two state-independent checks:
+// checkRuleIngress is checkRuleShape plus three state-independent checks:
 //
 //   - the reserved-"Any" door (POL-008), for every rule type: an auth rule
 //     scopes its destination through the same matcher (matchDestNorm), so a
 //     destCategory "any" is as inert there as on an access rule;
 //   - the source literal check, for an access rule only; an auth rule scopes
-//     clients with subjectMatch, which validateAuthRule covers.
+//     clients with subjectMatch, which validateAuthRule covers;
+//   - the sslAction check, for an access rule only (validateRuleSSLAction).
 //
-// Being in the core, both reach every operator-facing door, the ruleset
+// Being in the core, all three reach every operator-facing door, the ruleset
 // import included (policy_ruleset_ingress.go). The stored and wire doors do
 // not run it: a stored reserved-name variant keeps loading and is reported by
 // the unresolved-reference diagnostics (policy_category_health.go), never
@@ -574,7 +575,26 @@ func checkRuleIngress(ctx context.Context, rule PolicyRule) ruleCheck {
 	if c.err == nil && ruleTypeOf(&rule) != ruleTypeAuth {
 		c.err = validateRuleSourceIP(rule.SourceIP)
 	}
+	if c.err == nil && ruleTypeOf(&rule) != ruleTypeAuth {
+		c.err = validateRuleSSLAction(rule.SSLAction)
+	}
 	return c
+}
+
+// validateRuleSSLAction refuses an access rule's sslAction that is not exactly
+// "Inspect", "Bypass" or absent (absent is a bypass).
+//
+// The tunnel decision compares the stored value exactly (resolveSSLDecision,
+// proxy.go): only "Inspect" inspects. Nothing checked the value on the way in,
+// so "inspect" (the spelling the request log prints) or any other string was
+// accepted, listed as written and never decrypted. Exact for the reason the
+// action check is (checkAccessRule): there is a caller to tell. The value is
+// never canonicalized, and a stored rule keeps loading and deciding as before.
+func validateRuleSSLAction(a SSLAction) error {
+	if a == "" || a == SSLInspect || a == SSLBypass {
+		return nil
+	}
+	return fmt.Errorf("sslAction must be %s or %s", SSLInspect, SSLBypass)
 }
 
 // validateDestCategoryNotReservedVariant refuses a destCategory that case-folds
