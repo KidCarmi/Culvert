@@ -279,6 +279,18 @@ func TestDownloadAndParse_OK(t *testing.T) {
 	}
 }
 
+// TestDownloadAndParse_UnparsableURL pins the request-construction failure.
+// It used to be covered only when the CHAOS-50 startup tests' background feed
+// loop (FeedURL "\x7f://invalid") happened to run its first round before the
+// test's context was cancelled, so the sharded-versus-unsharded coverage audit
+// saw the block in one run and not the other.
+func TestDownloadAndParse_UnparsableURL(t *testing.T) {
+	_, err := downloadAndParse(context.Background(), "\x7f://invalid")
+	if err == nil || !strings.HasPrefix(err.Error(), "build request: ") {
+		t.Fatalf("downloadAndParse(unparsable URL) error = %v, want a \"build request: \" error", err)
+	}
+}
+
 func TestDownloadAndParse_HTTPError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
