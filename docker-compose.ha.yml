@@ -140,6 +140,7 @@ services:
           -threat-feed-db /data/threatfeeds.json
           -cat-feed-db /data/catfeeddb
           -ui-users-file /data/ui_users.json
+          -revocations-file /data/revocations.json
           -fileprofiles-file /data/fileprofiles.json
           -idp-profiles-file /data/idp_profiles.json
           -cluster-db /data/cluster.json"
