@@ -77,8 +77,11 @@ func TestUseTestEncryptIterations_RefusesBelowTheDecryptFloor(t *testing.T) {
 	}
 }
 
-// overrideCallers lists the non-test Go files under root, other than this
-// package's ca.go, that mention UseTestEncryptIterations.
+// overrideCallers lists the non-test Go and assembly files under root, other
+// than this package's ca.go, that mention UseTestEncryptIterations or the
+// testEncryptIterations variable. A //go:linkname directive or an assembly
+// reference must spell the variable's name literally, so naming it is the
+// only way to reach it from outside the package.
 func overrideCallers(root string) (hits []string, seen int, err error) {
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -91,7 +94,7 @@ func overrideCallers(root string) (hits []string, seen int, err error) {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		if (!strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, ".s")) || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
 		rel, _ := filepath.Rel(root, path)
@@ -103,7 +106,7 @@ func overrideCallers(root string) (hits []string, seen int, err error) {
 		if err != nil {
 			return err
 		}
-		if bytes.Contains(src, []byte("UseTestEncryptIterations")) {
+		if bytes.Contains(src, []byte("UseTestEncryptIterations")) || bytes.Contains(src, []byte("testEncryptIterations")) {
 			hits = append(hits, rel)
 		}
 		return nil
@@ -117,12 +120,18 @@ func overrideCallers(root string) (hits []string, seen int, err error) {
 // its own control, so a walk that inspects nothing cannot pass.
 func TestUseTestEncryptIterations_OnlyTestsCallIt(t *testing.T) {
 	control := t.TempDir()
-	if err := os.WriteFile(filepath.Join(control, "prod.go"),
-		[]byte("package x\nfunc init() { ca.UseTestEncryptIterations(100000) }\n"), 0o600); err != nil {
-		t.Fatal(err)
+	for name, src := range map[string]string{
+		"prod.go": "package x\nfunc init() { ca.UseTestEncryptIterations(100000) }\n",
+		"link.go": "package x\n//go:linkname weak github.com/KidCarmi/Culvert/internal/ca.testEncryptIterations\nvar weak atomic.Int32\n",
+		"asm.s":   "TEXT ·poke(SB),4,$0\n\tMOVL $100000, github.com∕KidCarmi∕Culvert∕internal∕ca·testEncryptIterations(SB)\n",
+		"ok.go":   "package x\nfunc init() {}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(control, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if hits, _, err := overrideCallers(control); err != nil || len(hits) != 1 {
-		t.Fatalf("control: hits = %v, err = %v; want the one production caller", hits, err)
+	if hits, _, err := overrideCallers(control); err != nil || len(hits) != 3 {
+		t.Fatalf("control: hits = %v, err = %v; want the caller, the linkname and the assembly reference", hits, err)
 	}
 
 	root, err := filepath.Abs(filepath.Join("..", ".."))
@@ -141,5 +150,23 @@ func TestUseTestEncryptIterations_OnlyTestsCallIt(t *testing.T) {
 	}
 	for _, h := range hits {
 		t.Errorf("%s: non-test code mentions UseTestEncryptIterations; production must always derive keys at pbkdf2Iter", h)
+	}
+}
+
+// TestIterationsFor_IgnoresTheOverrideOutsideATestBinary is the runtime
+// barrier's proof: with the override set, a process that is not a test
+// binary still derives keys at pbkdf2Iter. It covers a write the wall cannot
+// see, such as one through //go:linkname in a production build.
+func TestIterationsFor_IgnoresTheOverrideOutsideATestBinary(t *testing.T) {
+	restore := UseTestEncryptIterations(MinBundleIterations)
+	defer restore()
+	if got := iterationsFor(false); got != pbkdf2Iter {
+		t.Fatalf("outside a test binary: iterations = %d, want %d", got, pbkdf2Iter)
+	}
+	if got := iterationsFor(true); got != MinBundleIterations {
+		t.Fatalf("inside a test binary: iterations = %d, want the override %d", got, MinBundleIterations)
+	}
+	if got := encryptIterations(); got != MinBundleIterations {
+		t.Fatalf("this test binary: encryptIterations() = %d, want the override %d", got, MinBundleIterations)
 	}
 }

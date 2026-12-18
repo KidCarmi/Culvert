@@ -39,6 +39,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"golang.org/x/crypto/pbkdf2"
@@ -228,10 +229,14 @@ const (
 // up to pbkdf2Iter.
 const MinBundleIterations = 100_000
 
-// testEncryptIterations replaces pbkdf2Iter in EncryptBundle when non-zero.
-// Only UseTestEncryptIterations sets it, and no non-test source in the module
-// may call that (TestUseTestEncryptIterations_OnlyTestsCallIt is the wall), so
-// a production binary always writes pbkdf2Iter.
+// testEncryptIterations replaces pbkdf2Iter in EncryptBundle when non-zero
+// and the process is a test binary. Only UseTestEncryptIterations sets it,
+// and no non-test source in the module may name either of them
+// (TestUseTestEncryptIterations_OnlyTestsCallIt is the wall). The
+// testing.Testing gate is the second, runtime barrier: a write that slips
+// past the wall, such as a //go:linkname to this variable, still has no
+// effect outside a test binary, so a production build always writes
+// pbkdf2Iter. testing.Testing is set by the linker only for go test builds.
 var testEncryptIterations atomic.Int32
 
 // UseTestEncryptIterations makes EncryptBundle derive keys with n PBKDF2
@@ -244,6 +249,9 @@ var testEncryptIterations atomic.Int32
 // and the floor check stays exercised. It panics otherwise: a test asking for
 // less is a bug, not a condition to handle.
 func UseTestEncryptIterations(n int) (restore func()) {
+	if !testing.Testing() {
+		panic("ca: UseTestEncryptIterations called outside a test binary")
+	}
 	if n < MinBundleIterations || n > pbkdf2Iter {
 		panic(fmt.Sprintf("ca: test encrypt iterations %d outside [%d, %d]", n, MinBundleIterations, pbkdf2Iter))
 	}
@@ -253,7 +261,13 @@ func UseTestEncryptIterations(n int) (restore func()) {
 
 // encryptIterations is the PBKDF2 iteration count EncryptBundle writes.
 func encryptIterations() int {
-	if n := testEncryptIterations.Load(); n != 0 {
+	return iterationsFor(testing.Testing())
+}
+
+// iterationsFor is encryptIterations with the test-binary check passed in,
+// so a test can prove the override is ignored outside a test binary.
+func iterationsFor(inTestBinary bool) int {
+	if n := testEncryptIterations.Load(); n != 0 && inTestBinary {
 		return int(n)
 	}
 	return pbkdf2Iter
