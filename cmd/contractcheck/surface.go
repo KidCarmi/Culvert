@@ -125,6 +125,21 @@ func runSurface(args []string, out io.Writer) error {
 // builds are checked against whichever registry applies.
 var surfaceVariants map[string][]surface.Variant
 
+// readBindingsAndHarness loads the behavioural-binding inputs and, with them,
+// the base harness the bindings are compared against. Without -bindings
+// neither is read.
+func readBindingsAndHarness(in *surface.RunInput, f *surfaceFlags) error {
+	if f.bindings == "" {
+		return nil
+	}
+	var err error
+	if in.Bindings, err = bindingsInput(f); err != nil {
+		return err
+	}
+	in.Harness, err = harnessInput(f.base)
+	return err
+}
+
 func surfaceInput(f *surfaceFlags) (*surface.RunInput, func(), error) {
 	in := &surface.RunInput{Repo: ".", Today: f.today, RequireInputs: f.enforce, Options: surface.Options{Variants: surfaceVariants}}
 	noop := func() {}
@@ -157,13 +172,8 @@ func surfaceInput(f *surfaceFlags) (*surface.RunInput, func(), error) {
 	if in.Approved, err = readApprovals(f.approvals); err != nil {
 		return nil, noop, err
 	}
-	if f.bindings != "" {
-		if in.Bindings, err = bindingsInput(f); err != nil {
-			return nil, noop, err
-		}
-		if in.Harness, err = harnessInput(f.base); err != nil {
-			return nil, noop, err
-		}
+	if err := readBindingsAndHarness(in, f); err != nil {
+		return nil, noop, err
 	}
 	if f.frontend == "" {
 		return in, noop, nil
