@@ -490,6 +490,10 @@ jobs:
       - name: Run tests with race detector
         env:
           TEST_SEED: "20260421"   # same seed as the other gates — reproducible reruns
+          # Every test at production bcrypt cost. The root test binary hashes
+          # at bcrypt.MinCost elsewhere (main_test.go TestMain); this run, on
+          # every release tag and weekly, keeps the pre-seam qualification.
+          CULVERT_TEST_BCRYPT_COST: production
         run: go test -v -race -count=1 -timeout=60m -coverprofile=coverage.out ./...
 
       - name: Check coverage threshold (≥ 55%)
