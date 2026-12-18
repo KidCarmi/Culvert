@@ -3619,6 +3619,171 @@ does not make a latency claim; §18's rule applies.
   rebuild is still not reproducible — which is exactly why the version binds a
   digest rather than a build.
 
+## 23. Coverage verdict fusion: the floors run where the profile is made
+
+Status: implemented on `claude/ci-coverage-verdict-fusion` (base `d2fc865`).
+§22, the December runner-saturation baseline these figures come from, is in
+its own pull request; the two are independent.
+
+### 23.1 Hypothesis
+
+Both gates enforced the coverage floors in a job of their own: Fast
+`coverage-floors` and QA `qa-coverage`. Each job needed the race verdict,
+downloaded the profile the verdict had just uploaded, re-ran the producer's
+usability guard, and ran `.github/scripts/coverage-floor.sh`. The script is
+the only work in the job, and it takes **0.9 s** (QA run 49861023071, job
+153692031348).
+
+With 40 runners saturated, every dependency level re-enters the
+account-wide queue (§22.3). So the job cost a full queue wait, a runner
+start, a checkout, a Go setup and an artifact download, all to run less than
+a second of work.
+
+Running the same script on the same file in the verdict job removes one
+dependency level from both gates. It changes nothing about what is
+enforced.
+
+### 23.2 Baseline (observed, 2026-12-16, 14:00–21:00 UTC)
+
+| | Queue before the floor job | Work in the job |
+|---|---|---|
+| Fast `coverage-floors` (n = 46) | p50 7.5 min, p90 15.8 min | 0.4 min |
+| QA `qa-coverage`, run 49861023071 | 290 s (verdict done 18:37:43, floors started 18:42:33) | 18 s: 4.5 s checkout, 9.3 s Go setup, 0.6 s download, 0.9 s floors |
+
+### 23.3 The change
+
+`qa-race-shards.yml` `race-verdict` now ends its coverage path with four
+steps, in this order:
+
+1. guard (unchanged)
+2. upload of `${{ inputs.coverage-artifact }}` (unchanged: path
+   `coverage.out`, 30-day retention, `if-no-files-found: error`)
+3. qualification fault `coverage-floor-fails`, which only runs when
+   `inputs.fault` names it
+4. `.github/scripts/coverage-floor.sh coverage.out`, with no `if:` and no
+   `continue-on-error`
+
+A breach fails the verdict job, and so fails the caller's race job
+(`test-race`, `qa-race`). Both aggregates already require that job to be
+exactly `success`:
+- Fast requires it on a code diff.
+- QA requires it on a main push and on an audit.
+
+The separate jobs are deleted, along with their entries in the aggregates'
+`needs:` and `require-success`. QA's last justified substantive edge
+(`qa-coverage → qa-race`) goes with them, so
+`qaAllowedJobEdges` is now empty.
+
+### 23.4 What is preserved, and the evidence
+
+- **Thresholds.**
+  - `coverage-floor.sh` is not modified.
+  - `TestQAGateCoverage_FloorTableUnchanged` still pins global 55 and all
+    13 per-file rows.
+  - On the real `qa-coverage` profile of `d2fc865` (artifact 17035793036),
+    the fused step's output is **byte-identical** to the retired
+    `qa-coverage` job's log for that run: total 84.1 %, and every per-file
+    line matches.
+- **Universe, inventory, producers, skips.** The verdict, the "Registered
+  tests did not skip" check and the "Every producer must have succeeded"
+  check are untouched, and they run before the floors. Floors are reached
+  only when all of them passed.
+- **Required check names.** These are unchanged:
+  - `✅ Fast PR Gate — APPROVED`
+  - `✅ QA Gate — APPROVED`
+  - the caller job names `Gate · go test -race (sharded)` and
+    `QA · Race + coverage (sharded)`
+
+  The two deleted jobs were never required checks.
+- **Artifacts.**
+  - Name, path, retention and the single producer are unchanged
+    (`TestQAGateCoverage_ArtifactHasExactlyOneProducer`).
+  - `security-release-gate.yml` still reads `qa-coverage` by name.
+  - The fault runs **after** the upload. On a fault run, the published
+    artifact is the verdict's real profile; the harness compares the bytes.
+- **Audit compatibility.**
+  - The fault mutates `coverage.out` only. It never touches
+    `race-verdict/merged.cover.out`, which `qa-race-verdict` ships and both
+    audit comparisons read (pinned).
+  - The comparison jobs still run `coverage-floor.sh` on both profiles.
+- **Fail-closed.** `TestQAGateCoverage_FusedTailFailsClosed` runs the
+  **shipped** tail, from guard to floors, in step order and under
+  `bash -eo pipefail`, against a real module that contains every file in the
+  floor table. Each case fails the job:
+  - the profile is missing
+  - it is empty
+  - it has only a mode line
+  - it is not a profile
+  - it has a malformed block line
+  - it is incomplete (a gate-critical file is absent)
+  - it is below every floor
+  - the `coverage-floor-fails` fault is set
+
+  A complete, covered profile passes the whole tail. That positive control
+  is what the earlier single-file profile could not provide.
+
+  For the last hop, the real `needs-verdict` action refuses in each of these
+  cases:
+  - `qa-race`: `failure` or `cancelled`
+  - `qa-race`: `skipped` on the push arm
+  - `test-race`: `failure`, `skipped` or `cancelled` on a code diff
+- **Mutation controls.** Each of these mutations of the shipped engine fails
+  the walls (number of failing tests in brackets):
+  - fault moved before the upload (3)
+  - `continue-on-error` on the floor step (1)
+  - `|| true` on the floor step (6)
+  - fault also mutating `merged.cover.out` (3)
+  - floor step removed (12)
+  - guard gutted (6)
+
+### 23.5 Expected effect (inferred until the paired runs below)
+
+- **DAG depth.** One level less on each gate:
+  - Fast: classify → compile → shards → verdict(+floors) → aggregate, 5
+    levels instead of 6.
+  - QA's longest path loses its last level before the aggregate.
+- **Runner consumption.** About 18–25 runner-s less per gate execution: one
+  runner start, one checkout, one Go setup and one download. The floors'
+  ~1 s moves into a job whose Go setup already exists.
+- **Artifact transfers.** One download fewer per Fast code run and per QA
+  non-PR run.
+- **Latency.**
+  - Saturated: about one queue wait, so p50 ≈ 7.5 min on Fast and ≈ 5 min
+    on main QA, by the baseline.
+  - Unsaturated: about 20–30 s, which is the job's own start and setup.
+
+The paired runs on this branch are recorded in §23.6 as they complete.
+
+### 23.6 Qualification runs (observed 2026-12-17)
+
+| Run | Shape | What it shows |
+|---|---|---|
+| Fast PR [50012643475](https://github.com/KidCarmi/Culvert/actions/runs/50012643475) | fused | APPROVED. The floor step took 1 s inside the verdict job (49 s work). Post-shard queues: verdict 101 s, aggregate 110 s. End-to-end 18.9 min. |
+| Fast PR [50014825755](https://github.com/KidCarmi/Culvert/actions/runs/50014825755) (#2364, main's shape) | control | The separate `coverage-floors` job cost 3 s queue + 22 s work on the critical path. End-to-end 22.0 min, set by a 1.5× slower runner on the non-root lane (1,048 s), not by the floors job. |
+| Fast dispatch [50012650627](https://github.com/KidCarmi/Culvert/actions/runs/50012650627), `fault=coverage-floor-fails` | fused | The floor step failed in 1 s with 14 errors, and the aggregate refused (`test-race result=failure`). The coverage artifact uploaded first is byte-identical to `merged.cover.out` (51,796 of 63,375 blocks covered), so the fault never reached it. |
+| Fast dispatch [50019403243](https://github.com/KidCarmi/Culvert/actions/runs/50019403243), `unsharded_audit=true` | fused | Same-SHA audit. Result sets are identical: 9,226 root entries, 7,497 subtests, 32/32 skipped, 147 packages. The floors verdict agrees with the reference. The comparison fails only on 9 lost / 6 gained coverage blocks (51,798 vs 51,795). |
+
+The audit's block diff is the pre-existing class that has kept main's weekly
+audit red for five weeks. Those blocks are ticker- and goroutine-timing paths
+whose coverage depends on process lifetime. `idp_metadata_health.go:1018–1020`
+recurs in this run too, and the rest vary run to run. The fusion cannot
+produce it: the shards and the lane are unchanged, and the floor step only
+reads the merged profile after the merge. Fixing that class is a separate
+owner decision (isolated tests or recorded exceptions).
+
+Both dispatches also fail the frontend job. A dispatch builds the raw branch,
+which predates main's vite fix (#2356). The PR run, on the merge ref, passes.
+
+**Measured effect.**
+
+- **DAG depth:** one level less (observed: the floors job is gone from the graph).
+- **Runner consumption:** about 25 runner-s less per code run (observed: the control's floors job, 3 s queue + 22 s work).
+- **Artifact transfers:** one download less per run.
+- **Unsaturated latency:** about 25 s saved on the critical path (observed).
+- **Saturated latency:** one queue wait saved. Inferred, not paired. At this run's load each remaining post-shard level queued 101–110 s, and §22's baseline puts the saturated p50 per level at minutes.
+
+**Decision: accept.**
+
 ## 25. Unsharded audit reference budget (2026-12-17)
 
 The equivalence audit compares the sharded race run with one unsharded run of
