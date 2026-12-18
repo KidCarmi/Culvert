@@ -14,7 +14,9 @@ import (
 // and map literals, a fixed-length array, unkeyed and keyed [...] arrays
 // (with a constant-expression key), nested and elided literals, a
 // multi-name spec, a function literal and an array length computed from a
-// [...] literal inside a declared type.
+// [...] literal inside a declared type, and len/cap of an array holding a
+// call: such a len is not constant, and emptying the array would make it
+// one (uint64(1) << 64 then overflows and invalidates the variable).
 const stubFixture = `package fixture
 
 type T struct{ A, B int }
@@ -35,9 +37,13 @@ var (
 	fn       = func() int { return len([...]int{1, 2}) }
 	arrLen   = len([...]byte{1, 2, 3})
 	declared [len([...]int{1, 2})]int
+	shift    = uint64(1) << len([64]int{g()})
+	capped   = cap([...]int{g(), 2})
 )
 
 func F() []T { return []T{{1, 2}} }
+
+func g() int { return 1 }
 `
 
 // scopeTypes type-checks one parsed file and returns the declared type of
@@ -63,6 +69,36 @@ func diffTypes(full, stub map[string]string) []string {
 	return d
 }
 
+// keptElements counts, per package-level variable, the composite-literal
+// elements its initializer still holds outside len/cap operands (which the
+// stub keeps whole by design).
+func keptElements(f *ast.File) map[string]int {
+	kept := map[string]int{}
+	for _, decl := range f.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs := spec.(*ast.ValueSpec)
+			for _, v := range vs.Values {
+				ast.Inspect(v, func(n ast.Node) bool {
+					if call, ok := n.(*ast.CallExpr); ok {
+						if id, ok := call.Fun.(*ast.Ident); ok && (id.Name == "len" || id.Name == "cap") {
+							return false
+						}
+					}
+					if lit, ok := n.(*ast.CompositeLit); ok {
+						kept[vs.Names[0].Name] += len(lit.Elts)
+					}
+					return true
+				})
+			}
+		}
+	}
+	return kept
+}
+
 // TestParseFile_OutsideStubKeepsEveryDeclaredType proves the stub parse of a
 // file outside the checkout declares exactly the types a full parse does,
 // while dropping the elements it exists to skip. Only a keyed [...] array
@@ -84,27 +120,11 @@ func TestParseFile_OutsideStubKeepsEveryDeclaredType(t *testing.T) {
 	if diff := diffTypes(want, scopeTypes(t, stubSet, stub)); len(diff) > 0 {
 		t.Fatalf("stub changed declared types: %v", diff)
 	}
-	if want["open"] != "var fixture.open [3]string" || want["keyed"] != "var fixture.keyed [6]string" {
+	if want["open"] != "var fixture.open [3]string" || want["keyed"] != "var fixture.keyed [6]string" ||
+		want["shift"] != "var fixture.shift uint64" {
 		t.Fatalf("fixture no longer exercises [...] lengths: %v", want)
 	}
-	kept := map[string]int{}
-	for _, decl := range stub.Decls {
-		gd, ok := decl.(*ast.GenDecl)
-		if !ok || gd.Tok != token.VAR {
-			continue
-		}
-		for _, spec := range gd.Specs {
-			vs := spec.(*ast.ValueSpec)
-			for _, v := range vs.Values {
-				ast.Inspect(v, func(n ast.Node) bool {
-					if lit, ok := n.(*ast.CompositeLit); ok {
-						kept[vs.Names[0].Name] += len(lit.Elts)
-					}
-					return true
-				})
-			}
-		}
-	}
+	kept := keptElements(stub)
 	for name, n := range kept {
 		if n > 0 && name != "keyed" && name != "inKeyed" {
 			t.Errorf("%s kept %d literal elements; the stub should drop them", name, n)

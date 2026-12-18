@@ -342,9 +342,17 @@ func (d *discoverer) parseFile(fset *token.FileSet, filename string, src []byte)
 // length [...], whose length IS its element count: an unkeyed one is
 // rewritten to the identical type [N]T, and a keyed one (its length
 // follows from constant index values) keeps its elements, with only the
-// literals nested inside it emptied.
+// literals nested inside it emptied. The operand of len or cap is left
+// whole: len of an array is constant only when the operand holds no
+// function call or receive, so emptying [64]int{f()} would turn
+// uint64(1) << len(...) from a valid shift into an overflowing constant.
 func emptyCompositeLits(e ast.Expr) {
 	ast.Inspect(e, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if id, ok := call.Fun.(*ast.Ident); ok && (id.Name == "len" || id.Name == "cap") {
+				return false
+			}
+		}
 		lit, ok := n.(*ast.CompositeLit)
 		if !ok {
 			return true
