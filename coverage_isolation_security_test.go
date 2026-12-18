@@ -347,13 +347,13 @@ func TestCovIsoSec_WriteCACertPEMWithoutCAIs503(t *testing.T) {
 // when geoip_startup_test.go's missing-file loader test had run earlier in the
 // same process and left the failure recorded.
 //
-// Restoration caveat: internal/geoip keeps the failure record in unexported
-// package state with no reset seam — it is cleared only by a SUCCESSFUL
-// InitGeoDB, which needs a real .mmdb and would also ENABLE the engine (a far
-// worse leak). The recorded failure is the same state TestLoadGeoIP_Missing-
-// FileIsNonFatal already leaves behind, it does not change geoip.Enabled(), and
-// no test asserts its absence. Every OTHER global this test reads is untouched.
+// The engine starts clean (no database, no recorded failure) and is reset
+// again on cleanup with geoip.ResetForTest, so the recorded failure does not
+// leak into later tests (it used to: the failure record outlived the test and
+// fed checkGeoDatabaseForRules' failed-load arm in whatever ran next).
 func TestCovIsoSec_GeoIPConfigSurfacesLoadError(t *testing.T) {
+	geoip.ResetForTest()
+	t.Cleanup(geoip.ResetForTest)
 	enabledBefore := geoip.Enabled()
 	start := time.Now().Truncate(time.Second)
 	missing := filepath.Join(t.TempDir(), "covIsoSec-missing.mmdb")

@@ -113,6 +113,6 @@ func loadUIAccessPolicy(cfg uiAccessPolicyStartupConfig) error {
 	// nodes that get their configuration pushed to them with nothing watching
 	// for a metadata outage. This is the same round-5 finding one level out:
 	// the start was conditional on boot-time state that a later write changes.
-	go runIdPMetadataDegradationWatchdog(resolveLifecycleCtx())
+	go runIdPMetadataDegradationWatchdog(resolveLifecycleCtx(), idpMetadataWatchdogTicker)
 	return nil
 }

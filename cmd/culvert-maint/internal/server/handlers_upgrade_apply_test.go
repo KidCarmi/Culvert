@@ -382,12 +382,10 @@ func startApplyRig(t *testing.T, opts ...func(*applyRig)) *applyRig {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { _ = srv.Serve(ctx) }()
-	for i := 0; i < 50; i++ {
-		if _, statErr := os.Stat(sockPath); statErr == nil {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	// Wait until the agent ACCEPTS a connection, not merely until the socket
+	// file exists: the file appears at bind(2), before listen(2), and a dial in
+	// that window gets ECONNREFUSED (seen under load as a failed first POST).
+	waitForServer(t, sockPath)
 	rig.stop = func() {
 		cancel()
 		_ = srv.Close()

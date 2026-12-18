@@ -50,6 +50,27 @@ func swapInspectionCA(t *testing.T) {
 	})
 }
 
+// joinCARotationLoop waits, at cleanup, for the CA auto-rotation loop that
+// loadRootCA just started. t.Context() is cancelled before cleanups run, so
+// the loop is already stopping; joining it orders its reads of certMgr and
+// globalClusterCA before the restores below and before every later test's
+// writes (a shuffled -race run reported exactly that pair). Register it right
+// after loadRootCA, after swapInspectionCA, so it runs before the restore.
+func joinCARotationLoop(t *testing.T) {
+	t.Helper()
+	done := caRotationLoopDone
+	if done == nil {
+		return
+	}
+	t.Cleanup(func() {
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("CA auto-rotation loop did not exit after its context was cancelled")
+		}
+	})
+}
+
 // fastCARetries compresses the retry schedule so a test exercises the campaign
 // without sleeping the real one.
 //
@@ -155,6 +176,7 @@ func TestChaos50_RotationLoopStartsDespiteInspectionCAFailure(t *testing.T) {
 	cca.mu.Unlock()
 
 	loadRootCA(rootCAStartupConfig{Path: writeCorruptBundle(t)}, t.Context())
+	joinCARotationLoop(t)
 
 	if certMgr.Ready() {
 		t.Fatal("precondition: the corrupt bundle must fail to load")
@@ -180,6 +202,7 @@ func TestChaos50_TransientLoadFailureSelfHeals(t *testing.T) {
 
 	path := writeCorruptBundle(t)
 	loadRootCA(rootCAStartupConfig{Path: path}, t.Context())
+	joinCARotationLoop(t)
 	if certMgr.Ready() {
 		t.Fatal("precondition: load must fail")
 	}
@@ -215,6 +238,7 @@ func TestChaos50_RecoveryNeverMintsANewRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	loadRootCA(rootCAStartupConfig{Path: path}, t.Context())
+	joinCARotationLoop(t)
 	if certMgr.Ready() {
 		t.Fatal("precondition: load must fail")
 	}
@@ -245,6 +269,7 @@ func TestChaos50_RecoveryIsBounded(t *testing.T) {
 	fastCARetries(t, 4)
 
 	loadRootCA(rootCAStartupConfig{Path: writeCorruptBundle(t)}, t.Context())
+	joinCARotationLoop(t)
 
 	waitForCA(t, "recovery to give up", 10*time.Second, func() bool {
 		return caLoadRecoveryStatus().GaveUp
@@ -559,6 +584,7 @@ func TestChaos50_RecoveredSnapshotCarriesItsAttempt(t *testing.T) {
 
 	path := writeCorruptBundle(t)
 	loadRootCA(rootCAStartupConfig{Path: path}, t.Context())
+	joinCARotationLoop(t)
 	if certMgr.Ready() {
 		t.Fatal("precondition: load must fail")
 	}

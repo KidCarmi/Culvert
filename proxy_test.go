@@ -71,6 +71,7 @@ func setupProxyIdentityE2E(t *testing.T, provider IdentityProvider) *httptest.Se
 func setupProxyIdentityE2EWithRules(t *testing.T, provider IdentityProvider, rules []PolicyRule) *httptest.Server {
 	t.Helper()
 	setupProxyTest(t)
+	withFreshPolicyStore(t) // restore after: setupProxyTest clears rules at start only
 
 	origRegistry := idpRegistry
 	idpRegistry = &IdPRegistry{
