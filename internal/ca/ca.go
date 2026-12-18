@@ -223,6 +223,42 @@ const (
 	aesGCMNonceLen = 12
 )
 
+// MinBundleIterations is the lowest PBKDF2 iteration count DecryptBundle
+// accepts. Envelopes written by older releases may carry any count from here
+// up to pbkdf2Iter.
+const MinBundleIterations = 100_000
+
+// testEncryptIterations replaces pbkdf2Iter in EncryptBundle when non-zero.
+// Only UseTestEncryptIterations sets it, and no non-test source in the module
+// may call that (TestUseTestEncryptIterations_OnlyTestsCallIt is the wall), so
+// a production binary always writes pbkdf2Iter.
+var testEncryptIterations atomic.Int32
+
+// UseTestEncryptIterations makes EncryptBundle derive keys with n PBKDF2
+// iterations until the returned restore func runs. It is for test binaries
+// only. Key derivation at production cost dominates some packages' race
+// tests (28.6 % of internal/mcp/execution's CPU) without being what they test.
+//
+// n must be at least MinBundleIterations, the floor DecryptBundle enforces, so
+// a test never writes an envelope weaker than one production already accepts,
+// and the floor check stays exercised. It panics otherwise: a test asking for
+// less is a bug, not a condition to handle.
+func UseTestEncryptIterations(n int) (restore func()) {
+	if n < MinBundleIterations || n > pbkdf2Iter {
+		panic(fmt.Sprintf("ca: test encrypt iterations %d outside [%d, %d]", n, MinBundleIterations, pbkdf2Iter))
+	}
+	prev := testEncryptIterations.Swap(int32(n)) // #nosec G115 -- n is bounded by pbkdf2Iter above
+	return func() { testEncryptIterations.Store(prev) }
+}
+
+// encryptIterations is the PBKDF2 iteration count EncryptBundle writes.
+func encryptIterations() int {
+	if n := testEncryptIterations.Load(); n != 0 {
+		return int(n)
+	}
+	return pbkdf2Iter
+}
+
 // InitCA generates a fresh in-memory Root CA key pair. Call once at startup
 // when no persisted CA is available.
 func (cm *Manager) InitCA() error {
@@ -455,7 +491,8 @@ func EncryptBundle(plaintext, passphrase []byte) ([]byte, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return nil, err
 	}
-	aesKey := pbkdf2.Key(passphrase, salt, pbkdf2Iter, 32, sha256.New)
+	iter := encryptIterations()
+	aesKey := pbkdf2.Key(passphrase, salt, iter, 32, sha256.New)
 
 	block, err := aes.NewCipher(aesKey)
 	if err != nil {
@@ -472,7 +509,7 @@ func EncryptBundle(plaintext, passphrase []byte) ([]byte, error) {
 	ciphertext := gcm.Seal(nil, nonce, plaintext, nil)
 
 	var iterBuf [4]byte
-	binary.BigEndian.PutUint32(iterBuf[:], uint32(pbkdf2Iter))
+	binary.BigEndian.PutUint32(iterBuf[:], uint32(iter)) // #nosec G115 -- iter is pbkdf2Iter or a UseTestEncryptIterations value bounded by it
 
 	out := make([]byte, 0, 4+1+4+pbkdf2SaltLen+aesGCMNonceLen+len(ciphertext))
 	out = append(out, caMagic[:]...)
@@ -499,7 +536,7 @@ func DecryptBundle(data, passphrase []byte) ([]byte, error) {
 		return nil, fmt.Errorf("CA bundle: unsupported version %d", data[4])
 	}
 	iter := int(binary.BigEndian.Uint32(data[5:9]))
-	if iter < 100_000 {
+	if iter < MinBundleIterations {
 		return nil, fmt.Errorf("CA bundle: iteration count %d is below minimum (100000)", iter)
 	}
 	salt := data[9 : 9+pbkdf2SaltLen]
