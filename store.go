@@ -3134,20 +3134,28 @@ func (hc *hostCounter) Record(host string) {
 // correct), and it can only ever UNDER-count a host that was already cold.
 func (hc *hostCounter) decayLocked() {
 	hc.hosts.Range(func(k, v any) bool {
-		p := v.(*int64)
-		for {
-			cur := atomic.LoadInt64(p)
-			half := cur / 2
-			if !atomic.CompareAndSwapInt64(p, cur, half) {
-				continue // a concurrent increment landed; re-read and halve that
-			}
-			if half == 0 {
-				hc.hosts.Delete(k)
-				hc.n.Add(-1)
-			}
-			return true
+		if halveCount(v.(*int64), atomic.CompareAndSwapInt64) == 0 {
+			hc.hosts.Delete(k)
+			hc.n.Add(-1)
 		}
+		return true
 	})
+}
+
+// halveCount halves *p and returns the halved value. A swap that fails means a
+// concurrent increment landed between the read and the swap, so it re-reads
+// and halves that value instead of discarding the increment. cas is
+// atomic.CompareAndSwapInt64 in production; it is a parameter only so a test
+// can make the first swap lose, which no test can otherwise schedule.
+func halveCount(p *int64, cas func(addr *int64, oldV, newV int64) bool) int64 {
+	for {
+		cur := atomic.LoadInt64(p)
+		half := cur / 2
+		if !cas(p, cur, half) {
+			continue // a concurrent increment landed; re-read and halve that
+		}
+		return half
+	}
 }
 
 // Top returns the n most-requested hosts, sorted descending by count. The
