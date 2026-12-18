@@ -153,10 +153,10 @@ Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2
 | W-D3 stale debt | `claude/adr0066-wd3-debt` (#2310) | main | Manifest and tests; debt 8 → 7 | PR open, CI green, Codex clean |
 | Data-path probes (DPI, SSL bypass) | `claude/adr0066-mgt001-datapath-v2` (#2330) | #2306 | Tests through the real proxy listener; checker commit (`Traffic` ratchet) needs a signature, digest `93ff83260d662c443994e2a05216f0d0` | PR open; dispatched Fast PR Gate green; Codex clean. The default-action row is deferred: see "Reader wall" below |
 | Backup/restore of configured state paths | `claude/adr0066-backup-paths` (#2327) | #2306 | Example config, diagnostics row (10 settings), upgrade steps, round-trip tests | PR open. Roster-wall fix pushed (`5305da2`): the roster entry is shown to admins only; below admin the row omits it, or is dropped when it was the only entry (verdict recomputed). Failing-first wall test, 4 mutations killed, `buildOperatorContract` funlen unchanged (52). Fast PR Gate re-dispatched |
-| §16.6 owner-accessor and assertion-fingerprint checks | `claude/adr0066-evidence-protection` (#2326) | main | Checker (governed) | PR open, CI green. Every adversarial-review finding and the Codex finding (`maps`/`slices` mutators treated as pure) fixed fail-closed with failing-first tests. Merges after #2330. Must merge before `MSC_ENFORCE` |
+| §16.6 owner-accessor and assertion-fingerprint checks | `claude/adr0066-evidence-protection` (#2326) | main | Checker (governed) | PR open. Every adversarial-review finding and the Codex finding (`maps`/`slices` mutators treated as pure) fixed fail-closed with failing-first tests. After #2331 landed: main merged in (`747553d`; `gateBase()` keeps both sides' fixture entries), then `df17214` splits `surfaceInput`: each parent sat at cyclop 15 and the merge made 16, which the gate's `--new-from-rev` cannot see. Contracts tests pass, lint 0 (gate and full). Merges after #2330. Must merge before `MSC_ENFORCE` |
 | T3 internal invariants | `claude/adr0066-t3-internal-invariants` (#2329, draft) | main | Manifest only: 5 of 17 candidates moved (436 → 431); 12 excluded on evidence (an admin route reads or writes them, or operator docs name them) | Draft until the owner signs digests `a0cfdb91…` and `aeb4b40c…` |
-| `internal_invariant` kind guard | `claude/adr0066-invariant-kind-guard` (#2332) | main | Checker (governed): refuse `internal_invariant` for a `kindConfig` row or one with export/import/rollback/cluster bindings (the gap #2329's NC2 showed); exact field sets, a rename fails closed | PR open; needs a signature, digest `4688b1ad6d94209124d20777133dc16a`. Residual gap (an invariant exposed by another GET field) closed behaviourally by the crawler row below |
-| Deployment-artifact discovery (§16.7 channel 1) | `claude/adr0066-discovery-deploy` (#2331) | main | Checker (governed): Compose, Dockerfile, systemd; occurrences resolve onto existing flag and env declarations | 103 occurrences, 0 unknown flags. New: `TZ` (to the expansion file for owner classification) and in-container `HA_TOKEN` (removed: the guard reads `CULVERT_HA_TOKEN`, same value). PR open, CI green. Expansion file `contracts/management-surface-expansions.yaml` (governed, shrink-only, owner/reason/expiry, never debt). Fix round done (`0906ef5`): 3 Codex and 8 independent-review findings (no High) fixed failing-first; once on base the expansion file can only be emptied, never deleted, and cannot be re-introduced once the channel exists. CI green, threads resolved. Needs a signature, digest `8269ecbef5c8e1a96b7214f987d594dd` |
+| `internal_invariant` kind guard | `claude/adr0066-invariant-kind-guard` (#2332) | main | Checker (governed): refuse `internal_invariant` for a `kindConfig` row or one with export/import/rollback/cluster bindings (the gap #2329's NC2 showed); exact field sets, a rename fails closed | PR open; main merged in after #2331 (`50abc6b`: `Decl` keeps `Doors` and main's `Variants`/`Store`/`Governor`/`Secret`, dedupe merges both); contracts tests pass, lint 0. Needs a signature on the digest recomputed at the merged head. Residual gap (an invariant exposed by another GET field) closed behaviourally by the crawler row below |
+| Deployment-artifact discovery (§16.7 channel 1) | `claude/adr0066-discovery-deploy` (#2331) | main | Checker (governed): Compose, Dockerfile, systemd; occurrences resolve onto existing flag and env declarations | **Merged to main** (`94a47b2`, 2026-12-18, owner's instruction), with all four channels folded in via #2366. 103 occurrences, 0 unknown flags. New: `TZ` (to the expansion file for owner classification) and in-container `HA_TOKEN` (removed: the guard reads `CULVERT_HA_TOKEN`, same value). PR open, CI green. Expansion file `contracts/management-surface-expansions.yaml` (governed, shrink-only, owner/reason/expiry, never debt). Fix round done (`0906ef5`): 3 Codex and 8 independent-review findings (no High) fixed failing-first; once on base the expansion file can only be emptied, never deleted, and cannot be re-introduced once the channel exists. CI green, threads resolved. Needs a signature, digest `8269ecbef5c8e1a96b7214f987d594dd` |
 | Reader wall stage 1: `internal/adminsettings` decode | `claude/adr0066-adminsettings-decode` | main | Runtime refactor, behaviour-preserving: pure Decode/Load, root aliases, golden wire test | PR #2333 open: 72-key golden fixture, 525-input differential (identical accept/refuse), 7 mutations killed, #2326's reader rule accepts an `adminsettings.Load` reader (0 problems) |
 | Reader wall stage 2: admission apply decision | `claude/adr0066-reader-wall-admission` (#2336) | #2333 | Runtime refactor (behaviour-preserving, 4800-case differential): `IPFilter.ApplySaved`/`RateLimiter.ApplySaved` used by restore and the MGT-001 reader; rows `ip_filter_mode`, `rate_limit_rpm` (baseline 436 → 434) | PR open; must merge before #2326 (its `inForce` harness edit) or carry a signed MGT-001 amendment. Failing-first: 4 decision mutations passed restated rows before, fail them after. `ip_list`/`rate_limit_exempt` unbound (audit detail cannot identify the added value) |
 | Reader wall stage 3a: default-action owner type | `claude/adr0066-default-action-owner` (#2338) | main | Runtime refactor (behaviour-preserving): `internal/defaultaction.Word` (lock-free, same packed word) and pure `Decide`; POL-002/003/007 code paths widened with `amended` records | PR open, CI green, Codex clean. 111,724-input differential (0 differences); 122 read sites compile to the same `MOVQ; BTL $0`; benchmarks noise only; 14/14 mutations killed |
@@ -332,13 +332,16 @@ patterns. The exact-artifact check now fails that mutation.
 |---|---|
 | Go env, flags, YAML/TOML, routes, registries, modules | Yes |
 | React GUI (TypeScript compiler) | Yes |
-| Build variants (all GOOS/GOARCH, tags) | On branch only (#2353, unmerged); main: linux/amd64, default tags only |
-| JSON config as `file:json:` | On branch only (#2357, stacked on #2331, unmerged); main: `configSurfaces` rows only |
-| Installers (`mvdan.cc/sh`) | On branch only (#2354, unmerged; new dependency awaits owner decision) |
-| Compose, systemd, Dockerfile | On branch only (#2331, unmerged); not on main |
-| Legacy GUI (`static/index.html`) | On branch only (#2352, stacked on #2331, unmerged): base-run `legacy.js`; not on main |
+| Build variants (all GOOS/GOARCH, tags) | **On main** (`94a47b2`, via #2331/#2366, 2026-12-18): proxy 5 platforms, maint 2 |
+| JSON config as `file:json:` | **On main** (`94a47b2`): 404 decode sites, 0 unresolved |
+| Installers (`mvdan.cc/sh`) | **On main** (`94a47b2`); the `mvdan.cc/sh` dependency landed with the owner's merge of #2331 |
+| Compose, systemd, Dockerfile | **On main** (`94a47b2`) |
+| Legacy GUI (`static/index.html`) | **On main** (`94a47b2`): base-run `legacy.js` |
 | External module internals | No (declared only) |
-| Report lists supported channels on every run | On branch only (#2354, unmerged) |
+| Report lists supported channels on every run | **On main** (`94a47b2`) |
+
+All channels run report-only (`MSC_ENFORCE: "false"`). The expansion file is on main, so it is now shrink-only:
+entries can be removed, never added or changed.
 
 ## 9. Remaining debt and next engineering actions (no owner needed)
 
@@ -360,6 +363,12 @@ In priority order:
    stays until the legacy extractor exists).
 6. **§16.6 protections:** the `owner_accessor` check and the assertion-fingerprint base comparison.
 7. **§16.7:** print the supported-channel list in every report; then the legacy-GUI and installer extractors.
+   Done on main (`94a47b2`).
+8. **Gate gap (CI policy, not changed here):** the root fast gate lints only with `--new-from-rev`. `cyclop`,
+   `funlen` and `gocognit` report on a function's declaration line, so a merge that combines two in-limit additions
+   to one function goes unseen (2026-12-18: `surfaceInput` reached 16 when #2326 merged main; caught by the local
+   full-tree pass and fixed in `df17214`). Until the gate gets a full-tree complexity pass on the merge ref, every
+   main merge into an ADR-0066 branch gets a local full contracts lint.
 
 Outside ADR-0066, found while verifying it: the leaked IdP metadata watchdog goroutine in the root test package (§10,
 full race run). It fails long `-race` runs non-deterministically. Fix it in its own change: the test bounds the
@@ -393,6 +402,10 @@ the ticker interval.
 | 2026-12-17 | `e31e2a0` (#2366) | lead: ancestry; YAML union script; `addable()` case trace; `go test` contracts; `contractcheck surface -base origin/main` on the integrated head and on the json-stores, installers and build-variants heads | all heads ancestors; 2390 = union, 0 diff; rules equivalent; tests pass; counts identical per channel (5098 = 5068 + 30; 404 sites; 1107) |
 | 2026-12-18 | `99d4246` (#2366) | four Codex fixes: each fix reverted to the old code (lead); contracts tests; gate lint `--new-from-rev origin/main` plus contracts full tree; real-repo checker | 11/10/16/11 new cases fail on the old code, pass on the fix; tests pass; lint 0; counts unchanged (5098; 404 sites) |
 | 2026-12-18 | `30757f8` (#2331) | #2366 merged; hosted CI | tree = `99d4246`; 51 pass, 0 fail |
+| 2026-12-18 | `94a47b2` (main) | #2331 merged on the owner's instruction | discovery channels on main, report-only |
+| 2026-12-18 | `50abc6b` (#2332), `747553d` (#2326) | main merged in (conflicts in `decl.go`, `gate_fixture_test.go`, both sides kept); contracts tests; gate lint and contracts full lint; surface checker | tests pass; #2332 lint 0; #2326 full lint found cyclop 16 in `surfaceInput` (merge-made); surface problems = governance digest + 3 dpi (no frontend extract) |
+| 2026-12-18 | `df17214` (#2326) | `surfaceInput` split; `contractcheck` tests; both lints | pass; lint 0 |
+| 2026-12-18 | `f280f0e` (#2306) | Lint job failed with HTTP 502 (infra); one re-run | pass; 38 pass, 0 fail |
 
 ## 11. Management-debt remediation program
 
@@ -443,9 +456,9 @@ There are 8 debt entries with 37 missing items, and no exemptions.
 2. Installers: trust overrides, RC6.
 3. JSON persisted-store decode sites.
 4. Build variants.
-5. Legacy GUI #2352, build variants #2353, installers #2354 and JSON stores #2357 are open as PRs stacked on #2331
-   (all now merged into #2331's branch via #2366; #2331 itself is unmerged). All channels must land before enforcement: the base checker cannot accept a kind it does
-   not know yet.
+5. All four, plus Compose/Dockerfile/systemd, are **on main** since #2331 merged (`94a47b2`, 2026-12-18, owner's
+   instruction). The activation precondition "every channel lands before enforcement" is met for these channels;
+   external module internals remain declared only.
 
 A channel's newly visible declarations are recorded as an inventory expansion, counted separately from debt created by
 new code, so the ratchet stays honest.
