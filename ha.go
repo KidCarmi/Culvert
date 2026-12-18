@@ -476,17 +476,40 @@ func (h *HAState) EnableAsLeader(peerAddr string, autoFailover bool) (string, er
 	// ADR-0005 S2: even HA genesis must hold the fence when a lease backend
 	// is configured — otherwise the first leader never acquires, never
 	// keepalives, and has no write authority. No-op in legacy mode.
-	if !h.acquireLeaseForLeadership("ha enable") {
+	//
+	// CHAOS-146: with pending=true, like a resume and a recovery. Genesis's
+	// grant replaces the history key it could have decided from, so a decision
+	// lost after it (this enable failing, the process dying) must not leave the
+	// next grant only this node's own entry (ADR-0064 part D6c's invariant).
+	granted, _, ev, _ := h.acquireLeaseAttempt("ha enable", true)
+	if !granted {
 		return "", fmt.Errorf("fencing lease not acquired — cannot enable HA leadership (see logs)")
+	}
+	// CHAOS-146: and genesis decides from that grant's own evidence. "Genesis
+	// starts unarmed" holds for a new deployment — a fresh backend has no
+	// history, so this arms nothing there — but `EnableAsLeader`'s only
+	// precondition is that THIS PROCESS holds no HA role, which a replacement
+	// node with the former leader's data planes still enrolled also satisfies.
+	// A refused write refuses the enable, as it refuses a promotion and a
+	// resume; the staged grant is left unkept and expires after its TTL,
+	// exactly as the commitGrant branch below leaves it.
+	genesisArmed, err := h.armOnGenesis(ev)
+	if err != nil {
+		// The staged grant is abandoned in the same shape every other refusal
+		// after an acquisition uses (CHAOS-71's wall): the epoch was never
+		// advertised, and the lease itself runs out its TTL — ADR-0005 S1
+		// gives the Provider no Release.
+		h.clearLeaseGrant(true)
+		return "", fmt.Errorf("HA enable refused: %w", err)
 	}
 	// The keepalive renews the staged grant while the new epoch is committed
 	// into the snapshot, outside h.mu; only then is the epoch advertised and
 	// the role taken. Refused, HA stays off (ha_epoch_commit.go). The new
 	// address list is published afterwards, on its own, by the topology writer.
 	h.startLeaseKeepalive()
-	epoch, err := h.commitGrant(haTransitionEnable)
-	if err != nil {
-		return "", haInstallError("enable", err)
+	epoch, cerr := h.commitGrant(haTransitionEnable)
+	if cerr != nil {
+		return "", haInstallError("enable", cerr)
 	}
 	h.mu.Lock()
 	if h.role != "" {
@@ -529,7 +552,12 @@ func (h *HAState) EnableAsLeader(peerAddr string, autoFailover bool) (string, er
 	// (its lease denied, a role taken meanwhile) must not disarm what a
 	// concurrent resume armed (Codex P2, third round on #2262). Until the
 	// reset the gate errs armed, the safe direction.
-	livePublicationGate().resetForGenesis()
+	//
+	// CHAOS-146: unless this genesis armed from its own grant's evidence —
+	// resetting then would undo the decision it just made durable.
+	if !genesisArmed {
+		livePublicationGate().resetForGenesis()
+	}
 	h.startLeaseKeepalive()
 	h.republishTopology() // after the keepalive: renewal never waits on publication
 
