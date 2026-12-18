@@ -1580,6 +1580,54 @@ Separate branch and PR, sequenced so the proof comes first:
 | Harness proves nothing at all | **Harness self-test:** for each bound capability, a fault-injection seam (build-tagged test hook in the handler's commit path) drops the apply, the persist, the audit or the publish in turn. The harness must fail for each fault. Run in the race lane |
 | Data-path effect | Where a capability changes traffic handling (default action, blocklist, IP filter), the binding includes a data-path probe: a request through the real proxy handler before and after |
 
+**Implemented (2026-12-12): the accessor check and the fingerprint base comparison.** The table above is the plan as decided and is unchanged. This note records what was built. The cluster-synced read-back (snapshot publish and data-plane apply) was already built as the harness's `converges` phase. It is unchanged here and is now covered by the fingerprint.
+
+- *Accessor check* (`internal/contracts/surface/harness_accessor.go`, `harness_taint.go`). Every managed capability with a binding row must declare `owner_accessor` in the manifest. This is a list of package-level variables of the product root whose type or initialiser comes from a module-internal package; `dpi_patterns: [dpiScanner]`, `default_proxy_endpoint: [pacArtifactCache, pacStore]`. The row's engine must have the shape `Engine: ctor()`, where `ctor` has no parameters and returns a `mgmtEngine{...}` literal. Its `Effective`, `State` and `Fingerprint` must be function literals, top-level harness functions, or owner method values. Inside them, a non-local identifier may only be:
+  - a declared owner;
+  - a constant or a builtin;
+  - a pure standard-library function. `bytes`, `cmp`, `errors`, `fmt` (except its scan and write functions), `path`, `strconv`, `strings` and `unicode` are allowed whole. `maps`, `slices` and `sort` are allowed per function, because some of their functions mutate an argument in place (`maps.DeleteFunc`, `slices.Delete`, …). An unlisted function, including one a later Go release adds, is refused, and the in-place mutators count as writes to their first argument everywhere in the harness (hosted review on #2326);
+  - a pure harness helper, which may not read an owner.
+
+  Each returned value must be owner-derived; only a zero value is excepted. Any other shape is refused, so the check fails closed.
+
+  The check proves that the accessors read the declared owner and nothing else. It cannot prove:
+  - that the declared owner is the one the data path enforces with. Changing `owner_accessor` once it is in the base is a manifest weakening (`base.go`) that needs an owner-approved record, and the self-test's drop-apply fault covers the rest;
+  - that an owner method is a pure read;
+  - anything done through reflection, `unsafe`, interfaces or method values held in variables;
+  - a new row's first `owner_accessor`. Declaring one is not signed, but it must still name an existing internal-typed product variable.
+
+- *Fingerprint* (`harness_fingerprint.go`, `harness_spec.go`, `harness_trace.go`, `harness_effect.go`, `harness_compare.go`, `harness_rules.go`, `harness_keyer.go`, `harness_norm.go`). Hardened the same day against an adversarial review that found eight bypasses and one false positive; each is a permanent regression in `internal/contracts/surface/evidence_bypass_test.go`. The roots are only the tests `contracts/registry.yaml` registers for MGT-001, each in its registered file (a hollowed-out registered test is compared like any other function); the base side is reached from the union of both registries' roots. From the roots, every reachable harness function is fingerprinted twice:
+  - *Atoms*, as before: each assertion-record call site with its phase, its checked arguments, every definition of its locals (followed up to three levels) and every earlier statement that can leave the block without failing, found recursively (a `return` in a `switch`, `select`, loop or nested block; a `t.Skip*`, `runtime.Goexit`, `os.Exit` or `recover` anywhere in the statement); each testing failure; each evidence call; phase-naming literals; binding-row scalars and true engine flags. Every base atom must remain, as many times as in the base.
+  - *A statement trace*: every statement of every reachable function, each engine constructor's included, normalised (locals renamed consistently, constants by value, message text dropped). Phases are found through parameters as well as constants: a function that takes the phase as a parameter is traced once per phase it is called with.
+
+  The head must keep every base statement, in order and with a consistent renaming of locals. An added statement is classified by its effects (`harness_effect.go`):
+  - *Free*: an inert statement (it reads, asserts, logs, fails, or writes only locals the base does not use); a phase-list element; an engine-constructor field; a new case constant; and a statement with effects at the tail of the record producer (`runMgmtHarness`, after its last base statement, outside any loop or function literal, writing no base local). Every base check of the run has recorded by then, and the absolute rules below stop it rewriting the record or the binding. A new phase is added this way.
+  - *Refused*: an exit; a write to a base local; a statement with effects anywhere else, because base evidence runs after it and could observe what it did (the review's fault-conditional fixup); a new method of the assertion record; a phased call switched to another phase.
+
+  Churn that needs a record: editing, removing, reordering or re-guarding a statement of a reachable function; renaming a reachable function; inlining or extracting a helper; an added statement with effects outside the producer's tail; a new record method. Free: comments, formatting, assertion and log message text, consistent local renames, added inert statements, new phases (a constant, phase-list elements, fault-table cases, a phased function called for the new phase at the producer's tail), new engine fields, functions reached only from free statements, and a new registered test. The stacked restarts-phase change (#2306) was replayed against this rule as a widening and needs no record.
+
+  A refused change needs a new MGT-001 record (`amended` or `retired`) in `contracts/registry.yaml`, detected with the `impact` gate's `contracts.NewRecords`, and an owner signature over `HarnessRecordDigest`, which covers the record and the base and head fingerprints (atoms and traces). §16.2/D2 requires an owner signature for every weakening, and an unsigned registry record is authored by the same pull request. No signer exists yet (`allowed_signers` is empty), so today such a change cannot be excused, and while `MSC_ENFORCE` is false nothing here blocks a merge.
+
+  Absolute rules, at head regardless of the base:
+  - exactly one `requireSound`, each assertion-helper name declared once, `TestManagementSurfaceConformance` calls `requireSound`, at least one phased site;
+  - nothing reachable calls `t.Skip*`, `runtime.Goexit`, `os.Exit` or `recover`;
+  - a registered test that ranges over the binding table leaves no statement early, at any depth, except the secret-row skip or right after a testing failure;
+  - only the record's methods and constructor write its fields; nothing writes a field of a binding row or its engine, or assigns through a dereferenced pointer;
+  - no harness file has a build constraint or a GOOS/GOARCH file-name element, or imports `reflect` or `unsafe`;
+  - a row's `Secret` flag is the literal `true` exactly when the manifest classes the capability `secret` (the conformance test skips secret rows).
+
+  The fingerprint cannot see:
+  - product code, and a harness method that shares its name with a product method (methods are matched by name);
+  - the effect of a free tail statement on a LATER row's run (the session isolates each run);
+  - semantics through reflection, `unsafe` or goroutines, which no syntactic rule follows;
+  - files outside the glob. An assertion moved there has left the fingerprint, so it is reported.
+
+  The behavioural self-test and the race lane's skip refusal remain the backstop.
+
+- *Reader rule* (`harness_reader.go`). `Reload`, `ReloadState` and `Audited` decide the persists and audit phases, so they are held to the accessor rule's read and write rules, with no owner: a reload sees only the fresh owner it builds from a module-internal package, and `Audited` only its entry and probe. A harness variable (a fault-aware reader) or the live owner is refused. The accessor rule also refuses the review's taint bypasses (a function-literal call, `&local`, element and pointer writes, `defer`, writing standard-library calls, and a helper whose result ignores its argument), and an `owner_accessor` declared only in a build-constrained product file or also declared by the harness.
+
+- *Rollout.* Both checks run where `-bindings` resolves (always when enforcing). The base checker parses the manifest with unknown fields refused, so while `MSC_ENFORCE` is false the base build of this change reports the head manifest's new `owner_accessor` key as a parse problem. Once merged, the field is known. A capability or engine field added later can join `accessorFields`. A phase or engine flag added later is picked up generically. The CI race lane's `contractcheck skips` still reads only manifest-registered tests; running it with `-registry` as well (review finding 3) is a workflow change left for a separate pull request.
+
 ### 16.7 Coverage roadmap and explicitly bounded channels (requirement 3)
 
 | Channel | Status | Plan / bound |
