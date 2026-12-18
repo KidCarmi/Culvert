@@ -156,7 +156,8 @@ func TestNegativeControls_UnmodifiedFixtureIsSound(t *testing.T) {
 	}
 	// Non-vacuity: the fixture exercises every discovery channel.
 	kinds := map[string]bool{}
-	for _, d := range r.Declarations {
+	for i := range r.Declarations {
+		d := &r.Declarations[i]
 		kinds[d.Kind] = true
 	}
 	for _, k := range []string{KindEnv, KindFile, KindFlag, KindRoute, KindSurface, KindMain} {
