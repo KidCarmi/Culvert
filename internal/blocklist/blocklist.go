@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"sort"
@@ -252,23 +253,42 @@ func scanBlocklistEntries(f io.Reader, path string) (exact, wildcards map[string
 	return exact, wildcards, sc.Err()
 }
 
+// loadModeSidecar reads the .mode sidecar as a cold start does, so a reload
+// (SIGHUP) runs what a restart would: "allow" is allowlist mode; "block", an
+// empty or unrecognized value, or no sidecar is block mode (the default). A
+// sidecar that exists but cannot be read says nothing about the mode: ok is
+// false and the caller keeps the mode it runs (an allowlist stays one).
+func loadModeSidecar(name string) (mode string, ok bool) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "block", true
+	}
+	if err != nil {
+		obs.Printf("Loader: blocklist.mode: could not read %q: %v; running mode kept", obs.Sanitize(name), err)
+		return "", false
+	}
+	switch m := strings.TrimSpace(string(data)); m {
+	case "allow":
+		return "allow", true
+	case "block", "":
+		return "block", true
+	default:
+		// D1.1h: an unrecognized value is the default ("block"). Surface
+		// it so operators can see typos or case mistakes.
+		obs.Printf("Loader: blocklist.mode: unrecognized value %q at %q, mode left at default (D1.2-flag-F3)", obs.Sanitize(m), obs.Sanitize(name))
+		return "block", true
+	}
+}
+
 // Load reads the main blocklist file and its sidecars (.mode, .manual,
 // .exceptions, .sources) from path, which becomes the persistence path.
 func (b *Store) Load(path string) error {
+	b.mu.Lock()
 	b.path = path
-	// Load mode sidecar.
-	if data, err := os.ReadFile(path + ".mode"); err == nil {
-		m := strings.TrimSpace(string(data))
-		switch {
-		case m == "allow":
-			b.mode = "allow"
-		case m != "":
-			// D1.1h: anything other than "allow" silently keeps the
-			// default ("block"). Surface it so operators can see typos
-			// or case mistakes; behavior unchanged.
-			obs.Printf("Loader: blocklist.mode: unrecognized value %q at %q, mode left at default (D1.2-flag-F3)", obs.Sanitize(m), obs.Sanitize(path+".mode"))
-		}
+	if mode, ok := loadModeSidecar(path + ".mode"); ok {
+		b.mode = mode
 	}
+	b.mu.Unlock()
 	// Sidecars: admin attribution, never-block exceptions, feed attribution.
 	manual, manualErr := loadHostSidecar(path+".manual", "manual", false)
 	exceptions, _ := loadHostSidecar(path+".exceptions", "exceptions", true)
