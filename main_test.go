@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"github.com/KidCarmi/Culvert/internal/obs"
 )
 
@@ -19,6 +21,11 @@ func TestMain(m *testing.M) {
 	// obs default sink writes straight to stderr and observability tests for
 	// extracted leaves (internal/bandwidth, internal/nodegroup, ...) see "".
 	obs.SetSink(func(line string) { logger.Print(line) })
+	// Hash credentials at bcrypt.MinCost in this test binary. Production cost
+	// was 23 % of this package's test CPU; production code never lowers it
+	// (TestBcryptCost_ProductionNeverLowersTheCost), and the tests whose
+	// contract is the cost restore it with withProductionBcryptCost.
+	credentialBcryptCostOverride.Store(int32(bcrypt.MinCost))
 	// Give the test binary a writable default dataDir so components that now persist
 	// node-local state (e.g. the durable MCP rollout state, mcp_rollout_persist.go)
 	// do not fail against the production "/data" default. Tests that need a specific

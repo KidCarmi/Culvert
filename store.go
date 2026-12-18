@@ -1248,7 +1248,7 @@ func (c *Config) SetAuth(user, pass string) error {
 		c.mu.Unlock()
 		return nil
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(pass), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(pass), credentialBcryptCost())
 	if err != nil {
 		return err
 	}
@@ -1298,12 +1298,54 @@ func (c *Config) RollbackFailedSetupAuth(user string) {
 	c.mu.Unlock()
 }
 
-// dummyBcryptHash is a fixed bcrypt hash (cost = DefaultCost, matching stored
-// credential hashes) used to equalise local-auth timing on a username miss
-// (RISK-008). Without it, a wrong username returns instantly while a correct
-// username pays the ~bcrypt cost, leaking which usernames exist via a timing
-// oracle. Computed once at init; the input is always valid so the error is nil.
-var dummyBcryptHash, _ = bcrypt.GenerateFromPassword([]byte("culvert-timing-equaliser"), bcrypt.DefaultCost)
+// productionBcryptCost is the cost factor of every credential hash Culvert
+// generates: stored passwords and the RISK-008 timing equaliser below.
+const productionBcryptCost = bcrypt.DefaultCost
+
+// credentialBcryptCostOverride replaces productionBcryptCost when non-zero.
+// Production code never stores to it (only Load), so a production binary
+// always hashes at productionBcryptCost. TestBcryptCost_ProductionNeverLowersTheCost
+// is an AST wall over the non-test sources that enforces this.
+//
+// The root test binary's TestMain sets it to bcrypt.MinCost. Hashing at
+// production cost was 23 % of the root package's test CPU, and almost no
+// test's contract is the cost itself. The tests whose contract IS the cost
+// (the CHAOS-57 governor and the RISK-008 equaliser) restore production cost
+// with withProductionBcryptCost. It is atomic because a goroutine an earlier
+// test left running may still be hashing when a later test swaps it.
+var credentialBcryptCostOverride atomic.Int32
+
+// credentialBcryptCost is the cost new credential hashes are generated with.
+func credentialBcryptCost() int {
+	if c := credentialBcryptCostOverride.Load(); c != 0 {
+		return int(c)
+	}
+	return productionBcryptCost
+}
+
+// dummyBcryptHashes holds a fixed bcrypt hash per cost factor (cost = the
+// cost of stored credential hashes) used to equalise local-auth timing on a
+// username miss (RISK-008). Without it, a wrong username returns instantly
+// while a correct username pays the ~bcrypt cost, leaking which usernames
+// exist via a timing oracle. Keyed by cost so the equaliser always costs what
+// a stored hash costs; in production only productionBcryptCost is ever
+// present.
+var dummyBcryptHashes sync.Map // int → []byte
+
+// dummyBcryptHashFor returns the equaliser hash at cost, computing it once.
+// The input is always valid and cost is in range, so the error is nil.
+func dummyBcryptHashFor(cost int) []byte {
+	if h, ok := dummyBcryptHashes.Load(cost); ok {
+		return h.([]byte)
+	}
+	h, _ := bcrypt.GenerateFromPassword([]byte("culvert-timing-equaliser"), cost)
+	actual, _ := dummyBcryptHashes.LoadOrStore(cost, h)
+	return actual.([]byte)
+}
+
+// The production equaliser is computed once at init, as it always was, so the
+// first wrong-username request does not also pay for building it.
+var _ = dummyBcryptHashFor(productionBcryptCost)
 
 type authBackendSnapshot struct {
 	provider AuthProvider
@@ -1416,7 +1458,7 @@ func (c *Config) verifyAuthFrom(snapshot authBackendSnapshot, client, user, pass
 		// RISK-008: equalise timing with the correct-username path so a wrong
 		// username is indistinguishable from a wrong password — defeats
 		// username enumeration via a timing oracle.
-		_ = bcrypt.CompareHashAndPassword(dummyBcryptHash, []byte(pass))
+		_ = bcrypt.CompareHashAndPassword(dummyBcryptHashFor(credentialBcryptCost()), []byte(pass))
 		return false
 	}
 	ok = bcrypt.CompareHashAndPassword(snapshot.passHash, []byte(pass)) == nil
@@ -1765,7 +1807,7 @@ func (c *Config) SetUIUser(username, password string, role UIRole) error {
 		if err := validatePasswordComplexity(password); err != nil {
 			return err
 		}
-		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		hash, err := bcrypt.GenerateFromPassword([]byte(password), credentialBcryptCost())
 		if err != nil {
 			return err
 		}
@@ -1824,7 +1866,7 @@ func (c *Config) ChangeUIUserPassword(username, password string, fallbackRole UI
 	if err := validatePasswordComplexity(password); err != nil {
 		return err
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), credentialBcryptCost())
 	if err != nil {
 		return err
 	}
