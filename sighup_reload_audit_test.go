@@ -2,12 +2,14 @@ package main
 
 import (
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/audit"
+	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"github.com/KidCarmi/Culvert/internal/configver"
 )
 
@@ -32,7 +34,8 @@ func rc6Fixture(t *testing.T) {
 	t.Cleanup(func() { configVersions = prev })
 }
 
-// rc6ReloadEntries returns the audit entries the reload door wrote.
+// rc6ReloadEntries returns the audit entries the reload door wrote, newest
+// first (auditGet order).
 func rc6ReloadEntries() []AuditEntry {
 	var out []AuditEntry
 	all := auditGet()
@@ -233,5 +236,88 @@ func TestSIGHUPReload_SameUpstreamIsNotAChange(t *testing.T) {
 	}
 	if !strings.Contains(first+second, "no effective change") {
 		t.Errorf("reloading the same upstream section was reported as a change: %q / %q", first, second)
+	}
+}
+
+// An inline YAML upstream password is held in memory only (never in
+// Credential), and the pool authenticates with whatever the reload loaded. A
+// reload that rotates or removes only that password changes what the node
+// sends to its parent proxy, so it is a change: named, without the secret.
+func TestSIGHUPReload_InlineUpstreamPasswordChangeIsNamed(t *testing.T) {
+	rc6Fixture(t)
+	snapshotUpstreamProxyAndPool(t)
+	withPassword := func(pw string) *FileConfig {
+		u := &url.URL{Scheme: "http", User: url.User("user"), Host: "127.0.0.1:3128"}
+		if pw != "" {
+			u.User = url.UserPassword("user", pw)
+		}
+		fc := &FileConfig{}
+		fc.Upstream.Proxies = []UpstreamEntry{{URL: u.String()}}
+		return fc
+	}
+	applyHotReload(withPassword("s3cret"))
+	applyHotReload(withPassword("s3cret"))  // control: same password, no change
+	applyHotReload(withPassword("r0tated")) // rotate
+	applyHotReload(withPassword(""))        // remove
+	entries := rc6ReloadEntries()
+	if len(entries) != 4 {
+		t.Fatalf("four reloads wrote %d entries", len(entries))
+	}
+	// Newest first: [0] removes, [1] rotates, [2] reloads the same password.
+	if !strings.Contains(entries[2].Detail, "no effective change") {
+		t.Errorf("control: reloading the same password was reported as a change: %q", entries[2].Detail)
+	}
+	for i, what := range map[int]string{1: "rotating", 0: "removing"} {
+		d := entries[i].Detail
+		if !strings.Contains(d, "upstream proxy pool 1 → 1") {
+			t.Errorf("%s only the inline upstream password reported %q, want the upstream pool named", what, d)
+		}
+		for _, secret := range []string{"s3cret", "r0tated", "127.0.0.1", "user"} {
+			if strings.Contains(d, secret) {
+				t.Errorf("%s the password: the audit detail %q carries %q", what, d, secret)
+			}
+		}
+	}
+}
+
+// The blocklist mode (block/allow, the .mode sidecar) inverts enforcement, is
+// versioned by its admin door (apiBlocklistMode) and is restored by a
+// rollback. A reload that changes only the mode is audited and versioned like
+// that door. Like that door, it does not publish: the mode is node-local.
+func TestSIGHUPReload_BlocklistModeChangeIsAuditedAndVersioned(t *testing.T) {
+	rc6Fixture(t)
+	prevBL := bl
+	bl = blocklist.New()
+	t.Cleanup(func() { bl = prevBL })
+	path := filepath.Join(t.TempDir(), "blocklist.txt")
+	if err := os.WriteFile(path, []byte("blocked.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fc := &FileConfig{}
+	fc.Proxy.Blocklist = path
+	applyHotReload(fc) // loads the list in block mode
+	if err := publishCurrentConfigSnapshot(); err != nil {
+		t.Fatalf("baseline publish: %v", err)
+	}
+	v0, versions0 := globalConfigStore.Version(), rc6ReloadVersions()
+
+	if err := os.WriteFile(path+".mode", []byte("allow\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	applyHotReload(fc)
+
+	if bl.Mode() != "allow" {
+		t.Fatalf("control: the reload did not apply the mode (mode %q)", bl.Mode())
+	}
+	entries := rc6ReloadEntries()
+	d := entries[0].Detail // newest first
+	if !strings.Contains(d, `blocklist mode "block" → "allow"`) {
+		t.Errorf("a reload that inverted the blocklist reported %q, want the mode change named", d)
+	}
+	if got := rc6ReloadVersions() - versions0; got != 1 {
+		t.Errorf("the mode change wrote %d configuration versions, want 1 (as apiBlocklistMode)", got)
+	}
+	if got := globalConfigStore.Version() - v0; got != 0 {
+		t.Errorf("a node-local mode change published %d snapshots, want 0 (as apiBlocklistMode)", got)
 	}
 }

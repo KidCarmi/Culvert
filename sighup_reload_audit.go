@@ -13,9 +13,10 @@ package main
 //   - one audit entry, attributed to the host action (system:sighup), always:
 //     a reload that changed nothing is still an operator action, and the
 //     entry says so;
-//   - a configuration version when versioned, distributed state changed
-//     (the upstream pool is node-local and not in a version: named in the
-//     entry, not versioned);
+//   - a configuration version when versioned state changed. The blocklist
+//     mode is versioned but node-local, so it is versioned and not published,
+//     as its admin door does. The upstream pool is node-local and not in a
+//     version: named in the entry, not versioned;
 //   - one publish (publishClusterSettingChange) when distributed state
 //     changed, so data planes run what the control plane runs. Before this,
 //     only a re-read policy file published, and a reload that changed the
@@ -48,13 +49,19 @@ const hotReloadAuditAction = "config.reload"
 // hotReloadPosture is the effective state a reload can change. List contents
 // are kept as fingerprints and counts: the entry names counts, never hosts,
 // rules or upstream URLs (an upstream URL may carry credentials).
+//
+// upstream keeps the YAML entries themselves: their inline passwords are
+// compared in memory through upstream.SameInlineSecret, never copied out,
+// hashed or printed.
 type hotReloadPosture struct {
-	blocklistN, policyN, upstreamN int
-	blocklistFP, policyFP          string
-	upstreamFP                     string
-	defaultAction, ipFilterMode    string
-	rateLimit                      string
-	rewrite                        []RewriteRule
+	blocklistN, policyN         int
+	blocklistFP, policyFP       string
+	blocklistMode               string
+	upstreamFP                  string
+	upstream                    []upstream.ManagedEntry
+	defaultAction, ipFilterMode string
+	rateLimit                   string
+	rewrite                     []RewriteRule
 }
 
 func captureHotReloadPosture() hotReloadPosture {
@@ -66,18 +73,19 @@ func captureHotReloadPosture() hotReloadPosture {
 		rate = fmt.Sprintf("%d req/min", rl.Limit())
 	}
 	return hotReloadPosture{
-		blocklistN: len(hosts), blocklistFP: blocklistSyncedFingerprint(hosts),
+		blocklistN: len(hosts), blocklistFP: blocklistSyncedFingerprint(hosts), blocklistMode: bl.Mode(),
 		policyN: len(rules), policyFP: policyRulesFingerprint(rules),
-		upstreamN: len(up), upstreamFP: upstreamReloadFingerprint(up),
+		upstreamFP: upstreamReloadFingerprint(up), upstream: up,
 		defaultAction: defaultPolicyAction(), ipFilterMode: ipf.Mode(),
 		rateLimit: rate, rewrite: rewriter.List(),
 	}
 }
 
 // upstreamReloadFingerprint is the configured identity of the YAML upstream
-// entries: scheme, user, host, port and whether a credential is set. Not the
-// sealed credential or the revision, which a load re-mints, so reloading the
-// same section is no change.
+// entries: scheme, user, host, port and whether a sealed credential is set.
+// Not the sealed credential or the revision, which a load re-mints, so
+// reloading the same section is no change. The inline password is compared
+// separately (upstreamChanged), never through this string.
 func upstreamReloadFingerprint(entries []upstream.ManagedEntry) string {
 	var b strings.Builder
 	for i := range entries {
@@ -85,6 +93,30 @@ func upstreamReloadFingerprint(entries []upstream.ManagedEntry) string {
 		fmt.Fprintf(&b, "%s://%s@%s:%d cred=%t\n", e.Scheme, e.Username, e.Host, e.Port, e.Credential != nil)
 	}
 	return b.String()
+}
+
+// upstreamChanged reports whether the configured YAML upstream pool differs:
+// its identity, or any entry's inline password (rotated, added or removed).
+func (b hotReloadPosture) upstreamChanged(a hotReloadPosture) bool {
+	if b.upstreamFP != a.upstreamFP {
+		return true
+	}
+	for i := range b.upstream {
+		if !b.upstream[i].SameInlineSecret(&a.upstream[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// versionedLocalChanges names what changed in versioned state that is not
+// distributed: the blocklist mode. Its admin door (apiBlocklistMode) audits
+// and versions it and does not publish; the reload does the same.
+func (b hotReloadPosture) versionedLocalChanges(a hotReloadPosture) []string {
+	if b.blocklistMode != a.blocklistMode {
+		return []string{fmt.Sprintf("blocklist mode %q → %q (node-local)", b.blocklistMode, a.blocklistMode)}
+	}
+	return nil
 }
 
 // distributedChanges names what changed in the versioned state the fleet
@@ -127,14 +159,15 @@ func rewriteListsContentEqual(a, b []RewriteRule) bool {
 	return true
 }
 
-// recordHotReload audits the reload's effect, versions and publishes a
-// distributed change, and otherwise leaves the policy-file reload's publish
-// rule (publishAfterPolicyFileReload) as it was.
+// recordHotReload audits the reload's effect, versions a versioned change,
+// publishes a distributed change, and otherwise leaves the policy-file
+// reload's publish rule (publishAfterPolicyFileReload) as it was.
 func recordHotReload(before, after hotReloadPosture, holdReason string, held bool, policyFile string, policyReloaded bool) {
 	dist := before.distributedChanges(after)
-	parts := append([]string(nil), dist...)
-	if before.upstreamFP != after.upstreamFP {
-		parts = append(parts, fmt.Sprintf("upstream proxy pool %d → %d configured entries (node-local)", before.upstreamN, after.upstreamN))
+	local := before.versionedLocalChanges(after)
+	parts := append(append([]string(nil), dist...), local...)
+	if before.upstreamChanged(after) {
+		parts = append(parts, fmt.Sprintf("upstream proxy pool %d → %d configured entries (node-local)", len(before.upstream), len(after.upstream)))
 	}
 	detail := "no effective change"
 	if len(parts) > 0 {
@@ -148,10 +181,12 @@ func recordHotReload(before, after hotReloadPosture, holdReason string, held boo
 		TS: now.UnixMilli(), Time: now.Format("2006-01-02 15:04:05"),
 		Actor: hotReloadAuditActor, Action: hotReloadAuditAction, Object: "config file", Detail: detail,
 	})
+	if len(dist)+len(local) > 0 {
+		saveConfigVersion(hotReloadAuditActor, hotReloadAuditAction)
+	}
 	if len(dist) == 0 {
 		publishAfterPolicyFileReload(policyFile, policyReloaded)
 		return
 	}
-	saveConfigVersion(hotReloadAuditActor, hotReloadAuditAction)
 	_ = publishClusterSettingChange(hotReloadAuditAction) // a refusal is logged, latched and alerted there
 }
