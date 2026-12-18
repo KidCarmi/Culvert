@@ -311,15 +311,64 @@ func (d *discoverer) parseFile(fset *token.FileSet, filename string, src []byte)
 		return nil, err
 	}
 	for _, decl := range f.Decls {
-		if fd, ok := decl.(*ast.FuncDecl); ok && fd.Body != nil {
-			at := fd.Body.Lbrace
-			fd.Body.List = []ast.Stmt{&ast.ExprStmt{X: &ast.CallExpr{
-				Fun: &ast.Ident{NamePos: at, Name: "panic"}, Lparen: at, Rparen: at,
-				Args: []ast.Expr{&ast.BasicLit{ValuePos: at, Kind: token.INT, Value: "0"}},
-			}}}
+		switch dd := decl.(type) {
+		case *ast.FuncDecl:
+			if dd.Body != nil {
+				at := dd.Body.Lbrace
+				dd.Body.List = []ast.Stmt{&ast.ExprStmt{X: &ast.CallExpr{
+					Fun: &ast.Ident{NamePos: at, Name: "panic"}, Lparen: at, Rparen: at,
+					Args: []ast.Expr{&ast.BasicLit{ValuePos: at, Kind: token.INT, Value: "0"}},
+				}}}
+			}
+		case *ast.GenDecl:
+			if dd.Tok == token.VAR {
+				for _, spec := range dd.Specs {
+					for _, v := range spec.(*ast.ValueSpec).Values {
+						emptyCompositeLits(v)
+					}
+				}
+			}
 		}
 	}
 	return f, err
+}
+
+// emptyCompositeLits drops the elements of every composite literal in a
+// package-level variable initializer OUTSIDE the checkout, for the reason
+// function bodies are replaced: importers need the variable's type, never
+// its value, and the standard library's tables (unicode, idna, norm) made
+// type-checking these elements the largest share of every load. A
+// literal's type is its type expression, except an array literal of
+// length [...], whose length IS its element count: an unkeyed one is
+// rewritten to the identical type [N]T, and a keyed one (its length
+// follows from constant index values) keeps its elements, with only the
+// literals nested inside it emptied.
+func emptyCompositeLits(e ast.Expr) {
+	ast.Inspect(e, func(n ast.Node) bool {
+		lit, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		if at, ok := lit.Type.(*ast.ArrayType); ok {
+			if open, ok := at.Len.(*ast.Ellipsis); ok {
+				if keyedElements(lit.Elts) {
+					return true
+				}
+				at.Len = &ast.BasicLit{ValuePos: open.Ellipsis, Kind: token.INT, Value: strconv.Itoa(len(lit.Elts))}
+			}
+		}
+		lit.Elts = nil
+		return false
+	})
+}
+
+func keyedElements(elts []ast.Expr) bool {
+	for _, e := range elts {
+		if _, ok := e.(*ast.KeyValueExpr); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // reachable returns the packages discovery must ANALYSE: every package
