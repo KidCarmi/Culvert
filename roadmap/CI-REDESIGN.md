@@ -3784,6 +3784,115 @@ which predates main's vite fix (#2356). The PR run, on the merge ref, passes.
 
 **Decision: accept.**
 
+## 25. Unsharded audit reference budget (2026-12-17)
+
+The equivalence audit compares the sharded race run with one unsharded run of
+`go test -race -count=1 … -v ./...` on the same SHA, in qa-gate.yml (weekly
+schedule and dispatch) and pr-fast-gate.yml (dispatch). The reference is the
+baseline. If it does not finish, the audit has nothing to compare against and
+fails without saying anything about sharding.
+
+### 25.1 The defect (observed)
+
+| Run | Reference root package | Result |
+|---|---|---|
+| Weekly 43685854422 | 1,985.7 s | ok |
+| Weekly 44994228107 | 2,402.5 s | **timed out at 40m** |
+| Weekly 46234119470 | 1,931.1 s | ok |
+| Weekly 47618568925 | 2,079.5 s | ok |
+| Weekly 49077811692 | 2,402.6 s | **timed out at 40m** |
+| Fast dispatch 50019403243 | 2,039.8 s | ok |
+| Fast dispatch 50019406690 | 2,402.8 s | **timed out at 40m** |
+
+- **Headroom.** On normal runners the root package used 80–87 % of the 2,400 s
+  per-binary budget.
+- **Timeouts.** It exceeded the budget in 3 of 7 runs.
+- **Not a hang.** In 50019406690 the test running at the timeout had been
+  going for 2 s, and 7,436 of 9,226 root tests had completed.
+- **Cause: runner speed.** The same dispatch's sharded jobs ran about 1.5×
+  slower per test on one runner class (§24.5). The release gate's identical
+  unsharded suite hit the same wall in November and went to a 60m test / 70m
+  job budget (security-release-gate.yml, `tests-race`).
+
+### 25.2 Change
+
+Both reference jobs, Fast and QA, identically:
+
+- **Per-binary `-timeout`:** 40m → **60m** (hard).
+- **Job `timeout-minutes`:** 50 → **75**, which leaves room after a 60m binary
+  for compile, the budget report and the upload.
+- **40m kept as a performance threshold.** A new step,
+  `.github/scripts/audit-reference-budget.sh <log> 2400`, runs with `if:
+  always()`. It emits a `::warning::` for any package above 2,400 s and for a
+  hard-timeout panic. It always exits 0.
+
+### 25.3 What does not change
+
+- **Sharded budgets.** The shards, the lane and the universe keep their 40m
+  per-binary `-timeout`. That value is now pinned equal to the reference's
+  performance threshold, and below its hard limit.
+- **Every other reference flag.** `-race`, `-count=1`, `-v`, `./...`, the
+  coverage profile, `TEST_SEED`, `pipefail` and `tee` are unchanged.
+- **The comparison.** Inventory, outcomes, coverage blocks, the floors
+  verdict and the exceptions file are unchanged.
+- **Failure handling.** A failing or timed-out reference still fails its job,
+  the comparison and the aggregate.
+- **The warning step decides nothing.** It can neither fail a run nor rescue
+  one.
+
+### 25.4 Tests
+
+`audit_reference_budget_test.go`:
+
+- Pins in both workflows:
+  - the 60m hard limit and the 75m job;
+  - the warning step's position after the test step, its `always()` and its
+    exact arguments (the log the test step tees, 2400);
+  - no `continue-on-error` anywhere in the reference job;
+  - the threshold below the hard limit.
+- Runs the real script on `go test -v` log fixtures. Every case exits 0 and
+  none emits `::error`. Warnings appear only above the threshold and on a
+  timeout.
+
+`qa_race_shards_test.go` now reads the threshold from the workflow. It
+requires the shards, lane and universe to keep exactly that per-binary
+`-timeout`.
+
+Mutation controls, each of which fails a test:
+
+- either reference back at 40m;
+- the Fast and QA references drifting apart (90m);
+- the QA job back at 50m;
+- a shard at 60m;
+- the warning step without `always()`;
+- `continue-on-error` on the reference;
+- the script exiting 1;
+- the script emitting `::error`.
+
+### 25.5 Qualification
+
+Observed 2026-12-17. Dispatch
+[50036815606](https://github.com/KidCarmi/Culvert/actions/runs/50036815606)
+ran Fast with `unsharded_audit=true` on this change merged with the shard
+timing refresh (#2364), at `435ddba03`.
+
+- **The reference completed** under the new limit. The job took 41.7 min
+  against the 75 min job limit. The root package took 2,329.7 s, which is 97 %
+  of the 40 min warning threshold.
+- **The advisory step** printed
+  `audit-reference-budget: threshold=2400s over=0 hard-timeouts=0` and exited 0.
+- **The comparison ran,** which the 40 min limit had prevented on this branch
+  before (dispatch 50019406690). It failed on test-state and timing
+  differences that this change does not touch (§24.5): one leaked-auth skip
+  fixed by #2365, and 20 coverage blocks.
+
+**Headroom.** This run needed no extra time, but only by 70 s. A runner of the
+≈1.5× slower class would need about 3,500 s for the root package. That is over
+the old 2,400 s limit and under the new 3,600 s one.
+
+**Decision: accept.** The reference now finishes and the comparison reaches a
+verdict. Full equivalence is a separate question; it is tracked in §24.5.
+
 ## Package-isolation follow-up (2026-09-30)
 
 The new [package-isolation program](PACKAGE-ISOLATION.md) revisits current root

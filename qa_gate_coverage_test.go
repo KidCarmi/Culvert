@@ -149,7 +149,7 @@ func TestQAGateCoverage_ProfileIsProducedByTheRaceRun(t *testing.T) {
 
 	// Every flag the race run carried before stage 2A must survive: the seed is
 	// an env var (checked separately), the rest are on the command line.
-	for _, want := range []string{"-race", "-count=1", "-timeout=40m", "-v", "./...", "-coverprofile=qa-audit-reference/" + qaCoverageFile} {
+	for _, want := range []string{"-race", "-count=1", "-timeout=" + auditReferenceTimeout, "-v", "./...", "-coverprofile=qa-audit-reference/" + qaCoverageFile} {
 		if !strings.Contains(cmd, want) {
 			t.Errorf("the unsharded reference command lost %q — it must stay the exact pre-5B race run.\ngot: %s", want, cmd)
 		}
