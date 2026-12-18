@@ -279,6 +279,11 @@ jobs:
         # sh` off a mutable tag ref, whose fetched script was the trust root.
         run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 
+      - name: Test the lint annotation converter
+        # Unconditional and sub-second: the converter below only runs on a
+        # failing lint, so its tests must not wait for one to be exercised.
+        run: python3 .github/scripts/test/golangci-annotate-test.py
+
       - name: Run golangci-lint (new issues only)
         # Diff-scoped by design: the tree is not lint-clean under a full run
         # (~137 legacy findings), and the protection contract this replaces
@@ -288,10 +293,24 @@ jobs:
         # --timeout=10m is the analysis budget, not a lint rule: the same
         # analysis took 4m26s on a warm run and exceeded 5m with 0 issues on
         # a cold-cache runner (run 38039945922), so 5m measured runner speed.
+        #
+        # One analysis, two outputs: text to this log (unchanged) and JSON for
+        # the annotation step below. Requesting both keeps the text output,
+        # which golangci-lint v2 drops when only another format is named.
         run: |
           BASE_REF="${GITHUB_BASE_REF:-main}"
           git fetch --no-tags origin "$BASE_REF"
-          golangci-lint run --timeout=10m --new-from-rev "origin/$BASE_REF"
+          golangci-lint run --timeout=10m --new-from-rev "origin/$BASE_REF" \
+            --output.text.path=stdout --output.json.path="$RUNNER_TEMP/golangci-lint.json"
+
+      - name: Annotate lint findings on the PR diff
+        # Presentation only: the step above is the verdict and has already
+        # failed when this runs. It puts each finding on the diff at its line,
+        # the inline view code-review.yml's advisory reviewdog lint used to
+        # give by re-running the whole analysis (CI-REDESIGN §22). An unusable
+        # report only warns.
+        if: failure()
+        run: python3 .github/scripts/golangci-annotate.py "$RUNNER_TEMP/golangci-lint.json"
 
   # ─── 3. Race + coverage (sharded, stage 5C) ────────────────────────────────
   # THE race + coverage execution for PRs, on the shared engine the QA gate
