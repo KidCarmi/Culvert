@@ -62,7 +62,8 @@ func TestLoad_ReloadAppliesTheModeSidecar(t *testing.T) {
 
 // A sidecar that exists but cannot be read says nothing about the mode: the
 // reload keeps the mode it runs (allowlist stays allowlist), as an unreadable
-// .manual sidecar keeps memory.
+// .manual sidecar keeps memory. A regression guard for the new reading, not
+// a failing-first test: main kept the mode here too.
 func TestLoad_UnreadableModeSidecarKeepsTheRunningMode(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "blocklist.txt")
@@ -119,3 +120,68 @@ func TestLoad_ModeWriteIsRaceFree(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+// An admin mode change (SetModeErr: set, then write the sidecar) and a reload
+// (Load: read the sidecar, then set) are serialized. Otherwise a reload that
+// read the old sidecar between the admin's set and write would put block
+// mode back in memory, and the admin's write would then persist that, while
+// the API answered "allow".
+func TestLoad_AdminModeChangeIsNotLostToAConcurrentReload(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "blocklist.txt")
+	if err := os.WriteFile(path, []byte("listed.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 200 {
+		_ = os.Remove(path + ".mode")
+		s := New()
+		if err := s.Load(path); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		wg.Add(2)
+		var setErr error
+		go func() { defer wg.Done(); setErr = s.SetModeErr("allow") }()
+		go func() { defer wg.Done(); _ = s.Load(path) }()
+		wg.Wait()
+		if setErr != nil {
+			t.Fatal(setErr)
+		}
+		disk, err := os.ReadFile(path + ".mode")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Mode() != "allow" || string(disk) != "allow" {
+			t.Fatalf("iteration %d: the admin set allow and was told it landed; memory runs %q, the sidecar holds %q", i, s.Mode(), disk)
+		}
+	}
+}
+
+// Every persistence path reads the store's path under the lock Load writes it
+// under.
+func TestLoad_SavePathsAreRaceFreeAgainstAReload(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "blocklist.txt")
+	if err := os.WriteFile(path, []byte("listed.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	if err := s.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range 20 {
+			_ = s.Load(path)
+		}
+	}()
+	for range 20 {
+		_ = s.SaveErr()
+		_ = s.saveManualErr()
+		_ = s.saveExceptionsErr()
+		_ = s.SetModeErr("block")
+	}
+	wg.Wait()
+}
