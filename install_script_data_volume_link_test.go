@@ -250,7 +250,7 @@ func TestInstallScript_PersistBootstrapDecision_DoesNotWriteIntoALinkedDirectory
 	// A real directory at the destination is skipped, not written into.
 	dir2, mp2 := t.TempDir(), t.TempDir()
 	writeBootstrapRecord(t, dir2)
-	if err := os.Mkdir(filepath.Join(mp2, "bootstrap_decision.json"), 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(mp2, "bootstrap_decision.json"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	runVolumeScript(t, "persist_bootstrap_decision", dir2, mp2, testBootstrapRef)
@@ -264,7 +264,7 @@ func TestInstallScript_PersistBootstrapDecision_DoesNotWriteIntoALinkedDirectory
 func TestInstallScript_StageRollbackFloor_RefusesNonRegularFloors(t *testing.T) {
 	for name, plant := range map[string]func(string) error{
 		"fifo":      func(p string) error { return syscall.Mkfifo(p, 0o600) },
-		"directory": func(p string) error { return os.Mkdir(p, 0o755) },
+		"directory": func(p string) error { return os.Mkdir(p, 0o750) },
 	} {
 		dir, mp := t.TempDir(), t.TempDir()
 		if err := plant(filepath.Join(mp, "release_catalog_state.json")); err != nil {
