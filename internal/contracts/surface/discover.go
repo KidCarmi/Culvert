@@ -346,10 +346,13 @@ func (d *discoverer) parseFile(fset *token.FileSet, filename string, src []byte)
 // whole: len of an array is constant only when the operand holds no
 // function call or receive, so emptying [64]int{f()} would turn
 // uint64(1) << len(...) from a valid shift into an overflowing constant.
+// The callee is unparenthesised first: (len)(x) and ((len))(x) are the
+// same builtin call, and parentheses are the only other way to spell it,
+// since a builtin can be neither renamed nor passed as a value.
 func emptyCompositeLits(e ast.Expr) {
 	ast.Inspect(e, func(n ast.Node) bool {
 		if call, ok := n.(*ast.CallExpr); ok {
-			if id, ok := call.Fun.(*ast.Ident); ok && (id.Name == "len" || id.Name == "cap") {
+			if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && (id.Name == "len" || id.Name == "cap") {
 				return false
 			}
 		}

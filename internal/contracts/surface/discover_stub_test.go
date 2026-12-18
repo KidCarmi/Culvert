@@ -39,6 +39,12 @@ var (
 	declared [len([...]int{1, 2})]int
 	shift    = uint64(1) << len([64]int{g()})
 	capped   = cap([...]int{g(), 2})
+	ch       = make(chan int)
+	paren    = uint64(1) << (len)([64]int{g()})
+	parens   = uint64(1) << ((len)([64]int{g()}))
+	twice    = uint64(1) << ((len))([64]int{g()})
+	recv     = uint64(1) << (len)(&[64]int{<-ch})
+	divisor  = 10 / ((cap)([1]int{g()}) - 1)
 )
 
 func F() []T { return []T{{1, 2}} }
@@ -84,7 +90,7 @@ func keptElements(f *ast.File) map[string]int {
 			for _, v := range vs.Values {
 				ast.Inspect(v, func(n ast.Node) bool {
 					if call, ok := n.(*ast.CallExpr); ok {
-						if id, ok := call.Fun.(*ast.Ident); ok && (id.Name == "len" || id.Name == "cap") {
+						if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && (id.Name == "len" || id.Name == "cap") {
 							return false
 						}
 					}
@@ -121,7 +127,8 @@ func TestParseFile_OutsideStubKeepsEveryDeclaredType(t *testing.T) {
 		t.Fatalf("stub changed declared types: %v", diff)
 	}
 	if want["open"] != "var fixture.open [3]string" || want["keyed"] != "var fixture.keyed [6]string" ||
-		want["shift"] != "var fixture.shift uint64" {
+		want["shift"] != "var fixture.shift uint64" || want["twice"] != "var fixture.twice uint64" ||
+		want["divisor"] != "var fixture.divisor int" {
 		t.Fatalf("fixture no longer exercises [...] lengths: %v", want)
 	}
 	kept := keptElements(stub)
