@@ -538,6 +538,107 @@ carry_forward_prior_secrets() {
   fi
 }
 
+# install_trust_overrides_in_effect — ADR-0066 RC6: print, sorted and one per
+# line, the NAME of every trust override this run honours: a variable that
+# changes what is verified, where it comes from, or which verifier checks it.
+# Names only, never values (a value can be a private mirror URL or registry
+# path). Each test mirrors how the installer reads the variable: "1" for the
+# switches it compares to "1", non-empty for the rest. A name means the run SET
+# it, not that the run used it (CULVERT_PROXY_SEED_REF is ignored while a
+# deployment's pinned tag is kept; CULVERT_GO_IMAGE only matters to the agent
+# source-build fallback): over-reporting is the safe side of a trace.
+# TestInstallScript_RecordCoversEveryTaggedTrustOverride keeps this list a
+# superset of the installer channel's "Trust override (finding RC6)" tags.
+install_trust_overrides_in_effect() {
+  # Each variable is read by name (no indirect expansion), so the installer
+  # discovery channel sees every one of them.
+  {
+    case "${CULVERT_BOOTSTRAP_SKIP_VERIFY:-}" in 1) echo CULVERT_BOOTSTRAP_SKIP_VERIFY ;; esac
+    case "${CULVERT_INSTALL_ALLOW_TAG_DISCOVERY:-}" in 1) echo CULVERT_INSTALL_ALLOW_TAG_DISCOVERY ;; esac
+    if [[ -n "${CULVERT_MAINT_TRUST_UNVERIFIED_IMAGE:-}" ]]; then echo CULVERT_MAINT_TRUST_UNVERIFIED_IMAGE; fi
+    if [[ -n "${CULVERT_MAINT_FORCE_BUILD:-}" ]]; then echo CULVERT_MAINT_FORCE_BUILD; fi
+    if [[ -n "${CULVERT_PROXY_SEED_REF:-}" ]]; then echo CULVERT_PROXY_SEED_REF; fi
+    if [[ -n "${CULVERT_PROXY_REPO:-}" ]]; then echo CULVERT_PROXY_REPO; fi
+    if [[ -n "${CULVERT_RELEASE_PROXY_REPO:-}" ]]; then echo CULVERT_RELEASE_PROXY_REPO; fi
+    if [[ -n "${CULVERT_GITHUB_REPO:-}" ]]; then echo CULVERT_GITHUB_REPO; fi
+    if [[ -n "${CULVERT_GO_IMAGE:-}" ]]; then echo CULVERT_GO_IMAGE; fi
+    if [[ -n "${CULVERT_MAINT_COSIGN_IMAGE:-}" ]]; then echo CULVERT_MAINT_COSIGN_IMAGE; fi
+  } | LC_ALL=C sort
+  return 0
+}
+
+# record_install_posture — add this run's line to the host record
+# $INSTALL_DIR/.install-posture.jsonl (one JSON object per run): the trust
+# overrides in effect, or an empty list as proof of none. Every run that used
+# an override is kept; of the clean runs only the most recent 50 are, so clean
+# re-runs bound the file but can never trim an override run away. It runs
+# BEFORE the first trust decision, so a run that fails later is still recorded.
+# persist_install_posture copies the record into /data, where the appliance
+# reports any run that used an override as the install_trust_override
+# diagnostics row (break-glass: acknowledged on the host, never from the admin
+# API). Best-effort: never fails the install.
+#
+# SEC-INSTALL-ENVLINK-1 / SEC-INSTALL-LOCKLINK-1 threat model: whoever owns the
+# stack dir can plant a link at the record path, and this may run as root. So
+# a link or non-regular file there is refused, and the record is only ever
+# REPLACED (a fresh mktemp file renamed over it), never appended or chmod-ed
+# through the path. Like LOCKLINK-1 this closes the planted link, not a
+# same-instant swap before the read: the shell cannot open with O_NOFOLLOW.
+record_install_posture() {
+  local rec="$INSTALL_DIR/.install-posture.jsonl" max=50 names=() list="" n tmp
+  mapfile -t names < <(install_trust_overrides_in_effect)
+  if ((${#names[@]})); then
+    warn "Trust override(s) in effect: ${names[*]} — recorded in $rec; the appliance reports it as the install_trust_override diagnostics warning."
+  fi
+  if [[ -L "$rec" || ( -e "$rec" && ! -f "$rec" ) ]]; then
+    warn "Refusing to write $rec: it is a symlink or not a regular file — this run is NOT recorded."
+    warn "Remove it (and check who owns $INSTALL_DIR) if this is unexpected, then re-run."
+    return 0
+  fi
+  for n in "${names[@]}"; do
+    list+="${list:+,}\"$n\""
+  done
+  if ! tmp="$(mktemp "$rec.XXXXXX" 2>/dev/null)"; then
+    if ((${#names[@]})); then warn "Could not write $rec — this run's trust overrides are NOT recorded."; fi
+    return 0
+  fi
+  if {
+    if [[ -f "$rec" ]]; then cat -- "$rec"; fi
+    printf '{"schema":1,"at":"%s","installer":"scripts/install.sh","trust_overrides":[%s]}\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$list"
+  } 2>/dev/null | awk -v max="$max" '
+      { line[NR] = $0; clean[NR] = index($0, "\"trust_overrides\":[]") > 0; if (clean[NR]) nclean++ }
+      END { k = 0; for (i = 1; i <= NR; i++) { if (!clean[i]) { print line[i] } else if (++k > nclean - max) { print line[i] } } }' >"$tmp" \
+    && chmod 0644 "$tmp" 2>/dev/null && mv -f "$tmp" "$rec" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp"
+  if ((${#names[@]})); then warn "Could not write $rec — this run's trust overrides are NOT recorded."; fi
+  return 0
+}
+
+# persist_install_posture — after the stack is up, copy the host record into
+# /data as install_posture.jsonl (as persist_bootstrap_decision does), so the
+# running appliance can report it. Best-effort; world-readable (names only).
+# Links are refused at both ends. At the source, `sudo cp` would copy any
+# root-readable file a link names into the volume, world-readable. At the
+# destination, the volume is written by the proxy container, so a link planted
+# there resolves on the HOST when root follows it: --remove-destination
+# replaces the entry (GNU cp then creates it O_EXCL) instead of writing
+# through it, and the chmod is skipped if the copy did not land a regular file.
+persist_install_posture() {
+  local src="$INSTALL_DIR/.install-posture.jsonl" mp dst
+  if [[ -L "$src" || ! -f "$src" ]]; then return 0; fi
+  mp="$(proxy_data_volume_mountpoint)" || return 0
+  [[ -n "$mp" ]] || return 0
+  dst="$mp/install_posture.jsonl"
+  if sudo cp --remove-destination -- "$src" "$dst" 2>/dev/null \
+     && ! sudo test -L "$dst" && sudo test -f "$dst"; then
+    sudo chmod 0644 "$dst" 2>/dev/null || true
+  fi
+  return 0
+}
+
 step "Setting up Culvert"
 
 # Deployment needs only the compose files + the maintenance-agent packaging.
@@ -574,6 +675,10 @@ INSTALL_DIR="$PWD"
 # 6. Seed the pinned proxy image tag (P1.4)
 ###############################################################################
 step "Seeding proxy image"
+
+# ADR-0066 RC6: record this run's trust overrides (or none) before the first
+# trust decision (seed_pinned_tag below); copied into /data once the stack is up.
+record_install_posture
 
 # docker-compose.yml resolves the FIXED local tag `culvert/proxy:pinned`
 # (P1.4 — the proxy image is selected at the sudo boundary, not via env
@@ -2227,6 +2332,8 @@ fi
 # decision that provisioned this host into /data so the appliance can prove its
 # provenance on /api/releases (best-effort; no-op for a non-catalog seed).
 persist_bootstrap_decision
+# and this host's install-posture record (trust overrides used by any install run).
+persist_install_posture
 
 # Backstop for the silent-SSL-inspection-loss class: a CA that fails to load is
 # non-fatal (the proxy serves TLS tunnel-only), so `docker compose up --wait`
