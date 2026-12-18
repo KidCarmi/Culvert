@@ -182,12 +182,17 @@ func TestInstallScript_RecordRefusesALinkAtTheRecordPath(t *testing.T) {
 // volume; a link the container planted in the volume must not be written
 // through onto the host.
 func TestInstallScript_PersistInstallPostureRefusesLinks(t *testing.T) {
-	run := func(t *testing.T, installDir, mp string) {
+	// With SWAP/SWAP_AT, a sudo chmod or chown first replaces SWAP_AT with a
+	// link to SWAP: the container winning the race between the installer's
+	// last check and a path-based mode change, made deterministic.
+	run := func(t *testing.T, installDir, mp string, extraEnv ...string) {
 		t.Helper()
-		script := "set -euo pipefail\nsudo() { \"$@\"; }\nproxy_data_volume_mountpoint() { echo \"$MP\"; }\n" +
+		script := "set -euo pipefail\n" +
+			"sudo() { if [[ -n \"${SWAP:-}\" && ( \"$1\" == chmod || \"$1\" == chown ) ]]; then ln -sfn \"$SWAP\" \"$SWAP_AT\"; fi; \"$@\"; }\n" +
+			"proxy_data_volume_mountpoint() { echo \"$MP\"; }\n" +
 			extractShellFunction(t, "scripts/install.sh", "persist_install_posture") + "\npersist_install_posture\n"
 		cmd := exec.CommandContext(t.Context(), "bash", "-c", script) // #nosec G204 -- fixed test script content, not external/user input
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "INSTALL_DIR=" + installDir, "MP=" + mp}
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "INSTALL_DIR=" + installDir, "MP=" + mp}, extraEnv...)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("persist_install_posture failed: %v\n%s", err, out)
 		}
@@ -243,6 +248,38 @@ func TestInstallScript_PersistInstallPostureRefusesLinks(t *testing.T) {
 		}
 		if fi, err := os.Lstat(filepath.Join(mp, installPostureFile)); err != nil || !fi.Mode().IsRegular() {
 			t.Errorf("the volume copy is not a regular file: %v %v", fi, err)
+		}
+	})
+	t.Run("no mode change through a link raced in after the check", func(t *testing.T) {
+		dir, mp := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ".install-posture.jsonl"), []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		host := filepath.Join(t.TempDir(), "shadow")
+		if err := os.WriteFile(host, []byte("root:secret-hash\n"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(mp, installPostureFile)
+		run(t, dir, mp, "SWAP="+host, "SWAP_AT="+dst)
+		if fi, _ := os.Stat(host); fi.Mode().Perm() != 0o400 {
+			t.Errorf("a link raced in after the check had its host target chmod-ed to %v", fi.Mode().Perm())
+		}
+	})
+	t.Run("link to a directory in the volume is not written into", func(t *testing.T) {
+		dir, mp := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ".install-posture.jsonl"), []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		hostDir := t.TempDir()
+		if err := os.Symlink(hostDir, filepath.Join(mp, installPostureFile)); err != nil {
+			t.Fatal(err)
+		}
+		run(t, dir, mp)
+		if entries, _ := os.ReadDir(hostDir); len(entries) != 0 {
+			t.Errorf("root wrote into the host directory a volume link names: %v", entries)
+		}
+		if got, err := os.ReadFile(filepath.Join(mp, installPostureFile)); err != nil || string(got) != line {
+			t.Errorf("the link was not replaced by the record: %q %v", got, err)
 		}
 	})
 }

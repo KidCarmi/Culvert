@@ -620,22 +620,30 @@ record_install_posture() {
 # persist_install_posture — after the stack is up, copy the host record into
 # /data as install_posture.jsonl (as persist_bootstrap_decision does), so the
 # running appliance can report it. Best-effort; world-readable (names only).
-# Links are refused at both ends. At the source, `sudo cp` would copy any
-# root-readable file a link names into the volume, world-readable. At the
-# destination, the volume is written by the proxy container, so a link planted
-# there resolves on the HOST when root follows it: --remove-destination
-# replaces the entry (GNU cp then creates it O_EXCL) instead of writing
-# through it, and the chmod is skipped if the copy did not land a regular file.
+#
+# Links are refused at both ends. At the source, root would copy any file a
+# link names into the volume: the record is staged in a private dir with
+# `cp -P` (a link swapped in after the check is copied AS a link, then
+# refused). At the destination, the volume is written by the proxy container,
+# so an entry planted there resolves on the HOST when root follows it:
+# --remove-destination replaces it (GNU cp then creates the file O_EXCL), -T
+# stops a link to a directory from being treated as a target directory, and
+# --preserve=mode sets 0644 through cp's own descriptor. No path-based chmod
+# follows: the container could swap a link in between, and root would then
+# change the mode of the host file it names.
 persist_install_posture() {
-  local src="$INSTALL_DIR/.install-posture.jsonl" mp dst
+  local src="$INSTALL_DIR/.install-posture.jsonl" mp sdir
   if [[ -L "$src" || ! -f "$src" ]]; then return 0; fi
-  mp="$(proxy_data_volume_mountpoint)" || return 0
-  [[ -n "$mp" ]] || return 0
-  dst="$mp/install_posture.jsonl"
-  if sudo cp --remove-destination -- "$src" "$dst" 2>/dev/null \
-     && ! sudo test -L "$dst" && sudo test -f "$dst"; then
-    sudo chmod 0644 "$dst" 2>/dev/null || true
+  sdir="$(mktemp -d 2>/dev/null)" || return 0
+  if ! cp -P -- "$src" "$sdir/posture.jsonl" 2>/dev/null \
+     || [[ -L "$sdir/posture.jsonl" || ! -f "$sdir/posture.jsonl" ]]; then
+    rm -rf "$sdir"; return 0
   fi
+  chmod 0644 "$sdir/posture.jsonl"
+  if mp="$(proxy_data_volume_mountpoint)" && [[ -n "$mp" ]]; then
+    sudo cp -P -T --remove-destination --preserve=mode -- "$sdir/posture.jsonl" "$mp/install_posture.jsonl" 2>/dev/null || true
+  fi
+  rm -rf "$sdir"
   return 0
 }
 
