@@ -264,7 +264,7 @@ func TestInstallScript_PersistBootstrapDecision_DoesNotWriteIntoALinkedDirectory
 func TestInstallScript_StageRollbackFloor_RefusesNonRegularFloors(t *testing.T) {
 	for name, plant := range map[string]func(string) error{
 		"fifo":      func(p string) error { return syscall.Mkfifo(p, 0o600) },
-		"directory": func(p string) error { return os.Mkdir(p, 0o750) },
+		"directory": func(p string) error { return os.Mkdir(p, 0o750) }, // #nosec G703 -- test fixture path from t.TempDir()
 	} {
 		dir, mp := t.TempDir(), t.TempDir()
 		if err := plant(filepath.Join(mp, "release_catalog_state.json")); err != nil {
