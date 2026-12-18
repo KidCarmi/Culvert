@@ -997,9 +997,27 @@ var idpAnyProfileDark = func() bool {
 // in the crash plane (culvert_crash_records_total{component="idp_metadata_watchdog"}).
 const crashComponentIdPMetadataWatchdog = "idp_metadata_watchdog"
 
-func runIdPMetadataDegradationWatchdog(ctx context.Context) {
+// idpWatchdogTicks is the watchdog's tick source: the channel it waits on and
+// the function that releases it.
+type idpWatchdogTicks struct {
+	C    <-chan time.Time
+	stop func()
+}
+
+// idpMetadataWatchdogTicker is the production tick source: a time.Ticker at
+// idpMetadataWatchdogInterval.
+func idpMetadataWatchdogTicker() idpWatchdogTicks {
 	t := time.NewTicker(idpMetadataWatchdogInterval)
-	defer t.Stop()
+	return idpWatchdogTicks{C: t.C, stop: t.Stop}
+}
+
+// runIdPMetadataDegradationWatchdog runs one guarded round per tick of the
+// source newTicks builds, until ctx ends. Startup passes
+// idpMetadataWatchdogTicker; a test passes its own source, so no package
+// state is swapped while a watchdog started by an earlier test may be running.
+func runIdPMetadataDegradationWatchdog(ctx context.Context, newTicks func() idpWatchdogTicks) {
+	t := newTicks()
+	defer t.stop()
 	for {
 		select {
 		case <-ctx.Done():

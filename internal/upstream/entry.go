@@ -20,6 +20,7 @@ package upstream
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base32"
 	"encoding/hex"
 	"errors"
@@ -437,6 +438,14 @@ func (e *ManagedEntry) DisplayURL() string {
 // HasInlineSecret reports whether a YAML entry carries an in-memory inline
 // credential (never the secret itself).
 func (e *ManagedEntry) HasInlineSecret() bool { return e.yamlSecret != "" }
+
+// SameInlineSecret reports whether two entries carry the same in-memory inline
+// credential (both none counts as the same). The secret never leaves the
+// package: callers compare without reading, hashing or logging it. The
+// comparison is constant-time in the secret's content.
+func (e *ManagedEntry) SameInlineSecret(o *ManagedEntry) bool {
+	return subtle.ConstantTimeCompare([]byte(e.yamlSecret), []byte(o.yamlSecret)) == 1
+}
 
 // cloneEntries deep-copies a slice of entries.
 func cloneEntries(in []ManagedEntry) []ManagedEntry {

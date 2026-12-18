@@ -60,6 +60,14 @@ Remaining backlog, in the order the measurements support (§18.5):
 None is implemented by the closeout. Unrelated test investigations stay
 outside this plan.
 
+**2026-12-16 (§22):** the account's 40 hosted runners are saturated by PR
+traffic. Main QA's 68 min were 52 min of queue; PRs reached both-green at p50
+121 min against a 19.5 min uncontended minimum. Under saturation, runner
+minutes and dependency levels are latency (§22.3). The advisory second
+golangci-lint run is retired in favour of annotations from the gate's own
+analysis (§22.6); the next candidate is removing a level from the required
+path (§22.7).
+
 Historical status (2026-07-03; superseded by the table above): **retirement steps 2–4, §3.9 docker-skip, AND steps 5–7 in
 PASS-THROUGH MODE applied** (2026-07-03). The heavy installer/maint e2e
 workflows are nightly + path-filtered on PRs; catalog-e2e and CodeQL are
@@ -3619,6 +3627,346 @@ does not make a latency claim; §18's rule applies.
   rebuild is still not reproducible — which is exactly why the version binds a
   digest rather than a build.
 
+## 22. Runner saturation, the December baseline, and one analysis for lint
+
+Measured 2026-12-16 on main `d2fc865`. Everything below is from GitHub job
+metadata and job logs of that day, or from local runs on a 4-vCPU box with the
+`go.mod` toolchain (go1.27.5); each figure says which. "Observed" means read
+from a timestamp or a log; "modelled" means derived from observed numbers and
+not yet measured as an outcome.
+
+### 22.1 Data
+
+* **Window:** every workflow run created 14:00–21:00 UTC (1,000 runs, the
+  API's cap, so the first ~75 minutes are incomplete; 5,843 jobs, 2,464 of
+  which held a runner). The busy period, 15:00–19:10, is complete.
+* **Reference runs:** Fast `49885271902`, Deep `49885272042`, main QA
+  `49861023071`, plus the main-push QA history from 2026-10-24 (every third
+  run, 130 runs).
+
+### 22.2 Main QA's 68 minutes are queue, not work (observed)
+
+The repository is public under a personal account; the account runs at most
+**40** hosted jobs at once. In the window, running jobs sat at 37–40 for
+roughly four hours while 100–420 jobs waited. Median queue per job was 13–26
+minutes in every PR workflow (Fast 26 min, Deep 22, Code Review 22, API
+Governance 20, QA 17, Security 16).
+
+Main QA `49861023071` took 68.6 min. Its critical path:
+
+| Job | Queued | Ran |
+|---|---|---|
+| compile root once + partition | 816 s | 172 s |
+| slowest root shard | 1,425 s | 714 s |
+| verdict + coverage evidence | 553 s | 55 s |
+| gate-critical coverage floor | 290 s | 18 s |
+| aggregate | 58 s | 9 s |
+| **Total** | **3,142 s (52.4 min)** | **968 s (16.1 min)** |
+
+Determinism, the job §18.5 named as QA's bound, queued 1,283 s and ran
+1,312 s; it finished before the shards did. Main-push QA queued a median 3 s
+per job from October to 2026-12-09, then 718 s (12-10) and 1,283 s (12-16).
+The saturation is new, and it comes from PR traffic: about 60 open agent PRs.
+PR-event runs used 88.6 % of the window's runner time and dispatches on PR
+branches another 8.2 %; pushes to main used 3.0 %.
+
+### 22.3 Under saturation, runner time and DAG depth are latency (observed)
+
+49 PR SHAs got both required gates green on their first attempt in the
+window. Time from push to both green: **p50 121 min, p90 177 min**, minimum
+19.5 min. Under contention Fast, not Deep, is the PR bound: each dependency
+level re-enters the account-wide queue when its parents finish, and Fast's
+required path is six levels deep. Successful Fast PR runs (n = 46):
+
+| Level | Queue p50 | Queue p90 | Work p50 |
+|---|---|---|---|
+| L1 classify | 18.0 min | 52.7 min | 0.1 min |
+| L2 compile root once | 32.9 min | 51.2 min | 2.7 min |
+| L3 root shards (last to finish) | 28.2 min | 59.9 min | 10.6 min |
+| L4 verdict | 10.3 min | 20.9 min | 0.8 min |
+| L5 coverage floors | 7.5 min | 15.8 min | 0.4 min |
+| L6 aggregate | 7.3 min | 17.9 min | 0.1 min |
+| **Sum along the path** | **148 min** | **164 min** | ≈15 min |
+
+Two consequences for how changes are judged:
+
+1. §18.5's rule — a Fast-only gain with PR completion unchanged is "a
+   runner-time result, not a latency result" — holds only when runners are
+   free. Saturated, every runner-minute removed shortens every other PR's
+   queue. Results still report the three numbers separately; runner time is
+   now also a latency lever, by way of the queue.
+2. A dependency level costs one full queue wait. Levels L4–L6 do 1.3 minutes
+   of work and wait a median 25 minutes.
+
+Runner time in the window (observed): Fast `pull_request` 4,812 min (59 %),
+Deep 1,299 (16 %), Fast `workflow_dispatch` 671 (8 %; owner dispatches on agent
+branches, none on a SHA that also had a PR run), Code Review 494 (6 %), CodeQL
+158 (2 %). The median PR SHA with both gates green used 127 runner-minutes
+across all PR workflows.
+
+### 22.4 Determinism grew with the suite (observed)
+
+The main-push determinism job ran ≈770–900 s in late October, 950–1,100 s in
+November and 1,000–1,310 s in December. There is no step change: the root
+package grows. #2355 records the root package at 1,150–1,200 s of its 1,200 s
+`-timeout` and proposes headroom; this section changes nothing there.
+
+Local profile of the exact contract on the root package (`go test -count=2
+-shuffle=on -json .`, `TEST_SEED=20260421`): **936 s wall**, 9,226 top-level
+test instances, and top-level test time summing to 925 s, so the package is
+effectively serial. No single mechanism dominates as the HA resume wait did in
+§19.1: the slowest test takes 32 s over both repetitions; 88 tests of 2 s or more
+make up 55 % of the time, and most of those wait on a bound the test asserts
+(for example `TestAssertionProbe_APeerSlowerThanFifteenSecondsIsJoinedOnALargeConfig`
+must outlast the 15 s base deadline). A CPU profile (count = 1, indicative
+only: it ran outside the package directory, so 431 file-reading tests failed
+early) puts bcrypt at 27 % and PBKDF2 at 22 % of CPU samples. The bcrypt is
+`SetAuth`/`SetUIUser`/`VerifyUIUser` in production auth code, reached by
+about 100 tests, most of which test exactly that path.
+
+### 22.5 Hypotheses rejected, with the evidence
+
+| Hypothesis | Evidence | Verdict |
+|---|---|---|
+| Seed golangci-lint's analysis cache from main so PR lint starts warm | Local, v2.15.0: cold 340 s; warm and unchanged 2 s; warm after a three-line root edit **334 s**; warm after an `internal/admission` edit **295 s** (root imports it). 119 of the last 150 merged PRs changed Go | Rejected: the root package is re-analysed on almost every code PR, so the cache would help only PRs that skip lint |
+| PR-scoped lint caches evict main's setup-go cache | 36 of 36 sampled Fast/Deep/Code Review jobs across the busy period hit the setup-go cache | Rejected |
+| perf-regression's `-p 1` serialises compilation needlessly | Run `49885271902`: 91 s before the first test is one package (root's test binary; the compiler keeps full backend concurrency at `-p 1`); the root benches then run 215 s, serial on purpose (§14.4) | Rejected |
+| Owner dispatches of the Fast gate duplicate PR runs | 0 of 8 dispatches in the window shared a SHA with a PR run | Rejected |
+| Bypass bcrypt/PBKDF2 in root tests | The cost sits in production auth and sealing paths that those tests exercise; a lower cost needs a production seam in credential or sealing code | Deferred: needs an owner decision, not a CI change |
+
+### 22.6 The change: one lint analysis per push
+
+`code-review.yml` ran a second golangci-lint on every PR push, for inline
+reviewdog comments. It was advisory (`fail_on_error: false`); the blocking
+verdict is the Fast gate's `--new-from-rev` run of the same diff.
+
+* **Cost (observed):** 66 jobs, 451 runner-minutes in the window (5.5 % of all
+  runner time), median 408 s; one more job queueing per push. Its cache was
+  scoped to each PR ref, so a PR's first run was cold.
+* **Version skew:** reviewdog installs the latest golangci-lint (2.16.0 on the
+  day) from GitHub releases. That is the install the Fast job's own comment
+  rejects (an unpinned, not checksum-verified binary), here in a job holding
+  `pull-requests: write` and `checks: write`. It disagreed with the gate's
+  pinned 2.15.0 about what to report.
+
+What changed:
+
+* The Fast lint step asks for both outputs of its one analysis:
+  `--output.text.path=stdout --output.json.path=$RUNNER_TEMP/golangci-lint.json`.
+* A new `if: failure()` step, `.github/scripts/golangci-annotate.py`, turns
+  the JSON into one `::error file=…,line=…,col=…` annotation per finding, so
+  each finding shows on the diff at its line. The view now comes from the
+  gate's own analysis.
+* `code-review.yml` loses its `lint` job; `✅ Code Review — Complete` keeps
+  its name and now needs only `pr-size`.
+
+**Equivalence of the verdict (local, v2.15.0, go1.27.5).** With a planted
+`unused` function the step exits 1 with and without the new flags, and the text
+log is byte-identical. On the clean tree it exits 0, prints `0 issues.`, and
+the converter prints nothing. The command, version, configuration, base ref
+and exit code are otherwise unchanged.
+
+**The converter is presentation only.** It runs after the verdict has already
+failed; an unreadable, empty or malformed report produces one `::warning` and
+exit 0. Messages and properties are escaped per the workflow-command spec, so a
+finding's text cannot inject a second command. It caps at 50 annotations and
+says so. Its tests (`.github/scripts/test/golangci-annotate-test.py`, run
+unconditionally in the lint job) use a real v2.15.0 report; each of four
+mutations — no newline escaping, no `:` escaping in properties, no cap, an
+unusable report becoming an `::error` — fails them.
+
+**Expected effect (modelled, not yet measured).** One fewer job and ≈7
+runner-minutes per PR push, about 5 % of the window's runner time. Neither
+gate's critical path changes, so the uncontended PR latency does not move. Under
+saturation the minutes come off the shared queue.
+
+**Rollback.** Revert the commit: the `lint` job and its summary line return.
+The Fast job's extra JSON output is inert without the converter step.
+
+### 22.7 Backlog, in the order the evidence supports
+
+1. **Remove a level from the required path.** Folding the coverage-floor
+   check into the race engine's verdict job would cut one queue wait from Fast
+   (L5: 7.5 min p50, 15.8 p90 under saturation) and from main QA (290 s in the
+   reference run), and save a job per run. The verdict is shared engine code
+   with its own completeness contract (§14.3, §15.3), so this needs the same
+   qualification as stage 5C.
+2. **Demand from the agent fleet** — how many PRs push at once, and whether
+   larger or self-hosted runners are worth paying for — are owner decisions.
+   The model is in §22.3: latency is queue × levels while running jobs stay at
+   40.
+3. **Determinism**, now ≈1,150–1,310 s in CI and growing with the suite:
+   per-test seams of the §19.1 kind are a long tail of asserted waits. The
+   CPU side (bcrypt, PBKDF2) needs an owner decision about test seams in
+   credential and sealing code.
+4. Measure §22.6 on natural runs: Code Review runner time per push (expected
+   ≈ 40 s, from ≈ 450 s) and, on failing lint runs, that annotations appear.
+
+## 23. Coverage verdict fusion: the floors run where the profile is made
+
+Status: implemented on `claude/ci-coverage-verdict-fusion` (base `d2fc865`).
+§22, the December runner-saturation baseline these figures come from, is in
+its own pull request; the two are independent.
+
+### 23.1 Hypothesis
+
+Both gates enforced the coverage floors in a job of their own: Fast
+`coverage-floors` and QA `qa-coverage`. Each job needed the race verdict,
+downloaded the profile the verdict had just uploaded, re-ran the producer's
+usability guard, and ran `.github/scripts/coverage-floor.sh`. The script is
+the only work in the job, and it takes **0.9 s** (QA run 49861023071, job
+153692031348).
+
+With 40 runners saturated, every dependency level re-enters the
+account-wide queue (§22.3). So the job cost a full queue wait, a runner
+start, a checkout, a Go setup and an artifact download, all to run less than
+a second of work.
+
+Running the same script on the same file in the verdict job removes one
+dependency level from both gates. It changes nothing about what is
+enforced.
+
+### 23.2 Baseline (observed, 2026-12-16, 14:00–21:00 UTC)
+
+| | Queue before the floor job | Work in the job |
+|---|---|---|
+| Fast `coverage-floors` (n = 46) | p50 7.5 min, p90 15.8 min | 0.4 min |
+| QA `qa-coverage`, run 49861023071 | 290 s (verdict done 18:37:43, floors started 18:42:33) | 18 s: 4.5 s checkout, 9.3 s Go setup, 0.6 s download, 0.9 s floors |
+
+### 23.3 The change
+
+`qa-race-shards.yml` `race-verdict` now ends its coverage path with four
+steps, in this order:
+
+1. guard (unchanged)
+2. upload of `${{ inputs.coverage-artifact }}` (unchanged: path
+   `coverage.out`, 30-day retention, `if-no-files-found: error`)
+3. qualification fault `coverage-floor-fails`, which only runs when
+   `inputs.fault` names it
+4. `.github/scripts/coverage-floor.sh coverage.out`, with no `if:` and no
+   `continue-on-error`
+
+A breach fails the verdict job, and so fails the caller's race job
+(`test-race`, `qa-race`). Both aggregates already require that job to be
+exactly `success`:
+- Fast requires it on a code diff.
+- QA requires it on a main push and on an audit.
+
+The separate jobs are deleted, along with their entries in the aggregates'
+`needs:` and `require-success`. QA's last justified substantive edge
+(`qa-coverage → qa-race`) goes with them, so
+`qaAllowedJobEdges` is now empty.
+
+### 23.4 What is preserved, and the evidence
+
+- **Thresholds.**
+  - `coverage-floor.sh` is not modified.
+  - `TestQAGateCoverage_FloorTableUnchanged` still pins global 55 and all
+    13 per-file rows.
+  - On the real `qa-coverage` profile of `d2fc865` (artifact 17035793036),
+    the fused step's output is **byte-identical** to the retired
+    `qa-coverage` job's log for that run: total 84.1 %, and every per-file
+    line matches.
+- **Universe, inventory, producers, skips.** The verdict, the "Registered
+  tests did not skip" check and the "Every producer must have succeeded"
+  check are untouched, and they run before the floors. Floors are reached
+  only when all of them passed.
+- **Required check names.** These are unchanged:
+  - `✅ Fast PR Gate — APPROVED`
+  - `✅ QA Gate — APPROVED`
+  - the caller job names `Gate · go test -race (sharded)` and
+    `QA · Race + coverage (sharded)`
+
+  The two deleted jobs were never required checks.
+- **Artifacts.**
+  - Name, path, retention and the single producer are unchanged
+    (`TestQAGateCoverage_ArtifactHasExactlyOneProducer`).
+  - `security-release-gate.yml` still reads `qa-coverage` by name.
+  - The fault runs **after** the upload. On a fault run, the published
+    artifact is the verdict's real profile; the harness compares the bytes.
+- **Audit compatibility.**
+  - The fault mutates `coverage.out` only. It never touches
+    `race-verdict/merged.cover.out`, which `qa-race-verdict` ships and both
+    audit comparisons read (pinned).
+  - The comparison jobs still run `coverage-floor.sh` on both profiles.
+- **Fail-closed.** `TestQAGateCoverage_FusedTailFailsClosed` runs the
+  **shipped** tail, from guard to floors, in step order and under
+  `bash -eo pipefail`, against a real module that contains every file in the
+  floor table. Each case fails the job:
+  - the profile is missing
+  - it is empty
+  - it has only a mode line
+  - it is not a profile
+  - it has a malformed block line
+  - it is incomplete (a gate-critical file is absent)
+  - it is below every floor
+  - the `coverage-floor-fails` fault is set
+
+  A complete, covered profile passes the whole tail. That positive control
+  is what the earlier single-file profile could not provide.
+
+  For the last hop, the real `needs-verdict` action refuses in each of these
+  cases:
+  - `qa-race`: `failure` or `cancelled`
+  - `qa-race`: `skipped` on the push arm
+  - `test-race`: `failure`, `skipped` or `cancelled` on a code diff
+- **Mutation controls.** Each of these mutations of the shipped engine fails
+  the walls (number of failing tests in brackets):
+  - fault moved before the upload (3)
+  - `continue-on-error` on the floor step (1)
+  - `|| true` on the floor step (6)
+  - fault also mutating `merged.cover.out` (3)
+  - floor step removed (12)
+  - guard gutted (6)
+
+### 23.5 Expected effect (inferred until the paired runs below)
+
+- **DAG depth.** One level less on each gate:
+  - Fast: classify → compile → shards → verdict(+floors) → aggregate, 5
+    levels instead of 6.
+  - QA's longest path loses its last level before the aggregate.
+- **Runner consumption.** About 18–25 runner-s less per gate execution: one
+  runner start, one checkout, one Go setup and one download. The floors'
+  ~1 s moves into a job whose Go setup already exists.
+- **Artifact transfers.** One download fewer per Fast code run and per QA
+  non-PR run.
+- **Latency.**
+  - Saturated: about one queue wait, so p50 ≈ 7.5 min on Fast and ≈ 5 min
+    on main QA, by the baseline.
+  - Unsaturated: about 20–30 s, which is the job's own start and setup.
+
+The paired runs on this branch are recorded in §23.6 as they complete.
+
+### 23.6 Qualification runs (observed 2026-12-17)
+
+| Run | Shape | What it shows |
+|---|---|---|
+| Fast PR [50012643475](https://github.com/KidCarmi/Culvert/actions/runs/50012643475) | fused | APPROVED. The floor step took 1 s inside the verdict job (49 s work). Post-shard queues: verdict 101 s, aggregate 110 s. End-to-end 18.9 min. |
+| Fast PR [50014825755](https://github.com/KidCarmi/Culvert/actions/runs/50014825755) (#2364, main's shape) | control | The separate `coverage-floors` job cost 3 s queue + 22 s work on the critical path. End-to-end 22.0 min, set by a 1.5× slower runner on the non-root lane (1,048 s), not by the floors job. |
+| Fast dispatch [50012650627](https://github.com/KidCarmi/Culvert/actions/runs/50012650627), `fault=coverage-floor-fails` | fused | The floor step failed in 1 s with 14 errors, and the aggregate refused (`test-race result=failure`). The coverage artifact uploaded first is byte-identical to `merged.cover.out` (51,796 of 63,375 blocks covered), so the fault never reached it. |
+| Fast dispatch [50019403243](https://github.com/KidCarmi/Culvert/actions/runs/50019403243), `unsharded_audit=true` | fused | Same-SHA audit. Result sets are identical: 9,226 root entries, 7,497 subtests, 32/32 skipped, 147 packages. The floors verdict agrees with the reference. The comparison fails only on 9 lost / 6 gained coverage blocks (51,798 vs 51,795). |
+
+The audit's block diff is the pre-existing class that has kept main's weekly
+audit red for five weeks. Those blocks are ticker- and goroutine-timing paths
+whose coverage depends on process lifetime. `idp_metadata_health.go:1018–1020`
+recurs in this run too, and the rest vary run to run. The fusion cannot
+produce it: the shards and the lane are unchanged, and the floor step only
+reads the merged profile after the merge. Fixing that class is a separate
+owner decision (isolated tests or recorded exceptions).
+
+Both dispatches also fail the frontend job. A dispatch builds the raw branch,
+which predates main's vite fix (#2356). The PR run, on the merge ref, passes.
+
+**Measured effect.**
+
+- **DAG depth:** one level less (observed: the floors job is gone from the graph).
+- **Runner consumption:** about 25 runner-s less per code run (observed: the control's floors job, 3 s queue + 22 s work).
+- **Artifact transfers:** one download less per run.
+- **Unsaturated latency:** about 25 s saved on the critical path (observed).
+- **Saturated latency:** one queue wait saved. Inferred, not paired. At this run's load each remaining post-shard level queued 101–110 s, and §22's baseline puts the saturated p50 per level at minutes.
+
+**Decision: accept.**
+
 ## 24. Shard timing refresh from sharded evidence
 
 Status: implemented on `claude/ci-shard-timing-refresh` (base `386d1b4`).
@@ -3851,6 +4199,115 @@ in a 53.1 min job. Under the former 40 min `-timeout` and 50 min job limit,
 this complete run would have failed. With §25 it completed, and the 40 min
 warning fired (`over=1 hard-timeouts=0`). Reference roots across the six
 complete runs: 1,866–2,969 s.
+
+## 25. Unsharded audit reference budget (2026-12-17)
+
+The equivalence audit compares the sharded race run with one unsharded run of
+`go test -race -count=1 … -v ./...` on the same SHA, in qa-gate.yml (weekly
+schedule and dispatch) and pr-fast-gate.yml (dispatch). The reference is the
+baseline. If it does not finish, the audit has nothing to compare against and
+fails without saying anything about sharding.
+
+### 25.1 The defect (observed)
+
+| Run | Reference root package | Result |
+|---|---|---|
+| Weekly 43685854422 | 1,985.7 s | ok |
+| Weekly 44994228107 | 2,402.5 s | **timed out at 40m** |
+| Weekly 46234119470 | 1,931.1 s | ok |
+| Weekly 47618568925 | 2,079.5 s | ok |
+| Weekly 49077811692 | 2,402.6 s | **timed out at 40m** |
+| Fast dispatch 50019403243 | 2,039.8 s | ok |
+| Fast dispatch 50019406690 | 2,402.8 s | **timed out at 40m** |
+
+- **Headroom.** On normal runners the root package used 80–87 % of the 2,400 s
+  per-binary budget.
+- **Timeouts.** It exceeded the budget in 3 of 7 runs.
+- **Not a hang.** In 50019406690 the test running at the timeout had been
+  going for 2 s, and 7,436 of 9,226 root tests had completed.
+- **Cause: runner speed.** The same dispatch's sharded jobs ran about 1.5×
+  slower per test on one runner class (§24.5). The release gate's identical
+  unsharded suite hit the same wall in November and went to a 60m test / 70m
+  job budget (security-release-gate.yml, `tests-race`).
+
+### 25.2 Change
+
+Both reference jobs, Fast and QA, identically:
+
+- **Per-binary `-timeout`:** 40m → **60m** (hard).
+- **Job `timeout-minutes`:** 50 → **75**, which leaves room after a 60m binary
+  for compile, the budget report and the upload.
+- **40m kept as a performance threshold.** A new step,
+  `.github/scripts/audit-reference-budget.sh <log> 2400`, runs with `if:
+  always()`. It emits a `::warning::` for any package above 2,400 s and for a
+  hard-timeout panic. It always exits 0.
+
+### 25.3 What does not change
+
+- **Sharded budgets.** The shards, the lane and the universe keep their 40m
+  per-binary `-timeout`. That value is now pinned equal to the reference's
+  performance threshold, and below its hard limit.
+- **Every other reference flag.** `-race`, `-count=1`, `-v`, `./...`, the
+  coverage profile, `TEST_SEED`, `pipefail` and `tee` are unchanged.
+- **The comparison.** Inventory, outcomes, coverage blocks, the floors
+  verdict and the exceptions file are unchanged.
+- **Failure handling.** A failing or timed-out reference still fails its job,
+  the comparison and the aggregate.
+- **The warning step decides nothing.** It can neither fail a run nor rescue
+  one.
+
+### 25.4 Tests
+
+`audit_reference_budget_test.go`:
+
+- Pins in both workflows:
+  - the 60m hard limit and the 75m job;
+  - the warning step's position after the test step, its `always()` and its
+    exact arguments (the log the test step tees, 2400);
+  - no `continue-on-error` anywhere in the reference job;
+  - the threshold below the hard limit.
+- Runs the real script on `go test -v` log fixtures. Every case exits 0 and
+  none emits `::error`. Warnings appear only above the threshold and on a
+  timeout.
+
+`qa_race_shards_test.go` now reads the threshold from the workflow. It
+requires the shards, lane and universe to keep exactly that per-binary
+`-timeout`.
+
+Mutation controls, each of which fails a test:
+
+- either reference back at 40m;
+- the Fast and QA references drifting apart (90m);
+- the QA job back at 50m;
+- a shard at 60m;
+- the warning step without `always()`;
+- `continue-on-error` on the reference;
+- the script exiting 1;
+- the script emitting `::error`.
+
+### 25.5 Qualification
+
+Observed 2026-12-17. Dispatch
+[50036815606](https://github.com/KidCarmi/Culvert/actions/runs/50036815606)
+ran Fast with `unsharded_audit=true` on this change merged with the shard
+timing refresh (#2364), at `435ddba03`.
+
+- **The reference completed** under the new limit. The job took 41.7 min
+  against the 75 min job limit. The root package took 2,329.7 s, which is 97 %
+  of the 40 min warning threshold.
+- **The advisory step** printed
+  `audit-reference-budget: threshold=2400s over=0 hard-timeouts=0` and exited 0.
+- **The comparison ran,** which the 40 min limit had prevented on this branch
+  before (dispatch 50019406690). It failed on test-state and timing
+  differences that this change does not touch (§24.5): one leaked-auth skip
+  fixed by #2365, and 20 coverage blocks.
+
+**Headroom.** This run needed no extra time, but only by 70 s. A runner of the
+≈1.5× slower class would need about 3,500 s for the root package. That is over
+the old 2,400 s limit and under the new 3,600 s one.
+
+**Decision: accept.** The reference now finishes and the comparison reaches a
+verdict. Full equivalence is a separate question; it is tracked in §24.5.
 
 ## Package-isolation follow-up (2026-09-30)
 

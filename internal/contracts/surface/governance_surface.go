@@ -37,8 +37,9 @@ import (
 //     a module the checker does not import) needs no signature;
 //   - every other module-resolution input in full: go.work, go.work.sum and
 //     vendor/;
-//   - the files the checker itself reads from the base: the signer list and
-//     contracts/standing-policies/;
+//   - the files the checker itself reads from the base: the signer list,
+//     contracts/standing-policies/ and the inventory-expansion file
+//     (ExpansionsPath, expansions.go);
 //   - and frontend/package-lock.json by projection: the typescript entry the
 //     job installs.
 //
@@ -135,7 +136,7 @@ func (b baseTree) Exists(p string) bool {
 
 // deriveSurface computes the governance surface for this change.
 func deriveSurface(repo string, g *GovernanceInput) (gs *govSurface, problems []string) {
-	gs = &govSurface{files: map[string]bool{SignersPath: true}, dirs: map[string]bool{}, pkgDirs: map[string]bool{}}
+	gs = &govSurface{files: map[string]bool{SignersPath: true, ExpansionsPath: true}, dirs: map[string]bool{}, pkgDirs: map[string]bool{}}
 	for _, d := range governedDirs {
 		gs.dirs[d] = true
 	}

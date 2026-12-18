@@ -1576,7 +1576,8 @@ type publishedSnapshotSizes struct {
 	AggregateCap   int
 }
 
-var lastPublishedSnapshotSizes atomic.Value // publishedSnapshotSizes
+// lastPublishedSnapshotSizes is nil until the first publish.
+var lastPublishedSnapshotSizes atomic.Pointer[publishedSnapshotSizes]
 
 // recordPublishedSnapshotSizes captures snap's slice sizes at publish time.
 func recordPublishedSnapshotSizes(snap ConfigSnapshot) {
@@ -1589,7 +1590,7 @@ func recordPublishedSnapshotSizes(snap ConfigSnapshot) {
 		len(snap.PACExclusions) + len(snap.RateLimitExempt) + len(snap.DPIPatterns) +
 		len(snap.ThreatFeedURLs) + len(snap.ThreatFeedDomains) + len(snap.ThreatDomainAllowlist) +
 		urlCatHosts
-	lastPublishedSnapshotSizes.Store(publishedSnapshotSizes{
+	lastPublishedSnapshotSizes.Store(&publishedSnapshotSizes{
 		Slices:         slices,
 		URLCatHosts:    urlCatHosts,
 		URLCatHostsCap: maxSnapURLCategoryHosts,
