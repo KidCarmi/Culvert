@@ -25,7 +25,13 @@ func TestMain(m *testing.M) {
 	// was 23 % of this package's test CPU; production code never lowers it
 	// (TestBcryptCost_ProductionNeverLowersTheCost), and the tests whose
 	// contract is the cost restore it with withProductionBcryptCost.
-	credentialBcryptCostOverride.Store(int32(bcrypt.MinCost))
+	// CULVERT_TEST_BCRYPT_COST=production keeps the whole binary at production
+	// cost: the release gate's full race run (security-release-gate.yml, on
+	// tags, weekly and on dispatch) sets it, so a regression only production
+	// cost exposes is still caught before a release.
+	if !bcryptProductionCostRun() {
+		credentialBcryptCostOverride.Store(int32(bcrypt.MinCost))
+	}
 	// Give the test binary a writable default dataDir so components that now persist
 	// node-local state (e.g. the durable MCP rollout state, mcp_rollout_persist.go)
 	// do not fail against the production "/data" default. Tests that need a specific

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"unicode"
@@ -1316,8 +1317,18 @@ const productionBcryptCost = bcrypt.DefaultCost
 var credentialBcryptCostOverride atomic.Int32
 
 // credentialBcryptCost is the cost new credential hashes are generated with.
+// The override counts only in a test binary (testing.Testing is set by the
+// linker for go test builds alone): a write the source wall cannot see, such
+// as a //go:linkname to the override, still leaves production at
+// productionBcryptCost.
 func credentialBcryptCost() int {
-	if c := credentialBcryptCostOverride.Load(); c != 0 {
+	return bcryptCostFor(testing.Testing())
+}
+
+// bcryptCostFor is credentialBcryptCost with the test-binary check passed in,
+// so a test can prove the override is ignored outside a test binary.
+func bcryptCostFor(inTestBinary bool) int {
+	if c := credentialBcryptCostOverride.Load(); c != 0 && inTestBinary {
 		return int(c)
 	}
 	return productionBcryptCost
