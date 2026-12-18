@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goccy/go-yaml"
 )
@@ -31,8 +32,9 @@ import (
 //     dispatch with unsharded_audit=true, and when it runs the aggregate
 //     waits for it; a lost covered block fails unless the checked-in
 //     exceptions file justifies it (and that file is empty).
-//  4. PARITY with the unsharded command: the same TEST_SEED and per-binary
-//     -timeout.
+//  4. PARITY with the unsharded command: the same TEST_SEED, and a per-binary
+//     -timeout equal to the reference's 40m performance threshold (the
+//     reference's own hard -timeout is longer; see audit_reference_budget_test.go).
 //  5. Timing data only balances; its file stays usable.
 //
 // The tool's own behaviour (partition, selection, merge, completeness,
@@ -400,8 +402,11 @@ var timeoutFlagRe = regexp.MustCompile(`-timeout[= ](\S+)`)
 
 // TestQARaceShards_MatchesTheUnshardedCommand pins parity with the
 // single-process command the audit job runs (qa-logic's until stage 5B): the
-// same TEST_SEED and the same per-binary -timeout, read from that job's own
-// step so the two cannot drift silently.
+// same TEST_SEED, read from that job's own step so the two cannot drift
+// silently. The shards' per-binary -timeout is the 40m the reference ran under
+// until §25: it now equals the reference's PERFORMANCE threshold, read from the
+// reference's budget step, and stays below the reference's hard -timeout. The
+// sharded budget is unchanged; only the evidence run got headroom.
 func TestQARaceShards_MatchesTheUnshardedCommand(t *testing.T) {
 	gate := genericWorkflow(t, qaGateWorkflowPath)
 	var refSeed, refTimeout string
@@ -418,6 +423,11 @@ func TestQARaceShards_MatchesTheUnshardedCommand(t *testing.T) {
 	if refSeed == "" || refTimeout == "" {
 		t.Fatalf("could not read the unsharded command's TEST_SEED (%q) or -timeout (%q) — the selector is stale", refSeed, refTimeout)
 	}
+	warn := auditWarnDuration(t, asMap(asMap(gate["jobs"])[qaAuditJob]))
+	hard, err := time.ParseDuration(refTimeout)
+	if err != nil || hard <= warn {
+		t.Fatalf("the reference's hard -timeout %q must exceed its %s performance threshold", refTimeout, warn)
+	}
 	shards := genericWorkflow(t, qaRaceShardsWorkflowPath)
 	if got := toStr(asMap(shards["env"])["TEST_SEED"]); got != refSeed {
 		t.Errorf("sharded TEST_SEED %q != the unsharded command's %q", got, refSeed)
@@ -425,8 +435,12 @@ func TestQARaceShards_MatchesTheUnshardedCommand(t *testing.T) {
 	for _, job := range []string{"race-shard", "race-lane", "race-universe"} {
 		body := shellCodeOnly(stepBodies(asMap(asMap(shards["jobs"])[job])))
 		m := timeoutFlagRe.FindStringSubmatch(body)
-		if len(m) < 2 || m[1] != refTimeout {
-			t.Errorf("%s must pass the unsharded command's per-binary -timeout %s explicitly (got %v)", job, refTimeout, m)
+		if len(m) < 2 {
+			t.Errorf("%s must pass a per-binary -timeout explicitly (got %v)", job, m)
+			continue
+		}
+		if d, err := time.ParseDuration(m[1]); err != nil || d != warn {
+			t.Errorf("%s must keep the %s per-binary -timeout, the reference's performance threshold (got %s)", job, warn, m[1])
 		}
 	}
 }
