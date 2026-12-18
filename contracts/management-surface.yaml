@@ -203,6 +203,7 @@ capabilities:
   - id: proxy.security.ssl_bypass
     class: advanced_admin
     owner: security
+    owner_accessor: [sslBypass]
     claims:
       - "surface:proxy:ssl_bypass"
     surfaces:
