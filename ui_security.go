@@ -252,9 +252,14 @@ func apiSecurity(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var body struct {
-			IPFilterMode string `json:"ipFilterMode"` // "allow"|"block"|""
-			IPAdd        string `json:"ipAdd"`
-			IPRemove     string `json:"ipRemove"`
+			// A POINTER so "Off" is expressible (ADR-0066 RC4): nil = unchanged,
+			// "" = disable the filter (IPFilter.SetMode's disabled mode, what GET
+			// reports for it and what the legacy "Off" radio posts). As a plain
+			// string an explicit "" was indistinguishable from an omitted field,
+			// so "Off" returned 200, audited and versioned, and changed nothing.
+			IPFilterMode *string `json:"ipFilterMode"` // nil|""|"allow"|"block"
+			IPAdd        string  `json:"ipAdd"`
+			IPRemove     string  `json:"ipRemove"`
 			// A POINTER so an OMITTED field is distinguishable from an explicit
 			// 0 (SEC-SECPARTIAL-1). As a plain int it decoded to 0 when absent
 			// and `>= 0` was tautologically true, so every partial update
@@ -275,12 +280,13 @@ func apiSecurity(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "rateLimitRPM must be >= 0 (0 disables the rate limiter)", http.StatusBadRequest)
 			return
 		}
-		if body.IPFilterMode != "" {
-			if body.IPFilterMode != "allow" && body.IPFilterMode != "block" {
-				http.Error(w, `ipFilterMode must be "allow" or "block"`, http.StatusBadRequest)
+		if body.IPFilterMode != nil {
+			// The same set the YAML/flag path accepts (config.go validIPFilterMode).
+			if !validIPFilterMode(*body.IPFilterMode) {
+				http.Error(w, `ipFilterMode must be "allow", "block" or "" (off)`, http.StatusBadRequest)
 				return
 			}
-			ipf.SetMode(body.IPFilterMode)
+			ipf.SetMode(*body.IPFilterMode)
 		}
 		if body.IPAdd != "" {
 			if err := ipf.Add(body.IPAdd); err != nil {
