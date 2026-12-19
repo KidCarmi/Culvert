@@ -14,8 +14,10 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   and the OTLP endpoint as `omitempty` scalars, so a field missing from a
   snapshot reset the data plane's value (base URL cleared, trust turned off,
   OTLP stopped), and the two threat-feed maps were imported as one pair, so a
-  map missing beside its partner wiped the data plane's copy. A control plane
-  now stamps a `presence_explicit` capability marker and always sends those
+  map missing beside its partner wiped the data plane's copy. A current control
+  plane never actually omitted these values, so fleet behaviour is unchanged;
+  what changes is that a snapshot can now say "no update" for them, and the
+  data plane honours it. A control plane now stamps a `presence_explicit` capability marker and always sends those
   three settings with their explicit value, empty and false included. Under the
   marker a data plane keeps its last-known value of an absent field, applies a
   present one exactly (an empty base URL clears, `false` disables

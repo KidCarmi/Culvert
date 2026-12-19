@@ -457,12 +457,14 @@ func (tf *Feed) syncRound(ctx context.Context) bool {
 //     memory AND on disk (Sync persists right after), silently disabling
 //     threat-feed blocking until the next successful sync;
 //   - entries a local fetch never owns — the DP's "cluster-sync" import
-//     (ImportFeedData) — survive local syncs instead of being wiped until the
-//     next CP snapshot re-imports them.
+//     (ApplyControlPlaneFeed, or ImportFeedData for an older control plane) —
+//     survive local syncs instead of being wiped until the next CP snapshot
+//     re-imports them.
 //
 // A feed that fetched cleanly is always fully replaced, so its stale entries
-// still age out; cluster-sync entries are refreshed wholesale by
-// ImportFeedData on every snapshot apply.
+// still age out; cluster-sync entries are refreshed wholesale by a snapshot
+// that carries the control plane's feed (a CP whose feed is empty sends none,
+// so they are kept until one that holds entries arrives).
 // The variadic failedSources carries the BOUNDED per-source classification
 // (see Feed.failedSources). It is variadic purely so the package's existing
 // whitebox tests, which call applySync with the original five arguments, keep
