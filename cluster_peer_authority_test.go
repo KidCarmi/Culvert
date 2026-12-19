@@ -17,6 +17,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"github.com/KidCarmi/Culvert/internal/rewrite"
 )
 
@@ -41,6 +42,13 @@ type cpaRow struct {
 
 func cpaRows() []cpaRow {
 	return []cpaRow{
+		// CHAOS-147. ReplaceFeedEntries is the blocklist's peer installer and
+		// asserts authority unconditionally; applySnapshotBlocklist saves
+		// after it, so the (possibly empty) list is on disk for the restart.
+		{"blocked_hosts", "BlockedHosts", "blocklist.txt", func(s *ConfigSnapshot) {
+			v, _ := bl.ListForPublish()
+			s.BlockedHosts = cpaNonNil(v)
+		}},
 		{"policy_rules", "PolicyRules", "policy.json", func(s *ConfigSnapshot) {
 			ps, _ := policyStore.SnapshotForPublish()
 			s.PolicyRules = cpaNonNil(ps.Rules)
@@ -130,6 +138,11 @@ func cpaIsolateUnprovenStandby(t *testing.T, dir string) {
 	// cspIsolateSettingStores restores the originals of these two.
 	globalBandwidth = NewBandwidthManager(at("bandwidth.json"))
 	globalNodeGroups = NewNodeGroupStore(at("node_groups.json"))
+	// CHAOS-147: the blocklist under the SAME directory as the other owners,
+	// so the restart half reloads the file the peer install wrote.
+	// cspIsolateSettingStores restores the original.
+	bl = blocklist.New()
+	_ = bl.Load(at("blocklist.txt")) // binds the path; no file yet, so unproven
 	csdStartThreatFeed(at("threatfeed.json"))
 }
 

@@ -1888,6 +1888,16 @@ func applySnapshotPolicyAndTraffic(snap ConfigSnapshot) {
 // reusing applySnapshotTrafficExceptBlocklist for everything else. The full
 // path's order and semantics are byte-identical to before the split.
 func applySnapshotBlocklist(snap ConfigSnapshot) {
+	// CHAOS-147 / CLU-010: an ABSENT list (null) is not a clear. A control
+	// plane publishes blocked_hosts as absent when its own store restored
+	// nothing and nothing changed it in this process, so replacing here would
+	// destroy the fleet's blocklist on the strength of that failed load.
+	// ReplaceFeedEntries wipes for nil exactly as it does for [], which is why
+	// the skip has to be here and not only at the capture. An empty NON-nil
+	// list is still an authoritative clear and still applies.
+	if snap.BlockedHosts == nil {
+		return
+	}
 	// In-place feed-entry replacement preserves the package-global bl's path /
 	// mode / manual / exceptions (the DP-local state that isn't in the cluster
 	// snapshot). The previous wholesale `bl = newBL` pattern zeroed those local
@@ -2601,7 +2611,6 @@ func noteUnprovenList(field string, n int) {
 func CurrentConfigSnapshot() ConfigSnapshot {
 	snap := ConfigSnapshot{
 		Epoch:                 globalHA.CurrentEpoch(), // ADR-0005 S3: DP-side fence input
-		BlockedHosts:          bl.List(),
 		IPFilterMode:          ipf.Mode(),
 		IPList:                ipf.List(),
 		RateLimitRPM:          rl.Limit(),
@@ -2691,6 +2700,16 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 // is sent as absent). TestClusterUnprovenEmpty_Wall_CaptureReadsContentsAndAuthorityTogether
 // pins that shape; never call an owner's EmptyAuthoritative here.
 func captureOwnedLists(snap *ConfigSnapshot) {
+	// The blocklist (CHAOS-147). It is the largest deny list the snapshot
+	// carries and the last one to come under this gate: it was captured as a
+	// bare bl.List() and bound semAlwaysReplace, so a control plane that
+	// restored no blocklist file published blocked_hosts as [] and every data
+	// plane wiped its synced feed entries — the one cluster-synced list a
+	// replacement or unrestored control plane cleared fleet-wide. List(), not
+	// FeedList(): what is published is unchanged, only whether it is published.
+	blockedHosts, blockedHostsAuth := bl.ListForPublish()
+	snap.BlockedHosts = wireList("blocked_hosts", blockedHosts, blockedHostsAuth)
+
 	// Full policy sync: rules, version and authority from ONE running-store
 	// read (§13 fenced-read audit).
 	ps, policyAuth := policyStore.SnapshotForPublish()

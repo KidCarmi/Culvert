@@ -690,6 +690,23 @@ func (c *DataPlaneClient) fetchAndApply(ctx context.Context) {
 		markConfigSnapshotApplyRejected()
 		return
 	}
+	// CHAOS-147: a snapshot that carried blocked_hosts as ABSENT left this
+	// node's blocklist alone, so the last-good file must record the list this
+	// node actually holds, not the absence. Same reconstruction, and the same
+	// reason, as the delta path below: FeedList() (CP-authoritative, non-manual)
+	// keeps the on-disk set fingerprint-consistent, and lastVersion IS restored
+	// from the last-good at startup, so a null here would force a resync on the
+	// first poll after every restart.
+	// CHAOS-147: a snapshot that carried blocked_hosts as ABSENT left this
+	// node's blocklist alone, so the last-good file must record the list this
+	// node actually holds, not the absence. Same reconstruction, and the same
+	// reason, as the delta path below: FeedList() (CP-authoritative, non-manual)
+	// keeps the on-disk set fingerprint-consistent, and lastVersion IS restored
+	// from the last-good at startup, so a null here would force a resync on the
+	// first poll after every restart.
+	if snapForDisk.BlockedHosts == nil {
+		snapForDisk.BlockedHosts = bl.FeedList()
+	}
 	persistDPLastGoodConfigSnapshot(snapForDisk)
 	dpMarkCPPollHealthy()
 	markConfigSnapshotApplyOK()

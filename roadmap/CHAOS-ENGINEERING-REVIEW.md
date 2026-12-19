@@ -8,6 +8,77 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-19 — `CHAOS-147` CLAIMED (placeholder, commit one). Domain: the
+BLOCKLIST AS A CLUSTER-SYNCED LIST — the one list a control plane publishes
+WITHOUT proving it. CLU-010 gives every owner-authority list in
+`ConfigSnapshot` an authority signal: `wireList` publishes an empty list as an
+explicit clear (`[]`, every data plane wipes its copy) only when the owning
+store proves the state — parsed from an existing file, or changed in this
+process — and otherwise publishes it as ABSENT (`null`) so data planes keep
+their own copy, "so a control plane that restarts with a missing policy file
+... publishes the list as absent". `blocked_hosts` is outside that machinery
+entirely: `CurrentConfigSnapshot` captures it as a bare `bl.List()`
+(`controlplane_snapshot.go:2604`), the registry binds it
+`semAlwaysReplace` with NO `WireWipeCapable` (`config_surfaces.go:189`), and
+the field carries no `omitempty`, so an empty store serializes as `[]`. The
+data plane applies it with an unconditional `bl.ReplaceFeedEntries(...)`
+followed by `bl.Save()` (`controlplane_snapshot.go:1899`), which wipes the
+synced feed entries for BOTH `[]` and `null`. Measured on this tree through the
+real served path: a control plane whose blocklist store bound a path but
+restored no file publishes `blocked_hosts: []` while ELEVEN sibling lists
+(`policy_rules`, `ssl_bypass_patterns`, `file_block_extensions`, `node_groups`,
+`bandwidth_policies`, `pac_*`, `dpi_patterns`, `file_profiles`,
+`category_overrides`) are correctly published as `null`; a data plane holding
+`evil.example.com` as a feed entry stops blocking it the moment that snapshot
+applies. The blocklist is the largest and most security-central deny list in
+the product, and it is the only cluster-synced list a replacement or
+unrestored control plane clears fleet-wide. CLU-010's own text names only
+rate-limit exemptions and identity-provider profiles as recorded exceptions,
+so this is neither covered nor excepted. The blocklist is genuinely harder than
+its siblings — it is the one list that also rides a DELTA chain, so an absent
+list has to be honoured by the delta producer as well, which is the likely
+reason it was left out, unrecorded. Id claimed in this committed row before any
+code was written, per the convention below and checked against `origin/main`
+rather than the working tree per the 2026-09-25 amendment: `CHAOS-137` is the
+highest id anywhere on `origin/main` (at `1327992`), but nine chaos ids are held
+by OPEN, unmerged pull requests — `CHAOS-138` (#2292), `139` (#2297),
+`140` (#2304), `141` (#2313), `142` (#2318), `143` (#2343), `144` (#2348),
+`145` (#2362) and `146` (#2374) — so the highest claimed ANYWHERE is 146 and
+this sweep takes 147 and will not move. That nineteen consecutive rounds are
+merged into nothing is an operational observation recorded in the dated review
+rather than acted on here.
+
+The 2026-12-19 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-19.md) —
+CHAOS-147 (THE ONE LIST NOBODY PROVED). CLU-010 publishes an empty
+owner-authority list as a fleet-wide clear only when its owner proves the state,
+and otherwise as absent so data planes keep their copy. `blocked_hosts` was
+outside that machinery in four places at once — a bare `bl.List()` capture, a
+`semAlwaysReplace` row with no `WireWipeCapable` flag (which also kept it out of
+every wall, since each wall iterates `WireWipeCapable` rows), no `omitempty`,
+and an unconditional `ReplaceFeedEntries` apply that wipes for `null` exactly as
+for `[]`. Reproduced through the real served snapshot and a real data-plane
+poll: an unrestored control plane published `blocked_hosts: []` while ELEVEN
+siblings in the same snapshot were correctly `null`, and a data plane stopped
+blocking `evil.example.com` on the next poll. Shipped: the owner gains the
+authority signal its siblings have (a parsed existing file, a peer install, or a
+mutation that CHANGED the contents — R1), a `ListForPublish` accessor reading
+contents and authority in one critical section, and R2 (a save never records an
+unproven empty list as parsed); the capture goes through `wireList` and the
+apply nil-skips. Because the blocklist is the ONE list that also rides a delta
+chain, a capture-only fix would have moved the wipe rather than removed it: a
+commit whose blocklist is absent now records a resync marker with no advertised
+fingerprint, `newestFP` reports an empty fingerprint as unknown so a data plane
+that kept its own entries is not read as drifted into a full pull every poll,
+and the full path reconstructs the last-known-good from `FeedList()` exactly as
+the delta path already did. An operator's deliberate clear still wipes, on both
+paths, and DP-local manual blocks still survive every apply (PR #249). Thirteen
+gates plus the blocklist added as a first-class owner to three existing CLU-010
+audits; seven mutations, each caught. Highest-value follow-up, recorded not
+done: the walls are row-driven, so the one list outside the scheme was invisible
+to all of them — a wall that starts from the `ConfigSnapshot` FIELDS would have
+caught this when the row was written.
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind
