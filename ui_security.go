@@ -251,6 +251,11 @@ func apiSecurity(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleAdmin) {
 			return
 		}
+		// Every field below is CP-synced (ip_filter_mode, ip_list,
+		// rate_limit_rpm, rate_limit_exempt): refused before any change.
+		if refuseManagedDataPlaneWrite(w, "the IP filter and rate-limit configuration") {
+			return
+		}
 		var body struct {
 			IPFilterMode string `json:"ipFilterMode"` // "allow"|"block"|""
 			IPAdd        string `json:"ipAdd"`
@@ -611,16 +616,31 @@ func apiContentScan(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// fileBlockManagedSubject / fileProfilesManagedSubject name the CP-owned
+// state of the file-block doors in the managed-DP refusal: ConfigSnapshot
+// carries file_block_extensions and file_profiles and the DP apply replaces
+// both (applySnapshotExtendedState, applySnapshotTrafficExceptBlocklist).
+const (
+	fileBlockManagedSubject    = "the file-block extension list"
+	fileProfilesManagedSubject = "the file-extension profile set"
+)
+
 // GET/POST/DELETE /api/fileblock — manage the file-extension block profile
 func apiFileblock(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		if !requireRole(w, r, RoleViewer) {
+			return
+		}
 		exts := fileBlocker.List()
 		sort.Strings(exts)
 		jsonOK(w, map[string]any{"extensions": exts, "count": len(exts)})
 
 	case http.MethodPost:
 		if !requireRole(w, r, RoleOperator) {
+			return
+		}
+		if refuseManagedDataPlaneWrite(w, fileBlockManagedSubject) {
 			return
 		}
 		var body struct {
@@ -657,25 +677,35 @@ func apiFileblock(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
-		ext := strings.TrimSpace(r.URL.Query().Get("ext"))
-		if ext == "" {
-			http.Error(w, "missing ext param", http.StatusBadRequest)
-			return
-		}
-		perr := fileBlocker.RemoveErr(ext)
-		logger.Printf("UI: file block extension removed %q", sanitizeLog(ext))
-		if perr != nil {
-			respondUnpersisted(w, r, "fileblock.remove", ext, "file block extension removal", perr)
-			return
-		}
-		auditEvent(r, "fileblock.remove", ext, "")
-		saveConfigVersion(sessionAdmin(r), "fileblock.remove")
-		pubErr := publishClusterSettingChange("fileblock.remove")
-		writeClusterSettingNoContent(w, map[string]any{"removed": ext}, pubErr)
+		apiFileblockRemove(w, r)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// apiFileblockRemove is the DELETE branch of apiFileblock (the caller has
+// already enforced the operator role): the managed-DP refusal, then the
+// removal, persisted, audited, versioned and published.
+func apiFileblockRemove(w http.ResponseWriter, r *http.Request) {
+	if refuseManagedDataPlaneWrite(w, fileBlockManagedSubject) {
+		return
+	}
+	ext := strings.TrimSpace(r.URL.Query().Get("ext"))
+	if ext == "" {
+		http.Error(w, "missing ext param", http.StatusBadRequest)
+		return
+	}
+	perr := fileBlocker.RemoveErr(ext)
+	logger.Printf("UI: file block extension removed %q", sanitizeLog(ext))
+	if perr != nil {
+		respondUnpersisted(w, r, "fileblock.remove", ext, "file block extension removal", perr)
+		return
+	}
+	auditEvent(r, "fileblock.remove", ext, "")
+	saveConfigVersion(sessionAdmin(r), "fileblock.remove")
+	pubErr := publishClusterSettingChange("fileblock.remove")
+	writeClusterSettingNoContent(w, map[string]any{"removed": ext}, pubErr)
 }
 
 // ── File Extension Profiles API ───────────────────────────────────────────────
@@ -742,6 +772,9 @@ func apiFileblockProfiles(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
+		if refuseManagedDataPlaneWrite(w, fileProfilesManagedSubject) {
+			return
+		}
 		var body struct {
 			Name       string   `json:"name"`
 			Extensions []string `json:"extensions"`
@@ -763,10 +796,16 @@ func apiFileblockProfiles(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
+		if refuseManagedDataPlaneWrite(w, fileProfilesManagedSubject) {
+			return
+		}
 		apiFileblockProfileUpdate(w, r)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
+			return
+		}
+		if refuseManagedDataPlaneWrite(w, fileProfilesManagedSubject) {
 			return
 		}
 		apiFileblockProfileDelete(w, r)

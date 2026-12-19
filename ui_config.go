@@ -2440,6 +2440,22 @@ func apiLogLevel(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// refuseManagedNetworkSettingsWrite applies the managed-DP ownership refusal
+// to POST /api/settings/network only when the request would CHANGE a
+// CP-synced field: base_url (ConfigSnapshot.ProxyBaseURL) or
+// trust_forwarded_headers (ConfigSnapshot.TrustForwardedHeaders), both
+// replaced on every DP apply (applyExternalAuthSnapshotSettings). ui_sans
+// and trusted_proxy_cidrs are node-local (config_surfaces.go: not
+// ClusterSynced), so a body that resubmits the CP values unchanged — what
+// the settings panel sends — still edits them on a data plane. The base URL
+// is compared in its stored form (SetProxyBaseURL trims trailing slashes).
+func refuseManagedNetworkSettingsWrite(w http.ResponseWriter, baseURL string, trustForwarded bool) bool {
+	if strings.TrimRight(baseURL, "/") == proxyExternalBaseURL && trustForwarded == trustForwardedHeaders {
+		return false
+	}
+	return refuseManagedDataPlaneWrite(w, "the external base URL and forwarded-header trust configuration")
+}
+
 // GET/POST /api/settings/network — network & TLS settings (base_url, ui_sans, trust_forwarded_headers).
 func apiNetworkSettings(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -2481,6 +2497,9 @@ func apiNetworkSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := decodeJSON(r, &body); err != nil {
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
+			return
+		}
+		if refuseManagedNetworkSettingsWrite(w, body.BaseURL, body.TrustForwardedHeaders) {
 			return
 		}
 		// Validate + apply the trusted-proxy set BEFORE the other mutations so
@@ -2585,6 +2604,22 @@ func apiMetricsConfig(w http.ResponseWriter, r *http.Request) {
 // Connection Limit API
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// refuseManagedConnLimitCapWrite applies the managed-DP ownership refusal to
+// POST /api/connlimit only when the request would install a per-IP cap other
+// than the current one. ConfigSnapshot carries the cap (max_conns_per_ip,
+// applied with SetMaxPerIP) but no enablement decision (CHAOS-112:
+// conn_limit_enabled is node-local), so turning the limiter on or off at the
+// fleet's cap stays a local edit. A disable request never touches the cap.
+func refuseManagedConnLimitCapWrite(w http.ResponseWriter, enabled *bool, maxPerIP int) bool {
+	if enabled != nil && !*enabled {
+		return false
+	}
+	if maxPerIP <= 0 || maxPerIP == connLimiter.MaxPerIP() {
+		return false
+	}
+	return refuseManagedDataPlaneWrite(w, "the per-IP connection cap")
+}
+
 func apiConnLimit(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -2607,6 +2642,9 @@ func apiConnLimit(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := decodeJSON(r, &body); err != nil {
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
+			return
+		}
+		if refuseManagedConnLimitCapWrite(w, body.Enabled, body.MaxPerIP) {
 			return
 		}
 		if body.Enabled != nil && !*body.Enabled {

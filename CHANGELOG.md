@@ -9,6 +9,23 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A managed data plane now refuses local edits of every remaining
+  setting the control plane distributes.** The DPI, threat-domain-allowlist,
+  SaaS-feed and PAC doors already answered 409 on an enrolled data plane, but
+  `POST /api/security` (IP filter mode and list, rate limit, exemptions), the
+  file-block extension and profile doors, `/api/rewrite`,
+  `/api/decryption-profiles` and the IdP profile create, update and delete
+  doors accepted the edit. A data plane applies a snapshot only when its
+  version is newer, so the edit persisted on that node and silently diverged
+  from the fleet until the control plane next published, then vanished
+  without trace. They now refuse with the same 409 before anything changes,
+  is persisted or is audited. `POST /api/settings/network` refuses only a
+  request that changes the external base URL or forwarded-header trust: UI
+  certificate SANs and trusted proxy CIDRs are this node's own and stay
+  editable. `POST /api/connlimit` refuses only a different per-IP cap: the
+  limiter's on/off switch is node-local (CHAOS-112). The `/api/fileblock` and
+  `/api/rewrite` reads now check the viewer role in the handler too.
+
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and
   nothing waited for it, so a fast stop could exit first and leave the previous

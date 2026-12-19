@@ -719,6 +719,45 @@ func cascadeCategoryGroupRenameDurable(id, oldName, newName string) error {
 	return cascadeErr
 }
 
+// decryptionProfilesManagedSubject names the CP-owned decryption-profile
+// state in the managed-DP refusal: ConfigSnapshot carries
+// decryption_profiles and the DP replaces the whole set
+// (applySnapshotExtendedState).
+const decryptionProfilesManagedSubject = "the decryption profile set"
+
+// apiDecryptionProfileCreate is the POST branch of apiDecryptionProfiles (the
+// caller has already enforced the operator role): the managed-DP refusal,
+// then the durable create, audited, versioned and published.
+func apiDecryptionProfileCreate(w http.ResponseWriter, r *http.Request) {
+	if refuseManagedDataPlaneWrite(w, decryptionProfilesManagedSubject) {
+		return
+	}
+	var p DecryptionProfile
+	if err := decodeJSON(r, &p); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	// Durable-or-nothing (2D-A.0): fence + mutation + persist in one
+	// serialized critical section; persist failure rolls back (500), name
+	// collision refuses under the store lock (409).
+	var created *DecryptionProfile
+	err := globalDecryptionProfiles.MutateDurable(parseIfVersion(r), func() error {
+		c, aerr := globalDecryptionProfiles.Add(p)
+		if aerr != nil {
+			return aerr
+		}
+		created = c
+		return nil
+	})
+	if writeObjectMutationError(w, err) {
+		return
+	}
+	auditEvent(r, "decryption-profile.create", created.Name, "")
+	saveConfigVersion(sessionAdmin(r), "decryption-profile.create")
+	pubErr := publishClusterSettingChange("decryption-profile.create")
+	writeClusterSettingResult(w, map[string]any{"ok": true, "profile": created, "version": globalDecryptionProfiles.Version()}, pubErr)
+}
+
 // apiDecryptionProfiles is the CRUD handler for named SSL-decryption profiles
 // (the PAN-OS-style "how to decrypt" object rules reference). Mirrors
 // apiCategoryGroups: GET viewer / POST·PUT·DELETE operator, engine-side
@@ -744,33 +783,13 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
-		var p DecryptionProfile
-		if err := decodeJSON(r, &p); err != nil {
-			http.Error(w, "invalid JSON", http.StatusBadRequest)
-			return
-		}
-		// Durable-or-nothing (2D-A.0): fence + mutation + persist in one
-		// serialized critical section; persist failure rolls back (500), name
-		// collision refuses under the store lock (409).
-		var created *DecryptionProfile
-		err := globalDecryptionProfiles.MutateDurable(parseIfVersion(r), func() error {
-			c, aerr := globalDecryptionProfiles.Add(p)
-			if aerr != nil {
-				return aerr
-			}
-			created = c
-			return nil
-		})
-		if writeObjectMutationError(w, err) {
-			return
-		}
-		auditEvent(r, "decryption-profile.create", created.Name, "")
-		saveConfigVersion(sessionAdmin(r), "decryption-profile.create")
-		pubErr := publishClusterSettingChange("decryption-profile.create")
-		writeClusterSettingResult(w, map[string]any{"ok": true, "profile": created, "version": globalDecryptionProfiles.Version()}, pubErr)
+		apiDecryptionProfileCreate(w, r)
 
 	case http.MethodPut:
 		if !requireRole(w, r, RoleOperator) {
+			return
+		}
+		if refuseManagedDataPlaneWrite(w, decryptionProfilesManagedSubject) {
 			return
 		}
 		// Blocker B (shared side): the rename cascade REWRITES rule
@@ -870,6 +889,9 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
+			return
+		}
+		if refuseManagedDataPlaneWrite(w, decryptionProfilesManagedSubject) {
 			return
 		}
 		decryptionProfileDeleteDoor.serve(w, r)
@@ -1674,10 +1696,18 @@ type configBackup struct {
 	CategoryOverrides *CategoryOverrides `json:"categoryOverrides"`
 }
 
+// rewriteManagedSubject names the CP-owned rewrite state in the managed-DP
+// refusal: ConfigSnapshot carries rewrite_rules and the DP installs them with
+// follower semantics (publishRewriteRulesFromPeer, 2D-C §39).
+const rewriteManagedSubject = "the header rewrite rule set"
+
 // GET /api/config/export — download a full configuration backup as JSON.
 func apiRewrite(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		if !requireRole(w, r, RoleViewer) {
+			return
+		}
 		// Management-surface closure: RewriteRule serializes stableId, so the
 		// LEGACY list is a management-identity read too — while identity is
 		// not durable it answers the SAME structured 503 as the v2 state
@@ -1694,10 +1724,16 @@ func apiRewrite(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
+		if refuseManagedDataPlaneWrite(w, rewriteManagedSubject) {
+			return
+		}
 		apiRewriteAdd(w, r)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
+			return
+		}
+		if refuseManagedDataPlaneWrite(w, rewriteManagedSubject) {
 			return
 		}
 		apiRewriteRemove(w, r)
