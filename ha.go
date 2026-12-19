@@ -514,15 +514,17 @@ func (h *HAState) EnableAsLeader(peerAddr string, autoFailover bool) (string, er
 	h.stopCh = make(chan struct{})
 	token, term := h.token, h.term
 
-	// Persist HA config so leader restarts know HA is enabled.
-	_ = saveHAConfig(&haConfig{
+	// Persist HA config so leader restarts know HA is enabled. CHAOS-148: the
+	// error is reported, not dropped — an enable whose config never reached
+	// the disk leaves a leader no restart can recognise as one.
+	reportHAConfigPersistFailure("the HA enable", "leader", saveHAConfig(&haConfig{
 		Enabled:      true,
 		Token:        h.token,
 		PeerAddr:     peerAddr,
 		Role:         "leader",
 		AutoFailover: autoFailover,
 		Term:         h.term,
-	})
+	}))
 	h.mu.Unlock()
 	// ADR-0064 part D6b: genesis is not a promotion, so it starts unarmed —
 	// reset only once this enable has claimed the role. An enable that fails
@@ -1662,8 +1664,10 @@ func (h *HAState) promote(reason string, opts ...promoteOpts) error {
 	// PromoteManually all call it — so this one append covers them all.
 	globalHAFailoverRing.Load().record("standby", "leader", reason, promoteEpoch, time.Now())
 
-	// Update persisted config.
-	_ = saveHAConfig(cfg)
+	// Update persisted config. CHAOS-148: the error is reported, not dropped —
+	// a promotion that never reached the disk restarts as the STANDBY it no
+	// longer is, leaving the pair with no leader.
+	reportHAConfigPersistFailure("the promotion to leader", "leader", saveHAConfig(cfg))
 
 	// Becoming leader makes the standby sync loop pointless — stop it so a
 	// manual/planned promotion (which runs outside the loop) doesn't leave it
@@ -1984,7 +1988,47 @@ func haConfigPath() string {
 func saveHAConfig(cfg *haConfig) error {
 	haConfigWriteMu.Lock()
 	defer haConfigWriteMu.Unlock()
-	return writeHAConfigLocked(cfg)
+	return noteHAConfigWrite(writeHAConfigLocked(cfg))
+}
+
+// haConfigWriteErrors counts HA config persists that did NOT become durable.
+// CHAOS-148: every sibling durability fault of this class reports its own
+// (request log, audit log, session revocations, the standby bundle), and this
+// one decides whether a restart may resume leadership — so a role transition
+// that never reached the disk must not be the only one that stays quiet.
+var haConfigWriteErrors atomic.Int64
+
+// noteHAConfigWrite counts a failed persist and passes the error through.
+// errHAConfigStale is NOT counted: a write dropped because the role moved on
+// is a correct refusal, not a durability fault.
+func noteHAConfigWrite(err error) error {
+	if err != nil && !errors.Is(err, errHAConfigStale) {
+		haConfigWriteErrors.Add(1)
+	}
+	return err
+}
+
+// haConfigWriteErrorCount reports failed HA config persists for the health and
+// metrics surfaces.
+func haConfigWriteErrorCount() int64 { return haConfigWriteErrors.Load() }
+
+// resetHAConfigWriteErrorsForTest clears the counter. It is a PROCESS-GLOBAL
+// that latches, so a test asserting on it registers this with t.Cleanup —
+// global-test cleanup per the repository's conventions.
+func resetHAConfigWriteErrorsForTest() { haConfigWriteErrors.Store(0) }
+
+// reportHAConfigPersistFailure is what the three role transitions that used to
+// spell `_ = saveHAConfig(...)` now do with the error. They cannot ABORT —
+// each has already flipped the in-memory role by the time it persists — so the
+// remedy is to say so loudly: the node is serving a role its disk does not
+// record, and a restart will decide from the stale copy. CHAOS-148.
+func reportHAConfigPersistFailure(transition, role string, err error) {
+	if err == nil {
+		return
+	}
+	logger.Printf("HA: %s persisted NO config (serving as %s in memory; a restart will decide from the "+
+		"stale copy on disk, and leadership may be resumed or surrendered wrongly): %v",
+		sanitizeLog(transition), sanitizeLog(role), err)
 }
 
 // haConfigWriteMu serializes EVERY writer of ha_config.json. It is a leaf
@@ -2067,7 +2111,7 @@ func (h *HAState) saveConfigIfCurrent(cfg *haConfig, gen uint64) error {
 	if h.transitionGen.Load() != gen {
 		return errHAConfigStale
 	}
-	return writeHAConfigLocked(cfg)
+	return noteHAConfigWrite(writeHAConfigLocked(cfg))
 }
 
 // keepStickyHAFacts returns cfg with the facts a stale copy must never take
@@ -2087,9 +2131,35 @@ func keepStickyHAFacts(cfg, onDisk *haConfig) *haConfig {
 	return &kept
 }
 
+// errHAStickyUnverifiable is writeHAConfigLocked's refusal: the on-disk copy
+// could not be read, so a write that would clear a sticky fact cannot prove
+// there is no fact there to clear. CHAOS-148.
+var errHAStickyUnverifiable = errors.New("the on-disk HA config could not be read, so a write that would clear standby_synced was refused rather than risk erasing it")
+
+// clearsStickyHAFacts reports whether cfg could take a sticky fact AWAY from
+// the copy already on disk. Only a leader-role write carrying standby_synced
+// false can: a demotion writes another scope's role and inherits nothing, and
+// a write that already carries the record cannot clear it. CHAOS-148.
+func clearsStickyHAFacts(cfg *haConfig) bool {
+	return cfg.Role == "leader" && !cfg.StandbySynced
+}
+
 func writeHAConfigLocked(cfg *haConfig) error {
-	if onDisk, err := loadHAConfig(); err == nil {
+	// CHAOS-148: a MISSING file is an answer — HA was never configured here,
+	// so there is no sticky fact to keep and the write proceeds. Any other
+	// read fault (EACCES, EIO, a torn or trailing-garbage body, EMFILE under
+	// a connection storm) is NOT an answer: the bytes may still hold
+	// standby_synced, and skipping keepStickyHAFacts would let a stale
+	// same-scope writer erase the one record that licenses an unfenced
+	// leadership resumption — leaving a WELL-FORMED file, so the loss would
+	// be silent and permanent. The same distinction haPersistedAction draws
+	// below, drawn by the writer of the same file.
+	onDisk, readErr := loadHAConfig()
+	switch {
+	case readErr == nil:
 		cfg = keepStickyHAFacts(cfg, onDisk)
+	case !errors.Is(readErr, fs.ErrNotExist) && clearsStickyHAFacts(cfg):
+		return fmt.Errorf("%w: %w", errHAStickyUnverifiable, readErr)
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -2221,6 +2291,16 @@ func addRequestLogHealth(resp map[string]any) {
 	// via the culvert_logsink_write_errors_total Prometheus metric.
 	if n := logSinkWriteErrors(); n > 0 {
 		resp["processLogWriteErrors"] = n
+	}
+	// CHAOS-148: the HA half of the same durability fault, and the one with a
+	// decision attached. Reported separately because the remedy differs from
+	// every field above: the others lose a RECORD, this one loses the node's
+	// own ROLE, so a restart decides leadership from a stale copy — resuming
+	// beside a promoted standby, or standing by with no leader at all. The
+	// node stays "ok" for the same reason as the others: it is serving
+	// correctly right now, and the damage is only realised at the next start.
+	if n := haConfigWriteErrorCount(); n > 0 {
+		resp["haConfigWriteErrors"] = n
 	}
 }
 
