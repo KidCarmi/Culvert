@@ -425,6 +425,34 @@ func startHitCounterPersistence(ctx context.Context, path string) <-chan struct{
 	return done
 }
 
+// flushHitCountersOnShutdown is the shutdown half of startHitCounterPersistence.
+// It waits until the saver goroutine (saverDone) has made its on-cancel save
+// and exited, then saves once more. Two reasons:
+//
+//   - Durability: the saver's final save runs in its own goroutine, and the
+//     process may exit as soon as the shutdown sequence returns. Waiting here
+//     keeps the process alive until that save has landed.
+//   - Completeness: the saver saves when the lifecycle ctx is cancelled, which
+//     is early in the shutdown, before the listeners stop and tunnels drain.
+//     This save runs after the drain, so hits recorded meanwhile persist too.
+//
+// It saves only after the saver has exited, so the two never write the file
+// concurrently. If ctx expires first, it returns ctx's error without saving:
+// the saver may still be writing, and the registry logs the abandonment.
+// A nil saverDone or empty path (saver never started) is a no-op.
+func flushHitCountersOnShutdown(ctx context.Context, saverDone <-chan struct{}, path string) error {
+	if saverDone == nil || path == "" {
+		return nil
+	}
+	select {
+	case <-saverDone:
+	case <-ctx.Done():
+		return fmt.Errorf("hit counters: the saver's final save did not finish: %w", ctx.Err())
+	}
+	saveHitCounters(path)
+	return nil
+}
+
 // RestoreHitCounts copies persisted hit counter values + lastHit from ruleMet
 // back into the matching PolicyRule fields. Called once at startup after both
 // policyStore.Load() and loadHitCounters() have run. Lock order (ruleMet then

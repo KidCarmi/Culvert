@@ -483,7 +483,7 @@ func TestChaos56_DurableClosersAreInTheFlushPartition(t *testing.T) {
 	registerLateShutdownHooks(&late, &startupState{}, nil)
 	drain, flush := late.PartitionAt(shutdownFlushBoundary)
 
-	mustFlush := []string{"syslog-close", "community-db-close", "log-store-close",
+	mustFlush := []string{"hit-counter-flush", "syslog-close", "community-db-close", "log-store-close",
 		"request-log-close", "audit-log-close", "log-closer"}
 	inFlush := map[string]bool{}
 	for _, h := range flush.Hooks() {
