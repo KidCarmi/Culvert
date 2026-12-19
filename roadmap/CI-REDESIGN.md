@@ -4859,10 +4859,26 @@ busy processes on 4 vCPU, CPU busy 91–95 %, CPU stall 153–327 s.
 | Script contract | Unit tests, `qa_race_shards_pack_test.go` | Independent TMPDIR, evidence and log; concurrent start; one failing shard fails the pack only after both finish; malformed invocations are refused. A mutation that always exits 0, and one that runs shards sequentially, are each caught |
 | `cireport` names | Unit test, `TestShardJobIndices_PackedNames` | Packed names are read. Mutation to the old regex is caught |
 
-The Fast-gate fault dispatches (`shard-evidence-missing`,
-`shard-profile-truncated`, `producer-fails`, `coverage-floor-fails`) and the
-same-SHA `unsharded_audit` dispatch were run on the integration branch. Their
-results are recorded in the pull request.
+**Fast-gate dispatches on the integration branch** (head 8b4eabb4b, the real
+gate with `harden-runner` and the privileged job). Dispatches on one ref share a
+cancel-in-progress group, so they ran one at a time; the first audit dispatch
+was cancelled by the next dispatch and run again.
+
+| Dispatch | Run | Aggregate | Caught by |
+|---|---|---|---|
+| `unsharded_audit=true` | 50509500884 | success | Audit · sharded vs unsharded, details below |
+| `shard-evidence-missing` | 50507915903 | failure | Verdict: "shard 0: no usable evidence"; the 0+1 pack job stayed green, so only the evidence check could catch it |
+| `shard-profile-truncated` | 50513024733 | failure | Verdict: root profile block universe differs from shard 0's |
+| `producer-fails` | 50514436463 | failure | Verdict: universe has no usable evidence; producer check: `race-universe did not succeed` |
+| `coverage-floor-fails` | 50515730887 | failure | Floors, after the real profile was uploaded |
+
+The audit, against the unsharded reference on the same SHA:
+
+* Root entries 9,306 = 9,306 = 9,306 (reference, discovered, packed run).
+* Subtests 7,902 = 7,902; packages 147 = 147; skip sets identical.
+* Blocks covered only in the reference: 0.
+* One block covered only in the packed run (`release_api.go:774.4,775.1`).
+* Floor verdicts equal.
 
 ### 28.3 Variant 2 and capacity-aware modes (next)
 
