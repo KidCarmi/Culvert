@@ -276,3 +276,49 @@ func TestInstallScript_StageRollbackFloor_RefusesNonRegularFloors(t *testing.T) 
 		}
 	}
 }
+
+// The staging dir stage_rollback_floor creates in $INSTALL_DIR is removed by
+// cleanup_bootstrap_verifier. stage_rollback_floor runs inside "$(...)", a
+// subshell, so its own BOOTSTRAP_FLOOR_DIR assignment never reaches the
+// caller: the caller must record the dir itself, or every catalog install
+// leaves a .floor.* copy of the floor behind. This runs the caller's REAL
+// floor block (cut from the script) and the real cleanup.
+func TestInstallScript_RollbackFloorStagingDirIsCleanedUp(t *testing.T) {
+	s := readContractFile(t, "scripts/install.sh")
+	start := strings.Index(s, "  local floordir frc=0\n")
+	if start < 0 {
+		t.Fatal("the caller's floor block is not where this test expects it")
+	}
+	end := strings.Index(s[start:], "\n  fi\n")
+	if end < 0 {
+		t.Fatal("the caller's floor block has no closing fi")
+	}
+	block := s[start : start+end+len("\n  fi\n")]
+	dir, mp := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(mp, "release_catalog_state.json"), []byte(`{"floor":7}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := "set -euo pipefail\n" +
+		"warn() { echo \"[!] $*\" >&2; }\ninfo() { echo \"[+] $*\" >&2; }\n" +
+		"sudo() { \"$@\"; }\nproxy_data_volume_mountpoint() { echo \"$MP\"; }\n" +
+		"BOOTSTRAP_VERIFIER_DIR=\"\"; BOOTSTRAP_VERIFIER_BIN=\"\"; BOOTSTRAP_FLOOR_DIR=\"\"\n" +
+		extractShellFunction(t, "scripts/install.sh", "stage_rollback_floor") + "\n" +
+		extractShellFunction(t, "scripts/install.sh", "cleanup_bootstrap_verifier") + "\n" +
+		"resolve() {\n  local -a cmd=(verifier)\n" + block + "  printf 'ARGS=%s\\n' \"${cmd[*]}\"\n}\n" +
+		"resolve\ncleanup_bootstrap_verifier\n"
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", script) // #nosec G204 -- fixed test script content, not external/user input
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "INSTALL_DIR=" + dir, "MP=" + mp}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("floor block failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--data-dir "+dir+"/.floor.") {
+		t.Fatalf("control: the staged floor was not passed to the verifier:\n%s", out)
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".floor.") {
+			t.Errorf("the floor staging dir %s was left in $INSTALL_DIR after cleanup", e.Name())
+		}
+	}
+}

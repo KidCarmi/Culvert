@@ -956,7 +956,8 @@ stage_rollback_floor() {
     return 2
   fi
   sudo chown "$(id -u):$(id -g)" "$fdir/release_catalog_state.json" 2>/dev/null || true
-  BOOTSTRAP_FLOOR_DIR="$fdir"
+  # The caller runs this in "$(...)", a subshell: setting BOOTSTRAP_FLOOR_DIR
+  # here would never reach cleanup_bootstrap_verifier. The caller records it.
   printf '%s\n' "$fdir"
 }
 
@@ -1077,6 +1078,7 @@ seed_from_catalog() {
   local floordir frc=0
   floordir="$(stage_rollback_floor)" || frc=$?
   if [[ "$frc" -eq 0 ]]; then
+    BOOTSTRAP_FLOOR_DIR="$floordir" # removed by cleanup_bootstrap_verifier (RETURN trap)
     info "Enforcing the anti-rollback floor from the surviving proxy-data volume."
     cmd+=(--data-dir "$floordir")
   elif [[ "$frc" -eq 2 ]]; then
