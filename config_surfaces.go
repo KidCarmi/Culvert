@@ -179,11 +179,14 @@ var configSurfaces = []configSurfaceRow{
 	// ── configBackup-anchored settings (export/import/rollback core) ─────
 	{ID: "blocklist_mode", Kind: kindConfig, Owner: "bl",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "blocklist_mode",
-		Bindings: []surfaceBinding{{Struct: "configBackup", Field: "BlocklistMode", Apply: semValidatedSkip}}},
+		ClusterSynced: true, Note: "gives the synced blocklist its meaning (F13): DP installs it with the list in one critical section and persists it to the .mode sidecar; absent (older CP) or unrecognized keeps the DP's mode; a delta reply that changes it falls back to the full path; a managed DP refuses the local door (409)",
+		Bindings: []surfaceBinding{
+			{Struct: "configBackup", Field: "BlocklistMode", Apply: semValidatedSkip},
+			{Struct: "ConfigSnapshot", Field: "BlocklistMode", Apply: semValidatedSkip}}},
 	{ID: "blocklist", Kind: kindConfig, Owner: "bl",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "blocklist",
 		ClusterSynced: true, SnapshotCap: maxSnapBlockedHosts,
-		Note: "DP apply replaces feed entries only, preserving DP-local mode/manual/exceptions",
+		Note: "DP apply replaces feed entries only, preserving DP-local manual/exceptions; the mode rides beside it (blocklist_mode)",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "Blocklist", Apply: semAlwaysReplace},
 			{Struct: "ConfigSnapshot", Field: "BlockedHosts", Apply: semAlwaysReplace}}},

@@ -659,15 +659,53 @@ func (b *Store) Add(host string) {
 // PR #249), admin manual blocks would silently disappear from
 // enforcement on every snapshot apply.
 func (b *Store) ReplaceFeedEntries(hosts []string) {
-	newExact := map[string]bool{}
-	newWildcards := map[string]bool{}
+	newExact, newWildcards, fp := feedEntryMaps(hosts)
+	b.mu.Lock()
+	b.installFeedEntriesLocked(newExact, newWildcards, fp)
+	b.mu.Unlock()
+}
+
+// ReplaceFeedEntriesAndMode is ReplaceFeedEntries that also installs mode
+// ("allow" or "block") in the SAME write-locked section as the entries, then
+// persists mode to the .mode sidecar (the file Load restores it from). Used
+// when a cluster snapshot carries the mode with the list (F13).
+//
+// One critical section is the point: the mode is what gives the list its
+// meaning, so IsBlocked must see the old list under the old mode or the new
+// list under the new mode, never a mix. Either order of two separate writes
+// opens traffic across a mode change: the old block-list read as an
+// allow-list allows exactly the hosts it blocked, and the new allow-list read
+// as a block-list allows every host it does not name.
+//
+// Any other mode is refused before anything changes. The mode is applied in
+// memory even when the sidecar write fails; the error says so.
+func (b *Store) ReplaceFeedEntriesAndMode(hosts []string, mode string) error {
+	if mode != "allow" && mode != "block" {
+		return fmt.Errorf("blocklist mode %q: want \"allow\" or \"block\"", mode)
+	}
+	newExact, newWildcards, fp := feedEntryMaps(hosts)
+	b.modeMu.Lock()
+	defer b.modeMu.Unlock()
+	b.mu.Lock()
+	b.installFeedEntriesLocked(newExact, newWildcards, fp)
+	b.mode = mode
+	path := b.path
+	b.mu.Unlock()
+	return saveModeSidecar(path, mode)
+}
+
+// feedEntryMaps builds the enforcement maps and the CP-authoritative synced
+// fingerprint for a feed host list. Done before any lock is taken so the O(N)
+// work never stalls IsBlocked.
+func feedEntryMaps(hosts []string) (newExact, newWildcards map[string]bool, fp [32]byte) {
+	newExact = map[string]bool{}
+	newWildcards = map[string]bool{}
 	// Recompute the CP-authoritative synced fingerprint over the incoming set
 	// (T3 P1). A full apply is the ground-truth reset for syncedFP — it heals
-	// any drift a malformed delta stream could have introduced. Computed here,
-	// before the lock, so the O(N) hashing never stalls IsBlocked. The
+	// any drift a malformed delta stream could have introduced. The
 	// fingerprint is over the CP list ONLY (no manual re-injection) because the
 	// synced set the CP advertises does not include DP-local manual blocks.
-	fp := feedSetFingerprint(hosts)
+	fp = feedSetFingerprint(hosts)
 	for _, h := range hosts {
 		h = strings.ToLower(strings.TrimSpace(h))
 		if h == "" {
@@ -679,7 +717,12 @@ func (b *Store) ReplaceFeedEntries(hosts []string) {
 			newExact[h] = true
 		}
 	}
-	b.mu.Lock()
+	return newExact, newWildcards, fp
+}
+
+// installFeedEntriesLocked swaps in the feed enforcement maps built by
+// feedEntryMaps. Caller holds mu for writing.
+func (b *Store) installFeedEntriesLocked(newExact, newWildcards map[string]bool, fp [32]byte) {
 	b.syncedFP = fp
 	// Re-inject admin-added manual entries into the enforcement
 	// maps. b.manual is the attribution set; the entries are also
@@ -695,7 +738,6 @@ func (b *Store) ReplaceFeedEntries(hosts []string) {
 	b.exact = newExact
 	b.wildcards = newWildcards
 	b.markMainLocked()
-	b.mu.Unlock()
 }
 
 // AddManual adds a host and marks it as manually managed by an admin.

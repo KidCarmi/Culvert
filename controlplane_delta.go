@@ -306,6 +306,11 @@ func blocklistSyncedFingerprint(hosts []string) string {
 	return blocklist.FeedSetFingerprint(hosts)
 }
 
+// errBlocklistModeNeedsFullSync declines a delta reply whose target blocklist
+// mode differs from this node's: only the full path swaps list and mode
+// atomically. Not a rejected apply — nothing was mutated.
+var errBlocklistModeNeedsFullSync = errors.New("blocklist mode change is applied by a full snapshot")
+
 // applyBlocklistDeltaSnapshot applies a delta-mode reply on the DP: it advances
 // the blocklist incrementally via bl.ApplyDelta, verifies the result converged
 // to the CP's advertised target fingerprint, then applies the non-blocklist
@@ -319,6 +324,17 @@ func blocklistSyncedFingerprint(hosts []string) string {
 // never advanced to a version whose blocklist we could not verify. This is the
 // "detect divergence → resync, never silently persist it" contract.
 func applyBlocklistDeltaSnapshot(remainder ConfigSnapshot, chain []blocklistDelta, targetFP string) error {
+	// A blocklist mode change (F13) is declined BEFORE any mutation: the chain
+	// edits the list in steps, each published to IsBlocked on its own, so no
+	// step can carry the mode switch without some window judging one list
+	// under the other's mode (which allows what one of them names, or
+	// everything the other does not). The full path installs the target list
+	// and mode in one critical section (applySnapshotBlocklist); the caller
+	// falls through to it in the same poll cycle. A mode change is a rare
+	// operator action, so the extra full pull is cheap.
+	if mode, ok := snapshotBlocklistMode(remainder.BlocklistMode, remainder.Version); ok && mode != bl.Mode() {
+		return fmt.Errorf("%w: %q → %q", errBlocklistModeNeedsFullSync, bl.Mode(), mode)
+	}
 	for i := range chain {
 		bl.ApplyDelta(chain[i].Added, chain[i].Removed)
 	}

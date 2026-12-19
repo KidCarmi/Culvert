@@ -9,6 +9,23 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Data planes now enforce the blocklist in the control plane's mode
+  (management-surface finding F13).** The configuration snapshot carried the
+  blocklist's hosts but not its mode, so a control plane in **allow** mode
+  (only the listed hosts are reachable) published its allow-list and every
+  data plane, in its default block mode, **blocked exactly those hosts and
+  allowed every other destination**. The snapshot now carries the mode as the
+  optional `blocklist_mode` field. A data plane installs the mode together
+  with the list, in one step, so no request is judged by one under the other,
+  and records it in its `.mode` sidecar so a restart keeps it. A snapshot from
+  an older control plane (no field) or with an unrecognized value leaves the
+  data plane's own mode in place; an incremental update that changes the mode
+  is applied through a full snapshot instead. `POST /api/blocklist/mode` on a
+  control plane now publishes the change to the fleet, as a SIGHUP reload that
+  changes the mode does; on a managed data plane it is refused with **409**
+  (the control plane owns the setting), and `GET` now checks the viewer role in
+  the handler.
+
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and
   nothing waited for it, so a fast stop could exit first and leave the previous

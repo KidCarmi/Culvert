@@ -56,7 +56,7 @@ const (
 var haRouteClasses = map[string]haRouteClass{
 	// ── policy ──
 	"/api/blocklist":                                haDist("snapshot:blocked_hosts"),
-	"/api/blocklist/mode":                           haLocal("the blocklist list mode is this node's .mode sidecar; ConfigSnapshot carries the hosts only"),
+	"/api/blocklist/mode":                           haDist("snapshot:blocklist_mode"),
 	"/api/blocklist/feed":                           haDist("snapshot:blocked_hosts"),
 	"/api/blocklist/feed/sync":                      haDist("snapshot:blocked_hosts"),
 	"/api/blocklist/exceptions":                     haDist("snapshot:blocked_hosts"),

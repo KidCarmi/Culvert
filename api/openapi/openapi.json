@@ -9985,7 +9985,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "post": {
-        "description": "Switches the blocklist between block-list and allow-list mode.",
+        "description": "Switches the blocklist between block-list and allow-list mode. The mode is cluster-synced with the host list it qualifies; on a control plane the change is published to data planes (a refused publish adds cluster_publish_rejected to the response), and on a managed data-plane node it is refused with 409 before any change.",
         "operationId": "setBlocklistMode",
         "requestBody": {
           "content": {
@@ -10014,6 +10014,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {

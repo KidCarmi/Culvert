@@ -318,6 +318,14 @@ func cspDoors() []cspDoor {
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiBlocklist, "DELETE", "/api/blocklist?scope=unattributed", nil)
 			}},
+		// The mode gives the synced list its meaning (F13): ConfigSnapshot
+		// carries it since blocklist_mode gained its binding.
+		{name: "POST /api/blocklist/mode",
+			view: func(s ConfigSnapshot) string { return s.BlocklistMode },
+			live: func() string { return bl.Mode() },
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiBlocklistMode, "POST", "/api/blocklist/mode", map[string]any{"mode": "allow"})
+			}},
 	}
 	policyDoors := []cspDoor{
 		{name: "POST /api/default-action", view: cspViewDefault, live: cspLiveDefault,
@@ -705,7 +713,9 @@ func TestClusterSettingPublish_EveryDoorPublishes(t *testing.T) {
 // them, so a change publishes nothing and data planes keep their own value.
 //   - the Auth Exempt runtime kill switch (in-memory, authpolicy.go)
 //   - blocklist exceptions (the .exceptions sidecar)
-//   - blocklist mode (config_surfaces.go row blocklist_mode: no ConfigSnapshot binding)
+//
+// The blocklist mode was listed here until F13: it is now carried by
+// ConfigSnapshot.BlocklistMode and its door is in cspDoors.
 func TestClusterSettingPublish_NodeLocalSettingsDoNotPublish(t *testing.T) {
 	const feed = "http://127.0.0.1:1/csp-feed.txt"
 	feedSeed := func(t *testing.T) {
@@ -750,11 +760,6 @@ func TestClusterSettingPublish_NodeLocalSettingsDoNotPublish(t *testing.T) {
 				return ppDo(apiBlocklistExceptions, "POST", "/api/blocklist/exceptions", map[string]any{"host": "csp-exc.example"})
 			},
 			func() bool { return slices.Contains(bl.ListExceptions(), "csp-exc.example") }},
-		{"POST /api/blocklist/mode", nil,
-			func() *httptest.ResponseRecorder {
-				return ppDo(apiBlocklistMode, "POST", "/api/blocklist/mode", map[string]any{"mode": "allow"})
-			},
-			func() bool { return bl.Mode() == "allow" }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

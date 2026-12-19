@@ -72,6 +72,18 @@ type ConfigSnapshot struct {
 	// authentication-required traffic instead of starting fresh.
 	ProxyAuthEstablished bool `json:"proxy_auth_established,omitempty"`
 
+	// BlocklistMode is what BlockedHosts means: "block" (the listed hosts are
+	// blocked) or "allow" (only the listed hosts are allowed). Without it a
+	// control plane in allow mode published its allow-list and every data
+	// plane enforced it as a block-list — the allowed hosts blocked, every
+	// other destination allowed (management-surface finding F13). A current
+	// CP always sets it. omitempty PRESENCE field: absent (a snapshot from an
+	// older CP) ⇒ the DP keeps its own mode; an unrecognized value is ignored
+	// the same way and logged. Applied with the list in one critical section
+	// (applySnapshotBlocklist); a delta reply that changes it is declined for
+	// the full path (applyBlocklistDeltaSnapshot).
+	BlocklistMode string `json:"blocklist_mode,omitempty"`
+
 	// Full policy sync — all policy state pushed from CP to DP.
 	//
 	// A slice in this struct WITHOUT omitempty is WireWipeCapable (W-RC2b,
@@ -1889,15 +1901,48 @@ func applySnapshotPolicyAndTraffic(snap ConfigSnapshot) {
 // path's order and semantics are byte-identical to before the split.
 func applySnapshotBlocklist(snap ConfigSnapshot) {
 	// In-place feed-entry replacement preserves the package-global bl's path /
-	// mode / manual / exceptions (the DP-local state that isn't in the cluster
+	// manual / exceptions (the DP-local state that isn't in the cluster
 	// snapshot). The previous wholesale `bl = newBL` pattern zeroed those local
 	// fields and orphaned the persistence path so caller-side Save became a
 	// no-op (CL-1 final gap, P3.4). ReplaceFeedEntries touches only exact +
 	// wildcards under bl.mu.Lock (and resets the synced fingerprint to the CP
 	// list's fingerprint); bl.Save() then persists via the Bucket-4-hardened
 	// atomicWriteFile path.
-	bl.ReplaceFeedEntries(snap.BlockedHosts)
+	//
+	// The mode (F13) is installed in the SAME critical section as the list, so
+	// no request is ever judged by the new list under the old mode or the old
+	// list under the new one: on a block→allow change the new allow-list read
+	// as a block-list would allow every host it does not name, and on
+	// allow→block the old allow-list read as a block-list would do the same
+	// (and either half-applied order allows the hosts one of the lists names).
+	// The adopted mode is persisted to the .mode sidecar, as the operator door
+	// persists it, so a restart before the next snapshot keeps it; the
+	// last-good snapshot replay re-applies it too. Absent or unrecognized ⇒ the
+	// node keeps its own mode (a snapshot from an older CP).
+	if mode, ok := snapshotBlocklistMode(snap.BlocklistMode, snap.Version); ok {
+		if err := bl.ReplaceFeedEntriesAndMode(snap.BlockedHosts, mode); err != nil {
+			logger.Printf("DataPlane: blocklist mode %q from config v%d is enforced but was not persisted: %v",
+				mode, snap.Version, err)
+		}
+	} else {
+		bl.ReplaceFeedEntries(snap.BlockedHosts)
+	}
 	bl.Save()
+}
+
+// snapshotBlocklistMode validates the blocklist mode a snapshot carries. ok is
+// false when the snapshot carries none (an older CP) or an unrecognized value;
+// the latter is logged, and in both cases the node keeps its own mode.
+func snapshotBlocklistMode(raw string, version int64) (mode string, ok bool) {
+	switch raw {
+	case "allow", "block":
+		return raw, true
+	case "":
+		return "", false
+	}
+	logger.Printf("DataPlane: config v%d carries an unrecognized blocklist mode %q; this node keeps its own mode %q",
+		version, sanitizeLog(raw), bl.Mode())
+	return "", false
 }
 
 // applySnapshotAdmission applies the IP filter and rate-limit settings before
@@ -2602,6 +2647,7 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	snap := ConfigSnapshot{
 		Epoch:                 globalHA.CurrentEpoch(), // ADR-0005 S3: DP-side fence input
 		BlockedHosts:          bl.List(),
+		BlocklistMode:         bl.Mode(),
 		IPFilterMode:          ipf.Mode(),
 		IPList:                ipf.List(),
 		RateLimitRPM:          rl.Limit(),
