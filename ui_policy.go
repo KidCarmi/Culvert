@@ -480,13 +480,15 @@ func apiBlocklistExceptions(w http.ResponseWriter, r *http.Request) {
 		hosts := bl.ListExceptions()
 		jsonOK(w, map[string]any{"hosts": hosts, "count": len(hosts)})
 	case http.MethodPost:
-		if requireRole(w, r, RoleOperator) && !refuseManagedBlocklistExceptions(w, false) {
-			blocklistExceptionsAdd(w, r)
+		if !requireRole(w, r, RoleOperator) || refuseManagedBlocklistExceptions(w, false) {
+			return
 		}
+		blocklistExceptionsAdd(w, r)
 	case http.MethodDelete:
-		if requireRole(w, r, RoleOperator) && !refuseManagedBlocklistExceptions(w, true) {
-			blocklistExceptionsRemove(w, r)
+		if !requireRole(w, r, RoleOperator) || refuseManagedBlocklistExceptions(w, true) {
+			return
 		}
+		blocklistExceptionsRemove(w, r)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
