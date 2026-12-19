@@ -513,7 +513,7 @@ architecture narrows the ways in and the checker enforces that):
 | Newly introduced unclassified setting | Every discovered declaration is claimed exactly once; the baseline cannot gain claims | Static |
 | Customer-managed capability missing required surfaces | Class requirement table; route keys must be registered; `gui` must have a literal binding | Static (existence) + behavioral (wiring) |
 | Missing or invalid classification metadata | Strict YAML; known class; base owner; rationale, doc and expiry rules | Static |
-| Unauthorized exposure of internal capabilities | Forbidden surfaces per class; GUI binding and OpenAPI annotation checks; operator-doc cross-check and the `configSurfaces` door guard (§5.1) for `internal_invariant` | Static |
+| Unauthorized exposure of internal capabilities | Forbidden surfaces per class; GUI binding and OpenAPI annotation checks; operator-doc cross-check and the `configSurfaces` door guard (§5.1) for `internal_invariant`; an admin read returning an `internal_invariant` field's value (`TestInternalInvariantNonDisclosureCrawler`, §13.9) | Static + behavioral |
 | Missing server-side validation | Required `invalid` test; harness sends declared invalid values and asserts 400 with no engine change | Behavioral |
 | Missing authorization or audit contracts | Route classification `min_role`/`mutating`/`audit_expected` (existing gate); required `rbac`/`audit` tests; harness asserts 401/403 with no change, and one attributable audit entry | Static + behavioral |
 | Unrecorded weakening of existing coverage | Base manifest is the reference: class change, surface removal, claim move or capability removal needs a new `amended`/`retired` record | Static |
@@ -878,6 +878,35 @@ Each step is independently mergeable and leaves main green.
    ciphertext), listeners other than the admin UI (metrics, MCP), and log
    output. (d) File-model KEKs (`<keydir>/*.kek`) are not claimed by
    `proxy.secret.kek` and are not seeded.
+
+   *Implemented (internal-invariant non-disclosure, behavioral side).* The
+   `internal_invariant` class forbids `api_read`, which the gate checks only
+   against declarations. `TestInternalInvariantNonDisclosureCrawler`
+   (`mgmt_surface_invariants_test.go`) checks it behaviorally with the same
+   crawl (every `uiRoutes` GET, the diagnose verbs, the unpacked support
+   bundle). It reads the manifest at test time and seeds every `surface:`
+   claim of every `internal_invariant` capability through the claim's
+   `configSurfaces` bindings: a `ConfigSnapshot` field into the live committed
+   snapshot through the HA replication door (`seedReplicatedSnapshot`), plus
+   the store's own record where the served copy derives the value from it
+   (digest, provenance tag, lineage); an `AdminSettings` field into
+   `<dataDir>/admin_settings.json`, loaded through `LoadAdminSettings`. Each
+   value is distinctive for its type (a 16-digit integer, an RFC 3339 instant
+   centuries ahead, random hex) and is matched in its JSON-encoded form. A
+   claim it cannot seed fails the test: a binding struct with no seeder
+   (`configBackup`), a type with no sentinel shape (bool, slices), or a
+   `ConfigSnapshot` field that `CurrentConfigSnapshot` fills from another live
+   owner (the policy version, the HA epoch, the CA fingerprint), because a
+   route can return that value from its source, or from a fresh capture as
+   `POST /api/diagnose/config` does, without reading the snapshot. Positive
+   controls read each seed back from its owner before and after the crawl, and
+   a detector control (`snapshot_version`, which `GET /api/cluster/convergence`
+   returns) must be found, so the seed, crawl and match are proven even on a
+   manifest with no invariant (main today). *Remains.* Copies of the owner held elsewhere are not
+   seeded: the HA preserved snapshot and the data-plane statements that
+   `GET /api/cluster/ha` reports (so `snapshot_lineage` classified would pass
+   on this single-node crawl although an HA node returns it there), and the
+   data-plane last-good file. The crawl runs as one standalone node.
 10. **External modules are declared, not analysed.** Since ASTRA r4, a module
     from outside the checkout that executes in the binary must be claimed by
     a signed `dependency` capability. A *version bump* of an existing
