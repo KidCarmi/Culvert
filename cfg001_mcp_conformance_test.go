@@ -322,7 +322,7 @@ func cfg001MCPCheckEnvelopeAuthority(t *testing.T, signer cpdp.Signer, before cp
 	}
 }
 
-func cfg001MCPDo(t *testing.T, cli *http.Client, method, url, body string) (int, string) {
+func cfg001MCPDo(t *testing.T, cli *http.Client, method, url, body string) (status int, respBody string) {
 	t.Helper()
 	if body == "" {
 		body = `{}`

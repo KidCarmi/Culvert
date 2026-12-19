@@ -163,7 +163,7 @@ func (g *mainCallGraph) addFunc(pkg *types.Package, info *types.Info, fd *ast.Fu
 
 // classifyUse returns the package-main function a use calls or takes as a
 // value (an edge), and the MCP reference it is, if any (a hit).
-func classifyUse(pkg *types.Package, obj types.Object) (*types.Func, string) {
+func classifyUse(pkg *types.Package, obj types.Object) (fn *types.Func, kind string) {
 	if pn, ok := obj.(*types.PkgName); ok {
 		if p := pn.Imported().Path(); strings.Contains(p, "/internal/mcp") {
 			return nil, "package " + p
@@ -178,7 +178,7 @@ func classifyUse(pkg *types.Package, obj types.Object) (*types.Func, string) {
 	if (obj.Parent() == pkg.Scope() || isVar && v.IsField()) && isMCPName(obj.Name()) {
 		hit = obj.Name()
 	}
-	fn, _ := obj.(*types.Func)
+	fn, _ = obj.(*types.Func)
 	return fn, hit
 }
 
