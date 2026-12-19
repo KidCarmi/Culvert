@@ -2019,24 +2019,48 @@ func apiUIAllowIPs(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleAdmin) {
 			return
 		}
-		var body struct {
-			IPs []string `json:"ips"`
-		}
-		if err := decodeJSON(r, &body); err != nil {
-			http.Error(w, "invalid JSON", http.StatusBadRequest)
-			return
-		}
-		if err := SetUIAllowedCIDRs(body.IPs); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		noteAccessCIDRResult(accessCIDRUIAllow, nil)
-		auditEvent(r, "settings.ui_allow_ips", fmt.Sprintf("%d entries", len(body.IPs)), strings.Join(body.IPs, ", "))
-		adminSettingsSave()
-		jsonOK(w, map[string]any{"ok": true, "ips": ListUIAllowedCIDRs()})
+		postUIAllowIPs(w, r)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// postUIAllowIPs replaces the admin-UI IP allowlist.
+//
+// Order: validate → self-lockout refusal → apply → synchronous persist →
+// audit. A non-empty list that would not admit the caller's own client IP is
+// refused with 409 before anything changes (finding F11: recovery used to
+// mean hand-editing admin_settings.json). A failed admin_settings.json write
+// takes the 2E-A response (saveAdminSettingsForDoor): 500 and the
+// "settings.ui_allow_ips.unpersisted" audit; the list stays enforced in memory
+// like every admin-settings door, never a 200 over a restriction that
+// vanishes at the next restart. No config version: the allowlist is not on
+// the rollback surface (it never was).
+func postUIAllowIPs(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IPs []string `json:"ips"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	nets, err := parseUIAllowedCIDRs(body.IPs)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if msg := uiAllowIPsSelfLockout(r, nets); msg != "" {
+		http.Error(w, msg, http.StatusConflict)
+		return
+	}
+	setUIAllowedNets(nets)
+	noteAccessCIDRResult(accessCIDRUIAllow, nil)
+	entries := fmt.Sprintf("%d entries", len(body.IPs))
+	if !saveAdminSettingsForDoor(w, r, "settings.ui_allow_ips", entries, "admin UI IP allowlist") {
+		return
+	}
+	auditEvent(r, "settings.ui_allow_ips", entries, strings.Join(body.IPs, ", "))
+	jsonOK(w, map[string]any{"ok": true, "ips": ListUIAllowedCIDRs()})
 }
 
 // syslogConfigured tracks whether syslog was initialised SUCCESSFULLY so the UI

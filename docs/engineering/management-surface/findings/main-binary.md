@@ -162,11 +162,23 @@ Revision inspected: `8bc65dd` (clean worktree, the repository root). Read-only. 
 - **Impact.** Upstreams configured only through the GUI or API get no periodic health check. They show
   `probe.configured=false` (ui_upstream.go:125) and the operator has no control to change that.
 
-### F11. The admin-UI IP allow-list has no self-lockout guard (MEDIUM)
-- `SetUIAllowedCIDRs` (ui_middleware.go:75-99) and `apiUIAllowIPs` (ui_config.go:1978-2006) accept a list
-  that excludes the caller's own address.
-- **Impact.** The admin can lock themselves out. Recovery means editing admin_settings.json by hand:
-  the persisted non-empty list overrides YAML or the `-ui-allow-ip` flag (F2).
+### F11. The admin-UI IP allow-list has no self-lockout guard (MEDIUM) — FIXED
+- **Status.** Fixed on the API door. `POST /api/ui-allow-ips` (`postUIAllowIPs`, ui_config.go) now
+  refuses with 409, changing nothing, a non-empty list that does not admit the caller's own client IP,
+  resolved exactly as the IP guard resolves it (`realClientIP`, trusted-proxy aware) and tested with the
+  guard's own predicate (`uiAllowlistContains`, ui_middleware.go). A caller whose address cannot be
+  parsed is refused too; an empty list (allow all) is always accepted. The door also persists
+  synchronously now (2E-A, `saveAdminSettingsForDoor`): a failed write answers 500 instead of 200.
+  Tests: ui_allow_ips_door_test.go.
+- **Original finding.** `SetUIAllowedCIDRs` (ui_middleware.go:75-99) and `apiUIAllowIPs`
+  (ui_config.go:1978-2006) accepted a list that excluded the caller's own address.
+- **Impact (before the fix).** The admin could lock themselves out. Recovery meant editing
+  admin_settings.json by hand: the persisted non-empty list overrides YAML or the `-ui-allow-ip` flag (F2).
+- **Still unguarded (not API writes of this setting).** YAML `ui_allow_ips`, the `-ui-allow-ip` flag
+  and a hand-edited admin_settings.json apply at startup with no caller to check. Changing
+  `trusted_proxy_cidrs` (`POST /api/settings/network`) changes the resolved client IP under an
+  existing allow-list and can still lock the caller out. Other admins on other addresses can still
+  be excluded by a list that covers only the caller.
 
 ### F12. Blocklist exceptions sit outside every config surface (MEDIUM)
 - **Evidence.** `apiBlocklistExceptions` (ui_policy.go:402-460) audits each change and persists it to the

@@ -9,6 +9,27 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **The admin-panel IP allowlist can no longer lock out the admin who sets
+  it, and a save that failed is no longer reported as saved (F11).**
+  `POST /api/ui-allow-ips` accepted a list that left out the caller's own
+  address, so one click locked every admin on that address out of the panel,
+  and the only way back in was hand-editing `admin_settings.json`. It now
+  refuses such a list with **409**, naming the caller's IP and changing
+  nothing. The caller's IP is the one the panel's IP guard checks (behind a
+  configured trusted proxy, the `X-Forwarded-For` client, not the proxy), so
+  the check and the guard cannot disagree. A caller whose address cannot be
+  determined is refused too. An empty list (allow every IP) is always
+  accepted, and there is no override flag: include your own address. The
+  door also saved in the background and answered 200 whatever the save did,
+  so a restriction could vanish at the next restart after the panel said it
+  was saved. It now waits for the write: a failed write answers 500 and is
+  audited as `settings.ui_allow_ips.unpersisted`, like the other
+  admin-settings doors, and the list stays enforced until restart. YAML
+  `ui_allow_ips`, the `-ui-allow-ip` flag and a `trusted_proxy_cidrs` change
+  are not checked against a caller. Clearing the list takes effect at once,
+  but until the saved-setting markers land (#2309), a cleared list is not
+  written as such, so a restart brings back a list set in YAML or by the flag.
+
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and
   nothing waited for it, so a fast stop could exit first and leave the previous
