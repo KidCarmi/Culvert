@@ -19,12 +19,12 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"github.com/KidCarmi/Culvert/internal/catgroup"
 	"github.com/KidCarmi/Culvert/internal/catoverride"
 	"github.com/KidCarmi/Culvert/internal/decryptprofile"

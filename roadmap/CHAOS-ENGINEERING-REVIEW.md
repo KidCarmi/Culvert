@@ -48,6 +48,37 @@ this sweep takes 147 and will not move. That nineteen consecutive rounds are
 merged into nothing is an operational observation recorded in the dated review
 rather than acted on here.
 
+The 2026-12-19 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-19.md) —
+CHAOS-147 (THE ONE LIST NOBODY PROVED). CLU-010 publishes an empty
+owner-authority list as a fleet-wide clear only when its owner proves the state,
+and otherwise as absent so data planes keep their copy. `blocked_hosts` was
+outside that machinery in four places at once — a bare `bl.List()` capture, a
+`semAlwaysReplace` row with no `WireWipeCapable` flag (which also kept it out of
+every wall, since each wall iterates `WireWipeCapable` rows), no `omitempty`,
+and an unconditional `ReplaceFeedEntries` apply that wipes for `null` exactly as
+for `[]`. Reproduced through the real served snapshot and a real data-plane
+poll: an unrestored control plane published `blocked_hosts: []` while ELEVEN
+siblings in the same snapshot were correctly `null`, and a data plane stopped
+blocking `evil.example.com` on the next poll. Shipped: the owner gains the
+authority signal its siblings have (a parsed existing file, a peer install, or a
+mutation that CHANGED the contents — R1), a `ListForPublish` accessor reading
+contents and authority in one critical section, and R2 (a save never records an
+unproven empty list as parsed); the capture goes through `wireList` and the
+apply nil-skips. Because the blocklist is the ONE list that also rides a delta
+chain, a capture-only fix would have moved the wipe rather than removed it: a
+commit whose blocklist is absent now records a resync marker with no advertised
+fingerprint, `newestFP` reports an empty fingerprint as unknown so a data plane
+that kept its own entries is not read as drifted into a full pull every poll,
+and the full path reconstructs the last-known-good from `FeedList()` exactly as
+the delta path already did. An operator's deliberate clear still wipes, on both
+paths, and DP-local manual blocks still survive every apply (PR #249). Thirteen
+gates plus the blocklist added as a first-class owner to three existing CLU-010
+audits; seven mutations, each caught. Highest-value follow-up, recorded not
+done: the walls are row-driven, so the one list outside the scheme was invisible
+to all of them — a wall that starts from the `ConfigSnapshot` FIELDS would have
+caught this when the row was written.
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind

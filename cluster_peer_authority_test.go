@@ -12,12 +12,12 @@ package main
 // rules.
 
 import (
-	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"os"
 	"path/filepath"
 	"sort"
 	"testing"
 
+	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"github.com/KidCarmi/Culvert/internal/rewrite"
 )
 
