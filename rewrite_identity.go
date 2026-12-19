@@ -101,7 +101,10 @@ func publishReloadedRewriteRules(rules []RewriteRule) (published bool, err error
 
 // settingsFileOwnsRewrite reads the rewrite ownership a restart would read
 // from the settings file at path. No path configured, or no file yet, owns
-// nothing. Caller holds adminSettingsMu.
+// nothing. A slice that start-up refuses (a malformed or duplicate stableId,
+// validateRewriteStableIDs in applyAdminSecurity) restores nothing at start,
+// so the YAML set stays live there; it owns nothing here either, so a reload
+// and a restart reach the same rules. Caller holds adminSettingsMu.
 func settingsFileOwnsRewrite(path string) (bool, error) {
 	if path == "" {
 		return false, nil
@@ -117,7 +120,7 @@ func settingsFileOwnsRewrite(path string) (bool, error) {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return false, fmt.Errorf("decode admin settings: %w", err)
 	}
-	return s.ownsRewriteRules(), nil
+	return s.ownsRewriteRules() && validateRewriteStableIDs(s.RewriteRules) == nil, nil
 }
 
 // installRewriteRulesDurable installs a whole target rule set durable-or-

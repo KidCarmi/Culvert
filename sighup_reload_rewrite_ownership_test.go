@@ -30,8 +30,9 @@ func rewriteRulesHaveHost(rules []RewriteRule, host string) bool {
 func rewriteOwnershipFixture(t *testing.T) string {
 	t.Helper()
 	rc6Fixture(t)
-	prevRules := rewriter.List()
-	t.Cleanup(func() { publishRewriteRules(prevRules) })
+	// Snapshot restores the rules with their IDs, nextID and empty-list
+	// authority; republishing a list would re-mint IDs and drop the flag.
+	t.Cleanup(rewriter.Snapshot())
 	path := filepath.Join(t.TempDir(), "admin_settings.json")
 	swapAdminSettingsPath(t, path)
 	return path
@@ -212,4 +213,44 @@ func TestSIGHUPReload_UndecodableSettingsKeepTheRunningRewriteRules(t *testing.T
 	if !strings.Contains(out, "NOT applied: cannot tell whether the admin settings own them") {
 		t.Errorf("the kept rewrite rules are not logged; log:\n%s", out)
 	}
+}
+
+// A settings file whose rewrite slice start-up REFUSES (a malformed or
+// duplicate stableId) restores nothing, so the YAML set stays live and a
+// restart applies the edited config.yaml. A reload must reach the same
+// result: it decides ownership with the same rule as start-up, not with the
+// bare saved claim, or it keeps a stale YAML set that a restart would replace
+// and blames an admin set that is not running.
+func TestSIGHUPReload_RefusedSettingsSliceAgreesWithRestart(t *testing.T) {
+	rc6Fixture(t)
+	path := dcFinYAMLBootEnv(t)
+	if err := os.WriteFile(path, []byte(`{"rewrite_rules_saved":true,"rewrite_rules":[`+
+		`{"stableId":"hello","host":"x.example","req_set":{"X-Test":"1"}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	booted := dcFinBoot(t, path, []RewriteRule{{Host: "yaml-v1.example", ReqSet: map[string]string{"X-V": "1"}}})
+	if !rewriteRulesHaveHost(booted, "yaml-v1.example") {
+		t.Fatalf("fixture: start-up did not refuse the malformed slice; live=%v", rewriteRuleHosts(booted))
+	}
+
+	fc := &FileConfig{}
+	fc.Rewrite = []RewriteRule{{Host: "yaml-v2.example", ReqSet: map[string]string{"X-V": "2"}}}
+	applyHotReload(fc)
+	afterReload := rewriter.List()
+	afterRestart := dcFinBoot(t, path, fc.Rewrite)
+	if !rewriteRulesHaveHost(afterRestart, "yaml-v2.example") {
+		t.Fatalf("control: restart did not apply the edited YAML set; live=%v", rewriteRuleHosts(afterRestart))
+	}
+	if !rewriteRulesHaveHost(afterReload, "yaml-v2.example") {
+		t.Errorf("reload and restart disagree: reload live=%v, restart live=%v",
+			rewriteRuleHosts(afterReload), rewriteRuleHosts(afterRestart))
+	}
+}
+
+func rewriteRuleHosts(rules []RewriteRule) []string {
+	out := make([]string, 0, len(rules))
+	for i := range rules {
+		out = append(out, rules[i].Host)
+	}
+	return out
 }
