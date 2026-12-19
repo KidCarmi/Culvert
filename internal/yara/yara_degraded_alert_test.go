@@ -144,6 +144,8 @@ func withDegradedHarness(t *testing.T, subscribed bool) *degradedRecorder {
 var boundedDegradedReasons = map[string]bool{
 	yaraReasonSaturated:   true,
 	yaraReasonApproaching: true,
+	// yaraReasonTimeout and yaraReasonMatchPanic are fixed constants with no
+	// interpolation; their exact Detail is pinned in yara_rule_posture_test.go.
 }
 
 // TestYARADegraded_DetailIsBoundedAcrossEveryInflightValue is the primary

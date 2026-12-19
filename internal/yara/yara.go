@@ -9,8 +9,8 @@ package yara
 // Supported:
 //   - String types: literal ("…"), case-insensitive ("…" nocase),
 //     regex (/pattern/[flags]), hex pattern ({ DE AD BE EF })
-//   - Conditions: any of them, all of them, $id references, boolean
-//     and / or / not expressions, parentheses
+//   - Conditions: any of them, all of them (alone or as an operand), $id
+//     references, boolean and / or / not expressions, parentheses
 //
 // Not supported: YARA modules (pe/elf/etc.), filesize, entrypoint,
 //   offset operators (@, !), count operators (#), nested rules,
@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -471,12 +472,26 @@ func (y *RuleSet) Match(data []byte) []string {
 
 // ── Rule evaluation ───────────────────────────────────────────────────────────
 
+// evalYARARule reports whether r fires on ctx.data.
+//
+// A regex string whose match could not be completed (in-flight cap, timeout,
+// contained panic) is UNDETERMINED, and its posture decides which value it
+// takes: fail_closed assumes the value that makes the rule fire, and
+// fail_open_with_alert the value that lets the body through. The posture is a
+// verdict about the RULE. It used to be applied per string before the
+// condition was evaluated, which inverts under negation: for
+// `$a and not $re`, a timed-out $re forced to "hit" made the rule NOT fire, so
+// fail_closed admitted the body.
+//
+// "any of them" and "all of them" cannot contain `not`, so resolving each
+// string by its own posture is already exact there and is kept. Boolean
+// conditions are resolved exactly by resolveUndetermined.
 func evalYARARule(r *yaraCompiledRule, ctx *scanCtx) bool {
 	switch r.condKind {
 	case yaraAnyOfThem:
 		// True iff ANY string matches — short-circuit, no per-rule map alloc.
 		for i := range r.strings {
-			if matchYARAString(&r.strings[i], ctx) {
+			if v, closed := matchYARAString(&r.strings[i], ctx); resolveTri(v, closed) {
 				return true
 			}
 		}
@@ -487,17 +502,94 @@ func evalYARARule(r *yaraCompiledRule, ctx *scanCtx) bool {
 			return false
 		}
 		for i := range r.strings {
-			if !matchYARAString(&r.strings[i], ctx) {
+			if v, closed := matchYARAString(&r.strings[i], ctx); !resolveTri(v, closed) {
 				return false
 			}
 		}
 		return true
-	default: // yaraBoolExpr — needs id→bool lookup, so build the hit map here only
-		hit := make(map[string]bool, len(r.strings))
+	default: // yaraBoolExpr — needs id→value lookup, so build the hit map here only
+		hit := make(map[string]tri, len(r.strings))
+		var unk []undeterminedString
 		for i := range r.strings {
-			hit[r.strings[i].id] = matchYARAString(&r.strings[i], ctx)
+			v, closed := matchYARAString(&r.strings[i], ctx)
+			hit[r.strings[i].id] = v
+			if v == triUnknown {
+				unk = append(unk, undeterminedString{id: r.strings[i].id, closed: closed})
+			}
 		}
-		return evalBoolCondition(r.condExpr, hit)
+		if len(unk) == 0 {
+			return evalTriCondition(r.condExpr, hit) == triTrue
+		}
+		return resolveUndetermined(r.condExpr, hit, unk)
+	}
+}
+
+// undeterminedString is a regex string whose match could not be completed,
+// with whether its cause's posture is fail_closed.
+type undeterminedString struct {
+	id     string
+	closed bool
+}
+
+// maxExactUndetermined bounds resolveUndetermined's exact search, which costs
+// up to 2^k condition evaluations. It only runs while the engine is degraded,
+// so the bound keeps a rule with many regex strings from adding real CPU to an
+// engine that is already saturated.
+const maxExactUndetermined = 8
+
+// resolveUndetermined decides a boolean condition with undetermined strings.
+// The rule fires iff, for EVERY value of its fail-open strings, SOME value of
+// its fail-closed strings makes the condition true: each posture assumes its
+// own side's worst case. For a condition without `not` this is exactly the
+// per-string substitution the engine always used; with `not` it no longer
+// inverts. A tautology still fires under fail-open, and a contradiction still
+// does not under fail-closed.
+//
+// Past maxExactUndetermined strings it falls back to three-valued (Kleene)
+// evaluation, which is sound but not exact: a definite result decides, and an
+// unknown one fires when any undetermined string is under fail_closed (the
+// conservative choice).
+func resolveUndetermined(expr string, hit map[string]tri, unk []undeterminedString) bool {
+	if len(unk) > maxExactUndetermined {
+		closedAny := false
+		for _, u := range unk {
+			closedAny = closedAny || u.closed
+		}
+		return resolveTri(evalTriCondition(expr, hit), closedAny)
+	}
+	var open, closed []string
+	for _, u := range unk {
+		if u.closed {
+			closed = append(closed, u.id)
+		} else {
+			open = append(open, u.id)
+		}
+	}
+	trial := maps.Clone(hit)
+	for om := 0; om < 1<<len(open); om++ {
+		assignTri(trial, open, om)
+		if !someAssignmentFires(expr, trial, closed) {
+			return false
+		}
+	}
+	return true
+}
+
+// someAssignmentFires reports whether some value of the ids makes expr true.
+func someAssignmentFires(expr string, trial map[string]tri, ids []string) bool {
+	for m := 0; m < 1<<len(ids); m++ {
+		assignTri(trial, ids, m)
+		if evalTriCondition(expr, trial) == triTrue {
+			return true
+		}
+	}
+	return false
+}
+
+// assignTri sets ids[i] to true when bit i of mask is set, false otherwise.
+func assignTri(trial map[string]tri, ids []string, mask int) {
+	for i, id := range ids {
+		trial[id] = boolTri(mask&(1<<i) != 0)
 	}
 }
 
@@ -590,18 +682,20 @@ func yaraStringIDExists(defs []yaraStringDef, id string) bool {
 	return false
 }
 
-func matchYARAString(s *yaraStringDef, ctx *scanCtx) bool {
+// matchYARAString reports one string's value in its rule's condition. Only a
+// regex string can be undetermined; closed is meaningful only for triUnknown.
+func matchYARAString(s *yaraStringDef, ctx *scanCtx) (v tri, closed bool) {
 	if s.re != nil {
 		timeout := time.Duration(GetTimeoutSecs()) * time.Second
-		return ctx.matchRegex(s.re, ctx.data, timeout)
+		return ctx.matchRegexVerdict(s.re, ctx.data, timeout)
 	}
 	if s.noCase {
 		// Body lowercased at most once per scan (ctx.lowerData); literalLower
 		// precomputed at parse time. Equivalent to the former
 		// bytes.Contains(bytes.ToLower(data), bytes.ToLower(literal)).
-		return bytes.Contains(ctx.lowerData(), s.literalLower)
+		return boolTri(bytes.Contains(ctx.lowerData(), s.literalLower)), false
 	}
-	return bytes.Contains(ctx.data, s.literal)
+	return boolTri(bytes.Contains(ctx.data, s.literal)), false
 }
 
 // yaraInflight tracks abandoned regex goroutines to prevent unbounded accumulation.
@@ -642,6 +736,12 @@ func MatchPanics() int64 { return yaraMatchPanics.Load() }
 const (
 	yaraReasonSaturated   = "saturated"
 	yaraReasonApproaching = "approaching_saturation"
+	// The two classes below fire only when the operator's posture ADMITS the
+	// undetermined match (fail_open_with_alert): that is the "alert" the
+	// posture promises. Under fail_closed the match is blocked instead, the
+	// same split the timeout log line and the panic counter already record.
+	yaraReasonTimeout    = "timeout"
+	yaraReasonMatchPanic = "match_panic"
 )
 
 // yaraDegradedLogInterval bounds each degraded log line. matchRegex runs per
@@ -778,7 +878,22 @@ func yaraDegradedCheck(inflight int64) {
 func yaraTimeoutResult(timeout time.Duration, pattern string) bool {
 	obs.Warnf("YARA: regex timeout after %s on pattern %q (inflight: %d)",
 		timeout, obs.Sanitize(pattern), yaraInflight.Load())
-	return GetOnTimeout() != FailOpenWithAlert
+	closed := GetOnTimeout() != FailOpenWithAlert
+	if !closed {
+		fireYARADegraded(yaraReasonTimeout)
+	}
+	return closed
+}
+
+// yaraMatchPanicResult resolves a contained match panic through the on_timeout
+// posture (a panic leaves the same "no verdict" state a timeout does) and
+// alerts when that posture admits the match.
+func yaraMatchPanicResult() bool {
+	closed := GetOnTimeout() != FailOpenWithAlert
+	if !closed {
+		fireYARADegraded(yaraReasonMatchPanic)
+	}
+	return closed
 }
 
 // matchRegexWithTimeout runs re.Match(data) under a deadline. Returns true
@@ -807,29 +922,95 @@ func matchRegexWithTimeout(re *regexp.Regexp, data []byte, timeout time.Duration
 //	term   = factor ('and' factor)*
 //	factor = 'not' factor | '(' expr ')' | '$id' | 'true' | 'false'
 
+// tri is a string's or a condition's value in three-valued (Kleene) logic.
+// The zero value is triFalse, so an id absent from the hit map is a miss.
+type tri uint8
+
+const (
+	triFalse tri = iota
+	triTrue
+	triUnknown // the match could not be completed; see matchRegexVerdict
+)
+
+func boolTri(b bool) tri {
+	if b {
+		return triTrue
+	}
+	return triFalse
+}
+
+// resolveTri turns a three-valued result into fire / do not fire: an unknown
+// result fires only under a fail_closed posture.
+func resolveTri(v tri, closed bool) bool {
+	return v == triTrue || (v == triUnknown && closed)
+}
+
+func triNot(v tri) tri {
+	switch v {
+	case triTrue:
+		return triFalse
+	case triFalse:
+		return triTrue
+	default:
+		return triUnknown
+	}
+}
+
+func triAnd(a, b tri) tri {
+	switch {
+	case a == triFalse || b == triFalse:
+		return triFalse
+	case a == triTrue && b == triTrue:
+		return triTrue
+	default:
+		return triUnknown
+	}
+}
+
+func triOr(a, b tri) tri {
+	switch {
+	case a == triTrue || b == triTrue:
+		return triTrue
+	case a == triFalse && b == triFalse:
+		return triFalse
+	default:
+		return triUnknown
+	}
+}
+
+// evalBoolCondition evaluates expr over fully determined string values.
 func evalBoolCondition(expr string, hit map[string]bool) bool {
-	// Fast paths for the two most common conditions.
-	if strings.Contains(expr, "any of them") {
-		for _, v := range hit {
-			if v {
-				return true
-			}
-		}
-		return false
+	t := make(map[string]tri, len(hit))
+	for k, v := range hit {
+		t[k] = boolTri(v)
 	}
-	if strings.Contains(expr, "all of them") {
-		if len(hit) == 0 {
-			return false
-		}
-		for _, v := range hit {
-			if !v {
-				return false
-			}
-		}
-		return true
-	}
+	return evalTriCondition(expr, t) == triTrue
+}
+
+func evalTriCondition(expr string, hit map[string]tri) tri {
 	ts := newYARATokenStream(tokeniseYARAExpr(expr))
 	return parseYARAOr(ts, hit)
+}
+
+// quantifyThem evaluates `any of them` or `all of them` over every string of
+// the rule. `all of them` over a rule with no strings is false, as in the
+// whole-condition fast path.
+func quantifyThem(all bool, hit map[string]tri) tri {
+	if !all {
+		res := triFalse
+		for _, v := range hit {
+			res = triOr(res, v)
+		}
+		return res
+	}
+	if len(hit) == 0 {
+		return triFalse
+	}
+	res := triTrue
+	for _, v := range hit {
+		res = triAnd(res, v)
+	}
+	return res
 }
 
 func tokeniseYARAExpr(s string) []string {
@@ -852,33 +1033,33 @@ func (ts *yaraTokenStream) peek() string {
 }
 func (ts *yaraTokenStream) next() string { t := ts.peek(); ts.pos++; return t }
 
-func parseYARAOr(ts *yaraTokenStream, hit map[string]bool) bool {
+func parseYARAOr(ts *yaraTokenStream, hit map[string]tri) tri {
 	v := parseYARAAnd(ts, hit)
 	for ts.peek() == "or" {
 		ts.next()
-		v = parseYARAAnd(ts, hit) || v
+		v = triOr(parseYARAAnd(ts, hit), v)
 	}
 	return v
 }
 
-func parseYARAAnd(ts *yaraTokenStream, hit map[string]bool) bool {
+func parseYARAAnd(ts *yaraTokenStream, hit map[string]tri) tri {
 	v := parseYARANot(ts, hit)
 	for ts.peek() == "and" {
 		ts.next()
-		v = parseYARANot(ts, hit) && v
+		v = triAnd(parseYARANot(ts, hit), v)
 	}
 	return v
 }
 
-func parseYARANot(ts *yaraTokenStream, hit map[string]bool) bool {
+func parseYARANot(ts *yaraTokenStream, hit map[string]tri) tri {
 	if ts.peek() == "not" {
 		ts.next()
-		return !parseYARANot(ts, hit)
+		return triNot(parseYARANot(ts, hit))
 	}
 	return parseYARAAtom(ts, hit)
 }
 
-func parseYARAAtom(ts *yaraTokenStream, hit map[string]bool) bool {
+func parseYARAAtom(ts *yaraTokenStream, hit map[string]tri) tri {
 	tok := ts.next()
 	switch tok {
 	case "(":
@@ -888,14 +1069,23 @@ func parseYARAAtom(ts *yaraTokenStream, hit map[string]bool) bool {
 		}
 		return v
 	case "true":
-		return true
+		return triTrue
 	case "false", "":
-		return false
+		return triFalse
+	case "any", "all":
+		// A quantifier is one operand, so `any of them and not $x` keeps
+		// its exclusion. Other quantifier sets stay unsupported (false).
+		if ts.peek() == "of" && ts.pos+1 < len(ts.tokens) && ts.tokens[ts.pos+1] == "them" {
+			ts.next()
+			ts.next()
+			return quantifyThem(tok == "all", hit)
+		}
+		return triFalse
 	default:
 		if strings.HasPrefix(tok, "$") {
 			return hit[tok]
 		}
-		return false
+		return triFalse
 	}
 }
 
@@ -1072,17 +1262,84 @@ func parseYARARule(lines []string, start int) (yaraCompiledRule, int, error) {
 
 	// Compile condition.
 	condText := strings.ToLower(strings.TrimSpace(strings.Join(condParts, " ")))
-	switch {
-	case strings.Contains(condText, "any of them"):
-		rule.condKind = yaraAnyOfThem
-	case strings.Contains(condText, "all of them"):
-		rule.condKind = yaraAllOfThem
-	default:
-		rule.condKind = yaraBoolExpr
-		rule.condExpr = condText
-	}
+	rule.condKind, rule.condExpr = classifyYARACondition(rule.name, condText)
 
 	return rule, i, nil
+}
+
+// classifyYARACondition picks how a lower-cased condition is evaluated.
+//
+// Only a bare quantifier (outer parentheses allowed) takes the
+// allocation-free fast path. A condition that merely CONTAINS one is an
+// expression whose other operands must still be evaluated, so that
+// `any of them and not $benign` keeps its exclusion (see quantifyThem).
+//
+// That holds only while every token is in the supported grammar. The
+// expression parser reads an unsupported operand (filesize, uint16(0), #a,
+// module calls) as false and stops there, so evaluating
+// `filesize < 1MB and any of them` as an expression would never fire. Such a
+// quantifier condition keeps the whole-condition quantifier approximation
+// it has always had, and every condition with unsupported operands is
+// logged at load, because the engine does not evaluate it as written.
+func classifyYARACondition(name, condText string) (kind yaraCondKind, expr string) {
+	tokens := tokeniseYARAExpr(condText)
+	if bare, ok := bareQuantifier(tokens); ok {
+		return bare, ""
+	}
+	unsupported := firstUnsupportedYARAToken(tokens)
+	if unsupported == "" {
+		return yaraBoolExpr, condText
+	}
+	// Rule names and conditions are operator-supplied content (WriteRule):
+	// strip CR/LF/TAB and quote with %q so CodeQL sees the sanitiser inline.
+	safeName := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(name, "\n", "_"), "\r", "_"), "\t", "_")
+	safeTok := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(unsupported, "\n", "_"), "\r", "_"), "\t", "_")
+	switch {
+	case strings.Contains(condText, "any of them"):
+		obs.Printf("YARA: rule %q: unsupported condition operand %q; evaluated as \"any of them\" (other operands ignored)", safeName, safeTok)
+		return yaraAnyOfThem, ""
+	case strings.Contains(condText, "all of them"):
+		obs.Printf("YARA: rule %q: unsupported condition operand %q; evaluated as \"all of them\" (other operands ignored)", safeName, safeTok)
+		return yaraAllOfThem, ""
+	}
+	obs.Printf("YARA: rule %q: unsupported condition operand %q evaluates as false; the rule may never match", safeName, safeTok)
+	return yaraBoolExpr, condText
+}
+
+// bareQuantifier reports whether tokens are exactly `any of them` or
+// `all of them`, possibly wrapped in parentheses. Stripping a matching outer
+// pair is safe here: only a three-token remainder is accepted, and k opening
+// tokens before it and k closing tokens after it are balanced by construction.
+func bareQuantifier(tokens []string) (yaraCondKind, bool) {
+	for len(tokens) > 3 && tokens[0] == "(" && tokens[len(tokens)-1] == ")" {
+		tokens = tokens[1 : len(tokens)-1]
+	}
+	if len(tokens) != 3 || tokens[1] != "of" || tokens[2] != "them" {
+		return 0, false
+	}
+	switch tokens[0] {
+	case "any":
+		return yaraAnyOfThem, true
+	case "all":
+		return yaraAllOfThem, true
+	}
+	return 0, false
+}
+
+// firstUnsupportedYARAToken returns the first token outside the grammar
+// parseYARAOr evaluates, or "" when every token is supported.
+func firstUnsupportedYARAToken(tokens []string) string {
+	for _, tok := range tokens {
+		switch tok {
+		case "and", "or", "not", "(", ")", "true", "false", "any", "all", "of", "them":
+			continue
+		}
+		if strings.HasPrefix(tok, "$") {
+			continue
+		}
+		return tok
+	}
+	return ""
 }
 
 // parseYARAStringDef parses a single YARA string definition line.
