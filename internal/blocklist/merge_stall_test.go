@@ -199,20 +199,28 @@ func TestMergeApply_RechecksAfterInterleavedWriter(t *testing.T) {
 // calls unchanged must be one mergeApply leaves alone, or the filter would
 // drop work the merge owes.
 func TestMergeWouldChange_AgreesWithApply(t *testing.T) {
-	for _, source := range []string{"https://feeds.example.net/hosts.txt", "https://other.example/feed", ""} {
-		for _, line := range []string{
-			"manual-exact.example.com", "*.manual-wild.example.com", "preexisting.example.com",
-			"other-feed.example.com", "brand-new.example.com", "*.brand-new.example.com",
-		} {
-			s := mergeFixtureStore()
-			s.mu.RLock()
-			predicted := s.mergeWouldChangeLocked(line, source, s.governedNow())
-			s.mu.RUnlock()
-			added, attributed := s.mergeApply([]string{line}, source)
-			if changed := added > 0 || attributed; changed != predicted {
-				t.Errorf("line %q source %q: filter said change=%v, apply changed=%v", line, source, predicted, changed)
+	for _, governed := range []bool{false, true} { // governed: a managed data plane (owner decision 2, CFG-001)
+		for _, source := range []string{"https://feeds.example.net/hosts.txt", "https://other.example/feed", ""} {
+			for _, line := range []string{
+				"manual-exact.example.com", "*.manual-wild.example.com", "preexisting.example.com",
+				"other-feed.example.com", "brand-new.example.com", "*.brand-new.example.com",
+			} {
+				mergeAgreementCase(t, governed, source, line)
 			}
 		}
+	}
+}
+
+func mergeAgreementCase(t *testing.T, governed bool, source, line string) {
+	t.Helper()
+	s := mergeFixtureStore()
+	s.SetControlPlaneGoverned(func() bool { return governed })
+	s.mu.RLock()
+	predicted := s.mergeWouldChangeLocked(line, source, s.governedNow())
+	s.mu.RUnlock()
+	added, attributed := s.mergeApply([]string{line}, source)
+	if changed := added > 0 || attributed; changed != predicted {
+		t.Errorf("governed %v line %q source %q: filter said change=%v, apply changed=%v", governed, line, source, predicted, changed)
 	}
 }
 

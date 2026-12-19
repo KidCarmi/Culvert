@@ -170,3 +170,36 @@ func TestProvenance_UngovernedUnattributedCleanupUnchanged(t *testing.T) {
 		t.Errorf("a standalone store's unattributed cleanup removed %d, want 1", n)
 	}
 }
+
+// The governed install plans its local-attribution work under the read lock
+// (so the write lock IsBlocked waits on stays O(overlap)). A local change that
+// lands between the plan and the write lock must not be undone by the stale
+// plan: a purged local entry is not re-injected (it would come back with no
+// attribution, a restriction no local operation could remove again).
+func TestProvenance_StalePlanIsRedoneUnderTheWriteLock(t *testing.T) {
+	s := provDataPlane(t, "cp.example")
+	s.MergeFromLines([]string{"purged.example", "kept.example"}, provFeed)
+	s.MergeFromLines([]string{"other.example"}, "https://other.feed/list.txt")
+
+	newExact, newWildcards, fp := feedEntryMaps([]string{"cp.example"})
+	s.modeMu.Lock()
+	plan := s.planLocalEntries(newExact, newWildcards, "block")
+	s.RemoveByFeedSource(provFeed)                                            // lands between the plan and the lock
+	s.MergeFromLines([]string{"kept.example"}, "https://other.feed/list.txt") // re-listed by another feed
+	s.mu.Lock()
+	s.installFeedEntriesLocked(newExact, newWildcards, fp, true, plan)
+	s.mu.Unlock()
+	s.modeMu.Unlock()
+
+	if s.IsBlocked("purged.example") {
+		t.Error("a stale plan re-injected an entry the admin purged in the meantime")
+	}
+	for _, h := range []string{"kept.example", "other.example", "cp.example"} {
+		if !s.IsBlocked(h) {
+			t.Errorf("%s is ALLOWED after the install", h)
+		}
+	}
+	if n := s.CountByFeedSource("https://other.feed/list.txt"); n != 2 {
+		t.Errorf("the other feed's attribution was lost: %d, want 2", n)
+	}
+}

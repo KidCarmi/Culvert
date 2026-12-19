@@ -47,7 +47,10 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   cannot drop it. **Behaviour change:** on a managed data plane the
   unattributed cleanup reports 0 removed, and a host the control plane stops
   supplying while a local feed still lists it is unblocked until that feed's
-  next sync. Standalone and HA nodes are unchanged.
+  next sync. Standalone and HA blocklists are unchanged. The threat-feed rule
+  applies on every role; it matters only on a node that has left a cluster,
+  which already kept its control-plane entries and now keeps them also when
+  a local feed lists them.
 
 - **On a managed data plane the control plane's blocklist cannot be widened
   locally (CFG-001 owner decision: blocklist mode, exceptions and DPI bypass

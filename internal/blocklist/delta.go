@@ -164,7 +164,7 @@ func (b *Store) ApplyDelta(added, removed []string) {
 	for tok := range addSet {
 		addEntry(b.exact, b.wildcards, tok)
 		if governed {
-			delete(b.feedSrc, tok) // the control plane claims it (claimLocalEntriesLocked)
+			delete(b.feedSrc, tok) // the control plane claims it (localPlan.claims)
 		}
 	}
 	if len(addSet) > 0 || len(remSet) > 0 {

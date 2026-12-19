@@ -96,6 +96,10 @@ func (b *Store) ApplyControlPlane(s ControlPlaneState) error {
 	governed := b.governedNow() // before the locks (governed.go)
 	b.modeMu.Lock()
 	defer b.modeMu.Unlock()
+	var plan localPlan
+	if governed {
+		plan = b.planLocalEntries(newExact, newWildcards, s.Mode)
+	}
 	b.mu.Lock()
 	if s.Mode != "" {
 		b.mode = s.Mode
@@ -110,7 +114,7 @@ func (b *Store) ApplyControlPlane(s ControlPlaneState) error {
 		b.exceptions = exceptions
 		exceptionsAuth, b.exceptionsLoadErr, b.exceptionsAsserted = true, nil, true
 	}
-	b.installFeedEntriesLocked(newExact, newWildcards, fp, governed)
+	b.installFeedEntriesLocked(newExact, newWildcards, fp, governed, plan)
 	b.exceptionsAuth = exceptionsAuth
 	path := b.path
 	b.mu.Unlock()

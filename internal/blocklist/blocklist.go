@@ -125,6 +125,12 @@ type Store struct {
 	// the new one. Lock order: modeMu, then mu.
 	modeMu sync.Mutex
 
+	// mutGen counts changes to the enforcement and attribution maps (every
+	// markMainLocked, and Load's swap). A governed control-plane install plans
+	// its local-attribution work under the read lock and applies the plan
+	// only if mutGen has not moved since (planLocalEntries). Guarded by mu.
+	mutGen uint64
+
 	// governed is the predicate that says whether a control plane governs
 	// this store (governed.go). nil governs nothing.
 	governed atomic.Pointer[func() bool]
@@ -141,6 +147,7 @@ func (b *Store) SetGenerations(t *storegen.Tracker) {
 // enforcement maps and the feed attribution SaveErr writes beside it).
 // Caller holds mu for writing.
 func (b *Store) markMainLocked() {
+	b.mutGen++
 	if b.path != "" {
 		b.gens.Mutated(b.path)
 	}
@@ -384,6 +391,7 @@ func (b *Store) Load(path string) error {
 	b.exceptionsLoadErr = exceptionsErr
 	b.feedSrc = feedSrc
 	b.manualLoadErr = manualErr
+	b.mutGen++
 	b.mu.Unlock()
 	return scanErr
 }
@@ -805,12 +813,18 @@ func feedEntryMaps(hosts []string) (newExact, newWildcards map[string]bool, fp [
 }
 
 // installFeedEntriesLocked swaps in the feed enforcement maps built by
-// feedEntryMaps. Caller holds mu for writing. governed is the store's
-// governedNow, evaluated before the lock.
-func (b *Store) installFeedEntriesLocked(newExact, newWildcards map[string]bool, fp [32]byte, governed bool) {
+// feedEntryMaps. Caller holds mu for writing. On a governed store plan is the
+// local-attribution work planLocalEntries prepared (its re-injections are
+// already in the new maps); ungoverned, it is the zero plan.
+func (b *Store) installFeedEntriesLocked(newExact, newWildcards map[string]bool, fp [32]byte, governed bool, plan localPlan) {
 	b.syncedFP = fp
 	if governed {
-		b.claimLocalEntriesLocked(newExact, newWildcards)
+		if plan.gen != b.mutGen { // a local change landed since the plan: redo it here
+			plan = b.replanLocked(newExact, newWildcards, plan)
+		}
+		for _, h := range plan.claims {
+			delete(b.feedSrc, h)
+		}
 	}
 	// Re-inject admin-added manual entries into the enforcement
 	// maps. b.manual is the attribution set; the entries are also
@@ -829,9 +843,6 @@ func (b *Store) installFeedEntriesLocked(newExact, newWildcards map[string]bool,
 	for h := range b.manual {
 		addEntry(newExact, newWildcards, h)
 	}
-	if governed {
-		b.reinjectLocalFeedEntriesLocked(newExact, newWildcards)
-	}
 	b.exact = newExact
 	b.wildcards = newWildcards
 	b.markMainLocked()
@@ -846,39 +857,75 @@ func addEntry(exact, wildcards map[string]bool, host string) {
 	}
 }
 
-// claimLocalEntriesLocked makes every entry of a control-plane install the
-// control plane's (owner decision 2, CFG-001): a host a local feed listed too
-// loses its local attribution, so removing that feed never removes it.
-// Caller holds mu for writing.
-func (b *Store) claimLocalEntriesLocked(newExact, newWildcards map[string]bool) {
-	for h := range newExact {
-		delete(b.feedSrc, h)
+// inEntries reports whether host ("*.x" is a wildcard) is in the maps given.
+func inEntries(exact, wildcards map[string]bool, host string) bool {
+	if strings.HasPrefix(host, "*.") {
+		return wildcards[host[1:]]
 	}
-	for suffix := range newWildcards {
-		delete(b.feedSrc, "*"+suffix)
-	}
+	return exact[host]
 }
 
-// reinjectLocalFeedEntriesLocked keeps a governed node's local intelligence
-// across a control-plane install in block mode: an enforced entry attributed
-// to a local feed is the node's own restriction, which the control plane's
-// list neither supplies nor removes. Never in allow mode, where it would be a
-// grant. Caller holds mu for writing.
-func (b *Store) reinjectLocalFeedEntriesLocked(newExact, newWildcards map[string]bool) {
-	for h, src := range b.feedSrc {
-		if src != "" && b.enforcedLocked(h) {
-			addEntry(newExact, newWildcards, h)
+// localPlan is a governed control-plane install's local-attribution work
+// (owner decision 2, CFG-001).
+type localPlan struct {
+	gen uint64 // mutGen the plan was made at
+	// claims are locally attributed entries the control plane now supplies:
+	// they become the control plane's (their local attribution is cleared),
+	// so removing the local feed never removes them.
+	claims []string
+	// reinject are enforced, locally attributed entries the control plane
+	// does not supply, added to the new maps: the node's own restrictions
+	// survive the install. Block mode only; in allow mode one is a grant.
+	reinject []string
+}
+
+// planLocalEntries prepares a governed install's local-attribution work under
+// the READ lock, so the write-locked section IsBlocked waits on stays
+// O(overlap) however large the local feeds are. It adds the re-injections to
+// the new maps. mode is the mode the install leaves in force ("" keeps the
+// current one); the caller holds modeMu, so it cannot change meanwhile.
+func (b *Store) planLocalEntries(newExact, newWildcards map[string]bool, mode string) localPlan {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if mode == "" {
+		mode = b.mode
+	}
+	return b.collectLocalLocked(newExact, newWildcards, mode)
+}
+
+// replanLocked discards a stale plan's re-injections (none is a control-plane
+// entry) and plans again under the write lock, after the mode is installed.
+func (b *Store) replanLocked(newExact, newWildcards map[string]bool, stale localPlan) localPlan {
+	for _, h := range stale.reinject {
+		if strings.HasPrefix(h, "*.") {
+			delete(newWildcards, h[1:])
+		} else {
+			delete(newExact, h)
 		}
 	}
+	return b.collectLocalLocked(newExact, newWildcards, b.mode)
+}
+
+// collectLocalLocked is the plan itself, over the local attribution only.
+// Caller holds mu (read or write).
+func (b *Store) collectLocalLocked(newExact, newWildcards map[string]bool, mode string) localPlan {
+	p := localPlan{gen: b.mutGen}
+	for h, src := range b.feedSrc {
+		switch {
+		case inEntries(newExact, newWildcards, h):
+			p.claims = append(p.claims, h)
+		case mode != "allow" && src != "" && b.enforcedLocked(h):
+			addEntry(newExact, newWildcards, h)
+			p.reinject = append(p.reinject, h)
+		}
+	}
+	return p
 }
 
 // enforcedLocked reports whether host ("*.x" is a wildcard) is in the
 // enforcement maps. Caller holds mu.
 func (b *Store) enforcedLocked(host string) bool {
-	if strings.HasPrefix(host, "*.") {
-		return b.wildcards[host[1:]]
-	}
-	return b.exact[host]
+	return inEntries(b.exact, b.wildcards, host)
 }
 
 // AddManual adds a host and marks it as manually managed by an admin.
