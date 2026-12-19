@@ -55,6 +55,45 @@ That the backlog of unmerged chaos rounds has grown from ten to fifteen since
 the 2026-12-08 entry recorded it is itself an operational observation and is
 recorded in the dated review rather than acted on here.
 
+The 2026-12-20 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-20.md) —
+CHAOS-148 (A WRITER THAT COULD NOT READ, AND CLEARED WHAT IT COULD NOT SEE).
+`writeHAConfigLocked` armed `keepStickyHAFacts` behind a bare `err == nil`, so
+any read fault but a missing file silently SKIPPED the one repair that keeps
+`standby_synced` — and the stale same-scope writer's `false` landed on disk in a
+WELL-FORMED file, so the loss was silent and permanent. Measured through the
+production path: the record recorded, the on-disk copy made undecodable with its
+bytes intact, one ordinary same-scope save, and the record **gone**; then the
+differential oracle on the verdict itself — **`legacyUndecided` with the record
+intact, `legacyProceed` with it erased**, which is leadership resumed with no
+promise from a standby that did sync and may have promoted. SPLIT BRAIN from a
+transient read error, on the DEFAULT posture, since the fencing lease is armed
+only `if cfg.HAEtcdEndpoints != ""`. **This was not a new rule:** CLU-008
+already says "no later writer of the HA config clears it there" — the gap was
+that `ha.go`, the clause's ONLY implementation, was not among CLU-008's code
+paths, so `contractcheck impact` could not flag a change to the one function
+that enforces it (it reports `CLU-004` and not `CLU-008` on this very change).
+That is the same shape as CHAOS-147's handover, a wall blind to the one item
+outside its scheme, and it is fixed the same way. **The asymmetry is one
+sentence:** `haPersistedAction` sits 25 lines below the defect for the express
+purpose of never mistaking "could not read" for an answer, and spells it
+`errors.Is(loadErr, fs.ErrNotExist)`; the writer of the same file settled for
+`err == nil`. Shipped: the writer draws that same distinction; a missing file
+stays an answer, so a first write still lands; ONLY a write that could clear the
+record is refused, so a demotion, a standby write and `recordStandbySynced`'s own
+write still persist under the same fault — refusing those would trade one split
+brain for the opposite one; refusing rather than preserving, because under a read
+fault the on-disk scope is unknown too and preserving would gate every future
+leadership on the node. The second half: the three role transitions that spelled
+`_ = saveHAConfig(...)` now report, and failed persists are counted on
+`/healthz` and `/metrics`, since every sibling durability fault of this class
+already reported its own and this is the one with a leadership decision attached.
+Eleven tests, seven registered on CLU-008, measured in both directions (four fail
+on the old gate, seven controls hold either way). Residual: no alert rule on the
+new counter (the named follow-up), lease mode unswept, and the two transitions
+that cannot abort still only report. The unmerged-rounds backlog this entry's
+predecessor recorded at ten is now **fifteen**, and this round is the sixteenth.
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind

@@ -30,6 +30,8 @@ protected:
   - .github/workflows/product-contracts.yml
 
 amended:
+  - id: CLU-008
+    reason: "CHAOS-148: enforcement-point coverage and tests, no change to the invariant. The clause \"That a standby has synced is recorded durably before the first bundle is answered, within the leadership (HA token and term) it was recorded under, and no later writer of the HA config clears it there\" was enforced solely by keepStickyHAFacts/writeHAConfigLocked in ha.go, which was NOT in this contract's code paths — so `contractcheck impact` could not flag a change to the one function that implements it, and no wall covered it. ha.go is added as a code path (widening what a future change to this contract must review; nothing is excused). The behaviour change it records is strictly toward the invariant: writeHAConfigLocked armed the sticky-fact merge behind `err == nil`, so any read fault other than a missing file (EACCES, EIO, a torn or trailing-garbage body, EMFILE under a connection storm) silently SKIPPED it and let a stale same-scope writer clear standby_synced, leaving a well-formed file and so a silent, permanent loss; legacyDecide Evidence 1 then resumed leadership with no promise from a standby that had in fact synced. A missing file stays an answer (the first write of a node with no HA config still lands) and only a write that could CLEAR the record — leader role carrying standby_synced false — is refused when the on-disk copy cannot be read, so a demotion, a standby write and recordStandbySynced's own write still persist under the same fault. Seven tests are registered here; four of them fail on the previous gate and the other three are the controls that hold either way. The three role transitions that spelled `_ = saveHAConfig(...)` (EnableAsLeader, promote, selfFence) now report the error, and failed persists are counted on /healthz as haConfigWriteErrors and as culvert_ha_config_write_errors_total. owner_approved stays false."
   - id: CLU-010
     reason: "Peer installs prove every owner-authority list, not only the seedable ones (Codex P1 on the seeded-adoption integration PR); nothing the contract guaranteed is relaxed. A control plane publishes a list only when its owner proves it, so a non-nil list in a peer's configuration snapshot is the leader's authority. The seedable owners already installed it asserting authority; the others (policy rules, rewrite rules, PAC exclusions, PAC profiles and pools, bandwidth policies, node groups, category groups, category overrides) installed it through their operator path, which proves only a change, so an empty list from the leader over an empty, unproven local list stayed unproven. An HA standby that first synced after the leader cleared its last policy rule then published policy_rules as absent once promoted, and a data plane that was offline during the clear kept enforcing the stale rules. Each of those owners gains a peer installer that asserts authority unconditionally (PolicyStore.replaceAllFromPeerDurably, bandwidth and node-group ReplaceAllFromPeer, category-group and category-override ReplaceAllFromPeer, pac Store.SetFromPeer and ProfileStore.SetFromPeer for the lists the snapshot carried, Rewriter.SetRulesFromPeer), keeping its validation, persistence and lock order; the snapshot apply uses them for every list. The invariant's sentence that an applied snapshot proves a non-seedable list only when it changes it is replaced by: an applied snapshot proves every owner-authority list it carries, empty over empty included, and the owner persists the proof (the policy file is now written as [] where it used to stay missing). The forbidden transition on peer installs is widened from seedable lists to every owner-authority list. Configuration import, rollback and every operator door keep R1 unchanged (their tests are untouched). Six new code paths and eighteen tests are registered."
   - id: CLU-010
@@ -1372,6 +1374,7 @@ contracts:
       - "ha_promise.go"
       - "ha_promise_standby.go"
       - "ha_authority.go"
+      - "ha.go"
     configs:
       - "ha-auto-failover"
     transitions:
@@ -1401,6 +1404,13 @@ contracts:
         - "refusing reads, authentication, diagnostics or the HA recovery endpoints while revalidating"
     tests:
       - {file: "ha_write_hold_unreadable_test.go", name: TestWriteHold_UnreadableThenRecoveredLegacyLeaderIsHeldThroughTheProbe}
+      - {file: "ha_sticky_fact_read_fault_chaos148_test.go", name: TestChaos148_ReadFaultLetsAStaleWriterEraseStandbySynced}
+      - {file: "ha_sticky_fact_read_fault_chaos148_test.go", name: TestChaos148_ErasedRecordLicensesAnUnfencedResume}
+      - {file: "ha_sticky_fact_read_fault_chaos148_test.go", name: TestChaos148_TheErasingWriteIsRefusedAndNamed}
+      - {file: "ha_sticky_fact_read_fault_chaos148_test.go", name: TestChaos148_AMissingFileIsStillAnAnswer}
+      - {file: "ha_sticky_fact_read_fault_chaos148_test.go", name: TestChaos148_AReadFaultStillLetsADemotionPersist}
+      - {file: "ha_sticky_fact_read_fault_chaos148_test.go", name: TestChaos148_AReadFaultStillLetsTheRecordBeWritten}
+      - {file: "ha_sticky_fact_read_fault_chaos148_test.go", name: TestChaos148_Control_AnotherScopeStillInheritsNothing}
       - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_NoStandbyEverSyncedResumesAtOnce}
       - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_SilentPeerFailsClosed}
       - {file: "ha_legacy_authority_test.go", name: TestLegacyRestart_StandbyPollEstablishesAuthorityAndIsAnswered}
