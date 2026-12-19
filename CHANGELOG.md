@@ -9,6 +9,29 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **SaaS feed configuration now has one authority and one meaning on every
+  writer.** A config-version rollback on a managed data plane no longer
+  replaces and persists the control plane's feed configuration or category
+  overrides (the settings PUT and import already refused them there).
+  Rollback and import now wake the feed scheduler like the PUT does, so
+  re-enabling the feed or shortening its interval takes effect immediately
+  instead of at the old timer (up to 24h). A refresh interval too large to
+  represent is rejected on import, in the cluster snapshot and at resolution
+  instead of wrapping to the one-hour minimum.
+- **A SaaS feed configuration this version cannot honour stays off and stays
+  intact.** A settings file written by a newer feed-store schema no longer
+  runs the feed (the scheduler, the admin view and the cluster snapshot all
+  refuse it), and the next unrelated save no longer erases its URL; an
+  explicit settings PUT, import or rollback rewrites it in this version's
+  schema. A control plane whose feed configuration does not resolve now
+  publishes the feed as disabled instead of enabling it on its data planes.
+  A node whose feed URL is a pre-F3 legacy mirror now exports a backup its
+  own import accepts, with the feed recorded as disabled (as it runs).
+  Configuration versions record such a feed as disabled too, so rolling back
+  to one no longer turns the feed on. An HA standby whose own file carried a
+  newer schema now runs the full feed configuration it adopts from its leader,
+  instead of publishing the feed as disabled to every data plane once promoted.
+
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and
   nothing waited for it, so a fast stop could exit first and leave the previous

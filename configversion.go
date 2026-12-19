@@ -99,16 +99,20 @@ func captureConfigBackup() *configBackup {
 		// snapshot, apply skips).
 		PACProfiles: nonNilProfiles(profCfg.Profiles),
 		PACPools:    nonNilPools(profCfg.Pools),
-		// SaaS feed config (F3a-2). Captured RESOLVED so protocol/url are always
-		// non-empty and a same-version rollback round-trips deterministically;
-		// managed/enabled/refresh are captured RAW from the durable holder. A
-		// pre-F3a-2 snapshot lacks the fields (protocol → "") so applyConfigBackup
-		// skips the block (keeps current). No downloader is touched.
+		// SaaS feed config (F3a-2). Captured as this binary runs it: RESOLVED
+		// protocol/url (always non-empty, so a same-version rollback round-trips
+		// deterministically) and RAW managed/enabled/refresh. A configuration
+		// this binary cannot resolve (a newer store schema, a legacy URL) runs
+		// off, so it is captured off, exactly as export writes it: rollback
+		// stamps the current schema, and must not turn a feed that was off on.
+		// A pre-F3a-2 snapshot lacks the fields (protocol → "") so
+		// applyConfigBackup skips the block (keeps current). No downloader is
+		// touched.
 		SaaSFeedManaged:        captureSaaSFeedManaged(),
 		SaaSFeedEnabled:        captureSaaSFeedEnabled(),
 		SaaSFeedURL:            captureSaaSFeedURL(),
 		SaaSFeedProtocol:       captureSaaSFeedProtocol(),
-		SaaSFeedRefreshSeconds: getSaaSFeedDurable().RefreshSeconds,
+		SaaSFeedRefreshSeconds: captureSaaSFeedRefreshSeconds(),
 		// CategoryOverrides: captured non-nil (pointer) so a zero-override state
 		// round-trips as `{}` (a wipe on apply); nil = pre-extension snapshot, apply
 		// skips.
@@ -116,17 +120,38 @@ func captureConfigBackup() *configBackup {
 	}
 }
 
-// captureSaaSFeed* read the resolved/raw durable feed config for a config-version
-// snapshot. Split into helpers so the CurrentConfigSnapshot capture-owner AST scan
-// is unaffected and the resolution failure path is handled once.
+// captureSaaSFeed* read the durable feed config for a config-version snapshot
+// and a config export (exportSaaSFeedConfig), so both record the same thing.
+// Split into helpers so the CurrentConfigSnapshot capture-owner AST scan is
+// unaffected. When the configuration does not resolve in this binary the feed
+// runs off, and the capture says so: enabled false, no URL (the import gate
+// would refuse an unsupported one), the v1 protocol, and the refresh only when
+// valid. Managed stays raw: it records the operator's choice, not a runtime
+// state.
 func captureSaaSFeedManaged() bool { return getSaaSFeedDurable().Managed }
-func captureSaaSFeedEnabled() bool { return getSaaSFeedDurable().Enabled }
+
+func captureSaaSFeedEnabled() bool {
+	if _, err := resolvedSaaSFeedConfig(); err != nil {
+		return false
+	}
+	return getSaaSFeedDurable().Enabled
+}
 
 func captureSaaSFeedURL() string {
 	if resolved, err := resolvedSaaSFeedConfig(); err == nil {
 		return resolved.URL
 	}
-	return getSaaSFeedDurable().URL
+	return ""
+}
+
+func captureSaaSFeedRefreshSeconds() int64 {
+	refresh := getSaaSFeedDurable().RefreshSeconds
+	if _, err := resolvedSaaSFeedConfig(); err != nil {
+		if _, rerr := resolveFeedRefresh(refresh); rerr != nil {
+			return 0
+		}
+	}
+	return refresh
 }
 
 func captureSaaSFeedProtocol() string {
@@ -626,7 +651,14 @@ func applyConfigBackup(b *configBackup) error {
 	// wholesale replace (a deliberate clear round-trips as a wipe). ReplaceAll
 	// re-validates; an invalid historical set is tolerated (skipped) so rollback
 	// never rejects.
-	if b.CategoryOverrides != nil {
+	//
+	// Skipped on a managed data plane, like the feed slice above: the overrides
+	// PUT and the import refuse there, and a locally recorded set would replace
+	// the control plane's and disagree with the authority mirror's fingerprint,
+	// holding the feed in WaitingForAuthority until the next snapshot.
+	if b.CategoryOverrides != nil && isManagedDataPlane() {
+		logger.Printf("ConfigRollback: category overrides not restored: control-plane managed on this data-plane node")
+	} else if b.CategoryOverrides != nil {
 		if err := globalCategoryOverrides.ReplaceAll(*b.CategoryOverrides); err == nil {
 			if serr := globalCategoryOverrides.Save(); serr != nil {
 				logger.Printf("Rollback: category overrides save: %v", serr)
@@ -831,16 +863,28 @@ func applyPACFromBackup(b *configBackup) error {
 	// failure means the target was never applied; the failed file is also
 	// captured by the surrounding storage-write scope. No downloader/legacy-
 	// syncer call.
-	if b.SaaSFeedProtocol != "" {
+	//
+	// A managed data plane is skipped: the control plane is authoritative for
+	// feed configuration there, and the settings PUT and the import refuse it
+	// (409) for the same reason. A version recorded before the node joined
+	// would otherwise replace and persist over the CP's configuration. On
+	// success the scheduler is woken, as the PUT does, so an enable or interval
+	// change takes effect now.
+	if b.SaaSFeedProtocol != "" && isManagedDataPlane() {
+		logger.Printf("ConfigRollback: saas feed settings not restored: control-plane managed on this data-plane node")
+	} else if b.SaaSFeedProtocol != "" {
 		if err := installSaaSFeedDurable(func(cur saasFeedDurable) saasFeedDurable {
 			cur.Managed = b.SaaSFeedManaged
 			cur.Enabled = b.SaaSFeedEnabled
 			cur.URL = b.SaaSFeedURL
 			cur.Protocol = b.SaaSFeedProtocol
 			cur.RefreshSeconds = b.SaaSFeedRefreshSeconds
+			cur.SchemaVersion = saasStoreSchemaVersion // a full configuration in this binary's schema
 			return cur
 		}); err != nil {
 			logger.Printf("ConfigRollback: saas feed settings persist failed, target never applied: %v", err)
+		} else {
+			wakeSignedFeedScheduler()
 		}
 	}
 	return pacErr
