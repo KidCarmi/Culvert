@@ -26,7 +26,9 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   audited as `settings.ui_allow_ips.unpersisted`, like the other
   admin-settings doors, and the list stays enforced until restart. YAML
   `ui_allow_ips`, the `-ui-allow-ip` flag and a `trusted_proxy_cidrs` change
-  are not checked against a caller.
+  are not checked against a caller. Clearing the list takes effect at once,
+  but until the saved-setting markers land (#2309), a cleared list is not
+  written as such, so a restart brings back a list set in YAML or by the flag.
 
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and
