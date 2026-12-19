@@ -4518,6 +4518,7 @@ from about 450 s. That confirms the modelled ≈ 40 s.
    * *Constraint:* this is a test-only change, and ADR-0066's discovery
      coverage and fail-closed tests must stay as they are.
    * `cmd/contractcheck`, about 10 min in the same lane, is next after it.
+   * *Done 2026-12-19:* profiled and the lane order refreshed; see §27.
 2. **arm64 release image.** Blocked on Alpine publishing busybox ≥ r35 for
    aarch64. If that wait drags on, the options are an amd64-only release or a
    runtime image without busybox. Both are owner decisions, and so is any CVE
@@ -4546,6 +4547,91 @@ from about 450 s. That confirms the modelled ≈ 40 s.
    the 26.4 level analysis on Fast and main QA, to measure the removed level
    under load.
 8. **Demand from the agent fleet** (§22.7, item 2) remains an owner decision.
+
+## 27. Non-root lane start order refresh (2026-12-19)
+
+The non-root race lane binds the race gate. §18.5 started its longest package,
+`internal/mcp/execution`, first. Since the PBKDF2 seam (§26.1) that package
+takes about 2–3 min. The lane's two longest packages are now
+`internal/contracts/surface` (10–14 min under `-race`, since #2331) and
+`cmd/contractcheck` (10–14 min). `go test` started `surface` only when a slot
+freed, 141–191 s into the lane, so `surface` ended the lane.
+
+### 27.1 Profile (local, idle 4 vCPU, `-race -cover`)
+
+| Package | `-race` | no `-race` | Top-level tests |
+|---|---|---|---|
+| `internal/contracts/surface`, before #2331 | 60 s | — | 55 |
+| `internal/contracts/surface`, main 472e003b3 | 561 s | 144 s | 208 |
+| `cmd/contractcheck`, main 472e003b3 | 344 s | 68 s | 66 |
+
+* **Mechanism, both packages:** every `Discover` call runs `packages.Load`
+  with `NeedDeps | NeedSyntax | NeedTypes`, so it parses and type-checks the
+  fixture's whole dependency closure, standard library included, from source.
+  * Under `-race`, a fixture importing `net/http` costs 1.9 s per call; one
+    with no imports costs 0.07 s.
+  * `surface` went from ~15 to ~105 `Discover` call sites. `contractcheck`
+    has 98 gate-verdict call sites, each loading a base and a head.
+  * In the CPU profile, parse plus type-check of loaded packages is the
+    largest attributed cost. The rest is the race runtime's own overhead.
+* **`surface` `Evidence*` tests (~140 s):** they re-fingerprint the real
+  harness AST three times per mutation. That walk is 12–15× slower under
+  `-race`.
+* **Rejected, in-package parallelism:** four concurrent partitions of
+  `surface` reach only 1.65× on an idle 4-vCPU box, because the package
+  already keeps about 2 cores busy. `contractcheck` tests use `t.Setenv` and
+  cannot be parallel.
+
+### 27.2 Paired trial
+
+* **Setup:** run 50476273048, the exact lane command on one SHA. Both arms
+  started at the same moment on separate runners, 4 reps each.
+  * Control: `-first internal/mcp/execution`.
+  * Treatment: `-first internal/contracts/surface,cmd/contractcheck,internal/mcp/execution`.
+* **Verdict, all 8 jobs (negative control):** 146 packages, 8,648 pass,
+  68 skip. The (package, test, result) fingerprint is `af1065ec02e9a190` in
+  every job. The "first test output" line confirms which order each arm ran.
+
+**Observed**, lane `go test` end in s:
+
+| Rep | Control lane end | Treatment lane end | Control ratio | Treatment ratio |
+|---|---|---|---|---|
+| 1 | 755.6 | 1114.4 | 1.297 | 1.115 |
+| 2 | 1045.4 | 696.9 | 1.293 | 1.141 |
+| 3 | 758.8 | 827.3 | 1.278 | 1.146 |
+| 4 | 909.0 | 692.1 | 1.253 | 1.144 |
+| Median | 834 | 762 | — | — |
+
+The ratio columns are lane end ÷ the job's own `contractcheck` duration.
+`contractcheck` starts at ~0 s in both arms, so the ratio normalizes away
+runner speed.
+
+* Runner speed dominates the raw lane end: treatment rep 1 ran on a slow
+  runner, where `contractcheck` alone took 1,000 s.
+* The normalized ratio separates the arms completely: control 1.253–1.297
+  against treatment 1.115–1.146. A second normalizer,
+  `internal/logstore`, separates them the same way.
+* `surface` started at ~0 s in every treatment job, against 141–191 s in
+  control.
+* Started together with everything else, `surface` takes about 10 % longer
+  (contention). It still outlasts `contractcheck` by 86–115 s, against
+  155–227 s in control.
+
+**Inferred:** about 11 % off the lane's `go test` time, ≈ 1.5 min at a
+typical 650 s `contractcheck`. That is less than the 3.3 min the start delay
+alone suggested, because of the contention above. Decision: **accept**.
+
+### 27.3 What is left
+
+Both long packages are CPU-bound on the dependency reload under `-race`.
+Shortening the lane further needs one of these, each an owner decision:
+
+* a process-wide cache of parsed out-of-checkout files in `surface`'s loader
+  (production `discover.go`, ADR-0066);
+* computing the harness base fingerprint once per comparison;
+* running these two pure-analysis packages without `-race`. Their production
+  code starts no goroutines, but the invariants forbid disabling race
+  detection without explicit approval.
 
 ## Package-isolation follow-up (2026-09-30)
 

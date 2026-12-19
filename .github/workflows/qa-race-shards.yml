@@ -246,14 +246,17 @@ jobs:
         # `go list ./...` minus the EXACT root import path — cmd/, internal/
         # and any future package, whole packages. Evidence goes to RUNNER_TEMP,
         # outside the tree the tests walk.
-        # -first hands the lane's longest package to `go test` first, so it
-        # starts at ~20 s instead of ~200 s. Same packages, same verdict; only
-        # the start order changes (roadmap/CI-REDESIGN.md §18.5 — measured
-        # there; rollback = drop the flag). The log line "run-lane: first test
-        # output from …" shows which package actually ran first.
+        # -first hands the lane's longest packages to `go test` first, so they
+        # start at the beginning instead of after a free slot. Same packages,
+        # same verdict; only the start order changes (roadmap/CI-REDESIGN.md
+        # §18.5, then §27 — measured there, paired; rollback = restore the
+        # previous list). The order is longest first: contracts/surface and
+        # cmd/contractcheck (~10-14 min each under -race) end the lane, and
+        # mcp/execution (~2-3 min since the PBKDF2 seam) is third. The log line
+        # "run-lane: first test output from …" shows which package ran first.
         run: >-
           go run ./cmd/rootshard run-lane -out-dir "$RUNNER_TEMP/race-lane" -commit "$GITHUB_SHA" -timeout 40m
-          -first github.com/KidCarmi/Culvert/internal/mcp/execution
+          -first github.com/KidCarmi/Culvert/internal/contracts/surface,github.com/KidCarmi/Culvert/cmd/contractcheck,github.com/KidCarmi/Culvert/internal/mcp/execution
 
       - name: Upload lane evidence
         if: always()
