@@ -23,6 +23,18 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   on the host, never from the admin API. See
   `docs/operator/catalog-bootstrap-install-runbook.md`.
 
+- **A graceful stop no longer loses the rule hit counts.** The hit-counter
+  saver made its final save in its own goroutine when shutdown began, and
+  nothing waited for it, so a fast stop could exit first and leave the previous
+  save on disk: up to one 5-minute save interval of hits lost. On a data plane
+  restarting from its last-good snapshot, the file left behind could be the
+  start-up save written before the replay, which held none of the persisted
+  history. A new `hit-counter-flush` shutdown hook, the first flush hook,
+  waits for the saver's final save and then saves once more, after the tunnel
+  drain, so hits recorded while traffic drained are kept too. It never writes
+  while the saver may still be writing. If its share of the flush budget runs
+  out first, it gives up and the abandonment is logged.
+
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
   the live count of running matches, booked and given back one for one, so the

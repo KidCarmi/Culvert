@@ -189,6 +189,13 @@ type startupState struct {
 	scanSvc         *ScanService
 	adminUISrv      *http.Server      // P1.1 / S4.AdminUI: graceful shutdown handle
 	socks5Srv       *socks5Supervisor // P1.5 / S4.SOCKS5: listener-close shutdown handle (CHAOS-66: the supervisor owns bind→serve→rebind)
+
+	// hitCounterSaverDone closes once the hit-counter saver goroutine has made
+	// its on-cancel save and exited; hitCountersPath is the file it writes.
+	// The hit-counter-flush shutdown hook waits on the first and then saves
+	// to the second. Nil/empty when the saver never started.
+	hitCounterSaverDone <-chan struct{}
+	hitCountersPath     string
 }
 
 // main is the composition root: process-level preconditions (argv, data dir,
@@ -1347,8 +1354,10 @@ func initSOCKS5(s *startupState) {
 // and hands it to the loader (persistent_admin_state_startup*.go). The loader
 // documents the ordering contract (probe → versioning → stores → hit counters
 // → admin settings LAST).
-func initPersistentAdminState(_ *startupState) {
-	loadPersistentAdminState(resolvePersistentAdminStateStartupConfig(dataDir), appLifecycleCtx)
+func initPersistentAdminState(s *startupState) {
+	cfg := resolvePersistentAdminStateStartupConfig(dataDir)
+	s.hitCountersPath = cfg.HitCountersPath
+	s.hitCounterSaverDone = loadPersistentAdminState(cfg, appLifecycleCtx)
 }
 
 // initPolicyLearning resolves the policy-learning slice config and hands it to
