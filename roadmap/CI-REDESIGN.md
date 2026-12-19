@@ -4309,6 +4309,244 @@ the old 2,400 s limit and under the new 3,600 s one.
 **Decision: accept.** The reference now finishes and the comparison reaches a
 verdict. Full equivalence is a separate question; it is tracked in §24.5.
 
+## 26. Phase II: integration, qualification and measured effect (2026-12-18/19)
+
+Phase II merged the open CI portfolio into main, qualified the integrated
+revision as one unit, and measured it against the §22 baseline. "Observed"
+figures come from GitHub job metadata and job logs; "modelled" figures are
+derived from observed numbers and have not been measured as an outcome.
+
+### 26.1 What landed
+
+Merged 2026-12-18 16:54–18:50 UTC, plus two follow-ups found by the
+qualification. Each change was re-verified on the current main before its
+merge, and each merge was pinned to the commit CI tested.
+
+| PR | Change | Section |
+|---|---|---|
+| #2358 | One lint analysis per push; Fast findings annotated on the diff | §22.6 |
+| #2363 | Coverage floors enforced in the race verdict job (one dependency level fewer) | §23 |
+| #2364 | Root shard timings refreshed from sharded evidence | §24 |
+| #2368 | Unsharded audit reference: 60 min hard budget, 40 min warning | §25 |
+| #2375 | Root test binary hashes credentials at `bcrypt.MinCost`; production cost pinned | 26.2 |
+| #2377 | MCP execution/events/broker tests seal at the PBKDF2 floor; production 600k pinned | 26.2 |
+| #2381 | Contract discovery skips std table literals when type-checking dependencies | 26.2 |
+| #2365, #2369, #2370, #2380 | Test-isolation and determinism fixes the equivalence audit needed (leaked roster admin, CA mid-flight harness, pinned coverage blocks, Chaos87 wait helper) | §24.5 |
+| #2386 | Pins the feedsync coverage block that the integrated audit found | 26.3 |
+| #2391 | Production fix: a graceful stop waits for the hit-counter saver's final save | 26.3 |
+
+### 26.2 Security qualification of the cost seams
+
+The two hashing seams lower a work factor in tests. The question each had to
+answer is whether any production path can reach the lower cost.
+
+**bcrypt (#2375).**
+* The override is honoured only when `testing.Testing()` is true. A production
+  binary always uses `productionBcryptCost`, whatever the override variable
+  holds.
+* A source wall rejects other ways to the cheap cost. Its negative control
+  holds 9 violations, and the wall catches all 9: alias import, `Store`,
+  `&x.Store`, method value, hard-coded cost, package-level hash, hash method
+  value, cheap equaliser, equaliser value.
+* Representative production cost is kept: the Security Release Gate runs the
+  root package with `CULVERT_TEST_BCRYPT_COST=production`.
+  * Run 50379342433 passed at production cost, with coverage at 84.4 %.
+  * A local full root run at production cost took 512 s with 0 failures.
+
+**PBKDF2 (#2377).**
+* The same `testing.Testing()` gate applies, and `UseTestEncryptIterations`
+  panics outside a test binary.
+* A `//go:linkname` probe on a production build wrote the override.
+  * Before the gate, sealing then ran at 100,000 iterations.
+  * After the gate, it ran at 600,000, the production value.
+* The wall also scans `.s` files.
+* The one remaining bypass is building with
+  `-ldflags -X testing.testBinary=1`. That requires control of the build
+  itself.
+
+**Contract discovery (#2381).**
+* The discovered inventory is byte-identical before and after the change
+  (5,099 rows), on both the old main and the merged main.
+* A parenthesised `len`/`cap` fixture pins the guard, and a mutation of the
+  guard is caught.
+
+### 26.3 Combined qualification of the integrated revision
+
+**`312344d8b`** (all portfolio PRs merged):
+
+| Run | Result |
+|---|---|
+| QA + unsharded audit 50379334539 | Pass. 7,899/7,899 subtests; 0 missing, 0 extra; 0 blocks differ |
+| Deep 50379338429 | Pass |
+| Security Release Gate 50379342433 | Pass at production bcrypt cost; coverage 84.4 % |
+| Fault `coverage-floor-fails` 50385644683 | Red, as required: race verdict and `✅ Fast PR Gate — APPROVED` failed |
+| Fault `shard-profile-truncated` 50389332792 | Red, as required: the same two jobs failed |
+| Local: whole module, shuffled | 143 packages ok |
+| Local: root package | Seeds 20261218 and 777 ok |
+| Local: `culvert-maint` | 12 packages ok |
+| Fast + unsharded audit 50379330943 | **Fail.** Same 7,899 subtests in both runs, but one block (`internal/feedsync/feedsync.go:524.3,525.1`) was covered only by the reference |
+
+The block is reached only when a start-up chaos test's background feed loop
+calls `downloadAndParse` before the test's context is cancelled. Whether it
+does so is timing, not code. #2386 pins the block with a direct test.
+
+**`1327992c5`** (with #2386):
+
+| Run | Result |
+|---|---|
+| Fast + unsharded audit 50396034104 | Pass. 9,286/9,286 root entries; 7,899 subtests; 0 missing, 0 extra; 0 blocks only in reference, 0 only in pilot, 0 lost under exception, 0 files differ; coverage 84.3 % in both; same 33 skips by name |
+| QA 50396021328, Security Release Gate 50396021306, CodeQL, five E2E workflows | Pass |
+| CI 50396021794, `Release · Qualify candidate image` | **Fail on arm64 only** |
+
+**The image scan.**
+* amd64 has 0 HIGH/CRITICAL findings; its build upgraded busybox to r35.
+* arm64 carries busybox 1.37.0-r32, which has 6 HIGH CVEs. Alpine has not
+  published the fix for aarch64. Its v3.24 `main/aarch64` index, on
+  `dl-cdn`, `dl-master` and `dl-2`, still lists r32 and was last modified on
+  2026-12-15. x86_64 already lists r35.
+* The gate fails closed, and it stays red on `16c19bf3a` (run 50467996528).
+* No finding was waived. The next main commit after Alpine publishes r35 for
+  aarch64 rebuilds both architectures.
+
+**A production defect found by the qualification (#2391).**
+`TestBinaryStartup_DataPlane_RestartKeepsControlPlaneState` failed once in 60
+Fast runs, with `{}` on disk. The cause:
+* The hit-counter saver's final save runs in its own goroutine when shutdown
+  begins.
+* Nothing waited for it, so a fast stop could exit first. Up to one 5-minute
+  interval of hits was lost.
+
+A paired control confirmed the fix. With a 1 s delay injected before that
+save, the real binary fails 6/6 on main and passes 6/6 with #2391.
+
+**Not run.** The lifecycle mutation campaign was not dispatched on the final
+SHA, because it would have competed for runners with the qualification itself.
+It is item 6 in 26.6.
+
+### 26.4 Measured effect against the §22 baseline
+
+The two windows differ in load, and that difference dominates every
+end-to-end number.
+
+| Window | Fast PR runs | Mean job queue p50 | Load |
+|---|---|---|---|
+| Baseline, 2026-12-16 14:00–21:00 UTC | 83 in 7 h | 33.6 min | Saturated |
+| Post, 2026-12-18 19:00 – 2026-12-19 09:30 UTC | 18 in 14.5 h | 0.1 min | Unsaturated |
+
+There is no saturated post-integration sample.
+
+**Fast PR gate** (successful first attempts of code PRs; n = 61 baseline, 13 post):
+
+| Metric (observed) | Baseline p50 / p90 | Post p50 / p90 | Driven by |
+|---|---|---|---|
+| Push to green | 165.2 / 178.8 min | 20.8 / 22.9 min | Load |
+| Queue along the required path | 149.3 / 164.4 min | 0.8 / 5.1 min | Load |
+| Required dependency levels | 6 | 5 | #2363 |
+| Work along the root path | 15.0 / 17.9 min | 12.0 / 12.5 min | #2364, #2375, #2363 |
+| Slowest root shard | 11.7 / 13.3 min | 8.3 / 8.8 min | #2375, #2364 |
+| Fastest root shard | 8.1 / 9.3 min | 5.8 / 6.3 min | #2375, #2364 |
+| Runner time per run | 85.8 / 92.0 min | 78.0 / 80.9 min | #2363, #2375 |
+| Lane the verdict waits for | root shard in 60/61 runs | non-root lane in 12/13 runs | see below |
+
+**The binding lane moved, and the gain is hidden.** After integration the
+root shards finish 11.8 min after the run is created (p50), and the non-root
+lane at 18.2 min. Inside that lane:
+
+| Package | Before | After | Cause |
+|---|---|---|---|
+| `internal/mcp/execution` | 616–1,065 s | 109–206 s | #2377, the PBKDF2 seam |
+| `internal/contracts/surface` | 114–372 s (median ≈ 150 s) | 550–1,317 s (median ≈ 700 s) | #2331 (ADR-0066 discovery channels), merged 2026-12-18 08:35 UTC |
+| `cmd/contractcheck` | 512–875 s | 541–947 s | Unchanged |
+
+Samples of `internal/contracts/surface` before #2331 merged:
+* 2026-12-16 (n = 8): 119–372 s.
+* 2026-12-17/18 (n = 6): 114–186 s.
+* #2331's own branch is the one exception, at 645 s.
+
+After the merge, all 30 sampled runs, on every branch, show 550–1,317 s.
+
+The regression is not a Phase II change, but it cancels the Phase II gain when
+runners are free. The baseline's two unsaturated runs took 16.1 and 19.5 min;
+post runs take 20.8 min at p50. Modelled, with that package at its pre-#2331
+cost, the root path binds again and Fast finishes in about 13 min.
+
+**Deep PR gate** (n = 49 baseline, 12 post):
+
+| Metric (observed) | Baseline p50 / p90 | Post p50 / p90 | Driven by |
+|---|---|---|---|
+| Determinism (shuffle, count=2) | 21.2 / 22.7 min | 18.0 / 21.5 min | #2375 |
+| Runner time per run | 26.9 min | 24.4 min | #2375 |
+| Push to green | 114.1 min | 19.5 min | Load |
+
+**Main-push QA.**
+* The §22.2 reference took 68.6 min end to end, with 16.1 min of work.
+* The six successful post runs took 18.1–22.0 min each.
+* Determinism took 16.6–21.1 min, against 21.9 in the reference.
+* The slowest root shard took 6.7–8.6 min, against 11.9.
+* Runner time was 88–103 min, against 109.
+
+**Code Review (§22.6 item 4).** Runner time is now 35 s per push at p50 (n = 23),
+from about 450 s. That confirms the modelled ≈ 40 s.
+
+**Under saturation (modelled).**
+* Fusion removes one queue wait from the required Fast and QA paths. In the
+  baseline, the L5 level waited 8.1 min p50 and 17.9 min p90.
+* Fast also uses about 8 fewer runner-minutes per run (85.8 → 78.0), and Code
+  Review about 7 fewer per push. Under saturation, those minutes come off
+  every other PR's queue.
+* This needs a saturated sample to confirm (26.6, item 7).
+
+### 26.5 Not done
+
+* **CI Admission Controller.** Neither the simulation nor the shadow mode was
+  built. The design is item 3 in 26.6.
+* **Lifecycle mutation campaign** on the final SHA (26.3).
+* **Saturated re-measurement** (26.4).
+* **#2391 got no automated review.** Codex reported its usage limit and
+  CodeRabbit skips this repository. The merge rested on CI and the paired
+  control.
+
+### 26.6 Backlog, in the order the evidence supports
+
+1. **`internal/contracts/surface` under `-race`**
+   * *Cost:* about +9 min at the median since #2331 (≈ 150 s → ≈ 700 s). It now binds Fast when runners are free.
+     Modelled effect of removing it: unsaturated Fast from ≈ 21 to ≈ 13 min.
+   * *Next step:* profile `go test -race ./internal/contracts/surface` per
+     test. #2331 added about 18,000 lines, including many fixture-driven
+     `deployDiscover` tests. A repeated per-test load or type-check is the
+     first hypothesis; it is not yet measured.
+   * *Constraint:* this is a test-only change, and ADR-0066's discovery
+     coverage and fail-closed tests must stay as they are.
+   * `cmd/contractcheck`, about 10 min in the same lane, is next after it.
+2. **arm64 release image.** Blocked on Alpine publishing busybox ≥ r35 for
+   aarch64. If that wait drags on, the options are an amd64-only release or a
+   runtime image without busybox. Both are owner decisions, and so is any CVE
+   waiver.
+3. **CI Admission Controller, simulation first.**
+   * Replay the 2026-12-16 job metadata through a model of the 40-slot account
+     queue.
+   * Candidate policies:
+     * a bound on concurrent Fast runs per PR author;
+     * priority for main pushes and later dependency levels of runs already
+       admitted;
+     * deferral of advisory jobs while the queue is deep.
+   * Report PR push-to-green and main QA latency for each policy.
+   * Then run shadow mode: log each decision, act on none.
+   * Enforcing any policy that delays a run is an owner decision.
+4. **Determinism.** It still takes 18.0 min p50 in Deep and 16.6–21.1 min in
+   QA. The root-package PBKDF2 opt-in, stacked on #2377 (branch
+   `claude/test-root-pbkdf2-optin`), must be re-measured on the current main
+   before a PR.
+5. **`TestShadowExitC7_LatencyBudget`** failed on #2363 and on an unrelated
+   branch on 12-10. Fix: interleave the Observe and Shadow measurements so both
+   see the same machine state. Test-only.
+6. **Lifecycle mutation campaign** (cap 350) on the current main, when runners
+   are free.
+7. **Saturated re-measurement.** The next time running jobs sit at 40, re-run
+   the 26.4 level analysis on Fast and main QA, to measure the removed level
+   under load.
+8. **Demand from the agent fleet** (§22.7, item 2) remains an owner decision.
+
 ## Package-isolation follow-up (2026-09-30)
 
 The new [package-isolation program](PACKAGE-ISOLATION.md) revisits current root
