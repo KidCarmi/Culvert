@@ -9,6 +9,22 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **YARA `fail_closed` now blocks a rule whose negated regex could not be
+  matched.** When a regex string timed out, was skipped at the in-flight cap, or
+  panicked, the on_timeout / on_saturation posture was applied to that one
+  STRING ("hit" under fail_closed) before the rule's condition was evaluated.
+  Under `not` that inverts: for `$a and not $re`, a timed-out `$re` made the rule
+  not fire, so `fail_closed` admitted the body, and `fail_open_with_alert`
+  blocked one it should have admitted. Each posture now assumes its own side's
+  worst case for the RULE: it fires iff, for every value of its fail-open
+  strings, some value of its fail-closed strings makes the condition true. For
+  conditions without `not` (including `any of them` / `all of them`) that is the
+  same result as before, under any mix of postures. A rule with more than 8
+  undetermined strings falls back to a sound three-valued evaluation that fires
+  an undecided rule under `fail_closed`. `fail_open_with_alert` on the timeout
+  and panic paths now also sends the `yara_degraded` alert it promises (reasons
+  `timeout` and `match_panic`); before, only saturation alerted.
+
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and
   nothing waited for it, so a fast stop could exit first and leave the previous

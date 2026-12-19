@@ -395,7 +395,8 @@ func TestRegexRunner_ResultsUnchanged(t *testing.T) {
 					hit[s.id] = matchRegexWithTimeout(s.re, body, time.Second)
 					continue
 				}
-				hit[s.id] = matchYARAString(s, ref)
+				v, _ := matchYARAString(s, ref) // a literal is never undetermined
+				hit[s.id] = v == triTrue
 			}
 			ref.closeRegexRunner()
 			if referenceRuleHit(r, hit) {
