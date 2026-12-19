@@ -598,7 +598,7 @@ func checkRootCA() OperatorContractCheck {
 			Code:           "root_ca",
 			Status:         diagWarn,
 			Message:        "root CA not initialised — SSL inspection unavailable",
-			OperatorAction: "Provide CULVERT_CA_PASSPHRASE and a -ca-bundle path to enable SSL inspection, or ignore if SSL inspection is not used.",
+			OperatorAction: "Provide CULVERT_CA_PASSPHRASE and a -ca-path bundle location to enable SSL inspection, or ignore if SSL inspection is not used.",
 		}
 	}
 	// CHAOS-28: "initialised" is not the same as "usable". A Root CA outside its
@@ -626,6 +626,18 @@ func checkRootCA() OperatorContractCheck {
 			Status:         diagWarn,
 			Message:        "root CA rotated but could not be saved — the replacement exists in memory only and will be lost on restart",
 			OperatorAction: "Restore write access to the data directory, then force a Root CA rotation so the new CA is persisted.",
+		}
+	}
+	// ADR-0066 RC7: a bundle persisted without CULVERT_CA_PASSPHRASE (or a
+	// legacy plain-PEM bundle loaded after one was set) keeps the inspection CA
+	// private key unencrypted on disk. That used to be visible only in the
+	// startup line "encrypted=false". Posture only: no path, no key material.
+	if certMgr.PersistedPlaintext() {
+		return OperatorContractCheck{
+			Code:           "root_ca",
+			Status:         diagWarn,
+			Message:        "root CA initialised, but its private key is stored unencrypted on disk",
+			OperatorAction: "Set " + caPassphraseEnv + " and restart. A bundle that is already on disk stays unencrypted until it is next written: force a Root CA rotation (CA Management → Force Rotation) to rewrite it encrypted, then redistribute the new CA certificate to clients. Until then, restrict access to the data directory and its backups.",
 		}
 	}
 	return OperatorContractCheck{
