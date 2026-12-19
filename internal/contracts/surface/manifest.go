@@ -34,6 +34,14 @@ type Capability struct {
 	// enter a low-requirement class. It is part of the signed digest, so an
 	// archived signature cannot be replayed after it (ASTRA round 1).
 	ApprovalExpires string `yaml:"approval_expires"`
+	// OwnerAccessor names the package-level variables of the product's root
+	// package through which the behavioural harness's effective-state
+	// accessors must read this capability's data-path owner (design §16.6,
+	// harness_accessor.go). It is required on every managed capability with
+	// a binding row. Once in the base, changing or removing it is a
+	// weakening. The JSON name is omitted when empty, so the record digests of
+	// capabilities without it are unchanged.
+	OwnerAccessor []string `yaml:"owner_accessor" json:",omitempty"`
 }
 
 // Debt records a requirement a capability does not meet yet. Debt may only

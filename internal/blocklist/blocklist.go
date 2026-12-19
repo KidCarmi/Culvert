@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"sort"
@@ -98,6 +99,13 @@ type Store struct {
 	// saveMu / manualSaveMu, then mu.
 	saveMu       sync.Mutex
 	manualSaveMu sync.Mutex
+	// modeMu serializes the mode's two read-modify-write paths: an admin
+	// change (SetModeErr: set, then write the .mode sidecar) and a reload
+	// (Load: read the sidecar, then set). Without it a reload that read the
+	// old sidecar between an admin's set and write would put the old mode
+	// back, and the admin's write would persist it while the API reported
+	// the new one. Lock order: modeMu, then mu.
+	modeMu sync.Mutex
 }
 
 // SetGenerations injects the write-generation tracker.
@@ -145,10 +153,13 @@ func (b *Store) SetModeErr(mode string) error {
 	if mode != "allow" {
 		mode = "block"
 	}
+	b.modeMu.Lock()
+	defer b.modeMu.Unlock()
 	b.mu.Lock()
 	b.mode = mode
+	path := b.path
 	b.mu.Unlock()
-	return b.saveModeErr()
+	return saveModeSidecar(path, mode)
 }
 
 // Path returns the persistence path set by Load ("" when the store does not
@@ -160,12 +171,13 @@ func (b *Store) Path() string {
 	return b.path
 }
 
-// saveModeErr persists the mode to a sidecar file (<blocklist>.mode).
-func (b *Store) saveModeErr() error {
-	if b.path == "" {
+// saveModeSidecar persists mode to the sidecar of the list at path
+// (<blocklist>.mode); an empty path persists nothing.
+func saveModeSidecar(path, mode string) error {
+	if path == "" {
 		return nil
 	}
-	if err := fileutil.AtomicWrite(b.path+".mode", []byte(b.mode), 0o600); err != nil {
+	if err := fileutil.AtomicWrite(path+".mode", []byte(mode), 0o600); err != nil {
 		return fmt.Errorf("blocklist mode sidecar: %w", err)
 	}
 	return nil
@@ -252,23 +264,48 @@ func scanBlocklistEntries(f io.Reader, path string) (exact, wildcards map[string
 	return exact, wildcards, sc.Err()
 }
 
+// loadModeSidecar reads the .mode sidecar as a cold start does, so a reload
+// (SIGHUP) runs what a restart would: "allow" is allowlist mode; "block", an
+// empty or unrecognized value, or no sidecar is block mode (the default). A
+// sidecar that exists but cannot be read says nothing about the mode: ok is
+// false and the caller keeps the mode it runs (an allowlist stays one).
+func loadModeSidecar(name string) (mode string, ok bool) {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "block", true
+	}
+	if err != nil {
+		obs.Printf("Loader: blocklist.mode: could not read %q: %v; running mode kept", obs.Sanitize(name), err)
+		return "", false
+	}
+	switch m := strings.TrimSpace(string(data)); m {
+	case "allow":
+		return "allow", true
+	case "block", "":
+		return "block", true
+	default:
+		// D1.1h: an unrecognized value is the default ("block"). Surface
+		// it so operators can see typos or case mistakes.
+		obs.Printf("Loader: blocklist.mode: unrecognized value %q at %q, mode left at default (D1.2-flag-F3)", obs.Sanitize(m), obs.Sanitize(name))
+		return "block", true
+	}
+}
+
 // Load reads the main blocklist file and its sidecars (.mode, .manual,
 // .exceptions, .sources) from path, which becomes the persistence path.
 func (b *Store) Load(path string) error {
+	// The sidecar is read before mu is taken: a disk read does not hold off
+	// every proxied destination's IsBlocked. modeMu keeps an admin change
+	// from landing between this read and the set.
+	b.modeMu.Lock()
+	mode, modeOK := loadModeSidecar(path + ".mode")
+	b.mu.Lock()
 	b.path = path
-	// Load mode sidecar.
-	if data, err := os.ReadFile(path + ".mode"); err == nil {
-		m := strings.TrimSpace(string(data))
-		switch {
-		case m == "allow":
-			b.mode = "allow"
-		case m != "":
-			// D1.1h: anything other than "allow" silently keeps the
-			// default ("block"). Surface it so operators can see typos
-			// or case mistakes; behavior unchanged.
-			obs.Printf("Loader: blocklist.mode: unrecognized value %q at %q, mode left at default (D1.2-flag-F3)", obs.Sanitize(m), obs.Sanitize(path+".mode"))
-		}
+	if modeOK {
+		b.mode = mode
 	}
+	b.mu.Unlock()
+	b.modeMu.Unlock()
 	// Sidecars: admin attribution, never-block exceptions, feed attribution.
 	manual, manualErr := loadHostSidecar(path+".manual", "manual", false)
 	exceptions, _ := loadHostSidecar(path+".exceptions", "exceptions", true)
@@ -315,12 +352,13 @@ func (b *Store) Save() { _ = b.SaveErr() }
 // sidecar is a failure too: without it a restart strands feed entries as
 // unattributed, which the unattributed-cleanup door would then purge.
 func (b *Store) SaveErr() error {
-	if b.path == "" {
-		return nil
-	}
 	b.saveMu.Lock()
 	defer b.saveMu.Unlock()
 	b.mu.RLock()
+	if b.path == "" { // read under mu: Load sets it
+		b.mu.RUnlock()
+		return nil
+	}
 	var buf strings.Builder
 	for h := range b.exact {
 		buf.WriteString(h)
@@ -531,11 +569,11 @@ func (b *Store) ListExceptions() []string {
 
 // saveExceptionsErr persists the exceptions set to a sidecar file.
 func (b *Store) saveExceptionsErr() error {
-	if b.path == "" {
-		return nil
-	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	if b.path == "" { // read under mu: Load sets it
+		return nil
+	}
 	var sb strings.Builder
 	for h := range b.exceptions {
 		fmt.Fprintln(&sb, h)
@@ -775,13 +813,13 @@ func (b *Store) AddManualBulkErr(hosts []string) (int, error) {
 func (b *Store) saveManual() { _ = b.saveManualErr() }
 
 func (b *Store) saveManualErr() error {
-	if b.path == "" {
-		return nil
-	}
 	b.manualSaveMu.Lock()
 	defer b.manualSaveMu.Unlock()
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	if b.path == "" { // read under mu: Load sets it
+		return nil
+	}
 	var sb strings.Builder
 	for h := range b.manual {
 		fmt.Fprintln(&sb, h)

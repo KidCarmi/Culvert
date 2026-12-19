@@ -13,6 +13,7 @@ import (
 // admin UI — login credentials included — to cleartext on the next start.
 // The unencodable entry must be dropped; every encodable SAN must survive.
 func TestSelfSigned_UnencodableSANDoesNotFailCertificate(t *testing.T) {
+	stubCloudPublicIPs(t) // hermetic: no metadata or IP-reflection probes
 	t.Setenv("CULVERT_PUBLIC_IP", "ünicode.example, 198.51.100.21")
 	cfg, err := SelfSigned([]string{"café.example.com", "good.example.com"})
 	if err != nil {

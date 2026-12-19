@@ -16,8 +16,9 @@ package main
 // CULVERT_SESSION_SECRET into the proxy container (see
 // docker_compose_session_secret_test.go, fixed by a prior regression). That
 // fix was never carried over to docker-compose.ha.yml's proxy service: the
-// `environment:` block forwards CP_CERT/CP_KEY/CP_CA/HA_JOIN/HA_TOKEN/
-// CULVERT_CA_PASSPHRASE/CULVERT_LOG_PASSPHRASE but not
+// `environment:` block forwarded CP_CERT/CP_KEY/CP_CA/HA_JOIN, the join
+// token (now as CULVERT_HA_TOKEN, from the host's HA_TOKEN),
+// CULVERT_CA_PASSPHRASE and CULVERT_LOG_PASSPHRASE, but not
 // CULVERT_SESSION_SECRET. Docker Compose only injects variables that are
 // explicitly named in a service's `environment:` (or `env_file:`) section,
 // so setting CULVERT_SESSION_SECRET in the host shell/.env per the

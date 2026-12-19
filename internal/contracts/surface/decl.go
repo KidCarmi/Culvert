@@ -1,6 +1,7 @@
 package surface
 
 import (
+	"slices"
 	"sort"
 	"strings"
 )
@@ -26,6 +27,20 @@ type Decl struct {
 	Pos       string // file:line relative to the repository; several are comma-separated
 	Dynamic   bool   // the key is not a compile-time constant: the site is the key
 	Detail    string
+	// Doors, for a configSurfaces row, are the operator, admin and backup
+	// doors its registry row declares (discover_surface_doors.go); empty
+	// when it declares none.
+	Doors []string
+	// Variants lists the build variants that declare it ("; "-separated,
+	// sorted; variants.go); empty for a declaration of a deployment artifact.
+	Variants string
+	// Store, Governor and Secret are set by the JSON store channel
+	// (discover_jsonstore.go): the persisted store a key is read from, the
+	// configSurfaces surface declaration that governs it, and whether it
+	// carries secret material.
+	Store    string
+	Governor string
+	Secret   bool
 }
 
 // ID is the stable identity a manifest claims.
@@ -43,6 +58,19 @@ func dedupe(in []Decl) []Decl {
 		if len(out) > 0 && out[len(out)-1].ID() == in[i].ID() {
 			last := &out[len(out)-1]
 			last.Pos = mergePositions(last.Pos, in[i].Pos)
+			last.Doors = mergeDoors(last.Doors, in[i].Doors)
+			if newVariant(last.Variants, in[i].Variants) {
+				// Another build variant's reading of one JSON store key:
+				// secret material in any variant is secret, and a
+				// configSurfaces row governs it only if every variant binds
+				// it to the same row. Within one variant the first reading
+				// stands, as the JSON store channel defines.
+				last.Secret = last.Secret || in[i].Secret
+				if last.Governor != in[i].Governor {
+					last.Governor = ""
+				}
+			}
+			last.Variants = mergeList(last.Variants, in[i].Variants, "; ")
 			continue
 		}
 		out = append(out, in[i])
@@ -50,17 +78,37 @@ func dedupe(in []Decl) []Decl {
 	return out
 }
 
-func mergePositions(a, b string) string {
+func mergePositions(a, b string) string { return mergeList(a, b, ", ") }
+
+// newVariant reports whether the variants of a duplicate declaration add one
+// the merged declaration does not have yet (dedupe sorts stably, so each
+// load's readings of an ID stay in load order).
+func newVariant(have, add string) bool {
+	if add == "" {
+		return false
+	}
+	got := strings.Split(have, "; ")
+	for _, v := range strings.Split(add, "; ") {
+		if !slices.Contains(got, v) {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeList merges two sep-separated lists into one sorted list of distinct
+// entries.
+func mergeList(a, b, sep string) string {
 	seen := map[string]bool{}
 	var all []string
-	for _, p := range append(strings.Split(a, ", "), strings.Split(b, ", ")...) {
+	for _, p := range append(strings.Split(a, sep), strings.Split(b, sep)...) {
 		if p != "" && !seen[p] {
 			seen[p] = true
 			all = append(all, p)
 		}
 	}
 	sort.Strings(all)
-	return strings.Join(all, ", ")
+	return strings.Join(all, sep)
 }
 
 func set(xs []string) map[string]bool {

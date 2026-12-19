@@ -44,8 +44,9 @@ const (
 )
 
 // qaAuditRequired is the set an audit run must see as exactly `success`: the
-// two audit jobs, and the sharded evidence and floors they are judged against.
-var qaAuditRequired = []string{"qa-race", "qa-coverage", "qa-unsharded-audit", "qa-unsharded-audit-compare"}
+// two audit jobs, and the sharded evidence they are judged against (qa-race,
+// whose verdict job also enforces the coverage floors since §23).
+var qaAuditRequired = []string{"qa-race", "qa-unsharded-audit", "qa-unsharded-audit-compare"}
 
 // qaPushPredicate is the "this QA run is release evidence" condition. The
 // workflow's push trigger is `branches: [main]`, and require-gate.sh reads
@@ -251,7 +252,7 @@ func TestCIPerf_MainPushRefusesJobsThatNeverRan(t *testing.T) {
 	}
 	require := strings.Join(pushRequired, ",")
 
-	// The healthy shape: nine substantive jobs green, both audit jobs skipped
+	// The healthy shape: eight substantive jobs green, both audit jobs skipped
 	// because this is not an audit run. Must still approve — the requirement
 	// must not make an ordinary green push refuse.
 	if out, ok := runNeedsVerdictRequiring(t, script, needsJSON(allQAResults("success")), require); !ok {

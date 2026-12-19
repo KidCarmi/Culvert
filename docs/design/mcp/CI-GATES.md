@@ -111,7 +111,7 @@ tagged release, with no MCP-specific SBOM/provenance content (e.g., no MCP-tool-
 | `proxy-nightly-e2e.yml`, `proxy-weekly-stress.yml`, `proxy-ui-e2e.yml` (playwright), `auth-idp-interop.yml` | Nightly/weekly load, stress, UI e2e, auth-interop | Advisory / scheduled only — never blocks a PR |
 | `install-lifecycle-e2e.yml` + `maint-agent-*-e2e.yml` | Nightly + installer-surface PRs | Advisory/path-gated — not a general MCP gate |
 | `qa-gate.yml` / `security-release-gate.yml` | Full functional QA / 10-check security scan on main pushes, tags (security), weekly cron (security) | Pass-through shell on PRs (does not block PR merge); real content runs post-merge |
-| `code-review.yml` | Reviewdog inline lint, PR-size, conventional commits | Advisory PR DX — never blocks |
+| `code-review.yml` | PR-size, conventional commits (lint moved to the Fast PR Gate, which annotates findings on the diff; CI-REDESIGN §22) | Advisory PR DX — never blocks |
 | `api-contract.yml` + `pr-api-governance.yml` | Breaking-change + client-gen check on `api/openapi/openapi.yaml` changes | **Existing, Blocking for API changes** — any MCP Management API surface (Capability A) that extends `api/openapi/openapi.yaml` is already gated by these two checks per ADR-0018 |
 
 ## Production-readiness gates — Proposed
