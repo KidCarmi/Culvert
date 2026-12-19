@@ -815,7 +815,7 @@ func TestClusterHalves_DataPlane_ReplayAfterStores_KeepsControlPlaneState(t *tes
 		t.Run(tc.name, func(t *testing.T) {
 			env := suIsolate(t)
 			env.seedPolicyFile(t, tc.fileRules...)
-			persistDPLastGoodConfigSnapshot(ConfigSnapshot{Version: 7, DefaultAction: tc.cpDefault, PolicyRules: suRules(tc.cpRules...)})
+			persistDPLastGoodConfigSnapshot(ConfigSnapshot{Version: 7, BlocklistMode: "block", DefaultAction: tc.cpDefault, PolicyRules: suRules(tc.cpRules...)})
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
 

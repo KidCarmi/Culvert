@@ -236,13 +236,28 @@ func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // GET/POST /api/blocklist/mode — switch between "block" and "allow" modes.
+//
+// The mode is cluster-synced (ConfigSnapshot.BlocklistMode, F13): it gives the
+// synced host list its meaning, so on a control plane a change is published
+// with the list it qualifies, and on a managed data plane the control plane is
+// its single writer — a local change is refused before mutation (409, the
+// established control-plane-managed refusal) because the next snapshot would
+// overwrite it, and until then the node would run the fleet's list under a
+// different meaning.
 func apiBlocklistMode(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		if !requireRole(w, r, RoleViewer) {
+			return
+		}
 		jsonOK(w, map[string]string{"mode": bl.Mode()})
 
 	case http.MethodPost:
 		if !requireRole(w, r, RoleOperator) {
+			return
+		}
+		if isManagedDataPlane() {
+			http.Error(w, "blocklist mode is control-plane managed on this data-plane node", http.StatusConflict)
 			return
 		}
 		var body struct {
@@ -268,7 +283,8 @@ func apiBlocklistMode(w http.ResponseWriter, r *http.Request) {
 		// this omission was flagged as Category B (genuine gap) in
 		// roadmap/CONFIG-VERSIONING-TRIAGE.md.
 		saveConfigVersion(sessionAdmin(r), "blocklist.mode")
-		jsonOK(w, map[string]string{"mode": bl.Mode()})
+		pubErr := publishClusterSettingChange("blocklist.mode")
+		writeClusterSettingResult(w, map[string]string{"mode": bl.Mode()}, pubErr)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

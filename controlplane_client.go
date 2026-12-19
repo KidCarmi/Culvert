@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -831,6 +832,10 @@ func (c *DataPlaneClient) applyDeltaReply(reply getConfigDeltaReply) bool {
 	deltaErr := applyBlocklistDeltaSnapshot(remainder, reply.Deltas, reply.TargetFP)
 	endConfigSnapshotApplyMutation()
 	if deltaErr != nil {
+		if errors.Is(deltaErr, errBlocklistModeNeedsFullSync) { // declined before any mutation, not rejected
+			logger.Printf("DataPlane: delta v%d declined: %v — fetching the full config", reply.TargetVersion, deltaErr)
+			return false
+		}
 		logger.Printf("DataPlane: delta v%d apply failed: %v — full resync", reply.TargetVersion, deltaErr)
 		markConfigSnapshotApplyRejected()
 		return false
