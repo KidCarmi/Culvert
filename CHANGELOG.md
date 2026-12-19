@@ -9,6 +9,20 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **YARA `fail_closed` now blocks a rule whose negated regex could not be
+  matched.** When a regex string timed out, was skipped at the in-flight cap, or
+  panicked, the on_timeout / on_saturation posture was applied to that one
+  STRING ("hit" under fail_closed) before the rule's condition was evaluated.
+  Under `not` that inverts: for `$a and not $re`, a timed-out `$re` made the rule
+  not fire, so `fail_closed` admitted the body, and `fail_open_with_alert`
+  blocked one it should have admitted. An unfinished match is now *unknown*, the
+  condition is evaluated in three-valued logic, and the posture is applied once
+  to the rule: a rule that is still unknown fires under `fail_closed` and is
+  admitted under `fail_open_with_alert`. Conditions without `not` give the same
+  results as before. `fail_open_with_alert` on the timeout and panic paths now
+  also sends the `yara_degraded` alert it promises (reasons `timeout` and
+  `match_panic`); before, only saturation alerted.
+
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
   the live count of running matches, booked and given back one for one, so the
