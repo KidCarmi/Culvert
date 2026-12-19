@@ -9,6 +9,24 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **An absent cluster-snapshot field no longer resets a data plane's setting
+  (CLU-010).** The snapshot carried the public base URL, forwarded-header trust
+  and the OTLP endpoint as `omitempty` scalars, so a field missing from a
+  snapshot reset the data plane's value (base URL cleared, trust turned off,
+  OTLP stopped), and the two threat-feed maps were imported as one pair, so a
+  map missing beside its partner wiped the data plane's copy. A control plane
+  now stamps a `presence_explicit` capability marker and always sends those
+  three settings with their explicit value, empty and false included. Under the
+  marker a data plane keeps its last-known value of an absent field, applies a
+  present one exactly (an empty base URL clears, `false` disables
+  forwarded-header trust, an empty endpoint stops both OTLP exporters), and
+  applies each threat map on its own: `null` keeps that map, `{}` clears it. A
+  threat feed that holds nothing is sent as absent, never as a clear of the
+  fleet's threat data. Mixed versions: a snapshot without the marker (an older
+  control plane, whose omission meant disabled) is applied exactly as before,
+  so its disables still reach new data planes; an older data plane ignores the
+  marker and reads the always-present values as it did.
+
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and
   nothing waited for it, so a fast stop could exit first and leave the previous

@@ -131,11 +131,11 @@ func cspServed(t *testing.T) ConfigSnapshot {
 // poll into a fresh snapshot (fetchAndApply) and then applies it field by field
 // with the empty-value semantics config_surfaces.go records for the field's
 // ConfigSnapshot binding; this models exactly that. A field the apply SKIPS
-// when it is zero (semNilSkipEmptyWipe: a nil slice, i.e. absent or omitted
-// from the wire; semSkipIfZero / semValidatedSkip: "" or 0) keeps prev's
-// value; a non-nil empty slice is an authoritative wipe; a semAlwaysReplace
-// field takes the served value even when the wire omitted it ("" stops the
-// OTLP exporter). Decoding into a zero value alone made an omitted field
+// when it is zero (semNilSkipEmptyWipe: a nil slice, map or presence pointer,
+// i.e. absent or omitted from the wire; semSkipIfZero / semValidatedSkip: ""
+// or 0) keeps prev's value; a non-nil empty slice, map or pointer to "" is an
+// authoritative wipe ("" stops the OTLP exporter); a semAlwaysReplace field
+// takes the served value even when the wire omitted it. Decoding into a zero value alone made an omitted field
 // indistinguishable from an authoritative empty one, so a door whose clear
 // never reaches the fleet passed (Codex review of #2187); decoding over prev
 // alone kept an omitted always-replace scalar the data plane actually clears.
@@ -244,7 +244,7 @@ func cspLiveSecurity() string {
 }
 func cspViewConnCap(s ConfigSnapshot) string { return fmt.Sprint(s.MaxConnsPerIP) }
 func cspLiveConnCap() string                 { return fmt.Sprint(connLimiter.MaxPerIP()) }
-func cspViewOTLP(s ConfigSnapshot) string    { return s.OTLPEndpoint }
+func cspViewOTLP(s ConfigSnapshot) string    { return derefOr(s.OTLPEndpoint, "") }
 func cspLiveOTLP() string                    { return globalOTLP.Endpoint() }
 func cspViewRewrite(s ConfigSnapshot) string { return cspRewriteSummary(s.RewriteRules) }
 func cspLiveRewrite() string                 { return cspRewriteSummary(rewriter.List()) }
