@@ -9425,6 +9425,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -11883,6 +11886,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -11991,6 +11997,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -12527,6 +12536,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -12625,6 +12637,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -14903,6 +14918,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -19947,6 +19965,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -22195,6 +22216,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [
@@ -25293,6 +25317,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -25391,6 +25418,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -28114,6 +28144,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [
@@ -28412,6 +28445,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [
@@ -28475,6 +28511,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [

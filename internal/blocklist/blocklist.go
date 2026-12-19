@@ -893,6 +893,22 @@ func (b *Store) FeedList() []string {
 	return out
 }
 
+// HasNonManual reports whether host (normalised as Add does) is listed and
+// NOT an admin-added manual entry — on a managed data plane, an entry the
+// control plane supplied (or a feed added).
+func (b *Store) HasNonManual(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	var listed bool
+	if strings.HasPrefix(host, "*.") {
+		listed = b.wildcards[host[1:]]
+	} else {
+		listed = b.exact[host]
+	}
+	return listed && !b.manual[host]
+}
+
 // ListWithSource returns all blocklist entries annotated with their origin:
 // "manual" if added by an admin via the UI/API, "feed" if imported from a feed.
 func (b *Store) ListWithSource() []Entry {

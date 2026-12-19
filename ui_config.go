@@ -1221,6 +1221,18 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	// "merge" (default) appends to existing state.
 	replaceMode := importReplaceRequested(r)
 
+	// CFG-001: on a managed data plane a file that would change a setting
+	// the control plane owns is refused whole, before the preview, before
+	// any store is touched and before any audit or version — and the
+	// sections that agree with the control plane are then dropped, so the
+	// preview and the apply below cover this node's own settings only.
+	la := currentLocalAuthority()
+	if conflicts := la.importAuthorityConflicts(&b, currentImportComparable()); len(conflicts) > 0 {
+		http.Error(w, importAuthorityRefusal(conflicts), http.StatusConflict)
+		return
+	}
+	la.dropControlPlaneOwnedImport(&b)
+
 	// Dry-run/preview: compute what the import WOULD change and return the
 	// summary WITHOUT touching any store. Read-only — no audit, no config
 	// version, no admin-settings write. This is the safety gate the import UI
@@ -1241,16 +1253,11 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// SaaS feed config (F3a-2). A managed Data Plane node must not import
-	// CP-authoritative feed policy locally — reject the whole import with a
-	// deterministic error before any mutation. And strict-validate the incoming
-	// feed config through the F3a-1 boundary (reject legacy/unsupported protocol or
-	// URL, and any invalid override) so a bad backup is refused whole, never
-	// partially applied.
-	if backupCarriesSaaSFeed(&b) && isManagedDataPlane() {
-		http.Error(w, "saas feed config is control-plane managed on a data-plane node; import it on the control plane", http.StatusConflict)
-		return
-	}
+	// SaaS feed config (F3a-2). On a managed Data Plane the feed policy is
+	// control-plane-governed and was refused or dropped above (CFG-001).
+	// Strict-validate the incoming feed config through the F3a-1 boundary
+	// (reject legacy/unsupported protocol or URL, and any invalid override) so
+	// a bad backup is refused whole, never partially applied.
 	if err := validateSaaSFeedImport(&b); err != nil {
 		http.Error(w, "invalid saas feed config: "+sanitizeLog(err.Error()), http.StatusBadRequest)
 		return
@@ -1473,7 +1480,14 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	if b.PACProxyHost != "" || b.PACProxyPort != 0 || len(b.PACExclusions) > 0 {
 		pc := pacStore.Get()
 		if replaceMode {
-			pc = PACConfig{}
+			// The exclusions are control-plane-governed on a managed data
+			// plane (CFG-001): a replace resets the node-owned host and port
+			// only and keeps the published exclusions.
+			kept := PACConfig{}
+			if !la.mayChange("pac_exclusions") {
+				kept.Exclusions = pc.Exclusions
+			}
+			pc = kept
 		}
 		if b.PACProxyHost != "" {
 			pc.ProxyHost = b.PACProxyHost
@@ -2765,6 +2779,11 @@ func apiOTLPConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body.Endpoint = strings.TrimSpace(body.Endpoint)
+		// CFG-001: the endpoint is control-plane-governed on a managed data
+		// plane (a disable is a change too); the export headers are this node's.
+		if body.Endpoint != globalOTLP.Endpoint() && refuseGovernedRowWrite(w, "otlp_endpoint") {
+			return
+		}
 		if body.Endpoint == "" {
 			globalOTLP.Stop()
 			globalOTLPTraces.Stop()

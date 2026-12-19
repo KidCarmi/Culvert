@@ -188,6 +188,11 @@ func blocklistAdd(w http.ResponseWriter, r *http.Request) {
 
 func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("scope") == "unattributed" {
+		// Every unattributed entry of a managed data plane is one the control
+		// plane supplied (CFG-001: blocklist is a split-authority row).
+		if refuseGovernedRowWrite(w, "blocklist") {
+			return
+		}
 		blocklistCleanupUnattributed(w, r)
 		return
 	}
@@ -198,6 +203,9 @@ func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 			Hosts []string `json:"hosts"`
 		}
 		if err := decodeJSON(r, &body); err == nil && len(body.Hosts) > 0 {
+			if refuseBlocklistRemovalOfSupplied(w, body.Hosts...) {
+				return
+			}
 			removed := 0
 			var perrs []error
 			for _, h := range body.Hosts {
@@ -223,6 +231,9 @@ func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing host param or hosts body", http.StatusBadRequest)
 		return
 	}
+	if refuseBlocklistRemovalOfSupplied(w, host) {
+		return
+	}
 	perr := errors.Join(bl.RemoveErr(host), bl.SaveErr())
 	logger.Printf("UI: unblocked %q", sanitizeLog(host))
 	if perr != nil {
@@ -233,6 +244,22 @@ func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 	saveConfigVersion(sessionAdmin(r), "blocklist.remove")
 	pubErr := publishClusterSettingChange("blocklist.remove")
 	writeClusterSettingNoContent(w, map[string]any{"removed": host}, pubErr)
+}
+
+// refuseBlocklistRemovalOfSupplied refuses, on a managed data plane, a removal
+// that names an entry this node did not add itself: the control plane's half
+// of the split-authority blocklist row (CFG-001). Removing this node's own
+// manual blocks, or a host that is not listed, stays allowed.
+func refuseBlocklistRemovalOfSupplied(w http.ResponseWriter, hosts ...string) bool {
+	if currentLocalAuthority().mayChange("blocklist") {
+		return false
+	}
+	for _, h := range hosts {
+		if bl.HasNonManual(h) {
+			return refuseGovernedRowWrite(w, "blocklist")
+		}
+	}
+	return false
 }
 
 // GET/POST /api/blocklist/mode — switch between "block" and "allow" modes.
