@@ -357,7 +357,7 @@ func bmsVersionedCP(serve ConfigSnapshot) func(context.Context, string, json.Raw
 func TestBlocklistModeSnapshot_UpgradedDataPlaneResyncsLastGoodWithoutMode(t *testing.T) {
 	dpProvenanceFixture(t)
 	bmsDataPlane(t, "block")
-	serve := ConfigSnapshot{Version: 5, BlockedHosts: []string{"allowed.example"}, BlocklistMode: "allow"}
+	serve := ConfigSnapshot{Version: 5, BlockedHosts: []string{"allowed.example"}, BlocklistMode: "allow", BlocklistAlwaysAllowed: []string{}}
 
 	var oldLastGood ConfigSnapshot // what the old DP persisted for v5
 	if err := json.Unmarshal([]byte(`{"version":5,"blocked_hosts":["allowed.example"]}`), &oldLastGood); err != nil {
@@ -376,7 +376,8 @@ func TestBlocklistModeSnapshot_UpgradedDataPlaneResyncsLastGoodWithoutMode(t *te
 		t.Errorf("lastVersion=%d after the resync, want 5", c.lastVersion.Load())
 	}
 
-	// Control: a last-good that carries the mode seeds its version, and the
+	// Control: a last-good that carries the mode (and, since the exceptions
+	// became control-plane owned, the exceptions) seeds its version, and the
 	// restarted node is answered "unchanged" as before.
 	current := &DataPlaneClient{}
 	current.seedAppliedFacts(&serve)

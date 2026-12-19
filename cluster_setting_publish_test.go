@@ -326,6 +326,18 @@ func cspDoors() []cspDoor {
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiBlocklistMode, "POST", "/api/blocklist/mode", map[string]any{"mode": "allow"})
 			}},
+		// The exceptions override the list in either mode: ConfigSnapshot
+		// carries them (blocklist_always_allowed) since the CFG-001 owner
+		// decision of 2026-12-19 made them control-plane owned.
+		{name: "POST /api/blocklist/exceptions", view: cspViewExceptions, live: cspLiveExceptions,
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiBlocklistExceptions, "POST", "/api/blocklist/exceptions", map[string]any{"host": "csp-exc.example"})
+			}},
+		{name: "DELETE /api/blocklist/exceptions", view: cspViewExceptions, live: cspLiveExceptions,
+			seed: func(t *testing.T) { cspSeed(t, func() { bl.AddException("csp-exc-del.example") }) },
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiBlocklistExceptions, "DELETE", "/api/blocklist/exceptions?host=csp-exc-del.example", nil)
+			}},
 	}
 	policyDoors := []cspDoor{
 		{name: "POST /api/default-action", view: cspViewDefault, live: cspLiveDefault,
@@ -694,6 +706,17 @@ func cspSecretDoors() []cspDoor {
 
 // TestClusterSettingPublish_EveryDoorPublishes: each door, through the real
 // handler, on a control plane.
+// cspViewExceptions / cspLiveExceptions compare the published exception set
+// with the control plane's own.
+func cspViewExceptions(s ConfigSnapshot) string {
+	if s.BlocklistAlwaysAllowed == nil {
+		return "<absent>"
+	}
+	return strings.Join(s.BlocklistAlwaysAllowed, ",")
+}
+
+func cspLiveExceptions() string { return strings.Join(bl.ListExceptions(), ",") }
+
 func TestClusterSettingPublish_EveryDoorPublishes(t *testing.T) {
 	for _, d := range cspDoors() {
 		t.Run(d.name, func(t *testing.T) {
@@ -712,10 +735,12 @@ func TestClusterSettingPublish_EveryDoorPublishes(t *testing.T) {
 // the registry records as node-local: ConfigSnapshot carries no field for
 // them, so a change publishes nothing and data planes keep their own value.
 //   - the Auth Exempt runtime kill switch (in-memory, authpolicy.go)
-//   - blocklist exceptions (the .exceptions sidecar)
 //
 // The blocklist mode was listed here until F13: it is now carried by
-// ConfigSnapshot.BlocklistMode and its door is in cspDoors.
+// ConfigSnapshot.BlocklistMode and its door is in cspDoors. The blocklist
+// exceptions were listed here until the CFG-001 owner decision of 2026-12-19
+// made them control-plane owned: ConfigSnapshot.BlocklistAlwaysAllowed carries
+// them and their doors are in cspDoors.
 func TestClusterSettingPublish_NodeLocalSettingsDoNotPublish(t *testing.T) {
 	const feed = "http://127.0.0.1:1/csp-feed.txt"
 	feedSeed := func(t *testing.T) {
@@ -755,11 +780,6 @@ func TestClusterSettingPublish_NodeLocalSettingsDoNotPublish(t *testing.T) {
 				return ppDo(apiAuthPolicyKillSwitch, "PUT", "/api/authpolicy/killswitch", map[string]any{"disabled": true})
 			},
 			authExemptDisabledRuntimeState},
-		{"POST /api/blocklist/exceptions", nil,
-			func() *httptest.ResponseRecorder {
-				return ppDo(apiBlocklistExceptions, "POST", "/api/blocklist/exceptions", map[string]any{"host": "csp-exc.example"})
-			},
-			func() bool { return slices.Contains(bl.ListExceptions(), "csp-exc.example") }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

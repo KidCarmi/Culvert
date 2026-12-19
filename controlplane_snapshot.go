@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/ancestry"
+	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"github.com/KidCarmi/Culvert/internal/catoverride"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/mcp/cpdp"
@@ -83,6 +84,22 @@ type ConfigSnapshot struct {
 	// (applySnapshotBlocklist); a delta reply that changes it is declined for
 	// the full path (applyBlocklistDeltaSnapshot).
 	BlocklistMode string `json:"blocklist_mode,omitempty"`
+
+	// BlocklistAlwaysAllowed is the blocklist's exception set
+	// (/api/blocklist/exceptions; the wire name avoids "exception", which this
+	// surface reserves for PAC governance metadata it must never carry): the
+	// hosts the control plane never blocks, in
+	// either mode (CFG-001 owner decision of 2026-12-19: a managed data
+	// plane's exceptions are the control plane's, so a local one can neither
+	// unblock what the fleet blocks nor, in allow mode, reach what its
+	// allow-list does not name). PRESENCE field, captured like every other
+	// owner list (wireList, CLU-010): a CP whose exceptions are authoritative
+	// sends them, [] when it excepts nothing, and the DP replaces its
+	// exceptions with them in the same critical section as the list and mode.
+	// Absent (nil — an older CP, or a CP that restored nothing) is not an
+	// update: the DP keeps its last-known exceptions and its local door stays
+	// closed (no authority transfer). No omitempty (WireWipeCapable).
+	BlocklistAlwaysAllowed []string `json:"blocklist_always_allowed"`
 
 	// Full policy sync — all policy state pushed from CP to DP.
 	//
@@ -260,8 +277,10 @@ type ConfigSnapshot struct {
 // these sizes cost lookups nothing at request time.
 const (
 	maxSnapBlockedHosts = 2_000_000
-	maxSnapIPList       = 2_000_000
-	maxSnapPolicyRules  = 10_000
+	// Exceptions are hand-curated overrides, not a feed: a structural bound.
+	maxSnapBlocklistExceptions = 100_000
+	maxSnapIPList              = 2_000_000
+	maxSnapPolicyRules         = 10_000
 	// url_categories is a list of category DEFINITIONS (named groups), not hosts —
 	// the realistic entry count is hundreds to low-thousands. The host volume
 	// lives in each entry's Hosts list and is bounded separately by
@@ -420,6 +439,7 @@ type snapshotSliceCap struct {
 func configSnapshotSliceCaps(snap ConfigSnapshot) []snapshotSliceCap {
 	return []snapshotSliceCap{
 		{"blocked_hosts", len(snap.BlockedHosts), maxSnapBlockedHosts},
+		{"blocklist_always_allowed", len(snap.BlocklistAlwaysAllowed), maxSnapBlocklistExceptions},
 		{"ip_list", len(snap.IPList), maxSnapIPList},
 		{"policy_rules", len(snap.PolicyRules), maxSnapPolicyRules},
 		{"ssl_bypass_patterns", len(snap.SSLBypassPatterns), maxSnapSSLBypassPatterns},
@@ -1919,13 +1939,18 @@ func applySnapshotBlocklist(snap ConfigSnapshot) {
 	// persists it, so a restart before the next snapshot keeps it; the
 	// last-good snapshot replay re-applies it too. Absent or unrecognized ⇒ the
 	// node keeps its own mode (a snapshot from an older CP).
-	if mode, ok := snapshotBlocklistMode(snap.BlocklistMode, snap.Version); ok {
-		if err := bl.ReplaceFeedEntriesAndMode(snap.BlockedHosts, mode); err != nil {
-			logger.Printf("DataPlane: blocklist mode %q from config v%d is enforced but was not persisted: %v",
-				mode, snap.Version, err)
-		}
-	} else {
-		bl.ReplaceFeedEntries(snap.BlockedHosts)
+	//
+	// The exceptions ride in the same section for the same reason: they
+	// override the list in either mode. Absent (an older CP) keeps the node's
+	// last-known exceptions; [] replaces them with none.
+	mode, _ := snapshotBlocklistMode(snap.BlocklistMode, snap.Version)
+	state := blocklist.ControlPlaneState{Hosts: snap.BlockedHosts, Mode: mode}
+	if snap.BlocklistAlwaysAllowed != nil {
+		state.Exceptions, state.ExceptionsSet = snap.BlocklistAlwaysAllowed, true
+	}
+	if err := bl.ApplyControlPlane(state); err != nil {
+		logger.Printf("DataPlane: blocklist policy from config v%d is enforced but was not fully persisted: %v",
+			snap.Version, err)
 	}
 	bl.Save()
 }
@@ -2742,6 +2767,10 @@ func captureOwnedLists(snap *ConfigSnapshot) {
 	ps, policyAuth := policyStore.SnapshotForPublish()
 	snap.PolicyRules = wireList("policy_rules", ps.Rules, policyAuth)
 	snap.PolicyVersion = ps.Version
+	// Blocklist exceptions (CFG-001): the list and mode always travel; the
+	// exceptions travel as an owner list, absent while unproven.
+	blExceptions, blExceptionsAuth := bl.ExceptionsForPublish()
+	snap.BlocklistAlwaysAllowed = wireList("blocklist_always_allowed", blExceptions, blExceptionsAuth)
 	sslPatterns, sslAuth := sslBypass.ListForPublish()
 	snap.SSLBypassPatterns = wireList("ssl_bypass_patterns", sslPatterns, sslAuth)
 	urlCats, urlCatsAuth := catStore.AllForPublish()

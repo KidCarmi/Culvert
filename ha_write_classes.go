@@ -59,7 +59,7 @@ var haRouteClasses = map[string]haRouteClass{
 	"/api/blocklist/mode":                           haDist("snapshot:blocklist_mode"),
 	"/api/blocklist/feed":                           haDist("snapshot:blocked_hosts"),
 	"/api/blocklist/feed/sync":                      haDist("snapshot:blocked_hosts"),
-	"/api/blocklist/exceptions":                     haDist("snapshot:blocked_hosts"),
+	"/api/blocklist/exceptions":                     haDist("snapshot:blocklist_always_allowed"),
 	"/api/fileblock":                                haDist("snapshot:file_block_extensions"),
 	"/api/fileblock/profiles":                       haDist("snapshot:file_profiles"),
 	"/api/rewrite":                                  haDist("snapshot:rewrite_rules"),

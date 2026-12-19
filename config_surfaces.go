@@ -183,10 +183,15 @@ var configSurfaces = []configSurfaceRow{
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "BlocklistMode", Apply: semValidatedSkip},
 			{Struct: "ConfigSnapshot", Field: "BlocklistMode", Apply: semValidatedSkip}}},
+	{ID: "blocklist_exceptions", Kind: kindConfig, Owner: "bl",
+		ClusterSynced: true, SnapshotCap: maxSnapBlocklistExceptions, WireWipeCapable: true,
+		Note: "the hosts never blocked, in either mode (CFG-001 owner decision 2026-12-19: control-plane owned on a managed DP). Captured with its authority (wireList, CLU-010): sent ([] = none) once the CP's blocklist was restored or changed in this process, absent while unproven; the DP replaces its exceptions in the same critical section as the list and mode and persists the .exceptions sidecar; absent (older or unproven CP) keeps the DP's last-known set and its local door stays closed (409); a delta reply that changes it falls back to the full path. Not on configBackup: exceptions are not versioned, exported or rolled back (unchanged)",
+		Bindings: []surfaceBinding{
+			{Struct: "ConfigSnapshot", Field: "BlocklistAlwaysAllowed", Apply: semNilSkipEmptyWipe}}},
 	{ID: "blocklist", Kind: kindConfig, Owner: "bl",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "blocklist",
 		ClusterSynced: true, SnapshotCap: maxSnapBlockedHosts,
-		Note: "DP apply replaces feed entries only, preserving DP-local manual/exceptions; the mode rides beside it (blocklist_mode)",
+		Note: "DP apply replaces the CP entries, preserving DP-local manual blocks (enforced in block mode only: in allow mode a local entry would be a grant); the mode and the exceptions ride beside it (blocklist_mode, blocklist_exceptions)",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "Blocklist", Apply: semAlwaysReplace},
 			{Struct: "ConfigSnapshot", Field: "BlockedHosts", Apply: semAlwaysReplace}}},

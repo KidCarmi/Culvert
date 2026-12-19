@@ -184,6 +184,9 @@ Revision inspected: `8bc65dd` (clean worktree, the repository root). Read-only. 
   that changes it falls back to the full snapshot; the Control Plane door publishes it and a managed
   Data Plane refuses the local door with 409. Before this, a Control Plane in allow mode made every
   Data Plane block exactly the allowed hosts and allow everything else.
+  Follow-up (CFG-001 owner decision): the blocklist exceptions are carried too
+  (`blocklist_always_allowed`, installed with the list and mode), and under the
+  Control Plane's allow mode a Data Plane enforces no local entry.
 - `dpi_bypass_hosts` (`content_scan_bypass_hosts` row, configBackup only)
 - `scan_exclusions`
 - `block_page_html`

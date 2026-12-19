@@ -42,6 +42,7 @@ import (
 	"sync"
 
 	"github.com/KidCarmi/Culvert/internal/blocklist"
+	"github.com/KidCarmi/Culvert/internal/hostutil"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -309,7 +310,31 @@ func blocklistSyncedFingerprint(hosts []string) string {
 // errBlocklistModeNeedsFullSync declines a delta reply whose target blocklist
 // mode differs from this node's: only the full path swaps list and mode
 // atomically. Not a rejected apply — nothing was mutated.
-var errBlocklistModeNeedsFullSync = errors.New("blocklist mode change is applied by a full snapshot")
+var errBlocklistModeNeedsFullSync = errors.New("blocklist mode or exceptions change is applied by a full snapshot")
+
+// sameHostSet reports whether a and b hold the same hosts once normalized the
+// way the store normalizes exceptions (ListExceptions is already normalized).
+func sameHostSet(a, b []string) bool {
+	want := make(map[string]bool, len(b))
+	for _, h := range b {
+		want[h] = true
+	}
+	got := make(map[string]bool, len(a))
+	for _, h := range a {
+		if h = hostutil.NormalizeHost(strings.TrimSpace(h)); h != "" {
+			got[h] = true
+		}
+	}
+	if len(got) != len(want) {
+		return false
+	}
+	for h := range got {
+		if !want[h] {
+			return false
+		}
+	}
+	return true
+}
 
 // applyBlocklistDeltaSnapshot applies a delta-mode reply on the DP: it advances
 // the blocklist incrementally via bl.ApplyDelta, verifies the result converged
@@ -334,6 +359,11 @@ func applyBlocklistDeltaSnapshot(remainder ConfigSnapshot, chain []blocklistDelt
 	// operator action, so the extra full pull is cheap.
 	if mode, ok := snapshotBlocklistMode(remainder.BlocklistMode, remainder.Version); ok && mode != bl.Mode() {
 		return fmt.Errorf("%w: %q → %q", errBlocklistModeNeedsFullSync, bl.Mode(), mode)
+	}
+	// The exceptions override the list in either mode, so they are installed
+	// with it, in the full path's one critical section, never beside a delta.
+	if ex := remainder.BlocklistAlwaysAllowed; ex != nil && !sameHostSet(ex, bl.ListExceptions()) {
+		return fmt.Errorf("%w: the blocklist exceptions changed", errBlocklistModeNeedsFullSync)
 	}
 	for i := range chain {
 		bl.ApplyDelta(chain[i].Added, chain[i].Removed)

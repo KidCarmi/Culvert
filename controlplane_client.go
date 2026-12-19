@@ -841,8 +841,9 @@ func (c *DataPlaneClient) applyDeltaReply(reply getConfigDeltaReply) bool {
 		return false
 	}
 	// Persist a RECONSTRUCTED full last-good: the remainder omits BlockedHosts, so
-	// a cold restart would otherwise re-apply an empty blocklist. Use FeedList()
-	// (CP-authoritative, non-manual) — NOT List() — so the on-disk BlockedHosts is
+	// a cold restart would otherwise re-apply an empty blocklist. Use
+	// ControlPlaneEntries() (CP-authoritative: FeedList in block mode; every
+	// entry in allow mode, where no manual entry is enforced) — NOT List() — so the on-disk BlockedHosts is
 	// fingerprint-consistent with the CP's feed-only target: List() would fold in
 	// DP-local manual blocks the CP set never had, poisoning syncedFP on reload.
 	// (Enforcement of manual blocks is unaffected — ReplaceFeedEntries re-injects
@@ -850,7 +851,7 @@ func (c *DataPlaneClient) applyDeltaReply(reply getConfigDeltaReply) bool {
 	// from the last-good at startup (dp_enrollment.go), so a fingerprint-consistent
 	// on-disk BlockedHosts is what lets a first-poll delta resume safely instead of
 	// forcing a spurious resync every restart (see the fetchAndApply gate).
-	snapForDisk.BlockedHosts = bl.FeedList()
+	snapForDisk.BlockedHosts = bl.ControlPlaneEntries()
 	persistDPLastGoodConfigSnapshot(snapForDisk)
 	dpMarkCPPollHealthy()
 	markConfigSnapshotApplyOK()
