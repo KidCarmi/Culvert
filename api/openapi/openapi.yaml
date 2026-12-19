@@ -4730,6 +4730,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as security.update.unpersisted). Body is plain text.
           content:
@@ -4894,6 +4895,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as connlimit.update.unpersisted). Body is plain text.
           content:
@@ -5130,6 +5132,7 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as settings.network.unpersisted). Body is plain text.
           content:
@@ -6023,6 +6026,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as fileblock.add.unpersisted). Body is plain text.
           content:
@@ -6062,6 +6066,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as fileblock.remove.unpersisted). Body is plain text.
           content:
@@ -12029,6 +12034,7 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '404': { $ref: '#/components/responses/PlainNotFound' }
 
   /api/syslog:
@@ -12461,6 +12467,7 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
   /api/geoip:
     get:
       operationId: getGeoIP
