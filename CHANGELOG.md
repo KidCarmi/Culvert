@@ -9,13 +9,13 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
-- **A managed data plane now refuses local edits of every remaining
-  setting the control plane distributes.** The DPI, threat-domain-allowlist,
+- **A managed data plane now refuses local edits of more settings the
+  control plane distributes.** The DPI, threat-domain-allowlist,
   SaaS-feed and PAC doors already answered 409 on an enrolled data plane, but
   `POST /api/security` (IP filter mode and list, rate limit, exemptions), the
   file-block extension and profile doors, `/api/rewrite`,
-  `/api/decryption-profiles` and the IdP profile create, update and delete
-  doors accepted the edit. A data plane applies a snapshot only when its
+  `/api/decryption-profiles` and the IdP profile create, update, delete and
+  legacy-LDAP import doors accepted the edit. A data plane applies a snapshot only when its
   version is newer, so the edit persisted on that node and silently diverged
   from the fleet until the control plane next published, then vanished
   without trace. They now refuse with the same 409 before anything changes,
@@ -25,6 +25,13 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   editable. `POST /api/connlimit` refuses only a different per-IP cap: the
   limiter's on/off switch is node-local (CHAOS-112). The `/api/fileblock` and
   `/api/rewrite` reads now check the viewer role in the handler too.
+  **Not yet covered** (they still accept a local edit on a managed data plane
+  until the next snapshot): the policy-rule, default-action, auth-policy and
+  URL-category doors, `/api/ssl-bypass`, `/api/category-groups`,
+  `/api/cluster/bandwidth`, `/api/cluster/node-groups`, `/api/otlp`,
+  `/api/pac-config`, seeded-list adoption, security-scan feed sync, the
+  `/api/mcp/*` writers, blocklist feed sync and delete, and configuration
+  import and rollback, which apply the snapshot-carried settings above too.
 
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and

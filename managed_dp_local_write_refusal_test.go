@@ -669,3 +669,19 @@ func TestManagedDP_SecurityRouteChecksRoleFirstAndServesGET(t *testing.T) {
 		t.Errorf("viewer GET on a managed DP answered %d, want 200", get.Code)
 	}
 }
+
+// The legacy-LDAP import creates an IdP profile, so it is an IdP create door
+// like POST /api/idp: refused on a managed data plane before the registry,
+// the audit or a publish changes.
+func TestManagedDP_RefusesLegacyLDAPImport(t *testing.T) {
+	mdpIsolate(t, "data-plane")
+	reg := swapIdPRegistry(t)
+	withLegacyLDAPYAML(t, &LDAPConfig{URL: "ldaps://legacy.corp.example:636", BaseDN: "DC=legacy,DC=example", UserFilter: "(uid=%s)"})
+
+	rec := httptest.NewRecorder()
+	apiIdPLegacyLDAPImport(rec, mdpReq(t, http.MethodPost, "/api/idp/legacy-ldap/import", nil))
+	mdpAssertRefused(t, rec, "", nil)
+	if n := len(reg.All()); n != 0 {
+		t.Errorf("refused import changed the IdP registry: %d profile(s)", n)
+	}
+}
