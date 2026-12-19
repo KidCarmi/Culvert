@@ -4653,9 +4653,52 @@ Shortening the lane further needs one of these, each an owner decision:
 * **Real tree:** `contractcheck surface` gives a byte-identical inventory
   (5,099 rows) and report. One run went from 30.1 s to 23.3 s.
 * **Coverage:** unchanged, 86.7 % and 71.2 %.
-* **Not yet measured:** the lane effect in CI.
+* **Lane effect in CI:** measured after merge (#2400); see 27.5.
 * **Governance:** `internal/contracts/**` is a protected path. This edit
   changes the gate's own code, so `contractcheck impact` records it.
+
+### 27.5 Parse cache on main: paired trial (2026-12-19)
+
+* **Setup:** run 50493444316, a trial-only workflow that was never merged.
+  * Arms: main just before the cache (2631f5031, #2399's lane order already
+    in place) against the merge that adds it (d6502370d).
+  * Both arms ran the exact lane command with the same `-first` list, at the
+    same moment, each on its own runner, 4 reps each.
+* **Verdict:** "before" passed 8,648 tests and skipped 68, with fingerprint
+  `af1065ec02e9a190`, the same as 27.2. "After" passed 8,652, the extra 4
+  matching the cache tests #2400 added, and skipped the same 68. This
+  compares counts, not test names.
+
+**Observed** (`go test` time, s):
+
+| | Before | After |
+|---|---|---|
+| Lane end, reps 1–4 | 979, 1,113, 823, 974 | 433, 589, 425, 676 |
+| Lane end, median | 977 | 511 (−48 %) |
+| `internal/contracts/surface` | 823–1,113 | 385–645 |
+| `cmd/contractcheck` | 726–997 | 278–471 |
+| Non-root lane job, wall | 14.4–19.5 min | 7.9–12.2 min |
+
+* **Separation:** every "after" job finished before every "before" job. With
+  4 reps per arm, the exact two-sided rank-test p is 2/70 = 0.029.
+* **Why raw times:** 27.2 divided by an unaffected package's duration to
+  cancel runner speed. That does not work here: the cache frees CPU, so every
+  package sharing the runner gets faster (`internal/logstore` went from
+  120–164 s to 72–111 s). The arms ran at the same moment on the same runner
+  pool, so the raw comparison is the measure.
+* **One main run** (QA Gate 50483434873 at d6502370d): lane job 12.7 min,
+  `surface` 662 s, `contractcheck` 485 s. Against the pre-#2399 main run
+  50471386681 (18.6 min, 864 s, 823 s) this is a single sample, not a
+  comparison.
+
+**Inferred:**
+
+* The non-root lane now takes about 8–12 min, against 6.4–8.6 min for the
+  root race shards in recent runs. On faster runners it no longer ends the
+  race gate.
+* The next race-gate reduction therefore lies in the root shards, not this
+  lane.
+* Together with #2399, the lane went from about 18.6 min to 8–12 min.
 
 ## Package-isolation follow-up (2026-09-30)
 
