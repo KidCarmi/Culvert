@@ -12,25 +12,19 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/autoexclude"
 	"github.com/KidCarmi/Culvert/internal/decryptobs"
+	"github.com/KidCarmi/Culvert/internal/defaultaction"
 	"github.com/KidCarmi/Culvert/internal/ssrf"
 )
 
 // defaultPolicyActionState controls what happens when no PBAC rule matches a
 // request: allow = passthrough mode (initial setup), deny = zero-trust
 // (production). Set by setDefaultPolicyAction() during startup based on
-// config or rule count. It packs the action value and its change signal into
-// ONE atomic word: bit 0 = allow flag, bits 1+ = a set counter. The counter
-// exists because the value alone is two-state, so "same value before and
-// after" cannot prove it held throughout an interval (ABA); it shares the
-// value's word because publishing them as two separate atomics left a window
-// where a descheduled setter had published the new VALUE but not the new
-// SIGNAL — enforcement could run under the new action while the policy-
-// content memo still validated against the old key (Codex round 19). Every
-// set strictly increases the word, so a loaded word is simultaneously the
-// current action AND a fencing revision that any later set invalidates.
-// Process-local change signal only (memo keys), never an identity.
-// Zero value = deny, revision 0 (the fail-closed default).
-var defaultPolicyActionState atomic.Uint64
+// config or rule count. The owner is internal/defaultaction: one atomic word
+// packing the action (bit 0) with a set counter, so a loaded word is at once
+// the current action and a fencing revision any later set invalidates
+// (Codex round 19). Process-local change signal only (memo keys), never an
+// identity. Zero value = deny, revision 0 (the fail-closed default).
+var defaultPolicyActionState defaultaction.Word
 
 // setDefaultPolicyAction publishes the default action. Exactly "allow" is
 // allow; every other string, including "", "Allow" and "block", is deny
@@ -43,24 +37,16 @@ func setDefaultPolicyAction(action string) {
 
 // publishDefaultPolicyAction is setDefaultPolicyAction returning the word it
 // published, so a caller can fence state that is valid only until the next
-// set (the non-canonical default-action report).
+// set (the non-canonical default-action report). The enforced action is
+// defaultaction.Decide's: a non-canonical string decides deny.
 func publishDefaultPolicyAction(action string) uint64 {
-	var allow uint64
-	if action == "allow" {
-		allow = 1
-	}
-	for {
-		old := defaultPolicyActionState.Load()
-		next := ((old>>1)+1)<<1 | allow
-		if defaultPolicyActionState.CompareAndSwap(old, next) {
-			return next
-		}
-	}
+	decided, _ := defaultaction.Decide(action)
+	return defaultPolicyActionState.Set(decided)
 }
 
 // defaultPolicyAction returns the current default action string ("allow"/"deny").
 func defaultPolicyAction() string {
-	if defaultPolicyActionState.Load()&1 == 1 {
+	if defaultPolicyActionState.Allows() {
 		return "allow"
 	}
 	return "deny"
@@ -898,7 +884,7 @@ func applyPolicyDecision(w http.ResponseWriter, r *http.Request, clientIP, host,
 		// No rule matched — apply the configured default action (one load of
 		// the packed state word; the caller's pre-evaluation identity snapshot
 		// brackets this read for the learning stamp).
-		if defaultPolicyActionState.Load()&1 == 1 {
+		if defaultPolicyActionState.Allows() {
 			// Passthrough mode: allow all unmatched traffic (initial setup).
 			recordRequestAuth(clientIP, r.Method, r.Host, "OK", "default-allow", "Allow", authenticatedIdentity, authLog)
 			return "OK", false
