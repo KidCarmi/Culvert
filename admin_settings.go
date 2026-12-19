@@ -410,7 +410,6 @@ func LoadAdminSettings(path string) {
 
 	applyAdminSecurity(&s)
 	applyAdminServices(&s)
-	applyLegacyLDAPRetirement(&s)
 	applyAdminNetwork(&s)
 	applyAdminYARA(&s)
 	applyAdminScanDecompressRatio(&s) // CHAOS-106 ratio override; out-of-range refused, default kept
@@ -428,6 +427,12 @@ func LoadAdminSettings(path string) {
 	// every unrelated field and ownership sentinel (the earlier omnibus
 	// SaveAdminSettings here stamped unrelated surfaces saved-authoritative).
 	finalizeRewriteSeedIdentities()
+	// LAST, after every applier and the rewrite-identity pass: the cutover
+	// may persist through an omnibus save, which snapshots the LIVE globals.
+	// Run any earlier and that snapshot records init() defaults for every
+	// setting not yet applied (YARA, decompression ratio, upstream pool, …),
+	// so the next restart silently reverts them.
+	applyLegacyLDAPRetirement(&s)
 
 	logger.Printf("AdminSettings: loaded from %s", path)
 }
@@ -650,7 +655,9 @@ func applyBlocklistFeeds(s *AdminSettings) {
 // provider from THIS boot is deactivated here via the shared enforcement
 // path. The reverse reconciliation also lives here: a cutover observed
 // earlier in boot (registry profile present before the settings path was
-// known) persists now.
+// known) persists now. Both persists (the synchronous one inside
+// markLegacyLDAPRetired and the omnibus adminSettingsSave below) snapshot the
+// live globals, so LoadAdminSettings calls this only after every applier.
 func applyLegacyLDAPRetirement(s *AdminSettings) {
 	if s.LegacyLDAPRetired {
 		legacyLDAPRetiredFlag.Store(true)
@@ -1294,12 +1301,24 @@ var adminSettingsSaveWG sync.WaitGroup
 func adminSettingsSave() {
 	ticket := issueAdminSaveTicket()
 	adminSettingsSaveWG.Add(1)
-	go func() {
+	save := func() {
 		defer adminSettingsSaveWG.Done()
 		defer completeAdminSaveTicket(ticket)
 		_ = SaveAdminSettings()
-	}()
+	}
+	if start := adminSettingsSaveStartHook.Load(); start != nil {
+		(*start)(save)
+		return
+	}
+	go save()
 }
+
+// adminSettingsSaveStartHook, when set, launches the detached save body in
+// place of the goroutine. Test-only seam (nil in production): running the
+// save inline at the moment it is requested pins the worst scheduling of
+// the detached save, so an ordering hazard reproduces deterministically.
+// Atomic because detached saves from other callers may read it concurrently.
+var adminSettingsSaveStartHook atomic.Pointer[func(save func())]
 
 // syslogConfigured is declared in ui.go (line 2404).
 // SetProxyBaseURL is declared in store.go (line 1502).
