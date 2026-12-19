@@ -78,9 +78,12 @@ var dpRouteGates = map[string]dpRouteGate{
 	"/api/otlp":       dpHandler("the export headers are this node's; a change to the endpoint is refused (apiOTLPConfig)", "otlp_endpoint"),
 	"/api/settings/network": dpHandler("UI SANs and trusted proxy CIDRs are this node's; a change to the base URL or forwarded-header trust is refused (refuseManagedNetworkSettingsWrite)",
 		"base_url", "trust_forwarded_headers"),
-	"/api/connlimit":       dpHandler("enabling or disabling is this node's; a change to the per-IP cap is refused (apiConnLimit)", "conn_limit_max_per_ip"),
-	"/api/config/import":   dpHandler("a file that would change a governed setting is refused whole; the rest imports (importAuthorityConflicts)", "policy_rules", "blocklist"),
-	"/api/config/versions": dpHandler("a rollback restores node-owned settings and leaves governed ones as published (applyConfigBackup)", "policy_rules", "blocklist"),
+	"/api/idp":                    dpHandler("creating a profile is refused (apiIdPList, refuseManagedDataPlaneWrite)", "idp_profiles"),
+	"/api/idp/":                   dpHandler("updating or deleting a profile is refused (apiIdPItem, refuseManagedDataPlaneWrite)", "idp_profiles"),
+	"/api/idp/legacy-ldap/import": dpHandler("importing the legacy LDAP settings as a profile is refused (apiIdPLegacyLDAPImport)", "idp_profiles"),
+	"/api/connlimit":              dpHandler("enabling or disabling is this node's; a change to the per-IP cap is refused (apiConnLimit)", "conn_limit_max_per_ip"),
+	"/api/config/import":          dpHandler("a file that would change a governed setting is refused whole; the rest imports (importAuthorityConflicts)", "policy_rules", "blocklist"),
+	"/api/config/versions":        dpHandler("a rollback restores node-owned settings and leaves governed ones as published (applyConfigBackup)", "policy_rules", "blocklist"),
 
 	"/api/blocklist/feed": dpLocal("UNRESOLVED (CFG-001 open decision): this node's own blocklist feeds add entries alongside the control plane's; " +
 		"a full snapshot replaces them, and a feed purge can drop a host the control plane also lists"),

@@ -309,7 +309,7 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 	// every check and the preview below judge is therefore the one the
 	// rollback actually restores: governed fields overlaid with the current
 	// value. heldByControlPlane names those whose stored value differed.
-	heldByControlPlane := currentLocalAuthority().preserveControlPlaneOwned(&target, captureConfigBackup())
+	la, heldByControlPlane := rollbackOwnershipView(&target)
 
 	// F7: Pre-flight validation — check snapshot before applying. The
 	// default-action note (a non-canonical stored value, "" and "block"
@@ -334,18 +334,15 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Compare against current config for a preview diff.
-		current := captureConfigBackup()
-		changes := diffConfigs(current, &target)
+		changes := diffConfigs(captureConfigBackup(), &target)
 		w.Header().Set("Content-Type", "application/json")
-		resp := map[string]any{
+		writeRollbackResponse(w, heldByControlPlane, map[string]any{
 			"status":   "dry_run",
 			"version":  req.Version,
 			"warnings": warnings,
 			"changes":  changes,
 			"valid":    valid,
-		}
-		addHeldByControlPlane(resp, heldByControlPlane)
-		json.NewEncoder(w).Encode(resp) //nolint:errcheck // best-effort HTTP response write; client disconnects are not actionable
+		})
 		return
 	}
 
@@ -389,7 +386,7 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 	// either way; what changes is that the operator is told when the result
 	// did not reach disk instead of receiving a 200 over a partial-durability
 	// apply that silently reverts on the next restart.
-	persistErr := applyConfigBackup(&target)
+	persistErr := applyConfigBackupAs(&target, la)
 
 	// Feed scalars persist ONLY via admin_settings.json — and since the
 	// Blocker E writer-domain correction the feed slice of applyConfigBackup
@@ -452,7 +449,7 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 		// running config HAS changed, so "retry the rollback" is not the fix;
 		// fixing the disk and re-saving is.
 		w.WriteHeader(http.StatusInternalServerError)
-		resp := map[string]any{
+		writeRollbackResponse(w, heldByControlPlane, map[string]any{
 			"status":           "rolled_back_not_durable",
 			"version":          req.Version,
 			"warnings":         warnings,
@@ -460,12 +457,10 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 			"stores_persisted": false,
 			"persist_errors":   persistErr.Error(),
 			"error":            "rollback applied to the running configuration but could not be written to disk; it will be lost on restart",
-		}
-		addHeldByControlPlane(resp, heldByControlPlane)
-		json.NewEncoder(w).Encode(resp) //nolint:errcheck // best-effort HTTP response write; client disconnects are not actionable
+		})
 		return
 	}
-	resp := map[string]any{
+	writeRollbackResponse(w, heldByControlPlane, map[string]any{
 		"status":           "rolled_back",
 		"version":          req.Version,
 		"warnings":         warnings,
@@ -475,9 +470,14 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 		// that are NOT covered. An earlier draft called this `durable`, which
 		// an operator would reasonably read as "this rollback survives a
 		// restart" — and for the surfaces below it does not (Codex P1).
-		"runtime_only_surfaces": rollbackRuntimeOnlySurfaces,
-	}
-	addHeldByControlPlane(resp, heldByControlPlane)
+		"runtime_only_surfaces": rollbackRuntimeOnlySurfacesFor(la),
+	})
+}
+
+// writeRollbackResponse writes a rollback answer with the settings a managed
+// data plane held at the control plane's value (CFG-001).
+func writeRollbackResponse(w http.ResponseWriter, held []authorityHeldRow, resp map[string]any) {
+	addHeldByControlPlane(resp, held)
 	json.NewEncoder(w).Encode(resp) //nolint:errcheck // best-effort HTTP response write; client disconnects are not actionable
 }
 
@@ -500,6 +500,19 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 // AdminSettings owner, persist-before-publish), so a successful rewrite
 // rollback DOES survive restart — reporting it runtime-only was stale
 // operator information.
+// rollbackRuntimeOnlySurfacesFor is the runtime-only part a rollback under la
+// actually restored: on a managed data plane the governed surfaces are held at
+// the control plane's value, not restored (CFG-001).
+func rollbackRuntimeOnlySurfacesFor(la localAuthority) []string {
+	out := make([]string, 0, len(rollbackRuntimeOnlySurfaces))
+	for _, id := range rollbackRuntimeOnlySurfaces {
+		if la.mayChange(id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 var rollbackRuntimeOnlySurfaces = []string{
 	"default_action",
 	"ip_filter_mode",
@@ -594,10 +607,14 @@ func backupPolicyRuleWarnings(rules []PolicyRule) []string {
 }
 
 func applyConfigBackup(b *configBackup) error {
-	// CFG-001: one ownership view for the whole apply. On a managed data
-	// plane every control-plane-governed row is left exactly as the control
-	// plane last published it; everything else is restored in full.
-	la := currentLocalAuthority()
+	return applyConfigBackupAs(b, currentLocalAuthority())
+}
+
+// applyConfigBackupAs is applyConfigBackup under one ownership view la (the
+// rollback passes the view its preview and held list were computed with). On
+// a managed data plane every control-plane-governed row is left exactly as
+// the control plane last published it; everything else is restored in full.
+func applyConfigBackupAs(b *configBackup, la localAuthority) error {
 	// A stored version holding a rule type this build has no stage for is
 	// refused whole, before anything is restored (policy_ruletype_gate.go).
 	// Only judged when the rules are restored at all.
@@ -631,7 +648,11 @@ func applyConfigBackup(b *configBackup) error {
 	// admin-settings save lands. The rollback's own publish is therefore
 	// recorded not durable, as the durability plan decided; this does not
 	// resolve CHAOS-46 (nothing new is written).
-	markConfigLedgerRuntimeOnly(currentAdminSettingsPath())
+	// On a managed data plane those surfaces are control-plane-governed and
+	// were not restored, so the file is not behind memory on their account.
+	if len(rollbackRuntimeOnlySurfacesFor(la)) > 0 {
+		markConfigLedgerRuntimeOnly(currentAdminSettingsPath())
+	}
 
 	pacErr := applyPACFromBackup(b, la)
 

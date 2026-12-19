@@ -31,9 +31,10 @@ func cfg001ImportOn(t *testing.T, query string, backup any) *httptest.ResponseRe
 }
 
 func cfg001PolicyNames() []string {
-	var out []string
-	for _, r := range policyStore.List() {
-		out = append(out, r.Name)
+	rules := policyStore.List()
+	out := make([]string, 0, len(rules))
+	for i := range rules {
+		out = append(out, rules[i].Name)
 	}
 	sort.Strings(out)
 	return out
@@ -150,13 +151,12 @@ func TestCFG001_ImportOffDataPlaneIsUnchanged(t *testing.T) {
 	}
 }
 
-func cfg001Rollback(t *testing.T, ver int, dry bool) (int, map[string]any) {
+func cfg001Rollback(t *testing.T, ver int, dry bool) (code int, body map[string]any) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	rollbackConfigVersion(rec, mdpReq(t, http.MethodPost, "/api/config/versions", map[string]any{"version": ver, "dry_run": dry}))
-	var out map[string]any
-	_ = json.Unmarshal(rec.Body.Bytes(), &out)
-	return rec.Code, out
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	return rec.Code, body
 }
 
 // The rollback preview and the rollback-scope answer describe what a rollback
@@ -198,8 +198,14 @@ func TestCFG001_RollbackPreviewScopeAndApplyAgreeOnManagedDP(t *testing.T) {
 		t.Errorf("rollback scope on a managed DP does not list policy_rules as excluded: %s", scope.Body.String())
 	}
 
-	if code, out := cfg001Rollback(t, ver, false); code != http.StatusOK {
+	code, out := cfg001Rollback(t, ver, false)
+	if code != http.StatusOK {
 		t.Fatalf("rollback = %d %v", code, out)
+	}
+	// The runtime-only surfaces (default action, IP filter, rate limit) are
+	// all governed here: the response must not claim it restored them.
+	if ro, _ := out["runtime_only_surfaces"].([]any); len(ro) != 0 {
+		t.Errorf("rollback on a managed DP reports runtime-only restores of governed surfaces: %v", ro)
 	}
 	if got := cfg001PolicyNames(); !slices.Equal(got, []string{"csr-rt-rule-b"}) {
 		t.Errorf("rollback on a managed DP replaced the published policy: %v", got)

@@ -13619,7 +13619,7 @@
                 }
               }
             },
-            "description": "Rollback applied, and every store it wrote reached disk\n(`status:rolled_back`, `stores_persisted:true`).\n`runtime_only_surfaces` lists the parts of the snapshot that are\nrestored to the RUNNING configuration but are not persisted by this\npath — they are re-read from admin settings on restart and will\nrevert (CHAOS-46). `warnings` carries the pre-flight validation\nfindings and, when the stored `default_action` is not exactly\n`allow` or `deny` (including an empty value from an older version\nand the legacy `block`), the note that it was applied as deny; the\nsame note is recorded in the `config.rollback` audit detail.\n"
+            "description": "Rollback applied, and every store it wrote reached disk\n(`status:rolled_back`, `stores_persisted:true`).\n`runtime_only_surfaces` lists the parts of the snapshot that are\nrestored to the RUNNING configuration but are not persisted by this\npath — they are re-read from admin settings on restart and will\nrevert (CHAOS-46). `warnings` carries the pre-flight validation\nfindings and, when the stored `default_action` is not exactly\n`allow` or `deny` (including an empty value from an older version\nand the legacy `block`), the note that it was applied as deny; the\nsame note is recorded in the `config.rollback` audit detail.\nOn a managed data-plane node `held_by_control_plane` (also on a\n`dry_run` preview) lists the settings the rollback leaves exactly\nas the control plane last published them (`id`, backup `key`);\nevery other setting of the version is restored (CFG-001).\n"
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"

@@ -29,6 +29,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/KidCarmi/Culvert/internal/pac"
 	"reflect"
 	"sort"
 	"strings"
@@ -230,6 +231,39 @@ func importValueEmpty(v reflect.Value) bool {
 	}
 }
 
+// importAppliesWhen is config import's own rule, per governed section whose
+// rule is not "the section is non-empty" (importValueEmpty): when import
+// applies it at all. The SaaS feed's five fields install together whenever
+// the protocol is set (importSaaSFeedConfig), false and zero included; the
+// rate limit and connection cap apply only when positive; a default action
+// applies only when it is exactly allow or deny (POL-007: anything else is
+// ignored with a warning). A conflict is a section import would apply with a
+// different value, so these rules must match apiConfigImport's.
+var importAppliesWhen = map[string]func(in *configBackup) bool{
+	"saas_feed_managed":         importsSaaSFeed,
+	"saas_feed_enabled":         importsSaaSFeed,
+	"saas_feed_url":             importsSaaSFeed,
+	"saas_feed_protocol":        importsSaaSFeed,
+	"saas_feed_refresh_seconds": importsSaaSFeed,
+	"rate_limit_rpm":            func(in *configBackup) bool { return in.RateLimitRPM > 0 },
+	"conn_limit_max_per_ip":     func(in *configBackup) bool { return in.ConnLimitMaxPerIP > 0 },
+	"default_action": func(in *configBackup) bool {
+		_, ok := parseDefaultAction(in.DefaultAction)
+		return ok
+	},
+}
+
+func importsSaaSFeed(in *configBackup) bool { return in.SaaSFeedProtocol != "" }
+
+// importApplies reports whether config import would apply the section of row
+// whose value in the file is v.
+func importApplies(rowID string, in *configBackup, v reflect.Value) bool {
+	if rule, ok := importAppliesWhen[rowID]; ok {
+		return rule(in)
+	}
+	return !importValueEmpty(v)
+}
+
 // governedBackupRows calls fn for every control-plane-governed row bound to
 // configBackup that the given surface carries (Rollback or Import).
 func governedBackupRows(onSurface func(*configSurfaceRow) bool, fn func(row *configSurfaceRow, field string)) {
@@ -267,6 +301,25 @@ func (la localAuthority) preserveControlPlaneOwned(target, current *configBackup
 	return held
 }
 
+// rollbackOwnershipView takes the one ownership view a configuration rollback
+// runs under and applies preserveControlPlaneOwned to its target with it, so
+// the preview, the pre-apply checks, the held list and the apply agree.
+func rollbackOwnershipView(target *configBackup) (localAuthority, []authorityHeldRow) {
+	la := currentLocalAuthority()
+	return la, la.preserveControlPlaneOwned(target, captureConfigBackup())
+}
+
+// refreshCoupledGovernedImport re-reads, under the import's exclusive apply
+// lock (which the control-plane snapshot apply also takes), the governed rows
+// import keeps for their node-owned half (importKeepsCoupledRows). The
+// conflict check let them through only because they equalled the node's
+// value; a snapshot that changed that value since then must not be undone.
+func (la localAuthority) refreshCoupledGovernedImport(b *configBackup) {
+	if b.ConnLimitMaxPerIP > 0 && !la.mayChange("conn_limit_max_per_ip") {
+		b.ConnLimitMaxPerIP = connLimiter.MaxPerIP()
+	}
+}
+
 // importAuthorityConflicts returns the control-plane-governed settings an
 // import file would change on this node: a section the import would apply
 // (non-empty, per import's skip rule) whose value differs from the node's
@@ -282,7 +335,7 @@ func (la localAuthority) importAuthorityConflicts(in, current *configBackup) []a
 	cv := reflect.ValueOf(current).Elem()
 	governedBackupRows(func(r *configSurfaceRow) bool { return r.Import }, func(row *configSurfaceRow, field string) {
 		v := iv.FieldByName(field)
-		if importValueEmpty(v) {
+		if !importApplies(row.ID, in, v) {
 			return
 		}
 		if authorityCanon(row.ID, v) != authorityCanon(row.ID, cv.FieldByName(field)) {
@@ -397,5 +450,18 @@ func rollbackExcludedConfigSurfacesFor(la localAuthority) []rollbackExcludedSett
 // pacExclusionsChanged reports whether two exclusion lists differ as sets
 // (the comparison every ownership decision uses for string lists).
 func pacExclusionsChanged(cur, next []string) bool {
-	return authorityCanon("pac_exclusions", reflect.ValueOf(cur)) != authorityCanon("pac_exclusions", reflect.ValueOf(next))
+	return authorityCanon("pac_exclusions", reflect.ValueOf(pacEffectiveExclusions(cur))) !=
+		authorityCanon("pac_exclusions", reflect.ValueOf(pacEffectiveExclusions(next)))
+}
+
+// pacEffectiveExclusions is the canonical form of an exclusion list as the
+// PAC file is compiled from it (lenient: what a peer, import or rollback
+// stored raw compares equal to the same list an operator re-sends).
+func pacEffectiveExclusions(raw []string) []string {
+	n := pac.NormalizeLenient(pac.Config{Exclusions: raw})
+	out := make([]string, 0, len(n.Exclusions))
+	for _, e := range n.Exclusions {
+		out = append(out, e.Canonical())
+	}
+	return out
 }

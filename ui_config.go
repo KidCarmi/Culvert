@@ -1297,6 +1297,7 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	// no rule/group write or object delete can interleave with it.
 	refScanDeleteLock()
 	defer refScanDeleteUnlock()
+	la.refreshCoupledGovernedImport(&b)
 
 	// Bulk candidate reference integrity (§16, before ANY store mutation):
 	// construct the EFFECTIVE imported candidate under this request's
@@ -1480,14 +1481,7 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	if b.PACProxyHost != "" || b.PACProxyPort != 0 || len(b.PACExclusions) > 0 {
 		pc := pacStore.Get()
 		if replaceMode {
-			// The exclusions are control-plane-governed on a managed data
-			// plane (CFG-001): a replace resets the node-owned host and port
-			// only and keeps the published exclusions.
-			kept := PACConfig{}
-			if !la.mayChange("pac_exclusions") {
-				kept.Exclusions = pc.Exclusions
-			}
-			pc = kept
+			pc = pacImportReplaceBase(pc, la)
 		}
 		if b.PACProxyHost != "" {
 			pc.ProxyHost = b.PACProxyHost
@@ -2766,58 +2760,75 @@ func apiOTLPConfig(w http.ResponseWriter, r *http.Request) {
 			"tracesHealth":   globalOTLPTraces.Health(),
 		})
 	case http.MethodPost:
-		if !requireRole(w, r, RoleAdmin) {
-			return
-		}
-		var body struct {
-			Endpoint        string `json:"endpoint"`
-			AuthHeaderName  string `json:"authHeaderName"`
-			AuthHeaderValue string `json:"authHeaderValue"`
-		}
-		if err := decodeJSON(r, &body); err != nil {
-			http.Error(w, "invalid JSON", http.StatusBadRequest)
-			return
-		}
-		body.Endpoint = strings.TrimSpace(body.Endpoint)
-		// CFG-001: the endpoint is control-plane-governed on a managed data
-		// plane (a disable is a change too); the export headers are this node's.
-		if body.Endpoint != globalOTLP.Endpoint() && refuseGovernedRowWrite(w, "otlp_endpoint") {
-			return
-		}
-		if body.Endpoint == "" {
-			globalOTLP.Stop()
-			globalOTLPTraces.Stop()
-			if !saveAdminSettingsForDoor(w, r, "settings.otlp", "disabled", "OTLP export setting") {
-				return
-			}
-			auditEvent(r, "settings.otlp", "disabled", "")
-			// "" is an active clear on data planes (otlp_endpoint row).
-			pubErr := publishClusterSettingChange("settings.otlp")
-			writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": false}, pubErr)
-			return
-		}
-		// Inline SSRF guard: validate scheme + reject private hosts (CodeQL CWE-918).
-		epURL, err := url.Parse(body.Endpoint)
-		if err != nil || (epURL.Scheme != "http" && epURL.Scheme != "https") {
-			http.Error(w, "endpoint must use http or https scheme", http.StatusBadRequest)
-			return
-		}
-		if err := isPrivateHost(epURL.Hostname()); err != nil {
-			http.Error(w, "endpoint must not resolve to a private network", http.StatusBadRequest)
-			return
-		}
-		headers := resolveOTLPHeaders(body.AuthHeaderName, body.AuthHeaderValue)
-		globalOTLP.Configure(body.Endpoint, headers)
-		globalOTLPTraces.Configure(body.Endpoint, headers)
-		if !saveAdminSettingsForDoor(w, r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export setting") {
-			return
-		}
-		auditEvent(r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export enabled (metrics + traces)")
-		pubErr := publishClusterSettingChange("settings.otlp")
-		writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": true, "endpoint": body.Endpoint}, pubErr)
+		apiOTLPConfigPost(w, r)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// pacImportReplaceBase is the PAC configuration a replace-mode import starts
+// from. The exclusions are control-plane-governed on a managed data plane
+// (CFG-001): there a replace resets only the node-owned host and port and
+// keeps the published exclusions; elsewhere it starts empty.
+func pacImportReplaceBase(cur PACConfig, la localAuthority) PACConfig {
+	if la.mayChange("pac_exclusions") {
+		return PACConfig{}
+	}
+	return PACConfig{Exclusions: cur.Exclusions}
+}
+
+// apiOTLPConfigPost configures or disables OTLP export (admin).
+func apiOTLPConfigPost(w http.ResponseWriter, r *http.Request) {
+	if !requireRole(w, r, RoleAdmin) {
+		return
+	}
+	var body struct {
+		Endpoint        string `json:"endpoint"`
+		AuthHeaderName  string `json:"authHeaderName"`
+		AuthHeaderValue string `json:"authHeaderValue"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	body.Endpoint = strings.TrimSpace(body.Endpoint)
+	// CFG-001: the endpoint is control-plane-governed on a managed data
+	// plane (a disable is a change too); the export headers are this node's.
+	// Compared as Configure stores it (trailing "/" stripped).
+	if strings.TrimRight(body.Endpoint, "/") != globalOTLP.Endpoint() && refuseGovernedRowWrite(w, "otlp_endpoint") {
+		return
+	}
+	if body.Endpoint == "" {
+		globalOTLP.Stop()
+		globalOTLPTraces.Stop()
+		if !saveAdminSettingsForDoor(w, r, "settings.otlp", "disabled", "OTLP export setting") {
+			return
+		}
+		auditEvent(r, "settings.otlp", "disabled", "")
+		// "" is an active clear on data planes (otlp_endpoint row).
+		pubErr := publishClusterSettingChange("settings.otlp")
+		writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": false}, pubErr)
+		return
+	}
+	// Inline SSRF guard: validate scheme + reject private hosts (CodeQL CWE-918).
+	epURL, err := url.Parse(body.Endpoint)
+	if err != nil || (epURL.Scheme != "http" && epURL.Scheme != "https") {
+		http.Error(w, "endpoint must use http or https scheme", http.StatusBadRequest)
+		return
+	}
+	if err := isPrivateHost(epURL.Hostname()); err != nil {
+		http.Error(w, "endpoint must not resolve to a private network", http.StatusBadRequest)
+		return
+	}
+	headers := resolveOTLPHeaders(body.AuthHeaderName, body.AuthHeaderValue)
+	globalOTLP.Configure(body.Endpoint, headers)
+	globalOTLPTraces.Configure(body.Endpoint, headers)
+	if !saveAdminSettingsForDoor(w, r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export setting") {
+		return
+	}
+	auditEvent(r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export enabled (metrics + traces)")
+	pubErr := publishClusterSettingChange("settings.otlp")
+	writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": true, "endpoint": body.Endpoint}, pubErr)
 }
 
 // registerDashboardRoutes wires the dashboard / live-stats endpoints. All

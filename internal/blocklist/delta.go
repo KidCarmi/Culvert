@@ -161,6 +161,12 @@ func (b *Store) ApplyDelta(added, removed []string) {
 	}
 	b.removeDeltaLocked(remSet)
 	for tok := range addSet {
+		if b.manual[tok] {
+			if b.manualSynced == nil {
+				b.manualSynced = map[string]bool{}
+			}
+			b.manualSynced[tok] = true
+		}
 		if strings.HasPrefix(tok, "*.") {
 			b.wildcards[tok[1:]] = true
 		} else {
@@ -177,6 +183,7 @@ func (b *Store) ApplyDelta(added, removed []string) {
 // feed attribution. Caller holds mu for writing.
 func (b *Store) removeDeltaLocked(remSet map[string]struct{}) {
 	for tok := range remSet {
+		delete(b.manualSynced, tok) // the control plane no longer supplies it
 		if b.manual[tok] {
 			continue // never delete an admin manual block from ENFORCEMENT
 		}

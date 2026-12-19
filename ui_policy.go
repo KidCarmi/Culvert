@@ -170,6 +170,7 @@ func blocklistAdd(w http.ResponseWriter, r *http.Request) {
 		}
 		valid = append(valid, h)
 	}
+	valid = skipBlocklistSuppliedHosts(valid, &outcome)
 	added, perr := bl.AddManualBulkErr(valid)
 	for _, h := range valid {
 		logger.Printf("UI: blocked %q", sanitizeLog(h))
@@ -203,29 +204,7 @@ func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 			Hosts []string `json:"hosts"`
 		}
 		if err := decodeJSON(r, &body); err == nil && len(body.Hosts) > 0 {
-			if refuseBlocklistRemovalOfSupplied(w, body.Hosts...) {
-				return
-			}
-			removed := 0
-			var perrs []error
-			for _, h := range body.Hosts {
-				h = strings.TrimSpace(h)
-				if h == "" {
-					continue
-				}
-				perrs = append(perrs, bl.RemoveErr(h))
-				removed++
-			}
-			perrs = append(perrs, bl.SaveErr())
-			logger.Printf("UI: bulk unblocked %d host(s)", removed)
-			if perr := errors.Join(perrs...); perr != nil {
-				respondUnpersisted(w, r, "blocklist.bulk_remove", fmt.Sprintf("%d host(s)", removed), "blocklist removal", perr)
-				return
-			}
-			auditEvent(r, "blocklist.bulk_remove", fmt.Sprintf("%d host(s)", removed), "")
-			saveConfigVersion(sessionAdmin(r), "blocklist.bulk_remove")
-			pubErr := publishClusterSettingChange("blocklist.bulk_remove")
-			writeClusterSettingResult(w, map[string]any{"removed": removed}, pubErr)
+			blocklistBulkDelete(w, r, body.Hosts)
 			return
 		}
 		http.Error(w, "missing host param or hosts body", http.StatusBadRequest)
@@ -244,6 +223,52 @@ func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 	saveConfigVersion(sessionAdmin(r), "blocklist.remove")
 	pubErr := publishClusterSettingChange("blocklist.remove")
 	writeClusterSettingNoContent(w, map[string]any{"removed": host}, pubErr)
+}
+
+// blocklistBulkDelete removes the hosts of a bulk DELETE (F19).
+func blocklistBulkDelete(w http.ResponseWriter, r *http.Request, hosts []string) {
+	if refuseBlocklistRemovalOfSupplied(w, hosts...) {
+		return
+	}
+	removed := 0
+	var perrs []error
+	for _, h := range hosts {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		perrs = append(perrs, bl.RemoveErr(h))
+		removed++
+	}
+	perrs = append(perrs, bl.SaveErr())
+	logger.Printf("UI: bulk unblocked %d host(s)", removed)
+	if perr := errors.Join(perrs...); perr != nil {
+		respondUnpersisted(w, r, "blocklist.bulk_remove", fmt.Sprintf("%d host(s)", removed), "blocklist removal", perr)
+		return
+	}
+	auditEvent(r, "blocklist.bulk_remove", fmt.Sprintf("%d host(s)", removed), "")
+	saveConfigVersion(sessionAdmin(r), "blocklist.bulk_remove")
+	pubErr := publishClusterSettingChange("blocklist.bulk_remove")
+	writeClusterSettingResult(w, map[string]any{"removed": removed}, pubErr)
+}
+
+// skipBlocklistSuppliedHosts drops, on a managed data plane, the hosts the
+// blocklist already lists without being this node's manual block (the control
+// plane supplied them). They are already enforced, and attributing them to the
+// admin would let a later DELETE remove the control plane's entry (CFG-001).
+func skipBlocklistSuppliedHosts(hosts []string, outcome *blocklistAddOutcome) []string {
+	if currentLocalAuthority().mayChange("blocklist") {
+		return hosts
+	}
+	kept := hosts[:0]
+	for _, h := range hosts {
+		if bl.HasNonManual(h) {
+			outcome.skip(h, "already blocked by the control plane, not added as this node's own block")
+			continue
+		}
+		kept = append(kept, h)
+	}
+	return kept
 }
 
 // refuseBlocklistRemovalOfSupplied refuses, on a managed data plane, a removal

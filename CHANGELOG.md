@@ -58,7 +58,9 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   bypass hosts are node-owned yet can neutralise a control-plane block;
   local blocklist feeds and the threat-feed sync write alongside the
   control plane's data; the `/api/mcp/*` writers follow the MCP owner's
-  own signed CP/DP snapshot contract.
+  own signed CP/DP snapshot contract; a list the control plane has not yet
+  published (it publishes an unproven empty list as absent) stays
+  non-editable on the data plane until it does.
 
 - **A managed data plane now refuses local edits of more settings the
   control plane distributes.** The DPI, threat-domain-allowlist,
@@ -77,7 +79,7 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   limiter's on/off switch is node-local (CHAOS-112). The `/api/fileblock` and
   `/api/rewrite` reads now check the viewer role in the handler too.
   The remaining doors, import, rollback and the SIGHUP reload are covered by
-  the configuration-ownership entry below.
+  the configuration-ownership entry above.
 
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and
