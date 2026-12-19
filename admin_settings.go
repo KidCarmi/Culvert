@@ -577,10 +577,12 @@ func applyAdminIPFilter(s *AdminSettings) {
 // the start-up value is kept rather than letting a corrupt file disable the
 // limiter. A sentinel-less legacy file keeps the historical > 0 gate.
 //
-// The exemptions are restored only with a positive limit, exactly as before:
-// RC3 gives the limit a saved marker, not the exemption list (CLU-010 records
-// the exemptions as the exception with no per-list saved marker, left empty
-// when the settings file has rate limiting disabled).
+// The exemptions are restored whatever the limit. Every save writes them, so
+// an exemption added while rate limiting was off must come back too: gating
+// it on a positive limit dropped it at start, let the next save write the
+// empty list over it and, on a control plane, published that empty list to
+// every data plane (CLU-010; the exemptions still have no per-list saved
+// marker, so a missing or quarantined settings file leaves them empty).
 func applyAdminRateLimit(s *AdminSettings) {
 	switch {
 	case s.RateLimitSaved && s.RateLimitRPM < 0:
@@ -589,10 +591,10 @@ func applyAdminRateLimit(s *AdminSettings) {
 		rl.Configure(0, time.Minute)
 	case s.RateLimitRPM > 0:
 		rl.Configure(s.RateLimitRPM, time.Minute)
-		// Bulk load: one pass, one view publish (an AddExemption loop is
-		// quadratic). Invalid entries stay silently skipped, as the loop did.
-		_ = rl.AddExemptions(s.RateLimitExemptions)
 	}
+	// Bulk load: one pass, one view publish (an AddExemption loop is
+	// quadratic). Invalid entries stay silently skipped, as the loop did.
+	_ = rl.AddExemptions(s.RateLimitExemptions)
 }
 
 // applyAdminConnLimit restores the per-IP connection limit. Saved-

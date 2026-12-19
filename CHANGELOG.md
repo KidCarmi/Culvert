@@ -9,6 +9,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Rate-limit exemptions added while rate limiting is off now survive a
+  restart.** `admin_settings.json` always saved them, but they were restored
+  only when the saved rate limit was above 0. An exemption added with the
+  limiter off (a NAT gateway or a monitoring probe) was dropped at the next
+  start, the next save wrote the empty list over it, and a control plane
+  published that empty list, removing the exemption from every data plane.
+  They are now restored whatever the saved limit, so turning the limiter on
+  later keeps those sources unthrottled.
 - **An admin's off, zero or empty value now survives a restart (ADR-0066 RC3).**
   `admin_settings.json` restored the rate limit, IP filter, connection limit,
   forwarded-header trust, base URL, UI SANs, admin-UI IP allow-list, OTLP
