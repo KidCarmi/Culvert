@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"unicode"
@@ -1248,7 +1249,7 @@ func (c *Config) SetAuth(user, pass string) error {
 		c.mu.Unlock()
 		return nil
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(pass), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(pass), credentialBcryptCost())
 	if err != nil {
 		return err
 	}
@@ -1298,12 +1299,64 @@ func (c *Config) RollbackFailedSetupAuth(user string) {
 	c.mu.Unlock()
 }
 
-// dummyBcryptHash is a fixed bcrypt hash (cost = DefaultCost, matching stored
-// credential hashes) used to equalise local-auth timing on a username miss
-// (RISK-008). Without it, a wrong username returns instantly while a correct
-// username pays the ~bcrypt cost, leaking which usernames exist via a timing
-// oracle. Computed once at init; the input is always valid so the error is nil.
-var dummyBcryptHash, _ = bcrypt.GenerateFromPassword([]byte("culvert-timing-equaliser"), bcrypt.DefaultCost)
+// productionBcryptCost is the cost factor of every credential hash Culvert
+// generates: stored passwords and the RISK-008 timing equaliser below.
+const productionBcryptCost = bcrypt.DefaultCost
+
+// credentialBcryptCostOverride replaces productionBcryptCost when non-zero.
+// Production code never stores to it (only Load), so a production binary
+// always hashes at productionBcryptCost. TestBcryptCost_ProductionNeverLowersTheCost
+// is an AST wall over the non-test sources that enforces this.
+//
+// The root test binary's TestMain sets it to bcrypt.MinCost. Hashing at
+// production cost was 23 % of the root package's test CPU, and almost no
+// test's contract is the cost itself. The tests whose contract IS the cost
+// (the CHAOS-57 governor and the RISK-008 equaliser) restore production cost
+// with withProductionBcryptCost. It is atomic because a goroutine an earlier
+// test left running may still be hashing when a later test swaps it.
+var credentialBcryptCostOverride atomic.Int32
+
+// credentialBcryptCost is the cost new credential hashes are generated with.
+// The override counts only in a test binary (testing.Testing is set by the
+// linker for go test builds alone): a write the source wall cannot see, such
+// as a //go:linkname to the override, still leaves production at
+// productionBcryptCost.
+func credentialBcryptCost() int {
+	return bcryptCostFor(testing.Testing())
+}
+
+// bcryptCostFor is credentialBcryptCost with the test-binary check passed in,
+// so a test can prove the override is ignored outside a test binary.
+func bcryptCostFor(inTestBinary bool) int {
+	if c := credentialBcryptCostOverride.Load(); c != 0 && inTestBinary {
+		return int(c)
+	}
+	return productionBcryptCost
+}
+
+// dummyBcryptHashes holds a fixed bcrypt hash per cost factor (cost = the
+// cost of stored credential hashes) used to equalise local-auth timing on a
+// username miss (RISK-008). Without it, a wrong username returns instantly
+// while a correct username pays the ~bcrypt cost, leaking which usernames
+// exist via a timing oracle. Keyed by cost so the equaliser always costs what
+// a stored hash costs; in production only productionBcryptCost is ever
+// present.
+var dummyBcryptHashes sync.Map // int → []byte
+
+// dummyBcryptHashFor returns the equaliser hash at cost, computing it once.
+// The input is always valid and cost is in range, so the error is nil.
+func dummyBcryptHashFor(cost int) []byte {
+	if h, ok := dummyBcryptHashes.Load(cost); ok {
+		return h.([]byte)
+	}
+	h, _ := bcrypt.GenerateFromPassword([]byte("culvert-timing-equaliser"), cost)
+	actual, _ := dummyBcryptHashes.LoadOrStore(cost, h)
+	return actual.([]byte)
+}
+
+// The production equaliser is computed once at init, as it always was, so the
+// first wrong-username request does not also pay for building it.
+var _ = dummyBcryptHashFor(productionBcryptCost)
 
 type authBackendSnapshot struct {
 	provider AuthProvider
@@ -1416,7 +1469,7 @@ func (c *Config) verifyAuthFrom(snapshot authBackendSnapshot, client, user, pass
 		// RISK-008: equalise timing with the correct-username path so a wrong
 		// username is indistinguishable from a wrong password — defeats
 		// username enumeration via a timing oracle.
-		_ = bcrypt.CompareHashAndPassword(dummyBcryptHash, []byte(pass))
+		_ = bcrypt.CompareHashAndPassword(dummyBcryptHashFor(credentialBcryptCost()), []byte(pass))
 		return false
 	}
 	ok = bcrypt.CompareHashAndPassword(snapshot.passHash, []byte(pass)) == nil
@@ -1765,7 +1818,7 @@ func (c *Config) SetUIUser(username, password string, role UIRole) error {
 		if err := validatePasswordComplexity(password); err != nil {
 			return err
 		}
-		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		hash, err := bcrypt.GenerateFromPassword([]byte(password), credentialBcryptCost())
 		if err != nil {
 			return err
 		}
@@ -1824,7 +1877,7 @@ func (c *Config) ChangeUIUserPassword(username, password string, fallbackRole UI
 	if err := validatePasswordComplexity(password); err != nil {
 		return err
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), credentialBcryptCost())
 	if err != nil {
 		return err
 	}
@@ -3134,20 +3187,28 @@ func (hc *hostCounter) Record(host string) {
 // correct), and it can only ever UNDER-count a host that was already cold.
 func (hc *hostCounter) decayLocked() {
 	hc.hosts.Range(func(k, v any) bool {
-		p := v.(*int64)
-		for {
-			cur := atomic.LoadInt64(p)
-			half := cur / 2
-			if !atomic.CompareAndSwapInt64(p, cur, half) {
-				continue // a concurrent increment landed; re-read and halve that
-			}
-			if half == 0 {
-				hc.hosts.Delete(k)
-				hc.n.Add(-1)
-			}
-			return true
+		if halveCount(v.(*int64), atomic.CompareAndSwapInt64) == 0 {
+			hc.hosts.Delete(k)
+			hc.n.Add(-1)
 		}
+		return true
 	})
+}
+
+// halveCount halves *p and returns the halved value. A swap that fails means a
+// concurrent increment landed between the read and the swap, so it re-reads
+// and halves that value instead of discarding the increment. cas is
+// atomic.CompareAndSwapInt64 in production; it is a parameter only so a test
+// can make the first swap lose, which no test can otherwise schedule.
+func halveCount(p *int64, cas func(addr *int64, oldV, newV int64) bool) int64 {
+	for {
+		cur := atomic.LoadInt64(p)
+		half := cur / 2
+		if !cas(p, cur, half) {
+			continue // a concurrent increment landed; re-read and halve that
+		}
+		return half
+	}
 }
 
 // Top returns the n most-requested hosts, sorted descending by count. The

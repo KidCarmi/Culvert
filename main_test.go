@@ -1,10 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/KidCarmi/Culvert/internal/obs"
 )
@@ -19,6 +22,17 @@ func TestMain(m *testing.M) {
 	// obs default sink writes straight to stderr and observability tests for
 	// extracted leaves (internal/bandwidth, internal/nodegroup, ...) see "".
 	obs.SetSink(func(line string) { logger.Print(line) })
+	// Hash credentials at bcrypt.MinCost in this test binary. Production cost
+	// was 23 % of this package's test CPU; production code never lowers it
+	// (TestBcryptCost_ProductionNeverLowersTheCost), and the tests whose
+	// contract is the cost restore it with withProductionBcryptCost.
+	// CULVERT_TEST_BCRYPT_COST=production keeps the whole binary at production
+	// cost: the release gate's full race run (security-release-gate.yml, on
+	// tags, weekly and on dispatch) sets it, so a regression only production
+	// cost exposes is still caught before a release.
+	if !bcryptProductionCostRun() {
+		credentialBcryptCostOverride.Store(int32(bcrypt.MinCost))
+	}
 	// Give the test binary a writable default dataDir so components that now persist
 	// node-local state (e.g. the durable MCP rollout state, mcp_rollout_persist.go)
 	// do not fail against the production "/data" default. Tests that need a specific
@@ -53,9 +67,25 @@ func TestMain(m *testing.M) {
 		// material and HA configuration into the source tree.
 		clusterDBPathGlobal = filepath.Join(td, "cluster.json")
 		initConfigVersioning()
-		code := m.Run()
+		code := guardLeakedTestGoroutines(m.Run())
 		os.RemoveAll(td)
 		os.Exit(code)
 	}
-	os.Exit(m.Run())
+	os.Exit(guardLeakedTestGoroutines(m.Run()))
+}
+
+// guardLeakedTestGoroutines fails the package run when a test left behind a
+// background loop that later tests are known to race with. A leaked IdP
+// metadata degradation watchdog stays silent for idpMetadataWatchdogInterval
+// and then races whatever test is running, so only a run long enough (and
+// ordered unluckily enough) reported it, against an innocent test. This check
+// is deterministic and names the cause. See idp_metadata_watchdog_leak_test.go.
+func guardLeakedTestGoroutines(code int) int {
+	if err := checkNoLeakedIdPMetadataWatchdog(); err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	return code
 }

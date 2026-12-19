@@ -8,8 +8,9 @@
 ##
 ## It is the full race + coverage execution — the single-process
 ## `go test -race -coverprofile ./...` both gates used to run — as isolated
-## processes, and it PUBLISHES the authoritative merged profile the caller
-## enforces the unchanged floors on. The inputs below are the ONLY differences
+## processes. It PUBLISHES the authoritative merged profile and, since
+## CI-REDESIGN §23, enforces the unchanged coverage floors on it in the same
+## job (the callers' separate floor jobs are gone). The inputs below are the ONLY differences
 ## between callers; every default reproduces the QA gate exactly, so qa-gate.yml
 ## passes nothing but `shards`.
 ##
@@ -31,7 +32,8 @@
 ##   race-verdict   reject anything missing, truncated, foreign or incompatible;
 ##                  require exact root partitioning, every source-declared lane
 ##                  test, and both block universes exactly; merge profiles by
-##                  block; publish `qa-coverage`
+##                  block; publish `qa-coverage`; enforce the coverage floors
+##                  (.github/scripts/coverage-floor.sh) on that published file
 ##
 ## The UNSHARDED comparison stays available as an explicit audit in qa-gate.yml
 ## (`unsharded_audit: true` on a manual dispatch). It is not run on ordinary
@@ -39,7 +41,9 @@
 ##
 ## Timing data (.github/qa-root-shard-timings.json) only BALANCES the shards; it
 ## never decides what runs. Inclusion comes from the binary's own inventory, and
-## an entry the timing file has never seen is placed at the mean cost.
+## an entry the timing file has never seen is placed at the mean cost. Refresh
+## it from recent main runs' shard evidence with `rootshard timings -evidence`
+## (CI-REDESIGN §24) or from an audit's unsharded reference (§17.8).
 ##
 ## Failures are never retried: a red shard stays red and its evidence uploads.
 ##
@@ -56,7 +60,9 @@
 ##   fault              qualification-only failure injection (never set by QA;
 ##                      the Fast gate forwards it from workflow_dispatch and its
 ##                      aggregate refuses ANY run that sets it). Every value can
-##                      only make a run fail, never pass
+##                      only make a run fail, never pass. coverage-floor-fails
+##                      acts AFTER the coverage upload, so the artifact stays
+##                      the verdict's real profile
 ## ─────────────────────────────────────────────────────────────────────────────
 
 name: QA race shards
@@ -81,7 +87,7 @@ on:
         type: string
         default: ""
       fault:
-        description: "Qualification-only failure injection: none | shard-evidence-missing | shard-profile-truncated | producer-fails"
+        description: "Qualification-only failure injection: none | shard-evidence-missing | shard-profile-truncated | producer-fails | coverage-floor-fails"
         type: string
         default: none
 
@@ -240,14 +246,17 @@ jobs:
         # `go list ./...` minus the EXACT root import path — cmd/, internal/
         # and any future package, whole packages. Evidence goes to RUNNER_TEMP,
         # outside the tree the tests walk.
-        # -first hands the lane's longest package to `go test` first, so it
-        # starts at ~20 s instead of ~200 s. Same packages, same verdict; only
-        # the start order changes (roadmap/CI-REDESIGN.md §18.5 — measured
-        # there; rollback = drop the flag). The log line "run-lane: first test
-        # output from …" shows which package actually ran first.
+        # -first hands the lane's longest packages to `go test` first, so they
+        # start at the beginning instead of after a free slot. Same packages,
+        # same verdict; only the start order changes (roadmap/CI-REDESIGN.md
+        # §18.5, then §27 — measured there, paired; rollback = restore the
+        # previous list). The order is longest first: contracts/surface and
+        # cmd/contractcheck (~10-14 min each under -race) end the lane, and
+        # mcp/execution (~2-3 min since the PBKDF2 seam) is third. The log line
+        # "run-lane: first test output from …" shows which package ran first.
         run: >-
           go run ./cmd/rootshard run-lane -out-dir "$RUNNER_TEMP/race-lane" -commit "$GITHUB_SHA" -timeout 40m
-          -first github.com/KidCarmi/Culvert/internal/mcp/execution
+          -first github.com/KidCarmi/Culvert/internal/contracts/surface,github.com/KidCarmi/Culvert/cmd/contractcheck,github.com/KidCarmi/Culvert/internal/mcp/execution
 
       - name: Upload lane evidence
         if: always()
@@ -449,7 +458,8 @@ jobs:
       - name: Assert the coverage profile is usable
         # Fail CLOSED at the PRODUCER (the stage-2A guard, moved with the
         # producer). The verdict already refused incomplete profiles; this is
-        # the last check before the artifact crosses to qa-coverage.
+        # the last check before the artifact is published and the floors are
+        # enforced on it below (§23).
         run: |
           set -euo pipefail
           test -s race-verdict/merged.cover.out || { echo "::error::the race verdict published no merged profile (missing or empty)"; exit 1; }
@@ -474,6 +484,32 @@ jobs:
           path: coverage.out
           retention-days: 30
           if-no-files-found: error
+
+      # ── Coverage floors, enforced here (CI-REDESIGN §23) ──────────────────
+      # Both callers used to download the artifact above in a job of their own
+      # (Fast `coverage-floors`, QA `qa-coverage`) and run the same script on
+      # it. Under runner saturation that job cost a full queue wait for ~20 s
+      # of work, and it read the profile back across the artifact service.
+      # Here the floors run on the file the upload above has just published,
+      # in the job that proved it complete: no transfer, no second guard, no
+      # extra dependency level. A breach fails THIS job, so the caller's race
+      # job (`test-race`, `qa-race`) is `failure` and both aggregates already
+      # require it to be exactly `success`.
+      #
+      # Order is the contract: the canonical artifact is uploaded BEFORE the
+      # qualification fault below can touch the file, so a fault run still
+      # publishes the verdict's real profile; the fault only proves that a
+      # breach reaches the aggregate.
+      - name: "Qualification fault: zero every count before the floors"
+        if: inputs.fault == 'coverage-floor-fails'
+        run: |
+          echo "::warning::qualification fault coverage-floor-fails injected: every block count set to 0 (after the coverage upload)"
+          sed -i -E '2,$ s/ [0-9]+$/ 0/' coverage.out
+
+      - name: Enforce coverage floors (global + per-file)
+        # The one shared floor table (.github/scripts/coverage-floor.sh): the
+        # same script, global floor and per-file table both gates ran before.
+        run: .github/scripts/coverage-floor.sh coverage.out
 
       - name: Upload verdict
         if: always()

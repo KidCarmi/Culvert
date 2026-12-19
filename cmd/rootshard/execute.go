@@ -246,7 +246,7 @@ func cmdRunShard(args []string, stdout io.Writer) error {
 	shard := fs.Int("shard", -1, "shard index")
 	outDir := fs.String("out-dir", "", "evidence directory")
 	commit := fs.String("commit", os.Getenv("GITHUB_SHA"), "commit this job checked out")
-	timeout := fs.String("timeout", "40m", "per-process -test.timeout (the reference's per-binary budget)")
+	timeout := fs.String("timeout", "40m", "per-process -test.timeout (the sharded per-binary budget; the audit reference's performance threshold, §25)")
 	goBin := fs.String("go", "go", "go command (test2json + tests that invoke Go)")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
@@ -607,7 +607,7 @@ func runPackageSet(args []string, stdout io.Writer, run packageRun) error {
 	fs := newFlags(run.name)
 	outDir := fs.String("out-dir", "", "evidence directory")
 	commit := fs.String("commit", os.Getenv("GITHUB_SHA"), "commit this job checked out")
-	timeout := fs.String("timeout", "40m", "per-binary -timeout (the reference's)")
+	timeout := fs.String("timeout", "40m", "per-binary -timeout (the sharded budget; the audit reference's performance threshold, §25)")
 	goBin := fs.String("go", "go", "go command")
 	var first *string
 	if run.name == laneRun.name {

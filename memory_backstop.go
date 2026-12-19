@@ -65,7 +65,17 @@ var memoryBackstopState atomic.Value
 // loadMemoryBackstopStatus returns the cached startup decision, or the zero
 // value if initMemoryBackstop has not run yet. Read-only; never re-probes.
 func loadMemoryBackstopStatus() memoryBackstopStatus {
-	if v := memoryBackstopState.Load(); v != nil {
+	return memoryBackstopStatusFrom(&memoryBackstopState)
+}
+
+// memoryBackstopStatusFrom is loadMemoryBackstopStatus's body over an explicit
+// cache, split out unchanged so a test can read a cache nothing has stored to.
+// The process-global cache is empty only until the first Store, so in a test
+// binary its not-yet-run branch ran only when a diagnostics read happened to
+// come before every memory-backstop test (the coverage-equivalence audit saw
+// it flip with the shuffle order).
+func memoryBackstopStatusFrom(state *atomic.Value) memoryBackstopStatus {
+	if v := state.Load(); v != nil {
 		if s, ok := v.(memoryBackstopStatus); ok {
 			return s
 		}
