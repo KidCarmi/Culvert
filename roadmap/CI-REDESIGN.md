@@ -4633,6 +4633,30 @@ Shortening the lane further needs one of these, each an owner decision:
   code starts no goroutines, but the invariants forbid disabling race
   detection without explicit approval.
 
+### 27.4 Prototype: process-wide parse cache (first option of 27.3)
+
+* **Change:** `surface` parses and strips each file outside the checkout once
+  per process.
+  * The cache key is the file name plus a SHA-256 of the content.
+  * All loads share one `token.FileSet`, so a cached tree's positions resolve
+    in every load.
+  * Files inside the checkout are never cached.
+  * Code: `discover_parsecache.go`.
+* **Measured,** local, idle 4 vCPU, `-race -cover`, main 472e003b3 against
+  the prototype:
+
+| Package | Wall | CPU (user) | Results |
+|---|---|---|---|
+| `internal/contracts/surface` | 561 → 346 s | 18 m 58 s → 8 m 56 s | 657/657 identical, 0 races |
+| `cmd/contractcheck` | 344 → 205 s | 13 m 28 s → 5 m 19 s | 180/180 identical, 0 races |
+
+* **Real tree:** `contractcheck surface` gives a byte-identical inventory
+  (5,099 rows) and report. One run went from 30.1 s to 23.3 s.
+* **Coverage:** unchanged, 86.7 % and 71.2 %.
+* **Not yet measured:** the lane effect in CI.
+* **Governance:** `internal/contracts/**` is a protected path. This edit
+  changes the gate's own code, so `contractcheck impact` records it.
+
 ## Package-isolation follow-up (2026-09-30)
 
 The new [package-isolation program](PACKAGE-ISOLATION.md) revisits current root

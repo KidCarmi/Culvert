@@ -177,7 +177,10 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 func (d *discoverer) product(p Product, v Variant, first bool, base []string) (map[string]bool, error) {
 	// Each variant is a separate load: its own file set, type objects and
 	// env sinks (discover_env.go keys them by type object).
-	d.fset = token.NewFileSet()
+	// One process-wide file set: a file outside the checkout parsed by an
+	// earlier load is reused (discover_parsecache.go), and its positions
+	// must resolve in this load's file set.
+	d.fset = outsideParseFset
 	d.sinks = map[types.Object]map[int]bool{}
 	d.analyzed = map[string]bool{}
 	// A route handler names a package of this load; one left from an earlier
@@ -306,6 +309,12 @@ func (d *discoverer) parseFile(fset *token.FileSet, filename string, src []byte)
 	if d.insideRepo(filename) {
 		return parser.ParseFile(fset, filename, src, parser.AllErrors|parser.ParseComments|parser.SkipObjectResolution)
 	}
+	return parseOutside(fset, filename, src)
+}
+
+// parseOutsideUncached parses a file outside the checkout and strips it as
+// parseFile describes. parseOutside memoizes it.
+func parseOutsideUncached(fset *token.FileSet, filename string, src []byte) (*ast.File, error) {
 	f, err := parser.ParseFile(fset, filename, src, parser.SkipObjectResolution)
 	if f == nil {
 		return nil, err
