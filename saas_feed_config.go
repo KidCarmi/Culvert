@@ -14,6 +14,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"strings"
@@ -207,12 +208,18 @@ func resolveFeedProtocol(raw string) (string, error) {
 	}
 }
 
+// saasFeedMaxRefreshSeconds is the largest interval a time.Duration can hold.
+// The PUT cannot express more (ParseDuration overflows); import and the CP→DP
+// snapshot must refuse it too, rather than let the multiplication below wrap.
+const saasFeedMaxRefreshSeconds = math.MaxInt64 / int64(time.Second)
+
 // resolveFeedRefresh converts the persisted whole-second interval to a duration:
 // 0 ⇒ the default; a positive value is clamped up to the minimum; a negative
-// value is malformed and rejected (a fail-safe default is NOT silently
-// substituted for a corrupt value).
+// value, or one too large to represent, is malformed and rejected (a fail-safe
+// default is NOT silently substituted for a corrupt value, and an overflow must
+// never wrap to the minimum).
 func resolveFeedRefresh(seconds int64) (time.Duration, error) {
-	if seconds < 0 {
+	if seconds < 0 || seconds > saasFeedMaxRefreshSeconds {
 		return 0, fmt.Errorf("%w: %d seconds", ErrFeedRefresh, seconds)
 	}
 	if seconds == 0 {
@@ -250,6 +257,14 @@ func parseRefreshInterval(s string) (int64, error) {
 // managed=true makes enabled authoritative. An unsupported URL/protocol/refresh
 // yields an error (the caller treats an invalid config as a disabled feed).
 func ResolveSaaSFeedConfig(s *AdminSettings) (SaaSFeedConfig, error) {
+	// A configuration recorded under a newer feed-store schema is refused: this
+	// binary cannot know what the newer fields mean, so every consumer (the
+	// scheduler's authority resolution, the admin view, the cluster snapshot,
+	// export) sees it as invalid and the feed stays off. The holder keeps the
+	// values verbatim, so an unrelated save writes them back unchanged.
+	if s.SaaSStoreSchemaVersion > saasStoreSchemaVersion {
+		return SaaSFeedConfig{}, fmt.Errorf("%w: file=%d supported=%d", ErrSaaSSchemaTooNew, s.SaaSStoreSchemaVersion, saasStoreSchemaVersion)
+	}
 	cfg := SaaSFeedConfig{Managed: s.SaaSFeedManaged}
 	cfg.Enabled = true // on-by-default
 	if cfg.Managed {

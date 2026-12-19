@@ -626,7 +626,14 @@ func applyConfigBackup(b *configBackup) error {
 	// wholesale replace (a deliberate clear round-trips as a wipe). ReplaceAll
 	// re-validates; an invalid historical set is tolerated (skipped) so rollback
 	// never rejects.
-	if b.CategoryOverrides != nil {
+	//
+	// Skipped on a managed data plane, like the feed slice above: the overrides
+	// PUT and the import refuse there, and a locally recorded set would replace
+	// the control plane's and disagree with the authority mirror's fingerprint,
+	// holding the feed in WaitingForAuthority until the next snapshot.
+	if b.CategoryOverrides != nil && isManagedDataPlane() {
+		logger.Printf("ConfigRollback: category overrides not restored: control-plane managed on this data-plane node")
+	} else if b.CategoryOverrides != nil {
 		if err := globalCategoryOverrides.ReplaceAll(*b.CategoryOverrides); err == nil {
 			if serr := globalCategoryOverrides.Save(); serr != nil {
 				logger.Printf("Rollback: category overrides save: %v", serr)
@@ -831,16 +838,28 @@ func applyPACFromBackup(b *configBackup) error {
 	// failure means the target was never applied; the failed file is also
 	// captured by the surrounding storage-write scope. No downloader/legacy-
 	// syncer call.
-	if b.SaaSFeedProtocol != "" {
+	//
+	// A managed data plane is skipped: the control plane is authoritative for
+	// feed configuration there, and the settings PUT and the import refuse it
+	// (409) for the same reason. A version recorded before the node joined
+	// would otherwise replace and persist over the CP's configuration. On
+	// success the scheduler is woken, as the PUT does, so an enable or interval
+	// change takes effect now.
+	if b.SaaSFeedProtocol != "" && isManagedDataPlane() {
+		logger.Printf("ConfigRollback: saas feed settings not restored: control-plane managed on this data-plane node")
+	} else if b.SaaSFeedProtocol != "" {
 		if err := installSaaSFeedDurable(func(cur saasFeedDurable) saasFeedDurable {
 			cur.Managed = b.SaaSFeedManaged
 			cur.Enabled = b.SaaSFeedEnabled
 			cur.URL = b.SaaSFeedURL
 			cur.Protocol = b.SaaSFeedProtocol
 			cur.RefreshSeconds = b.SaaSFeedRefreshSeconds
+			cur.SchemaVersion = saasStoreSchemaVersion // a full configuration in this binary's schema
 			return cur
 		}); err != nil {
 			logger.Printf("ConfigRollback: saas feed settings persist failed, target never applied: %v", err)
+		} else {
+			wakeSignedFeedScheduler()
 		}
 	}
 	return pacErr
