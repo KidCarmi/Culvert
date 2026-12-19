@@ -1262,20 +1262,84 @@ func parseYARARule(lines []string, start int) (yaraCompiledRule, int, error) {
 
 	// Compile condition.
 	condText := strings.ToLower(strings.TrimSpace(strings.Join(condParts, " ")))
-	// Only the bare quantifier takes the allocation-free fast path. A
-	// condition that merely CONTAINS one is an expression whose other
-	// operands must still be evaluated (see quantifyThem).
-	switch strings.Join(strings.Fields(condText), " ") {
-	case "any of them":
-		rule.condKind = yaraAnyOfThem
-	case "all of them":
-		rule.condKind = yaraAllOfThem
-	default:
-		rule.condKind = yaraBoolExpr
-		rule.condExpr = condText
-	}
+	rule.condKind, rule.condExpr = classifyYARACondition(rule.name, condText)
 
 	return rule, i, nil
+}
+
+// classifyYARACondition picks how a lower-cased condition is evaluated.
+//
+// Only a bare quantifier (outer parentheses allowed) takes the
+// allocation-free fast path. A condition that merely CONTAINS one is an
+// expression whose other operands must still be evaluated, so that
+// `any of them and not $benign` keeps its exclusion (see quantifyThem).
+//
+// That holds only while every token is in the supported grammar. The
+// expression parser reads an unsupported operand (filesize, uint16(0), #a,
+// module calls) as false and stops there, so evaluating
+// `filesize < 1MB and any of them` as an expression would never fire. Such a
+// quantifier condition keeps the whole-condition quantifier approximation
+// it has always had, and every condition with unsupported operands is
+// logged at load, because the engine does not evaluate it as written.
+func classifyYARACondition(name, condText string) (kind yaraCondKind, expr string) {
+	tokens := tokeniseYARAExpr(condText)
+	if bare, ok := bareQuantifier(tokens); ok {
+		return bare, ""
+	}
+	unsupported := firstUnsupportedYARAToken(tokens)
+	if unsupported == "" {
+		return yaraBoolExpr, condText
+	}
+	// Rule names and conditions are operator-supplied content (WriteRule):
+	// strip CR/LF/TAB and quote with %q so CodeQL sees the sanitiser inline.
+	safeName := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(name, "\n", "_"), "\r", "_"), "\t", "_")
+	safeTok := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(unsupported, "\n", "_"), "\r", "_"), "\t", "_")
+	switch {
+	case strings.Contains(condText, "any of them"):
+		obs.Printf("YARA: rule %q: unsupported condition operand %q; evaluated as \"any of them\" (other operands ignored)", safeName, safeTok)
+		return yaraAnyOfThem, ""
+	case strings.Contains(condText, "all of them"):
+		obs.Printf("YARA: rule %q: unsupported condition operand %q; evaluated as \"all of them\" (other operands ignored)", safeName, safeTok)
+		return yaraAllOfThem, ""
+	}
+	obs.Printf("YARA: rule %q: unsupported condition operand %q evaluates as false; the rule may never match", safeName, safeTok)
+	return yaraBoolExpr, condText
+}
+
+// bareQuantifier reports whether tokens are exactly `any of them` or
+// `all of them`, possibly wrapped in parentheses. Stripping a matching outer
+// pair is safe here: only a three-token remainder is accepted, and k opening
+// tokens before it and k closing tokens after it are balanced by construction.
+func bareQuantifier(tokens []string) (yaraCondKind, bool) {
+	for len(tokens) > 3 && tokens[0] == "(" && tokens[len(tokens)-1] == ")" {
+		tokens = tokens[1 : len(tokens)-1]
+	}
+	if len(tokens) != 3 || tokens[1] != "of" || tokens[2] != "them" {
+		return 0, false
+	}
+	switch tokens[0] {
+	case "any":
+		return yaraAnyOfThem, true
+	case "all":
+		return yaraAllOfThem, true
+	}
+	return 0, false
+}
+
+// firstUnsupportedYARAToken returns the first token outside the grammar
+// parseYARAOr evaluates, or "" when every token is supported.
+func firstUnsupportedYARAToken(tokens []string) string {
+	for _, tok := range tokens {
+		switch tok {
+		case "and", "or", "not", "(", ")", "true", "false", "any", "all", "of", "them":
+			continue
+		}
+		if strings.HasPrefix(tok, "$") {
+			continue
+		}
+		return tok
+	}
+	return ""
 }
 
 // parseYARAStringDef parses a single YARA string definition line.

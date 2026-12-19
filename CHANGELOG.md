@@ -14,8 +14,11 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   containing either phrase as the bare quantifier and discarded the rest:
   `any of them and not $benign` fired on content the operator had excluded,
   and `all of them or $critical` never fired on `$critical` alone. A
-  quantifier is now one operand of the boolean expression; the bare forms keep
-  their fast path.
+  quantifier is now one operand of the boolean expression; the bare forms
+  (with or without parentheses) keep their fast path. A condition with an
+  operand the engine does not support (`filesize`, `uint16(0)`, `#a`, module
+  calls) is unchanged in behaviour and is now logged at load, because it is not
+  evaluated as written.
 
 - **YARA `fail_closed` now blocks a rule whose negated regex could not be
   matched.** When a regex string timed out, was skipped at the in-flight cap, or

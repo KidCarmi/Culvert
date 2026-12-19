@@ -46,10 +46,13 @@ func TestCondition_QuantifierInsideExpression(t *testing.T) {
 // that contains a quantifier among other operands is a boolean expression.
 func TestCondition_BareQuantifierKeepsFastPath(t *testing.T) {
 	for cond, want := range map[string]yaraCondKind{
-		"any of them":                 yaraAnyOfThem,
-		"  ALL OF THEM  ":             yaraAllOfThem,
-		"any of them and not $benign": yaraBoolExpr,
-		"all of them or $crit":        yaraBoolExpr,
+		"any of them":                    yaraAnyOfThem,
+		"  ALL OF THEM  ":                yaraAllOfThem,
+		"( any of them )":                yaraAnyOfThem,
+		"((all of them))":                yaraAllOfThem,
+		"any of them and not $benign":    yaraBoolExpr,
+		"all of them or $crit":           yaraBoolExpr,
+		"(any of them) or (all of them)": yaraBoolExpr,
 	} {
 		rules, err := parseYARASrc(yaraRule("R", `        $a = "x"`, cond))
 		if err != nil || len(rules) != 1 {
@@ -61,14 +64,43 @@ func TestCondition_BareQuantifierKeepsFastPath(t *testing.T) {
 	}
 }
 
+// An operand the engine does not support (filesize, uint16, #count, module
+// calls) makes the expression parser read false and stop. A quantifier
+// condition that uses one therefore keeps the whole-condition quantifier
+// approximation it always had: evaluating it as an expression would never
+// fire, silently dropping detection for common community-rule shapes.
+func TestCondition_UnsupportedOperandKeepsQuantifierDetection(t *testing.T) {
+	for _, cond := range []string{
+		"filesize < 1MB and any of them",
+		"any of them and filesize < 1mb",
+		"uint16(0) == 0x5A4D and any of them",
+		"#a > 0 and any of them",
+		"pe.is_dll() and all of them",
+	} {
+		y := newYARASet(t, yaraRule("R", `        $a = "evil"`, cond))
+		if !fires(y, "this is evil") {
+			t.Errorf("condition %q: a quantifier rule with an unsupported operand stopped firing", cond)
+		}
+	}
+}
+
 // A degraded regex inside a quantifier is resolved by the rule-level posture
-// like any other operand: under fail_closed the exclusion cannot be trusted,
-// so the rule fires.
+// like any other operand. Under fail_closed the exclusion cannot be trusted,
+// so the rule fires; under fail_open_with_alert it cannot be assumed absent,
+// so the rule does not fire. The fail-open case is the one the old
+// whole-condition classification got wrong: it fired on $a alone.
 func TestCondition_QuantifierWithUndeterminedOperand(t *testing.T) {
-	withPostures(t, FailClosed, FailClosed, 5, 0) // cap 0: every regex is skipped
-	y := newYARASet(t, yaraRule("R", `        $a = "evil"`+"\n"+`        $re = /vendor-signed-[0-9]+/`,
-		"any of them and not $re"))
-	if !fires(y, "this is evil") {
-		t.Fatal("on_saturation=fail_closed: rule with a skipped negated regex did not fire")
+	const strs = `        $a = "evil"` + "\n" + `        $re = /vendor-signed-[0-9]+/`
+	for _, tc := range []struct {
+		posture string
+		want    bool
+	}{{FailClosed, true}, {FailOpenWithAlert, false}} {
+		t.Run(tc.posture, func(t *testing.T) {
+			withPostures(t, tc.posture, tc.posture, 5, 0) // cap 0: every regex is skipped
+			y := newYARASet(t, yaraRule("R", strs, "any of them and not $re"))
+			if got := fires(y, "this is evil"); got != tc.want {
+				t.Fatalf("on_saturation=%s: rule with a skipped negated regex fired=%v, want %v", tc.posture, got, tc.want)
+			}
+		})
 	}
 }
