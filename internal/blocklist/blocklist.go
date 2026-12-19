@@ -64,14 +64,20 @@ type Store struct {
 	// identical to the sync.RWMutex it replaces — see hotread.go for why the
 	// contention had to go and why an atomic.Pointer read view was the wrong
 	// instrument for THIS store.
-	mu         hotRW
-	exact      map[string]bool   // exact hostnames
-	wildcards  map[string]bool   // dot-prefixes: ".example.com"
-	manual     map[string]bool   // subset added by an admin (not the feed)
-	exceptions map[string]bool   // hosts that are NEVER blocked, even if listed
-	feedSrc    map[string]string // host → feed URL attribution (lazily initialized)
-	path       string
-	mode       string // "block" (default) or "allow"
+	mu        hotRW
+	exact     map[string]bool // exact hostnames
+	wildcards map[string]bool // dot-prefixes: ".example.com"
+	manual    map[string]bool // subset added by an admin (not the feed)
+	// manualSynced is the subset of manual that the control plane ALSO
+	// supplies (ReplaceFeedEntries / ApplyDelta, data-plane only; empty on
+	// every other role). Removing such an admin block drops the admin's
+	// attribution but keeps the control plane's entry enforced (CFG-001).
+	// Bounded by the manual set; recomputed by every full apply.
+	manualSynced map[string]bool
+	exceptions   map[string]bool   // hosts that are NEVER blocked, even if listed
+	feedSrc      map[string]string // host → feed URL attribution (lazily initialized)
+	path         string
+	mode         string // "block" (default) or "allow"
 	// manualLoadErr is why the .manual sidecar existed but could not be read
 	// at Load (nil when it loaded or did not exist). Memory then holds no
 	// manual marks while the file still holds them (ManualLoadErr).
@@ -684,8 +690,13 @@ func (b *Store) ReplaceFeedEntries(hosts []string) {
 	// Re-inject admin-added manual entries into the enforcement
 	// maps. b.manual is the attribution set; the entries are also
 	// normalised at AddManual time so no further trim/lowercase is
-	// needed here.
+	// needed here. A manual entry the incoming set also lists is recorded
+	// in manualSynced before the re-injection blurs the two.
+	b.manualSynced = map[string]bool{}
 	for h := range b.manual {
+		if listedIn(newExact, newWildcards, h) {
+			b.manualSynced[h] = true
+		}
 		if strings.HasPrefix(h, "*.") {
 			newWildcards[h[1:]] = true
 		} else {
@@ -842,11 +853,16 @@ func (b *Store) Remove(host string) { _ = b.RemoveErr(host) }
 func (b *Store) RemoveErr(host string) error {
 	host = strings.ToLower(strings.TrimSpace(host))
 	b.mu.Lock()
-	if strings.HasPrefix(host, "*.") {
-		delete(b.wildcards, host[1:])
-	} else {
-		delete(b.exact, host)
+	// An admin block of a host the control plane also supplies: drop only
+	// the admin's attribution, the control plane's entry stays enforced.
+	if !b.manualSynced[host] {
+		if strings.HasPrefix(host, "*.") {
+			delete(b.wildcards, host[1:])
+		} else {
+			delete(b.exact, host)
+		}
 	}
+	delete(b.manualSynced, host)
 	delete(b.manual, host)
 	delete(b.feedSrc, host)
 	b.markMainLocked()
@@ -893,6 +909,31 @@ func (b *Store) FeedList() []string {
 	return out
 }
 
+// listedIn reports whether a normalised host ("*.x" or "x") is in the given
+// enforcement maps.
+func listedIn(exact, wildcards map[string]bool, host string) bool {
+	if strings.HasPrefix(host, "*.") {
+		return wildcards[host[1:]]
+	}
+	return exact[host]
+}
+
+// HasNonManual reports whether host (normalised as Add does) is listed and
+// NOT an admin-added manual entry — on a managed data plane, an entry the
+// control plane supplied (or a feed added).
+func (b *Store) HasNonManual(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	var listed bool
+	if strings.HasPrefix(host, "*.") {
+		listed = b.wildcards[host[1:]]
+	} else {
+		listed = b.exact[host]
+	}
+	return listed && !b.manual[host]
+}
+
 // ListWithSource returns all blocklist entries annotated with their origin:
 // "manual" if added by an admin via the UI/API, "feed" if imported from a feed.
 func (b *Store) ListWithSource() []Entry {
@@ -931,6 +972,7 @@ func (b *Store) ClearAll() {
 	b.exact = map[string]bool{}
 	b.wildcards = map[string]bool{}
 	b.manual = map[string]bool{}
+	b.manualSynced = nil
 	b.feedSrc = map[string]string{}
 	b.markMainLocked()
 	b.markManualLocked()

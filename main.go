@@ -1987,6 +1987,14 @@ func applyHotReload(fc *FileConfig) {
 	// an independent service and still applies (the admin gate draws the same
 	// line per route: ha_write_classes.go).
 	reason, held := haWriteHold()
+	if !held {
+		// CFG-001: on a managed data plane every setting of the distributed
+		// part is control-plane-governed; the control plane's snapshot, not
+		// this node's YAML, decides them.
+		if why, governed := hotReloadDistributedGoverned(currentLocalAuthority()); governed {
+			reason, held = why, true
+		}
+	}
 	if held {
 		logger.Printf("Reload: distributed configuration (blocklist, policy, default action, rate limit, IP filter, "+
 			"rewrite rules) NOT reloaded: %q; node-local settings are applied. Send SIGHUP again once the hold is cleared",
