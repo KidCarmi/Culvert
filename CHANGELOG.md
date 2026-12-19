@@ -9,6 +9,20 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **An installer trust override now leaves a trace the appliance reports
+  (ADR-0066 RC6).** `CULVERT_MAINT_TRUST_UNVERIFIED_IMAGE` (which root-runs an
+  unverified image's agent installer and binary), `CULVERT_BOOTSTRAP_SKIP_VERIFY`
+  and the other `scripts/install.sh` trust overrides printed a terminal warning
+  and left nothing behind. Every install run now records the overrides it set,
+  by name and before its first trust decision (an empty list proves none); runs
+  that set one are never trimmed. The record is copied to
+  `/data/install_posture.jsonl`, and the new `install_trust_override` Diagnostics
+  row reports any run that set one. `install_posture_unreadable` reports a record
+  that cannot be read. The installer refuses a link at the record path. The row
+  is break-glass: a re-run does not undo an override, and the row is acknowledged
+  on the host, never from the admin API. See
+  `docs/operator/catalog-bootstrap-install-runbook.md`.
+
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and
   nothing waited for it, so a fast stop could exit first and leave the previous

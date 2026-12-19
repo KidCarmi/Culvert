@@ -67,6 +67,22 @@ capabilities:
     surfaces:
       effective_state: "proxy:GET /api/maintenance-agent"
     doc: "packaging/culvert-maint/config.example.toml"
+  # ADR-0066 RC6 (installer half): the record scripts/install.sh writes of the
+  # trust overrides each run honoured (names only), copied into /data. Written
+  # on the host side of the trust boundary and read-only to the product; its
+  # effective state is the install_trust_override diagnostics row. Never
+  # writable from the admin API (a compromised session would hide it).
+  - id: proxy.bootstrap.install_posture
+    class: bootstrap
+    owner: security
+    claims:
+      - "file:proxy:json:{dataDir}/install_posture.jsonl:at"
+      - "file:proxy:json:{dataDir}/install_posture.jsonl:installer"
+      - "file:proxy:json:{dataDir}/install_posture.jsonl:schema"
+      - "file:proxy:json:{dataDir}/install_posture.jsonl:trust_overrides[]"
+    surfaces:
+      effective_state: "proxy:GET /api/diagnostics"
+    doc: "docs/operator/catalog-bootstrap-install-runbook.md"
   - id: maint.host.trust_boundary
     class: bootstrap
     owner: maintenance-agent

@@ -182,3 +182,45 @@ channel, and `trust_schemes` that provisioned the host. Use it to answer "was th
 fleet member provisioned during a suspect catalog window?" without SSH. The record
 is also at `/data/bootstrap_decision.json` inside the appliance and is included in
 `/data` backups.
+
+### Installer trust overrides leave a trace
+
+Every run of `scripts/install.sh` records which trust overrides it set, by name and
+never by value, before its first trust decision. An empty list proves the run set
+none. The record is one JSON object per run in `$INSTALL_DIR/.install-posture.jsonl`
+on the host. Every run that set an override is kept; of the clean runs, only the most
+recent 50 are, so clean re-runs cannot trim an override away. After the stack is up
+the record is copied to `/data/install_posture.jsonl` in the appliance.
+
+The recorded overrides are `CULVERT_BOOTSTRAP_SKIP_VERIFY`,
+`CULVERT_INSTALL_ALLOW_TAG_DISCOVERY`, `CULVERT_MAINT_TRUST_UNVERIFIED_IMAGE`,
+`CULVERT_MAINT_FORCE_BUILD`, `CULVERT_PROXY_SEED_REF`, `CULVERT_PROXY_REPO`,
+`CULVERT_RELEASE_PROXY_REPO`, `CULVERT_GITHUB_REPO`, `CULVERT_GO_IMAGE` and
+`CULVERT_MAINT_COSIGN_IMAGE`. A name means the run set the variable, not that it
+used it. For example, `CULVERT_PROXY_SEED_REF` is ignored while a deployment keeps
+its pinned image. The trace errs on the side of reporting.
+
+When any recorded run set one, the operator diagnostics report (`GET /api/diagnostics`
+and the Diagnostics view) shows the `install_trust_override` warning. It names the
+overrides and the time of the latest run that set one. A record the appliance cannot
+read as the installer writes it is reported as `install_posture_unreadable`, never
+read as "no overrides". That covers malformed lines, unknown or case-variant keys,
+a link, a FIFO and an oversize file.
+
+The installer refuses a symlink or non-regular file at the host record path and says
+so: whoever owns the stack directory could plant one. It also replaces a link planted
+in the data volume rather than writing through it.
+
+The warning is break-glass: the admin API cannot clear it. **Re-running the installer
+does not undo an override.** A re-run keeps an existing deployment's pinned image and
+an already-installed maintenance agent. A repository chosen by override stays in the
+stack's `.env` and the agent's `config.toml`. To acknowledge the warning:
+
+1. Confirm or restore what the overrides covered:
+   - update the proxy to a signature-verified release;
+   - reinstall the maintenance agent from a signed release;
+   - reset any overridden repository in `.env` and `config.toml`.
+2. On the host, delete both copies of the record: `$INSTALL_DIR/.install-posture.jsonl`
+   and `install_posture.jsonl` in the proxy data volume.
+
+The record is a trace, not a control. Anyone with root on the host can remove it.

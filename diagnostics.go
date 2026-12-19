@@ -250,8 +250,10 @@ func buildOperatorContract() OperatorContract {
 	checks = append(checks, checkDataDirWriterPosture()...)
 	// Break-glass release-catalog signature mode (permissive/disabled).
 	// Contributes nothing in enforce mode or when release management is not
-	// composed on this node.
-	checks = append(checks, checkReleaseVerifyPosture()...)
+	// composed on this node. Then installer trust overrides (ADR-0066 RC6)
+	// recorded by an install run, or a record that cannot be read; nothing when
+	// no run used one. One statement: this function is at its funlen budget.
+	checks = append(append(checks, checkReleaseVerifyPosture()...), checkInstallTrustOverrides()...)
 	// Break-glass admin-route metadata gate in shadow (CULVERT_C2_ENFORCE=false).
 	// Contributes nothing in the default enforce mode.
 	checks = append(checks, checkAdminRouteEnforcement()...)
