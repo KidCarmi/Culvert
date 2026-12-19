@@ -309,6 +309,91 @@ func TestPolicyPut_Refusals(t *testing.T) {
 	}
 }
 
+// TestPolicyPut_RefusesEachKeysOwnInvalidValues (§8.3): a value outside
+// reconcile_on_startup's or resume_interrupted_gate's own closed set, alone in
+// the request (not only the cross-key "resume true with off" case), is refused
+// with its code and writes nothing: no overlay and no agent audit entry. That
+// includes values config.toml accepts but the write surface does not (an
+// empty value, a differently cased one) and a non-string JSON value.
+func TestPolicyPut_RefusesEachKeysOwnInvalidValues(t *testing.T) {
+	for _, c := range []struct {
+		name, set string
+		code      int
+		errCode   string
+	}{
+		{"reconcile unknown mode", `{"reconcile_on_startup":"adopt"}`, http.StatusBadRequest, "value_not_qualified"},
+		{"reconcile empty", `{"reconcile_on_startup":""}`, http.StatusBadRequest, "value_not_qualified"},
+		{"reconcile other case", `{"reconcile_on_startup":"Converge"}`, http.StatusBadRequest, "value_not_qualified"},
+		{"reconcile as a number", `{"reconcile_on_startup":1}`, http.StatusBadRequest, "invalid_request"},
+		{"resume as yes", `{"resume_interrupted_gate":"yes"}`, http.StatusBadRequest, "value_not_qualified"},
+		{"resume empty", `{"resume_interrupted_gate":""}`, http.StatusBadRequest, "value_not_qualified"},
+		{"resume other case", `{"resume_interrupted_gate":"True"}`, http.StatusBadRequest, "value_not_qualified"},
+		{"resume as a JSON boolean", `{"resume_interrupted_gate":false}`, http.StatusBadRequest, "invalid_request"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newPolicyRig(t, "", "")
+			code, resp := r.put(0, c.set, "", testRequestID)
+			if code != c.code || resp["error"] != c.errCode {
+				t.Fatalf("set %s: HTTP %d %v, want %d %s", c.set, code, resp, c.code, c.errCode)
+			}
+			if c.errCode == "value_not_qualified" {
+				if k, _ := resp["key"].(string); !strings.Contains(c.set, `"`+k+`"`) || k == "" {
+					t.Errorf("refusal names key %q, want the key of %s", k, c.set)
+				}
+			}
+			if b := r.overlayBytes(); b != nil {
+				t.Errorf("a refused write left an overlay: %s", b)
+			}
+			if a := r.audits("policy.update"); len(a) != 0 {
+				t.Errorf("a refused write was audited as an update: %+v", a)
+			}
+		})
+	}
+}
+
+// TestPolicyPut_AuditsAResumeWrite (§4): a write of resume_interrupted_gate
+// is audited by the agent before the overlay is written: policy.update
+// started then succeeded, for this request, attributed to the verified peer
+// uid, carrying the key's before and after values and the console's claimed
+// actor marked unverified.
+func TestPolicyPut_AuditsAResumeWrite(t *testing.T) {
+	r := newPolicyRig(t, "", "")
+	if code, resp := r.put(0, `{"resume_interrupted_gate":"true"}`, "", newID(1)); code != http.StatusOK {
+		t.Fatalf("first write: %d %v", code, resp)
+	}
+	r.advance(time.Minute)
+	if code, resp := r.put(1, `{"resume_interrupted_gate":"false"}`, "", newID(2)); code != http.StatusOK {
+		t.Fatalf("second write: %d %v", code, resp)
+	}
+	var mine []audit.Event
+	for _, e := range r.audits("policy.update") {
+		if e.OpID == newID(2) {
+			mine = append(mine, e)
+		}
+	}
+	if len(mine) != 2 || mine[0].Outcome != audit.OutcomeStarted || mine[1].Outcome != audit.OutcomeSucceeded {
+		t.Fatalf("policy.update entries for the resume write = %+v, want started then succeeded", mine)
+	}
+	for _, e := range mine {
+		if !strings.HasPrefix(e.Actor, "uid="+strconv.Itoa(os.Geteuid())) {
+			t.Errorf("actor %q, want the verified peer uid", e.Actor)
+		}
+		before, _ := e.Params["before"].(map[string]any)
+		after, _ := e.Params["after"].(map[string]any)
+		if before[config.KeyResumeInterruptedGate] != "true" || after[config.KeyResumeInterruptedGate] != "false" {
+			t.Errorf("audit before/after = %v / %v, want resume_interrupted_gate true -> false", before, after)
+		}
+		ca, _ := e.Params["claimed_actor"].(map[string]any)
+		if ca["user"] != "alice" || e.Params["claimed_actor_verified"] != false || e.Params["revision"] != float64(2) {
+			t.Errorf("audit params = %v", e.Params)
+		}
+	}
+	ov, _ := config.DecodeOverlay(r.overlayBytes())
+	if ov == nil || ov.Keys[config.KeyResumeInterruptedGate] != "false" || ov.RequestID != newID(2) {
+		t.Fatalf("overlay = %+v, want the audited write", ov)
+	}
+}
+
 // TestPolicyPut_ValidatorMessageNamesKeysOnly: a 422 carries the validator's
 // own message, which names keys and enum values only.
 func TestPolicyPut_ValidatorMessageNamesKeysOnly(t *testing.T) {

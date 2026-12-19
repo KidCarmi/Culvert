@@ -1695,10 +1695,10 @@ components:
           type: object
           additionalProperties: false
           properties:
-            reconcile_on_startup: { type: string, enum: [converge, 'off'] }
-            resume_interrupted_gate: { type: string, enum: ['true', 'false'] }
-            runtime_health_interval: { type: string, enum: ['off', 1m, 5m, 15m, 1h, 6h, 24h] }
-            runtime_recovery: { type: string, enum: ['off', restore_last_gated] }
+            reconcile_on_startup: { type: string, enum: [converge, 'off'], x-culvert-capability: maint.recovery.reconcile_on_startup }
+            resume_interrupted_gate: { type: string, enum: ['true', 'false'], x-culvert-capability: maint.recovery.resume_interrupted_gate }
+            runtime_health_interval: { type: string, enum: ['off', 1m, 5m, 15m, 1h, 6h, 24h], x-culvert-capability: maint.recovery.runtime_recovery }
+            runtime_recovery: { type: string, enum: ['off', restore_last_gated], x-culvert-capability: maint.recovery.runtime_recovery }
         unset:
           type: array
           maxItems: 4
