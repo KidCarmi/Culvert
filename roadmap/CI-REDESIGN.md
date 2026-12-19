@@ -4700,6 +4700,206 @@ Shortening the lane further needs one of these, each an owner decision:
   lane.
 * Together with #2399, the lane went from about 18.6 min to 8–12 min.
 
+## 28. Root shards packed two per runner (Variant 1, 2026-12-19)
+
+**Change.** The 4 root race shards now run on 2 runners instead of 4
+(`shards-per-runner: 2`, the engine default, so the Fast and QA gates both
+take it). The shards, their partition, the binary, the 40m per-process
+`-timeout`, the 50 min job limit and the verdict are unchanged.
+
+[run-root-shards.sh](../.github/scripts/run-root-shards.sh) starts each shard
+of a pack as its own `rootshard run-shard` process. Each shard keeps:
+
+* its own TMPDIR (`/tmp/r<N>`, kept short for socket paths);
+* its own evidence directory (`race-shards-<N>/shard-<N>`);
+* its own log (`run-shard-<N>.log`, also echoed with a `[shard N]` prefix);
+* its own exit status;
+* its own `qa-race-shard-<N>` artifact.
+
+The pack's step fails if any shard fails, and only after every shard has
+finished. A `RESOURCES` line records CPU, memory and pressure-stall figures;
+it is diagnostic only.
+
+**Why.** The priority is fleet throughput under the 40-runner limit. Root
+tests run serially and use about 0.75 of a core each (§27 profile), so a
+4-vCPU runner had spare capacity. Each extra job also costs about 2.5 min of
+setup, checkout, module download and binary download, plus billing round-up.
+
+**Rollback.** Set `shards-per-runner` to 1: one runner per shard, as before.
+
+`cmd/cireport` reads `Race · root shard 0+1` as shards 0 and 1. A packed
+shard's job time is its pack's.
+
+### 28.1 Pilot: 5 paired runs on the same SHA
+
+**Arms:**
+
+* Control A: main's engine, pinned by SHA, 4 runners × 1 shard.
+* Candidate B: the branch engine with `shards-per-runner: 2`.
+
+Each pair was triggered by one push, so both arms ran the same SHA at the same
+moment on the same runner pool. Each arm was a whole engine run: build, shards,
+lane, universe, verdict and floors. Pairs ran one at a time so the trial never
+saturated the pool.
+
+**Runs:**
+
+| Rep | Control A | Candidate B |
+|---|---|---|
+| 1 | 50499036036 | 50499035997 |
+| 2 | 50500635197 | 50500635130 |
+| 3 | 50502035763 | 50502035790 |
+| 4 | 50503486471 | 50503486500 |
+| 5 | 50504692497 | 50504692598 |
+
+Rep 1 failed in both arms; see the qualification section below.
+
+**Observed: verification.**
+
+| Check | Result, every rep |
+|---|---|
+| Binary | Built separately in each arm, same SHA-256 (`483c5f25…` for rep 1, `eccfee71…` for reps 2–5) |
+| Inventory | 13,322 (rep 1) / 13,326 tests and subtests, identical |
+| Outcomes | 0 differences; pass 13,283, skip 43, fail 0 (rep 1: one failure, the same in both arms) |
+| Skip sets | Identical |
+| `verdict.json`, `results.json` (minus timings) | Identical, except rep 4's merged-coverage count (next line) |
+| Merged coverage | 68,975 blocks in every run. Hit set identical in reps 2, 3, 5. Rep 4: one block covered in A only |
+| Floors | Same verdict in every pair (all passed in reps 2–5) |
+
+**Coverage noise in rep 4.** The block A covered and B did not is
+`internal/reqlog/persist.go:197.3,198.1`. It is the window where persistence
+stops between `enqueue`'s load and its lock. Control A runs disagree with each
+other by 1–2 blocks across reps:
+
+* that block was hit in 1 of 6 runs (A4 only);
+* `syslog_health.go:1403.4,1404.1` was hit in A3 and B3 only.
+
+The difference is within the control's own run-to-run variation, so it is not a
+packing effect. Both blocks go to the backlog for deterministic pinning, as §12
+did for earlier ones.
+
+**Observed: cost and time** (from the jobs API).
+
+| Rep | Billed root-shard min, A → B | Root path, min (A / B) | Gate wall, min (A / B) |
+|---|---|---|---|
+| 1 | 33 → 16 (−52 %) | 12.0 / 10.0 | 12.6 / 10.8 |
+| 2 | 29 → 19 (−34 %) | 11.5 / 11.7 | 12.5 / 12.4 |
+| 3 | 28 → 16 (−43 %) | 11.0 / 12.0 | 11.9 / 13.5 |
+| 4 | 28 → 16 (−43 %) | 10.5 / 10.4 | 11.4 / 11.3 |
+| 5 | 29 → 17 (−41 %) | 11.3 / 12.7 | 12.1 / 13.4 |
+| **Sum / median** | **147 → 84 (−42.9 %)** | 11.3 / 11.7 (+0.6 % summed) | 12.1 / 12.4 (+1.4 % summed) |
+
+* Root-shard runners per run: 4 → 2. Raw root-shard minutes: 139 → 79 (−42.9 %).
+* Whole engine run, billed: 237 → 179 min (−24.5 %).
+* Queue (job created → started): median 7 s (A) and 6.5 s (B). The pool was not
+  saturated during the trial.
+* Root path is run start to the last shard's end. Gate wall is run start to the
+  last job's end.
+* B's gate wall was longer where B's non-root lane was slower (reps 3 and 5:
+  lane path 12.8 and 12.5 min vs A's 9.6 and 9.9). The lane is identical code in
+  both arms, so that difference is runner speed.
+* Billed time fell in every pair (5/5; one-sided sign test p = 1/32). Rep 2
+  shows the spread: its B runners ran the same tests 1.22× slower overall,
+  against 0.88× in rep 1.
+
+**Observed: resources.** From the `RESOURCES` lines of B's pack jobs, reps 2–5,
+on 4 vCPU / 16 GiB runners.
+
+| Measure | Range |
+|---|---|
+| Mean CPU busy | 46–55 % |
+| Peak CPU busy | 77–100 % |
+| Peak memory used | 2.6–3.6 GiB |
+| Peak combined `root.test` RSS | 1.7–2.1 GiB |
+| CPU pressure stall ("some") | 21–61 s over 382–538 s (5–11 % of wall) |
+| Memory pressure stall | 0 s |
+| IO pressure stall | 7–11 s |
+
+* Per-test slowdown, B over A, tests ≥ 1 s: median 0.88–1.22, p90 1.07–1.52.
+  This range includes runner speed differences between arms.
+
+**Inferred:**
+
+* Under saturation, two fewer jobs per race run is two fewer queue waits, and
+  frees about 12 runner-minutes for other jobs. Queue gains were not measured
+  here.
+* No material latency regression. The root path and the lane are now about
+  equal, about 10–13 min each.
+
+### 28.2 Qualification
+
+**Timing-sensitive tests: `TestShadowExitC7_LatencyBudget`.** It sits in shard
+1, packed with shard 0. Same binary, 40 runs per mode (stress run
+50500882040).
+
+| Mode | Fails | Observe p99, median (max) | Shadow/observe ratio, median (max) | Runs needing a 2nd attempt |
+|---|---|---|---|---|
+| Solo | 0 / 40 | 18.3 ms (74.6 ms) | 0.84× (1.67×) | 0 |
+| Beside shard 0, looping | 0 / 40 | 29.1 ms (50.3 ms) | 0.82× (1.57×) | 0 |
+
+* Contention inflates both measurements of the same run, so the ratio, the
+  gated value, does not move. The 5.0× ceiling keeps a margin of more than 3×.
+* Packing does not rely on the test's 3-attempt design.
+
+**Amplified contention.** Both packs were run beside two extra CPU burners: 4
+busy processes on 4 vCPU, CPU busy 91–95 %, CPU stall 153–327 s.
+
+* Inventory and outcomes were identical to control A (13,326 tests, 0
+  differences).
+* Tests ran 1.38× slower (median; p90 2.5×, max 3.5×).
+* The suite therefore keeps a wide margin over the 0.9–1.2× that real packing
+  costs.
+
+**Failure paths.**
+
+| Case | Run | Result |
+|---|---|---|
+| A failing shard | Rep 1 | A trial-only pin without a revision comment failed shard 3 in both arms. In B, shard 2 exited 0, shard 3 exited 1 and was named, pack 2+3 failed, the verdict failed |
+| A cancelled pack | 50506216227 | Cancelled mid-run. The verdict still ran (`always()`): no usable evidence for shards 0–3, `race-shard=cancelled`, failure |
+| Script contract | Unit tests, `qa_race_shards_pack_test.go` | Independent TMPDIR, evidence and log; concurrent start; one failing shard fails the pack only after both finish; malformed invocations are refused. A mutation that always exits 0, and one that runs shards sequentially, are each caught |
+| `cireport` names | Unit test, `TestShardJobIndices_PackedNames` | Packed names are read. Mutation to the old regex is caught |
+
+**Fast-gate dispatches on the integration branch** (head 8b4eabb4b, the real
+gate with `harden-runner` and the privileged job). Dispatches on one ref share a
+cancel-in-progress group, so they ran one at a time; the first audit dispatch
+was cancelled by the next dispatch and run again.
+
+| Dispatch | Run | Aggregate | Caught by |
+|---|---|---|---|
+| `unsharded_audit=true` | 50509500884 | success | Audit · sharded vs unsharded, details below |
+| `shard-evidence-missing` | 50507915903 | failure | Verdict: "shard 0: no usable evidence"; the 0+1 pack job stayed green, so only the evidence check could catch it |
+| `shard-profile-truncated` | 50513024733 | failure | Verdict: root profile block universe differs from shard 0's |
+| `producer-fails` | 50514436463 | failure | Verdict: universe has no usable evidence; producer check: `race-universe did not succeed` |
+| `coverage-floor-fails` | 50515730887 | failure | Floors, after the real profile was uploaded |
+
+The audit, against the unsharded reference on the same SHA:
+
+* Root entries 9,306 = 9,306 = 9,306 (reference, discovered, packed run).
+* Subtests 7,902 = 7,902; packages 147 = 147; skip sets identical.
+* Blocks covered only in the reference: 0.
+* One block covered only in the packed run (`release_api.go:774.4,775.1`).
+* Floor verdicts equal.
+
+### 28.3 Variant 2 and capacity-aware modes (next)
+
+Variant 2 is 8 logical shards on 4 runners. Each runner would carry two
+half-size shards (about 3.5–4 min of tests each), cutting the root path by
+about 3–4 min at the same runner count as before §28. Per-job overhead stays
+at about 2.5 min, so the shards' share of the job shrinks.
+
+Questions to measure before any adaptive scheduling:
+
+1. Does 8-way partitioning balance? The longest single test is 62 s, and the
+   top 100 tests are 44 % of the time.
+2. Does the root path still matter, or does the lane (about 8–12 min) bound
+   the gate?
+3. Does a capacity signal (queue depth or runner availability at plan time)
+   exist that a run can read without a privileged token?
+
+Policy: no adaptive scheduling until a measured benefit exists. If the lane
+bounds the gate, Variant 2's latency gain is zero, and efficiency mode
+(Variant 1) is the only mode needed.
+
 ## Package-isolation follow-up (2026-09-30)
 
 The new [package-isolation program](PACKAGE-ISOLATION.md) revisits current root
