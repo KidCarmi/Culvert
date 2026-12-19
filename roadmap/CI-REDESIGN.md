@@ -4880,25 +4880,87 @@ The audit, against the unsharded reference on the same SHA:
 * One block covered only in the packed run (`release_api.go:774.4,775.1`).
 * Floor verdicts equal.
 
-### 28.3 Variant 2 and capacity-aware modes (next)
+### 28.3 Variant 2: 8 logical shards on 4 runners (2026-12-19)
 
-Variant 2 is 8 logical shards on 4 runners. Each runner would carry two
-half-size shards (about 3.5–4 min of tests each), cutting the root path by
-about 3–4 min at the same runner count as before §28. Per-job overhead stays
-at about 2.5 min, so the shards' share of the job shrinks.
+**Trial.** 3 paired runs on the same SHA, after §28.4's timing refresh. Both
+arms used main's engine; the only difference was `shards`.
 
-Questions to measure before any adaptive scheduling:
+* v1 is the current design: `shards: 4`, 2 per runner.
+* v2 is `shards: 8`, 2 per runner (4 runners).
 
-1. Does 8-way partitioning balance? The longest single test is 62 s, and the
-   top 100 tests are 44 % of the time.
-2. Does the root path still matter, or does the lane (about 8–12 min) bound
-   the gate?
-3. Does a capacity signal (queue depth or runner availability at plan time)
-   exist that a run can read without a privileged token?
+| Rep | v1 run | v2 run |
+|---|---|---|
+| 1 | 50523789037 | 50523789084 |
+| 2 | 50525253131 | 50525253125 |
+| 3 | 50526463623 | 50526463577 |
 
-Policy: no adaptive scheduling until a measured benefit exists. If the lane
-bounds the gate, Variant 2's latency gain is zero, and efficiency mode
-(Variant 1) is the only mode needed.
+**Observed:**
+
+| Measure (median of 3) | v1 | v2 |
+|---|---|---|
+| Root path (run start → last shard end) | 11.2 min | 7.4 min (−34 %) |
+| Non-root lane path | 10.9 min | 8.9 min (identical work in both arms: runner speed) |
+| Gate wall | 13.4 min | 9.6 min |
+| Billed root-shard minutes, sum of 3 | 51 | 55 (+7.8 %) |
+| Raw root-shard minutes, sum of 3 | 48.2 | 48.2 (±0) |
+| Concurrent root-shard runners | 2 | 4 |
+| Queue, median | 8 s | 11 s |
+
+* Shard test-seconds: v2 shards ran 163–253 s, against 371–496 s for v1.
+* Equivalence (reps 2–3, both green):
+  * inventory identical (13,326), 0 outcome differences, skip sets identical;
+  * 68,975 blocks in each run;
+  * 2–5 blocks hit in one arm only (next section).
+* `TestShadowExitC7_LatencyBudget` ratio: 0.87–1.21×.
+* Rep 1 v1 failed in its verdict job, which could not fetch `qa-race-shard-0`
+  (`GetSignedArtifactURL: ECONNRESET`). The artifact was uploaded intact
+  (1.08 MB), and both pack jobs passed. The verdict failed closed, as it must.
+  This is an artifact-service transport fault, independent of the design: the
+  download count per run is the same.
+
+**Coverage blocks that differ between arms:**
+
+| Block | Covered in |
+|---|---|
+| `idp_metadata_health.go:338.4,338.79` and `339.5,340.1` | v1 only, both reps |
+| `release_api.go:774.4,775.1` | v1 only, one rep |
+| `geoip.go:141.3,144.1` | v2 only, one rep |
+| `syslog_health.go:1449.4,1455.11` | v2 only, one rep |
+
+The `idp_metadata_health.go` pair differed in both reps. It may depend on
+which tests share a process, not just on timing. It must be pinned or
+explained before an 8-shard partition is adopted.
+
+**Inferred:**
+
+* **Cost.** v2 costs the same raw runner time as v1. Its billed time is about
+  8 % higher (round-up on twice as many jobs), and it needs twice the
+  concurrent runners. v2 still beats the pre-§28 design on both axes: about
+  18 billed root-shard minutes per run against about 29, and a shorter root
+  path.
+* **Latency.** The lane now bounds the gate. With v2, the lane ended last in
+  all 3 reps, so v2's root path gain reaches the gate wall only down to the
+  lane. With each pair's v1 lane held fixed, the wall gain is 1.7, 0 and
+  0 min. With the v2 lanes, it is 3.7, 0.7 and 2.8 min. Expect 0–4 min,
+  about 1 min typical.
+* **Under saturation**, v2's two extra concurrent jobs each wait for a slot,
+  which can erase that gain.
+
+**Decision: keep Variant 1. Do not implement adaptive scheduling.**
+
+* The strategic priority is fleet throughput. v1 holds half the concurrent
+  runners for about the same runner minutes.
+* The latency benefit v2 would add in a "latency mode" is bounded by the lane
+  and is about 1 min typical. That is not a demonstrated benefit large enough
+  to justify a scheduler.
+* A capacity-aware switch has no reliable input. The 40-runner limit is
+  account-wide, and a run's token sees only this repository's queue.
+* A switch would also alternate between two partitions, whose coverage
+  evidence is not yet block-identical (see the `idp_metadata_health.go`
+  blocks).
+
+**Revisit when** the lane drops below about 7 min. The root path then bounds
+the gate again, and v2 (static, no adaptivity) becomes the latency option.
 
 ### 28.4 Timing refresh for the packed shards
 
@@ -4934,6 +4996,30 @@ comes off the root path at no runner cost.
 **Qualification.** The new partition changes which tests share a process, so
 same-SHA equivalence is the check, as in §24.5. It is recorded in the pull
 request.
+
+### 28.5 Backlog from §28 (ranked)
+
+1. **Pin the timing-dependent coverage blocks** seen in §28.1, §28.2 and §28.3,
+   as §12 did for earlier ones. They make coverage evidence differ between
+   identical runs and blur every equivalence check:
+   * `internal/reqlog/persist.go:197`;
+   * `syslog_health.go:1403` and `syslog_health.go:1449`;
+   * `release_api.go:774`;
+   * `admin_settings.go:1256`;
+   * `rewrite_identity.go:189`;
+   * `internal/geoip/geoip.go:141`;
+   * `idp_metadata_health.go:338–340`. Check this one first for a dependence
+     on which tests share a process.
+2. **Shorten the non-root lane.** It now bounds the race gate (§28.3). Its
+   floor is `internal/contracts/surface` and `cmd/contractcheck` (§27).
+3. **Artifact transport fault (owner decision).** One `ECONNRESET` from the
+   artifact service fails the gate closed (§28.3, rep 1). A bounded retry of
+   the download step alone would be checked by the artifact digest and by
+   every verdict check, so it could not turn a failure into a pass. It is
+   still a retry, which needs the owner's approval under the no-retries rule.
+   Until then the gate stays fail-closed, and such a run gets its single
+   allowed re-run.
+4. **Variant 2** only under the "revisit" condition above.
 
 ## Package-isolation follow-up (2026-09-30)
 
