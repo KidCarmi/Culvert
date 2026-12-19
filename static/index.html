@@ -12464,12 +12464,35 @@ async function cdrRunTest(file) {
 
 // ── Audit tab ────────────────────────────────────────────────────────────
 
+// CDR outcomes are request-log rows (cdr_proxy.go records CDR_SANITIZED,
+// CDR_BLOCKED and CDR_ERROR), served by GET /api/logs. The status filter runs
+// server-side so ordinary traffic cannot push CDR rows out of the page; "All"
+// asks once per CDR status and merges newest-first.
+const CDR_AUDIT_STATUSES = ['CDR_SANITIZED', 'CDR_BLOCKED', 'CDR_ERROR'];
+// Each load fetches only the selected status, so responses to superseded
+// selections can arrive after the current one; only the newest load renders.
+let cdrAuditLoadSeq = 0;
+
 async function cdrLoadAudit() {
+  const seq = ++cdrAuditLoadSeq;
+  const want = cdrState.auditFilter || 'all';
+  const statuses = want === 'all' ? CDR_AUDIT_STATUSES : [want];
   try {
-    const d = await api('/api/requests?limit=200').catch(() => ({ entries: [] }));
-    const all = (d.entries || []).filter(e => (e.status || '').startsWith('CDR_'));
+    const pages = await Promise.all(statuses.map(s =>
+      api('/api/logs?status=' + encodeURIComponent(s) + '&limit=200')));
+    const all = pages.flatMap(d => (d && d.logs) || [])
+      .sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    if (seq !== cdrAuditLoadSeq) return;
     cdrRenderAudit(all);
-  } catch (e) { toast('Audit load failed: ' + e.message, 'error'); }
+  } catch (e) {
+    if (seq !== cdrAuditLoadSeq) return;
+    // A failed load must not read as "no CDR events".
+    const tbody = document.getElementById('cdr-audit-tbody');
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="6" class="muted" style="color:var(--red)">Could not load CDR events: ${escHtml(e.message || String(e))}</td></tr>`;
+    }
+    toast('Audit load failed: ' + (e.message || String(e)), 'error');
+  }
 }
 
 function cdrAuditFilter(which) {
