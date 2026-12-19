@@ -395,9 +395,10 @@ func LoadAdminSettings(path string) {
 	if rep, mErr := migrateSaaSFeedStore(&s, path, data, time.Now); mErr != nil {
 		if errors.Is(mErr, ErrSaaSSchemaTooNew) {
 			// A feed-store schema newer than this binary supports: fail CLOSED.
-			// The values are kept verbatim in the holder (the file is left
-			// untouched — the migration refused to write — and an unrelated save
-			// must write them back unchanged for a later re-upgrade), and
+			// The five feed values this binary knows are kept unchanged in the
+			// holder (the file is left untouched — the migration refused to
+			// write — and an unrelated save writes them back for a later
+			// re-upgrade; fields only the newer schema defines are not kept), and
 			// resolveSaaSFeedConfigFrom refuses the newer schema, so every
 			// consumer sees an invalid configuration and the feed stays off.
 			// Blanking the URL here did neither: it enabled the built-in URL and

@@ -58,16 +58,23 @@ func TestSaaSFeedIntegrity_RollbackOnManagedDPDoesNotMutateFeedConfig(t *testing
 	r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/config/versions", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	rollbackConfigVersion(w, r)
-	t.Logf("rollback status=%d", w.Code)
+	if w.Code != http.StatusOK {
+		t.Fatalf("rollback on a managed DP must succeed for the node-owned surfaces: status %d: %s", w.Code, w.Body.String())
+	}
 
 	if got := getSaaSFeedDurable(); got != cpState {
 		t.Errorf("rollback on a managed DP replaced the CP-authoritative feed config: got %+v, want %+v", got, cpState)
 	}
-	if raw, err := os.ReadFile(settingsPath); err == nil {
-		var s AdminSettings
-		if json.Unmarshal(raw, &s) == nil && s.SaaSFeedEnabled {
-			t.Errorf("rollback on a managed DP persisted saas_feed_enabled=true to admin_settings.json")
-		}
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatalf("rollback wrote no admin_settings.json, so the persisted check proves nothing: %v", err)
+	}
+	var s AdminSettings
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatalf("admin_settings.json: %v", err)
+	}
+	if s.SaaSFeedEnabled {
+		t.Errorf("rollback on a managed DP persisted saas_feed_enabled=true to admin_settings.json")
 	}
 }
 

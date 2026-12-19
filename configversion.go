@@ -99,16 +99,20 @@ func captureConfigBackup() *configBackup {
 		// snapshot, apply skips).
 		PACProfiles: nonNilProfiles(profCfg.Profiles),
 		PACPools:    nonNilPools(profCfg.Pools),
-		// SaaS feed config (F3a-2). Captured RESOLVED so protocol/url are always
-		// non-empty and a same-version rollback round-trips deterministically;
-		// managed/enabled/refresh are captured RAW from the durable holder. A
-		// pre-F3a-2 snapshot lacks the fields (protocol → "") so applyConfigBackup
-		// skips the block (keeps current). No downloader is touched.
+		// SaaS feed config (F3a-2). Captured as this binary runs it: RESOLVED
+		// protocol/url (always non-empty, so a same-version rollback round-trips
+		// deterministically) and RAW managed/enabled/refresh. A configuration
+		// this binary cannot resolve (a newer store schema, a legacy URL) runs
+		// off, so it is captured off, exactly as export writes it: rollback
+		// stamps the current schema, and must not turn a feed that was off on.
+		// A pre-F3a-2 snapshot lacks the fields (protocol → "") so
+		// applyConfigBackup skips the block (keeps current). No downloader is
+		// touched.
 		SaaSFeedManaged:        captureSaaSFeedManaged(),
 		SaaSFeedEnabled:        captureSaaSFeedEnabled(),
 		SaaSFeedURL:            captureSaaSFeedURL(),
 		SaaSFeedProtocol:       captureSaaSFeedProtocol(),
-		SaaSFeedRefreshSeconds: getSaaSFeedDurable().RefreshSeconds,
+		SaaSFeedRefreshSeconds: captureSaaSFeedRefreshSeconds(),
 		// CategoryOverrides: captured non-nil (pointer) so a zero-override state
 		// round-trips as `{}` (a wipe on apply); nil = pre-extension snapshot, apply
 		// skips.
@@ -116,17 +120,38 @@ func captureConfigBackup() *configBackup {
 	}
 }
 
-// captureSaaSFeed* read the resolved/raw durable feed config for a config-version
-// snapshot. Split into helpers so the CurrentConfigSnapshot capture-owner AST scan
-// is unaffected and the resolution failure path is handled once.
+// captureSaaSFeed* read the durable feed config for a config-version snapshot
+// and a config export (exportSaaSFeedConfig), so both record the same thing.
+// Split into helpers so the CurrentConfigSnapshot capture-owner AST scan is
+// unaffected. When the configuration does not resolve in this binary the feed
+// runs off, and the capture says so: enabled false, no URL (the import gate
+// would refuse an unsupported one), the v1 protocol, and the refresh only when
+// valid. Managed stays raw: it records the operator's choice, not a runtime
+// state.
 func captureSaaSFeedManaged() bool { return getSaaSFeedDurable().Managed }
-func captureSaaSFeedEnabled() bool { return getSaaSFeedDurable().Enabled }
+
+func captureSaaSFeedEnabled() bool {
+	if _, err := resolvedSaaSFeedConfig(); err != nil {
+		return false
+	}
+	return getSaaSFeedDurable().Enabled
+}
 
 func captureSaaSFeedURL() string {
 	if resolved, err := resolvedSaaSFeedConfig(); err == nil {
 		return resolved.URL
 	}
-	return getSaaSFeedDurable().URL
+	return ""
+}
+
+func captureSaaSFeedRefreshSeconds() int64 {
+	refresh := getSaaSFeedDurable().RefreshSeconds
+	if _, err := resolvedSaaSFeedConfig(); err != nil {
+		if _, rerr := resolveFeedRefresh(refresh); rerr != nil {
+			return 0
+		}
+	}
+	return refresh
 }
 
 func captureSaaSFeedProtocol() string {

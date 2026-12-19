@@ -2855,19 +2855,10 @@ func mergeImportedRewriteRules(live, incoming []RewriteRule) []RewriteRule {
 func exportSaaSFeedConfig(b *configBackup) {
 	if _, err := resolvedSaaSFeedConfig(); err != nil {
 		logger.Printf("ConfigExport: saas feed configuration exported as disabled: this version cannot honour it: %q", sanitizeLog(err.Error()))
-		d := getSaaSFeedDurable()
-		b.SaaSFeedManaged = d.Managed
-		b.SaaSFeedEnabled = false
-		b.SaaSFeedURL = ""
-		b.SaaSFeedProtocol = saasFeedProtocolV1
-		if _, rerr := resolveFeedRefresh(d.RefreshSeconds); rerr == nil {
-			b.SaaSFeedRefreshSeconds = d.RefreshSeconds
-		}
-		return
 	}
 	b.SaaSFeedManaged = captureSaaSFeedManaged()
 	b.SaaSFeedEnabled = captureSaaSFeedEnabled()
 	b.SaaSFeedURL = captureSaaSFeedURL()
 	b.SaaSFeedProtocol = captureSaaSFeedProtocol()
-	b.SaaSFeedRefreshSeconds = getSaaSFeedDurable().RefreshSeconds
+	b.SaaSFeedRefreshSeconds = captureSaaSFeedRefreshSeconds()
 }

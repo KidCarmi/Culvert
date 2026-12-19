@@ -261,7 +261,8 @@ func ResolveSaaSFeedConfig(s *AdminSettings) (SaaSFeedConfig, error) {
 	// binary cannot know what the newer fields mean, so every consumer (the
 	// scheduler's authority resolution, the admin view, the cluster snapshot,
 	// export) sees it as invalid and the feed stays off. The holder keeps the
-	// values verbatim, so an unrelated save writes them back unchanged.
+	// five feed values this binary knows, so an unrelated save writes them
+	// back unchanged (fields only the newer schema defines are not kept).
 	if s.SaaSStoreSchemaVersion > saasStoreSchemaVersion {
 		return SaaSFeedConfig{}, fmt.Errorf("%w: file=%d supported=%d", ErrSaaSSchemaTooNew, s.SaaSStoreSchemaVersion, saasStoreSchemaVersion)
 	}

@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -204,5 +205,73 @@ func TestSaaSFeedUnhonourable_ControlPlanePublishesUnresolvableFeedAsOff(t *test
 	setSaaSFeedDurable(saasFeedDurable{Managed: true, Enabled: true, URL: builtinSaaSFeedURL, Protocol: saasFeedProtocolV1, SchemaVersion: saasStoreSchemaVersion})
 	if snap := CurrentConfigSnapshot(); snap.SaaSFeedEnabled == nil || !*snap.SaaSFeedEnabled {
 		t.Errorf("control: a resolvable enabled configuration was not published as enabled: %v", snap.SaaSFeedEnabled)
+	}
+}
+
+// An HA standby (or a promoted data plane) whose settings file carries a newer
+// feed-store schema adopts the leader's full configuration through the
+// snapshot. The leader resolved that configuration in this binary's schema,
+// so adopting it must make it runnable here: otherwise the node, once
+// promoted, refuses its own adopted configuration and publishes the feed as
+// off to every data plane.
+func TestSaaSFeedUnhonourable_AdoptedSnapshotConfigRunsOnNewerSchemaNode(t *testing.T) {
+	f3a2ResetFeedDurable(t)
+	f3a2SwapOverrides(t)
+	f3a2SwapRole(t, "control-plane")
+	setSaaSFeedDurable(saasFeedDurable{Managed: true, Enabled: true, URL: builtinSaaSFeedURL, Protocol: saasFeedProtocolV1, SchemaVersion: saasStoreSchemaVersion + 1})
+
+	applySnapshotSaaSFeed(ConfigSnapshot{SaaSFeedManaged: boolPtr(true), SaaSFeedEnabled: boolPtr(true),
+		SaaSFeedURL: builtinSaaSFeedURL, SaaSFeedProtocol: saasFeedProtocolV1, SaaSFeedRefreshSeconds: 3600})
+
+	res := resolveFeedAuthority(resolveFeedAuthorityInput{Authority: authorityControlPlane, Durable: getSaaSFeedDurable()})
+	if !res.Ready || !res.Config.runtimeEnabled() {
+		t.Fatalf("promoted standby refuses the leader's adopted configuration: ready=%v enabled=%v detail=%q", res.Ready, res.Config.runtimeEnabled(), res.Detail)
+	}
+	if snap := CurrentConfigSnapshot(); snap.SaaSFeedEnabled == nil || !*snap.SaaSFeedEnabled {
+		t.Fatalf("promoted standby publishes saas_feed_enabled=%v to every data plane", snap.SaaSFeedEnabled)
+	}
+}
+
+// Control: a snapshot that does not carry a full configuration (a control
+// plane that published its unresolvable feed as off, with no URL) does not
+// make the newer-schema store runnable.
+func TestSaaSFeedUnhonourable_PartialSnapshotKeepsNewerSchemaOff(t *testing.T) {
+	f3a2ResetFeedDurable(t)
+	f3a2SwapOverrides(t)
+	f3a2SwapRole(t, "control-plane")
+	setSaaSFeedDurable(saasFeedDurable{Managed: true, Enabled: true, URL: builtinSaaSFeedURL, Protocol: saasFeedProtocolV1, SchemaVersion: saasStoreSchemaVersion + 1})
+
+	applySnapshotSaaSFeed(ConfigSnapshot{SaaSFeedManaged: boolPtr(true), SaaSFeedEnabled: boolPtr(true)})
+
+	if res := resolveFeedAuthority(resolveFeedAuthorityInput{Authority: authorityControlPlane, Durable: getSaaSFeedDurable()}); res.Ready && res.Config.runtimeEnabled() {
+		t.Fatal("a snapshot without URL and protocol made a newer-schema store runnable")
+	}
+}
+
+// A configuration version records the feed as this binary runs it. A version
+// captured while the store could not be resolved (newer schema) recorded a
+// feed that was off; rolling back to it must not turn the feed on.
+func TestSaaSFeedUnhonourable_RollbackToVersionCapturedWhileUnresolvableStaysOff(t *testing.T) {
+	f3a2ResetFeedDurable(t)
+	f3a2SwapOverrides(t)
+	swapAdminSettingsPath(t, filepath.Join(t.TempDir(), "admin_settings.json"))
+	f3a2IsolateConfigWriters(t)
+	f3a2SwapRole(t, "standalone")
+
+	setSaaSFeedDurable(saasFeedDurable{Managed: true, Enabled: true, URL: builtinSaaSFeedURL, Protocol: saasFeedProtocolV1, SchemaVersion: saasStoreSchemaVersion + 1})
+	saveConfigVersion("tester", "unrelated change")
+	ver := configVersions.Seq()
+
+	body, _ := json.Marshal(map[string]any{"version": ver})
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/config/versions", strings.NewReader(string(body)))
+	w := httptest.NewRecorder()
+	rollbackConfigVersion(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("rollback status %d: %s", w.Code, w.Body.String())
+	}
+	d := getSaaSFeedDurable()
+	if res, err := ResolveSaaSFeedConfig(&AdminSettings{SaaSFeedManaged: d.Managed, SaaSFeedEnabled: d.Enabled, SaaSFeedURL: d.URL,
+		SaaSFeedProtocol: d.Protocol, SaaSFeedRefreshSeconds: d.RefreshSeconds, SaaSStoreSchemaVersion: d.SchemaVersion}); err == nil && res.runtimeEnabled() {
+		t.Fatalf("rollback to a version captured while the feed was off enabled it: %+v", d)
 	}
 }

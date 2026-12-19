@@ -7,6 +7,12 @@ package main
 // surface keeps the full round-trip guarantee: this test fails if the
 // exception grows past the rows named in dpControlPlaneOwnedRows, or if a
 // control-plane-owned row is overwritten.
+//
+// The content-scan (DPI) patterns are the one other surface a managed data
+// plane refuses to edit locally (ui_security.go), yet a rollback still
+// restores them here. CFG-001 records that as an open ownership question:
+// this test pins today's behaviour so a change to it is a deliberate
+// amendment, not a certification that the restore is correct.
 
 import (
 	"reflect"

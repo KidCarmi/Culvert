@@ -2329,6 +2329,16 @@ func applySnapshotSaaSFeed(snap ConfigSnapshot) {
 		d.RefreshSeconds = snap.SaaSFeedRefreshSeconds
 		changed = true
 	}
+	// A snapshot carrying the full configuration (URL and protocol) is one the
+	// leader resolved in this binary's schema, so the adopted holder is in it
+	// too. Without this an HA standby (or a promoted data plane) whose own file
+	// carried a newer store schema kept refusing the leader's configuration
+	// and, once promoted, published the feed as off to every data plane. A
+	// partial snapshot (a leader that published its unresolvable feed as off,
+	// with no URL) leaves the marker alone.
+	if snap.SaaSFeedURL != "" && snap.SaaSFeedProtocol != "" {
+		d.SchemaVersion = saasStoreSchemaVersion
+	}
 	if changed {
 		// A managed DP must not retain a conflicting local feed policy: publish the
 		// CP-overlaid state so it wins. In-memory only, BYTE-IDENTICAL to the
