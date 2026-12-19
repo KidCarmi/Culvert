@@ -1060,49 +1060,111 @@ func apiSecYARAReload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// apiSecYARARules handles list + CRUD for YARA rule files:
-//
-//	GET    /api/security-scan/yara/rules           — list rule files + contained rule names
-//	GET    /api/security-scan/yara/rules/{name}    — read one rule file source (name = file stem)
-//	POST   /api/security-scan/yara/rules           — create rule file (JSON body)
-//	PUT    /api/security-scan/yara/rules/{name}    — update rule file (JSON body)
-//	DELETE /api/security-scan/yara/rules/{name}    — remove rule file
-//
-// yaraSettingsMap returns the current YARA engine runtime config as a map
-// suitable for JSON serialisation.
-// yaraSettingsMap renders the live values. ONLY safe where the caller already
-// holds adminSettingsMu (the settings PUT precondition) — response and audit
-// sites use a coherent yaraSettingsTarget snapshot via yaraSettingsMapOf
-// instead (2E-A-2 §1: the six values are installed together under
-// adminSettingsMu, so a lock-free multi-read can observe a torn mix).
-func yaraSettingsMap() map[string]any {
-	return map[string]any{
-		"enabled":        yaraGetEnabled(),
-		"timeout_secs":   yaraGetTimeoutSecs(),
-		"max_inflight":   yaraGetMaxInflight(),
-		"on_timeout":     yaraGetOnTimeout(),
-		"on_saturation":  yaraGetOnSaturation(),
-		"alert_degraded": yaraGetAlertDegraded(),
+// Accepted ranges for the YARA engine settings. ONE definition shared by the
+// admin PUT (validateYARASettings) and the restart/restore load path
+// (applyAdminYARA), so a persisted value the API would refuse is refused on
+// load too.
+const (
+	yaraTimeoutSecsMin = 1
+	yaraTimeoutSecsMax = 60
+	yaraMaxInflightMin = 1
+	yaraMaxInflightMax = 500
+)
+
+// validateYARATimeoutSecs checks the per-regex match timeout bound.
+func validateYARATimeoutSecs(n int64) error {
+	if n < yaraTimeoutSecsMin || n > yaraTimeoutSecsMax {
+		return fmt.Errorf("timeout_secs must be between %d and %d", yaraTimeoutSecsMin, yaraTimeoutSecsMax)
 	}
+	return nil
+}
+
+// validateYARAMaxInflight checks the in-flight regex-goroutine cap bound.
+func validateYARAMaxInflight(n int64) error {
+	if n < yaraMaxInflightMin || n > yaraMaxInflightMax {
+		return fmt.Errorf("max_inflight must be between %d and %d", yaraMaxInflightMin, yaraMaxInflightMax)
+	}
+	return nil
+}
+
+// validateYARAPosture checks that v is one of the two posture constants; the
+// engine treats any other string as fail_closed while GET would echo it.
+func validateYARAPosture(field, v string) error {
+	if v != yaraFailClosed && v != yaraFailOpenWithAlert {
+		return fmt.Errorf("%s must be %q or %q", field, yaraFailClosed, yaraFailOpenWithAlert)
+	}
+	return nil
 }
 
 // validateYARASettings returns an error if any setting value is out of range.
 func validateYARASettings(timeoutSecs, maxInflight int64, onTimeout, onSaturation string) error {
-	if timeoutSecs < 1 || timeoutSecs > 60 {
-		return fmt.Errorf("timeout_secs must be between 1 and 60")
+	if err := validateYARATimeoutSecs(timeoutSecs); err != nil {
+		return err
 	}
-	if maxInflight < 1 || maxInflight > 500 {
-		return fmt.Errorf("max_inflight must be between 1 and 500")
+	if err := validateYARAMaxInflight(maxInflight); err != nil {
+		return err
 	}
-	valid := map[string]bool{yaraFailClosed: true, yaraFailOpenWithAlert: true}
-	if !valid[onTimeout] {
-		return fmt.Errorf("on_timeout must be %q or %q", yaraFailClosed, yaraFailOpenWithAlert)
+	if err := validateYARAPosture("on_timeout", onTimeout); err != nil {
+		return err
 	}
-	if !valid[onSaturation] {
-		return fmt.Errorf("on_saturation must be %q or %q", yaraFailClosed, yaraFailOpenWithAlert)
-	}
-	return nil
+	return validateYARAPosture("on_saturation", onSaturation)
 }
+
+// yaraSettingsPatch is the PUT body. Every setting is a pointer because the
+// published SetYARASettings schema requires none of them: an OMITTED field
+// keeps its current value (a body that only tunes the timeout must not turn
+// the engine off by decoding the absent booleans as false). An explicit JSON
+// null is indistinguishable from omission and is treated the same way.
+type yaraSettingsPatch struct {
+	Enabled       *bool   `json:"enabled"`
+	TimeoutSecs   *int64  `json:"timeout_secs"`
+	MaxInflight   *int64  `json:"max_inflight"`
+	OnTimeout     *string `json:"on_timeout"`
+	OnSaturation  *string `json:"on_saturation"`
+	AlertDegraded *bool   `json:"alert_degraded"`
+	IfRevision    string  `json:"ifRevision"`
+}
+
+// mergeOnto returns cur with every supplied field replaced.
+func (p *yaraSettingsPatch) mergeOnto(cur yaraSettingsTarget) yaraSettingsTarget {
+	if p.Enabled != nil {
+		cur.Enabled = *p.Enabled
+	}
+	if p.TimeoutSecs != nil {
+		cur.TimeoutSecs = *p.TimeoutSecs
+	}
+	if p.MaxInflight != nil {
+		cur.MaxInflight = *p.MaxInflight
+	}
+	if p.OnTimeout != nil {
+		cur.OnTimeout = *p.OnTimeout
+	}
+	if p.OnSaturation != nil {
+		cur.OnSaturation = *p.OnSaturation
+	}
+	if p.AlertDegraded != nil {
+		cur.AlertDegraded = *p.AlertDegraded
+	}
+	return cur
+}
+
+// validateSupplied validates only the fields the request carries, before the
+// writer lock is taken (so a malformed body is a 400 ahead of any 409 fence
+// answer, as before). Merging onto an in-range baseline lets the one shared
+// validator judge exactly the supplied fields.
+func (p *yaraSettingsPatch) validateSupplied() error {
+	probe := p.mergeOnto(yaraSettingsTarget{
+		TimeoutSecs: yaraTimeoutSecsMin, MaxInflight: yaraMaxInflightMin,
+		OnTimeout: yaraFailClosed, OnSaturation: yaraFailClosed,
+	})
+	return validateYARASettings(probe.TimeoutSecs, probe.MaxInflight, probe.OnTimeout, probe.OnSaturation)
+}
+
+// errYARASettingsInvalid carries a validation failure of the MERGED target
+// out of the save precondition so the handler can answer 400.
+type errYARASettingsInvalid struct{ err error }
+
+func (e errYARASettingsInvalid) Error() string { return e.err.Error() }
 
 // yaraSettingsTarget is the TARGET engine posture a persist-before-apply
 // settings PUT hands to saveAdminSettingsWithOverrides (2E-A).
@@ -1142,78 +1204,97 @@ func apiSecYARASettings(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleAdmin) {
 			return
 		}
-		var body struct {
-			Enabled       bool   `json:"enabled"`
-			TimeoutSecs   int64  `json:"timeout_secs"`
-			MaxInflight   int64  `json:"max_inflight"`
-			OnTimeout     string `json:"on_timeout"`
-			OnSaturation  string `json:"on_saturation"`
-			AlertDegraded bool   `json:"alert_degraded"`
-			IfRevision    string `json:"ifRevision"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, "invalid JSON", http.StatusBadRequest)
-			return
-		}
-		if err := validateYARASettings(body.TimeoutSecs, body.MaxInflight, body.OnTimeout, body.OnSaturation); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		target := yaraSettingsTarget{
-			Enabled: body.Enabled, TimeoutSecs: body.TimeoutSecs, MaxInflight: body.MaxInflight,
-			OnTimeout: body.OnTimeout, OnSaturation: body.OnSaturation, AlertDegraded: body.AlertDegraded,
-		}
-		var prev map[string]any
-		err := saveAdminSettingsWithOverrides(adminSaveOverrides{
-			yaraSettings: &target,
-			precondition: func() error {
-				if body.IfRevision != "" {
-					if cur := yaraSettingsRevision(); cur != body.IfRevision {
-						return errContentSecRevisionConflict{current: cur, asserted: body.IfRevision}
-					}
-				}
-				prev = yaraSettingsMap()
-				return nil
-			},
-			applyOnSuccess: func() {
-				yaraSetEnabled(target.Enabled)
-				yaraSetTimeoutSecs(target.TimeoutSecs)
-				yaraSetMaxInflight(target.MaxInflight)
-				yaraSetOnTimeout(target.OnTimeout)
-				yaraSetOnSaturation(target.OnSaturation)
-				yaraSetAlertDegraded(target.AlertDegraded)
-			},
-		})
-		var conflict errContentSecRevisionConflict
-		if errors.As(err, &conflict) {
-			writeContentSecRevisionConflict(w, "YARA engine settings", conflict.current, conflict.asserted)
-			return
-		}
-		if err != nil {
-			logger.Printf("YARA: settings persist error: %v", err)
-			http.Error(w, "YARA settings could not be persisted; the live engine posture is unchanged", http.StatusInternalServerError)
-			return
-		}
-		auditEventDiff(r, "security.yara_settings", "yara_engine", "", prev, yaraSettingsMapOf(target))
-		// Intentionally NOT calling saveConfigVersion: YARA engine
-		// settings are out of the rollback surface by design (D-sec,
-		// CONFIG-VERSIONING-TRIAGE.md §4.2). Rolling back could
-		// un-harden yara_on_timeout / yara_on_saturation / yara_enabled
-		// — silently relaxing a scanner posture the operator chose to
-		// tighten.
-		//
-		// The response is the posture THIS PUT installed (coherent by
-		// construction — never a re-read that could interleave with a
-		// concurrent writer, 2E-A-2 §1).
-		m := yaraSettingsMapOf(target)
-		m["revision"] = yaraSettingsRevisionOf(target)
-		jsonOK(w, m)
+		putYARASettings(w, r)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
+// putYARASettings is the admin PUT half of apiSecYARASettings (split out so
+// the dispatcher stays small). The caller has already enforced RoleAdmin.
+//
+// Omitted fields keep their current value: the merge runs INSIDE the writer
+// critical section (adminSettingsMu, via the save precondition) against the
+// live posture, and the MERGED target is validated before anything is
+// persisted or applied.
+func putYARASettings(w http.ResponseWriter, r *http.Request) {
+	var body yaraSettingsPatch
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	if err := body.validateSupplied(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var target yaraSettingsTarget
+	var prev map[string]any
+	err := saveAdminSettingsWithOverrides(adminSaveOverrides{
+		yaraSettings: &target,
+		precondition: func() error {
+			if body.IfRevision != "" {
+				if cur := yaraSettingsRevision(); cur != body.IfRevision {
+					return errContentSecRevisionConflict{current: cur, asserted: body.IfRevision}
+				}
+			}
+			cur := yaraSettingsLive()
+			target = body.mergeOnto(cur)
+			if err := validateYARASettings(target.TimeoutSecs, target.MaxInflight, target.OnTimeout, target.OnSaturation); err != nil {
+				return errYARASettingsInvalid{err: err}
+			}
+			prev = yaraSettingsMapOf(cur)
+			return nil
+		},
+		applyOnSuccess: func() {
+			yaraSetEnabled(target.Enabled)
+			yaraSetTimeoutSecs(target.TimeoutSecs)
+			yaraSetMaxInflight(target.MaxInflight)
+			yaraSetOnTimeout(target.OnTimeout)
+			yaraSetOnSaturation(target.OnSaturation)
+			yaraSetAlertDegraded(target.AlertDegraded)
+			yaraRefusedPersisted.Store(nil) // the admin's saved posture is now the live one
+		},
+	})
+	var conflict errContentSecRevisionConflict
+	if errors.As(err, &conflict) {
+		writeContentSecRevisionConflict(w, "YARA engine settings", conflict.current, conflict.asserted)
+		return
+	}
+	var invalid errYARASettingsInvalid
+	if errors.As(err, &invalid) {
+		http.Error(w, invalid.Error(), http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		logger.Printf("YARA: settings persist error: %v", err)
+		http.Error(w, "YARA settings could not be persisted; the live engine posture is unchanged", http.StatusInternalServerError)
+		return
+	}
+	auditEventDiff(r, "security.yara_settings", "yara_engine", "", prev, yaraSettingsMapOf(target))
+	// Intentionally NOT calling saveConfigVersion: YARA engine
+	// settings are out of the rollback surface by design (D-sec,
+	// CONFIG-VERSIONING-TRIAGE.md §4.2). Rolling back could
+	// un-harden yara_on_timeout / yara_on_saturation / yara_enabled
+	// — silently relaxing a scanner posture the operator chose to
+	// tighten.
+	//
+	// The response is the posture THIS PUT installed (coherent by
+	// construction — never a re-read that could interleave with a
+	// concurrent writer, 2E-A-2 §1).
+	m := yaraSettingsMapOf(target)
+	m["revision"] = yaraSettingsRevisionOf(target)
+	jsonOK(w, m)
+}
+
+// apiSecYARARules handles list + CRUD for YARA rule files:
+//
+//	GET    /api/security-scan/yara/rules           — list rule files + contained rule names
+//	GET    /api/security-scan/yara/rules/{name}    — read one rule file source (name = file stem)
+//	POST   /api/security-scan/yara/rules           — create rule file (JSON body)
+//	PUT    /api/security-scan/yara/rules/{name}    — update rule file (JSON body)
+//	DELETE /api/security-scan/yara/rules/{name}    — remove rule file
+//
 // "name" in the path / body always refers to the *file stem* (no extension).
 // Rule files may bundle many YARA rules; the `file_rules` field in the GET
 // response maps each file to its contained rule identifiers for display.

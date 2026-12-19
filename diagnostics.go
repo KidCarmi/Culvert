@@ -2386,7 +2386,21 @@ func checkDefaultAuthOpen() OperatorContractCheck {
 // checkYARAEnginePosture warns when either on_timeout or on_saturation is set
 // to fail_open_with_alert, or when YARA scanning has been disabled by admin
 // override. Both are valid operator choices, but require explicit visibility.
+// A persisted value the last load REFUSED (out of the admin API's range — see
+// applyAdminYARA) also warns, mirroring checkScanDecompressRatioPosture: the
+// node is not running the posture the settings file records.
 func checkYARAEnginePosture() OperatorContractCheck {
+	c := checkYARAEngineLivePosture()
+	if refused := yaraRefusedPersisted.Load(); refused != nil {
+		c.Status = diagWarn
+		c.Message = "Saved YARA engine setting(s) " + *refused + " were outside the allowed range and were REFUSED at startup — the previous/default value is in effect instead. " + c.Message
+		c.OperatorAction = "Save valid values under Security Scanning → YARA Engine Settings (saving clears this warning)."
+	}
+	return c
+}
+
+// checkYARAEngineLivePosture is the live-posture half of checkYARAEnginePosture.
+func checkYARAEngineLivePosture() OperatorContractCheck {
 	if !yaraGetEnabled() {
 		return OperatorContractCheck{
 			Code:           "yara_engine_posture",
