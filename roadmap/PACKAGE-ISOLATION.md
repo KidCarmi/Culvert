@@ -1597,3 +1597,62 @@ package main.
   counts, when evaluations run (report path and status read, rate limited,
   on a guarded goroutine), the subscription index (`alerts.HasSubscriber`)
   and dispatch (`deferStartupAlert`), and the Alerts-panel checkboxes.
+
+### admin_settings.json stored form and decode (EXTRACT, 2026-12-14, main `6a2b9bf4c`)
+
+An extraction made by an engineering-lead decision for ADR-0066 (MGT-001,
+"Option B, stage 1"). Recorded here because it adds a boundary.
+
+- **Why.** The MGT-001 harness's reader rule (#2326, unmerged) lets a
+  persisted setting's reload use only module-internal packages and pure
+  stdlib. No setting persisted in `admin_settings.json` can satisfy it while
+  the file's decode is in package main. A pure, side-effect-free `Load` in an
+  internal package makes such a reader possible without changing the checker
+  or any runtime behavior.
+- **Owner.** `internal/adminsettings` owns the file's schema and its decode:
+  - `Settings`, the former root struct, with its JSON names verbatim;
+  - the three builtin-only field types it held, `BlocklistFeedSetting`,
+    `UpstreamDowngradeMarker` and `TrafficRotationReceipt`;
+  - `Decode`: encoding/json into a zero `Settings`, with the error unwrapped
+    and the zero value on error;
+  - `Load`: `os.ReadFile` then `Decode`.
+
+  Imports are `encoding/json` and `os`, plus `internal/rewrite` and
+  `internal/upstream` for their field types. There is no package state, no
+  `init`, no goroutine, no clock and no logging. A boundary test with negative
+  controls pins this and the exported surface.
+- **Stays main.**
+  - Root aliases (`AdminSettings`, `BlocklistFeedSetting`,
+    `upstreamDowngradeMarker`, `trafficRotationReceipt`), so no caller changes.
+  - Every effect of `LoadAdminSettings`: the path, quarantine of a corrupt
+    file, the unreadable note, the SaaS feed-store migration, rewrite seed
+    identities, every `applyAdmin*` call and the overridden-surface snapshot.
+  - The save path, and the three other read-modify-write decodes
+    (`carryFileRewriteFields`, `persistRewriteIdentityMutation`,
+    `downgradeLoadSettings`). They decode the same aliased type and are left
+    unchanged.
+  - Validation of each value, which stays with the owner that applies it.
+
+  The "Configuration, admin REST and diagnostics" row above keeps schemas in
+  main. This moves one schema's type and its pure decode only. Transactions,
+  route assembly and cross-domain apply stay in main, as that row requires.
+- **Evidence.**
+  - A golden fixture with every serialized field set was generated on main
+    from the unmoved type (commit `5e74b78bd`; its test passes unchanged
+    against the moved type) and moved beside the owner. A reflection check
+    fails on any zero field.
+  - A differential test runs over 525 inputs. Every top-level name is removed
+    or retyped, plus legacy, non-canonical, unknown, case-folded, duplicate,
+    null and malformed shapes. It compares a frozen copy of the pre-move
+    decode with `Decode`. Accepted inputs re-encode identically. Refused
+    inputs keep the error type and the corrupt-file cause class.
+  - **One observable difference.** For a type error, encoding/json's error
+    text names the moved types (`Go struct field AdminSettings.<field>` becomes
+    `Settings.<field>`; `[]main.trafficRotationReceipt` becomes
+    `[]adminsettings.TrafficRotationReceipt`). That text reaches the corrupt-file
+    log line, alert detail and `/readyz` detail. The structured cause class
+    (`stateCorruptionCauseClass`) is unchanged, and no test or contract pins
+    the text.
+- **Not done.** Stage 2 (moving each owner's apply decision inward, then
+  binding the rows) and stage 3 (default_action, after the word-type move)
+  are separate decisions.
