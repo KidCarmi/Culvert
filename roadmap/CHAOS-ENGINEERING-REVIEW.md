@@ -8,6 +8,53 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-20 — `CHAOS-148` CLAIMED (placeholder, commit one). Domain: THE ONE
+DURABLE FACT THAT LICENSES UNFENCED LEADERSHIP RESUMPTION, and the read fault
+that erases it. `standby_synced` is the leader-side record that a standby has
+been served a state bundle (`ha.go:1962`, ADR-0064 part C), and its own doc
+says it is "Never cleared"; `keepStickyHAFacts` (`ha.go:2080`) is the whole
+mechanism that enforces that, repairing a stale same-scope writer — "a resume
+re-persisting what it loaded, a lease recovery" — that would otherwise take the
+fact away. `writeHAConfigLocked` arms that repair behind `if onDisk, err :=
+loadHAConfig(); err == nil` (`ha.go:2089`), so ANY read failure other than a
+missing file silently SKIPS it and the stale writer's `false` lands on disk:
+`EACCES`, `EIO`, a truncated or corrupt JSON body, and — the composition that
+makes this a chaos finding rather than a code nit — `EMFILE`/`ENFILE` under the
+SIMULATE list's own connection-storm and mass-reconnect rows, where a data-plane
+resource exhaustion reaches in and erases a control-plane safety fact. The
+erased file is then WELL-FORMED, so the loss is silent and permanent: nothing
+re-derives the fact, and the next read succeeds and reports `false`. What that
+buys is not a degraded surface but the top row of the register: `legacyDecide`'s
+Evidence 1 — `cfg.StandbyAddr == "" && !cfg.StandbySynced`
+(`ha_legacy_authority.go:288`) — returns `legacyProceed`, resuming leadership
+with NO promise from the standby, beside a standby that did sync and may have
+promoted. SPLIT BRAIN, from a transient read error. Legacy mode is not the
+exotic path: the fencing lease is armed only `if cfg.HAEtcdEndpoints != ""`
+(`cluster_startup.go:86`), so an HA pair deployed without etcd — the default —
+has `legacyDecide` as its live authority and this fact as one of only two pieces
+of durable evidence it owns. The CONTROL is 25 lines below the defect in the
+same file: `haPersistedAction` (`ha.go:2117`) exists precisely so that no read
+"never mistakes 'could not read' for 'HA disabled'" and spells the distinction
+`errors.Is(loadErr, fs.ErrNotExist)`; the writer of the same file settles for
+`err == nil`. The second half of the round is that none of this is VISIBLE: the
+three role transitions that persist a new role — `EnableAsLeader`
+(`ha.go:518`), `promote()` (`ha.go:1666`) and `selfFenceWhen`
+(`ha_lease.go:482`) — all spell the call `_ = saveHAConfig(...)`, so a role
+persist that fails outright raises no log, no counter and no health row, while
+the sibling durability faults of the same class (request log, audit log,
+session revocations, the standby bundle at `ha_standby_bundle.go:151`) each
+report theirs. Id claimed in this committed row before any code was written,
+per the convention below and checked against `origin/main` rather than the
+working tree per the 2026-09-25 amendment: `origin/main` at `bb4fa6e` names
+`CHAOS-137` as its highest claimed id, and fifteen ids are held by OPEN,
+unmerged pull requests — `138` (#2292, #2304), `139` (#2297, #2298, #2313),
+`140` (#2304), `141` (#2313, #2343), `142` (#2318, #2348), `143` (#2343),
+`144` (#2348, #2362), `145` (#2362), `146` (#2374) and `147` (#2390) — so the
+highest claimed ANYWHERE is 147 and this sweep takes 148 and will not move.
+That the backlog of unmerged chaos rounds has grown from ten to fifteen since
+the 2026-12-08 entry recorded it is itself an operational observation and is
+recorded in the dated review rather than acted on here.
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind
