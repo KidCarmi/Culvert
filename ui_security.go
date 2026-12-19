@@ -251,88 +251,158 @@ func apiSecurity(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleAdmin) {
 			return
 		}
-		var body struct {
-			IPFilterMode string `json:"ipFilterMode"` // "allow"|"block"|""
-			IPAdd        string `json:"ipAdd"`
-			IPRemove     string `json:"ipRemove"`
-			// A POINTER so an OMITTED field is distinguishable from an explicit
-			// 0 (SEC-SECPARTIAL-1). As a plain int it decoded to 0 when absent
-			// and `>= 0` was tautologically true, so every partial update
-			// DISABLED the rate limiter — see the guard below.
-			RateLimitRPM       *int     `json:"rateLimitRPM"`       // nil = unchanged, 0 = disable
-			IPList             []string `json:"ipList"`             // full replace
-			RateLimitExemptAdd string   `json:"rateLimitExemptAdd"` // IP or CIDR to exempt
-			RateLimitExemptDel string   `json:"rateLimitExemptDel"` // IP or CIDR to un-exempt
-		}
-		if err := decodeJSON(r, &body); err != nil {
-			http.Error(w, "invalid JSON", http.StatusBadRequest)
-			return
-		}
-		// Refused BEFORE any field is applied, so a rejected request leaves the
-		// whole security configuration untouched. The pre-fix `>= 0` guard
-		// silently IGNORED a negative value instead of refusing it.
-		if body.RateLimitRPM != nil && *body.RateLimitRPM < 0 {
-			http.Error(w, "rateLimitRPM must be >= 0 (0 disables the rate limiter)", http.StatusBadRequest)
-			return
-		}
-		if body.IPFilterMode != "" {
-			if body.IPFilterMode != "allow" && body.IPFilterMode != "block" {
-				http.Error(w, `ipFilterMode must be "allow" or "block"`, http.StatusBadRequest)
-				return
-			}
-			ipf.SetMode(body.IPFilterMode)
-		}
-		if body.IPAdd != "" {
-			if err := ipf.Add(body.IPAdd); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-		}
-		if body.IPRemove != "" {
-			ipf.Remove(body.IPRemove)
-		}
-		// SEC-SECPARTIAL-1: only reconfigure when the caller actually SENT a
-		// limit. The pre-fix condition was `body.RateLimitRPM >= 0` on a plain
-		// int, which is true for every absent field — so this endpoint, whose
-		// own published contract declares it a "Partial update — supply only
-		// the fields to change" (api/openapi: SecurityUpdate, rateLimitRPM
-		// optional), set the limiter to 0 = DISABLED on any body that omitted
-		// it. Three of the shipped admin UI's own buttons send exactly such
-		// bodies ({ipAdd}, {ipRemove}, {ipFilterMode}), and adminSettingsSave +
-		// saveConfigVersion below then made the disablement durable. An
-		// explicit 0 still disables, which is what the panel's "disable" button
-		// sends.
-		if body.RateLimitRPM != nil {
-			rl.Configure(*body.RateLimitRPM, time.Minute)
-		}
-		if body.RateLimitExemptAdd != "" {
-			if err := rl.AddExemption(body.RateLimitExemptAdd); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-		}
-		if body.RateLimitExemptDel != "" {
-			rl.RemoveExemption(body.RateLimitExemptDel)
-		}
-		finishSecurityUpdate(w, r)
+		apiSecurityUpdate(w, r)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
+// securityUpdate is the POST /api/security body: a partial update, every
+// field optional (api/openapi: SecurityUpdate).
+type securityUpdate struct {
+	IPFilterMode string `json:"ipFilterMode"` // "allow"|"block"|"" (unchanged)
+	IPAdd        string `json:"ipAdd"`
+	IPRemove     string `json:"ipRemove"`
+	// A POINTER so an OMITTED field is distinguishable from an explicit 0
+	// (SEC-SECPARTIAL-1). As a plain int it decoded to 0 when absent and
+	// `>= 0` was tautologically true, so every partial update DISABLED the
+	// rate limiter: three of the shipped admin UI's own buttons send exactly
+	// such bodies ({ipAdd}, {ipRemove}, {ipFilterMode}), and the save and
+	// version that followed made the disablement durable. An explicit 0 still
+	// disables, which is what the panel's "disable" button sends.
+	RateLimitRPM *int `json:"rateLimitRPM"` // nil = unchanged, 0 = disable
+	// IPList is the published full replacement of the entry set. nil (omitted
+	// or JSON null) leaves the list unchanged; [] clears it, exactly as a
+	// restore or rollback of an empty ip_list does. It was decoded and never
+	// read, so a client shrinking an allowlist got 200 with the revoked
+	// addresses still admitted (security review 2026-10-17 R3).
+	IPList             []string `json:"ipList"`
+	RateLimitExemptAdd string   `json:"rateLimitExemptAdd"` // IP or CIDR to exempt
+	RateLimitExemptDel string   `json:"rateLimitExemptDel"` // IP or CIDR to un-exempt
+}
+
+// apiSecurityUpdate validates the WHOLE body before applying any field, so a
+// refused request leaves the security configuration untouched. It used to
+// apply ipFilterMode before validating ipAdd and rateLimitRPM before
+// validating rateLimitExemptAdd; the 400 then skipped finishSecurityUpdate,
+// leaving those changes live but unaudited, unpersisted (reverted on restart)
+// and unversioned.
+func apiSecurityUpdate(w http.ResponseWriter, r *http.Request) {
+	var body securityUpdate
+	if err := decodeJSON(r, &body); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	if msg := body.invalid(); msg != "" {
+		http.Error(w, msg, http.StatusBadRequest)
+		return
+	}
+	body.apply()
+	finishSecurityUpdate(w, r, body.IPList != nil)
+}
+
+// invalid returns why the body must be refused, or "" when every field can be
+// applied.
+func (b *securityUpdate) invalid() string {
+	// The pre-fix `>= 0` guard silently IGNORED a negative value.
+	if b.RateLimitRPM != nil && *b.RateLimitRPM < 0 {
+		return "rateLimitRPM must be >= 0 (0 disables the rate limiter)"
+	}
+	if b.IPFilterMode != "" && b.IPFilterMode != "allow" && b.IPFilterMode != "block" {
+		return `ipFilterMode must be "allow" or "block"`
+	}
+	return b.invalidEntry()
+}
+
+// invalidEntry checks every address the body would store, with the parse rule
+// the admission mutators themselves use.
+func (b *securityUpdate) invalidEntry() string {
+	if b.IPList != nil && (b.IPAdd != "" || b.IPRemove != "") {
+		return "ipList (full replace) cannot be combined with ipAdd or ipRemove"
+	}
+	for i, e := range b.IPList {
+		if err := validateIPEntry(e); err != nil {
+			return fmt.Sprintf("ipList[%d]: %v", i, err)
+		}
+	}
+	for _, e := range []string{b.IPAdd, b.RateLimitExemptAdd} {
+		if e == "" {
+			continue
+		}
+		if err := validateIPEntry(e); err != nil {
+			return err.Error()
+		}
+	}
+	return ""
+}
+
+// apply installs a body invalid() accepted. A replacement is one owner call
+// (one lock, one publish), so a reader never sees an intermediate list; with
+// a mode in the same body it is Replace, otherwise ReplaceEntries keeps the
+// live mode without a read-then-write race against a concurrent SetMode.
+func (b *securityUpdate) apply() {
+	switch {
+	case b.IPList != nil && b.IPFilterMode != "":
+		logRejectedIPEntries("ipList", ipf.Replace(b.IPFilterMode, b.IPList))
+	case b.IPList != nil:
+		logRejectedIPEntries("ipList", ipf.ReplaceEntries(b.IPList))
+	default:
+		if b.IPFilterMode != "" {
+			ipf.SetMode(b.IPFilterMode)
+		}
+		if b.IPAdd != "" {
+			logRejectedIPEntry("ipAdd", b.IPAdd, ipf.Add(b.IPAdd))
+		}
+		if b.IPRemove != "" {
+			ipf.Remove(b.IPRemove)
+		}
+	}
+	if b.RateLimitRPM != nil {
+		rl.Configure(*b.RateLimitRPM, time.Minute)
+	}
+	if b.RateLimitExemptAdd != "" {
+		logRejectedIPEntry("rateLimitExemptAdd", b.RateLimitExemptAdd, rl.AddExemption(b.RateLimitExemptAdd))
+	}
+	if b.RateLimitExemptDel != "" {
+		rl.RemoveExemption(b.RateLimitExemptDel)
+	}
+}
+
+// logRejectedIPEntry reports a mutator refusing an entry invalid() accepted.
+// Unreachable while both use the one admission parse rule; logged rather than
+// refused, because earlier fields are already applied and must still be
+// persisted, audited and versioned by finishSecurityUpdate.
+func logRejectedIPEntry(field, entry string, err error) {
+	if err != nil {
+		logger.Printf("UI: security update: %s entry %q rejected after validation: %q",
+			field, sanitizeLog(entry), sanitizeLog(err.Error()))
+	}
+}
+
+func logRejectedIPEntries(field string, bad []InvalidIPEntry) {
+	for i := range bad {
+		logRejectedIPEntry(field, bad[i].Entry, bad[i].Err)
+	}
+}
+
 // finishSecurityUpdate persists, audits and versions a security update
 // apiSecurity has already applied. A failed admin_settings.json write takes
 // the 2E-A response: the change stays live, 500, no normal audit, no version.
-func finishSecurityUpdate(w http.ResponseWriter, r *http.Request) {
+// listReplaced adds the replacement and the new entry count to the audit
+// detail (addresses are not secrets, but the count is what a reviewer needs).
+func finishSecurityUpdate(w http.ResponseWriter, r *http.Request, listReplaced bool) {
 	logMode := strings.ReplaceAll(strings.ReplaceAll(ipf.Mode(), "\n", "_"), "\r", "_")
 	logRPM := strings.ReplaceAll(fmt.Sprintf("%d", rl.Limit()), "\n", "_")
-	logger.Printf("UI: security config updated (ipMode=%q rateRPM=%s)", logMode, logRPM)
+	logger.Printf("UI: security config updated (ipMode=%q rateRPM=%s ipListReplaced=%t)", logMode, logRPM, listReplaced)
 	if !saveAdminSettingsForDoor(w, r, "security.update", "ip_filter+rate_limit", "security configuration") {
 		return
 	}
-	auditEvent(r, "security.update", "ip_filter+rate_limit",
-		fmt.Sprintf("mode=%s rpm=%d", ipf.Mode(), rl.Limit()))
+	detail := fmt.Sprintf("mode=%s rpm=%d", ipf.Mode(), rl.Limit())
+	if listReplaced {
+		detail += fmt.Sprintf(" ipList=replaced entries=%d", len(ipf.List()))
+	}
+	auditEvent(r, "security.update", "ip_filter+rate_limit", detail)
 	saveConfigVersion(sessionAdmin(r), "security.update")
 	pubErr := publishClusterSettingChange("security.update")
 	writeClusterSettingResult(w, map[string]any{"ok": true}, pubErr)

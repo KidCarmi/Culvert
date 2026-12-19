@@ -5428,9 +5428,11 @@
             "type": "string"
           },
           "ipList": {
+            "description": "Full replacement of the IP-filter entry set (IPs or CIDRs), applied atomically: readers see the previous list or the new one, never an intermediate. Omitted or null leaves the list unchanged; an empty array clears every entry (in \"allow\" mode an empty allowlist denies all traffic). The current mode is kept unless ipFilterMode is sent in the same body. Cannot be combined with ipAdd or ipRemove (400). Any invalid entry refuses the whole request with 400 naming the entry, and no field of the request is applied.",
             "items": {
               "type": "string"
             },
+            "nullable": true,
             "type": "array"
           },
           "ipRemove": {
@@ -23306,7 +23308,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "post": {
-        "description": "Partial update of IP-filter mode/list and rate-limit settings.",
+        "description": "Partial update of IP-filter mode/list and rate-limit settings. The whole body is validated before any field is applied; a 400 changes nothing.",
         "operationId": "updateSecurity",
         "requestBody": {
           "content": {
