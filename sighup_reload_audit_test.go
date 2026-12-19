@@ -320,4 +320,16 @@ func TestSIGHUPReload_BlocklistModeChangeIsAuditedAndVersioned(t *testing.T) {
 	if got := globalConfigStore.Version() - v0; got != 0 {
 		t.Errorf("a node-local mode change published %d snapshots, want 0 (as apiBlocklistMode)", got)
 	}
+	// The revert: the operator restores block mode by removing the sidecar.
+	// A restart would run block mode; so does the reload, and it says so.
+	if err := os.Remove(path + ".mode"); err != nil {
+		t.Fatal(err)
+	}
+	applyHotReload(fc)
+	if bl.Mode() != "block" {
+		t.Fatalf("a reload after the sidecar was removed runs %q, a restart would run \"block\"", bl.Mode())
+	}
+	if d := rc6ReloadEntries()[0].Detail; !strings.Contains(d, `blocklist mode "allow" → "block"`) {
+		t.Errorf("the revert reported %q, want the mode change named", d)
+	}
 }
