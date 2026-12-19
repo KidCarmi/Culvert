@@ -9,6 +9,15 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Enabling HA no longer writes part of the join token into the audit log
+  (SEC-HATOKEN-AUDIT-1).** The `cluster.ha-enable` entry carried the token's
+  first 8 hex characters. The audit log is readable at the viewer role and is
+  exported, and the token is the sole HASync credential. The entry now names the
+  token as `token_sha256=<16 hex>`, a prefix of the `token_sha256` in the HA
+  promise record, so an enable can still be correlated with the token in use.
+  Entries written before the upgrade keep their prefix; 32 of the token's 256
+  bits are not enough to recover it, so no rotation is required.
+
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
   the live count of running matches, booked and given back one for one, so the
