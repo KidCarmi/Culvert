@@ -370,7 +370,7 @@ plane and the CLU-010 test tables, which the nine open chaos branches do not.
 | Owner package | `go test ./internal/blocklist/ -count=1 -race -shuffle=on` | pass |
 | Shuffled | `go test . -count=1 -shuffle=on -run '…cluster+blocklist set…'` (x3) | pass |
 | Race | `go test . -count=1 -race -run '…cluster set…'` | pass |
-| **Whole root package** | `go test . -count=1` | **pass** (444 s) |
+| **Whole root package** | `go test . -count=1` | **pass** (432 s at the final tree; 444 s before the cyclop extraction) |
 | **Every internal owner** | `go test ./internal/... -count=1` | **pass** (139 packages) |
 | GUI parity | `go test . -count=1 -run 'GUIParity\|Parity\|StaticIndex'` | pass |
 | Product contracts | `go run ./cmd/contractcheck impact -base origin/main` | `RECORDED CLU-010: invariant text changed`, with this round's reason; nine contracts' code touched, their tests still stand |
