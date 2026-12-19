@@ -1189,6 +1189,13 @@ contracts:
       - {file: "config_authority_test.go", name: TestConfigAuthority_ImportRefreshesCoupledCapUnderTheLock}
       - {file: "internal/blocklist/has_non_manual_test.go", name: TestHasNonManual_DistinguishesSuppliedFromManual}
       - {file: "internal/blocklist/has_non_manual_test.go", name: TestRemoveErr_ManualOverlapWithControlPlaneKeepsEnforcement}
+      - {file: "cfg001_mcp_conformance_test.go", name: TestCFG001MCP_EveryMCPWriterIsDeferredToCPDP}
+      - {file: "cfg001_mcp_conformance_test.go", name: TestCFG001MCP_EnvelopeRowsAreOutsideConfigAuthority}
+      - {file: "cfg001_mcp_conformance_test.go", name: TestCFG001MCP_ManagedDPLocalDoorsLeaveSignedStateToTheEnvelope}
+      - {file: "cfg001_mcp_conformance_test.go", name: TestCFG001MCP_ManagedDPKillSwitchNarrowsOnly}
+      - {file: "cfg001_mcp_callgraph_test.go", name: TestCFG001MCP_WholeValuePathsNeverReachMCPState}
+      - {file: "cfg001_mcp_callgraph_test.go", name: TestCFG001MCP_CaptureReadsAreReadOnly}
+      - {file: "cfg001_mcp_callgraph_test.go", name: TestCFG001MCP_WholeValueWalkCatchesAnMCPCall}
     validation: integration
     compatibility: "Stored configuration versions on customer disks keep applying. Standalone nodes, control planes and HA pairs are not managed data planes: every setting is node-owned there and import, rollback, the doors and SIGHUP behave as before. On a managed data plane a version recorded before the node joined restores its node-owned settings and leaves the governed ones as published; an import of another node's or an older export is refused (409) when a governed section differs and otherwise imports its node-owned sections, so a converged export stays portable within its fleet and disaster recovery imports on the control plane, which publishes. Doors that write only governed settings answer 409 on a managed data plane (documented in OpenAPI); mixed doors refuse only a change to their governed fields. The blocklist's manual-block attribution is not recorded in versions or exports, so a data-plane rollback leaves the whole list unchanged. A settings file whose feed-store schema is newer than this binary supports fails closed (the feed stays off on every consumer, the control plane publishes it as disabled, and configuration versions and exports record it as disabled); its five known feed fields are kept unchanged by unrelated saves, while fields only the newer schema defines are not preserved. It is rewritten in this binary's schema by an explicit settings change, import or rollback, or by adopting a leader's full configuration through a snapshot; no other setting's compatibility changes."
   - id: CFG-002
