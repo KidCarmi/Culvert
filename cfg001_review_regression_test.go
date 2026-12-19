@@ -2,13 +2,13 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/KidCarmi/Culvert/internal/ssrf"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/KidCarmi/Culvert/internal/blocklist"
+	"github.com/KidCarmi/Culvert/internal/ssrf"
 )
 
 // Independent-review finding: re-adding a control-plane entry as a manual block, then deleting it,

@@ -29,10 +29,11 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/KidCarmi/Culvert/internal/pac"
 	"reflect"
 	"sort"
 	"strings"
+
+	"github.com/KidCarmi/Culvert/internal/pac"
 )
 
 // configAuthority classifies who may change a setting on a managed data plane.
