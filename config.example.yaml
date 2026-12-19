@@ -41,18 +41,18 @@ proxy:
   trusted_proxy_cidrs: []  # Reverse-proxy IPs/CIDRs whose X-Forwarded-For is trusted for the admin-UI client IP (login lockout, admin-API rate limit, admin-IP allowlist, audit). Empty = always use the direct peer (spoofing-safe). Set when the admin UI is fronted by an L7 proxy (RISK-019). MERGED with -trusted-proxy-cidrs (the CLI cannot remove an entry listed here); a list saved in the admin UI, even an empty one, replaces both at boot.
   geoip_db: "/app/GeoLite2-Country.mmdb"  # GeoIP database (db-ip.com CC BY 4.0)
   idp_profiles_file: "/data/idp_profiles.json" # JSON file persisting IdP profiles (OIDC/SAML SSO). Empty = in-memory only — profiles are LOST on restart. CLI -idp-profiles-file overrides.
-  url_categories_file: "" # JSON file for dynamic URL categories
+  url_categories_file: "/data/categories.json" # JSON file for dynamic URL categories. Keep this exact name: --backup archives only <data dir>/categories.json (empty = categories.json in the working directory, /app in the image: not in /data, not backed up; docs/OPERATIONS.md §4).
   fileprofiles_file: ""   # JSON file for file extension profiles
 
   # SSL inspection bypass
-  ssl_bypass_file: "/data/ssl-bypass.json"  # Dynamic bypass list (managed via API)
+  ssl_bypass_file: "/data/ssl_bypass.json"  # Dynamic bypass list (managed via API). Keep this exact name: --backup archives only <data dir>/ssl_bypass.json, so any other path is lost on restore (diagnostics row state_file_outside_backup).
   ssl_bypass_patterns: []
     # - "*.co.il"                 # Glob: bare domain matches all subdomains
     # - "bank.example.com"       # Exact + wildcard subdomains
     # - "~^.*\\.gov\\.il$"       # Regex (prefix with ~)
 
   # DPI content scanner
-  dpi_file: "/data/content-scan.json"
+  dpi_file: "/data/dpi_patterns.json"  # Keep this exact name: --backup archives only <data dir>/dpi_patterns.json, so any other path is lost on restore.
   dpi_patterns: []
     # - "(?i)malware-signature"
     # - "eval\\(base64_decode"
@@ -253,7 +253,7 @@ cluster:
   cert_file: ""       # TLS cert for gRPC mTLS (optional)
   key_file: ""        # TLS key for gRPC mTLS (optional)
   ca_file: ""         # CA cert for client validation (optional)
-  state_db: ""        # Path to cluster.json (default: "cluster.json")
+  state_db: "/data/cluster.json" # Path to cluster.json; the cluster CA (cluster-ca.crt/.key) is created beside it. Keep this exact path: --backup archives only <data dir>/cluster.json and <data dir>/cluster-ca.* (empty = "cluster.json" in the working directory, /app in the image: not in /data, not backed up).
   # HA leader/standby pairing is configured at runtime from the admin GUI
   # (Enable HA) or via --ha-join plus the join token on the standby.
   #

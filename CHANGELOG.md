@@ -9,6 +9,45 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **The shipped `config.example.yaml` no longer loses the SSL-bypass and DPI
+  lists on restore (ADR-0066).** It pointed `ssl_bypass_file` and `dpi_file`
+  at `/data/ssl-bypass.json` and `/data/content-scan.json`; `--backup`
+  archives only `ssl_bypass.json` and `dpi_patterns.json`, so an operator who
+  copied the example had both lists answered 200, audited and versioned, and
+  then silently absent from every backup. The example now uses the archived
+  names, `/data/categories.json` for `url_categories_file` (as §4 of
+  `docs/OPERATIONS.md` already required) and `/data/cluster.json` for
+  `cluster.state_db`, whose empty default put `cluster.json` and the cluster
+  CA pair created beside it in the working directory (`/app` in the image),
+  outside the volume and outside every backup. A configuration copied from the old
+  example keeps working unchanged. The new `state_file_outside_backup`
+  diagnostics row (warn, report-only: it refuses no configuration) names each
+  of these settings whose file is not the archived name in the data
+  directory: `ssl_bypass_file`, `dpi_file`, `policy_file` / `-policy`,
+  `fileprofiles_file` / `-fileprofiles-file`, `blocklist` / `-blocklist`,
+  `url_categories_file`, `cluster.state_db` / `-cluster-db`,
+  `idp_profiles_file` / `-idp-profiles-file`, `-ui-users-file` and
+  `ca_path` / `-ca-path`; the `-ui-users-file` entry is admin-roster posture
+  and is shown to administrators only. The two working-directory built-in defaults
+  (`categories.json`, `cluster.json`) are not reported; see below.
+  **Upgrade note:** do not copy the new example over an existing
+  `config.yaml` without moving the files first, or the node boots with an
+  empty SSL-bypass list (bypassed hosts are intercepted) and no DPI patterns.
+  With the process stopped, move `/data/ssl-bypass.json` to
+  `/data/ssl_bypass.json` and `/data/content-scan.json` to
+  `/data/dpi_patterns.json`, then switch the configuration and start it. A
+  control plane whose cluster state is in the working directory (no
+  `-cluster-db` and an empty `cluster.state_db`, as in the shipped
+  `docker-compose.yml`) must, with the process stopped, move `cluster.json`,
+  `cluster-ca.crt`, `cluster-ca.key`, `cluster-ca.kek`,
+  `provenance-keyring.json` and (HA) `ha_config.json` together into `/data`
+  before it starts with `state_db: /data/cluster.json`; otherwise it mints a
+  new cluster CA and every enrolled data plane loses trust. In the image
+  that directory is `/app`, which recreating the container discards. Moving
+  any other named store also moves its sidecars: `<file>.meta` for the
+  policy, `<file>.mode`, `<file>.manual`, `<file>.exceptions` and
+  `<file>.sources` for the blocklist (`docs/OPERATIONS.md` §4).
+
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
   the live count of running matches, booked and given back one for one, so the

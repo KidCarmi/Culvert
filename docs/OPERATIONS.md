@@ -224,6 +224,34 @@ for example, `policy_loaded` is **informational** in `/ready`
   the profile IDs and stable issue codes, never the warning text. It reads the
   in-memory state behind the PAC File page's degraded badge and clears when the
   profile next serves cleanly (not on elapsed time, not on edit).
+* **`state_file_outside_backup`.** `warn` row, present only while one of
+  these settings points at a file other than its archived name in the data
+  directory: `proxy.ssl_bypass_file` (`ssl_bypass.json`), `proxy.dpi_file`
+  (`dpi_patterns.json`), `proxy.policy_file` / `-policy` (`policy.json`),
+  `proxy.fileprofiles_file` / `-fileprofiles-file` (`fileprofiles.json`),
+  `proxy.blocklist` / `-blocklist` (`blocklist.txt`),
+  `proxy.url_categories_file` (`categories.json`), `cluster.state_db` /
+  `-cluster-db` (`cluster.json`), `proxy.idp_profiles_file` /
+  `-idp-profiles-file` (`idp_profiles.json`), `-ui-users-file`
+  (`ui_users.json`) or `proxy.ca_path` / `-ca-path` (`ca.bundle`). These are
+  the backup artifacts whose path is configurable; every other artifact has
+  a fixed name in the data directory. `--backup` archives only those fixed
+  names and a restore writes nowhere else, so such a store comes back empty
+  or at its defaults after a restore although every edit was accepted. The
+  row names the setting and the file's base name, never the directory. The
+  `-ui-users-file` entry is admin-roster posture and is shown to
+  administrators only: below admin the row omits it, and the row is absent
+  when that is its only entry. To clear it, stop the process, move the file to its archived name in the data
+  directory together with its sidecars (the policy's `<file>.meta`; the
+  blocklist's `<file>.mode`, `<file>.manual`, `<file>.exceptions` and
+  `<file>.sources`; for cluster state, `cluster-ca.crt`, `cluster-ca.key`,
+  `cluster-ca.kek`, `provenance-keyring.json` and, on an HA node,
+  `ha_config.json` from the same directory), point the setting there and
+  start it again. Report-only: it refuses no configuration. Two built-in
+  defaults relative to the working directory are not reported:
+  `categories.json` (the documented gap in §4) and `cluster.json`, which
+  holds nothing to restore unless the node is a control plane or HA
+  standby; such a node on that default follows the move in §4.
 * **`pac_legacy_config_newer`.** `warn` row, present only when startup found a
   legacy `pac_config.json` newer than the active PAC store (the signature of
   edits made by a downgraded build, which the current build ignores). It
@@ -523,6 +551,33 @@ linked above is the only supported reference.
   by `--backup`, set `proxy.url_categories_file: /data/categories.json`
   in `config.yaml` — that exact path, because `--backup` archives only
   `<dataDir>/categories.json` and silently skips any other filename. The
+  same holds for every other store `--backup` archives: `ssl_bypass_file`
+  must be `/data/ssl_bypass.json` and `dpi_file` `/data/dpi_patterns.json`
+  (or left unset on a deployment without `-config`, which uses exactly those
+  names), and a control plane's `cluster.state_db` must be
+  `/data/cluster.json` (the cluster CA is created beside it);
+  `config.example.yaml` ships these values, and the
+  `state_file_outside_backup` diagnostics row names each configurable store
+  that does not (§1 lists them). **Before adopting the new example on an
+  existing deployment**, stop the process and move the old files to the
+  archived names, or the node starts with an empty SSL-bypass list (bypassed
+  hosts are intercepted) and no DPI patterns:
+  `/data/ssl-bypass.json` → `/data/ssl_bypass.json` and
+  `/data/content-scan.json` → `/data/dpi_patterns.json`. A control plane
+  whose cluster state is in the working directory (no `-cluster-db` and an
+  empty `cluster.state_db`, as in the shipped `docker-compose.yml`) must
+  likewise, with the process stopped, move `cluster.json`, `cluster-ca.crt`,
+  `cluster-ca.key`, `cluster-ca.kek`, `provenance-keyring.json` and, on an
+  HA node, `ha_config.json` together into `/data` before starting with
+  `state_db: /data/cluster.json`. Left behind, the `cluster-ca.*` pair is
+  replaced by a newly minted cluster CA and every enrolled data plane loses
+  trust; the keyring is regenerated (tags issued under the old one become
+  unverifiable); and without its `cluster-ca.kek` an encrypted CA key
+  cannot be decrypted. In the
+  image that working directory is `/app`, which recreating the container
+  discards (`docker cp` copies files out of a stopped container).
+  `cluster-ca.kek`, `ha_config.json` and the blocklist's `<file>.sources`
+  move with their store but are not archived by `--backup`. The
   shipped `docker-compose.yml` does not pass `-config`, so a mounted
   `config.yaml` is ignored until you also uncomment its
   `./config.yaml:/app/config.yaml:ro` volume and add

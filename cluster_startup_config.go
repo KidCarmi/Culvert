@@ -35,6 +35,14 @@ type clusterCLIFlags struct {
 	DPCA            string
 }
 
+// clusterDBDefaultPath is the cluster state file used when neither
+// -cluster-db nor cluster.state_db is set: relative to the working directory,
+// so NOT under the data directory and not a backup artifact (the cluster CA
+// and provenance keyring are created beside it). The
+// state_file_outside_backup diagnostics row exempts only this exact default,
+// see diagnostics_state_backup_coverage.go.
+const clusterDBDefaultPath = "cluster.json"
+
 // clusterStartupConfig carries the resolved cluster init inputs.
 type clusterStartupConfig struct {
 	// ClusterDBPath is the cluster state persistence file
@@ -80,7 +88,7 @@ func (c clusterStartupConfig) cpMode() bool {
 // for this slice. Pure and deterministic; safe on a zero-value *FileConfig.
 func resolveClusterStartupConfig(fc *FileConfig, flags clusterCLIFlags) clusterStartupConfig {
 	return clusterStartupConfig{
-		ClusterDBPath:   firstStr(flags.ClusterDB, fc.Cluster.StateDB, "cluster.json"),
+		ClusterDBPath:   firstStr(flags.ClusterDB, fc.Cluster.StateDB, clusterDBDefaultPath),
 		CPAddr:          firstStr(flags.CPGRPCAddr, fc.Cluster.GRPCAddr),
 		CPCert:          firstStr(flags.CPGRPCCert, fc.Cluster.CertFile),
 		CPKey:           firstStr(flags.CPGRPCKey, fc.Cluster.KeyFile),
