@@ -68,6 +68,10 @@ func cpaRows() []cpaRow {
 			v, _ := dpiScanner.ListForPublish()
 			s.DPIPatterns = cpaNonNil(v)
 		}},
+		{"dpi_bypass_hosts", "DPIBypassHosts", "content_scan.json", func(s *ConfigSnapshot) {
+			v, _ := dpiScanner.BypassHostsForPublish()
+			s.DPIBypassHosts = cpaNonNil(v)
+		}},
 		{"pac_exclusions", "PACExclusions", "pac_config.json", func(s *ConfigSnapshot) {
 			v, _ := pacStore.GetForPublish()
 			s.PACExclusions = cpaNonNil(v.Exclusions)

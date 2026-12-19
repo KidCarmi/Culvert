@@ -73,6 +73,15 @@ func cupOwners() []cupOwner {
 			_ = s.Load(p)
 			return len(s.List()), s.EmptyAuthoritative()
 		}},
+		// The bypass hosts share the patterns' file but carry their own
+		// authority: a legacy array restores none (a proven empty list), and
+		// an envelope restores them only with its bypass_hosts key.
+		{"dpi_bypass_hosts", func(p string) (int, bool) {
+			s := scanner.New(1 << 20)
+			_ = s.Load(p)
+			hosts, auth := s.BypassHostsForPublish()
+			return len(hosts), auth
+		}},
 		{"bandwidth_policies", func(p string) (int, bool) {
 			s := NewBandwidthManager(p)
 			return len(s.List()), s.EmptyAuthoritative()

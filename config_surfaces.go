@@ -363,8 +363,11 @@ var configSurfaces = []configSurfaceRow{
 			{Struct: "ConfigSnapshot", Field: "URLCategories", Apply: semNilSkipEmptyWipe}}},
 	{ID: "content_scan_bypass_hosts", Kind: kindConfig, Owner: "dpiScanner",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "content_scan_bypass_hosts", DiffNilGuarded: true,
-		Note:     "shares the content_scan.json envelope with content_scan_patterns (single Save on import and rollback); import never wipes",
-		Bindings: []surfaceBinding{{Struct: "configBackup", Field: "ContentScanBypassHosts", Apply: semNilSkipEmptyWipe}}},
+		ClusterSynced: true, SnapshotCap: maxSnapDPIBypassHosts, WireWipeCapable: true,
+		Note: "shares the content_scan.json envelope with content_scan_patterns (single Save on import and rollback); import never wipes. Cluster-synced as dpi_bypass_hosts (CFG-001 owner decision 2026-12-19: control-plane owned on a managed DP, a local bypass host must not exempt a host from the fleet's DPI). Captured with its authority (wireList, CLU-010): sent ([] = none) once the CP's DPI file restored it (a legacy array, or an envelope carrying bypass_hosts) or an operator changed the bypass hosts or the patterns in this process, absent while unproven; the DP installs it with the patterns in one critical section (both or neither) and persists the envelope; absent (older or unproven CP) keeps the DP's last-known list; a delta reply that changes it falls back to the full path. On a managed DP the store refuses every local addition (door 409, import and rollback unchanged) and every local change once a CP install carried the list; before that a removal is accepted",
+		Bindings: []surfaceBinding{
+			{Struct: "configBackup", Field: "ContentScanBypassHosts", Apply: semNilSkipEmptyWipe},
+			{Struct: "ConfigSnapshot", Field: "DPIBypassHosts", Apply: semNilSkipEmptyWipe}}},
 
 	// ── AdminSettings-only settings ──────────────────────────────────────
 	{ID: "require_commit", Kind: kindConfig, RollbackExclusion: "policy-draft governance posture, not rulebase content — a rules rollback must not silently flip the commit mode", Owner: "policyDraft", AdminDurable: true,

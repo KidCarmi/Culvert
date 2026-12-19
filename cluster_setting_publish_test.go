@@ -36,6 +36,7 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"github.com/KidCarmi/Culvert/internal/fileblock"
+	"github.com/KidCarmi/Culvert/internal/scanner"
 	"github.com/KidCarmi/Culvert/internal/session"
 	"github.com/KidCarmi/Culvert/internal/ssrf"
 )
@@ -70,12 +71,14 @@ func cspIsolateSettingStores(t *testing.T) string {
 
 	origAction, origRequireCommit := defaultPolicyAction(), requireCommitEnabled()
 	origBL, origSSL, origFB, origCL := bl, sslBypass, fileBlocker, connLimiter
+	origDPI := dpiScanner
 	origNG, origBW := globalNodeGroups, globalBandwidth
 	origKill := authExemptDisabledRuntimeState()
 	t.Cleanup(func() {
 		setDefaultPolicyAction(origAction)
 		setRequireCommit(origRequireCommit)
 		bl, sslBypass, fileBlocker, connLimiter = origBL, origSSL, origFB, origCL
+		dpiScanner = origDPI
 		globalNodeGroups, globalBandwidth = origNG, origBW
 		setAuthExemptDisabled(origKill)
 	})
@@ -88,6 +91,8 @@ func cspIsolateSettingStores(t *testing.T) string {
 	bl = blocklist.New()
 	_ = bl.Load(blPath) // binds the path; no file yet
 	sslBypass = &SSLBypassMatcher{}
+	dpiScanner = scanner.New(1 << 20)
+	_ = dpiScanner.Load(filepath.Join(dir, "content_scan.json")) // binds the path; no file yet
 	fileBlocker = fileblock.NewBlocker()
 	connLimiter = newConnLimiter()
 	globalNodeGroups = NewNodeGroupStore(filepath.Join(dir, "node_groups.json"))
@@ -337,6 +342,18 @@ func cspDoors() []cspDoor {
 			seed: func(t *testing.T) { cspSeed(t, func() { bl.AddException("csp-exc-del.example") }) },
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiBlocklistExceptions, "DELETE", "/api/blocklist/exceptions?host=csp-exc-del.example", nil)
+			}},
+		// The DPI bypass hosts exempt hosts from the synced DPI patterns:
+		// ConfigSnapshot carries them (dpi_bypass_hosts) since the same
+		// CFG-001 owner decision made them control-plane owned.
+		{name: "PUT /api/dpi/bypass (add)", view: cspViewDPIBypass, live: cspLiveDPIBypass,
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiContentScanBypass, "PUT", "/api/dpi/bypass", map[string]any{"hosts": []string{"csp-byp.example"}})
+			}},
+		{name: "PUT /api/dpi/bypass (clear)", view: cspViewDPIBypass, live: cspLiveDPIBypass,
+			seed: func(t *testing.T) { cspSeed(t, func() { dpiScanner.SetBypassHosts([]string{"csp-byp-del.example"}) }) },
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiContentScanBypass, "PUT", "/api/content-scan/bypass", map[string]any{"hosts": []string{}})
 			}},
 	}
 	policyDoors := []cspDoor{
@@ -716,6 +733,17 @@ func cspViewExceptions(s ConfigSnapshot) string {
 }
 
 func cspLiveExceptions() string { return strings.Join(bl.ListExceptions(), ",") }
+
+// cspViewDPIBypass / cspLiveDPIBypass compare the published DPI bypass list
+// with the control plane's own.
+func cspViewDPIBypass(s ConfigSnapshot) string {
+	if s.DPIBypassHosts == nil {
+		return "<absent>"
+	}
+	return cspSorted(s.DPIBypassHosts)
+}
+
+func cspLiveDPIBypass() string { return cspSorted(dpiScanner.BypassHosts()) }
 
 func TestClusterSettingPublish_EveryDoorPublishes(t *testing.T) {
 	for _, d := range cspDoors() {

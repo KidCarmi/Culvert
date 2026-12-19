@@ -310,7 +310,12 @@ func blocklistSyncedFingerprint(hosts []string) string {
 // errBlocklistModeNeedsFullSync declines a delta reply whose target blocklist
 // mode differs from this node's: only the full path swaps list and mode
 // atomically. Not a rejected apply — nothing was mutated.
-var errBlocklistModeNeedsFullSync = errors.New("blocklist mode or exceptions change is applied by a full snapshot")
+//
+// A changed DPI bypass list is declined the same way (CFG-001: control-plane
+// owned): the full path installs it with the patterns it exempts from and
+// re-persists the last-good from the served snapshot, so a bypass change is
+// never carried beside a blocklist delta.
+var errBlocklistModeNeedsFullSync = errors.New("blocklist mode, blocklist exceptions or DPI bypass hosts change is applied by a full snapshot")
 
 // sameHostSet reports whether a and b hold the same hosts once normalized the
 // way the store normalizes exceptions (ListExceptions is already normalized).
@@ -364,6 +369,9 @@ func applyBlocklistDeltaSnapshot(remainder ConfigSnapshot, chain []blocklistDelt
 	// with it, in the full path's one critical section, never beside a delta.
 	if ex := remainder.BlocklistAlwaysAllowed; ex != nil && !sameHostSet(ex, bl.ListExceptions()) {
 		return fmt.Errorf("%w: the blocklist exceptions changed", errBlocklistModeNeedsFullSync)
+	}
+	if bypass := remainder.DPIBypassHosts; bypass != nil && !dpiScanner.SameBypassHosts(bypass) {
+		return fmt.Errorf("%w: the DPI bypass hosts changed", errBlocklistModeNeedsFullSync)
 	}
 	for i := range chain {
 		bl.ApplyDelta(chain[i].Added, chain[i].Removed)

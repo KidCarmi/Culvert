@@ -73,6 +73,40 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   field; an upgraded data plane whose last-known-good configuration lacks it
   fetches the full configuration on its first poll.
 
+- **On a managed data plane a local DPI bypass host can no longer exempt
+  traffic from the control plane's DPI (CFG-001 owner decision: blocklist mode,
+  exceptions and DPI bypass hosts are control-plane owned; local configuration
+  must not neutralize central policy).** The control plane distributed its DPI
+  content-scan patterns but not the bypass hosts that skip them, so a data
+  plane's own bypass list let responses from those hosts through unscanned, and
+  a host the control plane bypasses was still scanned on its data planes. Now:
+  - the bypass hosts travel with the patterns (new snapshot field
+    `dpi_bypass_hosts`, `[]` when there are none) and are installed with them
+    in one step (an invalid pattern installs neither) and persisted. Like every
+    other distributed list, the control plane sends them once its DPI file
+    restored them or an operator changed the bypass hosts or the patterns (a
+    missing or unreadable file is never sent as a clear); a snapshot without
+    the field (an older control plane, or one whose list is unproven) keeps the
+    data plane's last-known list — absence is not an update, and never an
+    empty list;
+  - `PUT /api/dpi/bypass` (and its alias `/api/content-scan/bypass`) answers
+    **409** on a managed data plane for any added host, and for any change once
+    the control plane has sent its list (until then the data plane's own hosts
+    stay removable: a removal only narrows the bypass); on a control plane it
+    publishes the change to the fleet;
+  - the scanner refuses the same local writes, so a configuration import or
+    rollback on a managed data plane no longer adds a bypass host or changes
+    the control plane's list (an import reports a warning);
+  - a delta update that changes the list falls back to the full configuration.
+  Standalone gateways, control planes and HA pairs keep their local door.
+  **Behaviour change:** a control plane's bypass hosts now apply on its data
+  planes, and a data plane's own list is replaced by the first snapshot from a
+  current control plane that carries one. On disk, `content_scan.json` now
+  records whether its bypass list is known (`bypass_hosts`, `[]` included);
+  older binaries read it unchanged. **Upgrade:** an older data plane ignores
+  the field; an upgraded data plane whose last-known-good configuration lacks
+  it fetches the full configuration on its first poll.
+
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and
   nothing waited for it, so a fast stop could exit first and leave the previous
