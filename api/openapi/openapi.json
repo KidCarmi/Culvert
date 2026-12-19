@@ -27423,6 +27423,26 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Self-lockout refused — a non-empty list does not admit the caller's own client IP (resolved like the admin-UI IP guard, trusted-proxy aware), or that IP could not be determined. The body names the caller's IP. Nothing was changed and nothing was audited; include the address, or send an empty list to allow all. Body is plain text."
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as settings.ui_allow_ips.unpersisted). Body is plain text."
           }
         },
         "security": [
