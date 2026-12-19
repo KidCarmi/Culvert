@@ -199,6 +199,10 @@ upstream:
 
 # ── Header Rewrite Rules ──────────────────────────────────────────────────
 
+# These rules seed the rewrite list. The first admin settings save made while rules are live (any
+# save, not only a rewrite edit) records them in admin_settings.json (rewrite_rules_saved). From then
+# on that list is authoritative: start-up restores it over this section and a SIGHUP reload does NOT
+# apply this section (logged). Edit the rules in the admin UI.
 rewrite: []
   # - host: "api.example.com"     # Glob match (empty = all hosts)
   #   req_set:                     # Set/overwrite request headers
