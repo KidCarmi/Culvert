@@ -1513,9 +1513,10 @@ func apiContentScanBypass(w http.ResponseWriter, r *http.Request) {
 		// Revision derived from the SAME snapshot returned (2E-A-2 §1).
 		jsonOK(w, map[string]any{"hosts": hosts, "revision": dpiBypassRevisionOf(hosts)})
 	case http.MethodPut:
-		if requireRole(w, r, RoleAdmin) && !refuseManagedDPIBypass(w) {
-			putContentScanBypass(w, r)
+		if !requireRole(w, r, RoleAdmin) || refuseManagedDPIBypass(w) {
+			return
 		}
+		putContentScanBypass(w, r)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
