@@ -9,8 +9,8 @@ package yara
 // Supported:
 //   - String types: literal ("…"), case-insensitive ("…" nocase),
 //     regex (/pattern/[flags]), hex pattern ({ DE AD BE EF })
-//   - Conditions: any of them, all of them, $id references, boolean
-//     and / or / not expressions, parentheses
+//   - Conditions: any of them, all of them (alone or as an operand), $id
+//     references, boolean and / or / not expressions, parentheses
 //
 // Not supported: YARA modules (pe/elf/etc.), filesize, entrypoint,
 //   offset operators (@, !), count operators (#), nested rules,
@@ -988,26 +988,29 @@ func evalBoolCondition(expr string, hit map[string]bool) bool {
 }
 
 func evalTriCondition(expr string, hit map[string]tri) tri {
-	// Fast paths for the two most common conditions.
-	if strings.Contains(expr, "any of them") {
+	ts := newYARATokenStream(tokeniseYARAExpr(expr))
+	return parseYARAOr(ts, hit)
+}
+
+// quantifyThem evaluates `any of them` or `all of them` over every string of
+// the rule. `all of them` over a rule with no strings is false, as in the
+// whole-condition fast path.
+func quantifyThem(all bool, hit map[string]tri) tri {
+	if !all {
 		res := triFalse
 		for _, v := range hit {
 			res = triOr(res, v)
 		}
 		return res
 	}
-	if strings.Contains(expr, "all of them") {
-		if len(hit) == 0 {
-			return triFalse
-		}
-		res := triTrue
-		for _, v := range hit {
-			res = triAnd(res, v)
-		}
-		return res
+	if len(hit) == 0 {
+		return triFalse
 	}
-	ts := newYARATokenStream(tokeniseYARAExpr(expr))
-	return parseYARAOr(ts, hit)
+	res := triTrue
+	for _, v := range hit {
+		res = triAnd(res, v)
+	}
+	return res
 }
 
 func tokeniseYARAExpr(s string) []string {
@@ -1068,6 +1071,15 @@ func parseYARAAtom(ts *yaraTokenStream, hit map[string]tri) tri {
 	case "true":
 		return triTrue
 	case "false", "":
+		return triFalse
+	case "any", "all":
+		// A quantifier is one operand, so `any of them and not $x` keeps
+		// its exclusion. Other quantifier sets stay unsupported (false).
+		if ts.peek() == "of" && ts.pos+1 < len(ts.tokens) && ts.tokens[ts.pos+1] == "them" {
+			ts.next()
+			ts.next()
+			return quantifyThem(tok == "all", hit)
+		}
 		return triFalse
 	default:
 		if strings.HasPrefix(tok, "$") {
@@ -1250,10 +1262,13 @@ func parseYARARule(lines []string, start int) (yaraCompiledRule, int, error) {
 
 	// Compile condition.
 	condText := strings.ToLower(strings.TrimSpace(strings.Join(condParts, " ")))
-	switch {
-	case strings.Contains(condText, "any of them"):
+	// Only the bare quantifier takes the allocation-free fast path. A
+	// condition that merely CONTAINS one is an expression whose other
+	// operands must still be evaluated (see quantifyThem).
+	switch strings.Join(strings.Fields(condText), " ") {
+	case "any of them":
 		rule.condKind = yaraAnyOfThem
-	case strings.Contains(condText, "all of them"):
+	case "all of them":
 		rule.condKind = yaraAllOfThem
 	default:
 		rule.condKind = yaraBoolExpr

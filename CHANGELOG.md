@@ -9,6 +9,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A YARA condition that combines `any of them` / `all of them` with other
+  operands is now evaluated in full.** The rule compiler treated any condition
+  containing either phrase as the bare quantifier and discarded the rest:
+  `any of them and not $benign` fired on content the operator had excluded,
+  and `all of them or $critical` never fired on `$critical` alone. A
+  quantifier is now one operand of the boolean expression; the bare forms keep
+  their fast path.
+
 - **YARA `fail_closed` now blocks a rule whose negated regex could not be
   matched.** When a regex string timed out, was skipped at the in-flight cap, or
   panicked, the on_timeout / on_saturation posture was applied to that one
