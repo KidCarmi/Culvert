@@ -36,21 +36,21 @@ func withPostures(t *testing.T, onTimeout, onSaturation string, timeoutSecs, max
 
 func fires(y *RuleSet, body string) bool { return len(y.Match([]byte(body))) > 0 }
 
-// waitForReason polls until a yara_degraded alert with reason arrives and
-// returns how many carry it. Alerts are dispatched asynchronously, so a
-// previous test's stragglers (other reasons) may land in this recorder; only
-// the reason under test is counted.
-func waitForReason(rec *degradedRecorder, reason string) int {
+// sawReason reports whether a yara_degraded alert with reason reached the
+// sink. Alerts are dispatched on their own goroutines, so a previous test's
+// stragglers can land here: presence is checked, never the count. The count
+// this test caused is read from the subscriber probe, which fireYARADegraded
+// calls synchronously on the matching goroutine.
+func sawReason(rec *degradedRecorder, reason string) bool {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		n := 0
 		for _, d := range rec.details() {
 			if d == reason {
-				n++
+				return true
 			}
 		}
-		if n > 0 || time.Now().After(deadline) {
-			return n
+		if time.Now().After(deadline) {
+			return false
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
@@ -95,8 +95,8 @@ func TestRulePosture_FailOpenUnderNegationAdmitsAndAlerts(t *testing.T) {
 	if fires(y, "this body is evil") {
 		t.Fatal("on_saturation=fail_open_with_alert: an undetermined rule fired (blocked) under the admit posture")
 	}
-	if waitForReason(rec, yaraReasonSaturated) == 0 {
-		t.Fatalf("the admit posture sent no saturated alert: %v", rec.details())
+	if rec.probes.Load() == 0 || !sawReason(rec, yaraReasonSaturated) {
+		t.Fatalf("the admit posture sent no saturated alert (probes=%d, all: %v)", rec.probes.Load(), rec.details())
 	}
 }
 
@@ -179,22 +179,34 @@ func TestRulePosture_KleeneConnectives(t *testing.T) {
 }
 
 // fail_open_with_alert is "admit + alert" on the timeout and panic paths too;
-// fail_closed blocks and sends no degraded alert from them.
-func TestRulePosture_TimeoutAndPanicAlertWhenAdmitted(t *testing.T) {
+// fail_closed blocks and sends no degraded alert from them. Counts come from
+// the synchronous subscriber probe, so another test's late dispatch cannot
+// change them.
+func TestRulePosture_TimeoutAlertsWhenAdmittedOnly(t *testing.T) {
 	base := inflightBaseline(t)
 	rec := withDegradedHarness(t, true)
-	withPostures(t, FailOpenWithAlert, FailClosed, 5, 50)
 	release := wedgeMatches(t)
-	ctx := &scanCtx{}
-	got := ctx.matchRegex(regexp.MustCompile(`evil`), []byte("payload"), 5*time.Millisecond)
-	ctx.closeRegexRunner()
-	release()
-	waitInflight(t, base)
-	if got {
-		t.Fatal("control: fail_open_with_alert admits a timed-out match")
+	timeOut := func(posture string) (blocked bool, probes int64) {
+		SetOnTimeout(posture)
+		before := rec.probes.Load()
+		ctx := &scanCtx{}
+		blocked = ctx.matchRegex(regexp.MustCompile(`evil`), []byte("payload"), 5*time.Millisecond)
+		ctx.closeRegexRunner()
+		return blocked, rec.probes.Load() - before
 	}
-	if n := waitForReason(rec, yaraReasonTimeout); n != 1 {
-		t.Fatalf("an admitted timeout sent %d %q alerts (all: %v), want 1", n, yaraReasonTimeout, rec.details())
+	withPostures(t, FailClosed, FailClosed, 5, 50)
+	closedBlocked, closedProbes := timeOut(FailClosed)
+	openBlocked, openProbes := timeOut(FailOpenWithAlert)
+	release()
+	waitInflight(t, base) // the abandoned workers are gone before the seam is restored
+	if !closedBlocked || openBlocked {
+		t.Fatalf("control: fail_closed blocked=%v (want true), fail_open blocked=%v (want false)", closedBlocked, openBlocked)
+	}
+	if closedProbes != 0 {
+		t.Errorf("a blocked (fail_closed) timeout consulted the degraded alert %d times, want 0", closedProbes)
+	}
+	if openProbes != 1 || !sawReason(rec, yaraReasonTimeout) {
+		t.Errorf("an admitted timeout: %d alert(s), reason seen=%v; want exactly 1 %q", openProbes, sawReason(rec, yaraReasonTimeout), yaraReasonTimeout)
 	}
 }
 
@@ -202,14 +214,66 @@ func TestRulePosture_PanicAlertsWhenAdmittedOnly(t *testing.T) {
 	rec := withDegradedHarness(t, true)
 	injectMatchPanic(t)
 	withPostures(t, FailClosed, FailClosed, 5, 50)
+	before := rec.probes.Load()
 	if !matchRegexWithTimeout(regexp.MustCompile(`evil`), []byte("x"), time.Second) {
 		t.Fatal("control: a contained panic under fail_closed blocks")
 	}
+	if n := rec.probes.Load() - before; n != 0 {
+		t.Errorf("a blocked (fail_closed) panic consulted the degraded alert %d times, want 0", n)
+	}
 	SetOnTimeout(FailOpenWithAlert)
+	before = rec.probes.Load()
 	if matchRegexWithTimeout(regexp.MustCompile(`evil`), []byte("x"), time.Second) {
 		t.Fatal("control: a contained panic under fail_open_with_alert admits")
 	}
-	if n := waitForReason(rec, yaraReasonMatchPanic); n != 1 {
-		t.Fatalf("%d %q alerts (all: %v), want exactly one: the admitted panic", n, yaraReasonMatchPanic, rec.details())
+	if n := rec.probes.Load() - before; n != 1 || !sawReason(rec, yaraReasonMatchPanic) {
+		t.Errorf("an admitted panic: %d alert(s), want exactly 1 %q", n, yaraReasonMatchPanic)
+	}
+}
+
+// The exact resolution, including the shapes three-valued logic gets wrong.
+func TestRulePosture_ExactResolution(t *testing.T) {
+	T, F, U := triTrue, triFalse, triUnknown
+	open := func(id string) undeterminedString { return undeterminedString{id: id} }
+	closed := func(id string) undeterminedString { return undeterminedString{id: id, closed: true} }
+	cases := []struct {
+		name string
+		expr string
+		hit  map[string]tri
+		unk  []undeterminedString
+		want bool
+	}{
+		{"negation, fail_closed blocks", "$a and not $re", map[string]tri{"$a": T, "$re": U}, []undeterminedString{closed("$re")}, true},
+		{"negation, fail_open admits", "$a and not $re", map[string]tri{"$a": T, "$re": U}, []undeterminedString{open("$re")}, false},
+		{"definite miss decides", "$a and not $re", map[string]tri{"$a": F, "$re": U}, []undeterminedString{closed("$re")}, false},
+		{"tautology fires under fail_open", "( $a and $re ) or ( $a and not $re )", map[string]tri{"$a": T, "$re": U}, []undeterminedString{open("$re")}, true},
+		{"contradiction never fires under fail_closed", "$a and $re and not $re", map[string]tri{"$a": T, "$re": U}, []undeterminedString{closed("$re")}, false},
+		{"mixed, no not: the open string decides", "$t and $s", map[string]tri{"$t": U, "$s": U}, []undeterminedString{open("$t"), closed("$s")}, false},
+		{"mixed, or", "$t or $s", map[string]tri{"$t": U, "$s": U}, []undeterminedString{open("$t"), closed("$s")}, true},
+		{"mixed with negation", "$t and not $s", map[string]tri{"$t": U, "$s": U}, []undeterminedString{closed("$t"), open("$s")}, false},
+	}
+	for _, c := range cases {
+		if got := resolveUndetermined(c.expr, c.hit, c.unk); got != c.want {
+			t.Errorf("%s: %q fired=%v, want %v", c.name, c.expr, got, c.want)
+		}
+	}
+
+	// Past the exact bound: sound three-valued fallback.
+	hit := map[string]tri{"$x": T}
+	var allClosed, allOpen []undeterminedString
+	for i := 0; i <= maxExactUndetermined; i++ {
+		id := "$u" + string(rune('0'+i))
+		hit[id] = U
+		allClosed = append(allClosed, closed(id))
+		allOpen = append(allOpen, open(id))
+	}
+	if !resolveUndetermined("$x and not $u0", hit, allClosed) {
+		t.Error("fallback: an unknown result under fail_closed must fire")
+	}
+	if resolveUndetermined("$x and not $u0", hit, allOpen) {
+		t.Error("fallback: an unknown result under fail_open must be admitted")
+	}
+	if !resolveUndetermined("$x or $u0", hit, allOpen) {
+		t.Error("fallback: a definite true result must fire")
 	}
 }

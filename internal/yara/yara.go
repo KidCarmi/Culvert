@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -474,21 +475,21 @@ func (y *RuleSet) Match(data []byte) []string {
 // evalYARARule reports whether r fires on ctx.data.
 //
 // A regex string whose match could not be completed (in-flight cap, timeout,
-// contained panic) is UNKNOWN, not "hit" or "miss", and the condition is
-// evaluated in three-valued (Kleene) logic. The on_timeout / on_saturation
-// posture is then applied ONCE, to the rule: a condition that is still unknown
-// fires when the posture of an undetermined string in it is fail_closed. It used
-// to be applied per string, which inverts under negation: with `$a and not $re`
-// a timed-out $re forced to "hit" made the rule NOT fire, so fail_closed
-// admitted the body. For a condition without `not` the result is unchanged.
-// With mixed postures in one rule, any fail_closed undetermined string makes an
-// unknown result fire: the conservative choice.
+// contained panic) is UNDETERMINED, and its posture decides which value it
+// takes: fail_closed assumes the value that makes the rule fire, and
+// fail_open_with_alert the value that lets the body through. The posture is a
+// verdict about the RULE. It used to be applied per string before the
+// condition was evaluated, which inverts under negation: for
+// `$a and not $re`, a timed-out $re forced to "hit" made the rule NOT fire, so
+// fail_closed admitted the body.
+//
+// "any of them" and "all of them" cannot contain `not`, so resolving each
+// string by its own posture is already exact there and is kept. Boolean
+// conditions are resolved exactly by resolveUndetermined.
 func evalYARARule(r *yaraCompiledRule, ctx *scanCtx) bool {
 	switch r.condKind {
 	case yaraAnyOfThem:
 		// True iff ANY string matches — short-circuit, no per-rule map alloc.
-		// An undetermined string under fail_closed makes the result true or
-		// unknown, both of which fire, so it short-circuits too.
 		for i := range r.strings {
 			if v, closed := matchYARAString(&r.strings[i], ctx); resolveTri(v, closed) {
 				return true
@@ -496,32 +497,99 @@ func evalYARARule(r *yaraCompiledRule, ctx *scanCtx) bool {
 		}
 		return false
 	case yaraAllOfThem:
-		// True iff EVERY string matches (and there is at least one). Only a
-		// definite miss short-circuits: an undetermined string leaves the
-		// result unknown, which a later definite miss still decides.
+		// True iff EVERY string matches (and there is at least one).
 		if len(r.strings) == 0 {
 			return false
 		}
-		res, closedAny := triTrue, false
 		for i := range r.strings {
-			v, closed := matchYARAString(&r.strings[i], ctx)
-			if v == triFalse {
+			if v, closed := matchYARAString(&r.strings[i], ctx); !resolveTri(v, closed) {
 				return false
 			}
-			if v == triUnknown {
-				res, closedAny = triUnknown, closedAny || closed
-			}
 		}
-		return resolveTri(res, closedAny)
+		return true
 	default: // yaraBoolExpr — needs id→value lookup, so build the hit map here only
 		hit := make(map[string]tri, len(r.strings))
-		closedAny := false
+		var unk []undeterminedString
 		for i := range r.strings {
 			v, closed := matchYARAString(&r.strings[i], ctx)
 			hit[r.strings[i].id] = v
-			closedAny = closedAny || (v == triUnknown && closed)
+			if v == triUnknown {
+				unk = append(unk, undeterminedString{id: r.strings[i].id, closed: closed})
+			}
 		}
-		return resolveTri(evalTriCondition(r.condExpr, hit), closedAny)
+		if len(unk) == 0 {
+			return evalTriCondition(r.condExpr, hit) == triTrue
+		}
+		return resolveUndetermined(r.condExpr, hit, unk)
+	}
+}
+
+// undeterminedString is a regex string whose match could not be completed,
+// with whether its cause's posture is fail_closed.
+type undeterminedString struct {
+	id     string
+	closed bool
+}
+
+// maxExactUndetermined bounds resolveUndetermined's exact search, which costs
+// up to 2^k condition evaluations. It only runs while the engine is degraded,
+// so the bound keeps a rule with many regex strings from adding real CPU to an
+// engine that is already saturated.
+const maxExactUndetermined = 8
+
+// resolveUndetermined decides a boolean condition with undetermined strings.
+// The rule fires iff, for EVERY value of its fail-open strings, SOME value of
+// its fail-closed strings makes the condition true: each posture assumes its
+// own side's worst case. For a condition without `not` this is exactly the
+// per-string substitution the engine always used; with `not` it no longer
+// inverts. A tautology still fires under fail-open, and a contradiction still
+// does not under fail-closed.
+//
+// Past maxExactUndetermined strings it falls back to three-valued (Kleene)
+// evaluation, which is sound but not exact: a definite result decides, and an
+// unknown one fires when any undetermined string is under fail_closed (the
+// conservative choice).
+func resolveUndetermined(expr string, hit map[string]tri, unk []undeterminedString) bool {
+	if len(unk) > maxExactUndetermined {
+		closedAny := false
+		for _, u := range unk {
+			closedAny = closedAny || u.closed
+		}
+		return resolveTri(evalTriCondition(expr, hit), closedAny)
+	}
+	var open, closed []string
+	for _, u := range unk {
+		if u.closed {
+			closed = append(closed, u.id)
+		} else {
+			open = append(open, u.id)
+		}
+	}
+	trial := maps.Clone(hit)
+	for om := 0; om < 1<<len(open); om++ {
+		assignTri(trial, open, om)
+		if !someAssignmentFires(expr, trial, closed) {
+			return false
+		}
+	}
+	return true
+}
+
+// someAssignmentFires reports whether some value of the ids makes expr true.
+func someAssignmentFires(expr string, trial map[string]tri, ids []string) bool {
+	for m := 0; m < 1<<len(ids); m++ {
+		assignTri(trial, ids, m)
+		if evalTriCondition(expr, trial) == triTrue {
+			return true
+		}
+	}
+	return false
+}
+
+// assignTri sets ids[i] to true when bit i of mask is set, false otherwise.
+func assignTri(trial map[string]tri, ids []string, mask int) {
+	for i, id := range ids {
+		trial[id] = boolTri(mask&(1<<i) != 0)
 	}
 }
 
@@ -871,8 +939,8 @@ func boolTri(b bool) tri {
 	return triFalse
 }
 
-// resolveTri turns a rule's three-valued result into fire / do not fire: an
-// unknown result fires only under a fail_closed posture.
+// resolveTri turns a three-valued result into fire / do not fire: an unknown
+// result fires only under a fail_closed posture.
 func resolveTri(v tri, closed bool) bool {
 	return v == triTrue || (v == triUnknown && closed)
 }

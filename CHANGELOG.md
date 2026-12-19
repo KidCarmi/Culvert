@@ -15,13 +15,15 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   STRING ("hit" under fail_closed) before the rule's condition was evaluated.
   Under `not` that inverts: for `$a and not $re`, a timed-out `$re` made the rule
   not fire, so `fail_closed` admitted the body, and `fail_open_with_alert`
-  blocked one it should have admitted. An unfinished match is now *unknown*, the
-  condition is evaluated in three-valued logic, and the posture is applied once
-  to the rule: a rule that is still unknown fires under `fail_closed` and is
-  admitted under `fail_open_with_alert`. Conditions without `not` give the same
-  results as before. `fail_open_with_alert` on the timeout and panic paths now
-  also sends the `yara_degraded` alert it promises (reasons `timeout` and
-  `match_panic`); before, only saturation alerted.
+  blocked one it should have admitted. Each posture now assumes its own side's
+  worst case for the RULE: it fires iff, for every value of its fail-open
+  strings, some value of its fail-closed strings makes the condition true. For
+  conditions without `not` (including `any of them` / `all of them`) that is the
+  same result as before, under any mix of postures. A rule with more than 8
+  undetermined strings falls back to a sound three-valued evaluation that fires
+  an undecided rule under `fail_closed`. `fail_open_with_alert` on the timeout
+  and panic paths now also sends the `yara_degraded` alert it promises (reasons
+  `timeout` and `match_panic`); before, only saturation alerted.
 
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
