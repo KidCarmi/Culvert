@@ -206,7 +206,7 @@ func TestMergeWouldChange_AgreesWithApply(t *testing.T) {
 		} {
 			s := mergeFixtureStore()
 			s.mu.RLock()
-			predicted := s.mergeWouldChangeLocked(line, source)
+			predicted := s.mergeWouldChangeLocked(line, source, s.governedNow())
 			s.mu.RUnlock()
 			added, attributed := s.mergeApply([]string{line}, source)
 			if changed := added > 0 || attributed; changed != predicted {

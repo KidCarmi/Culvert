@@ -274,11 +274,13 @@ const (
 	// two places (the fetch call and the replacedSources bookkeeping in
 	// Sync), both via these constants — carryForward's keep-by-exclusion
 	// depends on the strings matching exactly, so they must never be
-	// spelled inline. "cluster-sync" (ImportFeedData) is deliberately NOT
-	// here: it is never a local fetch source, which is what makes those
-	// entries survive local syncs.
+	// spelled inline. sourceClusterSync (ImportFeedData) is never a local
+	// fetch source, which is what makes those entries survive local syncs.
 	sourceURLhaus   = "urlhaus"
 	sourceOpenPhish = "openphish"
+
+	// sourceClusterSync marks the control plane's entries on a data plane.
+	sourceClusterSync = "cluster-sync"
 )
 
 // Init configures the feed manager and loads any persisted DB from disk.
@@ -539,13 +541,15 @@ func (tf *Feed) fetchFeedInto(ctx context.Context, feedURL, source, label string
 
 // carryForward copies into dst the entries of old whose Source is NOT in
 // replaced (feeds that fetched cleanly this sync). Fresh entries win on key
-// collision.
+// collision, except over a control-plane entry: a local fetch that lists the
+// same key must not take it, or the next clean fetch that no longer lists it
+// would remove the control plane's intelligence (owner decision 2, CFG-001).
 func carryForward(dst, old map[string]entry, replaced map[string]bool) {
 	for k, e := range old {
 		if replaced[e.Source] {
 			continue
 		}
-		if _, ok := dst[k]; !ok {
+		if _, ok := dst[k]; !ok || e.Source == sourceClusterSync {
 			dst[k] = e
 		}
 	}
@@ -1651,7 +1655,7 @@ func (tf *Feed) ImportFeedData(urls map[string]int64, domains map[string]int64) 
 		if nu, _ := NormaliseURL(u); nu != "" {
 			u = nu
 		}
-		newURLs[u] = entry{Source: "cluster-sync", AddedAt: time.Unix(ts, 0)}
+		newURLs[u] = entry{Source: sourceClusterSync, AddedAt: time.Unix(ts, 0)}
 	}
 	newDomains := make(map[string]entry, len(domains))
 	for d, ts := range domains {
@@ -1659,7 +1663,7 @@ func (tf *Feed) ImportFeedData(urls map[string]int64, domains map[string]int64) 
 		if d == "" {
 			continue
 		}
-		newDomains[d] = entry{Source: "cluster-sync", AddedAt: time.Unix(ts, 0)}
+		newDomains[d] = entry{Source: sourceClusterSync, AddedAt: time.Unix(ts, 0)}
 	}
 	tf.mu.Lock()
 	tf.urls = newURLs

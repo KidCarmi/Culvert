@@ -805,9 +805,13 @@ func feedEntryMaps(hosts []string) (newExact, newWildcards map[string]bool, fp [
 }
 
 // installFeedEntriesLocked swaps in the feed enforcement maps built by
-// feedEntryMaps. Caller holds mu for writing.
-func (b *Store) installFeedEntriesLocked(newExact, newWildcards map[string]bool, fp [32]byte) {
+// feedEntryMaps. Caller holds mu for writing. governed is the store's
+// governedNow, evaluated before the lock.
+func (b *Store) installFeedEntriesLocked(newExact, newWildcards map[string]bool, fp [32]byte, governed bool) {
 	b.syncedFP = fp
+	if governed {
+		b.claimLocalEntriesLocked(newExact, newWildcards)
+	}
 	// Re-inject admin-added manual entries into the enforcement
 	// maps. b.manual is the attribution set; the entries are also
 	// normalised at AddManual time so no further trim/lowercase is
@@ -823,15 +827,58 @@ func (b *Store) installFeedEntriesLocked(newExact, newWildcards map[string]bool,
 		return
 	}
 	for h := range b.manual {
-		if strings.HasPrefix(h, "*.") {
-			newWildcards[h[1:]] = true
-		} else {
-			newExact[h] = true
-		}
+		addEntry(newExact, newWildcards, h)
+	}
+	if governed {
+		b.reinjectLocalFeedEntriesLocked(newExact, newWildcards)
 	}
 	b.exact = newExact
 	b.wildcards = newWildcards
 	b.markMainLocked()
+}
+
+// addEntry adds host ("*.x" is a wildcard) to the enforcement maps given.
+func addEntry(exact, wildcards map[string]bool, host string) {
+	if strings.HasPrefix(host, "*.") {
+		wildcards[host[1:]] = true
+	} else {
+		exact[host] = true
+	}
+}
+
+// claimLocalEntriesLocked makes every entry of a control-plane install the
+// control plane's (owner decision 2, CFG-001): a host a local feed listed too
+// loses its local attribution, so removing that feed never removes it.
+// Caller holds mu for writing.
+func (b *Store) claimLocalEntriesLocked(newExact, newWildcards map[string]bool) {
+	for h := range newExact {
+		delete(b.feedSrc, h)
+	}
+	for suffix := range newWildcards {
+		delete(b.feedSrc, "*"+suffix)
+	}
+}
+
+// reinjectLocalFeedEntriesLocked keeps a governed node's local intelligence
+// across a control-plane install in block mode: an enforced entry attributed
+// to a local feed is the node's own restriction, which the control plane's
+// list neither supplies nor removes. Never in allow mode, where it would be a
+// grant. Caller holds mu for writing.
+func (b *Store) reinjectLocalFeedEntriesLocked(newExact, newWildcards map[string]bool) {
+	for h, src := range b.feedSrc {
+		if src != "" && b.enforcedLocked(h) {
+			addEntry(newExact, newWildcards, h)
+		}
+	}
+}
+
+// enforcedLocked reports whether host ("*.x" is a wildcard) is in the
+// enforcement maps. Caller holds mu.
+func (b *Store) enforcedLocked(host string) bool {
+	if strings.HasPrefix(host, "*.") {
+		return b.wildcards[host[1:]]
+	}
+	return b.exact[host]
 }
 
 // AddManual adds a host and marks it as manually managed by an admin.
@@ -1038,21 +1085,31 @@ func (b *Store) FeedList() []string {
 // manual entry is enforced (it would be a grant), so every entry is the
 // control plane's, a host that also carries a manual mark included: FeedList
 // would drop it, and a restart without the control plane would block a host
-// it allows.
+// it allows. An entry attributed to a local feed is the node's own (owner
+// decision 2, CFG-001) and is left out in either mode, so a replay never makes
+// it the control plane's; the block-mode replay re-injects it.
 func (b *Store) ControlPlaneEntries() []string {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	var out []string
 	if b.mode != "allow" {
-		return b.feedListLocked()
+		out = b.feedListLocked()
+	} else {
+		out = make([]string, 0, len(b.exact)+len(b.wildcards))
+		for h := range b.exact {
+			out = append(out, h)
+		}
+		for suffix := range b.wildcards {
+			out = append(out, "*"+suffix)
+		}
 	}
-	out := make([]string, 0, len(b.exact)+len(b.wildcards))
-	for h := range b.exact {
-		out = append(out, h)
+	kept := out[:0]
+	for _, h := range out {
+		if b.feedSrc[h] == "" {
+			kept = append(kept, h)
+		}
 	}
-	for suffix := range b.wildcards {
-		out = append(out, "*"+suffix)
-	}
-	return out
+	return kept
 }
 
 // feedListLocked is FeedList; caller holds mu.
@@ -1232,6 +1289,13 @@ func (b *Store) RemoveUnattributedFeedEntries() int {
 // whether the save of a non-empty removal landed; the removal is applied in
 // memory either way.
 func (b *Store) RemoveUnattributedFeedEntriesErr() (int, error) {
+	if b.governedNow() {
+		// On a governed store an unattributed entry is the control plane's
+		// (a control-plane install or delta clears local attribution), or a
+		// legacy entry whose origin is unknown: never a local feed's to purge
+		// (owner decisions 2 and 3, CFG-001). No provenance is invented.
+		return 0, nil
+	}
 	b.mu.Lock()
 	removed := 0
 	for h := range b.exact {
@@ -1391,11 +1455,12 @@ func normalizeMergeLines(lines []string) []string {
 // answer is advisory: mergeApply decides again under the write lock.
 func (b *Store) mergePending(entries []string, source string) []string {
 	pending := entries[:0]
+	governed := b.governedNow()
 	for len(entries) > 0 {
 		n := min(len(entries), mergeChunk)
 		b.mu.RLock()
 		for _, line := range entries[:n] {
-			if b.mergeWouldChangeLocked(line, source) {
+			if b.mergeWouldChangeLocked(line, source, governed) {
 				pending = append(pending, line)
 			}
 		}
@@ -1408,15 +1473,28 @@ func (b *Store) mergePending(entries []string, source string) []string {
 // mergeWouldChangeLocked reports whether merging line from source would add
 // the entry or restamp its attribution. Callers MUST hold b.mu (read or write).
 // It is the read-only mirror of mergeApply's loop body; the two must agree.
-func (b *Store) mergeWouldChangeLocked(line, source string) bool {
-	if strings.HasPrefix(line, "*.") {
-		if !b.wildcards[line[1:]] {
-			return true
-		}
-	} else if !b.exact[line] {
+func (b *Store) mergeWouldChangeLocked(line, source string, governed bool) bool {
+	if !b.enforcedLocked(line) {
 		return true
 	}
-	return source != "" && !b.manual[line] && b.feedSrc[line] != source
+	return b.wouldStampLocked(line, source, true, governed)
+}
+
+// wouldStampLocked reports whether a merge from source restamps line's
+// attribution. Admin-added entries keep their "manual" badge. On a governed
+// store an entry already listed with no attribution is the control plane's
+// (or of unknown origin): a local feed that also lists it does not take it,
+// or removing that feed would remove the control plane's entry (owner
+// decision 2, CFG-001). Caller holds mu.
+func (b *Store) wouldStampLocked(line, source string, existed, governed bool) bool {
+	if source == "" || b.manual[line] {
+		return false
+	}
+	cur := b.feedSrc[line]
+	if governed && existed && cur == "" {
+		return false
+	}
+	return cur != source
 }
 
 // mergeApply merges one chunk of normalized entries under the write lock and
@@ -1429,30 +1507,22 @@ func (b *Store) mergeApply(entries []string, source string) (added int, attribut
 		return 0, false
 	}
 	for _, line := range entries {
-		if strings.HasPrefix(line, "*.") {
-			key := line[1:] // ".example.com"
-			if !b.wildcards[key] {
-				b.wildcards[key] = true
-				added++
-			}
-		} else if !b.exact[line] {
-			b.exact[line] = true
+		existed := b.enforcedLocked(line)
+		if !existed {
+			addEntry(b.exact, b.wildcards, line)
 			added++
 		}
 		// Stamp attribution on feed-owned entries (also retroactively on
-		// re-sync, so pre-attribution entries converge). Admin-added
-		// entries keep their "manual" badge — ListWithSource checks
-		// b.manual first. attributed only flips on an actual change so
+		// re-sync, so pre-attribution entries converge on a store no control
+		// plane governs). attributed only flips on an actual change so
 		// steady-state re-syncs (already attributed, nothing new) don't
 		// trigger a full-file rewrite.
-		if source != "" && !b.manual[line] {
+		if b.wouldStampLocked(line, source, existed, governed) {
 			if b.feedSrc == nil {
 				b.feedSrc = map[string]string{}
 			}
-			if b.feedSrc[line] != source {
-				b.feedSrc[line] = source
-				attributed = true
-			}
+			b.feedSrc[line] = source
+			attributed = true
 		}
 	}
 	if added > 0 || attributed {
