@@ -43,7 +43,17 @@ func resetUIAccessPolicyGlobals(t *testing.T) {
 	// loadUIAccessPolicy records allowlist/trusted-proxy rejections for the
 	// Diagnostics row; restore that too, or an invalid-CIDR case leaks a warning.
 	snapshotAccessCIDRRejects(t)
+	// loadUIAccessPolicy starts the IdP metadata degradation watchdog on the
+	// lifecycle context. Without a test-scoped one it runs on Background for
+	// the rest of the binary, and its 2.5 min rounds read idpRegistry while
+	// later tests swap it: a data race under -race whenever -shuffle runs this
+	// file early. Cancel it when the test ends.
+	origLifecycle := appLifecycleCtx
+	lifecycle, cancelLifecycle := context.WithCancel(context.Background())
+	appLifecycleCtx = lifecycle
 	t.Cleanup(func() {
+		cancelLifecycle()
+		appLifecycleCtx = origLifecycle
 		uiAllowedNetsMu.Lock()
 		uiAllowedNets = origNets
 		uiAllowedNetsMu.Unlock()

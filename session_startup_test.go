@@ -135,6 +135,13 @@ func TestLoadSession_SkipsRevocationsWhenFileEmpty(t *testing.T) {
 
 func TestLoadSession_LoadsRevocationsFromFile(t *testing.T) {
 	resetSessionStartupGlobals(t)
+	// loadSession attaches the file, which also records persistence as
+	// configured in the process-global revocation health record. Without the
+	// revocation isolation primitive that record outlived the test, and every
+	// later /metrics scrape reported culvert_session_revocation_durable 1 for
+	// a node that configures no revocations file (the coverage-equivalence
+	// audit saw metrics.go's durable branch flip with the shuffle order).
+	withChaos68Revocations(t)
 	ensureSessionStartupTestLogger(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "revs.json")

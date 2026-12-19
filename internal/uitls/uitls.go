@@ -83,6 +83,14 @@ func SelfSigned(extraSANs []string) (*tls.Config, error) {
 // collectSANs assembles the certificate's IP and DNS SANs: baseline loopback,
 // local interface IPs, hostname, CULVERT_PUBLIC_IP entries, cloud-metadata
 // public IPs, and the caller's extra SANs — deduplicated.
+// cloudPublicIPDetector is the cloud public-IP probe collectSANs uses. It is
+// detectCloudPublicIPs in every build; tests replace it (with a t.Cleanup
+// restore) so that minting a certificate in a unit test never queries the real
+// instance metadata service or a public IP-reflection host. Those answers
+// differ between runners, which made this package's coverage, and the
+// equivalence audit comparing two runs of it, nondeterministic.
+var cloudPublicIPDetector = detectCloudPublicIPs
+
 func collectSANs(extraSANs []string) (ips []net.IP, dns []string) {
 	// Baseline SANs — always present.
 	ips = []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
@@ -113,7 +121,7 @@ func collectSANs(extraSANs []string) (ips []net.IP, dns []string) {
 	// Auto-detect cloud public IP via instance metadata (AWS, GCP, Azure).
 	// On non-cloud hosts or inside Docker bridge networking, these time out
 	// in ~2s and are silently ignored. Use CULVERT_PUBLIC_IP env var instead.
-	if cloudIPs := detectCloudPublicIPs(); len(cloudIPs) > 0 {
+	if cloudIPs := cloudPublicIPDetector(); len(cloudIPs) > 0 {
 		ips = append(ips, cloudIPs...)
 	}
 
