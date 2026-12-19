@@ -331,6 +331,10 @@ reverted, each caught:
 | M6 — `ClearAll` proves unconditionally | the R1 gate **and** `TestClusterUnprovenEmpty_EmptyOverEmptyKeepsAuthority/blocked_hosts` |
 | M7 — the save records an unproven empty list | the R2 assertion **and** the same per-owner audit |
 
+One more finding came out of the full-tree lint comparison rather than the
+gates, and is recorded in §13: the R2 save guard made `SaveErr` one point too
+complex for `cyclop`, which `--new-from-rev` structurally cannot see.
+
 A first mutation harness reverted the three deletion-shaped mutations by
 replacing the empty string, which silently failed and left M3 applied under M4
 and M5; those two were re-run individually against a verified-clean tree. The
@@ -359,6 +363,43 @@ plane and the CLU-010 test tables, which the nine open chaos branches do not.
 
 ## 13. Verification
 
-See the pull request for the exact commands and results at this SHA. A passing
-local check is not a passing hosted review or merge gate; the hosted CI
-aggregate, CodeQL and the Docker/e2e suites were not run here.
+| Check | Command | Result |
+|---|---|---|
+| Targeted gates | `go test . -run TestChaos147 -count=1 -v` | 13/13 pass; each of 7 mutations caught (§11) |
+| CLU-010 suites | `go test . -run 'ClusterUnproven\|ClusterPeerAuthority\|ClusterSeededDefaults\|ClusterClearPropagation\|ConfigSurfaces' -count=1` | pass |
+| Owner package | `go test ./internal/blocklist/ -count=1 -race -shuffle=on` | pass |
+| Shuffled | `go test . -count=1 -shuffle=on -run '…cluster+blocklist set…'` (x3) | pass |
+| Race | `go test . -count=1 -race -run '…cluster set…'` | pass |
+| **Whole root package** | `go test . -count=1` | **pass** (444 s) |
+| **Every internal owner** | `go test ./internal/... -count=1` | **pass** (139 packages) |
+| GUI parity | `go test . -count=1 -run 'GUIParity\|Parity\|StaticIndex'` | pass |
+| Product contracts | `go run ./cmd/contractcheck impact -base origin/main` | `RECORDED CLU-010: invariant text changed`, with this round's reason; nine contracts' code touched, their tests still stand |
+| Guidance integrity | `python3 docs/agent-context/check.py` | pass |
+| Lint, gate's own command | `golangci-lint run --timeout=20m --new-from-rev origin/main` | **0 issues** |
+| Lint, full tree vs base | `golangci-lint run --timeout=25m . ./internal/blocklist/...`, measured on this tree and on `origin/main` | **183 issues on both sides, the identical set** |
+
+**A note on the linter version, because it contradicts the convention and the
+next round will hit it too.** `docs/agent-context/conventions.md` says to take
+the linter from the gate that blocks you — `golangci-lint@v2.15.0`, built with
+the `go.mod` toolchain. Built exactly that way here (`go1.27.5`, confirmed by
+`go version -m`), **v2.15.0 panics on every package of this module**:
+`panic: package requires newer Go version go1.26 (application built with
+go1.25)`. Its vendored `go/types` cannot type-check a module whose dependencies
+declare `go 1.26` (ten of them do, `cloud.google.com/go/*`, `crewjam/saml`,
+`go-ldap/ldap/v3` and others) against a main module declaring `go 1.27.0`. This
+is a property of the tree, not of this change: it reproduces on an unmodified
+`origin/main` worktree. The measurements above were therefore taken with
+**v2.16.0**, built with the same toolchain, and are labelled as such rather than
+presented as the gate's own result. The Fast PR Gate's own run is still the
+authority, and this is exactly the situation the convention warns has
+"repeatedly been recorded as local lint is unavailable" — except that here it is
+the PINNED version that cannot run, which is worth the gate owner's attention.
+
+The full-tree comparison earned its keep. The R2 save guard pushed
+`SaveErr`'s cyclomatic complexity from 15 to 16 — one finding
+`--new-from-rev` could not see, because `cyclop` attributes to a function's
+declaration line. It was fixed by extracting `unprovenEmptyLocked`, not
+suppressed, and the totals then matched the base exactly.
+
+Not run: the hosted CI aggregate, CodeQL, and the Docker/e2e suites. A passing
+local check is not a passing merge gate.

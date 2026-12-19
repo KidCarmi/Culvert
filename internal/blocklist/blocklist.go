@@ -142,6 +142,13 @@ func (b *Store) markManualLocked() {
 // install. Must be called with b.mu held for writing.
 func (b *Store) proveLocked() { b.proven = true }
 
+// unprovenEmptyLocked reports whether the published contents are empty AND
+// not this node's authority — the state a store is in when it bound a path and
+// restored no file. Caller holds b.mu (read or write).
+func (b *Store) unprovenEmptyLocked() bool {
+	return !b.proven && len(b.exact) == 0 && len(b.wildcards) == 0
+}
+
 // ListForPublish returns the published contents and whether they are
 // authority, from ONE critical section. The cluster capture must read both
 // together: read apart, a concurrent failed first write can pair contents
@@ -381,7 +388,7 @@ func (b *Store) SaveErr() error {
 	// that wipes every data plane's copy — the same second-restart defect the
 	// policy store's adopt path had. Nothing is lost: a mutation that empties
 	// a proven list still writes, because the mutation proves it.
-	if !b.proven && len(b.exact) == 0 && len(b.wildcards) == 0 {
+	if b.unprovenEmptyLocked() {
 		b.mu.RUnlock()
 		return nil
 	}
