@@ -233,6 +233,24 @@ func apiAlertsDeliveryHist(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// apiSecurityRoute serves /api/security. On a managed data plane the POST is
+// refused (409) before apiSecurity runs: every field it writes (ip_filter_mode,
+// ip_list, rate_limit_rpm, rate_limit_exempt) is carried by the control-plane
+// snapshot, so a local edit would only diverge from the fleet until the next
+// publish. The admin role is checked first, as apiSecurity does, so a lower
+// role still gets 403. The guard sits here rather than in apiSecurity, which
+// is already above the configured cognitive-complexity limit.
+func apiSecurityRoute(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost && isManagedDataPlane() {
+		if !requireRole(w, r, RoleAdmin) {
+			return
+		}
+		refuseManagedDataPlaneWrite(w, "the IP filter and rate-limit configuration")
+		return
+	}
+	apiSecurity(w, r)
+}
+
 func apiSecurity(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -249,11 +267,6 @@ func apiSecurity(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPost:
 		if !requireRole(w, r, RoleAdmin) {
-			return
-		}
-		// Every field below is CP-synced (ip_filter_mode, ip_list,
-		// rate_limit_rpm, rate_limit_exempt): refused before any change.
-		if refuseManagedDataPlaneWrite(w, "the IP filter and rate-limit configuration") {
 			return
 		}
 		var body struct {
@@ -2094,7 +2107,7 @@ func apiGeoIPConfig(w http.ResponseWriter, r *http.Request) {
 // by uiAuthMiddleware; per-handler RBAC is the handler's responsibility.
 func registerSecurityRoutes(mux *http.ServeMux) {
 	// ── Core security knobs + TLS inspect ─────────────────────────────────
-	mux.HandleFunc("/api/security", apiSecurity)
+	mux.HandleFunc("/api/security", apiSecurityRoute)
 	mux.HandleFunc("/api/ca-cert", apiCACert)
 	mux.HandleFunc("/api/certs/upload", apiCertsUpload)
 	mux.HandleFunc("/api/ssl-bypass", apiSSLBypass)

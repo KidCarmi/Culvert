@@ -133,7 +133,7 @@ func TestManagedDP_RefusesLocalSecurityWrite(t *testing.T) {
 			ipf.SetMode("block")
 
 			rec := httptest.NewRecorder()
-			apiSecurity(rec, mdpReq(t, http.MethodPost, "/api/security", tc.body))
+			apiSecurityRoute(rec, mdpReq(t, http.MethodPost, "/api/security", tc.body))
 			mdpAssertRefused(t, rec, settings, nil)
 			if !rl.Enabled() || rl.Limit() != 600 || len(rl.ListExemptions()) != 0 {
 				t.Errorf("refused write changed the rate limiter: enabled=%v limit=%d exempt=%v",
@@ -155,7 +155,7 @@ func TestManagedDP_RefusesLocalRateLimitWriteLikeDPIDoor(t *testing.T) {
 	rl.Configure(600, time.Minute)
 
 	rec := httptest.NewRecorder()
-	apiSecurity(rec, mdpReq(t, http.MethodPost, "/api/security", map[string]any{"rateLimitRPM": 0}))
+	apiSecurityRoute(rec, mdpReq(t, http.MethodPost, "/api/security", map[string]any{"rateLimitRPM": 0}))
 	if rec.Code != http.StatusConflict || !rl.Enabled() {
 		t.Errorf("managed DP accepted a local rate-limit write: status=%d enabled=%v limit=%d (want 409, limiter untouched, as the DPI door does)",
 			rec.Code, rl.Enabled(), rl.Limit())
@@ -175,7 +175,7 @@ func TestManagedDP_StandaloneAcceptsSecurityWrite(t *testing.T) {
 	rl.Configure(600, time.Minute)
 
 	rec := httptest.NewRecorder()
-	apiSecurity(rec, mdpReq(t, http.MethodPost, "/api/security", map[string]any{"rateLimitRPM": 0}))
+	apiSecurityRoute(rec, mdpReq(t, http.MethodPost, "/api/security", map[string]any{"rateLimitRPM": 0}))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("standalone security write = %d %q, want 200", rec.Code, rec.Body.String())
 	}
@@ -630,5 +630,42 @@ func TestManagedDP_StandaloneAcceptsIdPProfileWrite(t *testing.T) {
 	apiIdPRouter(rec, mdpReq(t, http.MethodDelete, "/api/idp/"+id, nil))
 	if rec.Code != http.StatusNoContent || reg.Get(id) != nil {
 		t.Fatalf("standalone IdP delete = %d %q, want 204 and applied", rec.Code, rec.Body.String())
+	}
+}
+
+// The production route reaches the guard: /api/security is served by
+// apiSecurityRoute through registerSecurityRoutes, so a managed data plane
+// refuses the POST however the request arrives at the mux.
+func TestManagedDP_SecurityRouteIsWiredThroughTheMux(t *testing.T) {
+	durIsolateCommon(t)
+	settings := mdpIsolate(t, "data-plane")
+	rl.Configure(600, time.Minute)
+
+	mux := http.NewServeMux()
+	registerSecurityRoutes(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, mdpReq(t, http.MethodPost, "/api/security", map[string]any{"rateLimitRPM": 0}))
+	mdpAssertRefused(t, rec, settings, nil)
+	if !rl.Enabled() || rl.Limit() != 600 {
+		t.Errorf("the mux's /api/security changed the rate limiter on a managed DP: enabled=%v limit=%d", rl.Enabled(), rl.Limit())
+	}
+}
+
+// The role check comes before the data-plane refusal: a viewer gets 403, not
+// a 409 that would describe the node's cluster role to a caller who may not
+// write. GET is never refused.
+func TestManagedDP_SecurityRouteChecksRoleFirstAndServesGET(t *testing.T) {
+	durIsolateCommon(t)
+	mdpIsolate(t, "data-plane")
+
+	rec := httptest.NewRecorder()
+	apiSecurityRoute(rec, viewerCtx(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/security", strings.NewReader(`{"rateLimitRPM":0}`))))
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("viewer POST on a managed DP answered %d, want 403", rec.Code)
+	}
+	get := httptest.NewRecorder()
+	apiSecurityRoute(get, viewerCtx(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/security", http.NoBody)))
+	if get.Code != http.StatusOK {
+		t.Errorf("viewer GET on a managed DP answered %d, want 200", get.Code)
 	}
 }
