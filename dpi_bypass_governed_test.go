@@ -36,10 +36,10 @@ func dbSwapDPI(t *testing.T, s *ContentScanner) *ContentScanner {
 
 // dbFreshDPI is an ungoverned scanner persisting to a missing file under a
 // temp dir (it restored nothing). Returns it and its path.
-func dbFreshDPI(t *testing.T) (*ContentScanner, string) {
+func dbFreshDPI(t *testing.T) (s *ContentScanner, path string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "content_scan.json")
-	s := scanner.New(1 << 20)
+	path = filepath.Join(t.TempDir(), "content_scan.json")
+	s = scanner.New(1 << 20)
 	ccpMust(t, s.Load(path))
 	return s, path
 }

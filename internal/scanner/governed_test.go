@@ -13,15 +13,41 @@ import (
 	"testing"
 )
 
-func governedStore(t *testing.T) (*ContentScanner, *bool) {
+func governedStore(t *testing.T) (s *ContentScanner, governed *bool) {
 	t.Helper()
-	s := New(1 << 20)
+	s = New(1 << 20)
 	if err := s.Load(filepath.Join(t.TempDir(), "content_scan.json")); err != nil {
 		t.Fatal(err)
 	}
-	governed := new(bool)
+	governed = new(bool)
 	s.SetControlPlaneGoverned(func() bool { return *governed })
 	return s, governed
+}
+
+// freshBypassStore is an ungoverned store that restored no file (its path
+// does not exist yet). Returns it and the path it persists to.
+func freshBypassStore(t *testing.T) (s *ContentScanner, path string) {
+	t.Helper()
+	path = filepath.Join(t.TempDir(), "content_scan.json")
+	s = New(1 << 20)
+	if err := s.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	return s, path
+}
+
+// restartedBypassStore saves s and loads its file into a new store, as a
+// restart does.
+func restartedBypassStore(t *testing.T, s *ContentScanner, path string) *ContentScanner {
+	t.Helper()
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	again := New(1 << 20)
+	if err := again.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	return again
 }
 
 func bypassAuth(s *ContentScanner) bool {
@@ -138,30 +164,15 @@ func TestBypassAuthority_LoadOutcomes(t *testing.T) {
 }
 
 func TestBypassAuthority_WritesAndPeerInstall(t *testing.T) {
-	fresh := func(t *testing.T) (*ContentScanner, string) {
-		t.Helper()
-		path := filepath.Join(t.TempDir(), "content_scan.json")
-		s := New(1 << 20)
-		if err := s.Load(path); err != nil {
-			t.Fatal(err)
-		}
-		return s, path
-	}
 	t.Run("empty over unproven empty stays unproven, in memory and after a restart", func(t *testing.T) {
-		s, path := fresh(t)
+		s, path := freshBypassStore(t)
 		s.SetBypassHosts(nil)
 		if err := s.Seed([]string{"seed-[0-9]+"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Save(); err != nil {
-			t.Fatal(err)
-		}
+		again := restartedBypassStore(t, s, path)
 		if bypassAuth(s) {
 			t.Error("R1: an empty write over an unproven empty list proved it")
-		}
-		again := New(1 << 20)
-		if err := again.Load(path); err != nil {
-			t.Fatal(err)
 		}
 		if bypassAuth(again) {
 			data, _ := os.ReadFile(path)
@@ -170,84 +181,18 @@ func TestBypassAuthority_WritesAndPeerInstall(t *testing.T) {
 	})
 	t.Run("a change proves it and survives a restart", func(t *testing.T) {
 		for _, hosts := range [][]string{{"a.example"}, nil} {
-			s, path := fresh(t)
+			s, path := freshBypassStore(t)
 			s.SetBypassHosts([]string{"temp.example"})
 			s.SetBypassHosts(hosts)
-			if err := s.Save(); err != nil {
-				t.Fatal(err)
-			}
-			again := New(1 << 20)
-			if err := again.Load(path); err != nil {
-				t.Fatal(err)
-			}
+			again := restartedBypassStore(t, s, path)
 			if !bypassAuth(s) || !bypassAuth(again) || len(again.BypassHosts()) != len(hosts) {
 				data, _ := os.ReadFile(path)
 				t.Errorf("%v: proven=%v, after restart proven=%v hosts=%v; file: %s", hosts, bypassAuth(s), bypassAuth(again), again.BypassHosts(), data)
 			}
 		}
 	})
-	// CLU-010: publishing an unrestored empty store as an authoritative clear
-	// is forbidden. A control plane with no DPI file (none is configured by
-	// default) restarts with an empty, unproven bypass list; an unrelated
-	// pattern edit must not turn it into "clear every data plane's bypass
-	// hosts", in memory or in the file the next restart reads.
-	t.Run("a pattern change proves nothing about an unrestored bypass list", func(t *testing.T) {
-		edits := map[string]func(*ContentScanner) error{
-			"Add": func(s *ContentScanner) error { return s.Add("p-[0-9]+") },
-			"Set": func(s *ContentScanner) error { return s.Set([]string{"q-[0-9]+"}) },
-			"Remove": func(s *ContentScanner) error {
-				if err := s.SetFromPeer([]string{"r-[0-9]+"}); err != nil {
-					return err
-				}
-				if !s.Remove("r-[0-9]+") {
-					return errors.New("pattern not removed")
-				}
-				return nil
-			},
-		}
-		for name, edit := range edits {
-			s, path := fresh(t)
-			if err := edit(s); err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			if err := s.Save(); err != nil {
-				t.Fatal(err)
-			}
-			again := New(1 << 20)
-			if err := again.Load(path); err != nil {
-				t.Fatal(err)
-			}
-			if hosts, auth := s.BypassHostsForPublish(); auth {
-				t.Errorf("%s: an unrelated pattern edit made the unrestored bypass list %v authoritative", name, hosts)
-			}
-			if bypassAuth(again) {
-				data, _ := os.ReadFile(path)
-				t.Errorf("%s: after a restart the unrestored bypass list reads as authoritative; file: %s", name, data)
-			}
-			if !again.EmptyAuthoritative() && name != "Remove" {
-				t.Errorf("%s: the pattern change itself was not persisted as proven", name)
-			}
-		}
-	})
-	t.Run("a pattern change keeps a proven bypass list proven", func(t *testing.T) {
-		s, path := fresh(t)
-		s.SetBypassHosts([]string{"a.example"})
-		if err := s.Add("p-[0-9]+"); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.Save(); err != nil {
-			t.Fatal(err)
-		}
-		again := New(1 << 20)
-		if err := again.Load(path); err != nil {
-			t.Fatal(err)
-		}
-		if !bypassAuth(s) || !bypassAuth(again) || len(again.BypassHosts()) != 1 {
-			t.Errorf("proven=%v, after restart proven=%v hosts=%v", bypassAuth(s), bypassAuth(again), again.BypassHosts())
-		}
-	})
 	t.Run("a seed or a peer pattern install proves nothing about it", func(t *testing.T) {
-		s, _ := fresh(t)
+		s, _ := freshBypassStore(t)
 		if err := s.Seed([]string{"seed-[0-9]+"}); err != nil {
 			t.Fatal(err)
 		}
@@ -259,12 +204,63 @@ func TestBypassAuthority_WritesAndPeerInstall(t *testing.T) {
 		}
 	})
 	t.Run("a peer install of an empty list over an unproven empty proves it", func(t *testing.T) {
-		s, _ := fresh(t)
+		s, _ := freshBypassStore(t)
 		if err := s.ApplyControlPlane(ControlPlaneState{BypassHosts: []string{}, BypassHostsSet: true}); err != nil {
 			t.Fatal(err)
 		}
 		if !bypassAuth(s) {
 			t.Error("the leader's empty bypass list, installed from its snapshot, stays unproven")
+		}
+	})
+}
+
+// CLU-010: publishing an unrestored empty store as an authoritative clear is
+// forbidden. A control plane with no DPI file (none is configured by default)
+// restarts with an empty, unproven bypass list; an unrelated pattern edit must
+// not turn it into "clear every data plane's bypass hosts", in memory or in
+// the file the next restart reads.
+func TestBypassAuthority_PatternChangeProvesNothing(t *testing.T) {
+	edits := map[string]func(*ContentScanner) error{
+		"Add": func(s *ContentScanner) error { return s.Add("p-[0-9]+") },
+		"Set": func(s *ContentScanner) error { return s.Set([]string{"q-[0-9]+"}) },
+		"Remove": func(s *ContentScanner) error {
+			if err := s.SetFromPeer([]string{"r-[0-9]+"}); err != nil {
+				return err
+			}
+			if !s.Remove("r-[0-9]+") {
+				return errors.New("pattern not removed")
+			}
+			return nil
+		},
+	}
+	for name, edit := range edits {
+		t.Run(name, func(t *testing.T) {
+			s, path := freshBypassStore(t)
+			if err := edit(s); err != nil {
+				t.Fatal(err)
+			}
+			again := restartedBypassStore(t, s, path)
+			if hosts, auth := s.BypassHostsForPublish(); auth {
+				t.Errorf("an unrelated pattern edit made the unrestored bypass list %v authoritative", hosts)
+			}
+			if bypassAuth(again) {
+				data, _ := os.ReadFile(path)
+				t.Errorf("after a restart the unrestored bypass list reads as authoritative; file: %s", data)
+			}
+			if name != "Remove" && !again.EmptyAuthoritative() {
+				t.Error("the pattern change itself was not persisted as proven")
+			}
+		})
+	}
+	t.Run("a proven bypass list stays proven", func(t *testing.T) {
+		s, path := freshBypassStore(t)
+		s.SetBypassHosts([]string{"a.example"})
+		if err := s.Add("p-[0-9]+"); err != nil {
+			t.Fatal(err)
+		}
+		again := restartedBypassStore(t, s, path)
+		if !bypassAuth(s) || !bypassAuth(again) || len(again.BypassHosts()) != 1 {
+			t.Errorf("proven=%v, after restart proven=%v hosts=%v", bypassAuth(s), bypassAuth(again), again.BypassHosts())
 		}
 	})
 }
