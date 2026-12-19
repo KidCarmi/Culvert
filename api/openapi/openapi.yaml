@@ -2302,8 +2302,8 @@ components:
       description: Provide a single pattern or a list.
       additionalProperties: false
       properties:
-        pattern: { type: string }
-        patterns: { type: array, items: { type: string } }
+        pattern: { type: string, x-culvert-capability: proxy.security.ssl_bypass }
+        patterns: { type: array, items: { type: string }, x-culvert-capability: proxy.security.ssl_bypass }
     SetSessionTimeout:
       type: object
       required: [hours]

@@ -296,6 +296,34 @@ Not proven by any row: GUI wiring beyond the DPI frontend test, concurrency, dir
 everywhere), API/YAML validation parity, and configured-vs-effective divergence. Bound: 1 of 4 customer_managed, 1 of
 1 advanced_admin, 2 of 3 secrets.
 
+**Unmerged, on branch `claude/adr0066-mgt001-datapath` (stacked on #2306), not main.** That branch adds the §16.6
+last-row **datapath** phase: a row marked `Traffic` must declare a `Probe` that sends a real request through the
+production proxy handler (`buildAndStartProxyServer`) before each write, after it, after the restart and on the
+converged data plane. A `Traffic` row without a `Probe` fails the harness
+(`TestManagementSurfaceHarness_TrafficRequiresProbe`), and so does a row whose engine binds a `Probe` without
+declaring `Traffic`. Two self-test faults apply to every `Traffic` row, and for each only `datapath` may fail.
+`stale-datapath` replaces the owner with its seed during each probe while it holds every value otherwise.
+`unwired-proxy` sends the probe to a stand-in forward proxy that relays without policy, bypass, interception or
+DPI, while the owner keeps every value. Only `unwired-proxy` can tell a real probe from one that reads the owner:
+with a `Probe` replaced by an owner read, `stale-datapath` still fails `datapath` and `unwired-proxy` does not, so
+the self-test fails. Production mutations (DPI stage disabled, bypass matcher unwired) fail only the probe lines. The
+base harness passes the DPI mutation. Rows on that branch:
+
+| Row | Class | Phases | Self-test faults |
+|---|---|---|---|
+| `proxy.security.dpi_patterns` | as above, plus `Traffic` (MITM'd GET, 403 `DPI_BLOCKED`) | as above + **datapath** | 14 |
+| `proxy.security.ssl_bypass` | advanced_admin (proposed), cluster-synced, `Traffic` (CONNECT: origin certificate vs proxy CA) | rbac, invalid, applies, persists, restarts, audit, converges, datapath | 14 |
+
+On that branch: Bound: 1 of 4 customer_managed, 2 of 2 advanced_admin. The new classification is advanced_admin, not
+customer_managed, because it has no React GUI binding with a test. The surface gate reports it `sound` without an
+owner signature. The `proxy.policy.default_action` row is deferred to a separate change: its owner is a
+product-root word with no module-internal owner type or loader, so the evidence-protection gate (#2326) cannot
+check its engine against a declared owner until that change gives it one. The fault counts exclude the `no-fault` control. Static enforcement that
+`Traffic` cannot be switched off against the base is a separate, last commit to
+`internal/contracts/surface/bindings.go`, and the gate holds that commit until an owner approval exists. Until it
+lands the gate does not read `Traffic`, and only the harness check above refuses `Traffic` switched off, and only
+while the row's engine binds a `Probe`.
+
 **Why MGT-001 did not catch #2291, and the generic fix.** The `persists` phase reloaded the owner from a state file
 **the test chose** (`Install` at `mgmt_surface_harness_test.go`). It proved that an owner with a file keeps a write,
 never that the product gives the owner a file. On the shipped deployment (no `-config` in `docker-compose.yml` or in

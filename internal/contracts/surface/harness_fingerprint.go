@@ -649,11 +649,14 @@ func harnessPrints(h *HarnessInput) (base, head *harnessPrint) {
 // the registry is approved over HarnessRecordDigest.
 func CompareHarness(h *HarnessInput, approved map[string]bool) []string {
 	base, head := harnessPrints(h)
-	var removed []string
+	// Trace problems first: each names the function whose statements were
+	// rewritten (a hollowed registered test, a neutered phase), which is the
+	// cause; the atoms it took with it follow. The report is capped at
+	// maxReported, so the cause must not be the part that is cut.
+	removed := renderTraceProblems(compareTraces(base, head))
 	for _, r := range shrink(base.atoms, head.atoms) {
 		removed = append(removed, HarnessContract+" harness evidence removed or rewritten: "+r)
 	}
-	removed = append(removed, renderTraceProblems(compareTraces(base, head))...)
 	if len(removed) == 0 {
 		return nil
 	}
