@@ -186,13 +186,64 @@ func TestBypassAuthority_WritesAndPeerInstall(t *testing.T) {
 			}
 		}
 	})
-	t.Run("an operator pattern change proves the list it exempts from", func(t *testing.T) {
-		s, _ := fresh(t)
+	// CLU-010: publishing an unrestored empty store as an authoritative clear
+	// is forbidden. A control plane with no DPI file (none is configured by
+	// default) restarts with an empty, unproven bypass list; an unrelated
+	// pattern edit must not turn it into "clear every data plane's bypass
+	// hosts", in memory or in the file the next restart reads.
+	t.Run("a pattern change proves nothing about an unrestored bypass list", func(t *testing.T) {
+		edits := map[string]func(*ContentScanner) error{
+			"Add": func(s *ContentScanner) error { return s.Add("p-[0-9]+") },
+			"Set": func(s *ContentScanner) error { return s.Set([]string{"q-[0-9]+"}) },
+			"Remove": func(s *ContentScanner) error {
+				if err := s.SetFromPeer([]string{"r-[0-9]+"}); err != nil {
+					return err
+				}
+				if !s.Remove("r-[0-9]+") {
+					return errors.New("pattern not removed")
+				}
+				return nil
+			},
+		}
+		for name, edit := range edits {
+			s, path := fresh(t)
+			if err := edit(s); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if err := s.Save(); err != nil {
+				t.Fatal(err)
+			}
+			again := New(1 << 20)
+			if err := again.Load(path); err != nil {
+				t.Fatal(err)
+			}
+			if hosts, auth := s.BypassHostsForPublish(); auth {
+				t.Errorf("%s: an unrelated pattern edit made the unrestored bypass list %v authoritative", name, hosts)
+			}
+			if bypassAuth(again) {
+				data, _ := os.ReadFile(path)
+				t.Errorf("%s: after a restart the unrestored bypass list reads as authoritative; file: %s", name, data)
+			}
+			if !again.EmptyAuthoritative() && name != "Remove" {
+				t.Errorf("%s: the pattern change itself was not persisted as proven", name)
+			}
+		}
+	})
+	t.Run("a pattern change keeps a proven bypass list proven", func(t *testing.T) {
+		s, path := fresh(t)
+		s.SetBypassHosts([]string{"a.example"})
 		if err := s.Add("p-[0-9]+"); err != nil {
 			t.Fatal(err)
 		}
-		if !bypassAuth(s) {
-			t.Error("an operator who configured the patterns asserted no bypass, yet the list stays unproven")
+		if err := s.Save(); err != nil {
+			t.Fatal(err)
+		}
+		again := New(1 << 20)
+		if err := again.Load(path); err != nil {
+			t.Fatal(err)
+		}
+		if !bypassAuth(s) || !bypassAuth(again) || len(again.BypassHosts()) != 1 {
+			t.Errorf("proven=%v, after restart proven=%v hosts=%v", bypassAuth(s), bypassAuth(again), again.BypassHosts())
 		}
 	})
 	t.Run("a seed or a peer pattern install proves nothing about it", func(t *testing.T) {

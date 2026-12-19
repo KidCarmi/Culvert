@@ -1875,6 +1875,10 @@
       "DPIBypass": {
         "additionalProperties": false,
         "properties": {
+          "editable": {
+            "description": "false on a managed data-plane node: the bypass list is control-plane-owned (dpi_bypass_hosts). Present on GET only.",
+            "type": "boolean"
+          },
           "hosts": {
             "items": {
               "type": "string"

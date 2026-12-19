@@ -85,11 +85,13 @@ type ContentScanner struct {
 	// authoritative (CLU-010; BypassHostsForPublish reports it with them):
 	// restored by a Load that parsed the file's bypass list (a legacy array,
 	// which carries none, or an envelope with the bypass_hosts key), changed
-	// in this process, or installed by a peer. An operator change to the
-	// patterns proves them too: the bypass list exempts hosts from exactly
-	// those patterns, so an operator who configures DPI asserts its bypass
-	// list as it stands (a seed, an adoption or a peer pattern install proves
-	// nothing about it). Save writes the bypass_hosts key exactly when this
+	// in this process, or installed by a peer. A change to the PATTERNS
+	// proves nothing about it: an operator who edits a pattern on a node whose
+	// bypass list was never restored (no DPI file is configured by default)
+	// has not looked at that list, and publishing it as [] would clear every
+	// data plane's bypass hosts (the CLU-010 forbidden transition). Save
+	// therefore writes such a save as an envelope without the bypass_hosts
+	// key. Save writes the bypass_hosts key exactly when this
 	// holds (or hosts are present), so a restart restores the same answer.
 	// Under mu.
 	bypassAuth bool
@@ -228,9 +230,6 @@ func (s *ContentScanner) setPatterns(patterns []string, peer bool) error {
 	if peer || !slices.Equal(s.patterns().raw, patterns) {
 		s.emptyAuth.Store(true)
 		s.rev++
-		if !peer {
-			s.bypassAuth = true // an operator change asserts the DPI policy (see bypassAuth)
-		}
 	}
 	s.set.Store(&patternSet{raw: append([]string(nil), patterns...), compiled: compiled})
 	s.gens.Mutated(s.path)
@@ -576,7 +575,6 @@ func (s *ContentScanner) Add(pattern string) error {
 		compiled: append(append([]*regexp.Regexp(nil), cur.compiled...), re),
 	})
 	s.emptyAuth.Store(true)
-	s.bypassAuth = true // an operator change asserts the DPI policy (see bypassAuth)
 	s.rev++
 	s.gens.Mutated(s.path)
 	s.mu.Unlock()
@@ -603,7 +601,6 @@ func (s *ContentScanner) Remove(pattern string) bool {
 		next.compiled = append(append(next.compiled, cur.compiled[:i]...), cur.compiled[i+1:]...)
 		s.set.Store(next)
 		s.emptyAuth.Store(true)
-		s.bypassAuth = true // an operator change asserts the DPI policy (see bypassAuth)
 		s.rev++
 		s.gens.Mutated(s.path)
 		return true

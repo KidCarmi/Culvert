@@ -1511,7 +1511,16 @@ func apiContentScanBypass(w http.ResponseWriter, r *http.Request) {
 		hosts := dpiScanner.BypassHosts()
 		contentSecGETPause("dpi-bypass")
 		// Revision derived from the SAME snapshot returned (2E-A-2 §1).
-		jsonOK(w, map[string]any{"hosts": hosts, "revision": dpiBypassRevisionOf(hosts)})
+		jsonOK(w, map[string]any{
+			"hosts":    hosts,
+			"revision": dpiBypassRevisionOf(hosts),
+			// The ownership signal the patterns GET carries: on a managed data
+			// plane the control plane owns the list (dpi_bypass_hosts), so the
+			// GUI shows it read-only. The store still accepts a removal until
+			// the control plane has sent its list; that narrowing stays on
+			// the API, not behind an editor that would mostly answer 409.
+			"editable": !isManagedDataPlane(),
+		})
 	case http.MethodPut:
 		if !requireRole(w, r, RoleAdmin) || refuseManagedDPIBypass(w) {
 			return

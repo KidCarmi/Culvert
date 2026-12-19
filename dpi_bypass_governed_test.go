@@ -204,11 +204,42 @@ func TestGovernedDPIBypass_CaptureOnlyWhenAuthoritative(t *testing.T) {
 	if got := dbWireOf(t, dbCapture(t, parsed)); got != "[]" {
 		t.Errorf("a control plane whose DPI file parsed with no bypass hosts captured %s=%s, want []", dbWire, got)
 	}
+	// An unrelated pattern edit proves nothing about a bypass list that was
+	// never restored: publishing it as [] would clear every data plane's
+	// bypass hosts (the CLU-010 forbidden transition).
 	changed, _ := dbFreshDPI(t)
 	ccpMust(t, changed.Add(`secret-[0-9]+`))
-	if got := dbWireOf(t, dbCapture(t, changed)); got != "[]" {
-		t.Errorf("a control plane whose operator configured DPI captured %s=%s, want [] (the bypass list travels with the patterns it exempts from)", dbWire, got)
+	if got := dbWireOf(t, dbCapture(t, changed)); got != "<absent>" {
+		t.Errorf("a control plane that restored no DPI file captured %s=%s after a pattern edit, want absent (an unrelated edit never clears the fleet's bypass hosts)", dbWire, got)
 	}
+}
+
+// The GET carries the ownership signal the DPI patterns GET already carries,
+// so the GUI shows the bypass list read-only where local writes are refused.
+func TestGovernedDPIBypass_GetReportsEditable(t *testing.T) {
+	editable := func(t *testing.T) any {
+		t.Helper()
+		w := ppDo(apiContentScanBypass, "GET", "/api/dpi/bypass", nil)
+		var body map[string]any
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+			t.Fatalf("GET /api/dpi/bypass answered %d %q", w.Code, w.Body.String())
+		}
+		return body["editable"]
+	}
+	t.Run("managed data plane", func(t *testing.T) {
+		dbGovernedDataPlane(t)
+		if got := editable(t); got != false {
+			t.Errorf("a managed data plane's bypass GET reports editable=%v, want false", got)
+		}
+	})
+	t.Run("standalone", func(t *testing.T) {
+		s, _ := dbFreshDPI(t)
+		dbSwapDPI(t, s)
+		ppSetRole(t, "")
+		if got := editable(t); got != true {
+			t.Errorf("a standalone bypass GET reports editable=%v, want true", got)
+		}
+	})
 }
 
 func TestGovernedDPIBypass_ManagedDataPlaneRefusesLocalAddition(t *testing.T) {

@@ -84,8 +84,9 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     `dpi_bypass_hosts`, `[]` when there are none) and are installed with them
     in one step (an invalid pattern installs neither) and persisted. Like every
     other distributed list, the control plane sends them once its DPI file
-    restored them or an operator changed the bypass hosts or the patterns (a
-    missing or unreadable file is never sent as a clear); a snapshot without
+    restored them or an operator changed the bypass hosts (a pattern edit
+    proves nothing about them, and a missing or unreadable file is never sent
+    as a clear); a snapshot without
     the field (an older control plane, or one whose list is unproven) keeps the
     data plane's last-known list — absence is not an update, and never an
     empty list;
@@ -97,7 +98,9 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   - the scanner refuses the same local writes, so a configuration import or
     rollback on a managed data plane no longer adds a bypass host or changes
     the control plane's list (an import reports a warning);
-  - a delta update that changes the list falls back to the full configuration.
+  - a delta update that changes the list falls back to the full configuration;
+  - the DPI tab shows the bypass list read-only on a managed data plane (the
+    `GET /api/dpi/bypass` response gains `editable`, like the patterns GET).
   Standalone gateways, control planes and HA pairs keep their local door.
   **Behaviour change:** a control plane's bypass hosts now apply on its data
   planes, and a data plane's own list is replaced by the first snapshot from a
