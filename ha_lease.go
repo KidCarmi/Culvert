@@ -489,7 +489,7 @@ func (h *HAState) selfFenceWhen(held func() bool, reason string) {
 	// yet. The ring's mutex is a leaf lock (no re-entry into h.mu), so holding
 	// h.mu across record is safe. The epoch is the one being fenced out, captured
 	// before the zero above.
-	globalHAFailoverRing.Load().record("leader", "standby", "self-fence: "+reason, fencedEpoch, time.Now())
+	h.failovers.Record("leader", "standby", "self-fence: "+reason, fencedEpoch, time.Now())
 	h.mu.Unlock()
 	h.promoted.Store(false) // a future (fence-gated) promotion is legitimate
 	h.republishTopology()

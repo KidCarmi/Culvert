@@ -5,97 +5,37 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
-	"sync"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/hafailover"
 	"github.com/KidCarmi/Culvert/internal/halease"
 )
 
-// TestHAFailoverRing_RecordEvictOrder covers the bounded ring: newest-first
-// ordering, and eviction of the oldest once past the cap.
-func TestHAFailoverRing_RecordEvictOrder(t *testing.T) {
-	r := &haFailoverRing{}
-	base := time.Unix(1_700_000_000, 0).UTC()
-
-	// Fill past capacity so the oldest entries are evicted.
-	total := haFailoverMaxEvents + 5
-	for i := 0; i < total; i++ {
-		to := "leader"
-		from := "standby"
-		if i%2 == 1 {
-			to, from = "standby", "leader"
-		}
-		r.record(from, to, "reason-"+strconv.Itoa(i), int64(i), base.Add(time.Duration(i)*time.Second))
-	}
-
-	got := r.list()
-	if len(got) != haFailoverMaxEvents {
-		t.Fatalf("ring size = %d, want cap %d", len(got), haFailoverMaxEvents)
-	}
-	// Newest first: the last recorded epoch (total-1) is at index 0.
-	if got[0].Epoch != int64(total-1) {
-		t.Errorf("newest event epoch = %d, want %d", got[0].Epoch, total-1)
-	}
-	// Oldest surviving entry is total-cap (the first `5` were evicted).
-	if got[len(got)-1].Epoch != int64(total-haFailoverMaxEvents) {
-		t.Errorf("oldest surviving epoch = %d, want %d", got[len(got)-1].Epoch, total-haFailoverMaxEvents)
-	}
-	// Descending epoch order throughout.
-	for i := 1; i < len(got); i++ {
-		if got[i-1].Epoch <= got[i].Epoch {
-			t.Fatalf("not newest-first at %d: %d <= %d", i, got[i-1].Epoch, got[i].Epoch)
-		}
-	}
-}
-
-// TestHAFailoverRing_BoundsReason pins the reason length bound (a flap loop with
-// verbose lease errors must not balloon a row).
-func TestHAFailoverRing_BoundsReason(t *testing.T) {
-	r := &haFailoverRing{}
-	long := make([]byte, 1000)
-	for i := range long {
-		long[i] = 'x'
-	}
-	r.record("leader", "standby", string(long), 1, time.Unix(1_700_000_000, 0).UTC())
-	got := r.list()
-	if len(got) != 1 {
-		t.Fatalf("want 1 event, got %d", len(got))
-	}
-	if len(got[0].Reason) > 300 { // boundedErr caps at 256 (+ ellipsis)
-		t.Errorf("reason not bounded: len=%d", len(got[0].Reason))
-	}
-}
-
-// TestHAFailoverRing_Concurrent exercises the mutex under -race: concurrent
-// writers and readers must not data-race.
-func TestHAFailoverRing_Concurrent(t *testing.T) {
-	r := &haFailoverRing{}
-	base := time.Unix(1_700_000_000, 0).UTC()
-	var wg sync.WaitGroup
-	for w := 0; w < 8; w++ {
-		wg.Add(1)
-		go func(w int) {
-			defer wg.Done()
-			for i := 0; i < 50; i++ {
-				r.record("standby", "leader", "r", int64(i), base)
-				_ = r.list()
+// TestHAFailoverRing_ReasonBoundMatchesBoundedErr is the differential for the
+// ring's move to internal/hafailover: the ring used to bound a reason with this
+// package's boundedErr, and now owns the same rule itself. The two must agree
+// byte for byte, including where the cut lands inside a multi-byte character.
+func TestHAFailoverRing_ReasonBoundMatchesBoundedErr(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	for _, unit := range []string{"x", "é", "世", "\xff"} {
+		for n := 0; n <= 300; n++ {
+			reason := strings.Repeat(unit, n)
+			var r hafailover.Ring
+			r.Record("leader", "standby", reason, 1, now)
+			if got, want := r.List()[0].Reason, boundedErr(reason); got != want {
+				t.Fatalf("%d x %q: the ring kept %d bytes, boundedErr keeps %d", n, unit, len(got), len(want))
 			}
-		}(w)
-	}
-	wg.Wait()
-	if len(r.list()) != haFailoverMaxEvents {
-		t.Fatalf("after concurrent writes, ring = %d, want cap %d", len(r.list()), haFailoverMaxEvents)
+		}
 	}
 }
 
 // TestHAFailoverRing_ProducerWiring verifies promote() and selfFence() actually
 // append to the ring — the end-to-end wiring, driven through the real HA lease
-// paths with halease.Fake. Swaps the global ring for isolation.
+// paths with halease.Fake. The ring belongs to the HA state under test.
 func TestHAFailoverRing_ProducerWiring(t *testing.T) {
 	tempHADir(t)
-	defer haFailoverRingSwapForTest()()
 
 	f := halease.NewFake(200 * time.Millisecond)
 	h := leaseStandby(f, "cp-me")
@@ -104,7 +44,7 @@ func TestHAFailoverRing_ProducerWiring(t *testing.T) {
 	}
 	defer h.Stop()
 
-	evs := globalHAFailoverRing.Load().list()
+	evs := h.failovers.List()
 	if len(evs) != 1 || evs[0].FromRole != "standby" || evs[0].ToRole != "leader" {
 		t.Fatalf("promotion not recorded: %+v", evs)
 	}
@@ -122,7 +62,7 @@ func TestHAFailoverRing_ProducerWiring(t *testing.T) {
 		t.Fatal("leader did not self-fence")
 	}
 	// Newest-first: the self-fence (leader→standby) is now on top.
-	evs = globalHAFailoverRing.Load().list()
+	evs = h.failovers.List()
 	if len(evs) < 2 || evs[0].FromRole != "leader" || evs[0].ToRole != "standby" {
 		t.Fatalf("self-fence not recorded on top: %+v", evs)
 	}
@@ -131,8 +71,10 @@ func TestHAFailoverRing_ProducerWiring(t *testing.T) {
 // TestAPIClusterHA_ExposesFailoverEvents pins that the GET response carries the
 // failover_events array from the ring.
 func TestAPIClusterHA_ExposesFailoverEvents(t *testing.T) {
-	defer haFailoverRingSwapForTest()()
-	globalHAFailoverRing.Load().record("standby", "leader", "manual promotion", 9, time.Unix(1_700_000_000, 0).UTC())
+	prev := globalHA
+	t.Cleanup(func() { globalHA = prev })
+	globalHA = &HAState{}
+	globalHA.failovers.Record("standby", "leader", "manual promotion", 9, time.Unix(1_700_000_000, 0).UTC())
 
 	rec := httptest.NewRecorder()
 	apiClusterHA(rec, roleReq(RoleViewer, http.MethodGet, "/api/cluster/ha", nil))
@@ -140,7 +82,7 @@ func TestAPIClusterHA_ExposesFailoverEvents(t *testing.T) {
 		t.Fatalf("GET code=%d want 200", rec.Code)
 	}
 	var resp struct {
-		FailoverEvents []haFailoverEvent `json:"failover_events"`
+		FailoverEvents []hafailover.Event `json:"failover_events"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal: %v", err)
