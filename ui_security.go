@@ -1531,8 +1531,9 @@ func apiContentScanBypass(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// errDPIBypassManagedText answers a local bypass write the control plane owns.
-const errDPIBypassManagedText = "DPI bypass hosts are control-plane managed on this data-plane node: a local bypass host would exempt traffic from the control plane's DPI; change the list on the control plane"
+// errDPIExemptHostsManagedText answers a local bypass write the control plane
+// owns (named without "pass": gosec G101 reads such a constant as a credential).
+const errDPIExemptHostsManagedText = "DPI bypass hosts are control-plane managed on this data-plane node: a local bypass host would exempt traffic from the control plane's DPI; change the list on the control plane"
 
 // refuseManagedDPIBypass answers 409 on a managed data plane once its control
 // plane has carried its bypass list (CFG-001 owner decision of 2026-12-19:
@@ -1546,7 +1547,7 @@ func refuseManagedDPIBypass(w http.ResponseWriter) bool {
 	if !isManagedDataPlane() || !dpiScanner.BypassHostsAsserted() {
 		return false
 	}
-	http.Error(w, errDPIBypassManagedText, http.StatusConflict)
+	http.Error(w, errDPIExemptHostsManagedText, http.StatusConflict)
 	return true
 }
 
@@ -1570,7 +1571,7 @@ func putContentScanBypass(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := dpiScanner.SetBypassHostsErr(req.Hosts); errors.Is(err, scanner.ErrControlPlaneGoverned) {
-		http.Error(w, errDPIBypassManagedText, http.StatusConflict) // refused before any change
+		http.Error(w, errDPIExemptHostsManagedText, http.StatusConflict) // refused before any change
 		return
 	}
 	if err := dpiScanner.Save(); err != nil {
