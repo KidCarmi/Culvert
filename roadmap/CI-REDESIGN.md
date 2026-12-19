@@ -4900,6 +4900,41 @@ Policy: no adaptive scheduling until a measured benefit exists. If the lane
 bounds the gate, Variant 2's latency gain is zero, and efficiency mode
 (Variant 1) is the only mode needed.
 
+### 28.4 Timing refresh for the packed shards
+
+**Change.** `.github/qa-root-shard-timings.json` is regenerated with the §24
+tool:
+
+```bash
+rootshard timings -evidence <run>,<run>,<run>
+```
+
+The input is the shard evidence of the last three green main QA runs:
+
+* 50496596936 @ 214d682;
+* 50483434873 @ d650237;
+* 50480807946 @ 2631f50.
+
+The file had drifted after §27's lane changes and newer tests:
+
+* It estimated 529 s per shard; shards measured about 360 s.
+* The slowest shard ran 1.18× the mean (median of the 8 pilot runs).
+
+**Prediction (out of sample).** The 8 pilot runs of §28.1 were not used to fit.
+On them:
+
+| Measure | Current file | Refreshed file |
+|---|---|---|
+| Slowest shard, median | 462 s | 398 s |
+| Max/mean, median | 1.18 | 1.03 |
+
+With two shards per runner, a pack ends with its slower shard, so about 1 min
+comes off the root path at no runner cost.
+
+**Qualification.** The new partition changes which tests share a process, so
+same-SHA equivalence is the check, as in §24.5. It is recorded in the pull
+request.
+
 ## Package-isolation follow-up (2026-09-30)
 
 The new [package-isolation program](PACKAGE-ISOLATION.md) revisits current root
