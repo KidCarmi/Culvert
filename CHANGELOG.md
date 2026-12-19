@@ -9,6 +9,17 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Adding a blocklist exception now says when it will not unblock anything.**
+  `POST /api/blocklist/exceptions` stored a pasted URL, a `host:port` or an
+  entry with spaces, which can never equal a destination hostname, dropped an
+  over-length entry with only a log line, and noted an exception covering a
+  whole top-level domain (`com`, `*.com`) only in the process log. The
+  Exceptions panel reported each one as "Exception added". The response now
+  carries additive `skipped`/`skipped_count` and `warnings`/`warning_count`
+  fields, with the same shape as `POST /api/blocklist`, and the panel shows a
+  warning or error toast with the reason. What is accepted, stored and matched
+  is unchanged.
+
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and
   nothing waited for it, so a fast stop could exit first and leave the previous
