@@ -741,7 +741,7 @@ var rollbackMarkersCoveredByRegistry = map[string]string{
 	"ui_config.go:apiNetworkSettings":                "base_url",
 	"ui_policy.go:apiDecryptionExclusionTunables":    "autoexclude_confirm_n",
 	"ui_policy.go:<file>":                            "alert_webhooks",
-	"ui_security.go:apiSecYARASettings":              "yara_enabled",
+	"ui_security.go:putYARASettings":                 "yara_enabled",
 	"ui_security_decompress.go:putScanDecompression": "scan_decompress_ratio_limit",
 	"ui_security.go:apiDomainAllowlist":              "threat_domain_allowlist",
 }

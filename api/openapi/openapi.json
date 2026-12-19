@@ -6168,6 +6168,7 @@
       },
       "SetYARASettings": {
         "additionalProperties": false,
+        "description": "Partial update: every field is optional, and an omitted field keeps its current value (omitting enabled or alert_degraded never turns them off). The merged result must satisfy timeout_secs 1–60, max_inflight 1–500, and on_timeout / on_saturation each `fail_closed` or `fail_open_with_alert`; otherwise 400 with nothing changed.",
         "properties": {
           "alert_degraded": {
             "type": "boolean"
