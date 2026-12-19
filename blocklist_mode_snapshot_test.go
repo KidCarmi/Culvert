@@ -325,3 +325,120 @@ func bmsSidecar(t *testing.T, path string) string {
 	}
 	return strings.TrimSpace(string(data))
 }
+
+// bmsVersionedCP answers like a control plane holding serve: "unchanged" to a
+// poll (delta or full) that already states serve's version, serve otherwise.
+func bmsVersionedCP(serve ConfigSnapshot) func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+	return func(_ context.Context, method string, body json.RawMessage) (json.RawMessage, error) {
+		var req struct {
+			KnownVersion int64 `json:"known_version"`
+		}
+		_ = json.Unmarshal(body, &req)
+		current := req.KnownVersion >= serve.Version
+		switch {
+		case method == methodGetConfigDelta && current:
+			return json.Marshal(getConfigDeltaReply{Mode: "unchanged", TargetVersion: serve.Version})
+		case method == methodGetConfigDelta:
+			return json.Marshal(getConfigDeltaReply{Mode: "resync", TargetVersion: serve.Version})
+		case current:
+			return json.Marshal(configUnchangedReply{ConfigUnchanged: true, Version: serve.Version})
+		}
+		return json.Marshal(serve)
+	}
+}
+
+// The usual rolling upgrade, control plane first: the upgraded CP publishes
+// v5 in allow mode, the still-old DP applies it and writes its last-good
+// without the mode it does not know, and is then upgraded. Its restart
+// replays that last-good (no mode: it keeps "block") and must not then claim
+// v5 as current, or every poll is answered "unchanged" and the node stays
+// inverted until some unrelated publish. A last-good without the mode forces
+// one full fetch; one that carries it seeds its version as before.
+func TestBlocklistModeSnapshot_UpgradedDataPlaneResyncsLastGoodWithoutMode(t *testing.T) {
+	dpProvenanceFixture(t)
+	bmsDataPlane(t, "block")
+	serve := ConfigSnapshot{Version: 5, BlockedHosts: []string{"allowed.example"}, BlocklistMode: "allow"}
+
+	var oldLastGood ConfigSnapshot // what the old DP persisted for v5
+	if err := json.Unmarshal([]byte(`{"version":5,"blocked_hosts":["allowed.example"]}`), &oldLastGood); err != nil {
+		t.Fatal(err)
+	}
+	applySnapshotBlocklist(oldLastGood) // the restart's last-good replay
+	c := &DataPlaneClient{}
+	c.seedAppliedFacts(&oldLastGood)
+	c.callForTest = bmsVersionedCP(serve)
+	c.fetchAndApply(context.Background())
+	if bl.Mode() != "allow" || !bl.IsBlocked("evil.example") || bl.IsBlocked("allowed.example") {
+		t.Errorf("upgraded DP still inverted after its first poll: mode=%q evil blocked=%v allowed blocked=%v",
+			bl.Mode(), bl.IsBlocked("evil.example"), bl.IsBlocked("allowed.example"))
+	}
+	if c.lastVersion.Load() != 5 {
+		t.Errorf("lastVersion=%d after the resync, want 5", c.lastVersion.Load())
+	}
+
+	// Control: a last-good that carries the mode seeds its version, and the
+	// restarted node is answered "unchanged" as before.
+	current := &DataPlaneClient{}
+	current.seedAppliedFacts(&serve)
+	if current.lastVersion.Load() != 5 {
+		t.Errorf("a last-good carrying the mode seeded version %d, want 5", current.lastVersion.Load())
+	}
+}
+
+// The client side of the delta decline: a delta that changes the mode is not
+// an apply failure. It records no rejection and changes nothing, and the same
+// poll cycle fetches the full snapshot, which installs list and mode together.
+func TestBlocklistModeSnapshot_ClientFallsBackToFullOnModeDelta(t *testing.T) {
+	dpProvenanceFixture(t)
+	bindFreshAdmissionOwners(t)
+	prevFailing := configSnapshotApplyFailing.Load()
+	t.Cleanup(func() { configSnapshotApplyFailing.Store(prevFailing) })
+	configSnapshotApplyFailing.Store(false)
+	bmsDataPlane(t, "block")
+	hosts := []string{"allowed.example"}
+	bl.ReplaceFeedEntries(hosts)
+	full := ConfigSnapshot{Version: 6, BlockedHosts: hosts, BlocklistMode: "allow"}
+
+	newClient := func(fullErr error) (*DataPlaneClient, *[]string) {
+		var methods []string
+		c := &DataPlaneClient{}
+		c.lastVersion.Store(5)
+		c.callForTest = func(_ context.Context, method string, _ json.RawMessage) (json.RawMessage, error) {
+			methods = append(methods, method)
+			if method == methodGetConfigDelta {
+				return json.Marshal(getConfigDeltaReply{
+					Mode: "delta", BaseVersion: 5, TargetVersion: 6,
+					Deltas:    []blocklistDelta{{}},
+					TargetFP:  blocklist.FeedSetFingerprint(hosts),
+					Remainder: mustRemainder(t, ConfigSnapshot{Version: 6, BlocklistMode: "allow"}),
+				})
+			}
+			if fullErr != nil {
+				return nil, fullErr
+			}
+			return json.Marshal(full)
+		}
+		return c, &methods
+	}
+
+	// The full fetch fails: the decline alone records no rejection and
+	// changes nothing.
+	c, _ := newClient(errors.New("control plane unreachable for the full fetch"))
+	c.fetchAndApply(context.Background())
+	if !lastConfigSnapshotApplyOK() {
+		t.Error("a declined mode-changing delta was recorded as a rejected apply")
+	}
+	if bl.Mode() != "block" || c.lastVersion.Load() != 5 {
+		t.Errorf("the declined delta changed state: mode=%q lastVersion=%d", bl.Mode(), c.lastVersion.Load())
+	}
+
+	// The full fetch succeeds: one cycle installs the mode.
+	c, methods := newClient(nil)
+	c.fetchAndApply(context.Background())
+	if want := []string{methodGetConfigDelta, methodGetConfig}; !reflect.DeepEqual(*methods, want) {
+		t.Errorf("poll cycle called %v, want %v", *methods, want)
+	}
+	if bl.Mode() != "allow" || c.lastVersion.Load() != 6 || !bl.IsBlocked("evil.example") || bl.IsBlocked("allowed.example") {
+		t.Errorf("the full fallback did not install the mode in the same cycle: mode=%q lastVersion=%d", bl.Mode(), c.lastVersion.Load())
+	}
+}

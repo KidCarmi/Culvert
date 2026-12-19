@@ -832,10 +832,12 @@ func (c *DataPlaneClient) applyDeltaReply(reply getConfigDeltaReply) bool {
 	deltaErr := applyBlocklistDeltaSnapshot(remainder, reply.Deltas, reply.TargetFP)
 	endConfigSnapshotApplyMutation()
 	if deltaErr != nil {
-		logger.Printf("DataPlane: delta v%d apply failed: %v — full resync", reply.TargetVersion, deltaErr)
-		if !errors.Is(deltaErr, errBlocklistModeNeedsFullSync) { // declined before any mutation, not rejected
-			markConfigSnapshotApplyRejected()
+		if errors.Is(deltaErr, errBlocklistModeNeedsFullSync) { // declined before any mutation, not rejected
+			logger.Printf("DataPlane: delta v%d declined: %v — fetching the full config", reply.TargetVersion, deltaErr)
+			return false
 		}
+		logger.Printf("DataPlane: delta v%d apply failed: %v — full resync", reply.TargetVersion, deltaErr)
+		markConfigSnapshotApplyRejected()
 		return false
 	}
 	// Persist a RECONSTRUCTED full last-good: the remainder omits BlockedHosts, so

@@ -25,6 +25,16 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   changes the mode does; on a managed data plane it is refused with **409**
   (the control plane owns the setting), and `GET` now checks the viewer role in
   the handler.
+  **Upgrade:** an older data plane ignores the field and stays inverted until
+  it is upgraded. An upgraded data plane whose last-known-good configuration
+  was written without the mode fetches the full configuration on its first
+  poll instead of treating that version as current, so it takes the control
+  plane's mode without waiting for another change. **Behaviour change:** a
+  mode set locally on a data plane (its `.mode` file or the door) is replaced
+  by the next snapshot from a current control plane, and the door is refused
+  on an HA standby as other distributed settings are. Configuration import,
+  rollback and a SIGHUP reload on a managed data plane can still change its
+  mode locally until the next snapshot.
 
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and
