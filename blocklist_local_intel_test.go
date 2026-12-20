@@ -39,6 +39,9 @@ func TestLocalIntel_FeedPurgeOnManagedDataPlaneKeepsControlPlaneEntries(t *testi
 	if w.Code != http.StatusOK {
 		t.Fatalf("DELETE /api/blocklist/feed answered %d %q", w.Code, w.Body.String())
 	}
+	// The DELETE starts a detached admin-settings save that reads the feed
+	// syncer; drain it before this test's cleanup restores that global.
+	adminSettingsSaveWG.Wait()
 	var resp struct {
 		Purged int `json:"purged"`
 	}
