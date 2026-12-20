@@ -893,20 +893,35 @@ func applyScanStoresFromBackup(b *configBackup, la localAuthority) {
 	//   - []    → snapshot recorded zero bypass hosts; wipe.
 	//   - [...] → wholesale replace.
 	//
-	// On a managed data plane the patterns are control-plane-governed and the
-	// bypass hosts node-owned (CFG-001): the patterns are left as published,
-	// and the bypass hosts are restored on their own (no pattern verdict to
-	// wait for), still in the one envelope Save.
+	// On a managed data plane the patterns and the bypass hosts are both
+	// control-plane-governed (CFG-001 decision 1): both are left as published
+	// and only the envelope is re-saved. Elsewhere the bypass hosts restore
+	// only with valid patterns; the scanner's governed store is the backstop
+	// that refuses an addition (restoreDPIBypassHostsFromBackup).
 	if la.mayChange("content_scan_patterns") {
 		if err := dpiScanner.Set(b.ContentScanPatterns); err != nil {
 			return
 		}
 	}
-	if b.ContentScanBypassHosts != nil && la.mayChange("content_scan_bypass_hosts") {
-		dpiScanner.SetBypassHosts(b.ContentScanBypassHosts)
+	if la.mayChange("content_scan_bypass_hosts") {
+		restoreDPIBypassHostsFromBackup(b.ContentScanBypassHosts)
 	}
 	if err := dpiScanner.Save(); err != nil {
 		logger.Printf("ConfigRollback: DPI patterns persist failed (enforced in memory, not on disk): %v", err)
+	}
+}
+
+// restoreDPIBypassHostsFromBackup applies a snapshot's bypass hosts (nil-skip:
+// an older snapshot leaves the list untouched; [] wipes). On a managed data
+// plane the store refuses a list that would add a host, or change the control
+// plane's list once it has carried it (CFG-001); the refusal is logged and the
+// rest of the rollback proceeds.
+func restoreDPIBypassHostsFromBackup(hosts []string) {
+	if hosts == nil {
+		return
+	}
+	if err := dpiScanner.SetBypassHostsErr(hosts); err != nil {
+		logger.Printf("ConfigRollback: DPI bypass hosts not restored: %v", err)
 	}
 }
 

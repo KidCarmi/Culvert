@@ -60,6 +60,8 @@ var dpRouteGates = map[string]dpRouteGate{
 	"/api/ssl-bypass":                           dpWhole("ssl_bypass"),
 	"/api/content-scan":                         dpWhole("content_scan_patterns"),
 	"/api/dpi":                                  dpWhole("content_scan_patterns"),
+	"/api/dpi/bypass":                           dpHandler("adding a bypass host is refused; removing one stays allowed until the control plane has sent its list, then every change is refused (CFG-001 decision 1, the scanner's governed store)", "content_scan_bypass_hosts"),
+	"/api/content-scan/bypass":                  dpHandler("adding a bypass host is refused; removing one stays allowed until the control plane has sent its list, then every change is refused (CFG-001 decision 1, the scanner's governed store)", "content_scan_bypass_hosts"),
 	"/api/security":                             dpWhole("ip_filter_mode", "ip_list", "rate_limit_rpm", "rate_limit_exempt"),
 	"/api/security-scan/feeds/domain-allowlist": dpWhole("threat_domain_allowlist"),
 	"/api/saas-feed/settings":                   dpWhole(saasFeedRows...),

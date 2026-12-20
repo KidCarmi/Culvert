@@ -179,7 +179,7 @@ func TestGovernedBlocklist_LastGoodWithoutExceptionsResyncs(t *testing.T) {
 		t.Errorf("a last-good without exceptions seeded version %d, want 0 (full fetch)", c.lastVersion.Load())
 	}
 	c2 := &DataPlaneClient{}
-	c2.seedAppliedFacts(&ConfigSnapshot{Version: 7, BlocklistMode: "block", BlocklistAlwaysAllowed: []string{}})
+	c2.seedAppliedFacts(&ConfigSnapshot{Version: 7, BlocklistMode: "block", BlocklistAlwaysAllowed: []string{}, DPIBypassHosts: []string{}})
 	if c2.lastVersion.Load() != 7 {
 		t.Errorf("control: a complete last-good seeded %d, want 7", c2.lastVersion.Load())
 	}

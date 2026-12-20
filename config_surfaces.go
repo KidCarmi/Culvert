@@ -180,6 +180,14 @@ var configSurfaces = []configSurfaceRow{
 	{ID: "default_auth_outcome", Kind: kindMeta,
 		Note:     "informational mirror (defaultAuthOutcome spec) — DP does not apply it",
 		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "DefaultAuthOutcome"}}},
+	// CLU-010 presence amendment: a capability marker, not an operator value —
+	// kindMeta + AppliesOnDP like Epoch. It selects the DP's reading of the
+	// presence fields (proxy_base_url, trust_forwarded_headers, otlp_endpoint,
+	// the threat-feed maps): set ⇒ absent keeps the DP's last-known state;
+	// unset (an older CP) ⇒ the legacy apply, whose omission meant disabled.
+	{ID: "presence_explicit", Kind: kindMeta, ClusterSynced: true,
+		Note:     "presence capability marker: a current CP always sets it; selects absent-keeps (set) vs legacy omitted-means-disabled (unset) on the DP",
+		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "PresenceExplicit", AppliesOnDP: true}}},
 
 	// ── configBackup-anchored settings (export/import/rollback core) ─────
 	{ID: "blocklist_mode", Kind: kindConfig, Owner: "bl",
@@ -367,10 +375,13 @@ var configSurfaces = []configSurfaceRow{
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "URLCategories", Apply: semNilSkipEmptyWipe},
 			{Struct: "ConfigSnapshot", Field: "URLCategories", Apply: semNilSkipEmptyWipe}}},
-	{ID: "content_scan_bypass_hosts", Kind: kindConfig, Owner: "dpiScanner",
+	{ID: "content_scan_bypass_hosts", Kind: kindConfig, Authority: rowAuthorityControlPlane, Owner: "dpiScanner",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "content_scan_bypass_hosts", DiffNilGuarded: true,
-		Note:     "shares the content_scan.json envelope with content_scan_patterns (single Save on import and rollback); import never wipes",
-		Bindings: []surfaceBinding{{Struct: "configBackup", Field: "ContentScanBypassHosts", Apply: semNilSkipEmptyWipe}}},
+		ClusterSynced: true, SnapshotCap: maxSnapDPIBypassHosts, WireWipeCapable: true,
+		Note: "shares the content_scan.json envelope with content_scan_patterns (single Save on import and rollback); import never wipes. Cluster-synced as dpi_bypass_hosts (CFG-001 owner decision 2026-12-19: control-plane owned on a managed DP, a local bypass host must not exempt a host from the fleet's DPI). Captured with its authority (wireList, CLU-010): sent ([] = none) once the CP's DPI file restored it (a legacy array, or an envelope carrying bypass_hosts) or an operator changed the bypass hosts or the patterns in this process, absent while unproven; the DP installs it with the patterns in one critical section (both or neither) and persists the envelope; absent (older or unproven CP) keeps the DP's last-known list; a delta reply that changes it falls back to the full path. On a managed DP the store refuses every local addition (door 409, import and rollback unchanged) and every local change once a CP install carried the list; before that a removal is accepted",
+		Bindings: []surfaceBinding{
+			{Struct: "configBackup", Field: "ContentScanBypassHosts", Apply: semNilSkipEmptyWipe},
+			{Struct: "ConfigSnapshot", Field: "DPIBypassHosts", Apply: semNilSkipEmptyWipe}}},
 
 	// ── AdminSettings-only settings ──────────────────────────────────────
 	{ID: "require_commit", Kind: kindConfig, RollbackExclusion: "policy-draft governance posture, not rulebase content — a rules rollback must not silently flip the commit mode", Owner: "policyDraft", AdminDurable: true,
@@ -381,10 +392,10 @@ var configSurfaces = []configSurfaceRow{
 	{ID: "syslog_format", Kind: kindConfig, Owner: "syslog", AdminDurable: true,
 		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "SyslogFormat"}}},
 	{ID: "otlp_endpoint", Kind: kindConfig, Authority: rowAuthorityControlPlane, Owner: "globalOTLP", AdminDurable: true, ClusterSynced: true,
-		Note: "DP apply: \"\" is an ACTIVE clear (stops the exporter) — the one snapshot field where empty is a command",
+		Note: "ConfigSnapshot binding is a *string presence field: under presence_explicit nil ⇒ keep the DP's exporters, \"\" ⇒ ACTIVE disable (stops both exporters); without the marker (older CP) omitted ⇒ \"\" ⇒ stop, as before",
 		Bindings: []surfaceBinding{
 			{Struct: "AdminSettings", Field: "OTLPEndpoint"},
-			{Struct: "ConfigSnapshot", Field: "OTLPEndpoint", Apply: semAlwaysReplace}}},
+			{Struct: "ConfigSnapshot", Field: "OTLPEndpoint", Apply: semNilSkipEmptyWipe}}},
 	{ID: "otlp_headers", Kind: kindConfig, Owner: "globalOTLP", AdminDurable: true, Sensitive: true,
 		Note:     "headers commonly carry API keys; persisted raw in the 0600 admin_settings file",
 		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "OTLPHeaders"}}},
@@ -412,13 +423,18 @@ var configSurfaces = []configSurfaceRow{
 	{ID: "base_url", Kind: kindConfig, Authority: rowAuthorityControlPlane, RollbackExclusion: "rolling back the external base URL would break OIDC redirect URIs registered on the IdP; re-set it directly instead", Owner: "proxyBaseURL", AdminDurable: true, ClusterSynced: true,
 		Bindings: []surfaceBinding{
 			{Struct: "AdminSettings", Field: "BaseURL"},
-			{Struct: "ConfigSnapshot", Field: "ProxyBaseURL", Apply: semAlwaysReplace}}},
+			// *string presence field: under presence_explicit nil ⇒ keep, "" ⇒
+			// clear; without the marker (older CP) omitted ⇒ "" (legacy).
+			{Struct: "ConfigSnapshot", Field: "ProxyBaseURL", Apply: semNilSkipEmptyWipe}}},
 	{ID: "ui_sans", Kind: kindConfig, RollbackExclusion: "rolling back UI certificate SANs forces certificate regeneration and breaks browser certificate pins; re-set it directly instead", Owner: "uitls", AdminDurable: true,
 		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "UISANs"}}},
 	{ID: "trust_forwarded_headers", Kind: kindConfig, Authority: rowAuthorityControlPlane, RollbackExclusion: "rolling back could silently re-enable forwarded-header trust the admin turned off (header-spoofing risk); re-set it directly instead", Owner: "identity", AdminDurable: true, ClusterSynced: true,
 		Bindings: []surfaceBinding{
 			{Struct: "AdminSettings", Field: "TrustForwardedHeaders"},
-			{Struct: "ConfigSnapshot", Field: "TrustForwardedHeaders", Apply: semAlwaysReplace}}},
+			// *bool presence field: under presence_explicit nil ⇒ keep, false ⇒
+			// disable; without the marker (older CP) omitted ⇒ false (legacy),
+			// so an older CP's disable still reaches every DP.
+			{Struct: "ConfigSnapshot", Field: "TrustForwardedHeaders", Apply: semNilSkipEmptyWipe}}},
 	{ID: "blocklist_feeds", Kind: kindConfig, Owner: "blocklistfeed", AdminDurable: true,
 		Note:     "gated by blocklist_feeds_saved sentinel (authoritative incl. empty list)",
 		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "BlocklistFeeds"}}},
@@ -614,12 +630,13 @@ var configSurfaces = []configSurfaceRow{
 		Note:     "ConfigSnapshot NO omitempty (W-RC2b): deleting the last profile wipes DP profiles (built-ins a DP seeded at first run included); the capture is always non-nil",
 		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "FileProfiles", Apply: semNilSkipEmptyWipe}}},
 	{ID: "threat_feed_urls", Kind: kindConfig, Authority: rowAuthorityControlPlane, Owner: "globalThreatFeed",
-		ClusterSynced: true, SnapshotCap: maxSnapThreatFeedURLs,
-		Note:     "len>0-guarded import (can be large); paired with threat_feed_domains",
-		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "ThreatFeedURLs", Apply: semSkipIfZero}}},
+		ClusterSynced: true, SnapshotCap: maxSnapThreatFeedURLs, WireWipeCapable: true,
+		Note:     "no omitempty (presence amendment): under presence_explicit null ⇒ keep this map, {} ⇒ clear it (ApplyControlPlaneFeed); without the marker (older CP) the pair is imported only when either is non-empty. Feed DATA, not an owner-authority list (cucWireWipeExceptions): the capture sends {} only beside a non-empty partner, and an empty feed as absent",
+		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "ThreatFeedURLs", Apply: semNilSkipEmptyWipe}}},
 	{ID: "threat_feed_domains", Kind: kindConfig, Authority: rowAuthorityControlPlane, Owner: "globalThreatFeed",
-		ClusterSynced: true, SnapshotCap: maxSnapThreatFeedDomains,
-		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "ThreatFeedDomains", Apply: semSkipIfZero}}},
+		ClusterSynced: true, SnapshotCap: maxSnapThreatFeedDomains, WireWipeCapable: true,
+		Note:     "as threat_feed_urls; applied on its own under presence_explicit",
+		Bindings: []surfaceBinding{{Struct: "ConfigSnapshot", Field: "ThreatFeedDomains", Apply: semNilSkipEmptyWipe}}},
 	{ID: "threat_domain_allowlist", Kind: kindConfig, Authority: rowAuthorityControlPlane, RollbackExclusion: "distributed to data-plane nodes via the cluster snapshot; putting it on rollback would create a control-plane/data-plane dual-authority hazard", Owner: "globalThreatFeed",
 		ClusterSynced: true, SnapshotCap: maxSnapDomainAllowlist, WireWipeCapable: true,
 		Note:     "no omitempty: the allowlist gates lookup verdicts, so an admin's full clear must reach DPs (stale allowlist = fail-open mask); a seed-only (unproven) allowlist is sent as null (CLU-010)",

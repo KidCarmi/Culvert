@@ -51,8 +51,11 @@ func TestConfigAuthority_LocalAuthorityView(t *testing.T) {
 	if on.mayChange("policy_rules") || on.mayChange("blocklist") || on.mayChange("no-such-row") {
 		t.Error("a managed data plane must not change governed, split or unknown rows")
 	}
-	if !on.mayChange("pac_proxy_host") || !on.mayChange("content_scan_bypass_hosts") {
+	if !on.mayChange("pac_proxy_host") {
 		t.Error("a managed data plane owns its node-owned rows")
+	}
+	if on.mayChange("content_scan_bypass_hosts") {
+		t.Error("the DPI bypass hosts are control-plane-owned on a managed data plane (CFG-001 decision 1)")
 	}
 	r := configSurfaceRow{ClusterSynced: true}
 	if !r.controlPlaneGoverned() {

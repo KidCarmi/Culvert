@@ -155,11 +155,12 @@ func (b *Store) ApplyDelta(added, removed []string) {
 		fpXOR(&acc, tok)
 	}
 
+	governed := b.governedNow() // before the lock (governed.go)
 	b.mu.Lock()
 	for i := range b.syncedFP {
 		b.syncedFP[i] ^= acc[i]
 	}
-	b.removeDeltaLocked(remSet)
+	b.removeDeltaLocked(remSet, governed)
 	for tok := range addSet {
 		if b.manual[tok] {
 			if b.manualSynced == nil {
@@ -167,10 +168,9 @@ func (b *Store) ApplyDelta(added, removed []string) {
 			}
 			b.manualSynced[tok] = true
 		}
-		if strings.HasPrefix(tok, "*.") {
-			b.wildcards[tok[1:]] = true
-		} else {
-			b.exact[tok] = true
+		addEntry(b.exact, b.wildcards, tok)
+		if governed {
+			delete(b.feedSrc, tok) // the control plane claims it (localPlan.claims)
 		}
 	}
 	if len(addSet) > 0 || len(remSet) > 0 {
@@ -183,14 +183,10 @@ func (b *Store) ApplyDelta(added, removed []string) {
 
 // removeDeltaLocked drops a delta's removed hosts from enforcement and from
 // feed attribution. Caller holds mu for writing.
-func (b *Store) removeDeltaLocked(remSet map[string]struct{}) {
+func (b *Store) removeDeltaLocked(remSet map[string]struct{}, governed bool) {
 	for tok := range remSet {
 		delete(b.manualSynced, tok) // the control plane no longer supplies it
-		if b.manual[tok] && b.mode != "allow" {
-			// Never delete an admin manual block from ENFORCEMENT — in block
-			// mode, where it is a restriction. In allow mode the control plane
-			// revoking a host revokes it: a manual mark is not a grant
-			// (governed.go).
+		if b.keptOnDeltaRemovalLocked(tok, governed) {
 			continue
 		}
 		if strings.HasPrefix(tok, "*.") {
@@ -202,4 +198,17 @@ func (b *Store) removeDeltaLocked(remSet map[string]struct{}) {
 			delete(b.feedSrc, tok)
 		}
 	}
+}
+
+// keptOnDeltaRemovalLocked reports whether a delta's removal of tok leaves
+// it enforced. In block mode an admin manual block is never deleted from
+// ENFORCEMENT, and on a governed store neither is an entry attributed to a
+// local feed (the node's own restriction; the full install re-injects it the
+// same way, installFeedEntriesLocked). In allow mode the control plane
+// revoking a host revokes it: no local mark is a grant (governed.go).
+func (b *Store) keptOnDeltaRemovalLocked(tok string, governed bool) bool {
+	if b.mode == "allow" {
+		return false
+	}
+	return b.manual[tok] || governed && b.feedSrc[tok] != ""
 }
