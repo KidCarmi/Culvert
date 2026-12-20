@@ -16,7 +16,9 @@ import (
 // tupleSnapshot is a served snapshot at version carrying a tuple (tag "" for
 // an untagged one).
 func tupleSnapshot(version int64, lineage, digest, tag string) ConfigSnapshot {
-	return ConfigSnapshot{Version: version, Lineage: lineage, Digest: digest, ProvenanceTag: tag}
+	// A current control plane always sends the blocklist mode; a last-good
+	// without it is re-fetched rather than seeded (seedAppliedFacts).
+	return ConfigSnapshot{Version: version, Lineage: lineage, Digest: digest, ProvenanceTag: tag, BlocklistMode: "block", BlocklistAlwaysAllowed: []string{}}
 }
 
 // dpProvenanceFixture isolates the data-plane globals the apply paths touch.
@@ -122,7 +124,7 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 func TestDPProvenance_GetConfigStatesTheTuple(t *testing.T) {
 	dpProvenanceFixture(t)
 	c := &DataPlaneClient{}
-	c.seedAppliedFacts(&ConfigSnapshot{Version: 3, Lineage: "aa", Digest: "bb", ProvenanceTag: "cc"})
+	c.seedAppliedFacts(&ConfigSnapshot{Version: 3, BlocklistMode: "block", BlocklistAlwaysAllowed: []string{}, Lineage: "aa", Digest: "bb", ProvenanceTag: "cc"})
 	c.deltaUnsupported = true // force the full path
 	var body json.RawMessage
 	c.callForTest = func(_ context.Context, method string, b json.RawMessage) (json.RawMessage, error) {
@@ -147,7 +149,7 @@ func TestDPProvenance_ADeltaApplyStoresTheTargetTuple(t *testing.T) {
 	v3 := []string{"a.example", "b.example", "c.example"}
 	bl.ReplaceFeedEntries(v1)
 	c := &DataPlaneClient{}
-	c.seedAppliedFacts(&ConfigSnapshot{Version: 5, Lineage: "l5", Digest: "d5", ProvenanceTag: "t5"})
+	c.seedAppliedFacts(&ConfigSnapshot{Version: 5, BlocklistMode: "block", BlocklistAlwaysAllowed: []string{}, Lineage: "l5", Digest: "d5", ProvenanceTag: "t5"})
 	reply := getConfigDeltaReply{Mode: "delta", BaseVersion: 5, TargetVersion: 6,
 		Deltas: []blocklistDelta{{Added: []string{"b.example"}}}, TargetFP: blocklist.FeedSetFingerprint(v2),
 		TargetLineage: "l6", TargetDigest: "d6", TargetTag: "t6",
@@ -179,7 +181,7 @@ func TestDPProvenance_ADeltaApplyStoresTheTargetTuple(t *testing.T) {
 // moved one fact and not the other states none, never a torn pair.
 func TestDPProvenance_ATornPairIsNeverStated(t *testing.T) {
 	c := &DataPlaneClient{}
-	c.seedAppliedFacts(&ConfigSnapshot{Version: 4, Lineage: "a", Digest: "b", ProvenanceTag: "c"})
+	c.seedAppliedFacts(&ConfigSnapshot{Version: 4, BlocklistMode: "block", BlocklistAlwaysAllowed: []string{}, Lineage: "a", Digest: "b", ProvenanceTag: "c"})
 	c.noteAppliedProvenance(dpProvenanceOf(5, "x", "y", "z")) // the next apply, lastVersion not yet advanced
 	wantTuple(t, "torn", c.buildMetricsReport().knownProvenance, "", "", "")
 	if c.buildMetricsReport().ConfigVersion != 4 {

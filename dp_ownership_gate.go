@@ -64,6 +64,7 @@ var dpRouteGates = map[string]dpRouteGate{
 	"/api/security-scan/feeds/domain-allowlist": dpWhole("threat_domain_allowlist"),
 	"/api/saas-feed/settings":                   dpWhole(saasFeedRows...),
 	"/api/saas-feed/overrides":                  dpWhole("category_overrides"),
+	"/api/blocklist/mode":                       dpWhole("blocklist_mode"),
 	"/api/pac/profiles":                         dpWhole("pac_profiles"),
 	"/api/pac/profiles/":                        dpWhole("pac_profiles"),
 	"/api/pac/pools":                            dpWhole("pac_pools"),
@@ -73,6 +74,8 @@ var dpRouteGates = map[string]dpRouteGate{
 	"/api/cluster/bandwidth":                    dpWhole("bandwidth_policies"),
 	"/api/cluster/seeded-lists/adopt":           dpWhole("ssl_bypass", "content_scan_patterns", "file_block_extensions", "url_categories", "decryption_profiles", "file_profiles", "threat_domain_allowlist"),
 
+	"/api/blocklist/exceptions": dpHandler("adding an exception is refused; removing this node's own exception stays allowed until the control plane "+
+		"has sent its set, then every change is refused (CFG-001 decision 1, refuseManagedBlocklistExceptions)", "blocklist_exceptions"),
 	"/api/blocklist":  dpHandler("POST adds this node's own manual blocks; DELETE refuses removing an entry the control plane supplied (apiBlocklist)", "blocklist"),
 	"/api/pac-config": dpHandler("the proxy host and port are this node's; a change to the exclusions is refused (apiPACConfig)", "pac_exclusions"),
 	"/api/otlp":       dpHandler("the export headers are this node's; a change to the endpoint is refused (apiOTLPConfig)", "otlp_endpoint"),
@@ -85,14 +88,13 @@ var dpRouteGates = map[string]dpRouteGate{
 	"/api/config/import":          dpHandler("a file that would change a governed setting is refused whole; the rest imports (importAuthorityConflicts)", "policy_rules", "blocklist"),
 	"/api/config/versions":        dpHandler("a rollback restores node-owned settings and leaves governed ones as published (applyConfigBackup)", "policy_rules", "blocklist"),
 
-	"/api/blocklist/feed": dpLocal("UNRESOLVED (CFG-001 open decision): this node's own blocklist feeds add entries alongside the control plane's; " +
-		"a full snapshot replaces them, and a feed purge can drop a host the control plane also lists"),
-	"/api/blocklist/feed/sync": dpLocal("UNRESOLVED (CFG-001 open decision): runs this node's own blocklist feeds, see /api/blocklist/feed"),
-	"/api/blocklist/exceptions": dpLocal("exceptions are this node's (not in ConfigSnapshot); UNRESOLVED whether a data plane may except " +
-		"a host the control plane blocks (CFG-001 open decision)"),
+	"/api/blocklist/feed": dpLocal("decided, CFG-001 decision 2: this node may run its own blocklist feeds as separately attributed " +
+		"sources. The bound is in the blocklist store, not this gate: in allow mode a local entry is never enforced (a grant), " +
+		"and a feed purge or refresh never removes an entry the control plane supplies (store provenance, #2411)"),
+	"/api/blocklist/feed/sync":             dpLocal("decided, CFG-001 decision 2: runs this node's own blocklist feeds, bounded as for /api/blocklist/feed"),
 	"/api/policy-learning/recommendations": dpLocal("accepting a recommendation writes this node's policy draft only; committing the draft is refused"),
-	"/api/security-scan/feeds/sync": dpLocal("UNRESOLVED (CFG-001 open decision): fetches the public threat feeds this node also receives from the " +
-		"control plane; the data has two writers, the snapshot and this node's own sync loop"),
+	"/api/security-scan/feeds/sync": dpLocal("decided, CFG-001 decision 2: this node's own threat-feed refresh adds to the intelligence the " +
+		"control plane sends and never takes over or drops a control-plane entry (threatfeed provenance, #2411)"),
 }
 
 // dpGatedRows returns the governed rows the gate refuses for r on a managed

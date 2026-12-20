@@ -16,7 +16,7 @@ import (
 // dpGovernedRollbackRows pins the rollback-surface rows a managed data plane
 // does not own (registry Authority control-plane or split).
 var dpGovernedRollbackRows = []string{
-	"blocklist", "category_groups", "category_overrides", "content_scan_patterns",
+	"blocklist", "blocklist_mode", "category_groups", "category_overrides", "content_scan_patterns",
 	"decryption_profiles", "default_action", "file_block_extensions", "ip_filter_mode",
 	"ip_list", "pac_exclusions", "pac_pools", "pac_profiles", "policy_rules",
 	"rate_limit_exempt", "rate_limit_rpm", "rewrite_rules", "saas_feed_enabled",
