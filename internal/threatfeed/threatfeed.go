@@ -541,13 +541,15 @@ func (tf *Feed) fetchFeedInto(ctx context.Context, feedURL, source, label string
 
 // carryForward copies into dst the entries of old whose Source is NOT in
 // replaced (feeds that fetched cleanly this sync). Fresh entries win on key
-// collision.
+// collision, except over a control-plane entry: a local fetch that lists the
+// same key must not take it, or the next clean fetch that no longer lists it
+// would remove the control plane's intelligence (owner decision 2, CFG-001).
 func carryForward(dst, old map[string]entry, replaced map[string]bool) {
 	for k, e := range old {
 		if replaced[e.Source] {
 			continue
 		}
-		if _, ok := dst[k]; !ok {
+		if _, ok := dst[k]; !ok || e.Source == sourceClusterSync {
 			dst[k] = e
 		}
 	}

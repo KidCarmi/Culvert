@@ -54,6 +54,24 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   by the next snapshot from a current control plane, and the door is refused
   on an HA standby as other distributed settings are.
 
+- **A local feed can no longer remove the control plane's blocklist or threat
+  intelligence on a managed data plane (CFG-001 owner decision 2).** A local
+  blocklist feed that also listed a host the control plane blocks took that
+  host's attribution, so removing the feed with "purge entries" unblocked it.
+  Entries the control plane supplies now stay the control plane's: purging a
+  local feed removes only that feed's own entries, the "remove unattributed
+  entries" cleanup removes nothing on a managed data plane, and a control-plane
+  update keeps the node's own feed entries in block mode (in allow mode they
+  are still not enforced, as they would be grants). A local threat-feed
+  refresh no longer takes over a control-plane entry, so a later refresh
+  cannot drop it. **Behaviour change:** on a managed data plane the
+  unattributed cleanup reports 0 removed, and a host the control plane stops
+  supplying while a local feed still lists it is unblocked until that feed's
+  next sync. Standalone and HA blocklists are unchanged. The threat-feed rule
+  applies on every role; it matters only on a node that has left a cluster,
+  which already kept its control-plane entries and now keeps them also when
+  a local feed lists them.
+
 - **On a managed data plane the control plane's blocklist cannot be widened
   locally (CFG-001 owner decision: blocklist mode, exceptions and DPI bypass
   hosts are control-plane owned; local configuration must not neutralize
