@@ -9,7 +9,8 @@
 #
 # Race + coverage (stage 5C): the SAME sharded engine the QA gate runs
 # (.github/workflows/qa-race-shards.yml, via cmd/rootshard) — the root package
-# as 4 isolated shards of one prebuilt binary, every other package whole, an
+# as `shards` isolated shards (8, CI-REDESIGN §31) of one prebuilt binary,
+# every other package whole, an
 # independent coverage-universe job, and a verdict that proves the evidence
 # complete on its own. It replaced the single-process
 # `go test -race -coverprofile ./...` this gate ran until 5C; that command
@@ -314,8 +315,8 @@ jobs:
 
   # ─── 3. Race + coverage (sharded, stage 5C) ────────────────────────────────
   # THE race + coverage execution for PRs, on the shared engine the QA gate
-  # runs (.github/workflows/qa-race-shards.yml): the root package as 4
-  # isolated shards of ONE prebuilt `go test -c -race -cover` binary, every
+  # runs (.github/workflows/qa-race-shards.yml): the root package as
+  # `shards` isolated shards of ONE prebuilt `go test -c -race -cover` binary, every
   # other package whole, an independent coverage-universe job, and a verdict
   # that refuses missing tests, omitted packages, truncated/foreign profiles
   # and any producer that did not succeed. It publishes the complete merged
@@ -332,7 +333,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/qa-race-shards.yml
     with:
-      shards: 4
+      shards: 8 # the QA gate's count: one partition (CI-REDESIGN §31)
       coverage-artifact: fast-gate-coverage
       # The pre-5C test-race job carried step-security/harden-runner in audit
       # mode; every engine job that replaces it carries the same step.

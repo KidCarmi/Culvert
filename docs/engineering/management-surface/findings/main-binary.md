@@ -187,7 +187,11 @@ Revision inspected: `8bc65dd` (clean worktree, the repository root). Read-only. 
   Follow-up (CFG-001 owner decision): the blocklist exceptions are carried too
   (`blocklist_always_allowed`, installed with the list and mode), and under the
   Control Plane's allow mode a Data Plane enforces no local entry.
-- `dpi_bypass_hosts` (`content_scan_bypass_hosts` row, configBackup only)
+- ~~`dpi_bypass_hosts` (`content_scan_bypass_hosts` row, configBackup only)~~ — **fixed** (CFG-001
+  owner decision): carried as `ConfigSnapshot.DPIBypassHosts` (`dpi_bypass_hosts`, a CLU-010 owner
+  list, absent while unproven) and installed with the DPI patterns; on a managed Data Plane a local
+  write never adds a bypass host and changes the list only by removal until the Control Plane has
+  sent it (door 409); the Control Plane door publishes it.
 - `scan_exclusions`
 - `block_page_html`
 - the kill switch (F5)

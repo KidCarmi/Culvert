@@ -90,3 +90,42 @@ func assertListed(t *testing.T, b *Store, mode, host string, want bool) {
 		t.Errorf("%s mode: %q listed = %v, want %v", mode, host, got, want)
 	}
 }
+
+// The overlap record names hosts the CONTROL PLANE supplies, not hosts a local
+// feed re-injects into the same install (#2411 provenance). An admin mark on a
+// host that only a local feed also lists is not a control-plane overlap:
+// removing the mark must not leave the entry enforced without any attribution,
+// where it would read as the control plane's (CFG-001 decision 3: provenance
+// is never invented).
+func TestManualSynced_LocalFeedOverlapIsNotTheControlPlanes(t *testing.T) {
+	b := New()
+	b.SetControlPlaneGoverned(func() bool { return true })
+	if err := b.ApplyControlPlane(ControlPlaneState{Hosts: []string{"cp.example.com"}, Mode: "block"}); err != nil {
+		t.Fatal(err)
+	}
+	b.MergeFromLines([]string{"both.example.com"}, "https://local.feed/list.txt")
+	b.AddManual("both.example.com")
+	if err := b.ApplyControlPlane(ControlPlaneState{Hosts: []string{"cp.example.com"}, Mode: "block"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.RemoveErr("both.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range b.ControlPlaneEntries() {
+		if h == "both.example.com" {
+			t.Fatal("a host only a local feed and the admin listed became a control-plane entry")
+		}
+	}
+	if !slicesContains(b.ControlPlaneEntries(), "cp.example.com") {
+		t.Error("control: the control plane's own entry must stay the control plane's")
+	}
+}
+
+func slicesContains(s []string, v string) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}

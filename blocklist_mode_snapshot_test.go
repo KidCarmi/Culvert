@@ -357,7 +357,7 @@ func bmsVersionedCP(serve ConfigSnapshot) func(context.Context, string, json.Raw
 func TestBlocklistModeSnapshot_UpgradedDataPlaneResyncsLastGoodWithoutMode(t *testing.T) {
 	dpProvenanceFixture(t)
 	bmsDataPlane(t, "block")
-	serve := ConfigSnapshot{Version: 5, BlockedHosts: []string{"allowed.example"}, BlocklistMode: "allow", BlocklistAlwaysAllowed: []string{}}
+	serve := ConfigSnapshot{Version: 5, BlockedHosts: []string{"allowed.example"}, BlocklistMode: "allow", BlocklistAlwaysAllowed: []string{}, DPIBypassHosts: []string{}}
 
 	var oldLastGood ConfigSnapshot // what the old DP persisted for v5
 	if err := json.Unmarshal([]byte(`{"version":5,"blocked_hosts":["allowed.example"]}`), &oldLastGood); err != nil {

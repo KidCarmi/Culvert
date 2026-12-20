@@ -151,7 +151,7 @@ jobs:
             -out race-build/plan.json | tee -a "$GITHUB_STEP_SUMMARY"
           echo "shards=$(jq -c '[.shards[].index]' race-build/plan.json)" >> "$GITHUB_OUTPUT"
           # Consecutive shards share a runner, each as its own process
-          # (CI-REDESIGN §28): [[0,1],[2,3]] for 4 shards, 2 per runner.
+          # (CI-REDESIGN §28): [[0,1],[2,3],…] — 8 shards, 2 per runner, is 4 runners.
           per="${{ inputs.shards-per-runner }}"
           case "$per" in 1|2) ;; *) echo "::error::shards-per-runner must be 1 or 2, got '$per'"; exit 1 ;; esac
           packs=$(jq -c --argjson k "$per" '[.shards[].index] as $s | [range(0; $s | length; $k) as $i | $s[$i:$i + $k]]' race-build/plan.json)

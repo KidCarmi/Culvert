@@ -1875,6 +1875,10 @@
       "DPIBypass": {
         "additionalProperties": false,
         "properties": {
+          "editable": {
+            "description": "false on a managed data-plane node: the bypass list is control-plane-owned (dpi_bypass_hosts). Present on GET only.",
+            "type": "boolean"
+          },
           "hosts": {
             "items": {
               "type": "string"
@@ -14013,7 +14017,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "put": {
-        "description": "Set DPI bypass (legacy alias).",
+        "description": "Set DPI bypass (legacy alias of PUT /api/dpi/bypass). Replaces the DPI content-scan bypass host list. The list is cluster-synced (dpi_bypass_hosts), so on a control plane the change is published to data planes; a publish refusal adds cluster_publish_rejected. On a managed data plane the list is control-plane managed. A request that adds a host is refused with 409 before any change, and so is any change once the control plane has sent its list; until then (an older control plane, or one that sends none) a request that only removes hosts is accepted, because a removal only narrows the bypass.",
         "operationId": "setContentScanBypass",
         "requestBody": {
           "content": {
@@ -14042,6 +14046,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "description": "Either the stale-writer fence conflict (JSON {error, currentRevision, yourRevision}) because the surface changed since the asserted revision, or on a managed data plane a plain-text refusal of a bypass list the control plane owns (an added host, or any change once the control plane has sent its list). Nothing mutated."
           }
         },
         "security": [
@@ -15639,7 +15646,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "put": {
-        "description": "Replaces the DPI content-scan bypass host list.",
+        "description": "Replaces the DPI content-scan bypass host list. The list is cluster-synced (dpi_bypass_hosts), so on a control plane the change is published to data planes; a publish refusal adds cluster_publish_rejected. On a managed data plane the list is control-plane managed. A request that adds a host is refused with 409 before any change, and so is any change once the control plane has sent its list; until then (an older control plane, or one that sends none) a request that only removes hosts is accepted, because a removal only narrows the bypass.",
         "operationId": "setDPIBypass",
         "requestBody": {
           "content": {
@@ -15670,7 +15677,7 @@
             "$ref": "#/components/responses/PlainForbidden"
           },
           "409": {
-            "description": "Stale-writer fence conflict ({error, currentRevision, yourRevision}) — the surface changed since the asserted revision; nothing mutated."
+            "description": "Either the stale-writer fence conflict (JSON {error, currentRevision, yourRevision}) because the surface changed since the asserted revision, or on a managed data plane a plain-text refusal of a bypass list the control plane owns (an added host, or any change once the control plane has sent its list). Nothing mutated."
           },
           "500": {
             "content": {

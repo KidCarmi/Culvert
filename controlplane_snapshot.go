@@ -21,6 +21,7 @@ import (
 	"github.com/KidCarmi/Culvert/internal/pac"
 	"github.com/KidCarmi/Culvert/internal/preserved"
 	"github.com/KidCarmi/Culvert/internal/provenance"
+	"github.com/KidCarmi/Culvert/internal/scanner"
 	"github.com/KidCarmi/Culvert/internal/session"
 	"github.com/KidCarmi/Culvert/internal/urlcat"
 )
@@ -60,10 +61,24 @@ type ConfigSnapshot struct {
 	RateLimitExempt       []string `json:"rate_limit_exempt"` // IP/CIDR rate-limit exempt list; nil→skip, []→clear on DP. NO omitempty: an empty list must serialize as [] so removing the last exemption propagates as a clear, not a skip.
 	AuthEnabled           bool     `json:"auth_enabled"`
 	DefaultAuthOutcome    string   `json:"default_auth_outcome"` // "Default" | "Exempt"; informational (DP does not apply it)
-	ProxyBaseURL          string   `json:"proxy_base_url,omitempty"`
-	TrustForwardedHeaders bool     `json:"trust_forwarded_headers,omitempty"`
+	ProxyBaseURL          *string  `json:"proxy_base_url,omitempty"`
+	TrustForwardedHeaders *bool    `json:"trust_forwarded_headers,omitempty"`
 	UpdatedAt             string   `json:"updated_at"`
 	CAFingerprint         string   `json:"ca_fingerprint,omitempty"` // cluster CA SHA-256 fingerprint; DP triggers renewal when this changes
+
+	// PresenceExplicit is the presence capability marker (CLU-010 amendment,
+	// owner decision on absent snapshot fields). A current CP always sets it
+	// and always sends ProxyBaseURL, TrustForwardedHeaders and OTLPEndpoint
+	// (their explicit value, "" and false included); the json tags of those
+	// presence pointers are unchanged, so a present value has the wire shape
+	// older DPs read. Under the marker an ABSENT (nil) field is no
+	// authoritative update — the DP keeps its last-known value — and a
+	// present one is applied exactly; each threat map is applied on its own
+	// (absent keeps that map, {} clears it). Without the marker the snapshot
+	// is from an older CP whose omitempty wire meant "disabled/empty" by
+	// omission, and the DP keeps the legacy apply exactly
+	// (applyExternalAuthSnapshotSettings). An older DP ignores the marker.
+	PresenceExplicit bool `json:"presence_explicit,omitempty"`
 
 	// ProxyAuthEstablished carries the CP's durable proxy-authentication
 	// posture (ADR-0063, AUTH-006). MERGE-ONLY on the DP: true establishes the
@@ -122,6 +137,19 @@ type ConfigSnapshot struct {
 	DPIPatterns       []string         `json:"dpi_patterns"`
 	MaxConnsPerIP     int              `json:"max_conns_per_ip"`
 
+	// DPIBypassHosts is the DPI bypass host list (/api/dpi/bypass): the hosts
+	// whose responses skip DPI, which exempts them from exactly the patterns
+	// above (CFG-001 owner decision of 2026-12-19: control-plane owned on a
+	// managed data plane, so a local bypass host cannot exempt a host from
+	// the fleet's DPI). PRESENCE field, captured like every other owner list
+	// (wireList, CLU-010): a CP whose list is authoritative sends it, [] when
+	// it bypasses nothing, and the DP installs it with the patterns in one
+	// critical section (applySnapshotDPI). Absent (nil — an older CP, or a CP
+	// whose list is unproven) is not an update: the DP keeps its last-known
+	// list, and its local door still only removes (no authority transfer).
+	// No omitempty (WireWipeCapable).
+	DPIBypassHosts []string `json:"dpi_bypass_hosts"`
+
 	// HA: CP addresses that DPs should know about for automatic failover.
 	// Populated by the leader with its own address + standby address.
 	// DPs update their connection list on every config sync — no manual
@@ -150,8 +178,16 @@ type ConfigSnapshot struct {
 	// DomainAllowlist no-omitempty fix (§3.3). An UNPROVEN allowlist (only
 	// the defaults seeded at start-up, CLU-010) is captured as nil and
 	// serializes as null, which every data plane treats as absent.
-	ThreatFeedURLs        map[string]int64 `json:"threat_feed_urls,omitempty"`
-	ThreatFeedDomains     map[string]int64 `json:"threat_feed_domains,omitempty"`
+	//
+	// ThreatFeedURLs / ThreatFeedDomains have NO omitempty (presence
+	// amendment): nil serializes as null (absent: under PresenceExplicit the
+	// DP keeps that map) and a non-nil empty map as {} (an explicit clear of
+	// that map). The capture sends both when the CP's feed holds anything and
+	// neither when it is disabled or holds nothing (a never-synced feed is no
+	// authority to clear the fleet's threat data). An older DP skips null and
+	// imports the pair only when either map is non-empty, as before.
+	ThreatFeedURLs        map[string]int64 `json:"threat_feed_urls"`
+	ThreatFeedDomains     map[string]int64 `json:"threat_feed_domains"`
 	ThreatDomainAllowlist []string         `json:"threat_domain_allowlist"`
 
 	// Session secret sync: shared HMAC key so sessions are valid across nodes.
@@ -200,8 +236,9 @@ type ConfigSnapshot struct {
 	// (WireWipeCapable, W-RC2b): removing the last extension must reach DPs.
 	FileBlockExtensions []string `json:"file_block_extensions"`
 
-	// OTLP endpoint for metrics + traces export (day-3 audit CRIT-3).
-	OTLPEndpoint string `json:"otlp_endpoint,omitempty"`
+	// OTLP endpoint for metrics + traces export (day-3 audit CRIT-3). A
+	// presence pointer (see PresenceExplicit): "" is an explicit disable.
+	OTLPEndpoint *string `json:"otlp_endpoint,omitempty"`
 
 	// SaaS signed category-feed configuration (F3a-2). CP-authoritative,
 	// fleet-uniform: the CP resolves + validates the feed config and pushes it so
@@ -312,6 +349,9 @@ const (
 	// bindings); its cap is enforced by the dedicated host-aggregate check in
 	// validateConfigSnapshot, mirroring the maxSnapURLCategoryHosts inner bound.
 	maxSnapCategoryOverrides = 100_000
+	// DPI bypass hosts are hand-curated exemptions, not a feed: a structural
+	// bound, as for the blocklist exceptions.
+	maxSnapDPIBypassHosts = 100_000
 )
 
 // maxClusterGRPCMsgSize is the CP↔DP gRPC max message size (send + recv on
@@ -448,6 +488,7 @@ func configSnapshotSliceCaps(snap ConfigSnapshot) []snapshotSliceCap {
 		{"file_block_extensions", len(snap.FileBlockExtensions), maxSnapFileBlockExtensions},
 		{"rewrite_rules", len(snap.RewriteRules), maxSnapRewriteRules},
 		{"dpi_patterns", len(snap.DPIPatterns), maxSnapDPIPatterns},
+		{"dpi_bypass_hosts", len(snap.DPIBypassHosts), maxSnapDPIBypassHosts},
 		{"cp_addresses", len(snap.CPAddresses), maxSnapCPAddresses},
 		{"pac_exclusions", len(snap.PACExclusions), maxSnapPACExclusions},
 		{"pac_profiles", len(snap.PACProfiles), maxSnapPACProfiles},
@@ -1914,6 +1955,33 @@ func applySnapshotPolicyAndTraffic(snap ConfigSnapshot) {
 	applySnapshotTrafficExceptBlocklist(snap)
 }
 
+// applySnapshotDPI installs the snapshot's DPI patterns and bypass hosts
+// together (scanner.ApplyControlPlane: one critical section, both or
+// neither), each only when the snapshot carries it: absent keeps the node's
+// last-known list (an older or unproven control plane), [] clears it. The
+// bypass hosts exempt hosts from exactly those patterns and are control-plane
+// owned on a managed data plane (CFG-001 owner decision of 2026-12-19).
+func applySnapshotDPI(snap ConfigSnapshot) {
+	if snap.DPIPatterns == nil && snap.DPIBypassHosts == nil {
+		return
+	}
+	err := dpiScanner.ApplyControlPlane(scanner.ControlPlaneState{
+		Patterns: snap.DPIPatterns, PatternsSet: snap.DPIPatterns != nil,
+		BypassHosts: snap.DPIBypassHosts, BypassHostsSet: snap.DPIBypassHosts != nil,
+	})
+	if err != nil {
+		logger.Printf("DataPlane: DPI patterns and bypass hosts NOT applied: %v", err)
+		return
+	}
+	// P3.4 caller-side persist (Bucket-4 fsync-safe Save hardened in PR
+	// #246). The policy is already live, so a failed write is reported and
+	// the apply continues: the storage ledger marks the file failed, and a
+	// restart re-applies the last-known-good snapshot, which rewrites it.
+	if err := dpiScanner.Save(); err != nil {
+		logger.Printf("DataPlane: DPI patterns persist failed (patterns and bypass hosts enforced in memory, not on disk): %v", err)
+	}
+}
+
 // applySnapshotBlocklist replaces the feed-pushed blocklist entries from a FULL
 // snapshot. Split from applySnapshotPolicyAndTraffic (T3 P1) so the incremental
 // delta path can substitute bl.ApplyDelta for this wholesale replace while
@@ -2098,21 +2166,7 @@ func applySnapshotTrafficExceptBlocklist(snap ConfigSnapshot) {
 		publishRewriteRulesFromPeer(snap.RewriteRules)
 	}
 
-	// DPI patterns.
-	if snap.DPIPatterns != nil {
-		if err := dpiScanner.SetFromPeer(snap.DPIPatterns); err != nil {
-			logger.Printf("DataPlane: DPI patterns: %v", err)
-		} else {
-			// P3.4 caller-side persist (Bucket-4 fsync-safe Save
-			// hardened in PR #246). The patterns are already live, so a
-			// failed write is reported and the apply continues: the
-			// storage ledger marks the file failed, and a restart
-			// re-applies the last-known-good snapshot, which rewrites it.
-			if err := dpiScanner.Save(); err != nil {
-				logger.Printf("DataPlane: DPI patterns persist failed (enforced in memory, not on disk): %v", err)
-			}
-		}
-	}
+	applySnapshotDPI(snap)
 
 	// Connection limits (CHAOS-112). The snapshot carries the CAP and no
 	// enablement decision, because `conn_limit_max_per_ip` is ClusterSynced in
@@ -2230,19 +2284,40 @@ func applySnapshotClusterRuntime(snap ConfigSnapshot) {
 		}
 	}
 
-	// Threat feed data (only if populated — can be large).
-	if len(snap.ThreatFeedURLs) > 0 || len(snap.ThreatFeedDomains) > 0 {
-		globalThreatFeed.ImportFeedData(snap.ThreatFeedURLs, snap.ThreatFeedDomains)
+	// Threat feed data (can be large). Presence (CLU-010 amendment): under
+	// the marker each map is applied on its own — an absent (nil) map keeps
+	// that map, a present one replaces it, {} included (explicit clear).
+	// Without it (an older CP) the pair is imported as before: only when
+	// either map is non-empty, and then replacing both.
+	if imported := applySnapshotThreatFeedData(snap); imported {
 		// P3.4 caller-side persist (Bucket-4 fsync-safe Save hardened
-		// in PR #246). ImportFeedData does NOT auto-persist;
+		// in PR #246). Neither import auto-persists;
 		// SetDomainAllowlist above DOES, so the Save call is paired
-		// only with ImportFeedData here.
+		// only with the feed-data import here.
 		globalThreatFeed.Save()
-		logger.Printf("DataPlane: imported threat feed (%d URLs, %d domains)",
-			len(snap.ThreatFeedURLs), len(snap.ThreatFeedDomains))
+		logger.Printf("DataPlane: imported threat feed (%d URLs, %d domains, presence_explicit=%v)",
+			len(snap.ThreatFeedURLs), len(snap.ThreatFeedDomains), snap.PresenceExplicit)
 	}
 
 	applySnapshotSessionSecret(snap)
+}
+
+// applySnapshotThreatFeedData installs the snapshot's threat-feed maps with
+// the presence semantics of the issuing CP and reports whether it imported
+// anything.
+func applySnapshotThreatFeedData(snap ConfigSnapshot) bool {
+	if snap.PresenceExplicit {
+		if snap.ThreatFeedURLs == nil && snap.ThreatFeedDomains == nil {
+			return false
+		}
+		globalThreatFeed.ApplyControlPlaneFeed(snap.ThreatFeedURLs, snap.ThreatFeedDomains)
+		return true
+	}
+	if len(snap.ThreatFeedURLs) == 0 && len(snap.ThreatFeedDomains) == 0 {
+		return false
+	}
+	globalThreatFeed.ImportFeedData(snap.ThreatFeedURLs, snap.ThreatFeedDomains)
+	return true
 }
 
 // applySnapshotSessionSecret installs the CP-synced session HMAC when it is
@@ -2305,15 +2380,12 @@ func applySnapshotExtendedState(snap ConfigSnapshot) {
 		fileBlocker.ReplaceAllFromPeer(snap.FileBlockExtensions)
 	}
 
-	// OTLP endpoint (CRIT-3).
-	if snap.OTLPEndpoint != "" {
-		if !globalOTLP.Enabled() || globalOTLP.Endpoint() != snap.OTLPEndpoint {
-			globalOTLP.Configure(snap.OTLPEndpoint, nil)
-			globalOTLPTraces.Configure(snap.OTLPEndpoint, nil)
-		}
-	} else if globalOTLP.Enabled() {
-		globalOTLP.Stop()
-		globalOTLPTraces.Stop()
+	// OTLP endpoint (CRIT-3). Presence (CLU-010 amendment): under the
+	// marker an absent endpoint keeps the DP's exporters as they are and ""
+	// is the explicit disable; without it (an older CP) an omitted endpoint
+	// is "" and stops them, exactly as before the marker existed.
+	if snap.OTLPEndpoint != nil || !snap.PresenceExplicit {
+		applySnapshotOTLPEndpoint(derefOr(snap.OTLPEndpoint, ""))
 	}
 
 	// Node groups.
@@ -2322,6 +2394,21 @@ func applySnapshotExtendedState(snap ConfigSnapshot) {
 	}
 
 	reportDroppedStartupOrderSlices(snap)
+}
+
+// applySnapshotOTLPEndpoint applies an authoritative OTLP endpoint: a
+// non-empty one (re)configures both exporters when it differs from the live
+// one; "" stops both, the same disable as the local admin's (apiOTLPConfig).
+func applySnapshotOTLPEndpoint(endpoint string) {
+	if endpoint != "" {
+		if !globalOTLP.Enabled() || globalOTLP.Endpoint() != endpoint {
+			globalOTLP.Configure(endpoint, nil)
+			globalOTLPTraces.Configure(endpoint, nil)
+		}
+	} else if globalOTLP.Enabled() {
+		globalOTLP.Stop()
+		globalOTLPTraces.Stop()
+	}
 }
 
 // reportDroppedStartupOrderSlices logs any CP-authoritative snapshot slice that
@@ -2467,8 +2554,29 @@ func applySnapshotSaaSFeed(snap ConfigSnapshot) {
 func applyExternalAuthSnapshotSettings(snap ConfigSnapshot) {
 	// These must be applied before IdP profiles compile so SAML SP metadata
 	// and OIDC redirect URIs use the same public origin on every DP.
-	SetProxyBaseURL(snap.ProxyBaseURL)
-	trustForwardedHeaders = snap.TrustForwardedHeaders
+	//
+	// Presence (CLU-010 amendment): under the current CP's marker an absent
+	// field keeps the DP's last-known value and a present one is applied
+	// exactly ("" clears the base URL, false disables forwarded-header
+	// trust). Without the marker the snapshot is from an older CP, whose
+	// omitempty wire said "cleared/disabled" by omission: the legacy apply
+	// (absent ⇒ "" / false) is kept exactly, so an older CP's disable still
+	// reaches every DP during a mixed-version rollout.
+	if snap.ProxyBaseURL != nil || !snap.PresenceExplicit {
+		SetProxyBaseURL(derefOr(snap.ProxyBaseURL, ""))
+	}
+	if snap.TrustForwardedHeaders != nil || !snap.PresenceExplicit {
+		trustForwardedHeaders = derefOr(snap.TrustForwardedHeaders, false)
+	}
+}
+
+// derefOr returns *p, or def when p is nil (an absent presence field read
+// with the legacy meaning of omission).
+func derefOr[T any](p *T, def T) T {
+	if p == nil {
+		return def
+	}
+	return *p
 }
 
 // syncSnapshotIdPBeforeApply is the refusable head of a snapshot apply: the
@@ -2679,6 +2787,10 @@ func noteUnprovenList(field string, n int) {
 // CurrentConfigSnapshot builds a ConfigSnapshot from the current live state.
 // Used by the Control Plane to serve the initial configuration.
 func CurrentConfigSnapshot() ConfigSnapshot {
+	// Presence capability (CLU-010 amendment): the marker plus an explicit
+	// value for every presence scalar, "" and false included, so a disable
+	// is an authoritative update and an absent field never means one.
+	baseURL, trustFwd, otlpEndpoint := cfg.ProxyBaseURL(), trustForwardedHeaders, globalOTLP.Endpoint()
 	snap := ConfigSnapshot{
 		Epoch:                 globalHA.CurrentEpoch(), // ADR-0005 S3: DP-side fence input
 		BlockedHosts:          bl.List(),
@@ -2688,8 +2800,9 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 		RateLimitRPM:          rl.Limit(),
 		AuthEnabled:           cfg.AuthEnabled(),
 		DefaultAuthOutcome:    string(cfg.DefaultAuthOutcome()),
-		ProxyBaseURL:          cfg.ProxyBaseURL(),
-		TrustForwardedHeaders: trustForwardedHeaders,
+		PresenceExplicit:      true,
+		ProxyBaseURL:          &baseURL,
+		TrustForwardedHeaders: &trustFwd,
 		ProxyAuthEstablished:  cfg.ProxyAuthEstablished(),
 	}
 	if fp := globalClusterCA.CACertFingerprint(); fp != "" {
@@ -2714,10 +2827,14 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 
 	snap.RateLimitExempt = rl.ListExemptions()
 
-	// Threat feed data.
+	// Threat feed data: both maps when the feed holds anything (an empty map
+	// beside a non-empty partner is that map's explicit clear, as it always
+	// was), neither when it holds nothing — a never-synced feed (a fresh or
+	// re-imaged CP) is no authority to clear the fleet's threat data.
 	if globalThreatFeed.Enabled() {
-		snap.ThreatFeedURLs = globalThreatFeed.ExportURLs()
-		snap.ThreatFeedDomains = globalThreatFeed.ExportDomains()
+		if urls, domains := globalThreatFeed.ExportURLs(), globalThreatFeed.ExportDomains(); len(urls)+len(domains) > 0 {
+			snap.ThreatFeedURLs, snap.ThreatFeedDomains = urls, domains
+		}
 		// The seeded default allowlist is not authority (CLU-010): it is
 		// sent as absent and data planes keep their own.
 		allowlist, allowlistAuth := globalThreatFeed.DomainAllowlistForPublish()
@@ -2731,7 +2848,8 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	snap.IdPProfiles = idpRegistry.All()
 
 	// OTLP endpoint (CRIT-3: DP nodes need the endpoint to export spans/metrics).
-	snap.OTLPEndpoint = globalOTLP.Endpoint()
+	// Always present: "" is the explicit disable.
+	snap.OTLPEndpoint = &otlpEndpoint
 
 	// SaaS feed configuration (F3a-2). A current CP always sets both presence
 	// pointers (managed/enabled) from its resolved durable state, so a live fleet
@@ -2797,6 +2915,10 @@ func captureOwnedLists(snap *ConfigSnapshot) {
 	snap.RewriteRules = wireList("rewrite_rules", rewriteRules, rewriteAuth)
 	dpiPatterns, dpiAuth := dpiScanner.ListForPublish()
 	snap.DPIPatterns = wireList("dpi_patterns", dpiPatterns, dpiAuth)
+	// DPI bypass hosts (CFG-001): an owner list beside the patterns they
+	// exempt from, absent while unproven.
+	dpiBypass, dpiBypassAuth := dpiScanner.BypassHostsForPublish()
+	snap.DPIBypassHosts = wireList("dpi_bypass_hosts", dpiBypass, dpiBypassAuth)
 
 	// PAC exclusions + profiles/pools: an admin-cleared (authoritative) empty
 	// state serializes as [] and reaches DPs as an explicit wipe; an empty
