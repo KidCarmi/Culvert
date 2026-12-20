@@ -8,6 +8,44 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-21 — `CHAOS-149` CLAIMED (placeholder, commit one). Domain: the
+REQUEST-HISTORY STORE'S MAPPED TABLES AFTER A HEALTHY OPEN — the uncatchable
+SIGBUS that `storeguard.ContainFault` exists to contain, on the one badger store
+that never adopted it. CHAOS-74 built the containment store-agnostically,
+applied it to `internal/catdb`, and recorded the sibling exposure in this
+register as a deferred follow-up: "`internal/logstore` has the identical
+exposure, unfixed … its reads are admin-query-driven rather than per-request, so
+the reachability is lower, but the kill is the same kill." This round takes the
+follow-up and finds the DEFERRAL'S REACHABILITY ARGUMENT WRONG in three ways.
+(1) The kill is reproducible on the production path: a `.sst` damaged under an
+open, healthy store turns the next `Store.Query` into `fatal error: fault`
+(SIGBUS in `fb.(*TableIndex).Offsets` ← `table.(*Iterator).seekFrom` ←
+`logstore.go:633`) — not a panic, so `recover()` cannot see it. (2) The reads
+are NOT admin-driven. `logguard.runDiskGuard` reads the store on a SIXTY-SECOND
+janitor tick (`logstore.go:318`, `startLogStoreRetention(..., time.Minute)`),
+and `deletePass` iterates with `PrefetchValues=true` — value-log reads off the
+same mapping. Once a node reaches its configured size cap, which is the steady
+state of any busy gateway with history on, that delete pass runs every minute
+FOREVER, so the window is not an admin opening a panel; it is ≤60 s after every
+boot, unattended. (3) The janitor already runs inside
+`runGuarded("logstore_retention", …)` (`crashguard.go:446`), a panic guard that
+CANNOT see the one failure its own read path produces — the exposure looks
+covered and is not. The correlation is the sharp part: `handleDiskCritical` →
+`CleanupBytes` is reached BECAUSE the volume is in trouble, which is the same
+condition that produces the fault, so the code that runs to save the disk is the
+code that reads the damaged mapping. `storeguard.Open` does not help after the
+fact — it quarantines a directory a previous process died INSIDE `badger.Open`;
+here the open succeeds every time and the process dies a minute later, so the
+marker is clear, nothing is quarantined, and the result is a permanent
+boot→60s→SIGBUS crash loop with no log line and no quarantine. Id claimed in
+this committed row before any code was written, per the convention below and
+checked against `origin/main` rather than the working tree per the 2026-09-25
+amendment: `CHAOS-137` is the highest id on `origin/main` (at `6da9cd3`), and the
+open-PR sweep the 2026-12-08 round made load-bearing shows `CHAOS-143` (#2343),
+`144` (#2348), `145` (#2362), `146` (#2374), `147` (#2390) and `148` (#2418)
+held by open, unmerged pull requests — so the highest claimed ANYWHERE is 148 and
+this sweep takes 149 and will not move.**
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind
