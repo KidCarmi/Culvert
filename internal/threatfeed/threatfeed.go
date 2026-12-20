@@ -32,6 +32,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -622,6 +623,13 @@ func (tf *Feed) CheckRequestURL(u *url.URL) (malicious bool, source string) {
 		if e, ok := v.urls[string(key)]; ok {
 			return true, e.Source
 		}
+		// Checked on the stack bytes first, so the conversion below is paid
+		// only by a path that actually has a segment to resolve.
+		if hasUnresolvedSegment(key, urlKeyPathStart(key)) {
+			if e, ok := v.resolvedURLEntry(string(key)); ok {
+				return true, e.Source
+			}
+		}
 	}
 	return tf.lookupDomain(v, host)
 }
@@ -643,8 +651,66 @@ func (tf *Feed) lookup(v *readView, normURL, host string) (malicious bool, sourc
 		if e, ok := v.urls[normURL]; ok {
 			return true, e.Source
 		}
+		if e, ok := v.resolvedURLEntry(normURL); ok {
+			return true, e.Source
+		}
 	}
 	return tf.lookupDomain(v, host)
+}
+
+// resolvedURLEntry is the second URL probe: the key with the empty ("//") and
+// dot ("/./", "/../") segments of its path resolved. It runs only after the
+// verbatim key missed, so it can add a hit and never remove one.
+//
+// Without it a listed URL stopped matching as soon as the request spelled the
+// path differently: "/dl//payload.exe" or "/dl/./payload.exe" for a listed
+// "/dl/payload.exe". The dot-segment spellings are the same URL (RFC 3986
+// §5.2.4); the empty-segment one is answered with the same resource by origins
+// that merge slashes (nginx by default). Whoever writes the link picks the
+// spelling, and a browser sends "//" as written.
+//
+// Lookup side only: a feed row is stored as its publisher wrote it, so a row
+// that itself contains "//" still matches only that spelling.
+func (v *readView) resolvedURLEntry(key string) (entry, bool) {
+	p := urlKeyPathStart(key)
+	if !hasUnresolvedSegment(key, p) {
+		return entry{}, false
+	}
+	clean := path.Clean(key[p:])
+	if clean == "/" {
+		clean = "" // a key never ends in a slash
+	}
+	if clean == key[p:] {
+		return entry{}, false // e.g. "/.well-known": a dot-prefixed name, not a dot segment
+	}
+	e, ok := v.urls[key[:p]+clean]
+	return e, ok
+}
+
+// urlKeyPathStart returns the index of the path in a "scheme://host/path" key
+// (len(key) when it has none).
+func urlKeyPathStart[K ~string | ~[]byte](key K) int {
+	i := 0
+	for i+2 < len(key) && (key[i] != ':' || key[i+1] != '/' || key[i+2] != '/') {
+		i++
+	}
+	i += 3
+	for i < len(key) && key[i] != '/' {
+		i++
+	}
+	return min(i, len(key))
+}
+
+// hasUnresolvedSegment reports whether key[from:] holds a '/' followed by '/'
+// or '.', the only shapes path.Clean changes in a key (trailing slashes are
+// already trimmed). It is a cheap superset; resolvedURLEntry decides.
+func hasUnresolvedSegment[K ~string | ~[]byte](key K, from int) bool {
+	for i := from; i+1 < len(key); i++ {
+		if key[i] == '/' && (key[i+1] == '/' || key[i+1] == '.') {
+			return true
+		}
+	}
+	return false
 }
 
 // lookupDomain is the DOMAIN half of lookup, split out so the allocation-free
