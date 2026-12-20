@@ -168,7 +168,9 @@ func (b *Store) ApplyDelta(added, removed []string) {
 		}
 	}
 	if len(addSet) > 0 || len(remSet) > 0 {
+		exceptionsAuth := b.exceptionsAuth // a delta carries no exceptions: it proves none
 		b.markMainLocked()
+		b.exceptionsAuth = exceptionsAuth
 	}
 	b.mu.Unlock()
 }
@@ -177,8 +179,12 @@ func (b *Store) ApplyDelta(added, removed []string) {
 // feed attribution. Caller holds mu for writing.
 func (b *Store) removeDeltaLocked(remSet map[string]struct{}) {
 	for tok := range remSet {
-		if b.manual[tok] {
-			continue // never delete an admin manual block from ENFORCEMENT
+		if b.manual[tok] && b.mode != "allow" {
+			// Never delete an admin manual block from ENFORCEMENT — in block
+			// mode, where it is a restriction. In allow mode the control plane
+			// revoking a host revokes it: a manual mark is not a grant
+			// (governed.go).
+			continue
 		}
 		if strings.HasPrefix(tok, "*.") {
 			delete(b.wildcards, tok[1:])

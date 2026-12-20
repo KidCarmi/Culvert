@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"github.com/KidCarmi/Culvert/internal/feedsync"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/pac"
@@ -132,6 +133,9 @@ func parseListWindow(offsetStr, limitStr string, total int) (offset, limit int) 
 }
 
 func blocklistAdd(w http.ResponseWriter, r *http.Request) {
+	if refuseLocalGrantUnderControlPlaneAllowMode(w) {
+		return
+	}
 	var body struct {
 		Hosts []string `json:"hosts"` // support bulk add
 		Host  string   `json:"host"`  // single add
@@ -235,14 +239,42 @@ func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 	writeClusterSettingNoContent(w, map[string]any{"removed": host}, pubErr)
 }
 
+// refuseLocalGrantUnderControlPlaneAllowMode answers 409 when a managed data
+// plane enforces its control plane's ALLOW list: there a listed host is an
+// allowed host, so a local entry would grant a destination the control plane
+// does not (CFG-001 owner decision of 2026-12-19). Refused before any change;
+// in block mode a local entry only adds a restriction and stays permitted.
+func refuseLocalGrantUnderControlPlaneAllowMode(w http.ResponseWriter) bool {
+	if !isManagedDataPlane() || bl.Mode() != "allow" {
+		return false
+	}
+	http.Error(w, "this data-plane node enforces its control plane's allow-list: a local entry would allow a host the control plane does not; change the list on the control plane", http.StatusConflict)
+	return true
+}
+
 // GET/POST /api/blocklist/mode — switch between "block" and "allow" modes.
+//
+// The mode is cluster-synced (ConfigSnapshot.BlocklistMode, F13): it gives the
+// synced host list its meaning, so on a control plane a change is published
+// with the list it qualifies, and on a managed data plane the control plane is
+// its single writer — a local change is refused before mutation (409, the
+// established control-plane-managed refusal) because the next snapshot would
+// overwrite it, and until then the node would run the fleet's list under a
+// different meaning.
 func apiBlocklistMode(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		if !requireRole(w, r, RoleViewer) {
+			return
+		}
 		jsonOK(w, map[string]string{"mode": bl.Mode()})
 
 	case http.MethodPost:
 		if !requireRole(w, r, RoleOperator) {
+			return
+		}
+		if isManagedDataPlane() {
+			http.Error(w, "blocklist mode is control-plane managed on this data-plane node", http.StatusConflict)
 			return
 		}
 		var body struct {
@@ -268,7 +300,8 @@ func apiBlocklistMode(w http.ResponseWriter, r *http.Request) {
 		// this omission was flagged as Category B (genuine gap) in
 		// roadmap/CONFIG-VERSIONING-TRIAGE.md.
 		saveConfigVersion(sessionAdmin(r), "blocklist.mode")
-		jsonOK(w, map[string]string{"mode": bl.Mode()})
+		pubErr := publishClusterSettingChange("blocklist.mode")
+		writeClusterSettingResult(w, map[string]string{"mode": bl.Mode()}, pubErr)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -446,51 +479,81 @@ func apiBlocklistExceptions(w http.ResponseWriter, r *http.Request) {
 		}
 		hosts := bl.ListExceptions()
 		jsonOK(w, map[string]any{"hosts": hosts, "count": len(hosts)})
-
 	case http.MethodPost:
-		if !requireRole(w, r, RoleOperator) {
+		if !requireRole(w, r, RoleOperator) || refuseManagedBlocklistExceptions(w, false) {
 			return
 		}
-		var body struct {
-			Host  string   `json:"host"`
-			Hosts []string `json:"hosts"`
-		}
-		if err := decodeJSON(r, &body); err != nil {
-			http.Error(w, "invalid JSON", http.StatusBadRequest)
-			return
-		}
-		if body.Host != "" {
-			body.Hosts = append(body.Hosts, body.Host)
-		}
-		added, perr := addBlocklistExceptions(body.Hosts)
-		if perr != nil {
-			respondUnpersisted(w, r, "blocklist.exception.add", fmt.Sprintf("%d host(s)", added), "blocklist exceptions", perr)
-			return
-		}
-		auditEvent(r, "blocklist.exception.add", fmt.Sprintf("%d host(s)", added), strings.Join(body.Hosts, ", "))
-		jsonOK(w, map[string]any{"ok": true, "added": added})
-
+		blocklistExceptionsAdd(w, r)
 	case http.MethodDelete:
-		if !requireRole(w, r, RoleOperator) {
+		if !requireRole(w, r, RoleOperator) || refuseManagedBlocklistExceptions(w, true) {
 			return
 		}
-		host := strings.TrimSpace(r.URL.Query().Get("host"))
-		if host == "" {
-			http.Error(w, "host required", http.StatusBadRequest)
-			return
-		}
-		perr := bl.RemoveExceptionErr(host)
-		logger.Printf("UI: blocklist exception removed %q", sanitizeLog(host))
-		if perr != nil {
-			respondUnpersisted(w, r, "blocklist.exception.remove", host, "blocklist exception removal", perr)
-			return
-		}
-		auditEvent(r, "blocklist.exception.remove", host, "")
-		jsonOK(w, map[string]any{"ok": true})
-
+		blocklistExceptionsRemove(w, r)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// refuseManagedBlocklistExceptions answers 409 on a managed data plane, whose
+// exceptions are the control plane's (they ride ConfigSnapshot with the list
+// and mode they override, CFG-001 owner decision of 2026-12-19): a local one
+// could unblock what the fleet blocks or, in allow mode, reach what its
+// allow-list does not name. Refused before any change. A removal only
+// restricts, so it is refused only once the control plane has asserted the
+// exceptions: before that (an older control plane, or one whose exceptions
+// are unproven) they are the node's own, and an exception that exempts a host
+// the control plane blocks must stay removable. The store enforces the same.
+func refuseManagedBlocklistExceptions(w http.ResponseWriter, removal bool) bool {
+	if !isManagedDataPlane() || (removal && !bl.ExceptionsAsserted()) {
+		return false
+	}
+	http.Error(w, "blocklist exceptions are control-plane managed on this data-plane node", http.StatusConflict)
+	return true
+}
+
+// blocklistExceptionsAdd is POST /api/blocklist/exceptions.
+func blocklistExceptionsAdd(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Host  string   `json:"host"`
+		Hosts []string `json:"hosts"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	if body.Host != "" {
+		body.Hosts = append(body.Hosts, body.Host)
+	}
+	added, perr := addBlocklistExceptions(body.Hosts)
+	if perr != nil {
+		respondUnpersisted(w, r, "blocklist.exception.add", fmt.Sprintf("%d host(s)", added), "blocklist exceptions", perr)
+		return
+	}
+	auditEvent(r, "blocklist.exception.add", fmt.Sprintf("%d host(s)", added), strings.Join(body.Hosts, ", "))
+	pubErr := publishClusterSettingChange("blocklist.exception.add")
+	writeClusterSettingResult(w, map[string]any{"ok": true, "added": added}, pubErr)
+}
+
+// blocklistExceptionsRemove is DELETE /api/blocklist/exceptions?host=X.
+func blocklistExceptionsRemove(w http.ResponseWriter, r *http.Request) {
+	host := strings.TrimSpace(r.URL.Query().Get("host"))
+	if host == "" {
+		http.Error(w, "host required", http.StatusBadRequest)
+		return
+	}
+	perr := bl.RemoveExceptionErr(host)
+	if errors.Is(perr, blocklist.ErrControlPlaneGoverned) { // a control-plane install landed after the door check
+		http.Error(w, "blocklist exceptions are control-plane managed on this data-plane node", http.StatusConflict)
+		return
+	}
+	logger.Printf("UI: blocklist exception removed %q", sanitizeLog(host))
+	if perr != nil {
+		respondUnpersisted(w, r, "blocklist.exception.remove", host, "blocklist exception removal", perr)
+		return
+	}
+	auditEvent(r, "blocklist.exception.remove", host, "")
+	pubErr := publishClusterSettingChange("blocklist.exception.remove")
+	writeClusterSettingResult(w, map[string]any{"ok": true}, pubErr)
 }
 
 // addBlocklistExceptions applies every valid host and reports how many were
