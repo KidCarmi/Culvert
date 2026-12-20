@@ -10,6 +10,7 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -94,7 +95,21 @@ func TestCFG001_ImportOnManagedDPAppliesNodeSectionsOfAConvergedExport(t *testin
 		t.Fatalf("export JSON: %v", err)
 	}
 	file["pacProxyHost"] = "cfg001-local-proxy.example.com"
-	file["contentScanBypassHosts"] = []string{"cfg001-local-bypass.example.com"}
+
+	// The DPI bypass hosts are the control plane's (CFG-001 decision 1): a
+	// file that would add one is refused whole, preview included, naming the
+	// section; without it the node-owned sections import.
+	withBypass := maps.Clone(file)
+	withBypass["contentScanBypassHosts"] = []string{"cfg001-local-bypass.example.com"}
+	for _, q := range []string{"?mode=merge&dryRun=true", "?mode=merge"} {
+		refused := cfg001ImportOn(t, q, withBypass)
+		if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "contentScanBypassHosts") {
+			t.Errorf("import%s adding a DPI bypass host on a managed DP = %d %q, want 409 naming contentScanBypassHosts", q, refused.Code, strings.TrimSpace(refused.Body.String()))
+		}
+	}
+	if slices.Contains(dpiScanner.BypassHosts(), "cfg001-local-bypass.example.com") {
+		t.Fatalf("a refused import added a DPI bypass host: %v", dpiScanner.BypassHosts())
+	}
 
 	preview := cfg001ImportOn(t, "?mode=merge&dryRun=true", file)
 	if preview.Code != http.StatusOK {
@@ -107,11 +122,8 @@ func TestCFG001_ImportOnManagedDPAppliesNodeSectionsOfAConvergedExport(t *testin
 	if got := pacStore.Get().ProxyHost; got != "cfg001-local-proxy.example.com" {
 		t.Errorf("node-owned pac host not imported: %q", got)
 	}
-	if !slices.Contains(dpiScanner.BypassHosts(), "cfg001-local-bypass.example.com") {
-		t.Errorf("node-owned DPI bypass hosts not imported: %v", dpiScanner.BypassHosts())
-	}
 	after := captureConfigBackup()
-	for _, f := range []string{"PolicyRules", "PACExclusions", "Blocklist", "SSLBypass", "ContentScanPatterns", "IPList", "RateLimitExempt", "URLCategories", "CategoryGroups"} {
+	for _, f := range []string{"PolicyRules", "PACExclusions", "Blocklist", "SSLBypass", "ContentScanPatterns", "ContentScanBypassHosts", "IPList", "RateLimitExempt", "URLCategories", "CategoryGroups"} {
 		a := csrCanon(t, reflect.ValueOf(*before).FieldByName(f).Interface(), false)
 		b := csrCanon(t, reflect.ValueOf(*after).FieldByName(f).Interface(), false)
 		if a != b {
@@ -215,11 +227,11 @@ func TestCFG001_RollbackPreviewScopeAndApplyAgreeOnManagedDP(t *testing.T) {
 	}
 }
 
-// Persistence and restart: on a managed data plane a rollback writes the
-// node-owned half of a shared file (DPI bypass hosts) and leaves the governed
-// half (DPI patterns) as published, on disk as in memory, so a restart that
-// reloads the file runs the same split.
-func TestCFG001_RollbackOnManagedDPPersistsNodeHalfAcrossRestart(t *testing.T) {
+// Persistence and restart: on a managed data plane a rollback leaves both
+// halves of the shared DPI file (the patterns and, since CFG-001 decision 1,
+// the bypass hosts) as published, on disk as in memory, so a restart that
+// reloads the file finds the control plane's values.
+func TestCFG001_RollbackOnManagedDPKeepsPublishedDPIAcrossRestart(t *testing.T) {
 	csrIsolateRollbackStores(t)
 	path := snapshotDPIScanner(t)
 	mdpIsolate(t, "standalone")
@@ -247,8 +259,8 @@ func TestCFG001_RollbackOnManagedDPPersistsNodeHalfAcrossRestart(t *testing.T) {
 	if got := restarted.List(); !slices.Equal(got, []string{"cfg001-pattern-b"}) {
 		t.Errorf("after restart the governed DPI patterns are %v, want the published [cfg001-pattern-b]", got)
 	}
-	if got := restarted.BypassHosts(); !slices.Equal(got, []string{"cfg001-bypass-a.example.com"}) {
-		t.Errorf("after restart the node-owned DPI bypass hosts are %v, want the restored [cfg001-bypass-a.example.com]", got)
+	if got := restarted.BypassHosts(); !slices.Equal(got, []string{"cfg001-bypass-b.example.com"}) {
+		t.Errorf("after restart the governed DPI bypass hosts are %v, want the published [cfg001-bypass-b.example.com]", got)
 	}
 }
 

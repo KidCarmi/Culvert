@@ -1225,7 +1225,7 @@ contracts:
       - {file: "cfg001_dp_ownership_behaviour_test.go", name: TestCFG001_ImportOnManagedDPAppliesNodeSectionsOfAConvergedExport}
       - {file: "cfg001_dp_ownership_behaviour_test.go", name: TestCFG001_ImportOffDataPlaneIsUnchanged}
       - {file: "cfg001_dp_ownership_behaviour_test.go", name: TestCFG001_RollbackPreviewScopeAndApplyAgreeOnManagedDP}
-      - {file: "cfg001_dp_ownership_behaviour_test.go", name: TestCFG001_RollbackOnManagedDPPersistsNodeHalfAcrossRestart}
+      - {file: "cfg001_dp_ownership_behaviour_test.go", name: TestCFG001_RollbackOnManagedDPKeepsPublishedDPIAcrossRestart}
       - {file: "cfg001_dp_ownership_behaviour_test.go", name: TestCFG001_BlocklistDeleteOnManagedDPKeepsControlPlaneEntries}
       - {file: "cfg001_dp_ownership_behaviour_test.go", name: TestCFG001_PACConfigOnManagedDPRefusesExclusionChangeOnly}
       - {file: "cfg001_dp_ownership_behaviour_test.go", name: TestCFG001_OTLPOnManagedDPRefusesEndpointChange}
