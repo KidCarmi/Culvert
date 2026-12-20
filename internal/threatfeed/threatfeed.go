@@ -32,7 +32,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
+	pathpkg "path"
 	"sort"
 	"strings"
 	"sync"
@@ -676,7 +676,7 @@ func (v *readView) resolvedURLEntry(key string) (entry, bool) {
 	if !hasUnresolvedSegment(key, p) {
 		return entry{}, false
 	}
-	clean := path.Clean(key[p:])
+	clean := pathpkg.Clean(key[p:])
 	if clean == "/" {
 		clean = "" // a key never ends in a slash
 	}

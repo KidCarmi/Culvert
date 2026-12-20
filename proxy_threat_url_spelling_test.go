@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -27,7 +28,7 @@ func TestPreDispatch_ListedURLIsRefusedInEveryPathSpelling(t *testing.T) {
 		{"http://evil.example.com//other//payload.exe", false},
 	}
 	for _, tc := range cases {
-		r := httptest.NewRequest(http.MethodGet, tc.target, http.NoBody)
+		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, tc.target, http.NoBody)
 		w := httptest.NewRecorder()
 		status, blocked := preDispatchBlocked(w, r, "203.0.113.7", r.URL.Hostname(), "req-1", "", AuthLogFields{})
 		if blocked != tc.blocked {
