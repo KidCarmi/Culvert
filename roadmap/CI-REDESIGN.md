@@ -5198,8 +5198,13 @@ passed 3–30 shuffled `-race` repetitions locally (§29.2).
   `SigningKey`'s nil arm. Only a process's first `SigningKey` call, before any
   install, reaches it. CI's lane runs in a fixed order, so it is stable there
   (identical in every profile above), but it would move with any change to
-  test order. A white-box pin follows separately so this qualified head stays
-  unchanged.
+  test order. **Pinned after the qualified merge:**
+  `internal/session/signing_key_unset_pin_test.go` builds the never-installed
+  state itself (no key, an engine for a nil key, as `init` leaves it) and
+  restores the key and the published engine it found. Evidence, local
+  `-shuffle=N` coverage of the session package: without the pin seeds 4 and 5
+  miss the arm (2 of 8); with it seeds 1–6 cover it; removing the nil arm fails
+  the pin; the package passes ×5 under shuffled race.
 * **Environment-conditional skips.** Some tests skip on a measured condition:
   clock resolution, machine speed, a port that cannot be revived. Examples:
   `TestChaos69_DefectCostIsFlatInAuthorityLength`,
