@@ -1064,15 +1064,26 @@ func (as *Store) pruneExpiredLocked(now time.Time) {
 // it, so `dedup_evictions_total` only ever means "live keys arrived faster
 // than the window could hold them". Caller holds dedupMu.
 func (as *Store) evictOverCapLocked(now time.Time, keep string) {
-	over := len(as.dedupMap) - maxDedupEntries
+	as.evictLocked(now, keep, len(as.dedupMap)-maxDedupEntries)
+}
+
+// evictLocked drops up to over entries other than keep, charging only the live
+// ones (see evictOverCapLocked). Caller holds dedupMu.
+//
+// keep is set aside BEFORE the scan and restored after it, so it is never a
+// candidate and the scan has no branch for it. A skip inside the loop would run
+// only when the randomised iteration happened to reach keep before enough
+// other keys had gone: about 1 call in 4,097 at the cap. That made coverage of
+// the skip differ between identical CI runs (CI-REDESIGN §29). The outcome is
+// the same either way: keep survives and the same number of other keys go.
+func (as *Store) evictLocked(now time.Time, keep string, over int) {
 	if over <= 0 {
 		return
 	}
+	kept, held := as.dedupMap[keep]
+	delete(as.dedupMap, keep)
 	deleted, charged := 0, 0
 	for k, t := range as.dedupMap {
-		if k == keep {
-			continue
-		}
 		delete(as.dedupMap, k)
 		deleted++
 		if now.Sub(t) <= dedupTTL {
@@ -1081,6 +1092,9 @@ func (as *Store) evictOverCapLocked(now time.Time, keep string) {
 		if deleted >= over {
 			break
 		}
+	}
+	if held {
+		as.dedupMap[keep] = kept
 	}
 	dedupEvicted.Add(int64(charged))
 }

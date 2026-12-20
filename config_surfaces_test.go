@@ -144,8 +144,8 @@ func TestConfigSurfaces_SnapshotCapParity(t *testing.T) {
 	// validateConfigSnapshot (controlplane.go) enforces exactly this many
 	// per-slice caps. If you add a capped field there, register it here (and
 	// vice versa) — the two tables must move in lockstep.
-	if capped != 22 {
-		t.Errorf("registry declares %d capped ConfigSnapshot fields; validateConfigSnapshot enforces 22 — the tables drifted", capped)
+	if capped != 23 {
+		t.Errorf("registry declares %d capped ConfigSnapshot fields; validateConfigSnapshot enforces 23 — the tables drifted", capped)
 	}
 }
 

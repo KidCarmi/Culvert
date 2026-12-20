@@ -17,6 +17,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"github.com/KidCarmi/Culvert/internal/rewrite"
 )
 
@@ -103,6 +104,13 @@ func cpaRows() []cpaRow {
 			v, _ := globalCategoryOverrides.GetForPublish()
 			s.CategoryOverrides = &v
 		}},
+		// The blocklist keeps its exceptions in a line-per-host sidecar
+		// beside its list, which the JSON load-outcome table cannot model;
+		// internal/blocklist's TestExceptionsAuthority_* restart it.
+		{"blocklist_always_allowed", "BlocklistAlwaysAllowed", "", func(s *ConfigSnapshot) {
+			v, _ := bl.ExceptionsForPublish()
+			s.BlocklistAlwaysAllowed = cpaNonNil(v)
+		}},
 		// The threat feed keeps its allowlist in its database, which the
 		// seeded-defaults suite already restarts; not reloaded here.
 		{"threat_domain_allowlist", "ThreatDomainAllowlist", "", func(s *ConfigSnapshot) {
@@ -130,6 +138,10 @@ func cpaIsolateUnprovenStandby(t *testing.T, dir string) {
 	// cspIsolateSettingStores restores the originals of these two.
 	globalBandwidth = NewBandwidthManager(at("bandwidth.json"))
 	globalNodeGroups = NewNodeGroupStore(at("node_groups.json"))
+	origBL := bl
+	t.Cleanup(func() { bl = origBL })
+	bl = blocklist.New()
+	_ = bl.Load(at("blocklist.txt")) // missing: the exceptions restored nothing
 	csdStartThreatFeed(at("threatfeed.json"))
 }
 
