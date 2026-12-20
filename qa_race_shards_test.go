@@ -179,6 +179,8 @@ func TestQARaceShards_QAKeepsEveryEngineDefault(t *testing.T) {
 		"harden-runner":     "false",
 		"privileged-test":   "",
 		"fault":             "none",
+		// CI-REDESIGN §28: both gates pack two root shards per runner.
+		"shards-per-runner": "2",
 	} {
 		if got := engineInputDefault(t, input); got != want {
 			t.Errorf("engine input %q defaults to %q, want %q (the QA gate relies on the default)", input, got, want)

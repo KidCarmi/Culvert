@@ -4653,9 +4653,757 @@ Shortening the lane further needs one of these, each an owner decision:
 * **Real tree:** `contractcheck surface` gives a byte-identical inventory
   (5,099 rows) and report. One run went from 30.1 s to 23.3 s.
 * **Coverage:** unchanged, 86.7 % and 71.2 %.
-* **Not yet measured:** the lane effect in CI.
+* **Lane effect in CI:** measured after merge (#2400); see 27.5.
 * **Governance:** `internal/contracts/**` is a protected path. This edit
   changes the gate's own code, so `contractcheck impact` records it.
+
+### 27.5 Parse cache on main: paired trial (2026-12-19)
+
+* **Setup:** run 50493444316, a trial-only workflow that was never merged.
+  * Arms: main just before the cache (2631f5031, #2399's lane order already
+    in place) against the merge that adds it (d6502370d).
+  * Both arms ran the exact lane command with the same `-first` list, at the
+    same moment, each on its own runner, 4 reps each.
+* **Verdict:** "before" passed 8,648 tests and skipped 68, with fingerprint
+  `af1065ec02e9a190`, the same as 27.2. "After" passed 8,652, the extra 4
+  matching the cache tests #2400 added, and skipped the same 68. This
+  compares counts, not test names.
+
+**Observed** (`go test` time, s):
+
+| | Before | After |
+|---|---|---|
+| Lane end, reps 1–4 | 979, 1,113, 823, 974 | 433, 589, 425, 676 |
+| Lane end, median | 977 | 511 (−48 %) |
+| `internal/contracts/surface` | 823–1,113 | 385–645 |
+| `cmd/contractcheck` | 726–997 | 278–471 |
+| Non-root lane job, wall | 14.4–19.5 min | 7.9–12.2 min |
+
+* **Separation:** every "after" job finished before every "before" job. With
+  4 reps per arm, the exact two-sided rank-test p is 2/70 = 0.029.
+* **Why raw times:** 27.2 divided by an unaffected package's duration to
+  cancel runner speed. That does not work here: the cache frees CPU, so every
+  package sharing the runner gets faster (`internal/logstore` went from
+  120–164 s to 72–111 s). The arms ran at the same moment on the same runner
+  pool, so the raw comparison is the measure.
+* **One main run** (QA Gate 50483434873 at d6502370d): lane job 12.7 min,
+  `surface` 662 s, `contractcheck` 485 s. Against the pre-#2399 main run
+  50471386681 (18.6 min, 864 s, 823 s) this is a single sample, not a
+  comparison.
+
+**Inferred:**
+
+* The non-root lane now takes about 8–12 min, against 6.4–8.6 min for the
+  root race shards in recent runs. On faster runners it no longer ends the
+  race gate.
+* The next race-gate reduction therefore lies in the root shards, not this
+  lane.
+* Together with #2399, the lane went from about 18.6 min to 8–12 min.
+
+## 28. Root shards packed two per runner (Variant 1, 2026-12-19)
+
+**Change.** The 4 root race shards now run on 2 runners instead of 4
+(`shards-per-runner: 2`, the engine default, so the Fast and QA gates both
+take it). The shards, their partition, the binary, the 40m per-process
+`-timeout`, the 50 min job limit and the verdict are unchanged.
+
+[run-root-shards.sh](../.github/scripts/run-root-shards.sh) starts each shard
+of a pack as its own `rootshard run-shard` process. Each shard keeps:
+
+* its own TMPDIR (`/tmp/r<N>`, kept short for socket paths);
+* its own evidence directory (`race-shards-<N>/shard-<N>`);
+* its own log (`run-shard-<N>.log`, also echoed with a `[shard N]` prefix);
+* its own exit status;
+* its own `qa-race-shard-<N>` artifact.
+
+The pack's step fails if any shard fails, and only after every shard has
+finished. A `RESOURCES` line records CPU, memory and pressure-stall figures;
+it is diagnostic only.
+
+**Why.** The priority is fleet throughput under the 40-runner limit. Root
+tests run serially and use about 0.75 of a core each (§27 profile), so a
+4-vCPU runner had spare capacity. Each extra job also costs about 2.5 min of
+setup, checkout, module download and binary download, plus billing round-up.
+
+**Rollback.** Set `shards-per-runner` to 1: one runner per shard, as before.
+
+`cmd/cireport` reads `Race · root shard 0+1` as shards 0 and 1. A packed
+shard's job time is its pack's.
+
+### 28.1 Pilot: 5 paired runs on the same SHA
+
+**Arms:**
+
+* Control A: main's engine, pinned by SHA, 4 runners × 1 shard.
+* Candidate B: the branch engine with `shards-per-runner: 2`.
+
+Each pair was triggered by one push, so both arms ran the same SHA at the same
+moment on the same runner pool. Each arm was a whole engine run: build, shards,
+lane, universe, verdict and floors. Pairs ran one at a time so the trial never
+saturated the pool.
+
+**Runs:**
+
+| Rep | Control A | Candidate B |
+|---|---|---|
+| 1 | 50499036036 | 50499035997 |
+| 2 | 50500635197 | 50500635130 |
+| 3 | 50502035763 | 50502035790 |
+| 4 | 50503486471 | 50503486500 |
+| 5 | 50504692497 | 50504692598 |
+
+Rep 1 failed in both arms; see the qualification section below.
+
+**Observed: verification.**
+
+| Check | Result, every rep |
+|---|---|
+| Binary | Built separately in each arm, same SHA-256 (`483c5f25…` for rep 1, `eccfee71…` for reps 2–5) |
+| Inventory | 13,322 (rep 1) / 13,326 tests and subtests, identical |
+| Outcomes | 0 differences; pass 13,283, skip 43, fail 0 (rep 1: one failure, the same in both arms) |
+| Skip sets | Identical |
+| `verdict.json`, `results.json` (minus timings) | Identical, except rep 4's merged-coverage count (next line) |
+| Merged coverage | 68,975 blocks in every run. Hit set identical in reps 2, 3, 5. Rep 4: one block covered in A only |
+| Floors | Same verdict in every pair (all passed in reps 2–5) |
+
+**Coverage noise in rep 4.** The block A covered and B did not is
+`internal/reqlog/persist.go:197.3,198.1`. It is the window where persistence
+stops between `enqueue`'s load and its lock. Control A runs disagree with each
+other by 1–2 blocks across reps:
+
+* that block was hit in 1 of 6 runs (A4 only);
+* `syslog_health.go:1403.4,1404.1` was hit in A3 and B3 only.
+
+The difference is within the control's own run-to-run variation, so it is not a
+packing effect. Both blocks go to the backlog for deterministic pinning, as §12
+did for earlier ones.
+
+**Observed: cost and time** (from the jobs API).
+
+| Rep | Billed root-shard min, A → B | Root path, min (A / B) | Gate wall, min (A / B) |
+|---|---|---|---|
+| 1 | 33 → 16 (−52 %) | 12.0 / 10.0 | 12.6 / 10.8 |
+| 2 | 29 → 19 (−34 %) | 11.5 / 11.7 | 12.5 / 12.4 |
+| 3 | 28 → 16 (−43 %) | 11.0 / 12.0 | 11.9 / 13.5 |
+| 4 | 28 → 16 (−43 %) | 10.5 / 10.4 | 11.4 / 11.3 |
+| 5 | 29 → 17 (−41 %) | 11.3 / 12.7 | 12.1 / 13.4 |
+| **Sum / median** | **147 → 84 (−42.9 %)** | 11.3 / 11.7 (+0.6 % summed) | 12.1 / 12.4 (+1.4 % summed) |
+
+* Root-shard runners per run: 4 → 2. Raw root-shard minutes: 139 → 79 (−42.9 %).
+* Whole engine run, billed: 237 → 179 min (−24.5 %).
+* Queue (job created → started): median 7 s (A) and 6.5 s (B). The pool was not
+  saturated during the trial.
+* Root path is run start to the last shard's end. Gate wall is run start to the
+  last job's end.
+* B's gate wall was longer where B's non-root lane was slower (reps 3 and 5:
+  lane path 12.8 and 12.5 min vs A's 9.6 and 9.9). The lane is identical code in
+  both arms, so that difference is runner speed.
+* Billed time fell in every pair (5/5; one-sided sign test p = 1/32). Rep 2
+  shows the spread: its B runners ran the same tests 1.22× slower overall,
+  against 0.88× in rep 1.
+
+**Observed: resources.** From the `RESOURCES` lines of B's pack jobs, reps 2–5,
+on 4 vCPU / 16 GiB runners.
+
+| Measure | Range |
+|---|---|
+| Mean CPU busy | 46–55 % |
+| Peak CPU busy | 77–100 % |
+| Peak memory used | 2.6–3.6 GiB |
+| Peak combined `root.test` RSS | 1.7–2.1 GiB |
+| CPU pressure stall ("some") | 21–61 s over 382–538 s (5–11 % of wall) |
+| Memory pressure stall | 0 s |
+| IO pressure stall | 7–11 s |
+
+* Per-test slowdown, B over A, tests ≥ 1 s: median 0.88–1.22, p90 1.07–1.52.
+  This range includes runner speed differences between arms.
+
+**Inferred:**
+
+* Under saturation, two fewer jobs per race run is two fewer queue waits, and
+  frees about 12 runner-minutes for other jobs. Queue gains were not measured
+  here.
+* No material latency regression. The root path and the lane are now about
+  equal, about 10–13 min each.
+
+### 28.2 Qualification
+
+**Timing-sensitive tests: `TestShadowExitC7_LatencyBudget`.** It sits in shard
+1, packed with shard 0. Same binary, 40 runs per mode (stress run
+50500882040).
+
+| Mode | Fails | Observe p99, median (max) | Shadow/observe ratio, median (max) | Runs needing a 2nd attempt |
+|---|---|---|---|---|
+| Solo | 0 / 40 | 18.3 ms (74.6 ms) | 0.84× (1.67×) | 0 |
+| Beside shard 0, looping | 0 / 40 | 29.1 ms (50.3 ms) | 0.82× (1.57×) | 0 |
+
+* Contention inflates both measurements of the same run, so the ratio, the
+  gated value, does not move. The 5.0× ceiling keeps a margin of more than 3×.
+* Packing does not rely on the test's 3-attempt design.
+
+**Amplified contention.** Both packs were run beside two extra CPU burners: 4
+busy processes on 4 vCPU, CPU busy 91–95 %, CPU stall 153–327 s.
+
+* Inventory and outcomes were identical to control A (13,326 tests, 0
+  differences).
+* Tests ran 1.38× slower (median; p90 2.5×, max 3.5×).
+* The suite therefore keeps a wide margin over the 0.9–1.2× that real packing
+  costs.
+
+**Failure paths.**
+
+| Case | Run | Result |
+|---|---|---|
+| A failing shard | Rep 1 | A trial-only pin without a revision comment failed shard 3 in both arms. In B, shard 2 exited 0, shard 3 exited 1 and was named, pack 2+3 failed, the verdict failed |
+| A cancelled pack | 50506216227 | Cancelled mid-run. The verdict still ran (`always()`): no usable evidence for shards 0–3, `race-shard=cancelled`, failure |
+| Script contract | Unit tests, `qa_race_shards_pack_test.go` | Independent TMPDIR, evidence and log; concurrent start; one failing shard fails the pack only after both finish; malformed invocations are refused. A mutation that always exits 0, and one that runs shards sequentially, are each caught |
+| `cireport` names | Unit test, `TestShardJobIndices_PackedNames` | Packed names are read. Mutation to the old regex is caught |
+
+**Fast-gate dispatches on the integration branch** (head 8b4eabb4b, the real
+gate with `harden-runner` and the privileged job). Dispatches on one ref share a
+cancel-in-progress group, so they ran one at a time; the first audit dispatch
+was cancelled by the next dispatch and run again.
+
+| Dispatch | Run | Aggregate | Caught by |
+|---|---|---|---|
+| `unsharded_audit=true` | 50509500884 | success | Audit · sharded vs unsharded, details below |
+| `shard-evidence-missing` | 50507915903 | failure | Verdict: "shard 0: no usable evidence"; the 0+1 pack job stayed green, so only the evidence check could catch it |
+| `shard-profile-truncated` | 50513024733 | failure | Verdict: root profile block universe differs from shard 0's |
+| `producer-fails` | 50514436463 | failure | Verdict: universe has no usable evidence; producer check: `race-universe did not succeed` |
+| `coverage-floor-fails` | 50515730887 | failure | Floors, after the real profile was uploaded |
+
+The audit, against the unsharded reference on the same SHA:
+
+* Root entries 9,306 = 9,306 = 9,306 (reference, discovered, packed run).
+* Subtests 7,902 = 7,902; packages 147 = 147; skip sets identical.
+* Blocks covered only in the reference: 0.
+* One block covered only in the packed run (`release_api.go:774.4,775.1`).
+* Floor verdicts equal.
+
+### 28.3 Variant 2: 8 logical shards on 4 runners (2026-12-19)
+
+**Trial.** 3 paired runs on the same SHA, after §28.4's timing refresh. Both
+arms used main's engine; the only difference was `shards`.
+
+* v1 is the current design: `shards: 4`, 2 per runner.
+* v2 is `shards: 8`, 2 per runner (4 runners).
+
+| Rep | v1 run | v2 run |
+|---|---|---|
+| 1 | 50523789037 | 50523789084 |
+| 2 | 50525253131 | 50525253125 |
+| 3 | 50526463623 | 50526463577 |
+
+**Observed:**
+
+| Measure (median of 3) | v1 | v2 |
+|---|---|---|
+| Root path (run start → last shard end) | 11.2 min | 7.4 min (−34 %) |
+| Non-root lane path | 10.9 min | 8.9 min (identical work in both arms: runner speed) |
+| Gate wall | 13.4 min | 9.6 min |
+| Billed root-shard minutes, sum of 3 | 51 | 55 (+7.8 %) |
+| Raw root-shard minutes, sum of 3 | 48.2 | 48.2 (±0) |
+| Concurrent root-shard runners | 2 | 4 |
+| Queue, median | 8 s | 11 s |
+
+* Shard test-seconds: v2 shards ran 163–253 s, against 371–496 s for v1.
+* Equivalence (reps 2–3, both green):
+  * inventory identical (13,326), 0 outcome differences, skip sets identical;
+  * 68,975 blocks in each run;
+  * 2–5 blocks hit in one arm only (next section).
+* `TestShadowExitC7_LatencyBudget` ratio: 0.87–1.21×.
+* Rep 1 v1 failed in its verdict job, which could not fetch `qa-race-shard-0`
+  (`GetSignedArtifactURL: ECONNRESET`). The artifact was uploaded intact
+  (1.08 MB), and both pack jobs passed. The verdict failed closed, as it must.
+  This is an artifact-service transport fault, independent of the design: the
+  download count per run is the same.
+
+**Coverage blocks that differ between arms:**
+
+| Block | Covered in |
+|---|---|
+| `idp_metadata_health.go:338.4,338.79` and `339.5,340.1` | v1 only, both reps |
+| `release_api.go:774.4,775.1` | v1 only, one rep |
+| `geoip.go:141.3,144.1` | v2 only, one rep |
+| `syslog_health.go:1449.4,1455.11` | v2 only, one rep |
+
+The `idp_metadata_health.go` pair differed in both reps. It may depend on
+which tests share a process, not just on timing. It must be pinned or
+explained before an 8-shard partition is adopted.
+
+**Inferred:**
+
+* **Cost.** v2 costs the same raw runner time as v1. Its billed time is about
+  8 % higher (round-up on twice as many jobs), and it needs twice the
+  concurrent runners. v2 still beats the pre-§28 design on both axes: about
+  18 billed root-shard minutes per run against about 29, and a shorter root
+  path.
+* **Latency.** The lane now bounds the gate. With v2, the lane ended last in
+  all 3 reps, so v2's root path gain reaches the gate wall only down to the
+  lane. With each pair's v1 lane held fixed, the wall gain is 1.7, 0 and
+  0 min. With the v2 lanes, it is 3.7, 0.7 and 2.8 min. Expect 0–4 min,
+  about 1 min typical.
+* **Under saturation**, v2's two extra concurrent jobs each wait for a slot,
+  which can erase that gain.
+
+**Decision: keep Variant 1. Do not implement adaptive scheduling.**
+
+* The strategic priority is fleet throughput. v1 holds half the concurrent
+  runners for about the same runner minutes.
+* The latency benefit v2 would add in a "latency mode" is bounded by the lane
+  and is about 1 min typical. That is not a demonstrated benefit large enough
+  to justify a scheduler.
+* A capacity-aware switch has no reliable input. The 40-runner limit is
+  account-wide, and a run's token sees only this repository's queue.
+* A switch would also alternate between two partitions, whose coverage
+  evidence is not yet block-identical (see the `idp_metadata_health.go`
+  blocks).
+
+**Revisit when** the lane drops below about 7 min. The root path then bounds
+the gate again, and v2 (static, no adaptivity) becomes the latency option.
+
+### 28.4 Timing refresh for the packed shards
+
+**Change.** `.github/qa-root-shard-timings.json` is regenerated with the §24
+tool:
+
+```bash
+rootshard timings -evidence <run>,<run>,<run>
+```
+
+The input is the shard evidence of the last three green main QA runs:
+
+* 50496596936 @ 214d682;
+* 50483434873 @ d650237;
+* 50480807946 @ 2631f50.
+
+The file had drifted after §27's lane changes and newer tests:
+
+* It estimated 529 s per shard; shards measured about 360 s.
+* The slowest shard ran 1.18× the mean (median of the 8 pilot runs).
+
+**Prediction (out of sample).** The 8 pilot runs of §28.1 were not used to fit.
+On them:
+
+| Measure | Current file | Refreshed file |
+|---|---|---|
+| Slowest shard, median | 462 s | 398 s |
+| Max/mean, median | 1.18 | 1.03 |
+
+With two shards per runner, a pack ends with its slower shard, so about 1 min
+comes off the root path at no runner cost.
+
+**Qualification.** The new partition changes which tests share a process, so
+same-SHA equivalence is the check, as in §24.5. It is recorded in the pull
+request.
+
+### 28.5 Backlog from §28 (ranked)
+
+1. **Done (§29).** Pin the timing-dependent coverage blocks seen in §28.1, §28.2
+   and §28.3, as §12 did for earlier ones. Every block below, plus the
+   `listener.go`, `alerts` and schedule-skip sources the qualification found,
+   was root-caused and corrected; same-SHA evidence is now block-identical
+   across unsharded, 4-shard and 8-shard partitions:
+   * `internal/reqlog/persist.go:197`;
+   * `syslog_health.go:1403` and `syslog_health.go:1449`;
+   * `release_api.go:774`;
+   * `admin_settings.go:1256`;
+   * `rewrite_identity.go:189`;
+   * `internal/geoip/geoip.go:141`;
+   * `idp_metadata_health.go:338–340`. Check this one first for a dependence
+     on which tests share a process.
+2. **Shorten the non-root lane.** Profiled in §30. Under Variant 1 the root path,
+   not the lane, ends last in 3 of 4 runs, so a lane-only cut moves the gate by
+   about 0–20 s. The measured cuts (under 10 % of one package) are recorded,
+   not shipped. The lane matters again with Variant 2 or after a root-path cut.
+3. **Artifact transport fault (owner decision).** One `ECONNRESET` from the
+   artifact service fails the gate closed (§28.3, rep 1). A bounded retry of
+   the download step alone would be checked by the artifact digest and by
+   every verdict check, so it could not turn a failure into a pass. It is
+   still a retry, which needs the owner's approval under the no-retries rule.
+   Until then the gate stays fail-closed, and such a run gets its single
+   allowed re-run.
+4. **Variant 2.** Its evidence blocker, the partition-correlated
+   `idp_metadata_health.go` block, is removed (§29). A fresh paired trial and
+   the proposal are in §31; the cost trade (twice the concurrent runners)
+   remains the owner's decision.
+
+## 29. Coverage blocks pinned at their nondeterministic source (2026-12-19)
+
+**Problem.** §28.1–§28.3 found nine coverage blocks that were hit in some
+same-SHA runs and not in others (§28.5 item 1). The qualification below
+found three more sources: two blocks and one time-dependent skip. A block like that makes two
+correct runs disagree, so every equivalence check needs a tolerance or a human.
+It also blocked Variant 2: one pair (`idp_metadata_health.go:338–340`)
+differed in *every* 8-shard rep.
+
+**Rule.** Each fix removes the source of the nondeterminism. No coverage
+exclusions, sleeps, retries or relaxed assertions. Production behaviour is
+unchanged. Three internals change shape with identical results:
+`apiReleaseDispatch`'s wait (same replies), the syslog delivery row (a pure
+function) and the alerts dedup eviction (same keys kept and charged). Each pin is checked by mutation: the
+mutation must make the pin fail.
+
+### 29.1 Root causes
+
+| Block | Class | Root cause |
+|---|---|---|
+| `idp_metadata_health.go:338–340` (and the same-shaped `393–395`) | process state | Two once-per-5-min log limiters keep their stamp in a process-global atomic. The suppress arm runs only if two reaching tests share a process. |
+| `admin_settings.go:1256`, `rewrite_identity.go:189` | process state | The arm needs an unreadable settings file *and* an empty, unproven live rewrite set. The rewriter's empty-set authority is sticky by design (CLU-010 R1), so any earlier test that added a rule closed the arm. |
+| `release_api.go:774` | Go `select` | The handler waited on two channels that both became ready. Go picks among ready cases at random, so the branch was a coin flip. |
+| `internal/reqlog/persist.go:197` | scheduling | The gate-open / nil-channel return was reached only in a narrow startup window. |
+| `internal/geoip/geoip.go:141` | scheduling | The cache-hit return was reached only by a concurrent test, when one goroutine lost the race to load. |
+| `syslog_health.go:1403`, `1449` | scheduling | Reached only by chaos tests racing a repoint against traffic (1449: 808 hits in one run, 0 in another); 1403 was unreached in default order. |
+| `internal/alerts/store.go:1074` (found by §29.3, round 2) | Go map order | The dedup eviction skipped the key just inserted inside a `range` over the map. Go randomises map iteration, so at the cap the skip ran in about 1 call in 4,097; the tests make about 8,000 such calls, so about 14 % of runs never ran it. No test can force an iteration order. |
+| `TestMatchSchedule_*` skip set (found by §29.3, round 2) | wall clock | Six schedule tests built their window from `time.Now()` and were judged by `matchSchedule`, which reads the clock again. `BoundaryEndExclusive` skipped at 00:xx–01:xx UTC (the 8-shard runs crossed midnight); `OvernightOutside` skipped outside about 02:00–21:00 UTC and so skipped in all 7 collected CI result sets; `OvernightInside` exercised a different half of the window by hour; two more raced a minute or midnight rollover; one asserted nothing. |
+| `internal/mcp/runtime/listener.go:182` (found by §29.3, round 1) | scheduling | The only reacher stopped its listener in a cleanup with `t.Context()`, which is already cancelled when a cleanup runs. The drain had no budget, so `Shutdown` took the force-close arm only if the test's HTTP/2 connection had not yet gone idle. |
+
+**IdP limiter evidence (the partition-correlated pair).** An instrumented
+default-order run found 6 `TestChaos87_*` tests reaching
+`noteIdPAuthzEndpointUnverified` and 5 reaching `noteIdPRecoverySuperseded`.
+The first call in a process stamps the limiter; later calls within 5 min are
+suppressed.
+
+| Partition | Run | Reachers | Suppress arm (338) |
+|---|---|---|---|
+| 4 shards | 50525253131 | shard 0 held 2, shard 2 held 4 | hit |
+| 8 shards | 50525253125 | each in its own shard | never hit |
+
+That is a pigeonhole: 6 reachers in 4 processes always co-locate two. In 8
+processes this plan happened to separate them. Timing played no part.
+
+**Rewriter evidence.** Instrumented, both reachers
+(`TestSettingsFence_PersistFailureNeverAppliesTarget`,
+`TestDCRed_RWMutationPersistFailure`) used an ENOTDIR blocker path, and both
+arrived with the live rewrite set already proven by an earlier test.
+
+### 29.2 Corrections
+
+| Block | Correction | Pin (regression test) | Mutations caught |
+|---|---|---|---|
+| IdP 338–340, 393–395 | `resetIdPMetadataHealthForTest` also clears both stamps, so a test's first line no longer depends on its neighbours. The counters are untouched (cumulative; tests read deltas). | `TestAuditPin_IdPLogLimitersSuppressOnlyInsideTheInterval`, `TestAuditPin_IdPMetadataResetClearsTheLogStamps`: first log, suppressed repeat (still counted), expiry, future-stamp re-arm (CHAOS-61), empty profile | always-log, negative-silences, no-reset, count-after-limit |
+| admin_settings 1256, rewrite 189 | Test-only: the pin owns a fresh rewriter and an ENOTDIR path. Sticky authority stays (it is a security contract). | `TestAuditPin_UnprovenEmptyRewriteSaveMakesNoClaimOverUnreadableFile`, with readable-file and missing-file controls | keep-claim, error-as-absent |
+| release 774 | `apiReleaseDispatch` waits on one wake channel closed by a `sync.Once`; after the wake, an atomic flag set before the signal decides 202 vs the pre-apply reply. The happens-before edge is the close. Same replies; cyclop 16 → ≤15. | `TestReleaseDispatch_ReplyWaitIsNotARandomSelect`: an AST wall that fails on any multi-case `select` in the handler | original code (fails at `release_api.go:769`) |
+| reqlog 197 | Test drives the window directly: nil channel, open gate, 5 s watchdog. | `TestGate_OpenGateOverNilChannelReturnsUncharged` | remove the nil return |
+| geoip 141 | Test drives the cache hit directly: lookup, drop the DB, repeat lookup still answers; uncached control returns empty. | `TestLookupByIP_RepeatIsServedFromTheCache` | remove the cache hit |
+| listener 182 | The cleanup stops with `context.Background()`; `stop` still bounds the drain by the listener's own `ShutdownTimeout`. Instrumented: 0 reaches in 20 runs, test still 0.4 s. | `TestListener_SpentDrainBudgetForceClosesAndIsCounted` (request held in flight, spent budget: one counted force-close, phase Stopped, client fails); control `TestListener_IdleStopIsNotCountedAsACancel`. `ShutdownCancels` had no assertion before. | drop force-close, drop count, ignore caller deadline, count always |
+| alerts 1074 | `evictOverCapLocked` computes the excess and calls `evictLocked`, which sets the key just inserted aside before the scan and restores it after. The scan has no branch for it. Same outcome: the key survives with its own timestamp, the same number of other keys go, only live keys are charged. | `TestDedupEviction_KeyJustInsertedIsNeverACandidate` (white-box, `over` equal to the map size, so the scan must reach every candidate; live, expired and mixed neighbours, `over=0` control); `TestDedupEviction_FloodAtTheCapKeepsEveryAdmittedKey` (64 inserts at a full cap) | keep as candidate, no restore, restore with a fresh stamp, charge dead keys, ignore `over` |
+| schedule tests | Each is judged by `matchScheduleAt` at a fixed instant (`scheduleTestAt`, Wednesday 2026-12-16 UTC). No skip remains; names and assertions are kept, controls are added, `OvernightInside` covers both halves, `TimeRange_OutOfRange` now asserts. The CI skip set drops from 47 to 46 because `OvernightOutside` now runs. | Wall `TestScheduleTests_BoundsAreNotDerivedFromTheWallClock`: no root test may read `time.Now()` and call `matchSchedule`; on the previous tests it names all six | end inclusive, start exclusive, overnight AND, lost morning half (caught before only at some hours), days ignored |
+| syslog 1403, 1449 | The row builder becomes a pure function `syslogFeedDeliveryRow(snapshot)`; `checkSyslogFeedDelivery` calls it. Behaviour is unchanged. | `TestAuditPin_SyslogDegradedRowSaysNeverDelivered`, `TestAuditPin_SyslogRowReportsAnEarlierTargetsLossAsHistory` | no-ever, drop-history-arm, blame-new-target |
+
+**Local checks.**
+
+* Each pin alone covers its block.
+* Shuffled `-race` loops: geoip ×20, reqlog ×10, release ×5, IdP ×3, syslog ×3,
+  rewrite ×3.
+* Shuffled `-race`: listener pins ×30, `internal/alerts` ×20,
+  `internal/session` ×5.
+* Full root package, `internal/geoip`, `internal/reqlog`, `internal/alerts`
+  and `internal/mcp/runtime`: pass.
+* `golangci-lint --new-from-rev origin/main`: 0 issues. Full-tree complexity
+  findings (uncapped): 52, against 53 on main; the only difference is
+  `apiReleaseDispatch` leaving the list.
+* `contractcheck impact`: no contract code path touched.
+
+### 29.3 Qualification
+
+Each audit run makes two profiles of the same SHA: an unsharded reference and
+the sharded gate. The trial commit changes only `shards: 4` to `shards: 8`
+(fast and QA gates, plus the shard-count test), so it runs the 8-shard
+partition without deploying it; it was never merged.
+
+**Round 1**, pins only (`b667228c1`; trial `317099290`):
+
+| Run | Gate | Partition |
+|---|---|---|
+| 50545977775 | Fast | 4 shards |
+| 50545979654 | QA | 4 shards |
+| 50548998234 | Fast | 8 shards |
+| 50546244919 | QA | 8 shards |
+
+* Every audit: 0 blocks lost, 0 gained, 0 subtests missing or extra.
+* 7 of 8 profiles hit the identical set: 56,659 of 68,977 blocks.
+* One profile differed by one block: the QA 8-shard run's *unsharded*
+  reference missed `internal/mcp/runtime/listener.go:182`. An unsharded run
+  does not depend on the partition, so this was a new scheduling-dependent
+  block, not a partition effect. It is root-caused and pinned above
+  (`7c9cdf30b`), and round 2 was run on the corrected head.
+* Inventory: 14,300 entries in every run, 0 outcome differences, identical
+  47 skips.
+
+**Round 2**, pins plus the listener fix (`7c9cdf30b`; trial `66d5df98a`). Two
+further sources surfaced:
+
+| Run | Gate | Partition |
+|---|---|---|
+| 50553664478 | Fast | 4 shards |
+| 50553666105 | QA | 4 shards |
+| 50556406246 | Fast | 8 shards |
+| 50553708753 | QA | 8 shards |
+
+* The listener block was identical in all 8 profiles.
+* One block differed: the QA 8-shard run's sharded profile missed
+  `internal/alerts/store.go:1074`, and its gate failed closed on it, as it
+  must. The lane is the same in both partitions, so this was map order, not
+  the partition. Fixed in `a699bf325` (§29.1).
+* Both 8-shard runs reached `TestMatchSchedule_BoundaryEndExclusive` just
+  after 00:00 UTC and skipped it; their references passed it. Fixed in
+  `08801265e`.
+* Inventory: 14,302 entries in every run (the two listener pins added), 0
+  other outcome differences.
+
+**Round 3**, all corrections (`08801265e`; trial `6d05de903`):
+
+| Run | Gate | Partition | Root shard pairs (s) | Lane (s) |
+|---|---|---|---|---|
+| 50561133615 | Fast | 4 shards | 528, 555 | 584 |
+| 50561135219 | QA | 4 shards | 366, 483 | 489 |
+| 50563534504 | Fast | 8 shards | 237–283 | 473 |
+| 50561248813 | QA | 8 shards | 208–301 | 746 |
+
+* Every audit passed: 0 blocks lost, 0 gained, 0 subtests missing or extra.
+* **All 8 profiles hit the identical set**: 56,660 of 68,978 blocks. The
+  universe grew by one block, from the `evictLocked` split.
+* Inventory: 14,305 entries in every run, 0 outcome differences, identical
+  46 skips.
+* All four ran after 00:00 UTC, the hour that had skipped
+  `BoundaryEndExclusive`; none skipped it.
+* The unsharded references took 1,479–2,148 s, within the §25 budget.
+
+**Runtime.** No regression attributable to the change. The added tests take
+under 0.1 s in total; `TestConnBudget_OneConnectionCannotFloodTheSharedQueue`
+takes 0.49 s against 0.46 s on main. With 4 shards, root shard pairs ran
+366–555 s in rounds 2–3, against 414–550 s on main. Lane wall varied 494–757 s across the compared runs
+with `internal/contracts/surface` (unchanged) alone ranging 404–655 s, so
+lane variance is runner speed.
+
+**Race.** All audit and gate runs ran under `-race` and passed; the pins
+passed 3–30 shuffled `-race` repetitions locally (§29.2).
+
+**Effect.**
+
+* Same-SHA coverage evidence is now exactly reproducible across unsharded,
+  4-shard and 8-shard partitions.
+* The partition-correlated block that blocked Variant 2 (§28.3) is gone, so
+  the 8-shard partition is no longer excluded on evidence grounds. Variant 1
+  stays the production configuration (§28.3 decision); Variant 2 is not
+  deployed by this change.
+* The weekly equivalence audit no longer needs a tolerance for these 12
+  blocks or the schedule skip.
+
+### 29.4 Residual watch items
+
+* **Order-dependent block, not flipping in CI.** Three local shuffled lane
+  runs (`-shuffle=on`) found one more: `internal/session/session.go:106`,
+  `SigningKey`'s nil arm. Only a process's first `SigningKey` call, before any
+  install, reaches it. CI's lane runs in a fixed order, so it is stable there
+  (identical in every profile above), but it would move with any change to
+  test order. **Pinned after the qualified merge:**
+  `internal/session/signing_key_unset_pin_test.go` builds the never-installed
+  state itself (no key, an engine for a nil key, as `init` leaves it) and
+  restores the key and the published engine it found. Evidence, local
+  `-shuffle=N` coverage of the session package: without the pin seeds 4 and 5
+  miss the arm (2 of 8); with it seeds 1–6 cover it; removing the nil arm fails
+  the pin; the package passes ×5 under shuffled race.
+* **Environment-conditional skips.** Some tests skip on a measured condition:
+  clock resolution, machine speed, a port that cannot be revived. Examples:
+  `TestChaos69_DefectCostIsFlatInAuthorityLength`,
+  `TestRegexRunner_BudgetIsPerString`,
+  `TestRegexRunner_TimeoutRespectsFailOpenPosture`,
+  `TestChaos_LegacyScanKeepsItsOwnBudget`,
+  `TestChaos81_RecoveryRequiresADeliveredEvent`.
+  None changed across the 11 result sets collected here. They are left as they
+  are; the weekly audit's skip-set comparison detects a change.
+* **Rare flips.** A block missed in about 1 run in 7, like `alerts` was, can
+  pass several clean rounds. The weekly audit remains the detector. Each new
+  one is root-caused and pinned as here, never tolerated.
+
+## 30. Non-root lane profile under Variant 1 (2026-12-20)
+
+**Question.** §28.5 item 2 said the non-root lane bounds the race gate, so
+shortening it should shorten the gate. Profile the lane, find what dominates,
+and measure the candidate cuts.
+
+### 30.1 The lane is not the gate's bound under Variant 1
+
+The race gate ends when its slower branch ends: the root path (compile, then
+the two packed shard pairs) or the lane. Observed end times on main:
+
+| Run | Lane end | Last root pair end | Ends last |
+|---|---|---|---|
+| 50525253131 | 18:53:26 | 18:53:09 | lane, by 17 s |
+| 50528355785 | 19:24:54 | 19:25:21 | root, by 27 s |
+| 50523708709 | 18:37:09 | 18:40:10 | root, by 3.0 min |
+| 50519599634 | 18:00:00 | 18:00:11 | root, by 11 s |
+
+* §28.3's "the lane now bounds the gate" was measured on Variant 2, whose
+  root path is shorter. Under Variant 1, the production configuration, the
+  root path ends last in 3 of 4 runs, and the lane by at most 17 s.
+* **Inferred:** a lane-only cut moves the gate wall by about 0–20 s. It saves
+  lane runner minutes (one per minute cut, per run), and it is the
+  precondition §28.3 set for revisiting Variant 2 (lane under about 7 min).
+
+### 30.2 Where the lane's time goes
+
+`go test` runs about 146 packages on the lane's 4 cores; the lane step takes
+about 575 s. In run 50525253131 the critical path was
+`internal/contracts/surface`: started at +33 s (it is first in `-first`), ended
+at +545 s (511 s), with the step ending 29 s later.
+
+CPU profile of `surface` and `cmd/contractcheck` under `-race`, local
+(4 cores, main `bb4fa6eaf`):
+
+| Share of `surface` CPU (376 s sampled) | |
+|---|---|
+| `go/types` checking inside `go/packages` loads | 22 % |
+| Race runtime (`__tsan_*`, `racecall`) | ≥ 23 % |
+| Garbage collection | ≈ 10 % |
+| Registry parse (`contracts.Parse`, YAML) | 3.2 % |
+
+* The registry parse looked like 60 % of one test family's CPU, but over the
+  whole package it is 3.2 %. Memoizing it is **rejected**: at most 3 %.
+* `surface`'s 209 top-level tests run sequentially (2 call `t.Parallel`).
+  The `TestLegacyExtract_*` family (43 s locally, Node subprocesses) skips in
+  CI, so local per-test totals overstate CI by that much.
+
+### 30.3 Measured cuts (local, same machine, `-race`, coverage on)
+
+| Change to `surface` | Package time | Δ |
+|---|---|---|
+| Baseline | 308 s | — |
+| `t.Parallel` on the 170 tests without subtests | 284 s | −8 % |
+| `GOGC=400` (one sample) | 289 s | −6 % |
+
+* Making the other 42 tests (those with subtests) parallel is not
+  mechanical. `tparallel` then requires parallel subtests, which run only
+  after the parent returns. `TestLegacy_FailsClosed` deletes its fixture page
+  after its subtest loop, so its subtests would test a missing page and pass
+  or fail for the wrong reason. Each parent needs its own review.
+* Coverage hit sets were identical between serial and parallel runs (2 each).
+
+**Decision: ship none of these now.** Each cuts one package by under 10 %,
+which under Variant 1 does not move the gate (§30.1). They are recorded for
+when the lane becomes the bound again.
+
+### 30.4 What would move the gate
+
+* **The root path.** It ends last under Variant 1. Variant 2 cut it by 34 %
+  (§28.3). Its evidence blocker, the partition-correlated coverage block, is
+  removed (§29). Adopting it is the owner's decision recorded in §28.3:
+  twice the concurrent runners for about the same runner minutes.
+* **The lane, as a second step after the root path.** The structural lever is
+  the 22 % `go/types` share: each discovery load type-checks the
+  (body-stripped) standard library again. Loading out-of-checkout
+  dependencies from export data would remove most of it, but it changes the
+  contract checker's loader in a protected path (`internal/contracts/**`) and
+  needs its own design and owner review.
+
+## 31. Variant 2 proposal: paired trial on current main (2026-12-20)
+
+**Question.** Should both gates run 8 logical root shards, 2 per runner
+(4 runners), instead of Variant 1's 4 shards on 2 runners? §28.3 left this to
+the owner. The trade is twice the concurrent runners for a shorter root path.
+
+### 31.1 Paired trial
+
+**Design.** 4 sequential reps on `897e068ba` (main after §29). Each push of
+the trial branch started two race-stage-only workflows on the same commit:
+`shards: 4` (v1, control) and `shards: 8` (v2). Both arms used main's engine.
+The next rep started only after both arms of the previous one finished, so
+the arms never competed with each other for runners.
+
+**Observed:**
+
+| Rep | v1 run | v2 run | Root path v1 → v2 (min) | Lane v1 / v2 | Wall v1 → v2 |
+|---|---|---|---|---|---|
+| 1 | 50643076151 | 50643076136 | 9.6 → 8.4 | 13.0 / 8.5 | 13.7 → 9.3 |
+| 2 | 50644640751 | 50644640753 | 11.7 → 7.3 | 9.8 / 8.2 | 12.7 → 9.0 |
+| 3 | 50646080053 | 50646080049 | 11.8 → 7.4 | 9.5 / 9.5 | 12.8 → 10.3 |
+| 4 | 50647520248 | 50647520183 | 11.9 → 7.7 | 8.6 / 11.2 | 12.8 → 12.3 |
+
+| Measure | v1 | v2 |
+|---|---|---|
+| Root path, median | 11.75 min | 7.55 min (−36 %) |
+| Race-stage wall, median | 12.8 min | 9.8 min |
+| Paired wall gain | | 4.4, 3.7, 2.5, 0.5 min (median 3.1) |
+| Raw root-shard minutes, sum of 4 | 64.1 | 69.4 (+8 %) |
+| Billed root-shard minutes, sum of 4 | 67 | 77 (+15 %) |
+| Concurrent root-shard runners | 2 | 4 |
+| Queue per root job | 8–14 s | 7–8 s |
+
+* All 8 runs passed. The inventory (14,306 entries), outcomes and the 46 skips
+  were identical in every run.
+* Coverage: 68,978 blocks in every run. Every run's hit set was identical
+  except for one block, `saas_feed_scheduler.go:155.4,156.1`. It was covered
+  in one v1 run only and missed by 3 v1 and 4 v2 runs, so it does not depend
+  on the partition. §31.2 pins it.
+
+**Inferred:**
+
+* The lane does the same work in both arms, so its spread (8.2–13.0 min) is
+  runner speed. Holding each rep's v1 lane fixed, v2's gain is 0, 1.9, 2.3
+  and 3.3 min (median 2.1), against the observed 3.1.
+* **Fast gate.** In 27 recent green PR runs, the race stage set the gate's
+  wall; lint and the other jobs ended earlier. Applying the measured root cut
+  (−3.8 min) to those runs predicts a gain of 1.1 min median (0–3.8). There is
+  no gain in 8 of 27 runs, because the lane already ended last there.
+  Expect **about 1–3 min off a ~13 min Fast gate**, and nothing when the lane
+  is slow.
+* **QA gate.** No latency gain. Its wall is set by `QA · Determinism` (about
+  20 min in main-push run 50571574075); the race stage ends at about 13 min.
+  On the QA gate, v2 is cost only.
+* **Cost.** Two more concurrent root runners per gate run. About +2.5 billed
+  root-shard minutes per run (+15 %), or +8 % in raw runner time. Under the
+  40-runner account limit, the extra jobs queue first, and the gain can
+  disappear when the fleet is saturated.
+
+**Why both gates, not the Fast gate alone.** Both gates are pinned to one
+shard count (`qaRaceShardCount`, used by both gates' workflow tests), so a
+pull request runs the partition main will run. A test that fails only when
+certain tests share a process then shows up in the PR, not first on main.
+The weekly equivalence audit also runs the QA partition. A Fast-only change
+would break that pin and leave the PR partition unaudited. So the QA gate
+pays the runner cost to keep one audited partition.
+
+### 31.2 Coverage block pinned: `saas_feed_scheduler.go:155`
+
+**Root cause.** This is the `run` loop's check, after the `select`, that the
+context was cancelled while the loop chose a wake or a timer tick. Existing
+scheduler tests end with `cancel()` while a wake or tick is still queued.
+The `select` then has two ready cases, and Go picks one at random (the same
+class as §29.1). The guard runs only when the random pick goes one way.
+
+**Correction (test-only).**
+`saas_feed_scheduler_cancel_pin_test.go` gives the loop a fake timer whose
+`Stop` cancels the context. The wake arm calls `Stop`, so the context is
+cancelled after the `select` chose the wake: exactly the
+shutdown-during-wake order. The wake is the only ready case when the
+`select` is entered, so the order is fixed and `run` is called synchronously:
+no goroutine, sleep or timeout. The pin asserts that no refresh ran and that
+the next attempt was noted only once. A control with a non-cancelling `Stop`
+refreshes once.
+
+**Evidence.**
+
+* The pin alone covers `saas_feed_scheduler.go:155.4,156.1`.
+* Removing the guard fails the pin (`refresh ran 1 time(s) after the context
+  was cancelled`).
+* The pin, its control and the existing `TestF3b4_Scheduler_*` tests pass
+  ×20 under `-race`.
+* `golangci-lint --new-from-rev origin/main`: 0 issues.
+
+### 31.3 Decision: the owner's
+
+The change itself is three lines: `shards: 8` in `pr-fast-gate.yml` and
+`qa-gate.yml`, and `qaRaceShardCount = "8"`. It is prepared separately and
+not merged without the owner's approval.
+
+* **For.** About 1–3 min (roughly 10–20 %) off the Fast PR gate in typical
+  runs, with identical verification (§31.1, §29.3).
+* **Against.** Twice the concurrent root runners on both gates, and +15 %
+  billed root-shard minutes. The QA gate gains nothing. The gain is 0 when the
+  lane is slow, and it erodes when the fleet is saturated.
+* **Rollback.** Set `shards: 4` in both gates and `qaRaceShardCount = "4"`.
 
 ## Package-isolation follow-up (2026-09-30)
 

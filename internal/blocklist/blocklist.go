@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/hostutil"
@@ -74,10 +75,27 @@ type Store struct {
 	// attribution but keeps the control plane's entry enforced (CFG-001).
 	// Bounded by the manual set; recomputed by every full apply.
 	manualSynced map[string]bool
-	exceptions   map[string]bool   // hosts that are NEVER blocked, even if listed
-	feedSrc      map[string]string // host → feed URL attribution (lazily initialized)
-	path         string
-	mode         string // "block" (default) or "allow"
+	exceptions   map[string]bool // hosts that are NEVER blocked, even if listed
+	// exceptionsAuth is whether the exceptions' CONTENTS are authoritative
+	// (CLU-010): restored by a Load that read the store's state, or changed
+	// in this process — directly, or by a change to the blocklist policy they
+	// belong to (the list or the mode: the exceptions travel with that policy,
+	// so a control plane asserting it asserts them too). Never while
+	// exceptionsLoadErr holds: the sidecar then holds exceptions memory does
+	// not. ExceptionsForPublish reports it with the contents.
+	exceptionsAuth    bool
+	exceptionsLoadErr error
+	// exceptionsAsserted is whether a control-plane install carried the
+	// exceptions (ApplyControlPlane with ExceptionsSet). Until one does, a
+	// governed store's exceptions are the node's own (an older control plane,
+	// or one whose exceptions are unproven, never sends them): it may remove
+	// them — a removal only restricts — but never add one. In memory only: a
+	// managed data plane replays its last-known-good snapshot at start-up,
+	// which re-asserts the control plane's set.
+	exceptionsAsserted bool
+	feedSrc            map[string]string // host → feed URL attribution (lazily initialized)
+	path               string
+	mode               string // "block" (default) or "allow"
 	// manualLoadErr is why the .manual sidecar existed but could not be read
 	// at Load (nil when it loaded or did not exist). Memory then holds no
 	// manual marks while the file still holds them (ManualLoadErr).
@@ -112,6 +130,10 @@ type Store struct {
 	// back, and the admin's write would persist it while the API reported
 	// the new one. Lock order: modeMu, then mu.
 	modeMu sync.Mutex
+
+	// governed is the predicate that says whether a control plane governs
+	// this store (governed.go). nil governs nothing.
+	governed atomic.Pointer[func() bool]
 }
 
 // SetGenerations injects the write-generation tracker.
@@ -127,6 +149,16 @@ func (b *Store) SetGenerations(t *storegen.Tracker) {
 func (b *Store) markMainLocked() {
 	if b.path != "" {
 		b.gens.Mutated(b.path)
+	}
+	b.proveExceptionsLocked()
+}
+
+// proveExceptionsLocked records that this process changed the blocklist
+// policy the exceptions belong to (see exceptionsAuth). Caller holds mu for
+// writing.
+func (b *Store) proveExceptionsLocked() {
+	if b.exceptionsLoadErr == nil {
+		b.exceptionsAuth = true
 	}
 }
 
@@ -159,10 +191,14 @@ func (b *Store) SetModeErr(mode string) error {
 	if mode != "allow" {
 		mode = "block"
 	}
+	if b.governedNow() {
+		return ErrControlPlaneGoverned
+	}
 	b.modeMu.Lock()
 	defer b.modeMu.Unlock()
 	b.mu.Lock()
 	b.mode = mode
+	b.proveExceptionsLocked()
 	path := b.path
 	b.mu.Unlock()
 	return saveModeSidecar(path, mode)
@@ -195,18 +231,18 @@ func saveModeSidecar(path, mode string) error {
 // lines are lowercased (exceptions yes, manual no — preserving the
 // pre-extraction byte-for-byte behavior of each loop).
 //
-// A missing sidecar is an empty one. Any other read error is returned (and
-// logged) with the empty set: the caller decides what an unreadable sidecar
-// means; the content in memory is unchanged by the error.
-func loadHostSidecar(path, kind string, lower bool) (map[string]bool, error) {
-	out := map[string]bool{}
+// A missing sidecar is an empty one (existed reports which). Any other read
+// error is returned (and logged) with the empty set: the caller decides what
+// an unreadable sidecar means; the content in memory is unchanged by the error.
+func loadHostSidecar(path, kind string, lower bool) (out map[string]bool, existed bool, err error) {
+	out = map[string]bool{}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return out, nil
+			return out, false, nil
 		}
 		obs.Printf("Loader: blocklist.%s: could not read %q: %v — starting with no entries from it", kind, obs.Sanitize(path), err)
-		return out, err
+		return out, true, err
 	}
 	for i, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
@@ -221,7 +257,7 @@ func loadHostSidecar(path, kind string, lower bool) (map[string]bool, error) {
 		}
 		out[line] = true
 	}
-	return out, nil
+	return out, true, nil
 }
 
 // loadFeedSources reads the ".sources" attribution sidecar (host → feed URL).
@@ -313,8 +349,8 @@ func (b *Store) Load(path string) error {
 	b.mu.Unlock()
 	b.modeMu.Unlock()
 	// Sidecars: admin attribution, never-block exceptions, feed attribution.
-	manual, manualErr := loadHostSidecar(path+".manual", "manual", false)
-	exceptions, _ := loadHostSidecar(path+".exceptions", "exceptions", true)
+	manual, _, manualErr := loadHostSidecar(path+".manual", "manual", false)
+	exceptions, exceptionsExisted, exceptionsErr := loadHostSidecar(path+".exceptions", "exceptions", true)
 	feedSrc := loadFeedSources(path + ".sources")
 
 	f, err := os.Open(path)
@@ -323,6 +359,15 @@ func (b *Store) Load(path string) error {
 		// unreadable .manual sidecar any less behind memory.
 		b.mu.Lock()
 		b.manualLoadErr = manualErr
+		// The exceptions do not depend on the list: a node whose admin only
+		// ever excepted hosts has no list file. Installed here too, else the
+		// next exception write would overwrite the sidecar with memory, and
+		// a list or mode change would prove an empty set over it. Restored
+		// only from a sidecar that exists and parsed (no list, no sidecar:
+		// nothing restored).
+		b.exceptions = exceptions
+		b.exceptionsLoadErr = exceptionsErr
+		b.exceptionsAuth = exceptionsErr == nil && exceptionsExisted
 		b.mu.Unlock()
 		return err
 	}
@@ -334,6 +379,15 @@ func (b *Store) Load(path string) error {
 	b.wildcards = wildcards
 	b.manual = manual
 	b.exceptions = exceptions
+	// A parsed sidecar restored the exceptions, and so did a MISSING one:
+	// it is written lazily (on the first exception change), so its absence
+	// beside a list that opened is this store's documented "no exceptions",
+	// not a failed restore. Treating it as unproven would let a control plane
+	// that never had an exception publish them as absent forever, and a data
+	// plane keep exceptions of its own that exempt hosts the control plane
+	// blocks (CFG-001 owner decision). An unreadable sidecar restored nothing.
+	b.exceptionsAuth = exceptionsErr == nil
+	b.exceptionsLoadErr = exceptionsErr
 	b.feedSrc = feedSrc
 	b.manualLoadErr = manualErr
 	b.mu.Unlock()
@@ -535,6 +589,9 @@ func (b *Store) AddExceptionErr(host string) error {
 	if host == "" {
 		return nil
 	}
+	if b.governedNow() {
+		return ErrControlPlaneGoverned
+	}
 	// Warn on overly broad exceptions that may exempt many domains.
 	bare := strings.TrimPrefix(host, "*.")
 	parts := strings.Split(bare, ".")
@@ -542,7 +599,10 @@ func (b *Store) AddExceptionErr(host string) error {
 		obs.Warnf("Blocklist: broad exception added: %q — may exempt many domains", obs.Sanitize(host))
 	}
 	b.mu.Lock()
-	b.exceptions[host] = true
+	if !b.exceptions[host] {
+		b.exceptions[host] = true
+		b.exceptionsAuth = true
+	}
 	b.mu.Unlock()
 	return b.saveExceptionsErr()
 }
@@ -555,10 +615,40 @@ func (b *Store) RemoveException(host string) { _ = b.RemoveExceptionErr(host) }
 // sidecar write landed; the removal is applied in memory either way.
 func (b *Store) RemoveExceptionErr(host string) error {
 	host = strings.ToLower(strings.TrimSpace(host))
+	governed := b.governedNow()
 	b.mu.Lock()
-	delete(b.exceptions, host)
+	if governed && b.exceptionsAsserted {
+		b.mu.Unlock()
+		return ErrControlPlaneGoverned
+	}
+	if b.exceptions[host] {
+		delete(b.exceptions, host)
+		b.exceptionsAuth = true
+	}
 	b.mu.Unlock()
 	return b.saveExceptionsErr()
+}
+
+// ExceptionsForPublish is ListExceptions with whether the contents are
+// authoritative, read in one critical section (the CLU-010 capture). An
+// unproven set is published as absent, so it never clears the fleet's.
+func (b *Store) ExceptionsForPublish() ([]string, bool) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	out := make([]string, 0, len(b.exceptions))
+	for h := range b.exceptions {
+		out = append(out, h)
+	}
+	sort.Strings(out)
+	return out, b.exceptionsAuth
+}
+
+// ExceptionsAsserted reports whether a control-plane install carried the
+// exceptions (see exceptionsAsserted).
+func (b *Store) ExceptionsAsserted() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.exceptionsAsserted
 }
 
 // ListExceptions returns a sorted list of all exception hosts.
@@ -637,7 +727,12 @@ func (b *Store) IsBlocked(host string) bool {
 // persisting — the feed-sync path batches its own Save.
 func (b *Store) Add(host string) {
 	host = strings.ToLower(strings.TrimSpace(host))
+	governed := b.governedNow()
 	b.mu.Lock()
+	if b.localAddInertLocked(governed) {
+		b.mu.Unlock()
+		return
+	}
 	if strings.HasPrefix(host, "*.") {
 		b.wildcards[host[1:]] = true
 	} else {
@@ -665,15 +760,42 @@ func (b *Store) Add(host string) {
 // PR #249), admin manual blocks would silently disappear from
 // enforcement on every snapshot apply.
 func (b *Store) ReplaceFeedEntries(hosts []string) {
-	newExact := map[string]bool{}
-	newWildcards := map[string]bool{}
+	_ = b.ApplyControlPlane(ControlPlaneState{Hosts: hosts}) // no mode, no exceptions: nothing to persist
+}
+
+// ReplaceFeedEntriesAndMode is ReplaceFeedEntries that also installs mode
+// ("allow" or "block") in the SAME write-locked section as the entries, then
+// persists mode to the .mode sidecar (the file Load restores it from). Used
+// when a cluster snapshot carries the mode with the list (F13).
+//
+// One critical section is the point: the mode is what gives the list its
+// meaning, so IsBlocked must see the old list under the old mode or the new
+// list under the new mode, never a mix. Either order of two separate writes
+// opens traffic across a mode change: the old block-list read as an
+// allow-list allows exactly the hosts it blocked, and the new allow-list read
+// as a block-list allows every host it does not name.
+//
+// Any other mode is refused before anything changes. The mode is applied in
+// memory even when the sidecar write fails; the error says so.
+func (b *Store) ReplaceFeedEntriesAndMode(hosts []string, mode string) error {
+	if mode != "allow" && mode != "block" {
+		return fmt.Errorf("blocklist mode %q: want \"allow\" or \"block\"", mode)
+	}
+	return b.ApplyControlPlane(ControlPlaneState{Hosts: hosts, Mode: mode})
+}
+
+// feedEntryMaps builds the enforcement maps and the CP-authoritative synced
+// fingerprint for a feed host list. Done before any lock is taken so the O(N)
+// work never stalls IsBlocked.
+func feedEntryMaps(hosts []string) (newExact, newWildcards map[string]bool, fp [32]byte) {
+	newExact = map[string]bool{}
+	newWildcards = map[string]bool{}
 	// Recompute the CP-authoritative synced fingerprint over the incoming set
 	// (T3 P1). A full apply is the ground-truth reset for syncedFP — it heals
-	// any drift a malformed delta stream could have introduced. Computed here,
-	// before the lock, so the O(N) hashing never stalls IsBlocked. The
+	// any drift a malformed delta stream could have introduced. The
 	// fingerprint is over the CP list ONLY (no manual re-injection) because the
 	// synced set the CP advertises does not include DP-local manual blocks.
-	fp := feedSetFingerprint(hosts)
+	fp = feedSetFingerprint(hosts)
 	for _, h := range hosts {
 		h = strings.ToLower(strings.TrimSpace(h))
 		if h == "" {
@@ -685,18 +807,35 @@ func (b *Store) ReplaceFeedEntries(hosts []string) {
 			newExact[h] = true
 		}
 	}
-	b.mu.Lock()
+	return newExact, newWildcards, fp
+}
+
+// installFeedEntriesLocked swaps in the feed enforcement maps built by
+// feedEntryMaps. Caller holds mu for writing.
+func (b *Store) installFeedEntriesLocked(newExact, newWildcards map[string]bool, fp [32]byte) {
 	b.syncedFP = fp
 	// Re-inject admin-added manual entries into the enforcement
 	// maps. b.manual is the attribution set; the entries are also
 	// normalised at AddManual time so no further trim/lowercase is
 	// needed here. A manual entry the incoming set also lists is recorded
-	// in manualSynced before the re-injection blurs the two.
+	// in manualSynced before the re-injection blurs the two, in either mode.
 	b.manualSynced = map[string]bool{}
 	for h := range b.manual {
 		if listedIn(newExact, newWildcards, h) {
 			b.manualSynced[h] = true
 		}
+	}
+	// Not in allow mode: there the list names the only reachable hosts, so
+	// a re-injected manual block would be a grant the control plane never
+	// made (governed.go). This is the control-plane apply path, governed by
+	// construction; the caller installs the mode first.
+	if b.mode == "allow" {
+		b.exact = newExact
+		b.wildcards = newWildcards
+		b.markMainLocked()
+		return
+	}
+	for h := range b.manual {
 		if strings.HasPrefix(h, "*.") {
 			newWildcards[h[1:]] = true
 		} else {
@@ -706,7 +845,6 @@ func (b *Store) ReplaceFeedEntries(hosts []string) {
 	b.exact = newExact
 	b.wildcards = newWildcards
 	b.markMainLocked()
-	b.mu.Unlock()
 }
 
 // AddManual adds a host and marks it as manually managed by an admin.
@@ -727,10 +865,13 @@ func (b *Store) ReplaceFeedEntries(hosts []string) {
 // with hundreds of thousands of entries). Codex P2 review on PR #283.
 func (b *Store) AddManual(host string) {
 	host = strings.ToLower(strings.TrimSpace(host))
+	governed := b.governedNow()
 	b.mu.Lock()
-	if strings.HasPrefix(host, "*.") {
+	switch {
+	case b.localAddInertLocked(governed): // attribution only (governed.go)
+	case strings.HasPrefix(host, "*."):
 		b.wildcards[host[1:]] = true
-	} else {
+	default:
 		b.exact[host] = true
 	}
 	b.manual[host] = true
@@ -786,22 +927,16 @@ func (b *Store) AddManualBulkErr(hosts []string) (int, error) {
 	// honest "stored by this call" number the API response and audit
 	// line should report.
 	dirty := false
+	governed := b.governedNow()
 	b.mu.Lock()
+	inert := b.localAddInertLocked(governed) // attribution only (governed.go)
 	for _, host := range hosts {
 		host = strings.ToLower(strings.TrimSpace(host))
 		if host == "" {
 			continue
 		}
-		if strings.HasPrefix(host, "*.") {
-			if !b.wildcards[host[1:]] {
-				b.wildcards[host[1:]] = true
-				dirty = true
-			}
-		} else {
-			if !b.exact[host] {
-				b.exact[host] = true
-				dirty = true
-			}
+		if !inert && b.enforceLocked(host) {
+			dirty = true
 		}
 		if !b.manual[host] {
 			b.manual[host] = true
@@ -818,6 +953,23 @@ func (b *Store) AddManualBulkErr(hosts []string) (int, error) {
 		return added, nil
 	}
 	return added, errors.Join(b.saveManualErr(), b.SaveErr())
+}
+
+// enforceLocked adds a normalized host ("*.x" is a wildcard) to the
+// enforcement maps and reports whether it was new. Caller holds mu.
+func (b *Store) enforceLocked(host string) bool {
+	if strings.HasPrefix(host, "*.") {
+		if b.wildcards[host[1:]] {
+			return false
+		}
+		b.wildcards[host[1:]] = true
+		return true
+	}
+	if b.exact[host] {
+		return false
+	}
+	b.exact[host] = true
+	return true
 }
 
 // saveManual persists the set of manually-added hosts to a sidecar file.
@@ -895,6 +1047,34 @@ func (b *Store) List() []string {
 func (b *Store) FeedList() []string {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	return b.feedListLocked()
+}
+
+// ControlPlaneEntries is the control plane's list as this store enforces it,
+// for a data plane's reconstructed last-known-good snapshot. In block mode it
+// is FeedList (manual blocks are re-injected on the replay). In allow mode no
+// manual entry is enforced (it would be a grant), so every entry is the
+// control plane's, a host that also carries a manual mark included: FeedList
+// would drop it, and a restart without the control plane would block a host
+// it allows.
+func (b *Store) ControlPlaneEntries() []string {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if b.mode != "allow" {
+		return b.feedListLocked()
+	}
+	out := make([]string, 0, len(b.exact)+len(b.wildcards))
+	for h := range b.exact {
+		out = append(out, h)
+	}
+	for suffix := range b.wildcards {
+		out = append(out, "*"+suffix)
+	}
+	return out
+}
+
+// feedListLocked is FeedList; caller holds mu.
+func (b *Store) feedListLocked() []string {
 	out := make([]string, 0, len(b.exact)+len(b.wildcards))
 	for h := range b.exact {
 		if !b.manual[h] {
@@ -1286,8 +1466,12 @@ func (b *Store) mergeWouldChangeLocked(line, source string) bool {
 // mergeApply merges one chunk of normalized entries under the write lock and
 // reports how many were newly added and whether any attribution changed.
 func (b *Store) mergeApply(entries []string, source string) (added int, attributed bool) {
+	governed := b.governedNow() // before the lock (governed.go)
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.localAddInertLocked(governed) { // a feed entry in allow mode is a grant (governed.go)
+		return 0, false
+	}
 	for _, line := range entries {
 		if strings.HasPrefix(line, "*.") {
 			key := line[1:] // ".example.com"

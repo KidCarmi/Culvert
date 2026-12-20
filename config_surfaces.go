@@ -184,11 +184,20 @@ var configSurfaces = []configSurfaceRow{
 	// ── configBackup-anchored settings (export/import/rollback core) ─────
 	{ID: "blocklist_mode", Kind: kindConfig, Owner: "bl",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "blocklist_mode",
-		Bindings: []surfaceBinding{{Struct: "configBackup", Field: "BlocklistMode", Apply: semValidatedSkip}}},
+		Authority:     rowAuthorityControlPlane,
+		ClusterSynced: true, Note: "gives the synced blocklist its meaning (F13; control-plane owned on a managed DP, CFG-001 owner decision 1 of 2026-12-19): DP installs it with the list in one critical section and persists it to the .mode sidecar; absent (older CP) or unrecognized keeps the DP's mode; a delta reply that changes it falls back to the full path; a managed DP refuses the local door (409)",
+		Bindings: []surfaceBinding{
+			{Struct: "configBackup", Field: "BlocklistMode", Apply: semValidatedSkip},
+			{Struct: "ConfigSnapshot", Field: "BlocklistMode", Apply: semValidatedSkip}}},
+	{ID: "blocklist_exceptions", Kind: kindConfig, Authority: rowAuthorityControlPlane, Owner: "bl",
+		ClusterSynced: true, SnapshotCap: maxSnapBlocklistExceptions, WireWipeCapable: true,
+		Note: "the hosts never blocked, in either mode (CFG-001 owner decision 2026-12-19: control-plane owned on a managed DP). Captured with its authority (wireList, CLU-010): sent ([] = none) once the CP's blocklist was restored or changed in this process, absent while unproven; the DP replaces its exceptions in the same critical section as the list and mode and persists the .exceptions sidecar; absent (older or unproven CP) keeps the DP's last-known set and its local door stays closed (409); a delta reply that changes it falls back to the full path. Not on configBackup: exceptions are not versioned, exported or rolled back (unchanged)",
+		Bindings: []surfaceBinding{
+			{Struct: "ConfigSnapshot", Field: "BlocklistAlwaysAllowed", Apply: semNilSkipEmptyWipe}}},
 	{ID: "blocklist", Kind: kindConfig, Authority: rowAuthoritySplit, Owner: "bl",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "blocklist",
 		ClusterSynced: true, SnapshotCap: maxSnapBlockedHosts,
-		Note: "DP apply replaces feed entries only, preserving DP-local mode/manual/exceptions",
+		Note: "DP apply replaces the CP entries, preserving DP-local manual blocks (enforced in block mode only: in allow mode a local entry would be a grant); the mode and the exceptions ride beside it (blocklist_mode, blocklist_exceptions)",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "Blocklist", Apply: semAlwaysReplace},
 			{Struct: "ConfigSnapshot", Field: "BlockedHosts", Apply: semAlwaysReplace}}},
