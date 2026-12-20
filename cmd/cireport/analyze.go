@@ -35,7 +35,9 @@ const (
 var (
 	titleAuditRE = regexp.MustCompile(`\baudit=(true|false)\b`)
 	titleFaultRE = regexp.MustCompile(`\bfault=([a-z-]+)\b`)
-	shardJobRE   = regexp.MustCompile(`Race · root shard (\d+)$`)
+	// One job runs one shard ("root shard 2") or, packed onto one runner
+	// (shards-per-runner, CI-REDESIGN §28), several ("root shard 0+1").
+	shardJobRE = regexp.MustCompile(`Race · root shard (\d+(?:\+\d+)*)$`)
 )
 
 // jobView is one job with parsed times and its place in the attempt.
@@ -657,8 +659,11 @@ func scheduledShardIndices(views []jobView) []int {
 	var idx []int
 	for vI := range views {
 		v := &views[vI]
-		if m := shardJobRE.FindStringSubmatch(v.api.Name); m != nil && v.api.Conclusion != "skipped" {
-			if i, err := strconv.Atoi(m[1]); err == nil && !containsInt(idx, i) {
+		if v.api.Conclusion == "skipped" {
+			continue
+		}
+		for _, i := range shardJobIndices(v.api.Name) {
+			if !containsInt(idx, i) {
 				idx = append(idx, i)
 			}
 		}
@@ -775,15 +780,33 @@ func raceEvidence(run apiRun, views []jobView, groups []string, ev runEvidence, 
 	rep.Race = rs
 }
 
-// shardJobsByIndex maps each root-shard job to the shard index in its name.
+// shardJobsByIndex maps each shard index to the root-shard job that ran it.
+// Shards packed onto one runner share that job, so their job time is the
+// pack's: the runner they occupied, not a per-shard figure.
 func shardJobsByIndex(views []jobView) map[int]*jobView {
 	out := map[int]*jobView{}
 	for i := range views {
-		if m := shardJobRE.FindStringSubmatch(views[i].api.Name); m != nil {
-			if idx, err := strconv.Atoi(m[1]); err == nil {
-				out[idx] = &views[i]
-			}
+		for _, idx := range shardJobIndices(views[i].api.Name) {
+			out[idx] = &views[i]
 		}
+	}
+	return out
+}
+
+// shardJobIndices are the shard indices a root-shard job name carries: one
+// for "root shard 2", several for "root shard 0+1"; none for any other job.
+func shardJobIndices(name string) []int {
+	m := shardJobRE.FindStringSubmatch(name)
+	if m == nil {
+		return nil
+	}
+	var out []int
+	for _, f := range strings.Split(m[1], "+") {
+		i, err := strconv.Atoi(f)
+		if err != nil {
+			return nil
+		}
+		out = append(out, i)
 	}
 	return out
 }
