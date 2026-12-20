@@ -953,6 +953,7 @@ var snapshotApplyFuncs = map[string]bool{
 	"applySnapshotAdmission":              true, // IP filter + rate-limit wiring, shared by full and delta snapshots
 	"applySnapshotClusterRuntime":         true,
 	"applySnapshotSessionSecret":          true,
+	"applySnapshotThreatFeedData":         true, // presence amendment: per-map threat feed apply
 	"applySnapshotExtendedState":          true,
 	"applySnapshotSaaSFeed":               true, // F3a-2: SaaS feed config + category overrides
 	"applyExternalAuthSnapshotSettings":   true,

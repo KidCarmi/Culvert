@@ -5023,10 +5023,10 @@ request.
    still a retry, which needs the owner's approval under the no-retries rule.
    Until then the gate stays fail-closed, and such a run gets its single
    allowed re-run.
-4. **Variant 2** only under the "revisit" condition above. Its evidence
-   blocker, the partition-correlated `idp_metadata_health.go` block, is removed
-   (§29); the cost trade (twice the concurrent runners) remains the owner's
-   decision.
+4. **Variant 2. Adopted (§31).** Its evidence blocker, the
+   partition-correlated `idp_metadata_health.go` block, was removed (§29); the
+   owner accepted the cost trade (twice the concurrent root runners) after the
+   paired trial in §31.1.
 
 ## 29. Coverage blocks pinned at their nondeterministic source (2026-12-19)
 
@@ -5289,14 +5289,124 @@ when the lane becomes the bound again.
 
 * **The root path.** It ends last under Variant 1. Variant 2 cut it by 34 %
   (§28.3). Its evidence blocker, the partition-correlated coverage block, is
-  removed (§29). Adopting it is the owner's decision recorded in §28.3:
-  twice the concurrent runners for about the same runner minutes.
+  removed (§29). It was adopted in §31: twice the concurrent root runners
+  for about +8 % raw runner time.
 * **The lane, as a second step after the root path.** The structural lever is
   the 22 % `go/types` share: each discovery load type-checks the
   (body-stripped) standard library again. Loading out-of-checkout
   dependencies from export data would remove most of it, but it changes the
   contract checker's loader in a protected path (`internal/contracts/**`) and
   needs its own design and owner review.
+
+## 31. Variant 2 proposal: paired trial on current main (2026-12-20)
+
+**Question.** Should both gates run 8 logical root shards, 2 per runner
+(4 runners), instead of Variant 1's 4 shards on 2 runners? §28.3 left this to
+the owner. The trade is twice the concurrent runners for a shorter root path.
+
+### 31.1 Paired trial
+
+**Design.** 4 sequential reps on `897e068ba` (main after §29). Each push of
+the trial branch started two race-stage-only workflows on the same commit:
+`shards: 4` (v1, control) and `shards: 8` (v2). Both arms used main's engine.
+The next rep started only after both arms of the previous one finished, so
+the arms never competed with each other for runners.
+
+**Observed:**
+
+| Rep | v1 run | v2 run | Root path v1 → v2 (min) | Lane v1 / v2 | Wall v1 → v2 |
+|---|---|---|---|---|---|
+| 1 | 50643076151 | 50643076136 | 9.6 → 8.4 | 13.0 / 8.5 | 13.7 → 9.3 |
+| 2 | 50644640751 | 50644640753 | 11.7 → 7.3 | 9.8 / 8.2 | 12.7 → 9.0 |
+| 3 | 50646080053 | 50646080049 | 11.8 → 7.4 | 9.5 / 9.5 | 12.8 → 10.3 |
+| 4 | 50647520248 | 50647520183 | 11.9 → 7.7 | 8.6 / 11.2 | 12.8 → 12.3 |
+
+| Measure | v1 | v2 |
+|---|---|---|
+| Root path, median | 11.75 min | 7.55 min (−36 %) |
+| Race-stage wall, median | 12.8 min | 9.8 min |
+| Paired wall gain | | 4.4, 3.7, 2.5, 0.5 min (median 3.1) |
+| Raw root-shard minutes, sum of 4 | 64.1 | 69.4 (+8 %) |
+| Billed root-shard minutes, sum of 4 | 67 | 77 (+15 %) |
+| Concurrent root-shard runners | 2 | 4 |
+| Queue per root job | 8–14 s | 7–8 s |
+
+* All 8 runs passed. The inventory (14,306 entries), outcomes and the 46 skips
+  were identical in every run.
+* Coverage: 68,978 blocks in every run. Every run's hit set was identical
+  except for one block, `saas_feed_scheduler.go:155.4,156.1`. It was covered
+  in one v1 run only and missed by 3 v1 and 4 v2 runs, so it does not depend
+  on the partition. §31.2 pins it.
+
+**Inferred:**
+
+* The lane does the same work in both arms, so its spread (8.2–13.0 min) is
+  runner speed. Holding each rep's v1 lane fixed, v2's gain is 0, 1.9, 2.3
+  and 3.3 min (median 2.1), against the observed 3.1.
+* **Fast gate.** In 27 recent green PR runs, the race stage set the gate's
+  wall; lint and the other jobs ended earlier. Applying the measured root cut
+  (−3.8 min) to those runs predicts a gain of 1.1 min median (0–3.8). There is
+  no gain in 8 of 27 runs, because the lane already ended last there.
+  Expect **about 1–3 min off a ~13 min Fast gate**, and nothing when the lane
+  is slow.
+* **QA gate.** No latency gain. Its wall is set by `QA · Determinism` (about
+  20 min in main-push run 50571574075); the race stage ends at about 13 min.
+  On the QA gate, v2 is cost only.
+* **Cost.** Two more concurrent root runners per gate run. About +2.5 billed
+  root-shard minutes per run (+15 %), or +8 % in raw runner time. Under the
+  40-runner account limit, the extra jobs queue first, and the gain can
+  disappear when the fleet is saturated.
+
+**Why both gates, not the Fast gate alone.** Both gates are pinned to one
+shard count (`qaRaceShardCount`, used by both gates' workflow tests), so a
+pull request runs the partition main will run. A test that fails only when
+certain tests share a process then shows up in the PR, not first on main.
+The weekly equivalence audit also runs the QA partition. A Fast-only change
+would break that pin and leave the PR partition unaudited. So the QA gate
+pays the runner cost to keep one audited partition.
+
+### 31.2 Coverage block pinned: `saas_feed_scheduler.go:155`
+
+**Root cause.** This is the `run` loop's check, after the `select`, that the
+context was cancelled while the loop chose a wake or a timer tick. Existing
+scheduler tests end with `cancel()` while a wake or tick is still queued.
+The `select` then has two ready cases, and Go picks one at random (the same
+class as §29.1). The guard runs only when the random pick goes one way.
+
+**Correction (test-only).**
+`saas_feed_scheduler_cancel_pin_test.go` gives the loop a fake timer whose
+`Stop` cancels the context. The wake arm calls `Stop`, so the context is
+cancelled after the `select` chose the wake: exactly the
+shutdown-during-wake order. The wake is the only ready case when the
+`select` is entered, so the order is fixed and `run` is called synchronously:
+no goroutine, sleep or timeout. The pin asserts that no refresh ran and that
+the next attempt was noted only once. A control with a non-cancelling `Stop`
+refreshes once.
+
+**Evidence.**
+
+* The pin alone covers `saas_feed_scheduler.go:155.4,156.1`.
+* Removing the guard fails the pin (`refresh ran 1 time(s) after the context
+  was cancelled`).
+* The pin, its control and the existing `TestF3b4_Scheduler_*` tests pass
+  ×20 under `-race`.
+* `golangci-lint --new-from-rev origin/main`: 0 issues.
+
+### 31.3 Decision: adopted (owner approval, 2026-12-20)
+
+The owner approved Variant 2 on both gates after §31.1. This supersedes
+§28.3's "keep Variant 1". The change itself is three lines: `shards: 8` in
+`pr-fast-gate.yml` and `qa-gate.yml`, and `qaRaceShardCount = "8"`, which
+both gates' workflow tests share, so a split count fails them. Same-SHA
+qualification of the change (unsharded reference against the 8-shard
+partition, Fast and QA) is recorded in its pull request.
+
+* **For.** About 1–3 min (roughly 10–20 %) off the Fast PR gate in typical
+  runs, with identical verification (§31.1, §29.3).
+* **Against.** Twice the concurrent root runners on both gates, and +15 %
+  billed root-shard minutes. The QA gate gains nothing. The gain is 0 when the
+  lane is slow, and it erodes when the fleet is saturated.
+* **Rollback.** Set `shards: 4` in both gates and `qaRaceShardCount = "4"`.
 
 ## Package-isolation follow-up (2026-09-30)
 
