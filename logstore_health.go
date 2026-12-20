@@ -72,6 +72,19 @@ type logStoreHealthRecord struct {
 	// open — including any this open created. Non-zero is the operator's cue
 	// that there is disk to reclaim and an incident to reconcile.
 	ResidualCopies int
+
+	// CHAOS-149 runtime overlay. Every field above describes a LIFECYCLE
+	// TRANSITION — a boot applying the durable setting, or an admin moving the
+	// toggle — and is never rewritten in between, which left the whole surface
+	// blind to a store that opened cleanly and then stopped being readable.
+	// These two are read live from the published store on each call.
+	//
+	// RuntimeMemoryFaults counts contained memory faults on the store's mapped
+	// files. RuntimeDegraded is latched after the first such fault, at which
+	// point history is neither saved nor queryable for the life of the process
+	// and the next start will quarantine the directory.
+	RuntimeMemoryFaults uint64
+	RuntimeDegraded     bool
 }
 
 var (
@@ -79,11 +92,21 @@ var (
 	logStoreHealthy  logStoreHealthRecord
 )
 
-// logStoreHealthState returns a copy of the recorded outcome.
+// logStoreHealthState returns the recorded lifecycle outcome overlaid with the
+// published store's live runtime counters.
+//
+// The overlay exists because a transition-only record reports a store that died
+// at 03:00 as healthy forever (CHAOS-149). It is a side-effect-free read of
+// state the process already has — two atomic loads — so both callers (the
+// diagnostics row and /metrics) stay safe to call from a request handler.
 func logStoreHealthState() logStoreHealthRecord {
 	logStoreHealthMu.RLock()
-	defer logStoreHealthMu.RUnlock()
-	return logStoreHealthy
+	h := logStoreHealthy
+	logStoreHealthMu.RUnlock()
+	if ls := globalLogStore.Load(); ls != nil {
+		h.RuntimeMemoryFaults, h.RuntimeDegraded = ls.Faults()
+	}
+	return h
 }
 
 func setLogStoreHealth(h logStoreHealthRecord) {
@@ -202,6 +225,23 @@ func checkRequestHistory() OperatorContractCheck {
 			Status:         diagWarn,
 			Message:        "request-history saving was requested but its store could not be opened — searchable history is not being saved",
 			OperatorAction: "Check the data volume for the history store (space, permissions, mount) and re-enable; see server logs for the cause. If the store is encrypted, confirm the .salt sidecar next to it is intact before purging.",
+		}
+	}
+	// CHAOS-149: the store opened and then lost its mapped files. The severity
+	// is the same `warn` as a store that never opened, for the same reason —
+	// the gateway serves normally without history — but the operator action is
+	// different: the damage is already recorded, so a RESTART is the recovery,
+	// and it is the restart that quarantines the directory and starts a new
+	// store. Reported before the Recovered/residual branches so a node that
+	// self-healed at boot and then faulted again reports the live fault rather
+	// than the older recovery.
+	if h.RuntimeDegraded {
+		return OperatorContractCheck{
+			Code:   "request_history",
+			Status: diagWarn,
+			Message: fmt.Sprintf("request-history store stopped being readable after %d contained memory fault(s) on its mapped files — history is neither saved nor queryable until this node restarts",
+				h.RuntimeMemoryFaults),
+			OperatorAction: "Check the data volume for the history store (damaged, full, or unmounted) and restart this node: the restart quarantines the damaged store as a .corrupt.* copy and begins a new one.",
 		}
 	}
 	if h.Recovered {

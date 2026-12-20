@@ -20,21 +20,29 @@ follow-up and finds the DEFERRAL'S REACHABILITY ARGUMENT WRONG in three ways.
 (1) The kill is reproducible on the production path: a `.sst` damaged under an
 open, healthy store turns the next `Store.Query` into `fatal error: fault`
 (SIGBUS in `fb.(*TableIndex).Offsets` ← `table.(*Iterator).seekFrom` ←
-`logstore.go:633`) — not a panic, so `recover()` cannot see it. (2) The reads
-are NOT admin-driven. `logguard.runDiskGuard` reads the store on a SIXTY-SECOND
-janitor tick (`logstore.go:318`, `startLogStoreRetention(..., time.Minute)`),
-and `deletePass` iterates with `PrefetchValues=true` — value-log reads off the
-same mapping. Once a node reaches its configured size cap, which is the steady
-state of any busy gateway with history on, that delete pass runs every minute
-FOREVER, so the window is not an admin opening a panel; it is ≤60 s after every
-boot, unattended. (3) The janitor already runs inside
-`runGuarded("logstore_retention", …)` (`crashguard.go:446`), a panic guard that
-CANNOT see the one failure its own read path produces — the exposure looks
-covered and is not. The correlation is the sharp part: `handleDiskCritical` →
-`CleanupBytes` is reached BECAUSE the volume is in trouble, which is the same
-condition that produces the fault, so the code that runs to save the disk is the
-code that reads the damaged mapping. `storeguard.Open` does not help after the
-fact — it quarantines a directory a previous process died INSIDE `badger.Open`;
+`logstore.go:633`) — not a panic, so `recover()` cannot see it. (2) "Admin-driven" understates
+WHO and WHAT. The query path is `/api/logs?source=store`, whose route minimum is
+**`RoleViewer`** (`ui_routes_meta.go:178`, `apiLogs`'s own
+`requireRole(w, r, RoleViewer)` at `ui_config.go:340`) — so the least-privileged
+authenticated role, taking the single most natural action after a storage
+incident, LOOKING AT THE LOGS, kills an in-line gateway carrying production
+traffic. A read-only information request is an availability weapon, and it is
+the operator's own diagnosis that fires it. (3) The retention janitor reads the
+same store every sixty seconds (`logstore.go:318`,
+`startLogStoreRetention(..., time.Minute)`) from inside
+`runGuarded("logstore_retention", …)` (`crashguard.go:446`) — a panic guard that
+CANNOT see a fault — and `handleDiskCritical` → `CleanupBytes` is reached
+BECAUSE the volume is in trouble, the same condition that produces the fault.
+**Measured correction, recorded rather than quietly dropped:** on a store whose
+whole key space was warmed by the reconcile scan `OpenTTL` runs at open, that
+janitor pass completes WITHOUT touching the damaged mapping, because
+`deletePass` rewinds from the oldest key and this store's sub-1-MiB entries live
+inline in the table blocks. The unattended-trigger half of this claim is
+therefore an argument from code (the open scan stops at the scan cap and the
+block cache is finite, so a larger store has an unwarmed tail) and not a
+measurement, and the dated review states it that way. The MEASURED kill is the
+seek path, and the claim stands on that. `storeguard.Open` does not help after
+the fact — it quarantines a directory a previous process died INSIDE `badger.Open`;
 here the open succeeds every time and the process dies a minute later, so the
 marker is clear, nothing is quarantined, and the result is a permanent
 boot→60s→SIGBUS crash loop with no log line and no quarantine. Id claimed in

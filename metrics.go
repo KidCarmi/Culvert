@@ -1321,7 +1321,12 @@ culvert_geo_policy_unresolved_total %d
 	// across restarts even after the store self-healed.
 	lsh := logStoreHealthState()
 	lsAvailable, lsRecovered := 0, 0
-	if lsh.Available {
+	// CHAOS-149: this gauge's contract is "open and SAVING HISTORY", and it was
+	// sourced purely from the lifecycle record — so a store whose mapped files
+	// the volume damaged at 03:00 kept reporting 1 while every write was
+	// dropped and every query refused. A latched runtime degradation is
+	// reported as 0, which is what the HELP text already promised.
+	if lsh.Available && !lsh.RuntimeDegraded {
 		lsAvailable = 1
 	}
 	if lsh.Recovered {
@@ -1338,10 +1343,15 @@ culvert_logstore_recovered %d
 # HELP culvert_logstore_quarantined_copies Quarantined (.corrupt.*) copies of the request-history store still on the data volume
 # TYPE culvert_logstore_quarantined_copies gauge
 culvert_logstore_quarantined_copies %d
+
+# HELP culvert_logstore_memory_faults_total Contained memory faults reading the request-history store's mapped files; non-zero means the data volume damaged the store while it was open and history is neither saved nor queryable until this node restarts
+# TYPE culvert_logstore_memory_faults_total counter
+culvert_logstore_memory_faults_total %d
 `,
 		lsAvailable,
 		lsRecovered,
 		lsh.ResidualCopies,
+		lsh.RuntimeMemoryFaults,
 	)
 
 	// CHAOS-54: SOCKS5 accept-loop health. Emitted ONLY when a SOCKS5 listener
