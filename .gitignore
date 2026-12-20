@@ -51,6 +51,9 @@ fileprofiles.json
 # Environment files
 .env
 .env.*
+# Installer host record of trust overrides (ADR-0066 RC6), written into the
+# stack dir when the installer runs from a checkout. Host state, never source.
+.install-posture.jsonl
 
 # Editor cruft
 .DS_Store
