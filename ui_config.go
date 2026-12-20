@@ -1428,7 +1428,7 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	if patternsOK {
 		// DPI bypass hosts — applied before the single Save so both halves
 		// of the envelope persist atomically.
-		importScanBypassHosts(&b, replaceMode)
+		warnings = append(warnings, importScanBypassHostsWarnings(&b, replaceMode)...)
 		if err := dpiScanner.Save(); err != nil {
 			// 2E-A durability truth: the patterns are live in memory (more
 			// scanning — the safe direction), but the answer must not claim
@@ -1853,17 +1853,30 @@ func importCategoryTaxonomy(b *configBackup, replaceMode bool) {
 	}
 }
 
+// importScanBypassHostsWarnings is importScanBypassHosts for the import
+// handler: a refusal (a managed data plane, CFG-001) is logged and returned
+// as the import's warning; nothing changed.
+func importScanBypassHostsWarnings(b *configBackup, replaceMode bool) []string {
+	if err := importScanBypassHosts(b, replaceMode); err != nil {
+		logger.Printf("ConfigImport: DPI bypass hosts not imported: %v", err)
+		return []string{"DPI bypass hosts NOT imported: " + err.Error()}
+	}
+	return nil
+}
+
 // importScanBypassHosts applies the DPI bypass-host half of the
 // content_scan.json envelope. The caller runs this before its single
 // dpiScanner.Save() so patterns and bypass hosts persist in one atomic
 // envelope write. Empty/absent is skipped in both modes (no import wipes).
-func importScanBypassHosts(b *configBackup, replaceMode bool) {
+// On a managed data plane the store refuses an import that would add a host,
+// or change the list once the control plane has carried it (CFG-001:
+// control-plane owned); the error says so and nothing changed.
+func importScanBypassHosts(b *configBackup, replaceMode bool) error {
 	if len(b.ContentScanBypassHosts) == 0 {
-		return
+		return nil
 	}
 	if replaceMode {
-		dpiScanner.SetBypassHosts(b.ContentScanBypassHosts)
-		return
+		return dpiScanner.SetBypassHostsErr(b.ContentScanBypassHosts)
 	}
 	merged := b.ContentScanBypassHosts
 	existing := dpiScanner.BypassHosts()
@@ -1876,7 +1889,7 @@ func importScanBypassHosts(b *configBackup, replaceMode bool) {
 		seen[h] = struct{}{}
 		union = append(union, h)
 	}
-	dpiScanner.SetBypassHosts(union)
+	return dpiScanner.SetBypassHostsErr(union)
 }
 
 // mergeByName upserts incoming entries into existing by case-insensitive

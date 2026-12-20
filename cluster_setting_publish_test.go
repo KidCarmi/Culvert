@@ -36,6 +36,7 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"github.com/KidCarmi/Culvert/internal/fileblock"
+	"github.com/KidCarmi/Culvert/internal/scanner"
 	"github.com/KidCarmi/Culvert/internal/session"
 	"github.com/KidCarmi/Culvert/internal/ssrf"
 )
@@ -70,12 +71,14 @@ func cspIsolateSettingStores(t *testing.T) string {
 
 	origAction, origRequireCommit := defaultPolicyAction(), requireCommitEnabled()
 	origBL, origSSL, origFB, origCL := bl, sslBypass, fileBlocker, connLimiter
+	origDPI := dpiScanner
 	origNG, origBW := globalNodeGroups, globalBandwidth
 	origKill := authExemptDisabledRuntimeState()
 	t.Cleanup(func() {
 		setDefaultPolicyAction(origAction)
 		setRequireCommit(origRequireCommit)
 		bl, sslBypass, fileBlocker, connLimiter = origBL, origSSL, origFB, origCL
+		dpiScanner = origDPI
 		globalNodeGroups, globalBandwidth = origNG, origBW
 		setAuthExemptDisabled(origKill)
 	})
@@ -88,6 +91,8 @@ func cspIsolateSettingStores(t *testing.T) string {
 	bl = blocklist.New()
 	_ = bl.Load(blPath) // binds the path; no file yet
 	sslBypass = &SSLBypassMatcher{}
+	dpiScanner = scanner.New(1 << 20)
+	_ = dpiScanner.Load(filepath.Join(dir, "content_scan.json")) // binds the path; no file yet
 	fileBlocker = fileblock.NewBlocker()
 	connLimiter = newConnLimiter()
 	globalNodeGroups = NewNodeGroupStore(filepath.Join(dir, "node_groups.json"))
@@ -131,11 +136,11 @@ func cspServed(t *testing.T) ConfigSnapshot {
 // poll into a fresh snapshot (fetchAndApply) and then applies it field by field
 // with the empty-value semantics config_surfaces.go records for the field's
 // ConfigSnapshot binding; this models exactly that. A field the apply SKIPS
-// when it is zero (semNilSkipEmptyWipe: a nil slice, i.e. absent or omitted
-// from the wire; semSkipIfZero / semValidatedSkip: "" or 0) keeps prev's
-// value; a non-nil empty slice is an authoritative wipe; a semAlwaysReplace
-// field takes the served value even when the wire omitted it ("" stops the
-// OTLP exporter). Decoding into a zero value alone made an omitted field
+// when it is zero (semNilSkipEmptyWipe: a nil slice, map or presence pointer,
+// i.e. absent or omitted from the wire; semSkipIfZero / semValidatedSkip: ""
+// or 0) keeps prev's value; a non-nil empty slice, map or pointer to "" is an
+// authoritative wipe ("" stops the OTLP exporter); a semAlwaysReplace field
+// takes the served value even when the wire omitted it. Decoding into a zero value alone made an omitted field
 // indistinguishable from an authoritative empty one, so a door whose clear
 // never reaches the fleet passed (Codex review of #2187); decoding over prev
 // alone kept an omitted always-replace scalar the data plane actually clears.
@@ -244,7 +249,7 @@ func cspLiveSecurity() string {
 }
 func cspViewConnCap(s ConfigSnapshot) string { return fmt.Sprint(s.MaxConnsPerIP) }
 func cspLiveConnCap() string                 { return fmt.Sprint(connLimiter.MaxPerIP()) }
-func cspViewOTLP(s ConfigSnapshot) string    { return s.OTLPEndpoint }
+func cspViewOTLP(s ConfigSnapshot) string    { return derefOr(s.OTLPEndpoint, "") }
 func cspLiveOTLP() string                    { return globalOTLP.Endpoint() }
 func cspViewRewrite(s ConfigSnapshot) string { return cspRewriteSummary(s.RewriteRules) }
 func cspLiveRewrite() string                 { return cspRewriteSummary(rewriter.List()) }
@@ -337,6 +342,18 @@ func cspDoors() []cspDoor {
 			seed: func(t *testing.T) { cspSeed(t, func() { bl.AddException("csp-exc-del.example") }) },
 			edit: func() *httptest.ResponseRecorder {
 				return ppDo(apiBlocklistExceptions, "DELETE", "/api/blocklist/exceptions?host=csp-exc-del.example", nil)
+			}},
+		// The DPI bypass hosts exempt hosts from the synced DPI patterns:
+		// ConfigSnapshot carries them (dpi_bypass_hosts) since the same
+		// CFG-001 owner decision made them control-plane owned.
+		{name: "PUT /api/dpi/bypass (add)", view: cspViewDPIBypass, live: cspLiveDPIBypass,
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiContentScanBypass, "PUT", "/api/dpi/bypass", map[string]any{"hosts": []string{"csp-byp.example"}})
+			}},
+		{name: "PUT /api/dpi/bypass (clear)", view: cspViewDPIBypass, live: cspLiveDPIBypass,
+			seed: func(t *testing.T) { cspSeed(t, func() { dpiScanner.SetBypassHosts([]string{"csp-byp-del.example"}) }) },
+			edit: func() *httptest.ResponseRecorder {
+				return ppDo(apiContentScanBypass, "PUT", "/api/content-scan/bypass", map[string]any{"hosts": []string{}})
 			}},
 	}
 	policyDoors := []cspDoor{
@@ -716,6 +733,17 @@ func cspViewExceptions(s ConfigSnapshot) string {
 }
 
 func cspLiveExceptions() string { return strings.Join(bl.ListExceptions(), ",") }
+
+// cspViewDPIBypass / cspLiveDPIBypass compare the published DPI bypass list
+// with the control plane's own.
+func cspViewDPIBypass(s ConfigSnapshot) string {
+	if s.DPIBypassHosts == nil {
+		return "<absent>"
+	}
+	return cspSorted(s.DPIBypassHosts)
+}
+
+func cspLiveDPIBypass() string { return cspSorted(dpiScanner.BypassHosts()) }
 
 func TestClusterSettingPublish_EveryDoorPublishes(t *testing.T) {
 	for _, d := range cspDoors() {

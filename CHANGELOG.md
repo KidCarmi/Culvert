@@ -31,6 +31,27 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   to one no longer turns the feed on. An HA standby whose own file carried a
   newer schema now runs the full feed configuration it adopts from its leader,
   instead of publishing the feed as disabled to every data plane once promoted.
+
+- **An absent cluster-snapshot field no longer resets a data plane's setting
+  (CLU-010).** The snapshot carried the public base URL, forwarded-header trust
+  and the OTLP endpoint as `omitempty` scalars, so a field missing from a
+  snapshot reset the data plane's value (base URL cleared, trust turned off,
+  OTLP stopped), and the two threat-feed maps were imported as one pair, so a
+  map missing beside its partner wiped the data plane's copy. A current control
+  plane never actually omitted these values, so fleet behaviour is unchanged;
+  what changes is that a snapshot can now say "no update" for them, and the
+  data plane honours it. A control plane now stamps a `presence_explicit` capability marker and always sends those
+  three settings with their explicit value, empty and false included. Under the
+  marker a data plane keeps its last-known value of an absent field, applies a
+  present one exactly (an empty base URL clears, `false` disables
+  forwarded-header trust, an empty endpoint stops both OTLP exporters), and
+  applies each threat map on its own: `null` keeps that map, `{}` clears it. A
+  threat feed that holds nothing is sent as absent, never as a clear of the
+  fleet's threat data. Mixed versions: a snapshot without the marker (an older
+  control plane, whose omission meant disabled) is applied exactly as before,
+  so its disables still reach new data planes; an older data plane ignores the
+  marker and reads the always-present values as it did.
+
 - **Data planes now enforce the blocklist in the control plane's mode
   (management-surface finding F13).** The configuration snapshot carried the
   blocklist's hosts but not its mode, so a control plane in **allow** mode
@@ -55,6 +76,24 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   mode set locally on a data plane (its `.mode` file or the door) is replaced
   by the next snapshot from a current control plane, and the door is refused
   on an HA standby as other distributed settings are.
+
+- **A local feed can no longer remove the control plane's blocklist or threat
+  intelligence on a managed data plane (CFG-001 owner decision 2).** A local
+  blocklist feed that also listed a host the control plane blocks took that
+  host's attribution, so removing the feed with "purge entries" unblocked it.
+  Entries the control plane supplies now stay the control plane's: purging a
+  local feed removes only that feed's own entries, the "remove unattributed
+  entries" cleanup removes nothing on a managed data plane, and a control-plane
+  update keeps the node's own feed entries in block mode (in allow mode they
+  are still not enforced, as they would be grants). A local threat-feed
+  refresh no longer takes over a control-plane entry, so a later refresh
+  cannot drop it. **Behaviour change:** on a managed data plane the
+  unattributed cleanup reports 0 removed, and a host the control plane stops
+  supplying while a local feed still lists it is unblocked until that feed's
+  next sync. Standalone and HA blocklists are unchanged. The threat-feed rule
+  applies on every role; it matters only on a node that has left a cluster,
+  which already kept its control-plane entries and now keeps them also when
+  a local feed lists them.
 
 - **On a managed data plane the control plane's blocklist cannot be widened
   locally (CFG-001 owner decision: blocklist mode, exceptions and DPI bypass
@@ -94,6 +133,43 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   from a current control plane. **Upgrade:** an older data plane ignores the
   field; an upgraded data plane whose last-known-good configuration lacks it
   fetches the full configuration on its first poll.
+
+- **On a managed data plane a local DPI bypass host can no longer exempt
+  traffic from the control plane's DPI (CFG-001 owner decision: blocklist mode,
+  exceptions and DPI bypass hosts are control-plane owned; local configuration
+  must not neutralize central policy).** The control plane distributed its DPI
+  content-scan patterns but not the bypass hosts that skip them, so a data
+  plane's own bypass list let responses from those hosts through unscanned, and
+  a host the control plane bypasses was still scanned on its data planes. Now:
+  - the bypass hosts travel with the patterns (new snapshot field
+    `dpi_bypass_hosts`, `[]` when there are none) and are installed with them
+    in one step (an invalid pattern installs neither) and persisted. Like every
+    other distributed list, the control plane sends them once its DPI file
+    restored them or an operator changed the bypass hosts (a pattern edit
+    proves nothing about them, and a missing or unreadable file is never sent
+    as a clear); a snapshot without
+    the field (an older control plane, or one whose list is unproven) keeps the
+    data plane's last-known list — absence is not an update, and never an
+    empty list;
+  - `PUT /api/dpi/bypass` (and its alias `/api/content-scan/bypass`) answers
+    **409** on a managed data plane for any added host, and for any change once
+    the control plane has sent its list (until then the data plane's own hosts
+    stay removable: a removal only narrows the bypass); on a control plane it
+    publishes the change to the fleet;
+  - the scanner refuses the same local writes, so a configuration import or
+    rollback on a managed data plane no longer adds a bypass host or changes
+    the control plane's list (an import reports a warning);
+  - a delta update that changes the list falls back to the full configuration;
+  - the DPI tab shows the bypass list read-only on a managed data plane (the
+    `GET /api/dpi/bypass` response gains `editable`, like the patterns GET).
+  Standalone gateways, control planes and HA pairs keep their local door.
+  **Behaviour change:** a control plane's bypass hosts now apply on its data
+  planes, and a data plane's own list is replaced by the first snapshot from a
+  current control plane that carries one. On disk, `content_scan.json` now
+  records whether its bypass list is known (`bypass_hosts`, `[]` included);
+  older binaries read it unchanged. **Upgrade:** an older data plane ignores
+  the field; an upgraded data plane whose last-known-good configuration lacks
+  it fetches the full configuration on its first poll.
 
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and

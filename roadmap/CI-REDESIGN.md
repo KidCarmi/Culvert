@@ -5023,10 +5023,10 @@ request.
    still a retry, which needs the owner's approval under the no-retries rule.
    Until then the gate stays fail-closed, and such a run gets its single
    allowed re-run.
-4. **Variant 2.** Its evidence blocker, the partition-correlated
-   `idp_metadata_health.go` block, is removed (§29). A fresh paired trial and
-   the proposal are in §31; the cost trade (twice the concurrent runners)
-   remains the owner's decision.
+4. **Variant 2. Adopted (§31).** Its evidence blocker, the
+   partition-correlated `idp_metadata_health.go` block, was removed (§29); the
+   owner accepted the cost trade (twice the concurrent root runners) after the
+   paired trial in §31.1.
 
 ## 29. Coverage blocks pinned at their nondeterministic source (2026-12-19)
 
@@ -5289,8 +5289,8 @@ when the lane becomes the bound again.
 
 * **The root path.** It ends last under Variant 1. Variant 2 cut it by 34 %
   (§28.3). Its evidence blocker, the partition-correlated coverage block, is
-  removed (§29). Adopting it is the owner's decision recorded in §28.3:
-  twice the concurrent runners for about the same runner minutes.
+  removed (§29). It was adopted in §31: twice the concurrent root runners
+  for about +8 % raw runner time.
 * **The lane, as a second step after the root path.** The structural lever is
   the 22 % `go/types` share: each discovery load type-checks the
   (body-stripped) standard library again. Loading out-of-checkout
@@ -5392,11 +5392,14 @@ refreshes once.
   ×20 under `-race`.
 * `golangci-lint --new-from-rev origin/main`: 0 issues.
 
-### 31.3 Decision: the owner's
+### 31.3 Decision: adopted (owner approval, 2026-12-20)
 
-The change itself is three lines: `shards: 8` in `pr-fast-gate.yml` and
-`qa-gate.yml`, and `qaRaceShardCount = "8"`. It is prepared separately and
-not merged without the owner's approval.
+The owner approved Variant 2 on both gates after §31.1. This supersedes
+§28.3's "keep Variant 1". The change itself is three lines: `shards: 8` in
+`pr-fast-gate.yml` and `qa-gate.yml`, and `qaRaceShardCount = "8"`, which
+both gates' workflow tests share, so a split count fails them. Same-SHA
+qualification of the change (unsharded reference against the 8-shard
+partition, Fast and QA) is recorded in its pull request.
 
 * **For.** About 1–3 min (roughly 10–20 %) off the Fast PR gate in typical
   runs, with identical verification (§31.1, §29.3).
