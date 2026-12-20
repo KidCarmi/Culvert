@@ -9521,7 +9521,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "post": {
-        "description": "Add blocklist entry.",
+        "description": "Add blocklist entry. On a managed data plane that enforces its control plane's allow mode the request is refused with 409 before any change (a listed host is an allowed host there, so a local entry would widen the control plane's policy); in block mode a local entry is only a restriction and is accepted.",
         "operationId": "addBlocklistEntry",
         "requestBody": {
           "content": {
@@ -9549,6 +9549,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -9585,7 +9588,7 @@
     },
     "/api/blocklist/exceptions": {
       "delete": {
-        "description": "Removes a host from the blocklist exception list.",
+        "description": "Removes a host from the blocklist exception list. Published to data planes on a control plane (cluster_publish_rejected on a publish refusal); refused with 409 before any change on a managed data plane once its control plane has sent its exceptions, which are then control-plane managed. Until then (an older control plane, or one that sends none) the data plane's exceptions are its own and may be removed, never added, because a removal only restricts.",
         "operationId": "deleteBlocklistException",
         "parameters": [
           {
@@ -9614,6 +9617,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -9685,7 +9691,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "post": {
-        "description": "Adds host(s) to the blocklist exception list.",
+        "description": "Adds host(s) to the blocklist exception list. The exceptions are cluster-synced (blocklist_always_allowed), so on a control plane the change is published to data planes; a publish refusal adds cluster_publish_rejected. On a managed data plane the exceptions are control-plane managed and the request is refused with 409 before any change.",
         "operationId": "addBlocklistException",
         "requestBody": {
           "content": {
@@ -9714,6 +9720,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -9985,7 +9994,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "post": {
-        "description": "Switches the blocklist between block-list and allow-list mode.",
+        "description": "Switches the blocklist between block-list and allow-list mode. The mode is cluster-synced with the host list it qualifies; on a control plane the change is published to data planes (a refused publish adds cluster_publish_rejected to the response), and on a managed data-plane node it is refused with 409 before any change.",
         "operationId": "setBlocklistMode",
         "requestBody": {
           "content": {
@@ -10014,6 +10023,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {

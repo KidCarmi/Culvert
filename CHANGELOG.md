@@ -31,6 +31,69 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   to one no longer turns the feed on. An HA standby whose own file carried a
   newer schema now runs the full feed configuration it adopts from its leader,
   instead of publishing the feed as disabled to every data plane once promoted.
+- **Data planes now enforce the blocklist in the control plane's mode
+  (management-surface finding F13).** The configuration snapshot carried the
+  blocklist's hosts but not its mode, so a control plane in **allow** mode
+  (only the listed hosts are reachable) published its allow-list and every
+  data plane, in its default block mode, **blocked exactly those hosts and
+  allowed every other destination**. The snapshot now carries the mode as the
+  optional `blocklist_mode` field. A data plane installs the mode together
+  with the list, in one step, so no request is judged by one under the other,
+  and records it in its `.mode` sidecar so a restart keeps it. A snapshot from
+  an older control plane (no field) or with an unrecognized value leaves the
+  data plane's own mode in place; an incremental update that changes the mode
+  is applied through a full snapshot instead. `POST /api/blocklist/mode` on a
+  control plane now publishes the change to the fleet, as a SIGHUP reload that
+  changes the mode does; on a managed data plane it is refused with **409**
+  (the control plane owns the setting), and `GET` now checks the viewer role in
+  the handler.
+  **Upgrade:** an older data plane ignores the field and stays inverted until
+  it is upgraded. An upgraded data plane whose last-known-good configuration
+  was written without the mode fetches the full configuration on its first
+  poll instead of treating that version as current, so it takes the control
+  plane's mode without waiting for another change. **Behaviour change:** a
+  mode set locally on a data plane (its `.mode` file or the door) is replaced
+  by the next snapshot from a current control plane, and the door is refused
+  on an HA standby as other distributed settings are.
+
+- **On a managed data plane the control plane's blocklist cannot be widened
+  locally (CFG-001 owner decision: blocklist mode, exceptions and DPI bypass
+  hosts are control-plane owned; local configuration must not neutralize
+  central policy).** Carrying the mode made a control plane's **allow** mode
+  reach its data planes, where a listed host is an allowed host, so every
+  local entry turned into a grant the control plane never made: an admin's
+  manual block was put back into the list after each update, a manual mark
+  kept a host allowed after the control plane revoked it, a local feed merged
+  new allowed hosts, and a local exception let through a host the allow-list
+  does not name. Now:
+  - the control plane's blocklist **exceptions** travel with the list and the
+    mode (new snapshot field `blocklist_always_allowed`, `[]` when there are
+    none) and are installed with them in one step. Like every other
+    distributed list, the control plane sends them once it has restored or
+    changed its blocklist (an unreadable exceptions file is never sent as a
+    clear); a snapshot without the field (an older control plane, or one that
+    restored nothing) keeps the data plane's last-known exceptions — absence
+    is not an update, and never an empty set;
+  - under the control plane's allow mode a data plane enforces no local entry:
+    `POST /api/blocklist` answers **409**, a local feed merges nothing, and a
+    manual block keeps its attribution but is enforced again only when the
+    control plane returns to block mode. In block mode a local entry is only a
+    restriction and is accepted as before;
+  - `POST /api/blocklist/exceptions` answers **409** on a managed data plane,
+    and so does `DELETE` once the control plane has sent its exceptions (until
+    then the data plane's own exceptions stay removable: a removal only
+    restricts); on a control plane both publish the change to the fleet;
+  - an exceptions file is now loaded even when there is no blocklist file
+    (a node that only ever excepted hosts lost them on its next exception
+    change);
+  - the store refuses local mode and exception writes on a managed data plane,
+    so a configuration import or rollback there no longer changes them.
+  Standalone gateways, control planes and HA pairs keep every local door.
+  **Behaviour change:** a control plane's exceptions now apply on its data
+  planes, and a data plane's own exceptions are replaced by the first snapshot
+  from a current control plane. **Upgrade:** an older data plane ignores the
+  field; an upgraded data plane whose last-known-good configuration lacks it
+  fetches the full configuration on its first poll.
 
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/ancestry"
+	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"github.com/KidCarmi/Culvert/internal/catoverride"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/mcp/cpdp"
@@ -71,6 +72,34 @@ type ConfigSnapshot struct {
 	// enrols after the CP's last provider was removed still refuses
 	// authentication-required traffic instead of starting fresh.
 	ProxyAuthEstablished bool `json:"proxy_auth_established,omitempty"`
+
+	// BlocklistMode is what BlockedHosts means: "block" (the listed hosts are
+	// blocked) or "allow" (only the listed hosts are allowed). Without it a
+	// control plane in allow mode published its allow-list and every data
+	// plane enforced it as a block-list — the allowed hosts blocked, every
+	// other destination allowed (management-surface finding F13). A current
+	// CP always sets it. omitempty PRESENCE field: absent (a snapshot from an
+	// older CP) ⇒ the DP keeps its own mode; an unrecognized value is ignored
+	// the same way and logged. Applied with the list in one critical section
+	// (applySnapshotBlocklist); a delta reply that changes it is declined for
+	// the full path (applyBlocklistDeltaSnapshot).
+	BlocklistMode string `json:"blocklist_mode,omitempty"`
+
+	// BlocklistAlwaysAllowed is the blocklist's exception set
+	// (/api/blocklist/exceptions; the wire name avoids "exception", which this
+	// surface reserves for PAC governance metadata it must never carry): the
+	// hosts the control plane never blocks, in
+	// either mode (CFG-001 owner decision of 2026-12-19: a managed data
+	// plane's exceptions are the control plane's, so a local one can neither
+	// unblock what the fleet blocks nor, in allow mode, reach what its
+	// allow-list does not name). PRESENCE field, captured like every other
+	// owner list (wireList, CLU-010): a CP whose exceptions are authoritative
+	// sends them, [] when it excepts nothing, and the DP replaces its
+	// exceptions with them in the same critical section as the list and mode.
+	// Absent (nil — an older CP, or a CP that restored nothing) is not an
+	// update: the DP keeps its last-known exceptions and its local door stays
+	// closed (no authority transfer). No omitempty (WireWipeCapable).
+	BlocklistAlwaysAllowed []string `json:"blocklist_always_allowed"`
 
 	// Full policy sync — all policy state pushed from CP to DP.
 	//
@@ -248,8 +277,10 @@ type ConfigSnapshot struct {
 // these sizes cost lookups nothing at request time.
 const (
 	maxSnapBlockedHosts = 2_000_000
-	maxSnapIPList       = 2_000_000
-	maxSnapPolicyRules  = 10_000
+	// Exceptions are hand-curated overrides, not a feed: a structural bound.
+	maxSnapBlocklistExceptions = 100_000
+	maxSnapIPList              = 2_000_000
+	maxSnapPolicyRules         = 10_000
 	// url_categories is a list of category DEFINITIONS (named groups), not hosts —
 	// the realistic entry count is hundreds to low-thousands. The host volume
 	// lives in each entry's Hosts list and is bounded separately by
@@ -408,6 +439,7 @@ type snapshotSliceCap struct {
 func configSnapshotSliceCaps(snap ConfigSnapshot) []snapshotSliceCap {
 	return []snapshotSliceCap{
 		{"blocked_hosts", len(snap.BlockedHosts), maxSnapBlockedHosts},
+		{"blocklist_always_allowed", len(snap.BlocklistAlwaysAllowed), maxSnapBlocklistExceptions},
 		{"ip_list", len(snap.IPList), maxSnapIPList},
 		{"policy_rules", len(snap.PolicyRules), maxSnapPolicyRules},
 		{"ssl_bypass_patterns", len(snap.SSLBypassPatterns), maxSnapSSLBypassPatterns},
@@ -1889,15 +1921,53 @@ func applySnapshotPolicyAndTraffic(snap ConfigSnapshot) {
 // path's order and semantics are byte-identical to before the split.
 func applySnapshotBlocklist(snap ConfigSnapshot) {
 	// In-place feed-entry replacement preserves the package-global bl's path /
-	// mode / manual / exceptions (the DP-local state that isn't in the cluster
+	// manual / exceptions (the DP-local state that isn't in the cluster
 	// snapshot). The previous wholesale `bl = newBL` pattern zeroed those local
 	// fields and orphaned the persistence path so caller-side Save became a
 	// no-op (CL-1 final gap, P3.4). ReplaceFeedEntries touches only exact +
 	// wildcards under bl.mu.Lock (and resets the synced fingerprint to the CP
 	// list's fingerprint); bl.Save() then persists via the Bucket-4-hardened
 	// atomicWriteFile path.
-	bl.ReplaceFeedEntries(snap.BlockedHosts)
+	//
+	// The mode (F13) is installed in the SAME critical section as the list, so
+	// no request is ever judged by the new list under the old mode or the old
+	// list under the new one: on a block→allow change the new allow-list read
+	// as a block-list would allow every host it does not name, and on
+	// allow→block the old allow-list read as a block-list would do the same
+	// (and either half-applied order allows the hosts one of the lists names).
+	// The adopted mode is persisted to the .mode sidecar, as the operator door
+	// persists it, so a restart before the next snapshot keeps it; the
+	// last-good snapshot replay re-applies it too. Absent or unrecognized ⇒ the
+	// node keeps its own mode (a snapshot from an older CP).
+	//
+	// The exceptions ride in the same section for the same reason: they
+	// override the list in either mode. Absent (an older CP) keeps the node's
+	// last-known exceptions; [] replaces them with none.
+	mode, _ := snapshotBlocklistMode(snap.BlocklistMode, snap.Version)
+	state := blocklist.ControlPlaneState{Hosts: snap.BlockedHosts, Mode: mode}
+	if snap.BlocklistAlwaysAllowed != nil {
+		state.Exceptions, state.ExceptionsSet = snap.BlocklistAlwaysAllowed, true
+	}
+	if err := bl.ApplyControlPlane(state); err != nil {
+		logger.Printf("DataPlane: blocklist policy from config v%d is enforced but was not fully persisted: %v",
+			snap.Version, err)
+	}
 	bl.Save()
+}
+
+// snapshotBlocklistMode validates the blocklist mode a snapshot carries. ok is
+// false when the snapshot carries none (an older CP) or an unrecognized value;
+// the latter is logged, and in both cases the node keeps its own mode.
+func snapshotBlocklistMode(raw string, version int64) (mode string, ok bool) {
+	switch raw {
+	case "allow", "block":
+		return raw, true
+	case "":
+		return "", false
+	}
+	logger.Printf("DataPlane: config v%d carries an unrecognized blocklist mode %q; this node keeps its own mode %q",
+		version, sanitizeLog(raw), bl.Mode())
+	return "", false
 }
 
 // applySnapshotAdmission applies the IP filter and rate-limit settings before
@@ -2612,6 +2682,7 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	snap := ConfigSnapshot{
 		Epoch:                 globalHA.CurrentEpoch(), // ADR-0005 S3: DP-side fence input
 		BlockedHosts:          bl.List(),
+		BlocklistMode:         bl.Mode(),
 		IPFilterMode:          ipf.Mode(),
 		IPList:                ipf.List(),
 		RateLimitRPM:          rl.Limit(),
@@ -2712,6 +2783,10 @@ func captureOwnedLists(snap *ConfigSnapshot) {
 	ps, policyAuth := policyStore.SnapshotForPublish()
 	snap.PolicyRules = wireList("policy_rules", ps.Rules, policyAuth)
 	snap.PolicyVersion = ps.Version
+	// Blocklist exceptions (CFG-001): the list and mode always travel; the
+	// exceptions travel as an owner list, absent while unproven.
+	blExceptions, blExceptionsAuth := bl.ExceptionsForPublish()
+	snap.BlocklistAlwaysAllowed = wireList("blocklist_always_allowed", blExceptions, blExceptionsAuth)
 	sslPatterns, sslAuth := sslBypass.ListForPublish()
 	snap.SSLBypassPatterns = wireList("ssl_bypass_patterns", sslPatterns, sslAuth)
 	urlCats, urlCatsAuth := catStore.AllForPublish()

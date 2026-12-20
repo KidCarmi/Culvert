@@ -283,7 +283,8 @@ func TestSIGHUPReload_InlineUpstreamPasswordChangeIsNamed(t *testing.T) {
 // The blocklist mode (block/allow, the .mode sidecar) inverts enforcement, is
 // versioned by its admin door (apiBlocklistMode) and is restored by a
 // rollback. A reload that changes only the mode is audited and versioned like
-// that door. Like that door, it does not publish: the mode is node-local.
+// that door. Like that door, it publishes: the mode is distributed with the
+// list it gives meaning to (ConfigSnapshot.BlocklistMode, F13).
 func TestSIGHUPReload_BlocklistModeChangeIsAuditedAndVersioned(t *testing.T) {
 	rc6Fixture(t)
 	prevBL := bl
@@ -317,8 +318,11 @@ func TestSIGHUPReload_BlocklistModeChangeIsAuditedAndVersioned(t *testing.T) {
 	if got := rc6ReloadVersions() - versions0; got != 1 {
 		t.Errorf("the mode change wrote %d configuration versions, want 1 (as apiBlocklistMode)", got)
 	}
-	if got := globalConfigStore.Version() - v0; got != 0 {
-		t.Errorf("a node-local mode change published %d snapshots, want 0 (as apiBlocklistMode)", got)
+	if got := globalConfigStore.Version() - v0; got != 1 {
+		t.Errorf("a distributed mode change published %d snapshots, want 1 (as apiBlocklistMode)", got)
+	}
+	if served := globalConfigStore.Get().BlocklistMode; served != "allow" {
+		t.Errorf("after the reload data planes are served blocklist mode %q, the control plane enforces \"allow\"", served)
 	}
 	// The revert: the operator restores block mode by removing the sidecar.
 	// A restart would run block mode; so does the reload, and it says so.

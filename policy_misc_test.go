@@ -11,24 +11,16 @@ import (
 // ─── matchSchedule ────────────────────────────────────────────────────────────
 
 func TestMatchSchedule_WrongDay(t *testing.T) {
-	// This test sets days to empty except one specific day that is
-	// likely not today. We'll use a more deterministic approach:
-	// Set Days to include only a specific day that is NOT today.
-	today := time.Now().UTC().Weekday().String()[:3]
-	allDays := []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
-	var notToday []string
-	for _, d := range allDays {
-		if d != today {
-			notToday = append(notToday, d)
-			break // just need one day that isn't today
-		}
+	// A day list that excludes the instant's weekday does not match. The
+	// instant is fixed (a Wednesday, scheduleTestAt), so the test neither
+	// depends on today's weekday nor races midnight (CI-REDESIGN §29).
+	at := scheduleTestAt(t, "10:30")
+	if matchScheduleAt(&PolicySchedule{Days: []string{"Mon"}}, at) {
+		t.Error("matchScheduleAt with a day list excluding the instant's weekday should return false")
 	}
-	if len(notToday) == 0 {
-		t.Skip("Cannot determine a day that is not today")
-	}
-	s := &PolicySchedule{Days: notToday}
-	if matchSchedule(s) {
-		t.Error("matchSchedule with day not matching today should return false")
+	// Control: the same list with the instant's weekday matches.
+	if !matchScheduleAt(&PolicySchedule{Days: []string{"Mon", "Wed"}}, at) {
+		t.Error("matchScheduleAt with a day list including the instant's weekday should return true")
 	}
 }
 
@@ -49,23 +41,20 @@ func TestMatchSchedule_TimeRange_InRange(t *testing.T) {
 	}
 }
 
-func TestMatchSchedule_TimeRange_OutOfRange(_ *testing.T) {
-	// Use a time range that is guaranteed not to match current time:
-	// if current time is < 12:00, use 12:00-12:01; otherwise 00:00-00:01
-	now := time.Now().UTC()
-	cur := now.Format("15:04")
-	var start, end string
-	if cur < "12:00" {
-		start, end = "12:00", "12:01"
-	} else {
-		start, end = "00:00", "00:01"
+func TestMatchSchedule_TimeRange_OutOfRange(t *testing.T) {
+	// A window that does not hold the instant does not match. Both windows the
+	// old form chose between by reading the wall clock are checked at fixed
+	// instants, and asserted: the old form only checked for a panic, and which
+	// window it exercised depended on the UTC hour (CI-REDESIGN §29).
+	for _, tc := range []struct{ at, start, end string }{
+		{"10:30", "12:00", "12:01"},
+		{"13:00", "00:00", "00:01"},
+	} {
+		s := &PolicySchedule{TimeStart: tc.start, TimeEnd: tc.end}
+		if matchScheduleAt(s, scheduleTestAt(t, tc.at)) {
+			t.Errorf("matchScheduleAt(%s–%s) at %s should NOT match (outside window)", tc.start, tc.end, tc.at)
+		}
 	}
-	s := &PolicySchedule{
-		TimeStart: start,
-		TimeEnd:   end,
-	}
-	// This may or may not match depending on exact time — just ensure it doesn't panic
-	matchSchedule(s) // just verify no panic
 }
 
 func TestMatchSchedule_Timezone(t *testing.T) {

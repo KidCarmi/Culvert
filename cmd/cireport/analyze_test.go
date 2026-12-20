@@ -335,3 +335,34 @@ func TestAnalyze_FaultAndAuditFromRunName(t *testing.T) {
 		t.Errorf("a PR title was trusted as a run-name: class %s fault %q audit %s", r.Class, r.Config.Fault, r.Evidence.Audit.State)
 	}
 }
+
+// Shards packed onto one runner (CI-REDESIGN §28) are named "root shard 0+1":
+// every index in the name is a scheduled shard, and each maps to that job.
+// Anything else — a suffix, a stray separator — names no shard.
+func TestShardJobIndices_PackedNames(t *testing.T) {
+	for name, want := range map[string][]int{
+		"QA · Race + coverage (sharded) / Race · root shard 2":   {2},
+		"QA · Race + coverage (sharded) / Race · root shard 0+1": {0, 1},
+		"Race · root shard 4+5+6+7":                              {4, 5, 6, 7},
+		"Race · root shard 0+":                                   nil,
+		"Race · root shard +1":                                   nil,
+		"Race · root shard 0+1 (retry)":                          nil,
+		"Race · non-root packages":                               nil,
+	} {
+		if got := shardJobIndices(name); fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("shardJobIndices(%q) = %v, want %v", name, got, want)
+		}
+	}
+	views := []jobView{
+		{api: apiJob{Name: "Race · root shard 2+3", Conclusion: "failure"}},
+		{api: apiJob{Name: "Race · root shard 0+1", Conclusion: "success"}},
+		{api: apiJob{Name: "Race · root shard 9", Conclusion: "skipped"}},
+	}
+	if got := scheduledShardIndices(views); fmt.Sprint(got) != "[0 1 2 3]" {
+		t.Errorf("scheduled shards = %v, want [0 1 2 3] (a failed pack still scheduled both; a skipped job none)", got)
+	}
+	byIdx := shardJobsByIndex(views)
+	if byIdx[0] != &views[1] || byIdx[1] != &views[1] || byIdx[2] != &views[0] || byIdx[3] != &views[0] {
+		t.Errorf("each packed shard must map to its pack's job, got %v", byIdx)
+	}
+}
