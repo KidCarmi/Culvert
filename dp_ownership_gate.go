@@ -88,12 +88,13 @@ var dpRouteGates = map[string]dpRouteGate{
 	"/api/config/import":          dpHandler("a file that would change a governed setting is refused whole; the rest imports (importAuthorityConflicts)", "policy_rules", "blocklist"),
 	"/api/config/versions":        dpHandler("a rollback restores node-owned settings and leaves governed ones as published (applyConfigBackup)", "policy_rules", "blocklist"),
 
-	"/api/blocklist/feed": dpLocal("UNRESOLVED (CFG-001 open decision): this node's own blocklist feeds add entries alongside the control plane's; " +
-		"a full snapshot replaces them, and a feed purge can drop a host the control plane also lists"),
-	"/api/blocklist/feed/sync":             dpLocal("UNRESOLVED (CFG-001 open decision): runs this node's own blocklist feeds, see /api/blocklist/feed"),
+	"/api/blocklist/feed": dpLocal("decided, CFG-001 decision 2: this node may run its own blocklist feeds as separately attributed " +
+		"sources. The bound is in the blocklist store, not this gate: in allow mode a local entry is never enforced (a grant), " +
+		"and a feed purge or refresh never removes an entry the control plane supplies (store provenance, #2411)"),
+	"/api/blocklist/feed/sync":             dpLocal("decided, CFG-001 decision 2: runs this node's own blocklist feeds, bounded as for /api/blocklist/feed"),
 	"/api/policy-learning/recommendations": dpLocal("accepting a recommendation writes this node's policy draft only; committing the draft is refused"),
-	"/api/security-scan/feeds/sync": dpLocal("UNRESOLVED (CFG-001 open decision): fetches the public threat feeds this node also receives from the " +
-		"control plane; the data has two writers, the snapshot and this node's own sync loop"),
+	"/api/security-scan/feeds/sync": dpLocal("decided, CFG-001 decision 2: this node's own threat-feed refresh adds to the intelligence the " +
+		"control plane sends and never takes over or drops a control-plane entry (threatfeed provenance, #2411)"),
 }
 
 // dpGatedRows returns the governed rows the gate refuses for r on a managed
