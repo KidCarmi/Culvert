@@ -782,13 +782,30 @@ func applyScanStoresFromBackup(b *configBackup) {
 	//   - nil   → old/absent snapshot; leave bypass list untouched.
 	//   - []    → snapshot recorded zero bypass hosts; wipe.
 	//   - [...] → wholesale replace.
+	//
+	// On a managed data plane the bypass hosts are the control plane's
+	// (CFG-001): the store refuses a rollback that would add one, or change
+	// the list once the control plane has carried it, and the rest of the
+	// rollback proceeds.
 	if err := dpiScanner.Set(b.ContentScanPatterns); err == nil {
-		if b.ContentScanBypassHosts != nil {
-			dpiScanner.SetBypassHosts(b.ContentScanBypassHosts)
-		}
+		restoreDPIBypassHostsFromBackup(b.ContentScanBypassHosts)
 		if err := dpiScanner.Save(); err != nil {
 			logger.Printf("ConfigRollback: DPI patterns persist failed (enforced in memory, not on disk): %v", err)
 		}
+	}
+}
+
+// restoreDPIBypassHostsFromBackup applies a snapshot's bypass hosts (nil-skip:
+// an older snapshot leaves the list untouched; [] wipes). On a managed data
+// plane the store refuses a list that would add a host, or change the control
+// plane's list once it has carried it (CFG-001); the refusal is logged and the
+// rest of the rollback proceeds.
+func restoreDPIBypassHostsFromBackup(hosts []string) {
+	if hosts == nil {
+		return
+	}
+	if err := dpiScanner.SetBypassHostsErr(hosts); err != nil {
+		logger.Printf("ConfigRollback: DPI bypass hosts not restored: %v", err)
 	}
 }
 
