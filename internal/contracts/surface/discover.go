@@ -53,6 +53,16 @@ type Options struct {
 	// Either way the tree's release builds are checked against it
 	// (releaseEvidence).
 	Variants map[string][]Variant
+	// DepsFromExport loads every package outside the checkout from compiler
+	// export data instead of type-checking it from source (ADR-0067). It is
+	// for this repository's test suites only: `go list -export` COMPILES the
+	// packages it lists, the analysed tree included, and the trusted
+	// product-contracts job never builds the pull request's tree. No non-test
+	// file may set it (TestDepsFromExport_OnlyTestsSetIt in cmd/contractcheck).
+	DepsFromExport bool
+	// noReplaceRoots drops the in-checkout replace roots of DepsFromExport,
+	// for the negative control that proves checkoutSyntax fails closed.
+	noReplaceRoots bool
 	// skipEvidence turns that check off for this package's miniature
 	// fixtures, which have no release builds; unexported, so no caller
 	// outside the package can.
@@ -124,10 +134,15 @@ type discoverer struct {
 	// (discover_jsonstore.go).
 	jsonSites  []JSONSite
 	jsonUnread []string
+	// export and noRoots are Options.DepsFromExport and noReplaceRoots
+	// (discover_exportdeps.go).
+	export  bool
+	noRoots bool
 }
 
 // Discover finds every declaration point of the given products in the
-// repository at repo. It never builds or runs the analysed code.
+// repository at repo. It never builds or runs the analysed code, unless a
+// test sets Options.DepsFromExport.
 func Discover(repo string, products []Product, opts Options) (*Inventory, error) {
 	abs, err := filepath.Abs(repo)
 	if err != nil {
@@ -143,6 +158,8 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 		bodies:   map[string]*RouteBody{},
 		setBools: map[string]bool{},
 		flagSets: map[string][]string{},
+		export:   opts.DepsFromExport,
+		noRoots:  opts.noReplaceRoots,
 	}
 	if d.decoders == nil {
 		d.decoders = DefaultDecoders
@@ -188,20 +205,27 @@ func (d *discoverer) product(p Product, v Variant, first bool, base []string) (m
 	d.handlers = nil
 	d.variant = v.String()
 	env, buildFlags := v.loadEnv(base)
+	dir := filepath.Join(d.repo, p.ModuleDir)
+	patterns, err := d.loadPatterns(dir)
+	if err != nil {
+		return nil, err
+	}
 	cfg := &packages.Config{
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedSyntax |
-			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
-		Dir:        filepath.Join(d.repo, p.ModuleDir),
+		Mode:       d.loadMode(),
+		Dir:        dir,
 		Fset:       d.fset,
 		Env:        env,
 		BuildFlags: buildFlags,
 		ParseFile:  d.parseFile,
 	}
-	loaded, err := packages.Load(cfg, "./...")
+	loaded, err := packages.Load(cfg, patterns...)
 	if err != nil {
 		return nil, fmt.Errorf("surface: load %s for %s: %w", p.ModuleDir, v, err)
 	}
 	reach, external := d.reachable(loaded, p.Main)
+	if err := d.checkoutSyntax(reach); err != nil {
+		return nil, fmt.Errorf("surface: load %s for %s: %w", p.ModuleDir, v, err)
+	}
 	d.loadErrors(loaded, reach, first)
 	if len(reach) == 0 {
 		return nil, fmt.Errorf("surface: product main %q not found in %s for %s", p.Main, p.ModuleDir, v)
@@ -227,7 +251,7 @@ func (d *discoverer) product(p Product, v Variant, first bool, base []string) (m
 	d.jsonStores(p.Component, reach)
 	// Every package main in the module must be a declared product or tool.
 	for _, lp := range loaded {
-		if lp.Name == "main" {
+		if lp.Name == "main" && d.ownModule(lp) {
 			d.add(Decl{Kind: KindMain, Component: p.Component, Key: lp.PkgPath, Pos: d.relDir(lp.GoFiles)})
 		}
 	}

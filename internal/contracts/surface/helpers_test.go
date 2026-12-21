@@ -22,10 +22,12 @@ var stubDecoders = map[string]string{
 // testOptions runs `go list` hermetically: no workspace, no module proxy.
 // Every fixture component is loaded as linux/amd64 only (the build-variant
 // tests in variants_test.go pass their own variants), and the release-build
-// evidence check, which fixtures have no files for, is off.
+// evidence check, which fixtures have no files for, is off. Dependencies
+// outside the fixture load from export data (ADR-0067); the differential test
+// in discover_exportdeps_test.go holds the default loader to the same result.
 func testOptions() Options {
 	return Options{Decoders: stubDecoders, Env: append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOFLAGS=-mod=mod", "GOSUMDB=off"),
-		Variants: testVariants, skipEvidence: true}
+		Variants: testVariants, skipEvidence: true, DepsFromExport: true}
 }
 
 var linuxAMD64 = Variant{GOOS: "linux", GOARCH: "amd64"}

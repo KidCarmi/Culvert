@@ -1,8 +1,11 @@
 # ADR-0067: Contract-checker test runs load dependencies from export data
 
-- Status: **Proposed**, 2026-12-20, for owner review. This document changes no
-  code, gate or workflow. The loader lives in a protected path
-  (`internal/contracts/**`), so no implementation merges without owner approval.
+- Status: **Accepted**, 2026-12-21: the owner chose the test-only
+  export-data mode (owner decision 1). The trusted gate's "never built" rule
+  stands unchanged (decision 2). The implementation is in the same pull
+  request. It is in a protected path (`internal/contracts/**`), so it merges
+  only with the owner's approval of that pull request (decision 3).
+- Proposed 2026-12-20.
 - Numbering: ADR-0066 is the highest file on main at `aa79997f9`, and no open
   pull request adds an ADR above it.
 - Builds on:
@@ -53,8 +56,8 @@ Three additions keep it complete and fail-closed:
 2. **Fail-closed syntax check.** Any reached in-checkout package without syntax
    or type information is an error, never a silently skipped package.
 3. **Main check scoped.** The "every `package main` is a declared product"
-   check only looks under the module's own directory, so the extra roots do
-   not add their mains.
+   check skips the extra roots, so they do not add their mains. (The
+   implementation scopes it by module, not directory; see Decision 2.)
 
 Observed (local, 4 cores, toolchain from `go.mod`):
 
@@ -81,7 +84,7 @@ export file for each in-checkout package. In `product-contracts.yml` that is
 the pull request's code, built inside the trusted job. That crosses the
 boundary above.
 
-## Decision (proposed)
+## Decision
 
 Split by where the loader runs. The trusted gate is unchanged. The test suites
 get the fast loader.
@@ -90,24 +93,43 @@ get the fast loader.
    source. This is what the `contractcheck` binary does, including in the
    trusted job. Nothing in that job changes: no compilation of PR code, no new
    cache, same run time.
-2. **Test mode: export data.** A loader option, off by default, selects the
-   prototype's loading: no `NeedDeps`, local replaces as roots, the fail-closed
-   syntax check, and the scoped main check.
-3. **Only tests turn it on.** Both switches follow patterns already in the
-   code:
-   - `internal/contracts/surface` tests use an unexported field, like
-     `Options.skipEvidence`;
-   - `cmd/contractcheck` tests set a package variable in `TestMain`, like
-     `surfaceVariants`.
+2. **Test mode: export data.** `surface.Options.DepsFromExport`, off by
+   default, selects the prototype's loading (`discover_exportdeps.go`): no
+   `NeedDeps`, local replaces as roots, and the fail-closed syntax check. All
+   three run only in this mode; with it off, the code path is today's.
+   - **The main check is scoped by module, not by directory.** A package
+     counts only if go/packages marks its module as the main module.
+   - The prototype's directory rule was wrong: `third_party/saml` lies *under*
+     the repository root, so a `package main` inside a replaced module would
+     have counted. The real tree hid this because saml has none. The
+     differential fixture below has one, and it caught the bug.
+3. **Only tests turn it on.**
+   - `internal/contracts/surface` tests set it in `testOptions()`, beside
+     `skipEvidence`.
+   - `cmd/contractcheck` passes `surfaceDepsFromExport`, a package variable
+     only its `TestMain` sets, like `surfaceVariants`.
 
-   A static boundary test fails if any non-test file sets either switch.
-4. **The two loaders must agree.** A differential test loads the `ncrepo`
-   fixture both ways and requires identical inventories: declarations, issues,
-   deployments, route bodies.
+   The field is exported because `cmd/contractcheck` is another package.
+   `TestDepsFromExport_OnlyTestsSetIt` parses every non-test Go file in the
+   repository. It fails on any assignment, literal, address-of, positional
+   `Options` literal or reflection string that could turn the mode on. The
+   only exception is the one pass-through of `surfaceDepsFromExport`. A
+   detector control covers each pattern, and the test's non-vacuity check
+   requires that pass-through to be found exactly once.
+4. **The two loaders must agree** (`discover_exportdeps_test.go`). Two
+   differential tests require identical inventories, every `Inventory` field:
+   - the `ncrepo` fixture;
+   - a module with an in-checkout `replace` whose only setting is read inside
+     the replaced module, which also carries its own `package main`.
+
+   A third test checks that an out-of-checkout `replace` stays an external
+   module in both modes.
 5. **Negative controls.**
-   - With the local-replace roots removed, test mode must fail with the
-     fail-closed error, not return fewer declarations.
-   - With the default loader, the same fixture must still pass.
+   - With the replace roots removed, test mode refuses the load with the
+     fail-closed error; it does not return fewer declarations.
+   - The command's end-to-end test of the shipped registry
+     (`TestSurface_ShippedVariantsEndToEnd`) runs the default loader, as the
+     trusted workflow does.
 
 **Why this and not the prototype as written:** the trusted job is not on the
 PR's critical path. It takes about 1.3 min and runs in parallel with the Fast
@@ -148,13 +170,11 @@ scratch. The local empty-cache figure, 166 s against 27 s, suggests about 1.3 â†
   path, takes over. Expect 0â€“2 min per Fast run where the lane bounds the run.
   The implementation PR must measure this before claiming it.
 
-## Owner decisions needed
+## Owner decisions
 
-1. Accept the test-only export-data mode, choose the standard-library type
-   cache instead, or keep today.
-2. Confirm the trusted gate's "never built" rule stands as written. This ADR
-   assumes it does and does not touch it.
-3. Approve an implementation PR in `internal/contracts/**`.
+1. **Taken, 2026-12-21:** the test-only export-data mode.
+2. **Taken:** the trusted gate's "never built" rule stands as written.
+3. **Open:** approval to merge the implementation in `internal/contracts/**`.
 
 ## Qualification plan for the implementation PR
 
