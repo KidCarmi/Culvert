@@ -8,6 +8,38 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-22 — `CHAOS-150` CLAIMED (placeholder, commit one). Domain: the
+GEOIP READER'S MEMORY-MAPPED DATABASE AFTER A HEALTHY OPEN — the third and last
+mmap-backed reader in the tree with no fault containment, handed forward
+explicitly by CHAOS-74 (which built the containment, applied it to
+`internal/catdb` and called this reader's shape "the worst failure shape in the
+register, because containment is not available at all") and again by CHAOS-149
+§10.9 ("`internal/geoip` remains the third mmap-backed reader with no
+containment, as CHAOS-74 recorded. Untouched here"). `maxminddb` maps the whole
+`.mmdb` `PROT_READ|MAP_SHARED` (`reader_mmap.go` → `mmap_unix.go`) and every
+`Reader.Country` walks the search tree straight out of that mapping
+(`node.go:14` `nodeReader24.readLeft`), so a volume that can no longer supply a
+page raises SIGBUS, which the Go runtime delivers as `fatal error: fault` — not
+a panic. `recover()` cannot see it, so neither can `trackDestinationCountry`'s
+own `defer recoverGoroutine("geo")` (`proxy.go:1562`), which is containment the
+hot path ADVERTISES but does not have. Reachability is the part CHAOS-74's
+deferral did not have: `maybeTrackDestinationCountry` spawns one tracker per
+ALLOWED PROXIED REQUEST on any node with a database loaded — no policy rule
+required — and the policy path's own cache miss arms `warmGeoHost`, so the
+mapping read is reachable by any client that names a host the 50,000-entry
+IP→country cache has not seen. Reproduced through the production path at
+`f5da4b4`: a healthy open, a healthy `DE` lookup, `truncate(path, 0)`, then
+`fatal error: fault / [signal SIGBUS: bus error code=0x2]` in
+`maxminddb.nodeReader24.readLeft` ← `(*Reader).Country` ←
+`geoip.(*geoCache).lookup` ← `geoip.LookupByIP` — the whole gateway, with no log
+line. Id claimed in this committed row before any code was written, per the
+convention below and checked against `origin/main` rather than the working tree
+per the 2026-09-25 amendment: `CHAOS-137` is the highest id anywhere on
+`origin/main` (at `f5da4b4`), and the open-PR sweep shows `CHAOS-143` (#2343),
+`144` (#2348), `145` (#2362), `146` (#2374), `147` (#2390), `148` (#2418) and
+`149` (#2428) held by open, unmerged pull requests, so the highest claimed
+anywhere is 149 and this round takes 150 and will not move.**
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind
