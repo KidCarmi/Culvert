@@ -218,7 +218,7 @@ func (d *discoverer) product(p Product, v Variant, first bool, base []string) (m
 		BuildFlags: buildFlags,
 		ParseFile:  d.parseFile,
 	}
-	loaded, err := packages.Load(cfg, patterns...)
+	loaded, err := d.load(cfg, patterns)
 	if err != nil {
 		return nil, fmt.Errorf("surface: load %s for %s: %w", p.ModuleDir, v, err)
 	}

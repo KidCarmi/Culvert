@@ -20,12 +20,14 @@ import (
 // compiles what it lists. The test suites already build and run the tree, so
 // for them that crosses no boundary and removes most of the type-checking.
 //
-// Three rules keep the mode as complete as the default:
+// Four rules keep the mode as complete as the default:
 //   - every module the go.mod replaces with a directory inside the checkout
 //     is loaded as a root (loadPatterns), so it is analysed from source and
 //     not taken from export data;
 //   - a reached in-checkout package that still arrives without syntax is an
 //     error, never a silently skipped package (checkoutSyntax);
+//   - a load that returns nothing is repeated by the default loader, because
+//     go/packages drops `go list` failures in this mode (load);
 //   - the "every package main is declared" check stays on the analysed
 //     module's own packages, not the extra roots (ownModule).
 
@@ -72,6 +74,20 @@ func (d *discoverer) loadPatterns(dir string) ([]string, error) {
 	}
 	sort.Strings(extra)
 	return append(patterns, extra...), nil
+}
+
+// load loads patterns. In the export mode go/packages drops a `go list`
+// failure, because a failed build must not stop the load (golist.go), so an
+// unsupported platform, for one, returns no packages and no error. An empty
+// result is therefore loaded again by the default loader, whose error or
+// result stands: a refusal is the same in both modes.
+func (d *discoverer) load(cfg *packages.Config, patterns []string) ([]*packages.Package, error) {
+	loaded, err := packages.Load(cfg, patterns...)
+	if d.export && err == nil && len(loaded) == 0 {
+		cfg.Mode |= packages.NeedDeps
+		return packages.Load(cfg, "./...")
+	}
+	return loaded, err
 }
 
 // checkoutSyntax fails closed in the export mode: every reached in-checkout

@@ -3,8 +3,8 @@
 - Status: **Accepted**, 2026-12-21: the owner chose the test-only
   export-data mode (owner decision 1). The trusted gate's "never built" rule
   stands unchanged (decision 2). The implementation is in the same pull
-  request. It is in a protected path (`internal/contracts/**`), so it merges
-  only with the owner's approval of that pull request (decision 3).
+  request, in a protected path (`internal/contracts/**`). The owner authorized
+  that change and its merge once qualified (decision 3).
 - Proposed 2026-12-20.
 - Numbering: ADR-0066 is the highest file on main at `aa79997f9`, and no open
   pull request adds an ADR above it.
@@ -96,7 +96,12 @@ get the fast loader.
 2. **Test mode: export data.** `surface.Options.DepsFromExport`, off by
    default, selects the prototype's loading (`discover_exportdeps.go`): no
    `NeedDeps`, local replaces as roots, and the fail-closed syntax check. All
-   three run only in this mode; with it off, the code path is today's.
+   of it runs only in this mode; with it off, the code path is today's.
+   - **An empty load is repeated by the default loader.** In this mode
+     go/packages drops a `go list` failure, because a failed build must not
+     stop a load. An unsupported platform therefore returned no packages and
+     no error, and discovery failed one step later with a misleading reason.
+     Comparing coverage between the CI arms exposed this; every test passed.
    - **The main check is scoped by module, not by directory.** A package
      counts only if go/packages marks its module as the main module.
    - The prototype's directory rule was wrong: `third_party/saml` lies *under*
@@ -116,14 +121,20 @@ get the fast loader.
    only exception is the one pass-through of `surfaceDepsFromExport`. A
    detector control covers each pattern, and the test's non-vacuity check
    requires that pass-through to be found exactly once.
-4. **The two loaders must agree** (`discover_exportdeps_test.go`). Two
-   differential tests require identical inventories, every `Inventory` field:
-   - the `ncrepo` fixture;
-   - a module with an in-checkout `replace` whose only setting is read inside
-     the replaced module, which also carries its own `package main`.
-
-   A third test checks that an out-of-checkout `replace` stays an external
-   module in both modes.
+4. **The two loaders must agree** (`discover_exportdeps_test.go`).
+   - **Code that compiles: identical inventories, every `Inventory` field.**
+     Covered: the `ncrepo` fixture; an in-checkout `replace` whose only
+     setting is read inside the replaced module, which has its own
+     `package main`; an out-of-checkout `replace`; a broken import; build
+     constraints over four variants (file suffixes, `!linux`, a tag, an arm64
+     file inside the replace); a dependency that does not compile.
+   - **Code that does not compile: the same declarations and at least the
+     default loader's issues.** The export mode can add the compiler's own
+     report of the same error.
+   - **A `go list` failure: the default loader's own error, word for word.**
+   - **A `vendor` directory: refused.** It is in-checkout source that has no
+     root here. The default loader analyses it. Nothing in this repository
+     vendors, and the trusted job resolves with an explicit `-mod`.
 5. **Negative controls.**
    - With the replace roots removed, test mode refuses the load with the
      fail-closed error; it does not return fewer declarations.
@@ -174,7 +185,8 @@ scratch. The local empty-cache figure, 166 s against 27 s, suggests about 1.3 â†
 
 1. **Taken, 2026-12-21:** the test-only export-data mode.
 2. **Taken:** the trusted gate's "never built" rule stands as written.
-3. **Open:** approval to merge the implementation in `internal/contracts/**`.
+3. **Taken, 2026-12-21:** implement in `internal/contracts/**` and merge when
+   fully qualified.
 
 ## Qualification plan for the implementation PR
 
