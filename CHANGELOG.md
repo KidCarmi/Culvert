@@ -771,6 +771,17 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Security
 
+- **Adding `Upgrade: websocket` and `Connection: Upgrade` to a plain-HTTP
+  request reached a URL on the threat feed.** The two headers exempted the
+  request from the full-URL threat check, so the proxy dialled the listed
+  server and sent it the whole request, body included, before checking
+  anything. If the server declined the upgrade the client saw a block page,
+  but the request had already been delivered; if it answered `101` it was
+  given a raw two-way tunnel. The URL check now runs for upgrade requests
+  before the origin is dialled. **Behaviour change:** a WebSocket upgrade to
+  a URL on the threat feed is refused with the block page. Proven by
+  `TestWebSocketUpgradeHeaders_DoNotBypassURLThreatBlock`.
+
 - **A URL-category pattern written as a Unicode domain name, or with
   surrounding whitespace, now matches its destination.** Category patterns are
   stored as typed (the category API, config import and rollback, cluster
