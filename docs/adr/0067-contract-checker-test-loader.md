@@ -175,11 +175,7 @@ scratch. The local empty-cache figure, 166 s against 27 s, suggests about 1.3 �
 - **Stricter in test mode.** On the first variant, load errors are reported for
   every loaded package. That now includes the extra replace roots, so a broken
   replaced module fails instead of passing. This is the fail-closed direction.
-- **Gate gain is inferred until measured.** The gate ends when the slower of
-  the root path (median 7.55 min in §31.1) and the lane ends. Cutting these two
-  packages shortens the lane until the next-longest lane package, or the root
-  path, takes over. Expect 0–2 min per Fast run where the lane bounds the run.
-  The implementation PR must measure this before claiming it.
+- **Gate gain:** measured, see [CI results](#ci-results-2026-12-21).
 
 ## Owner decisions
 
@@ -188,16 +184,58 @@ scratch. The local empty-cache figure, 166 s against 27 s, suggests about 1.3 �
 3. **Taken, 2026-12-21:** implement in `internal/contracts/**` and merge when
    fully qualified.
 
-## Qualification plan for the implementation PR
+## CI results (2026-12-21)
 
-- **Local:**
-  - differential and negative-control tests (Decision 4–5);
-  - real-tree inventory byte-identical in both loaders;
-  - both suites green under `-race`;
-  - coverage floors held.
-- **CI:**
-  - paired same-commit trial of the lane against main, so that only the loader
-    differs;
-  - same-SHA unsharded audits, with an identical test inventory, outcomes and
-    coverage hit sets outside the loader file;
-  - `Gate · product contracts` run time unchanged.
+**Design.** The Fast PR gate was dispatched on `main` and on this branch at
+the same time, one round after another. The arms share the same `main` commit
+and differ only by this pull request's files. The acceptance rule was written
+down before any timing was read: the lane shorter in at least 2/3 of valid
+rounds, with a median saving of at least 30 s.
+
+**Observed** (seconds, branch minus `main`; lane is the non-root lane's job
+time, wall is the whole gate):
+
+| Round | Runs (`main` / branch) | Lane | Gate wall | Untouched packages | Lane, speed-adjusted |
+|---|---|---|---|---|---|
+| 1 | 50888309950 / 50888313933 | 761 → 552 (−209) | 855 → 661 (−194) | −11 % | −19 % |
+| 2 | 50891053334 / 50891057479 | 492 → 561 (+69) | 689 → 669 (−20) | +47 % | −23 % |
+| 4 | 50902958014 / 50902961961 | 587 → 459 (−128) | 696 → 667 (−29) | +1 % | −23 % |
+| 5 | 50905307327 / 50905311124 | 784 → 537 (−247) | 896 → 688 (−208) | −13 % | −21 % |
+| 6 | 50908224927 / 50908229782 | 594 → 411 (−183) | 686 → 587 (−99) | −19 % | −14 % |
+| **Median** | | **−183** | **−99** | | **−21 %** |
+
+* **Runner speed is the main confounder.** "Untouched packages" is the median
+  change of five lane packages this pull request does not affect. A negative
+  value means the branch drew the faster runner. The branch did so in 3 of 5
+  rounds, so the raw medians flatter it. The adjusted column divides that out;
+  it is an estimate, because those packages also share cores with the contract
+  suites.
+* **Round 4 is the cleanest comparison:** equal runner speed, lane −128 s.
+  The gate wall fell only 29 s there, because golangci-lint then ended last.
+  When lint or the root path bounds the gate, a shorter lane does not show.
+* **Round 3 is excluded:** `main` moved during it, so the arms differed by more
+  than this pull request.
+* **Rounds 4–6 ended red on both arms** for one unrelated reason: an npm
+  advisory (parse5, GHSA-wp8c-jm64-5g84) began matching mid-trial and failed
+  `main` too. Every race job was green on both arms.
+* Rounds 1–2 ran the code before the `go list` fix in Decision 2, which only
+  runs when a load returns nothing.
+
+**Equivalence, every valid round:**
+
+* The inventory differs only by the tests this pull request adds (8 in rounds
+  1–2, 13 in rounds 4–6). Outcomes are identical, with the same 46 skips.
+* No coverage was lost outside this pull request's files (69,216 blocks). One
+  block, `discover_iface.go:172`, is newly covered by the added tests.
+
+**Local, `-race`, prebuilt binaries, alternating arms:**
+
+| Suite | `main` | Export data |
+|---|---|---|
+| `surface`, warm | 371–379 s | 211–220 s |
+| `surface`, empty cache | 401 s | 287 s |
+| `contractcheck`, warm | 260–274 s | 76–85 s |
+| `contractcheck`, empty cache | 313 s | 108 s |
+
+The QA gate's wall does not change: `QA · Determinism` bounds it, and the root
+package alone takes 16–18 min of that job.
