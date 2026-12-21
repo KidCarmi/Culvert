@@ -403,15 +403,21 @@ func OpenTTL(dir string, ttl time.Duration, maxBytes int64, encKey []byte, minim
 	// size cap is correct immediately after a restart (bounded by the scan cap).
 	//
 	// This is the first read of the mapped tables, and it is contained
-	// (CHAOS-149). A memory fault here means the volume damaged a store badger
+	// (CHAOS-149). A memory FAULT here means the volume damaged a store badger
 	// was nonetheless willing to open, so the open FAILS rather than publishing
 	// a store that is already degraded: the caller's contract for this store is
 	// to degrade — run with history off — and latchFault has already left the
 	// marker that makes the next start quarantine the directory. The database
 	// handle is released on the way out, contained, so a fault while closing a
 	// damaged store does not kill the process either.
+	//
+	// Any OTHER error keeps the pre-CHAOS-149 behaviour and is swallowed: this
+	// scan is a best-effort reconciliation of a counter that the first flush
+	// and the first prune both correct, and failing an open over it would widen
+	// this change's blast radius past the failure mode it is about. Only the
+	// uncontainable one changes outcome.
 	used, err := s.scanLogicalBytes()
-	if err != nil {
+	if storeguard.IsStoreFault(err) {
 		_ = s.contain(func() error { return db.Close() })
 		return nil, err
 	}
