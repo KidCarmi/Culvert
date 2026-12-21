@@ -166,7 +166,7 @@ func TestDigest_GoldenAcrossBuilds(t *testing.T) {
 	if !bytes.Equal(b, want) {
 		t.Fatalf("committed bytes of the golden snapshot changed:\n got %s\nwant %s", b, want)
 	}
-	const wantDigest = "b4c895fe70a0a4fa65cbbaca156400e205ca26254c1da0fb3b8ca38c79c49ac7"
+	const wantDigest = "0e700027592fb02100b1b74f0b51594feeaeedd66116843c97c7067254907274"
 	if got := provenance.Digest(b); hex.EncodeToString(got[:]) != wantDigest {
 		t.Fatalf("golden digest %x, want %s", got, wantDigest)
 	}

@@ -162,6 +162,12 @@ func (b *Store) ApplyDelta(added, removed []string) {
 	}
 	b.removeDeltaLocked(remSet, governed)
 	for tok := range addSet {
+		if b.manual[tok] {
+			if b.manualSynced == nil {
+				b.manualSynced = map[string]bool{}
+			}
+			b.manualSynced[tok] = true
+		}
 		addEntry(b.exact, b.wildcards, tok)
 		if governed {
 			delete(b.feedSrc, tok) // the control plane claims it (localPlan.claims)
@@ -179,6 +185,7 @@ func (b *Store) ApplyDelta(added, removed []string) {
 // feed attribution. Caller holds mu for writing.
 func (b *Store) removeDeltaLocked(remSet map[string]struct{}, governed bool) {
 	for tok := range remSet {
+		delete(b.manualSynced, tok) // the control plane no longer supplies it
 		if b.keptOnDeltaRemovalLocked(tok, governed) {
 			continue
 		}

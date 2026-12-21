@@ -5408,6 +5408,77 @@ partition, Fast and QA) is recorded in its pull request.
   lane is slow, and it erodes when the fleet is saturated.
 * **Rollback.** Set `shards: 4` in both gates and `qaRaceShardCount = "4"`.
 
+### 31.4 Production measurement (2026-12-21)
+
+**Design.** Observational, not paired. Green runs created since
+2026-12-19T00:00Z are grouped by their root-shard pack jobs: 2 packs means
+Variant 1, 4 packs means Variant 2. Times are minutes from run start. "Lane
+ends last" means the non-root lane ended at or after the last root pack.
+
+**Observed, Fast PR gate (`pull_request`):**
+
+| Group | n | Wall | Root path | Lane end | Lane run time | Worst pack queue | Lane ends last |
+|---|---|---|---|---|---|---|---|
+| v1 | 17 | 13.3 | 11.1 | 10.1 | 9.7 | 0.1 | 5/17 |
+| v2, all | 20 | 14.0 | 8.7 | 12.3 | 9.6 | 0.3 | 15/20 |
+| v2, outside the burst | 13 | 11.4 | 8.3 | 10.2 | — | 0.1 | 12/13 |
+| v2, 2026-12-21 08:44 burst | 7 | 17.3 | 15.4 | 13.2 | — | 3.8 | 3/7 |
+
+All values are medians. The burst is 7 Dependabot pull requests opened in the
+same minute; 151 workflow runs of all kinds were created between 08:40 and
+09:05.
+
+* **Outside the burst, Variant 2 behaves as the trial predicted.** The Fast
+  wall drops by 1.9 min (13.3 → 11.4), within §31.1's 0.5–4.4 min range.
+* **The lane is now the bound**, in 12 of 13 runs. Its run time did not
+  change (9.7 → 9.6 min), and it starts at the same point. The shorter root
+  path simply exposes it. So the next cut is the lane, not the root path:
+  [ADR-0067](../docs/adr/0067-contract-checker-test-loader.md) proposes one
+  (owner decision pending).
+* **In the burst, the root packs waited for runners** (worst pack queued 3.8
+  min) and the wall rose to 17.3 min. Their run time was normal (4.8 min
+  against 4.9 outside the burst).
+  - **Inferred, not measured:** Variant 1, needing half the concurrent root
+    runners, would have queued less in the same burst. The v1 sample contains
+    no burst of this size, so the two cannot be compared directly.
+  - This is the "erodes when the fleet is saturated" cost recorded in §31.3,
+    now observed.
+* **Billed root-shard minutes per Fast run:** 15 → 19 (median, +27 %), above
+  the trial's +15 %. These runs are unpaired, so part of the difference may
+  be the runs themselves.
+
+**Observed, QA gate (`push`):**
+
+| Group | n | Wall | Race stage | Root path | Lane end | Billed root min |
+|---|---|---|---|---|---|---|
+| v1 | 6 | 19.1 | 12.8 | 11.9 | 10.9 | 17 |
+| v2 | 3 | 19.0 | 10.8 | 8.0 | 9.7 | 19 |
+
+* The race stage is 2 min shorter, but the wall is unchanged, because QA is
+  bounded by `QA · Determinism`. This is as §31.3 expected.
+
+**Verdict integrity since adoption** (2026-12-20T17:32Z):
+
+* Every completed QA push run passed. One was cancelled by the gate's
+  concurrency group when the next push arrived, with no failed job.
+* One Fast race verdict failed, on Dependabot's golang image bump
+  (run 50762819136). `TestToolchain_OneCompilerEverywhere`, the E2E-image
+  drift test and `TestToolchain_RejectsConflictingDeclarations` correctly
+  rejected the image drifting from the `go.mod` toolchain. It is that pull
+  request's own failure, not the partition's.
+
+**Conclusion.** Keep Variant 2. Its gain is real when runners are free. Its
+cost shows up under bursts of concurrent pull requests.
+
+* **Candidate:** the burst is weekly and predictable, because every
+  Dependabot ecosystem runs on Monday. Fewer, grouped pull requests would mean
+  fewer concurrent gates.
+  - Example: etcd's server, api and client modules arrived as 3 pull
+    requests, because `go.etcd.io/*` has no group in `.github/dependabot.yml`.
+  - This is a repository-configuration change for the owner, not part of this
+    record.
+* **The lane is the next lever** (ADR-0067).
+
 ## Package-isolation follow-up (2026-09-30)
 
 The new [package-isolation program](PACKAGE-ISOLATION.md) revisits current root

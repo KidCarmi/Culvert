@@ -9,6 +9,29 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **SaaS feed configuration now has one authority and one meaning on every
+  writer.** A config-version rollback on a managed data plane no longer
+  replaces and persists the control plane's feed configuration or category
+  overrides (the settings PUT and import already refused them there).
+  Rollback and import now wake the feed scheduler like the PUT does, so
+  re-enabling the feed or shortening its interval takes effect immediately
+  instead of at the old timer (up to 24h). A refresh interval too large to
+  represent is rejected on import, in the cluster snapshot and at resolution
+  instead of wrapping to the one-hour minimum.
+- **A SaaS feed configuration this version cannot honour stays off and stays
+  intact.** A settings file written by a newer feed-store schema no longer
+  runs the feed (the scheduler, the admin view and the cluster snapshot all
+  refuse it), and the next unrelated save no longer erases its URL; an
+  explicit settings PUT, import or rollback rewrites it in this version's
+  schema. A control plane whose feed configuration does not resolve now
+  publishes the feed as disabled instead of enabling it on its data planes.
+  A node whose feed URL is a pre-F3 legacy mirror now exports a backup its
+  own import accepts, with the feed recorded as disabled (as it runs).
+  Configuration versions record such a feed as disabled too, so rolling back
+  to one no longer turns the feed on. An HA standby whose own file carried a
+  newer schema now runs the full feed configuration it adopts from its leader,
+  instead of publishing the feed as disabled to every data plane once promoted.
+
 - **An absent cluster-snapshot field no longer resets a data plane's setting
   (CLU-010).** The snapshot carried the public base URL, forwarded-header trust
   and the OTLP endpoint as `omitempty` scalars, so a field missing from a
@@ -110,6 +133,92 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   from a current control plane. **Upgrade:** an older data plane ignores the
   field; an upgraded data plane whose last-known-good configuration lacks it
   fetches the full configuration on its first poll.
+
+- **Configuration ownership is enforced the same way on every local mutation
+  path of a managed data plane (CFG-001).** The config-surface registry now
+  declares, for every setting the control plane distributes, whether the
+  control plane or the node owns it, and one ownership check drives every
+  path. Configuration import refuses (409) a file that would change a
+  control-plane setting, before anything is applied, persisted, audited or
+  versioned, preview included, and names the sections and the way out;
+  a file whose control-plane sections match what was published imports its
+  node-owned sections, so an export from a converged node stays portable.
+  Configuration rollback restores every node-owned setting and leaves the
+  control plane's exactly as published (it used to replace and persist the
+  policy, default action, SSL bypass, IP filter, rate limit, URL categories,
+  DPI patterns, PAC exclusions and more), and its preview, response and
+  rollback-scope answer now report the settings it holds. A SIGHUP reload
+  on a data plane no longer re-applies the distributed part of the config
+  file over the published values. The policy, auth-policy, default-action,
+  URL-category, category-group, SSL-bypass, node-group, bandwidth and
+  seeded-list adoption doors now answer 409; `/api/pac-config` and
+  `/api/otlp` refuse only a change to the exclusions or the endpoint; a
+  blocklist DELETE refuses removing an entry the control plane supplied
+  while the node's own manual blocks stay removable. Standalone nodes,
+  control planes and HA pairs are unchanged. **Open ownership decisions**
+  (recorded, not changed): blocklist exceptions, blocklist mode and DPI
+  bypass hosts are node-owned yet can neutralise a control-plane block;
+  local blocklist feeds and the threat-feed sync write alongside the
+  control plane's data; the `/api/mcp/*` writers follow the MCP owner's
+  own signed CP/DP snapshot contract; a list the control plane has not yet
+  published (it publishes an unproven empty list as absent) stays
+  non-editable on the data plane until it does.
+
+- **A managed data plane now refuses local edits of more settings the
+  control plane distributes.** The DPI, threat-domain-allowlist,
+  SaaS-feed and PAC doors already answered 409 on an enrolled data plane, but
+  `POST /api/security` (IP filter mode and list, rate limit, exemptions), the
+  file-block extension and profile doors, `/api/rewrite`,
+  `/api/decryption-profiles` and the IdP profile create, update, delete and
+  legacy-LDAP import doors accepted the edit. A data plane applies a snapshot only when its
+  version is newer, so the edit persisted on that node and silently diverged
+  from the fleet until the control plane next published, then vanished
+  without trace. They now refuse with the same 409 before anything changes,
+  is persisted or is audited. `POST /api/settings/network` refuses only a
+  request that changes the external base URL or forwarded-header trust: UI
+  certificate SANs and trusted proxy CIDRs are this node's own and stay
+  editable. `POST /api/connlimit` refuses only a different per-IP cap: the
+  limiter's on/off switch is node-local (CHAOS-112). The `/api/fileblock` and
+  `/api/rewrite` reads now check the viewer role in the handler too.
+  The remaining doors, import, rollback and the SIGHUP reload are covered by
+  the configuration-ownership entry above.
+
+- **On a managed data plane a local DPI bypass host can no longer exempt
+  traffic from the control plane's DPI (CFG-001 owner decision: blocklist mode,
+  exceptions and DPI bypass hosts are control-plane owned; local configuration
+  must not neutralize central policy).** The control plane distributed its DPI
+  content-scan patterns but not the bypass hosts that skip them, so a data
+  plane's own bypass list let responses from those hosts through unscanned, and
+  a host the control plane bypasses was still scanned on its data planes. Now:
+  - the bypass hosts travel with the patterns (new snapshot field
+    `dpi_bypass_hosts`, `[]` when there are none) and are installed with them
+    in one step (an invalid pattern installs neither) and persisted. Like every
+    other distributed list, the control plane sends them once its DPI file
+    restored them or an operator changed the bypass hosts (a pattern edit
+    proves nothing about them, and a missing or unreadable file is never sent
+    as a clear); a snapshot without
+    the field (an older control plane, or one whose list is unproven) keeps the
+    data plane's last-known list — absence is not an update, and never an
+    empty list;
+  - `PUT /api/dpi/bypass` (and its alias `/api/content-scan/bypass`) answers
+    **409** on a managed data plane for any added host, and for any change once
+    the control plane has sent its list (until then the data plane's own hosts
+    stay removable: a removal only narrows the bypass); on a control plane it
+    publishes the change to the fleet;
+  - the scanner refuses the same local writes, so a configuration import or
+    rollback on a managed data plane no longer adds a bypass host or changes
+    the control plane's list (an import reports a warning);
+  - a delta update that changes the list falls back to the full configuration;
+  - the DPI tab shows the bypass list read-only on a managed data plane (the
+    `GET /api/dpi/bypass` response gains `editable`, like the patterns GET).
+  Standalone gateways, control planes and HA pairs keep their local door.
+  **Behaviour change:** a control plane's bypass hosts now apply on its data
+  planes, and a data plane's own list is replaced by the first snapshot from a
+  current control plane that carries one. On disk, `content_scan.json` now
+  records whether its bypass list is known (`bypass_hosts`, `[]` included);
+  older binaries read it unchanged. **Upgrade:** an older data plane ignores
+  the field; an upgraded data plane whose last-known-good configuration lacks
+  it fetches the full configuration on its first poll.
 
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and

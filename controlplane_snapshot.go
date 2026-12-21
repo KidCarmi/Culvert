@@ -21,6 +21,7 @@ import (
 	"github.com/KidCarmi/Culvert/internal/pac"
 	"github.com/KidCarmi/Culvert/internal/preserved"
 	"github.com/KidCarmi/Culvert/internal/provenance"
+	"github.com/KidCarmi/Culvert/internal/scanner"
 	"github.com/KidCarmi/Culvert/internal/session"
 	"github.com/KidCarmi/Culvert/internal/urlcat"
 )
@@ -135,6 +136,19 @@ type ConfigSnapshot struct {
 	RewriteRules      []RewriteRule    `json:"rewrite_rules"`
 	DPIPatterns       []string         `json:"dpi_patterns"`
 	MaxConnsPerIP     int              `json:"max_conns_per_ip"`
+
+	// DPIBypassHosts is the DPI bypass host list (/api/dpi/bypass): the hosts
+	// whose responses skip DPI, which exempts them from exactly the patterns
+	// above (CFG-001 owner decision of 2026-12-19: control-plane owned on a
+	// managed data plane, so a local bypass host cannot exempt a host from
+	// the fleet's DPI). PRESENCE field, captured like every other owner list
+	// (wireList, CLU-010): a CP whose list is authoritative sends it, [] when
+	// it bypasses nothing, and the DP installs it with the patterns in one
+	// critical section (applySnapshotDPI). Absent (nil — an older CP, or a CP
+	// whose list is unproven) is not an update: the DP keeps its last-known
+	// list, and its local door still only removes (no authority transfer).
+	// No omitempty (WireWipeCapable).
+	DPIBypassHosts []string `json:"dpi_bypass_hosts"`
 
 	// HA: CP addresses that DPs should know about for automatic failover.
 	// Populated by the leader with its own address + standby address.
@@ -335,6 +349,9 @@ const (
 	// bindings); its cap is enforced by the dedicated host-aggregate check in
 	// validateConfigSnapshot, mirroring the maxSnapURLCategoryHosts inner bound.
 	maxSnapCategoryOverrides = 100_000
+	// DPI bypass hosts are hand-curated exemptions, not a feed: a structural
+	// bound, as for the blocklist exceptions.
+	maxSnapDPIBypassHosts = 100_000
 )
 
 // maxClusterGRPCMsgSize is the CP↔DP gRPC max message size (send + recv on
@@ -471,6 +488,7 @@ func configSnapshotSliceCaps(snap ConfigSnapshot) []snapshotSliceCap {
 		{"file_block_extensions", len(snap.FileBlockExtensions), maxSnapFileBlockExtensions},
 		{"rewrite_rules", len(snap.RewriteRules), maxSnapRewriteRules},
 		{"dpi_patterns", len(snap.DPIPatterns), maxSnapDPIPatterns},
+		{"dpi_bypass_hosts", len(snap.DPIBypassHosts), maxSnapDPIBypassHosts},
 		{"cp_addresses", len(snap.CPAddresses), maxSnapCPAddresses},
 		{"pac_exclusions", len(snap.PACExclusions), maxSnapPACExclusions},
 		{"pac_profiles", len(snap.PACProfiles), maxSnapPACProfiles},
@@ -1937,6 +1955,33 @@ func applySnapshotPolicyAndTraffic(snap ConfigSnapshot) {
 	applySnapshotTrafficExceptBlocklist(snap)
 }
 
+// applySnapshotDPI installs the snapshot's DPI patterns and bypass hosts
+// together (scanner.ApplyControlPlane: one critical section, both or
+// neither), each only when the snapshot carries it: absent keeps the node's
+// last-known list (an older or unproven control plane), [] clears it. The
+// bypass hosts exempt hosts from exactly those patterns and are control-plane
+// owned on a managed data plane (CFG-001 owner decision of 2026-12-19).
+func applySnapshotDPI(snap ConfigSnapshot) {
+	if snap.DPIPatterns == nil && snap.DPIBypassHosts == nil {
+		return
+	}
+	err := dpiScanner.ApplyControlPlane(scanner.ControlPlaneState{
+		Patterns: snap.DPIPatterns, PatternsSet: snap.DPIPatterns != nil,
+		BypassHosts: snap.DPIBypassHosts, BypassHostsSet: snap.DPIBypassHosts != nil,
+	})
+	if err != nil {
+		logger.Printf("DataPlane: DPI patterns and bypass hosts NOT applied: %v", err)
+		return
+	}
+	// P3.4 caller-side persist (Bucket-4 fsync-safe Save hardened in PR
+	// #246). The policy is already live, so a failed write is reported and
+	// the apply continues: the storage ledger marks the file failed, and a
+	// restart re-applies the last-known-good snapshot, which rewrites it.
+	if err := dpiScanner.Save(); err != nil {
+		logger.Printf("DataPlane: DPI patterns persist failed (patterns and bypass hosts enforced in memory, not on disk): %v", err)
+	}
+}
+
 // applySnapshotBlocklist replaces the feed-pushed blocklist entries from a FULL
 // snapshot. Split from applySnapshotPolicyAndTraffic (T3 P1) so the incremental
 // delta path can substitute bl.ApplyDelta for this wholesale replace while
@@ -2121,21 +2166,7 @@ func applySnapshotTrafficExceptBlocklist(snap ConfigSnapshot) {
 		publishRewriteRulesFromPeer(snap.RewriteRules)
 	}
 
-	// DPI patterns.
-	if snap.DPIPatterns != nil {
-		if err := dpiScanner.SetFromPeer(snap.DPIPatterns); err != nil {
-			logger.Printf("DataPlane: DPI patterns: %v", err)
-		} else {
-			// P3.4 caller-side persist (Bucket-4 fsync-safe Save
-			// hardened in PR #246). The patterns are already live, so a
-			// failed write is reported and the apply continues: the
-			// storage ledger marks the file failed, and a restart
-			// re-applies the last-known-good snapshot, which rewrites it.
-			if err := dpiScanner.Save(); err != nil {
-				logger.Printf("DataPlane: DPI patterns persist failed (enforced in memory, not on disk): %v", err)
-			}
-		}
-	}
+	applySnapshotDPI(snap)
 
 	// Connection limits (CHAOS-112). The snapshot carries the CAP and no
 	// enablement decision, because `conn_limit_max_per_ip` is ClusterSynced in
@@ -2454,6 +2485,16 @@ func applySnapshotSaaSFeed(snap ConfigSnapshot) {
 	if snap.SaaSFeedRefreshSeconds != 0 {
 		d.RefreshSeconds = snap.SaaSFeedRefreshSeconds
 		changed = true
+	}
+	// A snapshot carrying the full configuration (URL and protocol) is one the
+	// leader resolved in this binary's schema, so the adopted holder is in it
+	// too. Without this an HA standby (or a promoted data plane) whose own file
+	// carried a newer store schema kept refusing the leader's configuration
+	// and, once promoted, published the feed as off to every data plane. A
+	// partial snapshot (a leader that published its unresolvable feed as off,
+	// with no URL) leaves the marker alone.
+	if snap.SaaSFeedURL != "" && snap.SaaSFeedProtocol != "" {
+		d.SchemaVersion = saasStoreSchemaVersion
 	}
 	if changed {
 		// A managed DP must not retain a conflicting local feed policy: publish the
@@ -2817,16 +2858,22 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	// instead of re-enabling (§A.2.2). The URL is captured RESOLVED (built-in
 	// official envelope when unset / a historical URL rewritten), so the DP never
 	// re-derives it. Protocol canonicalizes to signed_manifest_v1.
+	//
+	// A configuration this CP cannot resolve (a newer feed-store schema, a
+	// pre-F3 legacy mirror URL) leaves its own feed off, so it is published as
+	// enabled=false: publishing the raw true made each DP overlay it onto its
+	// own URL and fetch while the CP had failed closed.
 	feedDurable := getSaaSFeedDurable()
 	managed := feedDurable.Managed
-	enabled := feedDurable.Enabled
-	snap.SaaSFeedManaged = &managed
-	snap.SaaSFeedEnabled = &enabled
-	if resolved, err := resolvedSaaSFeedConfig(); err == nil {
+	enabled := false
+	if resolved, err := resolveSaaSFeedConfigFrom(feedDurable); err == nil {
+		enabled = feedDurable.Enabled
 		snap.SaaSFeedURL = resolved.URL
 		snap.SaaSFeedProtocol = resolved.Protocol
 		snap.SaaSFeedRefreshSeconds = int64(resolved.Refresh / time.Second)
 	}
+	snap.SaaSFeedManaged = &managed
+	snap.SaaSFeedEnabled = &enabled
 
 	// Optional signed MCP CP→DP snapshots (PR-10). nil when MCP distribution is
 	// disabled (the default) ⇒ omitempty ⇒ the snapshot is byte-identical to the
@@ -2868,6 +2915,10 @@ func captureOwnedLists(snap *ConfigSnapshot) {
 	snap.RewriteRules = wireList("rewrite_rules", rewriteRules, rewriteAuth)
 	dpiPatterns, dpiAuth := dpiScanner.ListForPublish()
 	snap.DPIPatterns = wireList("dpi_patterns", dpiPatterns, dpiAuth)
+	// DPI bypass hosts (CFG-001): an owner list beside the patterns they
+	// exempt from, absent while unproven.
+	dpiBypass, dpiBypassAuth := dpiScanner.BypassHostsForPublish()
+	snap.DPIBypassHosts = wireList("dpi_bypass_hosts", dpiBypass, dpiBypassAuth)
 
 	// PAC exclusions + profiles/pools: an admin-cleared (authoritative) empty
 	// state serializes as [] and reaches DPs as an explicit wipe; an empty
