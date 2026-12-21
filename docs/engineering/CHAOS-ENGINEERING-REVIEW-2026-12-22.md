@@ -355,8 +355,11 @@ entry would be the wrong register — nothing was configured or changed.
    consumer already treated it as the second (the schema's own description says
    "destCountry policy rules do not match while this is set"), and the
    alternative was a parallel field plus a GUI that reported a plain "Disabled"
-   for a damaged volume. Recorded as a deliberate widening, with the docstring
-   and the OpenAPI description left to a round that touches the schema.
+   for a damaged volume. The Go docstring now states both causes and why they
+   are told apart on the Diagnostics row; the OpenAPI `lastError` description
+   still describes only the load cause, and is left to a round that touches the
+   schema (its existing sentence — "destCountry policy rules do not match while
+   this is set" — remains true of both).
 7. **The crash-loop shape is argued from the code, not measured.** §1.3 claims a
    database whose size is intact but whose pages cannot be supplied opens
    cleanly and faults on first lookup. Producing that in a test needs a device

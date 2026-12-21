@@ -134,10 +134,21 @@ func readerBuildTime(r *geoip2.Reader) time.Time {
 	return time.Unix(int64(epoch), 0).UTC() // #nosec G115 -- clamped above
 }
 
-// LoadError reports the most recent failed load (InitGeoDB, or a
-// TryDeferredLoad attempt) and when it occurred.
-// ok is false when no database was ever configured, or the last attempt (if
-// any) succeeded — i.e. there is nothing for an operator to act on.
+// LoadError reports why the configured database is not usable, and when that
+// was recorded. ok is false when no database was ever configured, or when the
+// database is loaded and healthy — i.e. there is nothing for an operator to act
+// on.
+//
+// Two causes reach it. A failed LOAD (InitGeoDB, or a TryDeferredLoad attempt),
+// which the deferred loader keeps retrying; and, since CHAOS-150, a contained
+// MEMORY FAULT on a database that loaded successfully and then lost its
+// mapping, which nothing retries. The field was widened from the first cause to
+// both deliberately: every consumer already treats it as "the configured
+// database is not usable, and here is why" — GET /api/geoip renders it as
+// lastError, the Security panel's GeoIP row shows it, and
+// checkGeoDatabaseForRules (geoip_database_health.go) uses it to explain which
+// country rules have stopped matching — and that row is also where the two
+// causes are told apart, because only one of them has a retry to wait for.
 func LoadError() (msg string, at time.Time, ok bool) {
 	geoDBMu.RLock()
 	defer geoDBMu.RUnlock()
