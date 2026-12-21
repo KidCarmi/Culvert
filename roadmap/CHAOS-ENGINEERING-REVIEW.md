@@ -54,6 +54,58 @@ open-PR sweep the 2026-12-08 round made load-bearing shows `CHAOS-143` (#2343),
 held by open, unmerged pull requests — so the highest claimed ANYWHERE is 148 and
 this sweep takes 149 and will not move.**
 
+The 2026-12-21 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-21.md) —
+CHAOS-149 (A READ-ONLY QUERY THAT KILLED THE GATEWAY). CHAOS-74 built
+`storeguard.ContainFault` store-agnostically, applied it to `internal/catdb`,
+and recorded this store's identical exposure here as a deferred follow-up whose
+reachability argument ("admin-query-driven, so the reachability is lower") this
+round corrects. Measured through the production path on a store seeded, closed
+and reopened HEALTHY, then truncated underneath the live mapping: the next
+`Store.Query` raised **SIGBUS in `fb.(*TableIndex).Offsets` ←
+`table.(*Iterator).seekFrom`**, the table-index read every seek performs, and
+the process died — `fatal error: fault` is not a panic, so neither `recover()`
+nor `runGuarded` saw it and no log line survived. Three things followed. The
+path is `/api/logs?source=store`, whose route minimum is **`RoleViewer`**, so
+the least-privileged authenticated role, doing the first thing anyone does after
+a storage incident — looking at the logs — took down an in-line gateway carrying
+production traffic. Nothing recovered: `storeguard.Open`'s marker is
+per-attempt and cleared on a successful open, and this open SUCCEEDS, so no
+quarantine, no self-heal, and a durable history toggle that returns the node to
+the same damaged directory on every boot. And the retention janitor reads the
+same store every sixty seconds from inside `runGuarded("logstore_retention", …)`
+— a panic guard that cannot see a fault — while `handleDiskCritical` →
+`CleanupBytes` is reached BECAUSE the volume is in trouble. Shipped: every
+badger access goes through one contained choke point, with an AST wall that
+fails the build if a method reaches `s.db` any other way (CHAOS-74's own
+expensive correction on the sibling, where a latched store still reached badger
+through `Stats` and `BulkWrite`); the first contained fault LATCHES the store,
+so nothing re-enters badger however often it is queried; the fault is RECORDED
+on disk, which is what makes recovery deterministic — the next start quarantines
+the damaged directory and opens a working store, proven end to end by a gate
+that then persists an entry into the replacement; `Close` is contained but never
+refused, so shutdown releases badger's lock. Surfaces reuse CHAOS-62's
+vocabulary: a `warn` `request_history` row naming the impact and the restart,
+`culvert_logstore_available` no longer reporting 1 for a store that stopped
+saving history, and `culvert_logstore_memory_faults_total` to alert on. Eleven
+gates; five mutations each caught by exactly one, the first of which DIED with
+SIGBUS, which is the pre-fix behaviour. **Measured correction, recorded rather
+than quietly dropped:** the claim row's unattended-trigger half did not survive
+measurement — on a store whose key space the open-time reconcile scan had
+warmed, the janitor pass completed without touching the damaged mapping, because
+`deletePass` rewinds from the oldest key and sub-1-MiB entries live inline in
+the table blocks. That half is an argument from code (bounded scan cap, finite
+block cache) and is stated that way; the demonstrated kill is the seek path.
+Residual, carried forward: badger's own compaction goroutines remain outside
+per-goroutine containment and are the genuinely unattended trigger (CHAOS-74's
+residual, unchanged); no alert fires at the latch, matching the sibling, so the
+page arrives one restart late when the quarantine fires `state_file_corrupt`;
+the fault counter is monotonic and per-process; containment is Linux-only; and
+`internal/geoip` is still the third mmap-backed reader with none.
+**Recorded, not acted on:** six chaos rounds (143–148) are still open and merged
+into nothing, so the documented "highest id on `origin/main`" test would have
+produced 138 and collided with six branches. See §13 of the dated review.
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind
