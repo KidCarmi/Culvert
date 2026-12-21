@@ -74,8 +74,13 @@ func (a configAuthority) String() string {
 	}
 }
 
+// The registry readers below are plain functions that return values, never a
+// row pointer: the management-surface gate reads configSurfaces statically and
+// must be able to prove that every use of it only reads
+// (internal/contracts/surface/readonly.go).
+
 // effectiveAuthority resolves the unset zero value (see rowAuthorityUnset).
-func (row *configSurfaceRow) effectiveAuthority() configAuthority {
+func effectiveAuthority(row *configSurfaceRow) configAuthority {
 	if row.Authority != rowAuthorityUnset {
 		return row.Authority
 	}
@@ -87,19 +92,21 @@ func (row *configSurfaceRow) effectiveAuthority() configAuthority {
 
 // controlPlaneGoverned reports whether a managed data plane must not change
 // the row's value through a local whole-value surface.
-func (row *configSurfaceRow) controlPlaneGoverned() bool {
-	a := row.effectiveAuthority()
+func controlPlaneGoverned(row *configSurfaceRow) bool {
+	a := effectiveAuthority(row)
 	return a == rowAuthorityControlPlane || a == rowAuthoritySplit
 }
 
-// configSurfaceByID returns the registry row with the given ID, or nil.
-func configSurfaceByID(id string) *configSurfaceRow {
+// nodeMayOwn reports whether the registry declares id as a row the control
+// plane does not govern. An ID the registry does not know is not (fail-closed).
+func nodeMayOwn(id string) bool {
 	for i := range configSurfaces {
-		if configSurfaces[i].ID == id {
-			return &configSurfaces[i]
+		row := &configSurfaces[i]
+		if row.ID == id {
+			return !controlPlaneGoverned(row)
 		}
 	}
-	return nil
+	return false
 }
 
 // localAuthority is the ownership view ONE local operation runs under. It is
@@ -115,11 +122,7 @@ func currentLocalAuthority() localAuthority {
 // registry does not know is refused (fail-closed); the registry tests pin
 // every ID the gates use.
 func (la localAuthority) mayChange(rowID string) bool {
-	if !la.managed {
-		return true
-	}
-	row := configSurfaceByID(rowID)
-	return row != nil && !row.controlPlaneGoverned()
+	return !la.managed || nodeMayOwn(rowID)
 }
 
 // authorityHeldRow names one governed setting a local operation left alone
@@ -256,7 +259,7 @@ var importAppliesWhen = map[string]func(in *configBackup) bool{
 
 func importsSaaSFeed(in *configBackup) bool { return in.SaaSFeedProtocol != "" }
 
-// importApplies reports whether config import would apply the section of row
+// importApplies reports whether config import would apply the section of rowID
 // whose value in the file is v.
 func importApplies(rowID string, in *configBackup, v reflect.Value) bool {
 	if rule, ok := importAppliesWhen[rowID]; ok {
@@ -265,18 +268,42 @@ func importApplies(rowID string, in *configBackup, v reflect.Value) bool {
 	return !importValueEmpty(v)
 }
 
-// governedBackupRows calls fn for every control-plane-governed row bound to
-// configBackup that the given surface carries (Rollback or Import).
-func governedBackupRows(onSurface func(*configSurfaceRow) bool, fn func(row *configSurfaceRow, field string)) {
+// governedBackupField is one configBackup field of a control-plane-governed row.
+type governedBackupField struct{ rowID, field string }
+
+// governedRollbackFields and governedImportFields list the configBackup fields
+// of every control-plane-governed row the surface carries, in registry order.
+func governedRollbackFields() []governedBackupField {
+	var out []governedBackupField
 	for i := range configSurfaces {
 		row := &configSurfaces[i]
-		if row.Kind != kindConfig || !onSurface(row) || !row.controlPlaneGoverned() {
-			continue
-		}
-		for _, f := range backupFieldsOf(row) {
-			fn(row, f)
+		if row.Rollback {
+			out = append(out, governedBackupFieldsOf(row)...)
 		}
 	}
+	return out
+}
+
+func governedImportFields() []governedBackupField {
+	var out []governedBackupField
+	for i := range configSurfaces {
+		row := &configSurfaces[i]
+		if row.Import {
+			out = append(out, governedBackupFieldsOf(row)...)
+		}
+	}
+	return out
+}
+
+func governedBackupFieldsOf(row *configSurfaceRow) []governedBackupField {
+	if row.Kind != kindConfig || !controlPlaneGoverned(row) {
+		return nil
+	}
+	var out []governedBackupField
+	for _, f := range backupFieldsOf(row) {
+		out = append(out, governedBackupField{rowID: row.ID, field: f})
+	}
+	return out
 }
 
 // preserveControlPlaneOwned rewrites target so every control-plane-governed
@@ -292,13 +319,13 @@ func (la localAuthority) preserveControlPlaneOwned(target, current *configBackup
 	var held []authorityHeldRow
 	tv := reflect.ValueOf(target).Elem()
 	cv := reflect.ValueOf(current).Elem()
-	governedBackupRows(func(r *configSurfaceRow) bool { return r.Rollback }, func(row *configSurfaceRow, field string) {
-		t, c := tv.FieldByName(field), cv.FieldByName(field)
-		if authorityCanon(row.ID, t) != authorityCanon(row.ID, c) {
-			held = append(held, authorityHeldRow{ID: row.ID, Key: backupJSONKey(field)})
+	for _, g := range governedRollbackFields() {
+		t, c := tv.FieldByName(g.field), cv.FieldByName(g.field)
+		if authorityCanon(g.rowID, t) != authorityCanon(g.rowID, c) {
+			held = append(held, authorityHeldRow{ID: g.rowID, Key: backupJSONKey(g.field)})
 		}
 		t.Set(c)
-	})
+	}
 	return held
 }
 
@@ -334,15 +361,15 @@ func (la localAuthority) importAuthorityConflicts(in, current *configBackup) []a
 	var out []authorityHeldRow
 	iv := reflect.ValueOf(in).Elem()
 	cv := reflect.ValueOf(current).Elem()
-	governedBackupRows(func(r *configSurfaceRow) bool { return r.Import }, func(row *configSurfaceRow, field string) {
-		v := iv.FieldByName(field)
-		if !importApplies(row.ID, in, v) {
-			return
+	for _, g := range governedImportFields() {
+		v := iv.FieldByName(g.field)
+		if !importApplies(g.rowID, in, v) {
+			continue
 		}
-		if authorityCanon(row.ID, v) != authorityCanon(row.ID, cv.FieldByName(field)) {
-			out = append(out, authorityHeldRow{ID: row.ID, Key: backupJSONKey(field)})
+		if authorityCanon(g.rowID, v) != authorityCanon(g.rowID, cv.FieldByName(g.field)) {
+			out = append(out, authorityHeldRow{ID: g.rowID, Key: backupJSONKey(g.field)})
 		}
-	})
+	}
 	return out
 }
 
@@ -400,13 +427,13 @@ func (la localAuthority) dropControlPlaneOwnedImport(b *configBackup) {
 		return
 	}
 	bv := reflect.ValueOf(b).Elem()
-	governedBackupRows(func(r *configSurfaceRow) bool { return r.Import }, func(row *configSurfaceRow, field string) {
-		if importKeepsCoupledRows[row.ID] {
-			return
+	for _, g := range governedImportFields() {
+		if importKeepsCoupledRows[g.rowID] {
+			continue
 		}
-		f := bv.FieldByName(field)
+		f := bv.FieldByName(g.field)
 		f.Set(reflect.Zero(f.Type()))
-	})
+	}
 }
 
 // addHeldByControlPlane adds, to a rollback response, the settings the
@@ -440,7 +467,7 @@ func rollbackExcludedConfigSurfacesFor(la localAuthority) []rollbackExcludedSett
 			continue
 		}
 		reason := rollbackHeldByControlPlaneReason
-		if row.effectiveAuthority() == rowAuthoritySplit {
+		if effectiveAuthority(row) == rowAuthoritySplit {
 			reason = rollbackHeldSplitReason
 		}
 		out = append(out, rollbackExcludedSetting{ID: row.ID, Reason: reason})

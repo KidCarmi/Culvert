@@ -53,7 +53,7 @@ func TestDPOwnershipGate_EveryGovernedDistributedRouteIsClassified(t *testing.T)
 				t.Errorf("haRouteClasses[%q] carries snapshot field %q that no registry row binds", path, name)
 				continue
 			}
-			if row.Kind == kindConfig && row.controlPlaneGoverned() {
+			if row.Kind == kindConfig && controlPlaneGoverned(row) {
 				governed = append(governed, row.ID)
 			}
 		}
@@ -88,7 +88,7 @@ func TestDPOwnershipGate_TableIsWellFormed(t *testing.T) {
 		}
 		for _, id := range append(append([]string(nil), g.rows...), g.handlerRows...) {
 			row := configSurfaceByID(id)
-			if row == nil || row.Kind != kindConfig || !row.controlPlaneGoverned() {
+			if row == nil || row.Kind != kindConfig || !controlPlaneGoverned(row) {
 				t.Errorf("dpRouteGates[%q] names %q, which is not a control-plane-governed config row", path, id)
 			}
 		}

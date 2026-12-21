@@ -23,10 +23,10 @@ func TestConfigAuthority_SyncedRowsDeclareAuthority(t *testing.T) {
 		if row.ClusterSynced && row.Authority == rowAuthorityUnset {
 			t.Errorf("cluster-synced row %q declares no Authority; classify it from its DP apply semantics", row.ID)
 		}
-		if !row.ClusterSynced && row.controlPlaneGoverned() {
+		if !row.ClusterSynced && controlPlaneGoverned(row) {
 			t.Errorf("row %q is control-plane-governed but never sent to a data plane", row.ID)
 		}
-		if row.controlPlaneGoverned() && !cfgAuthorityAppliedOnDP(row) {
+		if controlPlaneGoverned(row) && !cfgAuthorityAppliedOnDP(row) {
 			t.Errorf("row %q is control-plane-governed but has no ConfigSnapshot binding a data plane applies", row.ID)
 		}
 	}
@@ -58,7 +58,7 @@ func TestConfigAuthority_LocalAuthorityView(t *testing.T) {
 		t.Error("the DPI bypass hosts are control-plane-owned on a managed data plane (CFG-001 decision 1)")
 	}
 	r := configSurfaceRow{ClusterSynced: true}
-	if !r.controlPlaneGoverned() {
+	if !controlPlaneGoverned(&r) {
 		t.Error("an unset cluster-synced row must read as governed (fail-closed)")
 	}
 }
@@ -115,4 +115,16 @@ func TestConfigAuthority_ImportRefreshesCoupledCapUnderTheLock(t *testing.T) {
 	if b.ConnLimitMaxPerIP != 30 {
 		t.Errorf("off a managed DP the file's cap changed to %d", b.ConnLimitMaxPerIP)
 	}
+}
+
+// configSurfaceByID returns the registry row with the given ID, or nil. Test
+// only: production readers return values, so the management-surface gate can
+// prove they never write the registry.
+func configSurfaceByID(id string) *configSurfaceRow {
+	for i := range configSurfaces {
+		if configSurfaces[i].ID == id {
+			return &configSurfaces[i]
+		}
+	}
+	return nil
 }
