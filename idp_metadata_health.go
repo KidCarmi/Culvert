@@ -751,6 +751,14 @@ func resetIdPMetadataHealthForTest() {
 	idpServedMu.Lock()
 	idpServed = nil
 	idpServedMu.Unlock()
+	// The two once-per-interval log stamps are process-global, so without this
+	// a test's first IDP_AUTHZ_ENDPOINT_UNVERIFIED / IDP_RECOVERY_SUPERSEDED
+	// line was logged or suppressed depending on whether an earlier test in the
+	// same process had stamped it — which, for the shard runner, depended on
+	// how the partition grouped the tests (CI-REDESIGN §29). The counters are
+	// left alone: they are cumulative since boot and tests read them as deltas.
+	idpAuthzUnverifiedLogLast.Store(0)
+	idpRecoverySupersededLogLast.Store(0)
 }
 
 // checkIdPMetadata is the `idp_metadata` operator-contract row.

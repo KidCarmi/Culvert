@@ -20,8 +20,18 @@ import (
 type ContentScanner = scanner.ContentScanner
 
 // dpiScanner is the global DPI pattern engine, shared across all inspected
-// tunnels (1 MiB per-response buffer cap).
-var dpiScanner = scanner.New(1 << 20)
+// tunnels (1 MiB per-response buffer cap). On a managed data plane its control
+// plane governs the bypass hosts (internal/scanner governed.go): a local write
+// may only remove one, and only until the control plane has carried its list.
+// Typed explicitly: the management-surface evidence gate resolves an owner
+// accessor's package from its declaration (internal/contracts/surface).
+var dpiScanner *scanner.ContentScanner = newProcessDPIScanner()
+
+func newProcessDPIScanner() *ContentScanner {
+	s := scanner.New(1 << 20)
+	s.SetControlPlaneGoverned(isManagedDataPlane)
+	return s
+}
 
 // newContentScanner constructs a ContentScanner with the given buffer cap.
 // Thin wrapper over scanner.New kept for the test suite, which previously built

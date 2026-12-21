@@ -182,8 +182,16 @@ func cucScanCapture(fset *token.FileSet, body *ast.BlockStmt, wired map[string]b
 // profiles (recorded exceptions, published empty whatever the load outcome).
 // The threat-domain allowlist is no longer one: it seeds defaults, and a
 // seed-only allowlist is unproven content (CLU-010), so it is captured with
-// its authority like every other owner list.
-var cucWireWipeExceptions = map[string]bool{"RateLimitExempt": true, "IdPProfiles": true}
+// its authority like every other owner list. The threat-feed maps (presence
+// amendment) are feed DATA refreshed from third-party feeds, not an
+// owner-authority list: the capture sends {} only beside a non-empty partner
+// (the clear the pair import always made) and an empty feed as absent, so an
+// unproven empty feed never reaches the wire as a clear
+// (TestSnapshotPresenceExplicit_EmptyEnabledFeedIsNotAClear).
+var cucWireWipeExceptions = map[string]bool{
+	"RateLimitExempt": true, "IdPProfiles": true,
+	"ThreatFeedURLs": true, "ThreatFeedDomains": true,
+}
 
 // TestClusterUnprovenEmpty_Wall_CaptureReadsContentsAndAuthorityTogether
 // pins the capture's structure: CurrentConfigSnapshot never calls an owner's

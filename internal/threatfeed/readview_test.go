@@ -80,6 +80,21 @@ func TestReadView_Republishes_ImportFeedData(t *testing.T) {
 	}
 }
 
+func TestReadView_Republishes_ApplyControlPlaneFeed(t *testing.T) {
+	tf := viewFeed(t, "kept.example")
+	tf.ApplyControlPlaneFeed(map[string]int64{"http://cp.example/mal": time.Now().Unix()}, nil)
+	if mal, _ := tf.CheckURL("http://cp.example/mal"); !mal {
+		t.Error("ApplyControlPlaneFeed did not republish urls")
+	}
+	if mal, _ := tf.CheckDomain("kept.example"); !mal {
+		t.Error("ApplyControlPlaneFeed with domains absent dropped the published domains")
+	}
+	tf.ApplyControlPlaneFeed(nil, map[string]int64{})
+	if mal, _ := tf.CheckDomain("kept.example"); mal {
+		t.Error("ApplyControlPlaneFeed did not republish the explicit domain clear")
+	}
+}
+
 func TestReadView_Republishes_SeedForTest(t *testing.T) {
 	tf := viewFeed(t, "seeded.example")
 	if mal, _ := tf.CheckDomain("seeded.example"); !mal {

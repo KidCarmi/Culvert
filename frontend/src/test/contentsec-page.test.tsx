@@ -33,6 +33,7 @@ let onMutate: (method: string, url: string) => Promise<Response>;
 // 2E-A-2 §4 ownership fixtures (true = locally authoritative node).
 let dpiEditable: boolean;
 let allowlistEditable: boolean;
+let bypassEditable: boolean;
 
 const STATUS = {
   enabled: true,
@@ -71,6 +72,7 @@ beforeEach(() => {
   onMutate = () => okJSON({ ok: true });
   dpiEditable = true;
   allowlistEditable = true;
+  bypassEditable = true;
   vi.stubGlobal(
     "fetch",
     vi.fn((input: unknown, init?: RequestInit) => {
@@ -133,7 +135,11 @@ beforeEach(() => {
           revision: "exrev1",
         });
       if (url.includes("/api/dpi/bypass"))
-        return okJSON({ hosts: ["skip.example"], revision: "bprev1" });
+        return okJSON({
+          hosts: ["skip.example"],
+          revision: "bprev1",
+          editable: bypassEditable,
+        });
       if (url.includes("/api/dpi"))
         return okJSON({
           patterns: ["secret-[0-9]+"],
@@ -516,9 +522,10 @@ it("DPI add renders the fleet publication rejection as a distinct fact", async (
   });
 });
 
-it("managed data plane: cluster-synced surfaces mount read-only; node-local stays writable", async () => {
+it("managed data plane: cluster-synced and control-plane-owned surfaces mount read-only", async () => {
   dpiEditable = false;
   allowlistEditable = false;
+  bypassEditable = false;
   await mountPage("admin");
   await openTab("DPI", "Signature patterns");
   await flushUntil(() => {
@@ -527,10 +534,17 @@ it("managed data plane: cluster-synced surfaces mount read-only; node-local stay
   // Cluster-synced DPI patterns: no local write controls.
   expect(buttons().some((t) => t === "Add pattern")).toBe(false);
   expect(buttons().some((t) => t === "Remove")).toBe(false);
-  // Node-local bypass hosts are NOT cluster-synced — the editor stays.
+  // DPI bypass hosts are control-plane owned (dpi_bypass_hosts): a local
+  // host would exempt traffic from the control plane's DPI, so the list is
+  // shown read-only, with no editor.
   await flushUntil(() => {
-    expect(buttons().some((t) => t.startsWith("Save DPI bypass"))).toBe(true);
+    expect(container.textContent).toContain(
+      "DPI bypass hosts are owned by the",
+    );
+    expect(container.textContent).toContain("skip.example");
   });
+  expect(buttons().some((t) => t.startsWith("Save DPI bypass"))).toBe(false);
+  expect(container.querySelector("textarea")).toBeNull();
   await openTab("Threat Intelligence", "Feed synchronization");
   await flushUntil(() => {
     expect(container.textContent).toContain("Control-plane managed");

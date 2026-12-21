@@ -177,8 +177,21 @@ Revision inspected: `8bc65dd` (clean worktree, the repository root). Read-only. 
   export/import migration.
 
 ### F13. Other settings that do not reach the Data Planes (MEDIUM)
-- `blocklist_mode` (registry row with no ConfigSnapshot binding)
-- `dpi_bypass_hosts` (`content_scan_bypass_hosts` row, configBackup only)
+- ~~`blocklist_mode` (registry row with no ConfigSnapshot binding)~~ — **fixed**: the mode is carried
+  as the optional `ConfigSnapshot.BlocklistMode` (`blocklist_mode`, omitempty). A Data Plane installs it
+  with the host list in one critical section and persists it to the `.mode` sidecar; a snapshot without
+  it (an older Control Plane) or with an unrecognized value keeps the Data Plane's mode; a delta reply
+  that changes it falls back to the full snapshot; the Control Plane door publishes it and a managed
+  Data Plane refuses the local door with 409. Before this, a Control Plane in allow mode made every
+  Data Plane block exactly the allowed hosts and allow everything else.
+  Follow-up (CFG-001 owner decision): the blocklist exceptions are carried too
+  (`blocklist_always_allowed`, installed with the list and mode), and under the
+  Control Plane's allow mode a Data Plane enforces no local entry.
+- ~~`dpi_bypass_hosts` (`content_scan_bypass_hosts` row, configBackup only)~~ — **fixed** (CFG-001
+  owner decision): carried as `ConfigSnapshot.DPIBypassHosts` (`dpi_bypass_hosts`, a CLU-010 owner
+  list, absent while unproven) and installed with the DPI patterns; on a managed Data Plane a local
+  write never adds a bypass host and changes the list only by removal until the Control Plane has
+  sent it (door 409); the Control Plane door publishes it.
 - `scan_exclusions`
 - `block_page_html`
 - the kill switch (F5)

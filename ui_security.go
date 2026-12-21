@@ -17,6 +17,7 @@ import (
 	"github.com/KidCarmi/Culvert/internal/fileblock"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/geoip"
+	"github.com/KidCarmi/Culvert/internal/scanner"
 	"github.com/KidCarmi/Culvert/internal/secscan"
 )
 
@@ -231,6 +232,24 @@ func apiAlertsDeliveryHist(w http.ResponseWriter, r *http.Request) {
 		"dedup_tracked":         alertStore().DedupTracked(),
 		"dedup_evictions_total": alerts.DedupEvictionsTotal(),
 	})
+}
+
+// apiSecurityRoute serves /api/security. On a managed data plane the POST is
+// refused (409) before apiSecurity runs: every field it writes (ip_filter_mode,
+// ip_list, rate_limit_rpm, rate_limit_exempt) is carried by the control-plane
+// snapshot, so a local edit would only diverge from the fleet until the next
+// publish. The admin role is checked first, as apiSecurity does, so a lower
+// role still gets 403. The guard sits here rather than in apiSecurity, which
+// is already above the configured cognitive-complexity limit.
+func apiSecurityRoute(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost && isManagedDataPlane() {
+		if !requireRole(w, r, RoleAdmin) {
+			return
+		}
+		refuseManagedDataPlaneWrite(w, "the IP filter and rate-limit configuration")
+		return
+	}
+	apiSecurity(w, r)
 }
 
 func apiSecurity(w http.ResponseWriter, r *http.Request) {
@@ -611,16 +630,31 @@ func apiContentScan(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// fileBlockManagedSubject / fileProfilesManagedSubject name the CP-owned
+// state of the file-block doors in the managed-DP refusal: ConfigSnapshot
+// carries file_block_extensions and file_profiles and the DP apply replaces
+// both (applySnapshotExtendedState, applySnapshotTrafficExceptBlocklist).
+const (
+	fileBlockManagedSubject    = "the file-block extension list"
+	fileProfilesManagedSubject = "the file-extension profile set"
+)
+
 // GET/POST/DELETE /api/fileblock — manage the file-extension block profile
 func apiFileblock(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		if !requireRole(w, r, RoleViewer) {
+			return
+		}
 		exts := fileBlocker.List()
 		sort.Strings(exts)
 		jsonOK(w, map[string]any{"extensions": exts, "count": len(exts)})
 
 	case http.MethodPost:
 		if !requireRole(w, r, RoleOperator) {
+			return
+		}
+		if refuseManagedDataPlaneWrite(w, fileBlockManagedSubject) {
 			return
 		}
 		var body struct {
@@ -657,25 +691,35 @@ func apiFileblock(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
-		ext := strings.TrimSpace(r.URL.Query().Get("ext"))
-		if ext == "" {
-			http.Error(w, "missing ext param", http.StatusBadRequest)
-			return
-		}
-		perr := fileBlocker.RemoveErr(ext)
-		logger.Printf("UI: file block extension removed %q", sanitizeLog(ext))
-		if perr != nil {
-			respondUnpersisted(w, r, "fileblock.remove", ext, "file block extension removal", perr)
-			return
-		}
-		auditEvent(r, "fileblock.remove", ext, "")
-		saveConfigVersion(sessionAdmin(r), "fileblock.remove")
-		pubErr := publishClusterSettingChange("fileblock.remove")
-		writeClusterSettingNoContent(w, map[string]any{"removed": ext}, pubErr)
+		apiFileblockRemove(w, r)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// apiFileblockRemove is the DELETE branch of apiFileblock (the caller has
+// already enforced the operator role): the managed-DP refusal, then the
+// removal, persisted, audited, versioned and published.
+func apiFileblockRemove(w http.ResponseWriter, r *http.Request) {
+	if refuseManagedDataPlaneWrite(w, fileBlockManagedSubject) {
+		return
+	}
+	ext := strings.TrimSpace(r.URL.Query().Get("ext"))
+	if ext == "" {
+		http.Error(w, "missing ext param", http.StatusBadRequest)
+		return
+	}
+	perr := fileBlocker.RemoveErr(ext)
+	logger.Printf("UI: file block extension removed %q", sanitizeLog(ext))
+	if perr != nil {
+		respondUnpersisted(w, r, "fileblock.remove", ext, "file block extension removal", perr)
+		return
+	}
+	auditEvent(r, "fileblock.remove", ext, "")
+	saveConfigVersion(sessionAdmin(r), "fileblock.remove")
+	pubErr := publishClusterSettingChange("fileblock.remove")
+	writeClusterSettingNoContent(w, map[string]any{"removed": ext}, pubErr)
 }
 
 // ── File Extension Profiles API ───────────────────────────────────────────────
@@ -742,6 +786,9 @@ func apiFileblockProfiles(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
+		if refuseManagedDataPlaneWrite(w, fileProfilesManagedSubject) {
+			return
+		}
 		var body struct {
 			Name       string   `json:"name"`
 			Extensions []string `json:"extensions"`
@@ -763,10 +810,16 @@ func apiFileblockProfiles(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
+		if refuseManagedDataPlaneWrite(w, fileProfilesManagedSubject) {
+			return
+		}
 		apiFileblockProfileUpdate(w, r)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
+			return
+		}
+		if refuseManagedDataPlaneWrite(w, fileProfilesManagedSubject) {
 			return
 		}
 		apiFileblockProfileDelete(w, r)
@@ -1498,7 +1551,9 @@ func apiSecScanExclusions(w http.ResponseWriter, r *http.Request) {
 //	GET/PUT /api/dpi/bypass             — canonical path (terminology governance T-10)
 //	GET/PUT /api/content-scan/bypass    — deprecated alias, retained for compat
 //
-// Tier 3.4.
+// Tier 3.4. Cluster-synced (dpi_bypass_hosts): a control plane publishes a
+// change, and on a managed data plane the list is the control plane's
+// (refuseManagedDPIBypass).
 func apiContentScanBypass(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -1508,50 +1563,89 @@ func apiContentScanBypass(w http.ResponseWriter, r *http.Request) {
 		hosts := dpiScanner.BypassHosts()
 		contentSecGETPause("dpi-bypass")
 		// Revision derived from the SAME snapshot returned (2E-A-2 §1).
-		jsonOK(w, map[string]any{"hosts": hosts, "revision": dpiBypassRevisionOf(hosts)})
+		jsonOK(w, map[string]any{
+			"hosts":    hosts,
+			"revision": dpiBypassRevisionOf(hosts),
+			// The ownership signal the patterns GET carries: on a managed data
+			// plane the control plane owns the list (dpi_bypass_hosts), so the
+			// GUI shows it read-only. The store still accepts a removal until
+			// the control plane has sent its list; that narrowing stays on
+			// the API, not behind an editor that would mostly answer 409.
+			"editable": !isManagedDataPlane(),
+		})
 	case http.MethodPut:
-		if !requireRole(w, r, RoleAdmin) {
+		if !requireRole(w, r, RoleAdmin) || refuseManagedDPIBypass(w) {
 			return
 		}
-		var req struct {
-			Hosts      []string `json:"hosts"`
-			IfRevision string   `json:"ifRevision"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
-			http.Error(w, "bad JSON body: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-		// 2E-A stale-writer fence (ui_security_fence.go).
-		contentSecMu.Lock()
-		defer contentSecMu.Unlock()
-		if req.IfRevision != "" {
-			if cur := dpiBypassRevision(); cur != req.IfRevision {
-				writeContentSecRevisionConflict(w, "DPI bypass hosts", cur, req.IfRevision)
-				return
-			}
-		}
-		dpiScanner.SetBypassHosts(req.Hosts)
-		if err := dpiScanner.Save(); err != nil {
-			// 2E-A durability truth: applied in memory (a bypass host SKIPS
-			// DPI, so the transient trust-elevation must stay attributable),
-			// never a 200 over a change that reverts on restart.
-			logger.Printf("DPI: bypass persist error: %v", err)
-			auditEvent(r, "security.dpi_bypass.update_unpersisted",
-				fmt.Sprintf("%d host(s) applied in memory; persist failed", len(req.Hosts)), "")
-			http.Error(w, "DPI bypass hosts applied in memory but failed to persist", http.StatusInternalServerError)
-			return
-		}
-		auditEvent(r, "security.dpi_bypass", "update", fmt.Sprintf("%d host(s)", len(req.Hosts)))
-		// Bypass hosts are in the rollback surface as of
-		// roadmap/SCANNER-ROLLBACK-EXTENSION-SPEC.md (configBackup
-		// .ContentScanBypassHosts); snapshot so rollback restores them.
-		saveConfigVersion(sessionAdmin(r), "security.dpi_bypass")
-		// Revision from the SAME committed snapshot returned (2E-A-2 §1).
-		storedHosts := dpiScanner.BypassHosts()
-		jsonOK(w, map[string]any{"hosts": storedHosts, "revision": dpiBypassRevisionOf(storedHosts)})
+		putContentScanBypass(w, r)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// errDPIExemptHostsManagedText answers a local bypass write the control plane
+// owns (named without "pass": gosec G101 reads such a constant as a credential).
+const errDPIExemptHostsManagedText = "DPI bypass hosts are control-plane managed on this data-plane node: a local bypass host would exempt traffic from the control plane's DPI; change the list on the control plane"
+
+// refuseManagedDPIBypass answers 409 on a managed data plane once its control
+// plane has carried its bypass list (CFG-001 owner decision of 2026-12-19:
+// control-plane owned, so a local bypass host cannot exempt a host from the
+// patterns the control plane distributes). Refused before any change. Before
+// that (an older control plane, or one whose list is unproven) the list is
+// still the node's own and a write that only removes hosts is accepted; the
+// store refuses any addition (scanner.ErrControlPlaneGoverned), which the
+// PUT answers with the same 409.
+func refuseManagedDPIBypass(w http.ResponseWriter) bool {
+	if !isManagedDataPlane() || !dpiScanner.BypassHostsAsserted() {
+		return false
+	}
+	http.Error(w, errDPIExemptHostsManagedText, http.StatusConflict)
+	return true
+}
+
+// putContentScanBypass is PUT /api/dpi/bypass.
+func putContentScanBypass(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Hosts      []string `json:"hosts"`
+		IfRevision string   `json:"ifRevision"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
+		http.Error(w, "bad JSON body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	// 2E-A stale-writer fence (ui_security_fence.go).
+	contentSecMu.Lock()
+	defer contentSecMu.Unlock()
+	if req.IfRevision != "" {
+		if cur := dpiBypassRevision(); cur != req.IfRevision {
+			writeContentSecRevisionConflict(w, "DPI bypass hosts", cur, req.IfRevision)
+			return
+		}
+	}
+	if err := dpiScanner.SetBypassHostsErr(req.Hosts); errors.Is(err, scanner.ErrControlPlaneGoverned) {
+		http.Error(w, errDPIExemptHostsManagedText, http.StatusConflict) // refused before any change
+		return
+	}
+	if err := dpiScanner.Save(); err != nil {
+		// 2E-A durability truth: applied in memory (a bypass host SKIPS
+		// DPI, so the transient trust-elevation must stay attributable),
+		// never a 200 over a change that reverts on restart.
+		logger.Printf("DPI: bypass persist error: %v", err)
+		auditEvent(r, "security.dpi_bypass.update_unpersisted",
+			fmt.Sprintf("%d host(s) applied in memory; persist failed", len(req.Hosts)), "")
+		http.Error(w, "DPI bypass hosts applied in memory but failed to persist", http.StatusInternalServerError)
+		return
+	}
+	auditEvent(r, "security.dpi_bypass", "update", fmt.Sprintf("%d host(s)", len(req.Hosts)))
+	// Bypass hosts are in the rollback surface as of
+	// roadmap/SCANNER-ROLLBACK-EXTENSION-SPEC.md (configBackup
+	// .ContentScanBypassHosts); snapshot so rollback restores them.
+	saveConfigVersion(sessionAdmin(r), "security.dpi_bypass")
+	// Cluster-synced (dpi_bypass_hosts): a control plane publishes now.
+	pubErr := publishClusterSettingChange("security.dpi_bypass")
+	// Revision from the SAME committed snapshot returned (2E-A-2 §1).
+	storedHosts := dpiScanner.BypassHosts()
+	writeClusterSettingResult(w, map[string]any{"hosts": storedHosts, "revision": dpiBypassRevisionOf(storedHosts)}, pubErr)
 }
 
 // GET /api/security-scan/svc — returns scan microservice configuration.
@@ -2055,7 +2149,7 @@ func apiGeoIPConfig(w http.ResponseWriter, r *http.Request) {
 // by uiAuthMiddleware; per-handler RBAC is the handler's responsibility.
 func registerSecurityRoutes(mux *http.ServeMux) {
 	// ── Core security knobs + TLS inspect ─────────────────────────────────
-	mux.HandleFunc("/api/security", apiSecurity)
+	mux.HandleFunc("/api/security", apiSecurityRoute)
 	mux.HandleFunc("/api/ca-cert", apiCACert)
 	mux.HandleFunc("/api/certs/upload", apiCertsUpload)
 	mux.HandleFunc("/api/ssl-bypass", apiSSLBypass)
