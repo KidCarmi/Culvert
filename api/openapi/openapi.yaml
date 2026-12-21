@@ -325,6 +325,9 @@ components:
         uiPort: { type: integer }
         authEnabled: { type: boolean }
         c2Mode: { type: string, enum: [enforce, shadow] }
+        managedDataPlane:
+          type: boolean
+          description: True on an enrolled data plane, where settings the control plane governs can only be changed on the control plane (CFG-001).
 
     # ── CA / security ─────────────────────────────────────────────────────────────
     CAStatus:

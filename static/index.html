@@ -962,6 +962,15 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
     <span>Some console accounts are held at the viewer role because the saved user file names a role this version does not recognise (for example after restoring a backup from a newer version). If your account should have more access, ask an administrator to choose its role. If no administrator can sign in, recover from the host shell with --reset-password username:newpassword, which restores the admin role (and removes that account's two-factor enrollment).</span>
   </div>
 
+  <!-- Managed data plane (CFG-001): the control plane governs most policy and
+       security settings here and the server answers a local change with 409.
+       Said before an admin fills in a form, not only when the save fails.
+       Driven by /api/stats managedDataPlane; text per view in managedDPViews. -->
+  <div id="managed-dp-banner" class="banner info" role="status" style="display:none;margin:14px 28px 0">
+    <svg class="ico" aria-hidden="true"><use href="#i-lock"/></svg>
+    <span id="managed-dp-msg"></span>
+  </div>
+
   <div class="content">
 
     <!-- ── DASHBOARD ─────────────────────────────────────────────────────── -->
@@ -6335,6 +6344,41 @@ const viewLeaveGuards = {
   },
 };
 
+// Managed data plane (CFG-001): per view, what the control plane governs and
+// what stays this node's own. The server decides (dp_ownership_gate.go); this
+// only explains it. TestManagedDPBanner_* fail when a governed setting's view
+// has no entry here.
+let _managedDP = false;
+const managedDPViews = {
+  policy:      { governed: 'The policy rules and the default action' },
+  authpolicy:  { governed: 'The authentication rules', local: 'The emergency switch for exempt rules is still this node\'s own.' },
+  policylearn: { governed: 'The policy rules', local: 'Accepting a recommendation only creates a draft on this node, and committing that draft is refused.' },
+  urlcat:      { governed: 'The URL categories, the SaaS feed settings and the category overrides' },
+  catgroups:   { governed: 'The category groups' },
+  decprofiles: { governed: 'The decryption profiles' },
+  rewrite:     { governed: 'The header rewrite rules' },
+  fileblock:   { governed: 'The blocked file extensions and the file profiles' },
+  certificates:{ governed: 'The SSL bypass patterns', local: 'Certificates on this page are not covered by this notice.' },
+  idproviders: { governed: 'The identity provider profiles' },
+  blocklist:   { governed: 'The blocklist mode, the exceptions and the entries the control plane sends', local: 'In block mode you can still add this node\'s own blocks and feeds.' },
+  security:    { governed: 'The IP filter, rate limits and their exemptions, DPI bypass hosts, the threat domain allowlist and the per-IP connection cap', local: 'Other settings on this page are still this node\'s own.' },
+  pac:         { governed: 'The PAC profiles, proxy pools and exclusions', local: 'The PAC proxy host and port are still this node\'s own.' },
+  settings:    { governed: 'The external base URL, forwarded-header trust, the OTLP endpoint and the session signing key', local: 'An import that would change a control plane setting is refused whole, and a rollback leaves those settings as they are. Other settings on this page are still this node\'s own.' },
+  cluster:     { governed: 'The node groups, bandwidth policies and seeded lists' },
+};
+function renderManagedDPBanner() {
+  const b = document.getElementById('managed-dp-banner');
+  if (!b) return;
+  const v = _managedDP ? managedDPViews[currentView] : null;
+  b.style.display = v ? '' : 'none';
+  if (!v) return;
+  const text = 'This node is a data plane managed by a control plane. ' + v.governed +
+    ' can only be changed on the control plane; a change made here is refused.' + (v.local ? ' ' + v.local : '');
+  // Written only when it changes: the poll must not re-announce a live region.
+  const m = document.getElementById('managed-dp-msg');
+  if (m.textContent !== text) m.textContent = text;
+}
+
 function switchView(name) {
   var mcpxPrevView = currentView;   // PR-UX-8: for MCP route push/replace decision
   // PR-UX-8: a READ-ONLY route restore (Back/Forward/deep link) is navigation the
@@ -6363,6 +6407,7 @@ function switchView(name) {
   const m = viewMeta[name] || {};
   document.getElementById('topbar-title').textContent = m.title || name;
   document.getElementById('topbar-meta').textContent  = m.meta  || '';
+  renderManagedDPBanner();
   if (name === 'idproviders')    loadIdPList();
   if (name === 'audit')          loadAuditLog();
   if (name === 'blocklist')      fetchBlocklistFeed();
@@ -8682,6 +8727,8 @@ function describeLogPersistence(s) {
 async function fetchStats() {
   try {
     const s = await api('/api/stats');
+    _managedDP = s.managedDataPlane === true;
+    renderManagedDPBanner();
     document.getElementById('d-total').textContent   = fmt(s.total);
     document.getElementById('d-allowed').textContent = fmt(s.allowed);
     document.getElementById('d-blocked').textContent = fmt(s.blocked);
