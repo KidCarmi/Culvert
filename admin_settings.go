@@ -394,11 +394,15 @@ func LoadAdminSettings(path string) {
 	// URL the legacy syncer reads, so there is no live behavior change here.
 	if rep, mErr := migrateSaaSFeedStore(&s, path, data, time.Now); mErr != nil {
 		if errors.Is(mErr, ErrSaaSSchemaTooNew) {
-			// A feed-store schema newer than this binary supports: fail CLOSED to the
-			// compiled baseline. Clear the persisted feed URL in memory so the legacy
-			// syncer below does NOT consume a field from a schema we just declared
-			// unsafe (the file is left untouched — the migration refused to write).
-			s.SaaSFeedURL = ""
+			// A feed-store schema newer than this binary supports: fail CLOSED.
+			// The five feed values this binary knows are kept unchanged in the
+			// holder (the file is left untouched — the migration refused to
+			// write — and an unrelated save writes them back for a later
+			// re-upgrade; fields only the newer schema defines are not kept), and
+			// resolveSaaSFeedConfigFrom refuses the newer schema, so every
+			// consumer sees an invalid configuration and the feed stays off.
+			// Blanking the URL here did neither: it enabled the built-in URL and
+			// the next save erased the operator's value.
 			logger.Printf("AdminSettings: SaaS feed store schema newer than supported (%v) — failing closed to the baseline feed config", mErr)
 		} else {
 			logger.Printf("AdminSettings: SaaS feed store migration not applied (%v); outcome=%s", mErr, rep.Outcome)

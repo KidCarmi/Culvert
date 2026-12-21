@@ -25,7 +25,9 @@
 ##                  the inventory by measured duration into anchored,
 ##                  verified selections
 ##   race-shard     4 isolated root processes against THAT binary from the SAME
-##                  checkout path (the binary carries absolute source paths)
+##                  checkout path (the binary carries absolute source paths),
+##                  two per runner (CI-REDESIGN §28): each still its own
+##                  process, TMPDIR, evidence, log, artifact and exit status
 ##   race-lane      every OTHER `go list ./...` package, whole, race+coverage
 ##   race-universe  the lane's exact `go test` command with -run=^$ — the lane's
 ##                  EXPECTED block set, produced by a job that is not the lane
@@ -74,6 +76,13 @@ on:
         description: "Number of isolated root-package shards"
         type: number
         default: 4
+      shards-per-runner:
+        # CI-REDESIGN §28 (Variant 1): 2 halves the root-shard runners and
+        # their runner-minutes; the shards, partition, binary, -timeout and
+        # verdict are unchanged. 1 is the rollback: one runner per shard.
+        description: "Root shards run concurrently on one runner, each its own process (1 or 2)"
+        type: number
+        default: 2
       coverage-artifact:
         description: "Artifact name for the merged coverage profile (coverage.out)"
         type: string
@@ -106,6 +115,7 @@ jobs:
     timeout-minutes: 20
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
+      packs: ${{ steps.plan.outputs.packs }}
     steps:
       - name: Harden runner (egress audit)
         if: inputs.harden-runner
@@ -140,6 +150,12 @@ jobs:
             -shards "${{ inputs.shards }}" \
             -out race-build/plan.json | tee -a "$GITHUB_STEP_SUMMARY"
           echo "shards=$(jq -c '[.shards[].index]' race-build/plan.json)" >> "$GITHUB_OUTPUT"
+          # Consecutive shards share a runner, each as its own process
+          # (CI-REDESIGN §28): [[0,1],[2,3],…] — 8 shards, 2 per runner, is 4 runners.
+          per="${{ inputs.shards-per-runner }}"
+          case "$per" in 1|2) ;; *) echo "::error::shards-per-runner must be 1 or 2, got '$per'"; exit 1 ;; esac
+          packs=$(jq -c --argjson k "$per" '[.shards[].index] as $s | [range(0; $s | length; $k) as $i | $s[$i:$i + $k]]' race-build/plan.json)
+          echo "packs=$packs" | tee -a "$GITHUB_OUTPUT"
 
       - name: Upload the binary, inventory, universe and plan
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -150,17 +166,22 @@ jobs:
           if-no-files-found: error
 
   race-shard:
-    name: "Race · root shard ${{ matrix.shard }}"
+    # One runner per PACK of shards (inputs.shards-per-runner). Each shard in
+    # a pack is still its own process with its own evidence, TMPDIR, log and
+    # exit status (.github/scripts/run-root-shards.sh); the processes run
+    # concurrently, so the job's wall time is its slowest shard's.
+    name: "Race · root shard ${{ join(matrix.pack, '+') }}"
     needs: race-build
     runs-on: ubuntu-latest
-    # > the 40m per-process -test.timeout below, plus setup.
+    # > the 40m per-process -test.timeout below, plus setup. The processes of
+    # a pack run concurrently, so the budget is per process, as before.
     timeout-minutes: 50
     strategy:
       # Every shard runs to completion even when another fails: the verdict
       # needs ALL the evidence, and a failure is never retried away.
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.race-build.outputs.shards) }}
+        pack: ${{ fromJSON(needs.race-build.outputs.packs) }}
     steps:
       - name: Harden runner (egress audit)
         if: inputs.harden-runner
@@ -186,41 +207,57 @@ jobs:
           name: qa-race-build
           path: ${{ runner.temp }}/race-build
 
-      - name: Run the shard against the prebuilt binary
+      - name: Run the pack's shards against the prebuilt binary
         # run-shard refuses a different binary, commit, toolchain or checkout
         # path, proves the binary's own -test.list selects exactly the planned
         # entries, then runs them. -timeout is the per-binary budget the
         # unsharded run used (qa_race_shards_test.go pins the two together).
+        # Shard N's evidence lands in race-shards-N/shard-N; the step fails
+        # when any shard's process fails, after all of them finished.
+        env:
+          PACK: ${{ join(matrix.pack, ' ') }}
         run: |
           b="$RUNNER_TEMP/race-build"
           chmod +x "$b/rootshard" "$b/root.test"
-          "$b/rootshard" run-shard \
-            -plan "$b/plan.json" -manifest "$b/manifest.json" \
-            -binary "$b/root.test" -shard "${{ matrix.shard }}" \
-            -out-dir "$RUNNER_TEMP/race-shards/shard-${{ matrix.shard }}" -commit "$GITHUB_SHA" -timeout 40m
+          # shellcheck disable=SC2086 # PACK is a space-separated index list
+          .github/scripts/run-root-shards.sh "$b" "$RUNNER_TEMP" "$GITHUB_SHA" -timeout 40m $PACK
 
       - name: "Qualification fault: damage shard 0's evidence AFTER a successful run"
         # The job stays green on purpose: only the verdict's own evidence
         # checks (not the producer-result check) can catch this.
-        if: matrix.shard == 0 && (inputs.fault == 'shard-evidence-missing' || inputs.fault == 'shard-profile-truncated')
+        if: matrix.pack[0] == 0 && (inputs.fault == 'shard-evidence-missing' || inputs.fault == 'shard-profile-truncated')
         env:
           FAULT: ${{ inputs.fault }}
         run: |
           set -euo pipefail
-          d="$RUNNER_TEMP/race-shards/shard-0"
+          d="$RUNNER_TEMP/race-shards-0/shard-0"
           echo "::warning::qualification fault $FAULT injected into $d"
           if [ "$FAULT" = shard-evidence-missing ]; then rm -rf "$d"; exit 0; fi
           for f in "$d"/chunk-*.cover.out; do head -n 2 "$f" > "$f.cut"; mv "$f.cut" "$f"; done
 
-      - name: Upload shard evidence
+      # One artifact per SHARD, never per pack: the verdict, `cireport` and
+      # every reader address shard evidence as qa-race-shard-<N>.
+      - name: Upload shard evidence (first shard of the pack)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: qa-race-shard-${{ matrix.shard }}
+          name: qa-race-shard-${{ matrix.pack[0] }}
           path: |
-            ${{ runner.temp }}/race-shards/
-            !${{ runner.temp }}/race-shards/**/gocoverdir-*
-            !${{ runner.temp }}/race-shards/**/scratch-*
+            ${{ runner.temp }}/race-shards-${{ matrix.pack[0] }}/
+            !${{ runner.temp }}/race-shards-${{ matrix.pack[0] }}/**/gocoverdir-*
+            !${{ runner.temp }}/race-shards-${{ matrix.pack[0] }}/**/scratch-*
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Upload shard evidence (second shard of the pack)
+        if: always() && matrix.pack[1] != null
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-race-shard-${{ matrix.pack[1] }}
+          path: |
+            ${{ runner.temp }}/race-shards-${{ matrix.pack[1] }}/
+            !${{ runner.temp }}/race-shards-${{ matrix.pack[1] }}/**/gocoverdir-*
+            !${{ runner.temp }}/race-shards-${{ matrix.pack[1] }}/**/scratch-*
           retention-days: 7
           if-no-files-found: warn
 

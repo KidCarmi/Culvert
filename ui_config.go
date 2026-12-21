@@ -894,11 +894,7 @@ func apiConfigExport(w http.ResponseWriter, r *http.Request) {
 		// which is off every surface by construction (no configBackup binding). The
 		// URL/protocol are captured RESOLVED (always non-empty), so a same-version
 		// round-trip restores them exactly; a pre-F3a-2 backup lacks these fields.
-		b.SaaSFeedManaged = captureSaaSFeedManaged()
-		b.SaaSFeedEnabled = captureSaaSFeedEnabled()
-		b.SaaSFeedURL = captureSaaSFeedURL()
-		b.SaaSFeedProtocol = captureSaaSFeedProtocol()
-		b.SaaSFeedRefreshSeconds = getSaaSFeedDurable().RefreshSeconds
+		exportSaaSFeedConfig(&b)
 		b.CategoryOverrides = captureCategoryOverrides()
 	}
 
@@ -1225,6 +1221,18 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	// "merge" (default) appends to existing state.
 	replaceMode := importReplaceRequested(r)
 
+	// CFG-001: on a managed data plane a file that would change a setting
+	// the control plane owns is refused whole, before the preview, before
+	// any store is touched and before any audit or version — and the
+	// sections that agree with the control plane are then dropped, so the
+	// preview and the apply below cover this node's own settings only.
+	la := currentLocalAuthority()
+	if conflicts := la.importAuthorityConflicts(&b, currentImportComparable()); len(conflicts) > 0 {
+		http.Error(w, importAuthorityRefusal(conflicts), http.StatusConflict)
+		return
+	}
+	la.dropControlPlaneOwnedImport(&b)
+
 	// Dry-run/preview: compute what the import WOULD change and return the
 	// summary WITHOUT touching any store. Read-only — no audit, no config
 	// version, no admin-settings write. This is the safety gate the import UI
@@ -1245,16 +1253,11 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// SaaS feed config (F3a-2). A managed Data Plane node must not import
-	// CP-authoritative feed policy locally — reject the whole import with a
-	// deterministic error before any mutation. And strict-validate the incoming
-	// feed config through the F3a-1 boundary (reject legacy/unsupported protocol or
-	// URL, and any invalid override) so a bad backup is refused whole, never
-	// partially applied.
-	if backupCarriesSaaSFeed(&b) && isManagedDataPlane() {
-		http.Error(w, "saas feed config is control-plane managed on a data-plane node; import it on the control plane", http.StatusConflict)
-		return
-	}
+	// SaaS feed config (F3a-2). On a managed Data Plane the feed policy is
+	// control-plane-governed and was refused or dropped above (CFG-001).
+	// Strict-validate the incoming feed config through the F3a-1 boundary
+	// (reject legacy/unsupported protocol or URL, and any invalid override) so
+	// a bad backup is refused whole, never partially applied.
 	if err := validateSaaSFeedImport(&b); err != nil {
 		http.Error(w, "invalid saas feed config: "+sanitizeLog(err.Error()), http.StatusBadRequest)
 		return
@@ -1294,6 +1297,7 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	// no rule/group write or object delete can interleave with it.
 	refScanDeleteLock()
 	defer refScanDeleteUnlock()
+	la.refreshCoupledGovernedImport(&b)
 
 	// Bulk candidate reference integrity (§16, before ANY store mutation):
 	// construct the EFFECTIVE imported candidate under this request's
@@ -1432,7 +1436,7 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	if patternsOK {
 		// DPI bypass hosts — applied before the single Save so both halves
 		// of the envelope persist atomically.
-		importScanBypassHosts(&b, replaceMode)
+		warnings = append(warnings, importScanBypassHostsWarnings(&b, replaceMode)...)
 		if err := dpiScanner.Save(); err != nil {
 			// 2E-A durability truth: the patterns are live in memory (more
 			// scanning — the safe direction), but the answer must not claim
@@ -1477,7 +1481,7 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	if b.PACProxyHost != "" || b.PACProxyPort != 0 || len(b.PACExclusions) > 0 {
 		pc := pacStore.Get()
 		if replaceMode {
-			pc = PACConfig{}
+			pc = pacImportReplaceBase(pc, la)
 		}
 		if b.PACProxyHost != "" {
 			pc.ProxyHost = b.PACProxyHost
@@ -1857,17 +1861,30 @@ func importCategoryTaxonomy(b *configBackup, replaceMode bool) {
 	}
 }
 
+// importScanBypassHostsWarnings is importScanBypassHosts for the import
+// handler: a refusal (a managed data plane, CFG-001) is logged and returned
+// as the import's warning; nothing changed.
+func importScanBypassHostsWarnings(b *configBackup, replaceMode bool) []string {
+	if err := importScanBypassHosts(b, replaceMode); err != nil {
+		logger.Printf("ConfigImport: DPI bypass hosts not imported: %v", err)
+		return []string{"DPI bypass hosts NOT imported: " + err.Error()}
+	}
+	return nil
+}
+
 // importScanBypassHosts applies the DPI bypass-host half of the
 // content_scan.json envelope. The caller runs this before its single
 // dpiScanner.Save() so patterns and bypass hosts persist in one atomic
 // envelope write. Empty/absent is skipped in both modes (no import wipes).
-func importScanBypassHosts(b *configBackup, replaceMode bool) {
+// On a managed data plane the store refuses an import that would add a host,
+// or change the list once the control plane has carried it (CFG-001:
+// control-plane owned); the error says so and nothing changed.
+func importScanBypassHosts(b *configBackup, replaceMode bool) error {
 	if len(b.ContentScanBypassHosts) == 0 {
-		return
+		return nil
 	}
 	if replaceMode {
-		dpiScanner.SetBypassHosts(b.ContentScanBypassHosts)
-		return
+		return dpiScanner.SetBypassHostsErr(b.ContentScanBypassHosts)
 	}
 	merged := b.ContentScanBypassHosts
 	existing := dpiScanner.BypassHosts()
@@ -1880,7 +1897,7 @@ func importScanBypassHosts(b *configBackup, replaceMode bool) {
 		seen[h] = struct{}{}
 		union = append(union, h)
 	}
-	dpiScanner.SetBypassHosts(union)
+	return dpiScanner.SetBypassHostsErr(union)
 }
 
 // mergeByName upserts incoming entries into existing by case-insensitive
@@ -2464,6 +2481,22 @@ func apiLogLevel(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// refuseManagedNetworkSettingsWrite applies the managed-DP ownership refusal
+// to POST /api/settings/network only when the request would CHANGE a
+// CP-synced field: base_url (ConfigSnapshot.ProxyBaseURL) or
+// trust_forwarded_headers (ConfigSnapshot.TrustForwardedHeaders), both
+// replaced on every DP apply (applyExternalAuthSnapshotSettings). ui_sans
+// and trusted_proxy_cidrs are node-local (config_surfaces.go: not
+// ClusterSynced), so a body that resubmits the CP values unchanged — what
+// the settings panel sends — still edits them on a data plane. The base URL
+// is compared in its stored form (SetProxyBaseURL trims trailing slashes).
+func refuseManagedNetworkSettingsWrite(w http.ResponseWriter, baseURL string, trustForwarded bool) bool {
+	if strings.TrimRight(baseURL, "/") == proxyExternalBaseURL && trustForwarded == trustForwardedHeaders {
+		return false
+	}
+	return refuseManagedDataPlaneWrite(w, "the external base URL and forwarded-header trust configuration")
+}
+
 // GET/POST /api/settings/network — network & TLS settings (base_url, ui_sans, trust_forwarded_headers).
 func apiNetworkSettings(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -2505,6 +2538,9 @@ func apiNetworkSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := decodeJSON(r, &body); err != nil {
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
+			return
+		}
+		if refuseManagedNetworkSettingsWrite(w, body.BaseURL, body.TrustForwardedHeaders) {
 			return
 		}
 		// Validate + apply the trusted-proxy set BEFORE the other mutations so
@@ -2609,6 +2645,22 @@ func apiMetricsConfig(w http.ResponseWriter, r *http.Request) {
 // Connection Limit API
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// refuseManagedConnLimitCapWrite applies the managed-DP ownership refusal to
+// POST /api/connlimit only when the request would install a per-IP cap other
+// than the current one. ConfigSnapshot carries the cap (max_conns_per_ip,
+// applied with SetMaxPerIP) but no enablement decision (CHAOS-112:
+// conn_limit_enabled is node-local), so turning the limiter on or off at the
+// fleet's cap stays a local edit. A disable request never touches the cap.
+func refuseManagedConnLimitCapWrite(w http.ResponseWriter, enabled *bool, maxPerIP int) bool {
+	if enabled != nil && !*enabled {
+		return false
+	}
+	if maxPerIP <= 0 || maxPerIP == connLimiter.MaxPerIP() {
+		return false
+	}
+	return refuseManagedDataPlaneWrite(w, "the per-IP connection cap")
+}
+
 func apiConnLimit(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -2631,6 +2683,9 @@ func apiConnLimit(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := decodeJSON(r, &body); err != nil {
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
+			return
+		}
+		if refuseManagedConnLimitCapWrite(w, body.Enabled, body.MaxPerIP) {
 			return
 		}
 		if body.Enabled != nil && !*body.Enabled {
@@ -2742,53 +2797,75 @@ func apiOTLPConfig(w http.ResponseWriter, r *http.Request) {
 			"tracesHealth":   globalOTLPTraces.Health(),
 		})
 	case http.MethodPost:
-		if !requireRole(w, r, RoleAdmin) {
-			return
-		}
-		var body struct {
-			Endpoint        string `json:"endpoint"`
-			AuthHeaderName  string `json:"authHeaderName"`
-			AuthHeaderValue string `json:"authHeaderValue"`
-		}
-		if err := decodeJSON(r, &body); err != nil {
-			http.Error(w, "invalid JSON", http.StatusBadRequest)
-			return
-		}
-		body.Endpoint = strings.TrimSpace(body.Endpoint)
-		if body.Endpoint == "" {
-			globalOTLP.Stop()
-			globalOTLPTraces.Stop()
-			if !saveAdminSettingsForDoor(w, r, "settings.otlp", "disabled", "OTLP export setting") {
-				return
-			}
-			auditEvent(r, "settings.otlp", "disabled", "")
-			// "" is an active clear on data planes (otlp_endpoint row).
-			pubErr := publishClusterSettingChange("settings.otlp")
-			writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": false}, pubErr)
-			return
-		}
-		// Inline SSRF guard: validate scheme + reject private hosts (CodeQL CWE-918).
-		epURL, err := url.Parse(body.Endpoint)
-		if err != nil || (epURL.Scheme != "http" && epURL.Scheme != "https") {
-			http.Error(w, "endpoint must use http or https scheme", http.StatusBadRequest)
-			return
-		}
-		if err := isPrivateHost(epURL.Hostname()); err != nil {
-			http.Error(w, "endpoint must not resolve to a private network", http.StatusBadRequest)
-			return
-		}
-		headers := resolveOTLPHeaders(body.AuthHeaderName, body.AuthHeaderValue)
-		globalOTLP.Configure(body.Endpoint, headers)
-		globalOTLPTraces.Configure(body.Endpoint, headers)
-		if !saveAdminSettingsForDoor(w, r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export setting") {
-			return
-		}
-		auditEvent(r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export enabled (metrics + traces)")
-		pubErr := publishClusterSettingChange("settings.otlp")
-		writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": true, "endpoint": body.Endpoint}, pubErr)
+		apiOTLPConfigPost(w, r)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// pacImportReplaceBase is the PAC configuration a replace-mode import starts
+// from. The exclusions are control-plane-governed on a managed data plane
+// (CFG-001): there a replace resets only the node-owned host and port and
+// keeps the published exclusions; elsewhere it starts empty.
+func pacImportReplaceBase(cur PACConfig, la localAuthority) PACConfig {
+	if la.mayChange("pac_exclusions") {
+		return PACConfig{}
+	}
+	return PACConfig{Exclusions: cur.Exclusions}
+}
+
+// apiOTLPConfigPost configures or disables OTLP export (admin).
+func apiOTLPConfigPost(w http.ResponseWriter, r *http.Request) {
+	if !requireRole(w, r, RoleAdmin) {
+		return
+	}
+	var body struct {
+		Endpoint        string `json:"endpoint"`
+		AuthHeaderName  string `json:"authHeaderName"`
+		AuthHeaderValue string `json:"authHeaderValue"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	body.Endpoint = strings.TrimSpace(body.Endpoint)
+	// CFG-001: the endpoint is control-plane-governed on a managed data
+	// plane (a disable is a change too); the export headers are this node's.
+	// Compared as Configure stores it (trailing "/" stripped).
+	if strings.TrimRight(body.Endpoint, "/") != globalOTLP.Endpoint() && refuseGovernedRowWrite(w, "otlp_endpoint") {
+		return
+	}
+	if body.Endpoint == "" {
+		globalOTLP.Stop()
+		globalOTLPTraces.Stop()
+		if !saveAdminSettingsForDoor(w, r, "settings.otlp", "disabled", "OTLP export setting") {
+			return
+		}
+		auditEvent(r, "settings.otlp", "disabled", "")
+		// "" is an active clear on data planes (otlp_endpoint row).
+		pubErr := publishClusterSettingChange("settings.otlp")
+		writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": false}, pubErr)
+		return
+	}
+	// Inline SSRF guard: validate scheme + reject private hosts (CodeQL CWE-918).
+	epURL, err := url.Parse(body.Endpoint)
+	if err != nil || (epURL.Scheme != "http" && epURL.Scheme != "https") {
+		http.Error(w, "endpoint must use http or https scheme", http.StatusBadRequest)
+		return
+	}
+	if err := isPrivateHost(epURL.Hostname()); err != nil {
+		http.Error(w, "endpoint must not resolve to a private network", http.StatusBadRequest)
+		return
+	}
+	headers := resolveOTLPHeaders(body.AuthHeaderName, body.AuthHeaderValue)
+	globalOTLP.Configure(body.Endpoint, headers)
+	globalOTLPTraces.Configure(body.Endpoint, headers)
+	if !saveAdminSettingsForDoor(w, r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export setting") {
+		return
+	}
+	auditEvent(r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export enabled (metrics + traces)")
+	pubErr := publishClusterSettingChange("settings.otlp")
+	writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": true, "endpoint": body.Endpoint}, pubErr)
 }
 
 // registerDashboardRoutes wires the dashboard / live-stats endpoints. All
@@ -2868,4 +2945,25 @@ func mergeImportedRewriteRules(live, incoming []RewriteRule) []RewriteRule {
 		}
 	}
 	return target
+}
+
+// exportSaaSFeedConfig writes the signed-feed configuration into a backup. A
+// configuration this binary cannot honour (a pre-F3 legacy mirror URL kept
+// through migration, or a newer feed-store schema) is already treated as
+// invalid here, so the feed is OFF; exporting it verbatim produced a backup
+// the import gate refuses whole (400), so the node's own backup could not be
+// restored. It is exported as this version enforces it: the same management
+// flag, enabled=false, the built-in URL (empty) and a valid interval. That is
+// importable, and an explicit disable still reaches the target instead of
+// leaving an enabled target enabled. Config-version capture is deliberately
+// unchanged: a rollback on this node restores the raw values.
+func exportSaaSFeedConfig(b *configBackup) {
+	if _, err := resolvedSaaSFeedConfig(); err != nil {
+		logger.Printf("ConfigExport: saas feed configuration exported as disabled: this version cannot honour it: %q", sanitizeLog(err.Error()))
+	}
+	b.SaaSFeedManaged = captureSaaSFeedManaged()
+	b.SaaSFeedEnabled = captureSaaSFeedEnabled()
+	b.SaaSFeedURL = captureSaaSFeedURL()
+	b.SaaSFeedProtocol = captureSaaSFeedProtocol()
+	b.SaaSFeedRefreshSeconds = captureSaaSFeedRefreshSeconds()
 }

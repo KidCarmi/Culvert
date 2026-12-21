@@ -195,7 +195,7 @@ func TestSaaSWriterDomain_RollbackSerializesAfterFencedPUTTransaction(t *testing
 			SaaSFeedEnabled:        true,
 			SaaSFeedProtocol:       saasFeedProtocolV1,
 			SaaSFeedRefreshSeconds: 1800,
-		})
+		}, currentLocalAuthority())
 	}()
 	wdAssertBlockedThenRelease(t, "config-version rollback's feed install", rollbackDone, release, aDone, aErr)
 

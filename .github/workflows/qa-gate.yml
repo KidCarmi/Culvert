@@ -155,7 +155,7 @@ jobs:
 
   # ─── A2. Race + coverage (sharded) ─────────────────────────────────────────
   # The full race + coverage suite that qa-logic ran as ONE ~25–30-minute
-  # process until stage 5B: the root package as 4 isolated shards of one
+  # process until stage 5B: the root package as `shards` isolated shards of one
   # prebuilt binary, every other package whole, and a verdict that proves the
   # evidence complete on its own — exact root partitioning, every
   # source-declared test, and both coverage-block universes exactly. It
@@ -170,7 +170,7 @@ jobs:
     if: github.event_name != 'pull_request'
     uses: ./.github/workflows/qa-race-shards.yml
     with:
-      shards: 4
+      shards: 8 # 2 per runner on 4 runners (CI-REDESIGN §31)
 
   # ─── B. Determinism gate ───────────────────────────────────────────────────
   # Re-runs the test suite with -shuffle=on and -count=2 to flush out
@@ -824,7 +824,7 @@ jobs:
           | Layer | Job | Status |
           |-------|-----|--------|
           | Compile + vet     | qa-logic | ✅ |
-          | Application logic (race + coverage, 4 root shards + lane) | qa-race | ✅ |
+          | Application logic (race + coverage, 8 root shards + lane) | qa-race | ✅ |
           | Coverage floor (global + per-file) | qa-race (verdict job, on the profile it published) | ✅ |
           | Determinism       | qa-determinism | ✅ |
           | Infra (Docker Compose) | qa-infra-compose | ✅ |
