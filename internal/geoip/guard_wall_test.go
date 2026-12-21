@@ -64,13 +64,13 @@ var mappingReads = map[string]bool{
 }
 
 // packageFiles parses the package's non-test sources.
-func packageFiles(t *testing.T) (*token.FileSet, map[string]*ast.File) {
+func packageFiles(t *testing.T) (fset *token.FileSet, files map[string]*ast.File) {
 	t.Helper()
 	ents, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fset := token.NewFileSet()
+	fset = token.NewFileSet()
 	out := map[string]*ast.File{}
 	for _, e := range ents {
 		name := e.Name()

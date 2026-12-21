@@ -18,12 +18,13 @@ package geoip
 // log line survives it. The process dies — and this process is the HTTP, HTTPS
 // and SOCKS5 proxy, the control plane and the admin UI at once.
 //
-// That is the shape the register recorded as GEO-1 (§34.7, see InitGeoDB) and
-// CHAOS-74 called "the worst failure shape in the register, because containment
-// is not available at all". Containment IS available: CHAOS-74 built it for
-// `internal/catdb`, store-agnostically, and CHAOS-149 applied the same guard to
-// `internal/logstore`. This file is the third and last application, and the
-// reader it guards is the most REACHABLE of the three:
+// That is the shape the register recorded as GEO-1 (§34.7, see InitGeoDB), and
+// CHAOS-74's own containment file cites it as "the worst failure shape in the
+// register, because containment is not available at all"
+// (`internal/storeguard/faultguard.go`). Containment IS available: CHAOS-74
+// built it for `internal/catdb`, store-agnostically, and CHAOS-149 applied the
+// same guard to `internal/logstore`. This file is the third and last
+// application, and the reader it guards is the most REACHABLE of the three:
 //
 //   - `maybeTrackDestinationCountry` (proxy.go) spawns one country tracker per
 //     ALLOWED PROXIED REQUEST whenever a database is loaded — no policy rule is
@@ -56,10 +57,14 @@ package geoip
 // the life of the process, so the fault count is bounded by one rather than by
 // request volume, and no later lookup can fault on a goroutine that happens to
 // have no guard. The latch is reported once, through the operator surfaces the
-// engine already owns — `LoadError` (which `GET /api/geoip`, the Security
-// panel's GeoIP row and the `geoip_database_for_rules` diagnostics row all
-// read) and the process log — and `Enabled` reports false from that moment,
-// because a database whose mapping cannot be read is not a loaded database.
+// engine already owns: the process log, and `LoadError`, which `GET /api/geoip`
+// renders as `lastError` and the Security panel's GeoIP row shows. `Enabled`
+// reports false from that moment, because a database whose mapping cannot be
+// read is not a loaded database — and because the `geoip_database_for_rules`
+// diagnostics row keys on exactly that, so naming the country rules this
+// silences needs no new wiring. That row reads the latch directly
+// (`MemoryFaults`), not through `LoadError`, because its THIRD cause needs a
+// different operator action from the failed-load one: nothing retries this.
 //
 // # WHY THE CACHE GOES WITH IT
 //
