@@ -87,17 +87,25 @@ that then persists an entry into the replacement; `Close` is contained but never
 refused, so shutdown releases badger's lock. Surfaces reuse CHAOS-62's
 vocabulary: a `warn` `request_history` row naming the impact and the restart,
 `culvert_logstore_available` no longer reporting 1 for a store that stopped
-saving history, and `culvert_logstore_memory_faults_total` to alert on. Eleven
-gates; five mutations each caught by exactly one, the first of which DIED with
-SIGBUS, which is the pre-fix behaviour. **Measured correction, recorded rather
+saving history, and `culvert_logstore_memory_faults_total` to alert on. Ten gates;
+five mutations each caught by exactly one, the first of which DIED with SIGBUS,
+which is the pre-fix behaviour. **Measured correction, recorded rather
 than quietly dropped:** the claim row's unattended-trigger half did not survive
 measurement — on a store whose key space the open-time reconcile scan had
 warmed, the janitor pass completed without touching the damaged mapping, because
 `deletePass` rewinds from the oldest key and sub-1-MiB entries live inline in
 the table blocks. That half is an argument from code (bounded scan cap, finite
 block cache) and is stated that way; the demonstrated kill is the seek path.
-Residual, carried forward: badger's own compaction goroutines remain outside
-per-goroutine containment and are the genuinely unattended trigger (CHAOS-74's
+A review handover worth its own line: the wall as first
+written scanned METHODS only, and an independent pass proved that a new
+package-level helper reaching `s.db`, called from an already-guarded method,
+passed it — CHAOS-74's own recorded regression shape with the wall green. It now
+scans package-level functions taking a `*Store` too, with two probes pinning it.
+**The sibling's wall (`internal/catdb/guard_wall_test.go`) still has that blind
+spot**: latent there, since no such helper exists today, recorded here and
+handed forward rather than bundled, for the same "second domain, separate gates"
+reason CHAOS-74 gave when it deferred this store. Residual, carried forward:
+badger's own compaction goroutines remain outside per-goroutine containment and are the genuinely unattended trigger (CHAOS-74's
 residual, unchanged); no alert fires at the latch, matching the sibling, so the
 page arrives one restart late when the quarantine fires `state_file_corrupt`;
 the fault counter is monotonic and per-process; containment is Linux-only; and

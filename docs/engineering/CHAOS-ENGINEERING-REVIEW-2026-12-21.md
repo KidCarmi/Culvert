@@ -305,6 +305,17 @@ drift. It does mean the page arrives one restart late. Recorded in §10.
    this round's scope.
 8. **`internal/geoip` remains the third mmap-backed reader** with no
    containment, as CHAOS-74 recorded. Untouched here.
+9. **The sibling store's wall still has the blind spot this round's wall
+   closed** — pre-existing, verified, and handed forward rather than fixed here.
+   `internal/catdb/guard_wall_test.go` scans methods only (its `fn.Recv == nil`
+   skip), so a package-level helper reaching `c.db` with no containment would
+   pass it, exactly as it passed this store's wall before review. It is a
+   *latent* gap there (no such helper exists today), which is why it is recorded
+   rather than bundled: it is a second domain with its own gates, and that is the
+   same reason CHAOS-74 gave for deferring this round's store. The fix is the
+   `storeFuncs`/`storeParam` shape in
+   [`internal/logstore/guard_wall_test.go`](../../internal/logstore/guard_wall_test.go),
+   transplanted.
 
 ---
 
@@ -329,7 +340,13 @@ Platform-independent (`guard_wall_test.go`):
 - `TestStore_EveryBadgerAccessIsGuarded` — the AST wall: every `s.db` reference
   must sit inside an `access`/`contain`/`view` closure, and every exported
   method must arm the guard, delegate to a recorded method that does, or sit on
-  a reasoned `noBadgerAccess` list.
+  a reasoned `noBadgerAccess` list. It scans **package-level functions taking a
+  `*Store` as well as methods**, which the version first written here did not:
+  independent review proved that a new free helper reaching `s.db`, called from
+  an already-guarded method, passed the wall — CHAOS-74's recorded regression
+  shape (a latched store reaching `db.Tables` through `Stats`), re-reachable
+  with the wall green. Two probes now fail it: an unguarded free helper, and a
+  `guardedOnlyHelpers` free helper called from outside a guard closure.
 - `TestStore_DegradedStoreNeverReachesBadger` — a latched store with **no badger
   handle at all**, so any method that still reached badger would nil-dereference
   (a plain panic `ContainFault` re-raises).
@@ -339,7 +356,9 @@ each driving a **real** contained fault rather than a flag:
 
 - `TestMetrics_LogStoreRuntimeDegradationIsVisible`
 - `TestCheckRequestHistory_RuntimeDegradationWarns`
-- `TestLogStoreHealth_DegradedStoreIsNotReportedAsSaving`
+- `TestLogStoreHealth_OverlayReadsThePublishedStore`
+
+Ten gates in all.
 
 Mutations, each caught by exactly one gate:
 
@@ -371,7 +390,7 @@ Tested revision: this branch's head at the time of writing. Toolchain
 | Changed package, race + shuffle | `TEST_SEED=20260421 go test -race -shuffle=on -count=2 -timeout=20m ./internal/logstore` | pass (182 s) |
 | Siblings | `go test -count=1 ./internal/storeguard ./internal/catdb` | pass |
 | Lint (gate command) | `golangci-lint run --timeout=15m --new-from-rev origin/main`, v2.15.0 installed with the `go.mod` toolchain | **0 issues** |
-| Lint (full tree, base-compared) | same binary, root package, HEAD vs an `origin/main` worktree | finding sets identical; `handleMetrics` gocognit **51 → 49**, below base, after extracting `writeLogStoreMetrics` |
+| Lint (full tree, base-compared) | same binary, root package, HEAD vs an `origin/main` worktree | same total and same per-linter totals on both sides (per-linter issue caps make the reported membership of `gosec`/`gocritic` vary between runs); the one attributable change is `handleMetrics` gocognit **51 → 49**, below base, after extracting `writeLogStoreMetrics` |
 | Contracts | `go run ./cmd/contractcheck impact -base origin/main` | no contract code paths touched |
 | Guidance | `python3 docs/agent-context/check.py` | pass |
 

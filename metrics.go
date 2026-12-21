@@ -803,9 +803,6 @@ func (h *latencyHistogram) WritePrometheus(w *strings.Builder) { //nolint:errche
 // Empty string = open access (backward-compatible default; not recommended).
 var metricsToken string
 
-// handleMetrics serves Prometheus-compatible text metrics on GET /metrics.
-// If metricsToken is set, the request must carry: Authorization: Bearer <token>
-
 // writeLogStoreMetrics emits the request-history store's health series.
 //
 // Extracted from handleMetrics rather than inlined with the rest: CHAOS-149
@@ -856,6 +853,8 @@ culvert_logstore_memory_faults_total %d
 	)
 }
 
+// handleMetrics serves Prometheus-compatible text metrics on GET /metrics.
+// If metricsToken is set, the request must carry: Authorization: Bearer <token>
 func handleMetrics(w http.ResponseWriter, r *http.Request) { //nolint:errcheck // writes to http.ResponseWriter; errors mean client disconnected
 	if metricsToken != "" {
 		auth := r.Header.Get("Authorization")

@@ -166,9 +166,18 @@ func TestCheckRequestHistory_RuntimeDegradationWarns(t *testing.T) {
 	}
 }
 
-// A degraded store must not be reported as a healthy one by the cheap,
-// frequently-polled health view either: `available` there is what the GUI reads.
-func TestLogStoreHealth_DegradedStoreIsNotReportedAsSaving(t *testing.T) {
+// The runtime overlay itself: the record is written on lifecycle transitions
+// only, so this pins that `logStoreHealthState` reads the PUBLISHED store on
+// every call and that the ordering invariant its doc states
+// (degraded ⇒ memory faults ≥ 1) holds against a real fault.
+//
+// It deliberately does NOT claim anything about `logStoreHealth` — the cheap,
+// frequently-polled map behind `/api/dashboard/health` — which this change does
+// not touch: a degraded store still reports `enabled: true` there, with the
+// climbing `dropped` counter as the only cue. The designed surfaces for this
+// state are the diagnostics row and `/metrics`, matching the sibling store;
+// the gap is recorded as residual 7 of the dated review, not covered here.
+func TestLogStoreHealth_OverlayReadsThePublishedStore(t *testing.T) {
 	swapLogStoreGlobals(t)
 	noteLogStoreOpened(t.TempDir(), storeguard.Recovery{})
 	globalLogStore.Store(degradedHistoryStore(t))
