@@ -1275,11 +1275,29 @@ culvert_ha_bundle_revocations_subset %d
 	// low rate (one per host per cache lifetime, the warm being off-path); a
 	// rate that tracks request rate means enforcement is not converging, and is
 	// almost always accompanied by warm_dropped_total climbing.
-	if geoEnabledFn() {
+	//
+	// CHAOS-150: the gate is "loaded OR degraded", not "loaded". A contained
+	// memory fault on the `.mmdb` mapping makes geoip.Enabled() report false —
+	// correctly, the reader is dead — and gating on Enabled() alone would have
+	// made every series in this block VANISH at the exact moment the plane went
+	// dark. A disappearing series does not fire a `> 0` rule; it goes stale, so
+	// the operator's dashboard would show the geo plane's last healthy values
+	// and then nothing. The one condition that most needs reporting must not be
+	// gated on the condition it reports.
+	geoMemFaults, geoMapDegraded := geoMemFaultsFn()
+	if geoEnabledFn() || geoMapDegraded {
 		gr := geoResolveState()
 		saturated := 0
 		if gr.Saturated {
 			saturated = 1
+		}
+		// The paging signal for CHAOS-150 is the GAUGE, not the counter:
+		// culvert_geoip_degraded == 1 says the country plane is off right now
+		// and stays off until a restart, while the counter is monotonic and
+		// latched at one, so a rate() over it is silent minutes after the event.
+		geoMapDegradedVal := 0
+		if geoMapDegraded {
+			geoMapDegradedVal = 1
 		}
 		_, _ = fmt.Fprintf(w, `# HELP culvert_geo_warm_total GeoIP resolutions started off the request path to warm the country caches
 # TYPE culvert_geo_warm_total counter
@@ -1304,6 +1322,14 @@ culvert_geo_warm_inflight %d
 # HELP culvert_geo_policy_unresolved_total Country-scoped policy rule evaluations that did not match because the destination country was unknown
 # TYPE culvert_geo_policy_unresolved_total counter
 culvert_geo_policy_unresolved_total %d
+
+# HELP culvert_geoip_memory_faults_total Contained memory faults reading the GeoIP database's mapped file; non-zero means the data volume damaged the .mmdb while it was open and country lookups are off until this node restarts
+# TYPE culvert_geoip_memory_faults_total counter
+culvert_geoip_memory_faults_total %d
+
+# HELP culvert_geoip_degraded 1 when the GeoIP database's mapping faulted after a healthy open, so destination-country rules match nothing and node geo-tagging is off until this node restarts
+# TYPE culvert_geoip_degraded gauge
+culvert_geoip_degraded %d
 `,
 			gr.Started,
 			gr.Dropped,
@@ -1311,6 +1337,8 @@ culvert_geo_policy_unresolved_total %d
 			saturated,
 			gr.InFlight,
 			gr.Unresolved,
+			geoMemFaults,
+			geoMapDegradedVal,
 		)
 	}
 	// CHAOS-62: request-history store health, the same triple for the same

@@ -9,6 +9,37 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A damaged GeoIP database no longer kills the gateway (CHAOS-150).** Culvert
+  reads the MaxMind `.mmdb` through a memory mapping — `maxminddb` offers no
+  file-I/O mode — and a mapping whose backing file can no longer supply a page
+  raises `SIGBUS`, which Go delivers as `fatal error: fault` rather than a
+  panic. Nothing could recover from it: not `recover()`, not `crashguard`, not
+  the country tracker's own `defer recoverGoroutine("geo")`. So a volume that
+  damaged the database after a healthy open killed the HTTP, HTTPS and SOCKS5
+  proxy, the control plane and the admin UI at once, with no log line — and the
+  read is reachable from any client that names a host the country cache has not
+  seen, because one tracker goroutine runs per allowed request on every node
+  with a database loaded. The fault is now contained (`storeguard.ContainFault`,
+  built for the category store under CHAOS-74 and applied to the request-history
+  store under CHAOS-149; this is the third and last mmap-backed reader in the
+  tree). A contained fault latches the engine: the reader is never entered
+  again, so the cost is bounded at one fault per process rather than by request
+  volume. `GET /api/geoip` reports `enabled: false` with the cause in
+  `lastError`, the Security panel's GeoIP row shows it, the
+  `geoip_database_for_rules` Diagnostics row names the country rules that have
+  stopped matching and — unlike the failed-load cause — does not promise an
+  automatic retry, because there is none. New series
+  `culvert_geoip_memory_faults_total` and `culvert_geoip_degraded`; the paging
+  rule is `culvert_geoip_degraded == 1`, since the counter is latched at one and
+  a `rate()` over it goes silent. The whole `culvert_geo_*` block is now gated
+  on "loaded **or** degraded" rather than "loaded", so the series do not vanish
+  at the moment the plane goes dark. Destination-country rules already fail
+  closed (no match) when the country is unknown, so the degradation is a loud,
+  deterministic loss of country enforcement until the file is replaced and the
+  node restarted, in place of a crash loop driven by traffic. Containment is
+  Linux-only, the deployment target. Operator guidance:
+  `docs/operator/geoip-resolution-health.md`.
+
 - **SaaS feed configuration now has one authority and one meaning on every
   writer.** A config-version rollback on a managed data plane no longer
   replaces and persists the control plane's feed configuration or category

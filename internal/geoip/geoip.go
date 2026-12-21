@@ -2,8 +2,12 @@
 // (.mmdb) reader with an in-memory IP→country cache. It performs no DNS
 // resolution and no SSRF/private-range filtering — callers resolve a host to a
 // public net.IP first (see resolveHost in package main, which owns the shared
-// SSRF check) and then call LookupByIP. This keeps the engine a true leaf with
-// no dependency on the rest of Culvert (extracted under ADR-0002, option F).
+// SSRF check) and then call LookupByIP. The engine stays a leaf: it depends on
+// no policy, proxy or control-plane package (extracted under ADR-0002, option
+// F), and the only Culvert packages it reaches are the two leaf seams every
+// internal owner uses — internal/obs for the log sink and internal/storeguard
+// for memory-fault containment on its memory-mapped database (CHAOS-150, see
+// faultguard.go).
 package geoip
 
 import (
@@ -18,6 +22,7 @@ import (
 var (
 	geoDBMu    sync.RWMutex
 	geoDB      *geoip2.Reader // nil = disabled
+	geoDBPath  string         // resolved path of the loaded .mmdb; "" when not loaded
 	geoDBBuilt time.Time      // MaxMind build timestamp of the loaded .mmdb; zero when not loaded
 	geoLoadErr string         // "" = no failure on record
 	geoLoadAt  time.Time      // when geoLoadErr was last set
@@ -51,13 +56,28 @@ var (
 // mandates a GUI surface for every config option — and the old comment told
 // whoever adds it that the swap was already safe. It is not. Before adding any
 // runtime reload, the reader lifetime must be made safe first: hold the read
-// lock across db.Country, or reference-count the reader, or simply never close
-// the old one (a leaked mapping is strictly cheaper than a crash). Recorded in
+// lock across db.Country, or reference-count the reader. Recorded in
 // roadmap/CHAOS-ENGINEERING-REVIEW.md §34.7 rather than fixed here, because
 // building unreachable lifetime machinery for a path with no caller is the
 // wrong trade — the trap was the claim, and the claim is what is corrected.
+//
+// CHAOS-150 corrects one of GEO-1's own remedies. This note used to offer a
+// third option — "or simply never close the old one (a leaked mapping is
+// strictly cheaper than a crash)" — and that one does not work. maxminddb's
+// Open ends with `runtime.SetFinalizer(reader, (*Reader).Close)`
+// (reader_mmap.go), so DROPPING the last reference to a reader IS a close: the
+// finalizer munmaps the buffer once the reader becomes unreachable. Leaking the
+// pointer leaks nothing. What keeps today's in-flight lookup safe is that
+// geoCache.lookup holds the reader on its own stack for the whole of
+// db.Country, which keeps it reachable — a property of that call shape, not of
+// the "leak it" advice, and not something a future reload path inherits for
+// free. Only the first two remedies above are real.
+//
+// CHAOS-150 also contains the OTHER fault on this mapping — the one that needs
+// no reload at all, where the volume under a healthy, never-replaced database
+// stops being able to supply a page. See faultguard.go.
 func InitGeoDB(path string) error {
-	r, err := geoip2.Open(path)
+	r, resolved, err := openContained(path)
 	if err != nil {
 		geoDBMu.Lock()
 		geoLoadErr = err.Error()
@@ -69,6 +89,7 @@ func InitGeoDB(path string) error {
 	geoDBMu.Lock()
 	old := geoDB
 	geoDB = r
+	geoDBPath = resolved
 	geoDBBuilt = built
 	geoLoadErr = ""
 	geoLoadAt = time.Now()
@@ -77,6 +98,31 @@ func InitGeoDB(path string) error {
 		_ = old.Close()
 	}
 	return nil
+}
+
+// openContained opens path and returns the reader together with the resolved
+// path every later read is contained against. The open itself reads the
+// mapping — geoip2.Open maps the file and then decodes the metadata section out
+// of the mapped region — so it runs under containment too. A fault here is
+// reported as a failed load rather than latching the engine: nothing was
+// published, so there is no live reader to turn off, and the caller (startup,
+// or the two-minute deferred-load retry) already knows how to report and
+// re-attempt a load that failed. Without this, a fault inside the open would
+// kill the process on the retry goroutine instead.
+func openContained(path string) (r *geoip2.Reader, resolved string, err error) {
+	resolved = resolveDBPath(path)
+	ferr := readForLoad(resolved, func() error {
+		var oerr error
+		r, oerr = geoip2.Open(path)
+		return oerr
+	})
+	if ferr != nil {
+		if r != nil {
+			_ = r.Close()
+		}
+		return nil, resolved, ferr
+	}
+	return r, resolved, nil
 }
 
 // readerBuildTime returns the MaxMind build timestamp embedded in r's metadata.
@@ -98,8 +144,22 @@ func LoadError() (msg string, at time.Time, ok bool) {
 	return geoLoadErr, geoLoadAt, geoLoadErr != ""
 }
 
-// Enabled reports whether a GeoIP database is loaded.
+// Enabled reports whether a GeoIP database is loaded AND usable.
+//
+// CHAOS-150: an engine that has latched degraded after a contained memory fault
+// reports false. A reader whose mapping cannot be read is not a loaded
+// database, and every caller of this function asks the question that way —
+// the per-request country tracker uses it to decide whether to spawn at all
+// (proxy.go), LookupFull/LookupCached use it to skip resolution, readiness and
+// GET /api/geoip report it to the operator, and checkGeoDatabaseForRules
+// (geoip_database_health.go) uses it to decide whether to name the country
+// rules that now match nothing. Reporting true for a dead reader would keep the
+// hot path spawning goroutines to be refused one frame later and, worse, would
+// suppress the one diagnostics row that explains the silence.
 func Enabled() bool {
+	if geoDegraded.Load() {
+		return false
+	}
 	geoDBMu.RLock()
 	ok := geoDB != nil
 	geoDBMu.RUnlock()
@@ -113,6 +173,12 @@ func Enabled() bool {
 // to surface staleness to the operator (there is otherwise no signal that
 // the loaded database predates a country's IP allocations).
 func BuildTime() (built time.Time, ok bool) {
+	if geoDegraded.Load() {
+		// CHAOS-150: the age of a database that can no longer be read is not a
+		// fact about a loaded database, and reporting one would put a build
+		// date and an age beside a "not usable" status on the same panel.
+		return time.Time{}, false
+	}
 	geoDBMu.RLock()
 	defer geoDBMu.RUnlock()
 	if geoDB == nil {
@@ -145,7 +211,7 @@ func (g *geoCache) lookup(ipStr string) (code, name string) {
 	g.mu.RUnlock()
 
 	geoDBMu.RLock()
-	db := geoDB
+	db, resolved := geoDB, geoDBPath
 	geoDBMu.RUnlock()
 	if db == nil {
 		return "", ""
@@ -155,8 +221,18 @@ func (g *geoCache) lookup(ipStr string) (code, name string) {
 	if ip == nil {
 		return "", ""
 	}
-	record, err := db.Country(ip)
-	if err != nil {
+	// CHAOS-150: db.Country walks the search tree straight out of the `.mmdb`
+	// memory mapping, so a volume that can no longer supply a page raises
+	// SIGBUS — `fatal error: fault`, not a panic, and the whole gateway dies.
+	// This is the engine's ONLY mapping read and therefore its only choke
+	// point; faultguard.go explains why, and TestNoUnguardedReaderAccess fails
+	// the build if a second one appears.
+	var record *geoip2.Country
+	if err := read(resolved, func() error {
+		var rerr error
+		record, rerr = db.Country(ip)
+		return rerr
+	}); err != nil || record == nil {
 		return "", ""
 	}
 	code = record.Country.IsoCode
