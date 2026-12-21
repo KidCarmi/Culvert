@@ -73,18 +73,61 @@ var adminSettingClaims atomic.Uint32
 // a promotion makes the adopted configuration its own.
 var haPendingSettingClaims atomic.Uint32
 
+// adminClaimRows names, for each claim, the config-surface rows whose value
+// the sentinel would make this node's own choice. A claim is recorded only
+// when a local operation may change every one of them (CFG-001).
+//
+// Two sentinels also cover a row of the other owner, by design:
+//   - conn_limit_saved is decided by the enablement, which is this node's;
+//     the cap it also covers is the control plane's, and is re-applied with
+//     the next snapshot.
+//   - otlp_saved is decided by the endpoint, which is the control plane's.
+//     The export headers are this node's, and need no sentinel: they are
+//     restored with any non-empty endpoint (applyAdminOTLP).
+var adminClaimRows = map[adminSettingClaim][]string{
+	claimRateLimit:         {"rate_limit_rpm"},
+	claimIPFilter:          {"ip_filter_mode", "ip_list"},
+	claimConnLimit:         {"conn_limit_enabled"},
+	claimNetworkSettings:   {"base_url", "trust_forwarded_headers"},
+	claimUIAllowIPs:        {"ui_allow_ips"},
+	claimOTLP:              {"otlp_endpoint"},
+	claimMetricsToken:      {"metrics_token"},
+	claimTrustedProxyCIDRs: {"trusted_proxy_cidrs"},
+	claimUISANs:            {"ui_sans"},
+}
+
+// claimable returns the part of c this node may claim under la. On a managed
+// data plane a value the control plane owns is never claimed: not when a
+// rollback left it alone, and not when a door accepted it resubmitted
+// unchanged. A claim would make it this node's choice for good, an implicit
+// transfer of authority.
+func (la localAuthority) claimable(c adminSettingClaim) adminSettingClaim {
+	for claim, rows := range adminClaimRows {
+		for _, id := range rows {
+			if !la.mayChange(id) {
+				c &^= claim
+			}
+		}
+	}
+	return c
+}
+
 // claimAdminSettings records that the caller applied the given settings as
-// an explicit choice. Call it after the value is live and before the save
-// that persists it, so the save (this one or any later one) stamps it.
-func claimAdminSettings(c adminSettingClaim) { adminSettingClaims.Or(uint32(c)) }
+// an explicit choice; settings the control plane owns on a managed data plane
+// are left out (claimable). Call it after the value is live and before the
+// save that persists it, so the save (this one or any later one) stamps it.
+func claimAdminSettings(c adminSettingClaim) {
+	adminSettingClaims.Or(uint32(currentLocalAuthority().claimable(c)))
+}
 
 // noteHAAdoptedSettings records that a standby applied the leader's
 // configuration: pending claims, merged only by a promotion handover.
 func noteHAAdoptedSettings() { haPendingSettingClaims.Or(uint32(haAdoptedSettingClaims)) }
 
 // claimHAAdoptedSettings makes the pending HA claims this node's own. Called
-// by the promotion handover just before its save.
-func claimHAAdoptedSettings() { claimAdminSettings(adminSettingClaim(haPendingSettingClaims.Load())) }
+// by the promotion handover just before its save. Not filtered by claimable:
+// a promotion is the explicit transfer of authority.
+func claimHAAdoptedSettings() { adminSettingClaims.Or(haPendingSettingClaims.Load()) }
 
 // adminSettingsOwn reports whether the admin settings own c: claimed and
 // persisted to a settings file. Without a settings file nothing survives a

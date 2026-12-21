@@ -252,8 +252,16 @@ export function DpiTab({
             The bypass list could not be loaded.
           </p>
         )}
+        {bypass.q.data !== undefined && !bypass.q.data.editable && (
+          <Callout variant="info" title="Control-plane managed" role="status">
+            This node is a managed data plane: DPI bypass hosts are owned by the
+            control plane and distributed with the fleet configuration. A local
+            bypass host would exempt traffic from the control plane&apos;s DPI,
+            so local edits are refused — make the change on the control plane.
+          </Callout>
+        )}
         {bypass.q.data !== undefined &&
-          (isAdmin ? (
+          (isAdmin && bypass.q.data.editable ? (
             <FencedListEditor
               label="DPI bypass hosts"
               itemNoun="host"

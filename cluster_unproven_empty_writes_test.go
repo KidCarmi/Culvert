@@ -101,6 +101,19 @@ func cuwOwners() []cuwOwner {
 				auth:     s.EmptyAuthoritative,
 			}
 		}},
+		{"dpi_bypass_hosts", func(t *testing.T, p string) cuwOps {
+			s := scanner.New(1 << 20)
+			ccpMust(t, s.Load(p))
+			return cuwOps{
+				setEmpty: func() { s.SetBypassHosts(nil) },
+				setOne:   func() { s.SetBypassHosts([]string{"cuw.example"}) },
+				save:     func() { ccpMust(t, s.Save()) },
+				auth: func() bool {
+					_, auth := s.BypassHostsForPublish()
+					return auth
+				},
+			}
+		}},
 		{"bandwidth_policies", func(t *testing.T, p string) cuwOps {
 			s := NewBandwidthManager(p)
 			return cuwOps{
@@ -254,7 +267,7 @@ func TestClusterUnprovenEmpty_DeliberateClearStaysAuthoritative(t *testing.T) {
 // cuwUnprovenWire lists the WireWipeCapable fields cuwIsolateUnproven leaves
 // as unproven empties (URL categories and file profiles seed defaults).
 var cuwUnprovenWire = []string{
-	"policy_rules", "ssl_bypass_patterns", "dpi_patterns", "rewrite_rules", "file_block_extensions",
+	"policy_rules", "ssl_bypass_patterns", "dpi_patterns", "dpi_bypass_hosts", "rewrite_rules", "file_block_extensions",
 	"category_groups", "decryption_profiles", "category_overrides", "pac_exclusions", "pac_profiles", "pac_pools",
 }
 
