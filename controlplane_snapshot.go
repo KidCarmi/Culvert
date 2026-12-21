@@ -2486,6 +2486,16 @@ func applySnapshotSaaSFeed(snap ConfigSnapshot) {
 		d.RefreshSeconds = snap.SaaSFeedRefreshSeconds
 		changed = true
 	}
+	// A snapshot carrying the full configuration (URL and protocol) is one the
+	// leader resolved in this binary's schema, so the adopted holder is in it
+	// too. Without this an HA standby (or a promoted data plane) whose own file
+	// carried a newer store schema kept refusing the leader's configuration
+	// and, once promoted, published the feed as off to every data plane. A
+	// partial snapshot (a leader that published its unresolvable feed as off,
+	// with no URL) leaves the marker alone.
+	if snap.SaaSFeedURL != "" && snap.SaaSFeedProtocol != "" {
+		d.SchemaVersion = saasStoreSchemaVersion
+	}
 	if changed {
 		// A managed DP must not retain a conflicting local feed policy: publish the
 		// CP-overlaid state so it wins. In-memory only, BYTE-IDENTICAL to the
@@ -2848,16 +2858,22 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	// instead of re-enabling (§A.2.2). The URL is captured RESOLVED (built-in
 	// official envelope when unset / a historical URL rewritten), so the DP never
 	// re-derives it. Protocol canonicalizes to signed_manifest_v1.
+	//
+	// A configuration this CP cannot resolve (a newer feed-store schema, a
+	// pre-F3 legacy mirror URL) leaves its own feed off, so it is published as
+	// enabled=false: publishing the raw true made each DP overlay it onto its
+	// own URL and fetch while the CP had failed closed.
 	feedDurable := getSaaSFeedDurable()
 	managed := feedDurable.Managed
-	enabled := feedDurable.Enabled
-	snap.SaaSFeedManaged = &managed
-	snap.SaaSFeedEnabled = &enabled
-	if resolved, err := resolvedSaaSFeedConfig(); err == nil {
+	enabled := false
+	if resolved, err := resolveSaaSFeedConfigFrom(feedDurable); err == nil {
+		enabled = feedDurable.Enabled
 		snap.SaaSFeedURL = resolved.URL
 		snap.SaaSFeedProtocol = resolved.Protocol
 		snap.SaaSFeedRefreshSeconds = int64(resolved.Refresh / time.Second)
 	}
+	snap.SaaSFeedManaged = &managed
+	snap.SaaSFeedEnabled = &enabled
 
 	// Optional signed MCP CP→DP snapshots (PR-10). nil when MCP distribution is
 	// disabled (the default) ⇒ omitempty ⇒ the snapshot is byte-identical to the

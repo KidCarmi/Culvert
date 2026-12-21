@@ -894,11 +894,7 @@ func apiConfigExport(w http.ResponseWriter, r *http.Request) {
 		// which is off every surface by construction (no configBackup binding). The
 		// URL/protocol are captured RESOLVED (always non-empty), so a same-version
 		// round-trip restores them exactly; a pre-F3a-2 backup lacks these fields.
-		b.SaaSFeedManaged = captureSaaSFeedManaged()
-		b.SaaSFeedEnabled = captureSaaSFeedEnabled()
-		b.SaaSFeedURL = captureSaaSFeedURL()
-		b.SaaSFeedProtocol = captureSaaSFeedProtocol()
-		b.SaaSFeedRefreshSeconds = getSaaSFeedDurable().RefreshSeconds
+		exportSaaSFeedConfig(&b)
 		b.CategoryOverrides = captureCategoryOverrides()
 	}
 
@@ -2857,4 +2853,25 @@ func mergeImportedRewriteRules(live, incoming []RewriteRule) []RewriteRule {
 		}
 	}
 	return target
+}
+
+// exportSaaSFeedConfig writes the signed-feed configuration into a backup. A
+// configuration this binary cannot honour (a pre-F3 legacy mirror URL kept
+// through migration, or a newer feed-store schema) is already treated as
+// invalid here, so the feed is OFF; exporting it verbatim produced a backup
+// the import gate refuses whole (400), so the node's own backup could not be
+// restored. It is exported as this version enforces it: the same management
+// flag, enabled=false, the built-in URL (empty) and a valid interval. That is
+// importable, and an explicit disable still reaches the target instead of
+// leaving an enabled target enabled. Config-version capture is deliberately
+// unchanged: a rollback on this node restores the raw values.
+func exportSaaSFeedConfig(b *configBackup) {
+	if _, err := resolvedSaaSFeedConfig(); err != nil {
+		logger.Printf("ConfigExport: saas feed configuration exported as disabled: this version cannot honour it: %q", sanitizeLog(err.Error()))
+	}
+	b.SaaSFeedManaged = captureSaaSFeedManaged()
+	b.SaaSFeedEnabled = captureSaaSFeedEnabled()
+	b.SaaSFeedURL = captureSaaSFeedURL()
+	b.SaaSFeedProtocol = captureSaaSFeedProtocol()
+	b.SaaSFeedRefreshSeconds = captureSaaSFeedRefreshSeconds()
 }

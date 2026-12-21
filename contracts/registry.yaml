@@ -30,6 +30,8 @@ protected:
   - .github/workflows/product-contracts.yml
 
 amended:
+  - id: CFG-001
+    reason: "Owner direction of 2026-12-19: an ownership-boundary correction, not a weakening of rollback guarantees. The forbidden transition 'a setting lost or altered by a rollback round trip' becomes 'a node-owned setting lost or altered by a rollback round trip, on any role', because on a managed data plane the control plane owns the SaaS feed settings (saas_feed_managed, saas_feed_enabled, saas_feed_url, saas_feed_protocol, saas_feed_refresh_seconds) and the category overrides: the settings PUT, the overrides PUT and the import already refused them there (409), but rollback overwrote and persisted a locally recorded copy, and the overrides' fingerprint mismatch with the authority mirror then held the feed in WaitingForAuthority until the next snapshot. Rollback now skips exactly those two groups on a managed data plane. Full round-trip integrity is unchanged for standalone nodes, control planes and every node-owned surface on a data plane: TestConfigSurfaces_RollbackRoundTrip is kept as registered, and the new TestConfigSurfaces_RollbackRoundTripOnManagedDataPlane runs the same registry-driven round trip as a managed data plane, requiring every other rollback surface to be restored and the six control-plane-owned rows to keep the control plane's state; widening the exception fails it. New forbidden transitions: overwriting or persisting those settings on a managed data plane, interrupting feed operation or requiring another snapshot, extending the exception without an amended record, and a newer feed-store schema enabling the feed or being rewritten by an unrelated save (unsupported-schema fail-closed, documented in compatibility). The invariant, authority, permitted transitions and compatibility statement are updated to match; registered tests are added, none removed or loosened. Follow-up from independent review, strengthening only: a configuration version captured while the feed could not be resolved recorded it as enabled, so a rollback to it (which stamps the current schema) turned the feed on, and it is now captured off exactly as export writes it; and an HA standby or promoted data plane whose own file carried a newer schema refused the leader's full configuration it had adopted through a snapshot, publishing the feed as off to every data plane once promoted, and the adoption now stamps the current schema. Two forbidden transitions and TestSaaSFeedUnhonourable_AdoptedSnapshotConfigRunsOnNewerSchemaNode and TestSaaSFeedUnhonourable_RollbackToVersionCapturedWhileUnresolvableStaysOff are registered; TestSaaSFeedIntegrity_RollbackOnManagedDPDoesNotMutateFeedConfig now also requires the rollback to succeed and the settings file to exist (it passed vacuously otherwise). The invariant no longer reads as if the two groups were the only control-plane-owned surfaces: the content-scan patterns' rollback on a managed data plane is recorded as an open ownership question, unchanged here. The compatibility text no longer claims a newer-schema file is kept verbatim: only the five known feed fields survive an unrelated save. owner_approved stays false: the owner directed the change, not this wording."
   - id: CLU-010
     reason: >-
       Owner decision on absent snapshot fields ("keep the restrictive
@@ -1167,8 +1169,8 @@ contracts:
     area: config-compatibility
     status: enforced
     owner_approved: false
-    invariant: "Every rollback-surface setting survives capture, apply and re-capture of a configuration version unchanged."
-    authority: "Configuration versioning (configversion.go, config_surfaces.go)."
+    invariant: "Every rollback-surface setting the node owns survives capture, apply and re-capture of a configuration version unchanged, on a standalone node, a control plane and a managed data plane alike. On a managed data plane this contract treats exactly two groups as owned by the control plane, not the node: the SaaS feed settings (saas_feed_managed, saas_feed_enabled, saas_feed_url, saas_feed_protocol, saas_feed_refresh_seconds) and the category overrides. A local rollback there leaves them exactly as the control plane last published them, so the feed keeps running and no further control-plane snapshot is needed to recover. Every other surface keeps its earlier rollback behaviour on a managed data plane; for the content-scan (DPI) patterns, which a managed data plane already refuses to edit locally, that restore is recorded as an open ownership question, not certified as correct."
+    authority: "Configuration versioning (configversion.go, config_surfaces.go) for every node-owned rollback surface. On a managed data plane the control-plane snapshot (controlplane_snapshot.go: applySnapshotSaaSFeed and the category-override peer install) is the sole writer of the SaaS feed settings and category overrides, the same ownership the settings PUT, the overrides PUT and the configuration import enforce there (409)."
     code:
       - "configversion.go"
       - "config_surfaces.go"
@@ -1177,13 +1179,26 @@ contracts:
     transitions:
       permitted:
         - "adding a surface together with its capture and apply"
+        - "a managed data plane's rollback leaving the SaaS feed settings and category overrides exactly as the control plane last published them"
       forbidden:
-        - "a setting lost or altered by a rollback round trip"
+        - "a node-owned setting lost or altered by a rollback round trip, on any role"
+        - "a managed data plane's rollback overwriting or persisting the SaaS feed settings or category overrides"
+        - "a managed data plane's rollback interrupting feed operation or leaving it waiting for another control-plane snapshot"
+        - "any rollback surface other than the SaaS feed settings and category overrides treated as control-plane-owned without an amended record"
+        - "a stored feed configuration with a newer feed-store schema enabling the feed, or being rewritten by an unrelated save"
+        - "a configuration version or an export recording as enabled a feed this binary runs off, so that its rollback or import turns the feed on"
+        - "an HA standby or promoted data plane refusing a full feed configuration it adopted from its leader because its own file carried a newer feed-store schema"
     tests:
       - {file: "config_surfaces_test.go", name: TestConfigSurfaces_RollbackRoundTrip}
+      - {file: "config_surfaces_dp_ownership_test.go", name: TestConfigSurfaces_RollbackRoundTripOnManagedDataPlane}
+      - {file: "saas_feed_writer_integrity_test.go", name: TestSaaSFeedIntegrity_RollbackOnManagedDPDoesNotMutateFeedConfig}
+      - {file: "saas_feed_writer_integrity_test.go", name: TestSaaSFeedIntegrity_RollbackOnManagedDPDoesNotReplaceOverrides}
+      - {file: "saas_feed_unhonourable_config_test.go", name: TestSaaSFeedUnhonourable_SchemaTooNewFailsClosedAndIsNotClobbered}
+      - {file: "saas_feed_unhonourable_config_test.go", name: TestSaaSFeedUnhonourable_SchedulerRefusesNewerSchema}
+      - {file: "saas_feed_unhonourable_config_test.go", name: TestSaaSFeedUnhonourable_AdoptedSnapshotConfigRunsOnNewerSchemaNode}
+      - {file: "saas_feed_unhonourable_config_test.go", name: TestSaaSFeedUnhonourable_RollbackToVersionCapturedWhileUnresolvableStaysOff}
     validation: integration
-    compatibility: "Stored configuration versions on customer disks must keep applying."
-
+    compatibility: "Stored configuration versions on customer disks must keep applying. A version recorded before a node joined as a managed data plane still applies there in full except the control-plane-owned SaaS feed settings and category overrides, which stay as the control plane published them. A settings file whose feed-store schema is newer than this binary supports fails closed (the feed stays off on every consumer, the control plane publishes it as disabled, and configuration versions and exports record it as disabled); its five known feed fields are kept unchanged by unrelated saves, while fields only the newer schema defines are not preserved. It is rewritten in this binary's schema by an explicit settings change, import or rollback, or by adopting a leader's full configuration through a snapshot; no other setting's compatibility changes."
   - id: CFG-002
     area: config-compatibility
     status: enforced

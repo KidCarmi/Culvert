@@ -151,13 +151,18 @@ func importSaaSFeedConfig(b *configBackup) {
 		cur.URL = b.SaaSFeedURL
 		cur.Protocol = b.SaaSFeedProtocol
 		cur.RefreshSeconds = b.SaaSFeedRefreshSeconds
+		cur.SchemaVersion = saasStoreSchemaVersion // a full configuration in this binary's schema
 		return cur
 	}); err != nil {
 		// Import stays section-tolerant: the feed target was never applied
 		// (runtime and disk agree on the pre-import config), the rest of the
 		// import proceeds, and the failure is logged.
 		logger.Printf("ConfigImport: saas feed settings persist failed, target never applied: %v", err)
+		return
 	}
+	// Like the settings PUT: an enable or interval change takes effect now,
+	// not at the scheduler's stale timer.
+	wakeSignedFeedScheduler()
 }
 
 // ─── GET/PUT /api/saas-feed/settings ────────────────────────────────────────────
@@ -287,6 +292,10 @@ func resolveSaaSFeedSettingsUpdate(body saasFeedSettingsBody) (saasFeedDurable, 
 	next.URL = url
 	next.Protocol = protocol
 	next.RefreshSeconds = refreshSecs
+	// An explicit PUT is a full configuration in THIS binary's schema. Keeping
+	// a newer marker from the file would leave the new configuration refused
+	// forever (ResolveSaaSFeedConfig), recoverable only by a hand edit.
+	next.SchemaVersion = saasStoreSchemaVersion
 	return next, nil
 }
 
