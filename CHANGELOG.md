@@ -134,6 +134,55 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   field; an upgraded data plane whose last-known-good configuration lacks it
   fetches the full configuration on its first poll.
 
+- **Configuration ownership is enforced the same way on every local mutation
+  path of a managed data plane (CFG-001).** The config-surface registry now
+  declares, for every setting the control plane distributes, whether the
+  control plane or the node owns it, and one ownership check drives every
+  path. Configuration import refuses (409) a file that would change a
+  control-plane setting, before anything is applied, persisted, audited or
+  versioned, preview included, and names the sections and the way out;
+  a file whose control-plane sections match what was published imports its
+  node-owned sections, so an export from a converged node stays portable.
+  Configuration rollback restores every node-owned setting and leaves the
+  control plane's exactly as published (it used to replace and persist the
+  policy, default action, SSL bypass, IP filter, rate limit, URL categories,
+  DPI patterns, PAC exclusions and more), and its preview, response and
+  rollback-scope answer now report the settings it holds. A SIGHUP reload
+  on a data plane no longer re-applies the distributed part of the config
+  file over the published values. The policy, auth-policy, default-action,
+  URL-category, category-group, SSL-bypass, node-group, bandwidth and
+  seeded-list adoption doors now answer 409; `/api/pac-config` and
+  `/api/otlp` refuse only a change to the exclusions or the endpoint; a
+  blocklist DELETE refuses removing an entry the control plane supplied
+  while the node's own manual blocks stay removable. Standalone nodes,
+  control planes and HA pairs are unchanged. **Open ownership decisions**
+  (recorded, not changed): blocklist exceptions, blocklist mode and DPI
+  bypass hosts are node-owned yet can neutralise a control-plane block;
+  local blocklist feeds and the threat-feed sync write alongside the
+  control plane's data; the `/api/mcp/*` writers follow the MCP owner's
+  own signed CP/DP snapshot contract; a list the control plane has not yet
+  published (it publishes an unproven empty list as absent) stays
+  non-editable on the data plane until it does.
+
+- **A managed data plane now refuses local edits of more settings the
+  control plane distributes.** The DPI, threat-domain-allowlist,
+  SaaS-feed and PAC doors already answered 409 on an enrolled data plane, but
+  `POST /api/security` (IP filter mode and list, rate limit, exemptions), the
+  file-block extension and profile doors, `/api/rewrite`,
+  `/api/decryption-profiles` and the IdP profile create, update, delete and
+  legacy-LDAP import doors accepted the edit. A data plane applies a snapshot only when its
+  version is newer, so the edit persisted on that node and silently diverged
+  from the fleet until the control plane next published, then vanished
+  without trace. They now refuse with the same 409 before anything changes,
+  is persisted or is audited. `POST /api/settings/network` refuses only a
+  request that changes the external base URL or forwarded-header trust: UI
+  certificate SANs and trusted proxy CIDRs are this node's own and stay
+  editable. `POST /api/connlimit` refuses only a different per-IP cap: the
+  limiter's on/off switch is node-local (CHAOS-112). The `/api/fileblock` and
+  `/api/rewrite` reads now check the viewer role in the handler too.
+  The remaining doors, import, rollback and the SIGHUP reload are covered by
+  the configuration-ownership entry above.
+
 - **On a managed data plane a local DPI bypass host can no longer exempt
   traffic from the control plane's DPI (CFG-001 owner decision: blocklist mode,
   exceptions and DPI bypass hosts are control-plane owned; local configuration

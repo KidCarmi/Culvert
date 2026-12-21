@@ -404,9 +404,15 @@ func TestGovernedDPIBypass_ImportAndRollbackCannotChangeControlPlaneList(t *test
 	dbGovernedDataPlane(t)
 	dbApply(t, dbWithBypass(t, ConfigSnapshot{Version: 2, DPIPatterns: []string{`secret-[0-9]+`}}, []string{"cp.example"}))
 	want := []string{"cp.example"}
-	applyScanStoresFromBackup(&configBackup{ContentScanPatterns: []string{`secret-[0-9]+`}, ContentScanBypassHosts: []string{"rolled-back.example"}})
+	applyScanStoresFromBackup(&configBackup{ContentScanPatterns: []string{`secret-[0-9]+`}, ContentScanBypassHosts: []string{"rolled-back.example"}}, currentLocalAuthority())
 	if got := dpiScanner.BypassHosts(); !slices.Equal(got, want) {
 		t.Errorf("a configuration rollback changed the control plane's bypass list: %v", got)
+	}
+	// Backstop: a rollback whose ownership view wrongly lets the bypass hosts
+	// through still cannot add one; the governed store refuses it.
+	applyScanStoresFromBackup(&configBackup{ContentScanPatterns: []string{`secret-[0-9]+`}, ContentScanBypassHosts: []string{"rolled-back.example"}}, localAuthority{})
+	if got := dpiScanner.BypassHosts(); !slices.Equal(got, want) {
+		t.Errorf("the governed store let a rollback add a bypass host: %v", got)
 	}
 	for _, replace := range []bool{false, true} {
 		err := importScanBypassHosts(&configBackup{ContentScanBypassHosts: []string{"imported.example"}}, replace)

@@ -174,6 +174,7 @@ func blocklistAdd(w http.ResponseWriter, r *http.Request) {
 		}
 		valid = append(valid, h)
 	}
+	valid = skipBlocklistSuppliedHosts(valid, &outcome)
 	added, perr := bl.AddManualBulkErr(valid)
 	for _, h := range valid {
 		logger.Printf("UI: blocked %q", sanitizeLog(h))
@@ -192,6 +193,11 @@ func blocklistAdd(w http.ResponseWriter, r *http.Request) {
 
 func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("scope") == "unattributed" {
+		// Every unattributed entry of a managed data plane is one the control
+		// plane supplied (CFG-001: blocklist is a split-authority row).
+		if refuseGovernedRowWrite(w, "blocklist") {
+			return
+		}
 		blocklistCleanupUnattributed(w, r)
 		return
 	}
@@ -202,29 +208,13 @@ func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 			Hosts []string `json:"hosts"`
 		}
 		if err := decodeJSON(r, &body); err == nil && len(body.Hosts) > 0 {
-			removed := 0
-			var perrs []error
-			for _, h := range body.Hosts {
-				h = strings.TrimSpace(h)
-				if h == "" {
-					continue
-				}
-				perrs = append(perrs, bl.RemoveErr(h))
-				removed++
-			}
-			perrs = append(perrs, bl.SaveErr())
-			logger.Printf("UI: bulk unblocked %d host(s)", removed)
-			if perr := errors.Join(perrs...); perr != nil {
-				respondUnpersisted(w, r, "blocklist.bulk_remove", fmt.Sprintf("%d host(s)", removed), "blocklist removal", perr)
-				return
-			}
-			auditEvent(r, "blocklist.bulk_remove", fmt.Sprintf("%d host(s)", removed), "")
-			saveConfigVersion(sessionAdmin(r), "blocklist.bulk_remove")
-			pubErr := publishClusterSettingChange("blocklist.bulk_remove")
-			writeClusterSettingResult(w, map[string]any{"removed": removed}, pubErr)
+			blocklistBulkDelete(w, r, body.Hosts)
 			return
 		}
 		http.Error(w, "missing host param or hosts body", http.StatusBadRequest)
+		return
+	}
+	if refuseBlocklistRemovalOfSupplied(w, host) {
 		return
 	}
 	perr := errors.Join(bl.RemoveErr(host), bl.SaveErr())
@@ -237,6 +227,68 @@ func blocklistDelete(w http.ResponseWriter, r *http.Request) {
 	saveConfigVersion(sessionAdmin(r), "blocklist.remove")
 	pubErr := publishClusterSettingChange("blocklist.remove")
 	writeClusterSettingNoContent(w, map[string]any{"removed": host}, pubErr)
+}
+
+// blocklistBulkDelete removes the hosts of a bulk DELETE (F19).
+func blocklistBulkDelete(w http.ResponseWriter, r *http.Request, hosts []string) {
+	if refuseBlocklistRemovalOfSupplied(w, hosts...) {
+		return
+	}
+	removed := 0
+	var perrs []error
+	for _, h := range hosts {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		perrs = append(perrs, bl.RemoveErr(h))
+		removed++
+	}
+	perrs = append(perrs, bl.SaveErr())
+	logger.Printf("UI: bulk unblocked %d host(s)", removed)
+	if perr := errors.Join(perrs...); perr != nil {
+		respondUnpersisted(w, r, "blocklist.bulk_remove", fmt.Sprintf("%d host(s)", removed), "blocklist removal", perr)
+		return
+	}
+	auditEvent(r, "blocklist.bulk_remove", fmt.Sprintf("%d host(s)", removed), "")
+	saveConfigVersion(sessionAdmin(r), "blocklist.bulk_remove")
+	pubErr := publishClusterSettingChange("blocklist.bulk_remove")
+	writeClusterSettingResult(w, map[string]any{"removed": removed}, pubErr)
+}
+
+// skipBlocklistSuppliedHosts drops, on a managed data plane, the hosts the
+// blocklist already lists without being this node's manual block (the control
+// plane supplied them). They are already enforced, and attributing them to the
+// admin would let a later DELETE remove the control plane's entry (CFG-001).
+func skipBlocklistSuppliedHosts(hosts []string, outcome *blocklistAddOutcome) []string {
+	if currentLocalAuthority().mayChange("blocklist") {
+		return hosts
+	}
+	kept := hosts[:0]
+	for _, h := range hosts {
+		if bl.HasNonManual(h) {
+			outcome.skip(h, "already blocked by the control plane, not added as this node's own block")
+			continue
+		}
+		kept = append(kept, h)
+	}
+	return kept
+}
+
+// refuseBlocklistRemovalOfSupplied refuses, on a managed data plane, a removal
+// that names an entry this node did not add itself: the control plane's half
+// of the split-authority blocklist row (CFG-001). Removing this node's own
+// manual blocks, or a host that is not listed, stays allowed.
+func refuseBlocklistRemovalOfSupplied(w http.ResponseWriter, hosts ...string) bool {
+	if currentLocalAuthority().mayChange("blocklist") {
+		return false
+	}
+	for _, h := range hosts {
+		if bl.HasNonManual(h) {
+			return refuseGovernedRowWrite(w, "blocklist")
+		}
+	}
+	return false
 }
 
 // refuseLocalGrantUnderControlPlaneAllowMode answers 409 when a managed data
@@ -782,6 +834,45 @@ func cascadeCategoryGroupRenameDurable(id, oldName, newName string) error {
 	return cascadeErr
 }
 
+// decryptionProfilesManagedSubject names the CP-owned decryption-profile
+// state in the managed-DP refusal: ConfigSnapshot carries
+// decryption_profiles and the DP replaces the whole set
+// (applySnapshotExtendedState).
+const decryptionProfilesManagedSubject = "the decryption profile set"
+
+// apiDecryptionProfileCreate is the POST branch of apiDecryptionProfiles (the
+// caller has already enforced the operator role): the managed-DP refusal,
+// then the durable create, audited, versioned and published.
+func apiDecryptionProfileCreate(w http.ResponseWriter, r *http.Request) {
+	if refuseManagedDataPlaneWrite(w, decryptionProfilesManagedSubject) {
+		return
+	}
+	var p DecryptionProfile
+	if err := decodeJSON(r, &p); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	// Durable-or-nothing (2D-A.0): fence + mutation + persist in one
+	// serialized critical section; persist failure rolls back (500), name
+	// collision refuses under the store lock (409).
+	var created *DecryptionProfile
+	err := globalDecryptionProfiles.MutateDurable(parseIfVersion(r), func() error {
+		c, aerr := globalDecryptionProfiles.Add(p)
+		if aerr != nil {
+			return aerr
+		}
+		created = c
+		return nil
+	})
+	if writeObjectMutationError(w, err) {
+		return
+	}
+	auditEvent(r, "decryption-profile.create", created.Name, "")
+	saveConfigVersion(sessionAdmin(r), "decryption-profile.create")
+	pubErr := publishClusterSettingChange("decryption-profile.create")
+	writeClusterSettingResult(w, map[string]any{"ok": true, "profile": created, "version": globalDecryptionProfiles.Version()}, pubErr)
+}
+
 // apiDecryptionProfiles is the CRUD handler for named SSL-decryption profiles
 // (the PAN-OS-style "how to decrypt" object rules reference). Mirrors
 // apiCategoryGroups: GET viewer / POST·PUT·DELETE operator, engine-side
@@ -807,33 +898,13 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
-		var p DecryptionProfile
-		if err := decodeJSON(r, &p); err != nil {
-			http.Error(w, "invalid JSON", http.StatusBadRequest)
-			return
-		}
-		// Durable-or-nothing (2D-A.0): fence + mutation + persist in one
-		// serialized critical section; persist failure rolls back (500), name
-		// collision refuses under the store lock (409).
-		var created *DecryptionProfile
-		err := globalDecryptionProfiles.MutateDurable(parseIfVersion(r), func() error {
-			c, aerr := globalDecryptionProfiles.Add(p)
-			if aerr != nil {
-				return aerr
-			}
-			created = c
-			return nil
-		})
-		if writeObjectMutationError(w, err) {
-			return
-		}
-		auditEvent(r, "decryption-profile.create", created.Name, "")
-		saveConfigVersion(sessionAdmin(r), "decryption-profile.create")
-		pubErr := publishClusterSettingChange("decryption-profile.create")
-		writeClusterSettingResult(w, map[string]any{"ok": true, "profile": created, "version": globalDecryptionProfiles.Version()}, pubErr)
+		apiDecryptionProfileCreate(w, r)
 
 	case http.MethodPut:
 		if !requireRole(w, r, RoleOperator) {
+			return
+		}
+		if refuseManagedDataPlaneWrite(w, decryptionProfilesManagedSubject) {
 			return
 		}
 		// Blocker B (shared side): the rename cascade REWRITES rule
@@ -933,6 +1004,9 @@ func apiDecryptionProfiles(w http.ResponseWriter, r *http.Request) { //nolint:cy
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
+			return
+		}
+		if refuseManagedDataPlaneWrite(w, decryptionProfilesManagedSubject) {
 			return
 		}
 		decryptionProfileDeleteDoor.serve(w, r)
@@ -1737,10 +1811,18 @@ type configBackup struct {
 	CategoryOverrides *CategoryOverrides `json:"categoryOverrides"`
 }
 
+// rewriteManagedSubject names the CP-owned rewrite state in the managed-DP
+// refusal: ConfigSnapshot carries rewrite_rules and the DP installs them with
+// follower semantics (publishRewriteRulesFromPeer, 2D-C §39).
+const rewriteManagedSubject = "the header rewrite rule set"
+
 // GET /api/config/export — download a full configuration backup as JSON.
 func apiRewrite(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		if !requireRole(w, r, RoleViewer) {
+			return
+		}
 		// Management-surface closure: RewriteRule serializes stableId, so the
 		// LEGACY list is a management-identity read too — while identity is
 		// not durable it answers the SAME structured 503 as the v2 state
@@ -1757,10 +1839,16 @@ func apiRewrite(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
+		if refuseManagedDataPlaneWrite(w, rewriteManagedSubject) {
+			return
+		}
 		apiRewriteAdd(w, r)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
+			return
+		}
+		if refuseManagedDataPlaneWrite(w, rewriteManagedSubject) {
 			return
 		}
 		apiRewriteRemove(w, r)

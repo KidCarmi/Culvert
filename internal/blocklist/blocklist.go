@@ -65,11 +65,17 @@ type Store struct {
 	// identical to the sync.RWMutex it replaces — see hotread.go for why the
 	// contention had to go and why an atomic.Pointer read view was the wrong
 	// instrument for THIS store.
-	mu         hotRW
-	exact      map[string]bool // exact hostnames
-	wildcards  map[string]bool // dot-prefixes: ".example.com"
-	manual     map[string]bool // subset added by an admin (not the feed)
-	exceptions map[string]bool // hosts that are NEVER blocked, even if listed
+	mu        hotRW
+	exact     map[string]bool // exact hostnames
+	wildcards map[string]bool // dot-prefixes: ".example.com"
+	manual    map[string]bool // subset added by an admin (not the feed)
+	// manualSynced is the subset of manual that the control plane ALSO
+	// supplies (ReplaceFeedEntries / ApplyDelta, data-plane only; empty on
+	// every other role). Removing such an admin block drops the admin's
+	// attribution but keeps the control plane's entry enforced (CFG-001).
+	// Bounded by the manual set; recomputed by every full apply.
+	manualSynced map[string]bool
+	exceptions   map[string]bool // hosts that are NEVER blocked, even if listed
 	// exceptionsAuth is whether the exceptions' CONTENTS are authoritative
 	// (CLU-010): restored by a Load that read the store's state, or changed
 	// in this process — directly, or by a change to the blocklist policy they
@@ -829,11 +835,25 @@ func (b *Store) installFeedEntriesLocked(newExact, newWildcards map[string]bool,
 	// Re-inject admin-added manual entries into the enforcement
 	// maps. b.manual is the attribution set; the entries are also
 	// normalised at AddManual time so no further trim/lowercase is
-	// needed here. Not in allow mode: there the list names the only
-	// reachable hosts, so a re-injected manual block would be a grant the
-	// control plane never made (governed.go). This is the control-plane
-	// apply path, governed by construction; the caller installs the mode
-	// first.
+	// needed here. A manual entry the incoming set also lists is recorded
+	// in manualSynced before the re-injection blurs the two, in either mode.
+	// A host the plan re-injected for a local feed is not the control plane's
+	// (collectLocalLocked claims every host the control plane lists), so it
+	// is never an overlap: provenance is not invented (CFG-001 decision 3).
+	reinjected := make(map[string]bool, len(plan.reinject))
+	for _, h := range plan.reinject {
+		reinjected[h] = true
+	}
+	b.manualSynced = map[string]bool{}
+	for h := range b.manual {
+		if !reinjected[h] && listedIn(newExact, newWildcards, h) {
+			b.manualSynced[h] = true
+		}
+	}
+	// Not in allow mode: there the list names the only reachable hosts, so
+	// a re-injected manual block would be a grant the control plane never
+	// made (governed.go). This is the control-plane apply path, governed by
+	// construction; the caller installs the mode first.
 	if b.mode == "allow" {
 		b.exact = newExact
 		b.wildcards = newWildcards
@@ -1086,11 +1106,16 @@ func (b *Store) Remove(host string) { _ = b.RemoveErr(host) }
 func (b *Store) RemoveErr(host string) error {
 	host = strings.ToLower(strings.TrimSpace(host))
 	b.mu.Lock()
-	if strings.HasPrefix(host, "*.") {
-		delete(b.wildcards, host[1:])
-	} else {
-		delete(b.exact, host)
+	// An admin block of a host the control plane also supplies: drop only
+	// the admin's attribution, the control plane's entry stays enforced.
+	if !b.manualSynced[host] {
+		if strings.HasPrefix(host, "*.") {
+			delete(b.wildcards, host[1:])
+		} else {
+			delete(b.exact, host)
+		}
 	}
+	delete(b.manualSynced, host)
 	delete(b.manual, host)
 	delete(b.feedSrc, host)
 	b.markMainLocked()
@@ -1175,6 +1200,31 @@ func (b *Store) feedListLocked() []string {
 	return out
 }
 
+// listedIn reports whether a normalised host ("*.x" or "x") is in the given
+// enforcement maps.
+func listedIn(exact, wildcards map[string]bool, host string) bool {
+	if strings.HasPrefix(host, "*.") {
+		return wildcards[host[1:]]
+	}
+	return exact[host]
+}
+
+// HasNonManual reports whether host (normalised as Add does) is listed and
+// NOT an admin-added manual entry — on a managed data plane, an entry the
+// control plane supplied (or a feed added).
+func (b *Store) HasNonManual(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	var listed bool
+	if strings.HasPrefix(host, "*.") {
+		listed = b.wildcards[host[1:]]
+	} else {
+		listed = b.exact[host]
+	}
+	return listed && !b.manual[host]
+}
+
 // ListWithSource returns all blocklist entries annotated with their origin:
 // "manual" if added by an admin via the UI/API, "feed" if imported from a feed.
 func (b *Store) ListWithSource() []Entry {
@@ -1213,6 +1263,7 @@ func (b *Store) ClearAll() {
 	b.exact = map[string]bool{}
 	b.wildcards = map[string]bool{}
 	b.manual = map[string]bool{}
+	b.manualSynced = nil
 	b.feedSrc = map[string]string{}
 	b.markMainLocked()
 	b.markManualLocked()

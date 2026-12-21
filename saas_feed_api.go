@@ -28,16 +28,6 @@ import (
 
 // ─── shared helpers (also used by config import, ui_config.go) ──────────────────
 
-// backupCarriesSaaSFeed reports whether an import payload carries any SaaS
-// feed-config or override field — the trigger for the managed-DP import denial.
-func backupCarriesSaaSFeed(b *configBackup) bool {
-	if b.SaaSFeedProtocol != "" || b.SaaSFeedURL != "" || b.SaaSFeedManaged ||
-		b.SaaSFeedEnabled || b.SaaSFeedRefreshSeconds != 0 {
-		return true
-	}
-	return b.CategoryOverrides != nil && !categoryOverridesEmpty(*b.CategoryOverrides)
-}
-
 // categoryOverridesEmpty reports whether an override set has no entries at all.
 func categoryOverridesEmpty(o CategoryOverrides) bool {
 	return len(o.Added) == 0 && len(o.Recategorized) == 0 && len(o.Tombstones) == 0

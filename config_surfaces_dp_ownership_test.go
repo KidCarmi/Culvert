@@ -1,33 +1,44 @@
 package main
 
-// CFG-001 on a managed data plane. The control plane owns the SaaS feed
-// settings and the category overrides there (the settings PUT, the overrides
-// PUT and the import all refuse them with 409), so a local rollback must leave
-// them exactly as the control plane last published them. Every OTHER rollback
-// surface keeps the full round-trip guarantee: this test fails if the
-// exception grows past the rows named in dpControlPlaneOwnedRows, or if a
-// control-plane-owned row is overwritten.
-//
-// The content-scan (DPI) patterns are the one other surface a managed data
-// plane refuses to edit locally (ui_security.go), yet a rollback still
-// restores them here. CFG-001 records that as an open ownership question:
-// this test pins today's behaviour so a change to it is a deliberate
-// amendment, not a certification that the restore is correct.
+// CFG-001 on a managed data plane, both sides of the invariant. A local
+// rollback leaves every control-plane-governed setting exactly as the control
+// plane last published it, and restores every node-owned one in full. The
+// governed set is DERIVED from the registry (configSurfaceRow.Authority) and
+// pinned below: reclassifying a row is a CFG-001 amendment that edits both,
+// never a test edit alone.
 
 import (
 	"reflect"
+	"sort"
 	"testing"
 )
 
-// dpControlPlaneOwnedRows are the rollback surfaces a managed data plane does
-// not own. Extending this set is a CFG-001 amendment, not a test edit.
-var dpControlPlaneOwnedRows = map[string]bool{
-	"saas_feed_managed":         true,
-	"saas_feed_enabled":         true,
-	"saas_feed_url":             true,
-	"saas_feed_protocol":        true,
-	"saas_feed_refresh_seconds": true,
-	"category_overrides":        true,
+// dpGovernedRollbackRows pins the rollback-surface rows a managed data plane
+// does not own (registry Authority control-plane or split).
+var dpGovernedRollbackRows = []string{
+	"blocklist", "blocklist_mode", "category_groups", "category_overrides", "content_scan_bypass_hosts", "content_scan_patterns",
+	"decryption_profiles", "default_action", "file_block_extensions", "ip_filter_mode",
+	"ip_list", "pac_exclusions", "pac_pools", "pac_profiles", "policy_rules",
+	"rate_limit_exempt", "rate_limit_rpm", "rewrite_rules", "saas_feed_enabled",
+	"saas_feed_managed", "saas_feed_protocol", "saas_feed_refresh_seconds",
+	"saas_feed_url", "ssl_bypass", "url_categories",
+}
+
+func TestConfigAuthority_GovernedRollbackRowsArePinned(t *testing.T) {
+	la := localAuthority{managed: true}
+	var got []string
+	for i := range configSurfaces {
+		row := &configSurfaces[i]
+		if row.Kind == kindConfig && row.Rollback && !la.mayChange(row.ID) {
+			got = append(got, row.ID)
+		}
+	}
+	sort.Strings(got)
+	want := append([]string(nil), dpGovernedRollbackRows...)
+	sort.Strings(want)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("registry-derived governed rollback rows changed:\n  registry: %v\n  pinned:   %v\nreclassifying a row is a CFG-001 amendment: update the registry, this list and the contract together", got, want)
+	}
 }
 
 func TestConfigSurfaces_RollbackRoundTripOnManagedDataPlane(t *testing.T) {
@@ -40,9 +51,12 @@ func TestConfigSurfaces_RollbackRoundTripOnManagedDataPlane(t *testing.T) {
 	capB := captureConfigBackup()
 
 	f3a2SwapRole(t, "data-plane")
-	applyConfigBackup(capA)
+	if err := applyConfigBackup(capA); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
 	capA2 := captureConfigBackup()
 
+	la := currentLocalAuthority()
 	va, vb, va2 := reflect.ValueOf(*capA), reflect.ValueOf(*capB), reflect.ValueOf(*capA2)
 	owned, local := 0, 0
 	for i := range configSurfaces {
@@ -56,10 +70,10 @@ func TestConfigSurfaces_RollbackRoundTripOnManagedDataPlane(t *testing.T) {
 			}
 			stripID := row.ID == "rewrite_rules"
 			got := csrCanon(t, va2.FieldByName(bnd.Field).Interface(), stripID)
-			if dpControlPlaneOwnedRows[row.ID] {
+			if !la.mayChange(row.ID) {
 				owned++
 				if cp := csrCanon(t, vb.FieldByName(bnd.Field).Interface(), stripID); got != cp {
-					t.Errorf("managed DP rollback overwrote control-plane-owned %s (row %q):\n  control plane: %s\n  after rollback: %s", bnd.Field, row.ID, cp, got)
+					t.Errorf("managed DP rollback overwrote control-plane-governed %s (row %q):\n  control plane: %s\n  after rollback: %s", bnd.Field, row.ID, cp, got)
 				}
 				continue
 			}
@@ -69,8 +83,8 @@ func TestConfigSurfaces_RollbackRoundTripOnManagedDataPlane(t *testing.T) {
 			}
 		}
 	}
-	if owned != len(dpControlPlaneOwnedRows) {
-		t.Fatalf("compared %d control-plane-owned bindings, want %d: a row in dpControlPlaneOwnedRows lost its configBackup binding or rollback flag", owned, len(dpControlPlaneOwnedRows))
+	if owned != len(dpGovernedRollbackRows) {
+		t.Fatalf("compared %d governed bindings, want %d", owned, len(dpGovernedRollbackRows))
 	}
 	if local == 0 {
 		t.Fatal("compared zero node-owned bindings")

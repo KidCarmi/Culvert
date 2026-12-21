@@ -4502,6 +4502,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as policy.default_action.unpersisted). Body is plain text.
           content:
@@ -4615,6 +4616,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as ssl_bypass.add.unpersisted). Body is plain text.
           content:
@@ -4654,6 +4656,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as ssl_bypass.remove.unpersisted). Body is plain text.
           content:
@@ -4732,6 +4735,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as security.update.unpersisted). Body is plain text.
           content:
@@ -4896,6 +4900,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as connlimit.update.unpersisted). Body is plain text.
           content:
@@ -5132,6 +5137,7 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as settings.network.unpersisted). Body is plain text.
           content:
@@ -5975,6 +5981,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
 
   /api/fileblock:
     get:
@@ -6027,6 +6034,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as fileblock.add.unpersisted). Body is plain text.
           content:
@@ -6066,6 +6074,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as fileblock.remove.unpersisted). Body is plain text.
           content:
@@ -6307,6 +6316,10 @@ paths:
             `allow` or `deny` (including an empty value from an older version
             and the legacy `block`), the note that it was applied as deny; the
             same note is recorded in the `config.rollback` audit detail.
+            On a managed data-plane node `held_by_control_plane` (also on a
+            `dry_run` preview) lists the settings the rollback leaves exactly
+            as the control plane last published them (`id`, backup `key`);
+            every other setting of the version is restored (CFG-001).
           content:
             application/json:
               schema: { type: object, additionalProperties: true }
@@ -8152,6 +8165,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as bandwidth.create.unpersisted). Body is plain text.
           content:
@@ -8189,6 +8203,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as bandwidth.delete.unpersisted). Body is plain text.
           content:
@@ -8492,6 +8507,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as nodegroup.create.unpersisted). Body is plain text.
           content:
@@ -8525,6 +8541,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as nodegroup.delete.unpersisted). Body is plain text.
           content:
@@ -11423,6 +11440,7 @@ paths:
               schema: { type: string }
               example: "a commit comment is required"
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
   /api/policy/draft/revert:
     post:
       operationId: revertPolicyDraft
@@ -12033,6 +12051,7 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '404': { $ref: '#/components/responses/PlainNotFound' }
 
   /api/syslog:
@@ -12137,6 +12156,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as settings.otlp.unpersisted). Body is plain text.
           content:
@@ -12360,6 +12380,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as blocklist.remove.unpersisted, blocklist.bulk_remove.unpersisted or blocklist.cleanup.unattributed.unpersisted). Body is plain text.
           content:
@@ -12466,6 +12487,7 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
   /api/geoip:
     get:
       operationId: getGeoIP
@@ -12568,6 +12590,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
     delete:
       operationId: deleteURLCatHost
       tags: [policy]
@@ -12612,6 +12635,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
   /api/urlcat/lookup:
     get:
       operationId: lookupURLCategory

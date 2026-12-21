@@ -304,6 +304,13 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// CFG-001: on a managed data plane the control-plane-governed settings
+	// keep their published value (applyConfigBackup skips them). The target
+	// every check and the preview below judge is therefore the one the
+	// rollback actually restores: governed fields overlaid with the current
+	// value. heldByControlPlane names those whose stored value differed.
+	la, heldByControlPlane := rollbackOwnershipView(&target)
+
 	// F7: Pre-flight validation — check snapshot before applying. The
 	// default-action note (a non-canonical stored value, "" and "block"
 	// included, is applied as deny) rides in the dry-run AND the real
@@ -327,10 +334,9 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Compare against current config for a preview diff.
-		current := captureConfigBackup()
-		changes := diffConfigs(current, &target)
+		changes := diffConfigs(captureConfigBackup(), &target)
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck // best-effort HTTP response write; client disconnects are not actionable
+		writeRollbackResponse(w, heldByControlPlane, map[string]any{
 			"status":   "dry_run",
 			"version":  req.Version,
 			"warnings": warnings,
@@ -380,7 +386,7 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 	// either way; what changes is that the operator is told when the result
 	// did not reach disk instead of receiving a 200 over a partial-durability
 	// apply that silently reverts on the next restart.
-	persistErr := applyConfigBackup(&target)
+	persistErr := applyConfigBackupAs(&target, la)
 
 	// Feed scalars persist ONLY via admin_settings.json — and since the
 	// Blocker E writer-domain correction the feed slice of applyConfigBackup
@@ -443,7 +449,7 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 		// running config HAS changed, so "retry the rollback" is not the fix;
 		// fixing the disk and re-saving is.
 		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck // best-effort HTTP response write; client disconnects are not actionable
+		writeRollbackResponse(w, heldByControlPlane, map[string]any{
 			"status":           "rolled_back_not_durable",
 			"version":          req.Version,
 			"warnings":         warnings,
@@ -454,7 +460,7 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck // best-effort HTTP response write; client disconnects are not actionable
+	writeRollbackResponse(w, heldByControlPlane, map[string]any{
 		"status":           "rolled_back",
 		"version":          req.Version,
 		"warnings":         warnings,
@@ -464,8 +470,15 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 		// that are NOT covered. An earlier draft called this `durable`, which
 		// an operator would reasonably read as "this rollback survives a
 		// restart" — and for the surfaces below it does not (Codex P1).
-		"runtime_only_surfaces": rollbackRuntimeOnlySurfaces,
+		"runtime_only_surfaces": rollbackRuntimeOnlySurfacesFor(la),
 	})
+}
+
+// writeRollbackResponse writes a rollback answer with the settings a managed
+// data plane held at the control plane's value (CFG-001).
+func writeRollbackResponse(w http.ResponseWriter, held []authorityHeldRow, resp map[string]any) {
+	addHeldByControlPlane(resp, held)
+	json.NewEncoder(w).Encode(resp) //nolint:errcheck // best-effort HTTP response write; client disconnects are not actionable
 }
 
 // rollbackRuntimeOnlySurfaces names the parts of a config snapshot that
@@ -487,6 +500,19 @@ func rollbackConfigVersion(w http.ResponseWriter, r *http.Request) {
 // AdminSettings owner, persist-before-publish), so a successful rewrite
 // rollback DOES survive restart — reporting it runtime-only was stale
 // operator information.
+// rollbackRuntimeOnlySurfacesFor is the runtime-only part a rollback under la
+// actually restored: on a managed data plane the governed surfaces are held at
+// the control plane's value, not restored (CFG-001).
+func rollbackRuntimeOnlySurfacesFor(la localAuthority) []string {
+	out := make([]string, 0, len(rollbackRuntimeOnlySurfaces))
+	for _, id := range rollbackRuntimeOnlySurfaces {
+		if la.mayChange(id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 var rollbackRuntimeOnlySurfaces = []string{
 	"default_action",
 	"ip_filter_mode",
@@ -533,17 +559,24 @@ var configRollbackMu sync.Mutex
 // Feed attribution is carried across the rebuild — the Remove/Add loops
 // would otherwise strand every feed entry as unattributed, making it
 // prey for the unattributed-cleanup operation (Codex P1, PR #447).
-func restoreBlocklistFromBackup(b *configBackup) {
-	feedSrcSnap := bl.SnapshotFeedSources()
-	for _, h := range bl.List() {
-		bl.Remove(h)
+func restoreBlocklistFromBackup(b *configBackup, la localAuthority) {
+	// A managed data plane's list holds the control plane's entries and the
+	// node's own manual blocks in one set that no version records apart
+	// (blocklist is a split-authority row), so a rollback there leaves the
+	// list as it is rather than dropping control-plane entries or demoting
+	// manual blocks to entries the next full snapshot erases.
+	if la.mayChange("blocklist") {
+		feedSrcSnap := bl.SnapshotFeedSources()
+		for _, h := range bl.List() {
+			bl.Remove(h)
+		}
+		for _, h := range b.Blocklist {
+			bl.Add(h)
+		}
+		bl.RestoreFeedSources(feedSrcSnap)
+		bl.Save()
 	}
-	for _, h := range b.Blocklist {
-		bl.Add(h)
-	}
-	bl.RestoreFeedSources(feedSrcSnap)
-	bl.Save()
-	if b.BlocklistMode == "allow" || b.BlocklistMode == "block" {
+	if la.mayChange("blocklist_mode") && (b.BlocklistMode == "allow" || b.BlocklistMode == "block") {
 		bl.SetMode(b.BlocklistMode)
 	}
 }
@@ -574,10 +607,21 @@ func backupPolicyRuleWarnings(rules []PolicyRule) []string {
 }
 
 func applyConfigBackup(b *configBackup) error {
+	return applyConfigBackupAs(b, currentLocalAuthority())
+}
+
+// applyConfigBackupAs is applyConfigBackup under one ownership view la (the
+// rollback passes the view its preview and held list were computed with). On
+// a managed data plane every control-plane-governed row is left exactly as
+// the control plane last published it; everything else is restored in full.
+func applyConfigBackupAs(b *configBackup, la localAuthority) error {
 	// A stored version holding a rule type this build has no stage for is
 	// refused whole, before anything is restored (policy_ruletype_gate.go).
-	if err := policyRulesetError(b.PolicyRules); err != nil {
-		return fmt.Errorf("rollback refused: %w", err)
+	// Only judged when the rules are restored at all.
+	if la.mayChange("policy_rules") {
+		if err := policyRulesetError(b.PolicyRules); err != nil {
+			return fmt.Errorf("rollback refused: %w", err)
+		}
 	}
 	// Blocker B (exclusive side): a rollback both REMOVES shared objects and
 	// INSTALLS references wholesale, so it must not interleave with either
@@ -590,8 +634,47 @@ func applyConfigBackup(b *configBackup) error {
 	defer configRollbackMu.Unlock()
 	finishScope := beginStorageWriteScope()
 	defer finishScope()
-	restoreBlocklistFromBackup(b)
+	restoreBlocklistFromBackup(b, la)
+	applyTaxonomyFromBackup(b, la)
+	applyPolicyFromBackup(b, la)
+	applyScanStoresFromBackup(b, la)
+	applyFilterStoresFromBackup(b, la)
+	applyRateLimitFromBackup(b, la)
 
+	// CHAOS-46, durability PR5b: the surfaces in rollbackRuntimeOnlySurfaces
+	// are now in memory but not in admin_settings.json. Marked AFTER the last
+	// of them and after the rewrite slice's admin-settings save, so whatever
+	// that save captured, the file is behind memory from here until the next
+	// admin-settings save lands. The rollback's own publish is therefore
+	// recorded not durable, as the durability plan decided; this does not
+	// resolve CHAOS-46 (nothing new is written).
+	// On a managed data plane those surfaces are control-plane-governed and
+	// were not restored, so the file is not behind memory on their account.
+	if len(rollbackRuntimeOnlySurfacesFor(la)) > 0 {
+		markConfigLedgerRuntimeOnly(currentAdminSettingsPath())
+	}
+
+	pacErr := applyPACFromBackup(b, la)
+
+	// Close the scope here (not only via the defer) so its result is available
+	// to the caller. finishScope is once-guarded; the deferred call above is
+	// the panic-path safety net that guarantees the scope is unregistered.
+	if failed := finishScope(); len(failed) > 0 {
+		return &configPersistError{Files: failed}
+	}
+	// 2F-E correction round 7: a PAC profiles slice that was NOT applied
+	// because a pending lifecycle intent of a profile it changes could not
+	// be settled durably is reported to the caller (audit + response), the
+	// same way a persistence failure is — the rollback is otherwise applied.
+	return pacErr
+}
+
+// applyTaxonomyFromBackup restores the URL categories, category groups,
+// decryption profiles and category overrides, leaf dependencies first. Split
+// out of applyConfigBackup; ordering is unchanged and callers must keep
+// invoking it before applyPolicyFromBackup. Each slice is skipped when the
+// node does not own it (CFG-001).
+func applyTaxonomyFromBackup(b *configBackup, la localAuthority) {
 	// URLCategories MUST be applied before CategoryGroups (which may
 	// reference categories by name) and before PolicyRules (which may
 	// reference groups that reference categories). The full dependency
@@ -609,7 +692,7 @@ func applyConfigBackup(b *configBackup) error {
 	//   - b.URLCategories == [] → new snapshot recorded with zero
 	//     categories; ReplaceAll wipes the live store.
 	//   - populated → wholesale replace.
-	if b.URLCategories != nil {
+	if b.URLCategories != nil && la.mayChange("url_categories") {
 		catStore.ReplaceAll(b.URLCategories)
 		catStore.Save()
 		// The rolled-back taxonomy's BuiltIn entries reach policy evaluation only through
@@ -632,7 +715,7 @@ func applyConfigBackup(b *configBackup) error {
 	//   - b.CategoryGroups == [] → new snapshot recorded with zero
 	//     groups; ReplaceAll wipes the live store.
 	//   - populated → wholesale replace.
-	if b.CategoryGroups != nil {
+	if b.CategoryGroups != nil && la.mayChange("category_groups") {
 		globalCategoryGroups.ReplaceAll(b.CategoryGroups)
 		globalCategoryGroups.Save()
 	}
@@ -640,7 +723,7 @@ func applyConfigBackup(b *configBackup) error {
 	// DecryptionProfiles MUST be applied before PolicyRules (same reason as
 	// CategoryGroups: rules reference profiles by name, fail-safe-to-strip at eval
 	// on a dangling ref). nil → skip; [] → wipe; populated → replace.
-	if b.DecryptionProfiles != nil {
+	if b.DecryptionProfiles != nil && la.mayChange("decryption_profiles") {
 		globalDecryptionProfiles.ReplaceAll(b.DecryptionProfiles)
 		globalDecryptionProfiles.Save()
 	}
@@ -652,13 +735,10 @@ func applyConfigBackup(b *configBackup) error {
 	// re-validates; an invalid historical set is tolerated (skipped) so rollback
 	// never rejects.
 	//
-	// Skipped on a managed data plane, like the feed slice above: the overrides
-	// PUT and the import refuse there, and a locally recorded set would replace
-	// the control plane's and disagree with the authority mirror's fingerprint,
-	// holding the feed in WaitingForAuthority until the next snapshot.
-	if b.CategoryOverrides != nil && isManagedDataPlane() {
-		logger.Printf("ConfigRollback: category overrides not restored: control-plane managed on this data-plane node")
-	} else if b.CategoryOverrides != nil {
+	// Control-plane-governed on a managed data plane (CFG-001): a locally
+	// recorded set would replace the control plane's and disagree with the
+	// authority mirror's fingerprint, holding the feed in WaitingForAuthority.
+	if b.CategoryOverrides != nil && la.mayChange("category_overrides") {
 		if err := globalCategoryOverrides.ReplaceAll(*b.CategoryOverrides); err == nil {
 			if serr := globalCategoryOverrides.Save(); serr != nil {
 				logger.Printf("Rollback: category overrides save: %v", serr)
@@ -668,17 +748,26 @@ func applyConfigBackup(b *configBackup) error {
 			recomposeSignedFeedOverrides()
 		}
 	}
+}
 
+// applyPolicyFromBackup restores the policy rules, the default action and the
+// rewrite rules. Split out of applyConfigBackup; ordering is unchanged. Each
+// slice is skipped when the node does not own it (CFG-001).
+func applyPolicyFromBackup(b *configBackup, la localAuthority) {
 	// Policy rules: bulk replace, EVERY stored rule, as stored. The gate at the
 	// top of this function has already refused a version holding a rule this
 	// build cannot enforce; nothing is skipped here (see storedRulesetError for
 	// why the write-time validator is not applied to stored data).
 	// One durable commit of the running store (CLU-010): a publication waits
 	// for the write. Best-effort as before (Save swallowed the error).
-	_ = policyStore.replaceAllDurably(b.PolicyRules)
+	if la.mayChange("policy_rules") {
+		_ = policyStore.replaceAllDurably(b.PolicyRules)
+	}
 	// Anything but exactly "allow" is deny (unchanged); a non-canonical stored
 	// value is now reported in the response and audit by the caller.
-	applyRollbackDefaultAction(b.DefaultAction)
+	if la.mayChange("default_action") {
+		applyRollbackDefaultAction(b.DefaultAction)
+	}
 
 	// Rewrite rules: replace all, DURABLY through the AdminSettings owner
 	// (2D-C §24/§38 — the Blocker-E feed precedent): the restored set persists
@@ -690,15 +779,19 @@ func applyConfigBackup(b *configBackup) error {
 	// at publication — the documented one-time legacy migration. A persist
 	// failure means the slice was never applied (durable-or-nothing) and is
 	// collected by the storage-write scope.
+	if !la.mayChange("rewrite_rules") {
+		return
+	}
 	if err := installRewriteRulesDurable(b.RewriteRules); err != nil {
 		logger.Printf("ConfigVersion: rewrite slice not applied (persist failed): %v", err)
 	}
+}
 
-	applyScanStoresFromBackup(b)
-
-	applyFilterStoresFromBackup(b)
-
-	if b.RateLimitRPM > 0 {
+// applyRateLimitFromBackup restores the rate limit and its exemptions. Split
+// out of applyConfigBackup; skipped per row when the node does not own it
+// (CFG-001).
+func applyRateLimitFromBackup(b *configBackup, la localAuthority) {
+	if b.RateLimitRPM > 0 && la.mayChange("rate_limit_rpm") {
 		rl.Configure(b.RateLimitRPM, time.Minute)
 	}
 
@@ -711,32 +804,9 @@ func applyConfigBackup(b *configBackup) error {
 	// swaps under a single Lock, so there is never a partial/stale-exemption
 	// window. No admin_settings persistence here — matches RateLimitRPM above;
 	// the config-version apply path restores live state only.
-	if b.RateLimitExempt != nil {
+	if b.RateLimitExempt != nil && la.mayChange("rate_limit_exempt") {
 		rl.ReplaceExemptions(b.RateLimitExempt)
 	}
-
-	// CHAOS-46, durability PR5b: the surfaces in rollbackRuntimeOnlySurfaces
-	// are now in memory but not in admin_settings.json. Marked AFTER the last
-	// of them and after the rewrite slice's admin-settings save, so whatever
-	// that save captured, the file is behind memory from here until the next
-	// admin-settings save lands. The rollback's own publish is therefore
-	// recorded not durable, as the durability plan decided; this does not
-	// resolve CHAOS-46 (nothing new is written).
-	markConfigLedgerRuntimeOnly(currentAdminSettingsPath())
-
-	pacErr := applyPACFromBackup(b)
-
-	// Close the scope here (not only via the defer) so its result is available
-	// to the caller. finishScope is once-guarded; the deferred call above is
-	// the panic-path safety net that guarantees the scope is unregistered.
-	if failed := finishScope(); len(failed) > 0 {
-		return &configPersistError{Files: failed}
-	}
-	// 2F-E correction round 7: a PAC profiles slice that was NOT applied
-	// because a pending lifecycle intent of a profile it changes could not
-	// be settled durably is reported to the caller (audit + response), the
-	// same way a persistence failure is — the rollback is otherwise applied.
-	return pacErr
 }
 
 // configPersistError reports the durable writes that failed while a config
@@ -770,30 +840,38 @@ func persistFailureCount(err error) int {
 // Both stores are runtime-only on this path: neither Add/Remove nor SetMode
 // persists, so these surfaces revert on restart (CHAOS-46, surfaced to the
 // caller as rollbackRuntimeOnlySurfaces).
-func applyFilterStoresFromBackup(b *configBackup) {
+func applyFilterStoresFromBackup(b *configBackup, la localAuthority) {
 	// File block extensions: replace the set in one install (it was remove
 	// all, then add each). Only a change proves the set (CLU-010 R1): a
 	// version holding the set the store already holds — the seeded defaults
 	// over the seeded defaults included — proves nothing.
-	fileBlocker.ReplaceAll(b.FileBlockExtensions)
+	if la.mayChange("file_block_extensions") {
+		fileBlocker.ReplaceAll(b.FileBlockExtensions)
+	}
 
 	// IP filter: remove all, set mode, then add. ClearAll is exactly the
 	// List+Remove loop it replaces (Remove filters by the same canonical
 	// strings List emits) minus the quadratic cost, and AddAll bulk-loads in
 	// one pass with a single view publish — an Add loop is quadratic.
-	ipf.SetMode(b.IPFilterMode)
-	ipf.ClearAll()
-	_ = ipf.AddAll(b.IPList)
+	if la.mayChange("ip_filter_mode") {
+		ipf.SetMode(b.IPFilterMode)
+	}
+	if la.mayChange("ip_list") {
+		ipf.ClearAll()
+		_ = ipf.AddAll(b.IPList)
+	}
 }
 
 // applyScanStoresFromBackup restores the SSL-bypass matcher and the content
 // scanner from a snapshot. Split out of applyConfigBackup for cyclop only —
 // the behaviour, and critically the ordering, is unchanged. Callers must keep
 // invoking it at the same point in the apply sequence.
-func applyScanStoresFromBackup(b *configBackup) {
+func applyScanStoresFromBackup(b *configBackup, la localAuthority) {
 	// SSL bypass + content scan: replace all.
-	_ = sslBypass.Set(b.SSLBypass)
-	sslBypass.Save()
+	if la.mayChange("ssl_bypass") {
+		_ = sslBypass.Set(b.SSLBypass)
+		sslBypass.Save()
+	}
 	// dpiScanner bypass hosts + content scan patterns share a single
 	// content_scan.json envelope (scanner.go Save). Apply both
 	// in-memory first, then ONE Save() so the on-disk file is written
@@ -815,15 +893,21 @@ func applyScanStoresFromBackup(b *configBackup) {
 	//   - []    → snapshot recorded zero bypass hosts; wipe.
 	//   - [...] → wholesale replace.
 	//
-	// On a managed data plane the bypass hosts are the control plane's
-	// (CFG-001): the store refuses a rollback that would add one, or change
-	// the list once the control plane has carried it, and the rest of the
-	// rollback proceeds.
-	if err := dpiScanner.Set(b.ContentScanPatterns); err == nil {
-		restoreDPIBypassHostsFromBackup(b.ContentScanBypassHosts)
-		if err := dpiScanner.Save(); err != nil {
-			logger.Printf("ConfigRollback: DPI patterns persist failed (enforced in memory, not on disk): %v", err)
+	// On a managed data plane the patterns and the bypass hosts are both
+	// control-plane-governed (CFG-001 decision 1): both are left as published
+	// and only the envelope is re-saved. Elsewhere the bypass hosts restore
+	// only with valid patterns; the scanner's governed store is the backstop
+	// that refuses an addition (restoreDPIBypassHostsFromBackup).
+	if la.mayChange("content_scan_patterns") {
+		if err := dpiScanner.Set(b.ContentScanPatterns); err != nil {
+			return
 		}
+	}
+	if la.mayChange("content_scan_bypass_hosts") {
+		restoreDPIBypassHostsFromBackup(b.ContentScanBypassHosts)
+	}
+	if err := dpiScanner.Save(); err != nil {
+		logger.Printf("ConfigRollback: DPI patterns persist failed (enforced in memory, not on disk): %v", err)
 	}
 }
 
@@ -844,12 +928,18 @@ func restoreDPIBypassHostsFromBackup(hosts []string) {
 // applyPACFromBackup restores PAC configuration and the PAC profile/pool set
 // from a snapshot. Split out of applyConfigBackup for cyclop only — behaviour
 // and ordering are unchanged.
-func applyPACFromBackup(b *configBackup) error {
-	// PAC configuration: replace entirely from snapshot.
+func applyPACFromBackup(b *configBackup, la localAuthority) error {
+	// PAC configuration: replace entirely from snapshot. The exclusions are
+	// control-plane-governed on a managed data plane (CFG-001) and keep their
+	// published value there; host and port are node-owned and restored.
+	exclusions := b.PACExclusions
+	if !la.mayChange("pac_exclusions") {
+		exclusions = pacStore.Get().Exclusions
+	}
 	_ = pacStore.Set(PACConfig{
 		ProxyHost:  b.PACProxyHost,
 		ProxyPort:  b.PACProxyPort,
-		Exclusions: b.PACExclusions,
+		Exclusions: exclusions,
 	})
 
 	// PAC profiles/pools (PAC initiative PR 2): nil → snapshot predates the
@@ -864,8 +954,8 @@ func applyPACFromBackup(b *configBackup) error {
 	// (pacSettlePendingBeforeWrite); if that cannot be persisted the PAC
 	// profiles slice is deferred (not applied) and reported.
 	var pacErr error
-	if b.PACProfiles != nil || b.PACPools != nil {
-		pacErr = applyPACProfilesFromBackup(b)
+	if (b.PACProfiles != nil && la.mayChange("pac_profiles")) || (b.PACPools != nil && la.mayChange("pac_pools")) {
+		pacErr = applyPACProfilesFromBackup(b, la)
 	}
 
 	// SaaS feed config (F3a-2): applied only when the snapshot carries it
@@ -881,15 +971,14 @@ func applyPACFromBackup(b *configBackup) error {
 	// captured by the surrounding storage-write scope. No downloader/legacy-
 	// syncer call.
 	//
-	// A managed data plane is skipped: the control plane is authoritative for
-	// feed configuration there, and the settings PUT and the import refuse it
-	// (409) for the same reason. A version recorded before the node joined
-	// would otherwise replace and persist over the CP's configuration. On
-	// success the scheduler is woken, as the PUT does, so an enable or interval
-	// change takes effect now.
-	if b.SaaSFeedProtocol != "" && isManagedDataPlane() {
-		logger.Printf("ConfigRollback: saas feed settings not restored: control-plane managed on this data-plane node")
-	} else if b.SaaSFeedProtocol != "" {
+	// Control-plane-governed on a managed data plane (CFG-001): the settings
+	// PUT and the import refuse it there, and a version recorded before the
+	// node joined would otherwise replace and persist over the CP's
+	// configuration. The five feed rows install together, so the slice is
+	// restored only when the node owns all of them. On success the scheduler
+	// is woken, as the PUT does, so an enable or interval change takes effect
+	// now.
+	if b.SaaSFeedProtocol != "" && saasFeedRowsLocallyOwned(la) {
 		if err := installSaaSFeedDurable(func(cur saasFeedDurable) saasFeedDurable {
 			cur.Managed = b.SaaSFeedManaged
 			cur.Enabled = b.SaaSFeedEnabled
@@ -911,15 +1000,15 @@ func applyPACFromBackup(b *configBackup) error {
 // inside the shared writer boundary (the mutex is released before the
 // SaaS-feed slice — lock order configRollbackMu → pacProfilesAPIMu, and
 // adminSettingsMu is never taken under it).
-func applyPACProfilesFromBackup(b *configBackup) error {
+func applyPACProfilesFromBackup(b *configBackup, la localAuthority) error {
 	unlock := pacProfilesWriterLock()
 	defer unlock()
 	before := pacProfiles.Get()
 	cur := pacProfiles.Get()
-	if b.PACProfiles != nil {
+	if b.PACProfiles != nil && la.mayChange("pac_profiles") {
 		cur.Profiles = b.PACProfiles
 	}
-	if b.PACPools != nil {
+	if b.PACPools != nil && la.mayChange("pac_pools") {
 		cur.Pools = b.PACPools
 	}
 	if err := pacSettlePendingBeforeWrite(before, cur); err != nil {
@@ -1545,6 +1634,6 @@ func apiConfigRollbackScope(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck // best-effort HTTP response write; client disconnects are not actionable
-		"excluded": rollbackExcludedConfigSurfaces(),
+		"excluded": rollbackExcludedConfigSurfacesFor(currentLocalAuthority()),
 	})
 }

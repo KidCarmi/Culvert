@@ -53,6 +53,16 @@ func TestSaaSFeedIntegrity_RollbackOnManagedDPDoesNotMutateFeedConfig(t *testing
 	f3a2SwapRole(t, "data-plane")
 	cpState := saasFeedDurable{Managed: true, Enabled: false, URL: builtinSaaSFeedURL, Protocol: saasFeedProtocolV1, RefreshSeconds: 86400, SchemaVersion: saasStoreSchemaVersion}
 	setSaaSFeedDurable(cpState)
+	// The node's settings file holds the CP's state before the rollback, so
+	// the persisted check below reads a real file whether or not the
+	// rollback writes it (on a managed DP every slice that persists to
+	// admin_settings.json is control-plane-governed, so it need not).
+	if err := SaveAdminSettings(); err != nil {
+		t.Fatalf("seeding admin_settings.json: %v", err)
+	}
+	if _, err := os.Stat(settingsPath); err != nil {
+		t.Fatalf("seeding admin_settings.json: %v", err)
+	}
 
 	body, _ := json.Marshal(map[string]any{"version": ver})
 	r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/config/versions", strings.NewReader(string(body)))
@@ -67,7 +77,7 @@ func TestSaaSFeedIntegrity_RollbackOnManagedDPDoesNotMutateFeedConfig(t *testing
 	}
 	raw, err := os.ReadFile(settingsPath)
 	if err != nil {
-		t.Fatalf("rollback wrote no admin_settings.json, so the persisted check proves nothing: %v", err)
+		t.Fatalf("admin_settings.json vanished during the rollback: %v", err)
 	}
 	var s AdminSettings
 	if err := json.Unmarshal(raw, &s); err != nil {
