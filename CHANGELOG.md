@@ -19,6 +19,26 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   meaning "leave it alone" now turns the filter off; omit the field (or send
   `null`) instead. With no mode selected, Apply on the page now asks for one
   rather than sending "Off".
+- **The admin-panel IP allowlist can no longer lock out the admin who sets
+  it, and a save that failed is no longer reported as saved (F11).**
+  `POST /api/ui-allow-ips` accepted a list that left out the caller's own
+  address, so one click locked every admin on that address out of the panel,
+  and the only way back in was hand-editing `admin_settings.json`. It now
+  refuses such a list with **409**, naming the caller's IP and changing
+  nothing. The caller's IP is the one the panel's IP guard checks (behind a
+  configured trusted proxy, the `X-Forwarded-For` client, not the proxy), so
+  the check and the guard cannot disagree. A caller whose address cannot be
+  determined is refused too. An empty list (allow every IP) is always
+  accepted, and there is no override flag: include your own address. The
+  door also saved in the background and answered 200 whatever the save did,
+  so a restriction could vanish at the next restart after the panel said it
+  was saved. It now waits for the write: a failed write answers 500 and is
+  audited as `settings.ui_allow_ips.unpersisted`, like the other
+  admin-settings doors, and the list stays enforced until restart. YAML
+  `ui_allow_ips`, the `-ui-allow-ip` flag and a `trusted_proxy_cidrs` change
+  are not checked against a caller. A cleared list
+  survives a restart, like every other saved setting (see below); a
+  refused list changes nothing, now or at the next start.
 - **`POST /api/security` now applies the documented `ipList` full replace,
   and a refused request changes nothing.** The published field
   (`SecurityUpdate.ipList`, "full replace") was decoded and never read, so a
