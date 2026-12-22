@@ -29,6 +29,24 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   are not checked against a caller. A cleared list
   survives a restart, like every other saved setting (see the next entry); a
   refused list changes nothing, now or at the next start.
+- **`POST /api/security` now applies the documented `ipList` full replace,
+  and a refused request changes nothing.** The published field
+  (`SecurityUpdate.ipList`, "full replace") was decoded and never read, so a
+  client shrinking an allowlist got `200 {"ok":true}`, an audit entry and a
+  configuration version while the revoked addresses stayed admitted. `ipList`
+  now replaces the whole entry set in one atomic update (readers never see an
+  intermediate, empty list): omitted or `null` leaves the list unchanged, `[]`
+  clears it (in `allow` mode an empty allowlist denies all traffic, as a
+  restore of an empty list already did), the mode is kept unless `ipFilterMode`
+  is in the same body, and combining it with `ipAdd` or `ipRemove` is refused
+  with 400. The audit detail records the replacement and the new entry count.
+  Separately, the handler validated fields as it applied them: `ipFilterMode`
+  went live before `ipAdd` was checked, and `rateLimitRPM`, `ipAdd` or
+  `ipRemove` before `rateLimitExemptAdd`, so a 400 left those changes enforced
+  but unaudited, unpersisted (reverting on restart) and unversioned. The whole
+  body, including every `ipList` entry, is now validated first with the
+  admission engine's own parse rule; any invalid value refuses the request
+  with 400 naming it and applies no field.
 - **An admin's off, zero or empty value now survives a restart (ADR-0066 RC3).**
   `admin_settings.json` restored the rate limit, IP filter, connection limit,
   forwarded-header trust, base URL, UI SANs, admin-UI IP allow-list, OTLP
