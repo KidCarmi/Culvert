@@ -382,11 +382,13 @@ func (f *IPFilter) AddAll(entries []string) []InvalidIPEntry {
 // publishing. Callers must hold mu for writing and MUST publishView before
 // releasing it.
 func (f *IPFilter) addLocked(entry string) error {
-	if _, cidr, err := net.ParseCIDR(entry); err == nil {
+	cidr, single, err := parseIPEntry(entry)
+	switch {
+	case err != nil:
+		return err
+	case cidr != nil:
 		f.nets = append(f.nets, cidr)
-		return nil
-	}
-	if ip := net.ParseIP(entry); ip != nil {
+	default:
 		// Lazy init, exactly as addExemptionLocked does: a bare IPFilter{}
 		// composite literal compiles anywhere (its fields are unexported, so
 		// it is the only literal form outside this package), and a nil map here
@@ -396,10 +398,34 @@ func (f *IPFilter) addLocked(entry string) error {
 		if f.single == nil {
 			f.single = map[string]bool{}
 		}
-		f.single[ip.String()] = true
-		return nil
+		f.single[single] = true
 	}
-	return &net.AddrError{Err: "invalid IP or CIDR", Addr: entry}
+	return nil
+}
+
+// parseIPEntry is the ONE parse rule for a filter or exemption entry: a CIDR
+// ("10.0.0.0/8") yields its network, a plain IP ("1.2.3.4") its canonical
+// text, anything else the *net.AddrError Add and AddExemption have always
+// returned. Pure: it touches no filter state.
+func parseIPEntry(entry string) (cidr *net.IPNet, single string, err error) {
+	if _, n, perr := net.ParseCIDR(entry); perr == nil {
+		return n, "", nil
+	}
+	if ip := net.ParseIP(entry); ip != nil {
+		return nil, ip.String(), nil
+	}
+	return nil, "", &net.AddrError{Err: "invalid IP or CIDR", Addr: entry}
+}
+
+// ValidateIPEntry reports whether entry is an IP or CIDR that IPFilter.Add,
+// AddAll, Replace, ReplaceEntries and RateLimiter.AddExemption accept, with
+// exactly the error they would return. It is the same parse rule, not a copy,
+// so a caller that must refuse a whole request before applying ANY of it (POST
+// /api/security) can validate every entry first and know the mutators that
+// follow will reject none of them.
+func ValidateIPEntry(entry string) error {
+	_, _, err := parseIPEntry(entry)
+	return err
 }
 
 // canonicalEntry maps an entry spelling to the key Add stores it under: a CIDR
@@ -461,6 +487,31 @@ func (f *IPFilter) Replace(mode string, entries []string) []InvalidIPEntry {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.mode = mode
+	return f.replaceEntriesLocked(entries)
+}
+
+// ReplaceEntries installs entries as the filter's ENTIRE entry set, keeping
+// its mode, under ONE writer lock with ONE publish. Every previous entry is
+// discarded; a nil or empty slice clears the list (an emptied allowlist denies
+// everything, an emptied blocklist admits everything). Invalid entries are
+// skipped and returned, as Replace reports them.
+//
+// This is the primitive behind POST /api/security {"ipList": [...]} when the
+// request does not also set the mode. Reading Mode() and then calling
+// Replace(mode, ...) from the caller would lose a concurrent SetMode between
+// the two; ClearAll followed by AddAll would publish an empty list in between
+// (deny-all for an allowlist, admit-all for a blocklist) for as long as AddAll
+// takes to parse the new list. Readers observe the previous entry set or the
+// new one, never an intermediate.
+func (f *IPFilter) ReplaceEntries(entries []string) []InvalidIPEntry {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.replaceEntriesLocked(entries)
+}
+
+// replaceEntriesLocked discards every entry, adds entries and publishes once.
+// Callers must hold mu for writing.
+func (f *IPFilter) replaceEntriesLocked(entries []string) []InvalidIPEntry {
 	f.nets = nil
 	f.single = map[string]bool{}
 	var invalid []InvalidIPEntry
@@ -874,18 +925,19 @@ func (r *RateLimiter) AddExemptions(entries []string) []InvalidIPEntry {
 // WITHOUT publishing. Callers must hold exemptMu for writing and MUST
 // publishExemptViewLocked before releasing it.
 func (r *RateLimiter) addExemptionLocked(entry string) error {
-	if _, cidr, err := net.ParseCIDR(entry); err == nil {
+	cidr, single, err := parseIPEntry(entry)
+	switch {
+	case err != nil:
+		return err
+	case cidr != nil:
 		r.exemptNets = append(r.exemptNets, cidr)
-		return nil
-	}
-	if ip := net.ParseIP(entry); ip != nil {
+	default:
 		if r.exemptIPs == nil {
 			r.exemptIPs = map[string]bool{}
 		}
-		r.exemptIPs[ip.String()] = true
-		return nil
+		r.exemptIPs[single] = true
 	}
-	return &net.AddrError{Err: "invalid IP or CIDR", Addr: entry}
+	return nil
 }
 
 // RemoveExemption removes an IP or CIDR from the rate-limit exempt list.

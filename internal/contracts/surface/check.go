@@ -94,6 +94,7 @@ func Check(in CheckInput) []string {
 	}
 	c.lowRequirementApprovals()
 	c.internalNotOperatorDocumented()
+	c.internalNotReachedByDoors()
 	c.exemptions()
 	c.expansions()
 	c.unclaimed()

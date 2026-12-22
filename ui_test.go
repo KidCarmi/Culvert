@@ -432,6 +432,9 @@ func TestAPISetupComplete_UnauthModePersistFailure_DoesNotClaimSuccess(t *testin
 // exists, so a second requester racing the legitimate admin's first POST
 // must not also be able to provision a credential set.
 func TestAPISetupComplete_ConcurrentRequests_OnlyOneWins(t *testing.T) {
+	// Production cost keeps the race window this test probes (bootstrap check
+	// to roster write, which hashes) as wide as it is in production.
+	withProductionBcryptCost(t)
 	clearLocalAuthForTest(t) // SEC-SETUPANCHOR-1: "unconfigured" means no legacy pair AND no roster
 	resetSetupLockout()
 	t.Cleanup(resetSetupLockout)

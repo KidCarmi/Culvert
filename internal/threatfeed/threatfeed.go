@@ -274,9 +274,9 @@ const (
 	// two places (the fetch call and the replacedSources bookkeeping in
 	// Sync), both via these constants — carryForward's keep-by-exclusion
 	// depends on the strings matching exactly, so they must never be
-	// spelled inline. "cluster-sync" (ImportFeedData) is deliberately NOT
-	// here: it is never a local fetch source, which is what makes those
-	// entries survive local syncs.
+	// spelled inline. "cluster-sync" (sourceClusterSync, the Control Plane
+	// import) is deliberately NOT here: it is never a local fetch source,
+	// which is what makes those entries survive local syncs.
 	sourceURLhaus   = "urlhaus"
 	sourceOpenPhish = "openphish"
 )
@@ -457,12 +457,14 @@ func (tf *Feed) syncRound(ctx context.Context) bool {
 //     memory AND on disk (Sync persists right after), silently disabling
 //     threat-feed blocking until the next successful sync;
 //   - entries a local fetch never owns — the DP's "cluster-sync" import
-//     (ImportFeedData) — survive local syncs instead of being wiped until the
-//     next CP snapshot re-imports them.
+//     (ApplyControlPlaneFeed, or ImportFeedData for an older control plane) —
+//     survive local syncs instead of being wiped until the next CP snapshot
+//     re-imports them.
 //
 // A feed that fetched cleanly is always fully replaced, so its stale entries
-// still age out; cluster-sync entries are refreshed wholesale by
-// ImportFeedData on every snapshot apply.
+// still age out; cluster-sync entries are refreshed wholesale by a snapshot
+// that carries the control plane's feed (a CP whose feed is empty sends none,
+// so they are kept until one that holds entries arrives).
 // The variadic failedSources carries the BOUNDED per-source classification
 // (see Feed.failedSources). It is variadic purely so the package's existing
 // whitebox tests, which call applySync with the original five arguments, keep
@@ -539,13 +541,15 @@ func (tf *Feed) fetchFeedInto(ctx context.Context, feedURL, source, label string
 
 // carryForward copies into dst the entries of old whose Source is NOT in
 // replaced (feeds that fetched cleanly this sync). Fresh entries win on key
-// collision.
+// collision, except over a control-plane entry: a local fetch that lists the
+// same key must not take it, or the next clean fetch that no longer lists it
+// would remove the control plane's intelligence (owner decision 2, CFG-001).
 func carryForward(dst, old map[string]entry, replaced map[string]bool) {
 	for k, e := range old {
 		if replaced[e.Source] {
 			continue
 		}
-		if _, ok := dst[k]; !ok {
+		if _, ok := dst[k]; !ok || e.Source == sourceClusterSync {
 			dst[k] = e
 		}
 	}
@@ -1638,11 +1642,14 @@ func (tf *Feed) ExportDomains() map[string]int64 {
 	return out
 }
 
-// ImportFeedData replaces the in-memory URL and domain maps with data received
-// from the Control Plane config sync. Each value is a unix timestamp (added_at).
-// The source is set to "cluster-sync" to distinguish from direct feed downloads.
-func (tf *Feed) ImportFeedData(urls map[string]int64, domains map[string]int64) {
-	newURLs := make(map[string]entry, len(urls))
+// sourceClusterSync stamps entries received from the Control Plane config
+// sync. It is deliberately NOT a local fetch source (see sourceURLhaus):
+// that is what makes those entries survive local syncs (carryForward).
+const sourceClusterSync = "cluster-sync"
+
+// importURLs builds a URL table from a Control Plane map (url → unix added_at).
+func importURLs(urls map[string]int64) map[string]entry {
+	out := make(map[string]entry, len(urls))
 	for u, ts := range urls {
 		// Re-canonicalize keys from an older CP (Unicode hosts, trailing
 		// dots) so exact-URL entries stay reachable by the canonicalized
@@ -1651,24 +1658,69 @@ func (tf *Feed) ImportFeedData(urls map[string]int64, domains map[string]int64) 
 		if nu, _ := NormaliseURL(u); nu != "" {
 			u = nu
 		}
-		newURLs[u] = entry{Source: "cluster-sync", AddedAt: time.Unix(ts, 0)}
+		out[u] = entry{Source: sourceClusterSync, AddedAt: time.Unix(ts, 0)}
 	}
-	newDomains := make(map[string]entry, len(domains))
+	return out
+}
+
+// importDomains builds a domain table from a Control Plane map.
+func importDomains(domains map[string]int64) map[string]entry {
+	out := make(map[string]entry, len(domains))
 	for d, ts := range domains {
 		d = normaliseDomain(d)
 		if d == "" {
 			continue
 		}
-		newDomains[d] = entry{Source: "cluster-sync", AddedAt: time.Unix(ts, 0)}
+		out[d] = entry{Source: sourceClusterSync, AddedAt: time.Unix(ts, 0)}
 	}
+	return out
+}
+
+// ImportFeedData replaces the in-memory URL and domain maps with data received
+// from the Control Plane config sync. Each value is a unix timestamp (added_at).
+// The source is set to "cluster-sync" to distinguish from direct feed downloads.
+// Both maps are replaced; a nil map is an empty one (ImportFeedData(nil, nil)
+// clears the feed). Snapshots from a CP without the presence marker use this.
+func (tf *Feed) ImportFeedData(urls map[string]int64, domains map[string]int64) {
+	tf.installClusterFeed(importURLs(urls), importDomains(domains))
+}
+
+// ApplyControlPlaneFeed installs the threat maps of a presence-explicit
+// Control Plane snapshot (CLU-010 amendment): each map is applied on its
+// own. A nil map is absent — that map keeps its current entries; a non-nil
+// map replaces it, and an empty one clears it. Entries are stamped
+// "cluster-sync" like ImportFeedData's. Both nil changes nothing.
+func (tf *Feed) ApplyControlPlaneFeed(urls, domains map[string]int64) {
+	if urls == nil && domains == nil {
+		return
+	}
+	var newURLs, newDomains map[string]entry
+	if urls != nil {
+		newURLs = importURLs(urls)
+	}
+	if domains != nil {
+		newDomains = importDomains(domains)
+	}
+	tf.installClusterFeed(newURLs, newDomains)
+}
+
+// installClusterFeed swaps in the given replacement tables (a nil one keeps
+// the current table) and republishes the read view. The replacements are
+// fresh maps no published view references (copy-then-swap; see readView).
+func (tf *Feed) installClusterFeed(newURLs, newDomains map[string]entry) {
 	tf.mu.Lock()
-	tf.urls = newURLs
-	tf.domains = newDomains
+	if newURLs != nil {
+		tf.urls = newURLs
+	}
+	if newDomains != nil {
+		tf.domains = newDomains
+	}
+	entries := int64(len(tf.urls))
 	tf.markLocked()
 	tf.lastSync = time.Now()
 	tf.publishLocked()
 	tf.mu.Unlock()
-	tf.totalEntries.Store(int64(len(newURLs)))
+	tf.totalEntries.Store(entries)
 }
 
 // ── Test support ──────────────────────────────────────────────────────────────

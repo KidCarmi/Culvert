@@ -9,6 +9,310 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **The IP filter can now be turned off from the admin panel.** Security → IP
+  filter → "Off" sends `ipFilterMode: ""` to `POST /api/security`, which read
+  it as "not sent": it answered 200, wrote an audit entry and a configuration
+  version, and the allow or block list stayed enforced. `""` now turns the
+  filter off, as the published schema and the GET response already say, and it
+  stays off after a restart even when `config.yaml` or a flag sets a mode. The
+  entries are kept. **API clients:** a body that sends `ipFilterMode: ""`
+  meaning "leave it alone" now turns the filter off; omit the field (or send
+  `null`) instead. With no mode selected, Apply on the page now asks for one
+  rather than sending "Off".
+- **`POST /api/security` now applies the documented `ipList` full replace,
+  and a refused request changes nothing.** The published field
+  (`SecurityUpdate.ipList`, "full replace") was decoded and never read, so a
+  client shrinking an allowlist got `200 {"ok":true}`, an audit entry and a
+  configuration version while the revoked addresses stayed admitted. `ipList`
+  now replaces the whole entry set in one atomic update (readers never see an
+  intermediate, empty list): omitted or `null` leaves the list unchanged, `[]`
+  clears it (in `allow` mode an empty allowlist denies all traffic, as a
+  restore of an empty list already did), the mode is kept unless `ipFilterMode`
+  is in the same body, and combining it with `ipAdd` or `ipRemove` is refused
+  with 400. The audit detail records the replacement and the new entry count.
+  Separately, the handler validated fields as it applied them: `ipFilterMode`
+  went live before `ipAdd` was checked, and `rateLimitRPM`, `ipAdd` or
+  `ipRemove` before `rateLimitExemptAdd`, so a 400 left those changes enforced
+  but unaudited, unpersisted (reverting on restart) and unversioned. The whole
+  body, including every `ipList` entry, is now validated first with the
+  admission engine's own parse rule; any invalid value refuses the request
+  with 400 naming it and applies no field.
+- **An admin's off, zero or empty value now survives a restart (ADR-0066 RC3).**
+  `admin_settings.json` restored the rate limit, IP filter, connection limit,
+  forwarded-header trust, base URL, UI SANs, admin-UI IP allow-list, OTLP
+  endpoint and `/metrics` token only when the saved value was non-zero or
+  non-empty. A rate limit set to 0, an IP-filter entry removed, a filter turned
+  off by rollback, a connection limit disabled, forwarded-header trust turned
+  off, an allow-list restriction removed, OTLP export disabled or a metrics
+  token cleared came back from `config.yaml` or a flag at the next start. Each
+  of these settings now has a `*_saved` marker in `admin_settings.json`
+  (`rate_limit_saved`, `ip_filter_saved`, `conn_limit_saved`,
+  `network_settings_saved` for the base URL and forwarded-header trust,
+  `ui_sans_saved`, `ui_allow_ips_saved`, `otlp_saved`, `metrics_token_saved`). The marker is written only when that setting itself
+  is saved: by its own admin page or API call (an explicit off, 0 or empty
+  value included, even when it equals the current value), or by a
+  configuration rollback, configuration import or HA promotion that installs
+  it. Saving an unrelated setting never writes it. Once written it stays, and
+  the saved value, off included, is restored on every start in place of
+  `config.yaml` and flags; the saved IP-filter list then replaces the YAML list
+  instead of being added to it. A setting without its marker keeps the earlier
+  restore, so on a default install a later tightening in `config.yaml` (for
+  example `rate_limit_rpm: 100` or `ip_filter_mode: allow`) still takes effect
+  after a GUI change to something else. The `config_source_precedence`
+  diagnostics row names each marked setting. The syslog target is unchanged:
+  its save records only a connected collector, so an empty value cannot
+  distinguish a disable from a collector that was down. A negative rate limit
+  or an enabled connection limit without a cap in a hand-edited file is
+  ignored, keeping the start-up value.
+  - **Upgrade.** A file written by an earlier build has none of the new markers
+    and restores exactly as before; this build adds a marker only when its
+    setting is next saved. Unchanged from earlier builds: a non-zero or
+    non-empty value that any save wrote without a marker still wins over
+    `config.yaml` on restart, as it always did.
+  - **Reload.** A SIGHUP reload no longer applies `security.rate_limit_rpm`
+    or `security.ip_filter_mode` from `config.yaml` once that setting has
+    been saved through the admin UI (its marker is set, or its save is in
+    progress); the next start would restore the saved value, so the reload
+    now agrees with it. The reload logs `Reload: rate limit … NOT applied:
+    the rate limit was saved through the admin UI; edit it there or clear
+    the saved value` (and the same for the IP filter mode). A node without
+    an `admin_settings.json` path, or a setting without its marker, reloads
+    from `config.yaml` as before.
+  - **HA.** A standby records the settings it adopts from the leader (IP
+    filter, rate limit, OTLP endpoint, base URL and forwarded-header trust)
+    as pending and writes their markers only when it is promoted. An admin
+    save on a standby that is never promoted writes none of them, so after a
+    restart it follows its own `config.yaml`. The UI SANs have their own
+    marker because the leader's snapshot does not carry them: only the
+    Network & TLS page writes `ui_sans_saved`, never a promotion.
+  - **Managed data plane.** A setting the control plane owns (IP filter, rate
+    limit, base URL and forwarded-header trust, OTLP endpoint) is never
+    marked there, neither by a rollback, which leaves it as published, nor by
+    a page that resubmits it unchanged. The node's own settings, switching the
+    connection limit off included, are marked as above.
+- **SaaS feed configuration now has one authority and one meaning on every
+  writer.** A config-version rollback on a managed data plane no longer
+  replaces and persists the control plane's feed configuration or category
+  overrides (the settings PUT and import already refused them there).
+  Rollback and import now wake the feed scheduler like the PUT does, so
+  re-enabling the feed or shortening its interval takes effect immediately
+  instead of at the old timer (up to 24h). A refresh interval too large to
+  represent is rejected on import, in the cluster snapshot and at resolution
+  instead of wrapping to the one-hour minimum.
+- **A SaaS feed configuration this version cannot honour stays off and stays
+  intact.** A settings file written by a newer feed-store schema no longer
+  runs the feed (the scheduler, the admin view and the cluster snapshot all
+  refuse it), and the next unrelated save no longer erases its URL; an
+  explicit settings PUT, import or rollback rewrites it in this version's
+  schema. A control plane whose feed configuration does not resolve now
+  publishes the feed as disabled instead of enabling it on its data planes.
+  A node whose feed URL is a pre-F3 legacy mirror now exports a backup its
+  own import accepts, with the feed recorded as disabled (as it runs).
+  Configuration versions record such a feed as disabled too, so rolling back
+  to one no longer turns the feed on. An HA standby whose own file carried a
+  newer schema now runs the full feed configuration it adopts from its leader,
+  instead of publishing the feed as disabled to every data plane once promoted.
+
+- **An absent cluster-snapshot field no longer resets a data plane's setting
+  (CLU-010).** The snapshot carried the public base URL, forwarded-header trust
+  and the OTLP endpoint as `omitempty` scalars, so a field missing from a
+  snapshot reset the data plane's value (base URL cleared, trust turned off,
+  OTLP stopped), and the two threat-feed maps were imported as one pair, so a
+  map missing beside its partner wiped the data plane's copy. A current control
+  plane never actually omitted these values, so fleet behaviour is unchanged;
+  what changes is that a snapshot can now say "no update" for them, and the
+  data plane honours it. A control plane now stamps a `presence_explicit` capability marker and always sends those
+  three settings with their explicit value, empty and false included. Under the
+  marker a data plane keeps its last-known value of an absent field, applies a
+  present one exactly (an empty base URL clears, `false` disables
+  forwarded-header trust, an empty endpoint stops both OTLP exporters), and
+  applies each threat map on its own: `null` keeps that map, `{}` clears it. A
+  threat feed that holds nothing is sent as absent, never as a clear of the
+  fleet's threat data. Mixed versions: a snapshot without the marker (an older
+  control plane, whose omission meant disabled) is applied exactly as before,
+  so its disables still reach new data planes; an older data plane ignores the
+  marker and reads the always-present values as it did.
+
+- **Data planes now enforce the blocklist in the control plane's mode
+  (management-surface finding F13).** The configuration snapshot carried the
+  blocklist's hosts but not its mode, so a control plane in **allow** mode
+  (only the listed hosts are reachable) published its allow-list and every
+  data plane, in its default block mode, **blocked exactly those hosts and
+  allowed every other destination**. The snapshot now carries the mode as the
+  optional `blocklist_mode` field. A data plane installs the mode together
+  with the list, in one step, so no request is judged by one under the other,
+  and records it in its `.mode` sidecar so a restart keeps it. A snapshot from
+  an older control plane (no field) or with an unrecognized value leaves the
+  data plane's own mode in place; an incremental update that changes the mode
+  is applied through a full snapshot instead. `POST /api/blocklist/mode` on a
+  control plane now publishes the change to the fleet, as a SIGHUP reload that
+  changes the mode does; on a managed data plane it is refused with **409**
+  (the control plane owns the setting), and `GET` now checks the viewer role in
+  the handler.
+  **Upgrade:** an older data plane ignores the field and stays inverted until
+  it is upgraded. An upgraded data plane whose last-known-good configuration
+  was written without the mode fetches the full configuration on its first
+  poll instead of treating that version as current, so it takes the control
+  plane's mode without waiting for another change. **Behaviour change:** a
+  mode set locally on a data plane (its `.mode` file or the door) is replaced
+  by the next snapshot from a current control plane, and the door is refused
+  on an HA standby as other distributed settings are.
+
+- **A local feed can no longer remove the control plane's blocklist or threat
+  intelligence on a managed data plane (CFG-001 owner decision 2).** A local
+  blocklist feed that also listed a host the control plane blocks took that
+  host's attribution, so removing the feed with "purge entries" unblocked it.
+  Entries the control plane supplies now stay the control plane's: purging a
+  local feed removes only that feed's own entries, the "remove unattributed
+  entries" cleanup removes nothing on a managed data plane, and a control-plane
+  update keeps the node's own feed entries in block mode (in allow mode they
+  are still not enforced, as they would be grants). A local threat-feed
+  refresh no longer takes over a control-plane entry, so a later refresh
+  cannot drop it. **Behaviour change:** on a managed data plane the
+  unattributed cleanup reports 0 removed, and a host the control plane stops
+  supplying while a local feed still lists it is unblocked until that feed's
+  next sync. Standalone and HA blocklists are unchanged. The threat-feed rule
+  applies on every role; it matters only on a node that has left a cluster,
+  which already kept its control-plane entries and now keeps them also when
+  a local feed lists them.
+
+- **On a managed data plane the control plane's blocklist cannot be widened
+  locally (CFG-001 owner decision: blocklist mode, exceptions and DPI bypass
+  hosts are control-plane owned; local configuration must not neutralize
+  central policy).** Carrying the mode made a control plane's **allow** mode
+  reach its data planes, where a listed host is an allowed host, so every
+  local entry turned into a grant the control plane never made: an admin's
+  manual block was put back into the list after each update, a manual mark
+  kept a host allowed after the control plane revoked it, a local feed merged
+  new allowed hosts, and a local exception let through a host the allow-list
+  does not name. Now:
+  - the control plane's blocklist **exceptions** travel with the list and the
+    mode (new snapshot field `blocklist_always_allowed`, `[]` when there are
+    none) and are installed with them in one step. Like every other
+    distributed list, the control plane sends them once it has restored or
+    changed its blocklist (an unreadable exceptions file is never sent as a
+    clear); a snapshot without the field (an older control plane, or one that
+    restored nothing) keeps the data plane's last-known exceptions — absence
+    is not an update, and never an empty set;
+  - under the control plane's allow mode a data plane enforces no local entry:
+    `POST /api/blocklist` answers **409**, a local feed merges nothing, and a
+    manual block keeps its attribution but is enforced again only when the
+    control plane returns to block mode. In block mode a local entry is only a
+    restriction and is accepted as before;
+  - `POST /api/blocklist/exceptions` answers **409** on a managed data plane,
+    and so does `DELETE` once the control plane has sent its exceptions (until
+    then the data plane's own exceptions stay removable: a removal only
+    restricts); on a control plane both publish the change to the fleet;
+  - an exceptions file is now loaded even when there is no blocklist file
+    (a node that only ever excepted hosts lost them on its next exception
+    change);
+  - the store refuses local mode and exception writes on a managed data plane,
+    so a configuration import or rollback there no longer changes them.
+  Standalone gateways, control planes and HA pairs keep every local door.
+  **Behaviour change:** a control plane's exceptions now apply on its data
+  planes, and a data plane's own exceptions are replaced by the first snapshot
+  from a current control plane. **Upgrade:** an older data plane ignores the
+  field; an upgraded data plane whose last-known-good configuration lacks it
+  fetches the full configuration on its first poll.
+
+- **Configuration ownership is enforced the same way on every local mutation
+  path of a managed data plane (CFG-001).** The config-surface registry now
+  declares, for every setting the control plane distributes, whether the
+  control plane or the node owns it, and one ownership check drives every
+  path. Configuration import refuses (409) a file that would change a
+  control-plane setting, before anything is applied, persisted, audited or
+  versioned, preview included, and names the sections and the way out;
+  a file whose control-plane sections match what was published imports its
+  node-owned sections, so an export from a converged node stays portable.
+  Configuration rollback restores every node-owned setting and leaves the
+  control plane's exactly as published (it used to replace and persist the
+  policy, default action, SSL bypass, IP filter, rate limit, URL categories,
+  DPI patterns, PAC exclusions and more), and its preview, response and
+  rollback-scope answer now report the settings it holds. A SIGHUP reload
+  on a data plane no longer re-applies the distributed part of the config
+  file over the published values. The policy, auth-policy, default-action,
+  URL-category, category-group, SSL-bypass, node-group, bandwidth and
+  seeded-list adoption doors now answer 409; `/api/pac-config` and
+  `/api/otlp` refuse only a change to the exclusions or the endpoint; a
+  blocklist DELETE refuses removing an entry the control plane supplied
+  while the node's own manual blocks stay removable. Standalone nodes,
+  control planes and HA pairs are unchanged. **Open ownership decisions**
+  (recorded, not changed): blocklist exceptions, blocklist mode and DPI
+  bypass hosts are node-owned yet can neutralise a control-plane block;
+  local blocklist feeds and the threat-feed sync write alongside the
+  control plane's data; the `/api/mcp/*` writers follow the MCP owner's
+  own signed CP/DP snapshot contract; a list the control plane has not yet
+  published (it publishes an unproven empty list as absent) stays
+  non-editable on the data plane until it does.
+
+- **A managed data plane now refuses local edits of more settings the
+  control plane distributes.** The DPI, threat-domain-allowlist,
+  SaaS-feed and PAC doors already answered 409 on an enrolled data plane, but
+  `POST /api/security` (IP filter mode and list, rate limit, exemptions), the
+  file-block extension and profile doors, `/api/rewrite`,
+  `/api/decryption-profiles` and the IdP profile create, update, delete and
+  legacy-LDAP import doors accepted the edit. A data plane applies a snapshot only when its
+  version is newer, so the edit persisted on that node and silently diverged
+  from the fleet until the control plane next published, then vanished
+  without trace. They now refuse with the same 409 before anything changes,
+  is persisted or is audited. `POST /api/settings/network` refuses only a
+  request that changes the external base URL or forwarded-header trust: UI
+  certificate SANs and trusted proxy CIDRs are this node's own and stay
+  editable. `POST /api/connlimit` refuses only a different per-IP cap: the
+  limiter's on/off switch is node-local (CHAOS-112). The `/api/fileblock` and
+  `/api/rewrite` reads now check the viewer role in the handler too.
+  The remaining doors, import, rollback and the SIGHUP reload are covered by
+  the configuration-ownership entry above.
+
+- **On a managed data plane a local DPI bypass host can no longer exempt
+  traffic from the control plane's DPI (CFG-001 owner decision: blocklist mode,
+  exceptions and DPI bypass hosts are control-plane owned; local configuration
+  must not neutralize central policy).** The control plane distributed its DPI
+  content-scan patterns but not the bypass hosts that skip them, so a data
+  plane's own bypass list let responses from those hosts through unscanned, and
+  a host the control plane bypasses was still scanned on its data planes. Now:
+  - the bypass hosts travel with the patterns (new snapshot field
+    `dpi_bypass_hosts`, `[]` when there are none) and are installed with them
+    in one step (an invalid pattern installs neither) and persisted. Like every
+    other distributed list, the control plane sends them once its DPI file
+    restored them or an operator changed the bypass hosts (a pattern edit
+    proves nothing about them, and a missing or unreadable file is never sent
+    as a clear); a snapshot without
+    the field (an older control plane, or one whose list is unproven) keeps the
+    data plane's last-known list — absence is not an update, and never an
+    empty list;
+  - `PUT /api/dpi/bypass` (and its alias `/api/content-scan/bypass`) answers
+    **409** on a managed data plane for any added host, and for any change once
+    the control plane has sent its list (until then the data plane's own hosts
+    stay removable: a removal only narrows the bypass); on a control plane it
+    publishes the change to the fleet;
+  - the scanner refuses the same local writes, so a configuration import or
+    rollback on a managed data plane no longer adds a bypass host or changes
+    the control plane's list (an import reports a warning);
+  - a delta update that changes the list falls back to the full configuration;
+  - the DPI tab shows the bypass list read-only on a managed data plane (the
+    `GET /api/dpi/bypass` response gains `editable`, like the patterns GET).
+  Standalone gateways, control planes and HA pairs keep their local door.
+  **Behaviour change:** a control plane's bypass hosts now apply on its data
+  planes, and a data plane's own list is replaced by the first snapshot from a
+  current control plane that carries one. On disk, `content_scan.json` now
+  records whether its bypass list is known (`bypass_hosts`, `[]` included);
+  older binaries read it unchanged. **Upgrade:** an older data plane ignores
+  the field; an upgraded data plane whose last-known-good configuration lacks
+  it fetches the full configuration on its first poll.
+
+- **A graceful stop no longer loses the rule hit counts.** The hit-counter
+  saver made its final save in its own goroutine when shutdown began, and
+  nothing waited for it, so a fast stop could exit first and leave the previous
+  save on disk: up to one 5-minute save interval of hits lost. On a data plane
+  restarting from its last-good snapshot, the file left behind could be the
+  start-up save written before the replay, which held none of the persisted
+  history. A new `hit-counter-flush` shutdown hook, the first flush hook,
+  waits for the saver's final save and then saves once more, after the tunnel
+  drain, so hits recorded while traffic drained are kept too. It never writes
+  while the saver may still be writing. If its share of the flush budget runs
+  out first, it gives up and the abandonment is logged.
+
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
   the live count of running matches, booked and given back one for one, so the
@@ -25,6 +329,24 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   the Security panel (critical at one — the right value is zero). `yara_inflight`
   itself still reports the raw number, so a counter that has gone wrong is
   visible rather than laundered.
+
+### Changed
+
+- **`trusted_proxy_cidrs_saved` is now written only when the trusted-proxy
+  CIDRs are saved (ADR-0066 RC3, owner decision "per-setting, align trust").**
+  Every admin-settings save used to write it, so after any GUI change (a
+  session timeout, OTLP, the metrics token) the trusted-proxy list live at that
+  moment, usually empty, replaced `proxy.trusted_proxy_cidrs` and
+  `-trusted-proxy-cidrs` on every later start, and a change to them was
+  ignored. It is now written only by `POST /api/settings/network` (the Network
+  & TLS page), whose request always carries the list. A list saved there, an
+  empty one included, still replaces the YAML and CLI value on every start.
+  - **Upgrade.** A file that already carries `trusted_proxy_cidrs_saved: true`
+    keeps it and stays authoritative, even when an earlier build wrote it
+    during an unrelated save: such a file cannot be told apart from a
+    deliberate save, and this build never clears a persisted admin choice. To
+    return the list to `config.yaml`/CLI ownership, stop the node and remove
+    `trusted_proxy_cidrs_saved` from `admin_settings.json`.
 
 ### Added
 

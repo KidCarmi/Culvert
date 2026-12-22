@@ -5,10 +5,11 @@ package main
 //
 // Data planes receive only the COMMITTED snapshot: GetConfig serves
 // globalConfigStore, whose version moves only through a publish. The admin
-// doors onto the settings ConfigSnapshot carries — default action, blocklist,
-// SSL bypass, rewrite rules, URL categories, IP filter, rate limit and its
-// exemptions, file-block extensions, the connection cap, the OTLP endpoint,
-// the default-auth-outcome mirror, node groups and bandwidth policies —
+// doors onto the settings ConfigSnapshot carries — default action, blocklist
+// and its mode, SSL bypass, rewrite rules, URL categories, IP filter, rate
+// limit and its exemptions, file-block extensions, the connection cap, the
+// OTLP endpoint, the default-auth-outcome mirror, node groups and bandwidth
+// policies —
 // changed the control plane's live and persisted state and stopped there, so
 // the control plane enforced the new value while every data plane kept the
 // old one until some unrelated mutation published.

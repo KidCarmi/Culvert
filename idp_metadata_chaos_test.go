@@ -51,6 +51,12 @@ type chaos87IdP struct {
 	// land in the middle of it (round 16). An atomic.Value because the handler
 	// goroutine reads it while the gate installs it.
 	hold atomic.Value // chan struct{}
+	// held counts the requests blocked on the CURRENT hold (holdRequests
+	// zeroes it). A waiter reads it instead of a hits baseline: a baseline
+	// read after the fetching goroutine started misses a fetch that was
+	// already on the wire, and then waits for a second one the hold never
+	// lets through.
+	held atomic.Int64
 	// status, when non-zero, makes the handler answer that HTTP status instead
 	// of the document. `down` already covers the 5xx/outage case (it answers
 	// 503, which IS stale-eligible); this is for the DEFINITIVE answers — 404
@@ -79,6 +85,7 @@ func (r *IdPRegistry) liveRemoteSource(id string) string {
 // release func is called. Safe to call before any request has been served.
 func (m *chaos87IdP) holdRequests() (release func()) {
 	ch := make(chan struct{})
+	m.held.Store(0)
 	m.hold.Store(ch)
 	var once sync.Once
 	return func() {
@@ -96,6 +103,7 @@ func newChaos87IdP(t *testing.T) *chaos87IdP {
 	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		m.hits.Add(1)
 		if h, ok := m.hold.Load().(chan struct{}); ok && h != nil {
+			m.held.Add(1)
 			<-h
 		}
 		if m.down.Load() {
@@ -197,6 +205,14 @@ func chaos87Env(t *testing.T) *idpmeta.Store {
 	prevRegistry := idpRegistry
 	idpRegistry = &IdPRegistry{live: make(map[string]IdentityProvider)}
 	t.Cleanup(func() { idpRegistry = prevRegistry })
+
+	// A recovery that publishes a provider is a proxy-auth activation: it
+	// establishes the posture. Own the ratchet, so that whether this test's
+	// activation is the establishing one does not depend on what an earlier
+	// test left behind, and so it does not leak an established posture into
+	// later tests (idp_recovery.go's post-recovery republish ran only when no
+	// earlier test had established the global posture).
+	ownProxyAuthPostureForTest(t)
 
 	store := idpmeta.New(t.TempDir())
 	t.Cleanup(swapIdPMetadataStore(store))
@@ -4204,8 +4220,9 @@ func TestChaos87_DarkRecoveryLostRaceLeavesNoEpisode(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
+	before := idp.hits.Load()
 	go func() { defer close(done); runIdPRecoveryLoop(ctx) }()
-	chaos87WaitForHeldFetch(t, idp, release)
+	chaos87WaitForHeldFetch(t, idp, before, release)
 
 	// The admin DISABLES the profile mid-flight: the commit clears the episode
 	// and deliberately keeps the document (IDP-13).
@@ -4249,8 +4266,9 @@ func TestChaos87_DarkRecoveryLostRaceToALiveProviderKeepsTheEpisode(t *testing.T
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
+	before := idp.hits.Load()
 	go func() { defer close(done); runIdPRecoveryLoop(ctx) }()
-	chaos87WaitForHeldFetch(t, idp, release)
+	chaos87WaitForHeldFetch(t, idp, before, release)
 
 	// The profile goes LIVE on the SAME source while the recovery compile is
 	// still out, so publication loses the race to a live provider on the very
@@ -4350,11 +4368,15 @@ func chaos87GoDark(t *testing.T, id string) {
 // WIRE against a held endpoint, so the admin write below is scheduled against
 // the real window rather than against a sleep. It releases the hold before
 // failing, or the loop goroutine would outlive the test still blocked.
-func chaos87WaitForHeldFetch(t *testing.T, idp *chaos87IdP, release func()) {
+//
+// before is the endpoint's hit count read BEFORE the fetching goroutine was
+// started. Read here instead, it raced that goroutine: a fetch that landed
+// first was already counted, the count never moved again (the fetch is held),
+// and the wait timed out on a run whose fetch had in fact arrived.
+func chaos87WaitForHeldFetch(t *testing.T, idp *chaos87IdP, before int64, release func()) {
 	t.Helper()
-	before := idp.hits.Load()
 	deadline := time.Now().Add(20 * time.Second)
-	for idp.hits.Load() == before {
+	for idp.held.Load() == 0 {
 		if time.Now().After(deadline) {
 			release()
 			t.Fatal("the recovery compile never reached the held endpoint")
@@ -4573,8 +4595,9 @@ func TestChaos87_QueuedDarkRecoveryCandidateCannotRecacheADeletedProfile(t *test
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
+	before := first.hits.Load()
 	go func() { defer close(done); runIdPRecoveryLoop(ctx) }()
-	chaos87WaitForHeldFetch(t, first, release)
+	chaos87WaitForHeldFetch(t, first, before, release)
 
 	// "gone" is queued behind "first" and has not fetched yet.
 	goneHits := gone.hits.Load()
@@ -4782,8 +4805,9 @@ func TestChaos87_QueuedSnapshotCandidateStillCachesAfterAnUnrelatedDelete(t *tes
 	release := slow.holdRequests()
 	defer release()
 	errCh := make(chan error, 1)
+	before := slow.hits.Load()
 	go func() { errCh <- idpRegistry.ReplaceAll(snapshot) }()
-	chaos87WaitForHeldFetch(t, slow, release)
+	chaos87WaitForHeldFetch(t, slow, before, release)
 
 	if err := idpRegistry.Delete("other"); err != nil {
 		release()

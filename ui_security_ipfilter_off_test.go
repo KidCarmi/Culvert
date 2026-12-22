@@ -90,3 +90,22 @@ func TestSecurityIPFilterOff_ExplicitModesStillApply(t *testing.T) {
 		}
 	}
 }
+
+// TestSecurityIPFilterOff_CombinesWithAListReplace: "Off" and a list
+// replacement in one body both apply (one Replace call), so the new entries
+// are stored but not enforced.
+func TestSecurityIPFilterOff_CombinesWithAListReplace(t *testing.T) {
+	ipFilterModeEnv(t, "allow")
+	prev := ipf.List()
+	t.Cleanup(func() { ipf.ReplaceEntries(prev) })
+	rec := postSecurity(t, map[string]any{"ipFilterMode": "", "ipList": []string{"192.0.2.44"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := ipf.Mode(); got != "" {
+		t.Errorf("mode = %q, want off", got)
+	}
+	if got := ipf.List(); len(got) != 1 || got[0] != "192.0.2.44" {
+		t.Errorf("list = %v, want only 192.0.2.44", got)
+	}
+}

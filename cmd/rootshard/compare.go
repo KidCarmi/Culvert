@@ -5,7 +5,10 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 )
 
 // Comparison is the pilot-vs-unsharded-reference evidence.
@@ -417,40 +420,150 @@ func readVerboseLog(p string) (Results, error) {
 func cmdTimings(args []string, stdout io.Writer) error {
 	fs := newFlags("timings")
 	logPath := fs.String("log", "", "reference `go test -v` log (artifact or downloaded job log)")
+	evidence := fs.String("evidence", "", "comma-separated run directories, each holding ONE sharded run's "+
+		"shard-*/chunk-*.json test2json evidence (its qa-race-shard-N artifacts); each entry gets its MEDIAN across the runs")
 	pkg := fs.String("pkg", "", "root import path")
 	source := fs.String("source", "", "provenance recorded in the file (run, commit)")
 	out := fs.String("out", "", "timing file to write")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
-	if err := required(fs, "log", "pkg", "source", "out"); err != nil {
+	if err := required(fs, "pkg", "source", "out"); err != nil {
 		return err
 	}
-	r, err := readVerboseLog(*logPath)
+	if (*logPath == "") == (*evidence == "") {
+		return fmt.Errorf("%w: exactly one of -log and -evidence is required", errUsage)
+	}
+	var (
+		t       Timings
+		elapsed float64
+		err     error
+	)
+	if *logPath != "" {
+		t, elapsed, err = timingsFromLog(*logPath, *pkg, *source, stdout)
+	} else {
+		t, elapsed, err = timingsFromEvidence(strings.Split(*evidence, ","), *pkg, *source)
+	}
 	if err != nil {
 		return err
-	}
-	p := r[*pkg]
-	if p == nil || len(p.Tests) == 0 {
-		return fmt.Errorf("log has no results for %s", *pkg)
-	}
-	if p.Status != statusPass {
-		say(stdout, "warning: the reference's %s result is %q; timings are still usable as estimates\n", *pkg, p.Status)
-	}
-	t := Timings{Source: *source, Package: *pkg, Tests: map[string]float64{}}
-	var total float64
-	for n, tr := range p.Tests {
-		t.Tests[n] = tr.Seconds
-		total += tr.Seconds
 	}
 	if err := writeJSON(*out, t); err != nil {
 		return err
 	}
+	var total float64
+	for _, v := range t.Tests {
+		total += v
+	}
 	names := sortedKeys(t.Tests)
 	sort.SliceStable(names, func(i, j int) bool { return t.Tests[names[i]] > t.Tests[names[j]] })
-	say(stdout, "%d root entries, %.1fs summed (package elapsed %.1fs); slowest:\n", len(names), total, p.Elapsed)
+	say(stdout, "%d root entries, %.1fs summed (package elapsed %.1fs); slowest:\n", len(names), total, elapsed)
 	for i := 0; i < len(names) && i < 10; i++ {
 		say(stdout, "  %8.2fs %s\n", t.Tests[names[i]], names[i])
 	}
 	return nil
+}
+
+// timingsFromLog derives the timing file from the unsharded reference's
+// `go test -v` log (the audit's reference run).
+func timingsFromLog(logPath, pkg, source string, stdout io.Writer) (Timings, float64, error) {
+	r, err := readVerboseLog(logPath)
+	if err != nil {
+		return Timings{}, 0, err
+	}
+	p := r[pkg]
+	if p == nil || len(p.Tests) == 0 {
+		return Timings{}, 0, fmt.Errorf("log has no results for %s", pkg)
+	}
+	if p.Status != statusPass {
+		say(stdout, "warning: the reference's %s result is %q; timings are still usable as estimates\n", pkg, p.Status)
+	}
+	t := Timings{Source: source, Package: pkg, Tests: map[string]float64{}}
+	for n, tr := range p.Tests {
+		t.Tests[n] = tr.Seconds
+	}
+	return t, p.Elapsed, nil
+}
+
+// timingsFromEvidence derives the timing file from the shard evidence of one
+// or more SHARDED runs: the test2json every shard chunk already records, so a
+// refresh needs no extra unsharded execution. Each entry's estimate is its
+// median across the runs it appears in, which damps a single noisy runner.
+//
+// Timing data only balances shards (inclusion comes from the binary's own
+// -test.list), so a missing entry merely falls back at plan time. Evidence
+// that is unusable is refused rather than silently thinned: a run directory
+// with no chunk files, a stream that is not test2json, a run with no result
+// for the package, or an entry reported more than once in one run (evidence
+// the verdict would itself have refused).
+func timingsFromEvidence(dirs []string, pkg, source string) (Timings, float64, error) {
+	samples := map[string][]float64{}
+	var elapsed float64
+	for _, dir := range dirs {
+		p, err := runEvidence(strings.TrimSpace(dir), pkg)
+		if err != nil {
+			return Timings{}, 0, err
+		}
+		elapsed += p.Elapsed
+		for n, tr := range p.Tests {
+			if tr.Reports != 1 {
+				return Timings{}, 0, fmt.Errorf("%s: %s reported %d times in one run — refusing evidence the verdict would refuse", dir, n, tr.Reports)
+			}
+			samples[n] = append(samples[n], tr.Seconds)
+		}
+	}
+	t := Timings{Source: source, Package: pkg, Tests: make(map[string]float64, len(samples))}
+	for n, v := range samples {
+		t.Tests[n] = median(v)
+	}
+	return t, elapsed / float64(len(dirs)), nil
+}
+
+// runEvidence merges one sharded run's chunk streams and returns pkg's record.
+func runEvidence(dir, pkg string) (*PkgResult, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "shard-*", "chunk-*.json"))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", dir, err)
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("%s holds no shard-*/chunk-*.json evidence", dir)
+	}
+	sort.Strings(files)
+	res := Results{}
+	for _, f := range files {
+		r, err := readTestJSON(f)
+		if err != nil {
+			return nil, err
+		}
+		res.merge(r)
+	}
+	p := res[pkg]
+	if p == nil || len(p.Tests) == 0 {
+		return nil, fmt.Errorf("%s has no results for %s", dir, pkg)
+	}
+	return p, nil
+}
+
+func readTestJSON(path string) (Results, error) {
+	f, err := os.Open(path) //nolint:gosec // an operator-named evidence file, read only
+	if err != nil {
+		return nil, fmt.Errorf("open evidence: %w", err)
+	}
+	defer f.Close()
+	r, err := parseTestJSON(f)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return r, nil
+}
+
+// median of a non-empty sample, rounded to the millisecond test2json reports,
+// so the file is byte-stable for the same evidence.
+func median(v []float64) float64 {
+	s := slices.Clone(v)
+	sort.Float64s(s)
+	m := s[len(s)/2]
+	if len(s)%2 == 0 {
+		m = (s[len(s)/2-1] + s[len(s)/2]) / 2
+	}
+	return math.Round(m*1000) / 1000
 }

@@ -23,7 +23,8 @@
 //	verdict   check every shard, the lane and both universes against the
 //	          source/build expectations; merge all coverage profiles
 //	compare   audit mode: compare against the unsharded reference run
-//	timings   derive a timing file from a reference `go test -v` log
+//	timings   derive a timing file from a reference `go test -v` log, or
+//	          from sharded runs' own shard evidence (per-entry median)
 //	inventory list the source's runnable test entries per package
 //
 // Timing data only BALANCES shards; test inclusion comes from the binary's

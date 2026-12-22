@@ -64,11 +64,14 @@
 //
 // The checker is built from the BASE branch and reads the pull request's tree
 // only as data: go/packages type-checks it (go list resolves modules), and
-// nothing from it is built, generated or run. The class requirements live in
-// this code, never in the manifest, so a pull request cannot introduce a laxer
-// class; owners, tools and products are read from the base manifest when there
-// is one. Signature verification of approvals happens in the trusted
-// workflow, which passes only verified digests in.
+// nothing from it is built, generated or run. The one loader that compiles,
+// Options.DepsFromExport (ADR-0067), is for this repository's test suites
+// only, which build and run the tree anyway; no non-test file may set it.
+// The class requirements live in this code, never in the manifest, so a pull
+// request cannot introduce a laxer class; owners, tools and products are read
+// from the base manifest when there is one. Signature verification of
+// approvals happens in the trusted workflow, which passes only verified
+// digests in.
 //
 // # Ownership
 //

@@ -178,8 +178,8 @@ func writeConfigConvergenceMetrics(w *strings.Builder) {
 // publish (CP nodes); the always-available culvert_blocklist_size covers
 // blocked_hosts on non-publishing nodes.
 func writeConfigSnapshotSizeMetrics(w *strings.Builder) {
-	ps, ok := lastPublishedSnapshotSizes.Load().(publishedSnapshotSizes)
-	if !ok {
+	ps := lastPublishedSnapshotSizes.Load()
+	if ps == nil {
 		return
 	}
 	w.WriteString("\n# HELP culvert_config_snapshot_slice_entries Current entry count of a capped ConfigSnapshot slice (last published)\n")
