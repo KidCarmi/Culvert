@@ -118,7 +118,7 @@ min/release payoff only).
 | Lane | Workflow | Trigger | Role |
 |------|----------|---------|------|
 | A — Fast PR Gate | `pr-fast-gate.yml` | every PR | **The** required merge check: fmt/vet/build (+arm64 compile, static-binary assert), golangci-lint, ONE full `-race` run owning both coverage contracts (global 55% + per-file floors), benchgate (allocs/op), govulncheck+gosec (pinned), gitleaks (runs even on docs-only PRs), maint-agent module (path-gated), traffic smoke (advisory) |
-| B — Deep PR Gate | `pr-deep-gate.yml` | every PR, jobs path-gated | Required-if-run supplementary depth: build-image-once → trivy image + compose validation, hadolint, staticcheck, determinism (`-count=2 -shuffle`, triggered by any `*_test.go`), go-licenses on `go.mod/go.sum`, packaging (shellcheck/visudo/systemd) |
+| B — Deep PR Gate | `pr-deep-gate.yml` | every PR, jobs path-gated | Required-if-run supplementary depth: build-image-once → trivy image + compose validation, hadolint, staticcheck, determinism (`-count=2 -shuffle`, triggered by any `*_test.go`; root and the other packages on separate runners, §33), go-licenses on `go.mod/go.sum`, packaging (shellcheck/visudo/systemd) |
 | C — Nightly/weekly | `proxy-nightly-e2e.yml`, `proxy-weekly-stress.yml`, `fuzz-nightly.yml`, `proxy-ui-e2e.yml`, `auth-idp-interop.yml` | schedule | Load, stress, leak, restart-under-traffic, benchmarks, coverage-guided fuzzing, UI e2e, IdP interop |
 | D — Security assurance | Lane A fast trio + `codeql.yml` + `security-release-gate.yml` (until retired) | PR + schedule | SAST/deps/secrets/SBOM/SARIF |
 | E — Release | `ci.yml` docker/catalog-pipeline/release/provenance path + `security-release-gate.yml` on tags | tags `v*`, main push | Multi-arch build, SBOM, cosign, SLSA, catalog gate, evidence |
@@ -5505,7 +5505,7 @@ set beforehand: adjusted time lower in at least 3 of 4, median at most −3 %.
 * First QA run on `main` afterwards: root 835 s, against 926 s in the run
   before. One run each, so this is consistent with the trial, not proof.
 
-### 32.3 Rejected: root in its own Determinism job
+### 32.3 Rejected by its rule, later adopted by the owner (§33): root in its own Determinism job
 
 The contract would not change: each package is already its own process. The
 gain would come from root no longer sharing its runner with other packages.
@@ -5547,7 +5547,46 @@ measured alone, locally: 92 and 83 s sequentially, 31 and 31 s in parallel.
   cannot expose interference with each other, which is what this job checks.
 * **Moving tests out of root** (package isolation, below) is the remaining
   structural lever. Each package becomes its own process and runs beside the
-  others, with the contract intact.
+  others, with the contract intact. Measured in §33.2: small.
+
+## 33. Root on its own Determinism runner in the Deep gate (2026-12-22)
+
+### 33.1 Decision
+
+**The owner overruled §32.3's 90 s bar.** Trial 3 measured a median saving of
+86 s (104, 81, 91, 79 s; same runner, order alternated). The bar priced one
+more runner per run. The owner accepts that price for the wait on every code PR.
+
+* **What changed.** `pr-deep-gate.yml`'s `determinism` job is a two-leg matrix:
+  `root`, and `rest` (`go list ./...` minus root). The reproducible-build check
+  runs once, on `rest`.
+* **What did not.** Same tests, `-count=2`, `-shuffle=on`, timeout, trigger and
+  aggregate entry. `go test` already ran each package as its own process, so
+  the interference this job can detect is the same.
+* **Fail closed.** The step refuses to run unless root is listed exactly once
+  and `rest` holds every other package. `TestDeepDeterminismSplit_*` runs the
+  shipped step and pins this.
+* **One matrix job, not two jobs,** so trigger, command and gate wiring cannot
+  drift apart.
+* **Deep gate only.** It sets how long PRs wait (§32.1). `qa-determinism` on
+  `main` is release evidence that nobody waits on per PR, so it is unchanged.
+* **Reconsider** if Deep's queue wait grows by more than the saving.
+
+### 33.2 Why not move tests out of root instead
+
+A scratch prototype moved 413 root tests that reach no production function (116
+files: CI, release, installer and source contracts) into two packages. All
+remaining root tests kept their outcome.
+
+* **Saving: 13 and 24 s per pass** in two local comparisons, so about 25–50 s
+  per double run. That is less than this split, for a far larger change.
+* **Upper bound for six production domains** (CDR, LDAP, DNS/GeoIP, admin
+  listener, shutdown/drain, syslog): about 60 s per pass, from a static call
+  graph. Each needs its own refactor.
+* **About 90 s per pass** sits in HA and control-plane tests that reach more
+  than 10,000 lines of production code. They are not practical to move.
+* **Trap for any later move:** `api-contract.yml` selects root tests by name.
+  19 of the 413 match, and would silently stop running there.
 
 ## Package-isolation follow-up (2026-09-30)
 
