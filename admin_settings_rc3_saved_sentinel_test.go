@@ -190,6 +190,17 @@ func rc3Cases() []rc3Case {
 			stamps: []string{"ip_filter_saved"},
 		},
 		{
+			name:    "IP filter list cleared (POST /api/security ipList [])",
+			yaml:    "security:\n  ip_filter_mode: block\n  ip_list: [\"192.0.2.10\", \"192.0.2.11\"]\n",
+			handler: apiSecurity, path: "/api/security",
+			body: map[string]any{"ipList": []string{}},
+			seeded: func() bool {
+				return ipf.Mode() == "block" && len(ipf.List()) == 2
+			},
+			off:    func() bool { return ipf.Mode() == "block" && len(ipf.List()) == 0 },
+			stamps: []string{"ip_filter_saved"},
+		},
+		{
 			name:    "connection limit disabled (POST /api/connlimit)",
 			yaml:    "security:\n  max_conns_per_ip: 50\n",
 			handler: apiConnLimit, path: "/api/connlimit",
