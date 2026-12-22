@@ -1237,6 +1237,10 @@ contracts:
       - {file: "cfg001_review_regression_test.go", name: TestCFG001_PACHostChangeAcceptedForNonCanonicalPublishedExclusions}
       - {file: "cfg001_review_regression_test.go", name: TestCFG001_ImportConflictFollowsImportsApplyRule}
       - {file: "cfg001_review_regression_test.go", name: TestCFG001_OTLPHeaderOnlyChangeAcceptedWithTrailingSlash}
+      - {file: "admin_settings_claims_dp_ownership_test.go", name: TestCFG001_RollbackOnManagedDPClaimsNoGovernedSetting}
+      - {file: "admin_settings_claims_dp_ownership_test.go", name: TestCFG001_MixedDoorsOnManagedDPClaimOnlyTheNodeOwnedPart}
+      - {file: "admin_settings_claims_dp_ownership_test.go", name: TestCFG001_ConnLimitDisableOnManagedDPSurvivesRestart}
+      - {file: "admin_settings_claims_dp_ownership_test.go", name: TestCFG001_EveryAdminClaimNamesRegistryRows}
       - {file: "config_authority_test.go", name: TestConfigAuthority_ImportRefreshesCoupledCapUnderTheLock}
       - {file: "internal/blocklist/has_non_manual_test.go", name: TestHasNonManual_DistinguishesSuppliedFromManual}
       - {file: "internal/blocklist/has_non_manual_test.go", name: TestRemoveErr_ManualOverlapWithControlPlaneKeepsEnforcement}
