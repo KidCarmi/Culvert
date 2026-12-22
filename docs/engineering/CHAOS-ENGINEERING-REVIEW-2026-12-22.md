@@ -444,26 +444,38 @@ for it:
 Run at the branch head, on the `go.mod` toolchain (`go1.27.5`):
 
 - `go build ./...` — clean.
-- `go test ./internal/geoip/... -count=1` — pass (and the fault gates pass
-  individually with `-v`, which is the only way to see that the process
-  survived).
-- `go test ./internal/... -count=1` — pass.
-- `go test . -count=1` — pass (the root package, which carries the metrics and
-  diagnostics gates).
+- `go vet ./internal/geoip/... .` — clean.
+- `go test ./internal/geoip/... -count=1` — pass. The fault gates were also run
+  with `-v`, which is the only way to see that the process survived them.
+- `go test ./internal/... -count=1` — pass, 139 packages.
+- `go test . -count=1` — pass (`ok 500.459s`); the root package carries the
+  metrics and diagnostics gates.
 - `go run ./cmd/contractcheck impact -base origin/main` — "No contract code
   paths are touched by this change."
-- `python3 docs/agent-context/check.py` — pass (no guidance path changed; run
-  for the register edit).
+- `python3 docs/agent-context/check.py` — exit 0 (run for the register edit).
+- **Lint, the gate's own command.** `golangci-lint` v2.15.0 — the version
+  [pr-fast-gate.yml](../../.github/workflows/pr-fast-gate.yml) installs — built
+  with the `go.mod` toolchain (`GOTOOLCHAIN=go1.27.5 go install …@v2.15.0`), not
+  the container's. `run --timeout=20m --new-from-rev origin/main`: one finding
+  on the first pass (`gocritic unnamedResult` on the guard wall's
+  `packageFiles`), fixed, **second pass 0 issues**.
+- **Lint, the full-tree comparison the conventions require**, because `cyclop`,
+  `funlen` and `gocognit` attribute to a function's DECLARATION line and
+  `--new-from-rev` therefore cannot see a function this change made more
+  complex. `run --enable-only cyclop,funlen,gocognit,nestif ./internal/geoip/... .`
+  at head and at `origin/main` in a separate worktree: **54 issues on both
+  sides, the same functions in the same files**, and none of them in
+  `internal/geoip`. No function crossed a threshold.
 
-Not run, and why: the pinned `golangci-lint` was not installed in this
-environment, so the lint gate's own command was not executed here; the change
-adds no new function over the complexity thresholds (`read`, `readForLoad`,
-`latchFault`, `noteMemFault` and `openContained` are each under ten lines) and
-introduces no new suppression. The hosted Fast PR Gate is the authority for
-lint, CodeQL and the full aggregate; a passing local run is not a passing merge
-gate.
-
----
+  One honest detail from that comparison: `handleMetrics`'s cognitive
+  complexity went from **51 to 54** against a threshold of 30. It is a
+  pre-existing finding on both sides — the function is ~1,240 lines of mostly
+  straight-line `Fprintf`, which is why it is over on `gocognit` and under on
+  `cyclop` — and this change added one gate condition and one gauge conversion
+  to it. Extracting the geo block into its own writer would be the right
+  cleanup; it would not take the function under the threshold, it would move
+  lines in a file the open chaos branches also touch, and it is not this round's
+  subject, so it is recorded here rather than bundled.
 
 ## 13. An operational finding about this process, not about the product
 
