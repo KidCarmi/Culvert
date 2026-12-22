@@ -457,25 +457,90 @@ func cdrRuntimeEnabled() bool {
 	return err == nil && !info.IsDir()
 }
 
+// cdrSentinelSyncDir fsyncs the sentinel's parent directory so an UNLINK is
+// durable. A seam for this package's tests only — production always uses
+// fileutil.SyncDir, the one owner of the directory-fsync rule
+// (internal/fileutil/syncdir.go), which already treats a filesystem that
+// cannot fsync a directory at all as success. The STRICT form is deliberate:
+// unlike AtomicWrite, which tolerates an unopenable parent because its bytes
+// are already renamed into place, this call is the only durability this
+// transition gets, and the directory in question is the data directory the
+// process opens for every store it loads.
+var cdrSentinelSyncDir = fileutil.SyncDir
+
 // setCDRRuntimeEnabled creates or removes the runtime-enable sentinel.
 // Called by the admin toggle handler and the auto-enable-on-enroll
 // path.  Errors are returned for the caller to surface in audit logs —
 // a failed write means the next boot will see the previous state.
+//
+// CHAOS-151 — BOTH transitions are made DURABLE, because the caller's contract
+// ("setCDREnabledRuntime is durable-or-nothing", cdr_ui.go) was not implemented
+// by either of them. The create was a bare os.WriteFile and the unlink a bare
+// os.Remove: one openat(O_WRONLY|O_CREAT|O_TRUNC) and one unlinkat, with no
+// fsync on the file and none on the parent directory, so the admin toggle and
+// the first-enrollment auto-enable both reported success as soon as the change
+// reached the PAGE CACHE. On a GUI-enabled deployment this empty file is the
+// ONLY durable record of the operator's decision — apiCDRConfigToggle writes no
+// config version by design and CDR is absent from the rollback surface — and
+// cfg.Enabled is the bit cdrUnavailableFailsClosed is built on
+// (cdr_proxy.go), so a power loss, kernel panic or node reboot inside the
+// filesystem's writeback window did not DEGRADE the fail-closed posture for an
+// unscannable document: it deleted it, and every document was forwarded
+// unsanitized under cdr.fail_mode: closed with no log line, no counter and an
+// audit trail still saying CDR was enabled. The instance registry and the
+// enrollment receipts are both already durable (fileutil.AtomicWrite, above and
+// in cdr_enroll_receipts.go), so the crash left the node in exactly the
+// "registry has entries but no client dialled" state auto-enable exists to
+// prevent, with the one lost file being the one that decides whether the
+// control runs at all.
+//
+// The two directions are NOT symmetric and are not treated so:
+//
+//   - ENABLE goes through fileutil.AtomicWrite, the durable-write chokepoint.
+//     Besides the fsync of the content and of the parent directory, it RENAMES
+//     over the target rather than writing through it (os.WriteFile follows a
+//     symlink planted at this predictable path and its perm argument applies
+//     only on creation), and it reports to the CHAOS-45 write observers, so a
+//     data directory that has gone read-only or full now degrades the storage
+//     row and fires the same alert it does for every other persisted store
+//     instead of reaching only the one admin who clicked.
+//   - DISABLE fsyncs the parent directory, but ONLY when a file was actually
+//     removed: an already-absent sentinel is the idempotent no-op it has always
+//     been, with nothing to make durable and no directory to open. Losing an
+//     unlink re-enables a control, which is the safe direction, but a toggle
+//     whose two halves have different durability is an operational surprise of
+//     its own and the fix for one is the fix for both.
+//
+// A failure in either direction leaves cfg.Enabled unchanged in memory
+// (setCDREnabledRuntime stops on the error), so the running process keeps the
+// posture whose durability it could confirm.
 func setCDRRuntimeEnabled(on bool) error {
+	dir := filepath.Dir(cdrRuntimeEnabledPath)
 	if !on {
-		if err := os.Remove(cdrRuntimeEnabledPath); err != nil && !os.IsNotExist(err) {
+		switch err := os.Remove(cdrRuntimeEnabledPath); {
+		case err == nil:
+			// The unlink is in the page cache like any other metadata
+			// change; without this fsync a crash can bring the sentinel
+			// back and re-enable a control the operator turned off.
+			if serr := cdrSentinelSyncDir(dir); serr != nil {
+				return fmt.Errorf("cdr toggle: sync sentinel directory: %w", serr)
+			}
+		case os.IsNotExist(err):
+			// Already disabled: nothing was changed, so there is nothing
+			// to make durable.
+		default:
 			return fmt.Errorf("cdr toggle: remove sentinel: %w", err)
 		}
 		return nil
 	}
 	// Ensure parent dir exists (matches the 0700 perms we use for
 	// other CDR state).  Empty file — presence is the signal.
-	if dir := filepath.Dir(cdrRuntimeEnabledPath); dir != "" && dir != "." {
+	if dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return fmt.Errorf("cdr toggle: mkdir: %w", err)
 		}
 	}
-	if err := os.WriteFile(cdrRuntimeEnabledPath, nil, 0o600); err != nil {
+	if err := fileutil.AtomicWrite(cdrRuntimeEnabledPath, nil, 0o600); err != nil {
 		return fmt.Errorf("cdr toggle: write sentinel: %w", err)
 	}
 	return nil
