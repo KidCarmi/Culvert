@@ -1,9 +1,42 @@
-# TEMPORARY TRIAL: never merge. Determinism in one job vs root in its own job.
+# ─────────────────────────────────────────────────────────────────────────────
+# Lane B — Deep PR Gate
+#
+# Supplementary depth that runs only when the diff touches the proxy core,
+# the security surface, the container/deps stack, tests, or packaging.
+# Lane A already runs the FULL -race suite on every code PR — this lane
+# adds the containerized/behavioral surface on top: image scan, compose
+# validation, staticcheck, the determinism rerun, license blocking on
+# dependency changes, and installer packaging validation.
+#
+# "Required-if-run" mechanics (GitHub has no native semantics for this):
+# the workflow triggers on ALL PRs with no paths filter; the `changes` job
+# classifies the diff; each job self-gates with `if:`; and the
+# always-running `deep-gate-approved` aggregate is the required check —
+# it passes when everything was skipped, so unrelated PRs are never
+# blocked, but a red deep check DOES block merge.
+#
+# Filter philosophy for a flat `package main`: these filters gate only the
+# SUPPLEMENTARY checks. Correctness of any .go change is already covered by
+# Lane A's full race suite, so a filter miss here degrades depth, not safety.
+# Filters err toward over-triggering.
+# ─────────────────────────────────────────────────────────────────────────────
 name: Deep PR Gate
+
 on:
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
+concurrency:
+  group: deep-gate-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   # ─── 0. Classify the diff ──────────────────────────────────────────────────
   changes:
@@ -136,32 +169,387 @@ jobs:
           done
           echo "proxy_core=$proxy_core security=$security docker=$docker deps=$deps tests=$tests packaging=$packaging release=$release maint=$maint terraform=$terraform image_needed=$image_needed"
 
-  trial:
-    name: "trial same-machine ${{ matrix.rep }}"
+  # ─── 1. Build the proxy image ONCE (amd64) — consumed by the jobs below ───
+  build-image:
+    name: "Deep · build image (once)"
+    needs: changes
+    if: needs.changes.outputs.image_needed == 'true'
+    uses: ./.github/workflows/_build-image.yml
+    with:
+      image-tag: "culvert:ci-smoke"
+      artifact-name: "deep-gate-image"
+
+  # ─── 2. Trivy image scan (reuses the artifact — no rebuild) ────────────────
+  trivy-image:
+    name: "Deep · trivy image scan"
     runs-on: ubuntu-latest
-    timeout-minutes: 70
-    strategy:
-      fail-fast: false
-      matrix:
-        rep: [1, 2, 3, 4]
+    timeout-minutes: 15
+    needs: [changes, build-image]
+    if: needs.changes.outputs.docker == 'true' || needs.changes.outputs.deps == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-go-cache
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deep-gate-image
+
+      - name: Load image
+        run: docker load -i culvert-image.tar
+
+      - name: Inspect final image bytes (application and bundled host agent)
+        run: |
+          mkdir -p image-evidence
+          docker image inspect culvert:ci-smoke > image-evidence/image-config.json
+          IMAGE_ID=$(docker image inspect culvert:ci-smoke --format '{{.Id}}')
+          printf 'commit=%s\nplatform=linux/amd64\nimage_id=%s\n' "$GITHUB_SHA" "$IMAGE_ID" > image-evidence/scope.txt
+          CID=$(docker create "$IMAGE_ID")
+          trap 'docker rm "$CID" >/dev/null' EXIT
+          docker cp "$CID:/app/culvert" image-evidence/culvert
+          docker cp "$CID:/app/deploy/bin/culvert-maint" image-evidence/culvert-maint
+          docker cp "$CID:/lib/apk/db/installed" image-evidence/apk-installed.txt
+          # Inventory the actual packaged executable files/aliases without
+          # extracting or executing the image's filesystem.
+          docker export "$CID" | python3 -c 'import sys,tarfile; t=tarfile.open(fileobj=sys.stdin.buffer,mode="r|"); [print(m.name, oct(m.mode), m.linkname) for m in t if (m.isfile() and m.mode & 0o111) or (m.issym() and m.name.startswith(("bin/","sbin/","usr/bin/","usr/sbin/")))]' > image-evidence/executables.txt
+          for binary in culvert culvert-maint; do
+            bash .github/scripts/assert-static-binary.sh "image-evidence/$binary" | tee "image-evidence/$binary-linkage.txt"
+            go version -m "image-evidence/$binary" > "image-evidence/$binary-buildinfo.txt"
+            rm "image-evidence/$binary"
+          done
+
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.2.0
+        with:
+          version: v0.69.3
+          cache: true
+
+      - name: Update Trivy DB (mirror — ghcr default rate-limits, TOOMANYREQUESTS)
+        run: trivy image --download-db-only --db-repository mirror.gcr.io/aquasec/trivy-db:2
+
+      - name: Scan image (CRITICAL/HIGH, gate)
+        run: |
+          trivy image \
+            --scanners vuln \
+            --severity CRITICAL,HIGH \
+            --ignore-unfixed \
+            --ignorefile .trivyignore \
+            --exit-code 1 \
+            culvert:ci-smoke
+
+      - name: Full image advisory and package inventory (same artifact)
+        if: always()
+        run: |
+          IMAGE_ID=$(docker image inspect culvert:ci-smoke --format '{{.Id}}')
+          bash .github/scripts/trivy-suppression-report.sh "$IMAGE_ID" linux/amd64 image-evidence
+
+      - name: Upload exact image evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-suppression-evidence
+          path: image-evidence/
+          retention-days: 30
+          if-no-files-found: error
+
+  # ─── 3. Dockerfile lint ────────────────────────────────────────────────────
+  hadolint:
+    name: "Deep · hadolint"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: changes
+    if: needs.changes.outputs.docker == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: Dockerfile
+          ignore: DL3018,DL3047,DL4006
+          failure-threshold: warning
+
+  # ─── 4. Compose environment validation (reuses the built image) ───────────
+  compose-validate:
+    name: "Deep · compose validation"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [changes, build-image]
+    if: needs.changes.outputs.docker == 'true' || needs.changes.outputs.proxy_core == 'true' || needs.changes.outputs.security == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deep-gate-image
+
+      - name: Load image
+        run: docker load -i culvert-image.tar
+
+      - name: Validate compose graph
+        run: docker compose -f docker-compose.yml config --quiet
+
+      - name: Bring up proxy (pre-built image — no rebuild)
+        # docker-compose.ci.yml tags the service image culvert:ci-smoke;
+        # the image is already loaded, and `up` without --build reuses it.
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml \
+            up -d --no-deps --no-build proxy
+
+      - name: Wait for healthy + probe endpoints
+        timeout-minutes: 3
+        run: |
+          for i in $(seq 1 24); do
+            STATUS=$(docker inspect --format='{{.State.Health.Status}}' \
+              "$(docker compose -f docker-compose.yml -f docker-compose.ci.yml ps -q proxy)" 2>/dev/null || echo starting)
+            [ "$STATUS" = "healthy" ] && break
+            sleep 5
+          done
+          [ "$STATUS" = "healthy" ] || { echo "::error::proxy never became healthy"; exit 1; }
+          curl -sf http://localhost:8080/health | grep -q '"status":"ok"'
+          # Readiness must actually gate (same semantics as the ci.yml smoke):
+          # a loop ending in `sleep` would exit 0 and mask a broken /ready.
+          for i in 1 2 3; do
+            if curl -sf http://localhost:8080/ready 2>/dev/null | grep -q '"status":"ready"'; then
+              echo "Ready check passed (attempt $i)"
+              exit 0
+            fi
+            echo "Attempt $i: not ready yet, waiting 2s..."
+            sleep 2
+          done
+          echo "::error::/ready did not return ready after 3 attempts"
+          exit 1
+
+      - name: Diagnostics & teardown
+        if: always()
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml ps || true
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml logs proxy || true
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml down -v || true
+
+  # ─── 5. staticcheck (root module) ──────────────────────────────────────────
+  staticcheck:
+    name: "Deep · staticcheck"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: changes
+    if: needs.changes.outputs.proxy_core == 'true' || needs.changes.outputs.security == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.release == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-go-cache
-      - name: Both arms on this machine
+      - run: go mod download
+      - uses: dominikh/staticcheck-action@9716614d4101e79b4340dd97b10e54d68234e431 # v1
+        with:
+          version: "2026.2.2"
+          install-go: false
+
+  # ─── 6. Determinism (shuffle + count=2) ────────────────────────────────────
+  # Any *_test.go change triggers this: CLAUDE.md's test-authoring rules
+  # (audit-ring saturation etc.) rely on this gate to flush order-dependent
+  # tests BEFORE they land and start breaking unrelated PRs.
+  determinism:
+    name: "Deep · determinism (shuffle, count=2)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    needs: changes
+    if: needs.changes.outputs.tests == 'true' || needs.changes.outputs.proxy_core == 'true' || needs.changes.outputs.security == 'true' || needs.changes.outputs.release == 'true' || needs.changes.outputs.maint == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-go-cache
+      - name: Shuffled double run (no -race, matches qa-determinism contract)
         env:
           TEST_SEED: "20260421"
-          REP: ${{ matrix.rep }}
+        # Budget: the root package alone measured 1150-1193s of a 1200s -timeout
+        # (Dec 2026, count=2), so 20m failed on runner variance, not on a hang.
+        # 35m keeps a hang backstop with headroom; the tests, -count and -shuffle
+        # are unchanged. Re-measure before tightening.
+        run: |
+          set -o pipefail
+          go test -count=2 -shuffle=on -timeout=35m ./... 2>&1 | tee determinism.log \
+            || { grep -m1 -- "-test.shuffle " determinism.log || true; \
+                 echo "::error::determinism failure — reproduce with the printed -test.shuffle seed (log artifact: deep-determinism-log)"; exit 1; }
+
+      - name: Annotate determinism failures
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("determinism.log")
+          if path.exists():
+              lines = path.read_text(errors="replace").splitlines()
+              selected = set()
+              for i, line in enumerate(lines):
+                  if line.startswith("-test.shuffle ") or line.startswith("FAIL"):
+                      selected.add(i)
+                  if "--- FAIL:" in line or line.startswith("panic:"):
+                      selected.update(range(i, min(i + 8, len(lines))))
+              detail = "\n".join(lines[i] for i in sorted(selected))
+              if not detail:
+                  detail = "\n".join(lines[-40:])
+              detail = detail[:12000].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print("::error title=Determinism failure details::" + detail)
+          PY
+
+      - name: Build determinism (release binaries are byte-reproducible)
+        # The release builds' reproducibility underpins verifiable SLSA provenance
+        # (an independent rebuild must hash-match the signed subjects). Two builds
+        # with the exact release flags must be byte-identical. -buildvcs=false
+        # mirrors the release build (ci.yml) and makes the hash independent of
+        # tree state; outputs go to RUNNER_TEMP so neither build dirties the tree.
+        # Catches a non-determinism regression (e.g. an embedded build timestamp)
+        # on the PR that introduces it, BEFORE it reaches a tagged release.
+        # Both release modules are guarded: the proxy AND culvert-maint — the
+        # latter is the separate module whose missing -buildvcs=false was the
+        # order-dependent bug this phase fixed, so it must stay covered.
+        env:
+          CGO_ENABLED: "0"
         run: |
           set -euo pipefail
-          lscpu | grep 'Model name'
-          go mod download
-          base=$(go env GOCACHE)
-          for a in whole root; do cp -a "$base" "$RUNNER_TEMP/cache-$a"; done
-          df -h "$RUNNER_TEMP" | tail -1
-          if [ $((REP % 2)) = 1 ]; then order="whole root"; else order="root whole"; fi
-          for a in $order; do
-            pk=./...; [ "$a" = root ] && pk=.
-            s=$(date +%s)
-            GOCACHE="$RUNNER_TEMP/cache-$a" go test -count=2 -shuffle="100$REP" -timeout=35m $pk 2>&1 | tee "$a.log" | grep -E '^(ok|FAIL|--- FAIL|panic:)'
-            echo "ARM $a WALL $(( $(date +%s) - s ))"
-          done
+          check() {
+            # $1 = label, $2 = module dir, $3 = ldflags
+            local label="$1" dir="$2" flags="$3"
+            ( cd "$dir" && for o in b1 b2; do
+                go build -trimpath -buildvcs=false -ldflags="$flags" \
+                  -o "$RUNNER_TEMP/${label}-$o" .
+              done )
+            if cmp -s "$RUNNER_TEMP/${label}-b1" "$RUNNER_TEMP/${label}-b2"; then
+              echo "build determinism OK ($label): sha256 $(sha256sum "$RUNNER_TEMP/${label}-b1" | cut -d' ' -f1)"
+            else
+              echo "::error::$label build is NON-DETERMINISTIC — two identical-flag builds produced different binaries"
+              exit 1
+            fi
+          }
+          check proxy "$GITHUB_WORKSPACE" "-s -w -X main.version=determinism-check"
+          check maint "$GITHUB_WORKSPACE/cmd/culvert-maint" "-s -w -X culvert-maint/internal/server.Version=determinism-check"
+
+      - name: Upload determinism log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deep-determinism-log
+          path: determinism.log
+          retention-days: 14
+
+  # ─── 7. License blocking on dependency changes ─────────────────────────────
+  # Keeps per-PR license enforcement (was security-release-gate on every PR):
+  # a dep bump cannot merge with a forbidden/restricted license.
+  licenses:
+    name: "Deep · go-licenses"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: changes
+    if: needs.changes.outputs.deps == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-go-cache
+      - run: go mod download
+      - name: Check for disallowed licenses
+        # pipefail is required: GitHub's default shell does not set it, so
+        # without it the pipeline would return tee's (always-zero) status
+        # and a forbidden license could sail through the gate.
+        run: |
+          set -o pipefail
+          go install github.com/google/go-licenses@v1.6.0
+          go-licenses check ./... \
+            --disallowed_types=forbidden,restricted \
+            --ignore=proxy 2>&1 | tee license-report.txt
+      - name: Upload license report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deep-gate-license-report
+          path: license-report.txt
+          retention-days: 30
+
+  # ─── 8. Installer packaging validation (was qa-agent, now path-gated) ─────
+  packaging:
+    name: "Deep · packaging (shellcheck/sudoers/systemd)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: changes
+    if: needs.changes.outputs.packaging == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-go-cache
+        with:
+          cache-dependency-path: cmd/culvert-maint/go.sum
+
+      - name: shellcheck installer
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q shellcheck
+          shellcheck packaging/culvert-maint/install.sh
+
+      - name: Validate sudoers drop-in
+        # The P1.4 pin-binding security boundary — a syntax error here would
+        # brick the maintenance agent's privilege model on install.
+        run: sudo visudo -c -f packaging/sudoers/culvert-maint
+
+      - name: Validate systemd unit
+        # systemd-analyze verify checks that ExecStart resolves to an
+        # executable, so the freshly-built agent binary must be staged at
+        # the unit's documented path first (same as the legacy qa-agent job)
+        # or the verify fails on every packaging PR.
+        run: |
+          if ! command -v systemd-analyze >/dev/null 2>&1; then
+            echo "systemd-analyze unavailable — skipping unit verification"
+            exit 0
+          fi
+          (cd cmd/culvert-maint && go build -o /tmp/culvert-maint .)
+          sudo install -m 0755 /tmp/culvert-maint /usr/local/bin/culvert-maint
+          systemd-analyze verify packaging/systemd/culvert-maint.service
+
+  # ─── Terraform guardrails skeleton — fmt + validate (declarations-only) ──────
+  terraform:
+    name: "Deep · terraform (fmt/validate)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: changes
+    if: needs.changes.outputs.terraform == 'true'
+    permissions:
+      contents: read
+    steps:
+      # New lane: `init` pulls providers from registry.terraform.io (+ redirect to
+      # releases.hashicorp.com / GitHub release assets). Audit-first per the repo's
+      # egress baseline for new lanes; no cloud credentials, no id-token — validate
+      # constructs no API client.
+      - name: Harden runner (egress audit)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.9.8"
+          # The default wrapper rewrites stdout/exit codes and can mask a
+          # fmt -check / validate failure — disable it so red stays red.
+          terraform_wrapper: false
+      - name: terraform fmt (check, recursive)
+        run: terraform fmt -check -recursive
+        working-directory: deploy/terraform
+      - name: terraform init (no backend) + validate
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+        working-directory: deploy/terraform
+
+  # ─── ✅ Aggregate — required check, passes when all-skipped ─────────────────
+  deep-gate-approved:
+    name: "✅ Deep PR Gate — APPROVED"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      - changes
+      - build-image
+      - trivy-image
+      - hadolint
+      - compose-validate
+      - staticcheck
+      - determinism
+      - licenses
+      - packaging
+      - terraform
+    if: always()
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/needs-verdict
+        with:
+          needs-json: ${{ toJSON(needs) }}
+          title: "✅ Deep PR Gate — APPROVED"
+          require-success: changes
