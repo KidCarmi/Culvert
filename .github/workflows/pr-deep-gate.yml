@@ -5,6 +5,137 @@ on:
 permissions:
   contents: read
 jobs:
+  # ─── 0. Classify the diff ──────────────────────────────────────────────────
+  changes:
+    name: "Deep · classify diff"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      proxy_core: ${{ steps.classify.outputs.proxy_core }}
+      security: ${{ steps.classify.outputs.security }}
+      docker: ${{ steps.classify.outputs.docker }}
+      deps: ${{ steps.classify.outputs.deps }}
+      tests: ${{ steps.classify.outputs.tests }}
+      packaging: ${{ steps.classify.outputs.packaging }}
+      release: ${{ steps.classify.outputs.release }}
+      maint: ${{ steps.classify.outputs.maint }}
+      terraform: ${{ steps.classify.outputs.terraform }}
+      image_needed: ${{ steps.classify.outputs.image_needed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Classify changed files
+        id: classify
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            for k in proxy_core security docker deps tests packaging release maint terraform image_needed; do
+              echo "$k=true" >> "$GITHUB_OUTPUT"
+            done
+            echo "Manual run — all deep jobs enabled."
+            exit 0
+          fi
+          git diff --name-only HEAD^1 HEAD > changed.txt
+          echo "── Changed files ──"; cat changed.txt
+
+          proxy_core=false; security=false; docker=false; deps=false
+          tests=false; packaging=false; release=false; maint=false
+          terraform=false
+          self=false
+          while IFS= read -r f; do
+            case "$f" in
+              # upstream*.go includes upstream_transport.go — the S6 shared
+              # *http.Transport race contract (CI review P1-4).
+              proxy.go|socks5.go|policy.go|store.go|upstream*.go|connlimit.go|main.go)
+                proxy_core=true ;;
+            esac
+            case "$f" in
+              # KEEP IN SYNC with codeql.yml's PR paths: — that workflow
+              # mirrors this security set (plus proxy_core) as GH path globs.
+              # Auth/TLS/session/scanning surface — including the internal/
+              # packages (ssrf, secscan, ocsp, uitls, …) that the top-level
+              # shims delegate to, the ENTIRE admin-plane enforcement surface
+              # (ui_*.go: middleware/CSRF, C2 metadata enforcement, RBAC,
+              # routes SSOT — CI review P1-1), and the self-update/backup/
+              # restore + fail-closed GeoIP policy input.
+              auth*.go|ca.go|tls.go|session.go|ocsp.go|security*.go|admission.go|cluster_ratelimit*.go|scanner.go|\
+              clam.go|yara_scan.go|fileblock.go|fileprofile.go|threatfeed.go|\
+              lockout.go|totp.go|identity.go|enrollment.go|controlplane.go|\
+              ui_*.go|update*.go|backup*.go|restore.go|geoip.go|events.go|\
+              internal/*)
+                security=true ;;
+            esac
+            case "$f" in
+              # .trivyignore: a suppression edit must re-run the scan that
+              # consumes it (CI review P1-5).
+              Dockerfile*|docker-compose*.yml|.dockerignore|.trivyignore) docker=true ;;
+              .github/scripts/assert-static-binary.sh|.github/scripts/trivy-suppression-report.sh|.github/scripts/security-exceptions.py|.github/scripts/test/security-evidence-test.py|.github/scripts/candidate-verify-contents.sh)
+                docker=true ;;
+            esac
+            case "$f" in
+              go.mod|go.sum) deps=true ;;
+            esac
+            case "$f" in
+              *_test.go) tests=true ;;
+            esac
+            case "$f" in
+              # culvert-maint is a SEPARATE module (own go.sum) and a released
+              # binary, but none of the outputs above match its production
+              # paths — so a maint-only change would skip the `determinism` job
+              # and the maint build-determinism guard would never run on the
+              # very module it protects (Codex P2). Classify maint production
+              # code + its module manifests here; `maint` gates `determinism`.
+              # Test-only maint changes already set tests=true (also gates it).
+              # (`*` in a bash case matches `/`, so this catches internal/… too.)
+              cmd/culvert-maint/*_test.go) ;;
+              cmd/culvert-maint/*.go|cmd/culvert-maint/go.mod|cmd/culvert-maint/go.sum)
+                maint=true ;;
+            esac
+            case "$f" in
+              packaging/*|scripts/*) packaging=true ;;
+            esac
+            case "$f" in
+              # Declarations-only IaC skeleton (M0-PR5). Gates the terraform
+              # fmt/validate lane; must be a REQUIRED (aggregate-listed) job so a
+              # broken skeleton can't merge (TEST-M6 anti-rot).
+              deploy/terraform/*) terraform=true ;;
+            esac
+            case "$f" in
+              # Release-catalog trust chain — Go code AND the non-Go trust
+              # material (baked Sigstore root, CI↔binary identity SSOT).
+              # NOTE: catalog-e2e.yml's paths: filter must stay in sync with
+              # these globs (see roadmap/CI-REDESIGN.md).
+              release_*.go|test/e2e/*|trusted_root.json|trusted_root.provenance.txt|release_identity.env)
+                release=true ;;
+            esac
+            case "$f" in
+              # Self-validation: edits to this workflow, its reusable build,
+              # or the shared composite action must exercise EVERY deep job —
+              # otherwise a broken gate lands silently and degrades all
+              # future PRs (CI review P1-2).
+              .github/workflows/pr-deep-gate.yml|.github/workflows/_build-image.yml|.github/actions/*)
+                self=true ;;
+            esac
+          done < changed.txt
+
+          if $self; then
+            echo "Gate self-change detected — enabling all deep jobs."
+            proxy_core=true; security=true; docker=true; deps=true
+            tests=true; packaging=true; release=true; maint=true
+            terraform=true
+          fi
+
+          image_needed=false
+          if $proxy_core || $security || $docker || $deps || $release; then
+            image_needed=true
+          fi
+          for k in proxy_core security docker deps tests packaging release maint terraform image_needed; do
+            eval "echo \"$k=\$$k\"" >> "$GITHUB_OUTPUT"
+          done
+          echo "proxy_core=$proxy_core security=$security docker=$docker deps=$deps tests=$tests packaging=$packaging release=$release maint=$maint terraform=$terraform image_needed=$image_needed"
+
   trial:
     name: "trial ${{ matrix.arm }} ${{ matrix.rep }}"
     runs-on: ubuntu-latest
@@ -35,6 +166,7 @@ jobs:
           xargs go test -count=2 -shuffle=on -timeout=35m < pk.txt 2>&1 | tee determinism.log
           echo "TESTSECS $(( $(date +%s) - s ))"
       - name: Calibrate
+        if: always()
         run: |
           set -euo pipefail
           lscpu | grep 'Model name'
