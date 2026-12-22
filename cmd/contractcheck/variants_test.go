@@ -13,9 +13,12 @@ import (
 // multiply the suite's time without testing anything new. The build-variant
 // rules are tested in internal/contracts/surface; the command's own
 // production path (the shipped registry) is TestSurface_ShippedVariantsEndToEnd.
+// Dependencies outside the fixture load from export data (ADR-0067); the same
+// test runs the command's default loader.
 func TestMain(m *testing.M) {
 	linux := []surface.Variant{{GOOS: "linux", GOARCH: "amd64"}}
 	surfaceVariants = map[string][]surface.Variant{"proxy": linux, "maint": linux}
+	surfaceDepsFromExport = true
 	os.Exit(m.Run())
 }
 
@@ -24,9 +27,9 @@ func TestMain(m *testing.M) {
 // reported off the first variant, and fails the enforcing gate until it is
 // claimed. The fixture's release builds pass the evidence check.
 func TestSurface_ShippedVariantsEndToEnd(t *testing.T) {
-	saved := surfaceVariants
-	surfaceVariants = nil
-	t.Cleanup(func() { surfaceVariants = saved })
+	saved, savedExport := surfaceVariants, surfaceDepsFromExport
+	surfaceVariants, surfaceDepsFromExport = nil, false
+	t.Cleanup(func() { surfaceVariants, surfaceDepsFromExport = saved, savedExport })
 	head := gateBase().clone()
 	head["knob_windows.go"] = "package main\n\nimport \"os\"\n\nvar winKnob = os.Getenv(\"GATE_WINDOWS_ONLY\")\n"
 	out, err := gateVerdict(t, gateBase(), head)
