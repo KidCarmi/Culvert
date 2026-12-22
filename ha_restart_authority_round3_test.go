@@ -344,6 +344,7 @@ var haSnapshotFieldsNotWrittenByARoute = map[string]string{
 	"digest":                 "ADR-0064 digest of the committed bytes, on served copies only",
 	"provenance_tag":         "ADR-0064 provenance tag, on served copies only",
 	"proxy_auth_established": "monotonic posture ratchet (ADR-0063), raised by an IdP activation (held with idp_profiles by haGatedIdPProfilePath) or by startup migration / IdP recovery, whose republish is refused without leadership; never lowered",
+	"presence_explicit":      "presence capability marker (CLU-010 amendment), stamped by every capture; carries no setting",
 }
 
 // The classification cross-checks the distributed state itself: every named

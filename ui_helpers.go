@@ -123,6 +123,23 @@ func jsonOK(w http.ResponseWriter, v any) {
 	}
 }
 
+// refuseManagedDataPlaneWrite writes the established managed-DP ownership
+// refusal (F3a-2 / 2E-A-2 §4: the DPI, domain-allowlist, SaaS-feed and PAC
+// doors) and reports true when this node is an enrolled data plane. A door
+// whose state the Control Plane distributes in ConfigSnapshot calls it after
+// its role check and BEFORE any mutation, persistence, audit or version: a
+// local edit would persist on this node and diverge from the fleet until the
+// CP next publishes a newer version, which then silently overwrites it.
+// subject names the CP-owned state, singular ("the X is control-plane
+// managed ...").
+func refuseManagedDataPlaneWrite(w http.ResponseWriter, subject string) bool {
+	if !isManagedDataPlane() {
+		return false
+	}
+	http.Error(w, subject+" is control-plane managed on this data-plane node", http.StatusConflict)
+	return true
+}
+
 // isValidBlocklistWildcard checks that a wildcard blocklist entry uses only the
 // allowed *.example.com format. Rejects **.example.com, *.*.example.com,
 // *example.com (no dot after star), and any other non-standard wildcard usage.

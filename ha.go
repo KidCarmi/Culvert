@@ -1467,6 +1467,10 @@ func applyHABundle(bundle *HAStateBundle, token string) bool {
 		logger.Printf("HA: replicated config snapshot rejected — resync NOT marked healthy: %v", err)
 		return false
 	}
+	// ADR-0066 RC3: the gated settings now hold the leader's values, off
+	// included. Pending only: a promotion's handover save makes them this
+	// node's claims; an admin save on the standby must not stamp them.
+	noteHAAdoptedSettings()
 
 	// Seed the local ConfigStore's snapshot from the replicated bundle so that, on
 	// a later promotion, the FIRST published delta diffs against the version DPs

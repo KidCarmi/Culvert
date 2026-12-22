@@ -13,15 +13,16 @@ package main
 //   - one audit entry, attributed to the host action (system:sighup), always:
 //     a reload that changed nothing is still an operator action, and the
 //     entry says so;
-//   - a configuration version when versioned state changed. The blocklist
-//     mode is versioned but node-local, so it is versioned and not published,
-//     as its admin door does. The upstream pool is node-local and not in a
-//     version: named in the entry, not versioned;
+//   - a configuration version when versioned state changed. The upstream
+//     pool is node-local and not in a version: named in the entry, not
+//     versioned;
 //   - one publish (publishClusterSettingChange) when distributed state
 //     changed, so data planes run what the control plane runs. Before this,
 //     only a re-read policy file published, and a reload that changed the
 //     rate limit, the IP filter mode, the blocklist or the rewrite rules
 //     left every data plane on the old value until an unrelated publish.
+//     The blocklist mode is distributed with the list it qualifies (F13), so
+//     a reload that changes only the mode publishes, as its admin door does.
 //
 // The reload persists nothing: config.yaml stays its source, and whether an
 // admin-saved value wins over it is the RC3 ownership model's decision.
@@ -109,22 +110,15 @@ func (b hotReloadPosture) upstreamChanged(a hotReloadPosture) bool {
 	return false
 }
 
-// versionedLocalChanges names what changed in versioned state that is not
-// distributed: the blocklist mode. Its admin door (apiBlocklistMode) audits
-// and versions it and does not publish; the reload does the same.
-func (b hotReloadPosture) versionedLocalChanges(a hotReloadPosture) []string {
-	if b.blocklistMode != a.blocklistMode {
-		return []string{fmt.Sprintf("blocklist mode %q → %q (node-local)", b.blocklistMode, a.blocklistMode)}
-	}
-	return nil
-}
-
 // distributedChanges names what changed in the versioned state the fleet
 // receives, between b (before) and a (after).
 func (b hotReloadPosture) distributedChanges(a hotReloadPosture) []string {
 	var out []string
 	if b.blocklistFP != a.blocklistFP {
 		out = append(out, fmt.Sprintf("blocklist %d → %d entries", b.blocklistN, a.blocklistN))
+	}
+	if b.blocklistMode != a.blocklistMode {
+		out = append(out, fmt.Sprintf("blocklist mode %q → %q", b.blocklistMode, a.blocklistMode))
 	}
 	if b.policyFP != a.policyFP {
 		out = append(out, fmt.Sprintf("policy rules %d → %d (content changed)", b.policyN, a.policyN))
@@ -164,8 +158,7 @@ func rewriteListsContentEqual(a, b []RewriteRule) bool {
 // reload's publish rule (publishAfterPolicyFileReload) as it was.
 func recordHotReload(before, after hotReloadPosture, holdReason string, held bool, policyFile string, policyReloaded bool) {
 	dist := before.distributedChanges(after)
-	local := before.versionedLocalChanges(after)
-	parts := append(append([]string(nil), dist...), local...)
+	parts := append([]string(nil), dist...)
 	if before.upstreamChanged(after) {
 		parts = append(parts, fmt.Sprintf("upstream proxy pool %d → %d configured entries (node-local)", len(before.upstream), len(after.upstream)))
 	}
@@ -181,7 +174,7 @@ func recordHotReload(before, after hotReloadPosture, holdReason string, held boo
 		TS: now.UnixMilli(), Time: now.Format("2006-01-02 15:04:05"),
 		Actor: hotReloadAuditActor, Action: hotReloadAuditAction, Object: "config file", Detail: detail,
 	})
-	if len(dist)+len(local) > 0 {
+	if len(dist) > 0 {
 		saveConfigVersion(hotReloadAuditActor, hotReloadAuditAction)
 	}
 	if len(dist) == 0 {

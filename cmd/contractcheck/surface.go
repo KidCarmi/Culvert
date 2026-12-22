@@ -125,6 +125,12 @@ func runSurface(args []string, out io.Writer) error {
 // builds are checked against whichever registry applies.
 var surfaceVariants map[string][]surface.Variant
 
+// surfaceDepsFromExport turns on the test-only export-data load mode
+// (surface.Options.DepsFromExport, ADR-0067) in this package's tests. The
+// command never sets it: the trusted workflow must not build the pull
+// request's tree (TestDepsFromExport_OnlyTestsSetIt).
+var surfaceDepsFromExport bool
+
 // readBindingsAndHarness loads the behavioural-binding inputs and, with them,
 // the base harness the bindings are compared against. Without -bindings
 // neither is read.
@@ -141,7 +147,7 @@ func readBindingsAndHarness(in *surface.RunInput, f *surfaceFlags) error {
 }
 
 func surfaceInput(f *surfaceFlags) (*surface.RunInput, func(), error) {
-	in := &surface.RunInput{Repo: ".", Today: f.today, RequireInputs: f.enforce, Options: surface.Options{Variants: surfaceVariants}}
+	in := &surface.RunInput{Repo: ".", Today: f.today, RequireInputs: f.enforce, Options: surface.Options{Variants: surfaceVariants, DepsFromExport: surfaceDepsFromExport}}
 	noop := func() {}
 	var err error
 	if in.Head, err = readOptional(f.manifest); err != nil {

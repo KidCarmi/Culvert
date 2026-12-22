@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/KidCarmi/Culvert/internal/ca"
 	"github.com/KidCarmi/Culvert/internal/obs"
 )
 
@@ -30,8 +31,15 @@ func TestMain(m *testing.M) {
 	// cost: the release gate's full race run (security-release-gate.yml, on
 	// tags, weekly and on dispatch) sets it, so a regression only production
 	// cost exposes is still caught before a release.
+	//
+	// The CA bundle's PBKDF2 (600k iterations) was 23 % of what remained. Seal
+	// at the floor DecryptBundle already enforces, through the seam the MCP
+	// packages use; no root test is about key-derivation cost, the envelope is
+	// unchanged, and internal/ca and internal/secret keep testing 600k. The
+	// same switch keeps the release gate's run at production cost.
 	if !bcryptProductionCostRun() {
 		credentialBcryptCostOverride.Store(int32(bcrypt.MinCost))
+		ca.UseTestEncryptIterations(ca.MinBundleIterations)
 	}
 	// Give the test binary a writable default dataDir so components that now persist
 	// node-local state (e.g. the durable MCP rollout state, mcp_rollout_persist.go)

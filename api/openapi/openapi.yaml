@@ -957,6 +957,7 @@ components:
         revision:
           type: string
           description: "Server-owned content-derived revision, derived from the SAME committed snapshot as `hosts` (coherent pair). Echo back as `ifRevision` on the write for stale-overwrite protection; a mismatch is the structured 409 ({error, currentRevision, yourRevision})."
+        editable: { type: boolean, description: "false on a managed data-plane node: the bypass list is control-plane-owned (dpi_bypass_hosts). Present on GET only." }
     SecurityScanStatus:
       type: object
       description: Security-scan service status (fields vary by scan-service mode).
@@ -4513,6 +4514,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as policy.default_action.unpersisted). Body is plain text.
           content:
@@ -4544,7 +4546,7 @@ paths:
       operationId: setBlocklistMode
       tags: [policy]
       summary: Set blocklist mode
-      description: Switches the blocklist between block-list and allow-list mode.
+      description: Switches the blocklist between block-list and allow-list mode. The mode is cluster-synced with the host list it qualifies; on a control plane the change is published to data planes (a refused publish adds cluster_publish_rejected to the response), and on a managed data-plane node it is refused with 409 before any change.
       security:
         - sessionCookie: []
         - basicAuth: []
@@ -4569,6 +4571,7 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as blocklist.mode.unpersisted). Body is plain text.
           content:
@@ -4625,6 +4628,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as ssl_bypass.add.unpersisted). Body is plain text.
           content:
@@ -4664,6 +4668,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as ssl_bypass.remove.unpersisted). Body is plain text.
           content:
@@ -4742,6 +4747,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as security.update.unpersisted). Body is plain text.
           content:
@@ -4906,6 +4912,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as connlimit.update.unpersisted). Body is plain text.
           content:
@@ -5142,6 +5149,7 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as settings.network.unpersisted). Body is plain text.
           content:
@@ -5695,7 +5703,7 @@ paths:
       operationId: addBlocklistException
       tags: [policy]
       summary: Add blocklist exception
-      description: Adds host(s) to the blocklist exception list.
+      description: Adds host(s) to the blocklist exception list. The exceptions are cluster-synced (blocklist_always_allowed), so on a control plane the change is published to data planes; a publish refusal adds cluster_publish_rejected. On a managed data plane the exceptions are control-plane managed and the request is refused with 409 before any change.
       security:
         - sessionCookie: []
         - basicAuth: []
@@ -5720,6 +5728,7 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as blocklist.exception.add.unpersisted). Body is plain text.
           content:
@@ -5728,7 +5737,7 @@ paths:
       operationId: deleteBlocklistException
       tags: [policy]
       summary: Delete blocklist exception
-      description: Removes a host from the blocklist exception list.
+      description: Removes a host from the blocklist exception list. Published to data planes on a control plane (cluster_publish_rejected on a publish refusal); refused with 409 before any change on a managed data plane once its control plane has sent its exceptions, which are then control-plane managed. Until then (an older control plane, or one that sends none) the data plane's exceptions are its own and may be removed, never added, because a removal only restricts.
       security:
         - sessionCookie: []
         - basicAuth: []
@@ -5753,6 +5762,7 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as blocklist.exception.remove.unpersisted). Body is plain text.
           content:
@@ -5983,6 +5993,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
 
   /api/fileblock:
     get:
@@ -6035,6 +6046,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as fileblock.add.unpersisted). Body is plain text.
           content:
@@ -6074,6 +6086,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as fileblock.remove.unpersisted). Body is plain text.
           content:
@@ -6315,6 +6328,10 @@ paths:
             `allow` or `deny` (including an empty value from an older version
             and the legacy `block`), the note that it was applied as deny; the
             same note is recorded in the `config.rollback` audit detail.
+            On a managed data-plane node `held_by_control_plane` (also on a
+            `dry_run` preview) lists the settings the rollback leaves exactly
+            as the control plane last published them (`id`, backup `key`);
+            every other setting of the version is restored (CFG-001).
           content:
             application/json:
               schema: { type: object, additionalProperties: true }
@@ -6613,7 +6630,7 @@ paths:
       operationId: setDPIBypass
       tags: [security]
       summary: Set DPI bypass hosts
-      description: Replaces the DPI content-scan bypass host list.
+      description: Replaces the DPI content-scan bypass host list. The list is cluster-synced (dpi_bypass_hosts), so on a control plane the change is published to data planes; a publish refusal adds cluster_publish_rejected. On a managed data plane the list is control-plane managed. A request that adds a host is refused with 409 before any change, and so is any change once the control plane has sent its list; until then (an older control plane, or one that sends none) a request that only removes hosts is accepted, because a removal only narrows the bypass.
       security:
         - sessionCookie: []
         - basicAuth: []
@@ -6638,7 +6655,7 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
-        '409': { description: 'Stale-writer fence conflict ({error, currentRevision, yourRevision}) — the surface changed since the asserted revision; nothing mutated.' }
+        '409': { description: 'Either the stale-writer fence conflict (JSON {error, currentRevision, yourRevision}) because the surface changed since the asserted revision, or on a managed data plane a plain-text refusal of a bypass list the control plane owns (an added host, or any change once the control plane has sent its list). Nothing mutated.' }
         '500':
           description: Applied in memory but failed to persist (fail-safe; audited as security.dpi_bypass.update_unpersisted). Body is plain text.
           content:
@@ -8160,6 +8177,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as bandwidth.create.unpersisted). Body is plain text.
           content:
@@ -8197,6 +8215,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as bandwidth.delete.unpersisted). Body is plain text.
           content:
@@ -8500,6 +8519,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as nodegroup.create.unpersisted). Body is plain text.
           content:
@@ -8533,6 +8553,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as nodegroup.delete.unpersisted). Body is plain text.
           content:
@@ -11431,6 +11452,7 @@ paths:
               schema: { type: string }
               example: "a commit comment is required"
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
   /api/policy/draft/revert:
     post:
       operationId: revertPolicyDraft
@@ -12041,6 +12063,7 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '404': { $ref: '#/components/responses/PlainNotFound' }
 
   /api/syslog:
@@ -12145,6 +12168,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as settings.otlp.unpersisted). Body is plain text.
           content:
@@ -12299,7 +12323,7 @@ paths:
       operationId: addBlocklistEntry
       tags: [policy]
       summary: Add blocklist entry
-      description: Add blocklist entry.
+      description: Add blocklist entry. On a managed data plane that enforces its control plane's allow mode the request is refused with 409 before any change (a listed host is an allowed host there, so a local entry would widen the control plane's policy); in block mode a local entry is only a restriction and is accepted.
       security:
         - sessionCookie: []
         - basicAuth: []
@@ -12324,6 +12348,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as blocklist.add.unpersisted). Body is plain text.
           content:
@@ -12367,6 +12392,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
         '500':
           description: Applied in memory but failed to persist (audited as blocklist.remove.unpersisted, blocklist.bulk_remove.unpersisted or blocklist.cleanup.unattributed.unpersisted). Body is plain text.
           content:
@@ -12473,6 +12499,7 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
   /api/geoip:
     get:
       operationId: getGeoIP
@@ -12575,6 +12602,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
     delete:
       operationId: deleteURLCatHost
       tags: [policy]
@@ -12619,6 +12647,7 @@ paths:
               schema: { $ref: '#/components/schemas/ClusterSettingResult' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
   /api/urlcat/lookup:
     get:
       operationId: lookupURLCategory
@@ -13045,7 +13074,7 @@ paths:
       operationId: setContentScanBypass
       tags: [security]
       summary: Set DPI bypass (legacy alias)
-      description: Set DPI bypass (legacy alias).
+      description: Set DPI bypass (legacy alias of PUT /api/dpi/bypass). Replaces the DPI content-scan bypass host list. The list is cluster-synced (dpi_bypass_hosts), so on a control plane the change is published to data planes; a publish refusal adds cluster_publish_rejected. On a managed data plane the list is control-plane managed. A request that adds a host is refused with 409 before any change, and so is any change once the control plane has sent its list; until then (an older control plane, or one that sends none) a request that only removes hosts is accepted, because a removal only narrows the bypass.
       security:
         - sessionCookie: []
         - basicAuth: []
@@ -13070,6 +13099,7 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { description: 'Either the stale-writer fence conflict (JSON {error, currentRevision, yourRevision}) because the surface changed since the asserted revision, or on a managed data plane a plain-text refusal of a bypass list the control plane owns (an added host, or any change once the control plane has sent its list). Nothing mutated.' }
   /api/logs:
     get:
       operationId: getLogs

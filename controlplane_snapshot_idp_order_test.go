@@ -127,8 +127,8 @@ func TestSnapshotDeltaDrift_LeavesIdPAndExternalAuthUntouched(t *testing.T) {
 	trustForwardedHeaders = false
 
 	snap.IdPProfiles = []*IdPProfile{ldapTestProfile("ldap-good", "Good AD")}
-	snap.ProxyBaseURL = "https://new.example"
-	snap.TrustForwardedHeaders = true
+	snap.ProxyBaseURL = presencePtr("https://new.example")
+	snap.TrustForwardedHeaders = presencePtr(true)
 	chain := []blocklistDelta{{Added: []string{"delta-added.example"}}}
 	if err := applyBlocklistDeltaSnapshot(snap, chain, "deadbeefdeadbeef"); err == nil || !strings.Contains(err.Error(), "blocklist drift") {
 		t.Fatalf("premise: a wrong target fingerprint must be refused as drift, got %v", err)

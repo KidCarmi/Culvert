@@ -1393,7 +1393,16 @@ const syslogUDPCaveat = " (UDP: delivery to the collector cannot be confirmed �
 //   - clean → ok, carrying the cumulative drop count so a HISTORY of transient
 //     loss stays visible after recovery.
 func checkSyslogFeedDelivery() (OperatorContractCheck, bool) {
-	snap := syslogFeedState()
+	return syslogFeedDeliveryRow(syslogFeedState())
+}
+
+// syslogFeedDeliveryRow is checkSyslogFeedDelivery's verdict over ONE
+// snapshot, and reads nothing else. It is split out so every branch can be
+// driven from a fixed snapshot: several are reachable through the live Writer
+// only by racing its delivery and drop accounting (the "lost to an earlier
+// target" arm was covered only by chaos gates whose drop count depends on when
+// a queue fills — CI-REDESIGN §29).
+func syslogFeedDeliveryRow(snap syslogFeedSnapshot) (OperatorContractCheck, bool) {
 	if !snap.Configured {
 		return OperatorContractCheck{}, false
 	}

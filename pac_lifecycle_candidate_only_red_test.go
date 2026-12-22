@@ -246,7 +246,7 @@ func TestPACBoundary_V2b_CandidateOnlyRollbackDefersWhileSettlementCannotPersist
 	cur := pacProfiles.Get()
 	rb := configBackup{Version: configBackupVersion, PACProfiles: append(cur.Profiles, pacCandidateOnlySpec("Added by rollback")), PACPools: cur.Pools,
 		PACProxyHost: pacStore.Get().ProxyHost, PACProxyPort: pacStore.Get().ProxyPort, PACExclusions: pacStore.Get().Exclusions}
-	if err := applyPACFromBackup(&rb); err == nil {
+	if err := applyPACFromBackup(&rb, currentLocalAuthority()); err == nil {
 		t.Error("the rollback must report the deferred PAC profiles slice")
 	}
 	if _, exists := pacProfiles.ProfileByID(pacCandidateOnlyID); exists {
