@@ -137,42 +137,31 @@ jobs:
           echo "proxy_core=$proxy_core security=$security docker=$docker deps=$deps tests=$tests packaging=$packaging release=$release maint=$maint terraform=$terraform image_needed=$image_needed"
 
   trial:
-    name: "trial ${{ matrix.arm }} ${{ matrix.rep }}"
+    name: "trial same-machine ${{ matrix.rep }}"
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
         rep: [1, 2, 3, 4]
-        arm: [control, root, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-go-cache
-      - name: Tests
+      - name: Both arms on this machine
         env:
           TEST_SEED: "20260421"
-          ARM: ${{ matrix.arm }}
-        run: |
-          set -euo pipefail
-          go list ./... > all.txt
-          root=$(go list .)
-          case "$ARM" in
-            control) cp all.txt pk.txt ;;
-            root) grep -Fx "$root" all.txt > pk.txt ;;
-            rest) grep -Fxv "$root" all.txt > pk.txt ;;
-          esac
-          echo "PKGS $(wc -l < pk.txt) of $(wc -l < all.txt)"
-          s=$(date +%s)
-          xargs go test -count=2 -shuffle=on -timeout=35m < pk.txt 2>&1 | tee determinism.log
-          echo "TESTSECS $(( $(date +%s) - s ))"
-      - name: Calibrate
-        if: always()
+          REP: ${{ matrix.rep }}
         run: |
           set -euo pipefail
           lscpu | grep 'Model name'
-          # Fixed CPU work, alone on the machine: compile the standard library cold, twice.
-          for i in 1 2; do
-            c=$(mktemp -d); s=$(date +%s%N)
-            GOCACHE=$c go build std
-            echo "CALMS $(( ($(date +%s%N) - s)/1000000 ))"; chmod -R u+w "$c"; rm -rf "$c"
+          go mod download
+          base=$(go env GOCACHE)
+          for a in whole root; do cp -a "$base" "$RUNNER_TEMP/cache-$a"; done
+          df -h "$RUNNER_TEMP" | tail -1
+          if [ $((REP % 2)) = 1 ]; then order="whole root"; else order="root whole"; fi
+          for a in $order; do
+            pk=./...; [ "$a" = root ] && pk=.
+            s=$(date +%s)
+            GOCACHE="$RUNNER_TEMP/cache-$a" go test -count=2 -shuffle="100$REP" -timeout=35m $pk 2>&1 | tee "$a.log" | grep -E '^(ok|FAIL|--- FAIL|panic:)'
+            echo "ARM $a WALL $(( $(date +%s) - s ))"
           done
