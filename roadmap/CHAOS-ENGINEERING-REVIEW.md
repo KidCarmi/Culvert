@@ -8,6 +8,58 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-23 — `CHAOS-151` CLAIMED (placeholder, commit one). Domain: the
+DURABILITY OF THE ONE BIT THAT DECIDES WHETHER CDR RUNS AT ALL — the write half
+of the runtime-enable sentinel, whose read half CHAOS-143 (#2343, open) is
+hardening. `setCDRRuntimeEnabled` creates it with a bare
+`os.WriteFile(cdrRuntimeEnabledPath, nil, 0o600)` (`cdrstore.go:478`) and
+removes it with a bare `os.Remove` (`cdrstore.go:466`): neither fsyncs the file
+nor the parent directory, so the admin toggle and the first-enrollment
+auto-enable both report success as soon as the create reaches the PAGE CACHE.
+Measured at `8b05324` through `internal/fileutil`'s own comparison, straced:
+the sentinel write is one `openat(".../cdr_enabled", O_WRONLY|O_CREAT|O_TRUNC,
+0600)` and a close — **no `fsync` on the file, no `fsync` on `/data`, no
+rename** — against `AtomicWrite`'s `openat(tmp, O_RDWR|O_CREAT|O_EXCL)` →
+`fsync` → `renameat` → `openat("/data")` → `fsync`. Three facts compose. (1) On
+a GUI-enabled deployment — `cdr.enabled` absent from YAML and CLI, the
+documented way to turn CDR on "without restarting Culvert" (`cdrstore.go:442-444`)
+— that empty file is the ONLY durable record: `apiCDRConfigToggle` writes no
+config version by design (`cdr_ui.go:178`, pinned by
+`cdr_hygiene_no_versioning_test.go`) and CDR is absent from the rollback
+surface. (2) `cfg.Enabled` is load-bearing in the proxy's own words:
+`cdrUnavailableFailsClosed` is `cfg.Enabled && !cfg.CDRFailOpen()`
+(`cdr_proxy.go:665`) and `safeCDRSanitize` returns `cdrPassSkipped("SKIPPED")`
+the moment it is false (`cdr_proxy.go:207`), so losing that bit does not
+degrade the fail-CLOSED posture a prior round installed for an unavailable
+Sluice — it DELETES it, and every document is forwarded unsanitized. (3)
+Nothing reconciles or reports: `loadCDR` returns at the ordinary disabled path
+(`cdr_startup.go:47-49`) with no log line, `statCDRFailClosed` never moves because from the proxy's view
+CDR was never on, and the audit trail still says the operator enabled it. The
+window is the filesystem's writeback interval — ext4's default `commit=5` — and
+every item in this register's own simulate list reaches it: power loss, kernel
+panic, node reboot, SIGKILL of the container host. The ASYMMETRY is inside this
+one subsystem: the instance registry (`cdrstore.go:179`) and the enrollment
+receipts (`cdr_enroll_receipts.go:246`) go through `fileutil.AtomicWrite`, and
+the credential staging files through `WriteFileExclusive` under a comment on why
+`os.WriteFile` is unsafe (`cdr_health.go:371-382`) — so after the crash the
+registry still lists the enrolled instance and the receipt still says it
+enrolled, and the single file that was lost is the one that decides whether the
+control runs. That is precisely the "registry has entries but no client
+dialled" hole auto-enable was invented to close (`cdr_ui.go:498-502`),
+re-entered through the back door. Id claimed in this committed row before any
+code was written, per the convention below and checked against `origin/main`
+rather than the working tree per the 2026-09-25 amendment: `CHAOS-137` is the
+highest id anywhere on `origin/main` (at `8b05324`), and the open-PR sweep shows
+`CHAOS-138` (#2292), `139` (#2297), `140` (#2304), `141` (#2313), `142` (#2318),
+`143` (#2343), `144` (#2348), `145` (#2362), `146` (#2374), `147` (#2390), `148`
+(#2418), `149` (#2428) and `150` (#2444) held by open, unmerged pull requests,
+so the highest claimed anywhere is 150 and this round takes 151 and will not
+move. #2343 is adjacent and is NOT duplicated: it rewrites the READ
+(`cdrRuntimeEnabled`/`cdrRuntimeEnableState`) and does not touch
+`setCDRRuntimeEnabled`, so the two changes occupy disjoint lines of the same
+file; this round is based on `origin/main` and mixes none of that branch's
+behavior in.**
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind
