@@ -213,6 +213,10 @@ services:
     # command to it, so the shell must live in entrypoint. Otherwise the argv
     # is "./culvert sh -c ...", which the binary refuses (CHAOS-121/122).
     entrypoint: ["/bin/sh", "-c"]
+    # Must exceed the binary's 51s worst-case shutdown (45s envelope plus two 3s
+    # hook graces). Docker's default 10s SIGKILLs the node mid-drain, before its
+    # durable flushes (CHAOS-56/121).
+    stop_grace_period: 60s
     command:
       - |
         ARGS="-port 8080
