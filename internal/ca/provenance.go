@@ -86,6 +86,7 @@ func (cm *Manager) SetLegacyProvenance(p Provenance) {
 func (cm *Manager) installCALocked(cert *x509.Certificate, key *ecdsa.PrivateKey, p Provenance) {
 	cm.caCert = cert
 	cm.caKey = key
+	cm.keyMismatch = !keyMatchesCert(cert, key)
 	cm.provenance = p
 	// A CA that is not its own issuer is an intermediate: the client's trust
 	// anchor is further up, so the client can only build a path if this

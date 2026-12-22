@@ -94,6 +94,9 @@ type Manager struct {
 	caCert      *x509.Certificate
 	caKey       *ecdsa.PrivateKey
 	keyProvider KeyProvider // optional external HSM/KMS signer
+	// keyMismatch records that caKey is not caCert's key, so nothing can be
+	// signed (see ErrCAKeyMismatch). Set by installCALocked; guarded by mu.
+	keyMismatch bool
 	// provenance is who may renew caCert; legacyProvenance is the operator's
 	// classification for bundles that carry no record; caChainRaw is caCert's
 	// DER when it is an intermediate that must be served with every leaf.
