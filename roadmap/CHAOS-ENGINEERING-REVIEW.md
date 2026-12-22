@@ -60,6 +60,74 @@ move. #2343 is adjacent and is NOT duplicated: it rewrites the READ
 file; this round is based on `origin/main` and mixes none of that branch's
 behavior in.**
 
+The 2026-12-23 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-23.md) —
+CHAOS-151 (THE ON-SWITCH THAT WAS NEVER WRITTEN DOWN). An operator enabled a
+content-sanitization control, the API confirmed it, the audit log recorded it,
+and a power loss five seconds later returned the node to "CDR off" with every
+other trace of the decision intact. `setCDRRuntimeEnabled` created
+`<dataDir>/cdr_enabled` with a bare `os.WriteFile` and removed it with a bare
+`os.Remove`. Measured, not argued — straced at `8b05324` against
+`internal/fileutil`'s own comparison, the create is one
+`openat(".../cdr_enabled", O_WRONLY|O_CREAT|O_TRUNC, 0600)`, one zero-length
+`write` and a close, with NO `fsync` on the file, none on `/data` and no
+rename, against `AtomicWrite`'s `openat(tmp, O_RDWR|O_CREAT|O_EXCL)` → `fsync`
+→ `renameat` → `openat("/data")` → `fsync`. So the toggle answered 200 FROM THE
+PAGE CACHE while the contract its own caller states is the opposite:
+"setCDREnabledRuntime is durable-or-nothing" (`cdr_ui.go:504-508`) was
+documentation of an intent, not of the code. Three facts compose it into a
+security defect: on a GUI-enabled deployment that empty file is the WHOLE of the
+operator's decision (no configuration version by design, absent from the
+rollback surface, no second copy); `cfg.Enabled` is load-bearing on the data
+path in the proxy's own words, since `cdrUnavailableFailsClosed` is
+`cfg.Enabled && !cfg.CDRFailOpen()` and `safeCDRSanitize` returns
+`cdrPassSkipped("SKIPPED")` the instant it is false — so losing the bit does not
+DEGRADE the fail-closed posture an earlier round installed for an unreachable
+Sluice, it DELETES it, and every document is forwarded unsanitized; and nothing
+reconciles or reports, because the lost enablement produces the ordinary
+"CDR is off" boot, `culvert_cdr_fail_closed_total` cannot move when the proxy
+never saw CDR on, and the audit trail still says the operator enabled it.
+**The asymmetry is inside this one subsystem**, which is how it was found rather
+than guessed: the instance registry and the enrollment receipts already go
+through `fileutil.AtomicWrite` and the credential staging files through
+`WriteFileExclusive` under a comment on why `os.WriteFile` is unsafe, so after
+the crash the registry still lists the enrolled instance and the receipt still
+says it enrolled — the single file that did not survive is the one that decides
+whether the control runs, which is exactly the "registry has entries but no
+client dialled" hole auto-enable was invented to close, re-entered through the
+back door. Shipped: ENABLE goes through the durable-write chokepoint, which also
+renames OVER a symlink standing at the predictable path rather than writing
+through it and reports to the CHAOS-45 observers, so a read-only or full data
+directory now degrades the storage row and fires the same alert it does for
+every other persisted store instead of reaching only the admin who clicked;
+DISABLE fsyncs the parent directory, but ONLY when a file was actually removed,
+so an already-absent sentinel stays the idempotent no-op it has always been; and
+a failure in either direction leaves `cfg.Enabled` unchanged in memory, so the
+process keeps the posture whose durability it could confirm. Six gates including
+two negative controls and a structural wall over the function's own call set,
+with five mutations each caught — the discriminating one is `WriteFileExclusive`
+(durable, but deliberately OFF the observed chokepoint), the plausible wrong fix,
+caught by the observability gates and NOT by the symlink gate since it clears the
+link itself. **Deliberately NOT done, and recorded:** a boot-time check that
+re-enables, or merely warns, when the registry holds instances and the sentinel
+is absent — that disk state is IDENTICAL to an administrator who disabled CDR
+and kept the enrollment, so the inference is wrong for a legitimate
+configuration and the warning would fire on every boot of every such node;
+giving the enablement a second durable home would make a detector sound but
+reverses a recorded, tested exclusion and widens the rollback surface, and
+belongs to a round that can weigh those semantics. Residual, carried forward:
+nodes that already lost a sentinel are not findable by this change and the
+operator doc now names the crash window as the first thing to rule out; the
+enablement still has exactly one durable home; a directory fsync is a barrier,
+not a guarantee against a lying disk cache or a volume that acknowledges `fsync`
+without committing; and the crash itself is modelled rather than produced — the
+syscall difference and the consequence of a lost create are both measured, but
+no test cuts power mid-write. Adjacent and NOT duplicated: #2343 (CHAOS-143,
+open) rewrites the READ half of this same sentinel and does not touch
+`setCDRRuntimeEnabled`, so the two changes occupy disjoint lines of the same
+file; this round is based on `origin/main` and mixes none of that branch's
+behavior in.
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind

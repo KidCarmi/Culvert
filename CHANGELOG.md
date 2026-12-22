@@ -9,6 +9,32 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Turning CDR on now survives a power loss (CHAOS-151).** The admin toggle
+  and the first-enrollment auto-enable record the decision in one empty file,
+  `<dataDir>/cdr_enabled` — on a deployment enabled through the GUI that file is
+  the *only* durable record, because `PUT /api/cdr/config` writes no
+  configuration version by design and CDR is not in the configuration rollback
+  surface. It was created with a plain `os.WriteFile`: one
+  `openat(O_WRONLY|O_CREAT|O_TRUNC)` and a close, with no `fsync` on the file
+  and none on the data directory, so the API answered 200 while the change
+  existed only in the page cache. A power loss, kernel panic or node reboot
+  inside the filesystem's writeback window (ext4's default is five seconds)
+  could therefore lose an enablement that had already been confirmed and
+  audited, and bring CDR back **disabled** — while the instance registry and
+  the enrollment receipt, both already durable, still said the Sluice instance
+  was enrolled. Because `cdr.fail_mode` deliberately says nothing about a
+  feature that is off, that did not *degrade* a fail-closed deployment's
+  posture for a document CDR cannot scan: it removed it, and every document was
+  forwarded unsanitized with no log line and no counter. Both transitions are
+  now durable — the create goes through the same chokepoint as every other
+  persisted store (content and parent-directory `fsync`, and a rename over the
+  path rather than a write through a symlink standing at it), and a removal
+  fsyncs the directory so a disable cannot be undone by a crash either. A
+  toggle that cannot be made durable now answers **500** and leaves the running
+  process on its previous posture, and the failure is counted, surfaced in the
+  operator contract's storage row and alerted like any other failed durable
+  write, instead of reaching only the one admin who clicked. An already-absent
+  sentinel stays the idempotent no-op it has always been.
 - **The admin-panel IP allowlist can no longer lock out the admin who sets
   it, and a save that failed is no longer reported as saved (F11).**
   `POST /api/ui-allow-ips` accepted a list that left out the caller's own

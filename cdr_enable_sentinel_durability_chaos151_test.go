@@ -45,7 +45,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -399,6 +398,6 @@ func TestCDRSentinel_WriteHalfKeepsTheDurableChokepoint(t *testing.T) {
 		}
 	}
 	if t.Failed() {
-		t.Log(fmt.Sprintf("calls found: %v", called))
+		t.Logf("calls found: %v", called)
 	}
 }
