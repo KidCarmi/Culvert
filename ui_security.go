@@ -333,6 +333,9 @@ func apiSecurity(w http.ResponseWriter, r *http.Request) {
 		if body.RateLimitExemptDel != "" {
 			rl.RemoveExemption(body.RateLimitExemptDel)
 		}
+		// ADR-0066 RC3: only the settings this body submitted become
+		// saved-authoritative (an exemption-only edit claims neither).
+		claimAdminSettings(securityUpdateClaims(body.IPFilterMode, body.IPAdd, body.IPRemove, body.RateLimitRPM != nil))
 		finishSecurityUpdate(w, r)
 
 	default:

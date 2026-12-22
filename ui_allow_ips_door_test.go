@@ -260,6 +260,31 @@ func TestUIAllowIPsDoor_EmptyListAlwaysAccepted(t *testing.T) {
 	}
 }
 
+// ADR-0066 RC3: only a list the door applied is claimed as saved. A refused one
+// must leave no marker, or the next unrelated save would pin the untouched
+// value over config.yaml.
+func TestUIAllowIPsDoor_OnlyAnAppliedListIsMarkedSaved(t *testing.T) {
+	uiAllowIsolate(t)
+	prev := adminSettingClaims.Swap(0)
+	t.Cleanup(func() { adminSettingClaims.Store(prev) })
+
+	for _, ips := range [][]string{{"10.0.0.0/8"}, {"not-a-cidr"}} {
+		rec := httptest.NewRecorder()
+		apiUIAllowIPs(rec, uiAllowReq(t, "203.0.113.9:5555", ips))
+		if rec.Code == http.StatusOK {
+			t.Fatalf("list %v was accepted; the test needs a refusal", ips)
+		}
+		if adminSettingClaim(adminSettingClaims.Load())&claimUIAllowIPs != 0 {
+			t.Errorf("refused list %v was marked as saved", ips)
+		}
+	}
+	rec := httptest.NewRecorder()
+	apiUIAllowIPs(rec, uiAllowReq(t, "203.0.113.9:5555", []string{}))
+	if rec.Code != http.StatusOK || adminSettingClaim(adminSettingClaims.Load())&claimUIAllowIPs == 0 {
+		t.Errorf("cleared list: status %d, claims %b; want 200 and the allow-list claim", rec.Code, adminSettingClaims.Load())
+	}
+}
+
 // A caller whose address cannot be parsed is refused for any non-empty list:
 // the guard would refuse that caller too.
 func TestUIAllowIPsDoor_UnparsableCallerRefused(t *testing.T) {
