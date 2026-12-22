@@ -2040,6 +2040,10 @@ components:
       additionalProperties: true
       properties:
         active: { type: boolean }
+        stranded_nodes:
+          type: array
+          items: { type: string }
+          description: Nodes that still hold a certificate from the previous cluster CA, which this control plane no longer trusts. They must be revoked and re-enrolled. Present only while active is true; empty while the overlap holds.
     SupportRetention:
       type: object
       required: [keep, max_age_days]

@@ -9,6 +9,16 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **The console names data-plane nodes that a cluster-CA rotation locked out.**
+  If a control plane restarts during a rotation and cannot reinstate the
+  previous CA, the nodes that had not renewed are refused at mTLS. Only a
+  startup log line said so, while the Cluster view kept showing the rotation as
+  "In Progress". The CA Rotation Progress panel now reads "Nodes locked out",
+  names the nodes and gives the recovery steps; `GET /api/cluster/rotation` adds
+  `stranded_nodes`; and the `cluster_ca` Diagnostics row fails with the count.
+  The runbook now says to revoke a stranded node before re-enrolling it, because
+  a new token is denied until then. What the control plane trusts is unchanged.
+
 - **The admin-panel IP allowlist can no longer lock out the admin who sets
   it, and a save that failed is no longer reported as saved (F11).**
   `POST /api/ui-allow-ips` accepted a list that left out the caller's own
