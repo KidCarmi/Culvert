@@ -5479,6 +5479,76 @@ cost shows up under bursts of concurrent pull requests.
     record.
 * **The lane is the next lever** (ADR-0067).
 
+## 32. The Determinism job bounds code PRs (2026-12-22)
+
+### 32.1 What bounds what
+
+**Observed.** In every sampled Deep PR gate run where Determinism ran (22 pull
+request runs, 2026-12-21T10:35Z to 12-22T02:03Z), it was the last job to end, at
+17–22 min. The next Deep job ended by about minute 5. The Fast gate's median is 11–14 min
+(§31.4), so Determinism sets how long a code PR waits. On `main` it also ends
+last in the QA gate, with the Maintenance Agent job 1.5–4 min behind it.
+
+The root package is one process and accounts for almost all of the job. In a
+local profile (`-count=2`, before §32.2) it took 1,075 s of wall time and 580 s of CPU, so it
+waits for nearly half of its time, mostly on real production timeouts. Its
+median was 661 s in the September Deep cohort and 1,002 s over 17 December
+runs.
+
+### 32.2 Adopted: CA bundles at the PBKDF2 floor in root's tests
+
+[#2440](https://github.com/KidCarmi/Culvert/pull/2440). Four paired Deep dispatches, `main` against the change. Rule
+set beforehand: adjusted time lower in at least 3 of 4, median at most −3 %.
+
+* Adjusted for runner speed: −0.6, −12.9, −7.1, −9.7 % (median −8.4 %).
+* Unadjusted: lower in 3 of 4, median −5.7 %.
+* First QA run on `main` afterwards: root 835 s, against 926 s in the run
+  before. One run each, so this is consistent with the trial, not proof.
+
+### 32.3 Rejected: root in its own Determinism job
+
+The contract would not change: each package is already its own process. The
+gain would come from root no longer sharing its runner with other packages.
+
+| Trial | Result | Status |
+|---|---|---|
+| [1](https://github.com/KidCarmi/Culvert/actions/runs/50943940245) | the trial workflow dropped a job that a root test reads; every job running root failed that test | invalid, discarded |
+| [2](https://github.com/KidCarmi/Culvert/actions/runs/50947354530), separate runners | adjusted: 3 of 4, median 288 s; unadjusted: 2 of 4, median 45 s | not used, see below |
+| [3](https://github.com/KidCarmi/Culvert/actions/runs/50950986069), same runner, order alternated | 104, 81, 91, 79 s saved; 4 of 4, **median 86 s** | decisive |
+
+* Rule for trial 3, set beforehand and final: median saving of at least 90 s.
+  **86 s misses it, so it is rejected.** The gain is real (about 9 % of the
+  job) but was judged against the cost of one more runner on every
+  Determinism run, which adds queueing in bursts (§31.4).
+* **Trial 2 passed the letter of its rule and was not adopted.** It scaled
+  times by a fixed compile job. That job varied 1.7× between runners while
+  root varied about 10 %, because root mostly waits. The scaling created most
+  of the "saving".
+* **Method note:** do not scale a workload that waits by a CPU benchmark. Run
+  both arms on one runner instead.
+
+### 32.4 Rejected: `t.Parallel` on tests without shared state
+
+A call-graph scan found root tests of 1 s or more that touch at most three
+package variables: about 190 s per double run. The 14 best candidates were
+measured alone, locally: 92 and 83 s sequentially, 31 and 31 s in parallel.
+
+* **Saving: 56 s, against a bar of 60 s set beforehand.** It is also an upper
+  bound for those tests.
+* Root has no parallel tests, and some of its audit-ring assertions rely on
+  that. The gain does not justify changing the convention.
+
+### 32.5 What is left
+
+* **Shorter waits in the slowest tests:** not pursued. They wait out real
+  production limits, so shortening them means changing production code or
+  weakening the test.
+* **Sharding root's double run:** not pursued. Tests on different runners
+  cannot expose interference with each other, which is what this job checks.
+* **Moving tests out of root** (package isolation, below) is the remaining
+  structural lever. Each package becomes its own process and runs beside the
+  others, with the contract intact.
+
 ## Package-isolation follow-up (2026-09-30)
 
 The new [package-isolation program](PACKAGE-ISOLATION.md) revisits current root
