@@ -111,7 +111,7 @@ func run(cmd string, args []string, out io.Writer) error {
 	case "approve":
 		return runApprove(reg, args, out)
 	case "verify-verdict":
-		return runVerifyVerdict(args, out)
+		return runVerifyVerdict(reg, args, out)
 	case "dashboard":
 		return runDashboard(reg, args, out)
 	}
@@ -473,7 +473,7 @@ func verdictInput(artifact, notices string) (*compliance.VerdictInput, error) {
 
 // runVerifyVerdict checks that a stored verdict authorizes the file in hand
 // under the registry in hand.
-func runVerifyVerdict(args []string, out io.Writer) error {
+func runVerifyVerdict(reg *compliance.Registry, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("verify-verdict", flag.ContinueOnError)
 	verdict := fs.String("verdict", "", "verdict JSON written by approve")
 	artifact := fs.String("artifact", "", "the artifact about to be distributed")
@@ -503,7 +503,7 @@ func runVerifyVerdict(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := report("verdict "+*verdict, compliance.VerifyVerdict(&v, digest, rev, *profile, *require)); err != nil {
+	if err := report("verdict "+*verdict, compliance.VerifyVerdict(reg, time.Now(), &v, digest, rev, *profile, *require)); err != nil {
 		return err
 	}
 	say(out, "%s: the verdict is for this artifact and this registry; distribution approved: %t\n", *artifact, v.DistributionApproved)

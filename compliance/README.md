@@ -115,7 +115,9 @@ supplier approval only with `-require-approval`, and otherwise records it.
 `verify-verdict -verdict v.json -artifact <file> -profile <id>` recomputes the
 file's digest and the policy revision and refuses a verdict issued for another
 file, another profile or an earlier registry. It recomputes the two summary
-flags from the checks, so editing a flag changes nothing. A commercial channel
+flags from the checks, so editing a flag changes nothing. It also judges the
+registry again on the day it runs: an approval or exception that has expired
+since changes no file, so the verdict would otherwise outlive it. A commercial channel
 adds `-require-approval`.
 
 The release job (`ci.yml`) issues and signs a verdict for the two linux/amd64

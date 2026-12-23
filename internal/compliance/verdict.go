@@ -233,8 +233,23 @@ func sourceObligationProblems(r *Registry, bi *BinaryInfo) []string {
 // hand under the registry in hand. actualDigest and policyRevision are
 // computed by the caller from the real file and the real registry; nothing
 // in the verdict is trusted to describe them.
-func VerifyVerdict(v *Verdict, actualDigest, policyRevision, profile string, requireApproval bool) []string {
+//
+// The registry is also judged again at now. A date passing (an approval or
+// an exception expiring) changes no registry byte, so the policy revision
+// still matches while a fresh evaluation would refuse; a verdict must not
+// outlive the approvals it was issued under.
+func VerifyVerdict(r *Registry, now time.Time, v *Verdict, actualDigest, policyRevision, profile string, requireApproval bool) []string {
 	var p problems
+	for _, why := range Validate(r, now) {
+		p.addf("the registry no longer validates today: %s", why)
+	}
+	if requireApproval {
+		if blockers, err := ReleaseBlockers(r, profile); err != nil {
+			p.addf("%v", err)
+		} else if len(blockers) > 0 {
+			p.addf("profile %s has %d supplier use(s) not approved today", profile, len(blockers))
+		}
+	}
 	if v.Schema != VerdictSchema {
 		p.addf("verdict schema %d is not %d", v.Schema, VerdictSchema)
 		return p

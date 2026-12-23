@@ -78,7 +78,7 @@ func TestVerdict_SoundArtifactIsVerifiedAndApproved(t *testing.T) {
 	if v.Artifact.SHA256 != digestA || v.PolicyRevision != policy1 || v.SourceRevision != commitA || v.Profile != "commercial-container" {
 		t.Fatalf("the verdict does not record what it was issued for: %+v", v)
 	}
-	if p := VerifyVerdict(v, digestA, policy1, "commercial-container", true); len(p) != 0 {
+	if p := VerifyVerdict(r, fixtureDay, v, digestA, policy1, "commercial-container", true); len(p) != 0 {
 		t.Fatalf("the verdict must authorize its own artifact: %v", p)
 	}
 }
@@ -123,7 +123,7 @@ func TestVerdict_EachArtifactRequirementIsEnforced(t *testing.T) {
 			if !strings.Contains(failedChecks(v), c.want) {
 				t.Fatalf("check %s must fail; failed checks: %q", c.want, failedChecks(v))
 			}
-			if p := VerifyVerdict(v, in.ActualDigest, policy1, in.Profile, false); len(p) == 0 {
+			if p := VerifyVerdict(r, fixtureDay, v, in.ActualDigest, policy1, in.Profile, false); len(p) == 0 {
 				t.Fatal("an unverified artifact's verdict must not verify, even without requiring approval")
 			}
 		})
@@ -140,10 +140,10 @@ func TestVerdict_VerifiedIsNotApproved(t *testing.T) {
 	if !v.ArtifactVerified || v.DistributionApproved {
 		t.Fatalf("want verified and not approved; got verified=%t approved=%t (%s)", v.ArtifactVerified, v.DistributionApproved, failedChecks(v))
 	}
-	if p := VerifyVerdict(v, digestA, policy1, in.Profile, false); len(p) != 0 {
+	if p := VerifyVerdict(r, fixtureDay, v, digestA, policy1, in.Profile, false); len(p) != 0 {
 		t.Fatalf("without requiring approval the verified file passes: %v", p)
 	}
-	wantProblem(t, VerifyVerdict(v, digestA, policy1, in.Profile, true), "distribution under profile commercial-container is not approved")
+	wantProblem(t, VerifyVerdict(r, fixtureDay, v, digestA, policy1, in.Profile, true), "distribution under profile commercial-container is not approved")
 }
 
 // A verdict that passed cannot be carried to another file, another profile
@@ -153,30 +153,30 @@ func TestVerdict_CannotBeReused(t *testing.T) {
 	in := verdictInput(t, r)
 	good := evaluate(t, r, in)
 
-	wantProblem(t, VerifyVerdict(good, digestB, policy1, in.Profile, true), "A verdict authorizes only the file it was issued for")
-	wantProblem(t, VerifyVerdict(good, digestA, policy2, in.Profile, true), "Evaluate the artifact again")
-	wantProblem(t, VerifyVerdict(good, digestA, policy1, "commercial-ova", true), `the verdict is for profile "commercial-container", not "commercial-ova"`)
+	wantProblem(t, VerifyVerdict(r, fixtureDay, good, digestB, policy1, in.Profile, true), "A verdict authorizes only the file it was issued for")
+	wantProblem(t, VerifyVerdict(r, fixtureDay, good, digestA, policy2, in.Profile, true), "Evaluate the artifact again")
+	wantProblem(t, VerifyVerdict(r, fixtureDay, good, digestA, policy1, "commercial-ova", true), `the verdict is for profile "commercial-container", not "commercial-ova"`)
 
 	fixtureUse(r).Approval, fixtureUse(r).VerifiedBy = "pending", ""
 	forged := evaluate(t, r, in)
 	forged.DistributionApproved = true
-	wantProblem(t, VerifyVerdict(forged, digestA, policy1, in.Profile, true), "summary does not follow from its checks")
+	wantProblem(t, VerifyVerdict(r, fixtureDay, forged, digestA, policy1, in.Profile, true), "summary does not follow from its checks")
 
 	stripped := evaluate(t, r, in)
 	stripped.Checks = stripped.Checks[:len(stripped.Checks)-1]
 	stripped.DistributionApproved = true
-	wantProblem(t, VerifyVerdict(stripped, digestA, policy1, in.Profile, true), "carries no supplier-approval check")
+	wantProblem(t, VerifyVerdict(r, fixtureDay, stripped, digestA, policy1, in.Profile, true), "carries no supplier-approval check")
 
 	relabelled := evaluate(t, r, in)
 	for i := range relabelled.Checks {
 		relabelled.Checks[i].OK = true
 	}
 	relabelled.DistributionApproved = true
-	wantProblem(t, VerifyVerdict(relabelled, digestA, policy1, in.Profile, true), "is not approved")
+	wantProblem(t, VerifyVerdict(r, fixtureDay, relabelled, digestA, policy1, in.Profile, true), "is not approved")
 
 	old := *good
 	old.Schema = 0
-	wantProblem(t, VerifyVerdict(&old, digestA, policy1, in.Profile, true), "verdict schema 0 is not 1")
+	wantProblem(t, VerifyVerdict(r, fixtureDay, &old, digestA, policy1, in.Profile, true), "verdict schema 0 is not 1")
 }
 
 func TestVerdict_UnknownProfileIsAnError(t *testing.T) {
@@ -237,7 +237,24 @@ func TestVerdict_JSONRoundTrip(t *testing.T) {
 	if err := dec.Decode(&back); err != nil {
 		t.Fatal(err)
 	}
-	if p := VerifyVerdict(&back, digestA, policy1, "commercial-container", true); len(p) != 0 {
+	if p := VerifyVerdict(r, fixtureDay, &back, digestA, policy1, "commercial-container", true); len(p) != 0 {
 		t.Fatalf("round-tripped verdict: %v", p)
 	}
+}
+
+// A date passing changes no registry byte, so the policy revision still
+// matches. The verdict must stop authorizing once an approval it relied on
+// has expired.
+func TestVerdict_DoesNotOutliveAnExpiredApproval(t *testing.T) {
+	r := fixtureRegistry()
+	in := verdictInput(t, r)
+	v := evaluate(t, r, in)
+	if p := VerifyVerdict(r, fixtureDay, v, digestA, policy1, in.Profile, true); len(p) != 0 {
+		t.Fatalf("on the day of issue the verdict authorizes: %v", p)
+	}
+	later := fixtureDay.AddDate(5, 0, 0)
+	if fresh := Validate(r, later); len(fresh) == 0 {
+		t.Fatal("fixture changed: something in it is expected to have expired five years on")
+	}
+	wantProblem(t, VerifyVerdict(r, later, v, digestA, policy1, in.Profile, true), "the registry no longer validates today")
 }
