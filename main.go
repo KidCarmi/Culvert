@@ -1,5 +1,5 @@
 // Culvert — Enterprise-grade open source HTTP/HTTPS proxy
-// https://github.com/KidCarmi/Claude-Test
+// https://github.com/KidCarmi/Culvert
 package main
 
 import (
@@ -461,7 +461,7 @@ func parseFlags(s *startupState) {
 	s.uiAllowIP = flag.String("ui-allow-ip", "", "Comma-separated CIDRs/IPs allowed to access admin UI (empty=all)")
 	s.trustedProxyCIDRs = flag.String("trusted-proxy-cidrs", "", "Comma-separated CIDRs/IPs of reverse proxies whose X-Forwarded-For is trusted for admin-UI client-IP (empty=never trust XFF)")
 	s.sessionHrs = flag.Int("session-timeout", 0, "Admin UI session lifetime in hours (1-168, 0=default 8h)")
-	s.geoIPDB = flag.String("geoip-db", "", "Path to GeoLite2-Country.mmdb (empty=GeoIP disabled)")
+	s.geoIPDB = flag.String("geoip-db", "", "Path to a country MMDB database, e.g. GeoLite2-Country.mmdb (empty=GeoIP disabled)")
 	s.clamavAddr = flag.String("clamav-addr", "", "ClamAV address: unix:/run/clamav/clamd.sock or tcp:host:port")
 	s.yaraRulesDir = flag.String("yara-rules-dir", "", "Directory containing *.yar/*.yara YARA rule files")
 	s.threatFeedDB = flag.String("threat-feed-db", "", "Path for persisted threat feed JSON database")

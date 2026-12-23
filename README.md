@@ -42,7 +42,7 @@ docker compose up -d          # a working proxy + admin UI, no config required
 | **Policy** | Priority-ordered, first-match rules across 8 condition types; default-deny (Zero Trust); Allow / Drop / Block Page / Redirect actions; per-rule TLS inspect-or-bypass |
 | **Identity** | Proxy users: OIDC (Auth-Code + PKCE, token introspection), SAML 2.0, LDAP/AD; multi-IdP with email-domain routing. Admin console: local (bcrypt) accounts, TOTP 2FA, admin RBAC (admin/operator/viewer). Admin-console accounts never authenticate proxy traffic |
 | **Content security** | ClamAV antivirus, pure-Go YARA engine, URLhaus + OpenPhish threat feeds, regex DPI on decrypted responses, file-type blocking, domain blocklists, UT1 URL categories, [CDR](docs/operator/cdr-content-disarm-reconstruction.md) (Content Disarm & Reconstruction via the Sluice sidecar) |
-| **Observability** | Prometheus metrics, live SSE dashboard, structured JSON logs, syslog forwarding (RFC 3164/5424), signed webhook alerts, tamper-evident audit trail |
+| **Observability** | Prometheus metrics, live SSE dashboard, structured JSON logs, syslog forwarding (RFC 3164/5424), signed webhook alerts, admin audit trail |
 | **Distributed** | gRPC Control Plane / Data Plane with mTLS, config-snapshot sync, node groups, per-group bandwidth/QoS, config versioning, rolling upgrades, optional etcd fencing lease for HA |
 | **Supply chain** | Signed release catalog (Ed25519 + Sigstore keyless), digest-pinned image dispatch, SLSA L3 provenance, Cosign-signed artifacts |
 
@@ -309,7 +309,7 @@ Optional push export to an OTLP/HTTP collector (e.g. the OpenTelemetry Collector
 - **Syslog forwarding** - UDP/TCP, RFC 3164 and RFC 5424, for Splunk / Elastic / QRadar.
 - **Live SSE feed** - the Admin UI dashboard streams request activity in real time.
 - **Signed webhook alerts** - HMAC-SHA256 (`X-Culvert-Signature`) for threats, blocks, and lockouts.
-- **Tamper-evident audit trail** - JSONL of every admin action, enriched with the authenticated actor.
+- **Admin audit trail** - JSONL of every admin action, enriched with the authenticated actor. The file is append-only by convention, not cryptographically chained: forward it off-host (syslog) if you need tamper evidence.
 
 ---
 

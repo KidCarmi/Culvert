@@ -2902,7 +2902,10 @@ Firefox (all platforms):
         <div class="panel-header"><span class="panel-title">GeoIP Database</span></div>
         <div class="panel-body">
           <p class="hint">
-            MaxMind GeoLite2-Country database for country-level policy rules and traffic analytics.
+            Country database (MMDB format) for country-level policy rules and traffic analytics.
+            The database bundled in the Culvert container image is IP to Country Lite by
+            <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">DB-IP</a>, licensed CC BY 4.0.
+            If you supply your own file, its supplier's terms apply.
             Configure via <code>-geoip-db</code> flag or <code>proxy.geoip_db</code> in config YAML.
           </p>
           <div style="display:flex;gap:16px;flex-wrap:wrap">
@@ -11558,7 +11561,7 @@ async function loadGeoIPStatus() {
     setText('geoip-path', g.dbPath || '(not configured)');
     const ageEl = document.getElementById('geoip-age');
     if (typeof g.dbAgeDays === 'number') {
-      // MaxMind GeoLite2 country data degrades in accuracy as IP allocations
+      // Country data degrades in accuracy as IP allocations
       // shift; Culvert never auto-refreshes the file, so flag a stale build.
       const stale = g.dbAgeDays > 90;
       ageEl.textContent = g.dbAgeDays + ' day(s) (built ' + g.dbBuildDate.slice(0, 10) + ')' + (stale ? ' - stale, consider updating' : '');
