@@ -154,6 +154,16 @@ func (r *blocklistDeltaRing) complete(d blocklistDelta) {
 // OUTSIDE every lock.
 func buildBlocklistDelta(base, target int64, oldHosts, newHosts []string, fp string, epoch int64) blocklistDelta {
 	d := blocklistDelta{Version: target, Base: base, FP: fp, Epoch: epoch}
+	// CHAOS-147: nil newHosts means the blocklist was published as absent (the
+	// store restored nothing), so there is no target set. Diffing toward nil
+	// would be "remove everything". Mark a resync so the data plane takes the
+	// full path, where absent means keep, and advertise no fingerprint.
+	// Checked before the missing-baseline case: a control plane that starts
+	// without its blocklist has neither.
+	if newHosts == nil {
+		d.Resync, d.FP = true, ""
+		return d
+	}
 	// A nil oldHosts means there was NO prior published snapshot to diff against
 	// (fresh CP start, or an HA-promoted standby whose ConfigStore.snap was never
 	// seeded). Diffing nil→newHosts would record a bogus "add-everything" delta
@@ -264,6 +274,14 @@ func (r *blocklistDeltaRing) newestFP(want int64) (fp string, ok bool) {
 	}
 	newest := r.entries[len(r.entries)-1]
 	if newest.Version != want {
+		return "", false
+	}
+	// CHAOS-147: a version whose blocklist was published as absent advertises
+	// no fingerprint. Reporting "" as known would make every data plane that
+	// legitimately kept its own entries read as drifted, and the idle-drift
+	// check would force a full resync on every poll for as long as the control
+	// plane's own list stays unproven.
+	if newest.FP == "" {
 		return "", false
 	}
 	return newest.FP, true

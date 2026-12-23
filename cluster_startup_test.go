@@ -19,7 +19,7 @@ func TestResolveClusterStartupConfig_PrecedenceAndDefaults(t *testing.T) {
 	fc.Cluster.GRPCAddr = ":50051"
 	fc.Cluster.CertFile = "/certs/config.crt"
 
-	got := resolveClusterStartupConfig(fc, clusterCLIFlags{ClusterDB: "/data/cli.json"})
+	got := resolveClusterStartupConfig(fc, defaultDataDir, clusterCLIFlags{ClusterDB: "/data/cli.json"})
 	if got.ClusterDBPath != "/data/cli.json" {
 		t.Errorf("ClusterDBPath = %q, want the CLI value", got.ClusterDBPath)
 	}
@@ -27,8 +27,8 @@ func TestResolveClusterStartupConfig_PrecedenceAndDefaults(t *testing.T) {
 		t.Errorf("CP wiring = (%q, %q), want config fallbacks", got.CPAddr, got.CPCert)
 	}
 	// Default DB path when nothing is set.
-	if got := resolveClusterStartupConfig(&FileConfig{}, clusterCLIFlags{}); got.ClusterDBPath != "cluster.json" {
-		t.Errorf("default ClusterDBPath = %q, want cluster.json", got.ClusterDBPath)
+	if got := resolveClusterStartupConfig(&FileConfig{}, defaultDataDir, clusterCLIFlags{}); got.ClusterDBPath != "/data/cluster.json" {
+		t.Errorf("default ClusterDBPath = %q, want /data/cluster.json", got.ClusterDBPath)
 	}
 }
 
@@ -55,7 +55,7 @@ func TestClusterStartupConfig_ModePredicates(t *testing.T) {
 	}
 	fc := &FileConfig{}
 	fc.Cluster.Role = "control-plane"
-	if !resolveClusterStartupConfig(fc, clusterCLIFlags{}).ConfigRoleIsCP {
+	if !resolveClusterStartupConfig(fc, defaultDataDir, clusterCLIFlags{}).ConfigRoleIsCP {
 		t.Error("resolver must map cluster.role=control-plane")
 	}
 }
@@ -67,7 +67,7 @@ func TestResolveClusterStartupConfig_LeaseFields(t *testing.T) {
 	fc.Cluster.LeaseTTLSeconds = 30
 
 	// CLI wins per field.
-	got := resolveClusterStartupConfig(fc, clusterCLIFlags{
+	got := resolveClusterStartupConfig(fc, defaultDataDir, clusterCLIFlags{
 		HAEtcdEndpoints: "https://cli-etcd:2379", HALeaseTTLSec: 5,
 	})
 	if got.HAEtcdEndpoints != "https://cli-etcd:2379" || got.HALeaseTTLSec != 5 {
@@ -78,11 +78,11 @@ func TestResolveClusterStartupConfig_LeaseFields(t *testing.T) {
 	}
 
 	// YAML fallback + TTL default.
-	got = resolveClusterStartupConfig(fc, clusterCLIFlags{})
+	got = resolveClusterStartupConfig(fc, defaultDataDir, clusterCLIFlags{})
 	if got.HAEtcdEndpoints != "https://yaml-etcd:2379" || got.HALeaseTTLSec != 30 {
 		t.Errorf("yaml fallback: endpoints=%q ttl=%d", got.HAEtcdEndpoints, got.HALeaseTTLSec)
 	}
-	if got := resolveClusterStartupConfig(&FileConfig{}, clusterCLIFlags{}); got.HALeaseTTLSec != 10 {
+	if got := resolveClusterStartupConfig(&FileConfig{}, defaultDataDir, clusterCLIFlags{}); got.HALeaseTTLSec != 10 {
 		t.Errorf("default lease TTL = %d, want 10", got.HALeaseTTLSec)
 	}
 }

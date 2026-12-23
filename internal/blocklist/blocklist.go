@@ -93,9 +93,18 @@ type Store struct {
 	// managed data plane replays its last-known-good snapshot at start-up,
 	// which re-asserts the control plane's set.
 	exceptionsAsserted bool
-	feedSrc            map[string]string // host → feed URL attribution (lazily initialized)
-	path               string
-	mode               string // "block" (default) or "allow"
+	// proven is whether the list and the mode that gives it its meaning are
+	// this node's authority (CLU-010) rather than the residue of a load that
+	// restored nothing: true once Load restored them, once a control-plane
+	// install or delta carried a list (asserted even when it changes nothing,
+	// so a promoted standby republishes the leader's), or once this process
+	// CHANGED either. A no-op write proves nothing (R1): a replace-mode import
+	// that carries no blocklist over an empty one leaves it unproven. Never
+	// withdrawn. PolicyForPublish reports it with the contents.
+	proven  bool
+	feedSrc map[string]string // host → feed URL attribution (lazily initialized)
+	path    string
+	mode    string // "block" (default) or "allow"
 	// manualLoadErr is why the .manual sidecar existed but could not be read
 	// at Load (nil when it loaded or did not exist). Memory then holds no
 	// manual marks while the file still holds them (ManualLoadErr).
@@ -169,6 +178,33 @@ func (b *Store) proveExceptionsLocked() {
 	}
 }
 
+// proveLocked records the list and mode as this node's authority (see
+// proven). Caller holds mu for writing.
+func (b *Store) proveLocked() { b.proven = true }
+
+// unprovenEmptyLocked reports whether the list is empty and not this node's
+// authority: a store that bound a path and restored no file. Caller holds mu.
+func (b *Store) unprovenEmptyLocked() bool {
+	return !b.proven && len(b.exact) == 0 && len(b.wildcards) == 0
+}
+
+// PolicyForPublish returns the list, its mode and whether they are authority,
+// from ONE critical section. Read apart, a capture could pair an old list with
+// a new mode, or contents read before a change with the authority it set.
+func (b *Store) PolicyForPublish() (hosts []string, mode string, authoritative bool) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.listLocked(), b.mode, b.proven
+}
+
+// ContentsAuthoritative reports whether the list and mode are authority. The
+// cluster capture must use PolicyForPublish instead.
+func (b *Store) ContentsAuthoritative() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.proven
+}
+
 // markManualLocked records a change to the .manual sidecar's set. Caller
 // holds mu for writing.
 func (b *Store) markManualLocked() {
@@ -204,11 +240,22 @@ func (b *Store) SetModeErr(mode string) error {
 	b.modeMu.Lock()
 	defer b.modeMu.Unlock()
 	b.mu.Lock()
+	// A changed mode is a changed policy: it proves the list it governs, an
+	// empty one included. The list file is then written too, else a restart
+	// would find no file and hold the same policy unproven again.
+	provesList := b.mode != mode && !b.proven
+	if b.mode != mode {
+		b.proveLocked()
+	}
 	b.mode = mode
 	b.proveExceptionsLocked()
 	path := b.path
 	b.mu.Unlock()
-	return saveModeSidecar(path, mode)
+	err := saveModeSidecar(path, mode)
+	if provesList {
+		err = errors.Join(err, b.SaveErr())
+	}
+	return err
 }
 
 // Path returns the persistence path set by Load ("" when the store does not
@@ -375,6 +422,15 @@ func (b *Store) Load(path string) error {
 		b.exceptions = exceptions
 		b.exceptionsLoadErr = exceptionsErr
 		b.exceptionsAuth = exceptionsErr == nil && exceptionsExisted
+		// A missing list restored nothing, so it proves nothing: a control
+		// plane then publishes it as absent and the fleet keeps its copy.
+		// Except in allow mode, which only an administrator's sidecar sets:
+		// the list file is written on the first entry, so "allow, no file" is
+		// a configured policy (nothing reachable but the exceptions), and
+		// withholding it would leave a new data plane open.
+		if errors.Is(err, fs.ErrNotExist) && modeOK && mode == "allow" {
+			b.proveLocked()
+		}
 		b.mu.Unlock()
 		return err
 	}
@@ -398,6 +454,11 @@ func (b *Store) Load(path string) error {
 	b.feedSrc = feedSrc
 	b.manualLoadErr = manualErr
 	b.mutGen++
+	// A file that parsed whole restored the list, an empty one included (its
+	// last entry was deleted). A scan error restored only part of it.
+	if scanErr == nil {
+		b.proveLocked()
+	}
 	b.mu.Unlock()
 	return scanErr
 }
@@ -424,6 +485,14 @@ func (b *Store) SaveErr() error {
 	defer b.saveMu.Unlock()
 	b.mu.RLock()
 	if b.path == "" { // read under mu: Load sets it
+		b.mu.RUnlock()
+		return nil
+	}
+	// CLU-010 R2: never write an unproven empty list. The next start would
+	// parse the empty file as authority and a control plane would clear the
+	// fleet with it. Memory holds nothing the disk lacks, so it counts saved.
+	if b.unprovenEmptyLocked() {
+		b.gens.Saved(b.path, b.gens.Capture(b.path))
 		b.mu.RUnlock()
 		return nil
 	}
@@ -741,10 +810,8 @@ func (b *Store) Add(host string) {
 		b.mu.Unlock()
 		return
 	}
-	if strings.HasPrefix(host, "*.") {
-		b.wildcards[host[1:]] = true
-	} else {
-		b.exact[host] = true
+	if b.enforceLocked(host) {
+		b.proveLocked()
 	}
 	b.markMainLocked()
 	b.mu.Unlock()
@@ -823,6 +890,7 @@ func feedEntryMaps(hosts []string) (newExact, newWildcards map[string]bool, fp [
 // local-attribution work planLocalEntries prepared (its re-injections are
 // already in the new maps); ungoverned, it is the zero plan.
 func (b *Store) installFeedEntriesLocked(newExact, newWildcards map[string]bool, fp [32]byte, governed bool, plan localPlan) {
+	b.proveLocked() // the control plane's list is authority, even unchanged
 	b.syncedFP = fp
 	if governed {
 		if plan.gen != b.mutGen { // a local change landed since the plan: redo it here
@@ -968,12 +1036,9 @@ func (b *Store) AddManual(host string) {
 	host = strings.ToLower(strings.TrimSpace(host))
 	governed := b.governedNow()
 	b.mu.Lock()
-	switch {
-	case b.localAddInertLocked(governed): // attribution only (governed.go)
-	case strings.HasPrefix(host, "*."):
-		b.wildcards[host[1:]] = true
-	default:
-		b.exact[host] = true
+	// attribution only when inert (governed.go)
+	if !b.localAddInertLocked(governed) && b.enforceLocked(host) {
+		b.proveLocked()
 	}
 	b.manual[host] = true
 	b.markMainLocked()
@@ -1037,6 +1102,7 @@ func (b *Store) AddManualBulkErr(hosts []string) (int, error) {
 			continue
 		}
 		if !inert && b.enforceLocked(host) {
+			b.proveLocked()
 			dirty = true
 		}
 		if !b.manual[host] {
@@ -1109,6 +1175,9 @@ func (b *Store) RemoveErr(host string) error {
 	// An admin block of a host the control plane also supplies: drop only
 	// the admin's attribution, the control plane's entry stays enforced.
 	if !b.manualSynced[host] {
+		if b.enforcedLocked(host) {
+			b.proveLocked() // removing an unlisted host proves nothing
+		}
 		if strings.HasPrefix(host, "*.") {
 			delete(b.wildcards, host[1:])
 		} else {
@@ -1128,6 +1197,11 @@ func (b *Store) RemoveErr(host string) error {
 func (b *Store) List() []string {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	return b.listLocked()
+}
+
+// listLocked is List; caller holds mu.
+func (b *Store) listLocked() []string {
 	out := make([]string, 0, len(b.exact)+len(b.wildcards))
 	for h := range b.exact {
 		out = append(out, h)
@@ -1260,6 +1334,9 @@ func (b *Store) Count() int {
 // exceptions and mode. Used by config import "replace" mode.
 func (b *Store) ClearAll() {
 	b.mu.Lock()
+	if len(b.exact)+len(b.wildcards) > 0 {
+		b.proveLocked() // clearing an empty list proves nothing (see proven)
+	}
 	b.exact = map[string]bool{}
 	b.wildcards = map[string]bool{}
 	b.manual = map[string]bool{}
@@ -1299,6 +1376,7 @@ func (b *Store) RemoveByFeedSourceErr(feedURL string) (int, error) {
 		delete(b.feedSrc, h)
 	}
 	if removed > 0 {
+		b.proveLocked()
 		b.markMainLocked()
 	}
 	b.mu.Unlock()
@@ -1412,6 +1490,7 @@ func (b *Store) RemoveUnattributedFeedEntriesErr() (int, error) {
 		removed++
 	}
 	if removed > 0 {
+		b.proveLocked()
 		b.markMainLocked()
 	}
 	b.mu.Unlock()
@@ -1622,6 +1701,9 @@ func (b *Store) mergeApply(entries []string, source string) (added int, attribut
 			b.feedSrc[line] = source
 			attributed = true
 		}
+	}
+	if added > 0 {
+		b.proveLocked()
 	}
 	if added > 0 || attributed {
 		b.markMainLocked()

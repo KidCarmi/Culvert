@@ -9,6 +9,63 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A control plane that starts without its blocklist file no longer clears the
+  blocklist on every data plane.** A replacement node, or a restore that missed
+  the file, published an empty list as an instruction to clear. It now publishes
+  the list and its mode as absent, and data planes keep both. An administrator
+  who empties the list still clears the fleet. An empty allow-list is still
+  published, because it is a configured policy. Data planes on an earlier
+  release still clear on an absent list, so upgrade them too.
+
+- **Saved YARA engine settings are held to the same limits as the settings
+  page.** A restored or hand-edited `admin_settings.json` could install an
+  unbounded in-flight cap or an unknown posture. Such a value is now refused,
+  the default is kept, and Diagnostics names the setting. A settings request that
+  left out `enabled` or `alert_degraded` turned that setting off; an omitted
+  setting now keeps its value.
+
+- **A YARA condition that combines `any of them` / `all of them` with other
+  operands is now evaluated in full.** The rule compiler treated any condition
+  containing either phrase as the bare quantifier and discarded the rest:
+  `any of them and not $benign` fired on content the operator had excluded,
+  and `all of them or $critical` never fired on `$critical` alone. A
+  quantifier is now one operand of the boolean expression; the bare forms
+  (with or without parentheses) keep their fast path. A condition with an
+  operand the engine does not support (`filesize`, `uint16(0)`, `#a`, module
+  calls) is unchanged in behaviour and is now logged at load, because it is not
+  evaluated as written.
+
+- **YARA `fail_closed` now blocks a rule whose negated regex could not be
+  matched.** When a regex string timed out, was skipped at the in-flight cap, or
+  panicked, the on_timeout / on_saturation posture was applied to that one
+  STRING ("hit" under fail_closed) before the rule's condition was evaluated.
+  Under `not` that inverts: for `$a and not $re`, a timed-out `$re` made the rule
+  not fire, so `fail_closed` admitted the body, and `fail_open_with_alert`
+  blocked one it should have admitted. Each posture now assumes its own side's
+  worst case for the RULE: it fires iff, for every value of its fail-open
+  strings, some value of its fail-closed strings makes the condition true. For
+  conditions without `not` (including `any of them` / `all of them`) that is the
+  same result as before, under any mix of postures. A rule with more than 8
+  undetermined strings falls back to a sound three-valued evaluation that fires
+  an undecided rule under `fail_closed`. A contained match panic that
+  `fail_open_with_alert` admits now sends the `yara_degraded` alert that posture
+  promises (reason `match_panic`, at most one per 30 seconds).
+
+- **Cluster state, the cluster CA and the HA configuration now default to the
+  data directory.** With no `-cluster-db` and no `cluster.state_db` (the
+  Control Plane command in `docs/deployment-guide.md`, and a control plane
+  enabled from the GUI on the shipped `docker-compose.yml`), `cluster.json`
+  resolved relative to the working directory. Its directory also holds
+  `cluster-ca.crt`/`cluster-ca.key`, `ha_config.json` and the provenance
+  keyring, so in the container all of them lived in `/app`: outside the
+  `/data` volume and outside every `--backup`. Recreating the container (the
+  upgrade path) discarded the enrolled-node registry and generated a new
+  cluster CA, so every enrolled Data Plane lost mTLS trust. The default is now
+  `<dataDir>/cluster.json`. An explicit path is unchanged. An install that
+  already holds cluster state in the working directory, and none in the data
+  directory, keeps loading it in place (nothing is copied or moved; a log line
+  names both locations).
+
 - **An unreadable HA config no longer erases the synced-standby record
   (CHAOS-148).** Saving the leader's HA config while `ha_config.json` could not
   be read (permission or I/O error, truncated file) silently cleared
@@ -2330,6 +2387,45 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   validated at the callback exactly as before. The request itself is still
   served and the login still starts; ordinary return URLs are unchanged. The
   same flood now retains ~0.3 MiB.
+- **A raced OTLP save no longer strands a push loop that nothing can stop
+  (`CHAOS-130`).** `Configure` published the collector endpoint, released its
+  mutex, and only then re-took it to store the `cancel` of the loop it was
+  about to start — the same shape in both the metrics and the trace exporter.
+  Two concurrent callers (two admin saves, or a save racing a control-plane
+  snapshot apply) overwrote each other's handle, and the loser's push loop was
+  left with none: disabling OTLP export could not reach it, and neither could a
+  reconfigure. Measured: 8 concurrent saves left 3 live span push loops where
+  one is correct, 2 of them surviving the disable; 40 raced saves at the
+  shipped 15-second cadence left 9, of which 8 survived. Because the metrics
+  exporter POSTs a full cumulative snapshot on every tick, each stranded loop
+  added a whole push cadence — 19 and 50 requests over 10 intervals against
+  the 10 the operator configured, and turning export off and on again did not
+  clear it. The whole transition now happens under one hold of the mutex, so
+  exactly one push loop runs and disabling reclaims it; a disabled exporter
+  holds no handle to anything.
+- **OpenTelemetry export can no longer be left half on, and a control-plane
+  disable now actually disables it (`CHAOS-130`).** Metrics and traces are
+  configured together by startup, the admin API and the control-plane snapshot
+  apply, but never atomically, so an interrupted or raced transition left one
+  half running. That was permanent: the snapshot apply decided for BOTH halves
+  from the METRICS exporter's state, so a trace exporter stopped on its own
+  stayed dark through every later snapshot carrying the right endpoint
+  (measured: still off after five), and spans simply stopped being exported.
+  The same guard failed OPEN the other way — with metrics already off, a
+  snapshot that disabled export stopped neither, so a fleet-wide instruction to
+  stop shipping telemetry left the gateway still sending per-request client
+  IPs, target hosts, matched rules and enforcement decisions to the collector
+  while the control plane recorded compliance. The pair is now applied as one
+  decision, each exporter is reconciled from its own state (an exporter already
+  at the snapshot's endpoint is still left alone, so no apply discards buffered
+  spans), and the diagnostics report gains an `otlp_export_partial` warning
+  that names the half that is dark — previously a half-enabled export plane
+  produced no row, no counter and no log line, while Settings reported
+  "Exporting metrics + traces". A second warning, `otlp_export_split`, names a
+  plane whose two halves are sending to different collectors, which was equally
+  silent; neither row names an endpoint, because one may embed a token. When
+  either half needs correcting both are reconfigured from the same inputs, so
+  the two can never end up holding different collector credentials.
 - **Request spans the collector never took are no longer destroyed, and the
   counter that reports the loss can finally see it (`CHAOS-126`).** The OTLP
   span exporter drained its ring buffer as the FIRST statement of every push

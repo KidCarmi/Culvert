@@ -2851,8 +2851,7 @@ func apiOTLPConfigPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Endpoint == "" {
-		globalOTLP.Stop()
-		globalOTLPTraces.Stop()
+		stopOTLPPair()                // one transition for the pair (CHAOS-130)
 		claimAdminSettings(claimOTLP) // ADR-0066 RC3: export off is the admin's choice
 		if !saveAdminSettingsForDoor(w, r, "settings.otlp", "disabled", "OTLP export setting") {
 			return
@@ -2874,8 +2873,7 @@ func apiOTLPConfigPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	headers := resolveOTLPHeaders(body.AuthHeaderName, body.AuthHeaderValue)
-	globalOTLP.Configure(body.Endpoint, headers)
-	globalOTLPTraces.Configure(body.Endpoint, headers)
+	configureOTLPPair(body.Endpoint, headers)
 	claimAdminSettings(claimOTLP)
 	if !saveAdminSettingsForDoor(w, r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export setting") {
 		return

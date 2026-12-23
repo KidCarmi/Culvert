@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"github.com/KidCarmi/Culvert/internal/catgroup"
 	"github.com/KidCarmi/Culvert/internal/catoverride"
 	"github.com/KidCarmi/Culvert/internal/decryptprofile"
@@ -40,6 +41,9 @@ type cupOwner struct {
 // cupEmptyFile is the parsed-empty file content of owners whose file is not a
 // bare JSON list ("[]" otherwise).
 var cupEmptyFile = map[string]string{
+	// The blocklist's main file is a newline-separated host list, not JSON:
+	// an empty one is an empty file (CHAOS-147).
+	"blocked_hosts":      "",
 	"pac_exclusions":     `{"exclusions":[]}`,
 	"pac_profiles":       `{"profiles":[],"pools":[]}`,
 	"pac_pools":          `{"profiles":[],"pools":[]}`,
@@ -48,6 +52,14 @@ var cupEmptyFile = map[string]string{
 
 func cupOwners() []cupOwner {
 	return []cupOwner{
+		// CHAOS-147. Load binds the path; a missing main file restores
+		// nothing and proves nothing, an existing one that parses whole is
+		// authority (an empty file included).
+		{"blocked_hosts", func(p string) (int, bool) {
+			b := blocklist.New()
+			_ = b.Load(p)
+			return len(b.List()), b.ContentsAuthoritative()
+		}},
 		{"policy_rules", func(p string) (int, bool) {
 			s := &PolicyStore{}
 			_ = s.Load(p)
@@ -143,9 +155,20 @@ func TestClusterUnprovenEmpty_LoadOutcomes(t *testing.T) {
 			missing := filepath.Join(dir, "missing.json")
 			corrupt := filepath.Join(dir, "corrupt.json")
 			empty := filepath.Join(dir, "empty.json")
-			ccpMust(t, os.WriteFile(corrupt, []byte("{not json"), 0o600))
-			emptyFile := cupEmptyFile[o.wire]
-			if emptyFile == "" {
+			// The "corrupt" case is "the file exists and the loader cannot
+			// read it as its own format". For a JSON owner that is garbage
+			// JSON; the blocklist's line-based file has no parse failure, so
+			// the owner-appropriate unreadable input is a file the loader
+			// cannot open at all (CHAOS-147).
+			if o.wire == "blocked_hosts" {
+				ccpMust(t, os.Mkdir(corrupt, 0o700))
+			} else {
+				ccpMust(t, os.WriteFile(corrupt, []byte("{not json"), 0o600))
+			}
+			// Two-value lookup: an owner whose parsed-empty file is a genuinely
+			// EMPTY file (the blocklist) must not fall through to "[]".
+			emptyFile, ok := cupEmptyFile[o.wire]
+			if !ok {
 				emptyFile = "[]"
 			}
 			ccpMust(t, os.WriteFile(empty, []byte(emptyFile), 0o600))

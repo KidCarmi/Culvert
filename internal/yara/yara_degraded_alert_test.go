@@ -126,6 +126,9 @@ func withDegradedHarness(t *testing.T, subscribed bool) *degradedRecorder {
 	oldSat, oldApp := lastYARASaturatedLog.Load(), lastYARAApproachingLog.Load()
 	lastYARASaturatedLog.Store(0)
 	lastYARAApproachingLog.Store(0)
+	oldTimeoutAlert, oldPanicAlert := lastYARATimeoutAlert.Load(), lastYARAMatchPanicAlert.Load()
+	lastYARATimeoutAlert.Store(0)
+	lastYARAMatchPanicAlert.Store(0)
 
 	t.Cleanup(func() {
 		alerts.SetSink(func(string, alerts.Payload) {})
@@ -133,6 +136,8 @@ func withDegradedHarness(t *testing.T, subscribed bool) *degradedRecorder {
 		SetMaxInflight(oldMax)
 		SetAlertDegraded(oldAlert)
 		SetOnSaturation(oldPosture)
+		lastYARATimeoutAlert.Store(oldTimeoutAlert)
+		lastYARAMatchPanicAlert.Store(oldPanicAlert)
 		lastYARASaturatedLog.Store(oldSat)
 		lastYARAApproachingLog.Store(oldApp)
 	})
@@ -145,6 +150,7 @@ var boundedDegradedReasons = map[string]bool{
 	yaraReasonSaturated:   true,
 	yaraReasonApproaching: true,
 	yaraReasonTimeout:     true,
+	yaraReasonMatchPanic:  true,
 }
 
 // saturationDegradedReasons is the subset the two SATURATION producers below
