@@ -17,6 +17,7 @@ import (
 // Recording only: nothing here changes what a reload applies or refuses.
 const (
 	configReloadApplied       = "applied"
+	configReloadPartial       = "partial"
 	configReloadUnreadable    = "unreadable"
 	configReloadParse         = "parse"
 	configReloadValidate      = "validate"
@@ -27,6 +28,43 @@ const (
 type configFileReloadStatus struct {
 	At      time.Time
 	Outcome string
+	// NotApplied names the settings an accepted file sets that the reload
+	// skipped (fixed labels, never values). Set only with configReloadPartial.
+	NotApplied []string
+}
+
+// Labels for the settings a reload can skip while it accepts the file.
+const (
+	reloadSettingBlocklist     = "blocklist"
+	reloadSettingPolicy        = "policy rules"
+	reloadSettingDefaultAction = "default action"
+	reloadSettingRateLimit     = "rate limit"
+	reloadSettingIPFilterMode  = "IP filter mode"
+	reloadSettingRewrite       = "rewrite rules"
+	reloadSettingUpstream      = "upstream proxies"
+)
+
+// distributedReloadSettings names the distributed settings fc sets: what
+// applyHotReload skips as a whole during an HA write hold or on a managed data
+// plane. It mirrors the "is it set" test each reload step applies.
+func distributedReloadSettings(fc *FileConfig) []string {
+	var set []string
+	for _, s := range []struct {
+		label string
+		isSet bool
+	}{
+		{reloadSettingBlocklist, fc.Proxy.Blocklist != ""},
+		{reloadSettingPolicy, fc.Proxy.PolicyFile != ""},
+		{reloadSettingDefaultAction, fc.DefaultAction != ""},
+		{reloadSettingRateLimit, fc.Security.RateLimitRPM != nil || fc.Security.RateLimit > 0},
+		{reloadSettingIPFilterMode, fc.Security.IPFilterMode != ""},
+		{reloadSettingRewrite, len(fc.Rewrite) > 0},
+	} {
+		if s.isSet {
+			set = append(set, s.label)
+		}
+	}
+	return set
 }
 
 var configFileReloadState atomic.Pointer[configFileReloadStatus]
@@ -34,6 +72,17 @@ var configFileReloadState atomic.Pointer[configFileReloadStatus]
 // recordConfigFileReload stores the outcome of one SIGHUP reload attempt.
 func recordConfigFileReload(outcome string) {
 	configFileReloadState.Store(&configFileReloadStatus{At: time.Now().UTC(), Outcome: outcome})
+}
+
+// recordConfigFileReloadApplied stores the outcome of a reload whose file was
+// accepted. A reload that skipped settings is not "applied": the old values of
+// those settings are still in effect.
+func recordConfigFileReloadApplied(notApplied []string) {
+	st := &configFileReloadStatus{At: time.Now().UTC(), Outcome: configReloadApplied}
+	if len(notApplied) > 0 {
+		st.Outcome, st.NotApplied = configReloadPartial, notApplied
+	}
+	configFileReloadState.Store(st)
 }
 
 // classifyConfigFileReloadErr maps a loadFileConfig error to a coarse class.
@@ -75,6 +124,18 @@ func checkConfigFileReload() OperatorContractCheck {
 			Code:    configFileReloadCheckCode,
 			Status:  diagOK,
 			Message: "Last config-file reload (SIGHUP) at " + when + " was accepted and applied.",
+		}
+	}
+	if st.Outcome == configReloadPartial {
+		return OperatorContractCheck{
+			Code:   configFileReloadCheckCode,
+			Status: diagWarn,
+			Message: fmt.Sprintf("The config-file reload (SIGHUP) at %s was applied only in part. These settings in the file "+
+				"are NOT in effect; this node keeps their previous values: %s.", when, strings.Join(st.NotApplied, ", ")),
+			OperatorAction: "The \"Reload:\" log lines (also in a support bundle) give the reason. A setting saved in this GUI is " +
+				"changed here, not in the file. On a managed data plane, change it on the control plane. If this node was waiting " +
+				"to confirm its HA leadership, request the reload again once it has. If a policy or blocklist file could not be " +
+				"loaded, correct it and request the reload again.",
 		}
 	}
 	reason, ok := configFileReloadRefusal[st.Outcome]
