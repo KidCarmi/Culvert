@@ -150,12 +150,3 @@ func TestTree_QualificationRegisterClaimsNoAdoption(t *testing.T) {
 		}
 	}
 }
-
-func hasProblem(problems []string, want string) bool {
-	for _, p := range problems {
-		if strings.Contains(p, want) {
-			return true
-		}
-	}
-	return false
-}
