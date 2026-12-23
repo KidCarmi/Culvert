@@ -18,6 +18,12 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   "restore the original passphrase, or purge" action. Previously the row told
   every admin to check the volume and read the server logs. Store behaviour is
   unchanged.
+- **The console says which settings a managed data plane does not own.** On an
+  enrolled data plane, each view that shows control-plane settings now states
+  which ones can only be changed on the control plane and what is still this
+  node's own. Before, the forms looked editable and the 409 came only on save.
+  `GET /api/stats` gains the additive boolean `managedDataPlane`. No refusal
+  changes.
 
 ### Fixed
 

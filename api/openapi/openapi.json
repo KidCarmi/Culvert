@@ -6300,6 +6300,10 @@
             ],
             "type": "string"
           },
+          "managedDataPlane": {
+            "description": "True on an enrolled data plane, where settings the control plane governs can only be changed on the control plane (CFG-001).",
+            "type": "boolean"
+          },
           "proxyPort": {
             "type": "integer"
           },
