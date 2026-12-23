@@ -193,7 +193,7 @@ suppliers:
       Alpine Linux base image of the proxy container (musl, BusyBox, apk-tools, ca-certificates,
       tzdata)
     kind: os
-    source: docker.io/library/alpine:3.24
+    source: docker.io/library/alpine:3.25
     license: MIT AND GPL-2.0-only AND MPL-2.0
     terms_url: https://alpinelinux.org/
     obligations:
@@ -202,7 +202,7 @@ suppliers:
         Provide a GPL-2.0 source offer for BusyBox and apk-tools at the exact package versions
         shipped.
     evidence:
-      - Dockerfile (FROM alpine:3.24 AS runtime; tag, not digest)
+      - Dockerfile (FROM alpine:3.25 AS runtime; tag, not digest)
       - >-
         compliance/packages/container.txt: 18 packages read from a built image on 2026-12-23;
         8 are GPL-2.0-only (busybox, apk-tools, libapk, scanelf, ssl_client, alpine-baselayout)

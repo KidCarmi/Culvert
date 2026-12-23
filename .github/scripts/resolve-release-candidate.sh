@@ -6,7 +6,7 @@
 # job downstream. On a retry it RECOVERS the binding instead of rebuilding.
 #
 # ── Why a binding exists at all ──────────────────────────────────────────────
-# This image build is not reproducible over time (floating `alpine:3.24`, `apk
+# This image build is not reproducible over time (floating `alpine:3.25`, `apk
 # upgrade`, a GeoIP URL embedding `$(date +%Y-%m)`), so re-running a tag
 # produces DIFFERENT BYTES for the same version. Without a binding the release
 # pipeline had no notion of "the candidate for vX.Y.Z" — only "whatever this run

@@ -104,7 +104,7 @@ case "$MODE" in
         build_inputs: {go_toolchain: $tc, builder_image: $builder,
           dockerfile_sha256: $df, go_mod_sha256: $gomod, go_sum_sha256: $gosum,
           maint_go_sum_sha256: $maintsum,
-          note: "the runtime base (alpine:3.24) and the monthly GeoIP download are not pinned; the image bytes are not reproducible, which is why the version binds this digest rather than a rebuild"}}' > "$OUT"
+          note: "the runtime base (alpine:3.25) and the monthly GeoIP download are not pinned; the image bytes are not reproducible, which is why the version binds this digest rather than a rebuild"}}' > "$OUT"
     echo "candidate record for ${VERSION} → ${OUT}"
     ;;
   qualification)
