@@ -290,6 +290,11 @@ func TestPolicy_MandatoryProfilesCannotBeWeakened(t *testing.T) {
 	r = fixtureRegistry()
 	find(r, "internal-development-live").Modes = []string{"build-only"}
 	wantProblem(t, Validate(r, fixtureDay), "policy: profile internal-development-live: modes must be exactly [internal-development, internal-qa]")
+	// Nor narrowed by naming one mode twice: the count matches, the coverage
+	// does not, and QA uses would silently fall outside the profile.
+	r = fixtureRegistry()
+	find(r, "internal-development-live").Modes = []string{"internal-development", "internal-development"}
+	wantProblem(t, Validate(r, fixtureDay), "policy: profile internal-development-live: modes must be exactly [internal-development, internal-qa]")
 	// A duplicate definition cannot shadow the strict one.
 	r = fixtureRegistry()
 	r.Policy.Profiles = append(r.Policy.Profiles, Profile{ID: "commercial-ova", Channels: []string{"ova"}, Note: "x"})
