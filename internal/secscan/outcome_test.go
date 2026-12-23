@@ -145,6 +145,8 @@ func TestScanBodyOutcome_LocalCacheReplay(t *testing.T) {
 		{"cached clean", hashcache.ScanCacheResult{Clean: true, Source: "clean"}, OutcomeScannedClean},
 		{"cached finding", hashcache.ScanCacheResult{Reason: "EICAR", Source: "clamav"}, OutcomeBlocked},
 		{"cached timeout cooldown", hashcache.ScanCacheResult{Reason: "scan timeout", Source: "timeout"}, OutcomeFailedClosed},
+		{"cached allow with no engine", hashcache.ScanCacheResult{Clean: true, Source: "unscanned"}, OutcomeSkippedDisabled},
+		{"cached allow after a fail-open", hashcache.ScanCacheResult{Clean: true, Source: "failed_open"}, OutcomeFailedOpen},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clam := &fakeClam{}
@@ -269,5 +271,45 @@ func TestOutcomeOfResult(t *testing.T) {
 		if got := outcomeOfResult(&Result{Blocked: true, Source: src}); got != OutcomeBlocked {
 			t.Fatalf("source %q: got %q, want blocked", src, got)
 		}
+	}
+}
+
+// degradedYARA is a matcher whose engine admits the body without finishing
+// the match (yara.RuleSet.MatchDegraded under fail_open_with_alert).
+type degradedYARA struct{ fakeYARA }
+
+func (d *degradedYARA) MatchDegraded(data []byte) ([]string, bool) {
+	return d.Match(data), true
+}
+
+// An allow must say what it rested on, on the first request AND on the cache
+// replay. Before this, both the replays below read scanned_clean although no
+// engine had completed an inspection of the body.
+func TestScanBodyOutcome_AllowProvenanceSurvivesCacheReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		yara YARAMatcher
+		want Outcome
+	}{
+		{"rules loaded, toggle off, no ClamAV", &fakeYARA{loaded: true, enabled: false}, OutcomeSkippedDisabled},
+		{"rule engine admitted the body unfinished", &degradedYARA{fakeYARA{loaded: true, enabled: true}}, OutcomeFailedOpen},
+		{"rule engine finished clean", &fakeYARA{loaded: true, enabled: true}, OutcomeScannedClean},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ss := newEnabledTestScanner(Deps{Yara: tc.yara})
+			data := []byte("F-018 provenance " + tc.name)
+			for _, pass := range []string{"first scan", "cache replay"} {
+				res, got := ss.ScanBodyOutcome(data)
+				if res != nil {
+					t.Fatalf("%s: blocked %+v; the forwarding decision must not change", pass, res)
+				}
+				if got != tc.want {
+					t.Fatalf("%s: outcome = %q, want %q", pass, got, tc.want)
+				}
+			}
+			if c, ok := ss.CacheGet(hashcache.SHA256Hex(data)); !ok || !c.Clean {
+				t.Fatalf("the allow was not cached as before: %+v ok=%v", c, ok)
+			}
+		})
 	}
 }

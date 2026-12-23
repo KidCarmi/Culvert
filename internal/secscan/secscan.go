@@ -239,6 +239,55 @@ type YARAMatcher interface {
 	Match(data []byte) []string
 }
 
+// degradedMatcher is an optional extension of YARAMatcher: the same matches,
+// plus whether the engine admitted the body without completing the match
+// (yara.RuleSet.MatchDegraded). A matcher without it is taken at its word.
+type degradedMatcher interface {
+	MatchDegraded(data []byte) (matched []string, degraded bool)
+}
+
+// matchYARA runs the rule engine and reports whether it finished.
+func matchYARA(y YARAMatcher, data []byte) (matched []string, degraded bool) {
+	if d, ok := y.(degradedMatcher); ok {
+		return d.MatchDegraded(data)
+	}
+	return y.Match(data), false
+}
+
+// Verdict-cache Source values of an ALLOW entry. They keep, across a cache
+// replay, what the allow rested on, so a replayed entry is not reported as a
+// completed clean scan when no engine ran or one admitted the body unfinished.
+// The forwarding decision is the same for all three.
+const (
+	cacheSourceClean      = "clean"
+	cacheSourceUnscanned  = "unscanned"
+	cacheSourceFailedOpen = "failed_open"
+)
+
+// allowCacheSource maps a non-blocking scan outcome to its cache Source.
+func allowCacheSource(o Outcome) string {
+	switch o {
+	case OutcomeSkippedDisabled:
+		return cacheSourceUnscanned
+	case OutcomeFailedOpen:
+		return cacheSourceFailedOpen
+	default:
+		return cacheSourceClean
+	}
+}
+
+// cachedAllowOutcome is the inverse, for a replayed allow entry.
+func cachedAllowOutcome(source string) Outcome {
+	switch source {
+	case cacheSourceUnscanned:
+		return OutcomeSkippedDisabled
+	case cacheSourceFailedOpen:
+		return OutcomeFailedOpen
+	default:
+		return OutcomeScannedClean
+	}
+}
+
 // ThreatChecker is the threat-feed surface CheckURL/CheckDomain need.
 type ThreatChecker interface {
 	Enabled() bool
@@ -1535,7 +1584,7 @@ func (ss *Scanner) ScanBodyOutcome(data []byte) (*Result, Outcome) {
 			}
 			return r, outcomeOfResult(r)
 		}
-		return nil, OutcomeScannedClean // cached clean
+		return nil, cachedAllowOutcome(cached.Source) // cached allow
 	}
 
 	// Run all scanners under a single timeout.
@@ -1931,13 +1980,17 @@ func (ss *Scanner) scanBodyInner(ctx context.Context, data []byte, hash string, 
 
 	// YARA scan.
 	if y := ss.yara; y != nil && y.Enabled() {
-		if matches := y.Match(data); len(matches) > 0 {
+		matches, degraded := matchYARA(y, data)
+		if len(matches) > 0 {
 			reason := strings.Join(matches, ", ")
 			atomic.AddInt64(&statYARABlocked, 1)
 			ss.publishVerdict(sink, hash, hashcache.ScanCacheResult{Clean: false, Reason: reason, Source: "yara"})
 			return &Result{Blocked: true, Reason: reason, Source: "yara", Hash: hash}, OutcomeBlocked
 		}
 		legs = OutcomeScannedClean
+		if degraded {
+			legs = OutcomeFailedOpen
+		}
 	}
 
 	// The budget is enforced from BOTH sides. ScanBody's select can observe a
@@ -1953,7 +2006,7 @@ func (ss *Scanner) scanBodyInner(ctx context.Context, data []byte, hash string, 
 	// Content is clean — cache the negative result, unless ClamAV errored:
 	// a partial scan is not a clean verdict (the next occurrence rescans).
 	if !clamDark {
-		ss.publishVerdict(sink, hash, hashcache.ScanCacheResult{Clean: true, Source: "clean"})
+		ss.publishVerdict(sink, hash, hashcache.ScanCacheResult{Clean: true, Source: allowCacheSource(legs)})
 		return nil, legs
 	}
 	// The ClamAV leg errored and the body is forwarded without its verdict,

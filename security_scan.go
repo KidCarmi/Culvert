@@ -68,6 +68,12 @@ func (m yaraRuleSetMatcher) Loaded() bool               { return m.rs.Enabled() 
 func (m yaraRuleSetMatcher) Enabled() bool              { return yaraGetEnabled() && m.rs.Enabled() }
 func (m yaraRuleSetMatcher) Match(data []byte) []string { return m.rs.Match(data) }
 
+// MatchDegraded lets the scan report a rule engine that admitted the body
+// without finishing (secscan's optional degradedMatcher).
+func (m yaraRuleSetMatcher) MatchDegraded(data []byte) ([]string, bool) {
+	return m.rs.MatchDegraded(data)
+}
+
 // ── ScanExclusionStore (moved to internal/scanexcl, ADR-0002) ──────────────────
 
 // ScanExclusionStore is the package-main alias for the relocated admin-managed
