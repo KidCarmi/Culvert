@@ -758,16 +758,29 @@ func applyPolicyFromBackup(b *configBackup, la localAuthority) {
 	// top of this function has already refused a version holding a rule this
 	// build cannot enforce; nothing is skipped here (see storedRulesetError for
 	// why the write-time validator is not applied to stored data).
-	// One durable commit of the running store (CLU-010): a publication waits
-	// for the write. Best-effort as before (Save swallowed the error).
-	if la.mayChange("policy_rules") {
-		_ = policyStore.replaceAllDurably(b.PolicyRules)
-	}
-	// Anything but exactly "allow" is deny (unchanged); a non-canonical stored
-	// value is now reported in the response and audit by the caller.
-	if la.mayChange("default_action") {
-		applyRollbackDefaultAction(b.DefaultAction)
-	}
+	// CHAOS-135: the rulebase and the default action are separately published
+	// state the data path reads without either owner's lock, so the interval
+	// between the two publications — which contains the rulebase's own fsynced
+	// write — is a window in which traffic is judged by a MIX of the two
+	// configurations. Published deny-ward-first through the shared chokepoint
+	// (policy_posture_publication.go) so the window is deny whenever either
+	// endpoint is. Each half is still skipped when the node does not own it
+	// (CFG-001).
+	publishPostureDefaultAction(b.DefaultAction,
+		func(raw string) {
+			// Anything but exactly "allow" is deny (unchanged); a non-canonical
+			// stored value is reported in the response and audit by the caller.
+			if la.mayChange("default_action") {
+				applyRollbackDefaultAction(raw)
+			}
+		},
+		func() {
+			// One durable commit of the running store (CLU-010): a publication
+			// waits for the write. Best-effort as before (Save swallowed the error).
+			if la.mayChange("policy_rules") {
+				_ = policyStore.replaceAllDurably(b.PolicyRules)
+			}
+		})
 
 	// Rewrite rules: replace all, DURABLY through the AdminSettings owner
 	// (2D-C §24/§38 — the Blocker-E feed precedent): the restored set persists
