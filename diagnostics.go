@@ -271,6 +271,9 @@ func buildOperatorContract() OperatorContract {
 	// CDR skipped oversize documents (unsanitized, any fail_mode) in the last 24h.
 	// Contributes nothing unless an oversize skip actually happened.
 	checks = append(checks, checkCDROversizeSkipped()...)
+	// Panic recovered and contained (crashguard.go) in the last 24h. Contributes
+	// nothing unless a panic was actually contained in that window.
+	checks = append(checks, checkContainedPanic()...)
 	// Sluice client certificates expired or near expiry (renewal failing).
 	// Contributes nothing while CDR is disabled or every certificate is healthy.
 	checks = append(checks, checkCDRClientCertExpiry()...)
