@@ -264,7 +264,10 @@ func TestCDRSentinel_DisableFsyncsTheUnlink(t *testing.T) {
 // diverging from the state the next boot will read.
 func TestCDRSentinel_DisableReportsAnUnsyncableDirectory(t *testing.T) {
 	redirectSentinelToTempDir(t)
-	resetCDRState(t)
+	// setCDREnabledRuntime writes cdrActiveCfg, a process global this suite
+	// shares; withActiveCDRConfig snapshots and restores it so a shuffled
+	// sibling does not inherit an enabled CDR from this test.
+	withActiveCDRConfig(t, CDRConfig{})
 	injected := errors.New("injected directory fsync fault")
 	withSentinelSyncDir(t, func(string) error { return injected })
 
