@@ -359,6 +359,33 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   drain, so hits recorded while traffic drained are kept too. It never writes
   while the saver may still be writing. If its share of the flush budget runs
   out first, it gives up and the abandonment is logged.
+- **An inspected WebSocket upgrade no longer strands the bytes already buffered
+  behind the handshake (CHAOS-145).** The HTTP/1.1 inspection loop parses each
+  inner request and each origin response through its own 32 KiB buffered reader.
+  When the origin answered `101 Switching Protocols` the loop fell back to
+  relaying the **raw** connections, so anything the header parse had already
+  pulled into either buffer was read by nobody — and a 101 is bodyless, so
+  closing the response body drained nothing. An origin that emits its 101 and
+  its first frames together, which is the ordinary shape for a server with
+  something to say immediately, had those frames swallowed by the response
+  parse and then dropped. Because WebSocket frames are length-prefixed the peer
+  did not merely lose them: the relay resumed at an offset that is not a frame
+  boundary, so payload was read as a frame header. Measured through the real
+  path, a client due three frames received **none of them**; with one frame
+  pipelined and one sent live it received the **live** frame where it was still
+  waiting for the first; and on the client leg the mirror case left the origin
+  blocked for a message it had already been sent, holding the session for the
+  full one-hour idle bound with two goroutines, two descriptors and the client's
+  per-IP limiter slot. There was no log line, no metric and no alert — it
+  presented as "WebSockets are flaky behind the gateway". Both legs are now
+  relayed through their buffered readers, with the connections kept as the
+  idle-deadline anchors so the existing idle bound is unchanged; this adds no
+  per-tunnel memory, because a buffered reader is copied through its own buffer
+  rather than a pooled one. The same file already solved this twice, on the
+  plain-HTTP WebSocket path and on the CONNECT bypass path, each with a comment
+  naming the bug class. Nothing that passes uninspected changed: these bytes
+  arrive after the 101, at a point this path relays raw by design, and every
+  enforcement check has already run.
 
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
