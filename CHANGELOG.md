@@ -715,6 +715,21 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   deployment even while files were being sanitized or blocked. It now reads the
   sanitized, blocked and error events from the request log (`GET /api/logs`,
   up to 200 per status), and a load that fails says so in the table.
+- **Backups no longer miss the SSL-bypass and DPI lists of a node configured
+  from `config.example.yaml` (ADR-0066).** The example named the files
+  `/data/ssl-bypass.json` and `/data/content-scan.json`, but `--backup`
+  archives only `ssl_bypass.json` and `dpi_patterns.json`, so both lists were
+  silently absent from every backup and came back empty after a restore. The
+  example now uses the archived names. A new diagnostics warning,
+  `state_file_outside_backup`, names every setting whose file no backup
+  contains, including cluster state an upgraded node still keeps in its
+  working directory. It only reports: no configuration is refused.
+  **Upgrade note:** a configuration copied from the old example keeps working,
+  but its lists stay outside the backup. To fix that, stop the process, move
+  `/data/ssl-bypass.json` to `/data/ssl_bypass.json` and
+  `/data/content-scan.json` to `/data/dpi_patterns.json`, change both settings
+  and start it. Changing the settings without moving the files starts the node
+  with an empty SSL-bypass list and no DPI patterns.
 - **A one-click bootstrapped Data Plane node now gets time to shut down.** The
   compose file the Control Plane generates for it set no `stop_grace_period`,
   so Docker killed the container after 10 seconds, while an open tunnel alone

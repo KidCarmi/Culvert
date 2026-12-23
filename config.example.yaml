@@ -54,14 +54,14 @@ proxy:
   fileprofiles_file: ""   # JSON file for file extension profiles
 
   # SSL inspection bypass
-  ssl_bypass_file: "/data/ssl-bypass.json"  # Dynamic bypass list (managed via API)
+  ssl_bypass_file: "/data/ssl_bypass.json"  # Dynamic bypass list (managed via API). Keep this exact name: --backup archives only <data dir>/ssl_bypass.json
   ssl_bypass_patterns: []
     # - "*.co.il"                 # Glob: bare domain matches all subdomains
     # - "bank.example.com"       # Exact + wildcard subdomains
     # - "~^.*\\.gov\\.il$"       # Regex (prefix with ~)
 
   # DPI content scanner
-  dpi_file: "/data/content-scan.json"
+  dpi_file: "/data/dpi_patterns.json"  # Keep this exact name: --backup archives only <data dir>/dpi_patterns.json
   dpi_patterns: []
     # - "(?i)malware-signature"
     # - "eval\\(base64_decode"
