@@ -215,8 +215,9 @@ type Findings struct {
 // Finding is one verified exposure.
 type Finding struct {
 	ID string `yaml:"id"`
-	// OriginalRef is the preliminary audit's identifier, or "none" for a
-	// finding this register discovered.
+	// OriginalRef names the preliminary audit's findings this entry carries
+	// ("R04" or "R04, R05"), or "none" for one the audit did not make. It must
+	// agree with audit-map.yaml.
 	OriginalRef string   `yaml:"original_ref"`
 	Title       string   `yaml:"title"`
 	Component   string   `yaml:"component"`
@@ -251,6 +252,7 @@ type Registry struct {
 	Egress     Egress
 	Exceptions Exceptions
 	Findings   Findings
+	Audit      AuditMap
 }
 
 // Load reads and strictly parses every registry file from dir. An unknown key
@@ -267,6 +269,7 @@ func Load(dir fs.FS) (*Registry, error) {
 		{EgressFile, &r.Egress},
 		{ExceptionsFile, &r.Exceptions},
 		{FindingsFile, &r.Findings},
+		{AuditFile, &r.Audit},
 	} {
 		data, err := fs.ReadFile(dir, f.name)
 		if err != nil {
@@ -356,6 +359,7 @@ func Validate(r *Registry, today time.Time) []string {
 	validateEgress(&p, r, supplierIDs)
 	validateExceptions(&p, r, today)
 	validateFindings(&p, r, supplierIDs)
+	validateAudit(&p, r)
 	return p
 }
 

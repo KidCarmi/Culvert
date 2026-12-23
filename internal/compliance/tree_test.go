@@ -34,6 +34,14 @@ func TestTree_RegistryIsSound(t *testing.T) {
 	failOn(t, "compliance registry", Validate(loadTree(t), time.Now().UTC()))
 }
 
+func TestTree_DashboardCountsAreCurrent(t *testing.T) {
+	page, err := os.ReadFile(repoRoot + "/compliance/DASHBOARD.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failOn(t, "compliance dashboard", CheckDashboard(loadTree(t), string(page)))
+}
+
 func TestTree_ModulesAreDeclared(t *testing.T) {
 	problems, err := CheckModules(loadTree(t), os.DirFS(repoRoot))
 	if err != nil {
