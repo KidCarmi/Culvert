@@ -1,0 +1,380 @@
+# Supplier and technology qualification register.
+#
+# suppliers.yaml answers "may Culvert use this, in this way?" (legal
+# eligibility). This file answers "has it been shown to do the job?"
+# (engineering qualification). Adoption needs both; neither stands in for the
+# other, and the gate refuses a record that claims more than its evidence:
+#
+#   state         how far the work actually went, on one ladder:
+#                 RESEARCHED < IMPLEMENTED_AS_POC < BUILT < TESTED < QUALIFIED
+#                 < APPROVED_FOR_ADOPTION < MIGRATED < VERIFIED_IN_RELEASE
+#                 BUILT and later need the artifact's sha256. TESTED and later
+#                 need the measured comparison. QUALIFIED needs every dimension
+#                 to pass and no open blocker. The last three need the owner's
+#                 approval, and a candidate also needs an approved use in
+#                 suppliers.yaml.
+#   decision      exactly one of KEEP, KEEP_WITH_COMPLIANCE_CHANGES,
+#                 KEEP_WITH_COMMERCIAL_LICENSE, MAKE_CUSTOMER_CONFIGURABLE,
+#                 QUALIFY_ALTERNATIVE, REPLACE_AFTER_APPROVAL,
+#                 DEVELOP_PROPRIETARY_CAPABILITY, HOLD, REJECT.
+#   dimensions    pass | fail | partial | not-assessed. Nothing is "pass"
+#                 before the state TESTED.
+#   price         a published figure with its page, or QUOTE_REQUIRED.
+#
+# Keeping an incumbent is a valid outcome. No record here changes a default,
+# a supplier or a base image: that needs QUALIFIED plus the owner's approval.
+version: 1
+records:
+  # ── Phishing intelligence ───────────────────────────────────────────────
+  - id: Q-OPENPHISH
+    role: incumbent
+    supplier: SUP-OPENPHISH
+    component: OpenPhish community phishing feed
+    version: "feed.txt, fetched by each node every 6 h"
+    channel: container
+    mode: customer-direct-download
+    profile: commercial-container
+    decision: KEEP_WITH_COMMERCIAL_LICENSE
+    state: RESEARCHED
+    security: not-assessed
+    functional: not-assessed
+    performance: not-assessed
+    operational: not-assessed
+    distribution: not-assessed
+    evidence:
+      - "openphish.com/terms.html read 2026-12-23: 'solely for your personal use'; no use 'for any commercial purposes, including, but not limited to, security operations, threat intelligence, detection'"
+      - compliance/qualification/threat-intel-suppliers-2026-12-23.md
+    date: "2026-12-23"
+    price: QUOTE_REQUIRED
+    blockers:
+      - The free feed's terms exclude a business using it for protection, whoever fetches it. A commercial deployment needs OpenPhish's written permission or a paid plan.
+      - Coverage and false-positive rate against any alternative have not been measured.
+    requalify_on:
+      - OpenPhish changes its terms or its feed URL
+      - A commercial agreement is signed or refused
+    summary: >-
+      Keep the capability; do not ship it as a commercial default without a
+      licence. Turning the list off on a node lets that operator comply; it
+      does not make shipping it on by default lawful.
+
+  - id: Q-CERTPL-WARNING-LIST
+    role: candidate
+    against: Q-OPENPHISH
+    supplier_name: CERT Polska (NASK)
+    component: CERT Polska Warning List
+    version: "list as published 2026-12-23"
+    channel: container
+    mode: customer-direct-download
+    profile: commercial-container
+    decision: QUALIFY_ALTERNATIVE
+    state: RESEARCHED
+    legal: eligible-with-conditions
+    security: not-assessed
+    functional: not-assessed
+    performance: not-assessed
+    operational: not-assessed
+    distribution: not-assessed
+    evidence:
+      - "cert.pl/en/warning-list/ read 2026-12-23: 'may be used by any user for any purpose, including commercial purposes'; 'Attribution of the data source is not required'; attribution must not imply endorsement"
+      - compliance/qualification/threat-intel-suppliers-2026-12-23.md
+    date: "2026-12-23"
+    price: "Free of charge (stated on the page above)"
+    blockers:
+      - Focused on the Polish market; overlap with the OpenPhish feed is unmeasured, so it is not shown to be an equivalent.
+    requalify_on:
+      - The data usage policy changes
+    summary: Openly usable phishing list. A complement at most until coverage is measured against the incumbent.
+
+  - id: Q-PHISHING-DATABASE
+    role: candidate
+    against: Q-OPENPHISH
+    supplier_name: Phishing.Database project
+    component: Phishing.Database active domain and link lists
+    version: "repository state 2026-12-23"
+    channel: container
+    mode: customer-direct-download
+    profile: commercial-container
+    decision: QUALIFY_ALTERNATIVE
+    state: RESEARCHED
+    legal: eligible-with-conditions
+    security: not-assessed
+    functional: not-assessed
+    performance: not-assessed
+    operational: not-assessed
+    distribution: not-assessed
+    evidence:
+      - "LICENSE in the project repository read 2026-12-23: MIT"
+      - compliance/qualification/threat-intel-suppliers-2026-12-23.md
+    date: "2026-12-23"
+    price: "Free of charge (MIT)"
+    blockers:
+      - An aggregate of other lists; the licence of each upstream it draws on has not been traced.
+      - Coverage, freshness and false-positive rate are unmeasured.
+    requalify_on:
+      - The licence or the list of upstream sources changes
+    summary: MIT-licensed aggregate. Worth measuring; the provenance of its inputs must be traced before any adoption.
+
+  # ── Malware URL intelligence ────────────────────────────────────────────
+  - id: Q-URLHAUS
+    role: incumbent
+    supplier: SUP-ABUSECH-URLHAUS
+    component: abuse.ch URLhaus malware URL list
+    version: "credential-less text download, fetched by each node every 6 h"
+    channel: container
+    mode: customer-direct-download
+    profile: commercial-container
+    decision: MAKE_CUSTOMER_CONFIGURABLE
+    state: RESEARCHED
+    security: not-assessed
+    functional: partial
+    performance: not-assessed
+    operational: not-assessed
+    distribution: not-assessed
+    evidence:
+      - "abuse.ch/terms-of-use/ read 2026-12-23 (effective 4 Nov 2025, updated 21 Oct 2026): free use is for authenticated users and not-for-profit purposes; Spamhaus is the primary licensee for commercial use"
+      - "One request to the credential-less download on 2026-12-23 was answered HTTP 410. How long that has been so is not known."
+      - compliance/qualification/threat-intel-suppliers-2026-12-23.md
+    date: "2026-12-23"
+    price: QUOTE_REQUIRED
+    blockers:
+      - Access with the operator's own Auth-Key has not been run against the live service; no key was available to this review.
+      - Commercial use needs a Spamhaus agreement, by the operator or by Culvert.
+    requalify_on:
+      - A run against the live service with a real Auth-Key
+      - abuse.ch changes its terms, endpoints or authentication
+    summary: >-
+      The operator should supply their own abuse.ch account key and decide
+      whether the list is on. A list the supplier refuses must be reported as
+      refused, never as healthy.
+
+  # ── URL categorization ──────────────────────────────────────────────────
+  - id: Q-UT1
+    role: incumbent
+    supplier: SUP-UT1
+    component: UT1 (Université Toulouse Capitole) category lists
+    version: "blacklists.tar.gz, synced every 24 h"
+    channel: container
+    mode: customer-direct-download
+    profile: commercial-container
+    decision: KEEP_WITH_COMPLIANCE_CHANGES
+    state: RESEARCHED
+    security: not-assessed
+    functional: partial
+    performance: not-assessed
+    operational: partial
+    distribution: not-assessed
+    evidence:
+      - "Upstream download listing read 2026-12-23: no archive named streamingmedia, news, education, government, associations, religious, science or tracker, all of which internal/feedsync maps"
+      - "dsi.ut-capitole.fr/blacklists/index_en.php read 2026-12-23: Creative Commons licence statement (CC BY-SA 4.0 documents in the download directory)"
+      - compliance/qualification/categorization-geoip-2026-12-23.md
+    date: "2026-12-23"
+    price: "Free of charge (CC BY-SA 4.0)"
+    blockers:
+      - Eight mapped upstream names do not exist, so Education, Government, Non-Profit and Religion receive nothing from UT1.
+      - A domain UT1 removes is never removed from a node; the download is not checked against the published checksum.
+    requalify_on:
+      - The category map or the sync changes
+      - UT1 changes its licence or layout
+    summary: Keep. The map and the sync need correcting; those are product fixes, not a supplier change.
+
+  - id: Q-NETHSERVER-MIRROR
+    role: incumbent
+    supplier: SUP-NETHSERVER-MIRROR
+    component: Default download location for the UT1 lists (NethServer mirror on GitHub)
+    version: "master branch, read at each sync"
+    channel: container
+    mode: customer-direct-download
+    profile: commercial-container
+    decision: REPLACE_AFTER_APPROVAL
+    state: RESEARCHED
+    security: not-assessed
+    functional: partial
+    performance: not-assessed
+    operational: not-assessed
+    distribution: not-assessed
+    evidence:
+      - "Mirror checksum list differed from upstream's on 2026-12-23: the mirror lagged"
+      - "The mirror repository states no licence of its own"
+      - compliance/qualification/categorization-geoip-2026-12-23.md
+    date: "2026-12-23"
+    price: "Free of charge"
+    blockers:
+      - Changing a shipped default needs the candidate qualified and the owner's approval.
+    requalify_on:
+      - The mirror adds a licence or changes its update schedule
+    summary: A third party with no stated terms stands between the product and the licensor. Replace with the official download once that is qualified.
+
+  - id: Q-UT1-OFFICIAL-DOWNLOAD
+    role: candidate
+    against: Q-NETHSERVER-MIRROR
+    supplier: SUP-UT1
+    component: UT1 official HTTPS download
+    version: "dsi.ut-capitole.fr download, 2026-12-23"
+    channel: container
+    mode: customer-direct-download
+    profile: commercial-container
+    decision: QUALIFY_ALTERNATIVE
+    state: RESEARCHED
+    legal: eligible-with-conditions
+    security: not-assessed
+    functional: not-assessed
+    performance: not-assessed
+    operational: not-assessed
+    distribution: not-assessed
+    evidence:
+      - "A HEAD request on 2026-12-23 returned 200 for the official archive (26.6 MB, modified the day before); only the old FTP-era path fails"
+      - compliance/qualification/categorization-geoip-2026-12-23.md
+    date: "2026-12-23"
+    price: "Free of charge (CC BY-SA 4.0)"
+    blockers:
+      - Availability over weeks, redirect behaviour and a full sync through the product are unmeasured.
+    requalify_on:
+      - The university changes the download location
+    summary: The licensor's own endpoint works today. Needs a sustained availability measurement before it becomes the default.
+
+  # ── GeoIP ───────────────────────────────────────────────────────────────
+  - id: Q-DBIP
+    role: incumbent
+    supplier: SUP-DBIP
+    component: DB-IP IP to Country Lite database
+    version: "monthly MMDB fetched at image build"
+    channel: container
+    mode: embedded
+    profile: commercial-container
+    decision: KEEP_WITH_COMPLIANCE_CHANGES
+    state: RESEARCHED
+    security: not-assessed
+    functional: not-assessed
+    performance: not-assessed
+    operational: partial
+    distribution: not-assessed
+    evidence:
+      - "db-ip.com/db/download/ip-to-country-lite read 2026-12-23: Creative Commons Attribution licence; attribution to DB-IP.com required, with a link back on pages that show results"
+      - compliance/qualification/categorization-geoip-2026-12-23.md
+    date: "2026-12-23"
+    price: "Free of charge (CC BY 4.0)"
+    blockers:
+      - The database is never refreshed after the image is built, and a failed download at build yields an image with country rules that silently never match.
+    requalify_on:
+      - DB-IP changes the licence or the file format
+      - The build or refresh path changes
+    summary: Keep. Attribution is in place; the refresh and the silent empty-database build are product fixes.
+
+  # ── Container base image ────────────────────────────────────────────────
+  - id: Q-ALPINE-BASE
+    role: incumbent
+    supplier: SUP-ALPINE
+    component: Container runtime base (Alpine with ca-certificates, tzdata, BusyBox)
+    version: "production runtime stage rebuilt as a control on alpine:3.24"
+    channel: container
+    mode: embedded
+    profile: commercial-container
+    decision: KEEP
+    state: TESTED
+    security: not-assessed
+    functional: pass
+    performance: pass
+    operational: pass
+    distribution: not-assessed
+    evidence:
+      - compliance/qualification/base-image-poc-2026-12-23.md
+      - "Size and tool presence re-measured independently of the agent that built the images: 34,710,016 bytes saved; wget and apk present"
+    benchmark: "compliance/qualification/base-image-poc-2026-12-23.md (52 of 52 smoke checks; cold start median 318 ms, n=10; idle RSS 48.4 MB, n=5; linux/amd64)"
+    artifact_digest: "sha256:657a36c6a17cd8dd557dc8a8598e4c52419766d4f30c714b5b454bd1ff125d2f"
+    date: "2026-12-23"
+    price: "Free of charge"
+    requalify_on:
+      - The Dockerfile's runtime stage or the Alpine release changes
+    summary: Keep. No candidate beats it on anything but about 6 MB, and two of them break the installer.
+
+  - id: Q-ALPINE-MINIMAL
+    role: candidate
+    against: Q-ALPINE-BASE
+    supplier: SUP-ALPINE
+    component: Minimal Alpine root (BusyBox, musl, CA bundle, tzdata; no apk, OpenSSL or zlib)
+    version: "experiment image built 2026-12-23"
+    channel: container
+    mode: embedded
+    profile: commercial-container
+    decision: QUALIFY_ALTERNATIVE
+    state: TESTED
+    legal: eligible-with-conditions
+    security: not-assessed
+    functional: pass
+    performance: pass
+    operational: partial
+    distribution: not-assessed
+    evidence:
+      - compliance/qualification/base-image-poc-2026-12-23.md
+      - "Re-measured independently: 28,433,408 bytes saved; wget present, apk absent"
+    benchmark: "compliance/qualification/base-image-poc-2026-12-23.md (52 of 52 smoke checks; cold start median 313 ms; idle RSS 48.5 MB; linux/amd64)"
+    artifact_digest: "sha256:ee86a6be7bc975396f599057005c6a55f9ba8f4e98fadfe897bc3c91247693f4"
+    date: "2026-12-23"
+    price: "Free of charge"
+    blockers:
+      - arm64, the full compose stacks, the installer and maintenance-agent end-to-end runs, and a vulnerability scan have not been run.
+      - Without apk there is no in-place package upgrade; the patch path becomes a rebuild, which must be shown to work in the release pipeline.
+    requalify_on:
+      - The experiment's build recipe changes
+    summary: The only drop-in. Same behaviour, nine fewer packages, 18% smaller. Not qualified until the untested paths are run.
+
+  - id: Q-DISTROLESS-STATIC
+    role: candidate
+    against: Q-ALPINE-BASE
+    supplier_name: Google distroless project
+    component: Distroless static (Debian 13) runtime base
+    version: "gcr.io/distroless/static-debian13:nonroot, experiment image built 2026-12-23"
+    channel: container
+    mode: embedded
+    profile: commercial-container
+    decision: HOLD
+    state: TESTED
+    legal: unverified
+    security: not-assessed
+    functional: pass
+    performance: pass
+    operational: fail
+    distribution: not-assessed
+    evidence:
+      - compliance/qualification/base-image-poc-2026-12-23.md
+      - "Re-measured independently: 28,961,280 bytes saved; no wget, no shell"
+    benchmark: "compliance/qualification/base-image-poc-2026-12-23.md (46 of 53 checks; compose up --wait fails; cold start median 332 ms)"
+    artifact_digest: "sha256:7d8c75dadbe1c6b3472ec00376afcc88bce5707ce752bb095788e5becde40888"
+    date: "2026-12-23"
+    price: "Free of charge"
+    blockers:
+      - Every compose healthcheck, the installer's in-container checks and the HA entrypoint need a shell and wget; the binary has no health subcommand to replace them.
+      - Its stock user id cannot read existing data volumes.
+    requalify_on:
+      - The product gains a built-in health check command
+    summary: Fails seven operational checks and saves less than minimal Alpine. Hold until the product no longer needs a shell in the image.
+
+  - id: Q-SCRATCH
+    role: candidate
+    against: Q-ALPINE-BASE
+    supplier: SUP-CULVERT
+    component: Empty (scratch) runtime base with CA bundle and zoneinfo copied in
+    version: "experiment image built 2026-12-23"
+    channel: container
+    mode: embedded
+    profile: commercial-container
+    decision: REJECT
+    state: TESTED
+    legal: eligible
+    security: not-assessed
+    functional: pass
+    performance: pass
+    operational: fail
+    distribution: not-assessed
+    evidence:
+      - compliance/qualification/base-image-poc-2026-12-23.md
+      - "Re-measured independently: 28,345,856 bytes saved; no wget, no shell"
+    benchmark: "compliance/qualification/base-image-poc-2026-12-23.md (46 of 53 checks; compose up --wait fails; cold start median 314 ms)"
+    artifact_digest: "sha256:615721135360e653b3d1e9f618079c9e60a81c791706cf0593035162e97427f9"
+    date: "2026-12-23"
+    price: "Free of charge"
+    blockers:
+      - Same seven failures as distroless, and Culvert would maintain the CA bundle and time zone data by hand.
+    requalify_on:
+      - Not planned
+    summary: Saves 0.1 MB over minimal Alpine and gives up operability and a maintained trust store. Rejected.
