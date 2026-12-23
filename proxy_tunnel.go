@@ -1347,26 +1347,42 @@ relayLoop:
 			break relayLoop
 		case exUpgrade:
 			// WebSocket upgrade: the protocol switches after the 101 handshake.
-			// Write the raw 101 to the client and fall back to idle-bounded raw
+			// Write the raw 101 to the client and fall back to idle-bounded
 			// relay (H1-only; H2 does not advertise Extended CONNECT).
 			resp := out.resp
 			resp.Write(clientTLS) //nolint:errcheck // best-effort write of buffered response to client
 			resp.Body.Close()     //nolint:errcheck // best-effort
 			shared := newTunnelActivityStamp()
 			done := make(chan struct{}, 2)
-			rawRelay := func(dst, src net.Conn) {
+			// CHAOS-145: relay through clientBR/upstreamBR, NOT the raw conns.
+			// Both legs were parsed through 32 KiB bufio.Readers that fill
+			// greedily, and a tls.Conn hands back a whole record at a time, so
+			// an origin emitting its 101 and its first frames together has
+			// those frames pulled into upstreamBR by http.ReadResponse; a 101
+			// is bodyless, so resp.Body.Close() drains nothing. Relaying the
+			// raw conns read from AFTER the buffered region, and WebSocket
+			// frames are length-prefixed — the peer resumed off a frame
+			// boundary and read payload as a frame header, or blocked for a
+			// message it had already been sent. Same bug class the plain-HTTP
+			// WebSocket path (bidiRelayCounted, above) and the CONNECT bypass
+			// path (clientBuf.Reader.Buffered() flush) each call out by name.
+			// idleCopyCounted takes src SEPARATELY from srcConn for exactly
+			// this: the reader carries the buffered bytes, the conn stays the
+			// idle-deadline anchor. The bridge invariant holds — each
+			// direction reads one peer and writes the other.
+			upgradeRelay := func(dst net.Conn, src io.Reader, srcConn net.Conn) {
 				defer func() {
 					if v := recover(); v != nil {
 						recordCrash("tunnel-relay", "", v)
 						_ = dst.Close()
-						_ = src.Close()
+						_ = srcConn.Close()
 					}
 					done <- struct{}{} // sole sender
 				}()
-				idleCopyCounted(dst, src, src, shared)
+				idleCopyCounted(dst, src, srcConn, shared)
 			}
-			go rawRelay(upstreamTLS, clientTLS)
-			go rawRelay(clientTLS, upstreamTLS)
+			go upgradeRelay(upstreamTLS, clientBR, clientTLS)
+			go upgradeRelay(clientTLS, upstreamBR, upstreamTLS)
 			<-done
 			clientTLS.Close()   //nolint:errcheck // best-effort; unblocks the peer relay goroutine
 			upstreamTLS.Close() //nolint:errcheck // best-effort; unblocks the peer relay goroutine
