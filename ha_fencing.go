@@ -197,6 +197,36 @@ func (h *HAState) verifyBundleEpoch(bundleEpoch int64) bool {
 // config stamped BELOW it comes from a fenced-out zombie and is rejected.
 var dpLastSeenEpoch atomic.Int64
 
+// dpEpochWouldReject reports whether dpObserveEpoch would REJECT this stamp
+// right now, WITHOUT ratcheting or logging. It exists so a caller can ask the
+// fencing question BEFORE paying to materialize the payload the epoch stamps
+// (CHAOS-142): the GetConfig reply is up to maxClusterGRPCMsgSize, and
+// json.Unmarshal into a ConfigSnapshot costs ~4x the wire bytes in live heap,
+// so the authoritative check — which necessarily runs after the full decode,
+// because it reads a field OF the decoded snapshot — cannot stop a fenced-out
+// zombie CP from spending that heap on every poll.
+//
+// Safe as an early-out precisely because the ratchet is MONOTONIC: an epoch
+// below it can never become acceptable later, so a rejection here is one the
+// authoritative dpObserveEpoch would also have returned, and the caller skips
+// only work whose result is already decided. The reverse is not true — this
+// never ACCEPTS on behalf of dpObserveEpoch, which still runs in its original
+// position and remains the only writer of the ratchet. A caller must therefore
+// use this strictly as a short-circuit, never as a replacement.
+//
+// The rejection conditions are deliberately duplicated from dpObserveEpoch
+// rather than shared, so the authoritative path keeps its CAS loop verbatim.
+// dpEpochPredicateAgrees (ha_fencing_predicate_chaos142_test.go) is the
+// differential oracle that pins the two in agreement over a (last, epoch)
+// matrix, so the duplication cannot drift silently.
+func dpEpochWouldReject(epoch int64) bool {
+	last := dpLastSeenEpoch.Load()
+	if epoch <= 0 {
+		return last > 0
+	}
+	return epoch < last
+}
+
 // dpObserveEpoch ratchets the last-seen epoch and reports whether the
 // observed value is acceptable. An epoch-less message (0) is accepted ONLY
 // while the ratchet is unseeded (pure-legacy cluster): once a positive

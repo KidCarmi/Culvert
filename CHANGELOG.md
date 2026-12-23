@@ -9,6 +9,30 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A fenced-out control plane can no longer make a data plane decode the
+  snapshot it is about to refuse (CHAOS-142).** The data plane's epoch fence
+  reads a field *of the decoded snapshot*, so it could not run until the whole
+  `ConfigSnapshot` had already been built — and building it is the expensive
+  part. The fence's integrity job was always correct; nothing on that path was
+  guarding the *cost*. A demoted control plane keeps answering config polls
+  (that RPC checks only whether it has a servable config, never whether it
+  leads), and a stale-epoch refusal is not an RPC failure, so the node had
+  already recorded the poll as healthy and did not back off or move to another
+  address. It therefore repaid the decode **on every poll, indefinitely**, while
+  reporting a healthy control-plane poll and receiving no configuration at all.
+  Measured, a 4 MiB reply of a million blocked hosts cost **84 MiB of
+  allocation** — about 20x the bytes on the wire — against a 128 MiB frame
+  ceiling. The node now reads the epoch from the cheap scalar pass it already
+  performs before the full decode, and refuses a fenced stamp there: the same
+  reply costs 0.01 MiB. Accepted snapshots are unaffected — no snapshot that
+  applied before is refused now, and the epoch ratchet is still advanced only
+  after validation, so a refused snapshot still cannot move it. One
+  operator-visible reclassification: a snapshot that is both fenced *and*
+  over-cap is now recorded as fenced rather than as a bad-content rejection,
+  which is the separation the apply-health surface already documents — a
+  fencing refusal is a leadership condition, not a verdict on the
+  configuration's contents.
+
 - **A support-evidence upload whose outcome could not be written to disk no
   longer destroys the evidence or claims a delivery it cannot prove.** The
   upload drain persisted the result of an attempt, logged a persist failure and

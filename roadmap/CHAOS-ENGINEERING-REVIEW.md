@@ -8,6 +8,51 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-13 — `CHAOS-142` CLAIMED (placeholder, commit one). Domain: THE ORDER
+IN WHICH A DATA PLANE AUTHENTICATES A CONTROL PLANE'S AUTHORITY RELATIVE TO THE
+ORDER IN WHICH IT PAYS FOR THAT CONTROL PLANE'S PAYLOAD.** `dpObserveEpoch`
+reads `snap.Epoch`, a field OF the decoded snapshot, so the fence structurally
+cannot run until `json.Unmarshal` has already built the entire `ConfigSnapshot`
+— and the unmarshal is the expensive step. The fence is an INTEGRITY control and
+its integrity job is correct; it is not a COST control, and nothing else on that
+path is one either. Reachable rather than theoretical because of three facts
+that compose: a fenced-out CP still SERVES `GetConfig`
+(`controlplane_server.go:91` gates on `ServableConfig()` and on nothing else —
+no leadership check anywhere in it), a stale-epoch rejection is NOT an RPC
+failure (so `pollConfig` has already called `resetBackoff` and
+`dpMarkCPPollHealthy`, `controlplane_client.go:604-605`, before `fetchAndApply`
+looks at the epoch), and the DP therefore neither backs off nor fails away from
+the address — it repays the decode every poll, indefinitely, while `/ready`
+reports a healthy control-plane poll and the node receives no config at all.
+Measured: a 4.0 MiB reply of 1,048,576 `blocked_hosts` entries costs **84 MiB of
+allocation** (~20x the wire bytes, linear; ~3.8x once the decode's intermediate
+garbage is collected), against a `maxClusterGRPCMsgSize` frame ceiling of 128
+MiB whose own comment claims it makes the frame "a memory-safe size (a hostile
+CP cannot force an unbounded DP allocation)" — bounded, but not cheap. The fix
+is FREE: the DP already decodes a scalar probe on this exact path for the P0-3
+"unchanged" sentinel, measured at 0.00 MiB of live-heap growth against 244 MiB
+for the full decode of the same 64 MiB document, so gating on `epoch` in that
+existing pass adds no scan and no allocation. After: the same fenced reply costs
+0.01 MiB in 101 objects. MEDIUM, not HIGH: frame-bounded, transient and
+collectable rather than retained, and the ceiling needs a CP that is both fenced
+out and adversarial. Three traps make this a probe rather than a moved line —
+the ratchet must not advance early (an unconditional early `dpObserveEpoch` call
+would let an over-cap snapshot move a counter it cannot move today), the VERSION
+check must not be hoisted with it (it sits after the fence precisely so a
+stale-version/new-epoch reply still delivers its epoch advance), and the
+duplicated predicate needs a differential oracle so it can never short-circuit a
+stamp the fence would have ACCEPTED. Carried forward UNFIXED and stated as such:
+`HASync` (`ha.go:1350`) has the identical ordering, but has no existing probe
+pass, so fixing it would add a full bundle scan to every standby poll on the
+legitimate path — the wrong trade without a cadence-versus-size measurement this
+round did not take. Id claimed in this committed row before the implementation
+commit, per the convention below and checked against `origin/main` rather than
+the working tree per the 2026-09-25 amendment: `CHAOS-137` is the highest id
+anywhere on `origin/main` (at `f08d88e`), and five higher ids are held by OPEN,
+unmerged pull requests — `CHAOS-136` (#2281), `138` (#2292), `139` (#2297),
+`140` (#2304), `141` (#2313) — across all 104 open PRs, so 142 is the next free
+id. Full round: [CHAOS-REVIEW-2026-12-13.md](CHAOS-REVIEW-2026-12-13.md).
+
 **2026-11-25 — `CHAOS-128` CLAIMED (placeholder, commit one). Domain: the
 SUPPORT-EVIDENCE UPLOAD DRAIN'S COMMIT ORDER — what happens to a consented
 bundle when the DURABLE WRITE that records its outcome fails. `finishUploadDrain`
