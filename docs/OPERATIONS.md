@@ -204,6 +204,12 @@ for example, `policy_loaded` is **informational** in `/ready`
     to 750 ms for the result before answering from the previous observation.
     Polling Diagnostics therefore produces at most one ClamAV ping per
     30 seconds.
+  * *Remote scan service.* Only when body scanning is delegated
+    (`-scan-svc-url`), the `remote_scan_service` check reads a cached health
+    observation of the scan service. The observation is fresh for 30 seconds.
+    A read that finds it older starts at most one shared `GET /health` to the
+    service, however many callers are waiting, and waits up to 750 ms for the
+    result before answering from the previous observation.
 * Visible in the GUI under **Infrastructure → Diagnostics**.
 * **`clamav_scan`.** `warn` row, present only while ClamAV is configured and
   the last status observation is *unreachable*. In that state content is
@@ -212,12 +218,62 @@ for example, `policy_loaded` is **informational** in `/ready`
   `clamav` row, so `/ready` returns `503` at the same time. The row is
   absent when ClamAV is not configured, when the daemon answers, before the
   first status observation has landed, and when body scanning is delegated to
-  the remote scan service (`-scan-svc-url`), whose reachability the Security
-  Scanning panel reports. The message is fixed text and never names the daemon
+  the remote scan service (`-scan-svc-url`). In that mode there is no local
+  daemon to report, and the `remote_scan_service` row below reports the scan
+  service instead. The message is fixed text and never names the daemon
   address or the probe error; the Security Scanning panel shows both. The row
   clears within about 30 seconds of the daemon answering, with no restart. See
   [scan capacity and timeouts](operator/scan-capacity-and-timeouts.md) for the
   fail-open posture and triage.
+* **`remote_scan_service`.** Present only while body scanning is delegated to
+  a remote scan service (`-scan-svc-url`). A node in that mode has no scan
+  engine of its own, so this row is the one that says whether anything is
+  scanning. `/health` and `/ready` do not cover it: they report ClamAV as not
+  configured on such a node and stay green when the scan service is down.
+  * `ok`: the service answered its last health check.
+  * `warn`, "not answering": the service refused the connection, returned an
+    error or could not be reached. The row carries a short reason (for example
+    `connect_failed` or `http_503`) and never the service address. In this
+    state content is forwarded **without any malware or content scan**
+    (fail-open). When the reason is `timeout`, the row says instead that
+    content needing a scan is blocked when its scan runs out of time
+    (fail-closed). Both behaviours are the existing ones; the row reports
+    them and changes neither.
+  * `warn`, "has not answered a health check yet": no check has finished since
+    the node started or the service address changed. Reload after a few
+    seconds.
+
+  The message also counts, since the node started, bodies forwarded without
+  scanning and scans blocked for running out of time or capacity. A recovered
+  service does not erase those counts. The row clears within about 30 seconds
+  of the service answering, with no restart.
+* **`scan_engines`.** Always present on a node that scans in its own process
+  (absent when scanning is delegated; see `remote_scan_service`). It answers
+  "can any body scan engine give a verdict right now" and lists each engine's
+  state: `clamav`, `yara` and `dpi` (content patterns), each one of `ready`,
+  `off` (not configured), `disabled` (switched off by an administrator),
+  `no_rules`, `unreachable` or `starting`.
+  * `ok`: at least one engine is ready and none is in a broken state.
+  * `warn`, "YARA has a rules directory but no rules are loaded": the rules
+    directory is missing, empty, or every rule file failed to load, so YARA
+    checks nothing. `/ready` shows no `yara` row in this state and
+    `yara_engine_posture` still reads `ok`, because that row describes the
+    timeout and saturation policy, not the rule count. Add `*.yar` or `*.yara`
+    files, or create rules under Content & Scanning, then reload the rules.
+  * `warn`, "No body scan engine is active": no ClamAV, no loaded YARA rules
+    and no content patterns. Downloads and uploads are not checked for malware
+    or content patterns; threat feeds and policy rules still apply. Running
+    this way is supported, which is why this is `warn` and not `fail`, but the
+    row stays so the node does not look protected. A node deliberately run
+    without engines therefore reports a `warn` verdict on Diagnostics.
+  * `warn`, "ClamAV antivirus is not answering": the same condition as
+    `clamav_scan`, repeated here so one row shows the whole engine set.
+
+  A node with ClamAV and no YARA rules directory is `ok`: YARA was never
+  configured, so it is `off`, not `no_rules`. The same summary is the
+  `engines_ready` object of `GET /api/security-scan/status` (`state`,
+  `summary`, `engines`), and the dashboard's **Engines** tile shows it: green
+  only when `state` is `ok`.
 * **`pac_profile_degraded`.** `warn` row, present only while at least one
   PAC profile (including `default`) was last served with compile warnings
   (dropped rule, unresolvable pool reference, secure-mode conflict). It names

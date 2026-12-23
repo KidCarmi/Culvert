@@ -5396,6 +5396,46 @@
           "enabled": {
             "type": "boolean"
           },
+          "engines_ready": {
+            "additionalProperties": true,
+            "description": "Whether any body scan engine on this node can give a verdict right now. Computed when this endpoint is read. In remote mode it describes this node's view: the scan service's reachability plus the engine states that service reports.",
+            "properties": {
+              "engines": {
+                "additionalProperties": {
+                  "enum": [
+                    "ready",
+                    "off",
+                    "disabled",
+                    "no_rules",
+                    "unreachable",
+                    "starting",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "description": "State per engine. Keys are clamav, yara and dpi, plus remote_scanner when scanning is delegated (the only key when the scan service is unreachable).",
+                "type": "object"
+              },
+              "state": {
+                "description": "ok when at least one engine is ready and none is in a broken state. warn when YARA has a rules directory with zero rules loaded, ClamAV or the remote scan service is not answering, or no engine is active at all.",
+                "enum": [
+                  "ok",
+                  "warn"
+                ],
+                "type": "string"
+              },
+              "summary": {
+                "description": "Plain-language sentence(s) saying what is active or what is wrong.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "summary",
+              "engines"
+            ],
+            "type": "object"
+          },
           "remote_scan_inflight": {
             "description": "Remote scan round trips currently in flight. The saturation gauge for a sidecar deployment, where scan_inflight is structurally zero.",
             "type": "integer"

@@ -989,7 +989,7 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
           <div style="min-width:0"><div class="posture-label">Traffic</div><div class="posture-state" id="po-traffic">Checking…</div></div>
         </div>
         <div class="posture-item" data-state="unknown" data-click="switchView" data-arg="security" role="button" tabindex="0"
-             title="Scan-engine counters reporting (ClamAV / YARA / DPI / feeds) - from /api/dashboard/threats">
+             title="Whether the body scan engines (ClamAV / YARA / content patterns, or the remote scan service) can scan - from /api/security-scan/status">
           <span class="posture-dot"></span>
           <div style="min-width:0"><div class="posture-label">Engines</div><div class="posture-state" id="po-engines">Checking…</div></div>
         </div>
@@ -13218,7 +13218,34 @@ async function fetchDashboardThreats() {
     setText('d-yara', fmt(t.yara || 0));
     setText('d-dpi',  fmt(t.dpi || 0));
     setText('d-feed', fmt(t.threatFeed || 0));
-    setPosture('engines', 'ok', 'Reporting');
+  } catch(_) {}
+  fetchEnginePosture();
+}
+
+// Engines tile (F-019). The tile used to turn green whenever the block
+// counters above could be fetched, which says the API answered, not that any
+// engine can scan. It now reads engines_ready from /api/security-scan/status:
+// green only when that says "ok", amber for zero YARA rules, an unreachable
+// ClamAV daemon or scan service, or no engine at all. The short text names the
+// first problem; the tooltip carries the full sentence from the server.
+function enginePostureText(er) {
+  const e = er.engines || {};
+  if (e.remote_scanner === 'unreachable') return 'Scan service unreachable';
+  if (e.clamav === 'unreachable') return 'ClamAV unreachable';
+  if (e.yara === 'no_rules') return 'YARA has no rules';
+  if (e.clamav === 'starting' || e.remote_scanner === 'starting') return 'Starting';
+  const ready = Object.keys(e).filter(k => k !== 'remote_scanner' && e[k] === 'ready').length;
+  if (er.state === 'ok') return e.remote_scanner === 'ready' ? 'Remote scanning active' : ready + (ready === 1 ? ' engine active' : ' engines active');
+  return 'No engine active';
+}
+async function fetchEnginePosture() {
+  try {
+    const s = await api('/api/security-scan/status');
+    const er = s && s.engines_ready;
+    if (!er || typeof er !== 'object') { setPosture('engines', 'unknown', 'Unknown'); return; }
+    setPosture('engines', er.state === 'ok' ? 'ok' : 'warn', enginePostureText(er));
+    const el = document.getElementById('po-engines');
+    if (el && er.summary) el.title = er.summary;
   } catch(_) { setPosture('engines', 'unknown', 'Unavailable'); }
 }
 

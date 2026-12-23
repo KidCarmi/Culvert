@@ -172,6 +172,9 @@ func sessionSecretSet() bool {
 //   - checkClamAVScan reads ClamAVStatus, which on a stale cache starts at
 //     most one coalesced ClamAV ping and waits a bounded time for it (see
 //     diagnostics_clamav_scan.go)
+//   - checkRemoteScanService, in sidecar mode only, reads a cached health
+//     observation of the scan service: at most one GET /health per 30 s and
+//     a bounded wait (see diagnostics_remote_scan.go)
 //   - safe to call concurrently from the admin API
 func buildOperatorContract() OperatorContract {
 	// One read of the roster facts, and so at most one bounded wait on the
@@ -320,8 +323,11 @@ func buildOperatorContract() OperatorContract {
 	// Sidecar mode: bodies the scan sidecar refused as larger than ITS window
 	// were forwarded unscanned. Contributes nothing outside sidecar mode or
 	// when no refusal happened in the last 24h. One statement with the ClamAV
-	// row so this function's statement count does not grow.
-	checks = append(append(checks, checkClamAVScan()...), checkScanSidecarWindow()...)
+	// row so this function's statement count does not grow. The same call adds
+	// the remote scan service's reachability (sidecar mode only, F-017) and the
+	// engine-readiness row (zero YARA rules / no engine active, F-019): see
+	// checkBodyScanHealth.
+	checks = append(checks, checkBodyScanHealth()...)
 	// CHAOS-124: ClamAV reachable and scanning but its virus definitions have
 	// stopped being updated by freshclam (or their age cannot be read). A pure
 	// memory read of the signature watcher's last observation; never dials.
