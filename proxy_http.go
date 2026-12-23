@@ -357,7 +357,11 @@ func scanHTTPResponseTracked(w http.ResponseWriter, r *http.Request, resp *http.
 		// The engines will not see this body: its declared length is past
 		// the scan window. Unless the shape stage below refuses it, it is
 		// forwarded unscanned — until now only the line above said so.
-		track.set(secscan.OutcomeSkippedSize)
+		// A HEAD response declares the resource's length and carries no
+		// body, so nothing is forwarded unscanned and no exception is noted.
+		if r.Method != http.MethodHead {
+			track.set(secscan.OutcomeSkippedSize)
+		}
 	}
 	// CHAOS-129: both arms used to `return false, nil` — no scanner configured,
 	// and a declared length past the scan window — which is how the two

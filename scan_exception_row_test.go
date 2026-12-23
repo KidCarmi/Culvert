@@ -826,3 +826,38 @@ func TestScanException_StatusIsPresentedEverywhere(t *testing.T) {
 		t.Error("the operator runbook does not document SCAN_INCOMPLETE")
 	}
 }
+
+// A HEAD response repeats the resource's Content-Length and has no body. With
+// a declared length past the scan window it used to be noted as skipped_size
+// and produce a SCAN_INCOMPLETE row although nothing was forwarded. The same
+// response to a GET is the control: it still is an exception.
+func TestScanException_HEADResponseOverTheWindowIsNotAnException(t *testing.T) {
+	inspectionEngines(t, cleanClam{}, "")
+	for _, tc := range []struct {
+		method string
+		body   io.Reader
+		want   secscan.Outcome
+	}{
+		{http.MethodHead, http.NoBody, ""},
+		{http.MethodGet, bytes.NewReader(bytes.Repeat([]byte("A"), inspectionTestLimit+16)), secscan.OutcomeSkippedSize},
+	} {
+		r := httptest.NewRequestWithContext(t.Context(), tc.method, "http://files.example.com/big.bin", http.NoBody)
+		resp := &http.Response{
+			StatusCode:    http.StatusOK,
+			Header:        http.Header{"Content-Type": []string{"text/plain"}},
+			ContentLength: int64(inspectionTestLimit + 16),
+			Body:          io.NopCloser(tc.body),
+		}
+		var track httpScanTrack
+		handled, err := scanHTTPResponseTracked(httptest.NewRecorder(), r, resp, ProxyIdentity{ClientIP: "198.51.100.77"}, &track)
+		if handled || err != nil {
+			t.Fatalf("%s: handled=%v err=%v, want the response forwarded", tc.method, handled, err)
+		}
+		if got := track.final(); got != tc.want {
+			t.Errorf("%s: outcome = %q, want %q", tc.method, got, tc.want)
+		}
+		if scanExceptionOutcome(track.final()) != (tc.want != "") {
+			t.Errorf("%s: exception row decision is wrong for outcome %q", tc.method, track.final())
+		}
+	}
+}
