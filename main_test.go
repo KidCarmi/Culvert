@@ -11,6 +11,7 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/ca"
 	"github.com/KidCarmi/Culvert/internal/obs"
+	"github.com/KidCarmi/Culvert/internal/threatfeed"
 )
 
 // TestMain initializes globals that proxy code expects before any test runs.
@@ -23,6 +24,11 @@ func TestMain(m *testing.M) {
 	// obs default sink writes straight to stderr and observability tests for
 	// extracted leaves (internal/bandwidth, internal/nodegroup, ...) see "".
 	obs.SetSink(func(line string) { logger.Print(line) })
+	// No test in this binary may send a request to a threat-list supplier:
+	// their terms restrict use by a commercial developer, and several tests
+	// run a real feed sync (compliance finding F-042). Loopback test servers
+	// still work.
+	threatfeed.RefuseSupplierRequestsForTest()
 	// Hash credentials at bcrypt.MinCost in this test binary. Production cost
 	// was 23 % of this package's test CPU; production code never lowers it
 	// (TestBcryptCost_ProductionNeverLowersTheCost), and the tests whose

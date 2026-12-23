@@ -64,6 +64,9 @@ func loadPersistentAdminState(cfg persistentAdminStateStartupConfig, ctx context
 	// closes the rename/crash window before the first periodic counter save.
 	saveHitCounters(cfg.HitCountersPath)
 	LoadAdminSettings(cfg.AdminSettingsPath)
+	// The saved choice of threat lists is installed (or there was none and
+	// the defaults stand): scheduled feed rounds may run.
+	globalThreatFeed.ReleaseSources()
 	// Durable Authentication Posture (ADR-0063): every source of migration
 	// evidence is now loaded (IdP registry, legacy providers, and the legacy
 	// LDAP retirement sentinel from admin settings), and neither the SOCKS5

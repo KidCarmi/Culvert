@@ -313,6 +313,14 @@ type Settings struct {
 	PolicyLearningSaved                   bool     `json:"policy_learning_saved"`
 	PolicyLearningEnabled                 bool     `json:"policy_learning_enabled"`
 	PolicyLearningRecommendableCategories []string `json:"policy_learning_recommendable_categories"`
+
+	// Threat-feed sources (root threatfeed_sources.go). "Off" flags: the zero
+	// value keeps both lists on, which is what every existing data directory
+	// means. The auth key is a supplier credential: it is stored here, in the
+	// 0600 settings file, and is never part of a configuration version.
+	ThreatFeedURLhausOff     bool   `json:"threat_feed_urlhaus_off,omitempty"`
+	ThreatFeedOpenPhishOff   bool   `json:"threat_feed_openphish_off,omitempty"`
+	ThreatFeedURLhausAuthKey string `json:"threat_feed_urlhaus_auth_key,omitempty"`
 }
 
 // BlocklistFeedSetting is the persisted form of one blocklist feed.

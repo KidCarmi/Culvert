@@ -40,7 +40,7 @@ disagree:
 | Original audit findings mapped | 24 of 24 | |
 | Suppliers recorded | 21 | |
 | Go modules declared | 140 | |
-| Hosts declared | 21 | |
+| Hosts declared | 22 | |
 
 | Profile | Mechanical verdict | Undecided uses | Uses covered |
 |---|---|---|---|

@@ -112,6 +112,62 @@ category store (`docs/operator/category-store-recovery.md`).
 
 ---
 
+## Choosing the lists, and supplier credentials
+
+The threat feed is two third-party lists: **URLhaus** (abuse.ch, malware
+distribution URLs) and **OpenPhish** (phishing URLs). Both are on by default.
+Each supplier sets its own terms of use; some restrict commercial use or
+require an account. Whether your organisation's use is permitted is a question
+for you and the supplier. This section is how you act on the answer.
+
+**Where:** admin UI, **Security → Threat list sources**; or the API,
+`GET`/`POST /api/security-scan/feeds/sources` (viewer to read, admin to
+change). The setting belongs to the node it is made on: it is not versioned,
+exported, or sent to other nodes, so set it on each node.
+
+**Turning a list off** stops this node's requests to that supplier and removes
+that list's entries immediately. Destinations only that list covered are no
+longer blocked by it. The other list, the domain allowlist and entries
+received from a control plane are not touched. The change is audited
+(`threatfeed.sources`).
+
+```
+curl -sS -X POST -H 'Content-Type: application/json' \
+  -d '{"openphish": false}' https://<node>/api/security-scan/feeds/sources
+```
+
+**URLhaus Auth-Key.** abuse.ch requires an account for its data downloads.
+Enter your own Auth-Key in the same panel (or `{"urlhaus_auth_key": "…"}`).
+With a key the node requests the authenticated export
+(`urlhaus-api.abuse.ch`, the *recent* list) instead of the legacy
+credential-less URL. The key is stored in the node's `admin_settings.json`
+(mode 0600) and is never returned by the API, written to a log or an audit
+entry, or included in a configuration export. To remove it, send an empty
+value.
+
+> The authenticated export was implemented from abuse.ch's public
+> documentation and verified against a local stand-in, not against the live
+> service. After saving a key, press **Refresh Feeds Now** and confirm the
+> list reads **Up to date**.
+
+**What each state means**
+
+| State | Meaning | Is the list enforced? |
+|---|---|---|
+| Up to date (`healthy`) | The last download succeeded, within two sync intervals | Yes, current |
+| Out of date (`stale`) | The last success is older than two sync intervals | Yes, an old copy |
+| Refused by the supplier (`access_refused`) | The supplier answered 401, 403 or 410: a credential is required, wrong or expired | The last good copy, if there ever was one |
+| Update failing (`failing`) | Network error, rate limit, server error, or an empty answer | The last good copy, if there ever was one |
+| Not downloaded yet (`never_synced`) | On, and this node has no record of a successful download | Nothing from this list |
+| Off (`disabled`) | You turned it off | No |
+
+The same states are in `threat_feed_sources` of
+`GET /api/security-scan/status`. A list that is refused or failing is never
+reported as healthy, and the node never drops a good copy because an update
+failed.
+
+---
+
 ## Triage
 
 ### 1. Confirm which sources are failing
