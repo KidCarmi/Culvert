@@ -411,7 +411,9 @@ func TestSecScanStatus_ExistingKeysUnchanged(t *testing.T) {
 		}
 	}
 	// Exactly one key was added, and no other.
-	known := map[string]bool{"engines_ready": true, "clamav_version": true, "threat_feed_sync_error": true}
+	// threat_feed_sources is not this change's: the per-list feed status
+	// added it to the same response.
+	known := map[string]bool{"engines_ready": true, "clamav_version": true, "threat_feed_sync_error": true, "threat_feed_sources": true}
 	for _, k := range localStatusKeysBefore {
 		known[k] = true
 	}
