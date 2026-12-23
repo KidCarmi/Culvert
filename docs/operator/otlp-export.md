@@ -98,14 +98,22 @@ need per-node series.
 
 **Persistence and precedence.** The endpoint and header are stored in the node's admin
 settings file. The header value is stored there in clear text; the file mode is `0600`.
-At startup the flag overrides `config.yaml`, and a stored non-empty endpoint then replaces
-both. A stored *disabled* state does not: if the flag or `otlp_endpoint` is set, a
-**Disable** from the GUI lasts only until the next restart. Remove the flag or YAML value
-to keep export off.
+At startup the flag overrides `config.yaml`. Once export has been enabled or disabled
+through the GUI or API, that saved choice replaces both at every start:
+
+- **Disable** survives a restart even when the flag or `otlp_endpoint` is set.
+- Setting or changing the flag or `otlp_endpoint` afterwards has no effect. Turn export
+  back on, or change the endpoint, in the GUI or API.
+
+One exception: an older release did not record a **Disable**. If export was last disabled on
+such a release and the flag or `otlp_endpoint` is set, export starts again. Select
+**Disable** once more to record it.
 
 **Cluster.** The Control Plane's endpoint is part of the configuration snapshot
 (`config_surfaces.go` `otlp_endpoint`). A node applying a snapshot takes that endpoint,
-and an empty endpoint stops export on that node. The auth header is not in the snapshot
+and an empty endpoint stops export on that node. On a managed Data Plane node, a change to
+the endpoint, **Disable** included, is refused with `409`; make it on the Control Plane. The
+auth header is not in the snapshot
 (`otlp_headers` is admin-durable only). A Data Plane node that takes an endpoint from the
 snapshot pushes without a header, so a collector that requires one rejects that node.
 
@@ -152,8 +160,8 @@ Health is kept in memory per node and resets at restart. It is not exported as a
 | `OTLP collector returned 401` / `403` | Missing or wrong auth header; on a Data Plane node, the header was not synced (§3) | Store the header name and value on the affected node itself (§3) |
 | `OTLP collector returned 404` | Endpoint is not the collector's OTLP/HTTP base URL | Remove any `/v1/...` suffix; check the port (OTLP/HTTP, not gRPC) |
 | `x509:` / `tls:` | Certificate not trusted by the system store | Use a publicly trusted certificate on the collector |
-| `invalid OTLP endpoint URL` | Flag or YAML value without an `http://` or `https://` scheme | Correct the value and restart, or save a valid endpoint in the GUI |
+| `invalid OTLP endpoint URL` | Flag or YAML value without an `http://` or `https://` scheme | Save a valid endpoint in the GUI, or correct the value and restart (§3 says when a flag or YAML value is used) |
 | `droppedSpans` rising with no failures | Buffer overflow at high request rates (§4) | Expected at that rate; traces are not a complete record |
 
 To stop export immediately, select **Disable** (or `POST /api/otlp` with an empty
-`endpoint`). Buffered spans are dropped; metrics counters are unaffected.
+`endpoint`), on the Control Plane for a managed Data Plane node. Buffered spans are dropped; metrics counters are unaffected.
