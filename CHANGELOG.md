@@ -88,9 +88,11 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   process started without `-config`, and returns to OK on the next accepted
   reload.
 
-- **An IP address on the blocklist is blocked however it is written.** Entries
+- **A blocked IP address stays blocked however the client writes it.** Entries
   were matched as text, so `::ffff:192.0.2.7` reached a blocked `192.0.2.7`.
-  Blocklist exceptions and allow-list mode follow the same rule.
+  Blocklist exceptions and allow-list mode follow the same rule. Enter addresses
+  in their standard spelling: an entry stored as `::ffff:192.0.2.7` still matches
+  only that spelling, and adding one now returns a warning naming the form to use.
 
 - **A misspelled `sslAction` or schedule is refused instead of saved.** A rule
   with `"sslAction": "inspect"` was accepted and never inspected; a schedule
