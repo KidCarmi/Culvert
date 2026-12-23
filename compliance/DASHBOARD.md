@@ -14,7 +14,7 @@ mapped.
 | | |
 |---|---|
 | Findings in the register | 26 |
-| Confirmed or partially confirmed | 19 |
+| Confirmed | 19 |
 | False positives (checked and cleared) | 3 |
 | Need an external licence | 2 |
 | Need legal review | 1 |
@@ -53,7 +53,8 @@ mapped.
 | Licence text against declaration (exact versions) | Command; run locally on 141 module versions; not yet a workflow step |
 | Built binary against declarations; notices against binary | Command; run locally on both real binaries; not yet a workflow step |
 | Release profile eligibility and artifact digest | Command; not yet a workflow step |
-| OS package inventory of the image or appliance | Mechanism and tests only; no inventory committed |
+| Notices and OS package inventory of the built container image | Enforced in the Deep PR Gate (`.github/scripts/image-compliance.sh`), on the image that run built |
+| OS package inventory of the appliance guest | Mechanism and tests only; the appliance is not on main |
 | Frontend bundle licences | Existing allowlist gate (`frontend/scripts/check-licenses.sh`); texts not collected |
 | A disabled provider cannot synchronise | Not covered: there is no per-provider switch to test (F-008) |
 | An unscanned body is not reported as clean | Not covered: the request log has no inspection field (F-018) |

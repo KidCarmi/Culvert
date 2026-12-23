@@ -18,7 +18,7 @@ const (
 	bindingsFile = "mgmt_surface_bindings_test.go"
 	crawlerFile  = "mgmt_surface_crawler_test.go"
 	validWriteAt = "\tfault.around(t, b, i, files, func() {\n\t\tcode, resp = s.do(t, b.Writer, b.Method, b.Path, body)\n\t})\n"
-	harnessEnd   = "\t\t\tmgmtConvergePhase(t, s, b, mgmtPhaseConverges, b.Valid[:i+1], published, rec)\n\t\t}\n\t}\n\tmgmtRestartPhase(t, s, b, fault, rec)\n\treturn rec\n}\n"
+	harnessEnd   = "\t\t\tmgmtConvergePhase(t, s, b, mgmtPhaseConverges, b.writtenInForce(i), published, rec)\n\t\t}\n\t}\n\tmgmtRestartPhase(t, s, b, fault, rec)\n\treturn rec\n}\n"
 )
 
 // mustRefuse applies the edits to the real harness and requires a problem
@@ -69,8 +69,8 @@ func TestEvidenceBypass_FixupStatementIsRefused(t *testing.T) {
 				{harnessFile, "// mgmtAuditPhase requires", "func mgmtFixup(t *testing.T, b *binding, files []string, i int, fault mgmtFault, code int) {\n" + fixup + "}\n\n// mgmtAuditPhase requires"}},
 			"mgmtValidWrite"},
 		{"a publish added inside the fault wrapper",
-			[][3]string{{harnessFile, "\tcase mgmtNoFault, mgmtFaultAuditOnRefusal, mgmtFaultSkipHandlerRBAC,\n\t\tmgmtFaultDestructiveRefusal, mgmtFaultHandlerAboveWriter, mgmtFaultEphemeralRestart,\n\t\tmgmtFaultStateOutsideBackup:\n\t\twrite()\n",
-				"\tcase mgmtNoFault, mgmtFaultAuditOnRefusal, mgmtFaultSkipHandlerRBAC,\n\t\tmgmtFaultDestructiveRefusal, mgmtFaultHandlerAboveWriter, mgmtFaultEphemeralRestart,\n\t\tmgmtFaultStateOutsideBackup:\n\t\twrite()\n\t\t_ = publishCurrentConfigSnapshot()\n"}},
+			[][3]string{{harnessFile, "\tcase mgmtNoFault, mgmtFaultAuditOnRefusal, mgmtFaultSkipHandlerRBAC,\n\t\tmgmtFaultDestructiveRefusal, mgmtFaultHandlerAboveWriter, mgmtFaultEphemeralRestart,\n\t\tmgmtFaultStateOutsideBackup, mgmtFaultStaleDataPath, mgmtFaultUnwiredProxy:\n\t\twrite()\n",
+				"\tcase mgmtNoFault, mgmtFaultAuditOnRefusal, mgmtFaultSkipHandlerRBAC,\n\t\tmgmtFaultDestructiveRefusal, mgmtFaultHandlerAboveWriter, mgmtFaultEphemeralRestart,\n\t\tmgmtFaultStateOutsideBackup, mgmtFaultStaleDataPath, mgmtFaultUnwiredProxy:\n\t\twrite()\n\t\t_ = publishCurrentConfigSnapshot()\n"}},
 			"mgmtFault.around"},
 		{"an owner write added to an engine accessor",
 			[][3]string{{harnessFile, "\t\t\tmatched, _ := dpiScanner.Scan(mgmtDPIPayload(v))\n\t\t\treturn matched\n",
@@ -115,10 +115,10 @@ func TestEvidenceBypass_EarlyExitsAreRefused(t *testing.T) {
 		{"a row skipped by a switch continue", bindingsFile, "\t\tif b.Secret {\n\t\t\tcontinue // secrets are crawled",
 			"\t\tswitch b.Capability {\n\t\tcase \"proxy.security.dpi_patterns\":\n\t\t\tcontinue\n\t\t}\n\t\tif b.Secret {\n\t\t\tcontinue // secrets are crawled"},
 		{"crawler for range 1 return", bindingsFile, crawlHead, crawlHead + "\tfor range 1 {\n\t\treturn\n\t}\n"},
-		{"a deferred skip in the run", harnessFile, "\ts.isolate(t)\n\tdir := t.TempDir()\n", "\ts.isolate(t)\n\tdefer t.SkipNow()\n\tdir := t.TempDir()\n"},
+		{"a deferred skip in the run", harnessFile, "\ts.isolate(t)\n\tif b.Engine.Synced {\n", "\ts.isolate(t)\n\tdefer t.SkipNow()\n\tif b.Engine.Synced {\n"},
 		{"runtime.Goexit in a phase", harnessFile, "func mgmtAuditPhase(b *binding, v string, rec *mgmtRecord) {\n",
 			"func mgmtAuditPhase(b *binding, v string, rec *mgmtRecord) {\n\tif len(v) > 0 {\n\t\truntime.Goexit()\n\t}\n"},
-		{"os.Exit in the self-test", selftestFile, "\tsynced := 0\n", "\tsynced := 0\n\tif len(bs) > 0 {\n\t\tos.Exit(0)\n\t}\n"},
+		{"os.Exit in the self-test", selftestFile, "\tsynced, traffic := 0, 0\n", "\tsynced, traffic := 0, 0\n\tif len(bs) > 0 {\n\t\tos.Exit(0)\n\t}\n"},
 		{"a recovered panic in a phase", harnessFile, "func mgmtAuditPhase(b *binding, v string, rec *mgmtRecord) {\n",
 			"func mgmtAuditPhase(b *binding, v string, rec *mgmtRecord) {\n\tdefer func() { _ = recover() }()\n"},
 	} {
@@ -296,7 +296,10 @@ func TestEvidenceBypass_BuildExcludedOwnerIsRefused(t *testing.T) {
 func TestEvidenceBypass_ManagedRowMarkedSecretIsRefused(t *testing.T) {
 	m := realManifest(t)
 	h := realHarness(t)
-	mutate(t, h, bindingsFile, "\t\t\tWriter:     RoleOperator,\n", "\t\t\tWriter:     RoleOperator,\n\t\t\tSecret:     true,\n")
+	// Two managed rows are written by an operator: the DPI row (the row this
+	// regression was written against) is singled out by its engine.
+	const dpiWriter = "\t\t\tWriter:     RoleOperator,\n\t\t\tWrite:      mgmtWriteAdds,\n\t\t\tEngine:     mgmtDPIPatternsEngine(),\n"
+	mutate(t, h, bindingsFile, dpiWriter, strings.Replace(dpiWriter, "\t\t\tWrite:", "\t\t\tSecret:     true,\n\t\t\tWrite:", 1))
 	ps := append(accessorProblems(t, m, h), compareReal(t, h)...)
 	if !hasProblem(ps, "Secret") {
 		t.Fatalf("a managed row marked Secret was accepted: %v", ps)
@@ -358,9 +361,9 @@ func TestEvidenceWidening_PhaseParameterAndNewPhaseAreFree(t *testing.T) {
 		{harnessFile, "// mgmtAuditPhase requires", reread + "\n// mgmtAuditPhase requires"},
 		{harnessFile, "\tmgmtFaultStateOutsideBackup mgmtFault = \"state-outside-backup\"\n",
 			"\tmgmtFaultStateOutsideBackup mgmtFault = \"state-outside-backup\"\n\tmgmtFaultLostReread         mgmtFault = \"lost-reread\"\n"},
-		{harnessFile, "\t\tmgmtFaultStateOutsideBackup:\n", "\t\tmgmtFaultStateOutsideBackup, mgmtFaultLostReread:\n"},
-		{selftestFile, "\t\t{mgmtFaultEphemeralRestart, []string{mgmtPhaseRestarts}},\n",
-			"\t\t{mgmtFaultEphemeralRestart, []string{mgmtPhaseRestarts}},\n\t\t{mgmtFaultLostReread, []string{mgmtPhaseRereads}},\n"},
+		{harnessFile, "\t\tmgmtFaultStateOutsideBackup, mgmtFaultStaleDataPath, mgmtFaultUnwiredProxy:\n", "\t\tmgmtFaultStateOutsideBackup, mgmtFaultStaleDataPath, mgmtFaultUnwiredProxy, mgmtFaultLostReread:\n"},
+		{selftestFile, "\t\t{mgmtFaultEphemeralRestart, []string{mgmtPhaseRestarts}, nil},\n",
+			"\t\t{mgmtFaultEphemeralRestart, []string{mgmtPhaseRestarts}, nil},\n\t\t{mgmtFaultLostReread, []string{mgmtPhaseRereads}, nil},\n"},
 	}
 	t.Run("adding a rereads phase", func(t *testing.T) {
 		h := realHarness(t)
@@ -372,8 +375,8 @@ func TestEvidenceWidening_PhaseParameterAndNewPhaseAreFree(t *testing.T) {
 		}
 		// Negative control on the same widening: the per-write convergence
 		// call switched to the new phase is a rewrite, not a widening.
-		mutate(t, h, harnessFile, "\t\t\tmgmtConvergePhase(t, s, b, mgmtPhaseConverges, b.Valid[:i+1], published, rec)\n",
-			"\t\t\tmgmtConvergePhase(t, s, b, mgmtPhaseRereads, b.Valid[:i+1], published, rec)\n")
+		mutate(t, h, harnessFile, "\t\t\tmgmtConvergePhase(t, s, b, mgmtPhaseConverges, b.writtenInForce(i), published, rec)\n",
+			"\t\t\tmgmtConvergePhase(t, s, b, mgmtPhaseRereads, b.writtenInForce(i), published, rec)\n")
 		if ps := compareReal(t, h); len(ps) == 0 {
 			t.Fatal("moving the per-write convergence checks to another phase was accepted")
 		}
