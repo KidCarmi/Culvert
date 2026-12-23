@@ -9,6 +9,45 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **An IP address on the blocklist is blocked however it is written.** Entries
+  were matched as text, so `::ffff:192.0.2.7` reached a blocked `192.0.2.7`.
+  Blocklist exceptions and allow-list mode follow the same rule.
+
+- **A misspelled `sslAction` or schedule is refused instead of saved.** A rule
+  with `"sslAction": "inspect"` was accepted and never inspected; a schedule
+  with `"Thursday"` never matched, and `"9:00"` to `"17:00"` was active
+  overnight. Creating, editing or importing such a rule now returns 400 (a merge
+  import skips it with a warning). CDR rule schedules get the same check. Rules
+  already stored load and match exactly as before.
+
+- **A self-service password change can no longer undo an administrator's.** If
+  the account was deleted or its password reset while the request was waiting,
+  the change brought the account back or replaced the reset. It is now refused.
+
+- **A CA bundle whose private key is not its certificate's is reported as
+  unusable.** It showed as healthy while every inspected connection failed.
+  Restore now refuses such a bundle.
+
+- **Inspected connections to an IP address now complete.** A client that sends
+  no server name, as for every `https://<ip>/` request, was given a certificate
+  for the name `unknown`. It now gets one for the address or host it asked for.
+
+- **Viewers no longer see credentials in blocklist feed URLs.** Below operator,
+  the feed list, entry attribution and sync errors show only the feed's scheme
+  and host. New audit entries record the same; existing entries are unchanged.
+
+- **MCP four-eyes approval compares the administrator, not their address.** The
+  same administrator could count as a second approver from another client
+  address. No publication could be committed this way in this release.
+
+- **CSV exports no longer hand a spreadsheet a formula.** In the traffic-log
+  (`GET /api/export?format=csv`) and audit-log (`GET /api/audit?format=csv`)
+  downloads, a cell that starts with `=`, `+`, `-`, `@`, TAB or CR now gets a
+  leading apostrophe, so Excel, LibreOffice and Google Sheets show it as text.
+  An unauthenticated proxy client could put such a value in the traffic log by
+  naming it as the destination host of a refused request. Other cells and the
+  JSON exports are unchanged.
+
 - **A control plane that starts without its blocklist file no longer clears the
   blocklist on every data plane.** A replacement node, or a restore that missed
   the file, published an empty list as an instruction to clear. It now publishes

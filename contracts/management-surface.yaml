@@ -198,8 +198,8 @@ capabilities:
   # MGT-001 data-path row (design §16.6): it changes traffic handling, so its
   # binding row declares Traffic and the harness also drives a request
   # through the real proxy handler before and after each write, after a
-  # restart and after a data-plane apply. PROPOSAL: reclassifying this claim
-  # out of the unclassified baseline is the owner's decision.
+  # restart and after a data-plane apply. The owner approved moving this claim
+  # out of the unclassified baseline as advanced_admin (2026-12-23).
   - id: proxy.security.ssl_bypass
     class: advanced_admin
     owner: security
