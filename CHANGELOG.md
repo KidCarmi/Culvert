@@ -9,6 +9,26 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A read fault on the CDR enable marker is no longer read as "never enabled"
+  (CHAOS-143).** The marker that records a GUI CDR enable was checked with a
+  test that treated *every* failure to read it as the operator's decision to
+  leave CDR off — a permission error after a volume remount, an I/O or stale
+  handle error on a sick mount, or a bind mount that puts a file where the data
+  directory belongs. That marker is the only durable record of the choice (the
+  toggle writes no configuration version by design, and CDR is not in
+  `admin_settings.json`), so the node booted with CDR **off** and no log line,
+  because that is the ordinary path for a node whose admin never wanted CDR.
+  Worse, `cdr.fail_mode: closed` is conditioned on CDR being enabled, so the
+  one setting that exists for "CDR cannot run" could not engage, and every
+  document was forwarded **unsanitized** — while the diagnostics `cdr` row
+  reported **OK, "disabled"**. The marker check now distinguishes *absent* from
+  *unreadable*: an unreadable marker is reported exactly as an unreadable
+  `admin_settings.json` already was — a loud startup log line, an authenticated
+  `state_file_cdr_enabled` diagnostics row and a `state_file_corrupt` alert —
+  and the marker itself is never moved or modified. The `cdr` row no longer
+  reports OK when the node could not tell whether CDR was enabled. A deployment
+  that genuinely never asked for CDR is unchanged on every surface.
+
 - **A data plane stranded on a demoted control plane no longer reports healthy
   (CHAOS-144).** A data plane correctly refuses configuration from a control
   plane whose fencing epoch says it lost leadership — but that refusal left no
