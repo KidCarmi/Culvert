@@ -398,7 +398,7 @@ func runDashboard(reg *compliance.Registry, args []string, out io.Writer) error 
 	text = text[:start] + strings.TrimSuffix(block, "\n") + text[end+len(compliance.CountsEnd):]
 	// The path is the compile-time constant above and the page is a public
 	// document; gosec taints it through the file content that was read back.
-	return os.WriteFile(page, []byte(text), 0o644) //nolint:gosec // G306/G703: constant path, public document
+	return os.WriteFile(page, []byte(text), 0o644) // #nosec G306 G703 -- constant path, public document
 }
 
 func runPropose(reg *compliance.Registry, args []string, out io.Writer) error {
