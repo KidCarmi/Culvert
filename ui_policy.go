@@ -611,14 +611,15 @@ func blocklistExceptionsAdd(w http.ResponseWriter, r *http.Request) {
 	if body.Host != "" {
 		body.Hosts = append(body.Hosts, body.Host)
 	}
-	added, perr := addBlocklistExceptions(body.Hosts)
+	added, stored, outcome, perr := addBlocklistExceptions(body.Hosts)
 	if perr != nil {
 		respondUnpersisted(w, r, "blocklist.exception.add", fmt.Sprintf("%d host(s)", added), "blocklist exceptions", perr)
 		return
 	}
 	auditEvent(r, "blocklist.exception.add", fmt.Sprintf("%d host(s)", added), strings.Join(body.Hosts, ", "))
 	pubErr := publishClusterSettingChange("blocklist.exception.add")
-	writeClusterSettingResult(w, map[string]any{"ok": true, "added": added}, pubErr)
+	// Additive operator feedback only (blocklist_exception_feedback.go).
+	writeClusterSettingResult(w, outcome.exceptionAddResponse(stored, added), pubErr)
 }
 
 // blocklistExceptionsRemove is DELETE /api/blocklist/exceptions?host=X.
@@ -644,10 +645,10 @@ func blocklistExceptionsRemove(w http.ResponseWriter, r *http.Request) {
 }
 
 // addBlocklistExceptions applies every valid host and reports how many were
-// added plus the joined persist error of their sidecar writes (each host is
-// applied in memory regardless).
-func addBlocklistExceptions(hosts []string) (int, error) {
-	added := 0
+// added, the keys the store kept, what was skipped, and the joined persist
+// error of their sidecar writes (each host is applied in memory regardless).
+func addBlocklistExceptions(hosts []string) (added int, stored []string, outcome blocklistAddOutcome, err error) {
+	stored = make([]string, 0, len(hosts))
 	var perrs []error
 	for _, h := range hosts {
 		h = strings.TrimSpace(h)
@@ -656,13 +657,16 @@ func addBlocklistExceptions(hosts []string) (int, error) {
 		}
 		if len(h) > 253 {
 			logger.Printf("UI: exception entry too long, skipped: %q…", sanitizeLog(h[:50]))
+			outcome.skip(h[:50]+"…", "longer than 253 characters, not stored")
 			continue
 		}
 		perrs = append(perrs, bl.AddExceptionErr(h))
 		logger.Printf("UI: blocklist exception added %q", sanitizeLog(h))
+		// The same key AddExceptionErr stores, so feedback describes what is kept.
+		stored = append(stored, normalizeHost(h))
 		added++
 	}
-	return added, errors.Join(perrs...)
+	return added, stored, outcome, errors.Join(perrs...)
 }
 
 // ── URL Categories ─────────────────────────────────────────────────────────

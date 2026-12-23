@@ -9803,13 +9803,18 @@ async function addException() {
   const host = input.value.trim();
   if (!host) return;
   try {
-    await api('/api/blocklist/exceptions', {
+    const d = await api('/api/blocklist/exceptions', {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
       body: JSON.stringify({host})
     });
     input.value = '';
-    toast('Exception added for ' + host, 'success');
+    // Report what the server stored, not what was sent: a skipped entry, or one
+    // saved but inert or unusually broad, would otherwise look like a success.
+    const skip = d && d.skipped && d.skipped[0], warn = d && d.warnings && d.warnings[0];
+    if (skip) toast('Exception not saved: ' + skip.reason, 'error');
+    else if (warn) toast('Exception saved as ' + warn.host + ', but it ' + warn.reason, 'warning');
+    else toast('Exception added for ' + host, 'success');
     fetchExceptions(); fetchStats();
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
