@@ -9,6 +9,29 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A history query no longer kills the gateway when the data volume has
+  damaged the request-history store (CHAOS-149).** badger reads its tables
+  through memory mappings, so a `.sst` damaged underneath an open, healthy store
+  turned the next history query into `fatal error: fault` (SIGBUS in the table
+  index read every seek performs). That is not a panic, so no recover() and no
+  crash guard could see it: the process died with no log line. The query path is
+  `/api/logs?source=store`, whose route minimum is Viewer, so the
+  least-privileged role — looking at the logs after a storage incident, which is
+  the first thing anyone does — took down an in-line proxy carrying production
+  traffic, and nothing recovered: the open itself succeeded, so the store was
+  never quarantined, and the durable history toggle brought the node back to the
+  same state on every restart. Every access to the store now runs under memory-
+  fault containment. The first contained fault turns history off for the life of
+  the process — proxying, policy, scanning, the live feed, the request log and
+  the audit log are unaffected — and is recorded on disk, so the next start
+  quarantines the damaged store as a `.corrupt.*` copy and begins a new one.
+  Shutdown still closes a damaged store cleanly. The `request_history`
+  diagnostics row now names the impact and the restart that recovers it,
+  `culvert_logstore_available` reports 0 for a store that has stopped saving
+  history instead of 1, and `culvert_logstore_memory_faults_total` is the new
+  counter to alert on. Containment is Linux-only, and badger's own compaction
+  goroutines remain outside it.
+
 - **A damaged GeoIP database no longer kills the gateway (CHAOS-150).** Culvert
   reads the MaxMind `.mmdb` through a memory mapping — `maxminddb` offers no
   file-I/O mode — and a mapping whose backing file can no longer supply a page

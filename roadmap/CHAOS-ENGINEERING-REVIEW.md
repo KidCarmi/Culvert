@@ -8,6 +8,112 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-21 — `CHAOS-149` CLAIMED (placeholder, commit one). Domain: the
+REQUEST-HISTORY STORE'S MAPPED TABLES AFTER A HEALTHY OPEN — the uncatchable
+SIGBUS that `storeguard.ContainFault` exists to contain, on the one badger store
+that never adopted it. CHAOS-74 built the containment store-agnostically,
+applied it to `internal/catdb`, and recorded the sibling exposure in this
+register as a deferred follow-up: "`internal/logstore` has the identical
+exposure, unfixed … its reads are admin-query-driven rather than per-request, so
+the reachability is lower, but the kill is the same kill." This round takes the
+follow-up and finds the DEFERRAL'S REACHABILITY ARGUMENT WRONG in three ways.
+(1) The kill is reproducible on the production path: a `.sst` damaged under an
+open, healthy store turns the next `Store.Query` into `fatal error: fault`
+(SIGBUS in `fb.(*TableIndex).Offsets` ← `table.(*Iterator).seekFrom` ←
+`logstore.go:633`) — not a panic, so `recover()` cannot see it. (2) "Admin-driven" understates
+WHO and WHAT. The query path is `/api/logs?source=store`, whose route minimum is
+**`RoleViewer`** (`ui_routes_meta.go:178`, `apiLogs`'s own
+`requireRole(w, r, RoleViewer)` at `ui_config.go:340`) — so the least-privileged
+authenticated role, taking the single most natural action after a storage
+incident, LOOKING AT THE LOGS, kills an in-line gateway carrying production
+traffic. A read-only information request is an availability weapon, and it is
+the operator's own diagnosis that fires it. (3) The retention janitor reads the
+same store every sixty seconds (`logstore.go:318`,
+`startLogStoreRetention(..., time.Minute)`) from inside
+`runGuarded("logstore_retention", …)` (`crashguard.go:446`) — a panic guard that
+CANNOT see a fault — and `handleDiskCritical` → `CleanupBytes` is reached
+BECAUSE the volume is in trouble, the same condition that produces the fault.
+**Measured correction, recorded rather than quietly dropped:** on a store whose
+whole key space was warmed by the reconcile scan `OpenTTL` runs at open, that
+janitor pass completes WITHOUT touching the damaged mapping, because
+`deletePass` rewinds from the oldest key and this store's sub-1-MiB entries live
+inline in the table blocks. The unattended-trigger half of this claim is
+therefore an argument from code (the open scan stops at the scan cap and the
+block cache is finite, so a larger store has an unwarmed tail) and not a
+measurement, and the dated review states it that way. The MEASURED kill is the
+seek path, and the claim stands on that. `storeguard.Open` does not help after
+the fact — it quarantines a directory a previous process died INSIDE `badger.Open`;
+here the open succeeds every time and the process dies a minute later, so the
+marker is clear, nothing is quarantined, and the result is a permanent
+boot→60s→SIGBUS crash loop with no log line and no quarantine. Id claimed in
+this committed row before any code was written, per the convention below and
+checked against `origin/main` rather than the working tree per the 2026-09-25
+amendment: `CHAOS-137` is the highest id on `origin/main` (at `6da9cd3`), and the
+open-PR sweep the 2026-12-08 round made load-bearing shows `CHAOS-143` (#2343),
+`144` (#2348), `145` (#2362), `146` (#2374), `147` (#2390) and `148` (#2418)
+held by open, unmerged pull requests — so the highest claimed ANYWHERE is 148 and
+this sweep takes 149 and will not move.**
+
+The 2026-12-21 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-21.md) —
+CHAOS-149 (A READ-ONLY QUERY THAT KILLED THE GATEWAY). CHAOS-74 built
+`storeguard.ContainFault` store-agnostically, applied it to `internal/catdb`,
+and recorded this store's identical exposure here as a deferred follow-up whose
+reachability argument ("admin-query-driven, so the reachability is lower") this
+round corrects. Measured through the production path on a store seeded, closed
+and reopened HEALTHY, then truncated underneath the live mapping: the next
+`Store.Query` raised **SIGBUS in `fb.(*TableIndex).Offsets` ←
+`table.(*Iterator).seekFrom`**, the table-index read every seek performs, and
+the process died — `fatal error: fault` is not a panic, so neither `recover()`
+nor `runGuarded` saw it and no log line survived. Three things followed. The
+path is `/api/logs?source=store`, whose route minimum is **`RoleViewer`**, so
+the least-privileged authenticated role, doing the first thing anyone does after
+a storage incident — looking at the logs — took down an in-line gateway carrying
+production traffic. Nothing recovered: `storeguard.Open`'s marker is
+per-attempt and cleared on a successful open, and this open SUCCEEDS, so no
+quarantine, no self-heal, and a durable history toggle that returns the node to
+the same damaged directory on every boot. And the retention janitor reads the
+same store every sixty seconds from inside `runGuarded("logstore_retention", …)`
+— a panic guard that cannot see a fault — while `handleDiskCritical` →
+`CleanupBytes` is reached BECAUSE the volume is in trouble. Shipped: every
+badger access goes through one contained choke point, with an AST wall that
+fails the build if a method reaches `s.db` any other way (CHAOS-74's own
+expensive correction on the sibling, where a latched store still reached badger
+through `Stats` and `BulkWrite`); the first contained fault LATCHES the store,
+so nothing re-enters badger however often it is queried; the fault is RECORDED
+on disk, which is what makes recovery deterministic — the next start quarantines
+the damaged directory and opens a working store, proven end to end by a gate
+that then persists an entry into the replacement; `Close` is contained but never
+refused, so shutdown releases badger's lock. Surfaces reuse CHAOS-62's
+vocabulary: a `warn` `request_history` row naming the impact and the restart,
+`culvert_logstore_available` no longer reporting 1 for a store that stopped
+saving history, and `culvert_logstore_memory_faults_total` to alert on. Ten gates;
+five mutations each caught by exactly one, the first of which DIED with SIGBUS,
+which is the pre-fix behaviour. **Measured correction, recorded rather
+than quietly dropped:** the claim row's unattended-trigger half did not survive
+measurement — on a store whose key space the open-time reconcile scan had
+warmed, the janitor pass completed without touching the damaged mapping, because
+`deletePass` rewinds from the oldest key and sub-1-MiB entries live inline in
+the table blocks. That half is an argument from code (bounded scan cap, finite
+block cache) and is stated that way; the demonstrated kill is the seek path.
+A review handover worth its own line: the wall as first
+written scanned METHODS only, and an independent pass proved that a new
+package-level helper reaching `s.db`, called from an already-guarded method,
+passed it — CHAOS-74's own recorded regression shape with the wall green. It now
+scans package-level functions taking a `*Store` too, with two probes pinning it.
+**The sibling's wall (`internal/catdb/guard_wall_test.go`) still has that blind
+spot**: latent there, since no such helper exists today, recorded here and
+handed forward rather than bundled, for the same "second domain, separate gates"
+reason CHAOS-74 gave when it deferred this store. Residual, carried forward:
+badger's own compaction goroutines remain outside per-goroutine containment and are the genuinely unattended trigger (CHAOS-74's
+residual, unchanged); no alert fires at the latch, matching the sibling, so the
+page arrives one restart late when the quarantine fires `state_file_corrupt`;
+the fault counter is monotonic and per-process; containment is Linux-only; and
+`internal/geoip` is still the third mmap-backed reader with none.
+**Recorded, not acted on:** six chaos rounds (143–148) are still open and merged
+into nothing, so the documented "highest id on `origin/main`" test would have
+produced 138 and collided with six branches. See §13 of the dated review.
+
 **2026-12-22 — `CHAOS-150` CLAIMED (placeholder, commit one). Domain: the
 GEOIP READER'S MEMORY-MAPPED DATABASE AFTER A HEALTHY OPEN — the third and last
 mmap-backed reader in the tree with no fault containment, handed forward

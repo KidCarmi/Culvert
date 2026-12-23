@@ -803,6 +803,56 @@ func (h *latencyHistogram) WritePrometheus(w *strings.Builder) { //nolint:errche
 // Empty string = open access (backward-compatible default; not recommended).
 var metricsToken string
 
+// writeLogStoreMetrics emits the request-history store's health series.
+//
+// Extracted from handleMetrics rather than inlined with the rest: CHAOS-149
+// added the runtime-degradation term to the `available` gauge, and the metrics
+// handler is already well past the cognitive-complexity threshold, so the block
+// that grew is the block that moves out. Behaviour is unchanged — same series,
+// same order, same HELP text.
+func writeLogStoreMetrics(w io.Writer) {
+	// CHAOS-62: request-history store health, the same triple for the same
+	// reasons. `available` is 0 both when history saving is off and when the
+	// store failed to open — the `request_history` diagnostics row distinguishes
+	// them, while an alerting rule that only cares "is history being saved?"
+	// needs a single series. `quarantined_copies` keeps an incident visible
+	// across restarts even after the store self-healed.
+	lsh := logStoreHealthState()
+	lsAvailable, lsRecovered := 0, 0
+	// CHAOS-149: this gauge's contract is "open and SAVING HISTORY", and it was
+	// sourced purely from the lifecycle record — so a store whose mapped files
+	// the volume damaged at 03:00 kept reporting 1 while every write was
+	// dropped and every query refused. A latched runtime degradation is
+	// reported as 0, which is what the HELP text already promised.
+	if lsh.Available && !lsh.RuntimeDegraded {
+		lsAvailable = 1
+	}
+	if lsh.Recovered {
+		lsRecovered = 1
+	}
+	_, _ = fmt.Fprintf(w, `# HELP culvert_logstore_available 1 when the request-history store is open and saving history
+# TYPE culvert_logstore_available gauge
+culvert_logstore_available %d
+
+# HELP culvert_logstore_recovered 1 when a damaged request-history store was quarantined and re-created during this process's lifetime
+# TYPE culvert_logstore_recovered gauge
+culvert_logstore_recovered %d
+
+# HELP culvert_logstore_quarantined_copies Quarantined (.corrupt.*) copies of the request-history store still on the data volume
+# TYPE culvert_logstore_quarantined_copies gauge
+culvert_logstore_quarantined_copies %d
+
+# HELP culvert_logstore_memory_faults_total Contained memory faults reading the request-history store's mapped files; non-zero means the data volume damaged the store while it was open and history is neither saved nor queryable until this node restarts
+# TYPE culvert_logstore_memory_faults_total counter
+culvert_logstore_memory_faults_total %d
+`,
+		lsAvailable,
+		lsRecovered,
+		lsh.ResidualCopies,
+		lsh.RuntimeMemoryFaults,
+	)
+}
+
 // handleMetrics serves Prometheus-compatible text metrics on GET /metrics.
 // If metricsToken is set, the request must carry: Authorization: Bearer <token>
 func handleMetrics(w http.ResponseWriter, r *http.Request) { //nolint:errcheck // writes to http.ResponseWriter; errors mean client disconnected
@@ -1341,36 +1391,7 @@ culvert_geoip_degraded %d
 			geoMapDegradedVal,
 		)
 	}
-	// CHAOS-62: request-history store health, the same triple for the same
-	// reasons. `available` is 0 both when history saving is off and when the
-	// store failed to open — the `request_history` diagnostics row distinguishes
-	// them, while an alerting rule that only cares "is history being saved?"
-	// needs a single series. `quarantined_copies` keeps an incident visible
-	// across restarts even after the store self-healed.
-	lsh := logStoreHealthState()
-	lsAvailable, lsRecovered := 0, 0
-	if lsh.Available {
-		lsAvailable = 1
-	}
-	if lsh.Recovered {
-		lsRecovered = 1
-	}
-	_, _ = fmt.Fprintf(w, `# HELP culvert_logstore_available 1 when the request-history store is open and saving history
-# TYPE culvert_logstore_available gauge
-culvert_logstore_available %d
-
-# HELP culvert_logstore_recovered 1 when a damaged request-history store was quarantined and re-created during this process's lifetime
-# TYPE culvert_logstore_recovered gauge
-culvert_logstore_recovered %d
-
-# HELP culvert_logstore_quarantined_copies Quarantined (.corrupt.*) copies of the request-history store still on the data volume
-# TYPE culvert_logstore_quarantined_copies gauge
-culvert_logstore_quarantined_copies %d
-`,
-		lsAvailable,
-		lsRecovered,
-		lsh.ResidualCopies,
-	)
+	writeLogStoreMetrics(w)
 
 	// CHAOS-54: SOCKS5 accept-loop health. Emitted ONLY when a SOCKS5 listener
 	// is configured — on the ordinary appliance (-socks5-port 0) these series
