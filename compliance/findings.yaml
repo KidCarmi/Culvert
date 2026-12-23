@@ -429,10 +429,14 @@ findings:
     component: "proxy.go, internal/otlp"
     severity: "P1"
     confidence: "medium"
-    disposition: "PARTIALLY_CONFIRMED"
+    disposition: "ENGINEERING_REMEDIATED"
+    pr: "2489"
     evidence:
-      - "proxy.go:890-897, 1120, 1252-1264"
-      - "internal/otlp/spans.go:693-698"
+      - "Before: with destination pseudonymization on, about 70 request-path process-log lines and the OTLP request span carried the destination host in clear"
+      - "traffic_redaction.go logDestHost, logDestText, logDestErr: the process log now carries the token, or the fail-closed sentinel without a key"
+      - "proxy.go requestSpan: the span host follows the same setting"
+      - "process_log_destination_privacy_test.go: drives the emitters and scans the request-path files for a destination logged outside the helpers"
+      - "Not covered, left for an owner decision: a resolved IP address inside an error string; client IP and username have no privacy setting in any sink (F-035)"
     commit: "5f3ca95f04aa73a74cf7422ad5ea536864d5b847"
     channels:
       - "binary"
