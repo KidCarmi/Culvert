@@ -343,7 +343,8 @@ findings:
     component: "README.md, internal/audit"
     severity: "P1"
     confidence: "high"
-    disposition: "CONFIRMED"
+    disposition: "ENGINEERING_REMEDIATED"
+    pr: "2465"
     evidence:
       - "README.md:45, 312"
       - "internal/audit/audit.go: append-only JSONL with no hash chain, signature or sequence"
@@ -463,7 +464,8 @@ findings:
     component: "internal/threatfeed, internal/feedsync"
     severity: "P3"
     confidence: "medium"
-    disposition: "CONFIRMED"
+    disposition: "ENGINEERING_REMEDIATED"
+    pr: "2465"
     evidence:
       - "feed User-Agent names KidCarmi/Claude-Test"
     commit: "5f3ca95f04aa73a74cf7422ad5ea536864d5b847"

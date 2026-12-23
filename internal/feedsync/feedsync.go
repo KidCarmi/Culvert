@@ -67,7 +67,7 @@ func MappedCategories() []string {
 
 // userAgent matches internal/threatfeed's feedUserAgent — the project-wide
 // feed-fetch identification string.
-const userAgent = "Culvert/1.0 (+https://github.com/KidCarmi/Claude-Test)"
+const userAgent = "Culvert/1.0 (+https://github.com/KidCarmi/Culvert)"
 
 const (
 	// defaultUT1FeedURL is the NethServer daily mirror of the UT1 Capitole

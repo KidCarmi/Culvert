@@ -59,7 +59,7 @@ package surface
 //
 // Cross-check with configSurfaces (config_surfaces.go): a top-level field of a
 // type a configSurfaces row binds (AdminSettings, configBackup,
-// ConfigSnapshot) is governed by that row's surface declaration, which the
+// ConfigSnapshot; an alias binds the type it stands for) is governed by that row's surface declaration, which the
 // manifest already has to claim. Every other persisted field must be claimed,
 // or listed as an inventory expansion. The report lists both directions,
 // including the configSurfaces bindings no persisted decode site reads.
@@ -163,13 +163,12 @@ type jsonIndex struct {
 	memo         map[jsonMemoKey][]jorigin
 	active       map[jsonMemoKey]bool
 	sites        []JSONSite
-	surfaces     map[string]jsonSurfaceBinding // "Struct.Field" -> row
-	persisted    map[string]bool               // "Struct.Field" read by a persisted decode
-	// registryInits are the configSurfaces initialisers; surfacePkg is
-	// their package and surfaceStructs the struct names their rows bind.
+	surfaces     map[string]jsonSurfaceBinding // structKey+"."+field -> row
+	persisted    map[string]bool               // the surfaces keys a persisted decode reads
+	// registryInits are the configSurfaces initialisers; surfaceStructs the
+	// structs their rows bind.
 	registryInits  []jsonRegistry
-	surfacePkg     string
-	surfaceStructs map[string]bool
+	surfaceStructs map[string]bool // structKey of each bound struct
 }
 
 type jsonRegistry struct {
