@@ -280,9 +280,15 @@ func apiSecurity(w http.ResponseWriter, r *http.Request) {
 // securityUpdate is the POST /api/security body: a partial update, every
 // field optional (api/openapi: SecurityUpdate).
 type securityUpdate struct {
-	IPFilterMode string `json:"ipFilterMode"` // "allow"|"block"|"" (unchanged)
-	IPAdd        string `json:"ipAdd"`
-	IPRemove     string `json:"ipRemove"`
+	// A POINTER so "Off" is expressible (ADR-0066 RC4): nil (omitted or null)
+	// leaves the mode unchanged, "" disables the filter (IPFilter.SetMode's
+	// disabled mode, what GET reports for it and what the legacy "Off" radio
+	// posts). As a plain string an explicit "" was indistinguishable from an
+	// omitted field, so "Off" returned 200, audited and versioned, and changed
+	// nothing.
+	IPFilterMode *string `json:"ipFilterMode"` // nil|""|"allow"|"block"
+	IPAdd        string  `json:"ipAdd"`
+	IPRemove     string  `json:"ipRemove"`
 	// A POINTER so an OMITTED field is distinguishable from an explicit 0
 	// (SEC-SECPARTIAL-1). As a plain int it decoded to 0 when absent and
 	// `>= 0` was tautologically true, so every partial update DISABLED the
@@ -331,8 +337,9 @@ func (b *securityUpdate) invalid() string {
 	if b.RateLimitRPM != nil && *b.RateLimitRPM < 0 {
 		return "rateLimitRPM must be >= 0 (0 disables the rate limiter)"
 	}
-	if b.IPFilterMode != "" && b.IPFilterMode != "allow" && b.IPFilterMode != "block" {
-		return `ipFilterMode must be "allow" or "block"`
+	// The same set the YAML/flag path accepts (config.go).
+	if b.IPFilterMode != nil && !validIPFilterMode(*b.IPFilterMode) {
+		return `ipFilterMode must be "allow", "block" or "" (off)`
 	}
 	return b.invalidEntry()
 }
@@ -365,13 +372,13 @@ func (b *securityUpdate) invalidEntry() string {
 // live mode without a read-then-write race against a concurrent SetMode.
 func (b *securityUpdate) apply() {
 	switch {
-	case b.IPList != nil && b.IPFilterMode != "":
-		logRejectedIPEntries("ipList", ipf.Replace(b.IPFilterMode, b.IPList))
+	case b.IPList != nil && b.IPFilterMode != nil:
+		logRejectedIPEntries("ipList", ipf.Replace(*b.IPFilterMode, b.IPList))
 	case b.IPList != nil:
 		logRejectedIPEntries("ipList", ipf.ReplaceEntries(b.IPList))
 	default:
-		if b.IPFilterMode != "" {
-			ipf.SetMode(b.IPFilterMode)
+		if b.IPFilterMode != nil {
+			ipf.SetMode(*b.IPFilterMode)
 		}
 		if b.IPAdd != "" {
 			logRejectedIPEntry("ipAdd", b.IPAdd, ipf.Add(b.IPAdd))

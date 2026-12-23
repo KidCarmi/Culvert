@@ -201,6 +201,15 @@ func rc3Cases() []rc3Case {
 			stamps: []string{"ip_filter_saved"},
 		},
 		{
+			name:    "IP filter turned off (POST /api/security ipFilterMode \"\")",
+			yaml:    "security:\n  ip_filter_mode: block\n  ip_list: [\"192.0.2.10\"]\n",
+			handler: apiSecurity, path: "/api/security",
+			body:   map[string]any{"ipFilterMode": ""},
+			seeded: func() bool { return ipf.Mode() == "block" && slices.Contains(ipf.List(), "192.0.2.10") },
+			off:    func() bool { return ipf.Mode() == "" && slices.Contains(ipf.List(), "192.0.2.10") },
+			stamps: []string{"ip_filter_saved"},
+		},
+		{
 			name:    "connection limit disabled (POST /api/connlimit)",
 			yaml:    "security:\n  max_conns_per_ip: 50\n",
 			handler: apiConnLimit, path: "/api/connlimit",
@@ -302,10 +311,10 @@ func TestRC3SavedSentinel_AdminOffSurvivesRestart(t *testing.T) {
 	}
 }
 
-// TestRC3SavedSentinel_IPFilterOffByRollbackSurvivesRestart covers the one
+// TestRC3SavedSentinel_IPFilterOffByRollbackSurvivesRestart covers the other
 // management door that can turn the IP filter OFF (mode ""): a configuration
 // rollback to a version captured while the filter was off. (POST
-// /api/security cannot express "off": ADR-0066 RC4, out of scope here.)
+// /api/security with ipFilterMode "" is a row of rc3Cases.)
 func TestRC3SavedSentinel_IPFilterOffByRollbackSurvivesRestart(t *testing.T) {
 	settings := rc3Env(t)
 	snapshotPolicyStoreForTest(t)

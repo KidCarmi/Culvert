@@ -9850,7 +9850,12 @@ async function secRemoveIP(ip) {
 }
 
 async function saveSecurity() {
-  const mode = document.querySelector('input[name="ip-mode"]:checked')?.value ?? '';
+  // The Off radio's value is "", the API's disabled mode. With no radio
+  // selected (an unrecognised stored mode) there is no choice to save, and
+  // posting "" would silently turn the filter off.
+  const sel = document.querySelector('input[name="ip-mode"]:checked');
+  if (!sel) { toast('Select an IP filter mode first', 'error'); return; }
+  const mode = sel.value;
   try {
     await api('/api/security', {
       method: 'POST',
