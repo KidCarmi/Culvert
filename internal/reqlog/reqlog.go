@@ -99,13 +99,19 @@ func SetHistory(fn func(Entry)) { history = fn }
 // LevelForStatus maps a request status to the log level driving the admin
 // UI's tab grouping (INFO = allowed, WARN = blocked & threats, ERROR = auth
 // failures and anything unexpected).
+//
+// SCAN_INCOMPLETE — a response forwarded without a completed content
+// inspection — is WARN although nothing was blocked: the level is also the
+// history store's storage priority (logstore.LowPriority), and a row that
+// exists only to record an inspection gap must not be the first thing shed
+// under disk pressure.
 func LevelForStatus(status string) string {
 	switch status {
 	case "OK", "POLICY_ALLOW", "TUNNEL_CLOSED":
 		return "INFO"
 	case "BLOCKED", "THREAT_BLOCKED", "FILE_BLOCKED", "SCAN_BLOCKED",
 		"DPI_BLOCKED", "POLYGLOT_BLOCKED", "CDR_BLOCKED", "CDR_SANITIZED",
-		"RATE_LIMITED", "IP_BLOCKED",
+		"RATE_LIMITED", "IP_BLOCKED", "SCAN_INCOMPLETE",
 		"POLICY_BLOCK", "POLICY_DROP", "POLICY_REDIRECT", "POLICY_DEFAULT_DENY":
 		return "WARN"
 	default: // AUTH_FAIL, CDR_ERROR, and anything unexpected

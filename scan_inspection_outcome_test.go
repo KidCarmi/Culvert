@@ -13,6 +13,8 @@ package main
 // What the field deliberately does NOT cover is pinned too
 // (TestInspection_DecisionTimeRowsCarryNone): a row written at the policy
 // decision is built before the upstream is contacted and stays byte-identical.
+// The follow-up row that completes such a request when its body went out
+// without a completed inspection is covered in scan_exception_row_test.go.
 
 import (
 	"bufio"
@@ -345,9 +347,11 @@ func TestInspection_PlainHTTPBlockRowSeparatesFindingFromUnfinishedScan(t *testi
 }
 
 // A refused scan service on the plain-HTTP path still forwards the body
-// (fail-open, unchanged) — and writes NO row here, because this path's allow
-// row was written at the policy decision. Pinned so the limit of the field is
-// a tested fact and not an impression.
+// (fail-open, unchanged) — and the SCAN STAGE writes no row for it: this
+// path's allow row was written at the policy decision, and the follow-up row
+// that completes it is written by the caller once the body has been relayed
+// (scan_exception_row_test.go). Pinned so the stage stays side-effect-free for
+// a body it does not refuse.
 func TestInspection_PlainHTTPFailOpenForwardsAndWritesNoScanRow(t *testing.T) {
 	inspectionEngines(t, nil, refusedScanService(t))
 	const host = "refused.plain.f018.test"

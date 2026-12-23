@@ -1229,6 +1229,7 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
           <option value="THREAT_BLOCKED">Threat Feed</option>
           <option value="FILE_BLOCKED">File Block</option>
           <option value="SCAN_BLOCKED">Scan Block</option>
+          <option value="SCAN_INCOMPLETE">Scan Incomplete</option>
           <option value="RATE_LIMITED">Rate Limited</option>
           <option value="IP_BLOCKED">IP Blocked</option>
           <option value="POLICY_DEFAULT_DENY">Policy Deny</option>
@@ -9085,6 +9086,7 @@ function badgeHTML(status) {
   if (status === 'THREAT_BLOCKED')  return '<span class="badge blocked" title="Threat Intelligence">THREAT</span>';
   if (status === 'FILE_BLOCKED')    return '<span class="badge blocked" title="File Extension Blocked">FILE BLOCK</span>';
   if (status === 'SCAN_BLOCKED')    return '<span class="badge blocked" title="ClamAV/YARA Scan">SCAN BLOCK</span>';
+  if (status === 'SCAN_INCOMPLETE') return '<span class="badge auth" title="Forwarded without a completed content inspection - follow-up to the allow row of the same request; the line below says why">SCAN INCOMPLETE</span>';
   if (status === 'RATE_LIMITED')    return '<span class="badge auth" title="Rate Limit Exceeded">RATE LIMIT</span>';
   if (status === 'IP_BLOCKED')      return '<span class="badge blocked" title="IP Filter">IP BLOCK</span>';
   if (status === 'POLICY_DEFAULT_DENY') return '<span class="badge blocked" title="No matching policy rule">POLICY DENY</span>';
