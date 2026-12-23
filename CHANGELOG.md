@@ -9,6 +9,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **More problems are visible in the console instead of only in the log.**
+  Diagnostics lists IP filter entries in `security.ip_list` that startup could
+  not parse, and counts enrolled CDR instances left out of the scan pool instead
+  of reporting CDR as healthy. The HA panel and `GET /api/cluster/ha`
+  (`auto_promote_listener_blocked`) say when a standby will not take over
+  automatically because its own Control Plane listener is down. **Support → TAC
+  trust keys** and the upload error say when `CULVERT_TAC_ACTIVE_KEY_ID` names no
+  trusted key. No enforcement changes.
 - **Diagnostics names the cause when saved request history cannot be opened
   because of its encryption.** When "Save logs to disk" is on but the history
   store will not open, the `request_history` row now says why if the cause is
