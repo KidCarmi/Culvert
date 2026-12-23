@@ -378,6 +378,53 @@ func (f *IPFilter) AddAll(entries []string) []InvalidIPEntry {
 	return invalid
 }
 
+// SavedIPFilter is the IP filter as admin_settings.json stores it. Main decodes
+// the file (internal/adminsettings) and hands the fields over; the restore
+// DECISION — what a stored value does to a live filter — is ApplySaved's, so
+// the boot path and a test that reloads the file make the same one.
+type SavedIPFilter struct {
+	// Saved marks a mode and list an admin saved (ip_filter_saved): they are
+	// authoritative, an off mode or an empty list included. False is a file
+	// written before the marker existed.
+	Saved   bool
+	Mode    string
+	Entries []string
+}
+
+// ApplySaved restores s onto the filter:
+//
+//   - Saved: the stored mode and entries REPLACE the start-up ones, so "" (off)
+//     or an empty list an admin saved wins over the config.yaml seed;
+//   - not Saved, empty Mode: nothing is restored. The filter keeps its start-up
+//     mode and entries, and s.Entries are ignored;
+//   - not Saved, non-empty Mode: the mode is installed verbatim (an unknown one
+//     fails closed in Allowed) and s.Entries are APPENDED to the entries
+//     already present.
+//
+// Invalid entries are skipped and returned, as AddAll reports them. Mode and
+// entries are always installed under ONE lock with ONE view publish. The
+// legacy branch used to be SetMode then AddAll in main, which published twice
+// and briefly exposed the new mode with the old entry list.
+func (f *IPFilter) ApplySaved(s SavedIPFilter) []InvalidIPEntry {
+	if s.Saved {
+		return f.Replace(s.Mode, s.Entries)
+	}
+	if s.Mode == "" {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mode = s.Mode
+	var invalid []InvalidIPEntry
+	for _, entry := range s.Entries {
+		if err := f.addLocked(entry); err != nil {
+			invalid = append(invalid, InvalidIPEntry{Entry: entry, Err: err})
+		}
+	}
+	f.publishView()
+	return invalid
+}
+
 // addLocked inserts entry into the authoritative write-side state WITHOUT
 // publishing. Callers must hold mu for writing and MUST publishView before
 // releasing it.
@@ -1011,6 +1058,50 @@ func (r *RateLimiter) Configure(limit int, window time.Duration) {
 	r.limit.Store(int64(limit))
 	r.window.Store(int64(window))
 	r.enabled.Store(limit > 0)
+}
+
+// SavedRateLimit is the per-IP rate limit as admin_settings.json stores it:
+// RPM requests per minute (0 = off) and the exempt list. As with SavedIPFilter,
+// main decodes and the owner decides.
+type SavedRateLimit struct {
+	// Saved marks a limit an admin saved (rate_limit_saved): a stored 0 is an
+	// explicit off. It covers RPM only; the exemptions have no saved marker.
+	Saved      bool
+	RPM        int
+	Exemptions []string
+}
+
+// Refused reports whether ApplySaved keeps the start-up limit because the
+// stored one is invalid: an admin-saved negative value. No door can save one,
+// so it comes from a hand-edited file, which must not disable the limiter.
+func (s SavedRateLimit) Refused() bool { return s.Saved && s.RPM < 0 }
+
+// ApplySaved restores s onto the limiter:
+//
+//   - RPM > 0 configures RPM requests per minute (retained counts are kept, as
+//     Configure always does);
+//   - Saved with RPM 0 turns the limiter off, even when config.yaml or a flag
+//     set a limit;
+//   - otherwise (a Refused value, or a file without the marker holding 0 or
+//     less) the start-up limit stays.
+//
+// The exemptions are APPENDED to those already present whatever the limit.
+// Every save writes them, so one added while rate limiting was off must come
+// back too: gating it on a positive limit dropped it at start, let the next
+// save write the empty list over it and, on a control plane, published that
+// empty list to every data plane (CLU-010; the exemptions have no per-list
+// saved marker, so a missing or quarantined settings file leaves them empty).
+//
+// Invalid exemptions are skipped and returned, as AddExemptions reports them.
+func (r *RateLimiter) ApplySaved(s SavedRateLimit) []InvalidIPEntry {
+	switch {
+	case s.Refused():
+	case s.RPM > 0:
+		r.Configure(s.RPM, time.Minute)
+	case s.Saved:
+		r.Configure(0, time.Minute)
+	}
+	return r.AddExemptions(s.Exemptions)
 }
 
 // Enabled reports whether local rate limiting is configured.

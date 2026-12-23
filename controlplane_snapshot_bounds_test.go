@@ -191,9 +191,11 @@ func resetSnapshotBoundsTestGlobals(t *testing.T) {
 	// Fresh owners: the apply path mutates ipf and rl in place (RISK-030), so
 	// restoring a saved pointer would hand back an object the apply changed.
 	bindFreshAdmissionOwners(t)
-	origAction := defaultPolicyActionState.Load()
+	// Restore the action with a set, never by storing the old word back:
+	// the word is a fencing revision that only ever increases.
+	origAction := defaultPolicyAction()
 	t.Cleanup(func() {
 		bl = origBL
-		defaultPolicyActionState.Store(origAction)
+		setDefaultPolicyAction(origAction)
 	})
 }

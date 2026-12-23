@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/KidCarmi/Culvert/internal/adminsettings"
+	"github.com/KidCarmi/Culvert/internal/admission"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/upstream"
 )
@@ -265,50 +266,24 @@ func ownsRewriteRules(s *AdminSettings) bool {
 	return s.RewriteRulesSaved || len(s.RewriteRules) > 0
 }
 
-// applyAdminIPFilter restores the IP filter. Saved-authoritative (RC3): the
-// persisted mode and list REPLACE the YAML/flag seed in one publish, so an
-// entry the admin removed, or a filter turned off ("" mode, reachable through
-// a configuration rollback), stays that way. A sentinel-less legacy file
-// keeps the historical restore: a non-empty mode is set and its list is
-// APPENDED to the seed. Invalid entries are skipped silently, as before.
+// applyAdminIPFilter restores the IP filter. The decision (saved-authoritative
+// replace, or the legacy append) is the admission owner's, IPFilter.ApplySaved,
+// so the MGT-001 harness reloads this file through the same decision instead of
+// restating it. Invalid entries stay silently skipped.
 func applyAdminIPFilter(s *AdminSettings) {
-	if s.IPFilterSaved {
-		_ = ipf.Replace(s.IPFilterMode, s.IPFilterList)
-		return
-	}
-	if s.IPFilterMode != "" {
-		ipf.SetMode(s.IPFilterMode)
-		// Bulk load: one pass, one view publish (an Add loop is quadratic).
-		// Invalid entries stay silently skipped, as the Add loop did.
-		_ = ipf.AddAll(s.IPFilterList)
-	}
+	_ = ipf.ApplySaved(admission.SavedIPFilter{Saved: s.IPFilterSaved, Mode: s.IPFilterMode, Entries: s.IPFilterList})
 }
 
-// applyAdminRateLimit restores the per-IP rate limit. Saved-authoritative
-// (RC3): a persisted 0 turns the limiter off even when config.yaml or a flag
-// set a limit. A negative value cannot be saved by any door (the admin API
-// refuses it), so it can only come from a hand-edited file; it is refused and
-// the start-up value is kept rather than letting a corrupt file disable the
-// limiter. A sentinel-less legacy file keeps the historical > 0 gate.
-//
-// The exemptions are restored whatever the limit. Every save writes them, so
-// an exemption added while rate limiting was off must come back too: gating
-// it on a positive limit dropped it at start, let the next save write the
-// empty list over it and, on a control plane, published that empty list to
-// every data plane (CLU-010; the exemptions still have no per-list saved
-// marker, so a missing or quarantined settings file leaves them empty).
+// applyAdminRateLimit restores the per-IP rate limit and its exemptions. The
+// decision is the admission owner's, RateLimiter.ApplySaved; this wrapper only
+// logs a stored limit the owner refuses. Invalid exemptions stay silently
+// skipped.
 func applyAdminRateLimit(s *AdminSettings) {
-	switch {
-	case s.RateLimitSaved && s.RateLimitRPM < 0:
+	saved := admission.SavedRateLimit{Saved: s.RateLimitSaved, RPM: s.RateLimitRPM, Exemptions: s.RateLimitExemptions}
+	if saved.Refused() {
 		logger.Printf("AdminSettings: ignoring invalid persisted rate_limit_rpm %d — keeping the start-up rate limit", s.RateLimitRPM)
-	case s.RateLimitSaved && s.RateLimitRPM == 0:
-		rl.Configure(0, time.Minute)
-	case s.RateLimitRPM > 0:
-		rl.Configure(s.RateLimitRPM, time.Minute)
 	}
-	// Bulk load: one pass, one view publish (an AddExemption loop is
-	// quadratic). Invalid entries stay silently skipped, as the loop did.
-	_ = rl.AddExemptions(s.RateLimitExemptions)
+	_ = rl.ApplySaved(saved)
 }
 
 // applyAdminConnLimit restores the per-IP connection limit. Saved-

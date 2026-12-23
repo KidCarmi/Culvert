@@ -5486,7 +5486,8 @@
               "allow",
               "block"
             ],
-            "type": "string"
+            "type": "string",
+            "x-culvert-capability": "proxy.security.ip_filter_mode"
           },
           "ipList": {
             "description": "Full replacement of the IP-filter entry set (IPs or CIDRs), applied atomically: readers see the previous list or the new one, never an intermediate. Omitted or null leaves the list unchanged; an empty array clears every entry (in \"allow\" mode an empty allowlist denies all traffic). The current mode is kept unless ipFilterMode is sent in the same body. Cannot be combined with ipAdd or ipRemove (400). Any invalid entry refuses the whole request with 400 naming the entry, and no field of the request is applied.",
@@ -5506,7 +5507,8 @@
             "type": "string"
           },
           "rateLimitRPM": {
-            "type": "integer"
+            "type": "integer",
+            "x-culvert-capability": "proxy.security.rate_limit_rpm"
           }
         },
         "type": "object"

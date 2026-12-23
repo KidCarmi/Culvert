@@ -32,6 +32,8 @@ import (
 	"fmt"
 	"strings"
 	"sync/atomic"
+
+	"github.com/KidCarmi/Culvert/internal/defaultaction"
 )
 
 // Sources of a non-canonical default action. They are metric label values,
@@ -55,12 +57,15 @@ var defaultActionNoncanonicalSources = [...]string{
 // canonical; case variants, surrounding whitespace, the legacy "block" and ""
 // are not. Callers decide what a failure means for their door; none of them
 // may enforce anything but deny for a value this rejects.
+//
+// The decision itself is defaultaction.Decide (pure, in the owner); this is
+// its string form for the doors that report.
 func parseDefaultAction(s string) (string, bool) {
-	switch s {
-	case "allow", "deny":
-		return s, true
+	action, noncanonical := defaultaction.Decide(s)
+	if noncanonical {
+		return "", false
 	}
-	return "", false
+	return action.String(), true
 }
 
 // noncanonicalDefaultAction records that the CURRENT default action is the
@@ -126,8 +131,12 @@ func applyAdminDefaultAction(raw string) {
 	if raw == "" {
 		return
 	}
-	if action, ok := parseDefaultAction(raw); ok {
-		setDefaultPolicyAction(action)
+	// The decision is the owner's pure Decide; the effects (the live
+	// publish, the fenced non-canonical record, the counter and the log)
+	// stay here.
+	action, noncanonical := defaultaction.Decide(raw)
+	if !noncanonical {
+		defaultPolicyActionState.Set(action)
 		return
 	}
 	applyNoncanonicalDefaultAction(defaultActionSourceAdminSettings, raw)
