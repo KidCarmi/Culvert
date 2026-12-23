@@ -1178,6 +1178,17 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Security
 
+- **An `https://` URL on the threat feed was still delivered on an inspected
+  host in the domain allowlist.** The exact-URL check ran only for plain HTTP,
+  never for the requests decrypted inside an inspected tunnel. The feed's
+  domain entry usually refused the connection first; on an allowlisted host it
+  does not, so the listed URL was fetched. The check now runs on every
+  decrypted request before the origin is contacted. **Behaviour change:** such
+  a URL is refused with 403 and logged as `THREAT_BLOCKED`; the rest of the
+  allowlisted host is unaffected. A feed entry still matches only its own
+  scheme. Proven by
+  `TestInspectURLThreat_ListedURLIsRefusedBeforeTheUpstreamIsContacted`.
+
 - **Adding `Upgrade: websocket` and `Connection: Upgrade` to a plain-HTTP
   request reached a URL on the threat feed.** The two headers exempted the
   request from the full-URL threat check, so the proxy dialled the listed
