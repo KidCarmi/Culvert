@@ -13,6 +13,10 @@
 #                 to pass and no open blocker. The last three need the owner's
 #                 approval, and a candidate also needs an approved use in
 #                 suppliers.yaml.
+#   supplier_use  for a candidate in the last three states: the exact
+#                 `component` text of the one supplier use the adoption relies
+#                 on. Only that use's approval counts; another approved use
+#                 of the same supplier in the same channel and mode does not.
 #   decision      exactly one of KEEP, KEEP_WITH_COMPLIANCE_CHANGES,
 #                 KEEP_WITH_COMMERCIAL_LICENSE, MAKE_CUSTOMER_CONFIGURABLE,
 #                 QUALIFY_ALTERNATIVE, REPLACE_AFTER_APPROVAL,
