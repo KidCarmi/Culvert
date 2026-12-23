@@ -78,44 +78,107 @@ func (r *Registry) exception(kind, target string) bool {
 	return false
 }
 
+// standingRank orders the standings from worst to best.
+var standingRank = map[string]int{"allowed": 3, "conditional": 2, "unlisted": 1, "denied": 0}
+
 // licenseStanding classifies an SPDX expression under the policy: "allowed",
 // "conditional", "denied" or "unlisted". An `A OR B` expression takes the
 // best standing of its alternatives (the licensee chooses); `A AND B` takes
-// the worst (both bind).
+// the worst (both bind). AND binds tighter than OR and parentheses group, as
+// in SPDX. An expression that does not parse is "unlisted": the gate never
+// guesses in the permissive direction.
 func (pol *Policy) licenseStanding(expr string) string {
-	rank := map[string]int{"allowed": 3, "conditional": 2, "unlisted": 1, "denied": 0}
-	single := func(id string) string {
-		id = strings.Trim(strings.TrimSpace(id), "()")
-		for _, a := range pol.Licenses.Allowed {
-			if a == id {
-				return "allowed"
-			}
-		}
-		for _, c := range pol.Licenses.Conditional {
-			if c.SPDX == id {
-				return "conditional"
-			}
-		}
-		for _, d := range pol.Licenses.Denied {
-			if d == id {
-				return "denied"
-			}
-		}
+	e := exprParser{pol: pol, toks: strings.Fields(strings.NewReplacer("(", " ( ", ")", " ) ").Replace(expr))}
+	s := e.or()
+	if e.bad || e.pos != len(e.toks) {
 		return "unlisted"
 	}
-	best := ""
-	for _, alt := range strings.Split(expr, " OR ") {
-		worst := "allowed"
-		for _, part := range strings.Split(alt, " AND ") {
-			if s := single(part); rank[s] < rank[worst] {
-				worst = s
-			}
+	return s
+}
+
+// single classifies one license identifier.
+func (pol *Policy) single(id string) string {
+	for _, a := range pol.Licenses.Allowed {
+		if a == id {
+			return "allowed"
 		}
-		if best == "" || rank[worst] > rank[best] {
-			best = worst
+	}
+	for _, c := range pol.Licenses.Conditional {
+		if c.SPDX == id {
+			return "conditional"
+		}
+	}
+	for _, d := range pol.Licenses.Denied {
+		if d == id {
+			return "denied"
+		}
+	}
+	return "unlisted"
+}
+
+// exprParser is a recursive-descent parser over a tokenized SPDX expression.
+type exprParser struct {
+	pol  *Policy
+	toks []string
+	pos  int
+	bad  bool
+}
+
+func (e *exprParser) peek() string {
+	if e.pos < len(e.toks) {
+		return e.toks[e.pos]
+	}
+	return ""
+}
+
+// or parses `and (OR and)*` and returns the best alternative.
+func (e *exprParser) or() string {
+	best := e.and()
+	for e.peek() == "OR" {
+		e.pos++
+		if s := e.and(); standingRank[s] > standingRank[best] {
+			best = s
 		}
 	}
 	return best
+}
+
+// and parses `atom (AND atom)*` and returns the worst conjunct.
+func (e *exprParser) and() string {
+	worst := e.atom()
+	for e.peek() == "AND" {
+		e.pos++
+		if s := e.atom(); standingRank[s] < standingRank[worst] {
+			worst = s
+		}
+	}
+	return worst
+}
+
+// atom parses a parenthesized expression or one identifier. `X WITH
+// exception` is one identifier the policy must list verbatim.
+func (e *exprParser) atom() string {
+	switch t := e.peek(); t {
+	case "", ")", "AND", "OR", "WITH":
+		e.bad = true
+		return "unlisted"
+	case "(":
+		e.pos++
+		s := e.or()
+		if e.peek() != ")" {
+			e.bad = true
+			return "unlisted"
+		}
+		e.pos++
+		return s
+	default:
+		e.pos++
+		if e.peek() == "WITH" && e.pos+1 < len(e.toks) {
+			t += " WITH " + e.toks[e.pos+1]
+			e.pos += 2
+		}
+		return e.pol.single(t)
+	}
 }
 
 // CheckModules compares the declarations with what the product go.mod files
