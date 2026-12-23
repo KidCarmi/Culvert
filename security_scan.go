@@ -139,7 +139,7 @@ func safeDPIScan(data []byte) (pattern string, matched bool) {
 
 // scanBlock sends a 403 Forbidden response to a plain http.ResponseWriter.
 func scanBlock(w http.ResponseWriter, host, reason, source string) {
-	logger.Printf("SecurityScan: blocked host=%q source=%s reason=%q", sanitizeLog(host), source, reason)
+	logger.Printf("SecurityScan: blocked host=%q source=%s reason=%q", logDestHost(host), source, reason)
 	body := fmt.Sprintf("Blocked by %s scan: %s", strings.ToUpper(source), reason)
 	http.Error(w, body, http.StatusForbidden)
 }
@@ -147,7 +147,7 @@ func scanBlock(w http.ResponseWriter, host, reason, source string) {
 // scanBlockConn sends a 403 Forbidden HTTP/1.1 response to a raw connection
 // (used inside SSL-inspect tunnels where http.ResponseWriter is not available).
 func scanBlockConn(br blockResponder, host, reason, source string) {
-	logger.Printf("SecurityScan: blocked host=%q source=%s reason=%q", sanitizeLog(host), source, reason)
+	logger.Printf("SecurityScan: blocked host=%q source=%s reason=%q", logDestHost(host), source, reason)
 	body := fmt.Sprintf("Blocked by %s scan: %s\r\n", strings.ToUpper(source), reason)
 	br.blockBeforeResponse("text/plain; charset=utf-8", body)
 }
@@ -247,7 +247,7 @@ func (o *overflowSignalReader) Read(p []byte) (int, error) {
 func logScanLimitExceeded(host, clientIP string, maxBytes int64) {
 	secscan.AddScanSkipped()
 	if logger != nil {
-		logger.Printf("SCAN: response from %s exceeds scan limit (%d bytes), forwarded unscanned", sanitizeLog(host), maxBytes)
+		logger.Printf("SCAN: response from %s exceeds scan limit (%d bytes), forwarded unscanned", logDestHost(host), maxBytes)
 	}
 	// HasSubscriber gate: unlike scan_timeout — whose rate is bounded by
 	// construction, since every fire costs a multi-second scan budget — this
