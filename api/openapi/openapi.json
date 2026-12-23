@@ -1280,6 +1280,10 @@
             "description": "Standby only. Empty when an automatic promotion would not be refused on synchronization grounds; otherwise the reason (no successful state sync yet in this standby stint, or the last one is older than the 10 minute freshness window). Evaluated on every read. Always empty when the node has no automatic failover path.",
             "type": "string"
           },
+          "auto_promote_listener_blocked": {
+            "description": "Standby with a fencing lease only; absent otherwise. Present when an automatic promotion would be refused because this node's own Control Plane gRPC listener is unavailable (the reason, as on the cp_grpc_listener diagnostics row). Independent of auto_promote_blocked: a freshly synced standby can carry it. Manual promotion is not refused on these grounds.",
+            "type": "string"
+          },
           "config_restart_durable_through": {
             "description": "Present when config_restart_trust is verified or unverified: the last configuration version the startup record shows as durable (0 when none).",
             "format": "int64",
@@ -6300,6 +6304,10 @@
             ],
             "type": "string"
           },
+          "managedDataPlane": {
+            "description": "True on an enrolled data plane, where settings the control plane governs can only be changed on the control plane (CFG-001).",
+            "type": "boolean"
+          },
           "proxyPort": {
             "type": "integer"
           },
@@ -6590,6 +6598,10 @@
         "properties": {
           "active_key": {
             "description": "Key id of the active recipient (omitted on error).",
+            "type": "string"
+          },
+          "active_key_unresolved": {
+            "description": "The CULVERT_TAC_ACTIVE_KEY_ID value, present only when keys are trusted but that value names none of them (no key is active, so upload is refused).",
             "type": "string"
           },
           "alg": {

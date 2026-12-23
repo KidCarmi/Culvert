@@ -196,6 +196,7 @@ func buildOperatorContract() OperatorContract {
 		checkYARAEnginePosture(),
 		checkScanDecompressRatioPosture(),
 		checkConfigSourcePrecedence(),
+		checkConfigFileReload(),
 		checkConfigSnapshotValidator(),
 		checkConfigVersionsPresent(cv),
 		checkConfigVersionsReadable(cv),
@@ -243,6 +244,8 @@ func buildOperatorContract() OperatorContract {
 	// CULVERT_CA_PROVENANCE set to a value startup rejected while the loaded
 	// bundle is unclassified. Contributes nothing otherwise.
 	checks = append(checks, checkCAProvenanceEnv()...)
+	// security.ip_list entries startup skipped as unparseable.
+	checks = append(checks, checkIPFilterStartupRejected()...)
 	// Log disk guard: emergency minimal logging or pressure-forced early deletion.
 	// Contributes nothing until the guard has intervened.
 	checks = append(checks, checkLogDiskProtection()...)
@@ -265,6 +268,12 @@ func buildOperatorContract() OperatorContract {
 	// CDR fail-open passthroughs (engine error under fail_mode open) in the last 24h.
 	// Contributes nothing unless a fail-open passthrough actually happened.
 	checks = append(checks, checkCDRFailOpenPassthrough()...)
+	// CDR skipped oversize documents (unsanitized, any fail_mode) in the last 24h.
+	// Contributes nothing unless an oversize skip actually happened.
+	checks = append(checks, checkCDROversizeSkipped()...)
+	// Panic recovered and contained (crashguard.go) in the last 24h. Contributes
+	// nothing unless a panic was actually contained in that window.
+	checks = append(checks, checkContainedPanic()...)
 	// Sluice client certificates expired or near expiry (renewal failing).
 	// Contributes nothing while CDR is disabled or every certificate is healthy.
 	checks = append(checks, checkCDRClientCertExpiry()...)
@@ -308,6 +317,12 @@ func buildOperatorContract() OperatorContract {
 	// Legacy PAC file newer than the active store at boot: edits being ignored.
 	// Contributes nothing unless startup found that state.
 	checks = append(checks, checkPACLegacyNewer()...)
+	// PAC DIRECT-exception governance store unreadable/corrupt at boot: started
+	// empty. Contributes nothing unless startup failed to load it.
+	checks = append(checks, checkPACExceptionsLoadFailed()...)
+	// Data epoch marker unreadable, or written by a newer build, at boot.
+	// Contributes nothing when startup read a marker this build understands.
+	checks = append(checks, checkDataEpochPosture()...)
 	// Enabled alert webhooks whose latest delivery failed. Contributes nothing
 	// when every enabled webhook's latest recorded attempt succeeded.
 	checks = append(checks, checkAlertDelivery()...)
@@ -331,6 +346,9 @@ func buildOperatorContract() OperatorContract {
 	// OTLP export enabled but its latest push was not delivered. Contributes
 	// nothing when export is off or the latest attempt succeeded.
 	checks = append(checks, checkOTLPExport()...)
+	// Saved auto-exclusion tunables / support retention refused at startup:
+	// defaults run instead. Contributes nothing until a load refuses one.
+	checks = append(checks, checkAdminSettingsRefusedAtLoad()...)
 	// Upstream pool managed document / config.yaml seed refused, or legacy
 	// migration abandoned: configured parents unpublished. Contributes nothing
 	// when none of the three is latched.
@@ -2154,6 +2172,9 @@ func checkCDR() OperatorContractCheck {
 	poolSize := cdrPool.Len()
 	switch {
 	case poolSize == 0:
+		if row, ok := checkCDRNoPoolMember(); ok {
+			return row
+		}
 		return OperatorContractCheck{
 			Code:           "cdr",
 			Status:         diagFail,
@@ -2180,7 +2201,7 @@ func checkCDR() OperatorContractCheck {
 			OperatorAction: "Set a fail-mode and default profile under CDR → Configuration.",
 		}
 	}
-	return checkCDRCapacity()
+	return withCDRUnpooled(checkCDRCapacity())
 }
 
 // checkCDRCapacity reports an enabled, configured, available CDR pool. The
