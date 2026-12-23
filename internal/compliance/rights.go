@@ -109,13 +109,18 @@ var AllowedEgressExcludes = set("test", "tools", "docs", "roadmap", "frontend",
 	"internal/compliance", "cmd/compliancecheck", "cmd/contractcheck", "cmd/cireport", "cmd/rootshard",
 	"cmd/apibundle", "cmd/mcp-observe-acceptance", "internal/contracts", "internal/mcpacceptance")
 
+// sameSet reports whether a names exactly the members of b, once each. A
+// repeated member is a difference: [x, x] must not stand in for [x, y].
 func sameSet(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
 	}
-	want := set(b...)
-	for _, v := range a {
-		if !want[v] {
+	want, got := set(b...), set(a...)
+	if len(got) != len(a) || len(want) != len(b) {
+		return false
+	}
+	for v := range want {
+		if !got[v] {
 			return false
 		}
 	}
