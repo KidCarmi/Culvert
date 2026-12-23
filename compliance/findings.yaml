@@ -19,7 +19,8 @@ findings:
     component: "Release binaries, container image"
     severity: "P0"
     confidence: "high"
-    disposition: "CONFIRMED"
+    disposition: "ENGINEERING_REMEDIATED"
+    pr: "2462, 2464"
     evidence:
       - "Dockerfile runtime stage copies no license or notice file"
       - "release assets of v1.0.623 are bare binaries, SBOMs and signatures"
