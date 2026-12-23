@@ -3640,6 +3640,21 @@ with migration notes is in `docs/operator/socks5-policy.md` ("What changed").
   without a key are served as before. The key is still scoped by peer and by
   operation kind, and a request without a key is still never deduplicated or
   recorded. An older agent ignores the new directory.
+- **The admin console now shows what a configuration rollback will change, and
+  what it did.** The Rollback button applied the stored version immediately
+  after a generic confirmation and then reported "Rolled back successfully",
+  discarding most of what `POST /api/config/versions` answers: the pre-flight
+  verdict (a version that cannot be restored) was never shown, and a rollback
+  that was applied but could not be written to disk (`rolled_back_not_durable`)
+  was reported as "Rollback failed" beside a raw JSON body, although the running
+  configuration had changed. The confirmation now carries the server's own
+  `dry_run` preview — which captured settings differ from the running
+  configuration, and the warnings — and the outcome stays on the Config
+  Versions panel: applied, applied with warnings, applied but not saved, or
+  refused with nothing changed. The comparison behind the preview and the
+  version diff also reports a rule whose action or conditions differ under the
+  same name and priority; it used to compare names only and said nothing. No
+  rollback behaviour, API field or status code changed.
 
 - **The "retaining rule … with unrecognized action" warning is now said once per
   fact, and only where it is true.** It was written on every bulk replace of
