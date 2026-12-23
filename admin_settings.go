@@ -107,6 +107,14 @@ type AdminSettings struct {
 	OTLPSaved         bool `json:"otlp_saved"`          // otlp_endpoint + otlp_headers
 	MetricsTokenSaved bool `json:"metrics_token_saved"` // metrics_token ("" = /metrics open)
 
+	// Threat-feed sources (threatfeed_sources.go). "Off" flags: the zero value
+	// of a file written before they existed is the default, both lists on.
+	// The Auth-Key is the operator's own abuse.ch credential: Sensitive and
+	// AdminDurable-only, like MetricsToken.
+	ThreatFeedURLhausOff     bool   `json:"threat_feed_urlhaus_off,omitempty"`
+	ThreatFeedOpenPhishOff   bool   `json:"threat_feed_openphish_off,omitempty"`
+	ThreatFeedURLhausAuthKey string `json:"threat_feed_urlhaus_auth_key,omitempty"`
+
 	// TrafficPseudonymKey is the node-local 32-byte HMAC key for the PR3 Option B
 	// destination-privacy posture (traffic_redaction.go). Sensitive + AdminDurable-only
 	// (0600 file, like MetricsToken): OFF export/import, version-rollback, and CP→DP —
@@ -722,6 +730,7 @@ func applyAdminServices(s *AdminSettings) {
 		metricsToken = s.MetricsToken
 	}
 	applyAdminTrafficPseudonym(s)
+	applyAdminThreatFeedSources(s)
 	if s.LogLevel != "" {
 		SetLogLevel(ParseLogLevel(s.LogLevel))
 	}
@@ -1298,6 +1307,7 @@ func saveAdminSettingsWithOverrides(ov adminSaveOverrides) error {
 		TrustedProxyCIDRs:     ListTrustedProxyCIDRs(),
 		LegacyLDAPRetired:     legacyLDAPRetired(),
 	}
+	snapshotThreatFeedSources(&s)
 	// ADR-0066 RC3: the trusted-proxy and RC3 sentinels are stamped per
 	// setting — only those a door has claimed (this request's or an earlier
 	// one, or the loaded file's), never all of them because this save ran.

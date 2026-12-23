@@ -140,6 +140,7 @@ var haRouteClasses = map[string]haRouteClass{
 	"/api/syslog":                        haLocal("this node's own log export"),
 	"/api/syslog/test":                   haLocal(whyEvaluation),
 	"/api/metrics-config":                haLocal("this node's metrics endpoint token"),
+	"/api/security-scan/feeds/sources":   haLocal("which third-party threat lists this node fetches, and this node's supplier credential"),
 	"/api/otlp":                          haDist("snapshot:otlp_endpoint"),
 	"/api/connlimit":                     haDist("snapshot:max_conns_per_ip"),
 

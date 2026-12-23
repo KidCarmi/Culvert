@@ -88,7 +88,7 @@ operator view of it. If the two disagree, the YAML is right.
 | Destination | Default | Override / disable | Status |
 |---|---|---|---|
 | `catalog.culvertlabs.com/release-catalog` | On (enforce, boot + ~6h) | `CULVERT_RELEASE_CATALOG_URL=off` | Verified · Configurable (env-only) |
-| `urlhaus.abuse.ch`, `openphish.com` | On iff threat feeds/scanner enabled | **None** | Verified · Hard-coded (GAP-NET-02) |
+| `urlhaus.abuse.ch`, `openphish.com` | On iff threat feeds/scanner enabled; each list can be turned off per node under **Security → Threat list sources** | **None** by default. URLhaus accepts the operator's own abuse.ch Auth-Key; with a key the node contacts `urlhaus-api.abuse.ch` instead | Verified · the supplier URLs are fixed, the lists are selectable |
 | `raw.githubusercontent.com` (UT1 community categories) | On when `-cat-feed-db` is set; the shipped `docker-compose.yml` sets it | `-cat-feed-url` redirects it; omit `-cat-feed-db` to disable | Verified · Configurable |
 | `feeds.culvertlabs.com` (signed SaaS category feed) | Off until an administrator enables it | Settings / `saas_feed_enabled` | Verified · Configurable |
 | `database.clamav.net` (ClamAV signatures) | On when the ClamAV sidecar runs; contacted by `freshclam` in the sidecar, not by Culvert | `CLAMAV_NO_FRESHCLAMD=true` on the sidecar, or a private mirror | Verified · Configurable (sidecar) |

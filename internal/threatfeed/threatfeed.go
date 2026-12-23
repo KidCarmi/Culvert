@@ -60,10 +60,14 @@ type feedDB struct {
 	// existed loads as zero/"" — loadFromDisk treats that legacy shape as
 	// "LastSync was itself a success" (matching the pre-SyncStatus
 	// behavior, where a successful sync was the only thing ever recorded).
-	LastSuccess time.Time        `json:"last_success,omitempty"`
-	LastSyncErr string           `json:"last_sync_err,omitempty"`
-	URLs        map[string]entry `json:"urls"`
-	Domains     map[string]entry `json:"domains"`
+	LastSuccess time.Time `json:"last_success,omitempty"`
+	LastSyncErr string    `json:"last_sync_err,omitempty"`
+	// Sources is each list's sync history (sources.go). Absent in a database
+	// written before it existed; the lists then read as never synced until
+	// their next fetch. It never holds a URL or a credential.
+	Sources map[string]sourceRecord `json:"sources,omitempty"`
+	URLs    map[string]entry        `json:"urls"`
+	Domains map[string]entry        `json:"domains"`
 	// DomainAllowlist persists the admin-managed allowlist. Tag has NO
 	// `omitempty` so an admin-cleared (zero-entry) allowlist serializes
 	// as `"domain_allowlist": []` and round-trips through loadFromDisk
@@ -126,6 +130,19 @@ type Feed struct {
 	// text stays on the role-gated admin API and in the log; the alert and the
 	// metrics carry this three-valued class.
 	failedSources string
+
+	// sources is the operator's choice of lists and the URLhaus credential;
+	// sourceRecords is each list's sync history (sources.go). testURLs
+	// replaces the supplier URLs in tests only.
+	sources       Sources
+	sourceRecords map[string]sourceRecord
+	testURLs      map[string]string
+	// sourcesReady is closed once the operator's saved choice is installed.
+	// A scheduled round waits for it, so a node restarting with a list turned
+	// off never sends that supplier one request from the defaults. Closed
+	// from New, so only a caller that asks for the hold (HoldSources) gets it.
+	sourcesReady   chan struct{}
+	sourcesRelease sync.Once
 
 	// consecutiveFailures counts sync rounds since the last fully-clean one.
 	// Reset to zero by the first success. Drives the health plane's degraded
@@ -258,7 +275,10 @@ func New() *Feed {
 		domains:         make(map[string]entry),
 		domainAllowlist: make(map[string]bool),
 		syncInterval:    6 * time.Hour,
+		sources:         DefaultSources(),
+		sourcesReady:    make(chan struct{}),
 	}
+	close(tf.sourcesReady)
 	tf.publishLocked() // no other reference exists yet; no lock needed
 	return tf
 }
@@ -379,6 +399,9 @@ func (tf *Feed) schedulerConfig() feedsched.Config {
 			// CHAOS-93 RT-4: the scheduler's ctx reaches the round. It used to
 			// be dropped here, so the fetches ran on context.Background() and
 			// a stalled feed origin could not be interrupted by SIGTERM.
+			if !tf.waitSources(ctx) {
+				return false
+			}
 			if obs.SafeCall("threatfeed", func() { ok = tf.syncRound(ctx) }) {
 				return false
 			}
@@ -419,17 +442,20 @@ func (tf *Feed) syncRound(ctx context.Context) bool {
 	var failedSources []string
 	replacedSources := make(map[string]bool, 2)
 
-	if ok, fail := tf.fetchFeedInto(ctx, urlHausTextFeed, sourceURLhaus, "URLhaus", newURLs, newDomains); ok {
-		replacedSources[sourceURLhaus] = true
-	} else {
-		failures = append(failures, fail)
-		failedSources = append(failedSources, sourceURLhaus)
-	}
-	if ok, fail := tf.fetchFeedInto(ctx, openPhishFeed, sourceOpenPhish, "OpenPhish", newURLs, newDomains); ok {
-		replacedSources[sourceOpenPhish] = true
-	} else {
-		failures = append(failures, fail)
-		failedSources = append(failedSources, sourceOpenPhish)
+	for _, f := range tf.plan() {
+		if !f.enabled {
+			// Off by the operator's choice: not a failure, and the list's
+			// entries leave with this round's table replacement.
+			replacedSources[f.source] = true
+			obs.Printf("ThreatFeed: %s is turned off; its entries are removed", f.label)
+			continue
+		}
+		if ok, fail := tf.fetchFeedInto(ctx, f, newURLs, newDomains); ok {
+			replacedSources[f.source] = true
+		} else {
+			failures = append(failures, fail)
+			failedSources = append(failedSources, f.source)
+		}
 	}
 
 	outcome := tf.applySync(newURLs, newDomains, failures, replacedSources, time.Now(), failedSources...)
@@ -525,17 +551,25 @@ func classifyFailedSources(sources []string) string {
 // returns (0, nil) from fetchTextFeed, and these public feeds are never
 // legitimately empty, so treating it as clean would wipe the feed the same
 // way a hard error used to (caught by review on PR #587).
-func (tf *Feed) fetchFeedInto(ctx context.Context, feedURL, source, label string, urls, domains map[string]entry) (replaced bool, failure string) {
-	n, err := tf.fetchTextFeed(ctx, feedURL, source, urls, domains)
+func (tf *Feed) fetchFeedInto(ctx context.Context, f plannedFetch, urls, domains map[string]entry) (replaced bool, failure string) {
+	now := time.Now()
+	n, status, err := tf.fetchTextFeed(ctx, f.url, f.source, urls, domains)
 	if err != nil {
-		obs.Printf("ThreatFeed: %s sync failed: %v", label, err)
-		return false, fmt.Sprintf("%s: %v", label, err)
+		// The URL of an authenticated export embeds the key, and net/http
+		// quotes the URL in its errors: redact before the text goes anywhere.
+		msg := redactSecret(err.Error(), f.secret)
+		class, st := classOf(err)
+		tf.recordAttempt(f.source, now, class, st, 0)
+		obs.Printf("ThreatFeed: %s sync failed: %s", f.label, msg)
+		return false, fmt.Sprintf("%s: %s", f.label, msg)
 	}
 	if n == 0 {
-		obs.Printf("ThreatFeed: %s returned 0 entries — keeping previous data", label)
-		return false, label + ": returned 0 entries"
+		tf.recordAttempt(f.source, now, classEmpty, status, 0)
+		obs.Printf("ThreatFeed: %s returned 0 entries — keeping previous data", f.label)
+		return false, f.label + ": returned 0 entries"
 	}
-	obs.Printf("ThreatFeed: %s %d entries", label, n)
+	tf.recordAttempt(f.source, now, classOK, status, n)
+	obs.Printf("ThreatFeed: %s %d entries", f.label, n)
 	return true, ""
 }
 
@@ -1312,35 +1346,40 @@ func (tf *Feed) AdoptAllowlistSeed(check func(current []string) error) (bool, er
 // A method (pre-extraction it was a package function reading the
 // globalThreatFeed singleton for the allowlist check): the only caller is
 // Sync on the same instance, so behavior is unchanged.
-func (tf *Feed) fetchTextFeed(ctx context.Context, feedURL, source string, urls, domains map[string]entry) (int, error) {
+func (tf *Feed) fetchTextFeed(ctx context.Context, feedURL, source string, urls, domains map[string]entry) (count, status int, err error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, &fetchError{class: classNetwork, detail: "HTTP GET", cause: err}
+	}
+	if refusedInTest(feedURL) {
+		return 0, 0, &fetchError{class: classNetwork, detail: "requests to a supplier are refused in a test binary"}
+	}
 	client := &http.Client{Timeout: feedHTTPTimeout}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, http.NoBody)
 	if err != nil {
-		return 0, fmt.Errorf("build request: %w", err)
+		return 0, 0, &fetchError{class: classInvalid, detail: "build request", cause: err}
 	}
 	req.Header.Set("User-Agent", feedUserAgent)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("HTTP GET: %w", err)
+		return 0, 0, &fetchError{class: classNetwork, detail: "HTTP GET", cause: err}
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("HTTP %d from %s", resp.StatusCode, feedURL)
+		// The host only: the path of an authenticated export is the key.
+		return 0, resp.StatusCode, &fetchError{class: classifyStatus(resp.StatusCode), status: resp.StatusCode,
+			detail: fmt.Sprintf("HTTP %d from %s", resp.StatusCode, req.URL.Host)}
 	}
 
 	now := time.Now()
-	count := 0
 	sc := bufio.NewScanner(&boundedReader{r: resp.Body, what: "feed body", limit: maxFeedBodyBytes})
 	for sc.Scan() && count < maxFeedLines {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+		// One URL per line, or a CSV row in which one field is the URL.
+		line := feedLineURL(sc.Text())
+		if line == "" {
 			continue
 		}
-		// URLhaus may wrap entries in quotes in some CSV exports.
-		line = strings.Trim(line, `"`)
-
 		normURL, host := NormaliseURL(line)
 		if normURL == "" || host == "" {
 			continue
@@ -1350,7 +1389,10 @@ func (tf *Feed) fetchTextFeed(ctx context.Context, feedURL, source string, urls,
 		domains[host] = e
 		count++
 	}
-	return count, sc.Err()
+	if err := sc.Err(); err != nil {
+		return count, resp.StatusCode, &fetchError{class: classInvalid, status: resp.StatusCode, detail: "read body", cause: err}
+	}
+	return count, resp.StatusCode, nil
 }
 
 // NormaliseURL parses a raw URL string into a canonical lookup key
@@ -1465,6 +1507,7 @@ func (tf *Feed) loadFromDisk(path string) error {
 	tf.domains = domains
 	tf.lastSync = db.LastSync
 	tf.lastSyncErr = db.LastSyncErr
+	tf.sourceRecords = db.Sources
 	// A DB written by a FAILED sync persists lastSyncErr but carries no failure
 	// COUNT (consecutiveFailures is deliberately not persisted — the true run
 	// length across restarts is unknowable). Restoring zero would report the
@@ -1565,6 +1608,7 @@ func (tf *Feed) saveToDiskLocked() error {
 		LastSync:    tf.lastSync,
 		LastSuccess: tf.lastSuccess,
 		LastSyncErr: tf.lastSyncErr,
+		Sources:     tf.sourceRecords,
 		URLs:        tf.urls,
 		Domains:     domains,
 	}
