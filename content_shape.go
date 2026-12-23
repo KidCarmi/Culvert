@@ -102,7 +102,10 @@ func readShapePrefix(body io.Reader) (prefix []byte, rest io.Reader, err error) 
 		}
 		if m > 0 {
 			empty = 0
-		} else if empty++; empty >= maxEmptyShapeReads {
+			continue
+		}
+		empty++
+		if empty >= maxEmptyShapeReads {
 			return nil, nil, io.ErrNoProgress
 		}
 	}

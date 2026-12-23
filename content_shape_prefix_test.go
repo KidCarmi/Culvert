@@ -158,9 +158,11 @@ func TestContentShape_LogLinesFollowDestinationPrivacy(t *testing.T) {
 	t.Cleanup(reqlog.SwapRingForTest())
 	r := chaos129Req()
 	r.Host = f020Host
-	serve := func(name, wantLine string, resp *http.Response) {
+	serve := func(name, wantLine string, body io.ReadCloser) {
 		t.Helper()
+		resp := chaos129HTTPResp(t, nil, http.Header{"Content-Type": {"text/plain"}})
 		defer func() { _ = resp.Body.Close() }()
+		resp.ContentLength, resp.Body = -1, body
 		out := captureLogger(t, func() {
 			if handled, _ := scanHTTPResponseBody(httptest.NewRecorder(), r, resp, ProxyIdentity{}); !handled {
 				t.Errorf("%s: not handled, so no line was written", name)
@@ -170,8 +172,19 @@ func TestContentShape_LogLinesFollowDestinationPrivacy(t *testing.T) {
 			t.Errorf("%s: log = %q, want %q with the token %q and no plaintext host", name, out, wantLine, tok)
 		}
 	}
-	serve("polyglot", "POLYGLOT_BLOCKED", chaos129HTTPResp(t, chaos129Zip(), http.Header{"Content-Type": {"text/plain"}}))
-	failed := chaos129HTTPResp(t, nil, http.Header{"Content-Type": {"text/plain"}})
-	failed.Body = &erroringBody{prefix: strings.NewReader(""), err: errors.New("lookup " + f020Host + ": no such host")}
-	serve("read error", "body read error", failed)
+	serve("polyglot", "POLYGLOT_BLOCKED", io.NopCloser(bytes.NewReader(chaos129Zip())))
+	serve("read error", "body read error", &erroringBody{prefix: strings.NewReader(""), err: errors.New("lookup " + f020Host + ": no such host")})
 }
+
+// A body that keeps returning neither bytes nor an error ends as a failed read,
+// not as a loop.
+func TestContentShape_NoProgressBodyFailsClosed(t *testing.T) {
+	_, _, err := readShapePrefix(stuckReader{})
+	if !errors.Is(err, io.ErrNoProgress) {
+		t.Fatalf("err = %v, want io.ErrNoProgress", err)
+	}
+}
+
+type stuckReader struct{}
+
+func (stuckReader) Read([]byte) (int, error) { return 0, nil }
