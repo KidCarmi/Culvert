@@ -267,6 +267,9 @@ func buildOperatorContract() OperatorContract {
 	// Contributes nothing in enforce mode or when release management is not
 	// composed on this node.
 	checks = append(checks, checkReleaseVerifyPosture()...)
+	// Release Management refused at startup (trust keys, Sigstore, empty ring,
+	// deployment binding). Contributes nothing once a serving manager loaded.
+	checks = append(checks, checkReleaseManagementDisabled()...)
 	// Break-glass admin-route metadata gate in shadow (CULVERT_C2_ENFORCE=false).
 	// Contributes nothing in the default enforce mode.
 	checks = append(checks, checkAdminRouteEnforcement()...)
@@ -298,6 +301,10 @@ func buildOperatorContract() OperatorContract {
 	// rules can never match. Contributes nothing when a database is loaded or no
 	// enabled rule uses a country condition.
 	checks = append(checks, checkGeoDatabaseForRules(policyStore.List())...)
+	// CHAOS-127: the complement of the row above. That one fires when NO
+	// database is loaded (the rules cannot match); this one fires when one IS
+	// loaded and is too old to be trusted (the rules match the wrong answer).
+	checks = append(checks, checkGeoDatabaseAge()...)
 	// Signed SaaS feed (stale / degraded / waiting / critical, or an enabled feed
 	// that has never activated and is failing). Contributes nothing when the feed
 	// is healthy, disabled, or serving the embedded baseline without failures.
@@ -310,7 +317,11 @@ func buildOperatorContract() OperatorContract {
 	checks = append(checks, checkUpstreamMTLSClientCert()...)
 	// ClamAV configured but unreachable: content is forwarded without an antivirus
 	// verdict (fail-open). Contributes nothing when ClamAV is off or answering.
-	checks = append(checks, checkClamAVScan()...)
+	// Sidecar mode: bodies the scan sidecar refused as larger than ITS window
+	// were forwarded unscanned. Contributes nothing outside sidecar mode or
+	// when no refusal happened in the last 24h. One statement with the ClamAV
+	// row so this function's statement count does not grow.
+	checks = append(append(checks, checkClamAVScan()...), checkScanSidecarWindow()...)
 	// CHAOS-124: ClamAV reachable and scanning but its virus definitions have
 	// stopped being updated by freshclam (or their age cannot be read). A pure
 	// memory read of the signature watcher's last observation; never dials.
@@ -383,6 +394,9 @@ func buildOperatorContract() OperatorContract {
 	// LDAP profile hygiene diagnostics (ADR-0027). Report-only; contribute
 	// nothing when no LDAP profiles exist.
 	checks = append(checks, authLDAPProfileDiagnostics()...)
+	// OIDC counterpart of ldap_tls_unverified; nothing when every enabled OIDC
+	// profile verifies its IdP's certificate.
+	checks = append(checks, authOIDCProfileDiagnostics()...)
 	// SSORequired risk diagnostics + auth-rule shadow/overlap diagnostics (Phase 3
 	// Slice 5). Report-only; contribute nothing when no SSO/auth rules apply.
 	checks = append(checks, authSSORequiredDiagnostics(policyStore.List())...)
@@ -773,6 +787,10 @@ func checkClusterCA() []OperatorContractCheck {
 				"and enrolled nodes cannot complete mTLS (%d issuances refused since boot)", snap.SignRefusals),
 			OperatorAction: "Import a replacement cluster CA (Cluster → Cluster CA → Import Custom Cluster CA). Nodes renew automatically once trust is restored.",
 		}}
+	}
+	// Nodes already locked out outrank a rotation that may fail later.
+	if row := clusterCAStrandedRow(); row != nil {
+		return row
 	}
 	// Keyed on the CURRENT rotation state, not the cumulative counter: an
 	// operator who restores write access and imports a new CA has fixed this,

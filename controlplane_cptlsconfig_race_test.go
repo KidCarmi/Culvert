@@ -94,11 +94,13 @@ func snapshotCPTLSConfig(t *testing.T) {
 	cpTLSConfig.mu.Lock()
 	origCfg := cpTLSConfig.cfg
 	origBaseCAF := cpTLSConfig.baseCAF
+	origBaseFPs := cpTLSConfig.baseFPs
 	cpTLSConfig.mu.Unlock()
 	t.Cleanup(func() {
 		cpTLSConfig.mu.Lock()
 		cpTLSConfig.cfg = origCfg
 		cpTLSConfig.baseCAF = origBaseCAF
+		cpTLSConfig.baseFPs = origBaseFPs
 		cpTLSConfig.mu.Unlock()
 	})
 }

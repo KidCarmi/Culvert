@@ -2013,7 +2013,6 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
           <div id="idp-oidc-fields" style="display:none">
             <input type="hidden" id="idp-oidc-required-scope">
             <input type="hidden" id="idp-oidc-required-audience">
-            <input type="hidden" id="idp-oidc-tls-skip">
             <div style="border-top:1px solid var(--border);margin:18px 0 16px;position:relative">
               <span style="position:absolute;top:-9px;left:0;font-size:.7rem;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;background:var(--surface1);padding-right:8px">OIDC Configuration</span>
             </div>
@@ -2051,6 +2050,10 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
                 <input id="idp-groups-claim" class="input" placeholder="groups" style="width:100%">
               </div>
             </div>
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:.82rem;margin-top:12px">
+              <input type="checkbox" id="idp-oidc-tls-skip" style="width:auto">
+              <span>Skip TLS certificate verification <span style="color:#f87171;font-weight:600">(unsafe: discovery, token and signing-key fetches can be intercepted; test IdPs only)</span></span>
+            </label>
           </div>
 
           <!-- SAML fields -->
@@ -3167,6 +3170,14 @@ Firefox (all platforms):
               <label class="form-label">Rule Name</label>
               <input type="text" class="input" style="width:100%" id="pol-name" placeholder="Descriptive name">
               <input type="hidden" id="pol-priority">
+              <!-- Shown only while editing a rule that shares its priority with
+                   another rule (policy_priority_ties): drag and move refuse a
+                   tied rule, so this field is the GUI path to resolve the tie. -->
+              <div id="pol-tie-row" style="display:none;margin-top:10px">
+                <label class="form-label" for="pol-tie-priority">Priority</label>
+                <input type="number" class="input" style="width:140px" id="pol-tie-priority" step="1">
+                <div id="pol-tie-hint" class="form-hint" style="font-size:.74rem;color:var(--warn);margin-top:4px"></div>
+              </div>
             </div>
             <div>
               <label class="form-label">Action</label>
@@ -4885,6 +4896,7 @@ Firefox (all platforms):
           <div style="background:var(--bg);border-radius:8px;height:8px;overflow:hidden;margin-bottom:12px">
             <div id="crot-bar" style="height:100%;background:var(--accent);transition:width .3s;width:0%"></div>
           </div>
+          <div id="crot-stranded" class="banner crit" role="alert" style="display:none;margin-bottom:12px"></div>
           <div id="crot-pending-list" style="font-size:.8rem;color:var(--muted)"></div>
         </div>
       </div>
@@ -5841,7 +5853,7 @@ document.addEventListener('click', e => {
     // ── Policy ──
     case 'submitPolicyRule':  submitPolicyRule(); break;
     case 'cancelPolicyEdit':  cancelPolicyEdit(); break;
-    case 'editPolicy':        editPolicy(+arg); break;
+    case 'editPolicy':        editPolicy(+arg, arg2); break;
     case 'deletePolicy':      deletePolicy(+arg); break;
     case 'togglePolActions':  e.stopPropagation(); togglePolActions(e, +arg); break;
     case 'movePolicy':        movePolicy(+arg, arg2); break;
@@ -8616,24 +8628,78 @@ async function rollbackConfigVersion(version) {
   } else {
     scopeNote = '';
   }
-  if (!await confirmAction('Rollback Configuration', `Roll back to config version v${version}? Rollback replaces only the settings captured in the v${version} snapshot; settings listed below the version table are not restored.${scopeNote} A new version will be created to record this rollback.`, 'Rollback')) return;
+  // Preview first (dry_run applies nothing): what this rollback changes
+  // against the RUNNING configuration, and what the server will skip.
+  let preview = null, previewErr = '';
   try {
-    const data = await api('/api/config/versions', {
+    preview = await api('/api/config/versions', {method: 'POST', body: {version, dry_run: true}});
+  } catch (err) {
+    if (err.message === 'Unauthorized') return;
+    previewErr = String(err.message || err).trim().slice(0, 300);
+  }
+  if (!await confirmAction('Rollback Configuration', `Roll back to config version v${version}? Rollback replaces only the settings captured in the v${version} snapshot; settings listed below the version table are not restored.${scopeNote} A new version will be created to record this rollback.`, 'Rollback', {impact: rollbackPreviewImpact(preview, previewErr)})) return;
+  let r, data = null, text = '';
+  try {
+    r = await apiFetch('/api/config/versions', {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
       body: JSON.stringify({version})
     });
-    toast(`Rolled back to v${version} successfully.`, 'ok');
-    // A rollback still applies with warnings (e.g. a stored default action
-    // that is not "allow"/"deny" is applied as deny) — never hide them.
-    if (data && Array.isArray(data.warnings) && data.warnings.length) {
-      toast(`Rollback to v${version} warnings: ${data.warnings.join('; ')}`, 'error');
-    }
-    loadConfigVersions();
-    fetchBlocklist(); loadBlocklistMode(); fetchPolicy(); loadSecurity();
+    text = await r.text();
+    try { data = JSON.parse(text); } catch (_) { /* plain-text refusal */ }
   } catch (err) {
-    toast('Rollback failed: ' + err.message, 'error');
+    showRollbackOutcome('error', `Rollback to v${version}: no answer from the server (${err.message}). It may or may not have been applied — reload this page and check the version list and the audit log before retrying.`, []);
+    return;
   }
+  if (r.status === 401) return;
+  const applied = !!(data && data.applied);
+  const warnings = (data && Array.isArray(data.warnings)) ? data.warnings : [];
+  if (r.ok && applied) {
+    showRollbackOutcome(warnings.length ? 'warn' : 'ok',
+      warnings.length ? `Rolled back to v${version}, with ${warnings.length} warning${warnings.length === 1 ? '' : 's'} — review below.` : `Rolled back to v${version}.`, warnings);
+  } else if (applied) {
+    // 500 rolled_back_not_durable: the running configuration HAS changed.
+    showRollbackOutcome('error', `Rolled back to v${version} in the running configuration, but it could NOT be saved to disk — it will be lost on restart. Retrying the rollback is not the fix: resolve the storage problem (Health report, storage row), then save the affected settings again.`,
+      warnings.concat(data.persist_errors ? ['Not saved: ' + data.persist_errors] : []));
+  } else {
+    showRollbackOutcome('error', `Rollback to v${version} was refused — nothing was changed. ${text.trim().slice(0, 500)}`, []);
+    return;
+  }
+  loadConfigVersions();
+  fetchBlocklist(); loadBlocklistMode(); fetchPolicy(); loadSecurity();
+}
+
+// rollbackPreviewImpact turns the dry-run answer into the confirm dialog's
+// Impact line (assigned via textContent - plain text, no markup).
+function rollbackPreviewImpact(preview, previewErr) {
+  if (!preview) {
+    return `no preview is available (${previewErr || 'the server did not answer'}). The rollback can still be applied, but what it changes has not been shown to you.`;
+  }
+  const changes = Array.isArray(preview.changes) ? preview.changes : [];
+  const warnings = Array.isArray(preview.warnings) ? preview.warnings : [];
+  const part = c => {
+    // diffConfigs carries removed/changed on `from` and added on `to`.
+    const n = k => [c.from, c.to].reduce((t, v) => t + ((v && Array.isArray(v[k])) ? v[k].length : 0), 0);
+    const bits = [n('added') && `+${n('added')}`, n('removed') && `−${n('removed')}`, n('changed') && `~${n('changed')}`].filter(Boolean);
+    return bits.length ? `${c.field} (${bits.join(' ')})` : c.field;
+  };
+  let out = changes.length
+    ? `changes ${changes.length} setting${changes.length === 1 ? '' : 's'} of the running configuration: ${changes.map(part).join(', ')}.`
+    : 'no captured setting differs from the running configuration.';
+  if (warnings.length) out += ` Warnings: ${warnings.join('; ')}.`;
+  return out;
+}
+
+// showRollbackOutcome leaves the result of a rollback on the panel (a toast
+// disappears after 3s; skipped rules and a non-durable apply must not).
+function showRollbackOutcome(kind, msg, details) {
+  const el = document.getElementById('config-diff-result');
+  const color = kind === 'ok' ? 'var(--green)' : kind === 'warn' ? 'var(--yellow)' : 'var(--red)';
+  el.style.display = 'block';
+  el.innerHTML = `<div role="status" style="padding:10px;background:var(--surface);border-left:3px solid ${color};border-radius:6px;font-size:.82rem">` +
+    `<strong>${escHtml(msg)}</strong>` +
+    (details.length ? `<ul style="margin:6px 0 0 18px">${details.map(d => `<li>${escHtml(d)}</li>`).join('')}</ul>` : '') + '</div>';
+  toast(msg, kind === 'error' ? 'error' : 'success');
 }
 
 // ── Schedule helpers ─────────────────────────────────────────────────────
@@ -11112,6 +11178,7 @@ async function clonePolicy(pri) {
   _polEditId = null; // a clone is a NEW rule, not an edit of the source
   _polEditVersion = _polVersion; // bind the clone to the version we cloned from
   document.getElementById('pol-priority').value  = '';
+  polRenderTieFix(null);
   document.getElementById('pol-name').value       = r.name + ' (copy)';
   document.getElementById('pol-action').value     = r.action;
   document.getElementById('pol-src-ip').value     = r.sourceIP || '';
@@ -11350,10 +11417,22 @@ async function loadSessionSecret() {
     const el = document.getElementById('s-session-key-status');
     if (d.shared) {
       el.innerHTML = '<span style="color:var(--green)">Shared signing key from CULVERT_SESSION_SECRET is active (multi-node ready)</span>';
-    } else if (d.persisted) {
+    } else if (d.key_source === 'persisted' || (d.persisted && !d.key_source)) {
       el.innerHTML = '<span style="color:var(--green)">Signing key rotated from this console is persisted on this node (survives restart)</span>';
+    } else if (d.key_source === 'config') {
+      el.innerHTML = '<span style="color:var(--green)">Signing key from session_secret in config.yaml is active (survives restart)</span>';
+    } else if (d.key_source === 'random') {
+      el.innerHTML = '<span style="color:var(--orange)">A random signing key was generated at this start - every admin session is lost when Culvert restarts. Apply a key below to persist one on this node.</span>';
+    } else if (d.key_source === 'runtime') {
+      el.innerHTML = '<span style="color:var(--orange)">The active signing key is not in this node\'s key file: it was installed after start (received from the cluster leader, or a rotation here that failed to save), or the key file was removed or replaced since. Admin sessions may not survive a restart.</span>';
     } else {
       el.innerHTML = '<span style="color:var(--orange)">No rotated key persisted - the key comes from session_secret in config.yaml, or is random per start (single-node only - sessions lost on restart)</span>';
+    }
+    if (!d.shared && d.key_source === 'random' && d.config_secret_rejected) {
+      el.innerHTML += '<br><span style="color:var(--red)">session_secret in config.yaml was rejected at startup (it must be at least 64 hex characters) and is not in use.</span>';
+    }
+    if (d.persisted_key_unusable) {
+      el.innerHTML += '<br><span style="color:var(--red)">The key file persisted on this node is corrupt or unreadable and was not used. Applying a key below replaces it.</span>';
     }
   } catch(_) {}
 }
@@ -11620,8 +11699,20 @@ async function loadGeoIPStatus() {
     if (typeof g.dbAgeDays === 'number') {
       // Country data degrades in accuracy as IP allocations
       // shift; Culvert never auto-refreshes the file, so flag a stale build.
+      //
+      // CHAOS-127: the threshold below is NOT independent. The same judgement
+      // is made in the process (geoipDBStaleAfterDays in
+      // geoip_database_freshness.go), which is what /metrics and
+      // /api/diagnostics report, and TestCHAOS127GUIThresholdMatchesBackend
+      // reads this line and fails if the two diverge. Change both.
+      //
+      // The advice says "and restart" because replacing the file alone does
+      // nothing: a loaded database is never re-read (InitGeoDB is
+      // startup-only and TryDeferredLoad publishes only while no reader is
+      // loaded). Saying "consider updating" without that was advice an
+      // operator could follow in full and observe no change from.
       const stale = g.dbAgeDays > 90;
-      ageEl.textContent = g.dbAgeDays + ' day(s) (built ' + g.dbBuildDate.slice(0, 10) + ')' + (stale ? ' - stale, consider updating' : '');
+      ageEl.textContent = g.dbAgeDays + ' day(s) (built ' + g.dbBuildDate.slice(0, 10) + ')' + (stale ? ' - stale: replace the .mmdb and restart to pick it up' : '');
       ageEl.style.color = stale ? 'var(--warn,#f59e0b)' : 'var(--muted)';
     } else {
       ageEl.textContent = '-';
@@ -13267,8 +13358,10 @@ function renderCountryChart(countries) {
 // Policy: Country & FileProfile support
 // ═══════════════════════════════════════════════════════════════════════════
 // Extend editPolicy to handle new fields
-async function editPolicy(priority) {
-  const r = polRules.find(x => x.priority === priority);
+async function editPolicy(priority, id) {
+  // Resolve by stable id first: rules that share a priority would otherwise
+  // all open the FIRST rule stored at that priority.
+  const r = (id && polRules.find(x => x.id === id)) || polRules.find(x => x.priority === priority);
   if (!r) return;
   // Loading a rule overwrites the whole form - same data loss the
   // cross-view guard protects against, so ask before clobbering edits.
@@ -13296,6 +13389,7 @@ async function editPolicy(priority) {
   document.getElementById('pol-log-traffic').checked = r.logTraffic !== false;
   document.getElementById('pol-comment').value = r.comment || '';
   polRenderProvenance(r);
+  polRenderTieFix(r);
   // Group chip picker
   clearGroupSelection();
   if (r.sourceGroup) selectGroup(r.sourceGroup);
@@ -13322,6 +13416,66 @@ async function editPolicy(priority) {
   polRenderSummary();
 }
 
+// ── Priority-tie resolution (policy_priority_ties diagnostics row) ──
+// Rules that share a priority evaluate in stored order, and drag/move refuse
+// them, so the editor exposes the priority for a tied rule. An id-addressed
+// edit always keeps the stored priority (UpdateByID), so a priority change is
+// saved through the documented ?priority= address, which resolves to the FIRST
+// rule stored at that priority: the field is therefore editable only on that
+// rule, and the save carries the version the rule was loaded at, so a changed
+// rulebase is refused instead of editing a different rule. The server still
+// refuses any new tie (POL-006).
+function polIsEditedRule(r) {
+  if (polEditPriority === null) return false;
+  return _polEditId ? r.id === _polEditId : r.priority === polEditPriority;
+}
+
+function polTieFixVisible() {
+  const row = document.getElementById('pol-tie-row');
+  const inp = document.getElementById('pol-tie-priority');
+  return polEditPriority !== null && !!row && row.style.display !== 'none' && !!inp && !inp.disabled;
+}
+
+function polTieFixPriority(fallback) {
+  if (!polTieFixVisible()) return fallback;
+  const raw = document.getElementById('pol-tie-priority').value.trim();
+  return raw === '' ? fallback : Number(raw);
+}
+
+// polTieFixAddress returns the PUT address for the current edit: ?priority=
+// only when the operator changed the priority of the first tied rule.
+function polTieFixAddress(rule) {
+  if (polTieFixVisible() && rule.priority !== polEditPriority) return 'priority=' + polEditPriority;
+  return _polEditId ? 'id=' + encodeURIComponent(_polEditId) : 'priority=' + polEditPriority;
+}
+
+function polRenderTieFix(r) {
+  const row = document.getElementById('pol-tie-row');
+  if (!row) return;
+  const tied = r ? polRules.filter(x => x.priority === r.priority) : [];
+  if (tied.length < 2) { row.style.display = 'none'; return; }
+  const p = r.priority;
+  const inp = document.getElementById('pol-tie-priority');
+  const hint = document.getElementById('pol-tie-hint');
+  const others = tied.filter(x => x !== r).map(x => '"' + x.name + '"').join(', ');
+  const lead = 'This rule shares priority ' + p + ' with ' + others +
+    '. Rules that share a priority are evaluated in the order the table lists them and cannot be dragged or moved. ';
+  inp.value = p;
+  row.style.display = '';
+  if (tied[0] !== r) {
+    inp.disabled = true;
+    hint.textContent = lead + 'Resolve the tie from the first rule listed at this priority: edit "' + tied[0].name + '" and give it an unused priority.';
+    return;
+  }
+  inp.disabled = false;
+  const prev = polRules.map(x => x.priority).filter(q => q < p).sort((a, b) => b - a)[0];
+  const lo = prev === undefined ? 1 : prev + 1;
+  const free = lo <= p - 1
+    ? (lo === p - 1 ? 'priority ' + lo : 'a priority from ' + lo + ' to ' + (p - 1)) + ' keeps the current evaluation order.'
+    : 'no priority is free just below ' + p + ', so an unused higher priority will evaluate this rule after ' + others + '.';
+  hint.textContent = lead + 'Give this rule an unused priority and save: ' + free;
+}
+
 function clearPolicyForm() {
   _polEditVersion = _polVersion; // a fresh new-rule form is bound to the current version
   _polEditId = null; // and carries no edit-id binding (new-rule mode)
@@ -13329,6 +13483,7 @@ function clearPolicyForm() {
     const el = document.getElementById(id); if (el) el.value = '';
   });
   document.getElementById('pol-priority').value = '';
+  polRenderTieFix(null);
   const pSel = document.getElementById('pol-src-provider');
   if (pSel) pSel.value = '';
   document.getElementById('pol-action').value        = 'Allow';
@@ -13388,7 +13543,7 @@ function fmtProvTime(iso) {
 function polReadForm() {
   const countryStr = document.getElementById('pol-dest-country').value.trim();
   return {
-    priority: polEditPriority !== null ? polEditPriority : nextAutoPriority(),
+    priority: polEditPriority !== null ? polTieFixPriority(polEditPriority) : nextAutoPriority(),
     name:   document.getElementById('pol-name').value.trim(),
     action: document.getElementById('pol-action').value,
     sourceIP:       document.getElementById('pol-src-ip').value.trim(),
@@ -13422,9 +13577,15 @@ function polValidateClient(rule) {
   // polRules carries BOTH stages (/api/policy returns the unified store), so
   // this also flags collisions with Stage-1 auth-rule names - matching the
   // server, which EqualFold-checks all rules.
-  else if (polRules.some(r => r.priority !== rule.priority &&
+  else if (polRules.some(r => !polIsEditedRule(r) && r.priority !== rule.priority &&
       r.name.toLowerCase() === rule.name.toLowerCase())) {
     errs.push(`A rule named "${rule.name}" already exists.`);
+  }
+  if (polTieFixVisible()) {
+    if (!Number.isInteger(rule.priority) || rule.priority < 1) errs.push('Priority must be a whole number of 1 or more.');
+    else if (rule.priority !== polEditPriority && polRules.some(r => r.priority === rule.priority)) {
+      errs.push(`Priority ${rule.priority} is already used by another rule - choose an unused priority.`);
+    }
   }
   if (rule.action === 'Redirect') {
     if (!rule.redirectURL) errs.push('Redirect action requires a redirect URL.');
@@ -13808,6 +13969,19 @@ async function polTestRule(priority) {
   }
 }
 
+// polTieAddressIsMine - a ?priority= save lands on the FIRST rule stored at that
+// priority. After a version conflict the form is re-bound to the new version, so
+// the version check alone no longer proves that rule is still the one loaded
+// here (another admin may have deleted or moved it). Judge it against a rule
+// list at least as new as the version the save will carry; a list newer than
+// that is refused by the server.
+async function polTieAddressIsMine() {
+  if (_polEditVersion > _polVersion) await fetchPolicy();
+  if (_polEditVersion > _polVersion) return false;
+  const first = polRules.find(x => x.priority === polEditPriority);
+  return !!first && first.id === _polEditId;
+}
+
 async function submitPolicyRule() {
   if (polBlockWhileStaged()) return;
   const rule = polReadForm();
@@ -13824,7 +13998,13 @@ async function submitPolicyRule() {
       // Address by stable ULID when the loaded rule has one (reorder-safe:
       // the edit lands on the rule we loaded even if priorities shifted);
       // fall back to priority for legacy rules without an id.
-      const addr = _polEditId ? 'id=' + encodeURIComponent(_polEditId) : 'priority=' + polEditPriority;
+      // polTieFixAddress: id unless the operator changed a tied rule's priority.
+      const addr = polTieFixAddress(rule);
+      if (_polEditId && addr.startsWith('priority=') && !await polTieAddressIsMine()) {
+        polShowFormErrors(['The rulebase changed: "' + rule.name + '" is no longer the first rule at priority ' + polEditPriority +
+          '. Nothing was saved. Cancel, then open the rule again.']);
+        return;
+      }
       await api(polVForEdit('/api/policy?' + addr), {
         method: 'PUT',
         headers: {'Content-Type':'application/json'},
@@ -14091,7 +14271,7 @@ function renderPolicy() {
       <td>${actionBadge(r.action)}</td>
       <td data-hits title="${escHtml(polHitsTitle(r))}" style="text-align:right;font-family:var(--font-mono);font-weight:700;color:var(--accent2)">${fmt(r.hitCount || 0)}</td>
       <td style="text-align:right;white-space:nowrap;position:relative">
-        <button class="btn ghost sm" data-click="editPolicy" data-arg="${r.priority}" style="margin-right:4px">Edit</button>
+        <button class="btn ghost sm" data-click="editPolicy" data-arg="${r.priority}" data-arg2="${escHtml(r.id || '')}" style="margin-right:4px">Edit</button>
         <button class="btn ghost sm" data-click="togglePolActions" data-arg="${r.priority}" title="Actions">⋮</button>
         <div class="pol-actions-menu" id="pol-actions-${r.priority}" style="display:none;background:var(--surface2, #1a2235);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.25);z-index:9999;min-width:200px;padding:6px 0;font-size:.82rem">
           <div class="pol-act-item" data-click="movePolicy" data-arg="${r.priority}" data-arg2="first">Move to first</div>
@@ -14470,7 +14650,7 @@ async function loadIdPList() {
     const metaLine = p.type === 'ldap' && p.ldap
       ? `<div style="font-size:.77rem;color:var(--muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(p.ldap.url || '')}">Server: <span style="color:var(--text)">${escHtml((p.ldap.url || '').replace(/^ldaps?:\/\//i,''))}</span> · Base DN: <span style="color:var(--text)">${escHtml(p.ldap.baseDn || '')}</span> · <span style="color:${ldapSecurity === 'Plain LDAP' ? '#f87171' : (ldapSecurity === 'LDAPS' ? '#22c55e' : 'var(--text)')}">${ldapSecurity}${p.ldap.tlsSkipVerify ? ' (unverified!)' : ''}</span></div>`
       : p.type === 'oidc' && p.oidc
-      ? `<div style="font-size:.77rem;color:var(--muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(p.oidc.issuer)}">Issuer: <span style="color:var(--text)">${escHtml(p.oidc.issuer)}</span></div>`
+      ? `<div style="font-size:.77rem;color:var(--muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(p.oidc.issuer)}">Issuer: <span style="color:var(--text)">${escHtml(p.oidc.issuer)}</span>${p.oidc.tlsSkipVerify ? ' · <span style="color:#f87171">TLS unverified!</span>' : ''}</div>`
       : p.type === 'saml' && p.saml && p.saml.metadataUrl
         ? `<div style="font-size:.77rem;color:var(--muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Metadata URL configured</div>`
         : p.type === 'saml' && p.saml && !p.saml.metadataUrl
@@ -14738,7 +14918,7 @@ function openIdPModal(p) {
     document.getElementById('idp-groups-claim').value = oidc.groupsClaim  || '';
     document.getElementById('idp-oidc-required-scope').value = oidc.requiredScope || '';
     document.getElementById('idp-oidc-required-audience').value = oidc.requiredAudience || '';
-    document.getElementById('idp-oidc-tls-skip').value = oidc.tlsSkipVerify ? 'true' : '';
+    document.getElementById('idp-oidc-tls-skip').checked = !!oidc.tlsSkipVerify;
     const saml = p.saml || {};
     document.getElementById('idp-meta-url').value    = saml.metadataUrl    || '';
     document.getElementById('idp-meta-xml').value    = saml.metadataXml    || '';
@@ -14792,8 +14972,9 @@ function openIdPModal(p) {
     document.getElementById('idp-modal-title').textContent = 'Add Identity Provider';
     document.getElementById('idp-sp-info').style.display = 'none';
     // Reset form
-    ['idp-name','idp-domains','idp-issuer','idp-client-id','idp-client-secret','idp-scopes','idp-groups-claim','idp-oidc-required-scope','idp-oidc-required-audience','idp-oidc-tls-skip','idp-meta-url','idp-meta-xml','idp-saml-groups','idp-saml-email','idp-saml-nameid-format','idp-saml-name-attr','idp-ldap-server','idp-ldap-port','idp-ldap-basedn','idp-ldap-binddn','idp-ldap-bindpw','idp-ldap-filter','idp-ldap-email-attr','idp-ldap-name-attr','idp-ldap-group-attr','idp-ldap-required-group','idp-ldap-cachettl'].forEach(id => document.getElementById(id).value = '');
+    ['idp-name','idp-domains','idp-issuer','idp-client-id','idp-client-secret','idp-scopes','idp-groups-claim','idp-oidc-required-scope','idp-oidc-required-audience','idp-meta-url','idp-meta-xml','idp-saml-groups','idp-saml-email','idp-saml-nameid-format','idp-saml-name-attr','idp-ldap-server','idp-ldap-port','idp-ldap-basedn','idp-ldap-binddn','idp-ldap-bindpw','idp-ldap-filter','idp-ldap-email-attr','idp-ldap-name-attr','idp-ldap-group-attr','idp-ldap-required-group','idp-ldap-cachettl'].forEach(id => document.getElementById(id).value = '');
     document.getElementById('idp-ldap-skipverify').checked = false;
+    document.getElementById('idp-oidc-tls-skip').checked = false;
     document.getElementById('idp-ldap-sec-ldaps').checked = true;
     document.getElementById('idp-ldap-advanced').open = false;
     document.querySelectorAll('.idp-provider-card').forEach(c => c.classList.remove('selected'));
@@ -15060,7 +15241,7 @@ async function saveIdP() {
       groupsClaim:  document.getElementById('idp-groups-claim').value.trim(),
       requiredScope: document.getElementById('idp-oidc-required-scope').value.trim(),
       requiredAudience: document.getElementById('idp-oidc-required-audience').value.trim(),
-      tlsSkipVerify: document.getElementById('idp-oidc-tls-skip').value === 'true',
+      tlsSkipVerify: document.getElementById('idp-oidc-tls-skip').checked,
     };
     if (clearClientSecret) body.oidc.clientSecret = '';
     else if (clientSecret) body.oidc.clientSecret = clientSecret;
@@ -19634,6 +19815,22 @@ async function loadCARotation() {
     } else {
       badge.textContent = 'In Progress';
       badge.style.background = 'var(--accent)';
+    }
+    // The previous CA is no longer trusted here, so these nodes cannot renew:
+    // the rotation will not finish on its own however long the operator waits.
+    const stranded = r.stranded_nodes || [];
+    const strandedEl = document.getElementById('crot-stranded');
+    strandedEl.style.display = stranded.length ? '' : 'none';
+    strandedEl.textContent = stranded.length
+      ? stranded.length + ' node(s) are locked out: ' + stranded.join(', ') +
+        '. This control plane no longer trusts the previous cluster CA, so they receive no configuration updates and cannot renew. ' +
+        'For each one: Revoke it in the node list, use Enroll Node to generate a token, then run the enrollment command on the node. ' +
+        'A new token is denied until the node is revoked.'
+      : '';
+    if (stranded.length) {
+      badge.textContent = 'Nodes locked out';
+      badge.style.background = 'var(--danger)';
+      document.getElementById('crot-overlap').textContent = 'Not in effect';
     }
     const pending = r.pending_nodes || [];
     document.getElementById('crot-pending-list').innerHTML = pending.length > 0
