@@ -8,6 +8,97 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-22 — `CHAOS-150` CLAIMED (placeholder, commit one). Domain: the
+GEOIP READER'S MEMORY-MAPPED DATABASE AFTER A HEALTHY OPEN — the third and last
+mmap-backed reader in the tree with no fault containment, handed forward
+explicitly by CHAOS-74 (which built the containment, applied it to
+`internal/catdb` and called this reader's shape "the worst failure shape in the
+register, because containment is not available at all") and again by CHAOS-149
+§10.9 ("`internal/geoip` remains the third mmap-backed reader with no
+containment, as CHAOS-74 recorded. Untouched here"). `maxminddb` maps the whole
+`.mmdb` `PROT_READ|MAP_SHARED` (`reader_mmap.go` → `mmap_unix.go`) and every
+`Reader.Country` walks the search tree straight out of that mapping
+(`node.go:14` `nodeReader24.readLeft`), so a volume that can no longer supply a
+page raises SIGBUS, which the Go runtime delivers as `fatal error: fault` — not
+a panic. `recover()` cannot see it, so neither can `trackDestinationCountry`'s
+own `defer recoverGoroutine("geo")` (`proxy.go:1562`), which is containment the
+hot path ADVERTISES but does not have. Reachability is the part CHAOS-74's
+deferral did not have: `maybeTrackDestinationCountry` spawns one tracker per
+ALLOWED PROXIED REQUEST on any node with a database loaded — no policy rule
+required — and the policy path's own cache miss arms `warmGeoHost`, so the
+mapping read is reachable by any client that names a host the 50,000-entry
+IP→country cache has not seen. Reproduced through the production path at
+`f5da4b4`: a healthy open, a healthy `DE` lookup, `truncate(path, 0)`, then
+`fatal error: fault / [signal SIGBUS: bus error code=0x2]` in
+`maxminddb.nodeReader24.readLeft` ← `(*Reader).Country` ←
+`geoip.(*geoCache).lookup` ← `geoip.LookupByIP` — the whole gateway, with no log
+line. Id claimed in this committed row before any code was written, per the
+convention below and checked against `origin/main` rather than the working tree
+per the 2026-09-25 amendment: `CHAOS-137` is the highest id anywhere on
+`origin/main` (at `f5da4b4`), and the open-PR sweep shows `CHAOS-143` (#2343),
+`144` (#2348), `145` (#2362), `146` (#2374), `147` (#2390), `148` (#2418) and
+`149` (#2428) held by open, unmerged pull requests, so the highest claimed
+anywhere is 149 and this round takes 150 and will not move.**
+
+The 2026-12-22 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-22.md) —
+CHAOS-150 (THE LAST UNCONTAINED MEMORY MAPPING). CHAOS-74 built the
+memory-fault containment, applied it to `internal/catdb`, named the GeoIP
+reader's shape "the worst failure shape in the register, because containment is
+not available at all" and deferred it for having "no reachable caller";
+CHAOS-149 §10.9 re-recorded it untouched. It had a reachable caller:
+`maybeTrackDestinationCountry` spawns one country tracker PER ALLOWED PROXIED
+REQUEST on any node with a database loaded, with no policy rule required, and
+that goroutine reads the `.mmdb` mapping for every host the 50,000-entry
+IP→country cache has not seen; the policy path's own cache miss arms
+`warmGeoHost`, which performs the same read. Reproduced through the production
+path: a healthy open, a healthy `DE` lookup, `truncate(path, 0)`, then
+`fatal error: fault / [signal SIGBUS: bus error code=0x2]` in
+`maxminddb.nodeReader24.readLeft` — the search-tree walk every lookup starts
+with — through `(*Reader).Country` and `geoip.LookupByIP`, killing the HTTP,
+HTTPS and SOCKS5 proxy, the control plane and the admin UI at once with no log
+line. The tracker goroutine's own `defer recoverGoroutine("geo")` is the
+CHAOS-109c shape: containment the hot path ADVERTISES and does not have, which
+is why the exposure survived several readings. **The likeliest cause is not an
+attacker but an operator** writing a new GeoLite2 over the mapped file instead of
+renaming it. Shipped: the engine's ONE mapping read runs under
+`storeguard.ContainFault` against the database's own resolved path; a contained
+fault LATCHES the engine, so the cost is one fault per process rather than one
+per request and no later lookup can fault on an unguarded goroutine; `Enabled()`
+reports false from that moment, which turns the per-request tracker off at its
+source and makes the existing `geoip_database_for_rules` row name the country
+rules that have stopped matching — with a THIRD cause whose operator action
+deliberately does not inherit the failed-load branch's "Culvert retries every two
+minutes" promise, because nothing retries this one; the latch is published
+through `LoadError`, so `GET /api/geoip` and the Security panel carry it with no
+new field; `culvert_geoip_degraded` (the paging signal, a gauge because the
+counter is latched at one) and `culvert_geoip_memory_faults_total` are new. The
+near-regression is worth the register's attention on its own: the whole
+`culvert_geo_*` block was gated on `Enabled()`, so the first shape of this fix
+DELETED every geo series from `/metrics` at the moment the plane went dark — a
+series that disappears does not fire a `> 0` rule, it goes stale. The gate is now
+"loaded OR degraded". Twelve gates including two negative controls (an ordinary
+nil dereference is re-panicked and does not latch; an address the database has no
+record for is not damage), a structural wall that scans EVERY function
+declaration rather than methods only — the blind spot CHAOS-149 §10.9 recorded in
+the sibling walls — and five mutations each caught by exactly one gate. Also
+corrected: GEO-1's third remedy, "simply never close the old one (a leaked
+mapping is strictly cheaper than a crash)", does not work — `maxminddb.Open` ends
+with `runtime.SetFinalizer(reader, (*Reader).Close)`, so dropping the last
+reference IS a close. Residual, carried forward: containment is per-goroutine and
+Linux-only; the latch is per-process with nothing aggregating it across a
+cluster; there is deliberately NO fault marker or quarantine, because the `.mmdb`
+is an operator's licensed file rather than a rebuildable derived cache; the
+advisory `/ready` geoip row simply VANISHES on degradation, indistinguishable
+from a node that never configured GeoIP, and whether it should become a
+`degraded`-class row belongs to a round that can weigh it against every other
+advisory row; the legacy Security panel still renders the latch with the
+two-word summary "Failed to load" above the full cause; `LoadError`'s meaning is
+deliberately widened from "the last load failed" to "the configured database is
+not usable"; and the crash-loop shape for damage that leaves the file's SIZE
+intact is argued from code rather than measured, because producing it needs a
+device that returns EIO.
+
 **2026-12-12 — `CHAOS-141` CLAIMED (placeholder, commit one). Domain: THE
 SESSION REVOCATION LIST'S DESTRUCTIVE EVICTION, DRIVEN BY AN UNVERIFIED WALL
 CLOCK. `internal/session` decides "may this revocation be FORGOTTEN?" with the
