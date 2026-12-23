@@ -34,6 +34,9 @@ type supplier struct {
 	uhPath    atomic.Value
 	uhBody    atomic.Value
 	opBody    atomic.Value
+	// uhHook and opHook run inside the stand-in while it serves a request.
+	uhHook atomic.Pointer[func()]
+	opHook atomic.Pointer[func()]
 }
 
 const (
@@ -54,11 +57,17 @@ func newSupplier(t *testing.T) (*supplier, *Feed) {
 	s.urlhaus = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.uhHits.Add(1)
 		s.uhPath.Store(r.URL.Path)
+		if h := s.uhHook.Load(); h != nil {
+			(*h)()
+		}
 		w.WriteHeader(int(s.uhStatus.Load()))
 		_, _ = w.Write([]byte(s.uhBody.Load().(string)))
 	}))
 	s.openphish = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		s.opHits.Add(1)
+		if h := s.opHook.Load(); h != nil {
+			(*h)()
+		}
 		w.WriteHeader(int(s.opStatus.Load()))
 		_, _ = w.Write([]byte(s.opBody.Load().(string)))
 	}))
@@ -461,4 +470,57 @@ func TestSources_ScheduledRoundWaitsForSavedChoice(t *testing.T) {
 	if held.schedulerConfig().Run(ctx) {
 		t.Error("a round cancelled while waiting must report not-ok")
 	}
+}
+
+// A list turned off while its own download is in flight must not come back
+// when that download finishes.
+func TestSources_TurnedOffDuringItsOwnDownloadStaysOff(t *testing.T) {
+	s, tf := newSupplier(t)
+	off := func() { tf.ApplySources(Sources{URLhaus: true, OpenPhish: false}) }
+	s.opHook.Store(&off)
+	tf.Sync()
+	if bad, _ := tf.CheckDomain("phish-a.example.net"); bad {
+		t.Fatal("the round re-installed a list the operator turned off while it was downloading")
+	}
+	if bad, _ := tf.CheckDomain("malware-a.example.org"); !bad {
+		t.Fatal("the other list must still be installed")
+	}
+	if st := states(tf)[sourceOpenPhish]; st.State != StateDisabled || st.Entries != 0 {
+		t.Fatalf("OpenPhish = %+v, want disabled with no entries", st)
+	}
+}
+
+// A list turned off while an earlier list is downloading is not requested at all.
+func TestSources_TurnedOffMidRoundIsNotRequested(t *testing.T) {
+	s, tf := newSupplier(t)
+	off := func() { tf.ApplySources(Sources{URLhaus: true, OpenPhish: false}) }
+	s.uhHook.Store(&off)
+	tf.Sync()
+	if n := s.opHits.Load(); n != 0 {
+		t.Fatalf("OpenPhish was requested %d times after being turned off", n)
+	}
+}
+
+// Saving while rounds record their outcome must not race on the history map.
+func TestSources_SaveDoesNotRaceWithRecordedAttempts(t *testing.T) {
+	_, tf := newSupplier(t)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				tf.recordAttempt(sourceURLhaus, time.Now(), classOK, 200, 1)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				if err := tf.saveToDisk(); err != nil {
+					t.Errorf("save: %v", err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

@@ -180,15 +180,9 @@ func (tf *Feed) SetSources(s Sources) {
 // any network request, the entries of every list that is turned off. It
 // reports how many domain entries were removed.
 func (tf *Feed) ApplySources(s Sources) (removed int) {
-	off := map[string]bool{}
-	if !s.URLhaus {
-		off[sourceURLhaus] = true
-	}
-	if !s.OpenPhish {
-		off[sourceOpenPhish] = true
-	}
 	tf.mu.Lock()
 	tf.sources = s
+	off := tf.offSourcesLocked()
 	if len(off) > 0 {
 		urls := make(map[string]entry, len(tf.urls))
 		domains := make(map[string]entry, len(tf.domains))
@@ -210,6 +204,34 @@ func (tf *Feed) ApplySources(s Sources) (removed int) {
 		}
 	}
 	return removed
+}
+
+// offSourcesLocked names the lists the operator has turned off. Caller holds tf.mu.
+func (tf *Feed) offSourcesLocked() map[string]bool {
+	off := map[string]bool{}
+	if !tf.sources.URLhaus {
+		off[sourceURLhaus] = true
+	}
+	if !tf.sources.OpenPhish {
+		off[sourceOpenPhish] = true
+	}
+	return off
+}
+
+// sourceEnabled reports the operator's current choice for one list.
+func (tf *Feed) sourceEnabled(source string) bool {
+	tf.mu.RLock()
+	defer tf.mu.RUnlock()
+	return !tf.offSourcesLocked()[source]
+}
+
+// dropSources deletes the entries owned by the named lists.
+func dropSources(table map[string]entry, off map[string]bool) {
+	for k, e := range table {
+		if off[e.Source] {
+			delete(table, k)
+		}
+	}
 }
 
 // HoldSources makes scheduled sync rounds wait until ReleaseSources. Package

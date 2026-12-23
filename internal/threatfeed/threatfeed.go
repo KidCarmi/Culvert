@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -450,6 +451,12 @@ func (tf *Feed) syncRound(ctx context.Context) bool {
 			obs.Printf("ThreatFeed: %s is turned off; its entries are removed", f.label)
 			continue
 		}
+		if !tf.sourceEnabled(f.source) {
+			// Turned off after this round was planned (an earlier list was
+			// still downloading): do not contact the supplier at all.
+			replacedSources[f.source] = true
+			continue
+		}
 		if ok, fail := tf.fetchFeedInto(ctx, f, newURLs, newDomains); ok {
 			replacedSources[f.source] = true
 		} else {
@@ -502,6 +509,13 @@ func (tf *Feed) applySync(newURLs, newDomains map[string]entry, failures []strin
 	// AFTER carryForward: the carried-forward entries of a source that failed
 	// this round are part of what the feed now serves, so counting before the
 	// merge would under-report a partially-failed sync as an emptied feed.
+	// A list turned off while this round was downloading it must not come
+	// back with the round's results: the operator's choice is read here,
+	// under the lock that publishes, not when the round was planned.
+	if off := tf.offSourcesLocked(); len(off) > 0 {
+		dropSources(newURLs, off)
+		dropSources(newDomains, off)
+	}
 	entries := int64(len(newURLs))
 	tf.urls = newURLs
 	tf.domains = newDomains
@@ -1608,9 +1622,11 @@ func (tf *Feed) saveToDiskLocked() error {
 		LastSync:    tf.lastSync,
 		LastSuccess: tf.lastSuccess,
 		LastSyncErr: tf.lastSyncErr,
-		Sources:     tf.sourceRecords,
-		URLs:        tf.urls,
-		Domains:     domains,
+		// A private copy: the document is marshalled after the lock is
+		// released, and recordAttempt writes this map under the lock.
+		Sources: maps.Clone(tf.sourceRecords),
+		URLs:    tf.urls,
+		Domains: domains,
 	}
 	// An unproven (seeded) allowlist is never persisted (CLU-010): null keeps
 	// the seed on the next start, in this build and in older ones alike.
