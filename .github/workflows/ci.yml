@@ -1673,6 +1673,51 @@ jobs:
               "$SBOM"
           done
 
+      # Third-party notices (Legal Compliance Gate, compliance/README.md). The
+      # licences of the code linked into the binaries require their notices to
+      # accompany every copy. They are generated ONCE, on the linux/amd64 leg,
+      # from the binaries themselves (the module list the linker embedded), and
+      # signed standalone like the SBOMs, for the same reason: one file serves
+      # every platform's binary. That is only true while no other platform
+      # links a module linux/amd64 does not, so EVERY leg proves it for its own
+      # binary and fails closed otherwise (today windows links a strict
+      # subset). Not SLSA subjects: the subject set stays exactly the binaries.
+      - name: Third-party notices cover this leg's binaries
+        run: |
+          set -euo pipefail
+          BIN="culvert-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext || '' }}"
+          go run ./cmd/compliancecheck binary "$BIN"
+          if [ "${{ matrix.goos }}" = "linux" ]; then
+            go run ./cmd/compliancecheck binary "culvert-maint-${{ matrix.goos }}-${{ matrix.goarch }}"
+          fi
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go list -deps \
+            -f '{{with .Module}}{{if .Version}}{{.Path}} {{.Version}}{{end}}{{end}}' . \
+            | sort -u > notices-reference-modules.txt
+          [ -s notices-reference-modules.txt ] || { echo "::error::could not list the linux/amd64 module set"; exit 1; }
+          go version -m "$BIN" | awk '$1 == "dep" { print $2, $3 }' | sort -u > leg-modules.txt
+          [ -s leg-modules.txt ] || { echo "::error::$BIN carries no module list"; exit 1; }
+          extra="$(comm -23 leg-modules.txt notices-reference-modules.txt)"
+          if [ -n "$extra" ]; then
+            echo "::error::$BIN links modules the linux/amd64 notices do not cover; generate per-platform notices before releasing:"
+            echo "$extra"
+            exit 1
+          fi
+      - name: Generate + sign third-party notices (linux/amd64 leg)
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: |
+          set -euo pipefail
+          for pair in "culvert-linux-amd64:culvert" \
+                      "culvert-maint-linux-amd64:culvert-maint"; do
+            BIN="${pair%%:*}"; NAME="${pair##*:}"
+            NOTICES="THIRD_PARTY_NOTICES.${NAME}.txt"
+            go run ./cmd/compliancecheck binary "$BIN"
+            go run ./cmd/compliancecheck notices -binary "$BIN" -name "$NAME" -o "$NOTICES"
+            go run ./cmd/compliancecheck verify-notices -binary "$BIN" -notices "$NOTICES"
+            cosign sign-blob --yes \
+              --bundle "${NOTICES}.sigstore.json" \
+              "$NOTICES"
+          done
+
       # SLSA subjects: one sha256sum line per released binary for THIS leg
       # (linux legs cover both the proxy and the agent). The aggregate-subjects
       # job merges every leg's file so provenance attests ALL binaries — a single
@@ -1720,6 +1765,17 @@ jobs:
             culvert.sbom.cdx.json.sigstore.json
             culvert-maint.sbom.cdx.json
             culvert-maint.sbom.cdx.json.sigstore.json
+
+      - name: Stage third-party notices + signature bundles (draft, linux/amd64 leg)
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          draft: true
+          files: |
+            THIRD_PARTY_NOTICES.culvert.txt
+            THIRD_PARTY_NOTICES.culvert.txt.sigstore.json
+            THIRD_PARTY_NOTICES.culvert-maint.txt
+            THIRD_PARTY_NOTICES.culvert-maint.txt.sigstore.json
 
       - name: Upload per-leg subjects artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
