@@ -298,7 +298,13 @@ func secScanStatusMapRemote(counters secscan.CounterSnapshot) map[string]interfa
 		"scan_svc_mode": "remote",
 		"scan_svc_url":  redactURLUserinfo(globalRemoteScanner.URL()),
 	}
-	if status, err := globalRemoteScanner.Status(); err == nil {
+	status, err := globalRemoteScanner.Status()
+	// F-019: this node's own summary of engine readiness, computed from the
+	// reply BEFORE the merge below and set after it, so the far end's
+	// engines_ready (which describes the scan service, not this node) never
+	// stands in for it.
+	enginesReady := summarizeRemoteEngines(remoteEngineStates(status, err == nil)).statusValue()
+	if err == nil {
 		for k, v := range status {
 			m[k] = v
 		}
@@ -320,6 +326,7 @@ func secScanStatusMapRemote(counters secscan.CounterSnapshot) map[string]interfa
 		logger.Printf("ScanSvc: status probe failed for %q: reason=%s",
 			sanitizeLog(redactURLUserinfo(globalRemoteScanner.URL())), sanitizeLog(reason))
 	}
+	m["engines_ready"] = enginesReady
 	// Always include local threat feed stats (feeds run locally even with remote scanning).
 	feedTotal, feedLastSync, feedInterval := globalThreatFeed.Stats()
 	m["threat_feed_entries"] = feedTotal
@@ -455,5 +462,9 @@ func secScanStatusMap() map[string]interface{} {
 	if feedErr != "" {
 		m["threat_feed_sync_error"] = feedErr
 	}
+	// F-019: one summary of whether any body scan engine can give a verdict,
+	// so a consumer does not have to infer it from yara_rules and
+	// clamav_status. Additive; every key above is unchanged.
+	m["engines_ready"] = summarizeEngines(localEngineStates()).statusValue()
 	return m
 }

@@ -1050,6 +1050,33 @@ components:
           description: >-
             Remote scan round trips currently in flight. The saturation gauge for a sidecar
             deployment, where scan_inflight is structurally zero.
+        engines_ready:
+          type: object
+          description: >-
+            Whether any body scan engine on this node can give a verdict right now. Computed when
+            this endpoint is read. In remote mode it describes this node's view: the scan service's
+            reachability plus the engine states that service reports.
+          required: [state, summary, engines]
+          additionalProperties: true
+          properties:
+            state:
+              type: string
+              enum: [ok, warn]
+              description: >-
+                ok when at least one engine is ready and none is in a broken state. warn when YARA
+                has a rules directory with zero rules loaded, ClamAV or the remote scan service is
+                not answering, or no engine is active at all.
+            summary:
+              type: string
+              description: Plain-language sentence(s) saying what is active or what is wrong.
+            engines:
+              type: object
+              description: >-
+                State per engine. Keys are clamav, yara and dpi, plus remote_scanner when scanning
+                is delegated (the only key when the scan service is unreachable).
+              additionalProperties:
+                type: string
+                enum: [ready, "off", disabled, no_rules, unreachable, starting, unknown]
 
     # ── Slice 3 tranche 4: scan/pac/decryption/release read-model schemas ──────────
     ScanSvcConfig:

@@ -9,6 +9,21 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Diagnostics and the dashboard say when nothing is scanning.** Three
+  additions, none of which changes scanning, blocking, failure behaviour or
+  `/health` and `/ready`. A node that sends content to a remote scan service
+  (`-scan-svc-url`) gets a `remote_scan_service` row: `ok` while the service
+  answers, `warn` while it does not, stating that content is then forwarded
+  without any scan (or blocked, when scans run out of time) and how many
+  bodies that has happened to since start. Before, such a node read healthy
+  with its only scanner down. A node that scans locally gets a `scan_engines`
+  row that warns when YARA has a rules directory but zero rules loaded, and
+  when no scan engine is active at all; a node run without engines on purpose
+  now shows a `warn` verdict on Diagnostics. `GET /api/security-scan/status`
+  gains `engines_ready` (`state`, `summary`, per-engine `engines`); every
+  existing key is unchanged. The legacy dashboard's Engines tile reads it and
+  is green only when an engine can scan, instead of whenever the block
+  counters loaded.
 - **More problems are visible in the console instead of only in the log.**
   Diagnostics lists IP filter entries in `security.ip_list` that startup could
   not parse, and counts enrolled CDR instances left out of the scan pool instead
