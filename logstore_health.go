@@ -35,6 +35,7 @@ package main
 // rewrites it.
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
@@ -85,6 +86,36 @@ type logStoreHealthRecord struct {
 	// and the next start will quarantine the directory.
 	RuntimeMemoryFaults uint64
 	RuntimeDegraded     bool
+	// OpenCause classifies a failed open whose remedy is NOT the generic
+	// volume check, so the diagnostics row can name it without the operator
+	// reading server logs. Empty when unclassified (or the store is up).
+	OpenCause logStoreOpenCause
+}
+
+// logStoreOpenCause names an open failure the operator fixes with a specific,
+// known remedy. Classification only: it changes what the row says, never what
+// the open does.
+type logStoreOpenCause string
+
+const (
+	// logStoreCauseKeyMismatch: the configured passphrase does not open the
+	// existing store (passphrase changed, or KEYREGISTRY damage — badger cannot
+	// tell them apart, see docs/operator/request-history-recovery.md).
+	logStoreCauseKeyMismatch logStoreOpenCause = "encryption_key_mismatch"
+	// logStoreCauseSaltUnusable: history exists but its .salt sidecar is
+	// missing or damaged; restoring that one file recovers everything.
+	logStoreCauseSaltUnusable logStoreOpenCause = "salt_unusable"
+)
+
+// classifyLogStoreOpenError maps an open error to its known remedy, or "".
+func classifyLogStoreOpenError(err error) logStoreOpenCause {
+	switch {
+	case errors.Is(err, errLogStoreSaltUnusable):
+		return logStoreCauseSaltUnusable
+	case errors.Is(err, errLogStoreEncMismatch):
+		return logStoreCauseKeyMismatch
+	}
+	return ""
 }
 
 var (
@@ -166,6 +197,7 @@ func noteLogStoreOpenFailed(path string, rec storeguard.Recovery, openErr error)
 		Path:           path,
 		Detail:         openErr.Error(),
 		ResidualCopies: len(rec.ResidualQuarantines),
+		OpenCause:      classifyLogStoreOpenError(openErr),
 	})
 	recoveryNote := ""
 	switch {
@@ -220,6 +252,9 @@ func checkRequestHistory() OperatorContractCheck {
 		}
 	}
 	if !h.Available {
+		if row, ok := requestHistoryCauseRow(h.OpenCause); ok {
+			return row
+		}
 		return OperatorContractCheck{
 			Code:           "request_history",
 			Status:         diagWarn,
@@ -267,4 +302,28 @@ func checkRequestHistory() OperatorContractCheck {
 		Status:  diagOK,
 		Message: "request-history store loaded",
 	}
+}
+
+// requestHistoryCauseRow is the unavailable-store row for a failure whose cause
+// is known, mirroring the retention API's two distinct 409s so the boot path
+// (where no admin request ever sees that 409) says the same thing. No paths:
+// viewers can read diagnostics.
+func requestHistoryCauseRow(cause logStoreOpenCause) (OperatorContractCheck, bool) {
+	switch cause {
+	case logStoreCauseSaltUnusable:
+		return OperatorContractCheck{
+			Code:           "request_history",
+			Status:         diagWarn,
+			Message:        "request-history saving was requested but the saved history's encryption salt file is missing or damaged — searchable history is not being saved; the saved history itself is intact",
+			OperatorAction: "Restore the .salt sidecar next to the history store from a backup, then turn \"Save logs to disk\" on again — all saved history comes back. Only if no backup exists: purge saved logs and enable again (this discards the saved history).",
+		}, true
+	case logStoreCauseKeyMismatch:
+		return OperatorContractCheck{
+			Code:           "request_history",
+			Status:         diagWarn,
+			Message:        "request-history saving was requested but the configured history passphrase does not open the saved history — searchable history is not being saved",
+			OperatorAction: "If the history passphrase (CULVERT_LOG_PASSPHRASE) was changed, restore the original value and restart to recover the saved history. Otherwise purge saved logs and turn \"Save logs to disk\" on again (this discards the saved history).",
+		}, true
+	}
+	return OperatorContractCheck{}, false
 }

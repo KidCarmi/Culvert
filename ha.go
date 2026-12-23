@@ -2484,6 +2484,11 @@ func apiClusterHA(w http.ResponseWriter, r *http.Request) {
 			resp["sync_max_fail"] = haStandbyMaxFail
 			// "" = an automatic promotion would not be refused on sync grounds.
 			resp["auto_promote_blocked"] = status.AutoPromoteBlocked
+			// Lease mode: this node's own Control Plane listener is dark, so an
+			// automatic promotion would be refused whatever the sync state.
+			if blocked := globalHA.autoPromoteListenerBlocked(); blocked != "" {
+				resp["auto_promote_listener_blocked"] = blocked
+			}
 			// Consecutive rounds whose bundle the leader served and this node
 			// did not apply: replication is stalled although the leader is up.
 			resp["sync_refused"] = status.SyncRefused

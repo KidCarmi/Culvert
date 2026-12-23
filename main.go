@@ -457,7 +457,7 @@ func parseFlags(s *startupState) {
 	s.requestLogMaxMB = flag.Int("request-log-max-mb", 0, "Request log rotation size in MB (default 100; overrides config)")
 	s.syslogAddr = flag.String("syslog", "", "Remote syslog addr e.g. udp://10.0.0.1:514 or tcp://host:601")
 	s.syslogFormat = flag.String("syslog-format", "", "Syslog message format: rfc3164 (default) or rfc5424")
-	s.otlpEndpoint = flag.String("otlp-endpoint", "", "OTLP/HTTP endpoint for metrics export (e.g. http://otel-collector:4318)")
+	s.otlpEndpoint = flag.String("otlp-endpoint", "", "OTLP/HTTP collector base URL for metrics and traces export (e.g. https://otlp.example.com:4318); a collector at a private address is refused")
 	s.uiAllowIP = flag.String("ui-allow-ip", "", "Comma-separated CIDRs/IPs allowed to access admin UI (empty=all)")
 	s.trustedProxyCIDRs = flag.String("trusted-proxy-cidrs", "", "Comma-separated CIDRs/IPs of reverse proxies whose X-Forwarded-For is trusted for admin-UI client-IP (empty=never trust XFF)")
 	s.sessionHrs = flag.Int("session-timeout", 0, "Admin UI session lifetime in hours (1-168, 0=default 8h)")
@@ -1499,17 +1499,19 @@ func installSignalHandlers(s *startupState) (quit, sighup chan os.Signal) {
 	reloader := newSighupReloader(sighup, func() {
 		if *s.configPath == "" {
 			logger.Println("SIGHUP received but no -config path set; ignoring")
+			recordConfigFileReload(configReloadNoConfigPath)
 			return
 		}
 		logger.Printf("SIGHUP received — reloading config from %s", *s.configPath)
 		reloaded, err := loadFileConfig(*s.configPath)
 		if err != nil {
 			logger.Printf("Config reload error: %v — keeping current config", err)
+			recordConfigFileReload(classifyConfigFileReloadErr(err))
 			return
 		}
 		reloaded.logDeprecatedRateLimitKey()
 		s.keepCLIOverridesOnReload(reloaded)
-		applyHotReload(reloaded)
+		recordConfigFileReloadApplied(applyHotReload(reloaded))
 		logger.Println("Config reload finished")
 	})
 	go reloader.run(appLifecycleCtx)
@@ -2027,7 +2029,9 @@ func (s *startupState) keepCLIOverridesOnReload(fc *FileConfig) {
 // applyHotReload applies safe-to-reload config values from a freshly parsed
 // FileConfig. It only touches settings that can be changed without restarting
 // listeners (blocklist, policy, rewrite rules, rate limit, default action, etc.).
-func applyHotReload(fc *FileConfig) {
+// It returns the settings the file sets that this reload did NOT apply, for
+// the config_file_reload diagnostics row (config_reload_status.go).
+func applyHotReload(fc *FileConfig) (notApplied []string) {
 	// ADR-0066 RC6: the reload's effect is read around it, then audited,
 	// versioned and published as an admin door's (sighup_reload_audit.go).
 	before := captureHotReloadPosture()
@@ -2050,22 +2054,28 @@ func applyHotReload(fc *FileConfig) {
 		logger.Printf("Reload: distributed configuration (blocklist, policy, default action, rate limit, IP filter, "+
 			"rewrite rules) NOT reloaded: %q; node-local settings are applied. Send SIGHUP again once the hold is cleared",
 			sanitizeLog(reason))
+		notApplied = distributedReloadSettings(fc)
 	} else {
-		policyReloaded = applyHotReloadDistributed(fc)
+		policyReloaded, notApplied = applyHotReloadDistributed(fc)
 	}
-	applyHotReloadNodeLocal(fc)
+	if !applyHotReloadNodeLocal(fc) {
+		notApplied = append(notApplied, reloadSettingUpstream)
+	}
 	// Last: a distributed change, a reloaded policy file included, reaches the
 	// fleet now, with everything else this reload applied.
 	recordHotReload(before, captureHotReloadPosture(), reason, held, fc.Proxy.PolicyFile, policyReloaded)
+	return notApplied
 }
 
 // applyHotReloadDistributed applies the settings a leader distributes, and
-// reports whether the policy file was reloaded.
-func applyHotReloadDistributed(fc *FileConfig) (policyReloaded bool) {
+// reports whether the policy file was reloaded and which settings the file sets
+// were not applied.
+func applyHotReloadDistributed(fc *FileConfig) (policyReloaded bool, notApplied []string) {
 	// Blocklist
 	if fc.Proxy.Blocklist != "" {
 		if err := bl.Load(fc.Proxy.Blocklist); err != nil {
 			logger.Printf("Reload: blocklist error: %v", err)
+			notApplied = append(notApplied, reloadSettingBlocklist)
 		} else {
 			logger.Printf("Reload: blocklist %d entries", bl.Count())
 		}
@@ -2073,6 +2083,12 @@ func applyHotReloadDistributed(fc *FileConfig) (policyReloaded bool) {
 
 	// Policy rules
 	policyReloaded = hotReloadPolicyFile(fc.Proxy.PolicyFile)
+	if !policyReloaded {
+		notApplied = append(notApplied, reloadSettingPolicy)
+		if fc.DefaultAction != "" {
+			notApplied = append(notApplied, reloadSettingDefaultAction)
+		}
+	}
 	// Either may have rebound its store to another file: the durability
 	// ledger follows (storage_ledger_targets.go).
 	refreshConfigLedgerTargets()
@@ -2085,12 +2101,18 @@ func applyHotReloadDistributed(fc *FileConfig) (policyReloaded bool) {
 	}
 
 	// Rate limit and IP filter mode (hotReloadRateLimit, hotReloadIPFilterMode).
-	hotReloadRateLimit(fc)
-	hotReloadIPFilterMode(fc)
+	if !hotReloadRateLimit(fc) {
+		notApplied = append(notApplied, reloadSettingRateLimit)
+	}
+	if !hotReloadIPFilterMode(fc) {
+		notApplied = append(notApplied, reloadSettingIPFilterMode)
+	}
 
 	// Rewrite rules (hotReloadRewriteRules).
-	hotReloadRewriteRules(fc)
-	return policyReloaded
+	if !hotReloadRewriteRules(fc) {
+		notApplied = append(notApplied, reloadSettingRewrite)
+	}
+	return policyReloaded, notApplied
 }
 
 // hotReloadRewriteRules reloads config.yaml's rewrite rules (a non-empty list
@@ -2105,9 +2127,10 @@ func applyHotReloadDistributed(fc *FileConfig) (policyReloaded bool) {
 // over config.yaml, so the reload does not install the YAML set either, and
 // the reload's audit entry, version and publish, which record what the reload
 // did, name no rewrite change (publishReloadedRewriteRules).
-func hotReloadRewriteRules(fc *FileConfig) {
+// It reports false only when the file sets rules that were not applied.
+func hotReloadRewriteRules(fc *FileConfig) bool {
 	if len(fc.Rewrite) == 0 {
-		return
+		return true
 	}
 	published, err := publishReloadedRewriteRules(fc.Rewrite)
 	switch {
@@ -2120,6 +2143,7 @@ func hotReloadRewriteRules(fc *FileConfig) {
 	default:
 		logger.Printf("Reload: rewrite %d rules", len(fc.Rewrite))
 	}
+	return err == nil && published
 }
 
 // hotReloadRateLimit reloads the rate limit. fc.Security.RateLimit is already
@@ -2138,50 +2162,58 @@ func hotReloadRewriteRules(fc *FileConfig) {
 // or a door's claim not yet saved), the next start restores the saved value
 // over config.yaml, so a reload does not install the YAML value either:
 // reload and restart agree.
-func hotReloadRateLimit(fc *FileConfig) {
+// It reports false only when the file sets a limit that was not applied.
+func hotReloadRateLimit(fc *FileConfig) bool {
 	if fc.Security.RateLimitRPM == nil && fc.Security.RateLimit <= 0 {
-		return
+		return true
 	}
 	if adminSettingsOwn(claimRateLimit) {
 		logger.Printf("Reload: rate limit %d req/min in config.yaml NOT applied: the rate limit was saved through the admin UI; edit it there or clear the saved value (rate_limit_saved in admin_settings.json)",
 			fc.Security.RateLimit)
-		return
+		return false
 	}
 	rl.Configure(fc.Security.RateLimit, time.Minute)
 	logger.Printf("Reload: rate limit %d req/min", fc.Security.RateLimit)
+	return true
 }
 
 // hotReloadIPFilterMode reloads the IP filter mode (a non-empty mode only, as
 // before). ADR-0066 RC3: skipped while the admin settings own the IP filter
 // (ip_filter_saved, or a door's claim not yet saved), as hotReloadRateLimit.
-func hotReloadIPFilterMode(fc *FileConfig) {
+// It reports false only when the file sets a mode that was not applied.
+func hotReloadIPFilterMode(fc *FileConfig) bool {
 	if fc.Security.IPFilterMode == "" {
-		return
+		return true
 	}
 	if adminSettingsOwn(claimIPFilter) {
 		logger.Printf("Reload: IP filter mode %q in config.yaml NOT applied: the IP filter was saved through the admin UI; edit it there or clear the saved value (ip_filter_saved in admin_settings.json)",
 			sanitizeLog(fc.Security.IPFilterMode))
-		return
+		return false
 	}
 	ipf.SetMode(fc.Security.IPFilterMode)
 	logger.Printf("Reload: IP filter mode %s", fc.Security.IPFilterMode)
+	return true
 }
 
 // applyHotReloadNodeLocal applies the settings that belong to this node alone
 // and are never distributed.
-func applyHotReloadNodeLocal(fc *FileConfig) {
+// It reports false only when the file sets upstream proxies that were rejected.
+func applyHotReloadNodeLocal(fc *FileConfig) bool {
 	// Upstream proxy pool. Gated on a non-empty YAML list so a reload with no
 	// upstream section does not wipe GUI-configured proxies; resolution is
 	// shared with the startup slice (resolveUpstreamPoolStartupConfig).
+	applied := true
 	if len(fc.Upstream.Proxies) > 0 {
 		ucfg := resolveUpstreamPoolStartupConfig(fc)
 		if err := upstreamPool.Configure(ucfg.Proxies, ucfg.CBThreshold, ucfg.CBTimeout); err != nil {
 			logger.Printf("ERROR: Reload: upstream YAML proxies rejected (pool unchanged): %v", err)
 			upstreamNoteYAMLDegraded(err)
+			applied = false
 		} else {
 			upstreamClearYAMLDegraded()
 		}
 		applyUpstreamProxy()
 		logger.Printf("Reload: upstream %s", formatUpstreamSummary(ucfg.Proxies))
 	}
+	return applied
 }

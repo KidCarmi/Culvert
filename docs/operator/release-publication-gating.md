@@ -192,7 +192,7 @@ silently rolled-back public channel.
 ### Write-once, and why
 
 "Always promoted" is not "repointed on every run". **This image build is not
-reproducible over time** — the Dockerfile rides a floating `alpine:3.24`, runs
+reproducible over time** — the Dockerfile rides a floating `alpine:3.25`, runs
 `apk upgrade`, and downloads a GeoIP database whose URL embeds
 `$(date +%Y-%m)` — so re-running an already-published tag's workflow produces a
 *different digest for the same version*. Repointing `X.Y.Z` at it would serve
@@ -369,7 +369,7 @@ rule and the tag path's fallback for telling superseded from divergent.
 
 The main push builds the multi-platform image **once**; the tag run that
 `auto-tag` triggers publishes **those exact bytes**. Before this, the tag run
-rebuilt the image — non-reproducibly (floating `alpine:3.24`, `apk upgrade`, a
+rebuilt the image — non-reproducibly (floating `alpine:3.25`, `apk upgrade`, a
 monthly GeoIP download) — so the digest a release published was never the digest
 that had been tested, and `latest` and `X.Y.Z` were two different images.
 

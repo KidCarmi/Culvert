@@ -325,6 +325,9 @@ components:
         uiPort: { type: integer }
         authEnabled: { type: boolean }
         c2Mode: { type: string, enum: [enforce, shadow] }
+        managedDataPlane:
+          type: boolean
+          description: True on an enrolled data plane, where settings the control plane governs can only be changed on the control plane (CFG-001).
 
     # ── CA / security ─────────────────────────────────────────────────────────────
     CAStatus:
@@ -1256,6 +1259,7 @@ components:
         enabled: { type: boolean }
         role: { type: string }
         auto_promote_blocked: { type: string, description: 'Standby only. Empty when an automatic promotion would not be refused on synchronization grounds; otherwise the reason (no successful state sync yet in this standby stint, or the last one is older than the 10 minute freshness window). Evaluated on every read. Always empty when the node has no automatic failover path.' }
+        auto_promote_listener_blocked: { type: string, description: 'Standby with a fencing lease only; absent otherwise. Present when an automatic promotion would be refused because this node''s own Control Plane gRPC listener is unavailable (the reason, as on the cp_grpc_listener diagnostics row). Independent of auto_promote_blocked: a freshly synced standby can carry it. Manual promotion is not refused on these grounds.' }
         authority: { type: string, description: 'Present as "revalidating" while a restarted leader without a fencing lease has not established exclusive leadership; authority_reason, authority_action and promise_status accompany it.' }
         promise_status: { type: string, description: 'Revalidating leader only. The state of the standby promise this node needs to resume (ADR-0064 part C): requested, granted (committing), or refused with the standby''s reason.' }
         promise_remaining_s: { type: integer, description: 'Standby only. Seconds left on this standby''s promise not to promote, given to its revalidating leader (ADR-0064 part C); absent when it holds none. A manual promote is refused with 409 promise_pending meanwhile unless the request carries {"break_promise": true}.' }
@@ -1696,10 +1700,10 @@ components:
           type: object
           additionalProperties: false
           properties:
-            reconcile_on_startup: { type: string, enum: [converge, 'off'] }
-            resume_interrupted_gate: { type: string, enum: ['true', 'false'] }
-            runtime_health_interval: { type: string, enum: ['off', 1m, 5m, 15m, 1h, 6h, 24h] }
-            runtime_recovery: { type: string, enum: ['off', restore_last_gated] }
+            reconcile_on_startup: { type: string, enum: [converge, 'off'], x-culvert-capability: maint.recovery.reconcile_on_startup }
+            resume_interrupted_gate: { type: string, enum: ['true', 'false'], x-culvert-capability: maint.recovery.resume_interrupted_gate }
+            runtime_health_interval: { type: string, enum: ['off', 1m, 5m, 15m, 1h, 6h, 24h], x-culvert-capability: maint.recovery.runtime_recovery }
+            runtime_recovery: { type: string, enum: ['off', restore_last_gated], x-culvert-capability: maint.recovery.runtime_recovery }
         unset:
           type: array
           maxItems: 4
@@ -2156,6 +2160,7 @@ components:
         max: { type: integer, description: "Maximum trust keys accepted." }
         alg: { type: string, description: "Expected key algorithm." }
         error: { type: string, description: "Sanitized configuration error (present only on misconfiguration)." }
+        active_key_unresolved: { type: string, description: "The CULVERT_TAC_ACTIVE_KEY_ID value, present only when keys are trusted but that value names none of them (no key is active, so upload is refused)." }
     SupportTelemetryPreview:
       type: object
       description: >-
@@ -13966,7 +13971,7 @@ paths:
       operationId: getMCPHealth
       tags: [mcp]
       summary: MCP health & durability
-      description: Capability-isolated MCP health — Gateway/Management runtime and PR-8 durability state, distribution_state local_only, and Management access surface.
+      description: Capability-isolated MCP health — Gateway/Management runtime and event-durability state, distribution_state local_only, and Management access surface.
       security: [ { sessionCookie: [] }, { basicAuth: [] } ]
       x-culvert-visibility: admin-supported
       x-culvert-permission: viewer

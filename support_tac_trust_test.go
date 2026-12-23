@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/KidCarmi/Culvert/internal/sealbox"
@@ -219,5 +220,55 @@ func TestAPISupportTACTrust_ShapeAndRBAC(t *testing.T) {
 	apiSupportTACTrust(rec2, roleReq(RoleAdmin, http.MethodPost, "/api/support/tac-trust", nil))
 	if rec2.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST = %d, want 405", rec2.Code)
+	}
+}
+
+// TestAPISupportTACTrust_ReportsUnresolvedActiveKeyID: keys are trusted but
+// CULVERT_TAC_ACTIVE_KEY_ID names none of them. The Support panel lists the keys,
+// so the response must say which value failed to match instead of leaving the
+// operator with a key table, no active key and a refused upload. The fail-closed
+// decision itself is unchanged (configured=false, no active key).
+func TestAPISupportTACTrust_ReportsUnresolvedActiveKeyID(t *testing.T) {
+	_, _, pubB64 := newTACKey(t)
+	withBakedTACKeys(t, tacKeyJSON("tac-2026", pubB64))
+	t.Setenv(envTACTrustKeys, "")
+	t.Setenv(envTACActiveKeyID, "tac-2062")
+
+	rec := httptest.NewRecorder()
+	apiSupportTACTrust(rec, roleReq(RoleViewer, http.MethodGet, "/api/support/tac-trust", nil))
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body["configured"] != false || body["active_key"] != "" {
+		t.Fatalf("fail-closed state changed: %v", body)
+	}
+	if body["active_key_unresolved"] != "tac-2062" {
+		t.Fatalf("active_key_unresolved = %v, want tac-2062", body["active_key_unresolved"])
+	}
+	if msg := tacTrustUnavailableMessage(); !strings.Contains(msg, `"tac-2062"`) || !strings.Contains(msg, envTACActiveKeyID) {
+		t.Fatalf("upload refusal does not name the unmatched id: %q", msg)
+	}
+	if tacTrustConfigured() {
+		t.Fatal("an unmatched active id must still fail closed")
+	}
+
+	// Negative controls: a matching id, and no keys at all, carry no field and
+	// keep the original messages.
+	t.Setenv(envTACActiveKeyID, "tac-2026")
+	rec = httptest.NewRecorder()
+	apiSupportTACTrust(rec, roleReq(RoleViewer, http.MethodGet, "/api/support/tac-trust", nil))
+	if strings.Contains(rec.Body.String(), "active_key_unresolved") {
+		t.Fatalf("field present with a matching id: %s", rec.Body.String())
+	}
+	withBakedTACKeys(t, "")
+	t.Setenv(envTACActiveKeyID, "tac-2062")
+	rec = httptest.NewRecorder()
+	apiSupportTACTrust(rec, roleReq(RoleViewer, http.MethodGet, "/api/support/tac-trust", nil))
+	if strings.Contains(rec.Body.String(), "active_key_unresolved") {
+		t.Fatalf("field present with no keys: %s", rec.Body.String())
+	}
+	if got := tacTrustUnavailableMessage(); got != "no TAC recipient trust key configured — encrypt-to-TAC unavailable" {
+		t.Fatalf("no-key message changed: %q", got)
 	}
 }

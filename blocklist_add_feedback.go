@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"strings"
+
+	"github.com/KidCarmi/Culvert/internal/hostutil"
 )
 
 // Operator feedback for POST /api/blocklist.
@@ -98,6 +100,11 @@ func blocklistEntryMatchWarning(entry string) string {
 		return "contains characters a destination hostname never has; enter the bare hostname"
 	case bareDestHost(pattern) != pattern:
 		return fmt.Sprintf("includes a port; the port is removed before matching (enter %s)", bareDestHost(pattern))
+	}
+	// The lookup probes the client's spelling and the address's canonical one,
+	// so an address stored in any other spelling matches only itself.
+	if canonical := hostutil.CanonicalIPLiteral(pattern); canonical != pattern {
+		return fmt.Sprintf("is not the standard spelling of this address, so most requests to it will not match (enter %s)", canonical)
 	}
 	if canonical := normalizeHost(pattern); canonical != pattern {
 		return fmt.Sprintf("is not in canonical form; destinations are matched as %s", canonical)
