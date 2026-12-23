@@ -19,6 +19,7 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/alerts"
 	"github.com/KidCarmi/Culvert/internal/ancestry"
+	"github.com/KidCarmi/Culvert/internal/hafailover"
 	"github.com/KidCarmi/Culvert/internal/halease"
 	"github.com/KidCarmi/Culvert/internal/reqlog"
 )
@@ -191,6 +192,12 @@ type HAState struct {
 	resync        haResyncContext // material to re-enter standby after a demotion (cluster loader)
 	lastSyncOK    time.Time       // last successful HASync apply (freshness-gate input)
 	lastSelfFence time.Time       // last self-fence (re-promotion hysteresis)
+
+	// failovers is the recent role-transition history (promotions and
+	// demotions) shown on the HA panel and in the support bundle. Volatile raw
+	// facts: cleared on restart, never synchronised. It has its own leaf lock
+	// (it never re-enters mu), so it may be recorded with or without mu held.
+	failovers hafailover.Ring
 
 	// syncFailCount mirrors standbyLoopState.failCount (standby side) so the
 	// consecutive-failure streak toward haStandbyMaxFail is visible outside the
@@ -1664,7 +1671,7 @@ func (h *HAState) promote(reason string, opts ...promoteOpts) error {
 	// M5: record the promotion in the failover ring. promote() is the single
 	// path every promotion funnels through — auto-failover, planned handoff, and
 	// PromoteManually all call it — so this one append covers them all.
-	globalHAFailoverRing.Load().record("standby", "leader", reason, promoteEpoch, time.Now())
+	h.failovers.Record("standby", "leader", reason, promoteEpoch, time.Now())
 
 	// Update persisted config.
 	_ = saveHAConfig(cfg)
@@ -2321,7 +2328,7 @@ func apiClusterHA(w http.ResponseWriter, r *http.Request) {
 		addPublicationGateStatus(resp)
 		// M5: recent role-transition history (promotions + self-fences), newest
 		// first. Raw facts for the HA panel; empty when nothing has transitioned.
-		resp["failover_events"] = globalHAFailoverRing.Load().list()
+		resp["failover_events"] = globalHA.failovers.List()
 		// SEC-HATOKEN-1 — deploy_cmd embeds the live HA join token, so it is
 		// ADMIN material even though the panel itself is viewer-readable.
 		//

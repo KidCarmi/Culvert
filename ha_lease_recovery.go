@@ -502,7 +502,7 @@ func (h *HAState) handleForeignFenceHolder(holder string, epoch int64) {
 		return
 	}
 	if err == nil {
-		globalHAFailoverRing.Load().record("leader", "standby",
+		h.failovers.Record("leader", "standby",
 			"fence taken by another node while unfenced", epoch, time.Now())
 		go alerts.Fire("ha_self_fenced", alerts.Payload{
 			Event:  "ha_self_fenced",

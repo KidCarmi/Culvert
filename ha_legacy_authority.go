@@ -386,7 +386,7 @@ func joinPromotedPeer(a *haLeadershipAttempt, cfg *haConfig, probe haPeerProbe) 
 		haIntentStillUnknown(fmt.Errorf("the HA peer leads term %d but this node has no resync material to join it as standby", probe.term))
 		return legacyNotStandby
 	}
-	globalHAFailoverRing.Load().record("leader", "standby", "restart: peer leads a later term", 0, time.Now())
+	h.failovers.Record("leader", "standby", "restart: peer leads a later term", 0, time.Now())
 	return legacyJoined
 }
 
