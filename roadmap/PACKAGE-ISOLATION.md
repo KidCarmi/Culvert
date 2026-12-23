@@ -1598,6 +1598,48 @@ package main.
   on a guarded goroutine), the subscription index (`alerts.HasSubscriber`)
   and dispatch (`deferStartupAlert`), and the Alerts-panel checkboxes.
 
+### Default policy action word and decision (MOVE, 2026-12-14)
+
+ADR-0066 reader-wall stage 3a, base `origin/main` `6a2b9bf4c`.
+
+- **Why.** The management-surface harness may read a setting's live value
+  only through a declared owner accessor typed or initialised from an
+  internal package, and may rebuild a value from its file only with fresh
+  internal owners. The default action's owner was a root `atomic.Uint64`
+  (`defaultPolicyActionState`, proxy.go) and its validator a root function,
+  so neither was possible without reaching into package main.
+- **Owner.** `internal/defaultaction` owns the packed word (`Word`: bit 0 the
+  allow flag, a set counter above it, every `Set` strictly increasing, zero
+  value deny at revision 0), its reads (`Load`, `Allows`, `Action`, each one
+  atomic load) and the pure validator `Decide(raw) (Action, noncanonical)`:
+  only exactly "allow" and "deny" are canonical; every other string decides
+  deny. `"sync/atomic"` only; no package state, no init, no goroutine.
+  Boundary test with negative controls, a pinned exported surface and a
+  check that each read method is one atomic load.
+- **Stays main.** The live `Word` (`defaultPolicyActionState`, same name, so
+  the request path, the policy-content memo key and the fenced non-canonical
+  record read it as before), when a value is applied, each door's empty-value
+  rule (startup derivation from the rule count, POL-002; admin settings and
+  snapshots keep the current action for an absent value), and every effect of
+  a non-canonical value (POL-007): the fenced record, the per-source counter,
+  the log, the diagnostics row and keeping the raw value in
+  admin_settings.json. `parseDefaultAction` stays as the string form of
+  `Decide` for the doors that report.
+- **Behaviour.** Unchanged. A differential test compares `Decide` with frozen
+  copies of the old parse and enforcement mapping over 111,724 generated
+  inputs, and `Word` with the old publish loop over the same sequence (0
+  differences each; a negative control proves the comparison detects five
+  wrong decisions). Every read site is inlined to the same single load and
+  bit test as before (no call into the package anywhere in the binary).
+- **Contracts.** POL-007, POL-002 and POL-003 gain
+  `internal/defaultaction/defaultaction.go` in their code paths (widening,
+  recorded as amended; no registered test edited).
+- **Tests changed.** Two test cleanup helpers
+  (`resetRewriteDefaultGlobals`, `resetSnapshotBoundsTestGlobals`) restored
+  the word by storing the old value back, which moved the fencing revision
+  backwards. They now restore the action with a set, as
+  `keepDefaultPolicyAction` already did.
+
 ### admin_settings.json stored form and decode (EXTRACT, 2026-12-14, main `6a2b9bf4c`)
 
 An extraction made by an engineering-lead decision for ADR-0066 (MGT-001,

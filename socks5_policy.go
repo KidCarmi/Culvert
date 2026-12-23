@@ -162,7 +162,7 @@ func socks5PolicyHost(host string) string {
 
 // defaultPolicyAllows reads the process-wide default action (one load of the
 // packed word), the same read applyPolicyDecision makes.
-func defaultPolicyAllows() bool { return defaultPolicyActionState.Load()&1 == 1 }
+func defaultPolicyAllows() bool { return defaultPolicyActionState.Allows() }
 
 // ── Evidence counters ───────────────────────────────────────────────────────
 

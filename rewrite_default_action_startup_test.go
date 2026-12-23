@@ -22,16 +22,18 @@ func ensureRewriteDefaultTestLogger(t *testing.T) {
 }
 
 // resetRewriteDefaultGlobals snapshots/restores the rewriter state and
-// defaultPolicyActionState for isolation under -shuffle. The rewriter half
+// the default policy action for isolation under -shuffle. The rewriter half
 // delegates to rewrite.Rewriter.Snapshot (the engine now lives in
 // internal/rewrite; this helper no longer reaches into its unexported fields).
 func resetRewriteDefaultGlobals(t *testing.T) {
 	t.Helper()
 	restoreRewriter := rewriter.Snapshot()
-	origAction := defaultPolicyActionState.Load()
+	// Restore the action with a set, never by storing the old word back:
+	// the word is a fencing revision that only ever increases.
+	origAction := defaultPolicyAction()
 	t.Cleanup(func() {
 		restoreRewriter()
-		defaultPolicyActionState.Store(origAction)
+		setDefaultPolicyAction(origAction)
 	})
 }
 
