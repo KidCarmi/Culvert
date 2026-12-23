@@ -255,8 +255,9 @@ func TestApplySaved_DifferentialDetectsADifferentDecision(t *testing.T) {
 	}
 }
 
-// TestApplySaved_IPFilterSemantics pins the restore decision case by case.
-func TestApplySaved_IPFilterSemantics(t *testing.T) {
+// TestApplySaved_IPFilterSavedSemantics pins the restore of a mode and list an
+// admin saved (ip_filter_saved).
+func TestApplySaved_IPFilterSavedSemantics(t *testing.T) {
 	t.Run("saved off and empty list replace the seed", func(t *testing.T) {
 		f := NewIPFilter()
 		f.SetMode("allow")
@@ -280,6 +281,11 @@ func TestApplySaved_IPFilterSemantics(t *testing.T) {
 			t.Fatal("an address the admin removed from the saved allowlist is admitted again by the seed")
 		}
 	})
+}
+
+// TestApplySaved_IPFilterLegacySemantics pins the restore of a file written
+// before the saved marker existed.
+func TestApplySaved_IPFilterLegacySemantics(t *testing.T) {
 	t.Run("legacy empty mode restores nothing, entries included", func(t *testing.T) {
 		f := NewIPFilter()
 		f.SetMode("block")
