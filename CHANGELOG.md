@@ -9,6 +9,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Rate-limit exemptions added while rate limiting is off now survive a
+  restart.** `admin_settings.json` always saved them, but they were restored
+  only when the saved rate limit was above 0. An exemption added with the
+  limiter off (a NAT gateway or a monitoring probe) was dropped at the next
+  start, the next save wrote the empty list over it, and a control plane
+  published that empty list, removing the exemption from every data plane.
+  They are now restored whatever the saved limit, so turning the limiter on
+  later keeps those sources unthrottled.
 - **The IP filter can now be turned off from the admin panel.** Security → IP
   filter → "Off" sends `ipFilterMode: ""` to `POST /api/security`, which read
   it as "not sent": it answered 200, wrote an audit entry and a configuration
