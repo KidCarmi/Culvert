@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"github.com/KidCarmi/Culvert/internal/catgroup"
 	"github.com/KidCarmi/Culvert/internal/catoverride"
 	"github.com/KidCarmi/Culvert/internal/decryptprofile"
@@ -49,6 +50,26 @@ type cuwOwner struct {
 
 func cuwOwners() []cuwOwner {
 	return []cuwOwner{
+		// CHAOS-147. setEmpty is ClearAll, the step a replace-mode import
+		// takes before installing an archive's blocklist: over an already
+		// empty, unproven store it must assert nothing (R1), and the save it
+		// is followed by must not leave a file a restart reads as parsed (R2).
+		{"blocked_hosts", func(t *testing.T, p string) cuwOps {
+			b := blocklist.New()
+			ccpMust(t, func() error {
+				err := b.Load(p)
+				if os.IsNotExist(err) {
+					return nil
+				}
+				return err
+			}())
+			return cuwOps{
+				setEmpty: b.ClearAll,
+				setOne:   func() { b.AddManual("cuw.example") },
+				save:     b.Save,
+				auth:     b.ContentsAuthoritative,
+			}
+		}},
 		{"policy_rules", func(t *testing.T, p string) cuwOps {
 			s := &PolicyStore{}
 			ccpMust(t, s.Load(p))
@@ -99,6 +120,19 @@ func cuwOwners() []cuwOwner {
 				setOne:   func() { ccpMust(t, s.Set([]string{"cuw-[0-9]+"})) },
 				save:     func() { ccpMust(t, s.Save()) },
 				auth:     s.EmptyAuthoritative,
+			}
+		}},
+		{"dpi_bypass_hosts", func(t *testing.T, p string) cuwOps {
+			s := scanner.New(1 << 20)
+			ccpMust(t, s.Load(p))
+			return cuwOps{
+				setEmpty: func() { s.SetBypassHosts(nil) },
+				setOne:   func() { s.SetBypassHosts([]string{"cuw.example"}) },
+				save:     func() { ccpMust(t, s.Save()) },
+				auth: func() bool {
+					_, auth := s.BypassHostsForPublish()
+					return auth
+				},
 			}
 		}},
 		{"bandwidth_policies", func(t *testing.T, p string) cuwOps {
@@ -254,7 +288,7 @@ func TestClusterUnprovenEmpty_DeliberateClearStaysAuthoritative(t *testing.T) {
 // cuwUnprovenWire lists the WireWipeCapable fields cuwIsolateUnproven leaves
 // as unproven empties (URL categories and file profiles seed defaults).
 var cuwUnprovenWire = []string{
-	"policy_rules", "ssl_bypass_patterns", "dpi_patterns", "rewrite_rules", "file_block_extensions",
+	"policy_rules", "ssl_bypass_patterns", "dpi_patterns", "dpi_bypass_hosts", "rewrite_rules", "file_block_extensions",
 	"category_groups", "decryption_profiles", "category_overrides", "pac_exclusions", "pac_profiles", "pac_pools",
 }
 

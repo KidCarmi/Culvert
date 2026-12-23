@@ -158,6 +158,19 @@ func TestSetupAnchor_ViewerOnlyRosterClosesTheDurableWindow(t *testing.T) {
 // TestSetupAnchor_NegativeControls holds the states that MUST keep the window
 // open. Over-closing is the failure mode of this fix: it would make a genuine
 // first run unconfigurable, so each case here is load-bearing.
+//
+// CHAOS-139 REMOVED ONE CASE FROM THIS LIST — "corrupt roster", whose stated
+// reason was "CHAOS-05 quarantines and keeps going; the wizard stays open".
+// That reason described the behaviour of the day rather than requiring it, and
+// it is the one case in the list that contradicts the doctrine this very file
+// and store.go's IsConfigured comment both state: "a roster with no usable
+// admin is a LOCKOUT to be repaired with the --reset-password break-glass,
+// never a reason to grant authority to callers who hold none." SEC-SETUPANCHOR-1
+// applied that to a CLAMPED role; CHAOS-139 applies it to a roster that cannot
+// be read or parsed at all. The case now lives in
+// TestSetupAnchor_CorruptRosterNowSealsTheWindow below, asserting the opposite
+// outcome for the stated reason, so the reversal is recorded rather than made
+// by deletion. Every OTHER case here is unchanged and still passes.
 func TestSetupAnchor_NegativeControls(t *testing.T) {
 	nonHex := func(t *testing.T) string {
 		t.Helper()
@@ -181,8 +194,6 @@ func TestSetupAnchor_NegativeControls(t *testing.T) {
 			"setup has created nothing yet"},
 		{"empty legacy array", func(*testing.T) string { return `[]` },
 			"a pre-RBAC install that has created nothing yet"},
-		{"corrupt roster", func(*testing.T) string { return `{"users":[` },
-			"CHAOS-05 quarantines and keeps going; the wizard stays open"},
 		{"every record's hash is not hex", nonHex,
 			"the loader admits none of them, so the roster records nothing"},
 	}
@@ -204,6 +215,51 @@ func TestSetupAnchor_NegativeControls(t *testing.T) {
 				t.Errorf("the durable anchor must not claim a setup — %s", tc.why)
 			}
 		})
+	}
+}
+
+// TestSetupAnchor_CorruptRosterNowSealsTheWindow is the case CHAOS-139 moved
+// out of the negative controls above, kept here with the opposite expectation
+// and the argument for it.
+//
+// The sequence is production's, not a seeded fixture: the loader runs at boot,
+// CHAOS-05 quarantines the corrupt roster to a `.corrupt.*` sibling and the
+// process keeps going with an empty roster — and only THEN do admin requests
+// arrive. What changes is the last step. The sibling the quarantine just
+// created is durable proof that a roster with content existed at this path, and
+// a roster with content only exists after a setup completed, so the window is
+// held closed instead of being offered to anyone who connects.
+//
+// The two predicates the old case also asserted are deliberately still
+// asserted, because CHAOS-139 did not change either of them: IsConfigured stays
+// false (the loader admitted no account, which is true and is why the roster
+// cannot authenticate anybody), and rosterBytesConfigure still does not claim a
+// setup from corrupt bytes. Only the AUTHORIZATION outcome moved.
+func TestSetupAnchor_CorruptRosterNowSealsTheWindow(t *testing.T) {
+	const body = `{"users":[`
+	path := withRosterOnDisk(t, body)
+	_ = cfg.LoadUIUsersFile() // errors AND quarantines, exactly as a boot does
+	resetDurableSetupAnchorForTest()
+	resetSetupWindowSealForTest()
+
+	if cfg.IsConfigured() {
+		t.Error("IsConfigured must stay false: the loader admitted no account (unchanged by CHAOS-139)")
+	}
+	if rosterBytesConfigure([]byte(body)) {
+		t.Error("the durable anchor must not claim a setup from corrupt bytes (unchanged by CHAOS-139)")
+	}
+	if sib, err := filepath.Glob(path + ".corrupt.*"); err != nil || len(sib) == 0 {
+		t.Fatalf("premise broken: the load must have quarantined the roster (glob=%v err=%v)", sib, err)
+	}
+
+	if bootstrapWindowOpen() {
+		t.Error("CHAOS-139: a quarantined roster is proof a setup completed, so the window must stay CLOSED")
+	}
+	if anonymousAdminReachable(t) {
+		t.Error("CHAOS-139: an anonymous caller reached RoleAdmin after a corrupt roster was quarantined")
+	}
+	if reason, sealed := setupWindowSealed(); !sealed || reason != sealReasonQuarantined {
+		t.Errorf("seal = (%q, %v), want (%q, true)", reason, sealed, sealReasonQuarantined)
 	}
 }
 

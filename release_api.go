@@ -727,8 +727,16 @@ func apiReleaseDispatch(w http.ResponseWriter, r *http.Request) {
 	}
 	dispatchID := rm.newID()
 
-	applied := make(chan struct{}, 1)
-	done := make(chan struct{})
+	// ONE wake-up channel, closed once by whichever comes first: the op being
+	// durably recorded (the apply callback) or the worker finishing. It used to
+	// be two channels in a select, and when both were ready by the time the
+	// handler got there — the worker had already applied AND finished — Go
+	// picked a case at random. Both answered 202, so the reply was right either
+	// way, but which code ran was a coin flip (CI-REDESIGN §29). The reply is
+	// now decided by appliedFlag alone, after the wait.
+	wake := make(chan struct{})
+	var wakeOnce sync.Once
+	signal := func() { wakeOnce.Do(func() { close(wake) }) }
 	var appliedFlag atomic.Bool
 	var rep *DispatchReport
 	var derr error
@@ -736,7 +744,7 @@ func apiReleaseDispatch(w http.ResponseWriter, r *http.Request) {
 		// Registered FIRST so it runs LAST (defers are LIFO): runGuarded's recover
 		// and the outcome assignment below both complete before the handler can be
 		// woken. That ordering is load-bearing — see the CHAOS-75 note above.
-		defer close(done)
+		defer signal()
 		// DETACHED context (context.Background, NOT r.Context()): once the agent
 		// has accepted the apply we MUST drive the op to terminal even if the
 		// client disconnects or cancels the request after the 202. Inheriting the
@@ -746,11 +754,10 @@ func apiReleaseDispatch(w http.ResponseWriter, r *http.Request) {
 			rep, derr = rm.svc.Dispatch(context.Background(), actor, ep, target, opts,
 				func(opID string, rc DispatchResumeContext) {
 					rm.store.markDispatched(ep.Key, dispatchID, rc)
+					// The flag is set BEFORE the wake, so a handler woken here
+					// always reads it true.
 					appliedFlag.Store(true)
-					select {
-					case applied <- struct{}{}:
-					default:
-					}
+					signal()
 				})
 		})
 		// ownedAgent / recordDispatchPanic make the same call: claim the per-agent
@@ -764,18 +771,17 @@ func apiReleaseDispatch(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// Return 202 as soon as the op is durably recorded (applied), even if the
-	// whole watch has already finished by the time we get here (done + applied
-	// both ready ⇒ the appliedFlag check keeps it a 202, never a pre-apply reply).
-	select {
-	case <-applied:
+	// whole watch has already finished by the time we get here: an applied op is
+	// never a pre-apply reply. A false flag after the wake means the worker's
+	// deferred signal closed it, so the callback never ran and the outcome
+	// assignment has completed (it precedes the deferred signal), which makes
+	// rep/derr safe to read here.
+	<-wake
+	if appliedFlag.Load() {
 		rm.write202(w, ep.Key, dispatchID)
-	case <-done:
-		if appliedFlag.Load() {
-			rm.write202(w, ep.Key, dispatchID)
-		} else {
-			rm.respondPreApply(w, rep, derr)
-		}
+		return
 	}
+	rm.respondPreApply(w, rep, derr)
 }
 
 func (rm *releaseManager) write202(w http.ResponseWriter, agentKey, dispatchID string) {

@@ -13,6 +13,9 @@ package surface
 // internal_invariant capability, so the approval is never what refuses it.
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"strings"
 	"testing"
 )
@@ -190,5 +193,62 @@ func TestInternalInvariantDoorGuard_SecretNotGuarded(t *testing.T) {
 	// test and its approval).
 	if !hasProblem(r.Problems, "proxy.secret.nc_marker") {
 		t.Fatalf("the secret capability was not evaluated: %v", r.Problems)
+	}
+}
+
+// TestInternalInvariantDoorGuard_KnowsTheProductSchema: the guard's field
+// lists must cover the product's real configSurfaceRow and surfaceBinding. The
+// guard refuses every claim on a registry with a field it does not know, but
+// only a pull request that claims an internal_invariant sees that refusal, and
+// the gate is report-only until activation. This fails the pull request that
+// ADDS the field instead: classify it in invariant_doors.go.
+func TestInternalInvariantDoorGuard_KnowsTheProductSchema(t *testing.T) {
+	t.Parallel()
+	f, err := parser.ParseFile(token.NewFileSet(), "../../../config_surfaces.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parse the product registry: %v", err)
+	}
+	doors := surfaceRowDoorFields()
+	requireKnownFields(t, f, "configSurfaceRow", doors, surfaceRowNonDoors)
+	requireKnownFields(t, f, "surfaceBinding", map[string]bool{surfaceStructKey: true}, surfaceBindingNonDoors)
+}
+
+// requireKnownFields fails on a field of the named struct in neither list, and
+// on a listed name the struct no longer declares (a stale entry could later
+// wave through a different field reusing the name).
+func requireKnownFields(t *testing.T, f *ast.File, typeName string, doors map[string]bool, nonDoors map[string]string) {
+	t.Helper()
+	declared := map[string]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		ts, ok := n.(*ast.TypeSpec)
+		if !ok || ts.Name.Name != typeName {
+			return true
+		}
+		if st, ok := ts.Type.(*ast.StructType); ok {
+			for _, fl := range st.Fields.List {
+				for _, nm := range fl.Names {
+					declared[nm.Name] = true
+				}
+			}
+		}
+		return false
+	})
+	if len(declared) == 0 {
+		t.Fatalf("%s: no struct fields found in the product registry", typeName)
+	}
+	for name := range declared {
+		if _, known := nonDoors[name]; !known && !doors[name] {
+			t.Errorf("%s.%s is neither a known door nor a known non-door: classify it in invariant_doors.go", typeName, name)
+		}
+	}
+	for name := range doors {
+		if !declared[name] {
+			t.Errorf("%s.%s is a door the guard reads, but the product no longer declares it", typeName, name)
+		}
+	}
+	for name := range nonDoors {
+		if !declared[name] {
+			t.Errorf("%s.%s is listed as a non-door, but the product no longer declares it", typeName, name)
+		}
 	}
 }

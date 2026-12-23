@@ -213,7 +213,7 @@ func TestShippedExampleConfig_ManagedStatePathsAreBackupArtifacts(t *testing.T) 
 	insp := resolveInspectionRulesConfig(ex, shippedDataDir)
 	cat := resolveURLCategoriesStartupConfig(ex, shippedDataDir, "", "", "")
 	fb := resolveFileBlockStartupConfig(ex, "", shippedDataDir)
-	cl := resolveClusterStartupConfig(ex, clusterCLIFlags{})
+	cl := resolveClusterStartupConfig(ex, shippedDataDir, clusterCLIFlags{})
 	paths := map[string]string{
 		"proxy.ssl_bypass_file":     insp.SSLBypassFile,
 		"proxy.dpi_file":            insp.ContentScanFile,

@@ -717,6 +717,8 @@ export function removeDpiPattern(
 export interface DpiBypass {
   hosts: readonly string[];
   revision: string;
+  /** false ⇒ control-plane managed on this node (writes are refused). */
+  editable: boolean;
 }
 
 export const decodeDpiBypass: Decoder<DpiBypass> = (v, path = "$") => {
@@ -728,6 +730,7 @@ export const decodeDpiBypass: Decoder<DpiBypass> = (v, path = "$") => {
         ? []
         : field(o, "hosts", readArray(readString), path),
     revision: field(o, "revision", readString, path),
+    editable: readEditable(o, path),
   };
 };
 

@@ -465,15 +465,22 @@ func (c *autoExcludeHitScopeCounter) record(scope string) {
 		atomic.AddInt64(p, 1)
 		return
 	}
+	c.recordSlow(scope)
+}
+
+// recordSlow is record's write-locked path for a scope the read-locked lookup did
+// not find. It looks the scope up again because another writer may have inserted
+// it between record's RUnlock and this Lock.
+func (c *autoExcludeHitScopeCounter) recordSlow(scope string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if p, ok = c.counts[scope]; ok {
+	if p, ok := c.counts[scope]; ok {
 		atomic.AddInt64(p, 1)
 		return
 	}
 	if len(c.order) >= maxAutoExcludeLabels {
 		scope = "_other_" // fold overflow scopes into a shared bucket
-		if p, ok = c.counts[scope]; ok {
+		if p, ok := c.counts[scope]; ok {
 			atomic.AddInt64(p, 1)
 			return
 		}

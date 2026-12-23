@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -86,7 +87,11 @@ func TestConnBudget_OneConnectionCannotFloodTheSharedQueue(t *testing.T) {
 		t.Fatalf("bind: %v", err)
 	}
 	l.serve()
-	t.Cleanup(func() { l.stop(t.Context()) })
+	// context.Background, not t.Context: a cleanup runs after t.Context is
+	// cancelled, which gave the drain no budget and made the force-close arm a
+	// race against the connection going idle (CI-REDESIGN §29). stop bounds the
+	// drain by the listener's own ShutdownTimeout.
+	t.Cleanup(func() { l.stop(context.Background()) })
 
 	cli := &http.Client{Timeout: 25 * time.Second, Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{

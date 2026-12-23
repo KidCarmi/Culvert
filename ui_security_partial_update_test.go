@@ -54,7 +54,7 @@ func TestSECSECPARTIAL1_PartialUpdateLeavesTheRateLimiterAlone(t *testing.T) {
 		{"ipAdd (secAddIP button)", map[string]any{"ipAdd": "203.0.113.77"}},
 		{"ipRemove (secRemoveIP button)", map[string]any{"ipRemove": "203.0.113.77"}},
 		{"ipFilterMode (saveSecurity button)", map[string]any{"ipFilterMode": "block"}},
-		{"ipFilterMode empty (saveSecurity with no radio selected)", map[string]any{"ipFilterMode": ""}},
+		{"ipFilterMode empty (saveSecurity Off radio)", map[string]any{"ipFilterMode": ""}},
 		{"rateLimitExemptAdd", map[string]any{"rateLimitExemptAdd": "198.51.100.0/24"}},
 		{"rateLimitExemptDel", map[string]any{"rateLimitExemptDel": "198.51.100.0/24"}},
 		{"empty object", map[string]any{}},

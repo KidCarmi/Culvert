@@ -189,6 +189,13 @@ type startupState struct {
 	scanSvc         *ScanService
 	adminUISrv      *http.Server      // P1.1 / S4.AdminUI: graceful shutdown handle
 	socks5Srv       *socks5Supervisor // P1.5 / S4.SOCKS5: listener-close shutdown handle (CHAOS-66: the supervisor owns bind→serve→rebind)
+
+	// hitCounterSaverDone closes once the hit-counter saver goroutine has made
+	// its on-cancel save and exited; hitCountersPath is the file it writes.
+	// The hit-counter-flush shutdown hook waits on the first and then saves
+	// to the second. Nil/empty when the saver never started.
+	hitCounterSaverDone <-chan struct{}
+	hitCountersPath     string
 }
 
 // main is the composition root: process-level preconditions (argv, data dir,
@@ -652,6 +659,14 @@ func runResetPasswordCommand(s *startupState) error {
 	if len(parts) != 2 || parts[0] == "" || len(parts[1]) < 8 {
 		return fmt.Errorf("usage: --reset-password username:newpassword (min 8 chars)")
 	}
+	// One-shots run before initLogger, and the roster loader logs through the
+	// package logger on its missing-file and residual-quarantine paths. Without
+	// this, --reset-password panicked on a nil logger exactly when the roster is
+	// absent or a .corrupt.* sibling sits beside it — the states this break-glass
+	// exists to repair. Same guard as maybeRunBootstrapResolve.
+	if logger == nil {
+		logger = log.New(os.Stderr, "", 0)
+	}
 	release, err := takeResetPasswordWriterLock(dataDir)
 	if err != nil {
 		return err
@@ -776,7 +791,7 @@ func setInsecureFlag(s *startupState) {
 func runEnrollmentMode(s *startupState) {
 	// ── Enrollment mode — enroll then continue as DP ────────────────────
 	if *s.enrollURL != "" {
-		ec, err := runEnrollment(*s.enrollURL)
+		ec, err := enrollAtBoot(*s.enrollURL)
 		if err != nil {
 			log.Fatalf("Enrollment failed: %v", err)
 		}
@@ -950,7 +965,7 @@ func initSession(s *startupState) {
 // and continue to be released by the existing syslog-close / audit-log-
 // close / request-log-close shutdown hooks.
 func initObservability(s *startupState) {
-	loadObservability(resolveObservabilityStartupConfig(
+	cfg := resolveObservabilityStartupConfig(
 		s.fc,
 		*s.syslogAddr,
 		*s.syslogFormat,
@@ -958,7 +973,15 @@ func initObservability(s *startupState) {
 		*s.auditLog,
 		*s.requestLogPath,
 		*s.requestLogMaxMB,
-	))
+	)
+	// config.yaml's syslog_format is validated at load (validateEnums) and the
+	// admin API refuses an unknown format, but -syslog-format reaches the same
+	// resolved value with no gate: a typo such as "RFC5424" booted, framed
+	// every line as RFC 3164, and reported/persisted the misspelled format.
+	if !validSyslogFormat(cfg.SyslogFormat) {
+		logFatalf("Invalid -syslog-format %q: must be \"rfc3164\" or \"rfc5424\"", sanitizeLog(cfg.SyslogFormat))
+	}
+	loadObservability(cfg)
 }
 
 // initGeoIP is the PR3 expansion shim: resolve the GeoIP DB slice, stash
@@ -1009,7 +1032,7 @@ func initMetricsToken(s *startupState) {
 // fresh-enrollment result is a runtime input passed alongside the config.
 func initClusterIdentity(s *startupState) {
 	s.clusterActivation = loadClusterIdentity(
-		resolveClusterStartupConfig(s.fc, clusterCLIFlags{
+		resolveClusterStartupConfig(s.fc, dataDir, clusterCLIFlags{
 			ClusterDB:       *s.clusterDB,
 			CPGRPCAddr:      *s.cpGRPCAddr,
 			CPGRPCCert:      *s.cpGRPCCert,
@@ -1347,8 +1370,10 @@ func initSOCKS5(s *startupState) {
 // and hands it to the loader (persistent_admin_state_startup*.go). The loader
 // documents the ordering contract (probe → versioning → stores → hit counters
 // → admin settings LAST).
-func initPersistentAdminState(_ *startupState) {
-	loadPersistentAdminState(resolvePersistentAdminStateStartupConfig(dataDir), appLifecycleCtx)
+func initPersistentAdminState(s *startupState) {
+	cfg := resolvePersistentAdminStateStartupConfig(dataDir)
+	s.hitCountersPath = cfg.HitCountersPath
+	s.hitCounterSaverDone = loadPersistentAdminState(cfg, appLifecycleCtx)
 }
 
 // initPolicyLearning resolves the policy-learning slice config and hands it to
@@ -1483,6 +1508,7 @@ func installSignalHandlers(s *startupState) (quit, sighup chan os.Signal) {
 			return
 		}
 		reloaded.logDeprecatedRateLimitKey()
+		s.keepCLIOverridesOnReload(reloaded)
 		applyHotReload(reloaded)
 		logger.Println("Config reload finished")
 	})
@@ -1964,27 +1990,73 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	return fileutil.AtomicWrite(path, data, perm)
 }
 
+// keepCLIOverridesOnReload removes from a freshly parsed config file what the
+// command line overrides, so a SIGHUP reload keeps the precedence start-up
+// resolved (loadFileConfigAndFlags, initPolicy). It covers the reloadable
+// settings that have a flag: blocklist, policy, rate limit, IP filter mode.
+//
+//   - Paths: a file the flag names is re-read instead of the config.yaml one.
+//     Loading the config.yaml path would also rebind the store to it, and
+//     admin edits saved there are lost at the next start.
+//   - Rate limit and IP filter mode: dropped, not replaced by the flag value,
+//     because the live value may be one saved through the admin UI, which
+//     start-up restores over both the flag and config.yaml.
+//
+// A setting config.yaml does not mention stays untouched by the reload.
+func (s *startupState) keepCLIOverridesOnReload(fc *FileConfig) {
+	keepPath := func(key, flagPath string, yamlPath *string) {
+		if flagPath == "" || *yamlPath == "" || *yamlPath == flagPath {
+			return
+		}
+		logger.Printf("Reload: %s in config.yaml NOT applied: the command line overrides it with %q", key, sanitizeLog(flagPath))
+		*yamlPath = flagPath
+	}
+	keepPath("proxy.blocklist", *s.blockFile, &fc.Proxy.Blocklist)
+	keepPath("proxy.policy_file", *s.policyFile, &fc.Proxy.PolicyFile)
+
+	if (s.rateLimitRPMCanonicalSet || s.rateLimitRPMFlagSet) && (fc.Security.RateLimitRPM != nil || fc.Security.RateLimit > 0) {
+		logger.Printf("Reload: security.rate_limit_rpm in config.yaml NOT applied: the command line overrides it")
+		fc.Security.RateLimitRPM, fc.Security.RateLimit = nil, 0
+	}
+	if *s.ipMode != "" && fc.Security.IPFilterMode != "" {
+		logger.Printf("Reload: security.ip_filter_mode in config.yaml NOT applied: the command line overrides it")
+		fc.Security.IPFilterMode = ""
+	}
+}
+
 // applyHotReload applies safe-to-reload config values from a freshly parsed
 // FileConfig. It only touches settings that can be changed without restarting
 // listeners (blocklist, policy, rewrite rules, rate limit, default action, etc.).
 func applyHotReload(fc *FileConfig) {
+	// ADR-0066 RC6: the reload's effect is read around it, then audited,
+	// versioned and published as an admin door's (sighup_reload_audit.go).
+	before := captureHotReloadPosture()
+	policyReloaded := false
 	// ADR-0064: the DISTRIBUTED part of a reload obeys the same hold as an
 	// admin write (a node that cannot show it leads, a leader role without the
 	// lease). The node-local part — this node's own upstream proxy pool — is
 	// an independent service and still applies (the admin gate draws the same
 	// line per route: ha_write_classes.go).
-	if reason, held := haWriteHold(); held {
+	reason, held := haWriteHold()
+	if !held {
+		// CFG-001: on a managed data plane every setting of the distributed
+		// part is control-plane-governed; the control plane's snapshot, not
+		// this node's YAML, decides them.
+		if why, governed := hotReloadDistributedGoverned(currentLocalAuthority()); governed {
+			reason, held = why, true
+		}
+	}
+	if held {
 		logger.Printf("Reload: distributed configuration (blocklist, policy, default action, rate limit, IP filter, "+
 			"rewrite rules) NOT reloaded: %q; node-local settings are applied. Send SIGHUP again once the hold is cleared",
 			sanitizeLog(reason))
-		applyHotReloadNodeLocal(fc)
-		return
+	} else {
+		policyReloaded = applyHotReloadDistributed(fc)
 	}
-	policyReloaded := applyHotReloadDistributed(fc)
 	applyHotReloadNodeLocal(fc)
-	// Last: a reloaded policy file is a change to the running rulebase and
-	// reaches the fleet now, with everything else this reload applied.
-	publishAfterPolicyFileReload(fc.Proxy.PolicyFile, policyReloaded)
+	// Last: a distributed change, a reloaded policy file included, reaches the
+	// fleet now, with everything else this reload applied.
+	recordHotReload(before, captureHotReloadPosture(), reason, held, fc.Proxy.PolicyFile, policyReloaded)
 }
 
 // applyHotReloadDistributed applies the settings a leader distributes, and
@@ -2012,37 +2084,87 @@ func applyHotReloadDistributed(fc *FileConfig) (policyReloaded bool) {
 		logger.Printf("Reload: default action %s", fc.DefaultAction)
 	}
 
-	// Rate limit. fc.Security.RateLimit is already reconciled (loadFileConfig ->
-	// reconcileDeprecatedRateLimitKey), so the canonical/deprecated precedence —
-	// including an explicit rate_limit_rpm: 0 — is already correct here. But a
-	// plain "> 0" guard would only ever be able to RAISE the limit on reload,
-	// never disable it: a reloaded file explicitly setting rate_limit_rpm: 0 to
-	// turn rate limiting off would silently do nothing. RateLimitRPM's pointer
-	// survives reconciliation, so its presence still distinguishes "the
-	// canonical key was explicitly set in this reload" from "the reloaded file
-	// doesn't mention rate limiting at all" (the latter must stay a no-op, same
-	// as every other applyHotReload block) — CodeRabbit review, PR #1504.
-	if fc.Security.RateLimitRPM != nil || fc.Security.RateLimit > 0 {
-		rl.Configure(fc.Security.RateLimit, time.Minute)
-		logger.Printf("Reload: rate limit %d req/min", fc.Security.RateLimit)
-	}
+	// Rate limit and IP filter mode (hotReloadRateLimit, hotReloadIPFilterMode).
+	hotReloadRateLimit(fc)
+	hotReloadIPFilterMode(fc)
 
-	// IP filter
-	if fc.Security.IPFilterMode != "" {
-		ipf.SetMode(fc.Security.IPFilterMode)
-		logger.Printf("Reload: IP filter mode %s", fc.Security.IPFilterMode)
-	}
+	// Rewrite rules (hotReloadRewriteRules).
+	hotReloadRewriteRules(fc)
+	return policyReloaded
+}
 
-	// Rewrite rules — published under the settings writer domain (2D-C §25)
-	// so a reload cannot interleave with an interactive rewrite mutation's
-	// read→persist→publish critical section. YAML rules have no stable IDs;
-	// identities are minted at publication and become durable at the next
-	// ordinary settings save (the documented YAML-seed posture).
-	if len(fc.Rewrite) > 0 {
-		publishRewriteRules(fc.Rewrite)
+// hotReloadRewriteRules reloads config.yaml's rewrite rules (a non-empty list
+// only, as before), published under the settings writer domain (2D-C §25) so
+// a reload cannot interleave with an interactive rewrite mutation's
+// read→persist→publish critical section. YAML rules have no stable IDs;
+// identities are minted at publication and become durable at the next
+// ordinary settings save (the documented YAML-seed posture).
+//
+// Skipped while the admin settings own the rewrite set (rewrite_rules_saved,
+// or a legacy non-empty rewrite_rules): the next start restores the saved set
+// over config.yaml, so the reload does not install the YAML set either, and
+// the reload's audit entry, version and publish, which record what the reload
+// did, name no rewrite change (publishReloadedRewriteRules).
+func hotReloadRewriteRules(fc *FileConfig) {
+	if len(fc.Rewrite) == 0 {
+		return
+	}
+	published, err := publishReloadedRewriteRules(fc.Rewrite)
+	switch {
+	case err != nil:
+		logger.Printf("Reload: rewrite %d rules in config.yaml NOT applied: cannot tell whether the admin settings own them (%q); the running rewrite rules are kept",
+			len(fc.Rewrite), sanitizeLog(err.Error()))
+	case !published:
+		logger.Printf("Reload: rewrite %d rules in config.yaml NOT applied: the rewrite rules were saved through the admin UI; edit them there (rewrite_rules_saved and rewrite_rules in admin_settings.json)",
+			len(fc.Rewrite))
+	default:
 		logger.Printf("Reload: rewrite %d rules", len(fc.Rewrite))
 	}
-	return policyReloaded
+}
+
+// hotReloadRateLimit reloads the rate limit. fc.Security.RateLimit is already
+// reconciled (loadFileConfig -> reconcileDeprecatedRateLimitKey), so the
+// canonical/deprecated precedence — including an explicit rate_limit_rpm: 0 —
+// is already correct here. But a plain "> 0" guard would only ever be able to
+// RAISE the limit on reload, never disable it: a reloaded file explicitly
+// setting rate_limit_rpm: 0 to turn rate limiting off would silently do
+// nothing. RateLimitRPM's pointer survives reconciliation, so its presence
+// still distinguishes "the canonical key was explicitly set in this reload"
+// from "the reloaded file doesn't mention rate limiting at all" (the latter
+// must stay a no-op, same as every other applyHotReload block) — CodeRabbit
+// review, PR #1504.
+//
+// ADR-0066 RC3: once the admin settings own the rate limit (rate_limit_saved,
+// or a door's claim not yet saved), the next start restores the saved value
+// over config.yaml, so a reload does not install the YAML value either:
+// reload and restart agree.
+func hotReloadRateLimit(fc *FileConfig) {
+	if fc.Security.RateLimitRPM == nil && fc.Security.RateLimit <= 0 {
+		return
+	}
+	if adminSettingsOwn(claimRateLimit) {
+		logger.Printf("Reload: rate limit %d req/min in config.yaml NOT applied: the rate limit was saved through the admin UI; edit it there or clear the saved value (rate_limit_saved in admin_settings.json)",
+			fc.Security.RateLimit)
+		return
+	}
+	rl.Configure(fc.Security.RateLimit, time.Minute)
+	logger.Printf("Reload: rate limit %d req/min", fc.Security.RateLimit)
+}
+
+// hotReloadIPFilterMode reloads the IP filter mode (a non-empty mode only, as
+// before). ADR-0066 RC3: skipped while the admin settings own the IP filter
+// (ip_filter_saved, or a door's claim not yet saved), as hotReloadRateLimit.
+func hotReloadIPFilterMode(fc *FileConfig) {
+	if fc.Security.IPFilterMode == "" {
+		return
+	}
+	if adminSettingsOwn(claimIPFilter) {
+		logger.Printf("Reload: IP filter mode %q in config.yaml NOT applied: the IP filter was saved through the admin UI; edit it there or clear the saved value (ip_filter_saved in admin_settings.json)",
+			sanitizeLog(fc.Security.IPFilterMode))
+		return
+	}
+	ipf.SetMode(fc.Security.IPFilterMode)
+	logger.Printf("Reload: IP filter mode %s", fc.Security.IPFilterMode)
 }
 
 // applyHotReloadNodeLocal applies the settings that belong to this node alone

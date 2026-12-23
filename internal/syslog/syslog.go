@@ -1282,26 +1282,39 @@ func (s *Writer) noteDelivered(failuresBefore uint64, successAt int64) {
 	// of this file is that such arguments are invalidated by later changes
 	// without anyone noticing. The clamp makes the invariant local.
 	if failuresBefore > 0 {
-		for {
-			cur := s.consecutiveFail.Load()
-			next := uint64(0)
-			if cur > failuresBefore {
-				next = cur - failuresBefore
-			}
-			if !s.consecutiveFail.CompareAndSwap(cur, next) {
-				continue
-			}
-			if next == 0 {
-				// The episode ended. Recovery fires at most once per episode:
-				// the next one starts at noteDrop's 0->1 edge.
-				s.notifyDelivery(true)
-				return
-			}
-			break
+		if clampedSubtract(&s.consecutiveFail, failuresBefore) == 0 {
+			// The episode ended. Recovery fires at most once per episode:
+			// the next one starts at noteDrop's 0->1 edge.
+			s.notifyDelivery(true)
+			return
 		}
 	}
 	if s.consecutiveFail.Load() > 0 && s.failSinceNano.Load() <= successAt {
 		s.failSinceNano.Store(successAt)
+	}
+}
+
+// casUint64 is the part of atomic.Uint64 that clampedSubtract uses. It is an
+// interface so a test can make a CompareAndSwap lose, which is otherwise a
+// race between goroutines that no test can schedule.
+type casUint64 interface {
+	Load() uint64
+	CompareAndSwap(oldV, newV uint64) bool
+}
+
+// clampedSubtract subtracts n from c, stopping at zero instead of wrapping,
+// and returns the value it stored. A CompareAndSwap lost to a concurrent
+// noteDrop re-reads and retries, so a failure recorded meanwhile survives.
+func clampedSubtract(c casUint64, n uint64) uint64 {
+	for {
+		cur := c.Load()
+		next := uint64(0)
+		if cur > n {
+			next = cur - n
+		}
+		if c.CompareAndSwap(cur, next) {
+			return next
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,8 +12,8 @@ import (
 )
 
 // fixedStatePath is a backupCoveredStateFile whose store persists to p.
-func fixedStatePath(setting, p, builtIn string) backupCoveredStateFile {
-	return backupCoveredStateFile{Setting: setting, Path: func() string { return p }, BuiltInDefault: builtIn}
+func fixedStatePath(setting, p string) backupCoveredStateFile {
+	return backupCoveredStateFile{Setting: setting, Path: func() string { return p }}
 }
 
 // The coverage decision itself: only a non-empty path that is not one of the
@@ -20,8 +21,7 @@ func fixedStatePath(setting, p, builtIn string) backupCoveredStateFile {
 // only. Each case runs in its own working directory: the data dir where a
 // relative archived name must resolve to the artifact, and a SEPARATE
 // directory everywhere else, as in the image (WORKDIR /app, data dir /data),
-// so a CWD-relative built-in default really is outside the data dir and only
-// its exemption keeps it unreported.
+// so a path relative to it really is outside the data dir.
 func TestStatePathsOutsideBackup_ReportsOnlyUnarchivedConfiguredPaths(t *testing.T) {
 	dir := t.TempDir()
 	elsewhere := t.TempDir()
@@ -31,21 +31,17 @@ func TestStatePathsOutsideBackup_ReportsOnlyUnarchivedConfiguredPaths(t *testing
 		file backupCoveredStateFile
 		want bool
 	}{
-		{"archived name in the data dir", elsewhere, fixedStatePath("proxy.ssl_bypass_file", filepath.Join(dir, "ssl_bypass.json"), ""), false},
-		{"archived name reached through a relative path", dir, fixedStatePath("proxy.dpi_file", "dpi_patterns.json", ""), false},
-		{"archived name with a redundant element", elsewhere, fixedStatePath("proxy.dpi_file", filepath.Join(dir, ".", "dpi_patterns.json"), ""), false},
-		{"in memory", elsewhere, fixedStatePath("proxy.ssl_bypass_file", "", ""), false},
-		{"categories built-in default exempted", elsewhere, fixedStatePath("proxy.url_categories_file", urlCategoriesDefaultPath, urlCategoriesDefaultPath), false},
-		{"cluster built-in default exempted", elsewhere, fixedStatePath("cluster.state_db / -cluster-db", clusterDBDefaultPath, clusterDBDefaultPath), false},
-		// Negative control for the two exemptions above: the same
-		// CWD-relative path without the exemption IS outside the backup.
-		{"the same CWD default without an exemption", elsewhere, fixedStatePath("proxy.url_categories_file", urlCategoriesDefaultPath, ""), true},
-		{"other name in the data dir", elsewhere, fixedStatePath("proxy.ssl_bypass_file", filepath.Join(dir, "ssl-bypass.json"), ""), true},
-		{"another owner's artifact name is still archived", elsewhere, fixedStatePath("proxy.dpi_file", filepath.Join(dir, "policy.json"), ""), false},
-		{"outside the data dir", elsewhere, fixedStatePath("proxy.dpi_file", filepath.Join(t.TempDir(), "dpi_patterns.json"), ""), true},
-		{"configured categories outside", elsewhere, fixedStatePath("proxy.url_categories_file", "/srv/cats.json", urlCategoriesDefaultPath), true},
-		{"configured cluster state outside", elsewhere, fixedStatePath("cluster.state_db / -cluster-db", "/var/lib/culvert/cluster.json", clusterDBDefaultPath), true},
-		{"a directory artifact is not a file artifact", elsewhere, fixedStatePath("proxy.policy_file", filepath.Join(dir, "config_versions"), ""), true},
+		{"archived name in the data dir", elsewhere, fixedStatePath("proxy.ssl_bypass_file", filepath.Join(dir, "ssl_bypass.json")), false},
+		{"archived name reached through a relative path", dir, fixedStatePath("proxy.dpi_file", "dpi_patterns.json"), false},
+		{"archived name with a redundant element", elsewhere, fixedStatePath("proxy.dpi_file", filepath.Join(dir, ".", "dpi_patterns.json")), false},
+		{"in memory", elsewhere, fixedStatePath("proxy.ssl_bypass_file", ""), false},
+		{"legacy cluster state in the working directory", elsewhere, fixedStatePath("cluster.state_db / -cluster-db", legacyClusterDBPath), true},
+		{"other name in the data dir", elsewhere, fixedStatePath("proxy.ssl_bypass_file", filepath.Join(dir, "ssl-bypass.json")), true},
+		{"another owner's artifact name is still archived", elsewhere, fixedStatePath("proxy.dpi_file", filepath.Join(dir, "policy.json")), false},
+		{"outside the data dir", elsewhere, fixedStatePath("proxy.dpi_file", filepath.Join(t.TempDir(), "dpi_patterns.json")), true},
+		{"configured categories outside", elsewhere, fixedStatePath("proxy.url_categories_file", "/srv/cats.json"), true},
+		{"configured cluster state outside", elsewhere, fixedStatePath("cluster.state_db / -cluster-db", "/var/lib/culvert/cluster.json"), true},
+		{"a directory artifact is not a file artifact", elsewhere, fixedStatePath("proxy.policy_file", filepath.Join(dir, "config_versions")), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -227,10 +223,9 @@ func TestCheckStateFilesOutsideBackup_NamesEveryOwnerOutsideTheDataDir(t *testin
 }
 
 // The shipped default deployment (docker-compose.yml: no -config, every state
-// flag at /data/<artifact>, no -cluster-db) reports no row at all. The working
-// directory is a separate directory, as the image's /app is not /data, so the
-// two CWD-relative built-in defaults (categories.json, cluster.json) are
-// really outside the data dir: only their exemptions keep this silent.
+// flag at /data/<artifact>, no -cluster-db) reports no row at all: the cluster
+// and category paths are the ones the production resolvers choose, from a
+// working directory that is not the data dir (the image's /app is not /data).
 // Mutation control: the same boot with the SSL-bypass file renamed is
 // reported.
 func TestCheckStateFilesOutsideBackup_DefaultDeploymentIsSilent(t *testing.T) {
@@ -238,8 +233,8 @@ func TestCheckStateFilesOutsideBackup_DefaultDeploymentIsSilent(t *testing.T) {
 	t.Chdir(t.TempDir())
 	bootInspectionRulesForTest(t, dir, &FileConfig{})
 	paths := archivedStateOwnerPaths(dir)
-	paths.Categories = urlCategoriesDefaultPath
-	paths.ClusterDB = clusterDBDefaultPath
+	paths.Categories = resolveURLCategoriesStartupConfig(&FileConfig{}, dir, "", "", "").CatPath
+	paths.ClusterDB = resolveClusterDBPathOnDisk(resolveClusterStartupConfig(&FileConfig{}, dir, clusterCLIFlags{}))
 	pointStateOwnersForTest(t, paths)
 	if row := adminStateBackupRow(t); row != nil {
 		t.Fatalf("the default deployment reports a row: %q", row.Message)
@@ -258,5 +253,39 @@ func TestCheckStateFilesOutsideBackup_DefaultDeploymentIsSilent(t *testing.T) {
 	contract := buildOperatorContract()
 	if !slices.ContainsFunc(contract.Checks, func(c OperatorContractCheck) bool { return c.Code == stateFileOutsideBackupCode }) {
 		t.Error("the row is not part of the operator contract (buildOperatorContract)")
+	}
+}
+
+// An upgraded node whose cluster state is still in the working directory keeps
+// using it there (resolveClusterDBPathOnDisk), where no backup looks: the row
+// names it, and stops once the files are in the data dir.
+func TestCheckStateFilesOutsideBackup_LegacyClusterStateIsReported(t *testing.T) {
+	ensureTestLogger(t)
+	dir := withDataDirForInspectionTest(t)
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	bootInspectionRulesForTest(t, dir, &FileConfig{})
+	writeState := func(at string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(at, "cluster.json"), []byte("{}"), 0o600); err != nil {
+			t.Fatalf("write cluster state: %v", err)
+		}
+	}
+	boot := func() *OperatorContractCheck {
+		t.Helper()
+		paths := archivedStateOwnerPaths(dir)
+		paths.ClusterDB = resolveClusterDBPathOnDisk(resolveClusterStartupConfig(&FileConfig{}, dir, clusterCLIFlags{}))
+		pointStateOwnersForTest(t, paths)
+		return adminStateBackupRow(t)
+	}
+
+	writeState(cwd)
+	row := boot()
+	if row == nil || !strings.HasPrefix(row.Message, "1 admin-managed") || !strings.Contains(row.Message, "cluster.state_db / -cluster-db (cluster.json)") {
+		t.Fatalf("legacy cluster state outside the data dir is not reported alone: %+v", row)
+	}
+	writeState(dir)
+	if row := boot(); row != nil {
+		t.Fatalf("still reported after the state is in the data dir: %q", row.Message)
 	}
 }

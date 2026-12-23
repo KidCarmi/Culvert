@@ -21,9 +21,10 @@ import (
 //     the caller-specific inputs; no ordinary Fast job runs the unsharded
 //     root-module race suite any more (only the dispatch-only audit does).
 //  2. THE CONTRACTS. `fast-gate-coverage` (coverage.out, 30-day retention)
-//     comes from the verdict; coverage-floors enforces the shared floor script
-//     on THIS run's profile; runner hardening is on every job that replaced
-//     the hardened race job; the privileged mount-point regression runs as
+//     comes from the verdict, which enforces the shared floor script on the
+//     file it published (§23 folded the separate coverage-floors job into
+//     it); runner hardening is on every job that replaced the hardened race
+//     job; the privileged mount-point regression runs as
 //     root and must PASS.
 //  3. THE AGGREGATE. Same required check name; when the diff classified as
 //     code the migrated path must be exactly `success`; a qualification
@@ -38,7 +39,6 @@ import (
 const (
 	fastGateWorkflowPath   = ".github/workflows/pr-fast-gate.yml"
 	fastRaceJob            = "test-race"
-	fastFloorsJob          = "coverage-floors"
 	fastAuditJob           = "race-unsharded-audit"
 	fastAuditCompareJob    = "race-unsharded-audit-compare"
 	fastAggregateJob       = "fast-gate-approved"
@@ -120,37 +120,23 @@ func TestFastGateRace_NoOrdinaryUnshardedRun(t *testing.T) {
 	}
 }
 
+// TestFastGateRace_CoverageFloorsOnThisRunsMergedProfile pins that the Fast
+// gate's floors are the engine's: test-race names its own artifact, the
+// verdict that publishes it enforces the floors on it (the tail order and the
+// end-to-end refusals are pinned by TestQAGateCoverage_FloorsRunWhereTheProfileIsMade
+// and TestQAGateCoverage_FusedTailFailsClosed), and nothing in the Fast gate
+// enforces them a second time on a downloaded copy.
 func TestFastGateRace_CoverageFloorsOnThisRunsMergedProfile(t *testing.T) {
 	jobs := fastJobs(t)
-	j := asMap(jobs[fastFloorsJob])
-	needs := map[string]bool{}
-	for _, n := range j["needs"].([]interface{}) {
-		needs[toStr(n)] = true
+	if got := toStr(asMap(asMap(jobs[fastRaceJob])["with"])["coverage-artifact"]); got != fastCoverageArtifact {
+		t.Errorf("%s must name the coverage artifact %q (got %q)", fastRaceJob, fastCoverageArtifact, got)
 	}
-	if !needs[fastRaceJob] || !needs["changes"] {
-		t.Errorf("%s must need changes and %s (got %v)", fastFloorsJob, fastRaceJob, j["needs"])
+	if _, back := jobs[fastRetiredFloorsJob]; back {
+		t.Errorf("the %q job is back — §23 folded it into the engine's verdict", fastRetiredFloorsJob)
 	}
-	var downloaded bool
-	for _, st := range jobSteps(j) {
-		s := asMap(st)
-		if !strings.Contains(toStr(s["uses"]), "actions/download-artifact@") {
-			continue
-		}
-		with := asMap(s["with"])
-		if toStr(with["name"]) == fastCoverageArtifact {
-			downloaded = true
-		}
-		// No run-id / github-token: the download is scoped to THIS run, so a
-		// profile from main or another run can never be enforced against.
-		if with["run-id"] != nil || with["github-token"] != nil {
-			t.Errorf("%s must read the profile from this run only (found run-id/github-token)", fastFloorsJob)
-		}
-	}
-	if !downloaded {
-		t.Errorf("%s must download %q", fastFloorsJob, fastCoverageArtifact)
-	}
-	if body := shellCodeOnly(stepBodies(j)); !strings.Contains(body, coverageFloorSh+" coverage.out") {
-		t.Errorf("%s must enforce %s on coverage.out (both floors, the shared script)", fastFloorsJob, coverageFloorSh)
+	tail := raceVerdictCoverageTail(t)
+	if tail.floor < 0 || tail.upload < 0 || tail.floor < tail.upload {
+		t.Errorf("the engine's verdict must enforce %s after publishing the caller's artifact (upload %d, floor %d)", coverageFloorSh, tail.upload, tail.floor)
 	}
 	// The artifact itself: the engine's verdict is its only producer, with the
 	// pre-5C path and retention; no Fast job uploads it any more.
@@ -180,7 +166,8 @@ func TestFastGateRace_CoverageFloorsOnThisRunsMergedProfile(t *testing.T) {
 
 // TestFastGateRace_RunnerHardening pins the egress-audit step on every job
 // that replaced the pre-5C hardened race job: all engine jobs (gated on the
-// input the Fast gate sets) and the Fast-side floors and audit jobs.
+// input the Fast gate sets) and the Fast-side audit jobs. (The Fast floors job
+// it also covered went into the engine's hardened verdict job in §23.)
 func TestFastGateRace_RunnerHardening(t *testing.T) {
 	check := func(where, job string, j map[string]interface{}, gated bool) {
 		steps, _ := j["steps"].([]interface{})
@@ -204,7 +191,7 @@ func TestFastGateRace_RunnerHardening(t *testing.T) {
 		check(qaRaceShardsWorkflowPath, name, asMap(j), true)
 	}
 	jobs := fastJobs(t)
-	for _, name := range []string{fastFloorsJob, fastAuditJob, fastAuditCompareJob} {
+	for _, name := range []string{fastAuditJob, fastAuditCompareJob} {
 		check(fastGateWorkflowPath, name, asMap(jobs[name]), false)
 	}
 }
@@ -262,7 +249,7 @@ func TestFastGateRace_AggregateRefusesAnIncompleteRacePath(t *testing.T) {
 	for _, n := range agg["needs"].([]interface{}) {
 		needs[toStr(n)] = true
 	}
-	for _, want := range []string{"changes", "hygiene", "lint", fastRaceJob, fastFloorsJob, "benchgate", "security-fast",
+	for _, want := range []string{"changes", "hygiene", "lint", fastRaceJob, "benchgate", "security-fast",
 		"gitleaks", "agent", "mcp-predicates", fastGuidanceJob, "frontend", fastAuditJob, fastAuditCompareJob} {
 		if !needs[want] {
 			t.Errorf("the aggregate must need %q", want)
@@ -284,12 +271,32 @@ func TestFastGateRace_AggregateRefusesAnIncompleteRacePath(t *testing.T) {
 	req := normaliseExpr(toStr(asMap(verdict["with"])["require-success"]))
 	for _, want := range []string{
 		"format('changes{0}{1}{2}'",
-		"needs.changes.outputs.code == 'true' && '," + fastRaceJob + "," + fastFloorsJob + "'",
+		"needs.changes.outputs.code == 'true' && '," + fastRaceJob + "'",
 		"inputs.unsharded_audit && '," + fastAuditJob + "," + fastAuditCompareJob + "'",
 		"needs.changes.outputs.guidance == 'true' && '," + fastGuidanceJob + "'",
 	} {
 		if !strings.Contains(req, want) {
 			t.Errorf("require-success must contain %q — a skipped migrated race path must not read as green on a code diff (got %q)", want, req)
+		}
+	}
+	// Drive the REAL needs-verdict action with the code-diff requirement: a
+	// floor breach now fails test-race itself, and the aggregate must refuse
+	// it, and refuse a test-race that never ran. Control: all green approves.
+	if _, err := exec.LookPath("jq"); err == nil {
+		script := needsVerdictScript(t)
+		results := map[string]string{}
+		for n := range needs {
+			results[n] = "success"
+		}
+		require := "changes," + fastRaceJob
+		if out, ok := runNeedsVerdictRequiring(t, script, needsJSON(results), require); !ok {
+			t.Fatalf("control: an all-success code diff must approve\n%s", out)
+		}
+		for _, r := range []string{"failure", "skipped", "cancelled"} {
+			results[fastRaceJob] = r
+			if out, ok := runNeedsVerdictRequiring(t, script, needsJSON(results), require); ok || !strings.Contains(out, fastRaceJob) {
+				t.Errorf("the aggregate approved a code diff whose %s was %s (the floors live there since §23), or did not name it\n%s", fastRaceJob, r, out)
+			}
 		}
 	}
 	if guard == nil {
@@ -319,7 +326,7 @@ func TestFastGateRace_FaultInputIsHandledAndDispatchOnly(t *testing.T) {
 	handled := map[string]string{
 		"classifier-fails":        fast,
 		"docs-only":               fast,
-		"coverage-floor-fails":    fast,
+		"coverage-floor-fails":    engine, // §23: acts in the verdict, after the coverage upload
 		"shard-evidence-missing":  engine,
 		"shard-profile-truncated": engine,
 		"producer-fails":          engine,

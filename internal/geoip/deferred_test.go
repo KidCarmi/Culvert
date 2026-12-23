@@ -190,7 +190,7 @@ func TestPublishIfUnloaded_RefusesOverALoadedReader(t *testing.T) {
 	geoDBMu.RLock()
 	published := geoDB
 	geoDBMu.RUnlock()
-	if publishIfUnloaded(published, time.Now()) {
+	if publishIfUnloaded(published, live, time.Now()) {
 		t.Fatal("publishIfUnloaded must refuse while a reader is loaded")
 	}
 }

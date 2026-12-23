@@ -49,7 +49,12 @@ tell the two apart.
 
 ## Metrics
 
-All six are exported only when a GeoIP database is loaded.
+All eight are exported only when a GeoIP database is loaded **or** has
+degraded after a memory fault (CHAOS-150). The second half of that gate is
+deliberate: a degraded database reports `enabled: false`, and gating the block
+on "loaded" alone would have deleted every series below at the exact moment the
+country plane went dark. A series that disappears does not fire a `> 0` rule —
+it goes stale.
 
 | Series | Type | Meaning |
 |---|---|---|
@@ -59,6 +64,8 @@ All six are exported only when a GeoIP database is loaded.
 | `culvert_geo_warm_failed_total` | counter | Warms that found no usable public address |
 | `culvert_geo_warm_saturated` | gauge | 1 while warms are being dropped |
 | `culvert_geo_warm_inflight` | gauge | Warm resolutions running now |
+| `culvert_geoip_memory_faults_total` | counter | Contained memory faults reading the `.mmdb` mapping; latched at 1 per process |
+| `culvert_geoip_degraded` | gauge | 1 when the mapping faulted and country lookups are off until a restart |
 
 ### Reading them
 
@@ -146,6 +153,55 @@ What the retry does **not** do:
 - It does not try any other path. Changing `-geoip-db` / `proxy.geoip_db` is a
   startup setting and needs a restart.
 - It does nothing when no database is configured.
+
+## A database whose mapping faulted after a healthy open
+
+Culvert reads the `.mmdb` through a memory mapping — that is how `maxminddb`
+works, and there is no file-I/O mode. A mapping whose backing file can no
+longer supply a page raises `SIGBUS`, which the Go runtime delivers as
+`fatal error: fault`. That is **not** a panic: nothing in the process can
+recover from it, so before CHAOS-150 one damaged database file killed the whole
+gateway — the HTTP, HTTPS and SOCKS5 proxy, the control plane and the admin UI
+at once — with no log line.
+
+Culvert now contains that fault, switches country lookups off, and says so:
+
+- `culvert_geoip_degraded` goes to **1** and stays there until the node
+  restarts. **This is the series to alert on**, not the counter: the counter is
+  monotonic and latched at 1, so a `rate()` over it is silent minutes after the
+  event.
+
+  ```promql
+  # the GeoIP plane is off on this node and will not come back by itself
+  culvert_geoip_degraded == 1
+  ```
+
+- `GET /api/geoip` reports `enabled: false` with the fault in `lastError`, and
+  the Security panel's GeoIP row shows it.
+- The `geoip_database_for_rules` Diagnostics row names the country rules that
+  have stopped matching, and — unlike the failed-load cause above — explicitly
+  does **not** promise an automatic retry, because there is none.
+- One line is written to the process log, once, at the moment of the latch.
+
+What it means and what to do:
+
+1. **Treat the data volume as suspect.** The file was readable at startup and
+   could not be read later. That is usually the filesystem or the device under
+   it, not the database. Check the volume first — the request-history store and
+   the category store sit on the same volume and have the same exposure.
+2. **Country rules match nothing until you restart.** There is no reload path
+   (see GEO-1 in `internal/geoip/geoip.go` for why closing a live reader is
+   itself a process kill), and the startup-failure retry above does not apply:
+   it only re-attempts a load that failed at **startup**.
+3. **Replace the file by rename, never in place.** Writing over a `.mmdb` that
+   a running Culvert has mapped — `cp new.mmdb GeoLite2-Country.mmdb`, an
+   editor that truncates, an rsync without `--inplace` discipline — is one of
+   the ways to cause this fault deliberately. Write a temporary file beside it
+   and `mv` it into place, then restart.
+
+Containment is Linux-only (`storeguard.FaultContainmentSupported`), which is
+the production deployment target. Nothing else in the process reads this
+mapping, so no other goroutine is exposed to it.
 
 ## What this cannot tell you
 

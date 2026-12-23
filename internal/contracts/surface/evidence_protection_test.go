@@ -306,12 +306,12 @@ func TestEvidence_Fingerprint_RealHarnessIsSound(t *testing.T) {
 			phases[phase] = true
 		}
 	}
-	for _, p := range []string{"rbac", "invalid", "applies", "persists", "audit", "converges", "-"} {
+	for _, p := range []string{"rbac", "invalid", "applies", "persists", "restarts", "audit", "converges", "datapath", "-"} {
 		if !phases[p] {
 			t.Errorf("no assertion site fingerprinted in phase %q (phases %v): the comparison would be vacuous there", p, phases)
 		}
 	}
-	for _, want := range []string{"row " + dpiCapability + " Engine.Synced=true", "elt []mgmtSelfTestCase: {\"drop-apply\", []string{\"applies\"}}"} {
+	for _, want := range []string{"row " + dpiCapability + " Engine.Synced=true", "elt []mgmtSelfTestCase: {\"drop-apply\", []string{\"applies\"}, nil}"} {
 		if !hasProblem(atoms, want) {
 			t.Errorf("fingerprint lacks %q", want)
 		}
@@ -374,13 +374,15 @@ func TestEvidence_Fingerprint_NeuteringIsCaught(t *testing.T) {
 			"\t\tp = append(p, mgmtPhaseConverges)\n", "",
 			"helper binding.requiredPhases "},
 		{"dropping a self-test fault", selftestFile,
-			"\t\t{mgmtFaultDropApply, []string{mgmtPhaseApplies}},\n", "",
-			"elt []mgmtSelfTestCase: {\"drop-apply\", []string{\"applies\"}}"},
+			"\t\t{mgmtFaultDropApply, []string{mgmtPhaseApplies}, nil},\n", "",
+			"elt []mgmtSelfTestCase: {\"drop-apply\", []string{\"applies\"}, nil}"},
 		{"un-syncing a cluster-synced row", harnessFile,
 			"\t\tSynced: true,\n", "",
 			"row " + dpiCapability + " Engine.Synced=true"},
 		{"lowering a row's writer to admin", "mgmt_surface_bindings_test.go",
-			"\t\t\tWriter:     RoleOperator,\n", "\t\t\tWriter:     RoleAdmin,\n",
+			// The DPI row (two managed rows are operator-written).
+			"\t\t\tWriter:     RoleOperator,\n\t\t\tWrite:      mgmtWriteAdds,\n\t\t\tEngine:     mgmtDPIPatternsEngine(),\n",
+			"\t\t\tWriter:     RoleAdmin,\n\t\t\tWrite:      mgmtWriteAdds,\n\t\t\tEngine:     mgmtDPIPatternsEngine(),\n",
 			"row " + dpiCapability + " Writer=RoleOperator"},
 		{"discarding the record a phase writes to", harnessFile,
 			"\tmgmtInvalidPhase(t, s, b, files, rec)\n", "\tmgmtInvalidPhase(t, s, b, files, newMgmtRecord())\n",
@@ -407,7 +409,7 @@ func TestEvidence_Fingerprint_CosmeticChangesAndAdditionsPass(t *testing.T) {
 		{"a statement that cannot leave its block", harnessFile, "\trec.check(phase, lastConfigSnapshotApplyOK(), ", "\tif false {\n\t}\n\trec.check(phase, lastConfigSnapshotApplyOK(), "},
 		{"comment and layout", harnessFile, "\trec.check(phase, lastConfigSnapshotApplyOK(), ", "\t// still checked\n\trec.check(\n\t\tphase,\n\t\t(lastConfigSnapshotApplyOK()), "},
 		{"an added assertion", harnessFile, "\trec.check(phase, lastConfigSnapshotApplyOK(), ", "\trec.check(phase, cpVersion > 0, \"no version\")\n\trec.check(phase, lastConfigSnapshotApplyOK(), "},
-		{"an added self-test fault", selftestFile, "\t\t{mgmtFaultDropApply, []string{mgmtPhaseApplies}},\n", "\t\t{mgmtFaultDropApply, []string{mgmtPhaseApplies}},\n\t\t{mgmtFaultDropApply, []string{mgmtPhaseApplies, mgmtPhaseAudit}},\n"},
+		{"an added self-test fault", selftestFile, "\t\t{mgmtFaultDropApply, []string{mgmtPhaseApplies}, nil},\n", "\t\t{mgmtFaultDropApply, []string{mgmtPhaseApplies}, nil},\n\t\t{mgmtFaultDropApply, []string{mgmtPhaseApplies, mgmtPhaseAudit}, nil},\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := realHarness(t)
