@@ -106,7 +106,8 @@ findings:
     component: "internal/feedsync, admin UI"
     severity: "P1"
     confidence: "high"
-    disposition: "CONFIRMED"
+    disposition: "ENGINEERING_REMEDIATED"
+    pr: "2473"
     evidence:
       - "internal/feedsync/feedsync.go: default download of the UT1 tarball"
       - "no attribution string in the UI or docs"
@@ -318,7 +319,8 @@ findings:
     component: "security-release-gate.yml, pr-deep-gate.yml, README.md"
     severity: "P1"
     confidence: "high"
-    disposition: "CONFIRMED"
+    disposition: "ENGINEERING_REMEDIATED"
+    pr: "2473"
     evidence:
       - "go-licenses runs on the root module only; cmd/culvert-maint is not scanned"
       - "it is a denylist of types, collects no texts, and covers no image packages, images or datasets"
@@ -472,10 +474,11 @@ findings:
   - id: "F-023"
     original_ref: "unmapped"
     title: "Enterprise egress documentation disagrees with the code"
-    component: "docs/ENTERPRISE-PREREQUISITES.md"
+    component: "docs/enterprise/ENTERPRISE-PREREQUISITES.md"
     severity: "P1"
     confidence: "high"
-    disposition: "CONFIRMED"
+    disposition: "ENGINEERING_REMEDIATED"
+    pr: "2473"
     evidence:
       - "ENTERPRISE-PREREQUISITES.md:87 says the UT1 feed is off by default; docker-compose.yml enables it"
       - "the egress tables omit database.clamav.net, detectportal.firefox.com, feeds.culvertlabs.com and the public-IP hosts"
