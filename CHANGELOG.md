@@ -93,8 +93,10 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   operator saw unchanged values in the GUI with no hint the file was rejected.
   The row now warns with the time and class of the refusal (never the loader's
   error text, which can quote file content), also warns when SIGHUP reaches a
-  process started without `-config`, and returns to OK on the next accepted
-  reload.
+  process started without `-config`, and names the settings an accepted file
+  sets that the reload did not apply (saved in the GUI, governed by the control
+  plane, held while HA leadership is unconfirmed, or an unloadable policy or
+  blocklist file). It returns to OK when a reload applies everything.
 
 - **A blocked IP address stays blocked however the client writes it.** Entries
   were matched as text, so `::ffff:192.0.2.7` reached a blocked `192.0.2.7`.
