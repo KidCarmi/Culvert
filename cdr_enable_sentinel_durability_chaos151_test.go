@@ -45,11 +45,13 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -216,7 +218,7 @@ func TestCDRSentinel_EnableFailureReachesStorageHealth(t *testing.T) {
 	}
 }
 
-// ── §4 the unlink is fsynced, and only when there was one ───────────────────
+// ── §4 the unlink is fsynced, and a landed change is not rolled back ────────
 
 // TestCDRSentinel_DisableFsyncsTheUnlink. Losing an unlink re-enables a control
 // the operator turned off — the safe direction, but a toggle whose two halves
@@ -239,37 +241,76 @@ func TestCDRSentinel_DisableFsyncsTheUnlink(t *testing.T) {
 	if err := setCDRRuntimeEnabled(false); err != nil {
 		t.Fatalf("disable: %v", err)
 	}
-	if want := []string{sentinelDir()}; len(synced) != 1 || synced[0] != want[0] {
-		t.Fatalf("directory fsync after the unlink = %v, want %v", synced, want)
+	if want := sentinelDir(); len(synced) != 1 || synced[0] != want {
+		t.Fatalf("directory fsync after the unlink = %v, want exactly [%s]", synced, want)
 	}
 	if cdrRuntimeEnabled() {
 		t.Fatal("cdrRuntimeEnabled() = true after disable")
 	}
+}
 
-	// NEGATIVE CONTROL: disabling an already-disabled node changed nothing,
-	// so there is nothing to make durable and no directory to open. The
-	// idempotent no-op apiCDRConfigToggle documents must stay a no-op.
-	if err := setCDRRuntimeEnabled(false); err != nil {
-		t.Fatalf("second disable: %v", err)
+// TestCDRSentinel_DisableRetryCanStillConfirmDurability. A disable whose fsync
+// did not confirm leaves nothing for the next call to unlink, so an arm that
+// returned early on "already absent" would make the retry the operator is told
+// to perform report a durable success over an unlink still sitting in the page
+// cache. The retry syncs.
+func TestCDRSentinel_DisableRetryCanStillConfirmDurability(t *testing.T) {
+	redirectSentinelToTempDir(t)
+	var synced []string
+	withSentinelSyncDir(t, func(dir string) error {
+		synced = append(synced, dir)
+		return nil
+	})
+
+	if err := setCDRRuntimeEnabled(true); err != nil {
+		t.Fatalf("enable: %v", err)
 	}
-	if len(synced) != 1 {
-		t.Fatalf("an already-absent sentinel fsynced its directory: %v", synced)
+	if err := setCDRRuntimeEnabled(false); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	if err := setCDRRuntimeEnabled(false); err != nil {
+		t.Fatalf("retried disable: %v", err)
+	}
+	if len(synced) != 2 {
+		t.Fatalf("directory fsyncs across the disable and its retry = %d (%v), want 2: "+
+			"a retry after an unconfirmed fsync must be able to confirm it", len(synced), synced)
 	}
 }
 
-// TestCDRSentinel_DisableReportsAnUnsyncableDirectory. The fsync is the only
-// durability this transition gets, so its failure is REPORTED rather than
-// swallowed — and because setCDREnabledRuntime stops on that error, the running
-// process keeps CDR ENABLED, the stricter of the two postures, instead of
-// diverging from the state the next boot will read.
-func TestCDRSentinel_DisableReportsAnUnsyncableDirectory(t *testing.T) {
+// TestCDRSentinel_DisableToleratesAMissingDirectory is the negative control for
+// the arm above: a data directory that is not there cannot hold a sentinel, so
+// "disabled" already holds and there is nothing to confirm. The idempotent
+// no-op apiCDRConfigToggle documents must stay a no-op rather than becoming an
+// error once the arm learned to fsync.
+func TestCDRSentinel_DisableToleratesAMissingDirectory(t *testing.T) {
+	gone := filepath.Join(t.TempDir(), "never-created")
+	orig := cdrRuntimeEnabledPath
+	cdrRuntimeEnabledPath = filepath.Join(gone, "cdr_enabled")
+	t.Cleanup(func() { cdrRuntimeEnabledPath = orig })
+
+	if err := setCDRRuntimeEnabled(false); err != nil {
+		t.Fatalf("disable with no data directory: %v", err)
+	}
+	if cdrRuntimeEnabled() {
+		t.Fatal("cdrRuntimeEnabled() = true with no data directory")
+	}
+}
+
+// TestCDRSentinel_DisableThatLandedFollowsTheDisk is the gate the first shape of
+// this fix failed. The unlink happens BEFORE the fsync that confirms it — a
+// directory entry cannot be fsynced after it is gone any other way — so an fsync
+// fault means the sentinel is ALREADY removed: every reader, and the next boot,
+// see CDR disabled. Reporting that as an error made setCDREnabledRuntime keep
+// cfg.Enabled TRUE against a disk that says otherwise, and apiCDRConfigToggle
+// answer 500 before auditing, which is the in-memory/on-disk divergence this
+// whole change exists to remove — reintroduced on the failure branch.
+// fileutil states the same rule for its own half (ErrReplacedNotSynced:
+// "callers running compensating rollbacks must NOT restore prior in-memory
+// state"). Memory follows the disk; the unconfirmed durability is logged.
+func TestCDRSentinel_DisableThatLandedFollowsTheDisk(t *testing.T) {
 	redirectSentinelToTempDir(t)
-	// setCDREnabledRuntime writes cdrActiveCfg, a process global this suite
-	// shares; withActiveCDRConfig snapshots and restores it so a shuffled
-	// sibling does not inherit an enabled CDR from this test.
 	withActiveCDRConfig(t, CDRConfig{})
-	injected := errors.New("injected directory fsync fault")
-	withSentinelSyncDir(t, func(string) error { return injected })
+	withSentinelSyncDir(t, func(string) error { return errors.New("injected directory fsync fault") })
 
 	if err := setCDREnabledRuntime(true); err != nil {
 		t.Fatalf("enable: %v", err)
@@ -277,16 +318,83 @@ func TestCDRSentinel_DisableReportsAnUnsyncableDirectory(t *testing.T) {
 	if !cdrActiveConfig().Enabled {
 		t.Fatal("cdrActiveCfg.Enabled = false after a successful enable")
 	}
-	err := setCDREnabledRuntime(false)
-	if !errors.Is(err, injected) {
-		t.Fatalf("disable error = %v, want it to wrap the directory fsync fault", err)
+	if err := setCDREnabledRuntime(false); err != nil {
+		t.Fatalf("a disable whose unlink LANDED reported failure: %v — the sentinel is already gone, so "+
+			"the caller would keep CDR enabled against a disk that says disabled, and skip the audit", err)
 	}
-	if !strings.Contains(err.Error(), "sync sentinel directory") {
-		t.Fatalf("error %q does not name the failing step", err)
+	if cdrRuntimeEnabled() {
+		t.Fatal("the sentinel survived the disable")
+	}
+	if cdrActiveConfig().Enabled {
+		t.Fatal("cfg.Enabled is still true while the sentinel is gone: memory contradicts the visible file")
+	}
+}
+
+// TestCDRSentinel_EnableThatLandedFollowsTheDisk is the same rule on the create
+// side, and the one fileutil names explicitly. AtomicWrite returns
+// ErrReplacedNotSynced from AFTER its rename, so the sentinel is at the path and
+// the next boot will read CDR enabled; rolling the in-memory flag back would
+// leave the process running unprotected against a disk that enables CDR, and —
+// on the enroll path — skip both initCDRClient and the health poller for an
+// instance the next restart brings up live. The fault is injected at the
+// package's own seam because fileutil's are unexported.
+func TestCDRSentinel_EnableThatLandedFollowsTheDisk(t *testing.T) {
+	redirectSentinelToTempDir(t)
+	withActiveCDRConfig(t, CDRConfig{})
+	prev := cdrSentinelAtomicWrite
+	target := cdrRuntimeEnabledPath // the test's own tmp path, not the argument
+	cdrSentinelAtomicWrite = func(path string, _ []byte, _ os.FileMode) error {
+		if path != target {
+			return fmt.Errorf("unexpected sentinel path %q", path)
+		}
+		// Exactly AtomicWriteInfo's post-rename failure: the target already
+		// carries the new content, only the directory fsync failed.
+		if err := os.WriteFile(target, nil, 0o600); err != nil {
+			return err
+		}
+		return fmt.Errorf("atomic write %q: parent dir fsync: %w: %w", target,
+			errors.New("injected"), fileutil.ErrReplacedNotSynced)
+	}
+	t.Cleanup(func() { cdrSentinelAtomicWrite = prev })
+
+	if err := setCDREnabledRuntime(true); err != nil {
+		t.Fatalf("an enable whose rename LANDED reported failure: %v — the sentinel is at the path, so "+
+			"the caller would run unprotected against a disk that enables CDR at the next boot", err)
+	}
+	if !cdrRuntimeEnabled() {
+		t.Fatal("the sentinel is not at the path")
 	}
 	if !cdrActiveConfig().Enabled {
-		t.Fatal("a disable whose durability could not be confirmed still flipped cfg.Enabled off: " +
-			"the process must keep the posture it can account for")
+		t.Fatal("cfg.Enabled is false while the sentinel is present: memory contradicts the visible file")
+	}
+}
+
+// TestCDRSentinel_EnableThatDidNotLandIsAnError is the negative control for both
+// gates above: a failure BEFORE the rename changed nothing, so it must stay an
+// error and must NOT flip the flag. Without this, "treat a durability fault as
+// success" would read as a blanket rule rather than the landed/not-landed
+// distinction it is.
+func TestCDRSentinel_EnableThatDidNotLandIsAnError(t *testing.T) {
+	redirectSentinelToTempDir(t)
+	withActiveCDRConfig(t, CDRConfig{})
+	prev := cdrSentinelAtomicWrite
+	cdrSentinelAtomicWrite = func(string, []byte, os.FileMode) error {
+		return errors.New("injected pre-rename fault")
+	}
+	t.Cleanup(func() { cdrSentinelAtomicWrite = prev })
+
+	err := setCDREnabledRuntime(true)
+	if err == nil {
+		t.Fatal("a create that never landed reported success")
+	}
+	if !strings.Contains(err.Error(), "write sentinel") {
+		t.Fatalf("error %q does not name the failing step", err)
+	}
+	if cdrActiveConfig().Enabled {
+		t.Fatal("cfg.Enabled flipped on a create that never landed")
+	}
+	if cdrRuntimeEnabled() {
+		t.Fatal("cdrRuntimeEnabled() = true after a create that never landed")
 	}
 }
 
@@ -391,14 +499,23 @@ func TestCDRSentinel_WriteHalfKeepsTheDurableChokepoint(t *testing.T) {
 				"directory, replaces rather than follows a planted symlink, and reports to storage health", banned)
 		}
 	}
-	for _, required := range []string{"fileutil.AtomicWrite", "cdrSentinelSyncDir", "os.Remove"} {
+	for _, required := range []string{"cdrSentinelAtomicWrite", "cdrSentinelSyncDir", "os.Remove"} {
 		if !called[required] {
 			t.Errorf("setCDRRuntimeEnabled no longer calls %s: %s", required, map[string]string{
-				"fileutil.AtomicWrite": "the create would not be durable",
-				"cdrSentinelSyncDir":   "the unlink would not be durable",
-				"os.Remove":            "the disable transition is gone",
+				"cdrSentinelAtomicWrite": "the create would not be durable",
+				"cdrSentinelSyncDir":     "the unlink would not be durable",
+				"os.Remove":              "the disable transition is gone",
 			}[required])
 		}
+	}
+	// The seams must still default to the production owners: §1 proves the
+	// create reaches the chokepoint through cdrSentinelAtomicWrite, and these
+	// identities keep a future edit from pointing either seam elsewhere.
+	if reflect.ValueOf(cdrSentinelAtomicWrite).Pointer() != reflect.ValueOf(fileutil.AtomicWrite).Pointer() {
+		t.Error("cdrSentinelAtomicWrite is not fileutil.AtomicWrite: the create is off the durable-write chokepoint")
+	}
+	if reflect.ValueOf(cdrSentinelSyncDir).Pointer() != reflect.ValueOf(fileutil.SyncDir).Pointer() {
+		t.Error("cdrSentinelSyncDir is not fileutil.SyncDir: the unlink is off the directory-fsync owner")
 	}
 	if t.Failed() {
 		t.Logf("calls found: %v", called)

@@ -100,15 +100,28 @@ renames OVER a symlink standing at the predictable path rather than writing
 through it and reports to the CHAOS-45 observers, so a read-only or full data
 directory now degrades the storage row and fires the same alert it does for
 every other persisted store instead of reaching only the admin who clicked;
-DISABLE fsyncs the parent directory, but ONLY when a file was actually removed,
-so an already-absent sentinel stays the idempotent no-op it has always been; and
-a failure in either direction leaves `cfg.Enabled` unchanged in memory, so the
-process keeps the posture whose durability it could confirm. Six gates including
-two negative controls and a structural wall over the function's own call set,
-with five mutations each caught — the discriminating one is `WriteFileExclusive`
-(durable, but deliberately OFF the observed chokepoint), the plausible wrong fix,
-caught by the observability gates and NOT by the symlink gate since it clears the
-link itself. **Deliberately NOT done, and recorded:** a boot-time check that
+DISABLE fsyncs the parent directory, and an already-absent sentinel still
+confirms an earlier removal so the retry after a failed toggle can complete what
+that toggle could not. **The rule an independent review had to teach this fix**
+(three defects, one mistake wearing three hats): both durable operations CHANGE
+THE FILE FIRST and confirm it second — a directory entry cannot be fsynced before
+it exists or after it is gone — so a failure of the CONFIRMING fsync is not
+"nothing happened", and `fileutil` already says so for its own half
+(`ErrReplacedNotSynced`: "callers running compensating rollbacks must NOT restore
+prior in-memory state — memory would then contradict the visible file"). The
+first shape returned those failures as errors, which made `setCDREnabledRuntime`
+keep the OLD flag against a disk holding the NEW state and `apiCDRConfigToggle`
+answer 500 before auditing: the in-memory/on-disk divergence this round exists to
+remove, reintroduced on the failure branch, and one of that shape's own gates
+ASSERTED it as the intended contract. Shipped instead: a landed-but-unconfirmed
+change reports success, takes the in-memory flag with it and logs the unconfirmed
+durability; only a change that did not land is an error. Eleven gates including
+two negative controls and a structural wall over the function's own call set
+(plus the identity of both injectable seams), with six mutations each caught and
+the three review defects pinned by exactly one gate each; the most discriminating
+is `WriteFileExclusive` (durable, but deliberately OFF the observed chokepoint),
+the plausible wrong fix, caught by the observability gates and NOT by the symlink
+gate since it clears the link itself. **Deliberately NOT done, and recorded:** a boot-time check that
 re-enables, or merely warns, when the registry holds instances and the sentinel
 is absent — that disk state is IDENTICAL to an administrator who disabled CDR
 and kept the enrollment, so the inference is wrong for a legitimate

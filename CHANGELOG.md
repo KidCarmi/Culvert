@@ -34,7 +34,16 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   process on its previous posture, and the failure is counted, surfaced in the
   operator contract's storage row and alerted like any other failed durable
   write, instead of reaching only the one admin who clicked. An already-absent
-  sentinel stays the idempotent no-op it has always been.
+  sentinel stays the idempotent no-op it has always been, and still confirms
+  the durability of an earlier removal, so the retry after a failed toggle can
+  complete what that toggle could not. Both durable operations change the file
+  before they can confirm it — a directory entry cannot be fsynced before it
+  exists or after it is gone — so a failure of the *confirming* fsync is
+  reported as what it is: the change has taken effect for every reader and for
+  the next boot, the API answers 200, the pool transition and the audit entry
+  both happen, and the unconfirmed durability is logged. A **500** is reserved
+  for a change that did not take effect at all, and leaves the running process
+  on its previous posture.
 - **The admin-panel IP allowlist can no longer lock out the admin who sets
   it, and a save that failed is no longer reported as saved (F11).**
   `POST /api/ui-allow-ips` accepted a list that left out the caller's own

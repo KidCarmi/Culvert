@@ -127,7 +127,13 @@ Two ways to turn CDR on, and either one is enough — you do not need both:
    > reach the disk and the running process kept its previous posture: retry
    > it, and check the operator contract's storage row, because a failure
    > here is counted and alerted exactly like a failed write of any other
-   > persisted store. Up to and including v0.1 the create was a plain
+   > persisted store. A **200** means the change is on the disk; if the
+   > directory fsync that *confirms* it could not complete, the change has
+   > still taken effect for every reader and for the next boot, and the log
+   > carries `the runtime-enable sentinel is … but its directory fsync did not
+   > confirm` — the state is correct, only its survival of an immediate crash
+   > is not guaranteed, so repeat the toggle once the volume is healthy.
+   > Up to and including v0.1 the create was a plain
    > `os.WriteFile`: a power loss, kernel panic or node reboot within the
    > filesystem's writeback window (ext4's default is five seconds) could lose
    > an enablement the API had already confirmed, leaving the instance

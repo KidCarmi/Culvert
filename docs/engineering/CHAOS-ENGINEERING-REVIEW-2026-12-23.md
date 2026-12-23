@@ -100,7 +100,9 @@ attacker, no unusual configuration and no second fault.
 | 4 | Data directory read-only or full when the toggle is written | `os.WriteFile` fails, HTTP 500 to the one admin who clicked. The storage row of the operator contract, its metric and its alert do not move — the write was never at the chokepoint that counts them. | Routed through `fileutil.AtomicWrite`, so the failure degrades the storage row and fires the same alert as every other persisted store, and a later success clears it by evidence. |
 | 5 | A symlink stands at `<dataDir>/cdr_enabled` | `O_CREAT` without `O_EXCL`/`O_NOFOLLOW` writes **through** it; a target on a tmpfs the next boot clears reads back as "never enabled". `perm` applies only on creation, so a pre-existing mode is kept. | The rename replaces whatever stands at the path with a 0600 regular file this call created. |
 | 6 | Toggle called on an already-absent sentinel | Idempotent no-op. | Unchanged — nothing was altered, so nothing is fsynced and no directory is opened. |
-| 7 | Parent-directory fsync itself fails (EIO) on a disable | Not reachable; no fsync existed. | Reported, not swallowed. `setCDREnabledRuntime` stops on the error, so the process keeps CDR **enabled** — the stricter of the two postures — rather than diverging from what the next boot will read. |
+| 7 | The *confirming* parent-directory fsync fails (EIO) after a successful unlink | Not reachable; no fsync existed. | The unlink has already landed, so memory follows the disk: `cfg.Enabled` goes false, the pool transition and the audit entry both happen, the API answers 200, and the unconfirmed durability is logged. See §9a — the first shape of this fix got this backwards. |
+| 8 | `AtomicWrite` returns `ErrReplacedNotSynced` on an enable (rename succeeded, directory fsync failed) | Not reachable. | Same rule, and the one `fileutil` names explicitly: the sentinel is at the path, so the flag follows it rather than rolling back. |
+| 9 | The operator retries a disable whose fsync did not confirm | Not reachable. | The retry finds nothing to unlink and still fsyncs the directory, so it can confirm what the first call could not. A missing data directory is tolerated as the state already asked for. |
 
 ---
 
@@ -238,6 +240,56 @@ distinction, because it is the plausible wrong fix.
 
 ---
 
+## 9a. Review follow-up — three defects in the fix itself
+
+An independent review of the first shape of this fix found three, all one
+mistake wearing three hats, and the mistake is the one `internal/fileutil`
+already documents against. **Both durable operations change the file before they
+can confirm it** — a directory entry cannot be fsynced before it exists or after
+it is gone — so a failure of the confirming fsync is not "nothing happened".
+
+1. **The disable reported a landed unlink as a failure.** `os.Remove` succeeds,
+   `SyncDir` fails; the first shape returned that error, so
+   `setCDREnabledRuntime` kept `cfg.Enabled` TRUE and `apiCDRConfigToggle`
+   answered 500 *before* `auditEventDiff`. Durable state said "CDR off", the
+   process ran with CDR on, the operator was told the disable failed, and there
+   was no audit record — and at the next restart a `fail_mode: closed`
+   deployment forwarded unscannable documents with no block and no counter
+   movement. That is the exact outcome this round set out to eliminate,
+   reintroduced on the failure branch. The shipped comment even asserted the
+   opposite ("the running process keeps the posture whose durability it could
+   confirm"); the posture it kept was the one whose only durable record it had
+   just deleted.
+2. **The enable ignored `ErrReplacedNotSynced`**, whose own doc comment says
+   "callers running compensating rollbacks must NOT restore prior in-memory
+   state on this error — memory would then contradict the visible file, and a
+   restart would load the 'rolled back' content anyway". The sentinel is at the
+   path after the rename, so rolling the flag back left the process running
+   unprotected against a disk that enables CDR at the next boot — and on the
+   enroll path reported `autoEnable.succeeded=false`, skipping both
+   `initCDRClient` and the health poller for an instance the next restart brings
+   up live.
+3. **The "already absent" arm returned success without syncing**, on the premise
+   that an absent sentinel has nothing to make durable. False immediately after
+   an unconfirmed unlink in the same boot: call 1 removes and fails its fsync,
+   the operator retries exactly as the new operator note instructs, and call 2
+   reports a durable success over an unlink still in the page cache.
+
+All three are now one rule, stated once in the function's own comment and pinned
+by one gate each: **a landed-but-unconfirmed change reports success, takes the
+in-memory flag with it, and logs the unconfirmed durability; only a change that
+did not land is an error.** The fourth finding was that the operator note and
+the changelog both asserted "a 500 means the decision did not reach the disk",
+which was false for the two landed cases — true again now that 500 is reserved
+for them, with the 200-with-unconfirmed-durability case spelled out alongside it.
+
+Worth recording for the register's own sake: the first shape passed all six of
+its original gates, and one of those gates actively *asserted* defect 1 as the
+intended contract. A suite written against the author's model of the fix
+confirms that model. The review was not optional polish.
+
+---
+
 ## 10. What this round verified already handles failure correctly
 
 - **`internal/fileutil.AtomicWrite` is a genuine durable-write chokepoint**, not
@@ -265,16 +317,20 @@ distinction, because it is the plausible wrong fix.
 
 ## 11. Tests
 
-Six gates in `cdr_enable_sentinel_durability_chaos151_test.go`, including two
-negative controls, plus a structural wall. Every one was mutation-tested.
+Eleven gates in `cdr_enable_sentinel_durability_chaos151_test.go`, including
+two negative controls, plus a structural wall. Every one was mutation-tested.
 
 | Gate | Asserts |
 |---|---|
 | `EnableRoutesThroughDurableChokepoint` | The create is observed at the `fileutil` chokepoint; the sentinel is a 0600 regular file; no `cdr_enabled.tmp.*` survives |
 | `EnableReplacesAPlantedSymlink` | A symlink at the path is replaced, not followed; the foreign target is never created |
 | `EnableFailureReachesStorageHealth` | A failing create is reported to the durable-write failure observer, names its step, and leaves `cdrRuntimeEnabled()` false |
-| `DisableFsyncsTheUnlink` | A real unlink fsyncs the parent directory exactly once — and (negative control) an already-absent sentinel fsyncs nothing |
-| `DisableReportsAnUnsyncableDirectory` | An fsync fault is wrapped and returned, and `cfg.Enabled` stays **true**: the process keeps the posture it can account for |
+| `DisableFsyncsTheUnlink` | A real unlink fsyncs the parent directory exactly once, and the enable path does not touch that seam |
+| `DisableRetryCanStillConfirmDurability` | The retry after an unconfirmed fsync fsyncs again rather than returning early on "already absent" |
+| `DisableToleratesAMissingDirectory` | Negative control: no data directory cannot hold a sentinel, so the idempotent no-op stays a no-op rather than becoming an error |
+| `DisableThatLandedFollowsTheDisk` | An unlink that landed reports success and takes `cfg.Enabled` with it, rather than keeping a posture whose only durable record it just deleted |
+| `EnableThatLandedFollowsTheDisk` | `ErrReplacedNotSynced` is treated as landed: the flag follows the file that is already at the path |
+| `EnableThatDidNotLandIsAnError` | Negative control: a failure *before* the rename stays an error and does not flip the flag |
 | `LostCreateVoidsTheFailClosedPosture` | The stakes, through the production decision functions: with the sentinel gone, `cdrUnavailableFailsClosed` is false, `cdrUnavailableOutcome` returns a PASS, and `culvert_cdr_fail_closed_total` does not move |
 | `WriteHalfKeepsTheDurableChokepoint` | Structural wall over `setCDRRuntimeEnabled`'s own call set: no `os.WriteFile`/`os.Create`/`os.OpenFile`, and `fileutil.AtomicWrite`, `cdrSentinelSyncDir` and `os.Remove` all still present |
 
@@ -282,11 +338,15 @@ Mutations, each applied to the shipped function and run against the suite:
 
 | Mutation | Caught by |
 |---|---|
-| M1 — the pre-fix `os.WriteFile` create | chokepoint, symlink, storage-health, wall (4 gates) |
-| M2 — the unlink loses its directory fsync | `DisableFsyncsTheUnlink`, `DisableReportsAnUnsyncableDirectory`, wall |
-| M3 — fsync even when nothing was unlinked | `DisableFsyncsTheUnlink` only (its negative control) |
-| M4 — the fsync error is swallowed | `DisableReportsAnUnsyncableDirectory` only |
+| M1 — the pre-fix `os.WriteFile` create | chokepoint, symlink, storage-health, wall |
+| M2 — the unlink loses its directory fsync | `DisableFsyncsTheUnlink`, `DisableRetryCanStillConfirmDurability` |
+| M3 — the "already absent" arm returns without syncing | `DisableRetryCanStillConfirmDurability` only |
+| M4 — a landed-but-unconfirmed unlink is reported as an error | `DisableThatLandedFollowsTheDisk` only |
 | M5 — `WriteFileExclusive`: durable, but off the observed chokepoint | chokepoint, storage-health, wall — and **not** the symlink gate, since it clears the link itself, which is exactly the discrimination §9 needs |
+| M6 — `ErrReplacedNotSynced` treated as a failure | `EnableThatLandedFollowsTheDisk` only |
+
+M3, M4 and M6 are the three defects the independent review found in the first
+shape of this fix (§9a), each now pinned by exactly one gate.
 
 `LostCreateVoidsTheFailClosedPosture` passes under every mutation, as intended:
 it documents the stakes, not the fix, and is recorded as such rather than
@@ -306,10 +366,10 @@ with that toolchain — **not** the container's older `golangci-lint` on `PATH`
 | Check | Command | Result |
 |---|---|---|
 | Focused gates | `go test -run 'TestCDRSentinel_' -count=1 .` | pass |
-| Mutation suite | five mutations, suite per mutation | all caught (table above) |
+| Mutation suite | six mutations, suite per mutation | all caught (table above) |
 | CDR surface | `go test -run 'CDR\|Cdr\|cdr' -count=1 .` | pass (4.6 s) |
-| CDR surface under race | `go test -race -count=1 -run 'TestCDRSentinel_\|CDR\|Cdr' .` | pass (24.7 s) |
-| Root determinism (the Deep gate's own command, root package) | `TEST_SEED=20260421 go test -count=2 -shuffle=on -timeout=25m .` | pass (917 s) |
+| CDR surface under race | `go test -race -count=1 -run 'TestCDRSentinel_\|CDR\|Cdr' .` | pass (25.8 s on the shipped shape) |
+| Root determinism (the Deep gate's own command, root package) | `TEST_SEED=20260421 go test -count=2 -shuffle=on -timeout=25m .` | pass (917 s before the review follow-up, 883 s after) |
 | Isolation of the shared globals these gates touch | `TEST_SEED=20260421 go test -count=2 -shuffle=on -run 'CDR\|Cdr\|cdr\|Storage\|Support' .` | pass (12.5 s) |
 | Vet | `go vet ./...` | clean |
 | Module tidiness | `go mod tidy -diff` | no drift |

@@ -19,6 +19,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -457,21 +458,21 @@ func cdrRuntimeEnabled() bool {
 	return err == nil && !info.IsDir()
 }
 
-// cdrSentinelSyncDir fsyncs the sentinel's parent directory so an UNLINK is
-// durable. A seam for this package's tests only — production always uses
-// fileutil.SyncDir, the one owner of the directory-fsync rule
-// (internal/fileutil/syncdir.go), which already treats a filesystem that
-// cannot fsync a directory at all as success. The STRICT form is deliberate:
-// unlike AtomicWrite, which tolerates an unopenable parent because its bytes
-// are already renamed into place, this call is the only durability this
-// transition gets, and the directory in question is the data directory the
-// process opens for every store it loads.
-var cdrSentinelSyncDir = fileutil.SyncDir
+// cdrSentinelAtomicWrite and cdrSentinelSyncDir are the sentinel's two durable
+// operations. Seams for this package's tests only — production always uses
+// fileutil.AtomicWrite, the durable-write chokepoint, and fileutil.SyncDir, the
+// one owner of the directory-fsync rule (internal/fileutil/syncdir.go), which
+// already treats a filesystem that cannot fsync a directory at all as success.
+// Neither fault is injectable from outside internal/fileutil, whose own seams
+// are unexported, and both classifications below are the part of this change
+// most worth a gate.
+var (
+	cdrSentinelAtomicWrite = fileutil.AtomicWrite
+	cdrSentinelSyncDir     = fileutil.SyncDir
+)
 
 // setCDRRuntimeEnabled creates or removes the runtime-enable sentinel.
-// Called by the admin toggle handler and the auto-enable-on-enroll
-// path.  Errors are returned for the caller to surface in audit logs —
-// a failed write means the next boot will see the previous state.
+// Called by the admin toggle handler and the auto-enable-on-enroll path.
 //
 // CHAOS-151 — BOTH transitions are made DURABLE, because the caller's contract
 // ("setCDREnabledRuntime is durable-or-nothing", cdr_ui.go) was not implemented
@@ -504,16 +505,26 @@ var cdrSentinelSyncDir = fileutil.SyncDir
 //     data directory that has gone read-only or full now degrades the storage
 //     row and fires the same alert it does for every other persisted store
 //     instead of reaching only the one admin who clicked.
-//   - DISABLE fsyncs the parent directory, but ONLY when a file was actually
-//     removed: an already-absent sentinel is the idempotent no-op it has always
-//     been, with nothing to make durable and no directory to open. Losing an
-//     unlink re-enables a control, which is the safe direction, but a toggle
-//     whose two halves have different durability is an operational surprise of
-//     its own and the fix for one is the fix for both.
+//   - DISABLE fsyncs the parent directory, because losing an unlink re-enables
+//     a control the operator turned off; the toggle's two halves having
+//     different durability is an operational surprise of its own, and the fix
+//     for one is the fix for both.
 //
-// A failure in either direction leaves cfg.Enabled unchanged in memory
-// (setCDREnabledRuntime stops on the error), so the running process keeps the
-// posture whose durability it could confirm.
+// WHAT AN ERROR FROM THIS FUNCTION MEANS, and why the distinction is
+// load-bearing. Both durable operations CHANGE THE FILE FIRST and confirm the
+// change second — a directory entry cannot be fsynced before it exists or after
+// it is gone — so a failure of the confirming fsync is NOT "nothing happened".
+// fileutil states the rule for its own half: on ErrReplacedNotSynced "callers
+// running compensating rollbacks must NOT restore prior in-memory state —
+// memory would then contradict the visible file, and a restart would load the
+// 'rolled back' content anyway". Reporting such a failure as an error here
+// would make setCDREnabledRuntime keep the OLD flag against a disk that already
+// holds the new state, and apiCDRConfigToggle answer 500 before auditing — the
+// in-memory/on-disk divergence this change exists to remove, reintroduced on
+// the failure branch. So a LANDED-but-unconfirmed change reports success and
+// logs the unconfirmed durability; only a change that did NOT land is an error.
+// On the enable path the operator also has the storage row and its alert,
+// because the chokepoint's failure observer has already fired.
 func setCDRRuntimeEnabled(on bool) error {
 	dir := filepath.Dir(cdrRuntimeEnabledPath)
 	if !on {
@@ -522,12 +533,17 @@ func setCDRRuntimeEnabled(on bool) error {
 			// The unlink is in the page cache like any other metadata
 			// change; without this fsync a crash can bring the sentinel
 			// back and re-enable a control the operator turned off.
-			if serr := cdrSentinelSyncDir(dir); serr != nil {
-				return fmt.Errorf("cdr toggle: sync sentinel directory: %w", serr)
-			}
+			noteCDRSentinelSync(cdrSentinelSyncDir(dir), "removed")
 		case os.IsNotExist(err):
-			// Already disabled: nothing was changed, so there is nothing
-			// to make durable.
+			// THIS call unlinked nothing, but an earlier call in this boot
+			// may have unlinked without confirming its fsync — the operator
+			// is told to retry such a toggle, and a retry must be able to
+			// confirm it. Syncing an unchanged directory is harmless and
+			// admin-rate; a directory that is not there cannot hold a
+			// sentinel, which is the state being asked for.
+			if serr := cdrSentinelSyncDir(dir); serr != nil && !os.IsNotExist(serr) {
+				noteCDRSentinelSync(serr, "already absent")
+			}
 		default:
 			return fmt.Errorf("cdr toggle: remove sentinel: %w", err)
 		}
@@ -540,10 +556,29 @@ func setCDRRuntimeEnabled(on bool) error {
 			return fmt.Errorf("cdr toggle: mkdir: %w", err)
 		}
 	}
-	if err := fileutil.AtomicWrite(cdrRuntimeEnabledPath, nil, 0o600); err != nil {
+	if err := cdrSentinelAtomicWrite(cdrRuntimeEnabledPath, nil, 0o600); err != nil {
+		if errors.Is(err, fileutil.ErrReplacedNotSynced) {
+			// The rename already put the sentinel at the path: every reader
+			// sees CDR enabled and so will the next boot. Rolling the
+			// in-memory flag back would contradict the visible file.
+			noteCDRSentinelSync(err, "created")
+			return nil
+		}
 		return fmt.Errorf("cdr toggle: write sentinel: %w", err)
 	}
 	return nil
+}
+
+// noteCDRSentinelSync logs a durable-sentinel change whose fsync did not
+// confirm. state names what the on-disk sentinel now IS, so the line says which
+// posture is unconfirmed rather than which operation was attempted. A nil err
+// is the ordinary confirmed case and logs nothing.
+func noteCDRSentinelSync(err error, state string) {
+	if err == nil {
+		return
+	}
+	logger.Printf("CDR: the runtime-enable sentinel is %s, visible to every reader, but its directory fsync did not confirm, so survival across an immediate crash is not guaranteed: %q",
+		state, sanitizeLog(err.Error()))
 }
 
 // setCDREnabledRuntime flips the in-memory cfg.Enabled AND the
