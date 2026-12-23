@@ -95,6 +95,20 @@ func resetProxyAuthPostureForTest() {
 	}
 }
 
+// ownProxyAuthPostureForTest gives the global cfg a fresh, not established
+// posture for the test and puts the previous ratchet back at cleanup, so an
+// activation the test performs neither depends on nor leaks into the posture
+// of the tests around it.
+func ownProxyAuthPostureForTest(t *testing.T) {
+	t.Helper()
+	c := cfg
+	if c == nil {
+		return
+	}
+	prev := c.authPosture.Swap(new(authposture.Ratchet))
+	t.Cleanup(func() { c.authPosture.Store(prev) })
+}
+
 // restartNode simulates a process restart on the same data: a new Config (the
 // in-memory posture is gone), the registry reloaded from its file and the
 // marker reopened, then the migration step startup runs.

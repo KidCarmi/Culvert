@@ -144,8 +144,8 @@ func TestConfigSurfaces_SnapshotCapParity(t *testing.T) {
 	// validateConfigSnapshot (controlplane.go) enforces exactly this many
 	// per-slice caps. If you add a capped field there, register it here (and
 	// vice versa) — the two tables must move in lockstep.
-	if capped != 22 {
-		t.Errorf("registry declares %d capped ConfigSnapshot fields; validateConfigSnapshot enforces 22 — the tables drifted", capped)
+	if capped != 24 {
+		t.Errorf("registry declares %d capped ConfigSnapshot fields; validateConfigSnapshot enforces 24 — the tables drifted", capped)
 	}
 }
 
@@ -949,10 +949,12 @@ var snapshotApplyFuncs = map[string]bool{
 	"applyConfigSnapshot":                 true, // controlplane_snapshot.go
 	"applySnapshotPolicyAndTraffic":       true,
 	"applySnapshotBlocklist":              true, // T3 P1: blocklist step, split out of applySnapshotPolicyAndTraffic
+	"applySnapshotDPI":                    true, // CFG-001: DPI patterns + bypass hosts, one install
 	"applySnapshotTrafficExceptBlocklist": true, // T3 P1: the rest, shared by the full + delta apply paths
 	"applySnapshotAdmission":              true, // IP filter + rate-limit wiring, shared by full and delta snapshots
 	"applySnapshotClusterRuntime":         true,
 	"applySnapshotSessionSecret":          true,
+	"applySnapshotThreatFeedData":         true, // presence amendment: per-map threat feed apply
 	"applySnapshotExtendedState":          true,
 	"applySnapshotSaaSFeed":               true, // F3a-2: SaaS feed config + category overrides
 	"applyExternalAuthSnapshotSettings":   true,

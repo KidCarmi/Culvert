@@ -118,6 +118,7 @@ func resolveFeedAuthority(in resolveFeedAuthorityInput) feedAuthorityResolution 
 		MirrorStatus: saasFeedAuthorityAbsent,
 	}
 	cfg, err := ResolveSaaSFeedConfig(&AdminSettings{
+		SaaSStoreSchemaVersion: in.Durable.SchemaVersion, // a newer schema is refused: never a fetch
 		SaaSFeedManaged:        in.Durable.Managed,
 		SaaSFeedEnabled:        in.Durable.Enabled,
 		SaaSFeedURL:            in.Durable.URL,

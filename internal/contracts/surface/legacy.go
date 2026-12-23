@@ -43,7 +43,7 @@ import (
 //
 // Bounds: a value-dependent defect is invisible to key parity (the IP-filter
 // "Off" radio posts ipFilterMode:"", a key the handler decodes; the handler
-// reading "" as "unchanged" is a behavioural finding, not a static one); a
+// once read "" as "unchanged", a behavioural finding, not a static one); a
 // template path ("/api/x/{…}") is matched by its literal head; a DYNAMIC path
 // or body is not compared.
 

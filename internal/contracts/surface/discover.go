@@ -53,6 +53,16 @@ type Options struct {
 	// Either way the tree's release builds are checked against it
 	// (releaseEvidence).
 	Variants map[string][]Variant
+	// DepsFromExport loads every package outside the checkout from compiler
+	// export data instead of type-checking it from source (ADR-0067). It is
+	// for this repository's test suites only: `go list -export` COMPILES the
+	// packages it lists, the analysed tree included, and the trusted
+	// product-contracts job never builds the pull request's tree. No non-test
+	// file may set it (TestDepsFromExport_OnlyTestsSetIt in cmd/contractcheck).
+	DepsFromExport bool
+	// noReplaceRoots drops the in-checkout replace roots of DepsFromExport,
+	// for the negative control that proves checkoutSyntax fails closed.
+	noReplaceRoots bool
 	// skipEvidence turns that check off for this package's miniature
 	// fixtures, which have no release builds; unexported, so no caller
 	// outside the package can.
@@ -124,10 +134,15 @@ type discoverer struct {
 	// (discover_jsonstore.go).
 	jsonSites  []JSONSite
 	jsonUnread []string
+	// export and noRoots are Options.DepsFromExport and noReplaceRoots
+	// (discover_exportdeps.go).
+	export  bool
+	noRoots bool
 }
 
 // Discover finds every declaration point of the given products in the
-// repository at repo. It never builds or runs the analysed code.
+// repository at repo. It never builds or runs the analysed code, unless a
+// test sets Options.DepsFromExport.
 func Discover(repo string, products []Product, opts Options) (*Inventory, error) {
 	abs, err := filepath.Abs(repo)
 	if err != nil {
@@ -143,6 +158,8 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 		bodies:   map[string]*RouteBody{},
 		setBools: map[string]bool{},
 		flagSets: map[string][]string{},
+		export:   opts.DepsFromExport,
+		noRoots:  opts.noReplaceRoots,
 	}
 	if d.decoders == nil {
 		d.decoders = DefaultDecoders
@@ -177,7 +194,10 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 func (d *discoverer) product(p Product, v Variant, first bool, base []string) (map[string]bool, error) {
 	// Each variant is a separate load: its own file set, type objects and
 	// env sinks (discover_env.go keys them by type object).
-	d.fset = token.NewFileSet()
+	// One process-wide file set: a file outside the checkout parsed by an
+	// earlier load is reused (discover_parsecache.go), and its positions
+	// must resolve in this load's file set.
+	d.fset = outsideParseFset
 	d.sinks = map[types.Object]map[int]bool{}
 	d.analyzed = map[string]bool{}
 	// A route handler names a package of this load; one left from an earlier
@@ -185,20 +205,27 @@ func (d *discoverer) product(p Product, v Variant, first bool, base []string) (m
 	d.handlers = nil
 	d.variant = v.String()
 	env, buildFlags := v.loadEnv(base)
+	dir := filepath.Join(d.repo, p.ModuleDir)
+	patterns, err := d.loadPatterns(dir)
+	if err != nil {
+		return nil, err
+	}
 	cfg := &packages.Config{
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedSyntax |
-			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
-		Dir:        filepath.Join(d.repo, p.ModuleDir),
+		Mode:       d.loadMode(),
+		Dir:        dir,
 		Fset:       d.fset,
 		Env:        env,
 		BuildFlags: buildFlags,
 		ParseFile:  d.parseFile,
 	}
-	loaded, err := packages.Load(cfg, "./...")
+	loaded, err := d.load(cfg, patterns)
 	if err != nil {
 		return nil, fmt.Errorf("surface: load %s for %s: %w", p.ModuleDir, v, err)
 	}
 	reach, external := d.reachable(loaded, p.Main)
+	if err := d.checkoutSyntax(reach); err != nil {
+		return nil, fmt.Errorf("surface: load %s for %s: %w", p.ModuleDir, v, err)
+	}
 	d.loadErrors(loaded, reach, first)
 	if len(reach) == 0 {
 		return nil, fmt.Errorf("surface: product main %q not found in %s for %s", p.Main, p.ModuleDir, v)
@@ -224,7 +251,7 @@ func (d *discoverer) product(p Product, v Variant, first bool, base []string) (m
 	d.jsonStores(p.Component, reach)
 	// Every package main in the module must be a declared product or tool.
 	for _, lp := range loaded {
-		if lp.Name == "main" {
+		if lp.Name == "main" && d.ownModule(lp) {
 			d.add(Decl{Kind: KindMain, Component: p.Component, Key: lp.PkgPath, Pos: d.relDir(lp.GoFiles)})
 		}
 	}
@@ -306,20 +333,86 @@ func (d *discoverer) parseFile(fset *token.FileSet, filename string, src []byte)
 	if d.insideRepo(filename) {
 		return parser.ParseFile(fset, filename, src, parser.AllErrors|parser.ParseComments|parser.SkipObjectResolution)
 	}
+	return parseOutside(fset, filename, src)
+}
+
+// parseOutsideUncached parses a file outside the checkout and strips it as
+// parseFile describes. parseOutside memoizes it.
+func parseOutsideUncached(fset *token.FileSet, filename string, src []byte) (*ast.File, error) {
 	f, err := parser.ParseFile(fset, filename, src, parser.SkipObjectResolution)
 	if f == nil {
 		return nil, err
 	}
 	for _, decl := range f.Decls {
-		if fd, ok := decl.(*ast.FuncDecl); ok && fd.Body != nil {
-			at := fd.Body.Lbrace
-			fd.Body.List = []ast.Stmt{&ast.ExprStmt{X: &ast.CallExpr{
-				Fun: &ast.Ident{NamePos: at, Name: "panic"}, Lparen: at, Rparen: at,
-				Args: []ast.Expr{&ast.BasicLit{ValuePos: at, Kind: token.INT, Value: "0"}},
-			}}}
+		switch dd := decl.(type) {
+		case *ast.FuncDecl:
+			if dd.Body != nil {
+				at := dd.Body.Lbrace
+				dd.Body.List = []ast.Stmt{&ast.ExprStmt{X: &ast.CallExpr{
+					Fun: &ast.Ident{NamePos: at, Name: "panic"}, Lparen: at, Rparen: at,
+					Args: []ast.Expr{&ast.BasicLit{ValuePos: at, Kind: token.INT, Value: "0"}},
+				}}}
+			}
+		case *ast.GenDecl:
+			if dd.Tok == token.VAR {
+				for _, spec := range dd.Specs {
+					for _, v := range spec.(*ast.ValueSpec).Values {
+						emptyCompositeLits(v)
+					}
+				}
+			}
 		}
 	}
 	return f, err
+}
+
+// emptyCompositeLits drops the elements of every composite literal in a
+// package-level variable initializer OUTSIDE the checkout, for the reason
+// function bodies are replaced: importers need the variable's type, never
+// its value, and the standard library's tables (unicode, idna, norm) made
+// type-checking these elements the largest share of every load. A
+// literal's type is its type expression, except an array literal of
+// length [...], whose length IS its element count: an unkeyed one is
+// rewritten to the identical type [N]T, and a keyed one (its length
+// follows from constant index values) keeps its elements, with only the
+// literals nested inside it emptied. The operand of len or cap is left
+// whole: len of an array is constant only when the operand holds no
+// function call or receive, so emptying [64]int{f()} would turn
+// uint64(1) << len(...) from a valid shift into an overflowing constant.
+// The callee is unparenthesised first: (len)(x) and ((len))(x) are the
+// same builtin call, and parentheses are the only other way to spell it,
+// since a builtin can be neither renamed nor passed as a value.
+func emptyCompositeLits(e ast.Expr) {
+	ast.Inspect(e, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && (id.Name == "len" || id.Name == "cap") {
+				return false
+			}
+		}
+		lit, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		if at, ok := lit.Type.(*ast.ArrayType); ok {
+			if open, ok := at.Len.(*ast.Ellipsis); ok {
+				if keyedElements(lit.Elts) {
+					return true
+				}
+				at.Len = &ast.BasicLit{ValuePos: open.Ellipsis, Kind: token.INT, Value: strconv.Itoa(len(lit.Elts))}
+			}
+		}
+		lit.Elts = nil
+		return false
+	})
+}
+
+func keyedElements(elts []ast.Expr) bool {
+	for _, e := range elts {
+		if _, ok := e.(*ast.KeyValueExpr); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // reachable returns the packages discovery must ANALYSE: every package

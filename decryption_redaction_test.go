@@ -25,13 +25,32 @@ func swapDecRedact(t *testing.T, v bool) {
 }
 
 // swapTrafficKey installs a fixed node-local pseudonym key for a test and restores the
-// prior key on cleanup. Use alongside swapDecRedact for any test that asserts on the
-// redacted TOKEN (PR3 Option B: redaction is keyed HMAC, so a key must be present).
+// prior key AND its generation id on cleanup. Use alongside swapDecRedact for any test
+// that asserts on the redacted TOKEN (PR3 Option B: redaction is keyed HMAC, so a key
+// must be present). swapTrafficKey(t, nil) gives a test a key-less starting state and
+// discards any key the test mints.
 func swapTrafficKey(t *testing.T, key []byte) {
 	t.Helper()
-	prev := getTrafficPseudonymKey()
+	prev, prevID := getTrafficPseudonymKey(), getTrafficPseudonymKeyID()
 	setTrafficPseudonymKey(key)
-	t.Cleanup(func() { setTrafficPseudonymKey(prev) })
+	t.Cleanup(func() { setTrafficPseudonymKeyPair(prev, prevID) })
+}
+
+// swapTrafficRotationState isolates the durable rotation operation-identity record
+// (sequence + receipts) for a test and restores it on cleanup. A rotation leaves a
+// receipt keyed by its operation id, so a leaked receipt turns the next same-id
+// rotation into an idempotent replay that does not rotate.
+func swapTrafficRotationState(t *testing.T) {
+	t.Helper()
+	adminSettingsMu.Lock()
+	prevSeq, prevReceipts := trafficRotationSeq, trafficRotationReceipts
+	trafficRotationSeq, trafficRotationReceipts = 0, nil
+	adminSettingsMu.Unlock()
+	t.Cleanup(func() {
+		adminSettingsMu.Lock()
+		trafficRotationSeq, trafficRotationReceipts = prevSeq, prevReceipts
+		adminSettingsMu.Unlock()
+	})
 }
 
 // TestDecRedaction_DrivesProjection proves toBlock pseudonymizes host/SNI iff the flag
@@ -54,10 +73,16 @@ func TestDecRedaction_DrivesProjection(t *testing.T) {
 
 // TestDecRedaction_PersistenceRoundTrip — Save writes the flag; a simulated restart
 // (reset flag) + Load restores it. Node-local (admin_settings) durability.
+//
+// The test starts with NO pseudonym key: the key is process-wide and many tests leave
+// one installed, and the round trip persists whatever key is live, so inheriting a key
+// made the load either restore it or mint one depending on test order. Key-less, the
+// saved file is the legacy shape (posture on, no key) and the load must mint.
 func TestDecRedaction_PersistenceRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "admin_settings.json")
 	swapAdminSettingsPath(t, path)
 	swapDecRedact(t, false)
+	swapTrafficKey(t, nil)
 
 	setDecRedactHosts(true)
 	if err := SaveAdminSettings(); err != nil {
@@ -74,6 +99,9 @@ func TestDecRedaction_PersistenceRoundTrip(t *testing.T) {
 	LoadAdminSettings(path)
 	if !decRedactHosts() {
 		t.Fatal("Load did not restore the persisted redaction flag")
+	}
+	if k := getTrafficPseudonymKey(); len(k) != trafficKeyLen {
+		t.Fatalf("Load of a posture-on file with no key left key length %d, want a minted %d-byte key", len(k), trafficKeyLen)
 	}
 }
 
@@ -96,6 +124,8 @@ func TestApiDecryptionRedaction_GetPutAndRBAC(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "admin_settings.json")
 	swapAdminSettingsPath(t, path)
 	swapDecRedact(t, false)
+	swapTrafficKey(t, nil) // enabling the posture mints a key; do not leak it
+	swapTrafficRotationState(t)
 
 	// GET viewer reflects the current (false) state.
 	w := decRedactReq(t, RoleViewer, http.MethodGet, "")
@@ -143,6 +173,7 @@ func TestApiDecryptionRedaction_RotatePreservesPosture(t *testing.T) {
 	swapAdminSettingsPath(t, path)
 	swapDecRedact(t, false)
 	swapTrafficKey(t, nil)
+	swapTrafficRotationState(t) // its fixed operation id must not find a receipt from an earlier run
 
 	// Enable the posture (mints a key).
 	if w := decRedactReq(t, RoleAdmin, http.MethodPut, `{"redact_hosts":true}`); w.Code != http.StatusOK || !decRedactHosts() {

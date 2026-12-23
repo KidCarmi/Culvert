@@ -33,8 +33,14 @@ import (
 //
 // STAGE 5B moved the race + coverage run — and with it the profile — from
 // qa-logic to the new qa-race job (4 root shards + every other package), so
-// the one justified edge is now qa-coverage → qa-race. qa-logic keeps the
+// the one justified edge became qa-coverage → qa-race. qa-logic keeps the
 // whole-module build and vet.
+//
+// CI-REDESIGN §23 removed that edge with its job: the floors now run inside
+// qa-race's verdict, on the profile it has just published, so no data crosses
+// a substantive edge any more and the justified set is EMPTY. Under runner
+// saturation every dependency level is a full queue wait (§22.3), which is why
+// the edge went rather than stayed "justified".
 //
 // This file is the anti-drift wall for that change. It parses the real
 // workflow (never a substring scan of the whole file) and drives the REAL
@@ -55,7 +61,7 @@ import (
 // belongs in its own reviewed diff (recorded as a follow-up in
 // roadmap/CI-REDESIGN.md §8). TestQAGateVerdict_RealActionBehaviour pins the
 // behaviour as it IS, including that gap, so a future fix is a visible diff.
-// Live validation of this stage must therefore confirm that all nine jobs
+// Live validation of this stage must therefore confirm that all eight jobs
 // EXECUTED successfully, not merely that the aggregate went green.
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -68,15 +74,15 @@ const (
 	qaPRSkipCondition     = "github.event_name != 'pull_request'"
 )
 
-// qaSubstantiveJobs are the nine jobs every non-PR run executes and the
+// qaSubstantiveJobs are the eight jobs every non-PR run executes and the
 // aggregate must wait for. Order is the workflow's own layer order (A, A2,
-// B–H) so a failure message reads like the file. Stage 5B added qa-race: the
-// race + coverage suite moved out of qa-logic into it.
+// B, D–H) so a failure message reads like the file. Stage 5B added qa-race: the
+// race + coverage suite moved out of qa-logic into it. §23 removed qa-coverage:
+// its floors run inside qa-race.
 var qaSubstantiveJobs = []string{
 	"qa-logic",
 	"qa-race",
 	"qa-determinism",
-	"qa-coverage",
 	"qa-infra-compose",
 	"qa-os",
 	"qa-contract",
@@ -89,10 +95,10 @@ var qaSubstantiveJobs = []string{
 // them is a named failure.
 //
 // Stage 1 detached six. Stage 2A gave ONE of them — qa-coverage — a real
-// dependency back, because qa-logic now publishes the coverage profile
-// qa-coverage enforces the floors on, so it is deliberately absent here and
-// pinned by TestQAGateCoverage_* instead. The other five stay listed: nothing
-// has ever justified an edge for them.
+// dependency back for the profile it consumed; §23 deleted that job (its
+// floors run inside qa-race), so it is absent here and the retirement is
+// pinned by TestQAGateCoverage_FloorsRunWhereTheProfileIsMade. The other five
+// stay listed: nothing has ever justified an edge for them.
 var qaFreedJobs = []string{
 	"qa-determinism",
 	"qa-infra-compose",
@@ -105,9 +111,10 @@ var qaFreedJobs = []string{
 // substantive jobs, as "job -> the one job it may need". Anything outside this
 // map is a scheduling regression; anything inside it must be justified by data
 // crossing the edge, never by ordering preference.
-var qaAllowedJobEdges = map[string]string{
-	"qa-coverage": "qa-race", // the coverage profile artifact (stage 2A; producer moved to qa-race in 5B)
-}
+//
+// EMPTY since §23. Its one entry was qa-coverage → qa-race (the coverage
+// profile, stage 2A); the floors now run where the profile is made.
+var qaAllowedJobEdges = map[string]string{}
 
 // qaAuditJobs are the dispatch-only qualification jobs (stage 5B): skipped on
 // every ordinary run, judged by the aggregate when requested.
@@ -153,7 +160,9 @@ func TestQAGateScheduling_FreedJobsAreIndependent(t *testing.T) {
 // TestQAGateScheduling_SubstantiveGraphHasOnlyJustifiedEdges pins the property
 // both stages depend on: the only dependency between substantive jobs is one
 // that carries DATA. Stage 1 removed six edges that carried none; stage 2A
-// added one that does (qa-coverage consumes qa-logic's coverage artifact).
+// added one that does (qa-coverage consumed the coverage artifact), and §23
+// removed that one by moving the floors to the producer — so today the set
+// is empty and ANY substantive edge fails here.
 //
 // The assertion is on the whole edge SET, not on "no edges" and not on "these
 // edges exist", so both regressions fail here: a re-added ordering edge, and a

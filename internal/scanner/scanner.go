@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -80,6 +81,28 @@ type ContentScanner struct {
 	// internal content mirrors, CI artifact servers, etc. where DPI false
 	// positives would otherwise block legitimate traffic.
 	bypassHosts map[string]bool
+	// bypassAuth is whether the bypass hosts' CONTENTS, empty included, are
+	// authoritative (CLU-010; BypassHostsForPublish reports it with them):
+	// restored by a Load that parsed the file's bypass list (a legacy array,
+	// which carries none, or an envelope with the bypass_hosts key), changed
+	// in this process, or installed by a peer. A change to the PATTERNS
+	// proves nothing about it: an operator who edits a pattern on a node whose
+	// bypass list was never restored (no DPI file is configured by default)
+	// has not looked at that list, and publishing it as [] would clear every
+	// data plane's bypass hosts (the CLU-010 forbidden transition). Save
+	// therefore writes such a save as an envelope without the bypass_hosts
+	// key. Save writes the bypass_hosts key exactly when this
+	// holds (or hosts are present), so a restart restores the same answer.
+	// Under mu.
+	bypassAuth bool
+	// bypassAsserted is whether a control-plane install carried the bypass
+	// hosts (ApplyControlPlane with BypassHostsSet; governed.go). In memory
+	// only: a managed data plane replays its last-known-good snapshot at
+	// start-up, which re-asserts the control plane's list. Under mu.
+	bypassAsserted bool
+	// governed is the predicate that says whether a control plane governs
+	// this store (governed.go). nil governs nothing.
+	governed atomic.Pointer[func() bool]
 
 	// gens tracks whether the patterns or bypass hosts changed after the
 	// file's last landed write (internal/storegen; generations.go). Injected
@@ -164,9 +187,15 @@ func (s *ContentScanner) SetPath(path string) {
 // nothing. The patterns share this file with the bypass hosts, so a
 // bypass-host save must not write never-restored patterns as a parsed empty
 // list that the next restart would publish to data planes as a clear.
+//
+// BypassHosts is a pointer for the same reason (CLU-010): the key is written
+// whenever the bypass list is authoritative, [] included, and left out while
+// it is unproven, so a restart restores the same authority. A legacy array
+// carries no bypass list: it is written only when the list is a proven empty
+// one, and earlier builds wrote it only when they held no bypass host.
 type dpiContentFile struct {
 	Patterns    *[]string `json:"patterns,omitempty"`
-	BypassHosts []string  `json:"bypass_hosts,omitempty"`
+	BypassHosts *[]string `json:"bypass_hosts,omitempty"`
 }
 
 // Enabled returns true when at least one pattern is loaded.
@@ -312,7 +341,7 @@ func (s *ContentScanner) Load(path string) error {
 	if err != nil {
 		return fmt.Errorf("content-scan file read error: %w", err)
 	}
-	patterns, bypass, hasBypass, err := decodeContentFile(data)
+	patterns, bypass, bypassAuth, err := decodeContentFile(data)
 	if err != nil {
 		return err
 	}
@@ -328,31 +357,39 @@ func (s *ContentScanner) Load(path string) error {
 	s.set.Store(&patternSet{raw: append([]string(nil), raw...), compiled: compiled})
 	s.emptyAuth.Store(patterns != nil)
 	s.rev++
-	if hasBypass {
-		s.bypassHosts = normalizeBypassHosts(bypass)
+	if bypass != nil {
+		s.bypassHosts = normalizeBypassHosts(*bypass)
 	}
+	s.bypassAuth = bypassAuth
 	s.markLoadedLocked(base)
 	s.mu.Unlock()
 	return nil
 }
 
 // decodeContentFile parses the envelope ({patterns, bypass_hosts}) or the
-// legacy array. hasBypass is true for the envelope, whose bypass list
+// legacy array. bypass is non-nil for the envelope, whose bypass list
 // replaces the live one; the legacy array leaves it untouched. patterns is
-// nil when the file holds a null or absent list (see Load).
-func decodeContentFile(data []byte) (patterns *[]string, bypass []string, hasBypass bool, err error) {
+// nil when the file holds a null or absent list (see Load). bypassAuth is
+// whether the file restored the bypass list (see dpiContentFile): a legacy
+// array (no bypass host) or an envelope carrying the key; an envelope
+// without it was written while the list was unproven.
+func decodeContentFile(data []byte) (patterns, bypass *[]string, bypassAuth bool, err error) {
 	trimmed := strings.TrimLeft(string(data), " \t\r\n")
 	if strings.HasPrefix(trimmed, "{") {
 		var env dpiContentFile
 		if err := json.Unmarshal(data, &env); err != nil {
 			return nil, nil, false, fmt.Errorf("content-scan JSON parse error: %w", err)
 		}
-		return env.Patterns, env.BypassHosts, true, nil
+		hosts := []string{}
+		if env.BypassHosts != nil {
+			hosts = *env.BypassHosts
+		}
+		return env.Patterns, &hosts, env.BypassHosts != nil, nil
 	}
 	if err := json.Unmarshal(data, &patterns); err != nil {
 		return nil, nil, false, fmt.Errorf("content-scan JSON parse error: %w", err)
 	}
-	return patterns, nil, false, nil
+	return patterns, nil, true, nil
 }
 
 // Save persists the current pattern list and bypass host list to the
@@ -399,11 +436,17 @@ func (s *ContentScanner) saveLocked() error {
 		p := append([]string{}, raw...)
 		patterns = &p
 	}
+	// The bypass list is written, [] included, whenever it is authoritative
+	// (or holds hosts), and left out while unproven, for the same reason.
+	var bypassOut *[]string
+	if s.bypassAuth || len(bypass) > 0 {
+		bypassOut = &bypass
+	}
 	var data []byte
-	if len(bypass) > 0 || patterns == nil {
+	if len(bypass) > 0 || patterns == nil || bypassOut == nil {
 		env := dpiContentFile{
 			Patterns:    patterns,
-			BypassHosts: bypass,
+			BypassHosts: bypassOut,
 		}
 		data, _ = json.MarshalIndent(env, "", "  ")
 	} else {
@@ -438,14 +481,42 @@ func (s *ContentScanner) SetWriteFileForTest(fn func(path string, data []byte) e
 	s.mu.Unlock()
 }
 
-// SetBypassHosts atomically replaces the DPI bypass host list. Hosts are
-// lower-cased and trimmed. Tier 3.4.
-func (s *ContentScanner) SetBypassHosts(hosts []string) {
+// SetBypassHosts is SetBypassHostsErr for callers with nowhere to report a
+// refusal: on a governed store (a managed data plane) a refused write leaves
+// the list unchanged. Tier 3.4.
+func (s *ContentScanner) SetBypassHosts(hosts []string) { _ = s.SetBypassHostsErr(hosts) }
+
+// SetBypassHostsErr atomically replaces the DPI bypass host list, the local
+// writer (the admin door, configuration import and rollback). Hosts are
+// lower-cased and trimmed. On a governed store (governed.go) a write that
+// would add a host, or change the list once a control-plane install has
+// carried it, is refused with ErrControlPlaneGoverned before anything
+// changes. Only a change proves the list (CLU-010 R1).
+func (s *ContentScanner) SetBypassHostsErr(hosts []string) error {
 	m := normalizeBypassHosts(hosts)
+	governed := s.governedNow() // before the lock (governed.go)
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	same := maps.Equal(m, s.bypassHosts)
+	if governed && !same && (s.bypassAsserted || !subsetOf(m, s.bypassHosts)) {
+		return ErrControlPlaneGoverned
+	}
+	if !same {
+		s.bypassAuth = true
+	}
 	s.bypassHosts = m
 	s.gens.Mutated(s.path)
-	s.mu.Unlock()
+	return nil
+}
+
+// subsetOf reports whether every host in a is in b.
+func subsetOf(a, b map[string]bool) bool {
+	for h := range a {
+		if !b[h] {
+			return false
+		}
+	}
+	return true
 }
 
 // normalizeBypassHosts lowercases, trims and strips ports, dropping empties.

@@ -33,6 +33,7 @@ const gateCapWidget = `  - id: proxy.widget.size` + // #nosec G101 -- a manifest
 	`
     class: customer_managed
     owner: platform
+    owner_accessor: [widgetOwner]
     claims:
       - "surface:proxy:widget_size"
     surfaces:
@@ -88,7 +89,12 @@ package main
 import (
 	"net/http"
 	"os"
+
+	"example.com/gate/internal/widget"
 )
+
+// widgetOwner is the data-path owner of proxy.widget.size.
+var widgetOwner = widget.New()
 
 type uiRouteMethod struct {
 	Method  string
@@ -118,6 +124,7 @@ func main() {
 	_ = os.Getenv("GATE_TUNING")
 	_ = os.Getenv("GATE_INTERNAL")
 	_ = configSurfaces[0].ID
+	_ = widgetOwner.Size()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/widget", func(http.ResponseWriter, *http.Request) {})
 	mux.HandleFunc("/api/internal", func(http.ResponseWriter, *http.Request) {})
@@ -125,18 +132,78 @@ func main() {
 }
 `
 
-const gateBindingRowWidget = `		{Capability: "proxy.widget.size", Path: "/api/widget", Valid: []string{"1", "2"}, Invalid: []string{"-1"}},
+const gateBindingRowWidget = `		{Capability: "proxy.widget.size", Path: "/api/widget", Valid: []string{"1", "2"}, Invalid: []string{"-1"}, Engine: widgetEngine()},
 `
 
+// gateWidget is the data-path owner package of proxy.widget.size: the
+// fixture engine's accessors read it through widgetOwner (owner_accessor).
+const gateWidget = `// Package widget owns the widget size the data path enforces.
+package widget
+
+// Store is the widget owner.
+type Store struct{ size int }
+
+// New returns an empty owner.
+func New() *Store { return &Store{} }
+
+// Size is the size in force.
+func (s *Store) Size() int { return s.size }
+`
+
+// gateBindingsHead is the harness: the binding table's types, the bound
+// engine (its accessors read the declared owner), and the assertion record
+// whose phased checks the harness fingerprint protects.
 const gateBindingsHead = `package main
 
-import "testing"
+import (
+	"strconv"
+	"testing"
+
+	"example.com/gate/internal/widget"
+)
+
+const mgmtPhaseApplies = "applies"
+
+type mgmtEngine struct {
+	Effective   func(v string) string
+	State       func() []string
+	Fingerprint func() string
+	Reload      func(t *testing.T, files []string, v string) string
+	ReloadState func(t *testing.T, files []string) []string
+	Audited     func(e map[string]string, v string) bool
+}
 
 type binding struct {
 	Capability string
 	Path       string
 	Valid      []string
 	Invalid    []string
+	Engine     mgmtEngine
+}
+
+type mgmtRecord struct{ failed []string }
+
+func (r *mgmtRecord) check(phase string, ok bool, format string, args ...any) {
+	if !ok {
+		r.failed = append(r.failed, phase)
+	}
+}
+
+func (r *mgmtRecord) requireSound(t *testing.T) {
+	if len(r.failed) > 0 {
+		t.Fatalf("unsound phases: %v", r.failed)
+	}
+}
+
+func widgetEngine() mgmtEngine {
+	return mgmtEngine{
+		Effective:   func(string) string { return strconv.Itoa(widgetOwner.Size()) },
+		State:       func() []string { return []string{strconv.Itoa(widgetOwner.Size())} },
+		Fingerprint: func() string { return strconv.Itoa(widgetOwner.Size()) },
+		Reload:      func(*testing.T, []string, string) string { return strconv.Itoa(widget.New().Size()) },
+		ReloadState: func(*testing.T, []string) []string { fresh := widget.New(); return []string{strconv.Itoa(fresh.Size())} },
+		Audited:     func(e map[string]string, v string) bool { return e["detail"] == v },
+	}
 }
 
 func mgmtBindings() []binding {
@@ -146,7 +213,15 @@ func mgmtBindings() []binding {
 const gateBindingsTail = `	}
 }
 
-func TestManagementSurfaceConformance(t *testing.T) { _ = mgmtBindings() }
+func TestManagementSurfaceConformance(t *testing.T) {
+	rec := &mgmtRecord{}
+	for _, b := range mgmtBindings() {
+		for _, v := range b.Valid {
+			rec.check(mgmtPhaseApplies, b.Engine.Effective(v) != "", "%s: %s not in force", b.Capability, v)
+		}
+	}
+	rec.requireSound(t)
+}
 
 func TestSecretNonDisclosureCrawler(t *testing.T) { _ = mgmtBindings() }
 `
@@ -176,16 +251,45 @@ const gateFrontend = "binding\tsrc/Widget.tsx:3\t\tproxy.widget.size\t\n" +
 	"api\tsrc/api/widget.ts:4\tPOST\t/api/widget\tapiRequest\n" +
 	"test\tsrc/widget.test.tsx\truns\twidget control posts\t\n"
 
+// gateRegistry is the fixture's product-contract registry: MGT-001
+// registers the harness tests, the roots the harness fingerprint is reached
+// from.
+const gateRegistry = `version: 1
+protected: []
+contracts:
+  - id: MGT-001
+    area: management-surface
+    status: enforced
+    owner_approved: false
+    invariant: "The gate fixture's management-surface harness proves its bound capability."
+    authority: "ADR-0066 gate fixture."
+    code:
+      - "mgmt_surface_bindings_test.go"
+    configs: []
+    transitions:
+      permitted: []
+      forbidden: []
+    tests:
+      - {file: "mgmt_surface_bindings_test.go", name: TestManagementSurfaceConformance}
+      - {file: "mgmt_surface_bindings_test.go", name: TestSecretNonDisclosureCrawler}
+    validation: integration
+    compatibility: "Fixture only."
+amended: []
+retired: []
+`
+
 // gateBase is the sound miniature product.
 func gateBase() gateTree {
 	return gateTree{
 		"go.mod":                              "module example.com/gate\n\ngo 1.25\n",
 		"main.go":                             gateMain,
+		"internal/widget/widget.go":           gateWidget,
 		gateBindings:                          gateBindingsHead + gateBindingRowWidget + gateBindingsTail,
 		"api/openapi/openapi.yaml":            gateOpenAPI,
 		"contracts/approvals/allowed_signers": "# signers\n",
 		gateManifest:                          gateManifestHead + gateCapWidget + gateCapInternal + gateCapBaseline + gateManifestTail,
 		gateFrontendKey:                       gateFrontend,
+		"contracts/registry.yaml":             gateRegistry,
 		// The release builds the variant registry is checked against
 		// (surface/variants_evidence.go): the product ships linux/amd64.
 		".github/actions/build-release-binaries/action.yml": gateReleaseAction,

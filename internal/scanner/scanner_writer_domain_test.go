@@ -23,7 +23,6 @@ package scanner
 // serialized tree only; no assertion depends on it for ordering.
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -184,12 +183,11 @@ func TestSetWriteFileForTest_NilRestoresDefault(t *testing.T) {
 	if err := s.Save(); err != nil {
 		t.Fatalf("default publication after seam reset: %v", err)
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	var arr []string
-	if err := json.Unmarshal(raw, &arr); err != nil || len(arr) != 1 {
-		t.Fatalf("default publication content: %s (%v)", raw, err)
+	// The bypass list was never restored, so the file is an envelope without
+	// the bypass_hosts key (CLU-010); the pattern must still round-trip.
+	patterns, bypass := loadEnvelope(t, path)
+	if len(patterns) != 1 || patterns[0] != "x" || len(bypass) != 0 {
+		raw, _ := os.ReadFile(path)
+		t.Fatalf("default publication content: %s (patterns=%v bypass=%v)", raw, patterns, bypass)
 	}
 }

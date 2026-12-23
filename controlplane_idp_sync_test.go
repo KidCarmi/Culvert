@@ -21,8 +21,8 @@ func TestApplyConfigSnapshot_SyncsIdPProfilesAndAuthBaseURL(t *testing.T) {
 
 	applyConfigSnapshot(ConfigSnapshot{
 		Version:               1,
-		ProxyBaseURL:          "https://proxy.example.com/culvert",
-		TrustForwardedHeaders: true,
+		ProxyBaseURL:          presencePtr("https://proxy.example.com/culvert"),
+		TrustForwardedHeaders: presencePtr(true),
 		IdPProfiles: []*IdPProfile{{
 			ID:           "saml-disabled",
 			Name:         "SAML Disabled",
@@ -113,10 +113,10 @@ func TestPublishCurrentConfigSnapshotIncludesIdPAndAuthBaseURL(t *testing.T) {
 
 	publishCurrentConfigSnapshot()
 	snap := globalConfigStore.Get()
-	if snap.ProxyBaseURL != "https://cluster.example.com/proxy" {
-		t.Fatalf("snapshot ProxyBaseURL = %q, want published external URL", snap.ProxyBaseURL)
+	if got := derefOr(snap.ProxyBaseURL, "<absent>"); got != "https://cluster.example.com/proxy" {
+		t.Fatalf("snapshot ProxyBaseURL = %q, want published external URL", got)
 	}
-	if !snap.TrustForwardedHeaders {
+	if !derefOr(snap.TrustForwardedHeaders, false) {
 		t.Fatal("snapshot TrustForwardedHeaders = false, want true")
 	}
 	if len(snap.IdPProfiles) != 1 || snap.IdPProfiles[0].ID != "cluster-saml" {

@@ -755,6 +755,11 @@ func apiSetupComplete(w http.ResponseWriter, r *http.Request) {
 
 // ── Generic IdP Framework API ────────────────────────────────────────────────
 
+// idpProfilesManagedSubject names the CP-owned IdP state in the managed-DP
+// refusal: ConfigSnapshot carries idp_profiles and every DP apply replaces
+// the whole registry (syncSnapshotIdPProfiles → idpRegistry.ReplaceAll).
+const idpProfilesManagedSubject = "the identity-provider profile registry"
+
 // GET /api/idp          — list all profiles
 // POST /api/idp         — create a new profile
 func apiIdPList(w http.ResponseWriter, r *http.Request) {
@@ -771,6 +776,9 @@ func apiIdPList(w http.ResponseWriter, r *http.Request) {
 		})
 	case http.MethodPost:
 		if !requireRole(w, r, RoleAdmin) {
+			return
+		}
+		if refuseManagedDataPlaneWrite(w, idpProfilesManagedSubject) {
 			return
 		}
 		var p IdPProfile
@@ -833,6 +841,9 @@ func apiIdPItem(w http.ResponseWriter, r *http.Request, id string) {
 		if !requireRole(w, r, RoleAdmin) {
 			return
 		}
+		if refuseManagedDataPlaneWrite(w, idpProfilesManagedSubject) {
+			return
+		}
 		before := idpRegistry.Get(id)
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -872,24 +883,34 @@ func apiIdPItem(w http.ResponseWriter, r *http.Request, id string) {
 		if !requireRole(w, r, RoleAdmin) {
 			return
 		}
-		p := idpRegistry.Get(id)
-		if err := idpRegistry.Delete(id); err != nil {
-			// A persist failure is NOT "not found": the profile still exists
-			// and its live provider is still authoritative (P1-3).
-			status := http.StatusNotFound
-			if errors.Is(err, errIdPPersistFailed) {
-				status = http.StatusInternalServerError
-			}
-			http.Error(w, err.Error(), status)
-			return
-		}
-		_ = publishCurrentConfigSnapshot()
-		auditEventDiff(r, "idp.delete", id, "", auditIdPProfile(p), nil)
-		logger.Printf("UI: IdP profile deleted id=%q", sanitizeLog(id))
-		w.WriteHeader(http.StatusNoContent)
+		apiIdPDelete(w, r, id)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// apiIdPDelete is the DELETE branch of apiIdPItem (the caller has already
+// enforced the admin role): the managed-DP refusal, then the delete,
+// published and audited.
+func apiIdPDelete(w http.ResponseWriter, r *http.Request, id string) {
+	if refuseManagedDataPlaneWrite(w, idpProfilesManagedSubject) {
+		return
+	}
+	p := idpRegistry.Get(id)
+	if err := idpRegistry.Delete(id); err != nil {
+		// A persist failure is NOT "not found": the profile still exists
+		// and its live provider is still authoritative (P1-3).
+		status := http.StatusNotFound
+		if errors.Is(err, errIdPPersistFailed) {
+			status = http.StatusInternalServerError
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
+	_ = publishCurrentConfigSnapshot()
+	auditEventDiff(r, "idp.delete", id, "", auditIdPProfile(p), nil)
+	logger.Printf("UI: IdP profile deleted id=%q", sanitizeLog(id))
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // writeOnlyIdPFieldPresence records which write-only secret fields the update
