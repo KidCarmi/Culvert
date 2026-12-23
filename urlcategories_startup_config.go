@@ -16,8 +16,17 @@ import (
 // The loader consumes this struct and owns the store loads, UT1 seeding, and
 // the feed-syncer construction/start.
 type urlCategoriesStartupConfig struct {
-	// CatPath is the Layer-1 categories file (default "categories.json").
+	// CatPath is the Layer-1 categories file: proxy.url_categories_file when
+	// set, else <dataDir>/categories.json — the path --backup archives and a
+	// container recreate preserves.
 	CatPath string
+
+	// LegacyCatPath is the pre-migration CWD-relative default
+	// ("categories.json"; /app/categories.json in the shipped image). Set only
+	// when url_categories_file is unset. When CatPath does not exist yet but
+	// this file does, the loader one-way copies it (the legacy file is left in
+	// place), the same migration the PAC slice applies to pac_config.json.
+	LegacyCatPath string
 
 	// CategoryGroupsPath is the category-groups store under the data dir.
 	CategoryGroupsPath string
@@ -54,9 +63,10 @@ type urlCategoriesStartupConfig struct {
 // URL-categorisation config surface. Pure and deterministic; safe on a
 // zero-value *FileConfig.
 func resolveURLCategoriesStartupConfig(fc *FileConfig, dataDirVal, catFeedDB, catFeedURL, catSyncIntvl string) urlCategoriesStartupConfig {
-	catPath := fc.Proxy.URLCategoriesFile
+	catPath, legacyCatPath := fc.Proxy.URLCategoriesFile, ""
 	if catPath == "" {
-		catPath = "categories.json"
+		catPath = filepath.Join(dataDirVal, "categories.json")
+		legacyCatPath = "categories.json"
 	}
 	syncD := 24 * time.Hour
 	if catSyncIntvl != "" {
@@ -66,6 +76,7 @@ func resolveURLCategoriesStartupConfig(fc *FileConfig, dataDirVal, catFeedDB, ca
 	}
 	return urlCategoriesStartupConfig{
 		CatPath:                catPath,
+		LegacyCatPath:          legacyCatPath,
 		CategoryGroupsPath:     filepath.Join(dataDirVal, "category_groups.json"),
 		DecryptionProfilesPath: filepath.Join(dataDirVal, "decryption_profiles.json"),
 		CategoryOverridesPath:  filepath.Join(dataDirVal, "saas_feed", "overrides.json"),

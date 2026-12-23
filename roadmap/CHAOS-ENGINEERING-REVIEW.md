@@ -8,6 +8,517 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-23 — `CHAOS-151` CLAIMED (placeholder, commit one). Domain: the
+DURABILITY OF THE ONE BIT THAT DECIDES WHETHER CDR RUNS AT ALL — the write half
+of the runtime-enable sentinel, whose read half CHAOS-143 (#2343, open) is
+hardening. `setCDRRuntimeEnabled` creates it with a bare
+`os.WriteFile(cdrRuntimeEnabledPath, nil, 0o600)` (`cdrstore.go:478`) and
+removes it with a bare `os.Remove` (`cdrstore.go:466`): neither fsyncs the file
+nor the parent directory, so the admin toggle and the first-enrollment
+auto-enable both report success as soon as the create reaches the PAGE CACHE.
+Measured at `8b05324` through `internal/fileutil`'s own comparison, straced:
+the sentinel write is one `openat(".../cdr_enabled", O_WRONLY|O_CREAT|O_TRUNC,
+0600)` and a close — **no `fsync` on the file, no `fsync` on `/data`, no
+rename** — against `AtomicWrite`'s `openat(tmp, O_RDWR|O_CREAT|O_EXCL)` →
+`fsync` → `renameat` → `openat("/data")` → `fsync`. Three facts compose. (1) On
+a GUI-enabled deployment — `cdr.enabled` absent from YAML and CLI, the
+documented way to turn CDR on "without restarting Culvert" (`cdrstore.go:442-444`)
+— that empty file is the ONLY durable record: `apiCDRConfigToggle` writes no
+config version by design (`cdr_ui.go:178`, pinned by
+`cdr_hygiene_no_versioning_test.go`) and CDR is absent from the rollback
+surface. (2) `cfg.Enabled` is load-bearing in the proxy's own words:
+`cdrUnavailableFailsClosed` is `cfg.Enabled && !cfg.CDRFailOpen()`
+(`cdr_proxy.go:665`) and `safeCDRSanitize` returns `cdrPassSkipped("SKIPPED")`
+the moment it is false (`cdr_proxy.go:207`), so losing that bit does not
+degrade the fail-CLOSED posture a prior round installed for an unavailable
+Sluice — it DELETES it, and every document is forwarded unsanitized. (3)
+Nothing reconciles or reports: `loadCDR` returns at the ordinary disabled path
+(`cdr_startup.go:47-49`) with no log line, `statCDRFailClosed` never moves because from the proxy's view
+CDR was never on, and the audit trail still says the operator enabled it. The
+window is the filesystem's writeback interval — ext4's default `commit=5` — and
+every item in this register's own simulate list reaches it: power loss, kernel
+panic, node reboot, SIGKILL of the container host. The ASYMMETRY is inside this
+one subsystem: the instance registry (`cdrstore.go:179`) and the enrollment
+receipts (`cdr_enroll_receipts.go:246`) go through `fileutil.AtomicWrite`, and
+the credential staging files through `WriteFileExclusive` under a comment on why
+`os.WriteFile` is unsafe (`cdr_health.go:371-382`) — so after the crash the
+registry still lists the enrolled instance and the receipt still says it
+enrolled, and the single file that was lost is the one that decides whether the
+control runs. That is precisely the "registry has entries but no client
+dialled" hole auto-enable was invented to close (`cdr_ui.go:498-502`),
+re-entered through the back door. Id claimed in this committed row before any
+code was written, per the convention below and checked against `origin/main`
+rather than the working tree per the 2026-09-25 amendment: `CHAOS-137` is the
+highest id anywhere on `origin/main` (at `8b05324`), and the open-PR sweep shows
+`CHAOS-138` (#2292), `139` (#2297), `140` (#2304), `141` (#2313), `142` (#2318),
+`143` (#2343), `144` (#2348), `145` (#2362), `146` (#2374), `147` (#2390), `148`
+(#2418), `149` (#2428) and `150` (#2444) held by open, unmerged pull requests,
+so the highest claimed anywhere is 150 and this round takes 151 and will not
+move. #2343 is adjacent and is NOT duplicated: it rewrites the READ
+(`cdrRuntimeEnabled`/`cdrRuntimeEnableState`) and does not touch
+`setCDRRuntimeEnabled`, so the two changes occupy disjoint lines of the same
+file; this round is based on `origin/main` and mixes none of that branch's
+behavior in.**
+
+The 2026-12-23 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-23.md) —
+CHAOS-151 (THE ON-SWITCH THAT WAS NEVER WRITTEN DOWN). An operator enabled a
+content-sanitization control, the API confirmed it, the audit log recorded it,
+and a power loss five seconds later returned the node to "CDR off" with every
+other trace of the decision intact. `setCDRRuntimeEnabled` created
+`<dataDir>/cdr_enabled` with a bare `os.WriteFile` and removed it with a bare
+`os.Remove`. Measured, not argued — straced at `8b05324` against
+`internal/fileutil`'s own comparison, the create is one
+`openat(".../cdr_enabled", O_WRONLY|O_CREAT|O_TRUNC, 0600)`, one zero-length
+`write` and a close, with NO `fsync` on the file, none on `/data` and no
+rename, against `AtomicWrite`'s `openat(tmp, O_RDWR|O_CREAT|O_EXCL)` → `fsync`
+→ `renameat` → `openat("/data")` → `fsync`. So the toggle answered 200 FROM THE
+PAGE CACHE while the contract its own caller states is the opposite:
+"setCDREnabledRuntime is durable-or-nothing" (`cdr_ui.go:504-508`) was
+documentation of an intent, not of the code. Three facts compose it into a
+security defect: on a GUI-enabled deployment that empty file is the WHOLE of the
+operator's decision (no configuration version by design, absent from the
+rollback surface, no second copy); `cfg.Enabled` is load-bearing on the data
+path in the proxy's own words, since `cdrUnavailableFailsClosed` is
+`cfg.Enabled && !cfg.CDRFailOpen()` and `safeCDRSanitize` returns
+`cdrPassSkipped("SKIPPED")` the instant it is false — so losing the bit does not
+DEGRADE the fail-closed posture an earlier round installed for an unreachable
+Sluice, it DELETES it, and every document is forwarded unsanitized; and nothing
+reconciles or reports, because the lost enablement produces the ordinary
+"CDR is off" boot, `culvert_cdr_fail_closed_total` cannot move when the proxy
+never saw CDR on, and the audit trail still says the operator enabled it.
+**The asymmetry is inside this one subsystem**, which is how it was found rather
+than guessed: the instance registry and the enrollment receipts already go
+through `fileutil.AtomicWrite` and the credential staging files through
+`WriteFileExclusive` under a comment on why `os.WriteFile` is unsafe, so after
+the crash the registry still lists the enrolled instance and the receipt still
+says it enrolled — the single file that did not survive is the one that decides
+whether the control runs, which is exactly the "registry has entries but no
+client dialled" hole auto-enable was invented to close, re-entered through the
+back door. Shipped: ENABLE goes through the durable-write chokepoint, which also
+renames OVER a symlink standing at the predictable path rather than writing
+through it and reports to the CHAOS-45 observers, so a read-only or full data
+directory now degrades the storage row and fires the same alert it does for
+every other persisted store instead of reaching only the admin who clicked —
+the DISABLE direction deliberately stays off that plane, because notifying its
+failures with no matching success seam would latch the storage row with nothing
+able to clear it by evidence, which is the same reason `WriteFileExclusive` is
+not wired to those observers either;
+DISABLE fsyncs the parent directory, and an already-absent sentinel still
+confirms an earlier removal so the retry after a failed toggle can complete what
+that toggle could not. **The rule an independent review had to teach this fix**
+(three defects, one mistake wearing three hats): both durable operations CHANGE
+THE FILE FIRST and confirm it second — a directory entry cannot be fsynced before
+it exists or after it is gone — so a failure of the CONFIRMING fsync is not
+"nothing happened", and `fileutil` already says so for its own half
+(`ErrReplacedNotSynced`: "callers running compensating rollbacks must NOT restore
+prior in-memory state — memory would then contradict the visible file"). The
+first shape returned those failures as errors, which made `setCDREnabledRuntime`
+keep the OLD flag against a disk holding the NEW state and `apiCDRConfigToggle`
+answer 500 before auditing: the in-memory/on-disk divergence this round exists to
+remove, reintroduced on the failure branch, and one of that shape's own gates
+ASSERTED it as the intended contract. Shipped instead: a landed-but-unconfirmed
+change reports success, takes the in-memory flag with it and logs the unconfirmed
+durability; only a change that did not land is an error. Eleven gates including
+two negative controls and a structural wall over the function's own call set
+(plus the identity of both injectable seams), with six mutations each caught and
+the three review defects pinned by exactly one gate each; the most discriminating
+is `WriteFileExclusive` (durable, but deliberately OFF the observed chokepoint),
+the plausible wrong fix, caught by the observability gates and NOT by the symlink
+gate since it clears the link itself. **Deliberately NOT done, and recorded:** a boot-time check that
+re-enables, or merely warns, when the registry holds instances and the sentinel
+is absent — that disk state is IDENTICAL to an administrator who disabled CDR
+and kept the enrollment, so the inference is wrong for a legitimate
+configuration and the warning would fire on every boot of every such node;
+giving the enablement a second durable home would make a detector sound but
+reverses a recorded, tested exclusion and widens the rollback surface, and
+belongs to a round that can weigh those semantics. Residual, carried forward:
+nodes that already lost a sentinel are not findable by this change and the
+operator doc now names the crash window as the first thing to rule out; the
+enablement still has exactly one durable home; a directory fsync is a barrier,
+not a guarantee against a lying disk cache or a volume that acknowledges `fsync`
+without committing; and the crash itself is modelled rather than produced — the
+syscall difference and the consequence of a lost create are both measured, but
+no test cuts power mid-write. Adjacent and NOT duplicated: #2343 (CHAOS-143,
+open) rewrites the READ half of this same sentinel and does not touch
+`setCDRRuntimeEnabled`, so the two changes occupy disjoint lines of the same
+file; this round is based on `origin/main` and mixes none of that branch's
+behavior in.
+
+**2026-12-21 — `CHAOS-149` CLAIMED (placeholder, commit one). Domain: the
+REQUEST-HISTORY STORE'S MAPPED TABLES AFTER A HEALTHY OPEN — the uncatchable
+SIGBUS that `storeguard.ContainFault` exists to contain, on the one badger store
+that never adopted it. CHAOS-74 built the containment store-agnostically,
+applied it to `internal/catdb`, and recorded the sibling exposure in this
+register as a deferred follow-up: "`internal/logstore` has the identical
+exposure, unfixed … its reads are admin-query-driven rather than per-request, so
+the reachability is lower, but the kill is the same kill." This round takes the
+follow-up and finds the DEFERRAL'S REACHABILITY ARGUMENT WRONG in three ways.
+(1) The kill is reproducible on the production path: a `.sst` damaged under an
+open, healthy store turns the next `Store.Query` into `fatal error: fault`
+(SIGBUS in `fb.(*TableIndex).Offsets` ← `table.(*Iterator).seekFrom` ←
+`logstore.go:633`) — not a panic, so `recover()` cannot see it. (2) "Admin-driven" understates
+WHO and WHAT. The query path is `/api/logs?source=store`, whose route minimum is
+**`RoleViewer`** (`ui_routes_meta.go:178`, `apiLogs`'s own
+`requireRole(w, r, RoleViewer)` at `ui_config.go:340`) — so the least-privileged
+authenticated role, taking the single most natural action after a storage
+incident, LOOKING AT THE LOGS, kills an in-line gateway carrying production
+traffic. A read-only information request is an availability weapon, and it is
+the operator's own diagnosis that fires it. (3) The retention janitor reads the
+same store every sixty seconds (`logstore.go:318`,
+`startLogStoreRetention(..., time.Minute)`) from inside
+`runGuarded("logstore_retention", …)` (`crashguard.go:446`) — a panic guard that
+CANNOT see a fault — and `handleDiskCritical` → `CleanupBytes` is reached
+BECAUSE the volume is in trouble, the same condition that produces the fault.
+**Measured correction, recorded rather than quietly dropped:** on a store whose
+whole key space was warmed by the reconcile scan `OpenTTL` runs at open, that
+janitor pass completes WITHOUT touching the damaged mapping, because
+`deletePass` rewinds from the oldest key and this store's sub-1-MiB entries live
+inline in the table blocks. The unattended-trigger half of this claim is
+therefore an argument from code (the open scan stops at the scan cap and the
+block cache is finite, so a larger store has an unwarmed tail) and not a
+measurement, and the dated review states it that way. The MEASURED kill is the
+seek path, and the claim stands on that. `storeguard.Open` does not help after
+the fact — it quarantines a directory a previous process died INSIDE `badger.Open`;
+here the open succeeds every time and the process dies a minute later, so the
+marker is clear, nothing is quarantined, and the result is a permanent
+boot→60s→SIGBUS crash loop with no log line and no quarantine. Id claimed in
+this committed row before any code was written, per the convention below and
+checked against `origin/main` rather than the working tree per the 2026-09-25
+amendment: `CHAOS-137` is the highest id on `origin/main` (at `6da9cd3`), and the
+open-PR sweep the 2026-12-08 round made load-bearing shows `CHAOS-143` (#2343),
+`144` (#2348), `145` (#2362), `146` (#2374), `147` (#2390) and `148` (#2418)
+held by open, unmerged pull requests — so the highest claimed ANYWHERE is 148 and
+this sweep takes 149 and will not move.**
+
+The 2026-12-21 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-21.md) —
+CHAOS-149 (A READ-ONLY QUERY THAT KILLED THE GATEWAY). CHAOS-74 built
+`storeguard.ContainFault` store-agnostically, applied it to `internal/catdb`,
+and recorded this store's identical exposure here as a deferred follow-up whose
+reachability argument ("admin-query-driven, so the reachability is lower") this
+round corrects. Measured through the production path on a store seeded, closed
+and reopened HEALTHY, then truncated underneath the live mapping: the next
+`Store.Query` raised **SIGBUS in `fb.(*TableIndex).Offsets` ←
+`table.(*Iterator).seekFrom`**, the table-index read every seek performs, and
+the process died — `fatal error: fault` is not a panic, so neither `recover()`
+nor `runGuarded` saw it and no log line survived. Three things followed. The
+path is `/api/logs?source=store`, whose route minimum is **`RoleViewer`**, so
+the least-privileged authenticated role, doing the first thing anyone does after
+a storage incident — looking at the logs — took down an in-line gateway carrying
+production traffic. Nothing recovered: `storeguard.Open`'s marker is
+per-attempt and cleared on a successful open, and this open SUCCEEDS, so no
+quarantine, no self-heal, and a durable history toggle that returns the node to
+the same damaged directory on every boot. And the retention janitor reads the
+same store every sixty seconds from inside `runGuarded("logstore_retention", …)`
+— a panic guard that cannot see a fault — while `handleDiskCritical` →
+`CleanupBytes` is reached BECAUSE the volume is in trouble. Shipped: every
+badger access goes through one contained choke point, with an AST wall that
+fails the build if a method reaches `s.db` any other way (CHAOS-74's own
+expensive correction on the sibling, where a latched store still reached badger
+through `Stats` and `BulkWrite`); the first contained fault LATCHES the store,
+so nothing re-enters badger however often it is queried; the fault is RECORDED
+on disk, which is what makes recovery deterministic — the next start quarantines
+the damaged directory and opens a working store, proven end to end by a gate
+that then persists an entry into the replacement; `Close` is contained but never
+refused, so shutdown releases badger's lock. Surfaces reuse CHAOS-62's
+vocabulary: a `warn` `request_history` row naming the impact and the restart,
+`culvert_logstore_available` no longer reporting 1 for a store that stopped
+saving history, and `culvert_logstore_memory_faults_total` to alert on. Ten gates;
+five mutations each caught by exactly one, the first of which DIED with SIGBUS,
+which is the pre-fix behaviour. **Measured correction, recorded rather
+than quietly dropped:** the claim row's unattended-trigger half did not survive
+measurement — on a store whose key space the open-time reconcile scan had
+warmed, the janitor pass completed without touching the damaged mapping, because
+`deletePass` rewinds from the oldest key and sub-1-MiB entries live inline in
+the table blocks. That half is an argument from code (bounded scan cap, finite
+block cache) and is stated that way; the demonstrated kill is the seek path.
+A review handover worth its own line: the wall as first
+written scanned METHODS only, and an independent pass proved that a new
+package-level helper reaching `s.db`, called from an already-guarded method,
+passed it — CHAOS-74's own recorded regression shape with the wall green. It now
+scans package-level functions taking a `*Store` too, with two probes pinning it.
+**The sibling's wall (`internal/catdb/guard_wall_test.go`) still has that blind
+spot**: latent there, since no such helper exists today, recorded here and
+handed forward rather than bundled, for the same "second domain, separate gates"
+reason CHAOS-74 gave when it deferred this store. Residual, carried forward:
+badger's own compaction goroutines remain outside per-goroutine containment and are the genuinely unattended trigger (CHAOS-74's
+residual, unchanged); no alert fires at the latch, matching the sibling, so the
+page arrives one restart late when the quarantine fires `state_file_corrupt`;
+the fault counter is monotonic and per-process; containment is Linux-only; and
+`internal/geoip` is still the third mmap-backed reader with none.
+**Recorded, not acted on:** six chaos rounds (143–148) are still open and merged
+into nothing, so the documented "highest id on `origin/main`" test would have
+produced 138 and collided with six branches. See §13 of the dated review.
+
+**2026-12-22 — `CHAOS-150` CLAIMED (placeholder, commit one). Domain: the
+GEOIP READER'S MEMORY-MAPPED DATABASE AFTER A HEALTHY OPEN — the third and last
+mmap-backed reader in the tree with no fault containment, handed forward
+explicitly by CHAOS-74 (which built the containment, applied it to
+`internal/catdb` and called this reader's shape "the worst failure shape in the
+register, because containment is not available at all") and again by CHAOS-149
+§10.9 ("`internal/geoip` remains the third mmap-backed reader with no
+containment, as CHAOS-74 recorded. Untouched here"). `maxminddb` maps the whole
+`.mmdb` `PROT_READ|MAP_SHARED` (`reader_mmap.go` → `mmap_unix.go`) and every
+`Reader.Country` walks the search tree straight out of that mapping
+(`node.go:14` `nodeReader24.readLeft`), so a volume that can no longer supply a
+page raises SIGBUS, which the Go runtime delivers as `fatal error: fault` — not
+a panic. `recover()` cannot see it, so neither can `trackDestinationCountry`'s
+own `defer recoverGoroutine("geo")` (`proxy.go:1562`), which is containment the
+hot path ADVERTISES but does not have. Reachability is the part CHAOS-74's
+deferral did not have: `maybeTrackDestinationCountry` spawns one tracker per
+ALLOWED PROXIED REQUEST on any node with a database loaded — no policy rule
+required — and the policy path's own cache miss arms `warmGeoHost`, so the
+mapping read is reachable by any client that names a host the 50,000-entry
+IP→country cache has not seen. Reproduced through the production path at
+`f5da4b4`: a healthy open, a healthy `DE` lookup, `truncate(path, 0)`, then
+`fatal error: fault / [signal SIGBUS: bus error code=0x2]` in
+`maxminddb.nodeReader24.readLeft` ← `(*Reader).Country` ←
+`geoip.(*geoCache).lookup` ← `geoip.LookupByIP` — the whole gateway, with no log
+line. Id claimed in this committed row before any code was written, per the
+convention below and checked against `origin/main` rather than the working tree
+per the 2026-09-25 amendment: `CHAOS-137` is the highest id anywhere on
+`origin/main` (at `f5da4b4`), and the open-PR sweep shows `CHAOS-143` (#2343),
+`144` (#2348), `145` (#2362), `146` (#2374), `147` (#2390), `148` (#2418) and
+`149` (#2428) held by open, unmerged pull requests, so the highest claimed
+anywhere is 149 and this round takes 150 and will not move.**
+
+The 2026-12-22 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-22.md) —
+CHAOS-150 (THE LAST UNCONTAINED MEMORY MAPPING). CHAOS-74 built the
+memory-fault containment, applied it to `internal/catdb`, named the GeoIP
+reader's shape "the worst failure shape in the register, because containment is
+not available at all" and deferred it for having "no reachable caller";
+CHAOS-149 §10.9 re-recorded it untouched. It had a reachable caller:
+`maybeTrackDestinationCountry` spawns one country tracker PER ALLOWED PROXIED
+REQUEST on any node with a database loaded, with no policy rule required, and
+that goroutine reads the `.mmdb` mapping for every host the 50,000-entry
+IP→country cache has not seen; the policy path's own cache miss arms
+`warmGeoHost`, which performs the same read. Reproduced through the production
+path: a healthy open, a healthy `DE` lookup, `truncate(path, 0)`, then
+`fatal error: fault / [signal SIGBUS: bus error code=0x2]` in
+`maxminddb.nodeReader24.readLeft` — the search-tree walk every lookup starts
+with — through `(*Reader).Country` and `geoip.LookupByIP`, killing the HTTP,
+HTTPS and SOCKS5 proxy, the control plane and the admin UI at once with no log
+line. The tracker goroutine's own `defer recoverGoroutine("geo")` is the
+CHAOS-109c shape: containment the hot path ADVERTISES and does not have, which
+is why the exposure survived several readings. **The likeliest cause is not an
+attacker but an operator** writing a new GeoLite2 over the mapped file instead of
+renaming it. Shipped: the engine's ONE mapping read runs under
+`storeguard.ContainFault` against the database's own resolved path; a contained
+fault LATCHES the engine, so the cost is one fault per process rather than one
+per request and no later lookup can fault on an unguarded goroutine; `Enabled()`
+reports false from that moment, which turns the per-request tracker off at its
+source and makes the existing `geoip_database_for_rules` row name the country
+rules that have stopped matching — with a THIRD cause whose operator action
+deliberately does not inherit the failed-load branch's "Culvert retries every two
+minutes" promise, because nothing retries this one; the latch is published
+through `LoadError`, so `GET /api/geoip` and the Security panel carry it with no
+new field; `culvert_geoip_degraded` (the paging signal, a gauge because the
+counter is latched at one) and `culvert_geoip_memory_faults_total` are new. The
+near-regression is worth the register's attention on its own: the whole
+`culvert_geo_*` block was gated on `Enabled()`, so the first shape of this fix
+DELETED every geo series from `/metrics` at the moment the plane went dark — a
+series that disappears does not fire a `> 0` rule, it goes stale. The gate is now
+"loaded OR degraded". Twelve gates including two negative controls (an ordinary
+nil dereference is re-panicked and does not latch; an address the database has no
+record for is not damage), a structural wall that scans EVERY function
+declaration rather than methods only — the blind spot CHAOS-149 §10.9 recorded in
+the sibling walls — and five mutations each caught by exactly one gate. Also
+corrected: GEO-1's third remedy, "simply never close the old one (a leaked
+mapping is strictly cheaper than a crash)", does not work — `maxminddb.Open` ends
+with `runtime.SetFinalizer(reader, (*Reader).Close)`, so dropping the last
+reference IS a close. Residual, carried forward: containment is per-goroutine and
+Linux-only; the latch is per-process with nothing aggregating it across a
+cluster; there is deliberately NO fault marker or quarantine, because the `.mmdb`
+is an operator's licensed file rather than a rebuildable derived cache; the
+advisory `/ready` geoip row simply VANISHES on degradation, indistinguishable
+from a node that never configured GeoIP, and whether it should become a
+`degraded`-class row belongs to a round that can weigh it against every other
+advisory row; the legacy Security panel still renders the latch with the
+two-word summary "Failed to load" above the full cause; `LoadError`'s meaning is
+deliberately widened from "the last load failed" to "the configured database is
+not usable"; and the crash-loop shape for damage that leaves the file's SIZE
+intact is argued from code rather than measured, because producing it needs a
+device that returns EIO.
+
+**2026-12-12 — `CHAOS-141` CLAIMED (placeholder, commit one). Domain: THE
+SESSION REVOCATION LIST'S DESTRUCTIVE EVICTION, DRIVEN BY AN UNVERIFIED WALL
+CLOCK. `internal/session` decides "may this revocation be FORGOTTEN?" with the
+same predicate it uses for "must this revocation be HONOURED?" —
+`revocationExpired(time.Now(), exp)`, a pure wall-clock test with no monotonic
+reading (`internal/session/revocation_expiry.go:69`). The honour test MUST be
+the wall clock: SEC-REVEXP-1 made it Decode's acceptance test transposed, and
+that contract stands. The DELETE must not be, and today it is, in four places —
+`sweepLocked` over both maps (`revocation_bounds.go:307,313`) and the lazy
+evictions in `tokenRevokedLocked` / `userRevokedLocked`
+(`session.go:356,388`). So a FORWARD step of the host clock past a revocation's
+expiry makes every live revocation look expired and the eviction destroys it:
+from memory, then from the on-disk file the next `exportPersisted` rewrites
+(`session.go:518-527`), then from the fleet, because the DP sync round
+(`controlplane_client.go:1099`) and the CP aggregator's `UpdateLocal`
+(`controlplane_server.go:460`) REPLACE this node's contribution with the swept
+view. It needs no operator action to fire: `Count()`/`UserCount()` sweep, and
+they are on EVERY Prometheus scrape (`metrics.go:1229-1230`), the cluster API
+(`ui_cluster.go:486`) and the health plane
+(`session_revocation_health.go:569`); the lazy evictions are on the proxy
+authentication hot path through `Decode` → `StatusFor`. When the clock is then
+CORRECTED — chrony settling, an operator fixing a wrong year, a VM resumed onto
+a good host — `Decode` accepts the cookie again on the same wall clock while
+the revocation is gone from memory, disk and every peer: a logged-out session,
+or a DELETED account's session, authenticates again. Nothing counts it. The
+`RevokeReason` counters count REFUSALS, not evictions, and
+`revocationDurabilityDoubt`'s `vanished` detector watches for a missing FILE,
+not for vanished ENTRIES (`session_revocation_health.go:803`). The package
+already holds the doctrine this violates, twice: `revocation_bounds.go:57`
+("Evicting a revocation entry resurrects a revoked session — a fail-OPEN
+failure of a security control") and `probePersistPath`'s unreadable-file rule
+(`session.go:946`, "a write attempt is the one action that could destroy it").
+Both reason about I/O and about caps; neither asks whether the CLOCK driving
+the destruction can be trusted. Handed to this round explicitly by CHAOS-139
+§11.1, which verified it at source and wrote "**This is the right target for
+the next round**", recording it as the same CLASS as CHAOS-139 — an unprovable
+or mis-measured input resolved in the permissive direction — but a different
+mechanism (a destructive sweep on a wall clock, versus an unread anchor), so a
+separate id under the one-id-per-round convention. Id claimed in this committed
+row before any code was written, checked against `origin/main` rather than the
+working tree per the 2026-09-25 amendment: `CHAOS-137` is the highest id
+anywhere on `origin/main` (at `f08d88e`), and `CHAOS-138` (#2292), `139`
+(#2297) and `140` (#2304) are held by open, unmerged pull requests, so the
+highest claimed anywhere is 140 and this sweep takes 141 and will not move.
+
+The 2026-12-12 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-12.md) —
+CHAOS-141 (THE CLOCK A DESTRUCTIVE EVICTION IS ALLOWED TO BELIEVE). CHAOS-139
+§11.1 verified this at source and handed it forward as "the right target for the
+next round". `internal/session` answered two questions with one wall-clock test:
+*must this revocation be HONOURED* (which must read the wall clock, because that
+is `Decode`'s clock — SEC-REVEXP-1, untouched) and *may this revocation be
+FORGOTTEN* (which must not, because a wall clock STEPS). A forward step past an
+entry's expiry made every live revocation look expired and four sites DELETED
+it: `sweepLocked` over both maps and the lazy evictions in
+`tokenRevokedLocked`/`userRevokedLocked`. Nothing had to be done for it to fire
+— the entry-count surfaces sweep, and they are on every Prometheus scrape, the
+cluster API and the revocation health plane, while the lazy evictions sit on the
+proxy authentication hot path through `Decode` → `StatusFor` — and the loss left
+memory on its own, because `exportPersisted` rewrites the file from the swept
+view and the DP sync round plus the CP aggregator's `UpdateLocal` REPLACE this
+node's published contribution with it. Measured through the real surfaces under
+a 48 h step: one scrape took the counts from 1/1 to **0/0 with both entries gone
+from the maps**, and after the clock was corrected the real `Decode` answered
+**`err=<nil>` for a logged-out `role=admin` cookie**, with the file and the
+export carrying **0** of the 2 entries after a save and restart. The product
+already held the doctrine, twice and in the same two files:
+`revocation_bounds.go:55-66` ("Evicting a revocation entry resurrects a revoked
+session — a fail-OPEN failure of a security control") and `probePersistPath`'s
+refusal to rewrite an UNREADABLE revocations file ("a write attempt is the one
+action that could destroy it"). Both reason about a peer's bytes, a faulty mount
+and an entry count; neither asked whether the CLOCK driving the destruction
+could be trusted. Shipped: a delete now needs both the wall clock AND a reading
+no step can move — the process's monotonic clock, captured once at package init
+and read with `now.Sub(base)` — so a step leaves entries unhonoured (correct;
+`Decode` refuses them too) but never forgettable, and a correction finds them
+intact. It is a CONJUNCTION, so `forgettable ⇒ expired`: the change can only
+RETAIN an entry the old code dropped, never drop one it kept. Genuine expiry is
+unchanged (real elapsed time advances both readings) and a clock ROLLBACK was
+and remains safe, now pinned. Eight gates and six mutations in
+`internal/session/revocation_clockstep_chaos141_test.go`; AUTH-004 is enforced
+more completely and is NOT amended. Handed forward: the BOOT half, where a
+process that starts with an already-fast clock has no pre-step reading and the
+next save erases what the load declined to admit; the standing absence of any
+clock-skew/NTP signal in this plane; and, swept in passing and verified at
+source but not claimed, `cdrRuntimeEnabled` (`cdrstore.go:455-458`) collapsing
+every `os.Stat` error into "the admin never enabled CDR" — the ONLY durable
+record of a GUI CDR toggle — which also disarms an operator's
+`fail_mode: closed`, silently, with no log, row or alert.
+
+**2026-12-16 — `CHAOS-145` CLAIMED (placeholder, commit one). Domain: the
+INSPECTED HTTP/1.1 TUNNEL'S WEBSOCKET UPGRADE, and what happens to the bytes
+already sitting in the inspection loop's two `bufio.Reader`s when the protocol
+switches out from under it. `runH1InspectLoop` parses every inner request
+through `clientBR` and every origin response through `upstreamBR`, both 32 KiB
+(`proxy_tunnel.go:1272`, `newInspectLoopReaders`), but the `exUpgrade` branch
+relays the **raw** `*tls.Conn`s (`proxy_tunnel.go:1366-1369`) — so whatever
+`http.ReadResponse` left buffered behind the 101 is read by NOBODY. A 101 is
+bodyless, so `resp.Body.Close()` drains nothing. An origin that puts its 101 and
+its first WebSocket frames in one TLS record — the ordinary case, since
+`bufio.Reader` fills greedily and a `tls.Conn` hands back a whole record — has
+those frames slurped into `upstreamBR` by the header parse and then abandoned.
+WebSocket frames are length-prefixed, so the client does not merely lose them:
+the relay resumes at whatever offset follows the buffered region, which is not a
+frame boundary, and the peer reads payload as a frame header. **This is an
+omission, not a decision**: the same file solves the identical problem twice
+with comments naming the bug class — the plain-HTTP WebSocket path passes its
+buffered reader into `bidiRelayCounted` (`proxy_tunnel.go:303-308`, *"relaying
+the raw conn would strand them and the target would block"*) and the CONNECT
+bypass path flushes `clientBuf.Reader.Buffered()` explicitly
+(`proxy_tunnel.go:790-796`, *"without this they are lost and the upstream blocks
+forever"*). The `exUpgrade` branch has neither, and `idleCopyCounted` already
+takes `src io.Reader` SEPARATELY from `srcConn net.Conn`
+(`proxy_tunnel.go:475`) precisely so a buffered reader can be relayed while the
+conn stays the deadline anchor — the seam the fix needs is already there and
+this branch is the one caller that does not use it. Nothing pins it:
+`proxy_tunnel_inspectbuf_test.go:181` states its oracle *"deliberately does NOT
+include br.Buffered()"*. Handed to this round explicitly by CHAOS-144 (#2348)
+§12.1 as "strongest handover", re-verified at source here before the claim.
+Id claimed in this committed row before any code was written, per the convention
+below, and checked against `origin/main` rather than the working tree per the
+2026-09-25 amendment: `CHAOS-137` is the highest id on `origin/main` (at
+`d2fc865`), but seven chaos ids are held by OPEN, unmerged pull requests —
+`CHAOS-138` (#2292), `139` (#2297), `140` (#2304), `141` (#2313), `142` (#2318),
+`143` (#2343) and `144` (#2348) — so the highest claimed ANYWHERE is 144 and this
+sweep takes 145 and will not move. The open-PR half of the check is now the
+load-bearing half, exactly as CHAOS-144 §13.1 recorded; that eight consecutive
+rounds are merged into nothing is carried forward as an operational observation
+in the dated review rather than acted on here.
+
+The 2026-12-16 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-16.md) —
+CHAOS-145 (A RELAY THAT RESUMED OFF A FRAME BOUNDARY). CHAOS-144 §12.1 swept
+this, verified it at source and handed it forward as its "strongest handover".
+`runH1InspectLoop` parses each leg through a 32 KiB `bufio.Reader`, but the
+`exUpgrade` branch relayed the RAW `*tls.Conn`s, so whatever the header parse had
+already pulled into either buffer was read by nobody — and a 101 being bodyless,
+`resp.Body.Close()` drained nothing. Measured through the real loop over two real
+TLS pairs: a client due three frames got **0 of 21 bytes**; with two frames
+pipelined and one sent live it got **18 of 46** — the LIVE frame, delivered where
+it was still looking for the first; the client-leg mirror stranded **29 of 29**,
+leaving the origin blocked for a message already sent. **The distinction that
+matters is loss versus desynchronisation:** WebSocket frames are length-prefixed,
+so a relay resuming after the buffered region does not start on a frame boundary
+and the peer reads payload as a frame header. **The asymmetry is one sentence:**
+the same file solves this twice with comments naming the bug class — the
+plain-HTTP WebSocket path hands its buffered reader to `bidiRelayCounted`
+(`proxy_tunnel.go:306`) and the CONNECT bypass path flushes
+`clientBuf.Reader.Buffered()` (`:790`) — and `idleCopyCounted` already takes
+`src io.Reader` SEPARATELY from `srcConn net.Conn` (`:475`) for exactly this, so
+`exUpgrade` was the one caller in the file that did not use a seam built for it.
+Shipped: both legs relay through `clientBR`/`upstreamBR` (`:1384-1385`) with the
+conns kept as the idle-deadline anchors, so the CHAOS-03/CHAOS-83 bound is
+untouched and the fix adds ZERO per-tunnel heap (a `*bufio.Reader` is an
+`io.WriterTo`, so `relayCopyReadsBuffer` checks out no pooled buffer and bufio
+flushes its own). No instrumentation was added, deliberately: the behaviour is
+wrong and fixable in the branch that causes it, so a counter of "times we
+corrupted a stream" would instrument a bug instead of fixing it. Five gates, four
+of which fail on restored base behaviour while the fifth — a negative control —
+passes on it, so the suite cannot be mistaken for "the upgrade path is broken in
+general"; the suite's own runtime is evidence, 80 s on base (four gates waiting on
+a deadline for bytes that never come) against 0.09 s fixed. NOT a security-posture
+change: the stranded bytes arrive after the 101, where this path relays raw by
+design, and every guard — SSRF and connect-time re-check, inner-host pin, upstream
+verification and TLS floor, CA-validity dispatch, header scrubbing, response file
+blocking — has already run; which side of a `bufio.Reader` boundary a byte lands on
+is not a security boundary. The five contract code paths `contractcheck` reports
+match `proxy_tunnel.go` at FILE granularity only, no invariant is in this branch,
+each named test passes unchanged, and no contract is amended or retired. Carried
+forward as this round's own strongest handover (review §10.1): `exUpgrade` fires on
+the ORIGIN's status code alone (`:1503`) with no check that the inner request asked
+to upgrade, although `isWebSocketUpgrade` sits in the same file at `:78` and is
+called from four places in `proxy.go` — so an origin can answer an ordinary GET
+with a 101 and unilaterally convert the rest of an inspected tunnel into an
+uninspected raw relay. That is a posture question needing its own round and its own
+reproduction, and this round neither widens nor narrows it.
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind

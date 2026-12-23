@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bufio"
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -436,6 +436,16 @@ func validIPFilterMode(mode string) bool {
 	return mode == "" || mode == "allow" || mode == "block"
 }
 
+// validSyslogFormat validates the "syslog_format" / -syslog-format value shared
+// by the YAML (validateEnums) and CLI (initObservability, main.go) paths: ""
+// (default, RFC 3164), "rfc3164" and "rfc5424" are the only accepted values —
+// the same set POST /api/syslog accepts. internal/syslog frames RFC 5424 only
+// for the exact string "rfc5424", so any other spelling would silently send
+// RFC 3164 while reporting (and persisting) the misspelled format.
+func validSyslogFormat(f string) bool {
+	return f == "" || f == "rfc3164" || f == "rfc5424"
+}
+
 // validCDRServerFingerprint validates the "cdr.server_fingerprint" /
 // -cdr-server-fingerprint value shared by the YAML (validateCDR) and CLI (initCDR,
 // main.go) paths: empty (unset) is valid; otherwise it must decode to
@@ -485,20 +495,16 @@ func validCDRTimeoutSec(t int) string {
 }
 
 func loadFileConfig(path string) (*FileConfig, error) {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
 
 	// A UTF-8 BOM (written by Windows editors) is not YAML content; left in
 	// place it fuses with the first key and fails as an "unknown field".
-	br := bufio.NewReader(f)
-	if b, perr := br.Peek(3); perr == nil && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF {
-		_, _ = br.Discard(3)
-	}
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 
-	dec := yaml.NewDecoder(br, yaml.DisallowUnknownField())
+	dec := yaml.NewDecoder(bytes.NewReader(data), yaml.DisallowUnknownField())
 	var fc FileConfig
 	if err := dec.Decode(&fc); err != nil {
 		// An empty, whitespace-only, or comment-only document is not
@@ -512,6 +518,14 @@ func loadFileConfig(path string) (*FileConfig, error) {
 		if !errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
+		// goccy/go-yaml ALSO reports io.EOF for a file whose settings
+		// follow an empty leading document ("---\n---\nkey: v"): it never
+		// reaches them. Treating that as "nothing configured" would boot
+		// on defaults while the operator's file says otherwise, so the
+		// tolerance holds only when no line carries a setting.
+		if yamlCarriesSettings(data) {
+			return nil, fmt.Errorf("parse %s: no YAML document could be read, but the file contains settings (remove the empty document before them, e.g. a duplicated \"---\")", path)
+		}
 	}
 	if err := fc.validate(); err != nil {
 		return nil, fmt.Errorf("validate %s: %w", path, err)
@@ -519,6 +533,25 @@ func loadFileConfig(path string) (*FileConfig, error) {
 	fc.reconcileDeprecatedDPIKeys()
 	fc.reconcileDeprecatedRateLimitKey()
 	return &fc, nil
+}
+
+// yamlCarriesSettings reports whether a config file has any line other than
+// blank lines, comments, document markers ("---", "...") and directives
+// ("%YAML"). It is the guard on loadFileConfig's empty-document tolerance.
+func yamlCarriesSettings(data []byte) bool {
+	for _, line := range strings.Split(string(data), "\n") {
+		l := strings.TrimSpace(line)
+		for _, marker := range []string{"---", "..."} {
+			if l == marker || strings.HasPrefix(l, marker+" ") || strings.HasPrefix(l, marker+"\t") {
+				l = strings.TrimSpace(l[len(marker):])
+			}
+		}
+		if l == "" || strings.HasPrefix(l, "#") || strings.HasPrefix(l, "%") {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // reconcileDeprecatedRateLimitKey resolves the canonical rate_limit_rpm YAML
@@ -640,7 +673,7 @@ func (fc *FileConfig) validateEnums() []string { //nolint:cyclop // flat switch-
 	}
 
 	// syslog_format
-	if f := fc.SyslogFormat; f != "" && f != "rfc3164" && f != "rfc5424" {
+	if f := fc.SyslogFormat; !validSyslogFormat(f) {
 		errs = append(errs, fmt.Sprintf("syslog_format: must be \"rfc3164\" or \"rfc5424\", got %q", f))
 	}
 

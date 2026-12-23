@@ -303,11 +303,17 @@ func probeOnce(ctx context.Context, client *http.Client, target string, perReqTi
 	return false, fmt.Sprintf("%d %s", resp.StatusCode, resp.Status)
 }
 
-// joinURL produces base.Scheme://base.Host[:port]/path (replaces any
-// path on base — operators set path via HealthPath/ReadyPath).
+// joinURL produces base.Scheme://base.Host[:port]<base path>/path. A path on
+// base is KEPT as a prefix: health_base_url is documented as the endpoint the
+// paths hang off ("Path on HealthBaseURL"), and the example config points it
+// at a TLS terminator, which commonly routes by prefix. Replacing the base
+// path sent every gate to the terminator's root, so a healthy proxy failed
+// its upgrade gate and was rolled back. A base with no path or "/" yields
+// exactly the URL it always did.
 func joinURL(base *url.URL, path string) string {
 	u := *base
-	u.Path = path
+	u.Path = strings.TrimSuffix(base.Path, "/") + path
+	u.RawPath = ""
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()

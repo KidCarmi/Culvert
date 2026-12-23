@@ -9,6 +9,122 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Turning CDR on now survives a power loss (CHAOS-151).** The admin toggle
+  and the first-enrollment auto-enable record the decision in one empty file,
+  `<dataDir>/cdr_enabled` — on a deployment enabled through the GUI that file is
+  the *only* durable record, because `PUT /api/cdr/config` writes no
+  configuration version by design and CDR is not in the configuration rollback
+  surface. It was created with a plain `os.WriteFile`: one
+  `openat(O_WRONLY|O_CREAT|O_TRUNC)` and a close, with no `fsync` on the file
+  and none on the data directory, so the API answered 200 while the change
+  existed only in the page cache. A power loss, kernel panic or node reboot
+  inside the filesystem's writeback window (ext4's default is five seconds)
+  could therefore lose an enablement that had already been confirmed and
+  audited, and bring CDR back **disabled** — while the instance registry and
+  the enrollment receipt, both already durable, still said the Sluice instance
+  was enrolled. Because `cdr.fail_mode` deliberately says nothing about a
+  feature that is off, that did not *degrade* a fail-closed deployment's
+  posture for a document CDR cannot scan: it removed it, and every document was
+  forwarded unsanitized with no log line and no counter. Both transitions are
+  now durable — the create goes through the same chokepoint as every other
+  persisted store (content and parent-directory `fsync`, and a rename over the
+  path rather than a write through a symlink standing at it), and a removal
+  fsyncs the directory so a disable cannot be undone by a crash either. A
+  toggle that cannot be made durable now answers **500** and leaves the running
+  process on its previous posture, and on the enable direction — the one that
+  goes through the chokepoint — the failure is also counted, surfaced in the
+  operator contract's storage row and alerted like any other failed durable
+  write, instead of reaching only the one admin who clicked. A failure on the
+  disable direction still reaches that admin alone: notifying the storage row
+  from a path with no matching success seam would latch it with nothing able to
+  clear it. An already-absent
+  sentinel stays the idempotent no-op it has always been, and still confirms
+  the durability of an earlier removal, so the retry after a failed toggle can
+  complete what that toggle could not. Both durable operations change the file
+  before they can confirm it — a directory entry cannot be fsynced before it
+  exists or after it is gone — so a failure of the *confirming* fsync is
+  reported as what it is: the change has taken effect for every reader and for
+  the next boot, the API answers 200, the pool transition and the audit entry
+  both happen, and the unconfirmed durability is logged. A **500** is reserved
+  for a change that did not take effect at all, and leaves the running process
+  on its previous posture.
+- **A history query no longer kills the gateway when the data volume has
+  damaged the request-history store (CHAOS-149).** badger reads its tables
+  through memory mappings, so a `.sst` damaged underneath an open, healthy store
+  turned the next history query into `fatal error: fault` (SIGBUS in the table
+  index read every seek performs). That is not a panic, so no recover() and no
+  crash guard could see it: the process died with no log line. The query path is
+  `/api/logs?source=store`, whose route minimum is Viewer, so the
+  least-privileged role — looking at the logs after a storage incident, which is
+  the first thing anyone does — took down an in-line proxy carrying production
+  traffic, and nothing recovered: the open itself succeeded, so the store was
+  never quarantined, and the durable history toggle brought the node back to the
+  same state on every restart. Every access to the store now runs under memory-
+  fault containment. The first contained fault turns history off for the life of
+  the process — proxying, policy, scanning, the live feed, the request log and
+  the audit log are unaffected — and is recorded on disk, so the next start
+  quarantines the damaged store as a `.corrupt.*` copy and begins a new one.
+  Shutdown still closes a damaged store cleanly. The `request_history`
+  diagnostics row now names the impact and the restart that recovers it,
+  `culvert_logstore_available` reports 0 for a store that has stopped saving
+  history instead of 1, and `culvert_logstore_memory_faults_total` is the new
+  counter to alert on. Containment is Linux-only, and badger's own compaction
+  goroutines remain outside it.
+
+- **A damaged GeoIP database no longer kills the gateway (CHAOS-150).** Culvert
+  reads the MaxMind `.mmdb` through a memory mapping — `maxminddb` offers no
+  file-I/O mode — and a mapping whose backing file can no longer supply a page
+  raises `SIGBUS`, which Go delivers as `fatal error: fault` rather than a
+  panic. Nothing could recover from it: not `recover()`, not `crashguard`, not
+  the country tracker's own `defer recoverGoroutine("geo")`. So a volume that
+  damaged the database after a healthy open killed the HTTP, HTTPS and SOCKS5
+  proxy, the control plane and the admin UI at once, with no log line — and the
+  read is reachable from any client that names a host the country cache has not
+  seen, because one tracker goroutine runs per allowed request on every node
+  with a database loaded. The fault is now contained (`storeguard.ContainFault`,
+  built for the category store under CHAOS-74 and applied to the request-history
+  store under CHAOS-149; this is the third and last mmap-backed reader in the
+  tree). A contained fault latches the engine: the reader is never entered
+  again, so the cost is bounded at one fault per process rather than by request
+  volume. `GET /api/geoip` reports `enabled: false` with the cause in
+  `lastError`, the Security panel's GeoIP row shows it, the
+  `geoip_database_for_rules` Diagnostics row names the country rules that have
+  stopped matching and — unlike the failed-load cause — does not promise an
+  automatic retry, because there is none. New series
+  `culvert_geoip_memory_faults_total` and `culvert_geoip_degraded`; the paging
+  rule is `culvert_geoip_degraded == 1`, since the counter is latched at one and
+  a `rate()` over it goes silent. The whole `culvert_geo_*` block is now gated
+  on "loaded **or** degraded" rather than "loaded", so the series do not vanish
+  at the moment the plane goes dark. Destination-country rules already fail
+  closed (no match) when the country is unknown, so the degradation is a loud,
+  deterministic loss of country enforcement until the file is replaced and the
+  node restarted, in place of a crash loop driven by traffic. Containment is
+  Linux-only, the deployment target. Operator guidance:
+  `docs/operator/geoip-resolution-health.md`.
+
+- **A forward clock step no longer destroys session revocations (CHAOS-141).**
+  The revocation list answered two different questions with one wall-clock
+  test: *must this revocation be honoured?* and *may this revocation be
+  forgotten?* The first must read the wall clock, because that is the clock the
+  cookie verifier reads. The second must not, because a wall clock steps —
+  chrony correcting a drifted container host, a VM resumed onto a bad clock, a
+  dead RTC, an operator fixing a wrong year. A step past a revocation's expiry
+  therefore made every live entry look expired and the eviction **deleted** it:
+  from memory, then from the revocations file the next save rewrites, then from
+  the fleet, because the data-plane sync round and the Control Plane aggregator
+  replace a node's published list with the swept one. Nothing had to be done
+  for it to fire — the entry-count surfaces sweep, and they are on every
+  Prometheus scrape, the cluster API and the revocation health report, while
+  the lazy eviction sits on the proxy authentication path. When the clock was
+  then corrected, the cookie verifier accepted the cookie again while the
+  revocation that refused it was gone: **a logged-out session, or a deleted
+  account's session, authenticated again.** A delete now requires the entry to
+  be expired on the wall clock AND on a reading no clock step can move (the
+  process's monotonic clock), so a step makes entries unhonoured — correct, the
+  verifier refuses them too — but never forgettable, and a correction finds
+  them intact. Genuine expiry is unchanged: real elapsed time advances both
+  readings. A clock *rollback* was and remains safe.
+
 - **A SIGHUP reload no longer replaces header rewrite rules saved through the
   admin UI.** Once `admin_settings.json` owns the rewrite rules
   (`rewrite_rules_saved`, or a non-empty `rewrite_rules` written by an older
@@ -46,6 +162,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   meaning "leave it alone" now turns the filter off; omit the field (or send
   `null`) instead. With no mode selected, Apply on the page now asks for one
   rather than sending "Off".
+- **A one-click bootstrapped Data Plane node now gets time to shut down.** The
+  compose file the Control Plane generates for it set no `stop_grace_period`,
+  so Docker killed the container after 10 seconds, while an open tunnel alone
+  can take 15 seconds to drain. The node's durable flushes were then skipped.
+  The file now sets 60 seconds, like the shipped compose files. Nodes that are
+  already deployed keep their old file: add `stop_grace_period: 60s` to the
+  `dp` service in `/opt/culvert-dp/docker-compose.yml` and run
+  `docker compose up -d`.
 - **The admin-panel IP allowlist can no longer lock out the admin who sets
   it, and a save that failed is no longer reported as saved (F11).**
   `POST /api/ui-allow-ips` accepted a list that left out the caller's own
@@ -137,6 +261,16 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     marked there, neither by a rollback, which leaves it as published, nor by
     a page that resubmits it unchanged. The node's own settings, switching the
     connection limit off included, are marked as above.
+- **A SIGHUP reload no longer overrides command-line flags.** At start-up
+  `-blocklist`, `-policy`, `-rate-limit-rpm` (and `-rate-limit`) and
+  `-ip-filter-mode` win over `config.yaml`; the reload applied the
+  `config.yaml` values anyway. With `-rate-limit-rpm 200` and the example
+  file's `rate_limit_rpm: 0`, a reload turned rate limiting off. With a
+  different `policy_file`, it replaced the running rules and saved later admin
+  edits to that file, so the next start did not load them. The reload now
+  re-reads the files the flags name, leaves the other two settings as they are
+  running, and logs each `config.yaml` value it did not apply. Settings with no
+  flag reload from `config.yaml` as before.
 - **SaaS feed configuration now has one authority and one meaning on every
   writer.** A config-version rollback on a managed data plane no longer
   replaces and persists the control plane's feed configuration or category
@@ -359,6 +493,54 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   drain, so hits recorded while traffic drained are kept too. It never writes
   while the saver may still be writing. If its share of the flush budget runs
   out first, it gives up and the abandonment is logged.
+- **An inspected WebSocket upgrade no longer strands the bytes already buffered
+  behind the handshake (CHAOS-145).** The HTTP/1.1 inspection loop parses each
+  inner request and each origin response through its own 32 KiB buffered reader.
+  When the origin answered `101 Switching Protocols` the loop fell back to
+  relaying the **raw** connections, so anything the header parse had already
+  pulled into either buffer was read by nobody — and a 101 is bodyless, so
+  closing the response body drained nothing. An origin that emits its 101 and
+  its first frames together, which is the ordinary shape for a server with
+  something to say immediately, had those frames swallowed by the response
+  parse and then dropped. Because WebSocket frames are length-prefixed the peer
+  did not merely lose them: the relay resumed at an offset that is not a frame
+  boundary, so payload was read as a frame header. Measured through the real
+  path, a client due three frames received **none of them**; with one frame
+  pipelined and one sent live it received the **live** frame where it was still
+  waiting for the first; and on the client leg the mirror case left the origin
+  blocked for a message it had already been sent, holding the session for the
+  full one-hour idle bound with two goroutines, two descriptors and the client's
+  per-IP limiter slot. There was no log line, no metric and no alert — it
+  presented as "WebSockets are flaky behind the gateway". Both legs are now
+  relayed through their buffered readers, with the connections kept as the
+  idle-deadline anchors so the existing idle bound is unchanged; this adds no
+  per-tunnel memory, because a buffered reader is copied through its own buffer
+  rather than a pooled one. The same file already solved this twice, on the
+  plain-HTTP WebSocket path and on the CONNECT bypass path, each with a comment
+  naming the bug class. Nothing that passes uninspected changed: these bytes
+  arrive after the 101, at a point this path relays raw by design, and every
+  enforcement check has already run.
+- **Enabling HA no longer writes part of the join token into the audit log
+  (SEC-HATOKEN-AUDIT-1).** The `cluster.ha-enable` entry carried the token's
+  first 8 hex characters. The audit log is readable at the viewer role and is
+  exported, and the token is the sole HASync credential. The entry now names the
+  token as `token_sha256=<16 hex>`, a prefix of the `token_sha256` in the HA
+  promise record, so an enable can still be correlated with the token in use.
+  Entries written before the upgrade keep their prefix; 32 of the token's 256
+  bits are not enough to recover it, so no rotation is required.
+- **The image's default command now persists the admin roster.** The
+  `Dockerfile` `CMD` passed no `-ui-users-file`. A container started with the
+  image's own command (`docker run`, Kubernetes, or any orchestrator that does
+  not override it) kept the setup-wizard admin in memory only. Every restart
+  then reopened the first-run bootstrap window, which grants **unauthenticated
+  RoleAdmin** to anyone who can reach the admin port. On a real binary started
+  with the CMD's flags, an unauthenticated `GET /api/policy` returned 401
+  before a restart and 200 after it. The CMD now passes
+  `-ui-users-file /data/ui_users.json`, the same path `docker-compose.yml` uses
+  and `--reset-password` already defaults to. Compose deployments were not
+  affected. An existing `docker run` deployment has no roster on disk yet, so
+  its next start shows the setup wizard once; complete it right after
+  upgrading.
 
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
@@ -790,6 +972,13 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Admin URL categories survive a container recreate and are backed up.**
+  With no `proxy.url_categories_file`, the Layer-1 URL category store
+  defaulted to a working-directory `categories.json` (`/app` in the shipped
+  image), so every upgrade that recreated the container discarded admin
+  category edits, and `--backup` never captured them. The default is now
+  `<dataDir>/categories.json`; a missing store is copied once from a legacy
+  working-directory file, which is left in place.
 - **Category drift no longer blocks an HA promotion (POL-902, owner decision 4).**
   - Every fenced HA transition first commits the committed configuration,
     unchanged, with only its new fencing epoch.
