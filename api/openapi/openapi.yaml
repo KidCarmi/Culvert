@@ -2370,7 +2370,19 @@ components:
         ipFilterMode: { type: string, enum: ["", allow, block] }
         ipAdd: { type: string }
         ipRemove: { type: string }
-        ipList: { type: array, items: { type: string } }
+        ipList:
+          type: array
+          items: { type: string }
+          nullable: true
+          description: >-
+            Full replacement of the IP-filter entry set (IPs or CIDRs), applied
+            atomically: readers see the previous list or the new one, never an
+            intermediate. Omitted or null leaves the list unchanged; an empty
+            array clears every entry (in "allow" mode an empty allowlist denies
+            all traffic). The current mode is kept unless ipFilterMode is sent
+            in the same body. Cannot be combined with ipAdd or ipRemove (400).
+            Any invalid entry refuses the whole request with 400 naming the
+            entry, and no field of the request is applied.
         rateLimitRPM: { type: integer }
         rateLimitExemptAdd: { type: string }
         rateLimitExemptDel: { type: string }
@@ -4710,7 +4722,7 @@ paths:
       operationId: updateSecurity
       tags: [security]
       summary: Update IP-filter / rate-limit
-      description: Partial update of IP-filter mode/list and rate-limit settings.
+      description: Partial update of IP-filter mode/list and rate-limit settings. The whole body is validated before any field is applied; a 400 changes nothing.
       security:
         - sessionCookie: []
         - basicAuth: []
@@ -12212,6 +12224,19 @@ paths:
               schema: { type: object, additionalProperties: true }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409':
+          description: >-
+            Self-lockout refused — a non-empty list does not admit the caller's own
+            client IP (resolved like the admin-UI IP guard, trusted-proxy aware), or
+            that IP could not be determined. The body names the caller's IP. Nothing
+            was changed and nothing was audited; include the address, or send an
+            empty list to allow all. Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
+        '500':
+          description: Applied in memory but failed to persist (audited as settings.ui_allow_ips.unpersisted). Body is plain text.
+          content:
+            text/plain: { schema: { type: string } }
   /api/settings/default-auth-outcome:
     put:
       operationId: setDefaultAuthOutcome

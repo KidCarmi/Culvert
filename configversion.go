@@ -793,6 +793,7 @@ func applyPolicyFromBackup(b *configBackup, la localAuthority) {
 func applyRateLimitFromBackup(b *configBackup, la localAuthority) {
 	if b.RateLimitRPM > 0 && la.mayChange("rate_limit_rpm") {
 		rl.Configure(b.RateLimitRPM, time.Minute)
+		claimAdminSettings(claimRateLimit) // ADR-0066 RC3: the version's limit is the admin's choice
 	}
 
 	// RateLimitExempt: rollback-surface extension (Finding 10.3 PR-2). Mirrors
@@ -860,6 +861,11 @@ func applyFilterStoresFromBackup(b *configBackup, la localAuthority) {
 		ipf.ClearAll()
 		_ = ipf.AddAll(b.IPList)
 	}
+	// ADR-0066 RC3: the rollback replaced the whole filter (off included),
+	// an admin choice. The claim is in memory only, like the filter itself
+	// on this path: the next admin-settings save stamps ip_filter_saved.
+	// Not claimed where the filter was left as published (claimable).
+	claimAdminSettings(claimIPFilter)
 }
 
 // applyScanStoresFromBackup restores the SSL-bypass matcher and the content

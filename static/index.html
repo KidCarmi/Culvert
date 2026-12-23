@@ -9850,7 +9850,12 @@ async function secRemoveIP(ip) {
 }
 
 async function saveSecurity() {
-  const mode = document.querySelector('input[name="ip-mode"]:checked')?.value ?? '';
+  // The Off radio's value is "", the API's disabled mode. With no radio
+  // selected (an unrecognised stored mode) there is no choice to save, and
+  // posting "" would silently turn the filter off.
+  const sel = document.querySelector('input[name="ip-mode"]:checked');
+  if (!sel) { toast('Select an IP filter mode first', 'error'); return; }
+  const mode = sel.value;
   try {
     await api('/api/security', {
       method: 'POST',
@@ -11362,10 +11367,10 @@ async function saveUIAllowIPs() {
       ? 'Allowed: ' + _uiAllowIPList.join(', ')
       : 'The allowlist will be emptied.',
     impact: _uiAllowIPList.length
-      ? 'Requests from any other IP get 403 - starting with your NEXT request. If your current IP (or your proxy/VPN egress) is not on the list, you lock yourself out.'
+      ? 'Requests from any other IP get 403, starting with your NEXT request. A list that leaves out your own current IP (as seen behind any trusted proxy) is refused, so you cannot lock yourself out from this page; other admins on addresses outside the list lose access.'
       : 'The admin console becomes reachable from ALL IPs again (authentication still required).',
     rollback: _uiAllowIPList.length
-      ? 'From an allowed IP: edit this list. If fully locked out: restart with the -ui-allow-ip flag or edit the persisted settings on the host.'
+      ? 'From an allowed IP: edit this list. If fully locked out: edit ui_allow_ips in admin_settings.json on the host and restart (a saved list replaces the -ui-allow-ip flag and YAML at start).'
       : 'Re-add CIDRs here at any time.',
     confirmWord: _uiAllowIPList.length ? 'RESTRICT' : 'OPEN',
     okLabel: _uiAllowIPList.length ? 'Apply allowlist' : 'Remove restriction',

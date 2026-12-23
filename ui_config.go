@@ -1571,7 +1571,11 @@ func apiConfigImport(w http.ResponseWriter, r *http.Request) {
 	saveConfigVersion(sessionAdmin(r), "config.import")
 	// Snapshot the admin-settings layer (rate limit, IP filter, rewrite
 	// rules, block page, conn limit, upstream pool, …) so the imported state
-	// survives a restart — import previously left it runtime-only.
+	// survives a restart — import previously left it runtime-only. The gated
+	// settings the backup carried are claimed first (ADR-0066 RC3), so an
+	// imported off value is authoritative too; those it did not carry stay
+	// as they were.
+	claimAdminSettings(importAdminSettingClaims(&b))
 	adminSettingsSave()
 	// Republish the cluster snapshot: import is a recovery path operators use
 	// interchangeably with rollback (which already republishes) — DPs must
@@ -2036,24 +2040,49 @@ func apiUIAllowIPs(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleAdmin) {
 			return
 		}
-		var body struct {
-			IPs []string `json:"ips"`
-		}
-		if err := decodeJSON(r, &body); err != nil {
-			http.Error(w, "invalid JSON", http.StatusBadRequest)
-			return
-		}
-		if err := SetUIAllowedCIDRs(body.IPs); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		noteAccessCIDRResult(accessCIDRUIAllow, nil)
-		auditEvent(r, "settings.ui_allow_ips", fmt.Sprintf("%d entries", len(body.IPs)), strings.Join(body.IPs, ", "))
-		adminSettingsSave()
-		jsonOK(w, map[string]any{"ok": true, "ips": ListUIAllowedCIDRs()})
+		postUIAllowIPs(w, r)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// postUIAllowIPs replaces the admin-UI IP allowlist.
+//
+// Order: validate → self-lockout refusal → apply → claim → synchronous persist
+// → audit. A non-empty list that would not admit the caller's own client IP is
+// refused with 409 before anything changes (finding F11: recovery used to
+// mean hand-editing admin_settings.json). A failed admin_settings.json write
+// takes the 2E-A response (saveAdminSettingsForDoor): 500 and the
+// "settings.ui_allow_ips.unpersisted" audit; the list stays enforced in memory
+// like every admin-settings door, never a 200 over a restriction that
+// vanishes at the next restart. No config version: the allowlist is not on
+// the rollback surface (it never was).
+func postUIAllowIPs(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IPs []string `json:"ips"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	nets, err := parseUIAllowedCIDRs(body.IPs)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if msg := uiAllowIPsSelfLockout(r, nets); msg != "" {
+		http.Error(w, msg, http.StatusConflict)
+		return
+	}
+	setUIAllowedNets(nets)
+	noteAccessCIDRResult(accessCIDRUIAllow, nil)
+	claimAdminSettings(claimUIAllowIPs) // ADR-0066 RC3: full replace, [] included
+	entries := fmt.Sprintf("%d entries", len(body.IPs))
+	if !saveAdminSettingsForDoor(w, r, "settings.ui_allow_ips", entries, "admin UI IP allowlist") {
+		return
+	}
+	auditEvent(r, "settings.ui_allow_ips", entries, strings.Join(body.IPs, ", "))
+	jsonOK(w, map[string]any{"ok": true, "ips": ListUIAllowedCIDRs()})
 }
 
 // syslogConfigured tracks whether syslog was initialised SUCCESSFULLY so the UI
@@ -2536,6 +2565,10 @@ func apiNetworkSettings(w http.ResponseWriter, r *http.Request) {
 		safeTrustFwd := strings.ReplaceAll(fmt.Sprintf("%v", body.TrustForwardedHeaders), "\n", "")
 		logger.Printf("UI: network settings updated (base_url=%q, ui_sans=%v, trust_fwd=%s)",
 			sanitizeLog(body.BaseURL), safeSANs, safeTrustFwd)
+		// ADR-0066 RC3: the body is a full replace of all four fields (an
+		// absent field is applied as empty), so every accepted request saves
+		// them, empty and off included.
+		claimAdminSettings(claimNetworkSettings | claimUISANs | claimTrustedProxyCIDRs)
 		if !saveAdminSettingsForDoor(w, r, "settings.network", "updated", "network settings") {
 			return
 		}
@@ -2609,6 +2642,7 @@ func apiMetricsConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		metricsToken = body.Token
+		claimAdminSettings(claimMetricsToken) // ADR-0066 RC3: "" (cleared) included
 		auditEvent(r, "settings.metrics_token", "updated", "")
 		adminSettingsSave()
 		jsonOK(w, map[string]any{"ok": true})
@@ -2664,10 +2698,15 @@ func apiConnLimit(w http.ResponseWriter, r *http.Request) {
 		if refuseManagedConnLimitCapWrite(w, body.Enabled, body.MaxPerIP) {
 			return
 		}
+		// ADR-0066 RC3: a disable or a cap the door applies is claimed; a
+		// body that applies neither (no field, or enabled without a cap)
+		// changes nothing and claims nothing.
 		if body.Enabled != nil && !*body.Enabled {
 			connLimiter.Disable()
+			claimAdminSettings(claimConnLimit)
 		} else if body.MaxPerIP > 0 {
 			connLimiter.Enable(body.MaxPerIP)
+			claimAdminSettings(claimConnLimit)
 		}
 		limit := fmt.Sprintf("enabled=%v max=%d", connLimiter.Enabled(), connLimiter.MaxPerIP())
 		if !saveAdminSettingsForDoor(w, r, "connlimit.update", limit, "connection limit") {
@@ -2814,6 +2853,7 @@ func apiOTLPConfigPost(w http.ResponseWriter, r *http.Request) {
 	if body.Endpoint == "" {
 		globalOTLP.Stop()
 		globalOTLPTraces.Stop()
+		claimAdminSettings(claimOTLP) // ADR-0066 RC3: export off is the admin's choice
 		if !saveAdminSettingsForDoor(w, r, "settings.otlp", "disabled", "OTLP export setting") {
 			return
 		}
@@ -2836,6 +2876,7 @@ func apiOTLPConfigPost(w http.ResponseWriter, r *http.Request) {
 	headers := resolveOTLPHeaders(body.AuthHeaderName, body.AuthHeaderValue)
 	globalOTLP.Configure(body.Endpoint, headers)
 	globalOTLPTraces.Configure(body.Endpoint, headers)
+	claimAdminSettings(claimOTLP)
 	if !saveAdminSettingsForDoor(w, r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export setting") {
 		return
 	}
