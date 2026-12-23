@@ -120,19 +120,11 @@ func dialWebSocketUpstream(w http.ResponseWriter, r *http.Request) (net.Conn, bo
 // plain-HTTP checks before a byte reaches the client: the Upgrade/Connection
 // headers are client-chosen, and an origin that ignores them (any static file
 // server) answers 200 with the file. isWebSocketUpgrade(r) exempted the request
-// from the URL checks in preDispatchBlocked and applyPolicyDecision, so they
-// are applied here, followed by handleHTTP's two response checks.
+// from the file-extension checks in preDispatchBlocked and applyPolicyDecision,
+// so they are applied here, followed by handleHTTP's two response checks. The
+// full-URL threat check is not repeated: preDispatchBlocked runs it for upgrade
+// requests too, before the origin is dialled.
 func relayDeclinedUpgrade(w http.ResponseWriter, r *http.Request, resp *http.Response, match *PolicyMatch, id ProxyIdentity) {
-	if globalSecScanner.Enabled() {
-		if result := globalSecScanner.CheckRequestURL(r.URL); result != nil {
-			cip, _, _ := net.SplitHostPort(r.RemoteAddr)
-			atomic.AddInt64(&statBlocked, 1)
-			recordRequestAuth(cip, r.Method, r.Host, "THREAT_BLOCKED", result.Source, result.Reason, id.Identity, AuthLogFields{AuthSource: id.AuthSource})
-			logger.Printf("THREAT_BLOCKED url %s -> %q (%q)", cip, sanitizeLog(r.Host), sanitizeLog(result.Reason))
-			serveBlockPage(w, r.Host, "Threat Intelligence", result.Reason)
-			return
-		}
-	}
 	if ext := fileBlocker.CheckPath(r.URL.Path); ext != "" {
 		serveHTTPFileBlock(w, r, ext, "declined upgrade", id)
 		return
