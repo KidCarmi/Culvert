@@ -532,6 +532,7 @@ func apiClusterRotation(w http.ResponseWriter, r *http.Request) {
 		"renewed_nodes":   rot.RenewedNodes,
 		"pending_nodes":   pending,
 		"complete":        len(rot.RenewedNodes) >= rot.TotalNodes,
+		"stranded_nodes":  clusterCAStrandedNodes(),
 	})
 }
 

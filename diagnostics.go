@@ -772,6 +772,10 @@ func checkClusterCA() []OperatorContractCheck {
 			OperatorAction: "Import a replacement cluster CA (Cluster → Cluster CA → Import Custom Cluster CA). Nodes renew automatically once trust is restored.",
 		}}
 	}
+	// Nodes already locked out outrank a rotation that may fail later.
+	if row := clusterCAStrandedRow(); row != nil {
+		return row
+	}
 	// Keyed on the CURRENT rotation state, not the cumulative counter: an
 	// operator who restores write access and imports a new CA has fixed this,
 	// and a row latched on the counter would keep contradicting them until

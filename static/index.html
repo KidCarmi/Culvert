@@ -4888,6 +4888,7 @@ Firefox (all platforms):
           <div style="background:var(--bg);border-radius:8px;height:8px;overflow:hidden;margin-bottom:12px">
             <div id="crot-bar" style="height:100%;background:var(--accent);transition:width .3s;width:0%"></div>
           </div>
+          <div id="crot-stranded" class="banner crit" role="alert" style="display:none;margin-bottom:12px"></div>
           <div id="crot-pending-list" style="font-size:.8rem;color:var(--muted)"></div>
         </div>
       </div>
@@ -19734,6 +19735,22 @@ async function loadCARotation() {
     } else {
       badge.textContent = 'In Progress';
       badge.style.background = 'var(--accent)';
+    }
+    // The previous CA is no longer trusted here, so these nodes cannot renew:
+    // the rotation will not finish on its own however long the operator waits.
+    const stranded = r.stranded_nodes || [];
+    const strandedEl = document.getElementById('crot-stranded');
+    strandedEl.style.display = stranded.length ? '' : 'none';
+    strandedEl.textContent = stranded.length
+      ? stranded.length + ' node(s) are locked out: ' + stranded.join(', ') +
+        '. This control plane no longer trusts the previous cluster CA, so they receive no configuration updates and cannot renew. ' +
+        'For each one: Revoke it in the node list, use Enroll Node to generate a token, then run the enrollment command on the node. ' +
+        'A new token is denied until the node is revoked.'
+      : '';
+    if (stranded.length) {
+      badge.textContent = 'Nodes locked out';
+      badge.style.background = 'var(--danger)';
+      document.getElementById('crot-overlap').textContent = 'Not in effect';
     }
     const pending = r.pending_nodes || [];
     document.getElementById('crot-pending-list').innerHTML = pending.length > 0
