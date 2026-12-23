@@ -15,6 +15,7 @@ import (
 	"sort"
 	"sync/atomic"
 
+	"github.com/KidCarmi/Culvert/internal/coveragetrend"
 	"github.com/KidCarmi/Culvert/internal/decryptobs"
 )
 
@@ -89,7 +90,7 @@ func apiDecryptionHealth(w http.ResponseWriter, r *http.Request) {
 		},
 		// ADR-0011 §3 coverage-erosion trend: per-interval delta samples (may be empty
 		// until the sampler has ticked at least once).
-		"trend": decTrend.snapshot(),
+		"trend": decTrend.Snapshot(),
 		"autoexclude": map[string]any{
 			"active":             aeStats.Active,
 			"pending":            aeStats.Pending,
@@ -102,17 +103,10 @@ func apiDecryptionHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// inspectionCoverageRatio is the ADR-0011 §3 headline coverage number:
-// inspected ÷ (inspected + bypass/exclusion). Failures are deliberately NOT in the
-// denominator — a decryption that was attempted and failed is a failure to triage, not a
-// deliberate coverage gap, so counting it against coverage would understate how much
-// traffic policy actually chose to bypass. Returns 0 when nothing was decisioned.
+// inspectionCoverageRatio is the ADR-0011 §3 headline coverage number, defined once
+// beside the trend that also reports it (failures are NOT in the denominator).
 func inspectionCoverageRatio(inspected, bypassed int64) float64 {
-	denom := inspected + bypassed
-	if denom <= 0 {
-		return 0
-	}
-	return float64(inspected) / float64(denom)
+	return coveragetrend.Ratio(inspected, bypassed)
 }
 
 // topFailures returns the highest-count failure series (category+stage), descending, capped
