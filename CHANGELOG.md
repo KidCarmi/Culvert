@@ -9,6 +9,18 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Diagnostics now warns when CDR has recently skipped oversize documents
+  (Product Experience).** A document larger than the per-file cap
+  (`cdr.max_file_size_mb`, at most 50 MB, or the Sluice profile's lower
+  limit) skips CDR and continues unsanitized under either `fail_mode`; DPI
+  and antivirus still run after it. That is not a fail-mode event, so the
+  `cdr` and `cdr_fail_open_recent` rows stayed quiet and no request-log row
+  was written: the only signals were `culvert_cdr_oversize_skipped_total` on
+  `/metrics` and a log line. A new report-only `cdr_oversize_skipped_recent`
+  WARN row gives the count since startup, the effective cap and how long ago
+  the latest skip happened (monotonic clock), and clears 24h after the last
+  one. No row while CDR is off or before any skip; no cap or outcome changes.
+
 - **Diagnostics reports a refused config-file reload (`config_file_reload`).**
   A SIGHUP reload whose `config.yaml` could not be opened, parsed or validated
   keeps the running configuration, and used to say so only in the log, so an
