@@ -193,7 +193,7 @@ var configSurfaces = []configSurfaceRow{
 	{ID: "blocklist_mode", Kind: kindConfig, Owner: "bl",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "blocklist_mode",
 		Authority:     rowAuthorityControlPlane,
-		ClusterSynced: true, Note: "gives the synced blocklist its meaning (F13; control-plane owned on a managed DP, CFG-001 owner decision 1 of 2026-12-19): DP installs it with the list in one critical section and persists it to the .mode sidecar; absent (older CP) or unrecognized keeps the DP's mode; a delta reply that changes it falls back to the full path; a managed DP refuses the local door (409)",
+		ClusterSynced: true, Note: "gives the synced blocklist its meaning (F13; control-plane owned on a managed DP, CFG-001 owner decision 1 of 2026-12-19): DP installs it with the list in one critical section and persists it to the .mode sidecar; absent (older CP, or a CP whose blocklist is unproven: CHAOS-147) or unrecognized keeps the DP's mode; a delta reply that changes it falls back to the full path; a managed DP refuses the local door (409)",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "BlocklistMode", Apply: semValidatedSkip},
 			{Struct: "ConfigSnapshot", Field: "BlocklistMode", Apply: semValidatedSkip}}},
@@ -204,11 +204,11 @@ var configSurfaces = []configSurfaceRow{
 			{Struct: "ConfigSnapshot", Field: "BlocklistAlwaysAllowed", Apply: semNilSkipEmptyWipe}}},
 	{ID: "blocklist", Kind: kindConfig, Authority: rowAuthoritySplit, Owner: "bl",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "blocklist",
-		ClusterSynced: true, SnapshotCap: maxSnapBlockedHosts,
-		Note: "DP apply replaces the CP entries, preserving DP-local manual blocks (enforced in block mode only: in allow mode a local entry would be a grant); the mode and the exceptions ride beside it (blocklist_mode, blocklist_exceptions)",
+		ClusterSynced: true, SnapshotCap: maxSnapBlockedHosts, WireWipeCapable: true,
+		Note: "DP apply replaces the CP entries, preserving DP-local manual blocks (enforced in block mode only: in allow mode a local entry would be a grant); the mode and the exceptions ride beside it (blocklist_mode, blocklist_exceptions). ConfigSnapshot NO omitempty and nil-skip since CHAOS-147: [] clears the CP entries, absent (the CP restored no blocklist and nothing changed it) keeps the DP's list and mode, and that commit records a resync marker, not a remove-everything delta",
 		Bindings: []surfaceBinding{
 			{Struct: "configBackup", Field: "Blocklist", Apply: semAlwaysReplace},
-			{Struct: "ConfigSnapshot", Field: "BlockedHosts", Apply: semAlwaysReplace}}},
+			{Struct: "ConfigSnapshot", Field: "BlockedHosts", Apply: semNilSkipEmptyWipe}}},
 	{ID: "policy_rules", Kind: kindConfig, Authority: rowAuthorityControlPlane, Owner: "policyStore",
 		Export: true, Import: true, Rollback: true, Diffed: true, DiffKey: "policy_rules",
 		ClusterSynced: true, SnapshotCap: maxSnapPolicyRules, WireWipeCapable: true,

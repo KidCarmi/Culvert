@@ -178,6 +178,11 @@ func (b *Store) ApplyDelta(added, removed []string) {
 		b.markMainLocked()
 		b.exceptionsAuth = exceptionsAuth
 	}
+	// CLU-010 peer install: a delta the node applied came from the leader's
+	// configuration snapshot, so the realized set is the leader's authority —
+	// asserted unconditionally, like ReplaceFeedEntries, so an empty delta
+	// toward an unchanged set still proves what a promotion would publish.
+	b.proveLocked()
 	b.mu.Unlock()
 }
 

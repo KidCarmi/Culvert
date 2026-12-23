@@ -42,6 +42,12 @@ type cpaRow struct {
 
 func cpaRows() []cpaRow {
 	return []cpaRow{
+		// CHAOS-147: applySnapshotBlocklist saves after the install, so the
+		// (possibly empty) list is on disk for the restart.
+		{"blocked_hosts", "BlockedHosts", "blocklist.txt", func(s *ConfigSnapshot) {
+			v, _, _ := bl.PolicyForPublish()
+			s.BlockedHosts = cpaNonNil(v)
+		}},
 		{"policy_rules", "PolicyRules", "policy.json", func(s *ConfigSnapshot) {
 			ps, _ := policyStore.SnapshotForPublish()
 			s.PolicyRules = cpaNonNil(ps.Rules)
@@ -145,7 +151,7 @@ func cpaIsolateUnprovenStandby(t *testing.T, dir string) {
 	origBL := bl
 	t.Cleanup(func() { bl = origBL })
 	bl = blocklist.New()
-	_ = bl.Load(at("blocklist.txt")) // missing: the exceptions restored nothing
+	_ = bl.Load(at("blocklist.txt")) // missing: the list and the exceptions restored nothing
 	csdStartThreatFeed(at("threatfeed.json"))
 }
 
