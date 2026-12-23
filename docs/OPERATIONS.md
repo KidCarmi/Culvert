@@ -376,8 +376,19 @@ for example, `policy_loaded` is **informational** in `/ready`
   Plane activates and publishes. The configuration it adopted from the old
   leader (default action, IP filter, rate limit, rewrite rules, base URL,
   OTLP and the other admin settings) thereby becomes its own, so a restart as
-  leader keeps enforcing and publishing it. This is the only point at which a
-  standby writes that file: syncing a bundle never does. A promotion waits
+  leader keeps enforcing and publishing it. The settings the leader's
+  snapshot carries whole (IP filter, rate limit, OTLP endpoint, base URL and
+  forwarded-header trust) are saved with their `*_saved` marker (ADR-0066
+  RC3), so an off, 0 or empty value adopted from the leader also survives
+  that restart instead of the node's own `config.yaml` value coming back.
+  The UI SANs, the connection-limit enablement, the admin-UI allow-list, the
+  metrics token and the trusted-proxy CIDRs are node-local, are not in the
+  leader's snapshot and keep their own markers. Syncing or replaying a bundle
+  never writes the file. An admin save on the standby itself (any node-local
+  admin change) does write it, but it does not add the adopted settings'
+  markers: the standby only records them as pending, and only this promotion
+  save stamps them, so a standby that is never promoted keeps following its
+  own `config.yaml` for those settings after a restart. A promotion waits
   for a bundle apply already in progress, so it never saves half a bundle,
   and once it begins the standby applies no further bundle. A failed save never
   refuses the promotion. It is logged, `admin_settings.json` stays on the
@@ -517,21 +528,18 @@ linked above is the only supported reference.
 * `ca.bundle` — encrypted root CA (passphrase required to use)
 * `policy.json[.meta]` — policy ruleset and version
 * `blocklist.txt`, `category_groups.json`, `cdr_policies.json` — content
-  controls. `categories.json` (Layer-1 URL categories) defaults to a path
-  relative to the working directory (`/app` in the shipped image), **not**
-  `/data`. To make it survive a container recreate **and** be captured
-  by `--backup`, set `proxy.url_categories_file: /data/categories.json`
-  in `config.yaml` — that exact path, because `--backup` archives only
-  `<dataDir>/categories.json` and silently skips any other filename. The
-  shipped `docker-compose.yml` does not pass `-config`, so a mounted
-  `config.yaml` is ignored until you also uncomment its
-  `./config.yaml:/app/config.yaml:ro` volume and add
-  `"-config", "/app/config.yaml"` to the proxy `command`. On an existing
-  deployment, copy the live store across **first**
-  (`docker compose exec proxy cp /app/categories.json /data/categories.json`):
-  once the path changes, a missing `/data/categories.json` is re-seeded
-  with the built-in defaults, and recreating the container discards the
-  old `/app` copy, so customised categories would otherwise be lost.
+  controls. `categories.json` (Layer-1 URL categories) lives at
+  `<dataDir>/categories.json` unless `proxy.url_categories_file` names
+  another file; `--backup` archives only that data-dir path. Earlier
+  releases defaulted to a path relative to the working directory (`/app`
+  in the shipped image), which a container recreate discarded. At startup
+  a missing `<dataDir>/categories.json` is copied once from a legacy
+  `categories.json` in the working directory (the legacy file is left in
+  place). An upgrade from such a release runs in a NEW container, where the
+  old `/app` copy no longer exists, so copy the live store across **before**
+  upgrading
+  (`docker compose exec proxy cp /app/categories.json /data/categories.json`);
+  otherwise `/data/categories.json` is seeded with the built-in defaults.
 * `cluster.json`, `cluster-ca.crt/key` — cluster identity
 * `provenance-keyring.json` — the keys this control plane will tag its
   configuration commits with (ADR-0064 part D), beside `cluster-ca.key` and

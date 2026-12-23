@@ -226,6 +226,9 @@ ENTRYPOINT ["./culvert"]
 #   -geoip-db       → Bundled at build time from db-ip.com (CC BY 4.0)
 #   -yara-rules-dir → Starter rules bundled in /app/yara (mount to override)
 #   -threat-feed-db → Persisted threat feed DB in /data (populated on first run)
+#   -ui-users-file  → Admin roster (CRITICAL: without this, the setup-wizard
+#                     admin is in memory only and every restart reopens the
+#                     unauthenticated first-run window)
 #   -clamav-addr    → Injected by docker-compose via the clamav sidecar
 CMD ["-port", "8080", "-ui-port", "9090", \
      "-ca-path",        "/data/ca.bundle", \
@@ -234,4 +237,5 @@ CMD ["-port", "8080", "-ui-port", "9090", \
      "-audit-log",      "/data/audit.jsonl", \
      "-geoip-db",       "/app/GeoLite2-Country.mmdb", \
      "-yara-rules-dir", "/app/yara", \
-     "-threat-feed-db", "/data/threatfeeds.json"]
+     "-threat-feed-db", "/data/threatfeeds.json", \
+     "-ui-users-file",  "/data/ui_users.json"]

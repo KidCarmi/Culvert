@@ -21,9 +21,9 @@ import (
 //
 // What it reports:
 //
-//   - a call to a path no uiRoutes row serves (a disconnected control: the
-//     legacy CDR Audit tab's GET /api/requests), a body key the handler does
-//     not decode (accepted-but-ignored input, RC4), and a raw transport
+//   - a call to a path no uiRoutes row serves (a disconnected control, such
+//     as the CDR Audit tab's former GET /api/requests), a body key the handler
+//     does not decode (accepted-but-ignored input, RC4), and a raw transport
 //     outside the page's api()/apiFetch() helpers. Each is a finding with a
 //     stable identity, "legacy-gui:<component>:route:<METHOD> <path>",
 //     "…:field:<METHOD> <route>:<key>" or "…:bypass:<function>", which must
@@ -43,7 +43,7 @@ import (
 //
 // Bounds: a value-dependent defect is invisible to key parity (the IP-filter
 // "Off" radio posts ipFilterMode:"", a key the handler decodes; the handler
-// reading "" as "unchanged" is a behavioural finding, not a static one); a
+// once read "" as "unchanged", a behavioural finding, not a static one); a
 // template path ("/api/x/{…}") is matched by its literal head; a DYNAMIC path
 // or body is not compared.
 

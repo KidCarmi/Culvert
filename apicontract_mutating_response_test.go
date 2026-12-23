@@ -76,7 +76,9 @@ func TestConformance_MutatingResponses(t *testing.T) {
 		status                   int
 	}{
 		{"blockpage-set", http.MethodPut, "/api/blockpage", `{"html":"<h1>Blocked</h1>"}`, RoleAdmin, apiBlockPage, http.StatusOK},
-		{"ui-allow-ips-add", http.MethodPost, "/api/ui-allow-ips", `{"ips":["10.0.0.0/8"]}`, RoleAdmin, apiUIAllowIPs, http.StatusOK},
+		// The list admits httptest's default caller (192.0.2.1): one that
+		// would lock the caller out is refused with 409 (finding F11).
+		{"ui-allow-ips-add", http.MethodPost, "/api/ui-allow-ips", `{"ips":["10.0.0.0/8","192.0.2.0/24"]}`, RoleAdmin, apiUIAllowIPs, http.StatusOK},
 		// Priority 9910 is a reserved test-only slot (mirrors the 9901/7701/7702
 		// convention elsewhere): the global policyStore accumulates rules across
 		// the whole test binary with no universal per-test cleanup, so a small,

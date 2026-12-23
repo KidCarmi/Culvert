@@ -100,6 +100,12 @@ type regexRunner struct {
 	// charged is true while a yaraInflight slot is booked for the match that is
 	// currently outstanding — see charge/releaseCharge.
 	charged atomic.Bool
+
+	// panicked is set by the worker before it publishes the result of a match
+	// that panicked, and cleared by the parent that receives it. The result
+	// published alongside it is meaningless: a contained panic yields no verdict
+	// about the content, so the parent resolves it as undetermined.
+	panicked atomic.Bool
 }
 
 // charge books a yaraInflight slot for the match about to start, and
@@ -187,7 +193,8 @@ func (r *regexRunner) run() {
 		var matched bool
 		if obs.SafeCall(yaraMatchComponent, func() { matched = yaraMatchFn(j.re, j.data) }) {
 			yaraMatchPanics.Add(1)
-			r.results <- GetOnTimeout() != FailOpenWithAlert
+			r.panicked.Store(true)
+			r.results <- false
 			continue
 		}
 		r.results <- matched
@@ -219,7 +226,20 @@ func (r *regexRunner) abandon() {
 // Returns true (suspicious / fail closed) when the match cannot be completed
 // within timeout or when the in-flight cap is reached, unless the admin has
 // selected fail_open_with_alert for that posture.
+//
+// This is the single-string form. A rule's condition must NOT consume it: the
+// posture is a verdict about the RULE, and resolving it per string inverts
+// under negation (see matchRegexVerdict and evalYARARule).
 func (c *scanCtx) matchRegex(re *regexp.Regexp, data []byte, timeout time.Duration) bool {
+	v, closed := c.matchRegexVerdict(re, data, timeout)
+	return resolveTri(v, closed)
+}
+
+// matchRegexVerdict is matchRegex without the posture applied: a match that
+// could not be completed (in-flight cap reached, timeout, contained panic) is
+// triUnknown, and closed reports whether that cause's posture is fail_closed.
+// The caller applies the posture once, to the rule's whole condition.
+func (c *scanCtx) matchRegexVerdict(re *regexp.Regexp, data []byte, timeout time.Duration) (v tri, closed bool) {
 	// Saturation is evaluated per MATCH, exactly as the old per-string code did:
 	// the cap governs concurrent regex work, and this is the point where this
 	// scan is about to add some. Checking it once per scan instead would let a
@@ -228,7 +248,7 @@ func (c *scanCtx) matchRegex(re *regexp.Regexp, data []byte, timeout time.Durati
 	// gone negative can never hand this scan headroom past the operator's cap.
 	inflight := inflightForDecision()
 	if saturated, result := yaraSaturationCheck(inflight); saturated {
-		return result
+		return triUnknown, result
 	}
 	yaraDegradedCheck(inflight)
 
@@ -251,14 +271,20 @@ func (c *scanCtx) matchRegex(re *regexp.Regexp, data []byte, timeout time.Durati
 	case matched := <-r.results:
 		r.timer.Stop()
 		r.releaseCharge()
-		return matched
+		if r.panicked.Swap(false) {
+			return triUnknown, yaraMatchPanicResult()
+		}
+		if matched {
+			return triTrue, false
+		}
+		return triFalse, false
 	case <-r.timer.C:
 		// The worker is wedged in this match and cannot be reused. Drop it — it
 		// inherits the charge and releases it when the match finally returns —
 		// and let the next regex string in this scan start a fresh one.
 		r.abandon()
 		c.runner = nil
-		return yaraTimeoutResult(timeout, re.String())
+		return triUnknown, yaraTimeoutResult(timeout, re.String())
 	}
 }
 

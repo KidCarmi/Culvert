@@ -8,6 +8,1922 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-11-27 — `CHAOS-130` CLAIMED (placeholder, commit one). Domain: the OTLP
+EXPORT PLANE'S LIFECYCLE OWNERSHIP — not what the exporters do with a batch
+(CHAOS-126 settled that) but WHO OWNS THE PUSH LOOP, and what the pair becomes
+when two owners decide at once. `Configure` publishes the new endpoint and the
+new `cancel` under TWO SEPARATE holds of the mutex, identically in both
+exporters (`internal/otlp/spans.go:174-205`, `internal/otlp/otlp.go:110-127`):
+it cancels the old loop, stores the endpoint, RELEASES the lock, and only then
+takes it again to store the `cancel` of the loop it is about to start. Two
+concurrent callers therefore overwrite each other's `cancel`, and the loser's
+push loop becomes UNREACHABLE — no `Stop()` can ever cancel it, because the
+only handle to it was overwritten. Measured on this tree through the production
+constructors: 8 concurrent `Configure` calls leave **2 live `pushLoop`
+goroutines** on each exporter, and **1 of them survives `Stop()`** — the
+operator's disable — for the rest of the process's life. This is the
+CHAOS-126 residual risk `R9` recorded as pre-existing and unchanged; it is also
+the exact condition the span exporter's own `pushSlot` comment documents as
+having INVERTED the ring, so the leak reintroduces by accident the defect that
+round's independent review fixed by design. The same gap makes `Stop()` and
+`Configure` non-exclusive in the other direction: a disable that interleaves
+leaves `Enabled()` reporting FALSE with a live loop behind it. And the pair's
+two halves can come apart, which is where it stops being a leak and becomes a
+SILENT failure: every caller configures metrics and traces in sequence, never
+atomically, while the CP snapshot apply decides for BOTH from the METRICS
+exporter's state alone (`controlplane_snapshot.go:1844-1850`,
+`globalOTLP.Enabled()` gating the `Stop()` and `Configure` of each) — residual
+risk `R7`. A traces exporter stopped alone is therefore never restarted by any
+subsequent snapshot whose endpoint already matches metrics, `GET /api/otlp`
+reports one `enabled` flag taken from metrics, and `checkOTLPExport`
+(`diagnostics_otlp_export.go:29-34`) is structurally incapable of seeing it:
+it reports an export that is FAILING and says nothing at all about one that is
+OFF. Spans — client IPs, target hosts, enforcement decisions — simply stop
+being exported, with no counter, no row and no log line.** Id claimed in this
+committed row before any code was written, per the convention below, and
+checked against `origin/main` rather than the working tree per the 2026-09-25
+amendment: `CHAOS-126` is the highest id anywhere on `origin/main` (at
+`2fad1fb`), and `CHAOS-127`, `CHAOS-128` and `CHAOS-129` are held by open PRs
+#2075, #2119 and #2125 respectively — which is exactly the case the amendment
+exists for, so this sweep did NOT take the next id after main's highest. Of the
+other 58 open PRs none is a chaos sweep and none claims a chaos id. This sweep
+took 130 and will not move. Recent rounds do not claim a `§` section number
+(`CHAOS-123` through `CHAOS-126` all omit it); this one follows them.
+
+**2026-12-19 — `CHAOS-147` CLAIMED (placeholder, commit one). Domain: the
+BLOCKLIST AS A CLUSTER-SYNCED LIST — the one list a control plane publishes
+WITHOUT proving it. CLU-010 gives every owner-authority list in
+`ConfigSnapshot` an authority signal: `wireList` publishes an empty list as an
+explicit clear (`[]`, every data plane wipes its copy) only when the owning
+store proves the state — parsed from an existing file, or changed in this
+process — and otherwise publishes it as ABSENT (`null`) so data planes keep
+their own copy, "so a control plane that restarts with a missing policy file
+... publishes the list as absent". `blocked_hosts` is outside that machinery
+entirely: `CurrentConfigSnapshot` captures it as a bare `bl.List()`
+(`controlplane_snapshot.go:2604`), the registry binds it
+`semAlwaysReplace` with NO `WireWipeCapable` (`config_surfaces.go:189`), and
+the field carries no `omitempty`, so an empty store serializes as `[]`. The
+data plane applies it with an unconditional `bl.ReplaceFeedEntries(...)`
+followed by `bl.Save()` (`controlplane_snapshot.go:1899`), which wipes the
+synced feed entries for BOTH `[]` and `null`. Measured on this tree through the
+real served path: a control plane whose blocklist store bound a path but
+restored no file publishes `blocked_hosts: []` while ELEVEN sibling lists
+(`policy_rules`, `ssl_bypass_patterns`, `file_block_extensions`, `node_groups`,
+`bandwidth_policies`, `pac_*`, `dpi_patterns`, `file_profiles`,
+`category_overrides`) are correctly published as `null`; a data plane holding
+`evil.example.com` as a feed entry stops blocking it the moment that snapshot
+applies. The blocklist is the largest and most security-central deny list in
+the product, and it is the only cluster-synced list a replacement or
+unrestored control plane clears fleet-wide. CLU-010's own text names only
+rate-limit exemptions and identity-provider profiles as recorded exceptions,
+so this is neither covered nor excepted. The blocklist is genuinely harder than
+its siblings — it is the one list that also rides a DELTA chain, so an absent
+list has to be honoured by the delta producer as well, which is the likely
+reason it was left out, unrecorded. Id claimed in this committed row before any
+code was written, per the convention below and checked against `origin/main`
+rather than the working tree per the 2026-09-25 amendment: `CHAOS-137` is the
+highest id anywhere on `origin/main` (at `1327992`), but nine chaos ids are held
+by OPEN, unmerged pull requests — `CHAOS-138` (#2292), `139` (#2297),
+`140` (#2304), `141` (#2313), `142` (#2318), `143` (#2343), `144` (#2348),
+`145` (#2362) and `146` (#2374) — so the highest claimed ANYWHERE is 146 and
+this sweep takes 147 and will not move. That nineteen consecutive rounds are
+merged into nothing is an operational observation recorded in the dated review
+rather than acted on here.
+
+The 2026-12-19 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-19.md) —
+CHAOS-147 (THE ONE LIST NOBODY PROVED). CLU-010 publishes an empty
+owner-authority list as a fleet-wide clear only when its owner proves the state,
+and otherwise as absent so data planes keep their copy. `blocked_hosts` was
+outside that machinery in four places at once — a bare `bl.List()` capture, a
+`semAlwaysReplace` row with no `WireWipeCapable` flag (which also kept it out of
+every wall, since each wall iterates `WireWipeCapable` rows), no `omitempty`,
+and an unconditional `ReplaceFeedEntries` apply that wipes for `null` exactly as
+for `[]`. Reproduced through the real served snapshot and a real data-plane
+poll: an unrestored control plane published `blocked_hosts: []` while ELEVEN
+siblings in the same snapshot were correctly `null`, and a data plane stopped
+blocking `evil.example.com` on the next poll. Shipped: the owner gains the
+authority signal its siblings have (a parsed existing file, a peer install, or a
+mutation that CHANGED the contents — R1), a `ListForPublish` accessor reading
+contents and authority in one critical section, and R2 (a save never records an
+unproven empty list as parsed); the capture goes through `wireList` and the
+apply nil-skips. Because the blocklist is the ONE list that also rides a delta
+chain, a capture-only fix would have moved the wipe rather than removed it: a
+commit whose blocklist is absent now records a resync marker with no advertised
+fingerprint, `newestFP` reports an empty fingerprint as unknown so a data plane
+that kept its own entries is not read as drifted into a full pull every poll,
+and the full path reconstructs the last-known-good from `FeedList()` exactly as
+the delta path already did. An operator's deliberate clear still wipes, on both
+paths, and DP-local manual blocks still survive every apply (PR #249). Thirteen
+gates plus the blocklist added as a first-class owner to three existing CLU-010
+audits; seven mutations, each caught. Highest-value follow-up, recorded not
+done: the walls are row-driven, so the one list outside the scheme was invisible
+to all of them — a wall that starts from the `ConfigSnapshot` FIELDS would have
+caught this when the row was written.
+
+**2026-12-20 — `CHAOS-148` CLAIMED (placeholder, commit one). Domain: THE ONE
+DURABLE FACT THAT LICENSES UNFENCED LEADERSHIP RESUMPTION, and the read fault
+that erases it. `standby_synced` is the leader-side record that a standby has
+been served a state bundle (`ha.go:1962`, ADR-0064 part C), and its own doc
+says it is "Never cleared"; `keepStickyHAFacts` (`ha.go:2080`) is the whole
+mechanism that enforces that, repairing a stale same-scope writer — "a resume
+re-persisting what it loaded, a lease recovery" — that would otherwise take the
+fact away. `writeHAConfigLocked` arms that repair behind `if onDisk, err :=
+loadHAConfig(); err == nil` (`ha.go:2089`), so ANY read failure other than a
+missing file silently SKIPS it and the stale writer's `false` lands on disk:
+`EACCES`, `EIO`, a truncated or corrupt JSON body, and — the composition that
+makes this a chaos finding rather than a code nit — `EMFILE`/`ENFILE` under the
+SIMULATE list's own connection-storm and mass-reconnect rows, where a data-plane
+resource exhaustion reaches in and erases a control-plane safety fact. The
+erased file is then WELL-FORMED, so the loss is silent and permanent: nothing
+re-derives the fact, and the next read succeeds and reports `false`. What that
+buys is not a degraded surface but the top row of the register: `legacyDecide`'s
+Evidence 1 — `cfg.StandbyAddr == "" && !cfg.StandbySynced`
+(`ha_legacy_authority.go:288`) — returns `legacyProceed`, resuming leadership
+with NO promise from the standby, beside a standby that did sync and may have
+promoted. SPLIT BRAIN, from a transient read error. Legacy mode is not the
+exotic path: the fencing lease is armed only `if cfg.HAEtcdEndpoints != ""`
+(`cluster_startup.go:86`), so an HA pair deployed without etcd — the default —
+has `legacyDecide` as its live authority and this fact as one of only two pieces
+of durable evidence it owns. The CONTROL is 25 lines below the defect in the
+same file: `haPersistedAction` (`ha.go:2117`) exists precisely so that no read
+"never mistakes 'could not read' for 'HA disabled'" and spells the distinction
+`errors.Is(loadErr, fs.ErrNotExist)`; the writer of the same file settles for
+`err == nil`. The second half of the round is that none of this is VISIBLE: the
+three role transitions that persist a new role — `EnableAsLeader`
+(`ha.go:518`), `promote()` (`ha.go:1666`) and `selfFenceWhen`
+(`ha_lease.go:482`) — all spell the call `_ = saveHAConfig(...)`, so a role
+persist that fails outright raises no log, no counter and no health row, while
+the sibling durability faults of the same class (request log, audit log,
+session revocations, the standby bundle at `ha_standby_bundle.go:151`) each
+report theirs. Id claimed in this committed row before any code was written,
+per the convention below and checked against `origin/main` rather than the
+working tree per the 2026-09-25 amendment: `origin/main` at `bb4fa6e` names
+`CHAOS-137` as its highest claimed id, and fifteen ids are held by OPEN,
+unmerged pull requests — `138` (#2292, #2304), `139` (#2297, #2298, #2313),
+`140` (#2304), `141` (#2313, #2343), `142` (#2318, #2348), `143` (#2343),
+`144` (#2348, #2362), `145` (#2362), `146` (#2374) and `147` (#2390) — so the
+highest claimed ANYWHERE is 147 and this sweep takes 148 and will not move.
+That the backlog of unmerged chaos rounds has grown from ten to fifteen since
+the 2026-12-08 entry recorded it is itself an operational observation and is
+recorded in the dated review rather than acted on here.
+
+The 2026-12-20 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-20.md) —
+CHAOS-148 (A WRITER THAT COULD NOT READ, AND CLEARED WHAT IT COULD NOT SEE).
+`writeHAConfigLocked` armed `keepStickyHAFacts` behind a bare `err == nil`, so
+any read fault but a missing file silently SKIPPED the one repair that keeps
+`standby_synced` — and the stale same-scope writer's `false` landed on disk in a
+WELL-FORMED file, so the loss was silent and permanent. Measured through the
+production path: the record recorded, the on-disk copy made undecodable with its
+bytes intact, one ordinary same-scope save, and the record **gone**; then the
+differential oracle on the verdict itself — **`legacyUndecided` with the record
+intact, `legacyProceed` with it erased**, which is leadership resumed with no
+promise from a standby that did sync and may have promoted. SPLIT BRAIN from a
+transient read error, on the DEFAULT posture, since the fencing lease is armed
+only `if cfg.HAEtcdEndpoints != ""`. **This was not a new rule:** CLU-008
+already says "no later writer of the HA config clears it there" — the gap was
+that `ha.go`, the clause's ONLY implementation, was not among CLU-008's code
+paths, so `contractcheck impact` could not flag a change to the one function
+that enforces it (it reports `CLU-004` and not `CLU-008` on this very change).
+That is the same shape as CHAOS-147's handover, a wall blind to the one item
+outside its scheme, and it is fixed the same way. **The asymmetry is one
+sentence:** `haPersistedAction` sits 25 lines below the defect for the express
+purpose of never mistaking "could not read" for an answer, and spells it
+`errors.Is(loadErr, fs.ErrNotExist)`; the writer of the same file settled for
+`err == nil`. Shipped: the writer draws that same distinction; a missing file
+stays an answer, so a first write still lands; ONLY a write that could clear the
+record is refused, so a demotion, a standby write and `recordStandbySynced`'s own
+write still persist under the same fault — refusing those would trade one split
+brain for the opposite one; refusing rather than preserving, because under a read
+fault the on-disk scope is unknown too and preserving would gate every future
+leadership on the node. The second half: the three role transitions that spelled
+`_ = saveHAConfig(...)` now report, and failed persists are counted on
+`/healthz` and `/metrics`, since every sibling durability fault of this class
+already reported its own and this is the one with a leadership decision attached.
+Eleven tests, seven registered on CLU-008, measured in both directions (four fail
+on the old gate, seven controls hold either way). Residual: no alert rule on the
+new counter (the named follow-up), lease mode unswept, and the two transitions
+that cannot abort still only report. The unmerged-rounds backlog this entry's
+predecessor recorded at ten is now **fifteen**, and this round is the sixteenth.
+
+**2026-11-28 — `CHAOS-131` CLAIMED (placeholder, commit one). Domain: the
+CLUSTER NODE IDENTITY'S COMMIT ORDER — what a data-plane node's credential
+becomes when the control plane's durable write fails at the moment of
+issuance. `RenewCert` (`controlplane_server.go:826-833`) signs the CSR,
+mutates the live `EnrolledNode` to the NEW serial, and then treats
+`globalClusterStore.saveLocked()` as LOG-ONLY: it does not return, does not
+restore the record, and hands the node the new certificate anyway. The peer
+installs it DESTRUCTIVELY — `renewDPCert` (`dp_enrollment.go:612-621`)
+`atomicWriteFile`s the new cert over `certFile` and rewrites `keyFile` with
+the fresh CSR keypair, so the old credential is gone — and the gateway then
+runs fine, because the in-memory serial matches. The divergence is latent
+until the next CP restart, when the store reloads the OLD serial from disk
+and `verifyNodeCert` (`controlplane_server.go:78-88`) refuses the node on
+`cert serial mismatch`. The node cannot renew (`RenewCert` calls
+`verifyNode` first), cannot heartbeat, holds no copy of the credential the
+CP still pins, and is not re-enrollable: `admitEnrollment`'s blanket denial
+only yields to `nodeCertExpired`, which reads the STORED (old) expiry. It
+keeps proxying on its last-good config the whole time. **The contract this
+breaks is the store's own.** `ValidateAndConsumeToken`
+(`enrollment.go:423-429`) persists under the lock and RETURNS the error —
+"persist while lock is held to prevent race between consumption and crash
+(B15)" — which is why `Enroll` fails closed before `SignCSR` on a broken
+store and `RenewCert`, which consumes no token, does not. And
+`cdr_lineage.go:6-24` writes the invariant down for the sibling domain:
+"the issued fingerprint is durable BEFORE any PEM is written … so no crash
+or persistence failure can leave *new PEMs on disk + an old durable
+fingerprint*". That is precisely the state this path produces. Siblings in
+the same class: `RegisterNode` (`enrollment.go:495-502`) returns VOID so
+`Enroll` cannot see its persist failure at all, and
+`recordExpiredNodeReenrollment` (`controlplane_server.go:746-752`) writes an
+audit `Detail` asserting "old serial added to CRL" on a branch where the
+`RevokeSerial` write may have failed — the CHAOS-128 shape in the
+enrollment domain.** Id claimed in this committed row before any code, and
+checked against `origin/main` rather than the working tree per the
+2026-09-25 amendment: `CHAOS-126` is the highest id anywhere on
+`origin/main` (at `0597679`). Of the open PRs, #2075 holds 127, #2119 holds
+128, #2125 holds 129 and #2133 holds 130; none of the remainder (#2150,
+#2146, #2143, #2132, #2131, #2130, #2126, #2124, #2123, #2122, #2117,
+#2116, #2115, #2093, #2090, #2084, #2079, #2074, #2073, #2072, #2071,
+#2070, #2069, #2068, #2060, #2048) is a chaos sweep or claims a chaos id.
+This sweep took 131 and will not move.
+
+The 2026-11-28 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-11-28.md) —
+CHAOS-131 (THE IDENTITY THAT ADVANCED IN MEMORY ONLY). The cluster store states
+this round's rule twice and `RenewCert` honoured it in neither place.
+`ValidateAndConsumeToken` persists under the lock and RETURNS the error (B15),
+which is why `Enroll` fails closed before `SignCSR` on a broken store; and
+`cdr_lineage.go` writes the invariant down for the sibling credential domain —
+"the issued fingerprint is durable BEFORE any PEM is written … so no crash or
+persistence failure can leave *new PEMs on disk + an old durable fingerprint*".
+`RenewCert` signed the CSR, advanced the live `EnrolledNode`, logged
+`saveLocked()`'s failure WITHOUT returning, and handed the node the
+certificate. The peer installs it DESTRUCTIVELY, so the only copy of the
+credential the store still pins is gone — and nothing looks wrong, because the
+in-memory serial matches. Measured: the persist-failure line and
+"renewed cert for node" are CONSECUTIVE. The divergence detonates at the next
+CP restart, when the reloaded store pins the old serial and `verifyNodeCert`
+refuses the node on `cert serial mismatch` — after which every exit is closed
+by the same check (no renewal, no heartbeat, no copy of the pinned credential,
+and no re-enrollment while the STORED expiry is in the future), while the node
+KEEPS PROXYING on its last-good config. A security gateway that has silently
+stopped receiving policy, blocklist, threat-feed and revocation updates is a
+worse outcome than a node that fails. Two siblings in the same shape:
+`RegisterNode` returned VOID, so `Enroll` could not fail closed on a failed
+registration even in principle (latent, because the token write guards the
+common case — now pinned as a gate), and
+`recordExpiredNodeReenrollment` asserted "old serial added to CRL" in its audit
+Detail on the branch where that write had FAILED, which is the CHAOS-128 shape
+on the evidence trail for a token-driven identity swap. Shipped: the persist
+failure is terminal and the record is rolled back so memory never disagrees
+with the file; `RegisterNode` reports and rolls back; the CRL outcome is
+reported rather than assumed. No new alert type and no new API surface, so no
+GUI/API parity obligation. The round's one sentence: **memory advances, disk
+does not, and the only thing that notices is a log line.**
+
+**2026-12-06 — `CHAOS-135` CLAIMED (placeholder, commit one). Domain: the
+ORDER IN WHICH A CONFIG ROLLBACK PUBLISHES THE TWO HALVES OF THE ACCESS
+POSTURE.** `applyConfigBackup` publishes the restored RULEBASE
+(`policyStore.ReplaceAll`, `configversion.go:644`), then performs the
+rulebase's DURABLE WRITE (`policyStore.Save()`, `configversion.go:645` →
+`policy.go:632` `SaveErr` → `saveTo`'s marshal + temp file + fsync + rename +
+parent-directory fsync), and only THEN publishes the restored DEFAULT ACTION
+(`applyRollbackDefaultAction`, `configversion.go:648`). The two halves are
+separately published state — an immutable rulebase revision under
+`policyStore.mu` and the process-wide packed atomic word
+`defaultPolicyActionState` (`proxy.go:33`) — and the enforcement path reads
+them independently and without either lock: `proxy.go:901` for HTTP/CONNECT
+and `defaultPolicyAllows()` (`socks5_policy.go:165`) for SOCKS5. Nothing in
+the data path takes `configRollbackMu` (`configversion.go:505`), which
+serializes rollbacks against each other only. So for the whole duration of a
+synchronous fsync-ed disk write, every request is evaluated against the
+RESTORED rules with the PRE-ROLLBACK default action. Rolling back from a
+permissive configuration (`default_action: allow`) to a hardened one
+(`deny`) therefore leaves a window in which traffic matching none of the
+restored rules is ALLOWED — the posture the operator just revoked, still in
+force, for as long as the volume takes to fsync. The window is invisible: a
+request admitted inside it is recorded as an ordinary `default-allow`
+(`proxy.go:903`) with nothing naming the rollback. The reverse direction
+(`deny` → `allow`) denies for the same window, which is the safe direction
+but is a customer-visible blip nobody has costed. The repository already
+knows these two values can be observed out of step — `policyContentKey`
+(`policy_learning_admin.go:235-247`) exists precisely because "the DEFAULT
+ACTION setter flips an atomic WITHOUT advancing the generation" — but it drew
+that conclusion for MEMO CORRECTNESS in the learning engine and never for
+ENFORCEMENT. Id claimed in this committed row before any code, per the
+convention below. **Deviation from the convention's claim-time test, stated
+plainly:** `origin/main` carries `CHAOS-126` as its highest id, so the
+amendment's `origin/main` grep would hand this sweep `127` — and `127` is
+already claimed TWICE on open PRs (#2015 `storeguard`, #2075 `geoip`), with
+`128`–`134` claimed on #2119, #2125, #2133, #2155, #2175, #2226 and #2261.
+That is the amendment's own failure mode (a placeholder reserves an id only
+against sweeps that branch after it MERGES) arriving at a rate of one per
+day, so this sweep takes the next id free of every claim visible anywhere —
+`origin/main` AND every open PR — rather than the next id free on
+`origin/main` alone. The pre-existing `127` double-claim is recorded here
+for whichever of #2015/#2075 renumbers itself first; this sweep took 135 and
+will not move.
+
+The 2026-12-06 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-06.md) —
+CHAOS-135 (TWO HALVES OF ONE POSTURE, PUBLISHED IN OPPOSITE ORDERS BY TWO
+PATHS). The access posture is two separately published values — an immutable
+rulebase revision under `policyStore.mu`, and the packed atomic word
+`defaultPolicyActionState` (`proxy.go:33`) — and the enforcement path reads
+them independently and under neither owner's lock (`proxy.go:901`;
+`defaultPolicyAllows`, `socks5_policy.go:165`), which is deliberate and is why
+the hot path costs two atomic loads instead of a lock. The consequence nobody
+had followed through is that ANY interval between the two publications is a
+window in which live traffic is judged by a MIX of the outgoing and incoming
+configurations, and the two bulk paths that move both halves at once **had
+opposite orders, each accidentally safe in exactly the direction the other was
+unsafe in**. A config-version rollback published the RULEBASE first and then
+its own fsynced write (`policyStore.Save()`) and only then the default action,
+so rolling back TO a hardened configuration spent a whole synchronous disk
+write still ALLOWING everything the restored rules did not name — the posture
+the operator had just revoked (measured on the production path: at the instant
+the restored rulebase reached disk the live default action was `"allow"`). A
+control-plane snapshot published the DEFAULT ACTION first, unconditionally, so
+a RELAXING push (`deny` → `allow`) spent the same window allowing exactly what
+the incoming rulebase was about to deny — on every data plane the push reached,
+which is every fleet policy push rather than an operator's occasional
+rollback. Both are silent: a request admitted inside either window is recorded
+as an ordinary `default-allow` and no counter, log field or metric anywhere
+says a transition was in flight. **The window is not a few instructions**: it
+contains the rulebase's marshal + temp file + fsync + rename + parent-directory
+fsync, and first a wait on `saveMu` behind any save already in flight —
+measured 1.53 ms at one rule and 7.26 ms (best of five; 10.17 ms mean) at two
+thousand on a fast container filesystem, with the fsync term unbounded on a
+loaded volume. **The repository already knew these two values can be observed
+out of step** — `policyContentKey`
+(`policy_learning_admin.go:235-247`) exists because "the DEFAULT ACTION setter
+flips an atomic WITHOUT advancing the generation", and an ABA-proof packed word
+was already paid for to make the observation reliable — but it drew that
+conclusion for MEMO CORRECTNESS in the learning engine and never carried it to
+ENFORCEMENT. **The fix is a property, not an order**, because neither fixed
+order is safe in both directions (rules-first fails open when hardening;
+default-first fails open when relaxing, since the incoming DENY rules are not
+live yet): the window must never be more permissive than either endpoint, so
+**DENY-WARD LEADS and ALLOW-WARD FOLLOWS**, applied at one shared chokepoint
+([policy_posture_publication.go](../policy_posture_publication.go)) that both
+call sites now go through so they cannot drift apart again. Every value that
+enforces deny is deny-ward, which inherits POL-007's fail-closed parsing for
+free: `""`, the legacy `"block"` and a capitalised `"Allow"` all lead. Eight
+gates, all driving the production apply functions, observed through
+`fileutil`'s synchronous write-success observer (restored to
+`noteStorageWriteSuccess`, not nil); four mutations — including each path's
+ORIGINAL production order — each caught, and asymmetrically, which is what
+shows the gates test the rule rather than the code as written. The round's own
+two snapshot gates were failed by
+`TestSnapshotApplyFixture_Wall_EveryApplyCallerBindsFreshOwners` until they
+called `bindFreshAdmissionOwners` (RISK-030: the apply mutates `ipf` and `rl`
+in place), which is recorded as evidence that boundary test works rather than
+quietly satisfied.
+
+**Posture change, stated plainly rather than buried:** a RELAXING rollback or
+push now DENIES for the width of one durable write where it previously allowed
+early. Those requests were being denied an instant earlier either way, so this
+is not a new refusal mode, but it is the direction the choice was made in and
+it is customer-visible. A gate
+(`TestCHAOS135_RollbackNotTouchingThePosture_NeverDenies`) pins that a rollback
+which does not change the default action costs no availability at all, so the
+fail-closed guarantee is not bought on every unrelated rollback.
+
+**Open, carried forward:** the RULEBASE half is still not atomic — in an
+allow-ward transition a host the INCOMING rulebase denies and the outgoing one
+does not mention is allowed for the window's width, because no ordering of two
+independent publications can deliver the intersection of two rulebases, and
+closing it needs ONE published view carrying both halves (a hot-path ownership
+change plus a memo-key rework, worth its own ADR rather than a chaos round);
+the SIGHUP reload path (`main.go:2001`) carries the same rules-first shape and
+CANNOT be reordered, because POL-005 requires a refused policy file to keep
+BOTH the running rules and the running default action
+(`policy_ruletype_gate.go:358-360`), so a deny-ward lead would have to be
+published before the information that decides whether to publish it exists —
+its window carries no fsync but does carry a whole-rulebase category-authority
+walk (`policy_category_health.go:163-182`); nothing anywhere can report that a
+request was DECIDED inside a transition, and the smallest honest instrument is
+a transition-scoped counter with RECENCY rather than a monotonic total — the
+same recency gap CHAOS-114/115 recorded for the scan sidecar; the remaining
+rollback surfaces (IP filter, rate limiter, scan and filter stores) are each
+their own publication with their own window and were not swept, and whether
+admission should LEAD or FOLLOW the posture is a separate question with a
+separate answer; and the measured widths are one container filesystem, which
+establishes milliseconds-not-microseconds and is not an appliance measurement.
+**2026-12-09 — `CHAOS-138` CLAIMED (placeholder, commit one). Domain: the
+GOMEMLIMIT MEMORY BACKSTOP'S OWN DETECTION — the P0-2 protection that is
+supposed to turn a large config-apply into GC pressure instead of an OOM reads
+the WRONG CGROUP, so on a whole class of hosts it never engages and the
+posture row built to let an operator confirm it says OK.
+`detectContainerMemoryLimit` (`memory_backstop.go:152-168`) reads the cgroup
+MOUNT ROOT — `/sys/fs/cgroup/memory.max` (v2) and
+`/sys/fs/cgroup/memory/memory.limit_in_bytes` (v1) — not the limit governing
+THIS process. Docker on a cgroup-v1 host does not virtualize the cgroup mount,
+and neither does Kubernetes: the container sees the full host hierarchy, the
+mount root reports the kernel's unlimited sentinel
+(`0x7FFFFFFFFFFFF000`), and the real cap lives on the NESTED path named by
+`/proc/self/cgroup` (`/docker/<id>`, `/kubepods/.../<container>`). The probe
+therefore returns `(0,false)`, `initMemoryBackstop` takes the
+`memBackstopNotDetected` arm, `debug.SetMemoryLimit` is NEVER CALLED, and
+`checkMemoryBackstop` reports **`diagOK`** with "no finite container memory
+limit detected ... expected outside a memory-capped container" — on a node that
+is capped. Measured in a live cgroup-v1 container on this very tree: the
+process's own cgroup (`/proc/self/cgroup` line `4:memory:`) carries
+`memory.limit_in_bytes = 14338412544` (13.35 GiB), while the mount root the
+code reads carries `9223372036854771712`; backstop NOT set, row OK. The
+inversion at the heart of it is one sentence: **the effective limit is the
+TIGHTEST limit on the path from this process's cgroup up to the root, and the
+code reads the LOOSEST one** — the root, which by construction is almost never
+capped. Secondary: the limit is probed ONCE at startup
+(`main.go:263`) and never again, so an in-place resize (`docker update
+--memory`, a Kubernetes in-place pod resize) leaves a soft limit computed from
+a cap that no longer exists — too low (permanent GC pressure under the new
+allowance) or vacuous (the OOM the file exists to prevent) — while the row
+reports the startup number as current fact. Id claimed in this committed row
+before any code was written, per the convention below, and checked against
+`origin/main` rather than the working tree per the 2026-09-25 amendment:
+`CHAOS-126` is the highest id anywhere on `origin/main` (at `fade220`), and
+`CHAOS-127`–`CHAOS-137` are held by open PRs (#2075/#2015, #2119, #2125,
+#2133, #2155, #2175, #2226, #2261, #2271, #2281, #2286). No open PR holds
+`CHAOS-138` (checked across all 100 open PRs' titles and bodies). This sweep
+took 138 and will not move.
+
+The 2026-12-09 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-09.md) —
+CHAOS-138 (THE PROTECTION THAT READ THE WRONG CGROUP, AND THE ROW THAT CALLED
+ITS ABSENCE OK). `memory_backstop.go` exists to turn a 2 M-host config-apply
+spike into GC pressure instead of an OOM kill, and it is scrupulous about not
+over-claiming what a soft limit can reclaim. It read the cgroup MOUNT ROOT.
+Docker on a cgroup-v1 host does not virtualize the cgroup mount, and neither
+does Kubernetes: the container sees the full host hierarchy, the root reports
+the kernel's unlimited sentinel, and the real cap sits on the NESTED path named
+by `/proc/self/cgroup`. So the probe returned `(0,false)`,
+`debug.SetMemoryLimit` was NEVER CALLED, and `checkMemoryBackstop` rendered
+that as **`diagOK`** — "expected outside a memory-capped container" — on a
+capped node. Measured on a live cgroup-v1 container: the process's own cgroup
+carried `memory.limit_in_bytes = 14338412544` (13.35 GiB) while the root the
+code read carried `9223372036854771712`; backstop absent, row OK. **The
+inversion is one sentence:** the effective limit is the TIGHTEST limit on the
+path from this process's cgroup up to the root, because an ancestor's limit
+binds every descendant — and the code read the LOOSEST point of that path, the
+root, which on a non-namespaced host is the host itself. It looked correct
+because under a cgroup NAMESPACE (Docker's default on a cgroup-v2 host) the
+root IS this process's cgroup, so the probe is right in exactly the layout it
+was developed in. **And the detection was the one part of the file with no
+test** — the original suite says so in as many words ("the one code path of
+`initMemoryBackstop` that does not depend on reading real cgroup files") —
+because two hardcoded paths cannot be redirected from a test. Shipped: the
+probe resolves this process's own cgroup from `/proc/self/cgroup` (the v2
+`0::` line and any v1 line whose co-mounted controller list contains
+`memory`) and walks it up to the root, taking the MINIMUM finite limit, which
+is monotone — a new candidate can only tighten the answer; the mount-root files
+stay in the candidate set so the namespaced layout that already worked is
+pinned by a no-regression control; `memBackstopUndetermined` splits "no
+candidate file could be read, so the cap is UNKNOWN" (now `diagWarn` with
+`GOMEMLIMIT` as the action) from "the hierarchy was readable and carries no
+cap" (an honest `diagOK`), which is the collapse that let a capped node report
+healthy; every row and boot line naming a limit now names the cgroup FILE it
+came from, so the number is checkable with one `cat`; and `cgroupRoot` /
+`procSelfCgroup` are seams, with eleven tests of which three carry a
+differential oracle that reproduces the pre-fix root-only read, so a quiet
+revert fails on the oracle rather than on a constant. **Refused, with reasons in §8:** no
+background re-probe loop and no re-probe inside the diagnostics handler (the
+cap is still read once, so an in-place `docker update --memory` or Kubernetes
+pod resize leaves a stale soft limit — recorded as residual R1, because the fix
+is a new supervised worker to detect an operator action the operator already
+took, and that trade is an owner call); no metric (a startup constant would be
+a constant gauge, and it would pull in GUI/API parity for no new information);
+no alert (a posture is not an episode, and it would page every dev run); no new
+operator setting (`GOMEMLIMIT` already is the escape hatch); and the 128 MiB
+floor and 80% fraction are untouched, neither being implicated.
+**2026-12-10 — `CHAOS-139` CLAIMED (placeholder, commit one). Domain: the
+UNAUTHENTICATED FIRST-RUN BOOTSTRAP WINDOW, asked the one question CHAOS-103 did
+not: what happens when the durable anchor cannot be READ at all.
+`bootstrapWindowOpen` grants unauthenticated `RoleAdmin` to every admin API
+(`ui_middleware.go:273`) while `cfg.IsConfigured()` is false AND
+`durableSetupComplete()` says the roster records no completed setup
+(`setup_bootstrap_window.go:62`). CHAOS-103 added that durable second anchor to
+close the second-process route. But the anchor has only TWO answers where it
+needs THREE: `durableSetupComplete` is documented as "False whenever that cannot
+be established — no configured path, an absent, unreadable or corrupt file"
+(`setup_bootstrap_window.go:72-74`), so "I could not find out" is returned as
+"no setup has happened", which is the PERMISSIVE answer. A roster that cannot be
+read or parsed therefore REOPENS the unauthenticated admin control plane on a
+gateway that has been configured for a year. `loadAuth` logs the load failure
+and boots on (`auth_startup.go:49-51`), so nothing stops it. Three states reach
+it, each in the SIMULATE list: a CORRUPT roster (power loss on a volume that
+cannot fsync, a truncated restore, a hand-edit) — which CHAOS-05 quarantines,
+leaving the path absent and the real accounts in a `.corrupt.*` sibling; an
+UNREADABLE roster (EACCES after an image upgrade changes the container UID, EIO,
+or the roster path resolving to a directory — the "bind-mount source resolved to
+the wrong file type" case the product itself names at `main.go:674-688`); and a
+corrupt roster whose quarantine RENAME failed, which leaves the bad file in
+place. The product already holds the correct doctrine for this exact file and
+refuses to act on this exact unproven absence: `--reset-password` proceeds "ONLY
+when Lstat itself affirmatively proves usersPath is gone (os.IsNotExist). Any
+other Lstat outcome ... is not proof of absence, so it must abort too"
+(`main.go:683-688`) — and `internal/writerlock` carries the three-verdict model
+(Acquired / Held / UNDETERMINED) that is missing here, with
+`datadir_writer_lock.go`'s rule that only a POSITIVELY identified signal may
+decide. One path refuses to overwrite a roster it cannot rule out; the other
+hands unauthenticated RoleAdmin to anyone on the strength of the same
+unprovable absence. Id claimed in this committed row before any code was
+written, per the convention below and checked against `origin/main` rather than
+the working tree per the 2026-09-25 amendment: `CHAOS-137` is the highest id
+anywhere on `origin/main` (at `f08d88e`, which now carries CHAOS-137 as merged
+PR #2286), and `CHAOS-138` is held by OPEN PR #2292, so the highest claimed
+ANYWHERE is 138 and this sweep takes 139 and will not move.
+
+The 2026-12-10 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-10.md) —
+CHAOS-139 (THE WIZARD THAT REOPENED ITSELF). CHAOS-103 gave the unauthenticated
+first-run window a DURABLE second anchor and closed the second-process route.
+This round asked what that anchor answers when it cannot READ the roster at all,
+and found it had two answers where it needs three: `durableSetupComplete`
+returned false "whenever that cannot be established — no configured path, an
+absent, UNREADABLE OR CORRUPT file", collapsing *proven not set up* and *could
+not find out* into the same PERMISSIVE answer. So a roster this node could not
+read or parse reopened the unauthenticated admin control plane on a gateway
+configured a year ago, with `loadAuth` logging the load failure and booting on.
+Measured through the real gates on a build of main, in all three reachable
+states — the roster path resolved to a DIRECTORY (EISDIR, the bind-mount cause
+`main.go` names), the JSON TRUNCATED in place, and the file absent beside the
+`.corrupt.*` sibling CHAOS-05's quarantine left holding the real accounts:
+**`bootstrapWindowOpen` true in all three, an unauthenticated `GET /api/policy`
+granted `role=admin` in all three, and an unauthenticated `POST
+/api/setup/complete` answered 200 `{"ok":true}` in two** — creating the caller's
+admin account, in the quarantined case beside the operator's real roster and in
+the failed-quarantine case OVER the only copy of it. The exposure is the shipped
+deployment: `docker-compose.yml` publishes the admin UI on all interfaces, sets
+`-ui-users-file`, and sets no `-user`, no IdP and no `-ui-allow-ip`, so every
+other `IsConfigured` term is false exactly when the GUI wizard is the credential
+store — and `needsSetup` is public, so the state is discoverable by polling.
+**What makes it a defect rather than a trade-off is that the product already
+held the doctrine, for this same file:** `--reset-password` proceeds "ONLY when
+Lstat itself affirmatively proves usersPath is gone ... Any other Lstat outcome
+is not proof of absence, so it must abort too", because overwriting an intact
+roster destroys every account and TOTP enrollment — and `internal/writerlock`
+carries the three-verdict model (Acquired / Held / UNDETERMINED) with
+`datadir_writer_lock.go`'s rule that only a POSITIVELY identified signal may
+decide. One path refuses to overwrite a roster it cannot rule out; the other
+handed unauthenticated RoleAdmin to whoever asked first on the same unprovable
+absence. Shipped: the anchor answers with a `setupAnchor` and the window opens
+on `anchorNoSetup` ALONE; an undetermined anchor is SEALED for the life of the
+process (close-only, like `durableSetupAnchorSeen`, so repairing the file
+mid-incident cannot reopen the window before a restart); `rosterBytesConfigure`
+is kept unchanged in meaning as the `anchorSetupComplete` arm, so CHAOS-103's
+differential oracle against the real loader still holds; and because a sealed
+window is a hard lockout, it is named to the operator as a `fail` diagnostics
+row carrying the cause class and the `--reset-password` remedy (path-free, the
+row is viewer-visible) plus `culvert_setup_window_sealed` and a
+`{reason}`-labelled gauge. Fourteen gates, including a negative control for
+EVERY legitimate first-run shape — absent roster, `{"users":[]}`, the legacy
+bare array, no roster path — and the CHAOS-103 regression control that a durable
+roster still closes the window by PROOF rather than by sealing. Five mutations,
+with M2/M4/M5 isolating to exactly one anchor case each. **One PRE-EXISTING gate
+is deliberately reversed, and was read rather than overridden:**
+`TestSetupAnchor_NegativeControls` (SEC-SETUPANCHOR-1) listed "corrupt roster"
+among the states that MUST keep the window open, for the stated reason
+"CHAOS-05 quarantines and keeps going; the wizard stays open" — a description of
+the behaviour of the day, and the ONE entry in that list contradicting the
+doctrine the same file and `store.go` both state ("a roster with no usable admin
+is a LOCKOUT to be repaired with the --reset-password break-glass, never a
+reason to grant authority to callers who hold none"). SEC-SETUPANCHOR-1 applied
+that to a CLAMPED role; this round applies it to a roster that cannot be read at
+all, which is a strictly weaker premise. The row was MOVED, not deleted, into
+`TestSetupAnchor_CorruptRosterNowSealsTheWindow` in the same file, asserting the
+opposite authorization outcome with the argument beside it — and keeping that
+case's other two assertions unchanged, because neither `IsConfigured` nor
+`rosterBytesConfigure` changed meaning. The other four cases in that list are
+untouched and still pass, which is the scoping evidence: of five pinned states,
+exactly the one granting unauthenticated admin on unprovable evidence moved. **The round's own
+negative controls caught a defect in its first fix:** the evidence term also
+consulted `stateCorruptionByKind`, which is keyed by KIND and not by path, so it
+answered "some roster in this process was corrupt" and sealed three legitimate
+first-run shapes; it was also redundant, since a quarantine that SUCCEEDED
+leaves the path-scoped sibling and one that FAILED leaves the damaged bytes at
+the path, so the term was removed rather than scoped. Residual, carried
+forward: an unset `-ui-users-file` still gates on `IsConfigured` alone
+(unchanged on purpose — `warnRosterNotDurable` already warns about that
+deployment); deleting the reconciled sibling while the path is absent still
+looks like a fresh install, and the fix for that is a POSITIVE marker of a
+non-fresh install from the other durable surfaces on the volume (config-version
+series, audit log, data epoch, inspection CA), none of which is consulted; and
+no alert fires on the new gauge. **Also swept this round, in four parallel
+bounded investigations, and handed forward rather than fixed** (§11 of the dated
+review, with provenance marked per item): the session REVOCATION LIST is pruned
+by a pure WALL-CLOCK test (`revocationLive` is `now.Unix() <= exp.Unix()`,
+`internal/session/revocation_expiry.go:69`) and `sweepLocked` DELETES on it —
+verified at source — so a forward clock jump destroys live revocations in
+memory, on disk and in the gossip export, silently and irreversibly; that is
+the same CLASS as this round (an unprovable or mis-measured input resolved
+permissively) by a different MECHANISM, and it is the recommended next id.
+Alongside it: `MaxConnsPerHost: 0` on the shared upstream transport (verified at
+source) with no process-wide admission bound on the data plane; several
+`ErrReplacedNotSynced` callers leaving the FILE ahead of MEMORY so an
+unacknowledged change activates at the next restart; and `sseRevalidateEvery`
+counting delivered payloads rather than time. There is also NO clock-skew, NTP
+or rollback detection anywhere in the authentication plane.
+
+**2026-12-14 — `CHAOS-143` RESOLVED. The sentinel read now has THREE answers,
+because an `os.Stat` failure is not a decision: `cdrEnableAbsent` (stat
+succeeded and found nothing, `os.IsNotExist`, or a DIRECTORY at the path — the
+pre-existing `!IsDir()` case, determinable and therefore not a fault),
+`cdrEnablePresent`, and `cdrEnableUndetermined` (any other stat error).
+`loadCDR` surfaces the third exactly as `LoadAdminSettings` surfaces the same
+fault on the same volume — a loud log line naming the path, the error and the
+consequence in operator terms, plus `noteStateFileUnreadable`, which
+contributes the authenticated `state_file_cdr_enabled` diagnostics row and the
+deferred `state_file_corrupt` alert — and deliberately does NOT quarantine,
+because a rename could move a healthy file aside on a transient blip. The
+sentinel is only STATTED on this path: never created, removed or renamed,
+pinned by a gate that asserts the blocking file's bytes are intact and that
+nothing was created beside it. `checkCDR` stops returning `diagOK`/`"disabled"`
+when the enablement could not be determined and reports
+`enablement-undetermined` with an operator action, because "disabled" is an
+ASSERTION and this plane may only make it when the node actually knows. A
+deployment that genuinely never asked for CDR is byte-identical on every
+surface; FOUR of the ten gates are that negative control (absent sentinel,
+present sentinel, directory at the path, clean boot records nothing). Gates
+confirmed RED against base behaviour by reverting only the two behavioural
+hunks while keeping the new enum compiled in — `checkCDR = "ok"/"disabled"` —
+with all four controls green across both runs, which is what makes the two
+failures attributable to the defect rather than to the harness. `/ready` is
+UNCHANGED: `noteStateFileUnreadable` does not touch `stateCorruptionByKind`,
+which is this plane's existing contract, not a decision this round made.
+**NOT fixed, recorded and pinned:** the undetermined state still resolves to
+CDR off, so `fail_mode: closed` still cannot engage. Resolving it to ENABLED
+instead would let a DORMANT `cdr.fail_mode: closed` — which this tree documents
+as meaningless for a disabled feature (`cdr_proxy.go:659-664`) — turn a
+filesystem blip into a refusal of EVERY inspected document on deployments that
+never asked for CDR: a rare silent fail-open traded for a reachable fleet-wide
+outage, the wrong direction on this tree's posture, since recovery here IS
+possible (fix perms, restart). The evidence-based alternative (resolve to
+enabled only when the instance registry loaded cleanly AND holds enrolled
+instances) was considered and rejected for this round because the common fault
+is CORRELATED — a broken `/data` takes the registry down too, so the evidence is
+absent exactly when it is needed — and because it requires reordering
+`loadCDR`'s documented verbatim sequence. `TestChaos143_UndeterminedEnablementStillCannotFailClosed` LOGS rather than fails if a later round changes this, so
+the handover is measured rather than asserted. Also still open: no re-read (the
+sentinel is read once at boot), no metric on this plane, and every other
+sentinel-style boolean on disk in this tree still answers a stat with two
+values — this round fixed the one whose false answer disarms a security
+control, not the shape. Verified: `go test . -run Chaos143 -count=1 -v` 10/10;
+`go test . -count=1` (full root package) PASS in 528s and again in 483s on `e0c4f54`, the last SHA that changes code (every later commit is documentation); `go test ./internal/... -count=1` and `go vet ./...` PASS; `-race` and three
+`-shuffle=on` runs over the CDR/diagnostics selection PASS; `go build ./...`
+PASS; `contractcheck impact -base origin/main` reports no contract code paths
+touched; `golangci-lint run --new-from-rev origin/main` (v2.15.0, the version
+the Fast PR Gate installs, built with the `go.mod` toolchain) 0 issues, and a
+full-tree pass places `checkCDR`, `loadCDR` and `cdrRuntimeEnableState` in NO
+finding — the one hit near the new code (`cdrstore.go:113` `unnamedResult`) is
+the pre-existing `CDRInstanceRegistry.Version`. Full record:
+[CHAOS-ENGINEERING-REVIEW-2026-12-14.md](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-14.md).**
+
+**2026-12-14 — `CHAOS-143` CLAIMED (placeholder, commit one). Domain: the CDR
+RUNTIME-ENABLE SENTINEL AS THE SOLE DURABLE RECORD OF A SECURITY CONTROL, and
+what a READ FAULT on that one file does to the operator's fail-closed
+instruction. `cdrRuntimeEnabled` is `err == nil && !info.IsDir()`
+(`cdrstore.go:455-458`): every `os.Stat` error — `EACCES` after a volume
+remount or a `chown` that missed the data dir, `EIO`/`ESTALE` on a failing or
+stale-handle mount, `ENOTDIR` when a bind mount puts a regular file where the
+data directory belongs — collapses into the SAME answer as "the admin never
+enabled CDR". The error is discarded, never logged and never compared against
+the file's existence. That sentinel is the ONLY durable record of a GUI CDR
+enable: `apiCDRConfigToggle` writes NO config version by design
+(`cdr_ui.go:177`, the recorded exclusion pinned by
+`cdr_hygiene_no_versioning_test.go`), and CDR appears nowhere in
+`admin_settings.json` — so on a deployment enabled through the GUI, with
+`cdr.enabled` absent from YAML/CLI, this file is the whole of the operator's
+decision. At boot `loadCDR` consults it as the override that "takes priority"
+(`cdr_startup.go:27`) and a false answer leaves `cdrCfg.Enabled` false, so the
+loader returns at `cdr_startup.go:45` BEFORE the dial and before
+`ensureCDRHealthPoller` — no pool, no poller, and no log line, because the
+early return is the ordinary disabled path. The security consequence is the
+SECOND limb and the one that matters: `cdrUnavailableFailsClosed` is
+`cfg.Enabled && !cfg.CDRFailOpen()` (`cdr_proxy.go:665`), whose `cfg.Enabled`
+half is deliberately load-bearing and documented as such, so with the sentinel
+misread the operator's `fail_mode: closed` CANNOT engage —
+`cdrUnavailableOutcome` takes the `cdrPassSkipped("SKIPPED")` branch
+(`cdr_proxy.go:689`) and every document is forwarded UNSANITIZED. Fail-closed
+was the configuration precisely for the case where CDR cannot run; a read fault
+on one empty file is the case where it cannot run, and it is the case that
+disarms it. Nothing makes it visible: `checkCDR` returns `diagOK` with
+`Message: "disabled"` (`diagnostics.go:2051-2057`), which is the same row an
+operator who never wanted CDR sees, so the authenticated diagnostics plane
+reports OK while sanitization is off. The in-tree CONTROL is three files away
+and in the same fault: `LoadAdminSettings` separates `os.IsNotExist` from a
+read error on an EXISTING file and routes the second to
+`noteStateFileUnreadable` (`admin_settings.go:350-367`) — a loud log line, a
+diagnostics row and a deferred `state_file_corrupt` alert, explicitly WITHOUT
+quarantining the file, because a rename could move a healthy file aside on a
+transient blip. A `/data` whose permissions broke on remount therefore pages on
+`admin_settings.json` and says nothing at all about the CDR control that just
+disarmed itself. Swept in passing, verified at source and handed to this round
+explicitly by CHAOS-141 (#2313, "Swept in passing, verified at source, not
+claimed and not fixed here"), which reproduced the sentinel collapse and
+recorded it unfixed. Id claimed in this committed row before any code was
+written, per the convention below and checked against `origin/main` rather than
+the working tree per the 2026-09-25 amendment: `CHAOS-137` is the highest id on
+`origin/main` (at `6a2b9bf`), but five higher ids are held by OPEN, unmerged
+pull requests — `CHAOS-138` (#2292), `139` (#2297), `140` (#2304), `141`
+(#2313) and `142` (#2318) — so the highest id claimed ANYWHERE is 142 and this
+round takes 143.**
+
+**2026-12-15 — `CHAOS-144` CLAIMED (placeholder, commit one). Domain: THE DATA
+PLANE'S CONTROL-PLANE HEALTH SURFACE WHEN THE EPOCH FENCE IS THE THING
+REFUSING CONFIG — i.e. a DP stranded on a fenced-out (demoted/zombie) control
+plane. `pollConfig` calls `dpMarkCPPollHealthy()` the moment the GetConfig RPC
+returns bytes (`controlplane_client.go:605`), BEFORE the reply is parsed,
+cap-validated, epoch-fenced or applied, so a zombie CP that answers every poll
+keeps the DP's CP-poll health flag green forever. `fetchAndApply` then refuses
+the payload at `dpObserveEpoch` (`controlplane_client.go:675`) and returns
+WITHOUT `markConfigSnapshotApplyRejected()` — the one rejection point in the
+`received → parsed → validated → fenced → synchronized → applied` chain that
+leaves no machine-readable mark. That exclusion is DELIBERATE and documented
+(`configsnapshot_apply_health.go`), justified by the fence being "already
+observable via the HA lease/fencing surface" — and that premise is FALSE for a
+data plane: the HA lease/fencing surface belongs to the CP/HA members, and
+`dpLastSeenEpoch` reaches no DP surface at all (its only non-test readers are
+the SaaS-feed authority resolver and the delta request body,
+`controlplane_client.go:913`). The result is that a DP refusing every snapshot
+from a demoted CP is INDISTINGUISHABLE FROM A HEALTHY NODE on every surface it
+has: `dp_last_known_good_config` reports "control plane polling healthy"
+(`diagnostics.go:388-413`, keyed on `dpControlPlanePollFailing`),
+`dp_config_snapshot_apply` reports "last config snapshot/delta applied
+successfully" (`diagnostics.go:432-452`, keyed on the marker the fence is
+excluded from), `/ready`'s `cp_poll` row stays ok (`readyz_dp_health.go`), and
+the top-level diagnostics verdict rolls up ok — while the node is permanently
+stuck on stale policy/auth. `checkConfigSnapshotApply`'s OWN doc comment names
+this exact state as the failure mode it was added to catch ("Without this check
+that state reads as a plain 'control plane polling healthy' ok, even though this
+node is silently stuck on stale policy/auth config"), and the fence is the one
+way into it that it cannot see. The DP also never moves off the zombie: failover
+is charged only by a TRANSPORT error (`c.failCount`, `pollConfig`), and a CP that
+answers healthily never charges one, so the condition is permanent rather than
+self-healing. The only artifact is an unbounded, un-rate-limited `logger.Printf`
+per poll from `dpObserveEpoch` (`ha_fencing.go:210,218`). Handed forward
+explicitly by CHAOS-142 (PR #2318) residual 1 ("The DP never moves off a zombie
+CP, and still calls itself healthy… the missing ingredient is recency"), which
+deferred it as "a health-surface and address-selection change, a different owner
+and blast radius from a decode gate". This round takes the HEALTH-SURFACE half
+only — the DP gets a fencing observable WITH RECENCY and a diagnostics row —
+and leaves ADDRESS SELECTION (failing over off a fenced CP) as a recorded
+residual, because changing which CP a DP talks to during a leadership split is a
+posture change deserving its own round. Id claimed in this committed row before
+any code, checked against `origin/main` AND an open-PR sweep: `CHAOS-137` is the
+highest id on `origin/main` at `6a2b9bf`, but ids 138–143 are held by open,
+unmerged pull requests (#2304 /140, #2313 /141, #2318 /142, #2343 /143 and the
+138/139 rounds), so the highest claimed anywhere is 143 and this round took
+144.**
+
+**2026-12-13 — `CHAOS-142` CLAIMED (placeholder, commit one). Domain: THE ORDER
+IN WHICH A DATA PLANE AUTHENTICATES A CONTROL PLANE'S AUTHORITY RELATIVE TO THE
+ORDER IN WHICH IT PAYS FOR THAT CONTROL PLANE'S PAYLOAD.** `dpObserveEpoch`
+reads `snap.Epoch`, a field OF the decoded snapshot, so the fence structurally
+cannot run until `json.Unmarshal` has already built the entire `ConfigSnapshot`
+— and the unmarshal is the expensive step. The fence is an INTEGRITY control and
+its integrity job is correct; it is not a COST control, and nothing else on that
+path is one either. Reachable rather than theoretical because of three facts
+that compose: a fenced-out CP still SERVES `GetConfig`
+(`controlplane_server.go:91` gates on `ServableConfig()` and on nothing else —
+no leadership check anywhere in it), a stale-epoch rejection is NOT an RPC
+failure (so `pollConfig` has already called `resetBackoff` and
+`dpMarkCPPollHealthy`, `controlplane_client.go:604-605`, before `fetchAndApply`
+looks at the epoch), and the DP therefore neither backs off nor fails away from
+the address — it repays the decode every poll, indefinitely, while `/ready`
+reports a healthy control-plane poll and the node receives no config at all.
+Measured: a 4.0 MiB reply of 1,048,576 `blocked_hosts` entries costs **84 MiB of
+allocation** (~20x the wire bytes, linear; ~3.8x once the decode's intermediate
+garbage is collected), against a `maxClusterGRPCMsgSize` frame ceiling of 128
+MiB whose own comment claims it makes the frame "a memory-safe size (a hostile
+CP cannot force an unbounded DP allocation)" — bounded, but not cheap. The fix
+is FREE: the DP already decodes a scalar probe on this exact path for the P0-3
+"unchanged" sentinel, measured at 0.00 MiB of live-heap growth against 244 MiB
+for the full decode of the same 64 MiB document, so gating on `epoch` in that
+existing pass adds no scan and no allocation. After: the same fenced reply costs
+0.01 MiB in 101 objects. MEDIUM, not HIGH: frame-bounded, transient and
+collectable rather than retained, and the ceiling needs a CP that is both fenced
+out and adversarial. Three traps make this a probe rather than a moved line —
+the ratchet must not advance early (an unconditional early `dpObserveEpoch` call
+would let an over-cap snapshot move a counter it cannot move today), the VERSION
+check must not be hoisted with it (it sits after the fence precisely so a
+stale-version/new-epoch reply still delivers its epoch advance), and the
+duplicated predicate needs a differential oracle so it can never short-circuit a
+stamp the fence would have ACCEPTED. Carried forward UNFIXED and stated as such:
+`HASync` (`ha.go:1350`) has the identical ordering, but has no existing probe
+pass, so fixing it would add a full bundle scan to every standby poll on the
+legitimate path — the wrong trade without a cadence-versus-size measurement this
+round did not take. Id claimed in this committed row before the implementation
+commit, per the convention below and checked against `origin/main` rather than
+the working tree per the 2026-09-25 amendment: `CHAOS-137` is the highest id
+anywhere on `origin/main` (at `f08d88e`), and five higher ids are held by OPEN,
+unmerged pull requests — `CHAOS-136` (#2281), `138` (#2292), `139` (#2297),
+`140` (#2304), `141` (#2313) — across all 104 open PRs, so 142 is the next free
+id. Full round: [CHAOS-REVIEW-2026-12-13.md](CHAOS-REVIEW-2026-12-13.md).
+
+**2026-11-25 — `CHAOS-128` CLAIMED (placeholder, commit one). Domain: the
+SUPPORT-EVIDENCE UPLOAD DRAIN'S COMMIT ORDER — what happens to a consented
+bundle when the DURABLE WRITE that records its outcome fails. `finishUploadDrain`
+persists the post-attempt entry, treats a persist failure as LOG-ONLY and does
+NOT return (`support_upload_worker.go:83-85`), then unconditionally performs the
+two IRREVERSIBLE side effects that are only valid if that write landed: it
+deletes the sealed blob (`removeSealedUpload` → `os.Remove`,
+`support_upload_wire.go:241`) and writes the `support.bundle.upload` audit
+record claiming delivery, whose own comment asserts *"the receipt lives on the
+persisted queue entry"* (`support_upload_worker.go:93-95`) — the artifact that
+just failed to persist. On an ENOSPC/EROFS/EIO volume the durable entry still
+reads `queued, attempts=0, next_retry_at=0` with no `UploadID` and no
+`Receipt`, while the only copy of the bytes `BundleSHA256` was computed over is
+gone and the audit trail already says the evidence was delivered. The next
+attempt opens the deleted blob, gets a plain (non-`GatewayError`) ENOENT
+(`support_upload_wire.go:305-307`), is therefore classified TRANSIENT, burns the
+6-attempt budget and lands `deferred` with `last_error="open sealed bundle: no
+such file or directory"` — so the GUI/API and `support.bundle.upload_deferred`
+say the upload FAILED while `support.bundle.upload` says it SUCCEEDED, and the
+gateway's signed receipt, the only proof of delivery, is lost for good. The
+naive repair (return before the side effects) trades the integrity defect for an
+availability one, because the retained entry is immediately due again and the
+30 s worker (`supportUploadTick`) would re-send the whole bundle to the vendor
+every tick for as long as the volume stays unwritable: a local disk fault
+amplified into unbounded egress. Id claimed in this committed row before any
+code was written, per the convention below and checked against `origin/main`
+rather than the working tree per the 2026-09-25 amendment: `CHAOS-126` is the
+highest id anywhere on `origin/main` (at `f4f9379`), and open PR #2075
+(`feat(geoip): export the country database's freshness, and gate the class`)
+holds `CHAOS-127`, so this sweep takes 128 and will not move. Of the other open
+PRs none is a chaos sweep and none claims a chaos id.
+
+The 2026-11-25 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-11-25.md) —
+CHAOS-128 (THE SIDE EFFECTS THAT RAN ON A WRITE THAT FAILED). `finishUploadDrain`
+persisted a consented upload's post-attempt entry, logged a persist error
+WITHOUT returning, and then ran the two irreversible side effects that are valid
+only if that write landed: `os.Remove` of the sealed blob — the only copy of the
+bytes `BundleSHA256` was computed over — and the `support.bundle.upload` audit
+record claiming delivery, whose own comment asserted *"the receipt lives on the
+persisted queue entry"*, naming the artifact that had just failed to persist. On
+an ENOSPC/EROFS/EIO volume one consented upload therefore lost BOTH the evidence
+bytes and the gateway's SIGNED RECEIPT (the node's only proof of delivery) while
+the compliance record said the evidence had been delivered; the stale on-disk
+entry then sent the next attempt at the deleted blob, where a plain ENOENT is
+not a `GatewayError` and is classified TRANSIENT, burning the 6-attempt budget
+down to `deferred` — so `support.bundle.upload` and
+`support.bundle.upload_deferred` ended up asserting OPPOSITE outcomes for the
+same bundle. The same lost write also unbounded the ladder: a transient
+failure's entire bookkeeping is `Attempts++` plus a backoff `NextRetryAt`, so
+with that write lost the disk keeps `attempts=0, next_retry_at=0`, the entry is
+due on every tick, and the cap that exists to reach `deferred` can never trip
+(measured: 8 ticks, 8 transfers). **The round's real content is why the repair is
+a HOLD and not an early return.** Returning before the side effects fixes
+integrity and buys an availability defect in its place, because the retained
+entry is immediately due again and the 30 s worker re-uploads the WHOLE bundle to
+the vendor every tick for as long as the volume stays unwritable — a local disk
+fault amplified into unbounded egress of operator evidence (measured: 5 ticks, 5
+transfers). Shipped: the persist is AUTHORITATIVE; the outcome is held in RAM
+until its write lands, whatever its state, so the receipt is not thrown away AND
+the bundle is not re-sent (measured after: 1 transfer in both probes, and on
+recovery the entry lands `uploaded` with its receipt, the blob is released and
+the delivery is audited exactly once); held outcomes commit ABOVE the
+`uploadEnabled()` gate, because committing one is a local write plus an audit
+record for a transfer that already happened and dials nothing — disabling upload
+must pause EGRESS, not strand the record of a delivery the node already made;
+and two scrapeable series (`culvert_support_upload_commit_held` gauge,
+`culvert_support_upload_commit_held_total` counter) plus a log line carrying the
+unpersisted receipt signature, which is the only form in which it survives.
+**Refused, with reasons in the file comments and §6:** no durable journal for the
+hold (it would need the volume that is refusing writes), no alert of its own
+(`storage_write_failed` already fires from the `AtomicWrite` observer on the root
+cause, and a second alert competes with real threat alerts in the bounded retry
+queue — the WK-12/RS-5 lesson), no operator setting (there is no defensible
+configuration in which an unrecorded outcome authorizes deleting the evidence),
+no reclassification of the missing-blob ENOENT as terminal (it treats a symptom
+and would make a genuinely transient open error terminal), and NOT the
+last-writer-wins write-back, which is real and already recorded as `L4` in the
+2026-07-24 secure-upload review — folding it in would make one PR two.
+**Mutation testing earned its keep on the three decisions the headline defect
+does not force:** 5 mutations, all caught, and M3 (hold but never release), M5
+(commit below the egress gate) and M6 (hold only terminal states) each failed
+EXACTLY ONE gate, which is the evidence that none of those three is carried by
+another. **RESIDUAL, and deliberate:** a restart while an outcome is held
+re-sends that bundle — the in-RAM receipt is genuinely gone, the durable entry
+still reads `queued` and the blob is still there, so a fresh receipt is the only
+way to hold proof again; the alternative is the defect this round closed.
+**Two findings from the same sweep are RECORDED, NOT FIXED** (dated review §8),
+both verified first-hand at `f4f9379` with zero prior coverage anywhere in
+`roadmap/` or `docs/`, because each belongs to an owner this PR does not touch:
+**CL-1** — `nodeMetrics` (`controlplane.go:163-166`) has one writer
+(`controlplane_server.go:348`) and NO `delete` anywhere in the tree, tests
+included, so a revoked node's last `MetricsReport` is frozen for the process
+lifetime (`verifyNode` refuses its `PushMetrics`, `controlplane_server.go:50-53`;
+`RevokeNode` never touches the map, `enrollment.go:609-635`). The file disagrees
+with itself: the two numbers printed side by side to answer "is our centralized
+audit trail complete?" derive from two different notions of the fleet —
+`auditClusterPushUnreportingNodes` iterates the ENROLLED ROSTER
+(`controlplane.go:217-233`) while `auditClusterPushDropsTotal` iterates THE MAP
+(`controlplane.go:184-199`) and so sums a decommissioned node's drops forever —
+and two siblings in the same file DO prune (`rateLimitAggregator.generation`'s
+`rlNodeStaleAfter` cutoff, `controlplane.go:319-332`; `enrollRateLimit.attempts`,
+`controlplane.go:855-864`). `computeFleetConvergence`
+(`cluster_convergence.go:60-87`) iterates it too, so `culvert_cluster_config_straggler_nodes`
+(`cluster_metrics.go:167-170`) stays pinned at >= 1 after any decommission,
+clearable only by restarting the CP, which makes a REAL lagging DP
+indistinguishable from a retired node's remains. A fix must take the roster via
+`ListNodes()` and release before touching `nodeMetricsMu` (`checkHeartbeats`
+holds `cs.mu` for its whole body, `enrollment.go:793-814` — the CHAOS-118
+lock-pairing lesson), must sweep NOTHING on an empty roster (indistinguishable
+from a store that failed to load, which is CHAOS-117's shape), and must keep
+`disconnected`/`draining` entries, which are legitimate stragglers.
+**MCP-1** — `internal/mcp/approval.Store`'s `byID` map (`store.go:82`) is
+documented as a "bounded, in-memory projection" (`store.go:75-78`) and has no
+`delete` in the package; the caps count PENDING only (`store.go:126-132`,
+`301-309`), so a decided or TTL-lapsed request frees capacity while the
+`*Request` is retained for the process lifetime. The sharper half is not memory:
+`List` walks a Go map in RANDOMIZED order and truncates at 200 with no ordering,
+cursor or truncation signal (`store.go:160-178`; callers hardcode the limit at
+`ui_mcp.go:573, 698`), so once a few hundred terminal requests accumulate a LIVE
+pending four-eyes request can fall outside the page an approver is looking at —
+the sibling decision surface got both a scan bound and a cursor
+(`internal/mcp/adminapi/decisions.go:271, 323`), approvals got neither, and
+`PublicationService.sweepPending` (`publication.go:152-171`) states this exact
+threat model and fixes it one layer up only. Mitigated today by `appCommit`
+always being `mcpDisabledCommitter` (`ui_mcp.go:51-57, 104`), so no decision can
+commit. **Also observed and NOT a defect:** an AST sweep of all 112 `go`
+statements in package main found every periodic round covered by `runGuarded` or
+`obs.SafeCall`, but `chaos105Workers` (`chaos105_worker_guard_test.go:133`)
+asserts only that every REGISTERED worker is guarded and never that the
+inventory is COMPLETE — and two genuinely-guarded workers added since are
+already missing from it (`dpCertRenewalLoop`, `dp_enrollment.go:353-366`;
+`retryCPAddrPublish`, `cp_addr_publish.go:586-596`). The contract holds; the gate
+that protects it does not yet enumerate, which is a completeness gate a later
+round should write.
+
+**2026-12-11 — `CHAOS-140` CLAIMED (placeholder, commit one). Domain: WHAT THE TAC
+UPLOAD GATEWAY IS ALLOWED TO MAKE THIS NODE ALLOCATE, and what happens to the
+retry ladder when that allocation fails. The support-upload client treats the
+gateway as UNTRUSTED by construction — https-only origin, `ssrf.SafeDialContext`
+on the dial, `ssrf.PrivateHost` on every redirect hop, a 64 KiB cap on every
+response body, `url.PathEscape` on the returned session id, an advance check on
+the returned offset, and a re-verification of the returned receipt hash
+(`internal/supportupload/upload.go`, `support_upload_wire.go:341-360`). ONE field
+in the gateway's `:init` response escapes that treatment, and it is the one that
+sizes memory: `chunk_size` reaches `make([]byte, chunkSize)`
+(`support_upload_wire.go:341`, and again at `internal/supportupload/upload.go:239`
+in the engine's own `Upload`) with a floor at `cs <= 0` and NO CEILING
+(`internal/supportupload/upload.go:160-180`). The asymmetry is internal to this
+tree: the CDR chunk size, which an OPERATOR configures, is validated to 16–3072
+KiB at `config.go:744`; the one a REMOTE PEER chooses is unvalidated. Measured
+through the production path with a 12-byte bundle, `chunk_size` is the allocation:
+1 GiB advertised → 1,073,741,968 bytes allocated; `1<<62` advertised →
+`runtime error: makeslice: len out of range` out of `transferSealed`. SECOND LIMB,
+same attempt: that panic unwinds through `drainUploadEntry` BEFORE
+`finishUploadDrain` reaches `saveUploadQueueEntry` (`support_upload_worker.go:79-81`),
+so the on-disk entry keeps `state=queued attempts=0 next_retry_at=0` and is DUE
+AGAIN on the next 30 s tick — measured over three consecutive guarded ticks, all
+three identical. `Attempts` never advances, so `maxUploadAttempts`
+(`support_upload_queue.go:46`) can never trip and the entry can never reach
+`deferred`: an unbacked-off panic loop for the life of the process, whose only
+trace is one crash record per tick, and the worker's own comment claims the
+opposite ("A fault in one entry costs one tick", `support_upload_worker.go:52-54`).
+NOT the same finding as `CHAOS-128` (#2119, open): that round reached the same
+UNBOUNDED LADDER from a different cause — a persist write that FAILS — and its
+hold-in-RAM repair cannot help here, because a panicked attempt produces no
+outcome to hold. This round is cut from `origin/main` and carries none of #2119's
+behaviour, per the root guide's rule against mixing an unmerged branch's behaviour
+into main; both touch `finishUploadDrain`, so whichever merges second needs a
+trivial rebase. Id claimed in this committed row before any code was written, per
+the convention below and checked against `origin/main` rather than the working
+tree per the 2026-09-25 amendment: `CHAOS-137` is the highest id on `origin/main`
+(at `f08d88e`), and the open-PR sweep that the 2026-12-08 round made the
+load-bearing half of that check finds `CHAOS-138` (#2292) and `CHAOS-139` (#2297)
+held by open, unmerged pull requests, so the highest claimed ANYWHERE is 139 and
+this sweep takes 140 and will not move.
+
+The 2026-12-11 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-11.md) —
+CHAOS-140 (THE ONE GATEWAY FIELD NOBODY BOUNDED WAS THE ONE THAT ALLOCATES). The
+support-upload client treats the TAC gateway as untrusted in every respect its
+own package comment claims: https-only origin, `ssrf.SafeDialContext` on the
+post-resolution dial, `ssrf.PrivateHost` plus an https check on every redirect
+hop, a 64 KiB cap on every response body, `url.PathEscape` on the returned
+session id, an advance check on the returned offset, and the returned receipt
+hash re-compared against the bytes sent — TWICE, in the engine and again in the
+wire layer. One field escaped all of it, and it was the one that sizes memory:
+`chunk_size` from the `:init` response reached `make([]byte, n)` with a floor at
+`<= 0` and NO CEILING, at BOTH allocation sites (`support_upload_wire.go:341` on
+the production resume-aware path, `internal/supportupload/upload.go:239` in the
+engine's own `Upload`). **The asymmetry is internal to this tree and one line
+wide:** the CDR chunk size, which an OPERATOR configures, is validated to
+16–3072 KiB at `config.go:744`; the one a REMOTE PEER chooses was not validated
+at all. Measured through the production path with a 12-byte bundle and the
+cumulative `TotalAlloc` delta (chosen over any residency measure because a large
+`make` takes fresh zeroed pages that may never be faulted in, so RSS can read
+small while the allocator has been asked for a gigabyte): 8 → 160 bytes,
+1 MiB → 1,048,720, **1 GiB → 1,073,741,968**, and `1<<62` →
+`runtime error: makeslice: len out of range` out of `transferSealed`. The
+reachable worst case is worse than the panic: the runtime's answer to an
+allocation it cannot satisfy is a FATAL `out of memory` throw, which no crash
+guard in this tree can recover, so one `:init` response could take the proxy, the
+control plane and the admin API down with the support upload. **SECOND LIMB, same
+attempt:** that panic unwinds through `drainUploadEntry` and out of
+`finishUploadDrain` BEFORE `saveUploadQueueEntry`, so the attempt's outcome is
+never written — measured over three consecutive guarded ticks, all three
+identical: `state="queued" attempts=0 nextRetryAt=0`, still due. `Attempts` never
+advances, so `maxUploadAttempts` can never trip and the entry can never reach
+`deferred`: an unbacked-off fault loop for the life of the process whose only
+trace is one crash record per tick — while the worker's own comment claims "A
+fault in one entry costs one tick". Shipped: the bound holds AT THE ALLOCATION,
+in both sites, through `supportupload.BoundChunkSize`, which clamps a value past
+a 64 MiB ceiling, COUNTS that correction, and additionally never sizes the buffer
+past the bundle; clamping rather than refusing is right because the size governs
+only our own reads (the gateway accepts a PUT at any offset), so a misconfigured
+gateway costs an operator no delivery; `Init` still returns the gateway's RAW
+number, because the layer that can report a correction must be able to see one;
+and the fault is contained AT THE ATTEMPT, where it becomes an ordinary transient
+failure the existing ladder already charges — attempts, backoff, `deferred` at
+the cap, the cause on the entry — with the crash record still written under the
+same component name. Right-sizing a small bundle is deliberately NOT counted, so
+the counter means "a gateway said something no gateway should say" rather than
+"a bundle was small". NOT the same finding as `CHAOS-128` (#2119, open), which
+reached the same unbounded ladder from a persist write that FAILS: its
+hold-in-RAM repair cannot help an attempt that produces no outcome to hold, and
+this round's containment cannot help a failing write. Both touch
+`finishUploadDrain`, so whichever merges second needs a trivial rebase. Two new
+counters on `/metrics`
+(`culvert_support_upload_gateway_chunk_clamped_total`,
+`culvert_support_upload_attempt_panics_total`), both documented as invariant
+violations whose right value is zero; twelve gates, eight mutations, all caught.
+**Highest-value handover, confirmed first-hand rather than taken from a worker
+summary:** `internal/blocklist/blocklist.go:259-269` reads the `.mode` sidecar as
+`if err == nil { … }` WITH NO `else`, so any read error — EACCES after a remount,
+EIO, the path replaced by a directory, a partial restore — leaves the mode at its
+`"block"` default and silently converts an ALLOWLIST deployment into a permissive
+blocklist, admitting every unlisted destination at the `preDispatchBlocked` gate.
+The unrecognized-VALUE case logs; the unreadable-FILE case logs nothing, and the
+sidecar is the only boot-time source of the mode. The sibling engine is the
+control and argues the case explicitly: `internal/admission/engine.go:301-307`
+stores a corrupt IP-filter mode verbatim and fails closed in `Allowed()` because
+coercing it to `"block"` "would silently convert a corrupted allowlist deployment
+into a permissive blocklist". One engine wrote the reasoning down; its sibling
+does the thing it warns against.
+
+**2026-12-07 — `CHAOS-136` CLAIMED (placeholder, commit one). Domain: the
+SECOND SCAN ENGINE'S OWN DEGRADATION ACCOUNTING — the YARA regex engine at a
+rule that will not finish. The engine has exactly THREE ways to return a
+verdict it did not derive from the rule, and they are the three the
+`matchRegex` body enumerates: SATURATION (`internal/yara/yara.go:676`), a
+contained PANIC (`internal/yara/regexrunner.go:189`) and a TIMEOUT
+(`internal/yara/yara.go:707`). Two are counted cumulatively and published —
+`yara_saturation_skips` and `yara_match_panics`, both on the scan-status
+surface at `security_scan.go:374-375`. The third has NO COUNTER ANYWHERE, and
+it is the only one of the three driven by CONTENT rather than by capacity or by
+a bug, which makes it the one an attacker can aim. Its three consequences:
+(1) the only timeout signal is `yara_inflight`, a GAUGE that is given back the
+moment the runaway match returns, so an operator reading the surface after the
+episode sees a healthy zero — while the sibling DPI engine scanning the same
+response bodies DOES count its timeouts (`abandonedWorkers.Add(1)`,
+`internal/scanner/scanner.go:497`, published as `dpi_abandoned_workers`), so
+the two engines in one gateway disagree about whether this is worth counting;
+(2) `fireYARADegraded` has exactly two callers and both are the saturation path
+(`yara.go:685`, `yara.go:700`) — the timeout path fires NOTHING, so the posture
+spelled `fail_open_with_alert` lets unscanned content through and does not
+alert, the one word in its name that promises visibility being the one thing it
+does not do, and the DEFAULT `fail_closed` blocks real traffic just as
+silently; (3) `yaraTimeoutResult`'s `obs.Warnf` has NO RATE GATE while both its
+siblings in the same file hold one at 30 s each, whose written rationale —
+"matchRegex runs per string definition per scanned body, so an unbounded line
+here is a request-path amplifier in its own right … logsink BLOCKS a producer
+on a full queue" (`yara.go:613-618`, `internal/logsink/logsink.go:44`) —
+applies verbatim to the timeout and applies HARDER, because a timeout does not
+abort the scan: the runner is discarded, the next string starts a fresh one,
+and one body can emit one blocking line per regex string.** Id claimed in this
+committed row before any code was written, per the convention below and checked
+against `origin/main` rather than the working tree per the 2026-09-25
+amendment: `CHAOS-126` is the highest id anywhere on `origin/main` (at
+`5948f75`), and ids 127 through 135 are each held by an open, unmerged PR
+(#2015 and #2075 both on 127, #2119, #2125, #2133, #2155, #2175, #2226, #2261,
+#2271), so 136 is the lowest free id against main and against every open PR.
+This sweep took 136 and will not move. It NARROWS `CHAOS-25`, which built the
+panic guard and recorded a contained panic as leaving "the same epistemic state
+a timeout leaves" — it was right, and it gave its own state a counter and left
+the state it compared itself to without one.
+**2026-12-05 — `CHAOS-134` CLAIMED (placeholder, commit one). Domain: the
+ADMIN AUDIT TRAIL'S OWN LOSS ACCOUNTING — the DEFERRED-OPEN BACKLOG at a
+SHUTDOWN. `internal/audit` states one contract for durable-write loss, in its
+own words: "count EVERY failure, log only the FIRST"
+(`internal/audit/audit.go:72`), and `deferred.go` restates it for the backlog
+it introduced — "Entries the backlog had to discard are charged to WriteErrors
+when the file opens" (`internal/audit/deferred.go:23`). WHEN THE FILE OPENS is
+the only exit that charges. `Close()` — the `audit-log-close` shutdown hook at
+order 135 (`main_shutdown.go:566`) — executes
+`deferredPath, backlog, backlogDropped = "", nil, 0`
+(`internal/audit/audit.go:254`) with NO `countWriteErrorsN`, no log line and no
+observer call, so up to `MaxRing` (500) admin-action entries that never reached
+any durable record are destroyed at exit and `WriteErrors()` — documented as
+"the operator's count of entries missing from the durable trail" and surfaced on
+`/api/stats`, `/healthz` and `/metrics` (`internal/audit/audit.go:140`) — reads
+**0** through the whole loss. Nothing anywhere records that the gap existed.
+The same uncounted clear appears at `deferred.go:129` (re-arm on a different
+path), `:151` and `:177` (the "another writer is live" arms). What makes this
+the shape this register keeps finding is that the process ANNOUNCES the
+opposite at boot: `armAuditDeferredOpen` logs "entries recorded until it opens
+are kept and written to it first (up to the newest 500)"
+(`audit_persist_retry.go:133`), and the operator who does the thing the old
+documentation told them to do — fix the mount, then restart — gets that promise
+broken in silence. The log closer runs at order 140 (`main_shutdown.go:571`),
+AFTER the audit close, so a line emitted from this path WOULD reach the
+operator's log file and outlive the process; the hole is that nothing emits
+one. CWE-778, the same class as `ST-8`/`CHAOS-24`, in the one file that
+already owns the counter. Id claimed in this committed row before any code was
+written, per the convention below and checked against `origin/main` rather
+than the working tree per the 2026-09-25 amendment: `CHAOS-126` is the highest
+id anywhere on `origin/main` (at `d491e00`), and of the open pull requests
+#2226 (`CHAOS-133`), #2175 (`132`), #2155 (`131`), #2133 (`130`), #2125
+(`129`), #2119 (`128`) and #2075/#2015 (both `127`) hold 127–133. This sweep
+took 134 and will not move.
+
+The 2026-12-05 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-05.md) —
+CHAOS-134 (THE ONE EXIT THAT COUNTED NOTHING WAS THE ONE THAT MADE THE LOSS
+PERMANENT). `ST-8`/`CHAOS-24` gave this file its counter and its contract
+("count EVERY failure, log only the FIRST"), and a later round gave it a
+deferred open so a configured audit log that was unopenable at STARTUP no
+longer cost the entries recorded in between. That backlog documented one
+accounted outcome — "charged to WriteErrors WHEN THE FILE OPENS" — and the
+exit that never opens it, `Close()`, cleared `deferredPath`, `backlog` and
+`backlogDropped` in a single statement with no charge, no log line and no
+observer call. So a node that exited while its audit volume was still
+unopenable destroyed up to `MaxRing` (500) admin-action records AND the count
+of the ones already evicted, while `WriteErrors()` — the operator's count of
+entries missing from the durable trail, on `/api/stats`, `/healthz` and
+`/metrics` — read 0 and nothing anywhere recorded that a gap existed.
+**Measured through the REAL late shutdown registry: 4 entries audited with the
+deferred open armed, `WriteErrors` 0, no line.** The aggravating half is that
+the process ANNOUNCES the opposite at boot — `armAuditDeferredOpen` logs
+"entries recorded until it opens are kept and written to it first (up to the
+newest 500)" — and the restart that breaks that promise was, for most of this
+product's life, the ONLY documented recovery for the state. Shipped:
+`discardBacklogLocked` is the single way the state is cleared without being
+written and reports what it destroyed (still-waiting PLUS already-evicted);
+`chargeDiscardedBacklog` charges outside `mu` and emits ONE dedicated line that
+is deliberately NOT behind the `writeErrLogged` one-shot gate, because that gate
+exists for a disk that fails every write and would have silenced this one-off
+report entirely on any node that had already reported a failure — the defect
+with an extra step, and the mutation that proves it; the line is the only
+artifact that outlives the process, since the counter's surfaces stop being
+served at order 70 and this hook is 135, with the log closer at 140 so the line
+lands in a LIVE sink (pinned main-side, because the register already records
+the opposite mistake one hook away). It deliberately does NOT call the
+write-failure observer: that observer latches a state cleared only by an
+OBSERVED successful write, and a terminal discard has no recovery to observe,
+so latching it would pin a degraded state nothing clears and hand an alert to a
+new goroutine from inside the shutdown sequence — the unwritable sink is
+already reported for the whole window by the `audit_log_persistence` row, and
+what was missing was the MAGNITUDE. `countWriteErrorsN` is composed, not
+changed. **Left OPEN by attribution: the retention asymmetry (`AU-76`)** — a
+log that fails to open at STARTUP keeps its entries, while the same volume
+going read-only or full AFTER a successful open destroys every entry for the
+duration, because `Add` reaches `backlogLocked` only while `persist` is nil.
+Same mount, same operator fix, opposite outcome, and the runtime case is the
+commoner one; a faithful fix changes the durable path's ORDERING contract (a
+sink that failed once must queue and flush in order on recovery), which is an
+owner decision with a measurable admin-plane cost and does not belong in an
+accounting fix. Residual: a `SIGKILL` in the deferred window runs no hook, so
+it charges nothing — inherent to a RAM backlog.
+**2026-12-04 — `CHAOS-133` CLAIMED (placeholder, commit one). Domain: the
+PARENT-PROXY CIRCUIT BREAKER'S OPEN→HALF-OPEN TRANSITION, and WHO PERFORMS IT.
+`CircuitBreaker.Allow()` (`internal/upstream/upstream.go:70`) is not a
+predicate: in the OPEN arm it performs the state CHANGE
+(`cb.state.CompareAndSwap(int32(circuitOpen), int32(circuitHalfOpen))`,
+`:105`) that is this breaker's ONLY route back to service. `Proxy.eligible()`
+(`:233`) calls it, and `eligible()` is the predicate used by BOTH the request
+path (`Pool.Next`, `:672`) and the READ-ONLY status surfaces — `Pool.List()`
+(`:776`, "the effective pool statuses for the UI/API") and `Pool.Effective()`
+(`:691`). So the six production readers of `List()`/`Effective()`
+(`diagnose.go:217` "redacted, in-memory snapshot; no outbound I/O";
+`support_collectors_posture_b.go:50` "redacted, in-memory, no dial";
+`diagnostics_upstream_egress.go:28` "Report-only"; `diagnostics.go:1875`;
+`ui_upstream.go:97`+`:516`, the admin Upstream panel, which POLLS while a
+manual probe run is in flight) each SPEND the recovery transition of every
+tripped breaker in the pool, with no request behind it. Measured on the
+production path: a breaker tripped open, one reset timeout later a single
+`List()` call returns `circuit="half-open" eligible=true retry_after_ms=0`
+and leaves `cb.State()` at `half-open` — the one request the half-open state
+exists to authorize was never sent, and the `circuit` field that exists to
+show the trip can never read `open` again once anything has looked at it
+after the timeout. The state it leaves behind has no exit of its own and
+nothing names it: `Pool.HealthCheck` never touches the breaker (`:905`-`:937`
+sets only `up.setProbe`), `Attribution.Record` deliberately charges nothing
+for `context.Canceled` (`:879`), and `RetryAfterMs` is computed from the
+stale `openedAt` so it reports 0. Measured: a half-open breaker survived an
+UNHEALTHY periodic probe, 50 client-cancelled requests and ten reset
+timeouts, still `State()=="half-open"` and `Allow()==true` throughout —
+admitting every request, uncounted and unlogged (the trip logs once at
+`:888`; the recovery attempt logs nothing). Separately, `Allow()`'s half-open
+arm returns true for EVERY concurrent caller (measured: 200 of 200 admitted)
+while the state constant says "probing — allow one request" (`:46`) and the
+arm itself says "allow the probe request" (`:110`) — this is `PX-9`, open
+since 2026-07-04.** Id claimed in this committed row before any code was
+written, per the convention below and checked against `origin/main` rather
+than the working tree per the 2026-09-25 amendment: no `CHAOS-1xx` id above
+126 appears anywhere on `origin/main` (at `c3020ec`), and of the open PRs the
+only chaos ids claimed are `CHAOS-127` (#2015, #2075), `CHAOS-128` (#2119),
+`CHAOS-129` (#2125), `CHAOS-130` (#2133), `CHAOS-131` (#2155) and
+`CHAOS-132` (#2175); none claims 133. This sweep took 133 and will not move.
+
+The 2026-12-04 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-04.md) —
+CHAOS-133 (THE BREAKER THAT WAS RETIRED BY BEING LOOKED AT).
+`CircuitBreaker.Allow` is not a predicate: its open arm performs the
+`CompareAndSwap` into half-open that is this breaker's ONLY route back to
+service, and it re-anchors `openedAt` across a backward clock step
+(CHAOS-84). `Proxy.eligible` called it, and `eligible` was the predicate used
+by BOTH `Pool.Next` and the two READ-ONLY status surfaces `Pool.List` and
+`Pool.Effective` — so the six production readers built on those two each
+SPENT the recovery transition of every tripped breaker in the pool with no
+request behind it. Three of the six state their own purity in their comments:
+`/api/diagnose` ("redacted, in-memory snapshot; no outbound I/O"), the
+support bundle's posture collector ("redacted (host:port only), in-memory, no
+dial") and the egress diagnostics row ("Report-only"); the other three are the
+operator-contract row and the admin Upstream panel, which POLLS while a manual
+probe run is in flight. **Measured: a tripped parent, one reset timeout later,
+ONE `List()` call → `circuit="half-open" eligible=true retry_after_ms=0`, the
+breaker left at half-open, and no request made.** THREE of the seven call sites never
+look at the breaker AT ALL and spent its retry window anyway, because `List()`
+computes `Eligible` eagerly for every caller: `checkUpstreamCredentials`
+(`diagnostics.go:1873`), the operator-contract row about CREDENTIALS, which
+reads `CredentialState` and nothing else; `upstreamEntryDTO`
+(`ui_upstream.go:516`), the object returned when an admin CREATES OR EDITS an
+entry; and `upstreamExportNow` (`upstream_portability.go:76`), which renders
+the managed document for CONFIGURATION EXPORT. Saving a new parent, or
+exporting the configuration, moved every tripped parent's circuit. That is the shape in its clearest form — the side effect was
+not on the path of any caller that wanted the answer, it rode along with a
+struct field, which is why six readers inherited it without one of them being
+written carelessly. And the state it left had no
+exit: `Pool.HealthCheck` never touches the breaker and `Attribution.Record`
+deliberately charges nothing for `context.Canceled` — which is what a stalled
+request becomes when its client gives up — so a half-open breaker survived an
+UNHEALTHY periodic probe, 50 client-cancelled requests and ten reset timeouts,
+still `Allow()==true` throughout. The two findings compose into a RATCHET:
+once anything had looked at the pool after a timeout, every tripped parent
+wore the `half-open` label for the life of the process, and `circuit` — the
+field that exists to show the trip — could not report `open` again until some
+request failed. **The operator troubleshooting a parent-proxy outage was the
+person destroying the evidence.** **The round's strongest fact is that the
+house already had the pattern, in the other breaker, with the reason written
+down.** `cdr_breaker.go`'s `Available` is documented as reporting whether
+`Reserve` would admit "WITHOUT consuming a half-open probe reservation or
+advancing the state machine", and mandates that "every liveness, status, UI
+and diagnostic caller must use this, never `Reserve`/`Allow`" — honoured at
+all four of its call sites, each with an inline "non-consuming" note. That
+breaker also carries the other three answers: `HalfOpenProbes` (default 1 —
+the single-flight `PX-9` asks for), `HalfOpenProbeTimeout` with a 90 s floor
+(the escape from a probe whose outcome never arrives), `staleProbes` ("any
+non-zero value is a bug signal") and a monotonic clock seam. The parent-proxy
+breaker is its incomplete sibling. Shipped: `Permits()`, Allow's verdict with
+NO state change, for every read-only surface — carrying no rollback arm of its
+own because `since > timeout` already excludes a negative interval, a fact a
+surviving mutation established and which cost the redundant guard its place
+rather than earning it a test; `eligibleView()`, `eligible` without the side
+effect, used by `List` and `Effective`, with the verdict pinned IDENTICAL in
+every state by a differential oracle over credential state × probe status ×
+breaker arm, so `eligible`, `usable_count` and `OK` do not move;
+`AllowRequest()`, which reports whether THIS call won the CAS, so one retry
+window yields one `culvert_upstream_circuit_half_open_total` increment and one
+log line however many callers race — the recovery attempt had been counted and
+logged by NOTHING, while the trip had been logged since CHAOS-11; and an AST
+GATE on the ownership boundary, because prose is what this package already had
+(the half-open arm said "allow the probe request") and `Proxy.CB` is an
+exported field, so the transitioning call stays reachable and the next status
+surface can take the state-machine step by asking what looks like a question —
+the gate fails if it appears outside `CircuitBreaker.Allow`/`Proxy.eligible`,
+if `eligible` is called outside `Pool.Next`, or if `List`/`Effective` stop
+reaching the breaker at all, and against the pre-fix code it names
+`upstream.go:811:6: Pool.Effective calls Proxy.eligible, which CHANGES breaker
+state`. **Refused,
+with reasons in the file comments and §7:** single-flight half-open (`PX-9`,
+re-rated LOW) — because `Pool.Next` falls back to DIRECT when nothing is
+eligible, so for THIS pool `open` is the fail-OPEN direction and narrowing the
+window would send MORE egress around the enterprise parent-proxy chain, and
+because the upstream breaker has no reservation concept, so a budget of one
+with nothing to release it is a wedge whose escape is the entire CDR shape;
+re-opening a parked half-open breaker (same argument mirrored); resetting
+`failures` on entry to half-open (not resetting is the fail-fast direction);
+and a new API field for half-open recency (it would be the precise signal and
+drags the OpenAPI, generated-client and committed-dist drift gates into a
+round whose API SHAPE is unchanged — the counter carries the same information
+at the rate an operator alerts on). **The class audit was run and its SHAPE is
+stated** rather than claimed exhaustive (CHAOS-84 §8c): every non-test
+question-named method whose body writes — 18 hits, 14 benign by inspection
+(`.Lock()` to read, `append` to build a return), 2 in `internal/admission`
+whose counter is the decision's own and is not reachable from a status
+surface, 2 this round's and now explicit — with CDR's `Available` as the
+control. **Mutation testing earned its keep twice in opposite directions:** 11
+mutations, 10 caught, and the two that dropped the view predicate's CREDENTIAL
+and PROBE gates survived the first oracle, because it varied only the breaker
+— the axis the fix touched — while a predicate that COPIES two gates can drift
+on either, and `Eligible` is what `/api/diagnose` turns into `usable_count`
+and `OK`. **Carried forward:** the half-open state still has no recency of its
+own (the WK-5/CHAOS-59/CHAOS-123/CHAOS-124/CHAOS-126 shape, one plane further
+in); the parked state is diagnosable rather than prevented; `Effective()` is
+still not pure in its other half (it writes `modeLast`/`modeSince` through
+`noteMode`); the counter is process-global, not per-entry, while the log line
+names the parent; the breaker is per-node, so a recovering parent sees up to
+one retry per node per reset timeout; and `Pool.HealthCheck` and the breaker
+still never speak — a parent can be probe-healthy and circuit-open
+indefinitely with a request as the only reconciler.
+**2026-12-17 — `CHAOS-146` CLAIMED (placeholder, commit one). Domain: THE
+PUBLICATION GATE'S EVIDENCE INVARIANT AT HA GENESIS — the one path to
+leadership that consumes the fencing lease's history and leaves neither an
+arming decision nor a pending record.** ADR-0064 part D6c states the invariant
+plainly: a grant replaces, in the same transaction, the history it decides
+from, so a decision lost after the grant would leave the next grant only this
+node's own entry. Two of the three paths to a grant honour it — a resume and a
+recovery write `ha_lease_pending.json` BEFORE the acquire
+(`ha_publish_gate_pending.go:151`, `ha_lease.go:140`), and a promotion arms the
+gate durably before its acquire (`ha.go:1715`). The third, HA genesis
+(`EnableAsLeader`, `ha.go:479`), acquires with `pending=false`, arms nothing,
+and then calls `resetForGenesis` to DISARM whatever was stored
+(`ha.go:532`, `ha_publish_gate.go:343`). The ADR's justification is one clause
+long — "A promotion arms before its acquire and genesis starts unarmed, so
+neither records one" — and its premise is that genesis is a NEW deployment.
+`EnableAsLeader`'s only precondition is `h.Status().Role != ""`
+(`ha.go:464`), which is a property of THIS PROCESS's HA role, not of the
+cluster: a node with enrolled, non-revoked data planes
+(`enrolledNodeIDsOf`, `ha_publish_gate.go:250`) and a lease backend whose
+history names ANOTHER holder satisfies it. That is the node-replacement
+runbook — the former leader is gone, its data planes are still enrolled and
+still carry state from ITS lineage, and the operator enables HA on the
+replacement against the same etcd. Genesis's grant then reads
+`Previous{Holder: "<the node that led>"}`, the exact evidence
+`resumeArmReason` (`ha_publish_gate.go:401`) treats as
+`publishGateArmResumeOtherHolder`, discards it, and starts unarmed with
+nothing recorded that a later grant could arm from. Scope for this round:
+reproduce it on this tree, decide from the grant's own evidence on the genesis
+path as the resume and recovery paths already do, and record the pending
+window genesis leaves. Id claimed in this committed row before any code was
+written, per the convention below and checked against `origin/main` rather
+than the working tree per the 2026-09-25 amendment: `CHAOS-137` is the highest
+id anywhere on `origin/main` (at `386d1b4`), but eight chaos ids are held by
+OPEN, unmerged pull requests — `CHAOS-138`, `139`, `140`, `141`, `142`,
+`143` (#2343), `144` (#2348) and `145` (#2362) — so the highest claimed
+ANYWHERE is 145 and this sweep takes 146 and will not move.
+
+The 2026-12-17 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-17.md) —
+CHAOS-146 (GENESIS TOOK THE GRANT AND DISCARDED WHAT IT SAID). ADR-0064 part
+D6c's invariant is that a lease grant replaces, in the same transaction, the
+history it decides from, so every path to a grant must leave either a durable
+arming decision or a pending record. A resume and a recovery write the record
+before their acquire; a promotion arms before its own. Genesis was exempted in
+half a sentence — "genesis starts unarmed" — and the exemption rested on
+genesis meaning a NEW DEPLOYMENT, while `EnableAsLeader`'s only precondition is
+that THIS PROCESS holds no HA role. A replacement node whose predecessor's
+data planes are still enrolled satisfies it identically. Measured at base
+through the real enable path with a backend whose last grant was another node:
+**gate unarmed, no gate file, no pending record, and `Previous{Holder:
+"cp-other"}` consumed** — while the SAME evidence through a resume arms with
+`lease resume after another holder`. Same node, same cluster, same evidence,
+opposite decision, and the evidence gone either way. Genesis now records its
+grant as pending before the acquire and takes the same decision from it
+(reason prefixed `HA genesis: `), armed durably before the leader role is
+visible; a gate that cannot be written refuses the enable and abandons the
+staged grant, which CHAOS-71's grant-ownership wall caught the first draft for
+failing to do. "Genesis starts unarmed" is PRESERVED where it was argued: a
+fresh backend reports no previous value, so a true greenfield genesis arms
+nothing and the reset runs exactly as before — three of the ten gates are
+negative controls that pass on the unfixed tree to pin that. Severity is MED
+today and HIGH on the release that serves the gate, because part D6b is
+explicit that this slice is state only; that is the argument for fixing it in
+the window where nothing depends on it. **Verified sound, not defects:** a
+promotion that fails after its acquire consumes the history and then disarms
+what it armed, which is safe only because the one node that could need that
+evidence cannot reach leadership again except through another promotion, and
+every promotion arms unconditionally (recorded as a reachability argument, not
+a mechanism — residual 3); `resolvePending` clearing the whole set rather than
+one lineage; and `internal/bandwidth`'s token bucket, which refills over
+`time.Now()` readings and reads as a clock-rollback defect but keeps its
+monotonic reading through `Sub`, with nothing on the path stripping it.
+**Open, carried forward:** genesis pointed at a FRESH lease backend still sees
+no evidence and arms nothing (nothing on this tree can see that; the remedy is
+to join rather than enable); the window between the grant and the arming is
+narrowed by the pending record, not removed, because the evidence exists only
+in the grant's own response; `undoArm`'s asymmetry deserves a wall test; and
+the gate's state still carries no RECENCY and is per-process, the register's
+standing gap (WK-5, CHAOS-59, 123, 124, 126 R4, 137 R3).
+
+**2026-12-23 — `CHAOS-151` CLAIMED (placeholder, commit one). Domain: the
+DURABILITY OF THE ONE BIT THAT DECIDES WHETHER CDR RUNS AT ALL — the write half
+of the runtime-enable sentinel, whose read half CHAOS-143 (#2343, open) is
+hardening. `setCDRRuntimeEnabled` creates it with a bare
+`os.WriteFile(cdrRuntimeEnabledPath, nil, 0o600)` (`cdrstore.go:478`) and
+removes it with a bare `os.Remove` (`cdrstore.go:466`): neither fsyncs the file
+nor the parent directory, so the admin toggle and the first-enrollment
+auto-enable both report success as soon as the create reaches the PAGE CACHE.
+Measured at `8b05324` through `internal/fileutil`'s own comparison, straced:
+the sentinel write is one `openat(".../cdr_enabled", O_WRONLY|O_CREAT|O_TRUNC,
+0600)` and a close — **no `fsync` on the file, no `fsync` on `/data`, no
+rename** — against `AtomicWrite`'s `openat(tmp, O_RDWR|O_CREAT|O_EXCL)` →
+`fsync` → `renameat` → `openat("/data")` → `fsync`. Three facts compose. (1) On
+a GUI-enabled deployment — `cdr.enabled` absent from YAML and CLI, the
+documented way to turn CDR on "without restarting Culvert" (`cdrstore.go:442-444`)
+— that empty file is the ONLY durable record: `apiCDRConfigToggle` writes no
+config version by design (`cdr_ui.go:178`, pinned by
+`cdr_hygiene_no_versioning_test.go`) and CDR is absent from the rollback
+surface. (2) `cfg.Enabled` is load-bearing in the proxy's own words:
+`cdrUnavailableFailsClosed` is `cfg.Enabled && !cfg.CDRFailOpen()`
+(`cdr_proxy.go:665`) and `safeCDRSanitize` returns `cdrPassSkipped("SKIPPED")`
+the moment it is false (`cdr_proxy.go:207`), so losing that bit does not
+degrade the fail-CLOSED posture a prior round installed for an unavailable
+Sluice — it DELETES it, and every document is forwarded unsanitized. (3)
+Nothing reconciles or reports: `loadCDR` returns at the ordinary disabled path
+(`cdr_startup.go:47-49`) with no log line, `statCDRFailClosed` never moves because from the proxy's view
+CDR was never on, and the audit trail still says the operator enabled it. The
+window is the filesystem's writeback interval — ext4's default `commit=5` — and
+every item in this register's own simulate list reaches it: power loss, kernel
+panic, node reboot, SIGKILL of the container host. The ASYMMETRY is inside this
+one subsystem: the instance registry (`cdrstore.go:179`) and the enrollment
+receipts (`cdr_enroll_receipts.go:246`) go through `fileutil.AtomicWrite`, and
+the credential staging files through `WriteFileExclusive` under a comment on why
+`os.WriteFile` is unsafe (`cdr_health.go:371-382`) — so after the crash the
+registry still lists the enrolled instance and the receipt still says it
+enrolled, and the single file that was lost is the one that decides whether the
+control runs. That is precisely the "registry has entries but no client
+dialled" hole auto-enable was invented to close (`cdr_ui.go:498-502`),
+re-entered through the back door. Id claimed in this committed row before any
+code was written, per the convention below and checked against `origin/main`
+rather than the working tree per the 2026-09-25 amendment: `CHAOS-137` is the
+highest id anywhere on `origin/main` (at `8b05324`), and the open-PR sweep shows
+`CHAOS-138` (#2292), `139` (#2297), `140` (#2304), `141` (#2313), `142` (#2318),
+`143` (#2343), `144` (#2348), `145` (#2362), `146` (#2374), `147` (#2390), `148`
+(#2418), `149` (#2428) and `150` (#2444) held by open, unmerged pull requests,
+so the highest claimed anywhere is 150 and this round takes 151 and will not
+move. #2343 is adjacent and is NOT duplicated: it rewrites the READ
+(`cdrRuntimeEnabled`/`cdrRuntimeEnableState`) and does not touch
+`setCDRRuntimeEnabled`, so the two changes occupy disjoint lines of the same
+file; this round is based on `origin/main` and mixes none of that branch's
+behavior in.**
+
+The 2026-12-23 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-23.md) —
+CHAOS-151 (THE ON-SWITCH THAT WAS NEVER WRITTEN DOWN). An operator enabled a
+content-sanitization control, the API confirmed it, the audit log recorded it,
+and a power loss five seconds later returned the node to "CDR off" with every
+other trace of the decision intact. `setCDRRuntimeEnabled` created
+`<dataDir>/cdr_enabled` with a bare `os.WriteFile` and removed it with a bare
+`os.Remove`. Measured, not argued — straced at `8b05324` against
+`internal/fileutil`'s own comparison, the create is one
+`openat(".../cdr_enabled", O_WRONLY|O_CREAT|O_TRUNC, 0600)`, one zero-length
+`write` and a close, with NO `fsync` on the file, none on `/data` and no
+rename, against `AtomicWrite`'s `openat(tmp, O_RDWR|O_CREAT|O_EXCL)` → `fsync`
+→ `renameat` → `openat("/data")` → `fsync`. So the toggle answered 200 FROM THE
+PAGE CACHE while the contract its own caller states is the opposite:
+"setCDREnabledRuntime is durable-or-nothing" (`cdr_ui.go:504-508`) was
+documentation of an intent, not of the code. Three facts compose it into a
+security defect: on a GUI-enabled deployment that empty file is the WHOLE of the
+operator's decision (no configuration version by design, absent from the
+rollback surface, no second copy); `cfg.Enabled` is load-bearing on the data
+path in the proxy's own words, since `cdrUnavailableFailsClosed` is
+`cfg.Enabled && !cfg.CDRFailOpen()` and `safeCDRSanitize` returns
+`cdrPassSkipped("SKIPPED")` the instant it is false — so losing the bit does not
+DEGRADE the fail-closed posture an earlier round installed for an unreachable
+Sluice, it DELETES it, and every document is forwarded unsanitized; and nothing
+reconciles or reports, because the lost enablement produces the ordinary
+"CDR is off" boot, `culvert_cdr_fail_closed_total` cannot move when the proxy
+never saw CDR on, and the audit trail still says the operator enabled it.
+**The asymmetry is inside this one subsystem**, which is how it was found rather
+than guessed: the instance registry and the enrollment receipts already go
+through `fileutil.AtomicWrite` and the credential staging files through
+`WriteFileExclusive` under a comment on why `os.WriteFile` is unsafe, so after
+the crash the registry still lists the enrolled instance and the receipt still
+says it enrolled — the single file that did not survive is the one that decides
+whether the control runs, which is exactly the "registry has entries but no
+client dialled" hole auto-enable was invented to close, re-entered through the
+back door. Shipped: ENABLE goes through the durable-write chokepoint, which also
+renames OVER a symlink standing at the predictable path rather than writing
+through it and reports to the CHAOS-45 observers, so a read-only or full data
+directory now degrades the storage row and fires the same alert it does for
+every other persisted store instead of reaching only the admin who clicked —
+the DISABLE direction deliberately stays off that plane, because notifying its
+failures with no matching success seam would latch the storage row with nothing
+able to clear it by evidence, which is the same reason `WriteFileExclusive` is
+not wired to those observers either;
+DISABLE fsyncs the parent directory, and an already-absent sentinel still
+confirms an earlier removal so the retry after a failed toggle can complete what
+that toggle could not. **The rule an independent review had to teach this fix**
+(three defects, one mistake wearing three hats): both durable operations CHANGE
+THE FILE FIRST and confirm it second — a directory entry cannot be fsynced before
+it exists or after it is gone — so a failure of the CONFIRMING fsync is not
+"nothing happened", and `fileutil` already says so for its own half
+(`ErrReplacedNotSynced`: "callers running compensating rollbacks must NOT restore
+prior in-memory state — memory would then contradict the visible file"). The
+first shape returned those failures as errors, which made `setCDREnabledRuntime`
+keep the OLD flag against a disk holding the NEW state and `apiCDRConfigToggle`
+answer 500 before auditing: the in-memory/on-disk divergence this round exists to
+remove, reintroduced on the failure branch, and one of that shape's own gates
+ASSERTED it as the intended contract. Shipped instead: a landed-but-unconfirmed
+change reports success, takes the in-memory flag with it and logs the unconfirmed
+durability; only a change that did not land is an error. Eleven gates including
+two negative controls and a structural wall over the function's own call set
+(plus the identity of both injectable seams), with six mutations each caught and
+the three review defects pinned by exactly one gate each; the most discriminating
+is `WriteFileExclusive` (durable, but deliberately OFF the observed chokepoint),
+the plausible wrong fix, caught by the observability gates and NOT by the symlink
+gate since it clears the link itself. **Deliberately NOT done, and recorded:** a boot-time check that
+re-enables, or merely warns, when the registry holds instances and the sentinel
+is absent — that disk state is IDENTICAL to an administrator who disabled CDR
+and kept the enrollment, so the inference is wrong for a legitimate
+configuration and the warning would fire on every boot of every such node;
+giving the enablement a second durable home would make a detector sound but
+reverses a recorded, tested exclusion and widens the rollback surface, and
+belongs to a round that can weigh those semantics. Residual, carried forward:
+nodes that already lost a sentinel are not findable by this change and the
+operator doc now names the crash window as the first thing to rule out; the
+enablement still has exactly one durable home; a directory fsync is a barrier,
+not a guarantee against a lying disk cache or a volume that acknowledges `fsync`
+without committing; and the crash itself is modelled rather than produced — the
+syscall difference and the consequence of a lost create are both measured, but
+no test cuts power mid-write. Adjacent and NOT duplicated: #2343 (CHAOS-143,
+open) rewrites the READ half of this same sentinel and does not touch
+`setCDRRuntimeEnabled`, so the two changes occupy disjoint lines of the same
+file; this round is based on `origin/main` and mixes none of that branch's
+behavior in.
+
+**2026-12-21 — `CHAOS-149` CLAIMED (placeholder, commit one). Domain: the
+REQUEST-HISTORY STORE'S MAPPED TABLES AFTER A HEALTHY OPEN — the uncatchable
+SIGBUS that `storeguard.ContainFault` exists to contain, on the one badger store
+that never adopted it. CHAOS-74 built the containment store-agnostically,
+applied it to `internal/catdb`, and recorded the sibling exposure in this
+register as a deferred follow-up: "`internal/logstore` has the identical
+exposure, unfixed … its reads are admin-query-driven rather than per-request, so
+the reachability is lower, but the kill is the same kill." This round takes the
+follow-up and finds the DEFERRAL'S REACHABILITY ARGUMENT WRONG in three ways.
+(1) The kill is reproducible on the production path: a `.sst` damaged under an
+open, healthy store turns the next `Store.Query` into `fatal error: fault`
+(SIGBUS in `fb.(*TableIndex).Offsets` ← `table.(*Iterator).seekFrom` ←
+`logstore.go:633`) — not a panic, so `recover()` cannot see it. (2) "Admin-driven" understates
+WHO and WHAT. The query path is `/api/logs?source=store`, whose route minimum is
+**`RoleViewer`** (`ui_routes_meta.go:178`, `apiLogs`'s own
+`requireRole(w, r, RoleViewer)` at `ui_config.go:340`) — so the least-privileged
+authenticated role, taking the single most natural action after a storage
+incident, LOOKING AT THE LOGS, kills an in-line gateway carrying production
+traffic. A read-only information request is an availability weapon, and it is
+the operator's own diagnosis that fires it. (3) The retention janitor reads the
+same store every sixty seconds (`logstore.go:318`,
+`startLogStoreRetention(..., time.Minute)`) from inside
+`runGuarded("logstore_retention", …)` (`crashguard.go:446`) — a panic guard that
+CANNOT see a fault — and `handleDiskCritical` → `CleanupBytes` is reached
+BECAUSE the volume is in trouble, the same condition that produces the fault.
+**Measured correction, recorded rather than quietly dropped:** on a store whose
+whole key space was warmed by the reconcile scan `OpenTTL` runs at open, that
+janitor pass completes WITHOUT touching the damaged mapping, because
+`deletePass` rewinds from the oldest key and this store's sub-1-MiB entries live
+inline in the table blocks. The unattended-trigger half of this claim is
+therefore an argument from code (the open scan stops at the scan cap and the
+block cache is finite, so a larger store has an unwarmed tail) and not a
+measurement, and the dated review states it that way. The MEASURED kill is the
+seek path, and the claim stands on that. `storeguard.Open` does not help after
+the fact — it quarantines a directory a previous process died INSIDE `badger.Open`;
+here the open succeeds every time and the process dies a minute later, so the
+marker is clear, nothing is quarantined, and the result is a permanent
+boot→60s→SIGBUS crash loop with no log line and no quarantine. Id claimed in
+this committed row before any code was written, per the convention below and
+checked against `origin/main` rather than the working tree per the 2026-09-25
+amendment: `CHAOS-137` is the highest id on `origin/main` (at `6da9cd3`), and the
+open-PR sweep the 2026-12-08 round made load-bearing shows `CHAOS-143` (#2343),
+`144` (#2348), `145` (#2362), `146` (#2374), `147` (#2390) and `148` (#2418)
+held by open, unmerged pull requests — so the highest claimed ANYWHERE is 148 and
+this sweep takes 149 and will not move.**
+
+The 2026-12-21 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-21.md) —
+CHAOS-149 (A READ-ONLY QUERY THAT KILLED THE GATEWAY). CHAOS-74 built
+`storeguard.ContainFault` store-agnostically, applied it to `internal/catdb`,
+and recorded this store's identical exposure here as a deferred follow-up whose
+reachability argument ("admin-query-driven, so the reachability is lower") this
+round corrects. Measured through the production path on a store seeded, closed
+and reopened HEALTHY, then truncated underneath the live mapping: the next
+`Store.Query` raised **SIGBUS in `fb.(*TableIndex).Offsets` ←
+`table.(*Iterator).seekFrom`**, the table-index read every seek performs, and
+the process died — `fatal error: fault` is not a panic, so neither `recover()`
+nor `runGuarded` saw it and no log line survived. Three things followed. The
+path is `/api/logs?source=store`, whose route minimum is **`RoleViewer`**, so
+the least-privileged authenticated role, doing the first thing anyone does after
+a storage incident — looking at the logs — took down an in-line gateway carrying
+production traffic. Nothing recovered: `storeguard.Open`'s marker is
+per-attempt and cleared on a successful open, and this open SUCCEEDS, so no
+quarantine, no self-heal, and a durable history toggle that returns the node to
+the same damaged directory on every boot. And the retention janitor reads the
+same store every sixty seconds from inside `runGuarded("logstore_retention", …)`
+— a panic guard that cannot see a fault — while `handleDiskCritical` →
+`CleanupBytes` is reached BECAUSE the volume is in trouble. Shipped: every
+badger access goes through one contained choke point, with an AST wall that
+fails the build if a method reaches `s.db` any other way (CHAOS-74's own
+expensive correction on the sibling, where a latched store still reached badger
+through `Stats` and `BulkWrite`); the first contained fault LATCHES the store,
+so nothing re-enters badger however often it is queried; the fault is RECORDED
+on disk, which is what makes recovery deterministic — the next start quarantines
+the damaged directory and opens a working store, proven end to end by a gate
+that then persists an entry into the replacement; `Close` is contained but never
+refused, so shutdown releases badger's lock. Surfaces reuse CHAOS-62's
+vocabulary: a `warn` `request_history` row naming the impact and the restart,
+`culvert_logstore_available` no longer reporting 1 for a store that stopped
+saving history, and `culvert_logstore_memory_faults_total` to alert on. Ten gates;
+five mutations each caught by exactly one, the first of which DIED with SIGBUS,
+which is the pre-fix behaviour. **Measured correction, recorded rather
+than quietly dropped:** the claim row's unattended-trigger half did not survive
+measurement — on a store whose key space the open-time reconcile scan had
+warmed, the janitor pass completed without touching the damaged mapping, because
+`deletePass` rewinds from the oldest key and sub-1-MiB entries live inline in
+the table blocks. That half is an argument from code (bounded scan cap, finite
+block cache) and is stated that way; the demonstrated kill is the seek path.
+A review handover worth its own line: the wall as first
+written scanned METHODS only, and an independent pass proved that a new
+package-level helper reaching `s.db`, called from an already-guarded method,
+passed it — CHAOS-74's own recorded regression shape with the wall green. It now
+scans package-level functions taking a `*Store` too, with two probes pinning it.
+**The sibling's wall (`internal/catdb/guard_wall_test.go`) still has that blind
+spot**: latent there, since no such helper exists today, recorded here and
+handed forward rather than bundled, for the same "second domain, separate gates"
+reason CHAOS-74 gave when it deferred this store. Residual, carried forward:
+badger's own compaction goroutines remain outside per-goroutine containment and are the genuinely unattended trigger (CHAOS-74's
+residual, unchanged); no alert fires at the latch, matching the sibling, so the
+page arrives one restart late when the quarantine fires `state_file_corrupt`;
+the fault counter is monotonic and per-process; containment is Linux-only; and
+`internal/geoip` is still the third mmap-backed reader with none.
+**Recorded, not acted on:** six chaos rounds (143–148) are still open and merged
+into nothing, so the documented "highest id on `origin/main`" test would have
+produced 138 and collided with six branches. See §13 of the dated review.
+
+**2026-12-22 — `CHAOS-150` CLAIMED (placeholder, commit one). Domain: the
+GEOIP READER'S MEMORY-MAPPED DATABASE AFTER A HEALTHY OPEN — the third and last
+mmap-backed reader in the tree with no fault containment, handed forward
+explicitly by CHAOS-74 (which built the containment, applied it to
+`internal/catdb` and called this reader's shape "the worst failure shape in the
+register, because containment is not available at all") and again by CHAOS-149
+§10.9 ("`internal/geoip` remains the third mmap-backed reader with no
+containment, as CHAOS-74 recorded. Untouched here"). `maxminddb` maps the whole
+`.mmdb` `PROT_READ|MAP_SHARED` (`reader_mmap.go` → `mmap_unix.go`) and every
+`Reader.Country` walks the search tree straight out of that mapping
+(`node.go:14` `nodeReader24.readLeft`), so a volume that can no longer supply a
+page raises SIGBUS, which the Go runtime delivers as `fatal error: fault` — not
+a panic. `recover()` cannot see it, so neither can `trackDestinationCountry`'s
+own `defer recoverGoroutine("geo")` (`proxy.go:1562`), which is containment the
+hot path ADVERTISES but does not have. Reachability is the part CHAOS-74's
+deferral did not have: `maybeTrackDestinationCountry` spawns one tracker per
+ALLOWED PROXIED REQUEST on any node with a database loaded — no policy rule
+required — and the policy path's own cache miss arms `warmGeoHost`, so the
+mapping read is reachable by any client that names a host the 50,000-entry
+IP→country cache has not seen. Reproduced through the production path at
+`f5da4b4`: a healthy open, a healthy `DE` lookup, `truncate(path, 0)`, then
+`fatal error: fault / [signal SIGBUS: bus error code=0x2]` in
+`maxminddb.nodeReader24.readLeft` ← `(*Reader).Country` ←
+`geoip.(*geoCache).lookup` ← `geoip.LookupByIP` — the whole gateway, with no log
+line. Id claimed in this committed row before any code was written, per the
+convention below and checked against `origin/main` rather than the working tree
+per the 2026-09-25 amendment: `CHAOS-137` is the highest id anywhere on
+`origin/main` (at `f5da4b4`), and the open-PR sweep shows `CHAOS-143` (#2343),
+`144` (#2348), `145` (#2362), `146` (#2374), `147` (#2390), `148` (#2418) and
+`149` (#2428) held by open, unmerged pull requests, so the highest claimed
+anywhere is 149 and this round takes 150 and will not move.**
+
+The 2026-12-22 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-22.md) —
+CHAOS-150 (THE LAST UNCONTAINED MEMORY MAPPING). CHAOS-74 built the
+memory-fault containment, applied it to `internal/catdb`, named the GeoIP
+reader's shape "the worst failure shape in the register, because containment is
+not available at all" and deferred it for having "no reachable caller";
+CHAOS-149 §10.9 re-recorded it untouched. It had a reachable caller:
+`maybeTrackDestinationCountry` spawns one country tracker PER ALLOWED PROXIED
+REQUEST on any node with a database loaded, with no policy rule required, and
+that goroutine reads the `.mmdb` mapping for every host the 50,000-entry
+IP→country cache has not seen; the policy path's own cache miss arms
+`warmGeoHost`, which performs the same read. Reproduced through the production
+path: a healthy open, a healthy `DE` lookup, `truncate(path, 0)`, then
+`fatal error: fault / [signal SIGBUS: bus error code=0x2]` in
+`maxminddb.nodeReader24.readLeft` — the search-tree walk every lookup starts
+with — through `(*Reader).Country` and `geoip.LookupByIP`, killing the HTTP,
+HTTPS and SOCKS5 proxy, the control plane and the admin UI at once with no log
+line. The tracker goroutine's own `defer recoverGoroutine("geo")` is the
+CHAOS-109c shape: containment the hot path ADVERTISES and does not have, which
+is why the exposure survived several readings. **The likeliest cause is not an
+attacker but an operator** writing a new GeoLite2 over the mapped file instead of
+renaming it. Shipped: the engine's ONE mapping read runs under
+`storeguard.ContainFault` against the database's own resolved path; a contained
+fault LATCHES the engine, so the cost is one fault per process rather than one
+per request and no later lookup can fault on an unguarded goroutine; `Enabled()`
+reports false from that moment, which turns the per-request tracker off at its
+source and makes the existing `geoip_database_for_rules` row name the country
+rules that have stopped matching — with a THIRD cause whose operator action
+deliberately does not inherit the failed-load branch's "Culvert retries every two
+minutes" promise, because nothing retries this one; the latch is published
+through `LoadError`, so `GET /api/geoip` and the Security panel carry it with no
+new field; `culvert_geoip_degraded` (the paging signal, a gauge because the
+counter is latched at one) and `culvert_geoip_memory_faults_total` are new. The
+near-regression is worth the register's attention on its own: the whole
+`culvert_geo_*` block was gated on `Enabled()`, so the first shape of this fix
+DELETED every geo series from `/metrics` at the moment the plane went dark — a
+series that disappears does not fire a `> 0` rule, it goes stale. The gate is now
+"loaded OR degraded". Twelve gates including two negative controls (an ordinary
+nil dereference is re-panicked and does not latch; an address the database has no
+record for is not damage), a structural wall that scans EVERY function
+declaration rather than methods only — the blind spot CHAOS-149 §10.9 recorded in
+the sibling walls — and five mutations each caught by exactly one gate. Also
+corrected: GEO-1's third remedy, "simply never close the old one (a leaked
+mapping is strictly cheaper than a crash)", does not work — `maxminddb.Open` ends
+with `runtime.SetFinalizer(reader, (*Reader).Close)`, so dropping the last
+reference IS a close. Residual, carried forward: containment is per-goroutine and
+Linux-only; the latch is per-process with nothing aggregating it across a
+cluster; there is deliberately NO fault marker or quarantine, because the `.mmdb`
+is an operator's licensed file rather than a rebuildable derived cache; the
+advisory `/ready` geoip row simply VANISHES on degradation, indistinguishable
+from a node that never configured GeoIP, and whether it should become a
+`degraded`-class row belongs to a round that can weigh it against every other
+advisory row; the legacy Security panel still renders the latch with the
+two-word summary "Failed to load" above the full cause; `LoadError`'s meaning is
+deliberately widened from "the last load failed" to "the configured database is
+not usable"; and the crash-loop shape for damage that leaves the file's SIZE
+intact is argued from code rather than measured, because producing it needs a
+device that returns EIO.
+
+**2026-12-12 — `CHAOS-141` CLAIMED (placeholder, commit one). Domain: THE
+SESSION REVOCATION LIST'S DESTRUCTIVE EVICTION, DRIVEN BY AN UNVERIFIED WALL
+CLOCK. `internal/session` decides "may this revocation be FORGOTTEN?" with the
+same predicate it uses for "must this revocation be HONOURED?" —
+`revocationExpired(time.Now(), exp)`, a pure wall-clock test with no monotonic
+reading (`internal/session/revocation_expiry.go:69`). The honour test MUST be
+the wall clock: SEC-REVEXP-1 made it Decode's acceptance test transposed, and
+that contract stands. The DELETE must not be, and today it is, in four places —
+`sweepLocked` over both maps (`revocation_bounds.go:307,313`) and the lazy
+evictions in `tokenRevokedLocked` / `userRevokedLocked`
+(`session.go:356,388`). So a FORWARD step of the host clock past a revocation's
+expiry makes every live revocation look expired and the eviction destroys it:
+from memory, then from the on-disk file the next `exportPersisted` rewrites
+(`session.go:518-527`), then from the fleet, because the DP sync round
+(`controlplane_client.go:1099`) and the CP aggregator's `UpdateLocal`
+(`controlplane_server.go:460`) REPLACE this node's contribution with the swept
+view. It needs no operator action to fire: `Count()`/`UserCount()` sweep, and
+they are on EVERY Prometheus scrape (`metrics.go:1229-1230`), the cluster API
+(`ui_cluster.go:486`) and the health plane
+(`session_revocation_health.go:569`); the lazy evictions are on the proxy
+authentication hot path through `Decode` → `StatusFor`. When the clock is then
+CORRECTED — chrony settling, an operator fixing a wrong year, a VM resumed onto
+a good host — `Decode` accepts the cookie again on the same wall clock while
+the revocation is gone from memory, disk and every peer: a logged-out session,
+or a DELETED account's session, authenticates again. Nothing counts it. The
+`RevokeReason` counters count REFUSALS, not evictions, and
+`revocationDurabilityDoubt`'s `vanished` detector watches for a missing FILE,
+not for vanished ENTRIES (`session_revocation_health.go:803`). The package
+already holds the doctrine this violates, twice: `revocation_bounds.go:57`
+("Evicting a revocation entry resurrects a revoked session — a fail-OPEN
+failure of a security control") and `probePersistPath`'s unreadable-file rule
+(`session.go:946`, "a write attempt is the one action that could destroy it").
+Both reason about I/O and about caps; neither asks whether the CLOCK driving
+the destruction can be trusted. Handed to this round explicitly by CHAOS-139
+§11.1, which verified it at source and wrote "**This is the right target for
+the next round**", recording it as the same CLASS as CHAOS-139 — an unprovable
+or mis-measured input resolved in the permissive direction — but a different
+mechanism (a destructive sweep on a wall clock, versus an unread anchor), so a
+separate id under the one-id-per-round convention. Id claimed in this committed
+row before any code was written, checked against `origin/main` rather than the
+working tree per the 2026-09-25 amendment: `CHAOS-137` is the highest id
+anywhere on `origin/main` (at `f08d88e`), and `CHAOS-138` (#2292), `139`
+(#2297) and `140` (#2304) are held by open, unmerged pull requests, so the
+highest claimed anywhere is 140 and this sweep takes 141 and will not move.
+
+The 2026-12-12 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-12.md) —
+CHAOS-141 (THE CLOCK A DESTRUCTIVE EVICTION IS ALLOWED TO BELIEVE). CHAOS-139
+§11.1 verified this at source and handed it forward as "the right target for the
+next round". `internal/session` answered two questions with one wall-clock test:
+*must this revocation be HONOURED* (which must read the wall clock, because that
+is `Decode`'s clock — SEC-REVEXP-1, untouched) and *may this revocation be
+FORGOTTEN* (which must not, because a wall clock STEPS). A forward step past an
+entry's expiry made every live revocation look expired and four sites DELETED
+it: `sweepLocked` over both maps and the lazy evictions in
+`tokenRevokedLocked`/`userRevokedLocked`. Nothing had to be done for it to fire
+— the entry-count surfaces sweep, and they are on every Prometheus scrape, the
+cluster API and the revocation health plane, while the lazy evictions sit on the
+proxy authentication hot path through `Decode` → `StatusFor` — and the loss left
+memory on its own, because `exportPersisted` rewrites the file from the swept
+view and the DP sync round plus the CP aggregator's `UpdateLocal` REPLACE this
+node's published contribution with it. Measured through the real surfaces under
+a 48 h step: one scrape took the counts from 1/1 to **0/0 with both entries gone
+from the maps**, and after the clock was corrected the real `Decode` answered
+**`err=<nil>` for a logged-out `role=admin` cookie**, with the file and the
+export carrying **0** of the 2 entries after a save and restart. The product
+already held the doctrine, twice and in the same two files:
+`revocation_bounds.go:55-66` ("Evicting a revocation entry resurrects a revoked
+session — a fail-OPEN failure of a security control") and `probePersistPath`'s
+refusal to rewrite an UNREADABLE revocations file ("a write attempt is the one
+action that could destroy it"). Both reason about a peer's bytes, a faulty mount
+and an entry count; neither asked whether the CLOCK driving the destruction
+could be trusted. Shipped: a delete now needs both the wall clock AND a reading
+no step can move — the process's monotonic clock, captured once at package init
+and read with `now.Sub(base)` — so a step leaves entries unhonoured (correct;
+`Decode` refuses them too) but never forgettable, and a correction finds them
+intact. It is a CONJUNCTION, so `forgettable ⇒ expired`: the change can only
+RETAIN an entry the old code dropped, never drop one it kept. Genuine expiry is
+unchanged (real elapsed time advances both readings) and a clock ROLLBACK was
+and remains safe, now pinned. Eight gates and six mutations in
+`internal/session/revocation_clockstep_chaos141_test.go`; AUTH-004 is enforced
+more completely and is NOT amended. Handed forward: the BOOT half, where a
+process that starts with an already-fast clock has no pre-step reading and the
+next save erases what the load declined to admit; the standing absence of any
+clock-skew/NTP signal in this plane; and, swept in passing and verified at
+source but not claimed, `cdrRuntimeEnabled` (`cdrstore.go:455-458`) collapsing
+every `os.Stat` error into "the admin never enabled CDR" — the ONLY durable
+record of a GUI CDR toggle — which also disarms an operator's
+`fail_mode: closed`, silently, with no log, row or alert.
+
+**2026-12-16 — `CHAOS-145` CLAIMED (placeholder, commit one). Domain: the
+INSPECTED HTTP/1.1 TUNNEL'S WEBSOCKET UPGRADE, and what happens to the bytes
+already sitting in the inspection loop's two `bufio.Reader`s when the protocol
+switches out from under it. `runH1InspectLoop` parses every inner request
+through `clientBR` and every origin response through `upstreamBR`, both 32 KiB
+(`proxy_tunnel.go:1272`, `newInspectLoopReaders`), but the `exUpgrade` branch
+relays the **raw** `*tls.Conn`s (`proxy_tunnel.go:1366-1369`) — so whatever
+`http.ReadResponse` left buffered behind the 101 is read by NOBODY. A 101 is
+bodyless, so `resp.Body.Close()` drains nothing. An origin that puts its 101 and
+its first WebSocket frames in one TLS record — the ordinary case, since
+`bufio.Reader` fills greedily and a `tls.Conn` hands back a whole record — has
+those frames slurped into `upstreamBR` by the header parse and then abandoned.
+WebSocket frames are length-prefixed, so the client does not merely lose them:
+the relay resumes at whatever offset follows the buffered region, which is not a
+frame boundary, and the peer reads payload as a frame header. **This is an
+omission, not a decision**: the same file solves the identical problem twice
+with comments naming the bug class — the plain-HTTP WebSocket path passes its
+buffered reader into `bidiRelayCounted` (`proxy_tunnel.go:303-308`, *"relaying
+the raw conn would strand them and the target would block"*) and the CONNECT
+bypass path flushes `clientBuf.Reader.Buffered()` explicitly
+(`proxy_tunnel.go:790-796`, *"without this they are lost and the upstream blocks
+forever"*). The `exUpgrade` branch has neither, and `idleCopyCounted` already
+takes `src io.Reader` SEPARATELY from `srcConn net.Conn`
+(`proxy_tunnel.go:475`) precisely so a buffered reader can be relayed while the
+conn stays the deadline anchor — the seam the fix needs is already there and
+this branch is the one caller that does not use it. Nothing pins it:
+`proxy_tunnel_inspectbuf_test.go:181` states its oracle *"deliberately does NOT
+include br.Buffered()"*. Handed to this round explicitly by CHAOS-144 (#2348)
+§12.1 as "strongest handover", re-verified at source here before the claim.
+Id claimed in this committed row before any code was written, per the convention
+below, and checked against `origin/main` rather than the working tree per the
+2026-09-25 amendment: `CHAOS-137` is the highest id on `origin/main` (at
+`d2fc865`), but seven chaos ids are held by OPEN, unmerged pull requests —
+`CHAOS-138` (#2292), `139` (#2297), `140` (#2304), `141` (#2313), `142` (#2318),
+`143` (#2343) and `144` (#2348) — so the highest claimed ANYWHERE is 144 and this
+sweep takes 145 and will not move. The open-PR half of the check is now the
+load-bearing half, exactly as CHAOS-144 §13.1 recorded; that eight consecutive
+rounds are merged into nothing is carried forward as an operational observation
+in the dated review rather than acted on here.
+
+The 2026-12-16 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-16.md) —
+CHAOS-145 (A RELAY THAT RESUMED OFF A FRAME BOUNDARY). CHAOS-144 §12.1 swept
+this, verified it at source and handed it forward as its "strongest handover".
+`runH1InspectLoop` parses each leg through a 32 KiB `bufio.Reader`, but the
+`exUpgrade` branch relayed the RAW `*tls.Conn`s, so whatever the header parse had
+already pulled into either buffer was read by nobody — and a 101 being bodyless,
+`resp.Body.Close()` drained nothing. Measured through the real loop over two real
+TLS pairs: a client due three frames got **0 of 21 bytes**; with two frames
+pipelined and one sent live it got **18 of 46** — the LIVE frame, delivered where
+it was still looking for the first; the client-leg mirror stranded **29 of 29**,
+leaving the origin blocked for a message already sent. **The distinction that
+matters is loss versus desynchronisation:** WebSocket frames are length-prefixed,
+so a relay resuming after the buffered region does not start on a frame boundary
+and the peer reads payload as a frame header. **The asymmetry is one sentence:**
+the same file solves this twice with comments naming the bug class — the
+plain-HTTP WebSocket path hands its buffered reader to `bidiRelayCounted`
+(`proxy_tunnel.go:306`) and the CONNECT bypass path flushes
+`clientBuf.Reader.Buffered()` (`:790`) — and `idleCopyCounted` already takes
+`src io.Reader` SEPARATELY from `srcConn net.Conn` (`:475`) for exactly this, so
+`exUpgrade` was the one caller in the file that did not use a seam built for it.
+Shipped: both legs relay through `clientBR`/`upstreamBR` (`:1384-1385`) with the
+conns kept as the idle-deadline anchors, so the CHAOS-03/CHAOS-83 bound is
+untouched and the fix adds ZERO per-tunnel heap (a `*bufio.Reader` is an
+`io.WriterTo`, so `relayCopyReadsBuffer` checks out no pooled buffer and bufio
+flushes its own). No instrumentation was added, deliberately: the behaviour is
+wrong and fixable in the branch that causes it, so a counter of "times we
+corrupted a stream" would instrument a bug instead of fixing it. Five gates, four
+of which fail on restored base behaviour while the fifth — a negative control —
+passes on it, so the suite cannot be mistaken for "the upgrade path is broken in
+general"; the suite's own runtime is evidence, 80 s on base (four gates waiting on
+a deadline for bytes that never come) against 0.09 s fixed. NOT a security-posture
+change: the stranded bytes arrive after the 101, where this path relays raw by
+design, and every guard — SSRF and connect-time re-check, inner-host pin, upstream
+verification and TLS floor, CA-validity dispatch, header scrubbing, response file
+blocking — has already run; which side of a `bufio.Reader` boundary a byte lands on
+is not a security boundary. The five contract code paths `contractcheck` reports
+match `proxy_tunnel.go` at FILE granularity only, no invariant is in this branch,
+each named test passes unchanged, and no contract is amended or retired. Carried
+forward as this round's own strongest handover (review §10.1): `exUpgrade` fires on
+the ORIGIN's status code alone (`:1503`) with no check that the inner request asked
+to upgrade, although `isWebSocketUpgrade` sits in the same file at `:78` and is
+called from four places in `proxy.go` — so an origin can answer an ordinary GET
+with a 101 and unilaterally convert the rest of an inspected tunnel into an
+uninspected raw relay. That is a posture question needing its own round and its own
+reproduction, and this round neither widens nor narrows it.
+
 **2026-12-08 — `CHAOS-137` CLAIMED (placeholder, commit one). Domain: the YARA
 ENGINE'S IN-FLIGHT GAUGE AS A FAIL-CLOSED CAP, and what an ordinary
 administrative rule edit does to it. `RuleSet.LoadDir` ends with a blind
@@ -128,6 +2044,112 @@ drain-before-post it credited for lock hygiene is the same statement that
 destroys an undelivered batch, and exporting `droppedSpans` to the scrape
 surface — OBS-2's remaining ask — would have published a counter that reads 0
 through a total outage.
+
+The 2026-11-27 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-11-27.md) —
+CHAOS-130 (THE FUNCTION THAT CREATED OWNERSHIP WAS THE ONE THAT BRIEFLY HAD
+NONE). Entry point: `CHAOS-126`'s residual risks `R9` and `R7`, both recorded
+as pre-existing and unchanged. Both are real, both reproduce, and they are the
+same defect at two distances — **a lifecycle transition that is not atomic with
+the state it publishes.** `Configure` published the endpoint, RELEASED the
+mutex, and only then re-took it to store the `cancel` of the loop it was about
+to start, identically in both exporters. A concurrent caller overwrote that
+handle and the loser's push loop was left with NONE: `Stop()` cancels what
+`e.cancel` holds, and that was not it. Measured through the production
+constructors: 8 concurrent `Configure` left **3** live span loops (want 1) and
+**2 survived `Stop()`** — the operator's disable; 40 raced saves at the
+production 15 s cadence left **9**, of which **8** survived. The leak is
+permanent (only the process exit clears it), it GROWS with operator activity,
+and because `MetricsExporter.push` always POSTs a cumulative snapshot it bills
+the collector: **19 and 50 POSTs over 10 intervals against the 10 configured,
+measured AFTER a clean disable and re-enable.** It also manufactures the second
+concurrent pusher that the span exporter's own `pushSlot` comment records as
+having INVERTED the ring — the defect CHAOS-126's independent review removed by
+design, reintroduced here by accident. One level up, the pair is never applied
+atomically by any of its four callers, so the plane settles HALF ON — and the
+CP snapshot apply then CEMENTED it, because it decided both halves from the
+METRICS exporter's state: metrics at the right endpoint with traces stopped
+survived **five consecutive applies carrying that endpoint**. The same guard
+fails OPEN in the other direction: with metrics already off, a snapshot that
+DISABLES export reached `else if globalOTLP.Enabled()`, found false, and
+stopped NEITHER — so a fleet-wide instruction to stop shipping telemetry left
+the gateway shipping per-request client IPs, target hosts, rules and
+enforcement decisions, and the control plane believed it had complied. **And
+none of it was visible:** `checkOTLPExport` reports an export that is FAILING
+and has nothing to say about one that is OFF (measured: **zero** rows for a
+plane with traces dark), `GET /api/otlp` reports one `enabled` read from
+metrics, and the legacy panel renders that flag as "✓ Exporting metrics +
+traces". Shipped: the loop's context is built BEFORE the lock so cancelling the
+old loop, publishing the endpoint and publishing the new `cancel` happen under
+ONE hold, with `cancel` stored as nil on the disable path; `SpanExporter`
+gained the `Endpoint()` reader whose absence is WHY the apply was reading
+metrics for both; `otlpPairMu` plus `configureOTLPPair`/`stopOTLPPair`/
+`reconcileOTLPPairToEndpoint` make the pair one decision and are the only way
+all four callers touch it; the CP apply reconciles each exporter from its OWN
+state, which closes the dark-forever and the fail-open arms together while
+still leaving a coherent plane alone (a reconfigure every apply would cancel a
+healthy loop and discard the buffered spans — this round's silent loss traded
+for a metronomic one); and a new `otlp_export_partial` WARN row names the dark
+half, read under the pair mutex so a transition in progress is never reported
+as a divergence. A fifth finding surfaced while rewriting the reconcile and is
+fixed with it: the apply compared the RAW `snap.OTLPEndpoint` against
+`Endpoint()`, which returns the NORMALISED value, so a stored endpoint carrying
+a trailing slash or stray whitespace compared unequal on every apply —
+measured, 10 reconfigure log lines across 5 snapshots that change nothing.
+`CHAOS-126` flagged this class in `MetricsExporter.Configure`'s own comment and
+fixed the normalisation while leaving the COMPARISON reading the un-normalised
+side; `otlp.NormalizeEndpoint` is now the one exported definition both
+`Configure`s and the reconcile use. Rated LOW only because today's producers
+happen to emit a normalised value. Fifteen gates, ten of them failing on the
+pre-fix tree with the fix reverted in place. **One of this round's own measurements was withdrawn
+on review** — an early probe's "5 of 200 `Stop()`/`Configure()` races ended with
+`Enabled()` false behind a live loop" was partly counting the previous
+attempt's unwinding goroutine, did not reproduce under a settled count in 600
+attempts, and its gate is recorded as an INVARIANT gate rather than a
+reproduction. Residual: no gauge of live push loops on a running appliance (the
+gates are the only detection), `GET /api/otlp` still reports one `enabled`
+because splitting it pulls in the OpenAPI spec and the generated client, and
+`otlpPairMu` is a convention rather than a type, so nothing stops a future
+caller from reaching the globals directly.
+
+The 2026-12-07 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-07.md) —
+CHAOS-136 (THE DEGRADATION CAUSE THE SCANNER'S OWN HEALTH SURFACE COULD NOT
+SEE). `CHAOS-25` built the YARA per-match panic guard and recorded, correctly,
+that a contained panic "yields NO verdict about the content — the same
+epistemic state a timeout leaves". It gave its own state a counter and left the
+state it compared itself to without one. The engine has three ways to answer
+with something other than the rule's verdict — saturation, a contained panic, a
+timeout — and the timeout, the only CONTENT-driven one and so the only one a
+client can aim, had no counter anywhere, fired no alert even under the posture
+spelled `fail_open_with_alert`, and logged without the 30 s gate both its
+siblings hold, onto a sink documented to BLOCK its producer. The amplification
+was not one line per body: a timeout does not abort the scan, so the line
+repeats per STRING DEFINITION per body whenever the posture's verdict is the one
+that cannot short-circuit the rule's condition. Measured through
+`RuleSet.Match` with every match overrunning (10 regex strings, one body):
+`fail_closed`/`any of them` 1 line, **`fail_open_with_alert`/`any of them` 10**,
+`fail_closed`/`all of them` 10, `fail_open_with_alert`/`all of them` 1 — **0
+alerts in every row** — and linear on the amplifying diagonal (20 strings 20
+lines, 50 strings 50). So for ANY rule set one posture is the amplifying one,
+and for the `any of them` shape dominating the shipped `yara/sample_rules.yar`
+it is the AVAILABILITY posture. Shipped: a cumulative `yaraTimeouts` published
+as `yara_timeouts` on the scan-status map and as a GUI tile beside the
+match-panics tile whose tooltip already said "not a timeout"; a bounded
+`timeout` reason class on `yara_degraded`; and the line plus the dispatch behind
+ONE new gate — the only divergence from the saturation producer, because
+copying its per-match `go alerts.Fire` would have added a per-string goroutine
+storm to the very path whose per-string amplification is the defect, and the
+gate's 30 s is exactly the alert store's own `dedupTTL`, so it removes only
+dispatches dedup would have collapsed. Re-measured: 1 line in every row
+including 50 strings, 1 alert per episode, counter lossless at 1/10/10/1/20/50,
+posture verdicts unchanged. **Handed to the next round, recorded and NOT fixed:**
+`LoadDir`'s `yaraInflight.Store(0)` is unsynchronized with the abandoned
+workers still holding charges, so a reload landing between a charge and its
+release drives the gauge NEGATIVE and it STAYS there — measured `5` → `0` → **`-5`**
+through the real `LoadDir` — and `yaraSaturationCheck` compares `inflight <
+limit`, so a fail-closed cap is silently loosened by that many slots by an
+unrelated administrative action.
 
 The 2026-11-21/22 round is recorded in
 [the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-11-22.md) —

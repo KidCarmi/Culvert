@@ -31,13 +31,27 @@ func TestMaybeTrackDestinationCountry_DisabledSkipsSpawn(t *testing.T) {
 // seam stubs only the probe (no .mmdb fixture exists in the tree); the spawned
 // tracker re-checks the real geoip.Enabled() inside geo.LookupFull and exits
 // without recording — the benign probe/spawn race documented on the gate.
+//
+// The spawned tracker is joined before the test returns. Left detached, it ran
+// whenever the scheduler got to it: sometimes before the next test saturated
+// geoTrackSem and sometimes into the saturated pool, so whether the tracker's
+// acquire path was covered depended on scheduling.
 func TestMaybeTrackDestinationCountry_EnabledSpawns(t *testing.T) {
 	orig := geoTrackEnabledFn
 	geoTrackEnabledFn = func() bool { return true }
 	defer func() { geoTrackEnabledFn = orig }()
+	exited := make(chan struct{})
+	origHook := geoTrackSpawnHook
+	geoTrackSpawnHook = func() { close(exited) }
+	defer func() { geoTrackSpawnHook = origHook }()
 
 	if !maybeTrackDestinationCountry("chaos-example.invalid") {
 		t.Fatal("maybeTrackDestinationCountry skipped the tracker with GeoIP enabled; want spawn")
+	}
+	select {
+	case <-exited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the spawned tracker did not exit")
 	}
 }
 

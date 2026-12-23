@@ -100,6 +100,7 @@ var surfaceRowNonDoors = map[string]string{
 	"WireWipeCapable":   "wire semantics of a synced slice; only meaningful with ClusterSynced, which is the door",
 	"Note":              "engineering prose",
 	"RollbackExclusion": "the reason text GET /api/config/rollback-scope serves, not the value",
+	"Authority":         "who may change the value on a managed data plane (CFG-001); it closes local doors there, it opens none",
 }
 
 // surfaceBindingNonDoors are the known non-door fields of a binding; Struct is

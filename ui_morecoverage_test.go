@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -80,15 +81,21 @@ func TestAPIExport_CSV(t *testing.T) {
 
 // ─── apiCACert ────────────────────────────────────────────────────────────────
 
+// TestAPICACert_Get_NotInitialized pins apiCACert's "CA not initialised" 503.
+// It installs its own manager with no CA loaded: the process-wide certMgr is
+// initialised by whichever earlier test calls certMgr.InitCA (for example
+// TestAPICACert_Get_JSON) and never reset, so reading the global made the
+// status, and the branch it covered, depend on test order.
 func TestAPICACert_Get_NotInitialized(t *testing.T) {
+	covIsoSecInstallEmptyCA(t)
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/api/ca-cert", http.NoBody)
 	r.RemoteAddr = "127.0.0.1:9999"
 	r = adminCtx(r)
-	// certMgr may or may not be initialized - either 200 or 503 is acceptable
 	apiCACert(w, r)
-	if w.Code != http.StatusOK && w.Code != http.StatusServiceUnavailable {
-		t.Errorf("apiCACert unexpected status %d", w.Code)
+	assertStatus(t, w, http.StatusServiceUnavailable)
+	if !strings.Contains(w.Body.String(), "CA not initialised") {
+		t.Fatalf("apiCACert body = %q, want the CA-not-initialised error", w.Body.String())
 	}
 }
 

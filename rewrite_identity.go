@@ -18,7 +18,9 @@ package main
 // installRewriteRulesDurable — the same domain, durable-or-nothing. The CP→DP
 // snapshot apply and the startup/YAML seeds publish via publishRewriteRules
 // (domain-held runtime publish, no settings write): the CP / YAML file is the
-// source of truth there, mirroring the file-profile follower doctrine.
+// source of truth there, mirroring the file-profile follower doctrine. A
+// SIGHUP reload publishes config.yaml's rules through publishReloadedRewriteRules,
+// which leaves a settings-owned set in place.
 //
 // TRUST SEMANTICS (§22): interactive create IGNORES any client-supplied
 // stableId (the server generates identity); modern backups/snapshots preserve
@@ -69,6 +71,56 @@ func publishRewriteRulesFromPeer(rules []RewriteRule) {
 	adminSettingsMu.Lock()
 	defer adminSettingsMu.Unlock()
 	rewriter.SetRulesFromPeer(rules)
+}
+
+// publishReloadedRewriteRules is publishRewriteRules for a SIGHUP reload of
+// config.yaml's rewrite rules: it publishes them only when the admin settings
+// do not own the rewrite set (AdminSettings.ownsRewriteRules, the start-up
+// predicate), and reports whether it did. An owned set is what the next start
+// restores, so installing the YAML set over it in memory would be undone by a
+// restart, published to the fleet meanwhile, and made permanent by the next
+// unrelated settings save (recordRewriteSlice stamps the live set).
+//
+// Ownership is read from admin_settings.json, the record a restart reads, in
+// the same adminSettingsMu critical section as the publish. Every settings
+// save holds that lock from its read of the live rules through its durable
+// write and apply, so a rewrite save in flight has either landed on disk
+// before the decision (and is seen) or runs after the publish, against it.
+// A settings file that exists but cannot be read or decoded cannot say who
+// owns the set: the running rules are kept and the error is returned.
+func publishReloadedRewriteRules(rules []RewriteRule) (published bool, err error) {
+	adminSettingsMu.Lock()
+	defer adminSettingsMu.Unlock()
+	owned, err := settingsFileOwnsRewrite(adminSettingsPath)
+	if owned || err != nil {
+		return false, err
+	}
+	rewriter.SetRules(rules)
+	return true, nil
+}
+
+// settingsFileOwnsRewrite reads the rewrite ownership a restart would read
+// from the settings file at path. No path configured, or no file yet, owns
+// nothing. A slice that start-up refuses (a malformed or duplicate stableId,
+// validateRewriteStableIDs in applyAdminSecurity) restores nothing at start,
+// so the YAML set stays live there; it owns nothing here either, so a reload
+// and a restart reach the same rules. Caller holds adminSettingsMu.
+func settingsFileOwnsRewrite(path string) (bool, error) {
+	if path == "" {
+		return false, nil
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read admin settings: %w", err)
+	}
+	var s AdminSettings
+	if err := json.Unmarshal(data, &s); err != nil {
+		return false, fmt.Errorf("decode admin settings: %w", err)
+	}
+	return s.ownsRewriteRules() && validateRewriteStableIDs(s.RewriteRules) == nil, nil
 }
 
 // installRewriteRulesDurable installs a whole target rule set durable-or-

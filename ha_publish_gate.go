@@ -433,6 +433,40 @@ func (h *HAState) armOnLeaseResume(ev leaseGrantEvidence) bool {
 	return true
 }
 
+// publishGateArmGenesis prefixes the reason of an arming made at HA genesis.
+const publishGateArmGenesis = "HA genesis: "
+
+// armOnGenesis is HA genesis's arming decision, taken from its own grant's
+// evidence (CHAOS-146). ADR-0064 part D6b has genesis start unarmed because a
+// new deployment has nothing to hold: on a fresh backend the grant reports no
+// previous value and this arms nothing, so that case is unchanged. But
+// `EnableAsLeader`'s only precondition is that THIS PROCESS holds no HA role,
+// which the node-replacement runbook also satisfies — the former leader is
+// gone, its data planes are still enrolled and still carry state from its
+// lineage. The grant then reads exactly the previous value a resume arms on
+// (`resumeArmReason`), and consumes it in the same transaction, so a genesis
+// that ignored it would both start unarmed and destroy the evidence that says
+// it must not.
+//
+// It reports whether the gate is armed, so the caller skips the genesis reset
+// that would undo it, and the error of a write that refuses the enable. The
+// pending record is cleared once the decision is durable, as a resume's is.
+func (h *HAState) armOnGenesis(ev leaseGrantEvidence) (armed bool, err error) {
+	store, g := globalConfigStore, livePublicationGate()
+	if reason := h.leaseArmReason(ev, store, g); reason != "" {
+		if err := g.arm(store.heldLineage(), nil, publishGateArmGenesis+reason); err != nil {
+			logger.Printf("HA: enable refused — %v", err)
+			return false, err // the grant stays pending: a retry arms
+		}
+		// Not `reason != ""` alone: a store with no ancestry persistence
+		// records no lineage, and arm() then arms nothing.
+		st, _ := g.snapshot()
+		armed = st.Armed
+	}
+	g.resolvePending()
+	return armed, nil
+}
+
 // leaseGrantEvidence is what a lease grant learned about the history before it
 // (ADR-0064 part D6c/D6d): the previous value, the note this grant recorded,
 // and whether that note's lineage was already pending before this attempt.

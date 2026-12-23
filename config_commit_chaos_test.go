@@ -145,7 +145,10 @@ func cpAssertCommitInvariants(t *testing.T, s *ConfigStore, round int, epoch, be
 	if got.Version <= before {
 		t.Errorf("round %d: version %d did not increase past %d", round, got.Version, before)
 	}
-	sizes, _ := lastPublishedSnapshotSizes.Load().(publishedSnapshotSizes)
+	var sizes publishedSnapshotSizes
+	if p := lastPublishedSnapshotSizes.Load(); p != nil {
+		sizes = *p
+	}
 	if len(got.BlockedHosts) != wantHosts || sizes.Aggregate != wantHosts {
 		t.Errorf("round %d: committed %d hosts, recorded aggregate %d, want %d", round, len(got.BlockedHosts), sizes.Aggregate, wantHosts)
 	}

@@ -280,6 +280,8 @@ func liveFeedWritePrometheus(w *strings.Builder) {
 	fmt.Fprintf(w, "# TYPE culvert_reqlog_skipped_lines_total counter\nculvert_reqlog_skipped_lines_total %d\n", reqlog.SkippedLines())
 	fmt.Fprintf(w, "\n# HELP culvert_audit_write_errors_total Admin-action audit entries that never reached the persistent JSONL file (disk full, read-only volume, failed reopen). Non-zero means the durable compliance record is incomplete\n")
 	fmt.Fprintf(w, "# TYPE culvert_audit_write_errors_total counter\nculvert_audit_write_errors_total %d\n", auditWriteErrors())
+	fmt.Fprintf(w, "\n# HELP culvert_ha_config_write_errors_total HA config persists that never became durable (disk full, read-only volume, or an unreadable on-disk copy that would otherwise have had standby_synced erased). Non-zero means this node is serving a role its disk does not record, and a restart will decide leadership from the stale copy\n")
+	fmt.Fprintf(w, "# TYPE culvert_ha_config_write_errors_total counter\nculvert_ha_config_write_errors_total %d\n", haConfigWriteErrorCount())
 	fmt.Fprintf(w, "\n# HELP culvert_audit_cluster_push_drops_total Audit entries discarded from the Data Plane→Control Plane push queue at its cap (Control Plane unreachable). Non-zero means the CENTRALIZED audit trail is incomplete; the local JSONL file on this node is unaffected\n")
 	fmt.Fprintf(w, "# TYPE culvert_audit_cluster_push_drops_total counter\nculvert_audit_cluster_push_drops_total %d\n", auditPendingDrops())
 	fmt.Fprintf(w, "\n# HELP culvert_admin_roster_role_clamped_total Admin roster records whose persisted role this build does not enroll, clamped to viewer at load (SEC-RBAC-ROLE-1). Non-zero means ui_users.json names a role this binary cannot grant — a restore from a newer build, or a hand-edited/corrupt roster\n")
@@ -392,6 +394,7 @@ func liveFeedWritePrometheus(w *strings.Builder) {
 	// same rule as culvert_proxy_oversize_host_rejected_total above, and the
 	// inverse of the armed-only gauges elsewhere in this file.
 	writeSessionRevokeMetrics(w)
+	writeSetupWindowMetrics(w)
 	fmt.Fprintf(w, "\n# HELP culvert_session_revocations_tracked Session revocation entries currently held. Bounded by real logins inside one session TTL; a value tracking request rate rather than login rate means something is inserting entries that are not sessions\n")
 	fmt.Fprintf(w, "# TYPE culvert_session_revocations_tracked gauge\nculvert_session_revocations_tracked %d\n", sessionRevoked.Tracked())
 	fmt.Fprintf(w, "\n# HELP culvert_cluster_revocation_drops_total Revocation entries the Control Plane refused to retain from a Data Plane node (over-long key, or past the per-node cap). Non-zero means a session an operator revoked may still authenticate on other nodes\n")
