@@ -522,6 +522,12 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   meaning "leave it alone" now turns the filter off; omit the field (or send
   `null`) instead. With no mode selected, Apply on the page now asks for one
   rather than sending "Off".
+- **The CDR → Audit tab lists CDR events again.** The tab in the admin panel
+  asked for a route that does not exist (`GET /api/requests`) and showed the
+  failure as "No events match the filter yet", so it was empty on every
+  deployment even while files were being sanitized or blocked. It now reads the
+  sanitized, blocked and error events from the request log (`GET /api/logs`,
+  up to 200 per status), and a load that fails says so in the table.
 - **A one-click bootstrapped Data Plane node now gets time to shut down.** The
   compose file the Control Plane generates for it set no `stop_grace_period`,
   so Docker killed the container after 10 seconds, while an open tunnel alone
