@@ -96,3 +96,35 @@ func TestChaos147_LastGoodNeverInventsAClear(t *testing.T) {
 		t.Fatalf("recorded list=%v mode=%q; want the kept entry with its mode", snap.BlockedHosts, snap.BlocklistMode)
 	}
 }
+
+// A control plane that starts without its blocklist commits absent over no
+// baseline, and every later unrelated publish commits absent over absent.
+// Neither may advertise a fingerprint: a data plane that kept its list would
+// be reported as drifted and told to resync on every poll.
+func TestChaos147_AbsentOverNoBaselineAdvertisesNoFingerprint(t *testing.T) {
+	d := buildBlocklistDelta(0, 1, nil, nil, blocklistSyncedFingerprint(nil), 1)
+	if !d.Resync || d.FP != "" {
+		t.Errorf("absent over no baseline: resync=%v fingerprint=%q; want a resync marker with none", d.Resync, d.FP)
+	}
+
+	cspControlPlane(t)
+	ccpIsolateExtra(t)
+	c147FreshStore(t, filepath.Join(t.TempDir(), "blocklist.txt"))
+	dp := blocklist.New()
+	dp.ReplaceFeedEntries([]string{"kept.example"})
+	for _, when := range []string{"first publish", "unrelated publish"} {
+		ccpMust(t, publishCurrentConfigSnapshot())
+		v := globalConfigStore.Version()
+		nodeMetricsMu.Lock()
+		saved := nodeMetrics
+		nodeMetrics = map[string]MetricsReport{"dp1": {ConfigVersion: v, SyncedFP: dp.SyncedFingerprint()}}
+		nodeMetricsMu.Unlock()
+		fc := computeFleetConvergence()
+		nodeMetricsMu.Lock()
+		nodeMetrics = saved
+		nodeMetricsMu.Unlock()
+		if len(fc.Nodes) != 1 || fc.Nodes[0].FPMismatch || !fc.Nodes[0].Converged {
+			t.Errorf("%s: a data plane that kept its list reads as drifted: %+v", when, fc.Nodes)
+		}
+	}
+}
