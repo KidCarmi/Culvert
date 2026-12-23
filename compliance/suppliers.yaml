@@ -94,7 +94,7 @@ suppliers:
   - id: SUP-ALPINE
     name: Alpine Linux base image of the proxy container (musl, BusyBox, apk-tools, ca-certificates, tzdata)
     kind: os
-    source: docker.io/library/alpine:3.24
+    source: docker.io/library/alpine:3.25
     license: MIT AND GPL-2.0-only AND MPL-2.0
     terms_url: https://alpinelinux.org/
     use_mode: embedded
@@ -110,7 +110,7 @@ suppliers:
       - Provide a GPL-2.0 source offer for BusyBox and apk-tools at the exact package versions shipped.
     channels: [container, ova]
     evidence:
-      - Dockerfile (FROM alpine:3.24 AS runtime; tag, not digest)
+      - Dockerfile (FROM alpine:3.25 AS runtime; tag, not digest)
     reviewed: "2026-12-23"
     owner: engineering
     approval: baseline
