@@ -118,6 +118,33 @@ Two ways to turn CDR on, and either one is enough — you do not need both:
    enable sentinel at `<dataDir>/cdr_enabled` and `false` removes it, and
    either way the connection pool starts/stops immediately.
 
+   > **Both halves of that toggle are durable (CHAOS-151).** The sentinel is
+   > the only persisted record of a GUI/API enablement — `PUT /api/cdr/config`
+   > deliberately writes no configuration version and CDR is not part of the
+   > configuration rollback surface — so the create and the removal are both
+   > fsynced, together with the data directory's own entry for them, before
+   > the API answers. A **500** from the toggle means the decision did NOT
+   > reach the disk and the running process kept its previous posture: retry
+   > it. When the failure was on the *enable* direction, check the operator
+   > contract's storage row too: that write goes through the same chokepoint
+   > as every other persisted store, so it is counted and alerted there. A
+   > failed *disable* is reported to you and nowhere else. A **200** means the change is on the disk; if the
+   > directory fsync that *confirms* it could not complete, the change has
+   > still taken effect for every reader and for the next boot, and the log
+   > carries `the runtime-enable sentinel is … but its directory fsync did not
+   > confirm` — the state is correct, only its survival of an immediate crash
+   > is not guaranteed, so repeat the toggle once the volume is healthy.
+   > Up to and including v0.1 the create was a plain
+   > `os.WriteFile`: a power loss, kernel panic or node reboot within the
+   > filesystem's writeback window (ext4's default is five seconds) could lose
+   > an enablement the API had already confirmed, leaving the instance
+   > registry and the enrollment receipt intact while CDR itself came back
+   > **off** — and with `cdr.fail_mode: closed` that silently forwards every
+   > document unsanitized rather than refusing it, because `fail_mode` says
+   > nothing about a feature that is off. If you are investigating a node that
+   > reports CDR disabled with instances still enrolled, that crash window is
+   > the first thing to rule out.
+
    > **This is the common case, and it runs on a zero-valued config —
    > though most of that config has a safe fallback, so the real exposure
    > is narrower than "zero" sounds.** CDR ships disabled, so `loadCDR`
