@@ -245,6 +245,20 @@ func dpEpochWouldReject(epoch int64) bool {
 // surface a data plane is not on. The accept paths clear the fence so the
 // signal is a live state and not a latch.
 func dpObserveEpoch(source string, epoch int64) bool {
+	if !dpRatchetEpoch(source, epoch) {
+		return false
+	}
+	clearDPConfigFence()
+	return true
+}
+
+// dpRatchetEpoch is dpObserveEpoch for a stamp that is only PART of a payload:
+// the same verdict and the same refusal record, but an accepted stamp does not
+// lower the fence (CHAOS-144). A delta carries several epochs, and a zombie
+// control plane can offer a chain whose newest entry passes while its target
+// does not. Lowering the fence on the first stamp restarted "fenced since" on
+// every poll, so a node refusing every delta never aged past the grace window.
+func dpRatchetEpoch(source string, epoch int64) bool {
 	if epoch <= 0 {
 		if last := dpLastSeenEpoch.Load(); last > 0 {
 			logger.Printf("DataPlane: REJECTED %s carrying no fencing epoch after epoch %d was seen (unfenced or fenced-out control plane)", sanitizeLog(source), last)
@@ -252,10 +266,7 @@ func dpObserveEpoch(source string, epoch int64) bool {
 			return false
 		}
 		// Unseeded ratchet, epoch-less message: a pure-legacy cluster, not a
-		// fence. Nothing to clear that was not already clear, but keeping the
-		// accept paths symmetrical is what stops a stale reason string from
-		// outliving the condition it described.
-		clearDPConfigFence()
+		// fence.
 		return true
 	}
 	for {
@@ -266,7 +277,6 @@ func dpObserveEpoch(source string, epoch int64) bool {
 			return false
 		}
 		if epoch == last {
-			clearDPConfigFence()
 			return true
 		}
 		if dpLastSeenEpoch.CompareAndSwap(last, epoch) {
@@ -277,7 +287,6 @@ func dpObserveEpoch(source string, epoch int64) bool {
 			// self-consistent deltas indefinitely). Epoch advances are rare
 			// (leadership changes only), so the write is off the hot path.
 			persistDPLastSeenEpoch(epoch)
-			clearDPConfigFence()
 			return true
 		}
 	}

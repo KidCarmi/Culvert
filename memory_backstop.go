@@ -219,15 +219,16 @@ func checkMemoryBackstop() OperatorContractCheck {
 	}
 }
 
-// cgroupRoot and procSelfCgroup are the two filesystem inputs to the probe.
+// cgroupRoot, procSelfCgroup and procSelfMountinfo are the filesystem inputs to the probe.
 // Vars, not consts, so this file's white-box tests can point them at a
 // synthetic cgroup tree: before CHAOS-138 the detection was the ONE part of
 // this file with no test ("the one code path of initMemoryBackstop that does
 // not depend on reading real cgroup files", memory_backstop_test.go), and it
 // was the part that was wrong. A seam is what made the regression testable.
 var (
-	cgroupRoot     = "/sys/fs/cgroup"
-	procSelfCgroup = "/proc/self/cgroup"
+	cgroupRoot        = "/sys/fs/cgroup"
+	procSelfCgroup    = "/proc/self/cgroup"
+	procSelfMountinfo = "/proc/self/mountinfo"
 )
 
 // memLimitProbe is the outcome of the cgroup memory-limit probe.
@@ -243,15 +244,6 @@ type memLimitProbe struct {
 	Read bool
 	// Candidates is how many paths were examined, for the log line only.
 	Candidates int
-}
-
-// detectContainerMemoryLimit returns the memory limit in bytes that actually
-// governs this process, or (0,false) when none/unlimited. Retained as the
-// narrow (limit, ok) shape its original callers and tests use; callers that
-// need to tell "no limit" from "could not look" use probeCgroupMemoryLimit.
-func detectContainerMemoryLimit() (int64, bool) {
-	p := probeCgroupMemoryLimit()
-	return p.Limit, p.Limit > 0
 }
 
 // probeCgroupMemoryLimit reads every candidate cgroup memory-limit file and
@@ -310,6 +302,11 @@ func cgroupMemLimitCandidates() []string {
 		return out
 	}
 	v2Path, v1Path := parseProcSelfCgroup(string(b))
+	// /proc/self/cgroup is relative to the HIERARCHY root, the files to the
+	// MOUNT root; a mount of a subtree makes them differ.
+	mi, _ := os.ReadFile(procSelfMountinfo) // #nosec G304 -- fixed path; a var only for tests. Unreadable: the paths stay as reported
+	v2Path = cgroupPathInMount(v2Path, mountRootFor(string(mi), cgroupRoot))
+	v1Path = cgroupPathInMount(v1Path, mountRootFor(string(mi), v1Root))
 	for _, rel := range cgroupAncestorPaths(v2Path) {
 		add(cgroupFilePath(cgroupRoot, rel, "memory.max"))
 	}
@@ -344,6 +341,43 @@ func parseProcSelfCgroup(content string) (v2Path, v1Path string) {
 		}
 	}
 	return v2Path, v1Path
+}
+
+// mountRootFor returns the root (field 4 of /proc/self/mountinfo) of the mount
+// at mountPoint: which directory of the filesystem appears there. "/" when no
+// mount is listed. The last match wins, because a later mount covers an
+// earlier one at the same point.
+func mountRootFor(mountinfo, mountPoint string) string {
+	root := "/"
+	for _, line := range strings.Split(mountinfo, "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 5 && unescapeMountField(f[4]) == mountPoint {
+			root = unescapeMountField(f[3])
+		}
+	}
+	return root
+}
+
+// unescapeMountField undoes the octal escapes the kernel writes in mountinfo
+// paths (space, tab, newline, backslash).
+func unescapeMountField(s string) string {
+	return strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`).Replace(s)
+}
+
+// cgroupPathInMount rewrites a hierarchy-relative cgroup path to one relative
+// to the mount, whose root is mountRoot: membership /parent/worker under a
+// mount of /parent is the visible directory /worker. A path outside the
+// mounted subtree yields "": this process's own cgroup is not visible, a
+// same-named directory under the mount would be somebody else's, and only the
+// mount root answers.
+func cgroupPathInMount(p, mountRoot string) string {
+	if p == mountRoot {
+		return "/"
+	}
+	if rel, ok := strings.CutPrefix(p, strings.TrimSuffix(mountRoot, "/")+"/"); ok {
+		return "/" + rel
+	}
+	return ""
 }
 
 // cgroupAncestorPaths returns p and every ancestor up to "/", tightest first.

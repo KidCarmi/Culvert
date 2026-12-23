@@ -59,6 +59,20 @@ func chaos135RestoreDefaultAction(t *testing.T) {
 	t.Cleanup(func() { setDefaultPolicyAction(orig) })
 }
 
+// chaos135BackupFromLive is a config version captured from the LIVE
+// configuration with only the two posture halves replaced. applyConfigBackup
+// restores every surface, and a sparse version would clear the blocklist,
+// rewrite rules, scan and filter stores and PAC for every later test. The
+// admission owners are replaced for the test: the apply mutates them in place.
+func chaos135BackupFromLive(t *testing.T, rules []PolicyRule, action string) *configBackup {
+	t.Helper()
+	bindFreshAdmissionOwners(t)
+	b := captureConfigBackup()
+	b.PolicyRules = rules
+	b.DefaultAction = action
+	return b
+}
+
 // chaos135Observation is the live posture captured at the instant the
 // restored rulebase reached disk.
 type chaos135Observation struct {
@@ -114,12 +128,7 @@ func TestCHAOS135_RollbackToDeny_NeverAllowsThroughTheDurableWrite(t *testing.T)
 	obs := chaos135ObservePolicyWrite(t, policyPath)
 
 	// Stored: hardened. One allowance plus deny-by-default.
-	backup := &configBackup{
-		Version:       1,
-		ExportedAt:    "chaos135",
-		PolicyRules:   chaos135HardenedRules(),
-		DefaultAction: "deny",
-	}
+	backup := chaos135BackupFromLive(t, chaos135HardenedRules(), "deny")
 	if err := applyConfigBackup(backup); err != nil {
 		t.Fatalf("applyConfigBackup: %v", err)
 	}
@@ -157,12 +166,7 @@ func TestCHAOS135_RollbackToAllow_DeniesThroughTheDurableWrite(t *testing.T) {
 
 	obs := chaos135ObservePolicyWrite(t, policyPath)
 
-	backup := &configBackup{
-		Version:       1,
-		ExportedAt:    "chaos135",
-		PolicyRules:   nil,
-		DefaultAction: "allow",
-	}
+	backup := chaos135BackupFromLive(t, nil, "allow")
 	if err := applyConfigBackup(backup); err != nil {
 		t.Fatalf("applyConfigBackup: %v", err)
 	}
@@ -279,11 +283,7 @@ func TestCHAOS135_RollbackNotTouchingThePosture_NeverDenies(t *testing.T) {
 
 	obs := chaos135ObservePolicyWrite(t, policyPath)
 
-	if err := applyConfigBackup(&configBackup{
-		Version: 1, ExportedAt: "chaos135",
-		PolicyRules:   chaos135HardenedRules(),
-		DefaultAction: "allow",
-	}); err != nil {
+	if err := applyConfigBackup(chaos135BackupFromLive(t, chaos135HardenedRules(), "allow")); err != nil {
 		t.Fatalf("applyConfigBackup: %v", err)
 	}
 
@@ -309,11 +309,7 @@ func TestCHAOS135_PreExtensionSnapshotDefaultActionLeads(t *testing.T) {
 
 	obs := chaos135ObservePolicyWrite(t, policyPath)
 
-	if err := applyConfigBackup(&configBackup{
-		Version: 1, ExportedAt: "chaos135",
-		PolicyRules:   chaos135HardenedRules(),
-		DefaultAction: "", // pre-extension snapshot
-	}); err != nil {
+	if err := applyConfigBackup(chaos135BackupFromLive(t, chaos135HardenedRules(), "")); err != nil {
 		t.Fatalf("applyConfigBackup: %v", err)
 	}
 

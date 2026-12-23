@@ -336,3 +336,31 @@ func TestChaos148_Control_AStaleRefusalIsNotADurabilityFault(t *testing.T) {
 		t.Errorf("a stale-generation refusal must not count as a durability fault, got %d", n)
 	}
 }
+
+// TestChaos148_ANewScopeRepairsAnUnreadableConfig is the recovery the refusal
+// must not take away: enabling HA (or promoting) starts a new scope, inherits
+// no record, and so must reach the disk over an unreadable copy. Refused, the
+// node leads in memory only and no restart or re-enable can ever repair it.
+func TestChaos148_ANewScopeRepairsAnUnreadableConfig(t *testing.T) {
+	newRevalFixture(t, "")
+	resetHAConfigWriteErrorsForTest()
+	t.Cleanup(resetHAConfigWriteErrorsForTest)
+	chaos148RecordStandbySynced(t)
+	chaos148TearTheFile(t)
+
+	token, err := globalHA.EnableAsLeader("cp-b.example:50051", false)
+	if err != nil {
+		t.Fatalf("EnableAsLeader: %v", err)
+	}
+	after, err := loadHAConfig()
+	if err != nil {
+		t.Fatalf("the enable did not reach the disk, so a restart cannot resume it: %v", err)
+	}
+	if after.Role != "leader" || after.Token != token || after.StandbySynced {
+		t.Errorf("persisted config = role %q, own token %v, standby_synced %v; want this enable's own fresh scope",
+			after.Role, after.Token == token, after.StandbySynced)
+	}
+	if n := haConfigWriteErrorCount(); n != 0 {
+		t.Errorf("the enable counted %d failed persists, want 0", n)
+	}
+}

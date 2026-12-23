@@ -9,6 +9,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **An unreadable HA config no longer erases the synced-standby record
+  (CHAOS-148).** Saving the leader's HA config while `ha_config.json` could not
+  be read (permission or I/O error, truncated file) silently cleared
+  `standby_synced`, so a later restart could resume leadership beside a standby
+  that had taken over. That save is now refused. Enabling HA, a promotion and a
+  demotion still reach the disk under the same fault. Failed HA config writes
+  are logged and counted: `haConfigWriteErrors` on `/healthz` and
+  `culvert_ha_config_write_errors_total`.
 - **A node certificate the control plane could not record is no longer issued
   (`CHAOS-131`).** `RenewCert` signed the CSR, advanced the enrolled node to
   the new serial in memory, and treated the durable write as advisory: it

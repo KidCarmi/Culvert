@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -267,5 +270,32 @@ func TestChaos143_UndeterminedEnablementStillCannotFailClosed(t *testing.T) {
 	res := cdrUnavailableOutcome(cfg)
 	if res.Outcome != cdrPass {
 		t.Logf("the unavailable outcome is no longer a pass (%v) — update CHAOS-143's handover", res.Outcome)
+	}
+}
+
+// The logged consequence follows the configuration: the sentinel only ever
+// ADDS an enable, so a node enabled by YAML or -cdr-enabled keeps sanitizing
+// and must not be told that it does not. The fault is recorded either way.
+func TestChaos143_LoadCDR_NamesTheRealConsequence(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
+			resetCDRState(t)
+			resetStateCorruption()
+			t.Cleanup(resetStateCorruption)
+			chaos143BreakSentinelPath(t)
+			cfg := chaos143StartupConfig(t, "open")
+			cfg.CDR.Enabled = enabled
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			out := captureLogger(t, func() { loadCDR(cfg, ctx) })
+
+			if got := strings.Contains(out, "booting with CDR OFF"); got == enabled {
+				t.Errorf("enabled=%v, but the log says CDR is off = %v:\n%s", enabled, got, out)
+			}
+			if !stateCorruptionRecordsSnapshot()[cdrEnableStateKind].ReadFailed {
+				t.Error("the read fault was not recorded")
+			}
+		})
 	}
 }

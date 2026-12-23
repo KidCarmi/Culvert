@@ -45,8 +45,15 @@ func loadCDR(cfg cdrStartupConfig, ctx context.Context) {
 		// state_file_cdr_enabled diagnostics row and the deferred
 		// state_file_corrupt alert, and deliberately does NOT quarantine —
 		// a rename could move a healthy file aside on a transient blip.
-		logger.Printf("CDR: cannot determine the runtime-enable sentinel %q (%v) — this node cannot tell whether an admin enabled CDR; it is booting with CDR OFF, so documents are NOT being sanitized and cdr.fail_mode has no effect until the file is readable and the node is restarted",
-			sanitizeLog(cdrRuntimeEnabledPath), serr)
+		// The consequence depends on the configuration: the sentinel only
+		// ever ADDS an enable, so a node enabled by YAML or -cdr-enabled
+		// runs CDR regardless and must not be reported as unsanitized.
+		consequence := "it is booting with CDR OFF, so documents are NOT being sanitized and cdr.fail_mode has no effect until the file is readable and the node is restarted"
+		if cdrCfg.Enabled {
+			consequence = "CDR stays ON because the configuration enables it"
+		}
+		logger.Printf("CDR: cannot determine the runtime-enable sentinel %q (%v) — this node cannot tell whether an admin enabled CDR; %s",
+			sanitizeLog(cdrRuntimeEnabledPath), serr, consequence)
 		noteStateFileUnreadable(cdrEnableStateKind, cdrRuntimeEnabledPath)
 	}
 

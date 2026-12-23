@@ -867,7 +867,7 @@ func (c *DataPlaneClient) applyDeltaReply(reply getConfigDeltaReply) bool {
 	// rejected; skip the cycle rather than fall through to a full pull that would
 	// re-fence identically. The fence reads every epoch the reply carries, not
 	// only its own label (deltaReplyEpochs).
-	if !dpObserveEpoch("config delta", deltaReplyEpochs(reply, 0).highest) {
+	if !dpRatchetEpoch("config delta", deltaReplyEpochs(reply, 0).highest) {
 		return true
 	}
 	// Base must match ours (strict sequential), and the target must move strictly
@@ -970,7 +970,7 @@ func deltaReplyEpochs(reply getConfigDeltaReply, remainderEpoch int64) deltaEpoc
 // shape): rejected. Two ordinary dpObserveEpoch calls, so its ratchet contract
 // (CAS forward, persisted, 0 accepted only while unseeded) is unchanged.
 func fenceDeltaTarget(e deltaEpochs) bool {
-	return dpObserveEpoch("config delta", e.highest) && dpObserveEpoch("config delta target", e.target)
+	return dpRatchetEpoch("config delta", e.highest) && dpObserveEpoch("config delta target", e.target)
 }
 
 // buildMetricsReport assembles the DP→CP heartbeat report. The version facts

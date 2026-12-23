@@ -37,6 +37,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -44,6 +45,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/KidCarmi/Culvert/internal/fileutil"
 )
 
 // serialFromPEMForChaos131 returns the serial of a PEM-encoded leaf in the hex
@@ -341,5 +344,59 @@ func TestChaos131_ReenrollmentAuditDoesNotClaimAnUnwrittenCRLEntry(t *testing.T)
 	}
 	if !sawDetail {
 		t.Fatal("the operator-facing alert must carry the failed-revocation fact too")
+	}
+}
+
+// ─── The write that landed ──────────────────────────────────────────────────
+
+// chaos131UnsyncedWrites makes every cluster.json write land and then report
+// fileutil.ErrReplacedNotSynced: the rename happened, the directory sync did not.
+func chaos131UnsyncedWrites(t *testing.T) {
+	t.Helper()
+	orig := clusterStoreWriteFile
+	t.Cleanup(func() { clusterStoreWriteFile = orig })
+	clusterStoreWriteFile = func(p string, data []byte, perm os.FileMode) error {
+		if err := orig(p, data, perm); err != nil {
+			return err
+		}
+		return fmt.Errorf("sync dir: %w", fileutil.ErrReplacedNotSynced)
+	}
+}
+
+// TestChaos131_ARenewalThatLandedUnsyncedIsIssued: after the rename the file
+// pins the NEW serial. Refusing the renewal would leave the node on the old one
+// and lock it out at the next restart, the failure this round removes.
+func TestChaos131_ARenewalThatLandedUnsyncedIsIssued(t *testing.T) {
+	good := chaos131Store(t)
+	issued := chaos131Enroll(t, "dp-131g")
+	chaos131UnsyncedWrites(t)
+
+	held, err := chaos131Renew(t, "dp-131g", issued)
+	if err != nil {
+		t.Errorf("the renewal was refused although its record landed: %v", err)
+	}
+	if err := verifyNodeCert(chaos131CtxForSerial(t, held), "dp-131g"); err != nil {
+		t.Errorf("the running control plane refuses the credential the node holds: %v", err)
+	}
+	chaos131Restart(t, good)
+	if err := verifyNodeCert(chaos131CtxForSerial(t, held), "dp-131g"); err != nil {
+		t.Errorf("the restarted control plane refuses the credential the node holds: %v", err)
+	}
+}
+
+// TestChaos131_ARegistrationThatLandedUnsyncedIsKept is the same rule for a
+// first enrollment: the file names the node, so memory must too.
+func TestChaos131_ARegistrationThatLandedUnsyncedIsKept(t *testing.T) {
+	good := chaos131Store(t)
+	chaos131UnsyncedWrites(t)
+	if err := globalClusterStore.RegisterNode(&EnrolledNode{NodeID: "dp-131h", CertSerial: "ab"}); err != nil {
+		t.Errorf("a registration that landed was reported failed: %v", err)
+	}
+	if _, ok := globalClusterStore.GetNode("dp-131h"); !ok {
+		t.Error("the registration was rolled back in memory while cluster.json holds it")
+	}
+	chaos131Restart(t, good)
+	if _, ok := globalClusterStore.GetNode("dp-131h"); !ok {
+		t.Error("precondition: the write did not land")
 	}
 }

@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/crypto/pbkdf2"
 
+	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -782,7 +783,7 @@ func recordExpiredNodeReenrollment(ctx context.Context, prior, replacement *Enro
 	// for a token-driven identity swap.
 	crlNote := "; old serial added to CRL"
 	if prior.CertSerial != "" && !globalClusterStore.IsRevoked(prior.CertSerial) {
-		if err := globalClusterStore.RevokeSerial(prior.CertSerial, prior.NodeID, "system", "superseded by expired-node re-enrollment"); err != nil {
+		if err := globalClusterStore.RevokeSerial(prior.CertSerial, prior.NodeID, "system", "superseded by expired-node re-enrollment"); err != nil && !errors.Is(err, fileutil.ErrReplacedNotSynced) {
 			logger.Printf("Enrollment: failed to add superseded serial %s to CRL for node %q: %v",
 				prior.CertSerial, sanitizeLog(prior.NodeID), err)
 			crlNote = "; CRL write FAILED — the superseded serial is revoked in memory but NOT durable and will be " +
@@ -886,7 +887,7 @@ func (s *controlPlaneServer) RenewCert(ctx context.Context, raw json.RawMessage)
 		globalClusterStore.st.Nodes[req.NodeID] = node
 		globalClusterStore.markChangedLocked()
 	}
-	persistErr := globalClusterStore.saveLocked()
+	persistErr := globalClusterStore.saveIdentityLocked(req.NodeID)
 	if persistErr != nil && nodeKnown {
 		node.CertSerial, node.CertExpiry = priorSerial, priorExpiry
 		globalClusterStore.st.Nodes[req.NodeID] = node

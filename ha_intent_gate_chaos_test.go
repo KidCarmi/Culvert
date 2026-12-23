@@ -8,6 +8,7 @@ package main
 // issuance was allowed with no fencing lease.
 
 import (
+	"encoding/json"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -127,6 +128,20 @@ func haIntentCorrupt(t *testing.T) {
 	}
 }
 
+// haIntentRepair makes the config readable again, as the end of a transient
+// read fault does: the bytes return, no HA writer runs. A writer that would
+// clear standby_synced is refused over an unreadable copy (CHAOS-148).
+func haIntentRepair(t *testing.T) {
+	t.Helper()
+	b, err := json.Marshal(haIntentLeader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(haConfigPath(), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 var haIntentLeader = &haConfig{Enabled: true, Role: "leader", PeerAddr: "10.0.0.9:50051", Token: "tok", Term: 3}
 
 // haIntentAssertGated: every HA-gated sink refuses, /healthz included.
@@ -194,9 +209,7 @@ func TestChaos71_UnreadableHAIntentOnTheResumeReadKeepsTheNodeGated(t *testing.T
 		t.Errorf("a persisting failure paged %d time(s) in one episode, want 1", got)
 	}
 
-	if err := saveHAConfig(haIntentLeader); err != nil {
-		t.Fatal(err)
-	}
+	haIntentRepair(t)
 	if h.step() {
 		t.Fatal("the retry loop kept running after a successful read")
 	}
@@ -231,9 +244,7 @@ func TestChaos71_FailedRevalidationReadKeepsTheNodeGated(t *testing.T) {
 	haIntentAssertGated(t, "after the failed revalidation read")
 	h.awaitParked()
 
-	if err := saveHAConfig(haIntentLeader); err != nil {
-		t.Fatal(err)
-	}
+	haIntentRepair(t)
 	if h.step() {
 		t.Fatal("the retry loop kept running after the revalidation succeeded")
 	}

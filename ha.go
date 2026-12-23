@@ -540,7 +540,7 @@ func (h *HAState) EnableAsLeader(peerAddr string, autoFailover bool) (string, er
 	// Persist HA config so leader restarts know HA is enabled. CHAOS-148: the
 	// error is reported, not dropped — an enable whose config never reached
 	// the disk leaves a leader no restart can recognise as one.
-	reportHAConfigPersistFailure("the HA enable", "leader", saveHAConfig(&haConfig{
+	reportHAConfigPersistFailure("the HA enable", "leader", saveNewScopeHAConfig(&haConfig{
 		Enabled:      true,
 		Token:        h.token,
 		PeerAddr:     peerAddr,
@@ -1699,7 +1699,7 @@ func (h *HAState) promote(reason string, opts ...promoteOpts) error {
 	// Update persisted config. CHAOS-148: the error is reported, not dropped —
 	// a promotion that never reached the disk restarts as the STANDBY it no
 	// longer is, leaving the pair with no leader.
-	reportHAConfigPersistFailure("the promotion to leader", "leader", saveHAConfig(cfg))
+	reportHAConfigPersistFailure("the promotion to leader", "leader", saveNewScopeHAConfig(cfg))
 
 	// Becoming leader makes the standby sync loop pointless — stop it so a
 	// manual/planned promotion (which runs outside the loop) doesn't leave it
@@ -2176,7 +2176,23 @@ func clearsStickyHAFacts(cfg *haConfig) bool {
 	return cfg.Role == "leader" && !cfg.StandbySynced
 }
 
-func writeHAConfigLocked(cfg *haConfig) error {
+// saveNewScopeHAConfig persists the config of a leadership scope this node has
+// just STARTED (a fresh enable, a promotion): a new token or term, which
+// inherits no standby_synced. There is nothing on disk it could wrongly clear,
+// so an unreadable copy does not refuse it. Refusing would strand the node: it
+// leads in memory, every restart finds the same unreadable file, and enabling
+// HA again could never repair it.
+func saveNewScopeHAConfig(cfg *haConfig) error {
+	haConfigWriteMu.Lock()
+	defer haConfigWriteMu.Unlock()
+	return noteHAConfigWrite(writeHAConfigScopeLocked(cfg, true))
+}
+
+func writeHAConfigLocked(cfg *haConfig) error { return writeHAConfigScopeLocked(cfg, false) }
+
+// writeHAConfigScopeLocked writes cfg; newScope says the caller has just
+// started the leadership scope it describes. Caller holds haConfigWriteMu.
+func writeHAConfigScopeLocked(cfg *haConfig, newScope bool) error {
 	// CHAOS-148: a MISSING file is an answer — HA was never configured here,
 	// so there is no sticky fact to keep and the write proceeds. Any other
 	// read fault (EACCES, EIO, a torn or trailing-garbage body, EMFILE under
@@ -2190,7 +2206,7 @@ func writeHAConfigLocked(cfg *haConfig) error {
 	switch {
 	case readErr == nil:
 		cfg = keepStickyHAFacts(cfg, onDisk)
-	case !errors.Is(readErr, fs.ErrNotExist) && clearsStickyHAFacts(cfg):
+	case !newScope && !errors.Is(readErr, fs.ErrNotExist) && clearsStickyHAFacts(cfg):
 		return fmt.Errorf("%w: %w", errHAStickyUnverifiable, readErr)
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")

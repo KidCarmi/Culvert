@@ -309,3 +309,46 @@ func TestCHAOS144_FenceMetricsPairStateWithMagnitude(t *testing.T) {
 		t.Fatalf("the cumulative counter must survive recovery")
 	}
 }
+
+// TestCHAOS144_APartlyAcceptedDeltaDoesNotRestartTheFence: a zombie control
+// plane can serve a delta whose chain carries an accepted epoch while its
+// target is stale. The payload is refused, so the node is still fenced and
+// "fenced since" must keep running; restarting it on every poll would hold the
+// row at warn forever.
+func TestCHAOS144_APartlyAcceptedDeltaDoesNotRestartTheFence(t *testing.T) {
+	withCHAOS144DPNode(t)
+	bindFreshAdmissionOwners(t)
+	if !dpObserveEpoch("config snapshot", 5) {
+		t.Fatal("epoch 5 should seed the ratchet")
+	}
+	c := &DataPlaneClient{}
+	c.lastVersion.Store(5)
+	reply := getConfigDeltaReply{
+		Mode: "delta", BaseVersion: 5, TargetVersion: 6,
+		Deltas:    []blocklistDelta{{Version: 6, Base: 5, Epoch: 5}},
+		Remainder: mustRemainder(t, ConfigSnapshot{Version: 6}),
+	}
+	poll := func() {
+		t.Helper()
+		if !c.applyDeltaReply(reply) || c.lastVersion.Load() != 5 {
+			t.Fatalf("precondition: the zombie delta was not refused (lastVersion %d)", c.lastVersion.Load())
+		}
+	}
+	poll()
+	aged := monoNanos() - int64(dpConfigFenceGrace) - int64(time.Second)
+	dpConfigFencedSince.Store(aged)
+	poll()
+	if got := dpConfigFencedSince.Load(); got != aged {
+		t.Errorf("a refused delta restarted the fence stamp (%d -> %d)", aged, got)
+	}
+	if got := checkDPConfigFence(); got.Status != diagFail {
+		t.Errorf("row after a sustained run of refused deltas = %q (%s), want fail", got.Status, got.Message)
+	}
+	// Control: a delta that passes whole lowers the fence.
+	if !fenceDeltaTarget(deltaEpochs{highest: 6, target: 6}) {
+		t.Fatal("a current delta must pass the fence")
+	}
+	if fenced, _, _, _ := dpConfigFenceState(); fenced {
+		t.Error("a fully accepted delta left the fence up")
+	}
+}

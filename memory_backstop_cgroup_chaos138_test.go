@@ -363,3 +363,50 @@ func TestCHAOS138_CapTooSmallStillRefusesAndNamesTheSource(t *testing.T) {
 		t.Errorf("message %q must name the cgroup file the too-small cap came from", c.Message)
 	}
 }
+
+// TestCHAOS138_MembershipIsResolvedAgainstTheMountRoot: /proc/self/cgroup names
+// a path from the HIERARCHY root, while the files live under the MOUNT, which
+// may show only a subtree (a container given a bind mount of its parent
+// cgroup). Membership /parent/worker under a mount of /parent is /worker.
+func TestCHAOS138_MembershipIsResolvedAgainstTheMountRoot(t *testing.T) {
+	const cap2 = int64(2) << 30
+	for _, tc := range []struct {
+		name, membership, mountDir, mountRoot, fstype, file string
+	}{
+		{"v2", "0::/parent/my worker\n", "", `/parent`, "cgroup2", "my worker/memory.max"},
+		{"v1", "4:memory:/parent/worker\n", "memory", `/parent`, "cgroup", "memory/worker/memory.limit_in_bytes"},
+		{"escaped_root", "0::/my parent/worker\n", "", `/my\040parent`, "cgroup2", "worker/memory.max"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := withCgroupTree(t, tc.membership, map[string]string{tc.file: fmt.Sprint(cap2)})
+			withMountinfo(t, fmt.Sprintf("41 23 0:29 %s %s rw,relatime - %s %s rw\n",
+				tc.mountRoot, filepath.Join(dir, tc.mountDir), tc.fstype, tc.fstype))
+			if p := probeCgroupMemoryLimit(); p.Limit != cap2 {
+				t.Errorf("limit = %d (read=%v), want %d: the cap on this process's own cgroup was not found", p.Limit, p.Read, cap2)
+			}
+		})
+	}
+}
+
+// TestCHAOS138_AMembershipOutsideTheMountIsNotSomebodyElsesCgroup is the
+// control: a directory that merely shares the name must not lend its cap.
+func TestCHAOS138_AMembershipOutsideTheMountIsNotSomebodyElsesCgroup(t *testing.T) {
+	dir := withCgroupTree(t, "0::/worker\n", map[string]string{
+		"memory.max": "max", "worker/memory.max": fmt.Sprint(int64(2) << 30),
+	})
+	withMountinfo(t, "41 23 0:29 /parent "+dir+" rw - cgroup2 cgroup2 rw\n")
+	if p := probeCgroupMemoryLimit(); p.Limit != 0 || !p.Read {
+		t.Errorf("limit = %d from %q (read=%v), want none: /parent/worker is another cgroup", p.Limit, p.Source, p.Read)
+	}
+}
+
+func withMountinfo(t *testing.T, content string) {
+	t.Helper()
+	f := filepath.Join(t.TempDir(), "mountinfo")
+	if err := os.WriteFile(f, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := procSelfMountinfo
+	t.Cleanup(func() { procSelfMountinfo = prev })
+	procSelfMountinfo = f
+}

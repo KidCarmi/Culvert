@@ -507,6 +507,24 @@ func autoGeoLabel(node *EnrolledNode) {
 	}
 }
 
+// saveIdentityLocked persists a changed node identity and reports whether the
+// file still holds the OLD one, which is the only case a caller may roll back.
+// fileutil.ErrReplacedNotSynced is a post-rename error: cluster.json already
+// pins the new serial, so rolling memory back (or refusing the certificate)
+// would create the very divergence the rollback exists to prevent — the node
+// keeps its old certificate and the next restart pins the new one. The landed
+// identity is kept and the unconfirmed directory sync is logged. Caller holds
+// mu for writing.
+func (cs *ClusterStore) saveIdentityLocked(nodeID string) error {
+	err := cs.saveLocked()
+	if errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		logger.Printf("Enrollment: node %q identity was written, but its directory sync failed; a power loss before the next save may lose it: %v",
+			sanitizeLog(nodeID), err)
+		return nil
+	}
+	return err
+}
+
 // RegisterNode adds a newly enrolled node to the registry and REPORTS whether
 // the registration became durable.
 //
@@ -532,7 +550,7 @@ func (cs *ClusterStore) RegisterNode(node *EnrolledNode) error {
 	prior, hadPrior := cs.st.Nodes[node.NodeID]
 	cs.st.Nodes[node.NodeID] = node
 	cs.markChangedLocked()
-	err := cs.saveLocked()
+	err := cs.saveIdentityLocked(node.NodeID)
 	if err != nil {
 		if hadPrior {
 			cs.st.Nodes[node.NodeID] = prior

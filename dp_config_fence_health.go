@@ -104,8 +104,10 @@ func noteDPConfigFenceRefusal(reason string) {
 	dpConfigFencedSince.CompareAndSwap(0, monoNanos())
 }
 
-// clearDPConfigFence records that an epoch stamp was ACCEPTED, so this node is
-// taking configuration from its control plane again. The cumulative count is
+// clearDPConfigFence records that a COMPLETE payload passed the fence, so this
+// node is taking configuration from its control plane again. Only
+// dpObserveEpoch calls it; a stamp that is part of a payload goes through
+// dpRatchetEpoch and leaves the fence up. The cumulative count is
 // left alone (it is history); only the current-state stamp and reason clear.
 func clearDPConfigFence() {
 	dpConfigFencedSince.Store(0)

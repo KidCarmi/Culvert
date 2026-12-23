@@ -124,6 +124,7 @@ func chaos142Client(reply json.RawMessage) (*DataPlaneClient, *atomic.Int32) {
 // companion gate below measures the unfenced cost in the same process, so the
 // two numbers are comparable on whatever machine runs them.
 func TestChaos142_FencedSnapshotIsNotMaterialized(t *testing.T) {
+	bindFreshAdmissionOwners(t)
 	const hosts = 1 << 20
 	chaos142Epochs(t, 9)
 	stale := chaos142Snapshot(100, 3, hosts) // epoch 3 < last seen 9: fenced out
@@ -165,6 +166,7 @@ func TestChaos142_FencedSnapshotIsNotMaterialized(t *testing.T) {
 // does not. Without this, a fix that simply stopped decoding snapshots would
 // pass the gate above while breaking every config update in the fleet.
 func TestChaos142_UnfencedSnapshotStillCostsItsDecode(t *testing.T) {
+	bindFreshAdmissionOwners(t)
 	setupProxyTest(t)
 	chaos142RestoreTrafficState(t)
 	const hosts = 1 << 20
@@ -223,6 +225,7 @@ func TestChaos142_PredicateAgreesWithTheAuthoritativeFence(t *testing.T) {
 // probe's epoch is a short-circuit for REJECTION only; had it been written as
 // an unconditional early dpObserveEpoch call it would have ratcheted here.
 func TestChaos142_RejectedSnapshotStillCannotRatchetTheEpoch(t *testing.T) {
+	bindFreshAdmissionOwners(t)
 	chaos142Epochs(t, 3)
 	// blocked_hosts far past maxSnapBlockedHosts, stamped with a HIGHER epoch.
 	overCap := chaos142Snapshot(200, 7, maxSnapBlockedHosts+1)
