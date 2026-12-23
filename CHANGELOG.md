@@ -1149,6 +1149,16 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   `pac_exceptions_load_failed` warn row on Infrastructure → Diagnostics states
   it and points to re-entering governance from the DIRECT Bypass Inventory card.
   Report-only; the served PAC and the store's load behavior are unchanged.
+- **Diagnostics names a scan sidecar whose window is narrower than this node's
+  (Product Experience).** When the remote scan sidecar refuses a body as larger
+  than its own `security.max_scan_mb` window (HTTP 413), the node forwards it
+  unscanned (fail-open, unchanged). That was counted only in the shared
+  `stat_scan_skipped` figure, which also counts bodies larger than the node's
+  own window, so telling a fleet misconfiguration from an accepted cost meant
+  querying the sidecar's `/health` by hand. A new `scan_sidecar_window_narrower`
+  warning shows the refusal count, how long ago the latest was, and the size
+  the sidecar must accept. It clears 24h after the last refusal. Report-only:
+  scanning, windows and posture are unchanged.
 
 - **The health report says when `CULVERT_CA_PROVENANCE` was rejected.** A
   value other than exactly `culvert-managed` or `imported` (for example

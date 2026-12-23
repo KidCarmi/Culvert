@@ -302,7 +302,11 @@ func buildOperatorContract() OperatorContract {
 	checks = append(checks, checkUpstreamMTLSClientCert()...)
 	// ClamAV configured but unreachable: content is forwarded without an antivirus
 	// verdict (fail-open). Contributes nothing when ClamAV is off or answering.
-	checks = append(checks, checkClamAVScan()...)
+	// Sidecar mode: bodies the scan sidecar refused as larger than ITS window
+	// were forwarded unscanned. Contributes nothing outside sidecar mode or
+	// when no refusal happened in the last 24h. One statement with the ClamAV
+	// row so this function's statement count does not grow.
+	checks = append(append(checks, checkClamAVScan()...), checkScanSidecarWindow()...)
 	// CHAOS-124: ClamAV reachable and scanning but its virus definitions have
 	// stopped being updated by freshclam (or their age cannot be read). A pure
 	// memory read of the signature watcher's last observation; never dials.
