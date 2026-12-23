@@ -14,12 +14,12 @@ mapped.
 | | |
 |---|---|
 | Findings in the register | 26 |
-| Confirmed | 19 |
+| Confirmed | 17 |
 | False positives (checked and cleared) | 3 |
 | Need an external licence | 2 |
 | Need legal review | 1 |
 | Need an owner decision | 2 |
-| Remediated in the product | 0 |
+| Remediated in the product, not yet verified on a real release | 1 (F-001) |
 | Verified closed | 0 |
 | Suppliers recorded | 21 |
 | Go modules declared | 140 (94 linked into `culvert`, 2 into `culvert-maint`) |
@@ -33,9 +33,9 @@ mapped.
 |---|---|---|
 | Internal development | READY | No conveyance. |
 | Internal QA | READY | No conveyance. |
-| Customer evaluation | HOLD | Conveys the image: F-001, F-003; default feeds F-007, F-008, F-009. |
+| Customer evaluation | HOLD | Conveys the image: F-003; default feeds F-007, F-008, F-009. |
 | Customer-managed Docker deployment | HOLD | Same as above. |
-| Commercial binary distribution | HOLD | F-001, F-002 (notices), F-008, F-009 (default feeds), F-012, F-021. |
+| Commercial binary distribution | HOLD | F-002 (frontend notices), F-008, F-009 (default feeds), F-012, F-021. |
 | Commercial container distribution | HOLD | The above plus F-003, F-005, F-006, F-010, F-011. |
 | Commercial OVA distribution | HOLD | Not on main; F-014 plus everything the container carries. |
 | Offline deployments | UNVERIFIED | No offline profile exists; defaults contact six third-party hosts (`egress.yaml`). |
