@@ -9,6 +9,15 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Diagnostics reports a data epoch marker startup could not read, or data a
+  newer build wrote (Product Experience).** Both were one startup log line.
+  Infrastructure → Diagnostics now shows `data_epoch_unreadable` (the maintenance agent's
+  runtime recovery treats such data as of unknown compatibility and will not
+  restore an earlier image onto it) or `data_epoch_newer` (this build is
+  running on data it was not built to read), as `warn` rows that name no path
+  and clear at the next start. Report-only: the marker and the boot are
+  unchanged.
+
 - **Diagnostics reports saved settings that startup refused.** When the saved
   decryption auto-exclusion tunables or support-bundle retention caps are
   outside the allowed range, startup still refuses them and runs the defaults,

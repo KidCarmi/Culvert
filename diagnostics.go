@@ -317,6 +317,9 @@ func buildOperatorContract() OperatorContract {
 	// PAC DIRECT-exception governance store unreadable/corrupt at boot: started
 	// empty. Contributes nothing unless startup failed to load it.
 	checks = append(checks, checkPACExceptionsLoadFailed()...)
+	// Data epoch marker unreadable, or written by a newer build, at boot.
+	// Contributes nothing when startup read a marker this build understands.
+	checks = append(checks, checkDataEpochPosture()...)
 	// Enabled alert webhooks whose latest delivery failed. Contributes nothing
 	// when every enabled webhook's latest recorded attempt succeeded.
 	checks = append(checks, checkAlertDelivery()...)
