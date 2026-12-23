@@ -738,6 +738,16 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   already deployed keep their old file: add `stop_grace_period: 60s` to the
   `dp` service in `/opt/culvert-dp/docker-compose.yml` and run
   `docker compose up -d`.
+- **The console names data-plane nodes that a cluster-CA rotation locked out.**
+  If a control plane restarts during a rotation and cannot reinstate the
+  previous CA, the nodes that had not renewed are refused at mTLS. Only a
+  startup log line said so, while the Cluster view kept showing the rotation as
+  "In Progress". The CA Rotation Progress panel now reads "Nodes locked out",
+  names the nodes and gives the recovery steps; `GET /api/cluster/rotation` adds
+  `stranded_nodes`; and the `cluster_ca` Diagnostics row fails with the count.
+  The runbook now says to revoke a stranded node before re-enrolling it, because
+  a new token is denied until then. What the control plane trusts is unchanged.
+
 - **The admin-panel IP allowlist can no longer lock out the admin who sets
   it, and a save that failed is no longer reported as saved (F11).**
   `POST /api/ui-allow-ips` accepted a list that left out the caller's own
@@ -1164,7 +1174,26 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   `pac_exceptions_load_failed` warn row on Infrastructure → Diagnostics states
   it and points to re-entering governance from the DIRECT Bypass Inventory card.
   Report-only; the served PAC and the store's load behavior are unchanged.
+- **Diagnostics names a scan sidecar whose window is narrower than this node's
+  (Product Experience).** When the remote scan sidecar refuses a body as larger
+  than its own `security.max_scan_mb` window (HTTP 413), the node forwards it
+  unscanned (fail-open, unchanged). That was counted only in the shared
+  `stat_scan_skipped` figure, which also counts bodies larger than the node's
+  own window, so telling a fleet misconfiguration from an accepted cost meant
+  querying the sidecar's `/health` by hand. A new `scan_sidecar_window_narrower`
+  warning shows the refusal count, how long ago the latest was, and the size
+  the sidecar must accept. It clears 24h after the last refusal. Report-only:
+  scanning, windows and posture are unchanged.
 
+- **Rules that share a priority can be fixed from the Policy panel.** When the
+  `policy_priority_ties` Diagnostics row warns, drag and move refuse the tied
+  rules, and the only remedy was a hand-written `PUT /api/policy?priority=`
+  call or an exported file edited and re-imported. Editing the first rule
+  listed at a shared priority now shows a Priority field and suggests a free
+  priority that keeps the current evaluation order; the other tied rules point
+  to it. The Edit button now opens the rule on its own row instead of the
+  first rule stored at that priority. The save uses the existing endpoint, its
+  version fence and its no-new-tie check; nothing is renumbered automatically.
 - **The health report says when `CULVERT_CA_PROVENANCE` was rejected.** A
   value other than exactly `culvert-managed` or `imported` (for example
   `culvert_managed` or `Culvert-Managed`) was logged once at boot and ignored,
@@ -1712,6 +1741,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   `reconcile.startup` operation result and `GET /v1/status`, and the agent logs
   it. The pass/fail verdict is unchanged. Found by the real-Docker
   requalification of the resume default.
+- **An OIDC identity provider with certificate verification turned off is no
+  longer invisible.** `tlsSkipVerify` on an OIDC profile was kept in a hidden
+  field of the Identity Providers form and reported only by a log line, so an
+  operator could neither see nor clear it from the GUI. The form now shows it
+  as a "Skip TLS certificate verification (unsafe)" checkbox, the provider card
+  marks it "TLS unverified!", and Diagnostics adds an `oidc_tls_unverified`
+  warning naming each enabled provider that skips verification (the OIDC
+  counterpart of `ldap_tls_unverified`). Authentication behavior is unchanged.
 - **Restore now works on the Docker Compose deployment.** A restore commit
   swapped `/data` by renaming the directory itself, with its staging and
   backup directories beside it in `/`. In the shipped compose file `/data` is a
@@ -3343,6 +3380,41 @@ with migration notes is in `docs/operator/socks5-policy.md` ("What changed").
   handling is unchanged, nothing appears on a node without SOCKS5, and
   `/ready` (default and `?strict=1`) is unchanged - it is unauthenticated, so
   it carries no posture row (`TestSOCKS5LegacyPolicyPosture_*`).
+- **A stale GeoIP database is now visible to Prometheus and Diagnostics, not
+  only to someone looking at the admin panel (`CHAOS-127`).** Culvert never
+  refreshes the GeoIP country database and never re-reads a loaded one, so a file installed once at deployment simply ages — and the only
+  staleness *judgement* in the product was a line of JavaScript in the Security
+  panel (`g.dbAgeDays > 90`). Measured with a database built 1096 days ago,
+  loaded and serving: `/metrics` carried 888 lines and none about the database,
+  `/ready` reported `geoip: ok`, and `/api/diagnostics` produced no row. The
+  `culvert_geo_*` series that look like coverage measure the resolution path's
+  load, and `culvert_geo_policy_unresolved_total` counts lookups that resolved
+  to *nothing* — a missing database's failure mode — so it stays at zero while a
+  stale database resolves confidently to whoever owned the prefix years ago.
+  What degrades is a `destCountry` rule, in the fail-open direction: traffic
+  configured to be blocked is allowed, and vice versa, silently and
+  self-consistently. Now exported as
+  `culvert_geoip_database_{loaded,age_seconds,build_timestamp_seconds,stale,age_unknown}`
+  — only on nodes that actually have a database, so a fleet-wide age rule is not
+  silently satisfied by the nodes that do not — with a `geoip_database_age`
+  Diagnostics row for the stale case and for the two shapes whose age cannot be
+  measured at all (no readable build epoch, or a build date in the future),
+  neither of which is ever reported as fresh. Alerting guidance, and why reading
+  `age_seconds` without `age_unknown` is the mistake to avoid, are in
+  `docs/operator/geoip-database-freshness.md`. Report-only: no rule, matcher,
+  lookup or loader behaviour changes, and nothing fails closed or affects
+  readiness.
+
+- **Replacing the GeoIP database now tells you it needs a restart
+  (`CHAOS-127`).** The panel advised "stale, consider updating", and an operator
+  who did exactly that saw nothing change: a loaded database is never re-read,
+  so the new file sat on disk while the old one kept serving. (A live reload is
+  deliberately not added — closing the in-use reader unmaps memory an in-flight
+  lookup may still be reading, which is a crash no recovery can catch.) A new
+  `geoip_database_pending_restart` Diagnostics row appears when the file on disk
+  carries a newer build than the database in use, meaning the download is done
+  and only a restart is outstanding; the panel's own warning now says to replace
+  the file **and restart**.
 
 - **Adding to the blocklist now reports what the gateway actually stored
   (Product Experience).** The admin UI's "Added N host(s)" / "Imported N hosts"
@@ -3582,6 +3654,21 @@ with migration notes is in `docs/operator/socks5-policy.md` ("What changed").
   without a key are served as before. The key is still scoped by peer and by
   operation kind, and a request without a key is still never deduplicated or
   recorded. An older agent ignores the new directory.
+- **The admin console now shows what a configuration rollback will change, and
+  what it did.** The Rollback button applied the stored version immediately
+  after a generic confirmation and then reported "Rolled back successfully",
+  discarding most of what `POST /api/config/versions` answers: the pre-flight
+  verdict (a version that cannot be restored) was never shown, and a rollback
+  that was applied but could not be written to disk (`rolled_back_not_durable`)
+  was reported as "Rollback failed" beside a raw JSON body, although the running
+  configuration had changed. The confirmation now carries the server's own
+  `dry_run` preview — which captured settings differ from the running
+  configuration, and the warnings — and the outcome stays on the Config
+  Versions panel: applied, applied with warnings, applied but not saved, or
+  refused with nothing changed. The comparison behind the preview and the
+  version diff also reports a rule whose action or conditions differ under the
+  same name and priority; it used to compare names only and said nothing. No
+  rollback behaviour, API field or status code changed.
 
 - **The "retaining rule … with unrecognized action" warning is now said once per
   fact, and only where it is true.** It was written on every bulk replace of
