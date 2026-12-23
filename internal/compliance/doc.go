@@ -11,8 +11,11 @@
 //     exception is expired or open-ended (Validate);
 //   - a built binary links only declared modules, and a notices file covers
 //     every one of them (CheckBinary, VerifyNotices);
-//   - a release profile is refused while a supplier it conveys has no
-//     established commercial right (ReleaseBlockers).
+//   - a profile is refused until every supplier use it covers (one component,
+//     one channel, one mode) is approved or has a verified not-applicable
+//     determination (ReleaseBlockers); a right to one use never carries to
+//     another, and the profiles themselves cannot be relaxed from the
+//     registry (MandatoryStrictProfiles).
 //
 // The package decides nothing about law. A record states what a reviewer
 // established and where the evidence is; a `baseline` record is a tracked

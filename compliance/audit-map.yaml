@@ -31,10 +31,12 @@ originals:
   - ref: R01
     priority: P0
     title: OpenPhish is enabled on the normal install path
-    findings: [F-008]
+    findings: [F-008, F-042]
     assessment: agreed-extended
     note: >-
-      Same conclusion from the same call chain. Added: the terms were read
+      Same conclusion from the same call chain. The audit asked that
+      unauthorised requests stop in CI too: the test suite makes them on every
+      run (F-042). Added: the terms were read
       (non-commercial community feed), and one storage-path flag enables the
       feed together with the scanner, so there is no way to run one provider
       without the other.
