@@ -192,7 +192,7 @@ func handleInspectNativeALPN(w http.ResponseWriter, r *http.Request, rawUpstream
 	if up == "h2" {
 		downstreamProtos = []string{"h2"}
 	}
-	clientTLS := tls.Server(readerConn{Conn: rawClient, r: peekBuf}, newMITMClientConfigForALPN(downstreamProtos))
+	clientTLS := tls.Server(readerConn{Conn: rawClient, r: peekBuf, tunnelHost: hostOnly}, newMITMClientConfigForALPN(downstreamProtos))
 	if err := clientTLS.HandshakeContext(r.Context()); err != nil {
 		clientTLS.Close()                                                                                                                                         //nolint:errcheck // best-effort cleanup
 		upstreamTLS.Close()                                                                                                                                       //nolint:errcheck // best-effort cleanup
@@ -393,7 +393,7 @@ func peekClientALPN(br *bufio.Reader) ([]string, error) {
 // correctness gap.
 func newMITMClientConfigForALPN(protos []string) *tls.Config {
 	return &tls.Config{
-		GetCertificate: func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) { return certMgr.GetCert(chi) },
+		GetCertificate: mitmGetCertificate,
 		MinVersion:     tls.VersionTLS12,
 		NextProtos:     protos,
 	}

@@ -697,6 +697,13 @@ func validateCABundle(data []byte, passphrase string) error {
 	if err := cm.ImportBundle(plaintext); err != nil {
 		return fmt.Errorf("import: %w", err)
 	}
+	// ImportBundle does not compare the key with the certificate. Committing a
+	// pair that does not match would replace this node's CA with one that
+	// cannot sign a leaf. Only this cause is refused: the validity window is
+	// read against the restoring host's clock and is not restore's to judge.
+	if err := cm.Usable(); errors.Is(err, ca.ErrCAKeyMismatch) {
+		return fmt.Errorf("import: %w", err)
+	}
 	return nil
 }
 
