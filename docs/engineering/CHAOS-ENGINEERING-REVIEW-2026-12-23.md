@@ -310,6 +310,7 @@ with that toolchain — **not** the container's older `golangci-lint` on `PATH`
 | CDR surface | `go test -run 'CDR\|Cdr\|cdr' -count=1 .` | pass (4.6 s) |
 | CDR surface under race | `go test -race -count=1 -run 'TestCDRSentinel_\|CDR\|Cdr' .` | pass (24.7 s) |
 | Root determinism (the Deep gate's own command, root package) | `TEST_SEED=20260421 go test -count=2 -shuffle=on -timeout=25m .` | pass (917 s) |
+| Isolation of the shared globals these gates touch | `TEST_SEED=20260421 go test -count=2 -shuffle=on -run 'CDR\|Cdr\|cdr\|Storage\|Support' .` | pass (12.5 s) |
 | Vet | `go vet ./...` | clean |
 | Module tidiness | `go mod tidy -diff` | no drift |
 | Build | `CGO_ENABLED=0 go build -ldflags="-s -w" -o culvert .` | pass |
@@ -317,6 +318,7 @@ with that toolchain — **not** the container's older `golangci-lint` on `PATH`
 | Lint, diff-scoped (the gate's own command) | `golangci-lint run --timeout=10m --new-from-rev origin/main` | 0 issues |
 | Lint, complexity on the whole tree | `golangci-lint run --no-config --default=none -E cyclop,funlen,gocognit,nestif ./...` | 130 pre-existing findings tree-wide, **none in `cdrstore.go`** — the declaration-line blind spot `--new-from-rev` cannot see is covered |
 | Guidance checker | `python3 docs/agent-context/check.py` | pass |
+| Product contracts | `go run ./cmd/contractcheck impact -base origin/main` | no contract code paths touched |
 
 Not run, and why: `go test ./...` across every package and the sharded
 race/coverage lanes (the change is confined to the root package's CDR adapter;
