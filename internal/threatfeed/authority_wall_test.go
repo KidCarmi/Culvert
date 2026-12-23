@@ -123,7 +123,13 @@ var awNonMutators = map[string]string{
 	"SeedSyncSuccessForTest": "test seam: sync status", "SetDBPathForTest": "test seam: the database path",
 	"SetEnabledForTest":  "test seam: the enabled flag",
 	"AdoptAllowlistSeed": "explicit seeded-list adoption (CLU-010): proves the seed as it stands, changes no contents (adopt_seed_test.go)",
-	"SetGenerations":     "wiring: injects the write-generation tracker (internal/storegen); changes no contents",
+	"SetSources":         "which lists are fetched and the URLhaus credential; not the allowlist, takes effect at the next sync",
+	"ApplySources":       "which lists are fetched; removes the feed data of a list turned off, never the allowlist",
+	"HoldSources":        "startup ordering gate for scheduled rounds; changes no contents",
+	"ReleaseSources":     "startup ordering gate for scheduled rounds; changes no contents",
+	"Sources":            "reader", "SourceStatuses": "reader",
+	"SetSourceURLsForTest": "test seam: the supplier URLs",
+	"SetGenerations":       "wiring: injects the write-generation tracker (internal/storegen); changes no contents",
 }
 
 var awNoOps = map[string]func(t *testing.T, tf *Feed){

@@ -1664,6 +1664,30 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
           </div>
           <div id="sec-scan-action-status" style="display:none;margin-top:10px;font-size:.8rem"></div>
 
+          <!-- Threat list sources: which third-party lists this node downloads -->
+          <div style="margin-top:20px;border-top:1px solid var(--border);padding-top:16px">
+            <div style="font-weight:600;font-size:.9rem;margin-bottom:4px">Threat list sources</div>
+            <div style="font-size:.75rem;color:var(--muted);margin-bottom:10px;max-width:760px">
+              Lists this node downloads from third parties. Each supplier sets its own terms of use, and some
+              restrict commercial use or require an account: confirm that your organisation's use is permitted.
+              Turning a list off stops the downloads and removes that list's entries at once. A list that fails
+              to update keeps enforcing its last good copy and is shown as not healthy.
+            </div>
+            <div id="sec-feed-sources" style="display:grid;gap:8px;max-width:760px"></div>
+            <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <input type="password" class="input" id="sec-feed-urlhaus-key" autocomplete="new-password" style="width:300px"
+                     placeholder="abuse.ch Auth-Key for URLhaus" aria-label="abuse.ch Auth-Key for URLhaus">
+              <button class="btn ghost sm" data-click="saveFeedAuthKey">Save key</button>
+              <button class="btn ghost sm" data-click="clearFeedAuthKey">Remove key</button>
+              <span id="sec-feed-key-state" style="font-size:.75rem;color:var(--muted)"></span>
+            </div>
+            <div style="font-size:.72rem;color:var(--muted);margin-top:6px;max-width:760px">
+              The key is your own abuse.ch account credential. It is stored on this node only and is never shown again.
+              With a key the node downloads the authenticated URLhaus export, which lists recent entries.
+            </div>
+            <div id="sec-feed-sources-status" style="display:none;margin-top:8px;font-size:.8rem"></div>
+          </div>
+
           <!-- YARA rule editor (Tier 3.1 + 3.2) -->
           <div style="margin-top:20px;border-top:1px solid var(--border);padding-top:16px">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
@@ -5734,6 +5758,9 @@ document.addEventListener('click', e => {
 
     // ── Threat feeds / YARA / scanning ──
     case 'syncThreatFeeds':   syncThreatFeeds(); break;
+    case 'toggleFeedSource':  toggleFeedSource(arg, arg2); break;
+    case 'saveFeedAuthKey':   saveFeedAuthKey(); break;
+    case 'clearFeedAuthKey':  clearFeedAuthKey(); break;
     case 'reloadYARA':        reloadYARA(); break;
     case 'newYARARule':       newYARARule(); break;
     case 'validateYARARule':  validateYARARule(); break;
@@ -10153,6 +10180,7 @@ async function loadSecScanStatus() {
         fs.textContent = s.threat_feed_last_sync ? 'Last sync: ' + new Date(s.threat_feed_last_sync).toLocaleTimeString() : '';
       }
     }
+    loadFeedSources();
     const fb = document.getElementById('sec-feed-blocked');
     if (fb) fb.textContent = s.stat_feed_blocked ? s.stat_feed_blocked + ' blocked' : '';
 
@@ -10201,6 +10229,105 @@ async function loadSecScanStatus() {
     setMetric('sec-scan-late-discard', s.stat_scan_late_discard, 1, 10);
     setMetric('sec-decompress-bombs', s.stat_decompress_bombs, 1, 10);
   } catch(e) { console.error(e); }
+}
+
+// ── Threat list sources (which third-party lists this node downloads) ──────
+const FEED_STATE_LABEL = {
+  disabled: ['Off', 'var(--muted)'],
+  never_synced: ['Not downloaded yet', 'var(--yellow)'],
+  healthy: ['Up to date', 'var(--green)'],
+  stale: ['Out of date', 'var(--yellow)'],
+  access_refused: ['Refused by the supplier', 'var(--red)'],
+  failing: ['Update failing', 'var(--red)'],
+};
+
+const FEED_REASON_TEXT = {
+  access_refused: 'The supplier refused the request. It may require an account key, or the saved key is wrong or expired.',
+  rate_limited: 'The supplier is limiting requests from this address.',
+  http_error: 'The supplier answered with an error.',
+  network: 'This node could not reach the supplier.',
+  empty: 'The supplier returned an empty list, so the previous copy was kept.',
+  invalid: 'The supplier returned something that is not a list, so the previous copy was kept.',
+};
+
+function renderFeedSources(view) {
+  const box = document.getElementById('sec-feed-sources');
+  if (!box || !view) return;
+  const isAdmin = window.currentRole === 'admin';
+  box.innerHTML = (view.sources || []).map(src => {
+    const [label, color] = FEED_STATE_LABEL[src.state] || [src.state, 'var(--muted)'];
+    const last = src.last_success && !String(src.last_success).startsWith('0001-')
+      ? 'last good download ' + new Date(src.last_success).toLocaleString() : 'no successful download recorded';
+    const detail = [
+      (src.entries || 0).toLocaleString() + ' domains enforced',
+      src.enabled ? last : '',
+      src.http_status ? 'HTTP ' + src.http_status : '',
+      src.authenticated ? 'using your key' : '',
+    ].filter(Boolean).join(' · ');
+    const btn = isAdmin
+      ? '<button class="btn ghost sm" data-click="toggleFeedSource" data-arg="' + escHtml(src.id) + '" data-arg2="' + (src.enabled ? 'off' : 'on') + '">' + (src.enabled ? 'Turn off' : 'Turn on') + '</button>'
+      : '';
+    return '<div style="background:var(--surface2);border-radius:8px;padding:10px;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap">'
+      + '<div><div style="font-weight:600;font-size:.85rem">' + escHtml(src.name) + ' <span style="font-weight:500;color:' + color + '">· ' + escHtml(label) + '</span></div>'
+      + '<div style="font-size:.75rem;color:var(--muted);margin-top:2px">' + escHtml(detail) + '</div>'
+      + (src.reason ? '<div style="font-size:.75rem;color:var(--muted);margin-top:2px">' + escHtml(FEED_REASON_TEXT[src.reason] || src.reason) + '</div>' : '')
+      + '</div>' + btn + '</div>';
+  }).join('');
+  const ks = document.getElementById('sec-feed-key-state');
+  if (ks) ks.textContent = view.urlhaus_auth_key_set ? 'A key is saved.' : 'No key saved.';
+}
+
+async function loadFeedSources() {
+  try {
+    renderFeedSources(await api('/api/security-scan/feeds/sources'));
+  } catch (e) { /* the status tiles above already report a load failure */ }
+}
+
+async function postFeedSources(body, okText) {
+  const st = document.getElementById('sec-feed-sources-status');
+  st.style.display = 'block';
+  st.style.color = 'var(--muted)';
+  st.textContent = 'Saving…';
+  try {
+    const view = await api('/api/security-scan/feeds/sources', { method: 'POST', body: body });
+    renderFeedSources(view);
+    st.style.color = 'var(--green)';
+    st.textContent = okText + (view.removed_domains ? ' ' + view.removed_domains.toLocaleString() + ' domains removed.' : '');
+    loadSecScanStatus();
+  } catch (e) {
+    st.style.color = 'var(--red)';
+    st.textContent = 'Not saved: ' + e.message;
+  }
+}
+
+async function toggleFeedSource(id, to) {
+  if (id !== 'urlhaus' && id !== 'openphish') return;
+  const on = to === 'on';
+  if (!on) {
+    const ok = await confirmAction('Turn this list off?',
+      'This node stops downloading the list and removes its entries now. Destinations only this list covered will no longer be blocked by it.',
+      'Turn off');
+    if (!ok) return;
+  }
+  const body = {};
+  body[id] = on;
+  postFeedSources(body, on ? 'List turned on. It downloads at the next refresh.' : 'List turned off.');
+}
+
+function saveFeedAuthKey() {
+  const el = document.getElementById('sec-feed-urlhaus-key');
+  const key = (el.value || '').trim();
+  if (!key) return;
+  el.value = '';
+  postFeedSources({ urlhaus_auth_key: key }, 'Key saved. It is used at the next refresh.');
+}
+
+async function clearFeedAuthKey() {
+  const ok = await confirmAction('Remove the saved key?',
+    'The abuse.ch key is deleted from this node. URLhaus downloads go back to the credential-less address, which the supplier may refuse.',
+    'Remove key');
+  if (!ok) return;
+  postFeedSources({ urlhaus_auth_key: '' }, 'Key removed.');
 }
 
 async function syncThreatFeeds() {

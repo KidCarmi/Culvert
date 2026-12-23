@@ -112,9 +112,12 @@ func TestIsLinkedWorktreeGitfile(t *testing.T) {
 		"gitdir: ../.git/modules/sub":                  false,
 		"gitdir: /repo/.git/worktrees/w1/modules/sub":  false,
 		"gitdir: /srv/worktrees/repo/.git/modules/sub": false,
-		"gitdir: /srv/worktrees/w1":                    false,
-		"/repo/.git/worktrees/w1":                      false,
-		"":                                             false,
+		// git init --separate-git-dir: the git directory is not named .git.
+		"gitdir: /srv/metadata/worktrees/w1": true,
+		// A submodule whose own path ends in worktrees/<name>.
+		"gitdir: /repo/.git/modules/worktrees/w1": false,
+		"/repo/.git/worktrees/w1":                 false,
+		"":                                        false,
 	} {
 		if got := isLinkedWorktreeGitfile(content); got != want {
 			t.Errorf("isLinkedWorktreeGitfile(%q) = %v, want %v", content, got, want)

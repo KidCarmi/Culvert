@@ -1856,6 +1856,34 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   before the origin is dialled. **Behaviour change:** a WebSocket upgrade to
   a URL on the threat feed is refused with the block page. Proven by
   `TestWebSocketUpgradeHeaders_DoNotBypassURLThreatBlock`.
+- **An admin-console session cookie no longer authenticates proxied traffic.**
+  The console cookie (`ps_ui_session`) and the proxy session cookie
+  (`ps_session`) share one signing key and one payload, so a console token
+  copied into `ps_session` was accepted by the proxy as an authenticated
+  identity with source `local`. Any console account could do it, a read-only
+  viewer included, although such an account has no proxy credential. The
+  proxy now refuses a console-minted token; the console already refused the
+  opposite direction. Proxy sessions issued by OIDC or SAML are unaffected.
+- **Deleting an account revokes its sessions for as long as they could last.**
+  The revocation lasted for the session timeout in force at the deletion. If
+  the timeout had been lowered since the account logged in, its cookie outlived
+  the revocation, and re-creating the username let the old cookie in. The
+  revocation now covers cookies issued under the earlier, longer timeout, and a
+  repeat deletion never shortens it. Known limit: the earlier timeout is
+  forgotten at a restart.
+- **A URL on the threat feed is blocked however its path is spelled.**
+  `/dl//payload.exe` and `/dl/./payload.exe` did not match a listed
+  `/dl/payload.exe`, on plain HTTP and inside inspected tunnels alike.
+- **An interim response no longer mispairs replies on an inspected HTTP/1.1
+  connection.** A `100` or `103` from the origin was delivered as the final
+  response, so every later response was scanned and logged against the wrong
+  request. Interim responses are now dropped, which also drops `103 Early
+  Hints` preload hints under inspection.
+- **Uploading an unusable inspection CA no longer replaces the working one.**
+  A CA that is expired, not yet valid, or whose key usage forbids signing
+  certificates was accepted and written over the active CA. Inspected
+  connections then failed, and with an expired one the next start came up with
+  no CA. The upload is now refused with the reason.
 
 - **A URL-category pattern written as a Unicode domain name, or with
   surrounding whitespace, now matches its destination.** Category patterns are

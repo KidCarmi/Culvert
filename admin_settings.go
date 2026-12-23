@@ -422,6 +422,7 @@ func applyAdminServices(s *AdminSettings) {
 		metricsToken = s.MetricsToken
 	}
 	applyAdminTrafficPseudonym(s)
+	applyAdminThreatFeedSources(s)
 	if s.LogLevel != "" {
 		SetLogLevel(ParseLogLevel(s.LogLevel))
 	}
@@ -995,6 +996,7 @@ func saveAdminSettingsWithOverrides(ov adminSaveOverrides) error {
 		TrustedProxyCIDRs:     ListTrustedProxyCIDRs(),
 		LegacyLDAPRetired:     legacyLDAPRetired(),
 	}
+	snapshotThreatFeedSources(&s)
 	// ADR-0066 RC3: the trusted-proxy and RC3 sentinels are stamped per
 	// setting — only those a door has claimed (this request's or an earlier
 	// one, or the loaded file's), never all of them because this save ran.

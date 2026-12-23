@@ -67,8 +67,22 @@ func DashboardCounts(r *Registry) string {
 		}
 		fmt.Fprintf(&b, "| `%s` | %s | %d | %d |\n", pr.ID, verdict, len(blockers), covered)
 	}
+	writeQualificationTable(&b, r)
 	b.WriteString(CountsEnd + "\n")
 	return b.String()
+}
+
+// writeQualificationTable lists every qualification record with the state it
+// actually reached, and names the suppliers nobody has reviewed yet.
+func writeQualificationTable(b *strings.Builder, r *Registry) {
+	b.WriteString("\n| Qualification record | Role | Recommendation | State reached |\n|---|---|---|---|\n")
+	for i := range r.Qualifications.Records {
+		q := &r.Qualifications.Records[i]
+		fmt.Fprintf(b, "| `%s` %s | %s | %s | %s |\n", q.ID, q.Component, q.Role, q.Decision, q.State)
+	}
+	if un := UnreviewedSuppliers(r); len(un) > 0 {
+		fmt.Fprintf(b, "\nSuppliers with no qualification record yet (%d): %s\n", len(un), strings.Join(un, ", "))
+	}
 }
 
 // CheckDashboard reports whether page carries the current generated block.

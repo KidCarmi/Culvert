@@ -557,6 +557,17 @@ var configSurfaces = []configSurfaceRow{
 	// sentinel row is needed.
 	{ID: "decryption_redact_hosts", Kind: kindConfig, Owner: "decRedact", AdminDurable: true,
 		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "DecryptionRedactHosts"}}},
+	// Threat-feed sources (threatfeed_sources.go): which third-party lists this
+	// node fetches. Node-local and AdminDurable-only: each node's operator
+	// decides what that node requests from a supplier, and the Auth-Key is that
+	// operator's own credential (OFF export/import, version-rollback, CP→DP).
+	{ID: "threat_feed_urlhaus_off", Kind: kindConfig, Owner: "threatFeed", AdminDurable: true,
+		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "ThreatFeedURLhausOff"}}},
+	{ID: "threat_feed_openphish_off", Kind: kindConfig, Owner: "threatFeed", AdminDurable: true,
+		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "ThreatFeedOpenPhishOff"}}},
+	{ID: "threat_feed_urlhaus_auth_key", Kind: kindConfig, Owner: "threatFeed", AdminDurable: true, Sensitive: true,
+		Note:     "the operator's abuse.ch Auth-Key; persisted raw in the 0600 admin_settings file, never returned by the API",
+		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "ThreatFeedURLhausAuthKey"}}},
 	// PR3 Option B node-local pseudonym key. Sensitive + AdminDurable-only (0600 file,
 	// like metrics_token): OFF export/import, version-rollback, and CP→DP — a
 	// per-appliance privacy secret; fleet-wide key sync is the deferred B3 follow-up.

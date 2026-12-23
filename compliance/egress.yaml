@@ -89,8 +89,11 @@ hosts:
     supplier: SUP-OPENPHISH
     default_on: true
     control: >-
-      No per-source switch (finding F-008). Fetched whenever the threat feed
-      is active, which every shipped deployment makes it (-threat-feed-db).
+      Turn the OpenPhish list off under Security, Threat list sources (POST
+      /api/security-scan/feeds/sources with openphish=false); the node stops
+      the requests and removes the list's entries. On by default whenever the
+      threat feed is active, which every shipped deployment makes it
+      (-threat-feed-db).
   - host: quay.io
     class: install
     supplier: SUP-ETCD
@@ -111,11 +114,16 @@ hosts:
   - host: token.actions.githubusercontent.com
     class: reference
     note: Pinned Sigstore certificate issuer, compared as a string and never dialed.
+  - host: urlhaus-api.abuse.ch
+    class: feed-sync
+    supplier: SUP-ABUSECH-URLHAUS
+    default_on: false
+    control: Contacted only after the operator saves their own abuse.ch Auth-Key (Security, Threat list sources, or POST /api/security-scan/feeds/sources); it then replaces urlhaus.abuse.ch. Removing the key or turning the URLhaus list off stops it.
   - host: urlhaus.abuse.ch
     class: feed-sync
     supplier: SUP-ABUSECH-URLHAUS
     default_on: true
-    control: No per-source switch and no credential support (findings F-007, F-009). Same trigger as openphish.com.
+    control: Turn the URLhaus list off under Security, Threat list sources (POST /api/security-scan/feeds/sources with urlhaus=false); the node stops the requests and removes the list's entries. Same trigger as openphish.com.
   - host: www.w3.org
     class: reference
     note: XML and SAML namespace identifiers.

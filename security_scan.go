@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/KidCarmi/Culvert/internal/alerts"
 	"github.com/KidCarmi/Culvert/internal/scanexcl"
@@ -333,6 +334,9 @@ func secScanStatusMapRemote(counters secscan.CounterSnapshot) map[string]interfa
 	m["threat_feed_interval"] = feedInterval.String()
 	feedOK, feedLastSuccess, feedErr := globalThreatFeed.SyncStatus()
 	m["threat_feed_sync_ok"] = feedOK
+	// Per list: on or off, and healthy / stale / refused / failing. No URL
+	// and no error text, so nothing here can carry the supplier credential.
+	m["threat_feed_sources"] = globalThreatFeed.SourceStatuses(time.Now())
 	m["threat_feed_last_success"] = feedLastSuccess
 	if feedErr != "" {
 		m["threat_feed_sync_error"] = feedErr
@@ -418,6 +422,7 @@ func secScanStatusMap() map[string]interface{} {
 		"threat_feed_last_sync":    feedLastSync,
 		"threat_feed_interval":     feedInterval.String(),
 		"threat_feed_sync_ok":      feedOK,
+		"threat_feed_sources":      globalThreatFeed.SourceStatuses(time.Now()),
 		"threat_feed_last_success": feedLastSuccess,
 		"cache_size":               cacheSize,
 		"cache_hits":               hits,

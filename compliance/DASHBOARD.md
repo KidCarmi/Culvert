@@ -40,7 +40,7 @@ disagree:
 | Original audit findings mapped | 24 of 24 | |
 | Suppliers recorded | 21 | |
 | Go modules declared | 140 | |
-| Hosts declared | 21 | |
+| Hosts declared | 22 | |
 
 | Profile | Mechanical verdict | Undecided uses | Uses covered |
 |---|---|---|---|
@@ -51,6 +51,23 @@ disagree:
 | `commercial-container` | REFUSED | 20 | 20 |
 | `commercial-ova` | REFUSED | 37 | 37 |
 | `managed-service` | REFUSED | 1 | 0 |
+
+| Qualification record | Role | Recommendation | State reached |
+|---|---|---|---|
+| `Q-OPENPHISH` OpenPhish community phishing feed | incumbent | KEEP_WITH_COMMERCIAL_LICENSE | RESEARCHED |
+| `Q-CERTPL-WARNING-LIST` CERT Polska Warning List | candidate | QUALIFY_ALTERNATIVE | RESEARCHED |
+| `Q-PHISHING-DATABASE` Phishing.Database active domain and link lists | candidate | QUALIFY_ALTERNATIVE | RESEARCHED |
+| `Q-URLHAUS` abuse.ch URLhaus malware URL list | incumbent | MAKE_CUSTOMER_CONFIGURABLE | RESEARCHED |
+| `Q-UT1` UT1 (Université Toulouse Capitole) category lists | incumbent | KEEP_WITH_COMPLIANCE_CHANGES | RESEARCHED |
+| `Q-NETHSERVER-MIRROR` Default download location for the UT1 lists (NethServer mirror on GitHub) | incumbent | REPLACE_AFTER_APPROVAL | RESEARCHED |
+| `Q-UT1-OFFICIAL-DOWNLOAD` UT1 official HTTPS download | candidate | QUALIFY_ALTERNATIVE | RESEARCHED |
+| `Q-DBIP` DB-IP IP to Country Lite database | incumbent | KEEP_WITH_COMPLIANCE_CHANGES | RESEARCHED |
+| `Q-ALPINE-BASE` Container runtime base (Alpine with ca-certificates, tzdata, BusyBox) | incumbent | KEEP | TESTED |
+| `Q-ALPINE-MINIMAL` Minimal Alpine root (BusyBox, musl, CA bundle, tzdata; no apk, OpenSSL or zlib) | candidate | QUALIFY_ALTERNATIVE | TESTED |
+| `Q-DISTROLESS-STATIC` Distroless static (Debian 13) runtime base | candidate | HOLD | TESTED |
+| `Q-SCRATCH` Empty (scratch) runtime base with CA bundle and zoneinfo copied in | candidate | REJECT | TESTED |
+
+Suppliers with no qualification record yet (14): SUP-GO-DEPENDENCIES, SUP-FRONTEND-DEPENDENCIES, SUP-CLAMAV, SUP-CLAMAV-SIGNATURES, SUP-PUBLIC-IP-AWS, SUP-PUBLIC-IP-ICANHAZIP, SUP-MOZILLA-DETECTPORTAL, SUP-DOCKER, SUP-GITHUB, SUP-SIGSTORE, SUP-ETCD, SUP-PROMETHEUS, SUP-GRAFANA, SUP-CANONICAL-UBUNTU
 <!-- counts:end -->
 
 ## Release readiness
