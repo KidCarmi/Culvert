@@ -346,3 +346,56 @@ func TestValidateConfigBackup_DefaultAction(t *testing.T) {
 		}
 	}
 }
+
+// A rollback replaces the whole rule, so a rule that keeps its name and
+// priority but not its settings must appear in the comparison.
+func TestDiffPolicyRules_ReportsContentChange(t *testing.T) {
+	on, off := true, false
+	base := PolicyRule{ID: "01A", Priority: 5, Name: "r", Action: ActionAllow, DestFQDN: "a.example.com"}
+	with := func(f func(*PolicyRule)) PolicyRule { r := base; f(&r); return r }
+	for _, tc := range []struct {
+		name string
+		from PolicyRule
+		to   PolicyRule
+		want bool
+	}{
+		{"action", base, with(func(r *PolicyRule) { r.Action = ActionDrop }), true},
+		{"destination", base, with(func(r *PolicyRule) { r.DestFQDN = "b.example.com" }), true},
+		{"disabled", base, with(func(r *PolicyRule) { r.Enabled = &off }), true},
+		{"schedule", base, with(func(r *PolicyRule) { r.Schedule = &PolicySchedule{Days: []string{"mon"}} }), true},
+		{"other profile, same name", with(func(r *PolicyRule) { r.FileProfileID = "P1" }), with(func(r *PolicyRule) { r.FileProfileID = "P2" }), true},
+		{"identical", base, base, false},
+		{"counters and stamps", base, with(func(r *PolicyRule) { r.HitCount, r.LastHit, r.ModifiedAt, r.ModifiedBy = 9, "x", "y", "z" }), false},
+		{"explicit defaults", base, with(func(r *PolicyRule) {
+			r.Enabled, r.LogTraffic, r.StripALPN, r.RuleType, r.DestCountry = &on, &on, &on, "access", []string{}
+		}), false},
+		{"backfilled ids", base, with(func(r *PolicyRule) { r.ID, r.FileProfileID = "01B", "P1" }), false},
+	} {
+		var changes []configChange
+		diffPolicyRules([]PolicyRule{tc.from}, []PolicyRule{tc.to}, &changes)
+		if got := len(changes) == 1; got != tc.want {
+			t.Errorf("%s: reported = %v, want %v (%+v)", tc.name, got, tc.want, changes)
+		}
+	}
+}
+
+// Rules that share a priority evaluate in stored order: losing one, or
+// swapping two, is a change even though every priority is still present.
+func TestDiffPolicyRules_TiedPriorities(t *testing.T) {
+	a := []PolicyRule{{Priority: 5, Name: "first"}, {Priority: 5, Name: "second"}}
+	for name, b := range map[string][]PolicyRule{
+		"one removed": {{Priority: 5, Name: "second"}},
+		"swapped":     {{Priority: 5, Name: "second"}, {Priority: 5, Name: "first"}},
+	} {
+		var changes []configChange
+		diffPolicyRules(a, b, &changes)
+		if len(changes) != 1 {
+			t.Errorf("%s: %d changes, want 1", name, len(changes))
+		}
+	}
+	var none []configChange
+	diffPolicyRules(a, a, &none)
+	if len(none) != 0 {
+		t.Errorf("identical tied rules reported as changed: %+v", none)
+	}
+}

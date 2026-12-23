@@ -61,7 +61,7 @@ const registryDir = "compliance"
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: compliancecheck verify | egress | licenses | propose | binary | notices | verify-notices | packages | release")
+		fmt.Fprintln(os.Stderr, "usage: compliancecheck verify | egress | licenses | propose | binary | notices | verify-notices | packages | release | dashboard")
 		os.Exit(2)
 	}
 	if err := run(os.Args[1], os.Args[2:], os.Stdout); err != nil {
@@ -94,6 +94,8 @@ func run(cmd string, args []string, out io.Writer) error {
 		return runPackages(args, out)
 	case "release":
 		return runRelease(reg, args, out)
+	case "dashboard":
+		return runDashboard(reg, args, out)
 	}
 	return fmt.Errorf("unknown command %q", cmd)
 }
@@ -367,6 +369,36 @@ func runRelease(reg *compliance.Registry, args []string, out io.Writer) error {
 	}
 	say(out, "profile %s: no supplier blocks release\n", *profile)
 	return nil
+}
+
+// runDashboard prints the generated counts block, or with -write replaces it
+// in compliance/DASHBOARD.md.
+func runDashboard(reg *compliance.Registry, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("dashboard", flag.ContinueOnError)
+	write := fs.Bool("write", false, "rewrite the counts block in compliance/DASHBOARD.md")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	block := compliance.DashboardCounts(reg)
+	if !*write {
+		say(out, "%s", block)
+		return nil
+	}
+	const page = registryDir + "/DASHBOARD.md"
+	data, err := os.ReadFile(page)
+	if err != nil {
+		return err
+	}
+	text := string(data)
+	start := strings.Index(text, compliance.CountsBegin)
+	end := strings.Index(text, compliance.CountsEnd)
+	if start < 0 || end < start {
+		return fmt.Errorf("%s has no counts markers", page)
+	}
+	text = text[:start] + strings.TrimSuffix(block, "\n") + text[end+len(compliance.CountsEnd):]
+	// The path is the compile-time constant above and the page is a public
+	// document; gosec taints it through the file content that was read back.
+	return os.WriteFile(page, []byte(text), 0o644) // #nosec G306 G703 -- constant path, public document
 }
 
 func runPropose(reg *compliance.Registry, args []string, out io.Writer) error {

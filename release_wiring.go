@@ -308,12 +308,15 @@ func resolveCatalogVerifyMode(override string, nRoots int) (VerifyMode, string) 
 // Best-effort and NON-FATAL: on any failure globalReleaseMgr stays nil so the
 // routes report 503 rather than panicking.
 func loadReleaseManagement(cfg releaseStartupConfig) {
+	clearReleaseStartupRefusal()
 	if cfg.trustKeysErr != nil {
 		logger.Printf("release management disabled: catalog trust keys: %v", cfg.trustKeysErr)
+		recordReleaseStartupRefusal(releaseRefusalTrustKeys, false)
 		return
 	}
 	if cfg.sigstoreErr != nil {
 		logger.Printf("release management disabled: sigstore trust: %v", cfg.sigstoreErr)
+		recordReleaseStartupRefusal(releaseRefusalSigstore, false)
 		return
 	}
 	if cfg.sigstoreWarn != "" {
@@ -331,6 +334,7 @@ func loadReleaseManagement(cfg releaseStartupConfig) {
 	trust, err := NewTrustStoreWithSigstore(cfg.trustKeys, cfg.verifyMode, cfg.sigstore)
 	if err != nil {
 		logger.Printf("release management disabled: %v (configure CULVERT_RELEASE_CATALOG_TRUST_KEYS, ship baked roots, or set CULVERT_RELEASE_CATALOG_VERIFY=permissive for break-glass)", err)
+		recordReleaseStartupRefusal(trustStoreRefusal(cfg))
 		// The empty-enforce-ring failure IS the case the Sigstore warning
 		// describes: an operator who set a custom identity (…_SIGSTORE_IDENTITY)
 		// with no trusted root leaves the keyless scheme dormant, so with no
@@ -414,6 +418,7 @@ func loadReleaseManagement(cfg releaseStartupConfig) {
 	if err != nil {
 		logger.Printf("release management disabled: dispatch service (proxy_repo=%q): %v",
 			sanitizeLog(cfg.proxyRepo), err)
+		recordReleaseStartupRefusal(releaseRefusalDispatch, false)
 		return
 	}
 

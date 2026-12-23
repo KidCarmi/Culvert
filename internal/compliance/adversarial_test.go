@@ -62,11 +62,35 @@ func fixtureRegistry() *Registry {
 		}},
 		Exceptions: Exceptions{Version: 1},
 		Findings: Findings{Version: 1, Findings: []Finding{{
-			ID: "F-1", OriginalRef: "none", Title: "t", Component: "c", Evidence: []string{"e"}, Commit: "abc",
+			ID: "F-1", OriginalRef: fixtureAllRefs(), Title: "t", Component: "c", Evidence: []string{"e"}, Commit: "abc",
 			Verified: "2026-12-23", Exposure: "x", Reachability: "r", Remediation: "m",
 			Severity: "P1", Confidence: "high", Disposition: "CONFIRMED",
 		}}},
+		Audit: fixtureAudit(),
 	}
+}
+
+// fixtureAudit maps every original finding onto the fixture's one entry.
+func fixtureAudit() AuditMap {
+	a := AuditMap{Version: 1, Source: AuditSource{
+		Report: "report.html", Evidence: "evidence.zip", Dated: "2026-12-23",
+		Baseline: []string{"main abc"}, Limits: "read through search only",
+	}}
+	for n := 1; n <= OriginalAuditFindings; n++ {
+		a.Originals = append(a.Originals, Original{
+			Ref: originalRef(n), Priority: "P1", Title: "original", Findings: []string{"F-1"},
+			Assessment: "agreed", Note: "same conclusion",
+		})
+	}
+	return a
+}
+
+func fixtureAllRefs() string {
+	refs := make([]string, 0, OriginalAuditFindings)
+	for n := 1; n <= OriginalAuditFindings; n++ {
+		refs = append(refs, originalRef(n))
+	}
+	return strings.Join(refs, ", ")
 }
 
 func fixtureTree() fstest.MapFS {
@@ -542,7 +566,7 @@ func TestPackages_UndeclaredApplianceOrImagePackage(t *testing.T) {
 
 func TestLoad_RejectsUnknownKeys(t *testing.T) {
 	files := fstest.MapFS{}
-	for _, name := range []string{PolicyFile, ModulesFile, SuppliersFile, EgressFile, ExceptionsFile, FindingsFile} {
+	for _, name := range []string{PolicyFile, ModulesFile, SuppliersFile, EgressFile, ExceptionsFile, FindingsFile, AuditFile} {
 		files[name] = &fstest.MapFile{Data: []byte("version: 1\n")}
 	}
 	if _, err := Load(files); err != nil {

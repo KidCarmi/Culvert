@@ -57,21 +57,23 @@ func initSessionSecret() bool {
 }
 
 // initSessionSecretFromConfig applies a config-file session secret.
-// Called after config is loaded, before the UI starts.
-func initSessionSecretFromConfig(hexKey string) {
+// Called after config is loaded, before the UI starts. Reports whether the
+// config-file key was installed.
+func initSessionSecretFromConfig(hexKey string) bool {
 	// Same raw-then-trim ordering as initSessionSecret: an unset field must
 	// stay silent, but an explicitly-set whitespace-only value must still
 	// warn (not silently fall back with no diagnostic).
 	if hexKey == "" {
-		return // keep env or random key
+		return false // keep env or random key
 	}
 	key, err := hex.DecodeString(strings.TrimSpace(hexKey))
 	if err != nil || len(key) < 32 {
 		logWarnf("Session: session_secret must be ≥32 bytes hex — ignoring, using random key")
-		return
+		return false
 	}
 	session.SetSigningKey(key)
 	logger.Printf("Session: using shared signing key from config file")
+	return true
 }
 
 func newSessionJti() string { return session.NewJti() }
