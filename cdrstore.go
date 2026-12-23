@@ -450,12 +450,88 @@ var (
 // Production code never mutates this after boot.
 var cdrRuntimeEnabledPath = defaultDataDir + "/cdr_enabled"
 
-// cdrRuntimeEnabled reports whether the runtime-enable sentinel exists.
-// Called at startup (config merge time) and whenever the toggle
-// handler needs to check current state.
-func cdrRuntimeEnabled() bool {
+// cdrEnableStateKind is this sentinel's kind on the state-corruption plane
+// (state_corruption.go). It names the file in the operator-facing
+// state_file_<kind> diagnostics row and in the state_file_corrupt alert.
+const cdrEnableStateKind = "cdr_enabled"
+
+// cdrEnableState is the answer to "did the operator enable CDR on this node?".
+// It has THREE values on purpose (CHAOS-143): an os.Stat failure is not a
+// decision, and collapsing it into "absent" let a read fault on one empty file
+// impersonate an operator who never enabled CDR.
+type cdrEnableState int
+
+const (
+	// cdrEnableAbsent: the sentinel demonstrably does not enable CDR —
+	// os.Stat succeeded and found nothing, or found a directory (the
+	// pre-existing !IsDir() case: determinable, so not a fault).
+	cdrEnableAbsent cdrEnableState = iota
+	// cdrEnablePresent: the sentinel exists as a file. CDR is enabled.
+	cdrEnablePresent
+	// cdrEnableUndetermined: os.Stat failed for a reason OTHER than
+	// "does not exist" — EACCES after a remount or a chown that missed the
+	// data dir, EIO/ESTALE on a failing or stale-handle mount, ENOTDIR when
+	// a bind mount puts a regular file where the data directory belongs.
+	// The node CANNOT tell whether the operator enabled CDR. Callers must
+	// not silently read this as "disabled"; loadCDR records it on the
+	// state-corruption plane so it reaches an operator.
+	cdrEnableUndetermined
+)
+
+func (s cdrEnableState) String() string {
+	switch s {
+	case cdrEnablePresent:
+		return "present"
+	case cdrEnableUndetermined:
+		return "undetermined"
+	default:
+		return "absent"
+	}
+}
+
+// cdrRuntimeEnableState stats the runtime-enable sentinel and reports which of
+// the three states holds, returning the underlying error when the state could
+// not be determined. The file is only STATTED — never created, removed or
+// renamed — matching the state-corruption posture that a transient permission
+// blip must not move a healthy file aside.
+func cdrRuntimeEnableState() (cdrEnableState, error) {
 	info, err := os.Stat(cdrRuntimeEnabledPath)
-	return err == nil && !info.IsDir()
+	switch {
+	case err == nil:
+		if info.IsDir() {
+			return cdrEnableAbsent, nil
+		}
+		return cdrEnablePresent, nil
+	case os.IsNotExist(err):
+		// A fresh install, or an admin who toggled CDR off. The ONLY
+		// error class that is a real answer.
+		return cdrEnableAbsent, nil
+	default:
+		return cdrEnableUndetermined, err
+	}
+}
+
+// cdrRuntimeEnabled reports whether the runtime-enable sentinel enables CDR.
+// Called at startup (config merge time) and whenever the toggle handler needs
+// to check current state. An UNDETERMINED state answers false here — the
+// conservative-availability choice this tree already makes for a disabled
+// opt-in feature — but it is no longer SILENT: loadCDR consults
+// cdrRuntimeEnableState and records the fault before this answer is used. See
+// CHAOS-143 for why the undetermined state is not resolved to "enabled"
+// instead (it would let a dormant cdr.fail_mode: closed, which is documented
+// as meaningless for a disabled feature, turn a filesystem blip into a refusal
+// of every inspected document on deployments that never asked for CDR).
+func cdrRuntimeEnabled() bool {
+	state, _ := cdrRuntimeEnableState()
+	return state == cdrEnablePresent
+}
+
+// cdrEnablementUndetermined reports whether THIS boot could not determine the
+// runtime-enable sentinel's state. It reads the recorded evidence rather than
+// a second latch, so the diagnostics row and the state-corruption plane cannot
+// disagree.
+func cdrEnablementUndetermined() bool {
+	return stateCorruptionRecordsSnapshot()[cdrEnableStateKind].ReadFailed
 }
 
 // cdrSentinelAtomicWrite and cdrSentinelSyncDir are the sentinel's two durable
