@@ -262,6 +262,7 @@ findings:
     severity: "P1"
     confidence: "high"
     disposition: "ENGINEERING_REMEDIATED"
+    pr: "2483"
     evidence:
       - "internal/uitls/uitls.go:348-376 publicIPEndpoints"
       - "call chain startUI -> selfSignedTLS -> uitls.SelfSigned -> collectSANs"
