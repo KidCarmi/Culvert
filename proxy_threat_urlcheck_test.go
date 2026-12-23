@@ -3,7 +3,7 @@ package main
 // End-to-end coverage for the full-URL threat check on the request path.
 //
 // preDispatchBlocked runs this check on every forwarded plain-HTTP request
-// (CONNECT and WebSocket are excluded by the guard above it). It used to call it
+// (CONNECT is excluded by the guard above it). It used to call it
 // as CheckURL(r.URL.String()) — serialising a *url.URL net/http had just parsed
 // so the feed could parse it straight back — and now calls
 // CheckRequestURL(r.URL), which reaches the same
