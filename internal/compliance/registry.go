@@ -77,13 +77,17 @@ type EgressPolicy struct {
 	IgnoredHostSuffixes []string `yaml:"ignored_host_suffixes"`
 }
 
-// Profile is a distribution profile: the channels it conveys and whether an
-// unresolved commercial right refuses it.
+// Profile is a use or distribution profile: which supplier uses it covers
+// and whether every one of them must be decided before it is eligible.
 type Profile struct {
-	ID       string   `yaml:"id"`
+	ID string `yaml:"id"`
+	// Channels are the distribution channels the profile conveys through.
 	Channels []string `yaml:"channels"`
-	// Strict profiles are refused while a conveyed supplier's commercial right
-	// is anything other than established.
+	// Modes narrows the profile to uses in these modes; empty means every
+	// mode on its channels. Only the internal profiles narrow.
+	Modes []string `yaml:"modes"`
+	// Strict profiles are refused until every covered use is approved or has
+	// a verified not-applicable determination.
 	Strict bool   `yaml:"strict"`
 	Note   string `yaml:"note"`
 }
@@ -113,7 +117,10 @@ type Suppliers struct {
 }
 
 // Supplier is one external party whose software, data or service the product
-// conveys or contacts.
+// conveys or contacts. The record describes the supplier and its terms; the
+// rights are stated per use, because the same supplier's material can be
+// downloaded by a customer in one channel and embedded by Culvert in another,
+// and a right to the first is not a right to the second.
 type Supplier struct {
 	ID   string `yaml:"id"`
 	Name string `yaml:"name"`
@@ -122,39 +129,22 @@ type Supplier struct {
 	Source  string `yaml:"source"`
 	License string `yaml:"license"`
 	// TermsURL is the authoritative upstream statement of terms.
-	TermsURL string `yaml:"terms_url"`
-	// UseMode: customer-download (the customer's node fetches from upstream),
-	// embedded (Culvert ships a copy), culvert-mirror (Culvert re-hosts it),
-	// customer-pull (a third-party image the customer pulls from upstream),
-	// build-only, optional-integration.
-	UseMode        string `yaml:"use_mode"`
-	DefaultEnabled bool   `yaml:"default_enabled"`
-	// CommercialUse and Redistribution: permitted, permitted-with-conditions,
-	// requires-license, prohibited, unverified, not-applicable.
-	CommercialUse  string `yaml:"commercial_use"`
-	Redistribution string `yaml:"redistribution"`
-	// ConditionsMet records whether the shipped product meets the conditions
-	// of a permitted-with-conditions right today (the notice ships, the
-	// attribution is displayed). A conditional right whose conditions are not
-	// met is not an established right.
-	ConditionsMet bool   `yaml:"conditions_met"`
-	Attribution   string `yaml:"attribution"`
+	TermsURL    string `yaml:"terms_url"`
+	Attribution string `yaml:"attribution"`
 	// Images are the container image repositories (no tag) this supplier
 	// publishes that a shipped compose file references.
-	Images []string `yaml:"images"`
-	// SourceObligation records a corresponding-source duty, if any.
-	SourceObligation string   `yaml:"source_obligation"`
-	Obligations      []string `yaml:"obligations"`
-	// Channels are the distribution channels that convey or contact it.
-	Channels []string `yaml:"channels"`
-	Evidence []string `yaml:"evidence"`
-	Reviewed string   `yaml:"reviewed"`
-	Expires  string   `yaml:"expires"`
-	Owner    string   `yaml:"owner"`
-	// Approval: approved (rights established, evidence listed), baseline (a
-	// tracked historical item, NOT an authorization), pending.
-	Approval string `yaml:"approval"`
-	Note     string `yaml:"note"`
+	Images      []string `yaml:"images"`
+	Obligations []string `yaml:"obligations"`
+	Evidence    []string `yaml:"evidence"`
+	Reviewed    string   `yaml:"reviewed"`
+	// Expires bounds how long the reading of the terms stands. An approved
+	// use needs it: upstream terms change.
+	Expires string `yaml:"expires"`
+	Owner   string `yaml:"owner"`
+	Note    string `yaml:"note"`
+	// Uses lists every way the product uses the supplier, one entry per
+	// component, channel and mode.
+	Uses []Use `yaml:"uses"`
 }
 
 // Egress is compliance/egress.yaml.
@@ -284,9 +274,7 @@ func Load(dir fs.FS) (*Registry, error) {
 
 var (
 	supplierKinds = set("dataset", "service", "software", "image", "os")
-	useModes      = set("customer-download", "embedded", "culvert-mirror", "customer-pull", "build-only", "optional-integration")
 	rightStates   = set("permitted", "permitted-with-conditions", "requires-license", "prohibited", "unverified", "not-applicable")
-	approvals     = set("approved", "baseline", "pending")
 	egressClasses = set("runtime", "startup", "install", "update", "feed-sync", "cert-generation", "support",
 		"telemetry", "optional-integration", "fallback", "build", "reference")
 	exceptionKinds = set("module-license", "egress-host")
@@ -296,11 +284,6 @@ var (
 	dispositions = set("CONFIRMED", "PARTIALLY_CONFIRMED", "FALSE_POSITIVE", "ALREADY_REMEDIATED",
 		"ENGINEERING_REMEDIATED", "VERIFIED_CLOSED", "EXTERNAL_LICENSE_REQUIRED", "LEGAL_REVIEW_REQUIRED",
 		"OWNER_DECISION_REQUIRED", "NOT_APPLICABLE", "UNVERIFIED")
-	// establishedRights are the only states a strict profile accepts.
-	establishedRights = set("permitted", "permitted-with-conditions", "not-applicable")
-	// conveyingModes are the use modes in which Culvert itself hands the
-	// supplier's material to the customer.
-	conveyingModes = set("embedded", "culvert-mirror")
 )
 
 func set(v ...string) map[string]bool {
@@ -403,18 +386,8 @@ func validatePolicy(p *problems, pol *Policy) {
 		}
 		ids[m.ID] = true
 	}
-	strict := false
-	for _, pr := range pol.Profiles {
-		where := "policy: profile " + pr.ID
-		p.require(where, map[string]string{"id": pr.ID, "note": pr.Note})
-		if len(pr.Channels) == 0 {
-			p.addf("%s: no channels", where)
-		}
-		strict = strict || pr.Strict
-	}
-	if !strict {
-		p.addf("policy: no strict profile is defined; commercial eligibility would never be checked")
-	}
+	validateProfiles(p, pol)
+	validateScope(p, pol)
 }
 
 // MandatoryDenied are licenses the policy file may not move out of `denied`.
@@ -452,75 +425,6 @@ func validateModules(p *problems, r *Registry) {
 		if m.Modified && strings.TrimSpace(m.Note) == "" {
 			p.addf("%s: a modified module must say where the modifications are recorded", where)
 		}
-	}
-}
-
-func validateSuppliers(p *problems, r *Registry, today time.Time) map[string]*Supplier {
-	ids := map[string]*Supplier{}
-	for i := range r.Suppliers.Suppliers {
-		s := &r.Suppliers.Suppliers[i]
-		where := "suppliers: " + s.ID
-		p.require(where, map[string]string{
-			"id": s.ID, "name": s.Name, "source": s.Source, "license": s.License,
-			"reviewed": s.Reviewed, "owner": s.Owner,
-		})
-		if ids[s.ID] != nil {
-			p.addf("%s: duplicate id", where)
-		}
-		ids[s.ID] = s
-		p.oneOf(where, "kind", s.Kind, supplierKinds)
-		p.oneOf(where, "use_mode", s.UseMode, useModes)
-		p.oneOf(where, "commercial_use", s.CommercialUse, rightStates)
-		p.oneOf(where, "redistribution", s.Redistribution, rightStates)
-		p.oneOf(where, "approval", s.Approval, approvals)
-		if _, ok := parseDate(s.Reviewed); !ok && s.Reviewed != "" {
-			p.addf("%s: reviewed %q is not a YYYY-MM-DD date", where, s.Reviewed)
-		}
-		if s.Expires != "" {
-			if t, ok := parseDate(s.Expires); !ok {
-				p.addf("%s: expires %q is not a YYYY-MM-DD date", where, s.Expires)
-			} else if t.Before(today) {
-				p.addf("%s: the record expired on %s and must be reviewed again", where, s.Expires)
-			}
-		}
-		validateRights(p, where, s)
-	}
-	return ids
-}
-
-// validateRights checks one supplier's rights claims against each other.
-func validateRights(p *problems, where string, s *Supplier) {
-	if s.Approval == "approved" {
-		validateApproval(p, where, s)
-	}
-	// Conveying copyleft software in binary form carries a source duty.
-	// The record must say how it is met; an empty field would read as
-	// "none applies".
-	if conveyingModes[s.UseMode] && strings.Contains(s.License, "GPL") && strings.TrimSpace(s.SourceObligation) == "" {
-		p.addf("%s: Culvert conveys %s software (%s) and the record has no source_obligation", where, s.License, s.UseMode)
-	}
-	if s.conditional() && len(s.Obligations) == 0 && strings.TrimSpace(s.Attribution) == "" {
-		p.addf("%s: a conditional right must list its obligations or attribution", where)
-	}
-}
-
-// validateApproval holds an `approved` record to its claim. An approval says
-// rights are established: it needs the evidence and the authoritative terms,
-// and it cannot coexist with a right that is not established or a condition
-// the shipped product does not meet. That is exactly the grandfathering this
-// register refuses.
-func validateApproval(p *problems, where string, s *Supplier) {
-	if len(s.Evidence) == 0 || strings.TrimSpace(s.TermsURL) == "" {
-		p.addf("%s: approval \"approved\" needs evidence and terms_url", where)
-	}
-	if !establishedRights[s.CommercialUse] {
-		p.addf("%s: approval \"approved\" contradicts commercial_use %q", where, s.CommercialUse)
-	}
-	if conveyingModes[s.UseMode] && !establishedRights[s.Redistribution] {
-		p.addf("%s: approval \"approved\" contradicts redistribution %q for use_mode %s", where, s.Redistribution, s.UseMode)
-	}
-	if s.conditional() && !s.ConditionsMet {
-		p.addf("%s: approval \"approved\" contradicts conditions_met: false", where)
 	}
 }
 
@@ -629,71 +533,4 @@ func validateFindings(p *problems, r *Registry, suppliers map[string]*Supplier) 
 			p.addf("%s: %s needs `external`: who must do what", where, f.Disposition)
 		}
 	}
-}
-
-// conditional reports a right that holds only under conditions.
-func (s *Supplier) conditional() bool {
-	return s.CommercialUse == "permitted-with-conditions" || s.Redistribution == "permitted-with-conditions"
-}
-
-// Blocker is one reason a distribution profile is refused.
-type Blocker struct {
-	Profile  string
-	Supplier string
-	Reason   string
-}
-
-func (b Blocker) String() string {
-	return fmt.Sprintf("profile %s: supplier %s: %s", b.Profile, b.Supplier, b.Reason)
-}
-
-// ReleaseBlockers evaluates one strict profile: every supplier that reaches
-// one of the profile's channels must have an established commercial right,
-// and one Culvert itself conveys must have an established redistribution
-// right. Exceptions are not consulted: an engineering exception cannot create
-// a third-party right. A supplier that is neither enabled by default nor
-// conveyed by Culvert does not block: the operator who turns it on brings
-// their own right to it.
-func ReleaseBlockers(r *Registry, profileID string) ([]Blocker, error) {
-	var prof *Profile
-	for i := range r.Policy.Profiles {
-		if r.Policy.Profiles[i].ID == profileID {
-			prof = &r.Policy.Profiles[i]
-		}
-	}
-	if prof == nil {
-		return nil, fmt.Errorf("profile %q is not defined in %s", profileID, PolicyFile)
-	}
-	if !prof.Strict {
-		return nil, nil
-	}
-	var out []Blocker
-	for i := range r.Suppliers.Suppliers {
-		out = append(out, supplierBlockers(prof, &r.Suppliers.Suppliers[i])...)
-	}
-	return out, nil
-}
-
-// supplierBlockers returns the reasons one supplier refuses a strict profile.
-func supplierBlockers(prof *Profile, s *Supplier) []Blocker {
-	channels := set(prof.Channels...)
-	reached := false
-	for _, c := range s.Channels {
-		reached = reached || channels[c]
-	}
-	conveyed := conveyingModes[s.UseMode]
-	if !reached || (!s.DefaultEnabled && !conveyed) {
-		return nil
-	}
-	var out []Blocker
-	if s.conditional() && !s.ConditionsMet {
-		out = append(out, Blocker{prof.ID, s.ID, fmt.Sprintf("its license conditions are not met by the shipped product (%s)", s.Name)})
-	}
-	if !establishedRights[s.CommercialUse] {
-		out = append(out, Blocker{prof.ID, s.ID, fmt.Sprintf("commercial_use is %s (%s)", s.CommercialUse, s.Name)})
-	}
-	if conveyed && !establishedRights[s.Redistribution] {
-		out = append(out, Blocker{prof.ID, s.ID, fmt.Sprintf("Culvert conveys it (%s) and redistribution is %s", s.UseMode, s.Redistribution)})
-	}
-	return out
 }
