@@ -27,9 +27,10 @@ hosts:
     supplier: SUP-PUBLIC-IP-AWS
     default_on: true
     control: >-
-      NONE TODAY (finding F-012). Reached only when the self-signed UI
-      certificate is minted inside a container and cloud metadata did not
-      answer; supplying -tls-cert/-tls-key or -ui-no-tls avoids the mint.
+      CULVERT_PUBLIC_IP_DISCOVERY=metadata (cloud metadata only) or =off (no
+      probe) stops the request. Default auto: asked only when Culvert mints
+      its self-signed admin certificate inside a container and cloud metadata
+      does not answer. -tls-cert/-tls-key or -ui-no-tls also avoid the mint.
   - host: database.clamav.net
     class: feed-sync
     supplier: SUP-CLAMAV-SIGNATURES
@@ -82,7 +83,7 @@ hosts:
     class: cert-generation
     supplier: SUP-PUBLIC-IP-ICANHAZIP
     default_on: true
-    control: NONE TODAY (finding F-012). Same trigger as checkip.amazonaws.com.
+    control: CULVERT_PUBLIC_IP_DISCOVERY=metadata or =off. Same trigger as checkip.amazonaws.com.
   - host: openphish.com
     class: feed-sync
     supplier: SUP-OPENPHISH

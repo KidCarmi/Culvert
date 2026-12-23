@@ -40,6 +40,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/adminsettings"
 	"github.com/KidCarmi/Culvert/internal/audit"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/upstream"
@@ -63,12 +64,7 @@ const downgradePredecessorSHA = "1e3578d93021563df61685f5c669f6742fc72081"
 // produced by prepare-downgrade (re-migrated_after_prepare), not by a
 // pristine legacy install. The predecessor ignores it (lenient decoder) and
 // drops it on its first save.
-type upstreamDowngradeMarker struct {
-	At           string `json:"at"`
-	TargetSchema int    `json:"target_schema"`
-	FromSchema   int    `json:"from_schema"`
-	Credentials  int    `json:"credentials"` // count only
-}
+type upstreamDowngradeMarker = adminsettings.UpstreamDowngradeMarker
 
 // upstreamMigrationReasonAfterPrepare is the migration-state reason the
 // next boot reports when it re-seals a prepare-downgrade file.

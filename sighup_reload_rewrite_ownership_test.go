@@ -3,7 +3,7 @@ package main
 // A SIGHUP reload does not install config.yaml's rewrite rules over a rewrite
 // set the admin settings own (admin_settings.json carries rewrite_rules_saved,
 // or a legacy non-empty rewrite_rules), the same predicate LoadAdminSettings
-// uses at start-up (AdminSettings.ownsRewriteRules): reload and restart agree.
+// uses at start-up (ownsRewriteRules): reload and restart agree.
 // Before this, the reload replaced the admin's rules at runtime, published the
 // YAML set to the fleet, and the next unrelated settings save recorded the YAML
 // set as the saved-authoritative list, so the admin's rules were lost for good.

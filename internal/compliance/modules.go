@@ -56,7 +56,23 @@ func skipDir(root fs.FS, p string, name string) bool {
 		return false
 	}
 	data, err := fs.ReadFile(root, p+"/.git")
-	return err == nil && strings.HasPrefix(string(data), "gitdir:") && strings.Contains(string(data), "/worktrees/")
+	return err == nil && isLinkedWorktreeGitfile(string(data))
+}
+
+// isLinkedWorktreeGitfile reports whether a .git file's content points at a
+// linked worktree's own metadata directory, <repo>/.git/worktrees/<name>.
+// The match is on the last two path elements only. A looser "contains
+// /worktrees/" also matched a submodule checked out inside a linked worktree
+// (.../worktrees/<name>/modules/<sub>) and any submodule of a repository
+// that merely lives under a directory called worktrees, and silently took
+// product source out of every scan.
+func isLinkedWorktreeGitfile(content string) bool {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(content), "gitdir:")
+	if !ok {
+		return false
+	}
+	dir := path.Clean(strings.ReplaceAll(strings.TrimSpace(rest), `\`, "/"))
+	return path.Base(path.Dir(dir)) == "worktrees" && path.Base(path.Dir(path.Dir(dir))) == ".git"
 }
 
 // FindModuleRoots returns every go.mod under root, slash-separated and sorted.

@@ -1,6 +1,7 @@
 package compliance
 
 import (
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -86,6 +87,48 @@ func TestWalk_SkipsLinkedWorktreesOnly(t *testing.T) {
 	problems := gate(t, fixtureRegistry(), tree)
 	wantProblem(t, problems, "vendor-sub/go.mod is a Go module the policy does not list")
 	wantProblem(t, problems, "in.a.submodule.test")
+
+	// Two submodule layouts whose pointer happens to contain "/worktrees/":
+	// a submodule checked out inside a linked worktree, and a submodule of a
+	// repository that lives under a directory of that name. Both stay in scope.
+	for _, gitdir := range []string{
+		"/repo/.git/worktrees/w1/modules/vendor-sub",
+		"/srv/worktrees/repo/.git/modules/vendor-sub",
+	} {
+		tree = fixtureTree()
+		tree["vendor-sub/.git"] = &fstest.MapFile{Data: []byte("gitdir: " + gitdir + "\n")}
+		tree["vendor-sub/go.mod"] = &fstest.MapFile{Data: []byte("module example.test/sub\n")}
+		if got := gate(t, fixtureRegistry(), tree); !hasProblem(got, "vendor-sub/go.mod is a Go module the policy does not list") {
+			t.Errorf("gitdir %q: a submodule was skipped as if it were a worktree; got %v", gitdir, got)
+		}
+	}
+}
+
+func TestIsLinkedWorktreeGitfile(t *testing.T) {
+	for content, want := range map[string]bool{
+		"gitdir: /repo/.git/worktrees/w1\n":            true,
+		"gitdir: C:\\repo\\.git\\worktrees\\w1\r\n":    true,
+		"gitdir: ../../../.git/worktrees/w1/":          true,
+		"gitdir: ../.git/modules/sub":                  false,
+		"gitdir: /repo/.git/worktrees/w1/modules/sub":  false,
+		"gitdir: /srv/worktrees/repo/.git/modules/sub": false,
+		"gitdir: /srv/worktrees/w1":                    false,
+		"/repo/.git/worktrees/w1":                      false,
+		"":                                             false,
+	} {
+		if got := isLinkedWorktreeGitfile(content); got != want {
+			t.Errorf("isLinkedWorktreeGitfile(%q) = %v, want %v", content, got, want)
+		}
+	}
+}
+
+func hasProblem(problems []string, want string) bool {
+	for _, p := range problems {
+		if strings.Contains(p, want) {
+			return true
+		}
+	}
+	return false
 }
 
 // The real map: every original is carried, and the register no longer says
