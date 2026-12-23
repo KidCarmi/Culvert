@@ -720,8 +720,11 @@ func preDispatchBlocked(w http.ResponseWriter, r *http.Request, clientIP, host, 
 			serveBlockPage(w, r.Host, "Threat Intelligence", result.Reason)
 			return "THREAT_BLOCKED", true
 		}
-		// Full-URL check for non-CONNECT (plain HTTP) requests.
-		if r.Method != http.MethodConnect && !isWebSocketUpgrade(r) {
+		// Full-URL check for every request that carries a URL, which is all of
+		// them but CONNECT. A WebSocket upgrade is NOT exempt: it is dialled and
+		// written to the origin in full before any answer is read, and the two
+		// headers that make a request an "upgrade" are the client's to add.
+		if r.Method != http.MethodConnect {
 			// CheckRequestURL, not CheckURL(r.URL.String()): net/http has
 			// already parsed this URL, and serialising it so the feed could
 			// parse it straight back cost ~490 ns and 3 allocations of pure
