@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"sync/atomic"
 	"time"
+
+	"github.com/KidCarmi/Culvert/internal/adminsettings"
 )
 
 // decRedactHostsFlag is the live redaction toggle. Default (false) = record plaintext host/SNI.
@@ -38,12 +40,7 @@ func setDecRedactHosts(v bool) { decRedactHostsFlag.Store(v) }
 // sequence it advanced to, and an informational timestamp. NOTHING derivable
 // from key material may ever enter a receipt — the allowlist is pinned by
 // TestDec2EB2_RotationSurfacesCarryNoKeyMaterial.
-type trafficRotationReceipt struct {
-	OpID  string `json:"op_id"`
-	KeyID string `json:"key_id"`
-	Seq   int64  `json:"seq"`
-	TS    string `json:"ts,omitempty"`
-}
+type trafficRotationReceipt = adminsettings.TrafficRotationReceipt
 
 // maxTrafficRotationReceipts bounds the durable receipt window (FIFO —
 // oldest evicted first). A client whose operation predates the retained
