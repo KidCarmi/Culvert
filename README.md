@@ -301,14 +301,14 @@ Culvert is built with the Go toolchain pinned in `go.mod` (`toolchain` line; cur
 
 ### OTLP export (metrics + traces)
 
-Optional push export to an OTLP/HTTP collector (e.g. the OpenTelemetry Collector, Grafana Alloy), independent of the pull-based `/metrics` endpoint above. Configure via `-otlp-endpoint <url>` / `otlp_endpoint` in `config.yaml`, or from the Admin UI's OpenTelemetry (OTLP) panel — cluster-synced and admin-durable, no restart required to change the endpoint. Unset by default (no export).
+Optional push export to an OTLP/HTTP collector (e.g. the OpenTelemetry Collector, Grafana Alloy), independent of the pull-based `/metrics` endpoint above. Configure via `-otlp-endpoint <url>` / `otlp_endpoint` in `config.yaml`, or from the Admin UI's OpenTelemetry (OTLP) panel — cluster-synced and admin-durable, no restart required to change the endpoint. Unset by default (no export). The collector must be reachable at a public address: a private address, including a Docker or Kubernetes service name, is refused. See the [OTLP export guide](docs/operator/otlp-export.md) for what is exported, the limits and troubleshooting.
 
 ### Logging & SIEM
 
 - **Structured logging** - text or JSON, with rotating files (configurable size thresholds).
 - **Syslog forwarding** - UDP/TCP, RFC 3164 and RFC 5424, for Splunk / Elastic / QRadar.
 - **Live SSE feed** - the Admin UI dashboard streams request activity in real time.
-- **Signed webhook alerts** - HMAC-SHA256 (`X-Culvert-Signature`) for threats, blocks, and lockouts.
+- **Signed webhook alerts** - HMAC-SHA256 (`X-Culvert-Signature`) for security blocks and for node health conditions (scanning, feeds, certificates, HA, storage). The receiver must have a public address. See the [alert webhooks guide](docs/operator/alert-webhooks.md).
 - **Tamper-evident audit trail** - JSONL of every admin action, enriched with the authenticated actor.
 
 ---
