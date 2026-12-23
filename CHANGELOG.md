@@ -46,6 +46,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   meaning "leave it alone" now turns the filter off; omit the field (or send
   `null`) instead. With no mode selected, Apply on the page now asks for one
   rather than sending "Off".
+- **A one-click bootstrapped Data Plane node now gets time to shut down.** The
+  compose file the Control Plane generates for it set no `stop_grace_period`,
+  so Docker killed the container after 10 seconds, while an open tunnel alone
+  can take 15 seconds to drain. The node's durable flushes were then skipped.
+  The file now sets 60 seconds, like the shipped compose files. Nodes that are
+  already deployed keep their old file: add `stop_grace_period: 60s` to the
+  `dp` service in `/opt/culvert-dp/docker-compose.yml` and run
+  `docker compose up -d`.
 - **The admin-panel IP allowlist can no longer lock out the admin who sets
   it, and a save that failed is no longer reported as saved (F11).**
   `POST /api/ui-allow-ips` accepted a list that left out the caller's own
