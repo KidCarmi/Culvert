@@ -118,7 +118,7 @@ min/release payoff only).
 | Lane | Workflow | Trigger | Role |
 |------|----------|---------|------|
 | A — Fast PR Gate | `pr-fast-gate.yml` | every PR | **The** required merge check: fmt/vet/build (+arm64 compile, static-binary assert), golangci-lint, ONE full `-race` run owning both coverage contracts (global 55% + per-file floors), benchgate (allocs/op), govulncheck+gosec (pinned), gitleaks (runs even on docs-only PRs), maint-agent module (path-gated), traffic smoke (advisory) |
-| B — Deep PR Gate | `pr-deep-gate.yml` | every PR, jobs path-gated | Required-if-run supplementary depth: build-image-once → trivy image + compose validation, hadolint, staticcheck, determinism (`-count=2 -shuffle`, triggered by any `*_test.go`), go-licenses on `go.mod/go.sum`, packaging (shellcheck/visudo/systemd) |
+| B — Deep PR Gate | `pr-deep-gate.yml` | every PR, jobs path-gated | Required-if-run supplementary depth: build-image-once → trivy image + compose validation, hadolint, staticcheck, determinism (`-count=2 -shuffle`, triggered by any `*_test.go`; root and the other packages on separate runners, §33), go-licenses on `go.mod/go.sum`, packaging (shellcheck/visudo/systemd) |
 | C — Nightly/weekly | `proxy-nightly-e2e.yml`, `proxy-weekly-stress.yml`, `fuzz-nightly.yml`, `proxy-ui-e2e.yml`, `auth-idp-interop.yml` | schedule | Load, stress, leak, restart-under-traffic, benchmarks, coverage-guided fuzzing, UI e2e, IdP interop |
 | D — Security assurance | Lane A fast trio + `codeql.yml` + `security-release-gate.yml` (until retired) | PR + schedule | SAST/deps/secrets/SBOM/SARIF |
 | E — Release | `ci.yml` docker/catalog-pipeline/release/provenance path + `security-release-gate.yml` on tags | tags `v*`, main push | Multi-arch build, SBOM, cosign, SLSA, catalog gate, evidence |
@@ -5478,6 +5478,148 @@ cost shows up under bursts of concurrent pull requests.
   - This is a repository-configuration change for the owner, not part of this
     record.
 * **The lane is the next lever** (ADR-0067).
+
+## 32. The Determinism job bounds code PRs (2026-12-22)
+
+### 32.1 What bounds what
+
+**Observed.** In every sampled Deep PR gate run where Determinism ran (22 pull
+request runs, 2026-12-21T10:35Z to 12-22T02:03Z), it was the last job to end, at
+17–22 min. The next Deep job ended by about minute 5. The Fast gate's median is 11–14 min
+(§31.4), so Determinism sets how long a code PR waits. On `main` it also ends
+last in the QA gate, with the Maintenance Agent job 1.5–4 min behind it.
+
+The root package is one process and accounts for almost all of the job. In a
+local profile (`-count=2`, before §32.2) it took 1,075 s of wall time and 580 s of CPU, so it
+waits for nearly half of its time, mostly on real production timeouts. Its
+median was 661 s in the September Deep cohort and 1,002 s over 17 December
+runs.
+
+### 32.2 Adopted: CA bundles at the PBKDF2 floor in root's tests
+
+[#2440](https://github.com/KidCarmi/Culvert/pull/2440). Four paired Deep dispatches, `main` against the change. Rule
+set beforehand: adjusted time lower in at least 3 of 4, median at most −3 %.
+
+* Adjusted for runner speed: −0.6, −12.9, −7.1, −9.7 % (median −8.4 %).
+* Unadjusted: lower in 3 of 4, median −5.7 %.
+* First QA run on `main` afterwards: root 835 s, against 926 s in the run
+  before. One run each, so this is consistent with the trial, not proof.
+
+### 32.3 Rejected by its rule, later adopted by the owner (§33): root in its own Determinism job
+
+The contract would not change: each package is already its own process. The
+gain would come from root no longer sharing its runner with other packages.
+
+| Trial | Result | Status |
+|---|---|---|
+| [1](https://github.com/KidCarmi/Culvert/actions/runs/50943940245) | the trial workflow dropped a job that a root test reads; every job running root failed that test | invalid, discarded |
+| [2](https://github.com/KidCarmi/Culvert/actions/runs/50947354530), separate runners | adjusted: 3 of 4, median 288 s; unadjusted: 2 of 4, median 45 s | not used, see below |
+| [3](https://github.com/KidCarmi/Culvert/actions/runs/50950986069), same runner, order alternated | 104, 81, 91, 79 s saved; 4 of 4, **median 86 s** | decisive |
+
+* Rule for trial 3, set beforehand and final: median saving of at least 90 s.
+  **86 s misses it, so it is rejected.** The gain is real (about 9 % of the
+  job) but was judged against the cost of one more runner on every
+  Determinism run, which adds queueing in bursts (§31.4).
+* **Trial 2 passed the letter of its rule and was not adopted.** It scaled
+  times by a fixed compile job. That job varied 1.7× between runners while
+  root varied about 10 %, because root mostly waits. The scaling created most
+  of the "saving".
+* **Method note:** do not scale a workload that waits by a CPU benchmark. Run
+  both arms on one runner instead.
+
+### 32.4 Rejected: `t.Parallel` on tests without shared state
+
+A call-graph scan found root tests of 1 s or more that touch at most three
+package variables: about 190 s per double run. The 14 best candidates were
+measured alone, locally: 92 and 83 s sequentially, 31 and 31 s in parallel.
+
+* **Saving: 56 s, against a bar of 60 s set beforehand.** It is also an upper
+  bound for those tests.
+* Root has no parallel tests, and some of its audit-ring assertions rely on
+  that. The gain does not justify changing the convention.
+
+### 32.5 What is left
+
+* **Shorter waits in the slowest tests:** not pursued. They wait out real
+  production limits, so shortening them means changing production code or
+  weakening the test.
+* **Sharding root's double run:** not pursued. Tests on different runners
+  cannot expose interference with each other, which is what this job checks.
+* **Moving tests out of root** (package isolation, below) is the remaining
+  structural lever. Each package becomes its own process and runs beside the
+  others, with the contract intact. Measured in §33.2: small.
+
+## 33. Root on its own Determinism runner in the Deep gate (2026-12-22)
+
+### 33.1 Decision
+
+**The owner overruled §32.3's 90 s bar.** Trial 3 measured a median saving of
+86 s (104, 81, 91, 79 s; same runner, order alternated). The bar priced one
+more runner per run. The owner accepts that price for the wait on every code PR.
+
+* **What changed.** `pr-deep-gate.yml`'s `determinism` job is a two-leg matrix:
+  `root`, and `rest` (`go list ./...` minus root). The reproducible-build check
+  runs once, on `rest`.
+* **What did not.** Same tests, `-count=2`, `-shuffle=on`, timeout, trigger and
+  aggregate entry. `go test` already ran each package as its own process, so
+  the interference this job can detect is the same.
+* **Fail closed.** The step refuses to run unless root is listed exactly once
+  and `rest` holds every other package. `TestDeepDeterminismSplit_*` runs the
+  shipped step and pins this.
+* **One matrix job, not two jobs,** so trigger, command and gate wiring cannot
+  drift apart.
+* **Deep gate only.** It sets how long PRs wait (§32.1). `qa-determinism` on
+  `main` is release evidence that nobody waits on per PR, so it is unchanged.
+* **Reconsider** if Deep's queue wait grows by more than the saving.
+
+### 33.2 Why not move tests out of root instead
+
+A scratch prototype moved 413 root tests that reach no production function (116
+files: CI, release, installer and source contracts) into two packages. All
+remaining root tests kept their outcome.
+
+* **Saving: 13 and 24 s per pass** in two local comparisons, so about 25–50 s
+  per double run. That is less than this split, for a far larger change.
+* **Upper bound for six production domains** (CDR, LDAP, DNS/GeoIP, admin
+  listener, shutdown/drain, syslog): about 60 s per pass, from a static call
+  graph. Each needs its own refactor.
+* **About 90 s per pass** sits in HA and control-plane tests that reach more
+  than 10,000 lines of production code. They are not practical to move.
+* **Trap for any later move:** `api-contract.yml` selects root tests by name.
+  19 of the 413 match, and would silently stop running there.
+
+### 33.3 Measured on PR runs (2026-12-23)
+
+**Observed.** Every completed `pull_request` Deep run in which Determinism ran,
+from the merge of #2440 (2026-12-22T00:27Z) to 2026-12-23T06:24Z. All were first
+attempts and all passed. The 10-run minimum was set before the results were
+known.
+
+| | Before (10 runs) | Split (11 runs) |
+|---|---|---|
+| Run start to Determinism done, median | 1,160 s | **1,011 s** |
+| The same, range | 1,001–1,204 s | 882–1,087 s |
+| Job time, median | 1,136 s | root 973 s, rest 326 s |
+| Runner wait, median (worst) | 8 s (51 s) | root 15 s (75 s), rest 23 s (93 s) |
+
+* **Median saving: 149 s;** 95 % bootstrap range 32–223 s. Runner wait is
+  included in these times.
+* **Same branch before and after:** three branches, median savings of 11, 38
+  and 222 s. Their code may have changed between runs.
+* **Determinism still ends last** in all 21 Deep runs, and after the Fast gate
+  (512–723 s) in each. The root leg always ended last of the two.
+
+**Inferred.**
+
+* **The split saves time; 149 s is not its proven size.** The runs differ in
+  code and runner, and the earlier ones fall into two groups (about 1,000–1,080
+  and 1,160–1,200 s), so part of the gap can be which runner a job got. The
+  controlled estimate stays trial 3's 86 s (§32.3), which lies inside the range.
+* **§33.1's revert condition is not met.** Root's median wait grew by 7 s. The
+  four longest waits of any split run (42–93 s) are not proof of a queueing
+  cost, since one earlier run waited 51 s, but they are the figure to watch.
+
+**Decision: keep the split.**
 
 ## Package-isolation follow-up (2026-09-30)
 

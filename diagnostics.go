@@ -2428,7 +2428,12 @@ func checkYARAEnginePosture() OperatorContractCheck {
 // together, so an operator who only meant to change an unrelated setting
 // (e.g. the session timeout) unknowingly pins all of these to their current
 // values, and a later config.yaml edit for any of them has no effect after
-// restart. This is intended persistence behavior, not a fault, so it always
+// restart. The trusted-proxy CIDRs and the ADR-0066 RC3 settings (rate
+// limit, IP filter, connection limit, network settings, UI SANs, admin-UI
+// allow-list, OTLP, metrics token) are the exception: their sentinels are stamped only
+// when that setting is saved (admin_settings_saved_claims.go), so they are
+// listed only after their own door, a rollback, an import or an HA promotion
+// saved them. This is intended persistence behavior, not a fault, so it always
 // reports "ok" — the point is visibility, not a warning.
 func checkConfigSourcePrecedence() OperatorContractCheck {
 	overridden := AdminSettingsOverriddenSurfaces()
@@ -2437,8 +2442,9 @@ func checkConfigSourcePrecedence() OperatorContractCheck {
 			Code:   "config_source_precedence",
 			Status: diagOK,
 			Message: "No admin settings saved yet — log retention, log-store enable, trusted-proxy CIDRs, " +
-				"blocklist feeds, upstream proxy pool, YARA engine settings, decryption auto-exclusion tunables, " +
-				"and support-bundle retention are all sourced from config.yaml/CLI flags.",
+				"rate limit, IP filter, connection limit, network settings, UI SANs, admin-UI IP allow-list, OTLP export, " +
+				"metrics token, blocklist feeds, upstream proxy pool, YARA engine settings, decryption " +
+				"auto-exclusion tunables, and support-bundle retention are all sourced from config.yaml/CLI flags.",
 		}
 	}
 	// Per-sentinel, not all-or-nothing: an admin_settings.json written by an

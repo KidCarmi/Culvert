@@ -1223,8 +1223,10 @@ func TestAPIUIAllowIPs_Set(t *testing.T) {
 		uiAllowedNetsMu.Unlock()
 	}()
 	w := httptest.NewRecorder()
+	// The list must admit the caller (jsonReq's 127.0.0.1): a list that
+	// would lock the caller out is refused with 409 (finding F11).
 	apiUIAllowIPs(w, jsonReq(http.MethodPost, "/api/ui-allow-ips", map[string]any{
-		"ips": []string{"10.0.0.0/8"},
+		"ips": []string{"10.0.0.0/8", "127.0.0.1"},
 	}))
 	assertStatus(t, w, http.StatusOK)
 }

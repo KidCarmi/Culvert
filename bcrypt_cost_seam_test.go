@@ -13,7 +13,8 @@ import (
 )
 
 // bcryptProductionCostRun reports whether this test binary runs every test at
-// production bcrypt cost (CULVERT_TEST_BCRYPT_COST=production).
+// production bcrypt cost (CULVERT_TEST_BCRYPT_COST=production). The same run
+// seals CA bundles at the production PBKDF2 count (main_test.go TestMain).
 func bcryptProductionCostRun() bool {
 	return os.Getenv("CULVERT_TEST_BCRYPT_COST") == "production"
 }
