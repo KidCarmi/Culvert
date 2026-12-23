@@ -404,6 +404,19 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   promise record, so an enable can still be correlated with the token in use.
   Entries written before the upgrade keep their prefix; 32 of the token's 256
   bits are not enough to recover it, so no rotation is required.
+- **The image's default command now persists the admin roster.** The
+  `Dockerfile` `CMD` passed no `-ui-users-file`. A container started with the
+  image's own command (`docker run`, Kubernetes, or any orchestrator that does
+  not override it) kept the setup-wizard admin in memory only. Every restart
+  then reopened the first-run bootstrap window, which grants **unauthenticated
+  RoleAdmin** to anyone who can reach the admin port. On a real binary started
+  with the CMD's flags, an unauthenticated `GET /api/policy` returned 401
+  before a restart and 200 after it. The CMD now passes
+  `-ui-users-file /data/ui_users.json`, the same path `docker-compose.yml` uses
+  and `--reset-password` already defaults to. Compose deployments were not
+  affected. An existing `docker run` deployment has no roster on disk yet, so
+  its next start shows the setup wizard once; complete it right after
+  upgrading.
 
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
