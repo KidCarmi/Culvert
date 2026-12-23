@@ -175,13 +175,15 @@
         "description": "Provide a single pattern or a list.",
         "properties": {
           "pattern": {
-            "type": "string"
+            "type": "string",
+            "x-culvert-capability": "proxy.security.ssl_bypass"
           },
           "patterns": {
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": "array",
+            "x-culvert-capability": "proxy.security.ssl_bypass"
           }
         },
         "type": "object"
@@ -1280,6 +1282,10 @@
             "description": "Standby only. Empty when an automatic promotion would not be refused on synchronization grounds; otherwise the reason (no successful state sync yet in this standby stint, or the last one is older than the 10 minute freshness window). Evaluated on every read. Always empty when the node has no automatic failover path.",
             "type": "string"
           },
+          "auto_promote_listener_blocked": {
+            "description": "Standby with a fencing lease only; absent otherwise. Present when an automatic promotion would be refused because this node's own Control Plane gRPC listener is unavailable (the reason, as on the cp_grpc_listener diagnostics row). Independent of auto_promote_blocked: a freshly synced standby can carry it. Manual promotion is not refused on these grounds.",
+            "type": "string"
+          },
           "config_restart_durable_through": {
             "description": "Present when config_restart_trust is verified or unverified: the last configuration version the startup record shows as durable (0 when none).",
             "format": "int64",
@@ -1606,6 +1612,13 @@
         "properties": {
           "active": {
             "type": "boolean"
+          },
+          "stranded_nodes": {
+            "description": "Nodes that still hold a certificate from the previous cluster CA, which this control plane no longer trusts. They must be revoked and re-enrolled. Present only while active is true; empty while the overlap holds.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -1875,6 +1888,10 @@
       "DPIBypass": {
         "additionalProperties": false,
         "properties": {
+          "editable": {
+            "description": "false on a managed data-plane node: the bypass list is control-plane-owned (dpi_bypass_hosts). Present on GET only.",
+            "type": "boolean"
+          },
           "hosts": {
             "items": {
               "type": "string"
@@ -3179,14 +3196,16 @@
                   "converge",
                   "off"
                 ],
-                "type": "string"
+                "type": "string",
+                "x-culvert-capability": "maint.recovery.reconcile_on_startup"
               },
               "resume_interrupted_gate": {
                 "enum": [
                   "true",
                   "false"
                 ],
-                "type": "string"
+                "type": "string",
+                "x-culvert-capability": "maint.recovery.resume_interrupted_gate"
               },
               "runtime_health_interval": {
                 "enum": [
@@ -3198,14 +3217,16 @@
                   "6h",
                   "24h"
                 ],
-                "type": "string"
+                "type": "string",
+                "x-culvert-capability": "maint.recovery.runtime_recovery"
               },
               "runtime_recovery": {
                 "enum": [
                   "off",
                   "restore_last_gated"
                 ],
-                "type": "string"
+                "type": "string",
+                "x-culvert-capability": "maint.recovery.runtime_recovery"
               }
             },
             "type": "object"
@@ -5375,6 +5396,46 @@
           "enabled": {
             "type": "boolean"
           },
+          "engines_ready": {
+            "additionalProperties": true,
+            "description": "Whether any body scan engine on this node can give a verdict right now. Computed when this endpoint is read. In remote mode it describes this node's view: the scan service's reachability plus the engine states that service reports.",
+            "properties": {
+              "engines": {
+                "additionalProperties": {
+                  "enum": [
+                    "ready",
+                    "off",
+                    "disabled",
+                    "no_rules",
+                    "unreachable",
+                    "starting",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "description": "State per engine. Keys are clamav, yara and dpi, plus remote_scanner when scanning is delegated (the only key when the scan service is unreachable).",
+                "type": "object"
+              },
+              "state": {
+                "description": "ok when at least one engine is ready and none is in a broken state. warn when YARA has a rules directory with zero rules loaded, ClamAV or the remote scan service is not answering, or no engine is active at all.",
+                "enum": [
+                  "ok",
+                  "warn"
+                ],
+                "type": "string"
+              },
+              "summary": {
+                "description": "Plain-language sentence(s) saying what is active or what is wrong.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "summary",
+              "engines"
+            ],
+            "type": "object"
+          },
           "remote_scan_inflight": {
             "description": "Remote scan round trips currently in flight. The saturation gauge for a sidecar deployment, where scan_inflight is structurally zero.",
             "type": "integer"
@@ -5428,9 +5489,11 @@
             "type": "string"
           },
           "ipList": {
+            "description": "Full replacement of the IP-filter entry set (IPs or CIDRs), applied atomically: readers see the previous list or the new one, never an intermediate. Omitted or null leaves the list unchanged; an empty array clears every entry (in \"allow\" mode an empty allowlist denies all traffic). The current mode is kept unless ipFilterMode is sent in the same body. Cannot be combined with ipAdd or ipRemove (400). Any invalid entry refuses the whole request with 400 naming the entry, and no field of the request is applied.",
             "items": {
               "type": "string"
             },
+            "nullable": true,
             "type": "array"
           },
           "ipRemove": {
@@ -5663,8 +5726,27 @@
       "SessionSecretStatus": {
         "additionalProperties": false,
         "properties": {
+          "config_secret_rejected": {
+            "description": "config.yaml sets session_secret but startup rejected it (not hex, or shorter than 32 bytes) and did not use it.",
+            "type": "boolean"
+          },
+          "key_source": {
+            "description": "Where the active signing key came from. env is CULVERT_SESSION_SECRET; persisted is this node's key file (a key rotated here or received from the HA leader); config is config.yaml session_secret; random was generated at this start, so admin sessions do not survive a restart; runtime means the active key is not in this node's key file: it was installed after start (received from the cluster leader, or a rotation whose save failed), or the file was removed or replaced since. Never the key itself.",
+            "enum": [
+              "env",
+              "persisted",
+              "config",
+              "random",
+              "runtime"
+            ],
+            "type": "string"
+          },
           "persisted": {
             "description": "A key rotated through POST /api/session-secret is persisted on this node and is used at the next restart unless CULVERT_SESSION_SECRET is set.",
+            "type": "boolean"
+          },
+          "persisted_key_unusable": {
+            "description": "This node's persisted key file exists but is corrupt, unreadable, or was quarantined at startup; a new rotation replaces it.",
             "type": "boolean"
           },
           "shared": {
@@ -6128,6 +6210,23 @@
         },
         "type": "object"
       },
+      "SetThreatFeedSources": {
+        "additionalProperties": false,
+        "properties": {
+          "openphish": {
+            "type": "boolean"
+          },
+          "urlhaus": {
+            "type": "boolean"
+          },
+          "urlhaus_auth_key": {
+            "format": "password",
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "x-culvert-sensitive": true
+      },
       "SetUIAllowIPsBody": {
         "additionalProperties": false,
         "properties": {
@@ -6168,6 +6267,7 @@
       },
       "SetYARASettings": {
         "additionalProperties": false,
+        "description": "Partial update: every field is optional, and an omitted field keeps its current value (omitting enabled or alert_degraded never turns them off). The merged result must satisfy timeout_secs 1–60, max_inflight 1–500, and on_timeout / on_saturation each `fail_closed` or `fail_open_with_alert`; otherwise 400 with nothing changed.",
         "properties": {
           "alert_degraded": {
             "type": "boolean"
@@ -6292,6 +6392,10 @@
               "shadow"
             ],
             "type": "string"
+          },
+          "managedDataPlane": {
+            "description": "True on an enrolled data plane, where settings the control plane governs can only be changed on the control plane (CFG-001).",
+            "type": "boolean"
           },
           "proxyPort": {
             "type": "integer"
@@ -6585,6 +6689,10 @@
             "description": "Key id of the active recipient (omitted on error).",
             "type": "string"
           },
+          "active_key_unresolved": {
+            "description": "The CULVERT_TAC_ACTIVE_KEY_ID value, present only when keys are trusted but that value names none of them (no key is active, so upload is refused).",
+            "type": "string"
+          },
           "alg": {
             "description": "Expected key algorithm.",
             "type": "string"
@@ -6653,6 +6761,80 @@
           "effective_enabled",
           "credential_set",
           "status"
+        ],
+        "type": "object"
+      },
+      "ThreatFeedSources": {
+        "additionalProperties": true,
+        "properties": {
+          "feed_enabled": {
+            "type": "boolean"
+          },
+          "sources": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "authenticated": {
+                  "type": "boolean"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "entries": {
+                  "type": "integer"
+                },
+                "http_status": {
+                  "type": "integer"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "last_attempt": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "last_success": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "disabled",
+                    "never_synced",
+                    "healthy",
+                    "stale",
+                    "access_refused",
+                    "failing"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "enabled",
+                "state",
+                "entries",
+                "authenticated"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "urlhaus_auth_key_set": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "feed_enabled",
+          "sources",
+          "urlhaus_auth_key_set"
         ],
         "type": "object"
       },
@@ -9425,6 +9607,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -9521,7 +9706,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "post": {
-        "description": "Add blocklist entry.",
+        "description": "Add blocklist entry. On a managed data plane that enforces its control plane's allow mode the request is refused with 409 before any change (a listed host is an allowed host there, so a local entry would widen the control plane's policy); in block mode a local entry is only a restriction and is accepted.",
         "operationId": "addBlocklistEntry",
         "requestBody": {
           "content": {
@@ -9549,6 +9734,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -9585,7 +9773,7 @@
     },
     "/api/blocklist/exceptions": {
       "delete": {
-        "description": "Removes a host from the blocklist exception list.",
+        "description": "Removes a host from the blocklist exception list. Published to data planes on a control plane (cluster_publish_rejected on a publish refusal); refused with 409 before any change on a managed data plane once its control plane has sent its exceptions, which are then control-plane managed. Until then (an older control plane, or one that sends none) the data plane's exceptions are its own and may be removed, never added, because a removal only restricts.",
         "operationId": "deleteBlocklistException",
         "parameters": [
           {
@@ -9614,6 +9802,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -9685,7 +9876,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "post": {
-        "description": "Adds host(s) to the blocklist exception list.",
+        "description": "Adds host(s) to the blocklist exception list. The exceptions are cluster-synced (blocklist_always_allowed), so on a control plane the change is published to data planes; a publish refusal adds cluster_publish_rejected. On a managed data plane the exceptions are control-plane managed and the request is refused with 409 before any change.",
         "operationId": "addBlocklistException",
         "requestBody": {
           "content": {
@@ -9714,6 +9905,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -9985,7 +10179,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "post": {
-        "description": "Switches the blocklist between block-list and allow-list mode.",
+        "description": "Switches the blocklist between block-list and allow-list mode. The mode is cluster-synced with the host list it qualifies; on a control plane the change is published to data planes (a refused publish adds cluster_publish_rejected to the response), and on a managed data-plane node it is refused with 409 before any change.",
         "operationId": "setBlocklistMode",
         "requestBody": {
           "content": {
@@ -10014,6 +10208,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -11883,6 +12080,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -11991,6 +12191,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -12527,6 +12730,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -12625,6 +12831,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -13604,7 +13813,7 @@
                 }
               }
             },
-            "description": "Rollback applied, and every store it wrote reached disk\n(`status:rolled_back`, `stores_persisted:true`).\n`runtime_only_surfaces` lists the parts of the snapshot that are\nrestored to the RUNNING configuration but are not persisted by this\npath — they are re-read from admin settings on restart and will\nrevert (CHAOS-46). `warnings` carries the pre-flight validation\nfindings and, when the stored `default_action` is not exactly\n`allow` or `deny` (including an empty value from an older version\nand the legacy `block`), the note that it was applied as deny; the\nsame note is recorded in the `config.rollback` audit detail.\n"
+            "description": "Rollback applied, and every store it wrote reached disk\n(`status:rolled_back`, `stores_persisted:true`).\n`runtime_only_surfaces` lists the parts of the snapshot that are\nrestored to the RUNNING configuration but are not persisted by this\npath — they are re-read from admin settings on restart and will\nrevert (CHAOS-46). `warnings` carries the pre-flight validation\nfindings and, when the stored `default_action` is not exactly\n`allow` or `deny` (including an empty value from an older version\nand the legacy `block`), the note that it was applied as deny; the\nsame note is recorded in the `config.rollback` audit detail.\nOn a managed data-plane node `held_by_control_plane` (also on a\n`dry_run` preview) lists the settings the rollback leaves exactly\nas the control plane last published them (`id`, backup `key`);\nevery other setting of the version is restored (CFG-001).\n"
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -13721,6 +13930,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -13983,7 +14195,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "put": {
-        "description": "Set DPI bypass (legacy alias).",
+        "description": "Set DPI bypass (legacy alias of PUT /api/dpi/bypass). Replaces the DPI content-scan bypass host list. The list is cluster-synced (dpi_bypass_hosts), so on a control plane the change is published to data planes; a publish refusal adds cluster_publish_rejected. On a managed data plane the list is control-plane managed. A request that adds a host is refused with 409 before any change, and so is any change once the control plane has sent its list; until then (an older control plane, or one that sends none) a request that only removes hosts is accepted, because a removal only narrows the bypass.",
         "operationId": "setContentScanBypass",
         "requestBody": {
           "content": {
@@ -14012,6 +14224,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "description": "Either the stale-writer fence conflict (JSON {error, currentRevision, yourRevision}) because the surface changed since the asserted revision, or on a managed data plane a plain-text refusal of a bypass list the control plane owns (an added host, or any change once the control plane has sent its list). Nothing mutated."
           }
         },
         "security": [
@@ -14901,6 +15116,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -15606,7 +15824,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "put": {
-        "description": "Replaces the DPI content-scan bypass host list.",
+        "description": "Replaces the DPI content-scan bypass host list. The list is cluster-synced (dpi_bypass_hosts), so on a control plane the change is published to data planes; a publish refusal adds cluster_publish_rejected. On a managed data plane the list is control-plane managed. A request that adds a host is refused with 409 before any change, and so is any change once the control plane has sent its list; until then (an older control plane, or one that sends none) a request that only removes hosts is accepted, because a removal only narrows the bypass.",
         "operationId": "setDPIBypass",
         "requestBody": {
           "content": {
@@ -15637,7 +15855,7 @@
             "$ref": "#/components/responses/PlainForbidden"
           },
           "409": {
-            "description": "Stale-writer fence conflict ({error, currentRevision, yourRevision}) — the surface changed since the asserted revision; nothing mutated."
+            "description": "Either the stale-writer fence conflict (JSON {error, currentRevision, yourRevision}) because the surface changed since the asserted revision, or on a managed data plane a plain-text refusal of a bypass list the control plane owns (an added host, or any change once the control plane has sent its list). Nothing mutated."
           },
           "500": {
             "content": {
@@ -15753,6 +15971,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -15851,6 +16072,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -16397,6 +16621,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [
@@ -16540,6 +16767,9 @@
           },
           "404": {
             "$ref": "#/components/responses/PlainNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [
@@ -17913,7 +18143,7 @@
     },
     "/api/mcp/health": {
       "get": {
-        "description": "Capability-isolated MCP health — Gateway/Management runtime and PR-8 durability state, distribution_state local_only, and Management access surface.",
+        "description": "Capability-isolated MCP health — Gateway/Management runtime and event-durability state, distribution_state local_only, and Management access surface.",
         "operationId": "getMCPHealth",
         "responses": {
           "200": {
@@ -19931,6 +20161,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -22180,6 +22413,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [
@@ -23306,7 +23542,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "post": {
-        "description": "Partial update of IP-filter mode/list and rate-limit settings.",
+        "description": "Partial update of IP-filter mode/list and rate-limit settings. The whole body is validated before any field is applied; a 400 changes nothing.",
         "operationId": "updateSecurity",
         "requestBody": {
           "content": {
@@ -23334,6 +23570,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -23776,6 +24015,97 @@
         "x-culvert-danger-level": "medium",
         "x-culvert-idempotency": "idempotent",
         "x-culvert-introduced-version": "1.0.0",
+        "x-culvert-permission": "admin",
+        "x-culvert-stability": "stable",
+        "x-culvert-tenant-scope": "appliance",
+        "x-culvert-visibility": "admin-supported"
+      }
+    },
+    "/api/security-scan/feeds/sources": {
+      "get": {
+        "description": "Returns, for each third-party threat list, whether this node fetches it and its state (disabled, never_synced, healthy, stale, access_refused, failing), and whether a URLhaus Auth-Key is saved. Never returns the key.",
+        "operationId": "getThreatFeedSources",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreatFeedSources"
+                }
+              }
+            },
+            "description": "Threat-list sources."
+          },
+          "403": {
+            "$ref": "#/components/responses/PlainForbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "summary": "Threat-list sources",
+        "tags": [
+          "security"
+        ],
+        "x-culvert-idempotency": "safe",
+        "x-culvert-introduced-version": "2.2.0",
+        "x-culvert-permission": "viewer",
+        "x-culvert-stability": "stable",
+        "x-culvert-tenant-scope": "appliance",
+        "x-culvert-visibility": "admin-supported"
+      },
+      "post": {
+        "description": "Turns a third-party threat list on or off for this node, and sets or clears the operator's own URLhaus (abuse.ch) Auth-Key. Absent fields are unchanged. Turning a list off removes its entries at once. Node-local: not versioned, exported or synchronised to other nodes.",
+        "operationId": "setThreatFeedSources",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetThreatFeedSources"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreatFeedSources"
+                }
+              }
+            },
+            "description": "Updated."
+          },
+          "400": {
+            "$ref": "#/components/responses/PlainBadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/PlainForbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "summary": "Set threat-list sources",
+        "tags": [
+          "security"
+        ],
+        "x-culvert-audit-event": "threatfeed.sources",
+        "x-culvert-danger-level": "medium",
+        "x-culvert-idempotency": "idempotent",
+        "x-culvert-introduced-version": "2.2.0",
         "x-culvert-permission": "admin",
         "x-culvert-stability": "stable",
         "x-culvert-tenant-scope": "appliance",
@@ -25051,6 +25381,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -25272,6 +25605,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -25370,6 +25706,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -27423,6 +27762,26 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Self-lockout refused — a non-empty list does not admit the caller's own client IP (resolved like the admin-UI IP guard, trusted-proxy aware), or that IP could not be determined. The body names the caller's IP. Nothing was changed and nothing was audited; include the address, or send an empty list to allow all. Body is plain text."
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as settings.ui_allow_ips.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -28093,6 +28452,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [
@@ -28391,6 +28753,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [
@@ -28454,6 +28819,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [

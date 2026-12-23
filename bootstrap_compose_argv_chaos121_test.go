@@ -11,6 +11,9 @@ package main
 // exec-form ENTRYPOINT ["./culvert"], the container argv is
 // `./culvert sh -c '…'`, which the CHAOS-122 argv guard refuses with exit 2 —
 // so `restart: unless-stopped` crash-loops the node and it never enrolls.
+//
+// Gate 2 (stop_grace_period covers the shutdown envelope) has the same blind
+// spot for the same reason, so it is applied to the rendered document here too.
 
 import (
 	"strings"
@@ -78,5 +81,30 @@ func TestChaos121_BootstrapRenderedComposeStillEnrolls(t *testing.T) {
 				t.Errorf("%s: rendered command no longer contains %q:\n%s", s.id(), want, joined)
 			}
 		}
+	}
+}
+
+// TestChaos121_BootstrapRenderedComposeStopGraceCoversTheShutdownEnvelope applies
+// Gate 2 to the generated document. Without the key Docker's default 10s applies,
+// so `docker compose down` or a re-run of the bootstrap script SIGKILLs a DP node
+// that still has a tunnel open before it reaches its durable flushes.
+func TestChaos121_BootstrapRenderedComposeStopGraceCoversTheShutdownEnvelope(t *testing.T) {
+	worst := defaultShutdownBudget.Total + 2*shutdownHookGrace
+	supervised := 0
+	for _, s := range renderedBootstrapCompose(t) {
+		if !s.runsCulvert() || !s.supervised() {
+			continue
+		}
+		supervised++
+		for _, v := range checkStopGrace([]composeService{s}, worst) {
+			// The known-gap map describes files on disk, so every entry reads as
+			// stale against this rendered document.
+			if !strings.HasPrefix(v, "chaos121GraceKnownGaps names") {
+				t.Error(v)
+			}
+		}
+	}
+	if supervised == 0 {
+		t.Fatal("no supervised culvert service in the rendered bootstrap compose — the gate is looking at nothing")
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -82,7 +83,10 @@ func CompileConfig(c Config, fallbackAddr string, defaultPort int) Artifact {
 		host = hostFromAddr(fallbackAddr)
 		fallback = true
 	}
-	directive := fmt.Sprintf("PROXY %s:%d", emitProxyHost(host), port)
+	// JoinHostPort brackets an IPv6 literal (only reachable via the request
+	// Host fallback; a configured IPv6 proxyHost is rejected by validation).
+	// Hostnames and IPv4 are emitted byte-identically to "host:port".
+	directive := "PROXY " + net.JoinHostPort(emitProxyHost(host), strconv.Itoa(port))
 	if host == "" {
 		// Degenerate branch: no configured host AND no usable request host.
 		// Legacy behavior (preserved): fail open to DIRECT.
@@ -119,12 +123,17 @@ func emitProxyHost(host string) string {
 // hostFromAddr extracts the bare hostname from a request Host value
 // ("host:port", "https://host:port", bare "host"). The port is discarded —
 // /proxy.pac is served from the UI/proxy listener, whose port is not the
-// proxy port clients must use.
+// proxy port clients must use. An IPv6 literal is returned without brackets
+// whether or not a port was present ("[::1]:9090" and "[::1]" agree); the
+// emitter re-brackets it.
 func hostFromAddr(addr string) string {
 	addr = strings.TrimPrefix(addr, "https://")
 	addr = strings.TrimPrefix(addr, "http://")
 	if h, _, err := net.SplitHostPort(addr); err == nil && h != "" {
 		return h
+	}
+	if len(addr) > 2 && addr[0] == '[' && addr[len(addr)-1] == ']' {
+		return addr[1 : len(addr)-1]
 	}
 	return addr
 }

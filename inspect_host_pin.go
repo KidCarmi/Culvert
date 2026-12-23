@@ -12,7 +12,7 @@ import (
 // in the CONNECT line. handleTunnelInspect derives hostOnly from that authority
 // and everything downstream is decided against it: policyStore.Evaluate ran on
 // it, the decryption profile resolved on it, the forged leaf is issued FOR it
-// (internal/ca: DNSNames is exactly []string{host}), the upstream TLS
+// when the client sends no SNI (internal/ca: exactly one SAN), the upstream TLS
 // ServerName is it, and every log row, scan verdict and CDR decision this
 // tunnel produces is attributed to it (runInspectExchange threads ex.host, never
 // ex.req.Host, into inspectFileBlocked and scanInspectBody).
@@ -47,8 +47,8 @@ import (
 // destination. HTTP/2 permits a client to reuse a connection for another origin
 // (RFC 9113 §9.1.1 coalescing) ONLY when the server's certificate is
 // authoritative for that origin — and the forged leaf carries a SINGLE SAN
-// (internal/ca: DNSNames is exactly []string{host}, minted per client SNI via
-// the GetCertificate hook), so no second origin is ever covered. A mismatched
+// (internal/ca: one dNSName, or one iPAddress for an address, minted per client
+// SNI via the GetCertificate hook), so no second origin is ever covered. A mismatched
 // authority on an inspected tunnel is therefore a misconfigured client or
 // deliberate evasion, never legitimate coalescing.
 //

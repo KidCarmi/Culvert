@@ -148,9 +148,14 @@ func TestApiEvents_ClientCapRejects(t *testing.T) {
 func TestSSEAuthStillValid(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/api/events", nil)
 
-	// Auth disabled → stream stays valid.
+	// Auth disabled → stream stays valid. The precondition is ESTABLISHED,
+	// not assumed: this used to t.Skip when another test had leaked an
+	// enabled auth state, which made it a silent no-op in every sharded CI
+	// run (D0 helpers leaked a roster admin). cfg.provider is not cleared by
+	// the helper, so a leak through it fails loudly instead of skipping.
+	clearLocalAuthForTest(t)
 	if cfg.AuthEnabled() {
-		t.Skip("auth unexpectedly configured in test environment")
+		t.Fatal("auth is still enabled after clearing the local credential and roster — a test leaked an auth provider into the shared cfg")
 	}
 	if !sseAuthStillValid(r) {
 		t.Error("sseAuthStillValid = false with auth disabled, want true")

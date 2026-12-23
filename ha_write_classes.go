@@ -56,10 +56,10 @@ const (
 var haRouteClasses = map[string]haRouteClass{
 	// ── policy ──
 	"/api/blocklist":                                haDist("snapshot:blocked_hosts"),
-	"/api/blocklist/mode":                           haLocal("the blocklist list mode is this node's .mode sidecar; ConfigSnapshot carries the hosts only"),
+	"/api/blocklist/mode":                           haDist("snapshot:blocklist_mode"),
 	"/api/blocklist/feed":                           haDist("snapshot:blocked_hosts"),
 	"/api/blocklist/feed/sync":                      haDist("snapshot:blocked_hosts"),
-	"/api/blocklist/exceptions":                     haDist("snapshot:blocked_hosts"),
+	"/api/blocklist/exceptions":                     haDist("snapshot:blocklist_always_allowed"),
 	"/api/fileblock":                                haDist("snapshot:file_block_extensions"),
 	"/api/fileblock/profiles":                       haDist("snapshot:file_profiles"),
 	"/api/rewrite":                                  haDist("snapshot:rewrite_rules"),
@@ -108,8 +108,8 @@ var haRouteClasses = map[string]haRouteClass{
 	"/api/ssl-bypass":                           haDist("snapshot:ssl_bypass_patterns"),
 	"/api/content-scan":                         haDist("snapshot:dpi_patterns"),
 	"/api/dpi":                                  haDist("snapshot:dpi_patterns"),
-	"/api/content-scan/bypass":                  haLocal("scanner bypass hosts are this node's scanner setting; ConfigSnapshot carries the DPI patterns only"),
-	"/api/dpi/bypass":                           haLocal("alias of /api/content-scan/bypass"),
+	"/api/content-scan/bypass":                  haDist("snapshot:dpi_bypass_hosts"),
+	"/api/dpi/bypass":                           haDist("snapshot:dpi_bypass_hosts"),
 	"/api/security-scan/feeds/sync":             haDist("snapshot:threat_feed_urls", "snapshot:threat_feed_domains"),
 	"/api/security-scan/feeds/domain-allowlist": haDist("snapshot:threat_domain_allowlist"),
 	"/api/security-scan/yara/reload":            haLocal("this node's YARA engine"),
@@ -140,6 +140,7 @@ var haRouteClasses = map[string]haRouteClass{
 	"/api/syslog":                        haLocal("this node's own log export"),
 	"/api/syslog/test":                   haLocal(whyEvaluation),
 	"/api/metrics-config":                haLocal("this node's metrics endpoint token"),
+	"/api/security-scan/feeds/sources":   haLocal("which third-party threat lists this node fetches, and this node's supplier credential"),
 	"/api/otlp":                          haDist("snapshot:otlp_endpoint"),
 	"/api/connlimit":                     haDist("snapshot:max_conns_per_ip"),
 

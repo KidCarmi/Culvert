@@ -96,6 +96,53 @@ func runEnrollment(enrollURLStr string) (*dpEnrollmentConfig, error) {
 	return ec, nil
 }
 
+// enrollAtBoot runs the --enroll step of startup. A nil config with a nil
+// error means "start from the enrollment saved by an earlier run"
+// (resolveDPWiring's saved-config priority).
+//
+// Both DP deployment artifacts (the CP-generated bootstrap compose and
+// docker-compose.ha.yml's dp service) keep ENROLL_URL in the container
+// environment and pass --enroll on EVERY start under restart: unless-stopped.
+// On any restart after the first, the token is spent and the node ID is
+// registered with a live certificate, so the Control Plane refuses the
+// enrollment; a restart while the CP is down cannot reach it at all. Neither
+// is a reason to stop a node that already holds a complete enrollment: that
+// was fatal, and the node crash-looped instead of reconnecting. A fresh token
+// still re-enrolls (it is tried first), and a node with no complete saved
+// enrollment still fails startup exactly as before.
+func enrollAtBoot(enrollURLStr string) (*dpEnrollmentConfig, error) {
+	ec, err := runEnrollment(enrollURLStr)
+	if err == nil {
+		return ec, nil
+	}
+	if !savedEnrollmentUsable() {
+		return nil, err
+	}
+	fmt.Printf("[Culvert] WARNING: enrollment did not complete (%q); this node is already enrolled — "+
+		"starting from the saved enrollment in %s\n",
+		sanitizeLog(err.Error()), enrollmentConfigFile)
+	return nil, nil
+}
+
+// savedEnrollmentUsable reports whether an earlier run left a complete
+// enrollment: the saved config names a CP address and every file it points
+// at is present.
+func savedEnrollmentUsable() bool {
+	ec, err := loadEnrollmentConfig()
+	if err != nil || ec.CPAddr == "" {
+		return false
+	}
+	for _, p := range []string{ec.CertFile, ec.KeyFile, ec.CAFile} {
+		if p == "" {
+			return false
+		}
+		if _, err := os.Stat(p); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // enrollmentInfo holds parsed enrollment URL components.
 type enrollmentInfo struct {
 	CPAddr        string

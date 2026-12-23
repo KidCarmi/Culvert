@@ -15,5 +15,13 @@ type (
 	BlocklistEntry = blocklist.Entry
 )
 
-// bl is the process-wide blocklist.
-var bl = blocklist.New()
+// bl is the process-wide blocklist. On a managed data plane its control plane
+// governs it (internal/blocklist governed.go): the local doors may only add
+// restrictions, never grants, and never touch the mode or the exceptions.
+var bl = newProcessBlocklist()
+
+func newProcessBlocklist() *blocklist.Store {
+	s := blocklist.New()
+	s.SetControlPlaneGoverned(isManagedDataPlane)
+	return s
+}

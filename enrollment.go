@@ -507,17 +507,62 @@ func autoGeoLabel(node *EnrolledNode) {
 	}
 }
 
-// RegisterNode adds a newly enrolled node to the registry.
+// saveIdentityLocked persists a changed node identity and reports whether the
+// file still holds the OLD one, which is the only case a caller may roll back.
+// fileutil.ErrReplacedNotSynced is a post-rename error: cluster.json already
+// pins the new serial, so rolling memory back (or refusing the certificate)
+// would create the very divergence the rollback exists to prevent — the node
+// keeps its old certificate and the next restart pins the new one. The landed
+// identity is kept and the unconfirmed directory sync is logged. Caller holds
+// mu for writing.
+func (cs *ClusterStore) saveIdentityLocked(nodeID string) error {
+	err := cs.saveLocked()
+	if errors.Is(err, fileutil.ErrReplacedNotSynced) {
+		logger.Printf("Enrollment: node %q identity was written, but its directory sync failed; a power loss before the next save may lose it: %v",
+			sanitizeLog(nodeID), err)
+		return nil
+	}
+	return err
+}
+
+// RegisterNode adds a newly enrolled node to the registry and REPORTS whether
+// the registration became durable.
+//
+// CHAOS-131b: this returned void, so Enroll could not fail closed on a failed
+// registration write even in principle — it logged and carried on to hand the
+// caller a certificate whose only record was in memory. The signature is the
+// fix: the sibling primitive in this same store, ValidateAndConsumeToken,
+// already persists under the lock and returns the error (B15), and
+// cdr_lineage.go states the invariant for the sibling credential domain — no
+// persistence failure may leave new key material in a peer's hands against an
+// old durable record.
+//
+// The write is held under the WRITE lock and rolled back on failure (restoring
+// a superseded registration, or removing the entry when this was a first
+// enrollment) so the published map never disagrees with the file. Without the
+// rollback a refused enrollment would still leave the store pinning a serial
+// the caller never received, which is the same divergence one direction over.
+//
 // If GeoIP is enabled, auto-populates geo:country and geo:country_name labels.
-func (cs *ClusterStore) RegisterNode(node *EnrolledNode) {
+func (cs *ClusterStore) RegisterNode(node *EnrolledNode) error {
 	autoGeoLabel(node)
 	cs.mu.Lock()
+	prior, hadPrior := cs.st.Nodes[node.NodeID]
 	cs.st.Nodes[node.NodeID] = node
 	cs.markChangedLocked()
-	cs.mu.Unlock()
-	if err := cs.Save(); err != nil {
-		logger.Printf("Enrollment: failed to persist node %s: %v", node.NodeID, err)
+	err := cs.saveIdentityLocked(node.NodeID)
+	if err != nil {
+		if hadPrior {
+			cs.st.Nodes[node.NodeID] = prior
+		} else {
+			delete(cs.st.Nodes, node.NodeID)
+		}
 	}
+	cs.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("persist node %s: %w", node.NodeID, err)
+	}
+	return nil
 }
 
 // GetNode returns a node by ID.

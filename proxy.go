@@ -538,7 +538,7 @@ func resolveRequestAuth(w http.ResponseWriter, r *http.Request, clientIP, reqID 
 					authenticatedSource = authSourceExempt
 					incAuthExempt()
 					logger.Printf("AUTH_EXEMPT rule=%q id=%q %s -> %q {req_id=%s}",
-						sanitizeLog(d.Rule.Name), sanitizeLog(d.Rule.ID), clientIP, sanitizeLog(r.Host), reqID)
+						sanitizeLog(d.Rule.Name), sanitizeLog(d.Rule.ID), clientIP, logDestHost(r.Host), reqID)
 				case d.Outcome == OutcomeExempt:
 					// ── 3a'. No credentials — DEFAULT Exempt (no scoped match) ───
 					// defaultAuthOutcome=Exempt opened this UNMATCHED request. This is
@@ -547,7 +547,7 @@ func resolveRequestAuth(w http.ResponseWriter, r *http.Request, clientIP, reqID 
 					// and no exempt metric. Mirrors legacy open mode — falls through to
 					// Stage-2, where default-deny still applies (open ≠ allow).
 					logger.Printf("AUTH_DEFAULT_EXEMPT (open, no rule) %s -> %q {req_id=%s}",
-						clientIP, sanitizeLog(r.Host), reqID)
+						clientIP, logDestHost(r.Host), reqID)
 				case d.Outcome == OutcomeCredentialRequired:
 					// ── 3b. No credentials — Stage-1 CredentialRequired challenge ──
 					// A matched CR rule demands a non-interactive credential
@@ -571,7 +571,7 @@ func resolveRequestAuth(w http.ResponseWriter, r *http.Request, clientIP, reqID 
 					http.Error(w, "Proxy Authentication Required", http.StatusProxyAuthRequired)
 					recordRequestAuth(clientIP, r.Method, r.Host, "CRED_REQUIRED", d.Rule.Name, "", "", authLog)
 					logger.Printf("AUTH_CR rule=%q id=%q %s -> %q {req_id=%s action=challenge}",
-						sanitizeLog(d.Rule.Name), sanitizeLog(d.Rule.ID), clientIP, sanitizeLog(r.Host), reqID)
+						sanitizeLog(d.Rule.Name), sanitizeLog(d.Rule.ID), clientIP, logDestHost(r.Host), reqID)
 					return authOutcome{}, false
 				case d.Outcome == OutcomeSSORequired:
 					// ── 3c. No credentials — Stage-1 SSORequired challenge (Slice 4) ──
@@ -599,7 +599,7 @@ func resolveRequestAuth(w http.ResponseWriter, r *http.Request, clientIP, reqID 
 							incAuthSSORequired()
 							recordRequestAuth(clientIP, r.Method, r.Host, "SSO_REDIRECT", d.Rule.Name, "", "", authLog)
 							logger.Printf("AUTH_SSO rule=%q id=%q %s -> %q {req_id=%s action=redirect}",
-								sanitizeLog(d.Rule.Name), sanitizeLog(d.Rule.ID), clientIP, sanitizeLog(r.Host), reqID)
+								sanitizeLog(d.Rule.Name), sanitizeLog(d.Rule.ID), clientIP, logDestHost(r.Host), reqID)
 							http.Redirect(w, r, portalURL, http.StatusFound) // #nosec G710 -- portalURL passed isSafeCaptiveRedirect (same-origin path or admin-configured http(s) URL)
 							return authOutcome{}, false
 						}
@@ -611,7 +611,7 @@ func resolveRequestAuth(w http.ResponseWriter, r *http.Request, clientIP, reqID 
 					incAuthSSORequired()
 					recordRequestAuth(clientIP, r.Method, r.Host, "SSO_DENIED", d.Rule.Name, "", "", authLog)
 					logger.Printf("AUTH_SSO rule=%q id=%q %s -> %q {req_id=%s action=deny}",
-						sanitizeLog(d.Rule.Name), sanitizeLog(d.Rule.ID), clientIP, sanitizeLog(r.Host), reqID)
+						sanitizeLog(d.Rule.Name), sanitizeLog(d.Rule.ID), clientIP, logDestHost(r.Host), reqID)
 					http.Error(w, "Forbidden: destination requires interactive SSO", http.StatusForbidden)
 					return authOutcome{}, false
 				default:
@@ -635,7 +635,7 @@ func resolveRequestAuth(w http.ResponseWriter, r *http.Request, clientIP, reqID 
 					// fail-closed answer.
 					if !credCapable && !ssoCapable && !requiredWithoutVerifier {
 						logger.Printf("AUTH_NO_BACKEND_INERT (no credential/SSO backend) %s -> %q {req_id=%s action=fallthrough}",
-							clientIP, sanitizeLog(r.Host), reqID)
+							clientIP, logDestHost(r.Host), reqID)
 						break
 					}
 					// browserRedirectEligibleLegacy is the verbatim pre-Slice-1
@@ -691,7 +691,7 @@ func preDispatchBlocked(w http.ResponseWriter, r *http.Request, clientIP, host, 
 		atomic.AddInt64(&statBlocked, 1)
 		http.Error(w, "Forbidden by Culvert", http.StatusForbidden)
 		recordRequestAuth(clientIP, r.Method, r.Host, "BLOCKED", "blocklist", "", authenticatedIdentity, authLog)
-		logger.Printf("BLOCKED %s -> %q {req_id=%s identity=%s action=block source=blocklist}", clientIP, sanitizeLog(host), reqID, sanitizeLogFieldToken(authenticatedIdentity))
+		logger.Printf("BLOCKED %s -> %q {req_id=%s identity=%s action=block source=blocklist}", clientIP, logDestHost(host), reqID, sanitizeLogFieldToken(authenticatedIdentity))
 		return "BLOCKED", true
 	}
 
@@ -702,12 +702,15 @@ func preDispatchBlocked(w http.ResponseWriter, r *http.Request, clientIP, host, 
 		if result := globalSecScanner.CheckDomain(host); result != nil {
 			atomic.AddInt64(&statBlocked, 1)
 			recordRequestAuth(clientIP, r.Method, r.Host, "THREAT_BLOCKED", result.Source, result.Reason, authenticatedIdentity, authLog)
-			logger.Printf("THREAT_BLOCKED domain %s -> %q (%q)", clientIP, sanitizeLog(host), sanitizeLog(result.Reason))
+			logger.Printf("THREAT_BLOCKED domain %s -> %q (%q)", clientIP, logDestHost(host), sanitizeLog(result.Reason))
 			serveBlockPage(w, r.Host, "Threat Intelligence", result.Reason)
 			return "THREAT_BLOCKED", true
 		}
-		// Full-URL check for non-CONNECT (plain HTTP) requests.
-		if r.Method != http.MethodConnect && !isWebSocketUpgrade(r) {
+		// Full-URL check for every request that carries a URL, which is all of
+		// them but CONNECT. A WebSocket upgrade is NOT exempt: it is dialled and
+		// written to the origin in full before any answer is read, and the two
+		// headers that make a request an "upgrade" are the client's to add.
+		if r.Method != http.MethodConnect {
 			// CheckRequestURL, not CheckURL(r.URL.String()): net/http has
 			// already parsed this URL, and serialising it so the feed could
 			// parse it straight back cost ~490 ns and 3 allocations of pure
@@ -716,7 +719,7 @@ func preDispatchBlocked(w http.ResponseWriter, r *http.Request, clientIP, host, 
 			if result := globalSecScanner.CheckRequestURL(r.URL); result != nil {
 				atomic.AddInt64(&statBlocked, 1)
 				recordRequestAuth(clientIP, r.Method, r.Host, "THREAT_BLOCKED", result.Source, result.Reason, authenticatedIdentity, authLog)
-				logger.Printf("THREAT_BLOCKED url %s -> %q (%q)", clientIP, sanitizeLog(r.Host), sanitizeLog(result.Reason))
+				logger.Printf("THREAT_BLOCKED url %s -> %q (%q)", clientIP, logDestHost(r.Host), sanitizeLog(result.Reason))
 				serveBlockPage(w, r.Host, "Threat Intelligence", result.Reason)
 				return "THREAT_BLOCKED", true
 			}
@@ -739,7 +742,7 @@ func preDispatchBlocked(w http.ResponseWriter, r *http.Request, clientIP, host, 
 			atomic.AddInt64(&statFileBlocked, 1)
 			atomic.AddInt64(&statBlocked, 1)
 			recordRequestAuth(clientIP, r.Method, r.Host, "FILE_BLOCKED", ext, "", authenticatedIdentity, authLog)
-			logger.Printf("FILE_BLOCKED %s -> %q%q (ext=%q)", clientIP, sanitizeLog(host), sanitizeLog(boundRetainedPath(r.URL.Path)), sanitizeLog(ext))
+			logger.Printf("FILE_BLOCKED %s -> %q%q (ext=%q)", clientIP, logDestHost(host), sanitizeLog(logDestText(boundRetainedPath(r.URL.Path), host)), sanitizeLog(ext))
 			serveBlockPage(w, r.Host+r.URL.Path, "File Block", ext)
 			return "FILE_BLOCKED", true
 		}
@@ -809,7 +812,7 @@ func applyPolicyDecision(w http.ResponseWriter, r *http.Request, clientIP, host,
 				// any quote is interpreted, so `rule="a x=y"` still donates a
 				// forged `x` key. They take the field fold for the same reason
 				// identity does (see foldLogFieldToken).
-				clientIP, r.Method, sanitizeLog(r.Host), sanitizeLogFieldToken(match.Rule.Name), match.Rule.Priority,
+				clientIP, r.Method, logDestHost(r.Host), sanitizeLogFieldToken(match.Rule.Name), match.Rule.Priority,
 				sanitizeLogFieldToken(string(match.Action)), reqID, sanitizeLogFieldToken(authenticatedIdentity))
 			serveBlockPage(w, r.Host, "Unknown Policy Action", match.Rule.Name)
 			return "POLICY_BLOCK", true
@@ -865,7 +868,7 @@ func applyPolicyDecision(w http.ResponseWriter, r *http.Request, clientIP, host,
 					atomic.AddInt64(&statFileBlocked, 1)
 					atomic.AddInt64(&statBlocked, 1)
 					recordRequestAuthURI(clientIP, r.Method, r.Host, "FILE_BLOCKED", string(match.Rule.FileProfile), match.Rule.Name, authenticatedIdentity, "", ruleURI, authLog)
-					logger.Printf("FILE_BLOCKED (policy profile) %s -> %q%q (profile=%q rule=%q)", clientIP, sanitizeLog(host), sanitizeLog(boundRetainedPath(r.URL.Path)), sanitizeLog(string(match.Rule.FileProfile)), sanitizeLog(match.Rule.Name))
+					logger.Printf("FILE_BLOCKED (policy profile) %s -> %q%q (profile=%q rule=%q)", clientIP, logDestHost(host), sanitizeLog(logDestText(boundRetainedPath(r.URL.Path), host)), sanitizeLog(string(match.Rule.FileProfile)), sanitizeLog(match.Rule.Name))
 					serveBlockPage(w, r.Host+r.URL.Path, "File Block (Policy)", string(match.Rule.FileProfile))
 					return "FILE_BLOCKED", true
 				}
@@ -893,7 +896,7 @@ func applyPolicyDecision(w http.ResponseWriter, r *http.Request, clientIP, host,
 		// end-users see a clear, branded explanation.
 		atomic.AddInt64(&statBlocked, 1)
 		recordRequestAuth(clientIP, r.Method, r.Host, "POLICY_DEFAULT_DENY", "", "", authenticatedIdentity, authLog)
-		logger.Printf("POLICY_DEFAULT_DENY %s %s %q {req_id=%s identity=%s action=deny}", clientIP, r.Method, sanitizeLog(r.Host), reqID, sanitizeLogFieldToken(authenticatedIdentity))
+		logger.Printf("POLICY_DEFAULT_DENY %s %s %q {req_id=%s identity=%s action=deny}", clientIP, r.Method, logDestHost(r.Host), reqID, sanitizeLogFieldToken(authenticatedIdentity))
 		serveBlockPage(w, r.Host, "Default Deny", "No matching policy rule")
 		return "POLICY_DEFAULT_DENY", true
 	}
@@ -1115,7 +1118,7 @@ func emitPolicyDecision(d *policyDecision) {
 	b = append(b, ' ')
 	b = append(b, d.hostSep...)
 	b = append(b, ' ')
-	b = appendQuotedForLog(b, sanitizeLog(d.host))
+	b = appendQuotedForLog(b, logDestHost(d.host))
 	if d.hasTarget {
 		b = append(b, " => "...)
 		b = appendQuotedForLog(b, sanitizeLog(d.target))
@@ -1221,30 +1224,40 @@ func recordRequestTelemetry(r *http.Request, start time.Time, sslAction SSLActio
 	// Only fires when the OTLP endpoint is configured; the Enabled() check
 	// avoids constructing the SpanRecord struct on the common no-OTLP path.
 	if globalOTLPTraces.Enabled() {
-		traceID, spanID := parseTraceparent(r.Header.Get("Traceparent"))
-		sslStr := ""
-		if sslAction == SSLInspect {
-			sslStr = "inspect"
-		} else if r.Method == http.MethodConnect {
-			sslStr = "bypass"
-		}
-		ruleName := ""
-		if match != nil && match.Rule != nil {
-			ruleName = match.Rule.Name
-		}
-		globalOTLPTraces.RecordSpan(SpanRecord{
-			TraceID:   traceID,
-			SpanID:    spanID,
-			Name:      "proxy_request",
-			Method:    r.Method,
-			Host:      host,
-			Status:    "OK",
-			Rule:      ruleName,
-			ClientIP:  clientIP,
-			SSLAction: sslStr,
-			StartNano: start.UnixNano(),
-			EndNano:   time.Now().UnixNano(),
-		})
+		globalOTLPTraces.RecordSpan(requestSpan(r, start, sslAction, match, host, clientIP))
+	}
+}
+
+// requestSpan builds the one span recordRequestTelemetry exports per proxied
+// request. Split out so the span's CONTENT can be tested without a collector.
+//
+// The collector is a streamed sink like syslog, so the span carries the
+// destination exactly as the traffic record does: plaintext with the
+// destination-privacy posture off, the keyed token with it on (F-020).
+func requestSpan(r *http.Request, start time.Time, sslAction SSLAction, match *PolicyMatch, host, clientIP string) SpanRecord {
+	traceID, spanID := parseTraceparent(r.Header.Get("Traceparent"))
+	sslStr := ""
+	if sslAction == SSLInspect {
+		sslStr = "inspect"
+	} else if r.Method == http.MethodConnect {
+		sslStr = "bypass"
+	}
+	ruleName := ""
+	if match != nil && match.Rule != nil {
+		ruleName = match.Rule.Name
+	}
+	return SpanRecord{
+		TraceID:   traceID,
+		SpanID:    spanID,
+		Name:      "proxy_request",
+		Method:    r.Method,
+		Host:      redactDestinationHost(host),
+		Status:    "OK",
+		Rule:      ruleName,
+		ClientIP:  clientIP,
+		SSLAction: sslStr,
+		StartNano: start.UnixNano(),
+		EndNano:   time.Now().UnixNano(),
 	}
 }
 
@@ -1425,7 +1438,7 @@ func resolveSSLDecision(match *PolicyMatch, host, clientIP string) sslResolution
 	// override policy-based SSL inspection, regardless of rule SSLAction.
 	if sslAction == SSLInspect && sslBypass.Matches(host) {
 		sslAction = SSLBypass
-		logger.Printf("SSL_BYPASS_PATTERN %s -> %q", clientIP, sanitizeLog(host))
+		logger.Printf("SSL_BYPASS_PATTERN %s -> %q", clientIP, logDestHost(host))
 	}
 	// Adaptive decryption exclusion (fail-open self-heal): consult the learned
 	// exclusion cache ONLY when the matched rule opts into fail-open, and only
@@ -1456,7 +1469,7 @@ func resolveSSLDecision(match *PolicyMatch, host, clientIP string) sslResolution
 				exclReason = reason
 				recordAutoExcludeHit(scopeID)
 				logger.Printf("SSL_AUTOEXCLUDE_BYPASS %s -> %q (scope=%s reason=%s)",
-					sanitizeLog(clientIP), sanitizeLog(host), sanitizeLog(scopeID), reason)
+					sanitizeLog(clientIP), logDestHost(host), sanitizeLog(scopeID), reason)
 			}
 		}
 	}
@@ -1708,7 +1721,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt64(&statBlocked, 1)
 		http.Error(w, "Bad Request: invalid host", http.StatusBadRequest)
 		recordRequestAuth(clientIP, r.Method, r.Host, "INVALID_HOST", "idna", "", authenticatedIdentity, authLog)
-		logger.Printf("INVALID_HOST %s -> %q {req_id=%s action=block source=idna}", clientIP, sanitizeLog(host), reqID)
+		logger.Printf("INVALID_HOST %s -> %q {req_id=%s action=block source=idna}", clientIP, logDestHost(host), reqID)
 		return
 	}
 

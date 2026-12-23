@@ -242,7 +242,9 @@ func TestChaos92_DefectEveryRetainingSinkGoesThroughTheClamp(t *testing.T) {
 	// sanitizeLog argument, so the scan and its possible 1 MiB copy are bounded
 	// too — clamping afterwards would bound the retained bytes and still pay
 	// for the value in full.
-	wrapped := regexp.MustCompile(`sanitizeLog\(boundRetainedPath\([^()]*\bURL\.Path\)\)`)
+	// logDestText (the destination-privacy scrub, F-020) may sit between the
+	// two: it runs on the already-clamped value, so the bound still comes first.
+	wrapped := regexp.MustCompile(`sanitizeLog\((?:logDestText\()?boundRetainedPath\([^()]*\bURL\.Path\)`)
 	var bad []string
 	checked := 0
 	for name, src := range chaos92PackageSources(t) {
@@ -632,7 +634,9 @@ func TestChaos92_DefectTunnelFileBlockClampIsTheChokepointNotTheCallSites(t *tes
 	// and its copy of the value are bounded too — clamping the retained bytes
 	// after a 1 MiB scan would bound the record and still pay for the value.
 	body := chaos92FuncBody(t, src, "func emitFileBlock(")
-	if !regexp.MustCompile(`fileblock\.LogBlock\([^()]*boundRetainedPath\(urlPath\)`).MatchString(body) {
+	// logDestText (the destination-privacy scrub, F-020) may wrap the clamp: it
+	// runs on the clamped value, so the bound still comes first.
+	if !regexp.MustCompile(`fileblock\.LogBlock\(logHost, (?:logDestText\()?boundRetainedPath\(urlPath\)`).MatchString(body) {
 		t.Errorf("emitFileBlock does not clamp urlPath inside the fileblock.LogBlock argument — every tunnel file-block sink is unbounded:\n%s", body)
 	}
 }

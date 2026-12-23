@@ -10,6 +10,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -128,6 +130,18 @@ func TestChaos62_UnopenableStoreDegradesAndStaysVisible(t *testing.T) {
 	if row.Status != diagWarn {
 		t.Errorf("diagnostics row status = %v, want warn (never fail — the gateway is serving)", row.Status)
 	}
+	// The row names the passphrase, not the volume, and does not send the
+	// operator to the server log for a cause the process already knows.
+	if h.OpenCause != logStoreCauseKeyMismatch {
+		t.Errorf("open cause = %q, want %q", h.OpenCause, logStoreCauseKeyMismatch)
+	}
+	if !strings.Contains(row.Message, "passphrase") || !strings.Contains(row.OperatorAction, "CULVERT_LOG_PASSPHRASE") ||
+		strings.Contains(row.OperatorAction, "server logs") {
+		t.Errorf("key-mismatch row = %+v, want the passphrase remedy without a log hunt", row)
+	}
+	if strings.Contains(row.Message+row.OperatorAction, dir) {
+		t.Errorf("viewer-readable row leaks the store path: %+v", row)
+	}
 	body := renderMetrics(t)
 	if !strings.Contains(body, "culvert_logstore_available 0") {
 		t.Error("culvert_logstore_available did not report the store as down")
@@ -154,8 +168,31 @@ func TestChaos62_LostSaltIsReportedWithItsOwnRemedy(t *testing.T) {
 	if _, serr := os.Stat(dir + ".salt"); serr == nil {
 		t.Fatal("a fresh salt was minted over an existing store — the history is now unreadable")
 	}
-	if h := logStoreHealthState(); h.Available {
-		t.Errorf("health record reports the store available: %+v", h)
+	if h := logStoreHealthState(); h.Available || h.OpenCause != logStoreCauseSaltUnusable {
+		t.Errorf("health record = %+v, want unavailable with cause %q", h, logStoreCauseSaltUnusable)
+	}
+	// Diagnostics carries the reversible remedy the boot path otherwise only
+	// logs: restore the sidecar, never "purge" first.
+	row := checkRequestHistory()
+	if row.Status != diagWarn || !strings.Contains(row.Message, "salt") ||
+		!strings.HasPrefix(row.OperatorAction, "Restore the .salt sidecar") {
+		t.Errorf("salt-loss row = %+v, want a warn naming the sidecar restore first", row)
+	}
+	if strings.Contains(row.Message+row.OperatorAction, dir) {
+		t.Errorf("viewer-readable row leaks the store path: %+v", row)
+	}
+}
+
+// An unclassified open failure keeps the generic volume-check row.
+func TestRequestHistoryCauseRow_UnclassifiedKeepsGenericRow(t *testing.T) {
+	if _, ok := requestHistoryCauseRow(""); ok {
+		t.Fatal("an unclassified cause produced a specific row")
+	}
+	if got := classifyLogStoreOpenError(errors.New("permission denied")); got != "" {
+		t.Errorf("classify(permission denied) = %q, want unclassified", got)
+	}
+	if got := classifyLogStoreOpenError(fmt.Errorf("open: %w", errLogStoreSaltUnusable)); got != logStoreCauseSaltUnusable {
+		t.Errorf("classify(wrapped salt) = %q", got)
 	}
 }
 

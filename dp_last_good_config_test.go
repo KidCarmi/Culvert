@@ -25,8 +25,8 @@ func TestDPLastGoodConfigSnapshot_RoundTripPreservesIdPProfiles(t *testing.T) {
 	withDPLastGoodConfigTestGlobals(t)
 	snap := ConfigSnapshot{
 		Version:               42,
-		ProxyBaseURL:          "https://proxy.example.com",
-		TrustForwardedHeaders: true,
+		ProxyBaseURL:          presencePtr("https://proxy.example.com"),
+		TrustForwardedHeaders: presencePtr(true),
 		IdPProfiles: []*IdPProfile{{
 			ID:      "oidc",
 			Name:    "OIDC",
@@ -58,7 +58,7 @@ func TestDPLastGoodConfigSnapshot_RoundTripPreservesIdPProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load last-good snapshot: %v", err)
 	}
-	if loaded.Version != 42 || loaded.ProxyBaseURL != snap.ProxyBaseURL {
+	if loaded.Version != 42 || derefOr(loaded.ProxyBaseURL, "<absent>") != *snap.ProxyBaseURL {
 		t.Fatalf("loaded snapshot = %+v, want version/base URL from persisted snapshot", loaded)
 	}
 }

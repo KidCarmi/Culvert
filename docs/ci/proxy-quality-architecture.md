@@ -21,7 +21,7 @@ Eleven workflows in `.github/workflows/`:
 | `qa-gate.yml` | Hard QA gate: logic / determinism / coverage / compose / OS / contract / agent | **PR + release** (required `qa-gate-approved`) |
 | `security-release-gate.yml` | 10-check security gate (gosec, govulncheck, trivy×2, gitleaks, staticcheck, hadolint, race, license, SBOM) | **PR + release** (required `release-approved`) |
 | `codeql.yml` | SAST (security-and-quality suite) | PR + weekly |
-| `code-review.yml` | golangci-lint (reviewdog), PR size, coverage delta, go mod tidy | PR |
+| `code-review.yml` | PR size, commit messages (advisory; lint, coverage and tidy moved to `pr-fast-gate.yml`) | PR |
 | `catalog-e2e.yml` | Catalog serve/upgrade/anti-rollback/tamper (real binary + container) | PR/main/tag |
 | `install-lifecycle-e2e.yml` | Installer fresh/migrate/upgrade + agent systemd lifecycle | PR/main/tag |
 | `maint-agent-backup-upgrade-e2e.yml` | Agent encrypted backup + backup-gated upgrade | PR/main/tag |

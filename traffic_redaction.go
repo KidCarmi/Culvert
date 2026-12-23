@@ -141,3 +141,45 @@ func redactDestinationURI(uri, plainHost, tokenHost string) string {
 	}
 	return out
 }
+
+// ── Process log ─────────────────────────────────────────────────────────────
+//
+// persistLogEntry is the chokepoint for the traffic RECORD. The process log is
+// a second, independent sink: each request path writes its own decision and
+// error lines straight to the application logger, so the posture has to be
+// applied where the destination is formatted. The three helpers below are that
+// point (compliance finding F-020). With the posture off each returns what the
+// call site printed before, byte for byte.
+
+// logDestHost returns a destination host as a process-log line may carry it:
+// the CWE-117-sanitized plaintext with the posture off, the keyed token (or the
+// fail-closed sentinel) with it on. It replaces sanitizeLog(host) wherever the
+// value is the destination of proxied traffic.
+func logDestHost(host string) string {
+	return sanitizeLog(redactDestinationHost(host))
+}
+
+// logDestText scrubs the destination host out of free text logged beside it — a
+// request path that may echo the host, or an error string. Posture off ⇒ text
+// unchanged. It applies no CWE-117 sanitizing; a caller that needed sanitizeLog
+// before still needs it.
+func logDestText(text, host string) string {
+	return redactDestinationURI(text, host, "")
+}
+
+// logDestErr renders err for a line that also names the destination. Dial, DNS
+// and TLS errors embed the name they were asked for ("lookup <host>: no such
+// host", "certificate is valid for …, not <host>"), which would put the
+// plaintext straight back beside its own token. Posture off ⇒ exactly what %v
+// printed for err.
+//
+// Not covered: an address the name RESOLVED to ("dial tcp 203.0.113.7:443:
+// connection refused") stays in the text. Only the logged host is known here,
+// and dropping error detail under the posture is an operator-visible trade
+// that has not been decided.
+func logDestErr(err error, host string) string {
+	if err == nil {
+		return "<nil>"
+	}
+	return logDestText(err.Error(), host)
+}

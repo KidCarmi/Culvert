@@ -43,7 +43,7 @@
 # ── An immutable tag is WRITE-ONCE ───────────────────────────────────────────
 # "Always promoted" is not the same as "repointed on every run". This image
 # build is NOT reproducible over time — the Dockerfile rides a floating
-# `alpine:3.24`, runs `apk upgrade`, and downloads a GeoIP database whose URL
+# `alpine:3.25`, runs `apk upgrade`, and downloads a GeoIP database whose URL
 # embeds `$(date +%Y-%m)`, so it changes every calendar month — so re-running an
 # already-published tag's workflow produces a DIFFERENT digest for the same
 # version. Repointing `X.Y.Z` at it would serve different bytes under a released

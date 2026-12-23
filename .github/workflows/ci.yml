@@ -433,7 +433,7 @@ jobs:
   # in-process and discarded; the attached bundle is UNSIGNED (P2b adds the
   # official Sigstore-identity signature and the Control-Plane verifier).
   # ─── The release candidate (one version, one digest) ───────────────────────
-  # This image build is NOT reproducible over time — a floating `alpine:3.24`,
+  # This image build is NOT reproducible over time — a floating `alpine:3.25`,
   # `apk upgrade`, and a GeoIP URL embedding `$(date +%Y-%m)` — so re-running a
   # tag builds DIFFERENT BYTES for the same version. Before this job existed the
   # pipeline had no notion of "the candidate for vX.Y.Z", only "whatever this run
@@ -928,7 +928,7 @@ jobs:
       # running — and stayed downloadable if either then failed.
       - name: Stage complete signed catalog bundle on the draft Release (tag path)
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           draft: true
           files: ${{ steps.pkg.outputs.bundle }}
@@ -1673,6 +1673,51 @@ jobs:
               "$SBOM"
           done
 
+      # Third-party notices (Legal Compliance Gate, compliance/README.md). The
+      # licences of the code linked into the binaries require their notices to
+      # accompany every copy. They are generated ONCE, on the linux/amd64 leg,
+      # from the binaries themselves (the module list the linker embedded), and
+      # signed standalone like the SBOMs, for the same reason: one file serves
+      # every platform's binary. That is only true while no other platform
+      # links a module linux/amd64 does not, so EVERY leg proves it for its own
+      # binary and fails closed otherwise (today windows links a strict
+      # subset). Not SLSA subjects: the subject set stays exactly the binaries.
+      - name: Third-party notices cover this leg's binaries
+        run: |
+          set -euo pipefail
+          BIN="culvert-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext || '' }}"
+          go run ./cmd/compliancecheck binary "$BIN"
+          if [ "${{ matrix.goos }}" = "linux" ]; then
+            go run ./cmd/compliancecheck binary "culvert-maint-${{ matrix.goos }}-${{ matrix.goarch }}"
+          fi
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go list -deps \
+            -f '{{with .Module}}{{if .Version}}{{.Path}} {{.Version}}{{end}}{{end}}' . \
+            | sort -u > notices-reference-modules.txt
+          [ -s notices-reference-modules.txt ] || { echo "::error::could not list the linux/amd64 module set"; exit 1; }
+          go version -m "$BIN" | awk '$1 == "dep" { print $2, $3 }' | sort -u > leg-modules.txt
+          [ -s leg-modules.txt ] || { echo "::error::$BIN carries no module list"; exit 1; }
+          extra="$(comm -23 leg-modules.txt notices-reference-modules.txt)"
+          if [ -n "$extra" ]; then
+            echo "::error::$BIN links modules the linux/amd64 notices do not cover; generate per-platform notices before releasing:"
+            echo "$extra"
+            exit 1
+          fi
+      - name: Generate + sign third-party notices (linux/amd64 leg)
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: |
+          set -euo pipefail
+          for pair in "culvert-linux-amd64:culvert" \
+                      "culvert-maint-linux-amd64:culvert-maint"; do
+            BIN="${pair%%:*}"; NAME="${pair##*:}"
+            NOTICES="THIRD_PARTY_NOTICES.${NAME}.txt"
+            go run ./cmd/compliancecheck binary "$BIN"
+            go run ./cmd/compliancecheck notices -binary "$BIN" -name "$NAME" -o "$NOTICES"
+            go run ./cmd/compliancecheck verify-notices -binary "$BIN" -notices "$NOTICES"
+            cosign sign-blob --yes \
+              --bundle "${NOTICES}.sigstore.json" \
+              "$NOTICES"
+          done
+
       # SLSA subjects: one sha256sum line per released binary for THIS leg
       # (linux legs cover both the proxy and the agent). The aggregate-subjects
       # job merges every leg's file so provenance attests ALL binaries — a single
@@ -1686,10 +1731,54 @@ jobs:
           sha256sum $FILES > "subjects-${{ matrix.goos }}-${{ matrix.goarch }}.txt"
           cat "subjects-${{ matrix.goos }}-${{ matrix.goarch }}.txt"
 
+      # Artifact-bound compliance verdict (compliance/README.md). One JSON per
+      # binary, issued from the binary itself and bound to its digest, to the
+      # registry content and to this commit, so it cannot be reused for another
+      # file or survive a change of the rules. The expected digest is the
+      # subjects line just written: the same evidence SLSA provenance attests.
+      # A file that is not verified (wrong digest, undeclared module, notices
+      # that do not cover it, an unrecorded source obligation) fails the leg.
+      # The supplier-approval result for the commercial profile is RECORDED in
+      # the verdict and deliberately not enforced here: this job publishes the
+      # open-source release, and enforcing it would stop that release over
+      # commercial licences that are an owner decision. A commercial channel
+      # checks the same file with `verify-verdict -require-approval`.
+      # linux/amd64 leg only: it is the leg that holds the notices. The other
+      # five binaries have no verdict yet.
+      - name: Artifact-bound compliance verdicts (linux/amd64 leg)
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: |
+          set -euo pipefail
+          for pair in "culvert-linux-amd64:culvert" \
+                      "culvert-maint-linux-amd64:culvert-maint"; do
+            BIN="${pair%%:*}"; NAME="${pair##*:}"
+            VERDICT="compliance-verdict.${BIN}.json"
+            EXPECTED="$(awk -v f="$BIN" '$2 == f { print $1 }' subjects-linux-amd64.txt)"
+            [ -n "$EXPECTED" ] || { echo "::error::no recorded digest for $BIN"; exit 1; }
+            go run ./cmd/compliancecheck approve -profile commercial-binary \
+              -artifact "$BIN" -expected-digest "$EXPECTED" \
+              -notices "THIRD_PARTY_NOTICES.${NAME}.txt" \
+              -source-revision "$GITHUB_SHA" -o "$VERDICT"
+            go run ./cmd/compliancecheck verify-verdict -verdict "$VERDICT" \
+              -artifact "$BIN" -profile commercial-binary
+            cosign sign-blob --yes --bundle "${VERDICT}.sigstore.json" "$VERDICT"
+          done
+
+      - name: Stage compliance verdicts + signature bundles (draft, linux/amd64 leg)
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          draft: true
+          files: |
+            compliance-verdict.culvert-linux-amd64.json
+            compliance-verdict.culvert-linux-amd64.json.sigstore.json
+            compliance-verdict.culvert-maint-linux-amd64.json
+            compliance-verdict.culvert-maint-linux-amd64.json.sigstore.json
+
       # Staged as a DRAFT — see the note in catalog-pipeline. publish-release
       # is the only job that makes this release public.
       - name: Stage proxy release asset + signature bundle (draft)
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           draft: true
           files: |
@@ -1698,7 +1787,7 @@ jobs:
 
       - name: Stage culvert-maint release asset + signature bundle (draft, linux)
         if: matrix.goos == 'linux'
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           draft: true
           files: |
@@ -1712,7 +1801,7 @@ jobs:
       # the .sigstore.json is the in-toto attestation binding it to the binary.
       - name: Stage SBOMs + attestation bundles (draft, linux/amd64 leg)
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           draft: true
           files: |
@@ -1720,6 +1809,17 @@ jobs:
             culvert.sbom.cdx.json.sigstore.json
             culvert-maint.sbom.cdx.json
             culvert-maint.sbom.cdx.json.sigstore.json
+
+      - name: Stage third-party notices + signature bundles (draft, linux/amd64 leg)
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          draft: true
+          files: |
+            THIRD_PARTY_NOTICES.culvert.txt
+            THIRD_PARTY_NOTICES.culvert.txt.sigstore.json
+            THIRD_PARTY_NOTICES.culvert-maint.txt
+            THIRD_PARTY_NOTICES.culvert-maint.txt.sigstore.json
 
       - name: Upload per-leg subjects artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1947,7 +2047,7 @@ jobs:
           test -s "$PROV" || { echo "::error::${PROV} is missing or empty — refusing"; exit 1; }
           echo "attaching ${PROV} ($(stat -c%s "$PROV") bytes)"
       - name: Stage the attestation on the draft
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           draft: true
           files: ${{ needs.provenance.outputs.provenance-name }}

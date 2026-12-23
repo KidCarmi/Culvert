@@ -474,7 +474,7 @@ func handleSOCKS5(conn net.Conn) {
 
 	atomic.AddInt64(&statTotal, 1)
 	recordSOCKS5Established(who, host, grant)
-	logger.Printf("SOCKS5 OK %s -> %q", clientIP, sanitizeLog(target))
+	logger.Printf("SOCKS5 OK %s -> %q", clientIP, logDestHost(target))
 
 	socks5RelayPrefixed(conn, destConn, early, who, grant.match, host)
 }
@@ -509,7 +509,7 @@ func socks5DestinationRejected(conn net.Conn, who ProxyIdentity, host string) bo
 		atomic.AddInt64(&statBlocked, 1)
 		socks5Reply(conn, 0x02)
 		recordRequestAuth(clientIP, "SOCKS5", host, "INVALID_HOST", invalid, "", who.Identity, socks5LogFields(who))
-		logger.Printf("SOCKS5 INVALID_HOST %s -> %q {action=block source=%s}", clientIP, sanitizeLog(host), sanitizeLog(invalid))
+		logger.Printf("SOCKS5 INVALID_HOST %s -> %q {action=block source=%s}", clientIP, logDestHost(host), sanitizeLog(invalid))
 		return true
 	}
 	// CHAOS-69 canonical tier: refuse a destination that cannot be a DNS name.
@@ -542,7 +542,7 @@ func socks5DrainFenced(conn net.Conn, who ProxyIdentity, host string) bool {
 	noteTunnelFenceRefusal()
 	socks5Reply(conn, 0x01)
 	recordRequestAuth(clientIP, "SOCKS5", host, "SHUTTING_DOWN", "", "", who.Identity, socks5LogFields(who))
-	logger.Printf("SOCKS5 SHUTTING_DOWN %s -> %s (refused: node is draining)", clientIP, sanitizeLog(host))
+	logger.Printf("SOCKS5 SHUTTING_DOWN %s -> %s (refused: node is draining)", clientIP, logDestHost(host))
 	return true
 }
 
@@ -572,7 +572,7 @@ func socks5ContentBlocked(conn net.Conn, who ProxyIdentity, host string) bool {
 		atomic.AddInt64(&statBlocked, 1)
 		socks5Reply(conn, 0x02)
 		recordRequestAuth(clientIP, "SOCKS5", host, "BLOCKED", "", "", who.Identity, socks5LogFields(who))
-		logger.Printf("SOCKS5 BLOCKED %s -> %q", clientIP, sanitizeLog(host))
+		logger.Printf("SOCKS5 BLOCKED %s -> %q", clientIP, logDestHost(host))
 		return true
 	}
 	if globalSecScanner.Enabled() {
@@ -580,7 +580,7 @@ func socks5ContentBlocked(conn net.Conn, who ProxyIdentity, host string) bool {
 			atomic.AddInt64(&statBlocked, 1)
 			socks5Reply(conn, 0x02)
 			recordRequestAuth(clientIP, "SOCKS5", host, "THREAT_BLOCKED", result.Source, result.Reason, who.Identity, socks5LogFields(who))
-			logger.Printf("SOCKS5 THREAT_BLOCKED %s -> %q (%q)", clientIP, sanitizeLog(host), sanitizeLog(result.Reason))
+			logger.Printf("SOCKS5 THREAT_BLOCKED %s -> %q (%q)", clientIP, logDestHost(host), sanitizeLog(result.Reason))
 			return true
 		}
 	}
@@ -638,13 +638,13 @@ func socks5GuardAndDial(conn net.Conn, who ProxyIdentity, host, target string, r
 		// A demonstrated private destination is ALWAYS recorded, even if the
 		// client left in the same instant: only an undecided check is waived.
 		if socks5ClientGone(ctx) && !errors.Is(err, errSSRFBlocked) {
-			logger.Printf("SOCKS5 client closed during SSRF pre-flight %s -> %q", clientIP, sanitizeLog(target))
+			logger.Printf("SOCKS5 client closed during SSRF pre-flight %s -> %q", clientIP, logDestHost(target))
 			return nil, nil, false
 		}
 		socks5Reply(conn, 0x02) // Connection not allowed by ruleset
 		// The error embeds the destination, so it carries the same client-chosen
 		// bytes the target does and is sanitised for the same reason.
-		logger.Printf("SOCKS5 SSRF block %s -> %q: %q", clientIP, sanitizeLog(target), sanitizeLog(err.Error()))
+		logger.Printf("SOCKS5 SSRF block %s -> %q: %q", clientIP, logDestHost(target), sanitizeLog(logDestErr(err, target)))
 		recordRequestAuth(clientIP, "SOCKS5", host, "BLOCKED", "", "", who.Identity, socks5LogFields(who))
 		return nil, nil, false
 	}
@@ -656,11 +656,11 @@ func socks5GuardAndDial(conn net.Conn, who ProxyIdentity, host, target string, r
 	early := watch.stop(readDeadline)
 	if err != nil {
 		if socks5ClientGone(ctx) && !errors.Is(err, errSSRFBlocked) {
-			logger.Printf("SOCKS5 client closed during dial %s -> %q", clientIP, sanitizeLog(target))
+			logger.Printf("SOCKS5 client closed during dial %s -> %q", clientIP, logDestHost(target))
 			return nil, nil, false
 		}
 		socks5Reply(conn, 0x05)
-		logger.Printf("SOCKS5 dial error %q: %q", sanitizeLog(target), sanitizeLog(err.Error()))
+		logger.Printf("SOCKS5 dial error %q: %q", logDestHost(target), sanitizeLog(logDestErr(err, target)))
 		return nil, nil, false
 	}
 	return destConn, early, true

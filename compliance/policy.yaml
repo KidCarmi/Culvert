@@ -1,0 +1,160 @@
+# Legal Compliance Gate policy. Read by internal/compliance; operator guide in
+# compliance/README.md. This file states engineering policy. It is not legal
+# advice and records no legal conclusion.
+version: 1
+
+licenses:
+  # May be linked into a product binary and conveyed with the license text
+  # (cmd/compliancecheck notices collects it).
+  allowed:
+    - MIT
+    - Apache-2.0
+    - BSD-2-Clause
+    - BSD-3-Clause
+    - ISC
+    - 0BSD
+    - Unlicense
+    - CC0-1.0
+  conditional:
+    - spdx: MPL-2.0
+      condition: >-
+        Linked unmodified only. A modified MPL-2.0 file must be published in
+        source form; mark the module `modified` and record where the source is
+        offered before shipping it.
+  # May not be linked into a product binary. internal/compliance pins the
+  # copyleft and source-available families here (MandatoryDenied): removing
+  # one is a code change, not a registry edit.
+  denied:
+    - GPL-2.0-only
+    - GPL-2.0-or-later
+    - GPL-3.0-only
+    - GPL-3.0-or-later
+    - AGPL-3.0-only
+    - AGPL-3.0-or-later
+    - LGPL-2.1-only
+    - LGPL-2.1-or-later
+    - LGPL-3.0-only
+    - LGPL-3.0-or-later
+    - SSPL-1.0
+    - BUSL-1.1
+    - CC-BY-NC-4.0
+    - CC-BY-SA-4.0
+    - UNKNOWN
+
+# Every go.mod in the tree. `product: true` means customers receive a binary
+# built from it, so its requirements must all be declared in go-modules.yaml.
+module_roots:
+  - id: culvert
+    path: go.mod
+    product: true
+    note: The proxy binary (release assets, the container image, the appliance).
+  - id: culvert-maint
+    path: cmd/culvert-maint/go.mod
+    product: true
+    note: The maintenance agent (release assets; copied into the container image at /app/deploy/bin).
+  - id: saml-fork
+    path: third_party/saml/go.mod
+    product: false
+    note: >-
+      Local fork of github.com/crewjam/saml, linked into the proxy through the
+      root go.mod's replace directive and declared there as a modified module.
+      Its own requirements reach the binary only through the root go.mod.
+  - id: gosec-pin
+    path: tools/gosec/go.mod
+    product: false
+    note: CI-only pin of the gosec scanner. Never built into a shipped artifact.
+  - id: socks5-e2e
+    path: test/socks5-e2e/go.mod
+    product: false
+    note: End-to-end test driver. Not shipped.
+  - id: msc-prototype
+    path: docs/engineering/management-surface/prototype/go.mod
+    product: false
+    note: Design prototype kept with its document. Not shipped.
+
+egress:
+  # Code and fixtures customers do not receive, and this gate's own files.
+  exclude_dirs:
+    - test
+    - tools
+    - docs
+    - roadmap
+    - frontend
+    - internal/compliance
+    - cmd/compliancecheck
+    - cmd/contractcheck
+    - cmd/cireport
+    - cmd/rootshard
+    - cmd/apibundle
+    - cmd/mcp-observe-acceptance
+    - internal/contracts
+    - internal/mcpacceptance
+  # Shipped non-Go files, read line by line.
+  files:
+    - Dockerfile
+    - "docker-compose*.yml"
+    - config.example.yaml
+    - scripts/install.sh
+    - scripts/install-runner.sh
+    - deploy/prometheus.yml
+    - "packaging/systemd/*"
+    - "packaging/sudoers/*"
+  ignored_host_suffixes:
+    - example.com
+    - example.org
+    - example.net
+    - example
+    - invalid
+    - test
+    - local
+    - localhost
+    # Placeholders in config.example.yaml.
+    - corp.com
+    - your-domain.okta.com
+
+# Distribution profiles for `compliancecheck release -profile <id>`. A strict
+# profile is refused while any supplier it conveys or contacts by default has
+# a commercial right that is not established. Exceptions do not apply.
+profiles:
+  # The set, strictness, channels and mode filters below are fixed in code
+  # (internal/compliance/rights.go, MandatoryStrictProfiles). Relaxing one is
+  # a code change with a review, not an edit here.
+  - id: internal-development-synthetic
+    channels: [internal]
+    modes: [build-only]
+    strict: true
+    note: >-
+      Engineering and CI that use only synthetic fixtures and build tooling,
+      and contact no supplier's live service.
+  - id: internal-development-live
+    channels: [internal]
+    modes: [internal-development, internal-qa]
+    strict: true
+    note: >-
+      Engineering, CI or QA that reaches a supplier's live service or uses its
+      data. Internal use is not automatically permitted: several suppliers
+      restrict commercial development itself.
+  - id: customer-evaluation
+    channels: [binary, container]
+    strict: true
+    note: >-
+      A pilot or trial at a customer. A free pilot still conveys the artifact
+      and is still commercial use.
+  - id: commercial-binary
+    channels: [binary]
+    strict: true
+    note: Release binaries sold or licensed to a customer.
+  - id: commercial-container
+    channels: [container]
+    strict: true
+    note: The container image and compose stack sold or licensed to a customer.
+  - id: commercial-ova
+    channels: [container, ova]
+    strict: true
+    note: The virtual appliance. Conveys the container image and a guest operating system.
+  - id: managed-service
+    channels: [managed-service]
+    strict: true
+    note: >-
+      Culvert operated on customers' behalf. No such use is recorded; the
+      profile exists so that offering one requires recording it.

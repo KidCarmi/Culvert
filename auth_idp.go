@@ -307,6 +307,14 @@ func (r *IdPRegistry) Persisted() bool {
 	return r.path != ""
 }
 
+// Path returns the profile file path ("" = in-memory only). Read-only; used
+// by the state_file_outside_backup diagnostics row.
+func (r *IdPRegistry) Path() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.path
+}
+
 // compile initialises a live IdentityProvider from a profile.
 // Calling under r.mu.Lock is the caller's responsibility.
 func (r *IdPRegistry) compile(p *IdPProfile) error {

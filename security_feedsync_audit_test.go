@@ -46,6 +46,13 @@ func TestSecFeedsSync_RecordsAuditEntry(t *testing.T) {
 	t.Cleanup(func() { globalThreatFeed = orig })
 	fresh := threatfeed.New()
 	fresh.Init("", time.Hour) // enabled, no persistence
+	// A local stand-in for both suppliers: the sync below is a real one, and
+	// a test must not send the suppliers a request (finding F-042).
+	lists := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("http://listed.example.org/x\n"))
+	}))
+	t.Cleanup(lists.Close)
+	fresh.SetSourceURLsForTest(lists.URL+"/urlhaus", lists.URL+"/openphish")
 	globalThreatFeed = fresh
 
 	// auditEvent stamps TS via time.Now().UnixMilli(); use the same

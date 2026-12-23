@@ -131,8 +131,10 @@ implicit initialization and shared runtime variables, with negative controls.
    handle. Concurrent ownership, CP→DP/ingress/diagnostic wiring and unchanged
    freshness verdicts are the acceptance gates. See [ADR-0038](../docs/adr/0038-instance-owned-admission-state.md)
    and [evidence](../docs/engineering/admission-state-ownership.md).
-3. **Implemented — admission engine extraction (ADR-0039).** Depends on merged
-   #1523. `internal/admission` owns filters, local windows, shared prefix
+3. **Complete — admission engine extraction (ADR-0039), #1524/#1525.**
+   #1524 was merged into #1525; #1525 landed on main as
+   `3fcc07e7ab5d1e3bd4d19e6cadc8bb63b682f3af`, after #1523.
+   `internal/admission` owns filters, local windows, shared prefix
    matching, remote state and derived freshness/episode accounting. Main retains
    composition, persistence/rollback, HTTP/SOCKS5, gossip DTO/transport, CP fleet
    aggregation, cleanup lifecycle, metrics/API and transition logging. Aliases
@@ -198,6 +200,17 @@ Treat a published remote map as transferred and immutable. Configure/enable
 switches retain history; lifecycle cancellation belongs to the caller. Engine tests must run with `go test ./internal/admission` without
 application globals; adapters continue to test real composition from main.
 The concurrent-owner tests and publication negative controls enforce this seam.
+
+## Policy development guidance
+
+From #1526 (ADR-0040), carried forward when it was rebuilt on current main.
+Until the ADR-0040 lookup-owner step (IM-006) is accepted, put access-decision
+changes in the one `evalAccessRules` path and its canonical matchers; do not add
+a tester/replay evaluator. Domain matching tests should use explicitly owned
+lookup fixtures once that seam lands. Keep activation, durable mutations,
+accounting and live generation fences in main. The proposed package boundary
+does not make category/geo state one atomic snapshot, and must not weaken
+`policyRulePersistable` or export it as a callback.
 
 ## Policy pure-core mapping (2026-10-30, shortlist item 4)
 
@@ -1626,3 +1639,63 @@ ADR-0066 reader-wall stage 3a, base `origin/main` `6a2b9bf4c`.
   the word by storing the old value back, which moved the fencing revision
   backwards. They now restore the action with a set, as
   `keepDefaultPolicyAction` already did.
+
+### admin_settings.json stored form and decode (EXTRACT, 2026-12-14, main `6a2b9bf4c`)
+
+An extraction made by an engineering-lead decision for ADR-0066 (MGT-001,
+"Option B, stage 1"). Recorded here because it adds a boundary.
+
+- **Why.** The MGT-001 harness's reader rule (#2326, unmerged) lets a
+  persisted setting's reload use only module-internal packages and pure
+  stdlib. No setting persisted in `admin_settings.json` can satisfy it while
+  the file's decode is in package main. A pure, side-effect-free `Load` in an
+  internal package makes such a reader possible without changing the checker
+  or any runtime behavior.
+- **Owner.** `internal/adminsettings` owns the file's schema and its decode:
+  - `Settings`, the former root struct, with its JSON names verbatim;
+  - the three builtin-only field types it held, `BlocklistFeedSetting`,
+    `UpstreamDowngradeMarker` and `TrafficRotationReceipt`;
+  - `Decode`: encoding/json into a zero `Settings`, with the error unwrapped
+    and the zero value on error;
+  - `Load`: `os.ReadFile` then `Decode`.
+
+  Imports are `encoding/json` and `os`, plus `internal/rewrite` and
+  `internal/upstream` for their field types. There is no package state, no
+  `init`, no goroutine, no clock and no logging. A boundary test with negative
+  controls pins this and the exported surface.
+- **Stays main.**
+  - Root aliases (`AdminSettings`, `BlocklistFeedSetting`,
+    `upstreamDowngradeMarker`, `trafficRotationReceipt`), so no caller changes.
+  - Every effect of `LoadAdminSettings`: the path, quarantine of a corrupt
+    file, the unreadable note, the SaaS feed-store migration, rewrite seed
+    identities, every `applyAdmin*` call and the overridden-surface snapshot.
+  - The save path, and the three other read-modify-write decodes
+    (`carryFileRewriteFields`, `persistRewriteIdentityMutation`,
+    `downgradeLoadSettings`). They decode the same aliased type and are left
+    unchanged.
+  - Validation of each value, which stays with the owner that applies it.
+
+  The "Configuration, admin REST and diagnostics" row above keeps schemas in
+  main. This moves one schema's type and its pure decode only. Transactions,
+  route assembly and cross-domain apply stay in main, as that row requires.
+- **Evidence.**
+  - A golden fixture with every serialized field set was generated on main
+    from the unmoved type (commit `5e74b78bd`) and moved beside the owner. It
+    was regenerated when main added eight saved-setting fields; main's unmoved
+    type at `6f9f7dcd2` decodes it with unknown fields refused and re-marshals
+    the same bytes (80 fields). A reflection check fails on any zero field.
+  - A differential test runs over 581 inputs. Every top-level name is removed
+    or retyped, plus legacy, non-canonical, unknown, case-folded, duplicate,
+    null and malformed shapes. It compares a frozen copy of the pre-move
+    decode with `Decode`. Accepted inputs re-encode identically. Refused
+    inputs keep the error type and the corrupt-file cause class.
+  - **One observable difference.** For a type error, encoding/json's error
+    text names the moved types (`Go struct field AdminSettings.<field>` becomes
+    `Settings.<field>`; `[]main.trafficRotationReceipt` becomes
+    `[]adminsettings.TrafficRotationReceipt`). That text reaches the corrupt-file
+    log line, alert detail and `/readyz` detail. The structured cause class
+    (`stateCorruptionCauseClass`) is unchanged, and no test or contract pins
+    the text.
+- **Not done.** Stage 2 (moving each owner's apply decision inward, then
+  binding the rows) and stage 3 (default_action, after the word-type move)
+  are separate decisions.

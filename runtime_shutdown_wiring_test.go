@@ -59,6 +59,9 @@ var canonicalLateShutdownHooks = []struct {
 	{"tunnel-establish-fence", shutdownOrderTunnelEstablishFence},
 	{"h2-inspect-goaway", shutdownOrderH2InspectGOAWAY},
 	{"tunnel-drain", shutdownOrderTunnelDrain},
+	// The rule hit counters' final save: the first flush hook, after the
+	// drain, so hits recorded while traffic drained are saved too.
+	{"hit-counter-flush", shutdownOrderHitCounterFlush},
 	{"syslog-close", shutdownOrderSyslogClose},
 	{"community-db-close", shutdownOrderCommunityDBClose},
 	{"log-store-close", shutdownOrderLogStoreClose},

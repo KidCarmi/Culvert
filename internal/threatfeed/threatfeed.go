@@ -28,10 +28,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	pathpkg "path"
 	"sort"
 	"strings"
 	"sync"
@@ -60,10 +62,14 @@ type feedDB struct {
 	// existed loads as zero/"" — loadFromDisk treats that legacy shape as
 	// "LastSync was itself a success" (matching the pre-SyncStatus
 	// behavior, where a successful sync was the only thing ever recorded).
-	LastSuccess time.Time        `json:"last_success,omitempty"`
-	LastSyncErr string           `json:"last_sync_err,omitempty"`
-	URLs        map[string]entry `json:"urls"`
-	Domains     map[string]entry `json:"domains"`
+	LastSuccess time.Time `json:"last_success,omitempty"`
+	LastSyncErr string    `json:"last_sync_err,omitempty"`
+	// Sources is each list's sync history (sources.go). Absent in a database
+	// written before it existed; the lists then read as never synced until
+	// their next fetch. It never holds a URL or a credential.
+	Sources map[string]sourceRecord `json:"sources,omitempty"`
+	URLs    map[string]entry        `json:"urls"`
+	Domains map[string]entry        `json:"domains"`
 	// DomainAllowlist persists the admin-managed allowlist. Tag has NO
 	// `omitempty` so an admin-cleared (zero-entry) allowlist serializes
 	// as `"domain_allowlist": []` and round-trips through loadFromDisk
@@ -126,6 +132,19 @@ type Feed struct {
 	// text stays on the role-gated admin API and in the log; the alert and the
 	// metrics carry this three-valued class.
 	failedSources string
+
+	// sources is the operator's choice of lists and the URLhaus credential;
+	// sourceRecords is each list's sync history (sources.go). testURLs
+	// replaces the supplier URLs in tests only.
+	sources       Sources
+	sourceRecords map[string]sourceRecord
+	testURLs      map[string]string
+	// sourcesReady is closed once the operator's saved choice is installed.
+	// A scheduled round waits for it, so a node restarting with a list turned
+	// off never sends that supplier one request from the defaults. Closed
+	// from New, so only a caller that asks for the hold (HoldSources) gets it.
+	sourcesReady   chan struct{}
+	sourcesRelease sync.Once
 
 	// consecutiveFailures counts sync rounds since the last fully-clean one.
 	// Reset to zero by the first success. Drives the health plane's degraded
@@ -258,7 +277,10 @@ func New() *Feed {
 		domains:         make(map[string]entry),
 		domainAllowlist: make(map[string]bool),
 		syncInterval:    6 * time.Hour,
+		sources:         DefaultSources(),
+		sourcesReady:    make(chan struct{}),
 	}
+	close(tf.sourcesReady)
 	tf.publishLocked() // no other reference exists yet; no lock needed
 	return tf
 }
@@ -266,7 +288,7 @@ func New() *Feed {
 const (
 	urlHausTextFeed = "https://urlhaus.abuse.ch/downloads/text/"
 	openPhishFeed   = "https://openphish.com/feed.txt"
-	feedUserAgent   = "Culvert/1.0 (+https://github.com/KidCarmi/Claude-Test)"
+	feedUserAgent   = "Culvert/1.0 (+https://github.com/KidCarmi/Culvert)"
 	feedHTTPTimeout = 60 * time.Second
 	maxFeedLines    = 500_000 // safety cap per feed to limit memory usage
 
@@ -274,9 +296,9 @@ const (
 	// two places (the fetch call and the replacedSources bookkeeping in
 	// Sync), both via these constants — carryForward's keep-by-exclusion
 	// depends on the strings matching exactly, so they must never be
-	// spelled inline. "cluster-sync" (ImportFeedData) is deliberately NOT
-	// here: it is never a local fetch source, which is what makes those
-	// entries survive local syncs.
+	// spelled inline. "cluster-sync" (sourceClusterSync, the Control Plane
+	// import) is deliberately NOT here: it is never a local fetch source,
+	// which is what makes those entries survive local syncs.
 	sourceURLhaus   = "urlhaus"
 	sourceOpenPhish = "openphish"
 )
@@ -379,6 +401,9 @@ func (tf *Feed) schedulerConfig() feedsched.Config {
 			// CHAOS-93 RT-4: the scheduler's ctx reaches the round. It used to
 			// be dropped here, so the fetches ran on context.Background() and
 			// a stalled feed origin could not be interrupted by SIGTERM.
+			if !tf.waitSources(ctx) {
+				return false
+			}
 			if obs.SafeCall("threatfeed", func() { ok = tf.syncRound(ctx) }) {
 				return false
 			}
@@ -419,17 +444,26 @@ func (tf *Feed) syncRound(ctx context.Context) bool {
 	var failedSources []string
 	replacedSources := make(map[string]bool, 2)
 
-	if ok, fail := tf.fetchFeedInto(ctx, urlHausTextFeed, sourceURLhaus, "URLhaus", newURLs, newDomains); ok {
-		replacedSources[sourceURLhaus] = true
-	} else {
-		failures = append(failures, fail)
-		failedSources = append(failedSources, sourceURLhaus)
-	}
-	if ok, fail := tf.fetchFeedInto(ctx, openPhishFeed, sourceOpenPhish, "OpenPhish", newURLs, newDomains); ok {
-		replacedSources[sourceOpenPhish] = true
-	} else {
-		failures = append(failures, fail)
-		failedSources = append(failedSources, sourceOpenPhish)
+	for _, f := range tf.plan() {
+		if !f.enabled {
+			// Off by the operator's choice: not a failure, and the list's
+			// entries leave with this round's table replacement.
+			replacedSources[f.source] = true
+			obs.Printf("ThreatFeed: %s is turned off; its entries are removed", f.label)
+			continue
+		}
+		if !tf.sourceEnabled(f.source) {
+			// Turned off after this round was planned (an earlier list was
+			// still downloading): do not contact the supplier at all.
+			replacedSources[f.source] = true
+			continue
+		}
+		if ok, fail := tf.fetchFeedInto(ctx, f, newURLs, newDomains); ok {
+			replacedSources[f.source] = true
+		} else {
+			failures = append(failures, fail)
+			failedSources = append(failedSources, f.source)
+		}
 	}
 
 	outcome := tf.applySync(newURLs, newDomains, failures, replacedSources, time.Now(), failedSources...)
@@ -457,12 +491,14 @@ func (tf *Feed) syncRound(ctx context.Context) bool {
 //     memory AND on disk (Sync persists right after), silently disabling
 //     threat-feed blocking until the next successful sync;
 //   - entries a local fetch never owns — the DP's "cluster-sync" import
-//     (ImportFeedData) — survive local syncs instead of being wiped until the
-//     next CP snapshot re-imports them.
+//     (ApplyControlPlaneFeed, or ImportFeedData for an older control plane) —
+//     survive local syncs instead of being wiped until the next CP snapshot
+//     re-imports them.
 //
 // A feed that fetched cleanly is always fully replaced, so its stale entries
-// still age out; cluster-sync entries are refreshed wholesale by
-// ImportFeedData on every snapshot apply.
+// still age out; cluster-sync entries are refreshed wholesale by a snapshot
+// that carries the control plane's feed (a CP whose feed is empty sends none,
+// so they are kept until one that holds entries arrives).
 // The variadic failedSources carries the BOUNDED per-source classification
 // (see Feed.failedSources). It is variadic purely so the package's existing
 // whitebox tests, which call applySync with the original five arguments, keep
@@ -474,6 +510,13 @@ func (tf *Feed) applySync(newURLs, newDomains map[string]entry, failures []strin
 	// AFTER carryForward: the carried-forward entries of a source that failed
 	// this round are part of what the feed now serves, so counting before the
 	// merge would under-report a partially-failed sync as an emptied feed.
+	// A list turned off while this round was downloading it must not come
+	// back with the round's results: the operator's choice is read here,
+	// under the lock that publishes, not when the round was planned.
+	if off := tf.offSourcesLocked(); len(off) > 0 {
+		dropSources(newURLs, off)
+		dropSources(newDomains, off)
+	}
 	entries := int64(len(newURLs))
 	tf.urls = newURLs
 	tf.domains = newDomains
@@ -523,29 +566,39 @@ func classifyFailedSources(sources []string) string {
 // returns (0, nil) from fetchTextFeed, and these public feeds are never
 // legitimately empty, so treating it as clean would wipe the feed the same
 // way a hard error used to (caught by review on PR #587).
-func (tf *Feed) fetchFeedInto(ctx context.Context, feedURL, source, label string, urls, domains map[string]entry) (replaced bool, failure string) {
-	n, err := tf.fetchTextFeed(ctx, feedURL, source, urls, domains)
+func (tf *Feed) fetchFeedInto(ctx context.Context, f plannedFetch, urls, domains map[string]entry) (replaced bool, failure string) {
+	now := time.Now()
+	n, status, err := tf.fetchTextFeed(ctx, f.url, f.source, urls, domains)
 	if err != nil {
-		obs.Printf("ThreatFeed: %s sync failed: %v", label, err)
-		return false, fmt.Sprintf("%s: %v", label, err)
+		// The URL of an authenticated export embeds the key, and net/http
+		// quotes the URL in its errors: redact before the text goes anywhere.
+		msg := redactSecret(err.Error(), f.secret)
+		class, st := classOf(err)
+		tf.recordAttempt(f.source, now, class, st, 0)
+		obs.Printf("ThreatFeed: %s sync failed: %s", f.label, msg)
+		return false, fmt.Sprintf("%s: %s", f.label, msg)
 	}
 	if n == 0 {
-		obs.Printf("ThreatFeed: %s returned 0 entries — keeping previous data", label)
-		return false, label + ": returned 0 entries"
+		tf.recordAttempt(f.source, now, classEmpty, status, 0)
+		obs.Printf("ThreatFeed: %s returned 0 entries — keeping previous data", f.label)
+		return false, f.label + ": returned 0 entries"
 	}
-	obs.Printf("ThreatFeed: %s %d entries", label, n)
+	tf.recordAttempt(f.source, now, classOK, status, n)
+	obs.Printf("ThreatFeed: %s %d entries", f.label, n)
 	return true, ""
 }
 
 // carryForward copies into dst the entries of old whose Source is NOT in
 // replaced (feeds that fetched cleanly this sync). Fresh entries win on key
-// collision.
+// collision, except over a control-plane entry: a local fetch that lists the
+// same key must not take it, or the next clean fetch that no longer lists it
+// would remove the control plane's intelligence (owner decision 2, CFG-001).
 func carryForward(dst, old map[string]entry, replaced map[string]bool) {
 	for k, e := range old {
 		if replaced[e.Source] {
 			continue
 		}
-		if _, ok := dst[k]; !ok {
+		if _, ok := dst[k]; !ok || e.Source == sourceClusterSync {
 			dst[k] = e
 		}
 	}
@@ -622,6 +675,13 @@ func (tf *Feed) CheckRequestURL(u *url.URL) (malicious bool, source string) {
 		if e, ok := v.urls[string(key)]; ok {
 			return true, e.Source
 		}
+		// Checked on the stack bytes first, so the conversion below is paid
+		// only by a path that actually has a segment to resolve.
+		if hasUnresolvedSegment(key, urlKeyPathStart(key)) {
+			if e, ok := v.resolvedURLEntry(string(key)); ok {
+				return true, e.Source
+			}
+		}
 	}
 	return tf.lookupDomain(v, host)
 }
@@ -643,8 +703,66 @@ func (tf *Feed) lookup(v *readView, normURL, host string) (malicious bool, sourc
 		if e, ok := v.urls[normURL]; ok {
 			return true, e.Source
 		}
+		if e, ok := v.resolvedURLEntry(normURL); ok {
+			return true, e.Source
+		}
 	}
 	return tf.lookupDomain(v, host)
+}
+
+// resolvedURLEntry is the second URL probe: the key with the empty ("//") and
+// dot ("/./", "/../") segments of its path resolved. It runs only after the
+// verbatim key missed, so it can add a hit and never remove one.
+//
+// Without it a listed URL stopped matching as soon as the request spelled the
+// path differently: "/dl//payload.exe" or "/dl/./payload.exe" for a listed
+// "/dl/payload.exe". The dot-segment spellings are the same URL (RFC 3986
+// §5.2.4); the empty-segment one is answered with the same resource by origins
+// that merge slashes (nginx by default). Whoever writes the link picks the
+// spelling, and a browser sends "//" as written.
+//
+// Lookup side only: a feed row is stored as its publisher wrote it, so a row
+// that itself contains "//" still matches only that spelling.
+func (v *readView) resolvedURLEntry(key string) (entry, bool) {
+	p := urlKeyPathStart(key)
+	if !hasUnresolvedSegment(key, p) {
+		return entry{}, false
+	}
+	clean := pathpkg.Clean(key[p:])
+	if clean == "/" {
+		clean = "" // a key never ends in a slash
+	}
+	if clean == key[p:] {
+		return entry{}, false // e.g. "/.well-known": a dot-prefixed name, not a dot segment
+	}
+	e, ok := v.urls[key[:p]+clean]
+	return e, ok
+}
+
+// urlKeyPathStart returns the index of the path in a "scheme://host/path" key
+// (len(key) when it has none).
+func urlKeyPathStart[K ~string | ~[]byte](key K) int {
+	i := 0
+	for i+2 < len(key) && (key[i] != ':' || key[i+1] != '/' || key[i+2] != '/') {
+		i++
+	}
+	i += 3
+	for i < len(key) && key[i] != '/' {
+		i++
+	}
+	return min(i, len(key))
+}
+
+// hasUnresolvedSegment reports whether key[from:] holds a '/' followed by '/'
+// or '.', the only shapes path.Clean changes in a key (trailing slashes are
+// already trimmed). It is a cheap superset; resolvedURLEntry decides.
+func hasUnresolvedSegment[K ~string | ~[]byte](key K, from int) bool {
+	for i := from; i+1 < len(key); i++ {
+		if key[i] == '/' && (key[i+1] == '/' || key[i+1] == '.') {
+			return true
+		}
+	}
+	return false
 }
 
 // lookupDomain is the DOMAIN half of lookup, split out so the allocation-free
@@ -1308,35 +1426,40 @@ func (tf *Feed) AdoptAllowlistSeed(check func(current []string) error) (bool, er
 // A method (pre-extraction it was a package function reading the
 // globalThreatFeed singleton for the allowlist check): the only caller is
 // Sync on the same instance, so behavior is unchanged.
-func (tf *Feed) fetchTextFeed(ctx context.Context, feedURL, source string, urls, domains map[string]entry) (int, error) {
+func (tf *Feed) fetchTextFeed(ctx context.Context, feedURL, source string, urls, domains map[string]entry) (count, status int, err error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, &fetchError{class: classNetwork, detail: "HTTP GET", cause: err}
+	}
+	if refusedInTest(feedURL) {
+		return 0, 0, &fetchError{class: classNetwork, detail: "requests to a supplier are refused in a test binary"}
+	}
 	client := &http.Client{Timeout: feedHTTPTimeout}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, http.NoBody)
 	if err != nil {
-		return 0, fmt.Errorf("build request: %w", err)
+		return 0, 0, &fetchError{class: classInvalid, detail: "build request", cause: err}
 	}
 	req.Header.Set("User-Agent", feedUserAgent)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("HTTP GET: %w", err)
+		return 0, 0, &fetchError{class: classNetwork, detail: "HTTP GET", cause: err}
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("HTTP %d from %s", resp.StatusCode, feedURL)
+		// The host only: the path of an authenticated export is the key.
+		return 0, resp.StatusCode, &fetchError{class: classifyStatus(resp.StatusCode), status: resp.StatusCode,
+			detail: fmt.Sprintf("HTTP %d from %s", resp.StatusCode, req.URL.Host)}
 	}
 
 	now := time.Now()
-	count := 0
 	sc := bufio.NewScanner(&boundedReader{r: resp.Body, what: "feed body", limit: maxFeedBodyBytes})
 	for sc.Scan() && count < maxFeedLines {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+		// One URL per line, or a CSV row in which one field is the URL.
+		line := feedLineURL(sc.Text())
+		if line == "" {
 			continue
 		}
-		// URLhaus may wrap entries in quotes in some CSV exports.
-		line = strings.Trim(line, `"`)
-
 		normURL, host := NormaliseURL(line)
 		if normURL == "" || host == "" {
 			continue
@@ -1346,7 +1469,10 @@ func (tf *Feed) fetchTextFeed(ctx context.Context, feedURL, source string, urls,
 		domains[host] = e
 		count++
 	}
-	return count, sc.Err()
+	if err := sc.Err(); err != nil {
+		return count, resp.StatusCode, &fetchError{class: classInvalid, status: resp.StatusCode, detail: "read body", cause: err}
+	}
+	return count, resp.StatusCode, nil
 }
 
 // NormaliseURL parses a raw URL string into a canonical lookup key
@@ -1461,6 +1587,7 @@ func (tf *Feed) loadFromDisk(path string) error {
 	tf.domains = domains
 	tf.lastSync = db.LastSync
 	tf.lastSyncErr = db.LastSyncErr
+	tf.sourceRecords = db.Sources
 	// A DB written by a FAILED sync persists lastSyncErr but carries no failure
 	// COUNT (consecutiveFailures is deliberately not persisted — the true run
 	// length across restarts is unknowable). Restoring zero would report the
@@ -1561,8 +1688,11 @@ func (tf *Feed) saveToDiskLocked() error {
 		LastSync:    tf.lastSync,
 		LastSuccess: tf.lastSuccess,
 		LastSyncErr: tf.lastSyncErr,
-		URLs:        tf.urls,
-		Domains:     domains,
+		// A private copy: the document is marshalled after the lock is
+		// released, and recordAttempt writes this map under the lock.
+		Sources: maps.Clone(tf.sourceRecords),
+		URLs:    tf.urls,
+		Domains: domains,
 	}
 	// An unproven (seeded) allowlist is never persisted (CLU-010): null keeps
 	// the seed on the next start, in this build and in older ones alike.
@@ -1638,11 +1768,14 @@ func (tf *Feed) ExportDomains() map[string]int64 {
 	return out
 }
 
-// ImportFeedData replaces the in-memory URL and domain maps with data received
-// from the Control Plane config sync. Each value is a unix timestamp (added_at).
-// The source is set to "cluster-sync" to distinguish from direct feed downloads.
-func (tf *Feed) ImportFeedData(urls map[string]int64, domains map[string]int64) {
-	newURLs := make(map[string]entry, len(urls))
+// sourceClusterSync stamps entries received from the Control Plane config
+// sync. It is deliberately NOT a local fetch source (see sourceURLhaus):
+// that is what makes those entries survive local syncs (carryForward).
+const sourceClusterSync = "cluster-sync"
+
+// importURLs builds a URL table from a Control Plane map (url → unix added_at).
+func importURLs(urls map[string]int64) map[string]entry {
+	out := make(map[string]entry, len(urls))
 	for u, ts := range urls {
 		// Re-canonicalize keys from an older CP (Unicode hosts, trailing
 		// dots) so exact-URL entries stay reachable by the canonicalized
@@ -1651,24 +1784,69 @@ func (tf *Feed) ImportFeedData(urls map[string]int64, domains map[string]int64) 
 		if nu, _ := NormaliseURL(u); nu != "" {
 			u = nu
 		}
-		newURLs[u] = entry{Source: "cluster-sync", AddedAt: time.Unix(ts, 0)}
+		out[u] = entry{Source: sourceClusterSync, AddedAt: time.Unix(ts, 0)}
 	}
-	newDomains := make(map[string]entry, len(domains))
+	return out
+}
+
+// importDomains builds a domain table from a Control Plane map.
+func importDomains(domains map[string]int64) map[string]entry {
+	out := make(map[string]entry, len(domains))
 	for d, ts := range domains {
 		d = normaliseDomain(d)
 		if d == "" {
 			continue
 		}
-		newDomains[d] = entry{Source: "cluster-sync", AddedAt: time.Unix(ts, 0)}
+		out[d] = entry{Source: sourceClusterSync, AddedAt: time.Unix(ts, 0)}
 	}
+	return out
+}
+
+// ImportFeedData replaces the in-memory URL and domain maps with data received
+// from the Control Plane config sync. Each value is a unix timestamp (added_at).
+// The source is set to "cluster-sync" to distinguish from direct feed downloads.
+// Both maps are replaced; a nil map is an empty one (ImportFeedData(nil, nil)
+// clears the feed). Snapshots from a CP without the presence marker use this.
+func (tf *Feed) ImportFeedData(urls map[string]int64, domains map[string]int64) {
+	tf.installClusterFeed(importURLs(urls), importDomains(domains))
+}
+
+// ApplyControlPlaneFeed installs the threat maps of a presence-explicit
+// Control Plane snapshot (CLU-010 amendment): each map is applied on its
+// own. A nil map is absent — that map keeps its current entries; a non-nil
+// map replaces it, and an empty one clears it. Entries are stamped
+// "cluster-sync" like ImportFeedData's. Both nil changes nothing.
+func (tf *Feed) ApplyControlPlaneFeed(urls, domains map[string]int64) {
+	if urls == nil && domains == nil {
+		return
+	}
+	var newURLs, newDomains map[string]entry
+	if urls != nil {
+		newURLs = importURLs(urls)
+	}
+	if domains != nil {
+		newDomains = importDomains(domains)
+	}
+	tf.installClusterFeed(newURLs, newDomains)
+}
+
+// installClusterFeed swaps in the given replacement tables (a nil one keeps
+// the current table) and republishes the read view. The replacements are
+// fresh maps no published view references (copy-then-swap; see readView).
+func (tf *Feed) installClusterFeed(newURLs, newDomains map[string]entry) {
 	tf.mu.Lock()
-	tf.urls = newURLs
-	tf.domains = newDomains
+	if newURLs != nil {
+		tf.urls = newURLs
+	}
+	if newDomains != nil {
+		tf.domains = newDomains
+	}
+	entries := int64(len(tf.urls))
 	tf.markLocked()
 	tf.lastSync = time.Now()
 	tf.publishLocked()
 	tf.mu.Unlock()
-	tf.totalEntries.Store(int64(len(newURLs)))
+	tf.totalEntries.Store(entries)
 }
 
 // ── Test support ──────────────────────────────────────────────────────────────

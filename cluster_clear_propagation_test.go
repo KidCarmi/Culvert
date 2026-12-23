@@ -388,9 +388,9 @@ func ccpPolicyRules() ccpField {
 	}
 }
 
-// ccpOTLP: a scalar. Disabling publishes "" (omitempty drops it from the
-// wire), and the data plane's apply treats an empty endpoint as an active stop
-// (config_surfaces.go otlp_endpoint: semAlwaysReplace).
+// ccpOTLP: a presence scalar. Disabling publishes an explicit "" under the
+// presence_explicit marker, and the data plane's apply treats an empty
+// endpoint as an active stop (config_surfaces.go otlp_endpoint).
 func ccpOTLP() ccpField {
 	const ep = "http://127.0.0.1:1/ccp"
 	return ccpField{wire: "otlp_endpoint", door: "POST /api/otlp (disable)",

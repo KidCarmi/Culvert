@@ -17,17 +17,19 @@
 ##                            coverage suite, run as 4 isolated root-package
 ##                            shards plus every other package (CI-REDESIGN
 ##                            stage 5B, qa-race-shards.yml). A red X here means
-##                            the code is wrong, independent of infra/OS.
+##                            the code is wrong, independent of infra/OS — or,
+##                            when the verdict passed and only its last step
+##                            failed, a coverage-floor breach (below).
 ##        · qa-determinism  — repeats the same tests under -shuffle and -count
 ##                            to surface order-dependent tests and flakes.
 ##                            A red X here means a test is non-deterministic.
-##        · qa-coverage     — enforces a minimum gate-critical coverage floor
-##                            on the security-sensitive packages (totp, auth,
-##                            session, SSRF helpers). Red = gap in coverage.
-##                            It runs NO tests: the profile is produced by the
-##                            race run (qa-logic's since stage 2A, qa-race's
-##                            since stage 5B) and this job only enforces the
-##                            floors on it.
+##        · coverage floors — the gate-critical floors on the security-sensitive
+##                            files (totp, auth, session, SSRF helpers) plus
+##                            the global floor. Not a job of its own since
+##                            CI-REDESIGN §23: qa-race's verdict job enforces
+##                            .github/scripts/coverage-floor.sh on the
+##                            `qa-coverage` profile it publishes, so a breach
+##                            fails qa-race. No test runs twice for it.
 ##        · qa-infra-compose — builds the Docker image in isolation and brings
 ##                            up docker-compose.yml WITHOUT the application
 ##                            depending on it. Red = container/orchestration
@@ -39,20 +41,17 @@
 ##                            default policy, on-disk user schema) still parse.
 ##                            Red = on-disk contract broken for operators.
 ##
-##      These layers are INDEPENDENT with exactly ONE exception, and the
-##      exception is real rather than incidental: qa-coverage consumes the
-##      coverage profile qa-race publishes, so it genuinely cannot start
-##      earlier. Every other job is scheduled in parallel (stage 1) and each
-##      carries its own PR-skip condition, so a qa-race failure suppresses
-##      only qa-coverage — and still fails the aggregate below, which needs
-##      every job. (The unsharded audit — weekly schedule or an opt-in
-##      dispatch — is the other consumer of qa-race's evidence; it is outside
-##      the ordinary graph — see below.)
+##      These layers are INDEPENDENT: every job is scheduled in parallel
+##      (stage 1) and carries its own PR-skip condition. The one edge stage 2A
+##      added (qa-coverage consuming qa-race's profile) is gone since §23 —
+##      the floors run where the profile is made. (The unsharded audit —
+##      weekly schedule or an opt-in dispatch — consumes qa-race's evidence;
+##      it is outside the ordinary graph — see below.)
 ##
 ##      Do not add a `needs:` edge here for ordering alone. Stage 1 removed
 ##      six that bought nothing but serialised the longest job in front of
-##      every one of them; the surviving edge exists because an artifact
-##      crosses it.
+##      every one of them, and under runner saturation every dependency level
+##      also costs a full queue wait (CI-REDESIGN §22.3).
 ##
 ##   2. Every job writes a JUnit-style or step-summary report so failures are
 ##      visible without digging into raw logs.
@@ -156,7 +155,7 @@ jobs:
 
   # ─── A2. Race + coverage (sharded) ─────────────────────────────────────────
   # The full race + coverage suite that qa-logic ran as ONE ~25–30-minute
-  # process until stage 5B: the root package as 4 isolated shards of one
+  # process until stage 5B: the root package as `shards` isolated shards of one
   # prebuilt binary, every other package whole, and a verdict that proves the
   # evidence complete on its own — exact root partitioning, every
   # source-declared test, and both coverage-block universes exactly. It
@@ -171,7 +170,7 @@ jobs:
     if: github.event_name != 'pull_request'
     uses: ./.github/workflows/qa-race-shards.yml
     with:
-      shards: 4
+      shards: 8 # 2 per runner on 4 runners (CI-REDESIGN §31)
 
   # ─── B. Determinism gate ───────────────────────────────────────────────────
   # Re-runs the test suite with -shuffle=on and -count=2 to flush out
@@ -186,7 +185,7 @@ jobs:
     # explicitly — the aggregate still treats a skipped job as a pass.
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -198,6 +197,10 @@ jobs:
       - name: Determinism — shuffled double-run
         env:
           TEST_SEED: "20260421"
+        # Budget: the root package alone measured 1150-1193s of a 1200s -timeout
+        # (Dec 2026, count=2), so 20m failed on runner variance, not on a hang.
+        # 35m keeps a hang backstop with headroom; the tests, -count and -shuffle
+        # are unchanged. Re-measure before tightening.
         run: |
           # -shuffle=on picks a random order per package each run; -count=2
           # makes every test run twice in that order. Any test that leaks
@@ -210,7 +213,7 @@ jobs:
           # the failure-isolation principle this gate enforces (one job,
           # one layer, one failure class).
           set -o pipefail
-          go test -count=2 -shuffle=on -timeout=20m ./... 2>&1 | tee determinism.log \
+          go test -count=2 -shuffle=on -timeout=35m ./... 2>&1 | tee determinism.log \
             || { grep -m1 -- "-test.shuffle " determinism.log || true; \
                  echo "::error::determinism failure — reproduce with the printed -test.shuffle seed (log artifact: qa-determinism-log)"; exit 1; }
 
@@ -222,71 +225,14 @@ jobs:
           path: determinism.log
           retention-days: 14
 
-  # ─── C. Gate-critical coverage floor ───────────────────────────────────────
-  # Coverage floor is enforced on the SECURITY-SENSITIVE surface specifically.
-  # A global 55% number from security-release-gate.yml is a health metric; this
-  # gate enforces that the blast-radius files stay well above it.
-  #
-  # CI-REDESIGN stage 2A: this job no longer RUNS the suite. It used to execute
-  # the whole `./...` suite a second time (non-race, 15m budget) with the same
-  # TEST_SEED, purely to instrument what the race run had already executed. It
-  # only ENFORCES the floors on the race run's profile, so the duplicate
-  # execution is gone while the floor table, its calculation and its
-  # blast-radius scope are byte-identical. Stage 5B changed only the PRODUCER:
-  # the profile is now the sharded race verdict's merged profile (qa-race),
-  # judged complete against both block universes before it is published.
-  #
-  # This is the ONE dependency between substantive jobs (stage 1 removed six
-  # that bought nothing). It is deliberate and narrow: this job consumes
-  # qa-race's ARTIFACT, so it genuinely cannot start before it. Every other
-  # job stays independent.
-  qa-coverage:
-    name: "QA · Gate-critical coverage floor"
-    # `needs:` is the artifact dependency, NOT a scheduling preference. It also
-    # makes the gate fail closed in the direction that matters: a failed
-    # qa-race publishes no profile, this job never runs, and the aggregate
-    # refuses on qa-race's own result. The PR-skip stays stated explicitly so
-    # the condition does not depend on the cascade (stage 1's rule).
-    needs: qa-race
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # `go tool cover -func` resolves each profile line's import path to a
-      # source file, so the checkout above and a Go toolchain are both still
-      # required even though no test runs here.
-      - uses: ./.github/actions/setup-go-cache
-
-      - name: Download coverage profile from qa-race
-        # No `run-id`/`github-token`: without them actions/download-artifact
-        # reads ONLY the current workflow run, so a floor can never be enforced
-        # against some other run's profile. Do not add them.
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: qa-coverage
-
-      - name: Assert the downloaded profile is usable
-        # The producer already checked this; re-checking here is not redundant.
-        # Between the two, the profile crosses the artifact service, and the
-        # failure this catches — a truncated or empty download — would otherwise
-        # reach `go tool cover` as an unparsable file and could only be read out
-        # of a stack trace. Fail closed, with the reason named.
-        run: |
-          set -euo pipefail
-          test -s coverage.out || { echo "::error::no coverage profile from qa-race (missing or empty after download)"; exit 1; }
-          head -n1 coverage.out | grep -q '^mode:' || { echo "::error::downloaded coverage.out has no mode line — transfer corrupted or not a profile"; exit 1; }
-          lines=$(($(wc -l < coverage.out) - 1))
-          [ "$lines" -gt 0 ] || { echo "::error::downloaded coverage.out carries a mode line and no statements"; exit 1; }
-          echo "coverage profile: $lines statement blocks, $(head -n1 coverage.out)"
-
-      - name: Enforce coverage floors (global + per-file)
-        # Shared with the Fast PR Gate — floors live in
-        # .github/scripts/coverage-floor.sh (one table, two event paths).
-        # UNCHANGED by stage 2A: same script, same global floor, same per-file
-        # table, same averaging. Only where the profile came from moved.
-        run: .github/scripts/coverage-floor.sh coverage.out
+  # ─── C. Gate-critical coverage floor — inside qa-race (CI-REDESIGN §23) ──
+  # The floors (.github/scripts/coverage-floor.sh: global + per-file, one
+  # table shared with the Fast PR Gate) are enforced by qa-race's verdict job
+  # on the `qa-coverage` profile it has just published. That was this job
+  # until §23: it ran no tests, downloaded the same artifact and ran the same
+  # script, and cost one dependency level — under runner saturation, one full
+  # queue wait. The `qa-coverage` ARTIFACT is unchanged (name, path, 30-day
+  # retention) and still read by security-release-gate.yml.
 
   # ─── D. Docker Compose infra gate ──────────────────────────────────────────
   # Runs the compose stack INDEPENDENTLY of the Go test run — in PARALLEL with
@@ -665,7 +611,10 @@ jobs:
     name: "Audit · unsharded race reference"
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.unsharded_audit)
     runs-on: ubuntu-latest
-    timeout-minutes: 50  # > the 40m per-binary test budget below (compile + tee + upload)
+    # 60m hard per-binary -timeout below + compile, tee, the budget report and
+    # the upload. The reference is an evidence run: a correct run on a slow
+    # runner must be able to finish (roadmap/CI-REDESIGN.md §25).
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -684,8 +633,16 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p qa-audit-reference
-          go test -race -count=1 -timeout=40m -coverprofile=qa-audit-reference/coverage.out -v ./... \
+          go test -race -count=1 -timeout=60m -coverprofile=qa-audit-reference/coverage.out -v ./... \
             2>&1 | tee qa-audit-reference/logic.log
+
+      - name: Reference performance threshold (40m, advisory)
+        # The 40m budget the reference used to run under, and the sharded
+        # jobs still do, kept as a WARNING: any package above it is named.
+        # Always exits 0, so it can neither fail nor rescue the run; the
+        # test step above owns the verdict.
+        if: always()
+        run: .github/scripts/audit-reference-budget.sh qa-audit-reference/logic.log 2400
 
       - name: Upload the unsharded reference
         if: always()
@@ -812,7 +769,6 @@ jobs:
       - qa-logic
       - qa-race
       - qa-determinism
-      - qa-coverage
       - qa-infra-compose
       - qa-os
       - qa-contract
@@ -826,11 +782,11 @@ jobs:
     # so a branch-protection rule requiring it can never wedge a PR at
     # "Expected". On main pushes and workflow_dispatch all nine substantive
     # jobs run and failure/cancellation of ANY of them fails the gate as before —
-    # including a qa-race failure, which still refuses this approval. A failed
-    # qa-race SKIPS qa-coverage (it publishes no profile to enforce against)
-    # and this aggregate reads that skip as a pass — which is correct only
-    # because qa-race's own `failure` is in the same `needs` set and refuses
-    # on its own. Never drop qa-race from that set. The two audit jobs skip
+    # including a qa-race failure, which still refuses this approval. Since
+    # CI-REDESIGN §23 a coverage-floor breach IS a qa-race failure (the floors
+    # run in its verdict job), so no downstream coverage job can be skipped by
+    # a failed producer and read as a pass. Never drop qa-race from this set,
+    # nor from either require-success arm below. The two audit jobs skip
     # unless the run is an audit (weekly schedule or `unsharded_audit`
     # dispatch); on an audit, skipped-as-pass would let an audit that never
     # ran approve, so require-success names them — and the jobs they consume
@@ -856,7 +812,7 @@ jobs:
         with:
           needs-json: ${{ toJSON(needs) }}
           title: "✅ QA Gate — APPROVED"
-          require-success: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.unsharded_audit)) && 'qa-race,qa-coverage,qa-unsharded-audit,qa-unsharded-audit-compare' || github.event_name == 'push' && 'qa-logic,qa-race,qa-determinism,qa-coverage,qa-infra-compose,qa-os,qa-contract,qa-agent,qa-bench' || '' }}
+          require-success: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.unsharded_audit)) && 'qa-race,qa-unsharded-audit,qa-unsharded-audit-compare' || github.event_name == 'push' && 'qa-logic,qa-race,qa-determinism,qa-infra-compose,qa-os,qa-contract,qa-agent,qa-bench' || '' }}
           extra-summary: ${{ github.event_name == 'pull_request' && 'PASS-THROUGH on PRs — QA is enforced by the Fast/Deep PR Gates (roadmap/CI-REDESIGN.md, step 5); this gate runs fully on main pushes.' || '' }}
 
       - name: Summarise
@@ -868,9 +824,9 @@ jobs:
           | Layer | Job | Status |
           |-------|-----|--------|
           | Compile + vet     | qa-logic | ✅ |
-          | Application logic (race + coverage, 4 root shards + lane) | qa-race | ✅ |
+          | Application logic (race + coverage, 8 root shards + lane) | qa-race | ✅ |
+          | Coverage floor (global + per-file) | qa-race (verdict job, on the profile it published) | ✅ |
           | Determinism       | qa-determinism | ✅ |
-          | Coverage floor    | qa-coverage (floors on qa-race's verdict-checked profile) | ✅ |
           | Infra (Docker Compose) | qa-infra-compose | ✅ |
           | OS / environment  | qa-os | ✅ |
           | On-disk contract  | qa-contract | ✅ |
@@ -888,7 +844,7 @@ jobs:
             build-environment is the problem — not the application.
           - `qa-determinism` failures are flakes or order-dependent tests;
             they must be pinned, not retried away.
-          - `qa-coverage` runs no tests. A red there is a real floor breach in
-            the profile `qa-race` produced, not a second test run disagreeing
-            with the first.
+          - A red `qa-race` whose verdict passed and whose "Enforce coverage
+            floors" step failed is a real floor breach in the profile it
+            produced, not a test failure and not a second run disagreeing.
           EOF

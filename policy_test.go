@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -560,123 +559,71 @@ func TestPolicyStore_SaveNoHitCount(t *testing.T) {
 // ─── Edge-case tests ─────────────────────────────────────────────────────────
 
 func TestMatchSchedule_OvernightInside(t *testing.T) {
-	// Construct an overnight schedule (TimeStart > TimeEnd) where the current
-	// UTC time falls inside the active window. The overnight condition:
-	//   match when cur >= TimeStart OR cur < TimeEnd
-	now := time.Now().UTC()
-	cur := fmt.Sprintf("%02d:%02d", now.Hour(), now.Minute())
-
-	// For overnight (start > end), the active window is [start,24:00) ∪ [00:00,end).
-	// Place TimeStart 1 hour before now. For overnight we need startStr > endStr,
-	// so set endHour = startHour - 1 (wrapping). This gives a 23-hour wide window
-	// that includes the current time.
-	startHour := (now.Hour() - 1 + 24) % 24
-	endHour := (now.Hour() - 2 + 24) % 24
-	startStr := fmt.Sprintf("%02d:00", startHour)
-	endStr := fmt.Sprintf("%02d:00", endHour)
-
-	// Verify this is actually an overnight schedule (start > end).
-	if startStr <= endStr {
-		t.Skip("could not construct overnight schedule for this UTC hour")
-	}
-
-	s := &PolicySchedule{
-		Days:      []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"},
-		TimeStart: startStr,
-		TimeEnd:   endStr,
-		Timezone:  "UTC",
-	}
-	got := matchSchedule(s)
-	if !got {
-		t.Errorf("matchSchedule(overnight %s–%s UTC) at %s should match (inside window)", startStr, endStr, cur)
+	// An overnight schedule (TimeStart > TimeEnd) is active on
+	// [start, 24:00) ∪ [00:00, end). Both halves are checked at fixed instants
+	// (scheduleTestAt): these tests used to read the wall clock and skipped,
+	// or exercised a different half, depending on the UTC hour they ran in
+	// (CI-REDESIGN §29).
+	for _, tc := range []struct{ at, start, end string }{
+		{"10:30", "09:00", "08:00"}, // evening half: cur >= start
+		{"03:30", "22:00", "06:00"}, // morning half: cur < end
+	} {
+		s := &PolicySchedule{Days: []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}, TimeStart: tc.start, TimeEnd: tc.end, Timezone: "UTC"}
+		if !matchScheduleAt(s, scheduleTestAt(t, tc.at)) {
+			t.Errorf("matchScheduleAt(overnight %s–%s UTC) at %s should match (inside window)", tc.start, tc.end, tc.at)
+		}
 	}
 }
 
 func TestMatchSchedule_OvernightOutside(t *testing.T) {
-	// Construct an overnight schedule (TimeStart > TimeEnd) where the current
-	// UTC time falls outside the active window.
-	now := time.Now().UTC()
-	cur := fmt.Sprintf("%02d:%02d", now.Hour(), now.Minute())
-
-	// Place TimeStart 2 hours ahead, TimeEnd 2 hours behind.
-	// Current time is in the "dead zone" between end and start.
-	startHour := (now.Hour() + 2) % 24
-	endHour := (now.Hour() - 2 + 24) % 24
-	startStr := fmt.Sprintf("%02d:00", startHour)
-	endStr := fmt.Sprintf("%02d:00", endHour)
-
-	// Verify this is actually overnight (start > end).
-	if startStr <= endStr {
-		t.Skip("could not construct overnight schedule for this UTC hour")
-	}
-
-	s := &PolicySchedule{
-		Days:      []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"},
-		TimeStart: startStr,
-		TimeEnd:   endStr,
-		Timezone:  "UTC",
-	}
-	got := matchSchedule(s)
-	if got {
-		t.Errorf("matchSchedule(overnight %s–%s UTC) at %s should NOT match (outside window)", startStr, endStr, cur)
+	// An overnight schedule whose dead zone, between end and start, holds the
+	// instant (fixed: see TestMatchSchedule_OvernightInside).
+	const at, start, end = "10:30", "12:00", "08:00"
+	s := &PolicySchedule{Days: []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}, TimeStart: start, TimeEnd: end, Timezone: "UTC"}
+	if matchScheduleAt(s, scheduleTestAt(t, at)) {
+		t.Errorf("matchScheduleAt(overnight %s–%s UTC) at %s should NOT match (outside window)", start, end, at)
 	}
 }
 
 func TestMatchSchedule_BoundaryEndExclusive(t *testing.T) {
-	// TimeEnd is exclusive (>= comparison). When cur == TimeEnd the schedule
-	// should NOT match. Construct a normal range ending exactly at the current minute.
-	now := time.Now().UTC()
-	cur := fmt.Sprintf("%02d:%02d", now.Hour(), now.Minute())
-
-	// Normal range: some earlier start, end = now.
-	startHour := (now.Hour() - 2 + 24) % 24
-	startStr := fmt.Sprintf("%02d:00", startHour)
-
-	// Must be a normal range (start <= end).
-	if startStr > cur {
-		t.Skip("cannot construct normal range at this UTC hour")
+	// TimeEnd is exclusive: at exactly TimeEnd the schedule does NOT match.
+	// A fixed instant, not the wall clock: the old form skipped at 00:xx and
+	// 01:xx UTC and raced a minute rollover (CI-REDESIGN §29).
+	const at, start = "10:30", "08:00"
+	s := &PolicySchedule{Days: []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}, TimeStart: start, TimeEnd: at, Timezone: "UTC"}
+	if matchScheduleAt(s, scheduleTestAt(t, at)) {
+		t.Errorf("matchScheduleAt with TimeEnd=%s at cur=%s should NOT match (end is exclusive)", at, at)
 	}
-
-	s := &PolicySchedule{
-		Days:      []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"},
-		TimeStart: startStr,
-		TimeEnd:   cur,
-		Timezone:  "UTC",
-	}
-	got := matchSchedule(s)
-	if got {
-		t.Errorf("matchSchedule with TimeEnd=%s at cur=%s should NOT match (end is exclusive)", cur, cur)
+	// Control: one minute earlier the same window matches.
+	if !matchScheduleAt(s, scheduleTestAt(t, "10:29")) {
+		t.Errorf("matchScheduleAt %s–%s at 10:29 should match (inside window)", start, at)
 	}
 }
 
 func TestMatchSchedule_BoundaryStartInclusive(t *testing.T) {
-	// TimeStart is inclusive. When cur == TimeStart the schedule should match.
-	now := time.Now().UTC()
-	cur := fmt.Sprintf("%02d:%02d", now.Hour(), now.Minute())
+	// TimeStart is inclusive: at exactly TimeStart the schedule matches.
+	// A fixed instant, not the wall clock (see BoundaryEndExclusive).
+	const at, end = "10:30", "10:31"
+	s := &PolicySchedule{Days: []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}, TimeStart: at, TimeEnd: end, Timezone: "UTC"}
+	if !matchScheduleAt(s, scheduleTestAt(t, at)) {
+		t.Errorf("matchScheduleAt at exactly TimeStart=%s (end=%s) should match (start is inclusive)", at, end)
+	}
+	// Control: one minute earlier is before the window.
+	if matchScheduleAt(s, scheduleTestAt(t, "10:29")) {
+		t.Errorf("matchScheduleAt %s–%s at 10:29 should NOT match (before start)", at, end)
+	}
+}
 
-	// Normal range: start = now, end = 1 minute later.
-	endMin := (now.Minute() + 1) % 60
-	endHour := now.Hour()
-	if endMin == 0 {
-		endHour = (endHour + 1) % 24
+// scheduleTestAt is a fixed instant on Wednesday 2026-12-16 at hhmm UTC. The
+// schedule tests use it with matchScheduleAt so their outcome, skip set and
+// coverage do not depend on when they run.
+func scheduleTestAt(t *testing.T, hhmm string) time.Time {
+	t.Helper()
+	at, err := time.Parse("2006-01-02 15:04", "2026-12-16 "+hhmm)
+	if err != nil {
+		t.Fatalf("scheduleTestAt(%q): %v", hhmm, err)
 	}
-	endStr := fmt.Sprintf("%02d:%02d", endHour, endMin)
-
-	// Must be a normal range (start <= end).
-	if cur > endStr {
-		t.Skip("cannot construct normal range at this exact minute")
-	}
-
-	s := &PolicySchedule{
-		Days:      []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"},
-		TimeStart: cur,
-		TimeEnd:   endStr,
-		Timezone:  "UTC",
-	}
-	got := matchSchedule(s)
-	if !got {
-		t.Errorf("matchSchedule at exactly TimeStart=%s (end=%s) should match (start is inclusive)", cur, endStr)
-	}
+	return at.UTC()
 }
 
 func TestEvaluate_MultiConditionAND(t *testing.T) {

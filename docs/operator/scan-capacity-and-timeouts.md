@@ -246,6 +246,20 @@ curl -s http://scan-svc:8484/health | jq '{scan_window_bytes, oversize_refused}'
 `oversize_refused` rising, or `scan_skipped` with `Source: size_limit` on a proxy
 whose own `max_scan_mb` is larger, means the sidecar is the narrower of the two.
 
+The proxy's **Diagnostics** page reports the same thing without a query: a
+`scan_sidecar_window_narrower` warning appears on a sidecar-mode node within 24h
+of a 413 from the sidecar. It gives the refusal count, how long ago the latest
+was, and the size this node sends, which is the minimum the sidecar's window
+must cover. It clears 24h after the last refusal.
+
+The same page says whether the sidecar is answering at all. On a sidecar-mode
+node the `remote_scan_service` row is `ok` while the sidecar answers its health
+check and `warn` while it does not, with the consequence from the table above
+(forwarded without scanning for an unreachable or erroring sidecar, blocked for
+one that runs out of time) and the counts since the node started. `/health` and
+`/ready` on the proxy do not show this: they report ClamAV as not configured on
+a sidecar-mode node. See [OPERATIONS](../OPERATIONS.md) for the row's states.
+
 **Suggested paging rules on a sidecar deployment.** Every `culvert_scan_*`
 series except `culvert_scan_timeout_total` and `culvert_scan_skipped_total` is
 structurally zero here, so page on:
