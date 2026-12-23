@@ -8,6 +8,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -283,12 +284,28 @@ func mgmtBootAdmission(t *testing.T, s *startupState) {
 
 // ── Data-path probes ────────────────────────────────────────────────────────
 
+// mgmtDialFrom connects to addr from loopback source address src. Closing the
+// connection resets it. An ordinary close can leave the port in TIME_WAIT for a
+// minute, where it still looks free on 127.0.0.1 but fails the wildcard bind of
+// any listener test that picks it, in this process or another one on the host.
+func mgmtDialFrom(ctx context.Context, src, addr string) (net.Conn, error) {
+	d := net.Dialer{Timeout: 5 * time.Second, LocalAddr: &net.TCPAddr{IP: net.ParseIP(src)}}
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if err := conn.(*net.TCPConn).SetLinger(0); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("reset on close: %w", err)
+	}
+	return conn, nil
+}
+
 // mgmtConnectFrom sends one CONNECT for a probe origin through the proxy from
 // loopback source address src and returns the proxy's answer.
 func mgmtConnectFrom(t *testing.T, p *mgmtProxy, src string) (int, error) {
 	t.Helper()
-	d := net.Dialer{Timeout: 5 * time.Second, LocalAddr: &net.TCPAddr{IP: net.ParseIP(src)}}
-	conn, err := d.DialContext(t.Context(), "tcp", p.addr)
+	conn, err := mgmtDialFrom(t.Context(), src, p.addr)
 	if err != nil {
 		return 0, fmt.Errorf("dial the proxy from %s: %w", src, err)
 	}
@@ -377,4 +394,37 @@ func mgmtRateLimitRPMProbe(t *testing.T, p *mgmtProxy, v string) string {
 		}
 	}
 	return fmt.Sprintf("more than %d requests admitted", limit)
+}
+
+// TestManagementSurfaceProbe_ReleasesItsPort pins that a closed probe
+// connection leaves its port bindable on every address, even when the client
+// closes first.
+func TestManagementSurfaceProbe_ReleasesItsPort(t *testing.T) {
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	for _, src := range []string{mgmtIPListed, mgmtIPUnlisted, "127.1.250.250"} {
+		conn, err := mgmtDialFrom(t.Context(), src, ln.Addr().String())
+		if err != nil {
+			t.Fatalf("dial from %s: %v", src, err)
+		}
+		peer, err := ln.Accept()
+		if err != nil {
+			t.Fatalf("accept from %s: %v", src, err)
+		}
+		port := conn.LocalAddr().(*net.TCPAddr).Port
+		_ = conn.Close()
+		// The peer sees the close before its own, so the client closed first.
+		_ = peer.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, _ = peer.Read(make([]byte, 1))
+		_ = peer.Close()
+		again, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", fmt.Sprintf(":%d", port))
+		if err != nil {
+			t.Errorf("port %d used from %s is still held after the close: %v", port, src, err)
+			continue
+		}
+		_ = again.Close()
+	}
 }
