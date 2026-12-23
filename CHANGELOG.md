@@ -3382,8 +3382,7 @@ with migration notes is in `docs/operator/socks5-policy.md` ("What changed").
   it carries no posture row (`TestSOCKS5LegacyPolicyPosture_*`).
 - **A stale GeoIP database is now visible to Prometheus and Diagnostics, not
   only to someone looking at the admin panel (`CHAOS-127`).** Culvert never
-  refreshes the MaxMind GeoLite2 country database and never re-reads a loaded
-  one, so a file installed once at deployment simply ages — and the only
+  refreshes the GeoIP country database and never re-reads a loaded one, so a file installed once at deployment simply ages — and the only
   staleness *judgement* in the product was a line of JavaScript in the Security
   panel (`g.dbAgeDays > 90`). Measured with a database built 1096 days ago,
   loaded and serving: `/metrics` carried 888 lines and none about the database,
