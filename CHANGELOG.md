@@ -9,6 +9,45 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Turning CDR on now survives a power loss (CHAOS-151).** The admin toggle
+  and the first-enrollment auto-enable record the decision in one empty file,
+  `<dataDir>/cdr_enabled` — on a deployment enabled through the GUI that file is
+  the *only* durable record, because `PUT /api/cdr/config` writes no
+  configuration version by design and CDR is not in the configuration rollback
+  surface. It was created with a plain `os.WriteFile`: one
+  `openat(O_WRONLY|O_CREAT|O_TRUNC)` and a close, with no `fsync` on the file
+  and none on the data directory, so the API answered 200 while the change
+  existed only in the page cache. A power loss, kernel panic or node reboot
+  inside the filesystem's writeback window (ext4's default is five seconds)
+  could therefore lose an enablement that had already been confirmed and
+  audited, and bring CDR back **disabled** — while the instance registry and
+  the enrollment receipt, both already durable, still said the Sluice instance
+  was enrolled. Because `cdr.fail_mode` deliberately says nothing about a
+  feature that is off, that did not *degrade* a fail-closed deployment's
+  posture for a document CDR cannot scan: it removed it, and every document was
+  forwarded unsanitized with no log line and no counter. Both transitions are
+  now durable — the create goes through the same chokepoint as every other
+  persisted store (content and parent-directory `fsync`, and a rename over the
+  path rather than a write through a symlink standing at it), and a removal
+  fsyncs the directory so a disable cannot be undone by a crash either. A
+  toggle that cannot be made durable now answers **500** and leaves the running
+  process on its previous posture, and on the enable direction — the one that
+  goes through the chokepoint — the failure is also counted, surfaced in the
+  operator contract's storage row and alerted like any other failed durable
+  write, instead of reaching only the one admin who clicked. A failure on the
+  disable direction still reaches that admin alone: notifying the storage row
+  from a path with no matching success seam would latch it with nothing able to
+  clear it. An already-absent
+  sentinel stays the idempotent no-op it has always been, and still confirms
+  the durability of an earlier removal, so the retry after a failed toggle can
+  complete what that toggle could not. Both durable operations change the file
+  before they can confirm it — a directory entry cannot be fsynced before it
+  exists or after it is gone — so a failure of the *confirming* fsync is
+  reported as what it is: the change has taken effect for every reader and for
+  the next boot, the API answers 200, the pool transition and the audit entry
+  both happen, and the unconfirmed durability is logged. A **500** is reserved
+  for a change that did not take effect at all, and leaves the running process
+  on its previous posture.
 - **A history query no longer kills the gateway when the data volume has
   damaged the request-history store (CHAOS-149).** badger reads its tables
   through memory mappings, so a `.sst` damaged underneath an open, healthy store
